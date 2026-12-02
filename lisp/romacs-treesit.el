@@ -36,7 +36,8 @@
   "Largest edit, in bytes, a frame shows before the parse it needs.
 Typing shows at once and takes its faces a frame later.  A larger edit,
 such as a yank, waits for its parse, so that no plain text flashes.  Zero
-waits for every parse, as GNU does."
+waits for every parse, as GNU does.  The same limit holds a buffer that
+fontifies after the frame (`romacs-fontify-after-frame', classic C)."
   :type 'integer
   :group 'treesit)
 

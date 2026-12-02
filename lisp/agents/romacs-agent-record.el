@@ -166,12 +166,20 @@ STEER is non-nil when the journal already records a turn under way."
 
 (defun romacs-agent--record-note-events (note)
   "Translate the journal NOTE to events in order."
-  (if (equal (gethash "type" note) "plan")
-      (let ((on (eq (gethash "on" note) t)))
-        (list (list :type 'plan-switch :on on)
-              (list :type 'status :text (if on "plan mode" "plan mode off"))))
-    (when-let* ((event (romacs-agent--record-note-event note)))
-      (list event))))
+  (pcase (gethash "type" note)
+    ("plan"
+     (let ((on (eq (gethash "on" note) t)))
+       (list (list :type 'plan-switch :on on)
+             (list :type 'status :text (if on "plan mode" "plan mode off")))))
+    ("mode"
+     (let ((mode (gethash "mode" note))
+           (label (gethash "label" note)))
+       (list (list :type 'plan-switch :on (equal mode "plan"))
+             (list :type 'mode :permission-mode mode)
+             (list :type 'status :text (format "mode: %s" (or label mode))))))
+    (_
+     (when-let* ((event (romacs-agent--record-note-event note)))
+       (list event)))))
 
 (provide 'romacs-agent-record)
 ;;; romacs-agent-record.el ends here

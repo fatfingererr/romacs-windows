@@ -215,7 +215,7 @@ with DELTA, it has no place DELTA away: a menu row's own test."
 its user's there, the composer holding a draft, sending one or another
 being edited."
   (or (romacs-agent-log-queue-not-here-p) romacs-agent-log-queue--editing romacs-agent-log--sending
-      (not (string-blank-p (buffer-substring-no-properties romacs-agent-log--input (point-max))))))
+      (not (string-blank-p (romacs-agent-log--draft-raw)))))
 
 (defun romacs-agent-log-queue-cannot-drop-p ()
   "Whether the row at point's message cannot be dropped: none of its
@@ -232,22 +232,25 @@ while the composer's draft is sent (`romacs-agent-log--sending')."
     (let ((item (romacs-agent-log-queue--own (romacs-agent-log-queue--target))))
       (when romacs-agent-log-queue--editing
         (user-error "The composer holds a queued message already: %s puts it back" (romacs-agent-log-queue--send-key)))
-      (unless (string-blank-p (buffer-substring-no-properties romacs-agent-log--input (point-max)))
+      (unless (string-blank-p (romacs-agent-log--draft-raw))
         (user-error "The composer holds a draft: send or clear it first"))
       (romacs-agent-log-queue--change 'hold item t)
       (setq romacs-agent-log-queue--editing item)
       ;; Its row says it is held, and the line under the rows how it goes
       ;; back, whatever tells views of the change.
       (romacs-agent-log--separator t)
-      (goto-char (point-max))
-      (insert (romacs-agent-item-text item)))))
+      (romacs-agent-log--edit-draft
+       (lambda ()
+         (goto-char (point-max))
+         (insert (romacs-agent-item-text item)))
+       :show 'open))))
 
 (defun romacs-agent-log-queue-put-back ()
   "Put the message the composer holds back in its place in the queue, said
 as the composer says it; an empty composer leaves it as it was."
   (interactive nil romacs-agent-log-mode)
   (let ((item (or romacs-agent-log-queue--editing (user-error "The composer holds no queued message")))
-        (text (string-trim (buffer-substring-no-properties romacs-agent-log--input (point-max)))))
+        (text (romacs-agent-log--draft)))
     ;; Gone meanwhile (its session's records failed it): the composer's
     ;; text is a draft again, sent by RET as any other.
     (unless (memq item (romacs-agent-log-source-queue romacs-agent-log--source romacs-agent-log--session))
@@ -257,12 +260,15 @@ as the composer says it; an empty composer leaves it as it was."
     ;; Held to edit until it is back: a failure leaves the composer as it
     ;; is, still putting it back.
     (if (string-empty-p text)
-        (romacs-agent-log-queue--change 'hold item nil)
+        (progn
+          (romacs-agent-log-queue--change 'hold item nil)
+          (romacs-agent-log--edit-draft #'ignore :show 'hide))
       (romacs-agent-log-queue--change 'edit item text)
       ;; As a send empties it: the composer's hooks clear its images, and
       ;; what was pending on the draft lands nowhere.
-      (delete-region romacs-agent-log--input (point-max))
-      (run-hooks 'romacs-agent-log-draft-replaced-hook))
+      (romacs-agent-log--edit-draft
+       (lambda () (delete-region romacs-agent-log--input (point-max)))
+       :replaced t :show 'hide))
     (setq romacs-agent-log-queue--editing nil)
     (romacs-agent-log--separator t)
     (romacs-agent-log-queue--goto item)))

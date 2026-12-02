@@ -198,11 +198,19 @@ pub(crate) fn note_load(path: &Path, route: Route) {
 }
 
 /// This process's compiled loads so far (`stats`), with the store and the
-/// compile identity that keyed them: None while unknown (no store, or no
-/// load has asked the identity yet).
+/// compile identity that keyed them: None while unknown (no store, or
+/// nothing has asked the identity yet: a load, or `identity`).
 pub(crate) fn stats() -> (stats::Stats, Option<&'static Path>, Option<&'static str>) {
     let identity = configured().and_then(|c| c.identity.get()).map(String::as_str);
     (stats::snapshot(), store_dir(), identity)
+}
+
+/// The compile identity that keys this process's compiled Lisp, made now
+/// when nothing has asked it yet (`Configured::identity`): None without a
+/// store, or when it cannot be made, which the next load asks again. A
+/// zygote asks it before it forks, so its children inherit it.
+pub(crate) fn identity() -> Option<&'static str> {
+    configured()?.identity()
 }
 
 /// Whether this process may compile Lisp: it loads compiled Lisp and runs
@@ -247,6 +255,13 @@ const NO_PRUNE: &str = "ROMACS_COMPILE_NO_PRUNE";
 /// output, with whatever the file's compile-time code prints, is dropped,
 /// and its standard error appended to the compile log (`start_compile`).
 const RECORD: &str = "ROMACS_COMPILE_RECORD";
+
+/// The exit status of a compile process whose file failed to compile: its
+/// artifact says why (the file loads as source) and its record is written,
+/// as for a file that compiled. `--compile-lisp-tree` exits with it when
+/// such files are its only faults. A caller can tell a broken file from a
+/// good one by it (romacs#406), a held artifact's as a fresh one's.
+pub const COMPILE_FAILED_EXIT: i32 = 2;
 
 /// A compile process's record (`write_record`): the artifact it published,
 /// whether one holding already was there (so it compiled nothing), and the
@@ -441,12 +456,22 @@ fn say_failure(configured: &Configured, path: &Path, status: &store::Status) {
     }
 }
 
-/// The compile's RECORD, read once its STATUS says it succeeded: None when
-/// it failed.
+/// The compile's RECORD, read once its STATUS says it succeeded, or that
+/// its file failed to compile (`COMPILE_FAILED_EXIT`: the artifact says
+/// why, and the file loads as source): None when the process failed.
 fn compile_record(status: Option<std::process::ExitStatus>, record: &RecordFile, store: &Path) -> Option<Record> {
     let text = host::read_file(&record.0);
-    status.is_some_and(|s| s.success()).then_some(())?;
+    status.is_some_and(|s| s.success() || s.code() == Some(COMPILE_FAILED_EXIT)).then_some(())?;
     Record::read(&text.ok()?, store)
+}
+
+/// Why an artifact of STATUS failed to compile, if it did: a file that
+/// loads as source by its own word (`no-byte-compile`) did not fail.
+fn failure(status: &store::Status) -> Option<String> {
+    match status {
+        store::Status::Error(reason) => Some(reason.clone()),
+        store::Status::Compiled | store::Status::Source(_) => None,
+    }
 }
 
 /// The `.el` files under DIR, its subdirectories' after its own, each
@@ -703,18 +728,22 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
 
     /// The compile process: compile SOURCE, publish its artifact in the
     /// configured store and say where on standard output, with whether an
-    /// artifact whose inputs hold was there already (then nothing compiles).
-    /// The walk's refusals and errors make a source-only artifact, so the
-    /// next load reads source without compiling again until an input
-    /// changes.
-    pub fn compile_lisp_file(&mut self, source: &Path) -> Result<(PathBuf, bool)> {
+    /// artifact whose inputs hold was there already (then nothing compiles),
+    /// and why its compile failed, if it did. Why it loads as source is said
+    /// on standard error, a held artifact's as a fresh one's. The walk's
+    /// refusals and errors make a source-only artifact, so the next load
+    /// reads source without compiling again until an input changes.
+    pub fn compile_lisp_file(&mut self, source: &Path) -> Result<(PathBuf, bool, Option<String>)> {
         let configured = configured().ok_or("compiled Lisp is not configured in this process")?;
         let config = &configured.config;
         let identity = configured.identity().ok_or("no compile world")?;
         let source = host::canonicalize(source).map_err(|e| format!("{}: {e}", source.display()))?;
         let load_path = self.load_path_roots()?;
-        if let Ok(Some((held, _))) = self.stored(configured, &source, &load_path) {
-            return Ok((held, true));
+        if let Ok(Some((held, artifact))) = self.stored(configured, &source, &load_path) {
+            if let store::Status::Source(reason) | store::Status::Error(reason) = &artifact.status {
+                compile_report(&source, reason);
+            }
+            return Ok((held, true, failure(&artifact.status)));
         }
         let digest = store::source_digest(&config.store, &source).map_err(|e| e.to_string())?;
         let root = config.root.as_deref();
@@ -760,7 +789,7 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
         {
             host::event_line("romacs-compile", &json!({"pruned": removed.len()}));
         }
-        Ok((path, false))
+        Ok((path, false, failure(&status)))
     }
 
     /// Walk SOURCE and compile what it emits: the units, or why the walk

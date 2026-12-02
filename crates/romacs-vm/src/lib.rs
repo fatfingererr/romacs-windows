@@ -50,6 +50,8 @@ pub use gc_mark::{forbid_threads as forbid_gc_threads, set_workers as set_gc_wor
 pub use quit::QuitSignal;
 #[cfg(feature = "test-hooks")]
 pub use hash::declaration_stores;
+#[cfg(feature = "test-hooks")]
+pub use treesit::query_memo::SharedGraphsCheck;
 mod bidi;
 mod layout_host;
 mod display_host;
@@ -79,7 +81,7 @@ pub use host_input::{HostEvent, HostFrame, HostInput, NativeWindow, QUIT_CHAR};
 pub use subprocess::ProcessWatch;
 pub use layout_host::LayoutHost;
 pub use owner::display::{OwnerDisplay, cursor_colour, placed_animations};
-pub use display_host::{DECODE_QUIT, DisplayHost, FaceFont, FontEntity, FontQuery, GlyphMetrics, ModelCreate, NO_MODELS, OpenedFont, OtfTable};
+pub use display_host::{DECODE_QUIT, DisplayHost, DocumentCreate, FaceFont, FontEntity, FontQuery, GlyphMetrics, ModelCreate, NO_MODELS, OpenedFont, OtfTable};
 pub use graphics::{ImageFacts, ImageQuery, ImageSource};
 pub use session_host::SessionHost;
 pub use romacs_layout_input::WindowEnd;
@@ -129,6 +131,9 @@ impl std::hash::BuildHasher for NameState {
 use std::sync::Arc;
 mod code_image;
 mod sqlite;
+mod foreign;
+mod document_host;
+pub use document_host::{DocumentHost, set_document_host};
 mod treesit;
 pub use treesit::native::parses_on_this_thread as treesit_parses_on_this_thread;
 pub use treesit::native::comparisons_on_this_thread as treesit_comparisons_on_this_thread;
@@ -205,6 +210,8 @@ mod profiler;
 mod threaded;
 
 mod expand;
+mod match_save;
+mod prim_call;
 mod save_excursion;
 mod closure_key;
 mod numbers;
@@ -716,6 +723,14 @@ enum Primitive {
 /// The file declaring [`PRIMITIVES`], relative to the source tree.
 pub(crate) const PRIMITIVES_FILE: &str = file!();
 /// A lib.rs primitive's name, for the gap probe (`gap_probe`).
+/// One past the largest legacy primitive's ordinal.
+pub(crate) fn legacy_primitive_count() -> usize {
+    PRIMITIVES.iter().map(|&(_, p)| p as usize + 1).max().unwrap_or(0)
+}
+/// Every legacy primitive.
+pub(crate) fn legacy_primitives() -> impl Iterator<Item = Primitive> {
+    PRIMITIVES.iter().map(|&(_, p)| p)
+}
 pub(crate) fn legacy_primitive_name(primitive: Primitive) -> &'static str {
     PRIMITIVES.iter().find(|(_, p)| *p == primitive).map_or("(legacy)", |(name, _)| name)
 }
@@ -1556,6 +1571,10 @@ pub struct Vm {
     /// (`defer_parse'): the windows it leaves as they are.
     // GC_CLASS(Free)
     treesit_deferred: Option<Vec<u64>>,
+    /// A parse that frame defers runs on a thread, whose landing wakes the
+    /// next (`land_treesit').
+    // GC_CLASS(Free)
+    treesit_running: bool,
     /// keyboard.c force_quit_count: `C-g's in a row that found `quit-flag' set.
     // GC_CLASS(Free)
     force_quit_count: u8,
@@ -1980,6 +1999,7 @@ impl Vm {
             redisplay_since_mark: None,
             treesit_plain: Vec::new(),
             treesit_deferred: None,
+            treesit_running: false,
             force_quit_count: 0,
             deferred_escapes: 0,
             quit_slots: [0; 3],
@@ -2765,6 +2785,9 @@ impl Vm {
         if !matches!(head, Form::Sym(name) if !name.starts_with("#:")) && !matches!(head, Form::Generated(_)) {
             return self.expr_now(b, f);
         }
+        if let Some(body) = self.native_save_match_data(f) {
+            return self.save_match_data(b, body);
+        }
         if self.head_slot(head).is_none_or(|slot| self.function_void(slot)) {
             return self.reach_thunk(b, f);
         }
@@ -2953,6 +2976,9 @@ impl Vm {
         }
     }
     fn expr_now(&mut self, b: &mut Builder, f: &Form) -> Result<usize> {
+        if let Some(body) = self.native_save_match_data(f) {
+            return self.save_match_data(b, body);
+        }
         // REENTRY(expand_macro, held): an open compiler builder holds collection
         if let Some(expanded) = self.expand_macro(f)? {
             return self.expr(b, &expanded);

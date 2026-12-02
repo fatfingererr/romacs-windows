@@ -282,10 +282,27 @@ fn library_content(library: &arena::Library) -> Result<(String, String), String>
 }
 
 /// The digest of the libraries this process loaded before its first
+/// allocation (`libraries_digest_of`), made once per process: those
+/// libraries stay mapped as they were, so a second hash of them, as each
+/// compile identity asks twice (`World::new`, then `libraries_identity`),
+/// could only repeat the first. A process forked after it is made inherits
+/// it, mapped as its parent's.
+fn libraries_digest() -> Result<[u8; 32], String> {
+    static DIGEST: std::sync::OnceLock<Result<[u8; 32], String>> = std::sync::OnceLock::new();
+    DIGEST.get_or_init(libraries_digest_of).clone()
+}
+
+/// How many times this process made `libraries_digest_of`.
+#[cfg(test)]
+static LIBRARIES_DIGESTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The digest of the libraries this process loaded before its first
 /// allocation, each by its name and `library_content`, in no order, since
 /// where each loaded is random. An error when one cannot be identified, or
 /// more were loaded than the inventory holds.
-fn libraries_digest() -> Result<[u8; 32], String> {
+fn libraries_digest_of() -> Result<[u8; 32], String> {
+    #[cfg(test)]
+    LIBRARIES_DIGESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let libraries = arena::libraries().ok_or("more libraries are loaded than the inventory holds")?;
     let mut entries = libraries.iter()
         .map(|l| library_content(l).map(|(id, hash)| format!("{} {id} {hash}", String::from_utf8_lossy(l.name))))
@@ -2389,6 +2406,18 @@ mod tests {
         // The same file, loaded at two addresses, hashes differently: a
         // world keyed on it is not found again, and launches boot from source.
         assert_ne!(library_content(&a).unwrap(), library_content(&b).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_libraries_are_hashed_once_per_process() {
+        // A compile identity asks the digest twice (`World::new`, then
+        // `libraries_identity`): the second is the first's, not a rehash.
+        let dir = std::env::temp_dir().join(format!("romacs-libraries-once-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        World::new(dir.join("worlds"), vec!["consumer test".to_owned()]).unwrap();
+        libraries_identity().unwrap();
+        assert_eq!(LIBRARIES_DIGESTS.load(std::sync::atomic::Ordering::Relaxed), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

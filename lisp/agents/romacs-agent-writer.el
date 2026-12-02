@@ -60,10 +60,21 @@ batch process's answer."
       (and (not noninteractive) (fboundp 'isolate-spawn) (fboundp 'isolate-main-p) (isolate-main-p))
     romacs-agent-writer-queued))
 
+(defvar romacs-agent--fold-drivers)
+(declare-function romacs-agent--driver-features "romacs-agent" (&optional harnesses))
+(declare-function romacs-agent--load-driver-sources "romacs-agent" (sources))
+
 (defvar romacs-agent-writer-features
-  '(romacs-agent romacs-agent-claude romacs-agent-codex romacs-agent-events romacs-agent-turns
+  '(romacs-agent romacs-agent-events romacs-agent-turns
                  romacs-agent-store romacs-agent-history romacs-agent-writer cl-extra help-mode)
-  "The features the writer loads: those defining what it is asked to run.")
+  "The features the writer loads: those defining what it is asked to run.
+Registered harness driver features (`romacs-agent--driver-features') are
+added when the writer spawns.")
+
+(defun romacs-agent-writer--required-features ()
+  "Features required by the writer worker, including registered drivers."
+  (seq-uniq (append romacs-agent-writer-features
+                    (and (fboundp 'romacs-agent--driver-features) (romacs-agent--driver-features)))))
 
 (defvar romacs-agent-writer-bindings-function nil
   "Called with no argument for the variables the writer starts with, as
@@ -185,7 +196,7 @@ queued to be: its value when it ran here."
     (setq romacs-agent-writer--in-flight 0)
     (setq romacs-agent-writer--job
           (isolate-spawn 'romacs-agent-writer--serve
-                         :fresh t :name "romacs-agent writer" :require romacs-agent-writer-features
+                         :fresh t :name "romacs-agent writer" :require (romacs-agent-writer--required-features)
                          :bindings (and romacs-agent-writer-bindings-function
                                         (funcall romacs-agent-writer-bindings-function))))
     (when romacs-agent-writer--last-answer
@@ -382,7 +393,10 @@ for the editor's end (`romacs-agent-writer-drain')."
 (defun romacs-agent-writer--serve ()
   "In the writer: run each batch of writes as it comes, in order, and
 answer it, until asked to stop."
-  (let ((romacs-agent-writer-queued nil) (message nil))
+  (let ((romacs-agent-writer-queued nil) (load-path load-path) (message nil))
+    (when (and (boundp 'romacs-agent--fold-drivers)
+               (fboundp 'romacs-agent--load-driver-sources))
+      (romacs-agent--load-driver-sources romacs-agent--fold-drivers))
     (with-demoted-errors "romacs-agent-writer: starting: %S" (run-hooks 'romacs-agent-writer-start-functions))
     (while (not (eq (car-safe (setq message (isolate-receive))) 'romacs-agent-writer-stop))
       (pcase message

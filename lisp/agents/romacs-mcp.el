@@ -366,6 +366,7 @@ tools' groups, short, since every session pays for it.")
      "romacs_orchestrator_capabilities")
     ("restart" "romacs_restart" "romacs_restart_status" "romacs_restart_request" "romacs_call_outcome")
     ("development" "romacs_dev_check" "romacs_dev_guide" "romacs_live_update" "romacs_live_test")
+    ("documents" . "document_")
     ("gnosis" . "gnosis_"))
   "The tools' groups for `romacs_help': names, or a prefix; the rest are other.")
 
@@ -400,6 +401,30 @@ tools' groups, short, since every session pays for it.")
     (cl-remove-if (lambda (entry) (member (car entry) romacs-mcp--full-access-tools))
                   romacs-mcp-tools)))
 
+(defun romacs-mcp--normalize-schema (schema)
+  "Return SCHEMA with every array node carrying an `items' schema.
+OpenAPI-based MCP clients (Gemini / Antigravity) reject array properties
+without `items'."
+  (if (not (hash-table-p schema))
+      schema
+    (let ((copy (make-hash-table :test #'equal)))
+      (maphash (lambda (key value)
+                 (puthash key
+                          (cond ((and (equal key "properties") (hash-table-p value))
+                                 (let ((props (make-hash-table :test #'equal)))
+                                   (maphash (lambda (k v) (puthash k (romacs-mcp--normalize-schema v) props)) value)
+                                   props))
+                                ((member key '("items" "additionalProperties"))
+                                 (romacs-mcp--normalize-schema value))
+                                ((and (member key '("anyOf" "oneOf" "allOf")) (vectorp value))
+                                 (vconcat (mapcar #'romacs-mcp--normalize-schema value)))
+                                (t value))
+                          copy))
+               schema)
+      (when (and (equal (gethash "type" copy) "array") (not (gethash "items" copy)))
+        (puthash "items" (romacs-mcp--object) copy))
+      copy)))
+
 (defun romacs-mcp--tool-list ()
   "Return deterministic descriptors for the registered tools."
   (vconcat
@@ -407,7 +432,7 @@ tools' groups, short, since every session pays for it.")
              (let* ((tool (cdr entry))
                     (object (romacs-mcp--object
                              "name" (car entry) "description" (romacs-mcp--description tool)
-                             "inputSchema" (plist-get tool :schema))))
+                             "inputSchema" (romacs-mcp--normalize-schema (plist-get tool :schema)))))
                (when (plist-get tool :annotations)
                  (puthash "annotations" (plist-get tool :annotations) object))
                object))

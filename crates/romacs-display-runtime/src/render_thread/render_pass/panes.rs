@@ -98,14 +98,12 @@ fn draw_picture(
         rect,
         atlas,
         !entry.cursor_off,
-        None,
         0.0,
         false,
         0,
         0.0,
         0.0,
         None,
-        1.0,
     );
     Ok(Some(shown.head))
 }

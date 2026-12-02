@@ -109,6 +109,7 @@ impl Index {
                 let damage_from = self.starts[..held].last().copied()
                     .filter(|start| found.contains(start))
                     .unwrap_or(from);
+                let damage_to = self.next_block_intact(after, k, &found, cut_at).unwrap_or(cut_at);
                 let mut starts = self.starts[..keep].to_vec();
                 starts.extend(found.into_iter().filter(|&s| s < cut_at));
                 starts.extend_from_slice(&self.starts[k.min(self.starts.len())..]);
@@ -128,11 +129,22 @@ impl Index {
                 }
                 let gained = labels.keys().any(|label| !self.labels.contains_key(label));
                 self.labels = labels;
-                return Some(if gained { 0..len } else { damage_from..cut_at });
+                return Some(if gained { 0..len } else { damage_from..damage_to });
             }
             // Not found again: look twice as far.
             k = (k + (k - after).max(1)).min(self.starts.len());
         }
+    }
+
+    /// The start of the block after the change, when that block was read
+    /// only to find its end again: the first look (K one past AFTER) found
+    /// both its start and its end (CUT_AT) where they were, and no start
+    /// between them, so its text and extent are as before and it needs no
+    /// new faces.
+    fn next_block_intact(&self, after: usize, k: usize, found: &[usize], cut_at: usize) -> Option<usize> {
+        let start = *self.starts.get(after)?;
+        let alone = found.iter().all(|&s| s <= start || s >= cut_at);
+        (k == after + 1 && found.contains(&start) && alone).then_some(start)
     }
 
     fn rebuild(&mut self, len: usize, read: &mut Read<'_>) -> Range<usize> {

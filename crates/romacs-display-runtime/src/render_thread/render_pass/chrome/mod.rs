@@ -48,7 +48,6 @@ pub(super) fn render_frame_window_overlays_with_toolbar_resources(
     surface_view: &wgpu::TextureView,
     frame: &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
     cursor_visible: bool,
-    animated_cursor: Option<romacs_display_protocol::types::AnimatedCursor>,
     child_frame_style: &ChildFrameStyle,
     scroll_indicators_enabled: bool,
     toolbar: &ToolbarResources,
@@ -65,7 +64,6 @@ pub(super) fn render_frame_window_overlays_with_toolbar_resources(
         surface_view,
         frame,
         cursor_visible,
-        animated_cursor,
         child_frame_style,
         scroll_indicators_enabled,
     )?;

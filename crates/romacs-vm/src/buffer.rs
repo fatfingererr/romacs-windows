@@ -1385,6 +1385,7 @@ impl Vm {
                 for &g in grown.iter().rev() {
                     assert!(a.anchors.insert(g as u32 + 1, 1, true));
                 }
+                Self::pins_to_characters(&mut a);
                 a.state = b.state.clone();
                 a.per_buffer = b.per_buffer.clone();
                 a.case_tables = b.case_tables;
@@ -1399,6 +1400,13 @@ impl Vm {
             self.setup_buffer_process_decoder(buffer)?;
         }
         Ok(if text { Value::TRUE } else { Value::NIL })
+    }
+    /// A's pins moved past any character they now fall inside, as GNU's
+    /// set-buffer-multibyte moves markers (advance_to_char_boundary).
+    fn pins_to_characters(a: &mut crate::annotations::AnnotatedBuffer) {
+        if !a.anchors.has_pins() { return; }
+        let text = a.as_str().as_bytes().to_vec();
+        a.anchors.move_pins(|at| (at as usize..).find(|&i| text.get(i).is_none_or(|c| c & 0xc0 != 0x80)).unwrap_or(text.len()) as u32);
     }
     /// T's unibyte storage, where its overlays cannot follow (VM2-MD2).
     fn unibyte_buffer(t: &crate::annotations::AnnotatedBuffer) -> Result<bytes::ByteBuffer> {

@@ -16,7 +16,7 @@
 //! 3. Draw each cursor as a patch of the target, the same way: its extent
 //!    (`WgpuRenderer::cursor_extents`, the box of everything its layers draw
 //!    this frame, and every glyph in its slot) repainted with the cursor on.
-//!    So a move of point, a blink and a glide frame change no row, and every
+//!    So a move of point and a blink change no row, and every
 //!    cursor style takes one path.
 //!
 //! Ink can leave its cell (a mark above a tightly set row, a descender, a
@@ -38,7 +38,7 @@
 use std::collections::HashMap;
 
 use romacs_display_protocol::frame_glyphs::{DisplaySlotId, FrameGlyph, FrameGlyphBuffer};
-use romacs_display_protocol::types::{AnimatedCursor, Rect};
+use romacs_display_protocol::types::Rect;
 
 use super::super::glyph_atlas::WgpuGlyphAtlas;
 use super::{FullFrameTexture, RenderTarget, SnapshotSize, UnpooledTexture, WgpuRenderer};
@@ -65,14 +65,13 @@ pub enum Painted {
 }
 
 /// Where a frame's root pass is painted and how its cursors show: the
-/// target view and its mapping (its surface is the picture's size), whether
-/// the cursors are on, and where a gliding cursor is this frame.
+/// target view and its mapping (its surface is the picture's size), and
+/// whether the cursors are on.
 #[derive(Clone, Copy)]
 pub struct PaintTarget<'a> {
     pub view: &'a wgpu::TextureView,
     pub mapping: romacs_display_protocol::PresentMapping,
     pub cursor_visible: bool,
-    pub animated_cursor: Option<AnimatedCursor>,
 }
 
 impl PaintTarget<'_> {
@@ -83,7 +82,6 @@ impl PaintTarget<'_> {
             atlas,
             self.mapping,
             self.cursor_visible,
-            self.animated_cursor,
             None,
             None,
         );
@@ -332,7 +330,7 @@ impl RootPicture {
         let picture = self.texture.view().clone();
         for scissor in scissors {
             with_glyphs(&mut shown.indexed.frame, Vec::new(), false, |sub| {
-                renderer.render_frame_glyphs_impl(&picture, sub, atlas, mapping, false, None, None, None, true, Some(scissor));
+                renderer.render_frame_glyphs_impl(&picture, sub, atlas, mapping, false, None, None, true, Some(scissor));
             });
         }
     }
@@ -362,7 +360,6 @@ impl RootPicture {
                         false,
                         None,
                         None,
-                        None,
                         true,
                         Some(scissor),
                     );
@@ -386,7 +383,7 @@ impl RootPicture {
         let cursors = std::mem::take(&mut shown.indexed.frame.window_cursors);
         let frame = &shown.indexed.frame;
         ((), self.reach, self.rows) = reach::seen(|| {
-            renderer.render_frame_glyphs(&picture, frame, atlas, mapping, false, None, None, None);
+            renderer.render_frame_glyphs(&picture, frame, atlas, mapping, false, None, None);
         });
         shown.indexed.frame.window_cursors = cursors;
         shown.pictured = true;
@@ -405,7 +402,6 @@ impl RootPicture {
             view: target,
             mapping,
             cursor_visible,
-            animated_cursor,
         } = target;
         let surface = mapping.surface();
         let device = (surface.device_width().get(), surface.device_height().get());
@@ -435,7 +431,7 @@ impl RootPicture {
         let anchor_glyphs: Vec<FrameGlyph> = held.iter().map(|&at| shown.indexed.frame.glyphs[at].clone()).collect();
         let mut extents = Vec::new();
         with_glyphs(&mut shown.indexed.frame, anchor_glyphs, true, |sub| {
-            extents = renderer.cursor_extents(sub, cursor_visible, animated_cursor.as_ref());
+            extents = renderer.cursor_extents(sub, cursor_visible);
         });
         let extents: Vec<Rect> = extents
             .into_iter()
@@ -456,7 +452,6 @@ impl RootPicture {
                             atlas,
                             mapping,
                             cursor_visible,
-                            animated_cursor,
                             None,
                             None,
                             true,

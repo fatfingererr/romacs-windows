@@ -92,6 +92,14 @@ fn save_excursion_save(cx) { cx.save_excursion_data() }}
 defsubr! { name = "romacs--restore-excursion", gnu = "editfns.c:792", effect = Global,
 fn save_excursion_restore(cx, data: Value) { cx.restore_excursion_data(data) }}
 
+// Internal: the save and restore halves of subr.el's save-match-data as
+// the compiler makes it (match_save.rs).
+defsubr! { name = "romacs--save-match-data", gnu = "subr.el:5830", effect = Global,
+fn match_data_save(cx, buffer: Value) { cx.match_data_save(buffer) }}
+
+defsubr! { name = "romacs--restore-match-data", gnu = "subr.el:5830", effect = Global,
+fn match_data_restore(cx, saved: Value, buffer: Value) { cx.match_data_restore(saved, buffer)?; Ok(Value::NIL) }}
+
 defsubr! { name = "setq", gnu = "eval.c:470", effect = Pure,
 fn special_setq(cx; rest _args) { called(cx, "setq") }}
 

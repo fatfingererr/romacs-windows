@@ -6,7 +6,8 @@
 
 ;;; Commentary:
 
-;; Evaluated once per VM by prims/insdel.rs, the first time a text change
+;; Evaluated once per VM with its prelude (prims/mod.rs `PRELUDES'), or by
+;; prims/insdel.rs, in a VM without one, the first time a text change
 ;; has Lisp to run.  The changes themselves are native (insdel.c); these
 ;; run the hooks GNU runs around one, called only when one can run, with
 ;; the change's region in BUFFER; and cmds.c's self-insertion, which calls

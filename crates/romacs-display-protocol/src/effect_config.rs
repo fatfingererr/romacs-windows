@@ -1,6 +1,6 @@
 //! The schema of the renderer's behavioural slots: what each property of
-//! cursor motion, cursor look, motion and window
-//! animation is, published to Lisp by `romacs-effect-schema`.
+//! cursor motion, cursor look and motion is, published to Lisp by
+//! `romacs-effect-schema`.
 
 /// What one effect property is, in enough detail to build a typed
 /// customization widget for it.
@@ -11,8 +11,6 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PropertyKind {
     Boolean,
-    /// A whole number. Fractions are refused by the registry, not rounded.
-    Integer,
     Number,
     /// A number the registry refuses outside `0.0..=1.0`.
     UnitInterval,
@@ -37,9 +35,6 @@ impl EffectProperty for bool {
 impl EffectProperty for f32 {
     const KIND: PropertyKind = PropertyKind::Number;
 }
-impl EffectProperty for u32 {
-    const KIND: PropertyKind = PropertyKind::Integer;
-}
 impl EffectProperty for std::time::Duration {
     const KIND: PropertyKind = PropertyKind::Seconds;
 }
@@ -56,10 +51,7 @@ macro_rules! symbol_property {
     };
 }
 
-symbol_property!(crate::TransitionEasing);
-symbol_property!(crate::CursorAnimStyle);
 symbol_property!(crate::CursorLookStyle);
-symbol_property!(crate::window_animation::MotionKind);
 
 /// One property, as a customization widget would need it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,13 +102,8 @@ mod tests;
 #[must_use]
 pub fn schema_for(effect: &str) -> Option<&'static [PropertySchema]> {
     match effect.replace('-', "_").as_str() {
-        "cursor_motion" => Some(crate::visual_config::CursorMotionConfig::PROPERTIES),
         "cursor_look" => Some(crate::visual_config::CursorLookConfig::PROPERTIES),
         "motion" => Some(crate::visual_config::MotionConfig::PROPERTIES),
-        "window_animations" => Some(crate::window_animation::WindowAnimationsConfig::PROPERTIES),
-        "window_open" | "window_close" | "window_resize" | "window_movement" => {
-            Some(crate::window_animation::WindowAnimation::PROPERTIES)
-        }
         _ => None,
     }
 }

@@ -23,6 +23,10 @@ pub(crate) struct Mutator {
     /// search.c's match data (`m_search_regs`): the last successful match.
     // GC_CLASS(Free)
     pub(crate) regexp: regexp::MatchState,
+    /// What the `save-match-data` forms running saved (`match_save.rs`):
+    /// numbers only, the match buffers kept in their forms' registers.
+    // GC_CLASS(Free)
+    pub(crate) match_saves: crate::match_save::Saves,
     /// The current buffer as `buffer_index` last resolved it: the slot's
     /// value then, a live buffer, and its object index. Kept by value, not
     /// by writer: `let` and its unwinding write the slot like any special
@@ -227,6 +231,7 @@ impl Mutator {
             entries: 0,
             current_stream: crate::command_loop::MAIN,
             regexp: Default::default(),
+            match_saves: Default::default(),
             resolved_buffer: Default::default(),
             change_prepared: Default::default(),
             compile_depth: Default::default(),

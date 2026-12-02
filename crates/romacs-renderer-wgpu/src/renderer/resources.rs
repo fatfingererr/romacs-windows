@@ -28,7 +28,6 @@ pub(crate) struct Pipelines {
     pub(super) surface_copy: DeferredResource<wgpu::RenderPipeline>,
     pub(super) native_copy: DeferredResource<wgpu::RenderPipeline>,
     pub(crate) composition: DeferredResource<wgpu::RenderPipeline>,
-    pub(super) picture_interpolate: DeferredResource<wgpu::RenderPipeline>,
     pub(crate) opaque_image: DeferredResource<wgpu::RenderPipeline>,
     pub(crate) stencil_background_rect: DeferredResource<wgpu::RenderPipeline>,
     pub(crate) stencil_background_rounded_rect: DeferredResource<wgpu::RenderPipeline>,
@@ -203,10 +202,6 @@ mod deferred_tests {
             ("surface_copy", &renderer.pipelines.surface_copy),
             ("native_copy", &renderer.pipelines.native_copy),
             ("composition", &renderer.pipelines.composition),
-            (
-                "picture_interpolate",
-                &renderer.pipelines.picture_interpolate,
-            ),
             ("opaque_image", &renderer.pipelines.opaque_image),
             (
                 "stencil_background_rect",

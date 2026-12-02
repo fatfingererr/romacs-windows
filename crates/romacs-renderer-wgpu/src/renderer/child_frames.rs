@@ -4,7 +4,7 @@ use super::super::glyph_atlas::WgpuGlyphAtlas;
 use super::super::vertex::{GlyphVertex, RectVertex, RoundedRectVertex};
 use super::WgpuRenderer;
 use romacs_display_protocol::frame_glyphs::FrameGlyphBuffer;
-use romacs_display_protocol::types::{AnimatedCursor, Color};
+use romacs_display_protocol::types::Color;
 use romacs_display_protocol::{PointerAppearanceSelection, RootSurfaceRect};
 
 /// A child picture whose opacity and required composition resources were checked.
@@ -200,8 +200,7 @@ impl WgpuRenderer {
     /// `alpha` scales the frame's whole picture — background, border, shadow
     /// and glyphs alike — toward transparent: the frame's own opacity.
     /// Non-opaque pictures are isolated before composition, so overlapping
-    /// background fills never multiply opacity twice. `glow` is the fraction
-    /// of its settled opacity a layer's glow shows, rising as it appears.
+    /// background fills never multiply opacity twice.
     #[allow(clippy::too_many_arguments)]
     pub fn render_child_frame(
         &mut self,
@@ -214,7 +213,6 @@ impl WgpuRenderer {
         surface_width: u32,
         surface_height: u32,
         cursor_visible: bool,
-        animated_cursor: Option<AnimatedCursor>,
         corner_radius: f32,
         shadow_enabled: bool,
         shadow_layers: u32,
@@ -222,7 +220,6 @@ impl WgpuRenderer {
         shadow_opacity: f32,
         pointer_selection: Option<PointerAppearanceSelection>,
         alpha: f32,
-        glow: f32,
     ) -> Result<(), super::BudgetExceeded> {
         let size = super::SnapshotSize::new(surface_width, surface_height)
             .expect("child target dimensions are nonzero");
@@ -248,14 +245,12 @@ impl WgpuRenderer {
             clip_in_root,
             glyph_atlas,
             cursor_visible,
-            animated_cursor,
             corner_radius,
             shadow_enabled,
             shadow_layers,
             shadow_offset,
             shadow_opacity,
             pointer_selection,
-            glow,
         );
         Ok(())
     }
@@ -272,14 +267,12 @@ impl WgpuRenderer {
         clip_in_root: RootSurfaceRect,
         glyph_atlas: &mut WgpuGlyphAtlas,
         cursor_visible: bool,
-        animated_cursor: Option<AnimatedCursor>,
         corner_radius: f32,
         shadow_enabled: bool,
         shadow_layers: u32,
         shadow_offset: f32,
         shadow_opacity: f32,
         pointer_selection: Option<PointerAppearanceSelection>,
-        glow: f32,
     ) {
         let PreparedChildFrame {
             child,
@@ -304,7 +297,6 @@ impl WgpuRenderer {
                 surface_width,
                 surface_height,
                 cursor_visible,
-                animated_cursor,
                 corner_radius,
                 shadow_enabled,
                 shadow_layers,
@@ -312,7 +304,6 @@ impl WgpuRenderer {
                 shadow_opacity,
                 pointer_selection,
                 1.0,
-                glow,
             );
             self.draw_child_crossfade_quad(
                 view,
@@ -338,7 +329,6 @@ impl WgpuRenderer {
             surface_width,
             surface_height,
             cursor_visible,
-            animated_cursor,
             corner_radius,
             shadow_enabled,
             shadow_layers,
@@ -346,7 +336,6 @@ impl WgpuRenderer {
             shadow_opacity,
             pointer_selection,
             alpha,
-            glow,
         );
     }
 
@@ -389,7 +378,6 @@ impl WgpuRenderer {
         surface_width: u32,
         surface_height: u32,
         cursor_visible: bool,
-        animated_cursor: Option<AnimatedCursor>,
         corner_radius: f32,
         shadow_enabled: bool,
         shadow_layers: u32,
@@ -397,7 +385,6 @@ impl WgpuRenderer {
         shadow_opacity: f32,
         pointer_selection: Option<PointerAppearanceSelection>,
         alpha: f32,
-        glow_level: f32,
     ) {
         let logical_w = surface_width as f32 / self.scale_factor;
         let logical_h = surface_height as f32 / self.scale_factor;
@@ -438,7 +425,7 @@ impl WgpuRenderer {
             }
             if let Some(glow) = child.layer.glow {
                 let [reach, opacity] = child.layer.glow_light;
-                let glow = Color::new(glow.r, glow.g, glow.b, opacity * alpha * glow_level.clamp(0.0, 1.0));
+                let glow = Color::new(glow.r, glow.g, glow.b, opacity * alpha);
                 self.add_rounded_rect_styled(&mut light, (offset_x, offset_y, frame_w, frame_h),
                                              corner_radius, &glow, 12, reach);
             }
@@ -731,7 +718,6 @@ impl WgpuRenderer {
             offset_x,
             offset_y,
             cursor_visible,
-            animated_cursor,
             corner_radius,
             pointer_selection,
             Some(scissor),

@@ -2167,6 +2167,7 @@ mod leaf {
     mod animate;
     mod load_progress;
     mod model;
+    mod document;
     mod effects;
     mod clipboard;
     mod keyboard;
@@ -2224,6 +2225,7 @@ mod leaf {
     mod undo;
     mod insdel;
     mod sqlite;
+    mod foreign;
     pub(crate) mod treesit;
     pub(crate) mod inotify;
     mod process;
@@ -2592,14 +2594,20 @@ pub(crate) fn generated(v: Value) -> Option<&'static PrimDesc> {
 /// The most arguments a leaf takes on the site path.
 pub(crate) const LEAF_ARGUMENTS: usize = 8;
 
+/// Leaves that write and still run with no activation, audited: they run no
+/// Lisp, read no frame and do not collect. `intern' may make a symbol.
+pub(crate) const SITE_WRITERS: &[&str] = &["intern", "intern-soft"];
+
 /// Whether a call site may run D with ARGC arguments and no activation:
 /// nothing can see the missing frame. Stack readers are `Step' primitives
 /// (`stack_readers_keep_their_frame'), and Lisp the leaf reaches records the
-/// frame first (`Vm::record_site_leaf'). A leaf that writes is kept out all
-/// the same: what it touches has not been audited for this.
+/// frame first (`Vm::record_site_leaf'). A leaf that writes is kept out
+/// unless it is one of `SITE_WRITERS', which were audited for this.
 pub(crate) fn site_leaf(d: &PrimDesc, argc: usize) -> Option<LeafBody> {
     let Body::Leaf(f) = d.body else { return None };
-    (matches!(d.effect, Effect::Pure | Effect::Reads)
+    let audited =
+        matches!(d.effect, Effect::Pure | Effect::Reads) || SITE_WRITERS.contains(&d.name);
+    (audited
         && argc >= d.min && d.max.is_none_or(|max| argc <= max) && argc <= LEAF_ARGUMENTS)
         .then_some(f)
 }
@@ -3275,8 +3283,9 @@ mod line_scan_tests {
 
 #[cfg(test)]
 mod site_leaf_tests {
-    /// `site_leaf' runs Pure and Reads leaves with no activation, so none of
-    /// them may read the stack: such a primitive is a `Step' one.
+    /// `site_leaf' runs Pure and Reads leaves and `SITE_WRITERS' with no
+    /// activation, so none of them may read the stack: such a primitive is a
+    /// `Step' one.
     #[test]
     fn stack_readers_keep_their_frame() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/prims");
@@ -3285,7 +3294,8 @@ mod site_leaf_tests {
             let Ok(text) = std::fs::read_to_string(&path) else { continue };
             for form in text.split("defsubr! {").skip(1) {
                 let header = form.split('{').next().unwrap();
-                let quiet = header.contains("effect = Pure") || header.contains("effect = Reads");
+                let quiet = header.contains("effect = Pure") || header.contains("effect = Reads")
+                    || super::SITE_WRITERS.iter().any(|name| header.contains(&format!("name = \"{name}\"")));
                 let reads_stack = form.split("defsubr!").next().unwrap().split("\n}}").next().unwrap()
                     .contains("cx.backtrace") || form.split("\n}}").next().unwrap().contains("cx.inspect_frames");
                 assert!(!(quiet && reads_stack && !header.contains("-> Step")),

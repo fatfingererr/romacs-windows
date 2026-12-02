@@ -18,7 +18,10 @@
     (should (and (stringp doc) (not (string-empty-p default)))))
   ;; Thinking says itself by its emoji; a role left out of the table
   ;; draws its default.
-  (should (equal (romacs-agent-glyph 'thinking) "🤔"))
+  (should (equal (romacs-agent-glyph 'thinking) "💭"))
+  (should (eq (romacs-agent-glyph-face 'shell) 'romacs-agent-glyph-exec))
+  (should (eq (get-text-property 0 'face (romacs-agent-glyph-styled 'shell)) 'romacs-agent-glyph-exec))
+  (should-not (get-text-property 0 'face (romacs-agent-glyph-styled 'subagent)))
   (let ((romacs-agent-glyph-alist nil))
     (should (equal (romacs-agent-glyph 'tool) "·")))
   (should-error (romacs-agent-glyph 'no-such-role)))

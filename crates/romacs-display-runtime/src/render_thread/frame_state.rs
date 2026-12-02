@@ -296,6 +296,7 @@ fn build_face_conflict_details(
 impl RenderApp {
     pub(super) fn prepare_frame_state_for_render(&mut self) {
         self.render_dirty_models();
+        self.render_dirty_documents(romacs_display_protocol::frame_time::observe_platform_now().into_instant());
         romacs_display_protocol::meter::spent(super::frame_cost::SCENES, || {
             self.prepare_page_scenes();
             self.process_shader_surfaces();
@@ -304,9 +305,6 @@ impl RenderApp {
         self.synchronize_image_residency();
         self.process_pending_images();
         self.refresh_faces_from_frames();
-        self.apply_primary_fallback_visual_cursor_animations();
-        self.frame_windows
-            .apply_top_level_visual_cursor_animations();
     }
 
     /// Advance the displayed frame rate against the frame's own clock.
@@ -440,16 +438,6 @@ impl RenderApp {
         }
         self.faces = faces;
         self.faces_signature = signature;
-    }
-
-    fn apply_primary_fallback_visual_cursor_animations(&mut self) {
-        if let Some(primary_frame) = self
-            .frame_windows
-            .primary_window_mut()
-            .map(|ws| &mut ws.render)
-        {
-            primary_frame.apply_visual_cursor_animations();
-        }
     }
 }
 

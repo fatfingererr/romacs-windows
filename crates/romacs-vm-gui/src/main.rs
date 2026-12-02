@@ -39,6 +39,7 @@ mod defun_census;
 mod timers;
 mod world;
 mod isolate_worker;
+mod documents;
 mod exit;
 mod quit;
 mod client;
@@ -714,6 +715,8 @@ fn main() {
         // So nothing touches it concurrently.
         unsafe { std::env::set_var("RADV_PERFTEST", perftest) };
     }
+    // Documents' questions (`romacs-document-query') go to the engine.
+    romacs_vm::set_document_host(Box::new(documents::Host));
     // Its workers, and itself as one, are this build (`ROMACS_BUILD_ID`,
     // build.rs): a worker whose hello names another is refused.
     romacs_vm::isolate_set_build_id(env!("ROMACS_BUILD_ID"));
@@ -969,10 +972,11 @@ fn run() -> Result<Option<exit::Exit>, String> {
         let sender = std::sync::Arc::new(sender);
         let mut first_presentation = 1;
         // The launch screen, from the window's first moment until the
-        // session's first frame (loading.rs); a server shows it in the
-        // window a client asked for at its start.
+        // session's first frame (loading.rs), in the font the session's
+        // default face will have; a server shows it in the window a client
+        // asked for at its start.
         let loading = if live && (!serving || serve_frame) {
-            let started = loading::start(sender.clone(), width, height, loading::profile_path());
+            let started = loading::start(sender.clone(), width, height, world::LaunchFont::session().screen(), loading::profile_path());
             romacs_vm::host::event_line("romacs-world", &serde_json::json!({"event": "loading-frame", "painted": started.is_ok(),
                                                                "error": started.as_ref().err()}));
             // A first frame that failed may still have been submitted.
@@ -1859,20 +1863,14 @@ fn evaluate(
                     live_presentation.changed();
                     continue;
                 }
-                // A native model's event runs its special-event binding
-                // (lisp/graphics/romacs-model.el), then the frame repaints.
-                // Its callbacks may read input: they get the keys queued
-                // ahead, as a command does.
-                if live && let InputEvent::Model { id, event } = &event {
+                // A native model's or document view's event runs its
+                // special-event binding, then the frame repaints. Its
+                // callbacks may read input: they get the keys queued ahead.
+                if live && matches!(event, InputEvent::Model { .. } | InputEvent::Document { .. }) {
                     let lent = Lent { live: &mut live_presentation, width: &mut width, height: &mut height };
-                    vm.enter_busy();
-                    let (result, closed) = lent.run(&host, |_| vm.run_model_event(*id, event));
-                    vm.leave_busy();
-                    if let Err(error) = result { echo::show(&mut vm, &error)?; }
-                    if closed && close_window(&mut vm, &host, Lent { live: &mut live_presentation, width: &mut width, height: &mut height })? {
+                    if run_surface_event(&mut vm, &host, lent, &event)? {
                         return shutdown_editor(&mut vm, sender, exit::Exit::new("window-close", "", 0));
                     }
-                    live_presentation.changed();
                     continue;
                 }
                 if live && let InputEvent::WindowFocus { focused, .. } = event {
@@ -2036,7 +2034,9 @@ fn evaluate(
                 cycle_ended(result?, &mut live_presentation, &mut vm, &host, &mut paint_timings);
             }
             settle_typing(vm.take_typing_outcomes(), &mut host.borrow_mut().trace);
-            if vm.deferred_parse_done() { live_presentation.changed(); }
+            // A frame left work for the next: built at once when nothing in
+            // flight will wake the loop (a kept frame that matched the last).
+            if vm.deferred_parse_done() && live_presentation.owe() { continue; }
             if queue(&host).is_empty() && sender.input().is_empty() {
                 // read_char: with no key to read, idle and run ripe timers;
                 // after any ran, check again before blocking, redisplaying
@@ -2064,7 +2064,10 @@ fn evaluate(
                 // After any ran, check again before blocking.
                 if idle.ran || idle.message {
                     if idle.message { echo::sync_current_message(&mut vm)?; }
-                    trigger.after_lisp(&mut vm, idle.message, &mut live_presentation, &previous, sender, &host)?;
+                    // What the message changed on screen (its toast, the
+                    // echo area's text) the trigger's check sees; a message
+                    // sent again shows as it was and asks for no cycle.
+                    trigger.after_lisp(&mut vm, false, &mut live_presentation, &previous, sender, &host)?;
                     continue;
                 }
                 // An event the idle pass took from the channel to see it
@@ -2127,6 +2130,29 @@ fn next_presentation(host: &std::rc::Rc<std::cell::RefCell<prompt::Shared>>) -> 
     let mut shared = host.borrow_mut();
     shared.presentation = shared.presentation.checked_add(1).ok_or("presentation exhausted")?;
     Ok(shared.presentation)
+}
+
+/// Run a model or document special event, returning whether to shut down.
+fn run_surface_event(
+    vm: &mut Vm,
+    host: &std::rc::Rc<std::cell::RefCell<prompt::Shared>>,
+    lent: Lent<'_>,
+    event: &InputEvent,
+) -> Result<bool, String> {
+    let Lent { live, width, height } = lent;
+    vm.enter_busy();
+    let (result, closed) = Lent { live, width, height }.run(host, |_| match event {
+        InputEvent::Model { id, event } => vm.run_model_event(*id, event),
+        InputEvent::Document { id, event } => vm.run_document_event(*id, event),
+        _ => Ok(()),
+    });
+    vm.leave_busy();
+    if let Err(error) = result { echo::show(vm, &error)?; }
+    if closed && close_window(vm, host, Lent { live, width, height })? {
+        return Ok(true);
+    }
+    live.changed();
+    Ok(false)
 }
 
 /// A native close: GUI quit, lent like any Lisp the loop runs, whose

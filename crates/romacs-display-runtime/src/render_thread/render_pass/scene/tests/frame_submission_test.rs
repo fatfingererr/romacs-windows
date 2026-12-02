@@ -74,7 +74,7 @@ fn frame_passes_share_one_submission_without_overwriting_earlier_uploads() {
     let mut renderer =
         romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("GPU required for frame submission regression");
     let mut render =
-        GuiFrameRenderState::new(42, renderer.device(), 1.0, false, observe_platform_now());
+        GuiFrameRenderState::new(42, renderer.device(), 1.0, false);
     let (first_alone, second_alone, standalone_submits) =
         two_passes(&mut renderer, &mut render, false);
     assert_eq!(standalone_submits, 2);
@@ -105,7 +105,7 @@ fn empty_frame_makes_no_submission_and_flush_keeps_it_open() {
     let mut renderer =
         romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("GPU required for frame submission regression");
     let mut render =
-        GuiFrameRenderState::new(42, renderer.device(), 1.0, false, observe_platform_now());
+        GuiFrameRenderState::new(42, renderer.device(), 1.0, false);
     let before = renderer.queue_submit_count();
     renderer.begin_frame_submission();
     renderer.finish_frame_submission();

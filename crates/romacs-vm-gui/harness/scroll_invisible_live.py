@@ -104,7 +104,7 @@ NOTMUCH = r'''
 def init_source():
     return f''';; -*- lexical-binding: t -*-
 (setq inhibit-startup-screen t initial-scratch-message nil)
-{NOTMUCH}
+{parity_live.ROMACS_DEFAULTS_OFF}{NOTMUCH}
 {SCENES}
 (load {lisp_string(str(parity_live.PROBE))} nil t)
 (with-temp-file (expand-file-name "alive" parity-probe-dir) (insert (number-to-string (float-time))))

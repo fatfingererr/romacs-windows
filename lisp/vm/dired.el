@@ -6,7 +6,8 @@
 
 ;;; Commentary:
 
-;; Evaluated once per VM by prims/filename.rs, the first time
+;; Evaluated once per VM with its prelude (prims/mod.rs `PRELUDES'), or by
+;; prims/filename.rs, in a VM without one, the first time
 ;; `file-name-completion' runs.  The Rust half scans the directory; this
 ;; is file_name_completion's loop over the entries that begin with FILE,
 ;; which binds `default-directory' to the directory around the PREDICATE

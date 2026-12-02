@@ -4,11 +4,11 @@
 Each row runs one workload in pinned GNU Emacs ($ROMACS_GNU_ORACLE, or --gnu)
 and in one Romacs build, each engine in private HOME/XDG/TMPDIR trees, on the
 same pinned inputs.  Its main figure is user-space instructions (`perf stat -e
-instructions:u', every thread of the process), with wall time beside it, the
-median of --runs runs, and for each the Romacs/GNU ratio and the change of
-Romacs's figure since the previous saved run.  Results go to OUT/<commit>/<UTC
-time>/ as results.json and table.md; the table is printed.  The whole suite
-runs serially once the build is staged.
+instructions:u', every thread of the process; in GUI rows every thread but
+llvmpipe's), with wall time beside it, the median of --runs runs, and for each
+the Romacs/GNU ratio and the change of Romacs's figure since the previous saved
+run.  Results go to OUT/<commit>/<UTC time>/ as results.json and table.md; the
+table is printed.  The whole suite runs serially once the build is staged.
 
 Rows are picked by area or name: `--only syntax,typing' or `--only "key
 self-insert text"'; a name may be a glob (`--only "*c-ts-mode"').  `--list'
@@ -61,6 +61,14 @@ How rows count:
               into its interpreter, per whole iteration less a run that only
               loads the file.  elisp-benchmarks
               members: GNU .elc and natively compiled, Romacs from its store.
+  launch      a GUI launch on headless labwc per engine, from spawn to the
+              first idle moment after startup, where it exits: instructions
+              of every thread but llvmpipe's, as per key.  GNU runs under
+              `perf stat' alone and is counted exactly.  An engine that
+              renders through GL (GL_ENGINES) runs under it within `perf
+              record -c', and llvmpipe's samples come off the whole count;
+              samples can only fall short, and the recorder adds wall time,
+              so its figures err high, never low.
   per key     a GUI session on headless labwc per engine: instructions over
               the keys less the idle rate, every thread but llvmpipe's (Mesa's
               software GL stands in for the GPU there); wall from
@@ -247,6 +255,21 @@ ELB_COLUMNS = (('gnu', 'gnu', 'elc'), ('gnu_native', 'gnu', 'eln'), ('romacs', '
 ELB_ERROR = re.compile(r'(?:^|: )(Error(?: loading| running)?: .*)', re.M)
 SESSION_LISP = HERE / 'perfbench-session.el'
 SESSION_METRICS = ('wall', 'block', 'instructions', 'first', 'key', 'keys', 'cores')
+# A launch samples instructions:u once in this many to tell llvmpipe's share:
+# a thread's samples fall short of its count by under a period on each CPU it
+# ran on, so the launch figure errs high, never low; and no thread nears the
+# kernel's throttle (perf_event_max_sample_rate, a CPU's samples a second,
+# 25,000 on the development machine).  Summing every thread's samples instead
+# would fall short by more the more threads a launch makes: GNU's makes some
+# 900 in glycin's image loaders, and its sum came out 5-8% short.
+LAUNCH_PERIOD = 1_000_000
+# The engines that render through GL, which the headless compositor gives
+# Mesa's llvmpipe: their launches are recorded so llvmpipe's threads come off
+# the count.  Any other launches under `perf stat' alone, counted exactly: it
+# has no llvmpipe thread, and the recorder would add wall time, the more the
+# more threads a launch makes.  So each launch figure is exact or errs against
+# a GL engine, never for it.
+GL_ENGINES = frozenset({'romacs', 'neomacs'})
 # The comparison session's per-key rows: (row, areas).  Text rows type into a
 # 200-line text; code rows visit their file afresh each round, C in c-ts-mode,
 # and type at its middle, scroll from its top, or jump far: F6 and F7 are
@@ -401,6 +424,19 @@ def count(fields):
     if value.isdigit():
         return int(value)
     return 0 if value == '<not counted>' and running == '0' else None
+
+
+def less_llvmpipe(total, script, stats):
+    """TOTAL, a run's instructions:u, less llvmpipe's threads' share: the
+    periods of their samples in SCRIPT, the `perf script -F comm,period' of
+    a `perf record -c' around the run.  None without TOTAL, without a sample,
+    or when STATS, the recording's `perf report --stats', shows a sample
+    throttled or lost."""
+    if total is None or re.search(r'^\s*(THROTTLE|LOST\w*) events:\s*[1-9]', stats, re.M):
+        return None
+    samples = [line.rsplit(None, 1) for line in script.splitlines() if line.strip()]
+    llvmpipe = sum(int(period) for comm, period in samples if comm.lstrip().startswith('llvmpipe-'))
+    return total - llvmpipe if samples else None
 
 
 def first_paint(log):
@@ -1293,7 +1329,10 @@ def launch_rows(ctx, wanted):
                         + ctx.romacs_note(launches['romacs'])))
     if 'launch to idle' in wanted:
         rows.append(with_neomacs(row('launch to idle', 'gui', 'run', figures['gnu'], figures['romacs'], ctx.runs,
-                                     'spawn to the first idle after emacs-startup-hook; instructions to exit there; '
+                                     'spawn to the first idle after emacs-startup-hook; instructions to exit there, '
+                                     "every thread but llvmpipe's: GNU's exact under perf stat alone, a GL "
+                                     "engine's that less llvmpipe's samples under perf record, erring high as its "
+                                     'wall does; '
                                      + ctx.romacs_note(launches['romacs'])), figures))
     return rows
 
@@ -1450,6 +1489,31 @@ def session_rows(ctx, wanted, inputs):
     return rows
 
 
+def recorded(argv, stat, data=None):
+    """ARGV under `perf stat', which counts its instructions:u whole into
+    STAT but cannot tell apart the threads it makes; with DATA, within `perf
+    record', which samples them once a LAUNCH_PERIOD by thread into DATA,
+    copying no binary into a build-id cache."""
+    counted = ['perf', 'stat', '-x,', '-e', 'instructions:u', '-o', str(stat), '--', *argv]
+    if data is None:
+        return counted
+    return ['perf', 'record', '-q', '-N', '-B', '-e', 'instructions:u', '-c', str(LAUNCH_PERIOD), '-o', str(data),
+            '--', *counted]
+
+
+def recorded_instructions(stat, data=None):
+    """A `recorded' run's instructions:u: with DATA, every thread but
+    llvmpipe's; without, every thread."""
+    if data is None:
+        return stat_instructions(stat.read_text())
+
+    def perf(*args):
+        return subprocess.run(['perf', *args, '-i', str(data)], check=True, capture_output=True, text=True,
+                              errors='replace', timeout=120).stdout
+    return less_llvmpipe(stat_instructions(stat.read_text()), perf('script', '-F', 'comm,period'),
+                         perf('report', '--stats'))
+
+
 def launch_samples(ctx, engine):
     """ENGINE's warm launches, --runs of them after one that warms the page cache."""
     root, home, env = parity_live.private_tree(engine, ctx.work, ctx.tools)
@@ -1471,9 +1535,9 @@ def launch_samples(ctx, engine):
         if idle_file.exists():
             idle_file.unlink()
         stat = root / f'launch-{n}.stat'
+        data = root / f'launch-{n}.data' if engine in GL_ENGINES else None
         marks = ctx.store_marks()
-        launcher = parity_live.Engine(engine, ['perf', 'stat', '-x,', '-e', 'instructions:u', '-o', str(stat),
-                                               '--', *argv], root, None, dict(env), 120)
+        launcher = parity_live.Engine(engine, recorded(argv, stat, data), root, None, dict(env), 120)
         try:
             launcher.start(ctx.tools)
             # Engine.start times from the editor's spawn, after its compositor.
@@ -1485,7 +1549,7 @@ def launch_samples(ctx, engine):
         paint = first_paint((root / 'engine.log').read_text(errors='replace'))
         samples.append({'idle': float(idle_file.read_text()) - spawned,
                         'paint': paint,
-                        'instructions': stat_instructions(stat.read_text()),
+                        'instructions': recorded_instructions(stat, data),
                         'loaded': parity_live.read_sexp(Path(f'{idle_file}-loaded').read_text()),
                         **ctx.store_since(marks)})
     return samples[1:]
