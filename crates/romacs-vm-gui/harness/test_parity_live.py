@@ -1,5 +1,7 @@
 """Focused harness tests; no Cargo build or ambient compositor required."""
 import os
+import signal
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -61,6 +63,44 @@ class PrivateTreeTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, f'socket path {size} > '):
                 engine.spawn('/nonexistent')
             self.assertEqual(engine.processes, [])
+
+
+class StopTests(unittest.TestCase):
+    def test_a_wrapper_s_child_that_outlives_its_term_is_killed_with_its_group(self):
+        # As `perf stat -- editor': the leader exits on SIGTERM and passes it
+        # on to nothing; its child here ignores it, as a hung editor would.
+        wrapper = subprocess.Popen(['sh', '-c', '(trap "" TERM; exec sleep 60) & exec sleep 61'],
+                                   start_new_session=True)
+        try:
+            parity_live.wait(lambda: len(children(wrapper.pid)) == 2, 5, 'group started', wrapper)
+            parity_live.stop_group(wrapper, grace=.3)
+            self.assertIsNotNone(wrapper.returncode)
+            # The killed orphan may stay a zombie until its new parent reaps it.
+            parity_live.wait(lambda: not children(wrapper.pid), 5, 'group killed')
+        finally:
+            if parity_live.group_alive(wrapper.pid):
+                os.killpg(wrapper.pid, signal.SIGKILL)
+
+    def test_only_the_editor_is_stopped_by_group(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = parity_live.Engine('romacs', [], Path(root), None, {}, 1)
+            alone = subprocess.Popen(['sleep', '60'])
+            engine.processes = [alone]
+            engine.stop()
+            self.assertIsNotNone(alone.returncode)
+
+
+def children(pgid):
+    """The live processes of the group PGID, from /proc."""
+    found = []
+    for entry in Path('/proc').iterdir():
+        try:
+            fields = (entry / 'stat').read_text().rsplit(')', 1)[1].split()
+        except (OSError, IndexError):
+            continue
+        if fields[0] != 'Z' and int(fields[2]) == pgid:
+            found.append(int(entry.name))
+    return found
 
 
 class StartupFailedTests(unittest.TestCase):
