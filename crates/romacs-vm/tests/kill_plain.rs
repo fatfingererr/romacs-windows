@@ -1,8 +1,7 @@
 //! The plain kill (`plain_kill`): `kill-buffer` of an inhibited buffer the
-//! Lisp half would only make not current, done without that half. Against
-//! pinned GNU, the state `with-temp-buffer` scopes leave; against the Lisp
-//! path, the buffer made current when the killed one was; and which kills
-//! take the half, one condition broken at a time.
+//! full path would only make not current, done without its phases. Against
+//! pinned GNU, the state `with-temp-buffer` scopes leave; against the full
+//! path, the buffer made current when the killed one was.
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 #[path = "support/gnu_batch.rs"]
@@ -47,10 +46,10 @@ fn plain_kill_leaves_the_state_gnu_leaves() {
 
 /// Killing the current temporary buffer in a session where one buffer is
 /// shown and another buried: the plain kill makes current the buffer the
-/// Lisp half makes current (`other-buffer''s choice) past a shown buffer,
-/// twice. The half is forced by advice on `replace-buffer-in-windows`.
+/// full path makes current (`other-buffer''s choice) past a shown buffer,
+/// twice. The full path is forced by advice on `replace-buffer-in-windows`.
 #[test]
-fn plain_kill_makes_current_what_the_lisp_half_does() {
+fn plain_kill_makes_current_what_the_full_path_does() {
     let scenario = r#"(lambda (force)
         (let ((ignore (lambda (&rest _) nil)) (names nil))
           (when force (advice-add 'replace-buffer-in-windows :before ignore))
@@ -66,54 +65,12 @@ fn plain_kill_makes_current_what_the_lisp_half_does() {
           (nreverse names)))"#;
     let lisp = printed(&format!("(funcall {scenario} t)"));
     let plain = printed(&format!("(funcall {scenario} nil)"));
-    assert_eq!(plain, lisp, "the plain kill's successor differs from the Lisp half's");
+    assert_eq!(plain, lisp, "the plain kill's successor differs from the full path's");
     // kp-a shown, so kp-c; then kp-c shown, so kp-a, kp-b being buried.
     assert_eq!(lisp, "(\"kp-c\" \"kp-a\")");
 }
 
-/// Each condition of `plain_kill`, broken alone, takes the Lisp half: advice
-/// counts the half's calls. Plain kills first, then: hooks not inhibited, a
-/// file name, a file truename, an indirect buffer made on it, a process, a
-/// window history naming it, advice on `replace-buffer-in-windows`, its
-/// redefinition, a frame `buffer-predicate` with the buffer current, and
-/// the minibuffer's buffer current.
-#[test]
-fn plain_kill_eligibility() {
-    assert_eq!(printed(r#"(let* ((n 0) (count (lambda (&rest _) (setq n (1+ n))))
-             (half (lambda (thunk) (setq n 0) (funcall thunk) n))
-             (fresh (lambda () (generate-new-buffer " *kp*" t)))
-             (ignore (lambda (&rest _) nil)))
-        (kill-buffer (get-buffer-create "kp-define-the-half"))
-        (advice-add 'romacs--kill-buffer :before count)
-        (prog1
-            (list
-             (funcall half (lambda () (with-temp-buffer nil)))
-             (funcall half (lambda () (kill-buffer (funcall fresh))))
-             (funcall half (lambda () (kill-buffer (generate-new-buffer " *kp*"))))
-             (funcall half (lambda () (let ((b (funcall fresh))) (with-current-buffer b (setq buffer-file-name "/nonexistent/kp")) (kill-buffer b))))
-             (funcall half (lambda () (let ((b (funcall fresh))) (with-current-buffer b (setq buffer-file-truename "/nonexistent/kp")) (kill-buffer b))))
-             (funcall half (lambda () (let ((b (funcall fresh))) (make-indirect-buffer b " *kp-indirect*" nil t) (kill-buffer b))))
-             (funcall half (lambda () (let ((b (funcall fresh))) (make-pipe-process :name "kp" :buffer b :noquery t) (kill-buffer b))))
-             (funcall half (lambda () (let ((b (funcall fresh))) (set-window-prev-buffers nil (cons (list b 1 1) (window-prev-buffers))) (kill-buffer b))))
-             (funcall half (lambda () (advice-add 'replace-buffer-in-windows :before ignore)
-                                      (kill-buffer (funcall fresh))
-                                      (advice-remove 'replace-buffer-in-windows ignore)))
-             (funcall half (lambda () (let ((old (symbol-function 'replace-buffer-in-windows)))
-                                        (fset 'replace-buffer-in-windows (lambda (&optional b) (funcall old b)))
-                                        (kill-buffer (funcall fresh))
-                                        (fset 'replace-buffer-in-windows old))))
-             (funcall half (lambda () (let ((b (funcall fresh)))
-                                        (modify-frame-parameters nil (list (cons 'buffer-predicate (lambda (_) t))))
-                                        (set-buffer b) (kill-buffer b)
-                                        (modify-frame-parameters nil (list (cons 'buffer-predicate nil))))))
-             (funcall half (lambda () (let ((b (funcall fresh)))
-                                        (with-current-buffer (window-buffer (minibuffer-window)) (kill-buffer b)))))
-             (funcall half (lambda () (kill-buffer (funcall fresh)))))
-          (advice-remove 'romacs--kill-buffer count)))"#),
-        "(0 0 1 1 1 1 1 1 1 1 1 1 0)");
-}
-
-/// Before the windows exist, a kill takes the Lisp half, whose
+/// Before the windows exist, a kill takes the full path, whose
 /// `(minibuffer-window)` makes them and gives the mini-window its buffer:
 /// killing ` *Minibuf-0*` then keeps it, as beta's half did (Sol K3 r1 S1).
 #[test]

@@ -156,6 +156,33 @@ impl Leaf<'_> {
         if self.windows().stored_frame_parameter(frame, key)? != Value::NIL { return Ok(None); }
         self.other_buffer_unpredicated(buffer, false)
     }
+    /// Whether a kill of BUFFER asks `kill-buffer--possibly-save' (buffer.c
+    /// Fkill_buffer): an interactive session, no keyboard macro running,
+    /// BUFFER visiting a file and modified since its last save.
+    pub(crate) fn kill_asks_to_save(&mut self, buffer: Value) -> std::result::Result<bool, Fault> {
+        if !self.vm.buffer_names_a_file(buffer) || !self.vm.buffer_state(buffer).is_ok_and(|s| s.modified()) {
+            return Ok(false);
+        }
+        let quiet = |cx: &mut Self, name: &str| -> std::result::Result<bool, Fault> {
+            let symbol = cx.intern(name);
+            Ok(cx.variable_value(symbol)?.unwrap_or(Value::NIL) == Value::NIL)
+        };
+        Ok(quiet(self, "executing-kbd-macro")? && quiet(self, "noninteractive")?)
+    }
+    /// The minibuffer window's buffer, the windows made first if need be,
+    /// as `(window-buffer (minibuffer-window))'.
+    pub(crate) fn minibuffer_buffer(&mut self) -> std::result::Result<Option<Value>, Fault> {
+        self.vm.ensure_windows().map_err(Fault::Error)?;
+        Ok(self.vm.minibuffer_window_buffer())
+    }
+    /// BUFFER's file truename when a kill unlocks it (unlock_buffer): it is
+    /// modified and has one.
+    pub(crate) fn kill_unlocks(&mut self, buffer: Value) -> std::result::Result<Option<Value>, Fault> {
+        if !self.vm.buffer_state(buffer).is_ok_and(|s| s.modified()) { return Ok(None); }
+        let symbol = self.intern("buffer-file-truename");
+        let truename = self.buffer_local_read(symbol, buffer)?;
+        Ok(self.is_readable_string(truename).then_some(truename))
+    }
     /// BUFFER, live, is current: `set-buffer' with no name to look up.
     pub fn make_current(&mut self, buffer: Value) {
         self.vm.set_buffer_cell(buffer);
