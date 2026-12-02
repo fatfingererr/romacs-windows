@@ -38,14 +38,13 @@ idle for its workers to adopt (`crates/romacs-vm/src/world/save.rs`).
   step while the size estimate calls them small, so a step can pass 2 ms
   under load 80. The cause is not found. A suspect: a weak pointer met
   before its target's strong owner copies the target whole, in one step.
-- That is also why the case tables' roots are copied after the objects
-  that own them: met first, their trees were copied in one step.
+- So the case tables' roots are copied after the objects that own them.
 - The copy keeps a table's free entries as dead permanent ones, so tables
   stay dense: 340k to 520k entries, 6.5 to 9.4 MB of an image.
-- A pass begins only after half a second with no timer due. A blinking
-  cursor's timer (on in a -Q session) leaves no such moment until it stops.
-- The save arena has its own lock: under the shared one, a step once spun
-  526 ms on a preempted holder.
+- A pass begins only after half a second with no timer due: a blinking
+  cursor (on in a -Q session) leaves no such moment until it stops.
+- The save arena has its own lock: a step once spun 526 ms on a preempted
+  holder of the shared one.
 
 ## Decisions
 - An image is due when a feature was loaded since the last one, not when
@@ -53,4 +52,9 @@ idle for its workers to adopt (`crates/romacs-vm/src/world/save.rs`).
   set up by timers, agents or a script runs no command, so its only image
   was taken before the setup.
 - A tree-sitter query is copied as its source: a worker compiles it again
-  at first use.
+  at first use. A parser becomes a deleted one; a node stays an invalid
+  object (its tree is the runtime's).
+- A map's copy resumes by skipping what it copied: taking its entries'
+  addresses in one step doubled a pass's longest step (measured).
+- A copy reads cells and locks in place (`try_borrow`, `try_lock`): it
+  dirtied no measurable page of the world's image over a pass.
