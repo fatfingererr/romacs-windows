@@ -4,16 +4,22 @@
 (require 'cl-lib)
 (require 'ert)
 (require 'romacs-agent-log-faces)
+(require 'romacs-agent-log-tables)
 (require 'romacs-treesit-code)
 
 (defun romacs-agent-markdown-stream-tests--whole (text)
-  "Return TEXT faced from scratch, with its own hidden code buffers."
+  "Return TEXT faced from scratch, with its own hidden code buffers.
+A table text follows is drawn as a grid, as a streaming reply draws it,
+unless TEXT defines a link reference: such a reply is read as Markdown
+only until it ends.  Its text is sealed, as the transcript holds it."
   (with-current-buffer (generate-new-buffer " *markdown scratch*")
     (unwind-protect
-        (progn
-          (insert text)
+        (let ((inhibit-read-only t))
+          (insert (romacs-agent-log--sealed text))
           (romacs-markdown-fontify-region (point-min) (point-max))
           (romacs-markdown-hide-markup (point-min) (point-max))
+          (unless (romacs-agent-log-faces--defines-p (point-min) (point-max))
+            (romacs-agent-log-tables-draw (point-min) (point-max) t))
           (buffer-string))
       (kill-buffer (current-buffer)))))
 
@@ -50,7 +56,7 @@ A singleton face list compares equal to its sole face."
           (let ((prefix ""))
             (dolist (chunk chunks)
               (goto-char (point-max))
-              (insert chunk)
+              (let ((inhibit-read-only t)) (insert (romacs-agent-log--sealed chunk)))
               (setq prefix (concat prefix chunk))
               (romacs-agent-log-faces--reface (point-min) (point-max))
               (let ((difference
@@ -148,6 +154,13 @@ A singleton face list compares equal to its sole face."
      (heading-becomes-paragraph "#" "word\n" "continues\n\n```\nx\n")
      (joins-list "Paragraph\n" "1" ". first\n" "   continuation\n\n"
       "```\nx\n" "```\n" "2. next\n"))))
+
+(ert-deftest romacs-agent-markdown-stream-tables-in-a-whole-reply-match-scratch ()
+  "A reply with a link definition reads its tables as Markdown, not grids."
+  (romacs-agent-markdown-stream-tests--check-cases
+   '((rule-after-table "[r]: /u\n\n| h |\n|---|\n| c |\n" "---\n" "\npara\n")
+     (row-after-partial-line "[r]: /u\n\n| a | b |\n|---|---|\n| c | d |\n" "#"
+      "hashtag | second |\n" "\nText\n"))))
 
 (ert-deftest romacs-agent-markdown-stream-byte-sizes-match-scratch ()
   "The current renderer matches scratch for both bytewise and larger chunks."

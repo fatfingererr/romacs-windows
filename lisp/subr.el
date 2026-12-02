@@ -5848,7 +5848,15 @@ rather than your caller's match data."
 ;; one marked here (crates/romacs-vm/src/match_save.rs).
 (put 'save-match-data 'romacs-native-form (cdr (symbol-function 'save-match-data)))
 
-(defun match-string (num &optional string)
+(defalias 'match-string
+  (let ((native (symbol-function 'match-string)))
+    (if (subrp native)
+        native
+      (lambda (num &optional string)
+        (if (match-beginning num)
+            (if string
+                (substring string (match-beginning num) (match-end num))
+              (buffer-substring (match-beginning num) (match-end num)))))))
   "Return the string of text matched by the previous search or regexp operation.
 NUM specifies the number of the parenthesized sub-expression in the last
 regexp whose match to return.  Zero means return the text matched by the
@@ -5866,12 +5874,8 @@ function should be called \"close\" to the function that did the
 regexp search.  In particular, saying (for instance)
 `M-: (looking-at \"[0-9]\") RET' followed by `M-: (match-string 0) RET'
 interactively is seldom meaningful, since the Emacs command loop
-may modify the match data."
-  (declare (side-effect-free t))
-  (if (match-beginning num)
-      (if string
-	  (substring string (match-beginning num) (match-end num))
-	(buffer-substring (match-beginning num) (match-end num)))))
+may modify the match data.")
+(put 'match-string 'side-effect-free t)
 
 (defun match-string-no-properties (num &optional string)
   "Return string of text matched by last search, without text properties.

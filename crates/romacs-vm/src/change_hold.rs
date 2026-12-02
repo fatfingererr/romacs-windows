@@ -1,0 +1,117 @@
+//! What an edit holds across the change hooks it calls, kept as entries of
+//! the binding stack so that every exit from their activation releases them:
+//! a position, as GNU's preserve and start/end markers (insdel.c
+//! PRESERVE_VALUE, PRESERVE_START_END), and a hook variable to reset should
+//! a hook escape (reset_var_on_error). Each is a binding of HOLD, an
+//! internal variable no Lisp reads: its saved value is the payload (a
+//! position's anchor in a fixnum, or the hook's symbol, nil once disarmed)
+//! and its owner the position's buffer. A primitive's body pushes them as
+//! it asks for a Lisp call (`Vm::bind_for_step`), and the activation that
+//! call opens unbinds them on return and on escape (`unbind_one`).
+use crate::*;
+use anchors::{Anchor, Bias};
+use data::Object;
+
+pub(crate) const HOLD: &str = "#:romacs-change-hold";
+/// A 62-bit fixnum's offset: an anchor's bits are unsigned.
+pub(crate) const FIXNUM_OFFSET: i64 = 1 << 61;
+
+impl Vm {
+    /// Bind SLOT to VALUE for the continuation activation the next
+    /// `Step::Call` opens, as GNU's specbind. False, with nothing done, when
+    /// a watcher would hear it or it is a constant: the caller's Lisp does it.
+    pub(crate) fn bind_for_step(&mut self, slot: usize, value: Value) -> Result<bool> {
+        if self.variable_trapped(self.indirect_variable(slot)) || self.protected_variable_slot(slot) {
+            return Ok(false);
+        }
+        // Counted before the store, which may fail with the binding made.
+        self.mutator.step_bound += 1;
+        // REENTRY(bind_variable, clean): a variable no watcher hears: it runs no Lisp
+        self.bind_variable(slot, value)?;
+        Ok(true)
+    }
+
+    /// Unbind what this step bound for an activation it does not open after
+    /// all (its body is done): no Lisp has run since, so no watcher hears it.
+    pub(crate) fn unbind_unused(&mut self) -> Result<()> {
+        for _ in 0..std::mem::take(&mut self.mutator.step_bound) {
+            // REENTRY(unbind_one, clean): bindings of variables no watcher hears, and holds: it runs no Lisp
+            self.unbind_one()?;
+        }
+        Ok(())
+    }
+
+    fn push_hold(&mut self, payload: Value, owner: Value) {
+        self.mutator.step_bound += 1;
+        // HOST(dynamic:saved): an edit's hold, released as the binding ends
+        self.mutator.dynamic.push((self.hold_slot, payload, owner, Let::Plain));
+    }
+
+    /// Hold POSITION of the current buffer as a left-biased anchor for the
+    /// next `Step::Call`'s activation: the hold's index, or None in a
+    /// unibyte buffer, whose positions stay as they are.
+    pub(crate) fn hold_position(&mut self, position: i64) -> Result<Option<usize>> {
+        let buffer = self.buffer_cell();
+        let index = self.buffer_index()?;
+        let Object::Buffer(b) = self.objects.entry_mut(index) else { return Ok(None) };
+        // As `copy-marker', clipped to the whole buffer.
+        let at = (position - 1).clamp(0, b.len_chars() as i64) as usize;
+        let byte = b.byte_of_char(coordinates::CharOffset(at))?;
+        let anchor = b.anchors.create(byte.0 as u32, Bias::Left).ok_or("position out of range")?;
+        let at = self.mutator.dynamic.len();
+        self.push_hold(Value::integer(anchor.bits() as i64 - FIXNUM_OFFSET)?, buffer);
+        Ok(Some(at))
+    }
+
+    /// The anchors of the positions held in BUFFERS.
+    pub(crate) fn held_anchors(&self, buffers: &[Value]) -> Vec<Anchor> {
+        // HOST(dynamic:saved): reads the holds' anchors, no saved value
+        self.mutator.dynamic.iter()
+            .filter(|&&(slot, _, owner, _)| slot == self.hold_slot && buffers.contains(&owner))
+            .filter_map(|&(_, payload, ..)| Some(Anchor::from_bits((payload.integer_value()? + FIXNUM_OFFSET) as u64)))
+            .collect()
+    }
+
+    /// The position the hold at AT has moved to (marker_position).
+    pub(crate) fn held_position(&self, at: usize) -> Result<i64> {
+        // HOST(dynamic:saved): a hold's payload is its anchor, not a saved value
+        let (_, payload, buffer, _) = self.mutator.dynamic[at];
+        let anchor = Anchor::from_bits((payload.integer_value().ok_or("a held anchor")? + FIXNUM_OFFSET) as u64);
+        let Some(Object::Buffer(b)) = self.object_if(buffer).filter(|_| self.live_buffer_value(buffer)) else {
+            return Err("Marker does not point anywhere".into());
+        };
+        let byte = b.anchors.resolve(anchor).ok_or("Marker does not point anywhere")?;
+        Ok(b.char_of_byte(coordinates::ByteOffset(byte as usize))?.0 as i64 + 1)
+    }
+
+    /// Reset HOOK's binding to nil should the next `Step::Call`'s activation
+    /// escape: the hold's index, for `disarm_reset`.
+    pub(crate) fn hold_reset(&mut self, hook: Value) -> usize {
+        let at = self.mutator.dynamic.len();
+        self.push_hold(hook, Value::NIL);
+        at
+    }
+
+    /// The hook ran to its end: its reset at AT does nothing.
+    pub(crate) fn disarm_reset(&mut self, at: usize) {
+        // HOST(dynamic:saved): a reset's payload, disarmed; no variable's saved value
+        self.mutator.dynamic[at].1 = Value::NIL;
+    }
+
+    /// `unbind_one` of a hold: an anchor goes, and an armed reset stores
+    /// nil in its hook's binding where it now is, as GNU's `*location =
+    /// Qnil` does, which no watcher hears.
+    pub(crate) fn release_hold(&mut self, payload: Value, owner: Value) -> Result<()> {
+        if let Some(bits) = payload.integer_value() {
+            let anchor = Anchor::from_bits((bits + FIXNUM_OFFSET) as u64);
+            if self.live_buffer_value(owner)
+                && let Ok(index) = owner.index(0)
+                && let Object::Buffer(b) = self.objects.entry_mut(index - 1) {
+                b.anchors.remove(anchor);
+            }
+            return Ok(());
+        }
+        let Some(index) = payload.index_if(7) else { return Ok(()) };
+        self.assign_variable(index - 1, Value::NIL)
+    }
+}

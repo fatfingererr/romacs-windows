@@ -13,7 +13,8 @@
 ;; - split: expand the head only, and treat each child of a resulting
 ;;   `progn' as a top-level form (`byte-compile-recurse-toplevel');
 ;; - preprocess each piece: `macroexpand-all' in the walk's macro
-;;   environment, compiler macros included, then GNU's compiled
+;;   environment, compiler macros included, but a macro the compiler
+;;   lowers itself (`romacs-native-form') kept as its form, then GNU's compiled
 ;;   docstrings and defsubst inlining, calls of pure functions on
 ;;   constants folded as GNU's optimizer folds them, and a literal
 ;;   lambda given to `mapcar' or `mapc' made the body of a loop;
@@ -46,6 +47,21 @@ compile-time definition, held here and never installed.")
 (defvar romacs-compile--sources nil
   "This file's inline-eligible lambdas that calls may open-code: (NAME . LAMBDA).
 Preprocessed, as `romacs-compile--defalias' got them.")
+(defvar romacs-compile--native nil
+  "Entries (NAME) for the macros Romacs's compiler lowers itself.
+In a macro environment they keep a NAME form as is, its arguments
+expanded as forms, so the compiler sees the form its lowering
+recognizes.  A macro is one while its expander is the one marked by
+its `romacs-native-form' property (subr.el `save-match-data').")
+
+(defun romacs-compile--native-forms ()
+  "The `romacs-compile--native' entries for the macros marked now."
+  (let ((entries nil))
+    (mapatoms (lambda (name)
+                (when-let* ((mark (get name 'romacs-native-form)))
+                  (when (and (macrop name) (eq mark (cdr-safe (symbol-function name))))
+                    (push (list name) entries)))))
+    entries))
 
 (defun romacs-compile--lexenv ()
   "The lexical environment compile-time `eval' uses, as bytecomp's."
@@ -103,6 +119,7 @@ Return nil, or why the file is not compiled."
           romacs-compile--line (cons (with-current-buffer buffer (point-min)) 1)
           romacs-compile--functions nil
           romacs-compile--sources nil
+          romacs-compile--native (romacs-compile--native-forms)
           romacs-compile--not-inlined nil
           byte-compile-current-file file
           ;; What `byte-compile-file' binds: cc-mode's `c-get-current-file'
@@ -193,8 +210,12 @@ holds before the form being compiled: they come first here too."
 `eval-when-compile' preprocesses lies inside the one that holds it.")
 
 (defun romacs-compile--preprocess (form)
-  "`byte-compile-preprocess' for the walk: FORM fully expanded."
-  (let ((romacs-compile--forms (cons (macroexpand-all form byte-compile-macro-environment)
+  "`byte-compile-preprocess' for the walk: FORM fully expanded.
+A macro the compiler lowers itself keeps its form, unless the file
+defines it (`romacs-compile--native')."
+  (let ((romacs-compile--forms (cons (macroexpand-all
+                                      form (append byte-compile-macro-environment
+                                                   romacs-compile--native))
                                      romacs-compile--forms)))
     (romacs-compile--inline (car romacs-compile--forms))))
 

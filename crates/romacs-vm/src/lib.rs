@@ -11,6 +11,8 @@ mod search_scaling_tests;
 #[cfg(test)]
 mod insdel_prepare_tests;
 #[cfg(test)]
+mod change_hold_tests;
+#[cfg(test)]
 mod undo_auto_quiet_tests;
 #[cfg(test)]
 mod file_name_handler_tests;
@@ -163,6 +165,10 @@ mod posix_tz;
 mod tzfile;
 mod undo;
 mod insdel;
+mod type_names;
+mod fontify;
+mod change_hold;
+mod change_due;
 mod indirect;
 use romacs_brand as brand;
 mod gc;
@@ -380,7 +386,7 @@ impl Imm {
     pub(crate) fn new(vm: &Vm, value: Value) -> Option<Self> {
         let fixed = match value.tag() {
             1 | 6 => true,
-            7 => value.payload() == 0 || !vm.obarray_symbol_names.contains_key(&(value.payload() as usize - 1)),
+            7 => value.payload() == 0 || !vm.own_symbol_names.contains_key(&(value.payload() as usize - 1)),
             _ => value == Value::NIL || value == Value::TRUE,
         };
         fixed.then_some(Imm(value))
@@ -1444,6 +1450,10 @@ pub struct Vm {
     /// on first use (usize::MAX until then).
     // GC_CLASS(Free)
     typing_slots: [usize; insdel::TYPING_COUNT],
+    /// The symbols `type-of` names, each resolved on first use
+    /// (usize::MAX until then).
+    // GC_CLASS(Free)
+    type_slots: [usize; type_names::TYPE_NAME_COUNT],
     // GC_CLASS(Free)
     case_symbols_slot: usize,
     /// print.c's print_number_index: the last print-circle label assigned.
@@ -1470,6 +1480,14 @@ pub struct Vm {
     #[cfg(test)]
     // GC_CLASS(Free)
     inline_hits: usize,
+    /// Calls a direct site made of a general closure it remembered (`GENERAL_ENTRY`).
+    #[cfg(test)]
+    // GC_CLASS(Free)
+    general_hits: usize,
+    /// Applies a direct site made without the generic path.
+    #[cfg(test)]
+    // GC_CLASS(Free)
+    apply_hits: usize,
     #[cfg(test)]
     // GC_CLASS(Free)
     disable_inline: bool,
@@ -1608,6 +1626,9 @@ pub struct Vm {
     /// id, never used again, so code compiled for a spent one takes no other.
     // GC_CLASS(Free)
     deferred_escapes: i64,
+    /// Blocking waits reached where no other turn could run (`Vm::block`).
+    // GC_CLASS(Free)
+    unswitchable_waits: u64,
     /// `quit-flag', `inhibit-quit' and `throw-on-input''s symbol slots, for
     /// the evaluator's quit polls (quit.rs).
     // GC_CLASS(Free)
@@ -1710,6 +1731,9 @@ pub struct Vm {
     inotify: Option<std::os::fd::OwnedFd>,
     // GC_CLASS(Free)
     buffer_slot: usize,
+    /// The internal variable whose bindings are an edit's holds (`change_hold.rs`).
+    // GC_CLASS(Free)
+    pub(crate) hold_slot: usize,
     // GC_CLASS(Free)
     pub(crate) multibyte_slot: usize,
     // GC_CLASS(Free)
@@ -1825,14 +1849,20 @@ pub struct Vm {
     initial_obarray: Vec<bool>,
     // GC_CLASS(Free)
     symbol_names: Vec<String>,
-    // Read for the symbols marked, which own-obarray ones are only if reached.
+    // The symbols the collector reclaims once unreached, by slot, with the
+    // names they were made with: those of obarrays of their own and the
+    // uninterned. Read for the symbols marked, which these are only if reached.
     // GC_CLASS(Rescanned)
-    obarray_symbol_names: HashMap<usize, Value>,
+    own_symbol_names: HashMap<usize, Value>,
+    // Which of those are uninterned (`make-symbol'), in no obarray.
+    // GC_CLASS(Free)
+    uninterned_slots: HashSet<usize>,
+    // The names interned symbols were made with: kept as long as they are.
     // GC_CLASS(Root)
     permanent_symbol_names: HashMap<u64, Value>,
     /// The symbol names made since the last collection, the only ones a
-    /// minor can find young: those `permanent_symbol_names` took, and those
-    /// of symbols of obarrays of their own (`obarray_symbol_names`).
+    /// minor can find young: those `keep_symbol_name` took, and those
+    /// of symbols of obarrays of their own (`own_symbol_names`).
     #[snapshot(at_rest)]
     // What that map took since the last collection: a minor's roots for it,
     // a full reading the map; emptied at every collection.
@@ -1997,6 +2027,7 @@ impl Vm {
             command_point: (0, Value::NIL),
             change_slots: None,
             typing_slots: [usize::MAX; insdel::TYPING_COUNT],
+            type_slots: [usize::MAX; type_names::TYPE_NAME_COUNT],
             case_symbols_slot: usize::MAX,
             print_number_index: 0,
             undo_list_slot: u16::MAX,
@@ -2009,6 +2040,10 @@ impl Vm {
             speculative_hits: 0,
             #[cfg(test)]
             inline_hits: 0,
+            #[cfg(test)]
+            general_hits: 0,
+            #[cfg(test)]
+            apply_hits: 0,
             #[cfg(test)]
             disable_inline: false,
             #[cfg(test)]
@@ -2043,6 +2078,7 @@ impl Vm {
             treesit_running: false,
             force_quit_count: 0,
             deferred_escapes: 0,
+            unswitchable_waits: 0,
             quit_slots: [0; 3],
             face_keys: crate::prim::FaceKeys::EMPTY,
             debug_event_slots: [0; 3],
@@ -2067,6 +2103,7 @@ impl Vm {
             live_image: world::save::Saver::default(),
             inotify: None,
             buffer_slot: 0,
+            hold_slot: 0,
             multibyte_slot: 0,
             truncate_lines_slot: usize::MAX,
             permanent_local_slot: usize::MAX,
@@ -2098,8 +2135,9 @@ impl Vm {
             names: names::Names::default(),
             initial_obarray: Vec::new(),
             symbol_names: vec![],
-            obarray_symbol_names: HashMap::default(),
+            own_symbol_names: HashMap::default(),
             permanent_symbol_names: HashMap::default(),
+            uninterned_slots: HashSet::default(),
             native_case_roots: std::array::from_fn(|_| std::sync::Weak::new()),
             obarray_free_slots: Vec::new(),
             generated_symbols: HashMap::default(),
@@ -2150,6 +2188,8 @@ impl Vm {
         vm.slots[not].function = Value::reference(Primitive::Null as usize, 6);
         vm.declare_special_raw("#:vm2-current-buffer", Value::NIL);
         vm.buffer_slot = vm.slot("#:vm2-current-buffer");
+        vm.declare_special_raw(change_hold::HOLD, Value::NIL);
+        vm.hold_slot = vm.slot(change_hold::HOLD);
         vm.declare_special_raw("enable-multibyte-characters", Value::TRUE);
         vm.multibyte_slot = vm.slot("enable-multibyte-characters");
         vm.declare_special_raw(
@@ -3864,6 +3904,7 @@ impl Vm {
     pub(crate) fn unbind_one(&mut self) -> Result<()> {
         // HOST(dynamic:saved): unbind: restores the saved value as the binding ends
         let (slot, value, owner, kind) = self.mutator.dynamic.pop().expect("compiler balances bindings");
+        if slot == self.hold_slot { return self.release_hold(value, owner); }
         let symbol = self.mutator.backtrace.bindings.last().filter(|(at, _)| *at == self.mutator.dynamic.len()).map(|(_, symbol)| *symbol);
         // REENTRY(unbind, clean): backtrace bookkeeping, runs no Lisp
         self.mutator.backtrace.unbind(self.mutator.dynamic.len());

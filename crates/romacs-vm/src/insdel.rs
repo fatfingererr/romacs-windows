@@ -35,6 +35,12 @@ pub(crate) struct Prepared {
     pub overlays: bool,
     /// `after-change-functions' was set (not inhibited).
     pub after: bool,
+    /// Something but `before-change-functions' makes BEFORE: the undo
+    /// notice, a text or overlay hook, the first-change hook, the file lock
+    /// or the region save (`change::quiet_before`).
+    pub others: bool,
+    /// `before-change-functions' as prepare read it (nil when inhibited).
+    pub hooks: Value,
 }
 
 /// The variables (and the one function) the bracket reads on every change.
@@ -42,15 +48,21 @@ pub(crate) struct Prepared {
 pub(crate) struct ChangeSlots {
     pub(crate) read_only: usize,
     pub(crate) inhibit_read_only: usize,
-    inhibit_hooks: usize,
-    before: usize,
-    after: usize,
-    first: usize,
+    pub(crate) inhibit_hooks: usize,
+    pub(crate) before: usize,
+    pub(crate) after: usize,
+    pub(crate) first: usize,
     truename: usize,
     filename: usize,
-    mark_active: usize,
-    select_regions: usize,
+    pub(crate) mark_active: usize,
+    pub(crate) select_regions: usize,
     deactivate: usize,
+    /// What the change protocol reads besides (`change_due.rs`).
+    pub(crate) transient_mark: usize,
+    pub(crate) saved_selection: usize,
+    pub(crate) combine: usize,
+    pub(crate) combined: usize,
+    pub(crate) lock_pending: usize,
     undoable: usize,
     /// `undo-auto--undoable-change`'s helper, the two variables it reads, and
     /// the property recording both functions as simple.el defined them.
@@ -145,6 +157,12 @@ impl Vm {
             mark_active: self.slot("mark-active"),
             select_regions: self.slot("select-active-regions"),
             deactivate: self.slot("deactivate-mark"),
+            // HOST(delayed-variable): names the slot; reads go through change_value
+            transient_mark: self.slot("transient-mark-mode"),
+            saved_selection: self.slot("saved-region-selection"),
+            combine: self.slot("combine-after-change-calls"),
+            combined: self.slot("romacs--combined-changes"),
+            lock_pending: self.slot("warm-restart-lock-pending"),
             undoable: self.slot("undo-auto--undoable-change"),
             undo_timer_helper: self.slot("undo-auto--boundary-ensure-timer"),
             undo_changed_buffers: self.slot("undo-auto--undoably-changed-buffers"),
@@ -236,7 +254,16 @@ impl Vm {
         } else {
             None
         };
-        self.prepare_change_at(buffer, start, end, bytes, intervals, overlays)
+        let prepared = self.prepare_change_at(buffer, start, end, bytes, intervals, overlays)?;
+        self.noticed(buffer, prepared)
+    }
+
+    /// PREPARED with run_undoable_change's notice when it is due.
+    fn noticed(&mut self, buffer: Value, mut prepared: Prepared) -> Faulty<Prepared> {
+        if prepared.undo && self.undo_notice_due(buffer)? {
+            (prepared.undoable, prepared.before, prepared.others) = (true, true, true);
+        }
+        Ok(prepared)
     }
 
     /// `prepare_change` for a property change of BYTES, characters START..END
@@ -245,11 +272,13 @@ impl Vm {
     pub(crate) fn prepare_property_change(&mut self, buffer: Value, start: i64, end: i64, bytes: std::ops::Range<ByteOffset>) -> Faulty<Prepared> {
         let index = buffer.object_index().map_err(Fault::Error)?;
         let overlays = self.buffer_has_overlays(index);
-        self.prepare_change_at(buffer, start, end, Some((bytes.start, bytes.end)), true, overlays)
+        let prepared = self.prepare_change_at(buffer, start, end, Some((bytes.start, bytes.end)), true, overlays)?;
+        self.noticed(buffer, prepared)
     }
 
     /// `prepare_change` of BUFFER, the current one, given the change's BYTES
-    /// when the text has INTERVALS or OVERLAYS.
+    /// when the text has INTERVALS or OVERLAYS, but for the undo notice
+    /// (`noticed`).
     fn prepare_change_at(&mut self, buffer: Value, start: i64, end: i64, bytes: Option<(ByteOffset, ByteOffset)>, intervals: bool, overlays: bool) -> Faulty<Prepared> {
         #[cfg(test)]
         PREPARES.with(|n| n.set(n.get() + 1));
@@ -270,7 +299,6 @@ impl Vm {
             return Err(self.text_property_signal("buffer-read-only", &[buffer]));
         }
         let undo = self.undo_list_of(index) != Value::TRUE;
-        let undoable = undo && self.undo_notice_due(buffer)?;
         let inhibited = self.change_value(slots.inhibit_hooks)? != Value::NIL;
         let (mut behind, mut in_front, mut modification_hooks) = (Value::NIL, Value::NIL, Vec::new());
         if let Some((start_byte, end_byte)) = bytes.filter(|_| intervals) {
@@ -283,7 +311,7 @@ impl Vm {
                 }
             }
         }
-        let mut prepared = Prepared { inhibited, undo, undoable, before: undoable, modification_hooks, behind, in_front, overlays: false, after: false };
+        let mut prepared = Prepared { inhibited, undo, undoable: false, before: false, modification_hooks, behind, in_front, overlays: false, after: false, others: false, hooks: Value::NIL };
         if inhibited {
             return Ok(prepared);
         }
@@ -293,15 +321,17 @@ impl Vm {
         let unmodified = !self.buffer_state(buffer).map_err(Fault::Error)?.modified();
         let after = self.change_value(slots.after)?;
         prepared.after = after != Value::NIL;
-        prepared.before |= !prepared.modification_hooks.is_empty()
+        prepared.others |= !prepared.modification_hooks.is_empty()
             || prepared.overlays
-            || self.change_value(slots.before)? != Value::NIL
             || (unmodified && self.change_value(slots.first)? != Value::NIL)
-            // lock_file for a visited file's first change.
-            || (unmodified && self.change_locks_file(buffer)?)
+            // lock_file for a visited file's first change, or its
+            // warm-restart retry.
+            || self.lock_due(buffer, unmodified, slots.lock_pending)?
             // select-active-regions saves the region before it changes.
             || (self.change_value(slots.mark_active)? != Value::NIL
                 && self.change_value(slots.select_regions)? != Value::NIL);
+        prepared.hooks = self.change_value(slots.before)?;
+        prepared.before = prepared.others || prepared.hooks != Value::NIL;
         Ok(prepared)
     }
 
@@ -316,6 +346,29 @@ impl Vm {
             Ok(!matches!(value, Value::NIL | Value::UNBOUND))
         };
         Ok(names(slots.truename)? && names(slots.filename)?)
+    }
+
+    /// Whether a change of BUFFER, the current one, locks its file first:
+    /// GNU's first change of a visited file, or Romacs's warm-restart retry
+    /// while the base has a local `warm-restart-lock-pending'. The Lisp
+    /// half's `romacs--change-lock' then decides the rest.
+    pub(crate) fn change_lock_due(&mut self, buffer: Value) -> Faulty<bool> {
+        let unmodified = !self.buffer_state(buffer).map_err(Fault::Error)?.modified();
+        let pending = self.change_slots().lock_pending;
+        self.lock_due(buffer, unmodified, pending)
+    }
+
+    /// `change_lock_due` of BUFFER, UNMODIFIED or not, PENDING the slot of
+    /// `warm-restart-lock-pending`.
+    fn lock_due(&mut self, buffer: Value, unmodified: bool, pending: usize) -> Faulty<bool> {
+        if !unmodified {
+            // No buffer has ever had the retry pending: nothing to look up.
+            if self.slots[pending].localness == crate::Localness::Never { return Ok(false); }
+            let base = match self.object_if(buffer) { Some(Object::Buffer(b)) if b.base != Value::NIL => b.base, _ => buffer };
+            let index = base.index(0).map_err(Fault::Error)? - 1;
+            if !matches!(self.local_at(index, pending), Some(Ok(_))) { return Ok(false); }
+        }
+        self.change_locks_file(buffer)
     }
 
     /// verify_interval_modification for an insertion at POSITION (byte AT):
@@ -367,7 +420,7 @@ impl Vm {
         self.text_property_signal("text-read-only", &data)
     }
 
-    fn buffer_has_overlays(&self, index: usize) -> bool {
+    pub(crate) fn buffer_has_overlays(&self, index: usize) -> bool {
         match &self.objects[index] {
             Object::Buffer(b) => !b.intervals.is_empty(),
             Object::ByteBuffer(b) => b.shown().is_some_and(|text| !text.intervals.is_empty()),
@@ -498,17 +551,22 @@ impl Vm {
         Ok(overlays || insert_hooks || self.change_value(slots.after)? != Value::NIL)
     }
 
-    /// Whether an insertion at the end of the current buffer may skip the
-    /// bracket: the text has no intervals or overlays, and the insertion runs
-    /// no Lisp before or after it. Undo, when on, is then recorded by
+    /// Whether an insertion at point of the current buffer may skip the
+    /// general call: the text has no intervals or overlays and is its
+    /// buffer's alone, and the insertion runs no Lisp before or after it.
+    /// Its before entry's twins have then run (`change::quiet_before`), so
+    /// the caller has made sure its text goes in. Undo, when on, is then recorded by
     /// `quiet_inserted'.
     pub(crate) fn quiet_insertion(&mut self) -> Option<QuietInsertion> {
         // Its watchers are Lisp, and this insertion is the one that runs none.
-        let deactivate = self.change_slots().deactivate;
+        let ChangeSlots { deactivate, combined, .. } = self.change_slots();
         if self.variable_trapped(self.indirect_variable(deactivate)) { return None; }
         let index = self.buffer_index().ok()?;
         let Object::Buffer(b) = &self.objects[index] else { return None };
         if b.properties.has_intervals() || !b.intervals.is_empty() { return None; }
+        // An edit of shared text moves the other buffers' positions: the
+        // general call does that. Decided here, before any twin runs.
+        if b.base != Value::NIL || !b.indirect.is_empty() || !b.state.live { return None; }
         let interior = b.point.0 != b.len_bytes();
         // An insertion whose undo notice is due calls Lisp: it goes to the
         // general call before preparing here.
@@ -519,8 +577,17 @@ impl Vm {
         let Object::Buffer(b) = &self.objects[index] else { return None };
         let at = if interior { b.char_of_byte(b.point).ok()?.0 as i64 + 1 } else { b.len_chars() as i64 + 1 };
         let unmodified = !b.state.modified();
-        let prepared = self.prepare_change(at, at).ok()?;
-        if prepared.before || prepared.after { return None; }
+        // No intervals or overlays, and the notice is known not due.
+        let buffer = self.current_buffer_value().ok()?;
+        let prepared = self.prepare_change_at(buffer, at, at, None, false, false).ok()?;
+        // After hooks, and deferred changes waiting to run, are the general
+        // call's. A change with neither that GNU would only record under
+        // `combine-after-change-calls' calls no hook when they run.
+        if prepared.after || self.changes_pending_in(combined).ok()? { return None; }
+        if prepared.before {
+            let mut cx = crate::prim::Leaf::new(self);
+            if !crate::prim::prims::change::quiet_before(&mut cx, &prepared, at).ok()? { return None; }
+        }
         let undo = (self.undo_list_of(index) != Value::TRUE).then_some((index, at, unmodified));
         Some(QuietInsertion { inhibited: prepared.inhibited, undo, deactivate })
     }
@@ -543,6 +610,7 @@ impl Vm {
     pub(crate) fn quiet_insert_str(&mut self, s: &str) -> Faulty<bool> {
         // A watched write waiting to run goes first, on the general path.
         if !self.mutator.deferred_writes.is_empty() { return Ok(false); }
+        if s.is_empty() { return Ok(true); }
         let Some(quiet) = self.quiet_insertion() else { return Ok(false) };
         let index = self.buffer_index().map_err(Fault::Error)?;
         let Object::Buffer(text) = self.objects.entry_mut(index) else { return Ok(false) };
@@ -609,6 +677,49 @@ impl Vm {
         let after = self.point_char()?;
         self.record_insert(index, point, after - point, unmodified).map_err(Fault::Error)?;
         Ok(after - point)
+    }
+
+    /// `insert_change' of ARG, after its hooks, by the quiet kernel
+    /// (`quiet_insert_utf8'), as a quiet insertion stores: only for a
+    /// character or a property-free multibyte string into a buffer whose
+    /// text has no intervals or overlays, is its own and lives, and not
+    /// before markers. With no intervals there is nothing to inherit or to
+    /// refuse as read-only. True once the text and its undo record are in;
+    /// false, nothing done, for `insert_change'.
+    pub(crate) fn insert_plain(&mut self, arg: Value, before_markers: bool) -> Faulty<bool> {
+        if before_markers { return Ok(false); }
+        // The text, copied out of its string: short on the stack.
+        let (mut short, long): ([u8; 64], String);
+        let text: &str = match self.object_if(arg) {
+            Some(Object::String(s)) if s.is_utf8() && s.properties.is_empty() && s.as_str().len() <= 64 => {
+                let n = s.as_str().len();
+                short = [0; 64];
+                short[..n].copy_from_slice(s.as_str().as_bytes());
+                std::str::from_utf8(&short[..n]).map_err(|e| Fault::Error(e.to_string()))?
+            }
+            Some(Object::String(s)) if s.is_utf8() && s.properties.is_empty() => { long = s.as_str().to_owned(); &long }
+            Some(_) => return Ok(false),
+            None => match arg.integer_value().and_then(|c| u32::try_from(c).ok()).and_then(char::from_u32) {
+                Some(c) => { short = [0; 64]; c.encode_utf8(&mut short) }
+                None => return Ok(false),
+            },
+        };
+        let index = self.buffer_index().map_err(Fault::Error)?;
+        let Object::Buffer(b) = &self.objects[index] else { return Ok(false) };
+        if b.properties.has_intervals() || !b.intervals.is_empty() || b.base != Value::NIL || !b.indirect.is_empty() || !b.state.live {
+            return Ok(false);
+        }
+        let unmodified = !b.state.modified();
+        let point = self.point_char()?;
+        let Object::Buffer(b) = self.objects.entry_mut(index) else { return Ok(false) };
+        if !b.insert_utf8_at_point(text) { return Ok(false); }
+        #[cfg(test)]
+        PLAIN_INSERTS.with(|n| n.set(n.get() + 1));
+        self.display_state.version += 1;
+        if self.undo_list_of(index) != Value::TRUE {
+            self.record_insert(index, point, text.chars().count() as i64, unmodified).map_err(Fault::Error)?;
+        }
+        Ok(true)
     }
 
     /// Whether an insertion in the current buffer may bring its properties as
@@ -813,6 +924,21 @@ impl Vm {
                 found.push((b.anchors.birth(anchor), Value::reference(i + 1, 0), position, m.bias == anchors::Bias::Right));
             }
         }
+        // An edit's holds are GNU's temporary markers (`change_hold'), in
+        // the chain while its hooks run and freed after: each in the text
+        // is recorded as a marker in no buffer.
+        let mut held = Vec::new();
+        for anchor in self.held_anchors(&buffers) {
+            if let Some(at) = b.anchors.resolve(anchor) && (a.0 as u32..=z.0 as u32).contains(&at) {
+                held.push((b.anchors.birth(anchor), b.char_of_byte(ByteOffset(at as usize))?.0 as i64 + 1));
+            }
+        }
+        for (birth, position) in held {
+            let marker = self.allocate_object(Object::Marker(Box::new(crate::annotations::Marker {
+                buffer: Value::NIL, anchor: None, bias: anchors::Bias::Left, last_position: 0,
+            })));
+            found.push((birth, marker, position, false));
+        }
         found.sort_unstable_by_key(|&(birth, ..)| std::cmp::Reverse(birth));
         Ok(found.into_iter().map(|(_, marker, position, insertion)| (marker, position, insertion)).collect())
     }
@@ -841,6 +967,17 @@ thread_local! {
     /// The edit preparations this thread has made (`prepare_change_at`).
     static PREPARES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
+#[cfg(test)]
+thread_local! {
+    /// The general call's insertions stored by the quiet kernel
+    /// (`Vm::insert_plain`).
+    static PLAIN_INSERTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+/// The general call's quiet-kernel insertions on this thread so far.
+#[cfg(test)]
+pub(crate) fn plain_inserts() -> usize {
+    PLAIN_INSERTS.with(std::cell::Cell::get)
+}
 /// The edit preparations this thread has made so far.
 #[cfg(test)]
 pub(crate) fn prepares() -> usize {
@@ -865,7 +1002,6 @@ pub(crate) enum Typing {
     AbbrevMode,
     AutoFillFunction,
     AutoFillChars,
-    RunHooks,
     Lambda,
     Closure,
     ElectricIndentPostSelfInsertFunction,
@@ -890,9 +1026,27 @@ pub(crate) enum Typing {
     CurrentPrefixArg,
     SyntaxTable,
     BufferUndoList,
+    SyntaxPpssFlushCache,
+    SyntaxPropertizeInProcessP,
+    SyntaxPpssToplevelPos,
+    SyntaxPropertizeDone,
+    SyntaxPpssWide,
+    SyntaxPpssNarrow,
+    BeforeChangeFunctions,
+    AfterChangeFunctions,
+    FirstChangeHook,
+    InhibitModificationHooks,
+    UndoAutoUndoableChange,
+    RegionExtractFunction,
+    SavedRegionSelection,
+    DeferAfterChange,
+    CombineAfterChangeExecute,
+    ChangeLock,
+    SignalBeforeChange,
+    SignalAfterChange,
 }
 
-pub(crate) const TYPING_COUNT: usize = 39;
+pub(crate) const TYPING_COUNT: usize = 56;
 
 const TYPING_NAMES: [&str; TYPING_COUNT] = [
     "post-self-insert-hook",
@@ -909,7 +1063,6 @@ const TYPING_NAMES: [&str; TYPING_COUNT] = [
     "abbrev-mode",
     "auto-fill-function",
     "auto-fill-chars",
-    "run-hooks",
     "lambda",
     "closure",
     "electric-indent-post-self-insert-function",
@@ -934,15 +1087,35 @@ const TYPING_NAMES: [&str; TYPING_COUNT] = [
     "current-prefix-arg",
     "syntax-table",
     "buffer-undo-list",
+    "syntax-ppss-flush-cache",
+    "syntax-propertize--in-process-p",
+    "syntax-ppss-toplevel-pos",
+    "syntax-propertize--done",
+    "syntax-ppss-wide",
+    "syntax-ppss-narrow",
+    "before-change-functions",
+    "after-change-functions",
+    "first-change-hook",
+    "inhibit-modification-hooks",
+    "undo-auto--undoable-change",
+    "region-extract-function",
+    "saved-region-selection",
+    "romacs--defer-after-change",
+    "romacs--combine-after-change-execute",
+    "romacs--change-lock",
+    "romacs--signal-before-change",
+    "romacs--signal-after-change",
 ];
 
 impl Vm {
     /// The symbol S names, its slot resolved on first use, one by one: a
     /// VM interns only the names its typing reaches.
+    #[inline]
     pub(crate) fn typing_symbol(&mut self, s: Typing) -> Value {
         Value::reference(self.typing_slot(s) + 1, 7)
     }
 
+    #[inline]
     fn typing_slot(&mut self, s: Typing) -> usize {
         let slot = self.typing_slots[s as usize];
         if slot != usize::MAX { return slot; }
@@ -953,6 +1126,7 @@ impl Vm {
 
     /// Whether a native write of the variable S names would be a plain
     /// store: no watcher hears it, and no watched write waits before it.
+    #[inline]
     pub(crate) fn typing_variable_plain(&mut self, s: Typing) -> bool {
         let slot = self.typing_slot(s);
         self.mutator.deferred_writes.is_empty() && !self.variable_trapped(self.indirect_variable(slot))
@@ -960,6 +1134,7 @@ impl Vm {
 
     /// Whether the function S names is still its world's own: defined and
     /// not written since the world was restored (`romacs--written-p' nil).
+    #[inline]
     pub(crate) fn typing_function_own(&mut self, s: Typing) -> bool {
         let slot = self.typing_slot(s);
         let cell = &self.slots[slot];

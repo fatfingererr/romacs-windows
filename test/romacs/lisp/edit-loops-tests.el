@@ -802,7 +802,7 @@ Each names the result and the text."
                                  (with-current-buffer target (buffer-string))))))
                    (kill-buffer source)
                    (kill-buffer target))))))
-    (should (equal (funcall run #'edit-loops--gnu-flush-lines) '(3 "d\n" "d\nx\nx\n")))
+    (should (equal (funcall run #'edit-loops--gnu-flush-lines) '(3 "d\nx\nx\n" "d\n")))
     (should (equal (funcall run #'flush-lines) '(error "d\nx\nx\n" "d\n")))))
 
 ;; A line longer than a search's window, with a match on most characters.

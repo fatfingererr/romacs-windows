@@ -86,6 +86,43 @@ fn sources_and_positions() -> Vec<String> {
   (put-text-property 8 9 'keymap (ak-map "END"))
   (mapcar (lambda (p) (ak-names {probe})) '(1 2 3 4 5 6 7 8 9))))"#));
     }
+    // The properties at point as they come and go: put and removed, on an
+    // overlay, through a category symbol, after an undo, across a text
+    // swap, through an alias and the defaults (the skip of a buffer that
+    // can have no keymap property must never hide one).
+    cases.push(r#"(ak-in "abcdef" (lambda ()
+  (goto-char 3)
+  (let ((r (list (ak-names (current-active-maps)))))
+    (put-text-property 3 4 'keymap (ak-map "K"))
+    (push (ak-names (current-active-maps)) r)
+    (remove-text-properties 3 4 '(keymap nil))
+    (push (ak-names (current-active-maps)) r)
+    (let ((o (make-overlay 3 4))) (overlay-put o 'keymap (ak-map "OK"))
+      (push (ak-names (current-active-maps)) r)
+      (delete-overlay o))
+    (push (ak-names (current-active-maps)) r)
+    (put 'ak-cat 'local-map (ak-map "CAT")) (put 'ak-cat 'keymap (ak-map "CATK"))
+    (put-text-property 3 4 'category 'ak-cat)
+    (push (ak-names (current-active-maps)) r)
+    (set-text-properties 1 7 nil)
+    (push (ak-names (current-active-maps)) r)
+    (undo-boundary) (put-text-property 2 5 'keymap (ak-map "U")) (undo-boundary)
+    (push (ak-names (current-active-maps)) r)
+    (primitive-undo 1 (if (car buffer-undo-list) buffer-undo-list (cdr buffer-undo-list)))
+    (push (ak-names (current-active-maps)) r)
+    (let ((other (generate-new-buffer "ak-other")))
+      (with-current-buffer other (insert "xyzxyz") (put-text-property 1 7 'local-map (ak-map "SW")))
+      (buffer-swap-text other) (goto-char 3)
+      (push (ak-names (current-active-maps)) r)
+      (buffer-swap-text other) (goto-char 3)
+      (push (ak-names (current-active-maps)) r)
+      (kill-buffer other))
+    (let ((char-property-alias-alist '((keymap ak-alias))))
+      (put-text-property 3 4 'ak-alias (ak-map "AL"))
+      (push (ak-names (current-active-maps)) r))
+    (let ((default-text-properties (list 'local-map (ak-map "DEF"))))
+      (push (ak-names (current-active-maps)) r))
+    (nreverse r))))"#.into());
     // Narrowing hides neither the properties nor what they inherit from,
     // and a position outside it is out of range.
     cases.push(r#"(ak-in "abcdef" (lambda ()

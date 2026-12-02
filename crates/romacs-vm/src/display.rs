@@ -28,6 +28,11 @@ use romacs_face::{
 };
 use romacs_layout_input::{BandStretches, Face, FaceHandle, FaceRun, StatusBarSnapshot, Stretch, StretchWidth, TextSlice, WindowSnapshot};
 
+#[cfg(test)]
+thread_local! {
+    static BUSY_COLOR_RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The faces a snapshot publishes: `default' first, then what has been
 /// shown, realised from the lface vectors the first time something asks
 /// (`Vm::named'). A handle means one face for the table's life, and a face
@@ -282,6 +287,9 @@ pub(super) struct DisplayState {
     retired: Vec<u64>,
     /// The faces shown so far, until a face changes.
     face_table: Option<TableRef>,
+    /// Comment ink and glass background, cached until the theme faces change.
+    #[snapshot(fresh)]
+    busy_badge_colors: Option<[[u8; 3]; 2]>,
     /// Face tables realized through a buffer's `face-remapping-alist', the
     /// latest first: the face revision, the alist's value, the values of
     /// the window parameters its `:filtered' faces test, and the table.
@@ -384,6 +392,10 @@ pub(super) struct DisplayState {
     pub(crate) read: Vec<Value>,
     /// It read what no copy compares: a form's or a variable's value.
     pub(crate) read_unknown: bool,
+    /// The redisplay trigger's lists, kept empty between checks so a
+    /// check allocates nothing (`Vm::display_stale`).
+    #[snapshot(fresh)]
+    trigger: display_trigger::TriggerLists,
     /// It read a string's characters and properties (`Vm::note_string').
     pub(crate) read_strings: bool,
     /// The layout questions displayed windows answered by approximation
@@ -407,6 +419,7 @@ pub(crate) struct LayoutRefusal { pub class: String, pub mode: String, pub n: u6
 impl DisplayState {
     /// A face changed: what faces realize may differ.
     pub(super) fn faces_changed(&mut self) {
+        self.busy_badge_colors = None;
         let caches: Vec<TableRef> = self.face_table.take().into_iter()
             .chain(self.remapped.drain(..).map(|(.., table)| table))
             .chain(self.terminal_tables.drain().map(|(_, table)| table))
@@ -483,7 +496,7 @@ impl DisplayState {
         let key = ShownKey { collections: 0, overlays: 0, hosted: false, buffer: Value::NIL, shows: 0, selected_id: 0, selected: Value::NIL,
             modiff: 0, accessible: (0, 0), start: 0, mark: Value::NIL, native_region: false, terminal: None, geometry: (0, 0, 0, 0, 0), min_hscroll: 0,
             suspended: false, chrome: ([0; 2], [0; 2], false, false), root: (0, 0), metrics: (0, 0), faces: 0, table: 0,
-            variables: vec![], tables: vec![], header: Value::NIL };
+            variables: [Value::NIL; DISPLAY_VARIABLES.len()], tables: TableEdits::default(), header: Value::NIL };
         self.laid.insert(0, (key, Laid { end: 0, visible_end: 0, body_height: 0.0, point: None }));
     }
     /// Republish window ID in full next time (force-window-update).
@@ -574,6 +587,7 @@ impl DisplayState {
             tables: Default::default(),
             retired: vec![],
             face_table: None,
+            busy_badge_colors: None,
             remapped: vec![],
             terminal_tables: Default::default(),
             table_ids: 0,
@@ -604,6 +618,7 @@ impl DisplayState {
             string_writes: 0,
             read: vec![],
             read_unknown: false,
+            trigger: Default::default(),
             read_strings: false,
             refusals: vec![],
             stats: crate::display_stats::DisplayStats::default(),
@@ -725,13 +740,72 @@ struct ShownKey {
     faces: u64,
     /// The face table the window's buffer shows in (its remapping's).
     table: u64,
-    variables: Vec<Value>,
+    variables: [Value; DISPLAY_VARIABLES.len()],
     /// The char tables its variables name and their parents, and the edits
     /// of each: one is changed in place (`Vm::table_edits').
-    tables: Vec<(u64, u64)>,
+    tables: TableEdits,
     /// The header line format the window wants (window_wants_header_line):
     /// its parameter's or its buffer's, nil when it shows none.
     header: Value,
+}
+
+/// The fields of a window's `ShownKey` that cost a read each: the
+/// redisplay trigger compares them before it builds the rest, which reads
+/// every display variable, so a window showing other text is found stale
+/// without them.
+#[derive(Clone, Copy, PartialEq)]
+struct KeyHead {
+    collections: u64,
+    overlays: u64,
+    hosted: bool,
+    buffer: Value,
+    shows: u64,
+    selected_id: u64,
+    selected: Value,
+    modiff: u64,
+    accessible: (usize, usize),
+    start: i64,
+}
+
+impl KeyHead {
+    /// Whether KEY was built with this head.
+    fn heads(&self, key: &ShownKey) -> bool {
+        *self == KeyHead {
+            collections: key.collections, overlays: key.overlays, hosted: key.hosted, buffer: key.buffer,
+            shows: key.shows, selected_id: key.selected_id, selected: key.selected, modiff: key.modiff,
+            accessible: key.accessible, start: key.start,
+        }
+    }
+}
+
+/// The most char tables a key holds the edits of: more read as changed.
+const TABLE_EDITS: usize = 16;
+
+/// A key's char tables' edits (`Vm::table_edits'), held inline: the
+/// redisplay trigger builds a key at each check, and allocates nothing.
+/// Keys with more tables than it holds are never equal, so such a window
+/// is laid out again.
+#[derive(Clone, Default, romacs_snapshot::Snapshot)]
+struct TableEdits {
+    len: usize,
+    edits: [(u64, u64); TABLE_EDITS],
+}
+
+impl TableEdits {
+    fn push(&mut self, edit: (u64, u64)) {
+        if let Some(slot) = self.edits.get_mut(self.len) { *slot = edit; }
+        self.len += 1;
+    }
+    /// The edits held, None past what it holds.
+    fn held(&self) -> Option<&[(u64, u64)]> {
+        self.edits.get(..self.len)
+    }
+}
+
+impl PartialEq for TableEdits {
+    fn eq(&self, other: &Self) -> bool {
+        self.held().is_some_and(|edits| Some(edits) == other.held())
+    }
 }
 
 impl ShownKey {
@@ -1076,13 +1150,17 @@ impl Vm {
         }
         let status_bar = self.status_bar_shown(self.frame_of_id(frame)?, status_bar);
         let windows = windows.into_iter().map(place).collect();
-        let children = self.child_frame_snapshots(frame);
+        let mut echo_plate = None;
+        let children = self.child_frame_snapshots(frame, &mut echo_plate);
         // Child windows measured with their own sizes; the frame's stand.
         self.display_state.width = width;
         self.display_state.height = height;
         let background_alpha = self.frame_background_alpha(self.frame_of_id(frame)?)?;
         let tab_bar = self.tab_bar_snapshot(frame)?;
-        let chrome = self.pane_chrome(self.frame_of_id(frame)?)?;
+        let mut chrome = self.pane_chrome(self.frame_of_id(frame)?)?;
+        let [caption, glass] = self.busy_badge_colors()?;
+        chrome.busy_caption = Some(caption);
+        chrome.busy_plate = echo_plate.or(Some((glass, chrome.style.layer_radius)));
         let no_font = self.no_font_display();
         Ok(romacs_layout_input::FrameSnapshot { font_selection: self.display_state.font_selection_order, font_alternatives, fontsets: self.fontset_state(), width, height, windows, background_alpha, children: children?, tab_bar, chrome, status_bar, no_font })
     }
@@ -1121,7 +1199,7 @@ impl Vm {
         let selected = self.status_bar_owner(frame)?.0;
         let selected = self.window(selected)?.id;
         let minibuffer = self.window(self.frame(frame)?.minibuffer)?.id;
-        Ok(romacs_layout_input::FrameChrome { internal_border: self.host_border(frame), radius, dim, focus, border, cursor, selected, minibuffer , style})
+        Ok(romacs_layout_input::FrameChrome { internal_border: self.host_border(frame), radius, dim, focus, border, cursor, selected, minibuffer, style, ..Default::default() })
     }
     /// FRAME's parameter NAME, if it has one.
     pub(crate) fn frame_parameter_of(&mut self, frame: Value, name: &str) -> Result<Option<Value>> {
@@ -1201,10 +1279,9 @@ impl Vm {
     /// lowest first: a visible frame whose ancestors are visible, placed in
     /// TOP. Frames are named by their ids: a window's redisplay runs Lisp,
     /// which may collect and move them, or delete one.
-    fn child_frame_snapshots(&mut self, top: u64) -> Result<Vec<romacs_layout_input::ChildFrameSnapshot>> {
+    fn child_frame_snapshots(&mut self, top: u64, echo_plate: &mut Option<([u8; 3], f32)>) -> Result<Vec<romacs_layout_input::ChildFrameSnapshot>> {
         let root = self.frame_of_id(top)?;
         let style = self.frame_style(root)?;
-        let by_style = self.intern("t");
         let place = |(x, y, snapshot)| romacs_layout_input::PlacedWindowSnapshot { x, y, snapshot };
         let ids: Vec<u64> = self.child_frames_bottom_up(root).into_iter().filter_map(|f| self.frame(f).ok().map(|f| f.id)).collect();
         let mut children = vec![];
@@ -1222,7 +1299,7 @@ impl Vm {
             // A number is the layer's own; `t' is the style's, whichever is
             // in force now.
             let radius = match self.frame_parameter_of(frame, "romacs-layer-radius")? {
-                Some(value) if value == by_style => style.layer_radius as u32,
+                Some(Value::TRUE) => style.layer_radius as u32,
                 value => value.and_then(|v| v.integer_value()).and_then(|r| u32::try_from(r).ok()).unwrap_or(0),
             };
             // A glass layer (one with rounded corners) takes its colours
@@ -1256,6 +1333,7 @@ impl Vm {
             let mut windows: Vec<_> = self.snapshot_leaves(self.leaf_ids(root)?)?.into_iter().map(place).collect();
             // The hosted mini-window is placed in the top-level frame; drawn in this one.
             if hosts {
+                *echo_plate = Some((background, radius as f32));
                 let mini = self.window(self.mini_window())?.id;
                 let local = |n: u32, origin: i32| u32::try_from(i64::from(n) - i64::from(origin)).unwrap_or(0);
                 windows.extend(self.snapshot_leaves(vec![mini])?.into_iter().map(|(wx, wy, snapshot)| place((local(wx, x), local(wy, y), snapshot))));
@@ -1455,6 +1533,19 @@ impl Vm {
         Ok(table.face(self.named(table, name).unwrap_or(FaceHandle(0))))
     }
 
+    /// Once per face change, realize the badge's colours apart from the
+    /// window face table, so text snapshots need not carry its faces.
+    fn busy_badge_colors(&mut self) -> Result<[[u8; 3]; 2]> {
+        if let Some(colors) = self.display_state.busy_badge_colors { return Ok(colors); }
+        #[cfg(test)]
+        BUSY_COLOR_RESOLUTIONS.with(|count| count.set(count.get() + 1));
+        let table = self.face_table_for(0, &romacs_face::Remap::empty(), false)?;
+        let face = |name| table.face(self.named(&table, name).unwrap_or(FaceHandle(0)));
+        let colors = [face("font-lock-comment-face").foreground, face("romacs-layer-glass").background];
+        self.display_state.busy_badge_colors = Some(colors);
+        Ok(colors)
+    }
+
     /// Commit scalar display mutations only after the frozen frame has painted.
     pub fn display_apply_journal(&mut self) -> bool {
         let mut changed = false;
@@ -1490,7 +1581,7 @@ impl Vm {
         let slot = self.slot("glyphless-char-display");
         let table = self.variable_value(slot).unwrap_or(Value::NIL);
         let method = match self.object_if(table) { Some(Object::CharTable(t)) => t.extras().first().copied().unwrap_or(Value::NIL), _ => Value::NIL };
-        let method = self.cons_pair(method).map_or(method, |(graphical, _)| graphical);
+        let method = self.cons_pair_if(method).map_or(method, |(graphical, _)| graphical);
         if method == self.display_symbol("hex-code") { NoFont::HexCode }
         else if method == self.display_symbol("thin-space") { NoFont::ThinSpace }
         else if let Some(text) = self.str_view(method).and_then(|view| view.as_str().map(str::to_owned)) { NoFont::Acronym(text) }
@@ -2556,13 +2647,10 @@ impl Vm {
         self.display_state.variable_slots = Some((self.special_changes, slots));
         slots
     }
-    /// What WINDOW's snapshot reads besides point, cursor and mode line.
-    fn shown_key(&mut self, window: Value, width: u32, height: u32) -> Result<ShownKey> {
+    /// WINDOW's `KeyHead`.
+    fn key_head(&mut self, window: Value) -> Result<KeyHead> {
         let w = self.window(window)?;
-        let (buffer, start, x, hscroll, vscroll) = (w.buffer, w.start, w.x, w.hscroll, w.vscroll_px);
-        let (min_hscroll, suspended) = (w.min_hscroll, w.suspend_auto_hscroll);
-        let root = self.frame(self.top_frame(w.frame)).map_or(Value::UNBOUND, |f| f.root);
-        let root = self.window(root).map_or((0, 0), |r| (r.x, r.width));
+        let (buffer, start, shows) = (w.buffer, w.start, w.shows);
         let start = self.marker_position_value(start)?.integer_value().unwrap_or(1);
         let modiff = self.buffer_state(buffer)?.modiff;
         let accessible = match self.object(buffer)? {
@@ -2570,6 +2658,45 @@ impl Vm {
             Object::ByteBuffer(b) => (b.restriction.start.0, b.restriction.end.0),
             _ => (0, 0),
         };
+        let selected = self.selected_window_value()?;
+        Ok(KeyHead {
+            collections: self.gc_stats.collections,
+            overlays: self.overlay_store(buffer).map_or(0, |store| store.overlay_revision),
+            hosted: self.display_state.hosted,
+            buffer,
+            shows,
+            selected_id: self.window(selected).map_or(0, |w| w.id),
+            selected,
+            modiff,
+            accessible,
+            start,
+        })
+    }
+    /// Whether window ID's published key was built with HEAD.
+    fn key_headed(&self, id: u64, head: &KeyHead) -> bool {
+        self.display_state.shown.get(&id).is_some_and(|shown| head.heads(&shown.key))
+    }
+    /// What WINDOW's snapshot reads besides point, cursor and mode line.
+    fn shown_key(&mut self, window: Value, width: u32, height: u32) -> Result<ShownKey> {
+        let head = self.key_head(window)?;
+        self.shown_key_from(head, window, width, height)
+    }
+    /// Window ID's key, None as soon as its head differs from the one it
+    /// was published with: the redisplay trigger's read, which then needs
+    /// no display variable.
+    fn shown_key_if_headed(&mut self, id: u64, window: Value, width: u32, height: u32) -> Result<Option<ShownKey>> {
+        let head = self.key_head(window)?;
+        if !self.key_headed(id, &head) { return Ok(None); }
+        self.shown_key_from(head, window, width, height).map(Some)
+    }
+    /// WINDOW's key from its HEAD.
+    fn shown_key_from(&mut self, head: KeyHead, window: Value, width: u32, height: u32) -> Result<ShownKey> {
+        let w = self.window(window)?;
+        let (x, hscroll, vscroll) = (w.x, w.hscroll, w.vscroll_px);
+        let (min_hscroll, suspended) = (w.min_hscroll, w.suspend_auto_hscroll);
+        let root = self.frame(self.top_frame(w.frame)).map_or(Value::UNBOUND, |f| f.root);
+        let root = self.window(root).map_or((0, 0), |r| (r.x, r.width));
+        let buffer = head.buffer;
         let mark = match self.buffer_mark_value(buffer) {
             Some(marker) => self.marker_position_value(marker)?,
             None => Value::NIL,
@@ -2579,17 +2706,17 @@ impl Vm {
         let slots = self.display_variable_slots();
         let saved = self.buffer_cell();
         self.set_buffer_cell(buffer);
-        let variables: Vec<Value> = slots.iter().map(|&slot| self.variable_value(slot).unwrap_or(Value::UNBOUND)).collect();
+        let variables = slots.map(|slot| self.variable_value(slot).unwrap_or(Value::UNBOUND));
         self.set_buffer_cell(saved);
         let header = crate::window::Windows::new(self).header_line_format(window).map_err(crate::forwarded::fault_text)?;
-        let selected = self.selected_window_value()?;
+        let KeyHead { collections, overlays, hosted, shows, selected_id, selected, modiff, accessible, start, .. } = head;
         Ok(ShownKey {
-            collections: self.gc_stats.collections,
-            overlays: self.overlay_store(buffer).map_or(0, |store| store.overlay_revision),
-            hosted: self.display_state.hosted,
+            collections,
+            overlays,
+            hosted,
             buffer,
-            shows: self.window(window)?.shows,
-            selected_id: self.window(selected).map_or(0, |w| w.id),
+            shows,
+            selected_id,
             selected,
             modiff,
             accessible,
@@ -2617,8 +2744,8 @@ impl Vm {
     }
     /// The char tables VARIABLES, a key's, name and the tables they inherit
     /// from, each with its edits.
-    fn table_edits(&self, variables: &[Value]) -> Vec<(u64, u64)> {
-        let mut edits = vec![];
+    fn table_edits(&self, variables: &[Value]) -> TableEdits {
+        let mut edits = TableEdits::default();
         for index in ROW_TABLES {
             let mut table = variables[index];
             // `set-char-table-parent' refuses a cycle.
@@ -3001,27 +3128,27 @@ impl Vm {
         outcome
     }
     /// GNU `handle_fontified_prop` (`xdisp.c:4667`) from START to END of
-    /// the current buffer, which WINDOW shows. The walk over the positions
-    /// the display iterator would call at and the calls are Lisp
-    /// (`romacs--redisplay-fontify`, lisp/vm/prelude.el), so nothing
-    /// is held across them; a signal is logged there and never ends
-    /// redisplay, and any other failure becomes a display diagnostic. False
-    /// when `fontification-functions` is nil or the walk finds nowhere to
-    /// call it (`fontify_next`), so no Lisp ran.
+    /// the current buffer, which WINDOW shows (`fontify_walk`): a signal
+    /// from a function is logged and never ends redisplay, and any other
+    /// failure becomes a display diagnostic. False when
+    /// `fontification-functions` is nil or the walk finds nowhere to call
+    /// it (`fontify_next`), so no Lisp ran.
     fn fontify_range(&mut self, window: Value, start: usize, end: usize) -> Result<bool> {
         let functions = self.slot("fontification-functions");
         if self.variable_value(functions)? == Value::NIL {
             return Ok(false);
         }
-        // Nothing to call at: no Lisp runs.
         let at = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
-        if matches!(crate::prim::fontify_next(self, window, at(start), at(end)), Ok(None)) {
-            return Ok(false);
-        }
-        let args = [window, Value::integer(start as i64)?, Value::integer(end as i64)?];
-        let call = "(lambda (window start end) (romacs--redisplay-fontify window start end))";
-        // REENTRY(call_prepared_source_raw, clean): the arguments are fixnums; the window and buffer are #: slots, read back by redisplay_window_fontify
-        if let Err(error) = self.call_prepared_source_raw(call, &args) {
+        let first = match crate::prim::fontify_next(self, window, at(start), at(end), false) {
+            Ok(Some(first)) => first,
+            // Nothing to call at: no Lisp runs.
+            Ok(None) => return Ok(false),
+            Err(_) => {
+                self.display_state.diagnostics.get_mut().push("fontification: the walk could not start".into());
+                return Ok(false);
+            }
+        };
+        if let Err(error) = self.fontify_walk(window, first, at(end)) {
             self.display_state.diagnostics.get_mut().push(format!("fontification: {error}"));
         }
         // Lisp ran: no row converted before it stands, whatever it touched.

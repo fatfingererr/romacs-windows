@@ -1,7 +1,8 @@
 //! A pipe table drawn as a grid within a width: its columns share the
 //! width by what they hold, cells wrap at spaces, and a table too wide for
 //! its narrowest columns is drawn as panels of columns, each with its
-//! header. The cells keep their own Markdown's faces.
+//! header. The cells read as they render: their own Markdown's faces,
+//! without the marks around inline elements, a link as its label.
 use super::spans::spans_with;
 use super::runs::{runs, Run};
 use super::{Kind, Span};
@@ -32,7 +33,7 @@ const INLINE: u32 = 16;
 /// holds no table.
 pub(crate) fn grid(source: &str, width: usize, columns: &dyn Fn(char) -> usize) -> Option<Grid> {
     let source = &source[super::FrontMatter::read(source).end()..];
-    let rows = rows(source);
+    let rows: Vec<Vec<Cell>> = rows(source).into_iter().map(|row| row.into_iter().map(shown).collect()).collect();
     if rows.is_empty() {
         return None;
     }
@@ -98,6 +99,37 @@ fn draw(out: &mut Out, rows: &[Vec<Cell>], first: usize, widths: &[usize], colum
         }
         out.border(&rule);
     }
+}
+
+/// CELL as it reads rendered, its width what it shows: the marks around
+/// its inline elements (emphasis, strike, code, links) left out, as
+/// `romacs-markdown-hide-markup' hides them, and a link with a label
+/// read as that label, its destination left out.
+fn shown(cell: Cell) -> Cell {
+    let labelled = cell.runs.iter().any(|r| r.kinds.contains(&Kind::Link) && !r.kinds.iter().any(|k| matches!(k, Kind::Markup | Kind::Url)));
+    let hidden = |r: &Run| {
+        (labelled && r.kinds.contains(&Kind::Url))
+            || (r.kinds.first() == Some(&Kind::Markup)
+                && r.kinds[1..].iter().any(|k| matches!(k, Kind::Emphasis | Kind::Strong | Kind::Strike | Kind::Code | Kind::Link | Kind::Image)))
+    };
+    let drops: Vec<Range<usize>> = cell.runs.iter().filter(|r| hidden(r)).map(|r| r.start..r.end).collect();
+    if drops.is_empty() {
+        return cell;
+    }
+    // Where each byte of the cell lands in what it shows.
+    let mut text = String::with_capacity(cell.text.len());
+    let mut moved = vec![0; cell.text.len() + 1];
+    for (at, c) in cell.text.char_indices() {
+        moved[at] = text.len();
+        if !drops.iter().any(|d| d.contains(&at)) {
+            text.push(c);
+        }
+    }
+    moved[cell.text.len()] = text.len();
+    let runs = cell.runs.into_iter().filter(|r| !hidden(r))
+        .filter_map(|r| (moved[r.start] < moved[r.end]).then(|| Run { start: moved[r.start], end: moved[r.end], kinds: r.kinds }))
+        .collect();
+    Cell { text, runs }
 }
 
 /// ROW's cell I, or BLANK past its end (a ragged row).

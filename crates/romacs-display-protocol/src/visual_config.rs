@@ -22,12 +22,20 @@ impl Default for CursorLookConfig {
     }
 }
 
+/// Motion preference published when the Lisp options change.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MotionConfig {
+    pub reduced: bool,
+}
+
 /// Desired visual configuration owned by the evaluator and published as one
 /// snapshot to the render thread.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VisualConfig {
     #[serde(default)]
     pub cursor_look: CursorLookConfig,
+    #[serde(default)]
+    pub motion: MotionConfig,
 }
 
 // The behavioural slots publish their schema too. Hand-written rather than
@@ -39,3 +47,4 @@ crate::effect_schema!(CursorLookConfig {
     glow_opacity: f32,
     ghost_opacity: f32,
 });
+crate::effect_schema!(MotionConfig { reduced: bool });

@@ -8,7 +8,7 @@ use super::{Fault, Value};
 // `fontified' char property is nil, or the first position of a hidden
 // stretch whose is; nil when there is none. PAST non-nil means POS was just
 // called at: the walk first leaves its hidden stretch, or the run of
-// `fontified' a call left nil. Redisplay's walk, `romacs--redisplay-fontify'.
+// `fontified' a call left nil. Redisplay's walk, `Vm::fontify_walk' (fontify.rs).
 defsubr! { name = "romacs--fontify-next", gnu = "romacs:display", effect = Reads,
 fn fontify_next(cx, window: Value, pos: Value, end: Value; optional past: Value) {
     let number = |v: Value| v.integer_value().ok_or_else(|| Fault::Wrong("fixnump", v));

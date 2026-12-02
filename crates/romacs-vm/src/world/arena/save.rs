@@ -32,10 +32,24 @@ impl Lock for Saving {
 }
 /// Its memory file, while it is open.
 static SAVE_BACKING: std::sync::Mutex<Option<OwnedFd>> = std::sync::Mutex::new(None);
-/// The thread dropping the last pass's pages, until it is joined: the next
-/// pass opens the arena once they are dropped, and keeps its zero mark
-/// unless the thread says every one was (`drop_pages`).
-static RESETTING: std::sync::Mutex<Option<std::thread::JoinHandle<bool>>> = std::sync::Mutex::new(None);
+
+/// Who holds the save arena: one pass of the whole process at a time, of
+/// any VM in it, from its open until the thread emptying it is done.
+#[derive(Clone, Copy)]
+enum Hold {
+    /// No pass holds it; EMPTIED when the last pass's pages were all
+    /// dropped (`drop_pages`), so the next may take them as zero.
+    Free { emptied: bool },
+    /// A pass holds it, or its pages are being dropped.
+    Held,
+}
+
+static HOLD: std::sync::Mutex<Hold> = std::sync::Mutex::new(Hold::Free { emptied: false });
+
+/// The hold, whatever a panic left it as: each write of it is whole.
+fn hold() -> std::sync::MutexGuard<'static, Hold> {
+    HOLD.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 thread_local! {
     /// Whether this thread asked for the save arena (`Routing`).
@@ -73,13 +87,13 @@ pub(super) fn allocate_saved(layout: Layout, zeroed: bool) -> *mut u8 {
 }
 
 /// While this lives, this thread's new blocks come from the save arena.
-pub struct Routing(());
+pub(crate) struct Routing(());
 
 impl Routing {
     /// Route this thread's blocks to the save arena, or None when no pass
     /// holds it (`ROUTE`'s `SAVING`).
     #[must_use]
-    pub fn begin() -> Option<Self> {
+    pub(crate) fn begin() -> Option<Self> {
         (ROUTE.load(Ordering::Acquire) & SAVING != 0).then(|| {
             ROUTED.set(true);
             Routing(())
@@ -95,17 +109,28 @@ impl Drop for Routing {
 
 /// Open the save arena for a pass: mapped once, at the first, a memory file
 /// shared at a random address in BUILD, as large as an arena reserves, and
-/// kept mapped for the session; empty at every pass. Why not, when the last
-/// pass's pages are still being dropped (a wait the caller never makes: it
-/// tries again later), the heap is no arena, or no range could be had.
-pub fn open_save() -> Result<(), String> {
+/// kept mapped for the session; empty at every pass. Why not, when another
+/// pass holds it or its pages are still being dropped (a wait the caller
+/// never makes: it tries again later), the heap is no arena, or no range
+/// could be had.
+pub(crate) fn open_save() -> Result<(), String> {
     let emptied = {
-        let mut resetting = RESETTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if resetting.as_ref().is_some_and(|thread| !thread.is_finished()) {
-            return Err("the last pass's save arena is still being emptied".into());
-        }
-        resetting.take().is_some_and(|reset| reset.join().unwrap_or(false))
+        let mut hold = hold();
+        let Hold::Free { emptied } = *hold else {
+            return Err("another pass holds the save arena, or its pages are still being dropped".into());
+        };
+        *hold = Hold::Held;
+        emptied
     };
+    let opened = hold_open(emptied);
+    if opened.is_err() {
+        *hold() = Hold::Free { emptied };
+    }
+    opened
+}
+
+/// The rest of `open_save`, the hold taken: EMPTIED as it says.
+fn hold_open(emptied: bool) -> Result<(), String> {
     if state() != ARENA {
         return Err("the heap is no arena".into());
     }
@@ -159,27 +184,33 @@ fn map_save() -> Result<(), String> {
     Err("save arena: no range in the window".into())
 }
 
-/// End a pass's hold on the save arena: no thread routes to it from now
-/// on, and a thread of its own, at idle priority, drops every page the
-/// pass touched, up to its zero mark, from its memory file, a piece at a
-/// time: a page released above the top kept its bytes there. The arena
-/// stays mapped: mapping and unmapping it every pass held the
-/// address-space lock the render thread's faults wait on. What it held is given up: nothing
+/// End a pass's hold on the save arena, called once by the pass that
+/// opened it: no thread routes to it from now on, and a thread of its own,
+/// at idle priority, drops every page the pass touched, up to its zero
+/// mark, from its memory file, a piece at a time (a page released above
+/// the top kept its bytes there), and then frees the hold. The arena stays
+/// mapped: mapping and unmapping it every pass held the address-space lock
+/// the render thread's faults wait on. What it held is given up: nothing
 /// outside the copy it held refers into it.
-pub fn close_save() {
+pub(crate) fn close_save() {
+    let mut hold = hold();
     let mut locked = LockedOn::<Saving>::take();
     let used = locked.heap(&SAVE_ARENA).map(|heap| (heap.base, heap.zero));
     ROUTE.fetch_and(!SAVING, Ordering::Release);
     drop(locked);
-    let Some((base, used)) = used else { return };
+    let Some((base, used)) = used else {
+        *hold = Hold::Free { emptied: false };
+        return;
+    };
     // HOST(pure): starts a thread of this process, no outside resource (rule 5)
     let reset = std::thread::Builder::new().name("romacs-save-arena".into()).spawn(move || {
         // As the writer's: the session's threads first.
         crate::host::lower_priority(crate::host::Priority::Idle);
-        drop_pages(HEADER_BYTES, used - base)
+        let emptied = drop_pages(HEADER_BYTES, used - base);
+        *self::hold() = Hold::Free { emptied };
     });
-    if let Ok(reset) = reset {
-        *RESETTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(reset);
+    if reset.is_err() {
+        *hold = Hold::Free { emptied: false };
     }
 }
 
@@ -208,7 +239,7 @@ fn drop_pages(from: usize, to: usize) -> bool {
 /// FIELDS.root must be the address of a live allocation of the arena the
 /// image's reader takes ownership of.
 // UNSAFE(only the caller knows what FIELDS.root holds, which the reader takes)
-pub unsafe fn write_save(file: &std::fs::File, mut fields: ImageFields) -> std::io::Result<usize> {
+pub(crate) unsafe fn write_save(file: &std::fs::File, mut fields: ImageFields) -> std::io::Result<usize> {
     let backing = SAVE_BACKING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(fd) = backing.as_ref() else { return Err(std::io::Error::other("no save arena is open")) };
     let mut locked = LockedOn::<Saving>::take();

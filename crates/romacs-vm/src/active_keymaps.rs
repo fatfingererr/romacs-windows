@@ -8,6 +8,7 @@
 //! `minor-mode-map-alist` and each mode's variable, the `keymap` and
 //! `local-map` properties, the buffer's local map and the global map.
 use crate::{coordinates::ByteOffset, data::Object, prim::Fault, Value, Vm};
+use crate::command_loop::{Name, slot_of, symbol};
 use std::collections::HashSet;
 
 type Faulty<T> = std::result::Result<T, Fault>;
@@ -37,9 +38,9 @@ impl Vm {
     /// The active keymaps of BUFFER, which is current.
     fn active_maps(&mut self, olp: bool, buffer: Value, position: Value) -> Faulty<Value> {
         let global = self.var(self.names["#:vm2-global-keymap"]);
-        let terminal = self.keymap_variable("overriding-terminal-local-map")?;
+        let terminal = self.keymap_variable(Name::OverridingTerminalLocalMap)?;
         if olp && terminal == Value::NIL {
-            let overriding = self.keymap_variable("overriding-local-map")?;
+            let overriding = self.keymap_variable(Name::OverridingLocalMap)?;
             if overriding != Value::NIL { return Ok(self.list_value(&[overriding, global])); }
         }
         let (local_map, keymap) = self.property_keymaps(buffer, position)?;
@@ -84,8 +85,8 @@ impl Vm {
     }
 
     /// NAME's value in the current buffer, nil when it is void.
-    fn keymap_variable(&mut self, name: &str) -> Faulty<Value> {
-        let slot = self.slot(name);
+    fn keymap_variable(&mut self, name: Name) -> Faulty<Value> {
+        let slot = slot_of(self, name);
         self.keymap_slot_value(slot)
     }
     fn keymap_slot_value(&mut self, slot: usize) -> Faulty<Value> {
@@ -119,7 +120,7 @@ impl Vm {
     /// the clicked string's properties, then those of the clicked buffer
     /// position, then the buffer's local map.
     fn property_keymaps(&mut self, buffer: Value, position: Value) -> Faulty<(Value, Value)> {
-        let (local, keymap) = (self.intern("local-map"), self.intern("keymap"));
+        let (local, keymap) = (symbol(self, Name::LocalMap), symbol(self, Name::Keymap));
         if pair(self, position).is_none() {
             let extent = self.keymap_extent(buffer)?;
             let at = match (position.integer_value(), self.object_if(position)) {
@@ -187,21 +188,34 @@ impl Vm {
     fn local_map_at(&mut self, buffer: Value, position: i64, property: Value) -> Faulty<Value> {
         let extent = self.keymap_extent(buffer)?;
         let at = Value::integer(position.clamp(extent.begv, extent.zv)).map_err(Fault::Error)?;
-        let value = self.widened(buffer, |vm| {
-            match vm.get_char_property_values(at, property, buffer).map_err(Fault::Error)? {
-                Value::NIL => vm.get_pos_property_values(at, property, buffer),
-                value => Ok(value),
-            }
-        })??;
+        let value = if self.property_nowhere(buffer, property) { Value::NIL } else {
+            self.widened(buffer, |vm| {
+                match vm.get_char_property_values(at, property, buffer).map_err(Fault::Error)? {
+                    Value::NIL => vm.get_pos_property_values(at, property, buffer),
+                    value => Ok(value),
+                }
+            })??
+        };
         let map = if value == Value::NIL { None } else { self.resolve_keymap(value) };
         Ok(match map {
             Some(map) => map,
-            None if self.names.get("local-map").is_some_and(|&slot| property == Value::reference(slot + 1, 7)) => {
+            None if property == symbol(self, Name::LocalMap) => {
                 let index = buffer.index(0).map_err(Fault::Error)? - 1;
                 *self.local_keymap(index)
             }
             None => Value::NIL,
         })
+    }
+
+    /// Whether PROPERTY is known to read nil everywhere in BUFFER, which is
+    /// current: a multibyte buffer with no overlay, and no text holding a
+    /// key that decides PROPERTY (`char_property_absent`). A buffer whose
+    /// text never had a keymap property so asks nothing per key.
+    fn property_nowhere(&self, buffer: Value, property: Value) -> bool {
+        match self.object(buffer) {
+            Ok(Object::Buffer(b)) if b.intervals.is_empty() => self.char_property_absent(buffer, property, 0..b.len_bytes()),
+            _ => false,
+        }
     }
 
     /// READ's value with BUFFER's narrowing lifted meanwhile, point where
@@ -240,10 +254,10 @@ impl Vm {
     /// overriding alist, then `minor-mode-map-alist` less the modes that
     /// alist names.
     pub(crate) fn current_minor_mode_maps(&mut self) -> Faulty<Vec<(Value, Value)>> {
-        let overriding = self.keymap_variable("minor-mode-overriding-map-alist")?;
-        let minor = self.keymap_variable("minor-mode-map-alist")?;
+        let overriding = self.keymap_variable(Name::MinorModeOverridingMapAlist)?;
+        let minor = self.keymap_variable(Name::MinorModeMapAlist)?;
         let mut found = Vec::new();
-        let mut alists = self.keymap_variable("emulation-mode-map-alists")?;
+        let mut alists = self.keymap_variable(Name::EmulationModeMapAlists)?;
         for _ in 0..=self.list_limit() {
             let Some((alist, rest)) = pair(self, alists) else { break };
             let alist = self.keymap_symbol_value(alist)?.unwrap_or(alist);

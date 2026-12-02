@@ -100,9 +100,6 @@ impl<'a> Input<'a> {
     }
 }
 impl Input<'_> {
-    fn len(&self) -> usize {
-        self.anchors.get()[1].1
-    }
     fn remember(&self, byte: usize, chars: usize) {
         let mut anchors = self.anchors.get();
         anchors[2] = (byte, chars);
@@ -1103,70 +1100,46 @@ impl Vm {
         // Copy the complete outgoing object (including annotations) before any
         // allocation. Never retain a borrowed string or a movable object index.
         let object = if string != Value::NIL {
-            if let Some(Object::Vector(v)) = self.object_if(string) {
-                if a > b || b > v.len() {
-                    return Err(Fault::Signal(
-                        "args-out-of-range",
-                        vec![string, Value::integer(a as i64)?, Value::integer(b as i64)?],
-                    ));
-                }
-                let copy = v[a..b].to_vec();
-                return Ok(self.allocate_object(Object::Vector(copy)));
-            }
-            let input = self.regexp_input(string).map_err(|e| match e {
-                Fault::Wrong(_, value) => Fault::Wrong("arrayp", value),
-                other => other,
-            })?;
-            if b > input.len() || a > b {
+            let source = self.array_source(string).ok_or_else(|| Fault::Wrong("arrayp", string))?;
+            let size = source.len() as i64;
+            let bound = |at: usize| { let at = at as i64; if at < 0 { at + size } else { at } };
+            let (start, end) = (bound(a), bound(b));
+            if !(0 <= start && start <= end && end <= size) {
                 return Err(Fault::Signal(
                     "args-out-of-range",
                     vec![string, Value::integer(a as i64)?, Value::integer(b as i64)?],
                 ));
             }
-            let range = ByteOffset(input.byte(a))..ByteOffset(input.byte(b));
-            let bytes = input.bytes[range.start.0..range.end.0].to_vec();
-            if let Some(Object::String(s) | Object::RawString(s)) = self.object_if(string) {
-                let mut out = data::LispString::from_bytes(bytes, input.multibyte);
-                out.properties = s.properties.slice(range);
-                if out.is_utf8() {
-                    Object::String(Box::new(out))
-                } else {
-                    Object::RawString(Box::new(out))
-                }
-            } else {
-                return Ok(self.make_lisp_string(bytes, input.multibyte));
-            }
+            source.copy(start as usize..end as usize)
         } else {
             let index = self.buffer_index()?;
-            let buffer = self.buffer_cell();
             let fail = || {
                 Fault::Signal(
                     "args-out-of-range",
                     vec![
-                        buffer,
+                        self.buffer_cell(),
                         Value::integer(a as i64).expect("position fits"),
                         Value::integer(b as i64).expect("position fits"),
                     ],
                 )
             };
+            let start = a.min(b).checked_sub(1).ok_or_else(fail)?;
+            let end = a.max(b).checked_sub(1).ok_or_else(fail)?;
             match &self.objects[index] {
                 Object::Buffer(t) => {
-                    let aa = a.checked_sub(1).ok_or_else(fail)?;
-                    let bb = b.checked_sub(1).ok_or_else(fail)?;
-                    let aa = t.byte_of_char(CharOffset(aa)).map_err(|_| fail())?;
-                    let bb = t.byte_of_char(CharOffset(bb)).map_err(|_| fail())?;
-                    if aa < t.accessible().start || bb > t.accessible().end || aa > bb {
+                    let start = t.byte_of_char(CharOffset(start)).map_err(|_| fail())?;
+                    let end = t.byte_of_char(CharOffset(end)).map_err(|_| fail())?;
+                    let accessible = t.accessible();
+                    if start < accessible.start || end > accessible.end {
                         return Err(fail());
                     }
-                    data::string_object(t.lisp_string(aa..bb)?)
+                    data::string_object(t.lisp_string(start..end)?)
                 }
                 Object::ByteBuffer(t) => {
-                    let aa = a.checked_sub(1).ok_or_else(fail)?;
-                    let bb = b.checked_sub(1).ok_or_else(fail)?;
-                    if aa < t.restriction.start.0 || bb > t.restriction.end.0 || aa > bb {
+                    if start < t.restriction.start.0 || end > t.restriction.end.0 {
                         return Err(fail());
                     }
-                    data::unibyte_object(t.bytes[aa..bb].to_vec())
+                    t.text_object(ByteOffset(start)..ByteOffset(end))
                 }
                 _ => unreachable!("buffer_index validates"),
             }

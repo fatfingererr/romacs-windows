@@ -52,7 +52,16 @@ fn invoke(vm: &mut Vm, (desc, values): (&'static PrimDesc, Vec<Value>)) -> std::
             Step::Done(value) => value,
             _ => Value::TRUE,
         }),
-        Body::Reader(_) => unreachable!("no reading primitive here"),
+        // Lent from its engine, it runs through Lisp: the entry poll would
+        // quit at once, so its test presses once the call waits.
+        Body::Reader(_) => {
+            let args = values.iter().rev().fold(Value::NIL, |list, &v| Leaf::new(vm).cons(v, list));
+            let slot = vm.slot("quit-reach--args");
+            vm.assign_variable(slot, args).unwrap();
+            let outcome = eval(vm, &format!("(condition-case err (cons 'ok (apply '{} quit-reach--args)) (t err))", desc.name));
+            let (head, rest) = Leaf::new(vm).pair(outcome).expect("a cons");
+            if head == vm.intern("ok") { Ok(rest) } else { Err(Fault::Signal(head, rest)) }
+        }
     }
 }
 
@@ -128,62 +137,30 @@ fn leaf_poll_concat_list_assembly() {
 }
 
 #[test]
-fn concat_result_polls_during_string_metadata() {
-    let (mut vm, signal) = busy_vm();
-    let bytes = crate::text::octets_to_multibyte(&vec![255; 20000]);
-    assert!(signal.interrupt());
-    let outcome = Leaf::new(&mut vm).concat_result(bytes, true, &[]);
-    assert!(quit_signalled(&mut vm, &outcome), "result metadata scan did not quit");
-    assert!(!signal.due());
+fn concat_polls_while_widening_octets() {
+    reaches("concat", "(setq part (string-as-unibyte (make-string 20000 255)))",
+            "(list part \"λ\")", "(= (length part) 40000)");
 }
 
 #[test]
-fn concat_result_polls_while_widening_properties() {
-    let (mut vm, signal) = busy_vm();
-    let part = eval(&mut vm, "(progn
+fn concat_polls_while_widening_properties() {
+    reaches("concat", "(progn
         (setq part (string-as-unibyte (make-string 20000 255)))
-        (put-text-property 1 39999 'face 'bold part)
-        part)");
-    assert_eq!(eval(&mut vm, "(multibyte-string-p part)"), Value::NIL);
-    let octets = Leaf::new(&mut vm).string_bytes(part).unwrap_or_else(|_| panic!("fixture must be a string"));
-    let mut bytes = vec![b'x'];
-    bytes.extend(crate::text::octets_to_multibyte(&octets));
-    bytes.extend_from_slice("λ".as_bytes());
-    assert!(signal.interrupt());
-    assert!(Leaf::new(&mut vm).concat_properties::<true>(&[(part, 1)], true).is_err(),
-            "the property phase must stop before metadata gets the press");
-    assert!(signal.due(), "the property phase leaves delivery to the leaf");
-    let outcome = Leaf::new(&mut vm).concat_result(bytes.clone(), true, &[(part, 1)]);
-    assert!(quit_signalled(&mut vm, &outcome), "widened result construction did not quit");
-    assert!(!signal.due());
-    vm.mutator.quit_unwinding = false;
-
-    eval(&mut vm, "(setq inhibit-quit t)");
-    assert!(signal.interrupt());
-    assert!(Leaf::new(&mut vm).concat_result(bytes, true, &[(part, 1)]).is_ok());
-    assert!(signal.due(), "the inhibited leaf leaves the host press pending");
-    assert_eq!(eval(&mut vm, "(let ((out (concat \"x\" part \"λ\")))
+        (put-text-property 1 39999 'face 'bold part))", "(list \"x\" part \"λ\")", "(let ((out (concat \"x\" part \"λ\")))
         (and (= (length out) 40002)
              (null (get-text-property 1 'face out))
              (eq (get-text-property 2 'face out) 'bold)
              (eq (get-text-property 39999 'face out) 'bold)
              (null (get-text-property 40000 'face out))
-             (= (aref out 40001) ?λ)))"), Value::TRUE);
+             (= (aref out 40001) ?λ)))");
 }
 
 #[test]
-fn concat_result_polls_across_short_widened_parts() {
-    let (mut vm, signal) = busy_vm();
-    let part = eval(&mut vm, "(progn
+fn concat_polls_across_short_widened_parts() {
+    reaches("concat", "(progn
         (setq part (string-as-unibyte (make-string 64 255)))
-        (put-text-property 0 128 'face 'bold part)
-        part)");
-    assert_eq!(eval(&mut vm, "(multibyte-string-p part)"), Value::NIL);
-    let parts: Vec<_> = (0..256).map(|i| (part, i * 256)).collect();
-    assert!(signal.interrupt());
-    assert!(Leaf::new(&mut vm).concat_properties::<true>(&parts, true).is_err(),
-            "short widened parts must share a byte budget");
-    assert!(signal.due());
+        (put-text-property 0 128 'face 'bold part))",
+        "(cons \"λ\" (make-list 256 part))", "(= (length part) 128)");
 }
 
 #[test]
@@ -525,33 +502,40 @@ fn tree_sitter_parse_and_query_quit() {
 
 #[test]
 fn call_process_s_wait_quits_and_interrupts_the_child() {
+    // Lent from its engine, the call runs through `eval': the press comes
+    // once its wait blocks, so the entry's poll cannot take it.
+    let press_after = |signal: &Arc<QuitSignal>, ms| {
+        let signal = signal.clone();
+        std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(ms)); assert!(signal.interrupt()); })
+    };
     let (mut vm, signal) = busy_vm();
-    let call = prepare(&mut vm, "romacs--call-process-run", "(list '(\"sleep\" \"30\") nil \"/\" \"/dev/null\" nil nil t (cons nil nil))");
-    assert!(signal.interrupt());
+    let presser = press_after(&signal, 200);
     let started = std::time::Instant::now();
-    let outcome = invoke(&mut vm, call);
-    assert!(quit_signalled(&mut vm, &outcome), "the wait did not quit");
+    let outcome = eval(&mut vm, "(condition-case nil (romacs--call-process-run '(\"sleep\" \"30\") nil \"/\" \"/dev/null\" nil nil t (cons nil nil)) (quit 'quitted))");
+    presser.join().unwrap();
+    assert_eq!(outcome, vm.intern("quitted"), "the wait did not quit");
     assert!(started.elapsed() < std::time::Duration::from_secs(10), "the wait outlasted the press");
     // Under inhibit-quit the wait goes on, the press held, without spinning.
     vm.mutator.quit_unwinding = false;
     eval(&mut vm, "(setq inhibit-quit t)");
-    let call = prepare(&mut vm, "romacs--call-process-run", "(list '(\"sleep\" \"0.3\") nil \"/\" \"/dev/null\" nil nil t (cons nil nil))");
-    assert!(signal.interrupt());
-    let outcome = invoke(&mut vm, call);
-    assert!(outcome.is_ok(), "the wait ended with the child");
+    let presser = press_after(&signal, 100);
+    let outcome = eval(&mut vm, "(romacs--call-process-run '(\"sleep\" \"0.3\") nil \"/\" \"/dev/null\" nil nil t (cons nil nil))");
+    presser.join().unwrap();
+    assert!(Leaf::new(&mut vm).pair(outcome).is_some(), "the wait ended with the child");
     assert_ne!(vm.quit_variables()[0], Value::NIL, "inhibit-quit holds the press in quit-flag");
-    vm.inside_quit_scope(|vm| assert_wait_reads_ready_fd(vm, crate::quit::WaitFor::Child));
+    vm.inside_quit_scope(|vm| assert_wait_reads_ready_fd(vm, true));
 }
 
 /// A ready fd distinguishes an actual kernel poll from an immediate, empty
-/// wake for a quit or debugger event that the wait cannot take.
-fn assert_wait_reads_ready_fd(vm: &mut Vm, wait: crate::quit::WaitFor) {
+/// wake for a quit or debugger event that the wait cannot take: a child's
+/// wait, its debug events asked when DEBUG_EVENTS (not while stopping it).
+fn assert_wait_reads_ready_fd(vm: &mut Vm, debug_events: bool) {
     use std::io::Write;
     use std::os::fd::AsRawFd;
     let (read, mut write) = std::os::unix::net::UnixStream::pair().unwrap();
     write.write_all(b"x").unwrap();
-    let fds = [(read.as_raw_fd(), libc::POLLIN)];
-    assert_ne!(vm.poll_for(&fds, Some(std::time::Duration::ZERO), wait).unwrap()[0], 0);
+    let wait = crate::quit::WaitRecord::child(vec![(read.as_raw_fd(), libc::POLLIN)], Some(std::time::Duration::ZERO), crate::quit::Quit::Due, debug_events);
+    assert_ne!(vm.block(&wait).unwrap()[0], 0);
 }
 
 /// The child acknowledges SIGINT and keeps waiting. On failure a watchdog
@@ -581,8 +565,14 @@ fn with_call_process_child(run: impl FnOnce(i32, &mut std::io::BufReader<std::pr
 }
 
 fn assert_child_quits(vm: &mut Vm, pid: i32) {
-    let Ok((_, fault)) = Leaf::new(vm).quittable(|cx| cx.call_process_wait(pid, None)) else { panic!("wait failed") };
-    assert!(quit_signalled(vm, &Err(fault.expect("the wait quit"))));
+    let out = vm.root_frame(&[Value::NIL; 3]);
+    let token = vm.root_frame(&[Value::NIL]);
+    let signalled = crate::threaded::toplevel(vm, (pid, &token, &out), |mut m, gc, (pid, token, out)| {
+        super::leaf::call_process_wait(&mut m, gc, pid, None, token, out)
+    });
+    vm.drop_frame(token);
+    let [_, condition, _] = vm.release_frame(out);
+    assert!(signalled && condition == vm.intern("quit"), "the wait quit");
     assert!(vm.subprocesses.deleted.is_empty());
 }
 
@@ -651,7 +641,7 @@ fn call_process_deadlines_and_debug_events_wake_their_own_waits() {
 
     // With the second debug event pending, the stop still asks the kernel
     // for ready FDs. An unconditional wake would have returned zero here.
-    assert_wait_reads_ready_fd(&mut vm, crate::quit::WaitFor::ChildStop);
+    assert_wait_reads_ready_fd(&mut vm, false);
     assert_eq!(vm.quit_variables()[1], Value::NIL, "the first debugger event cleared inhibition");
     assert!(vm.take_debug_event(), "the second debugger event is pending for Lisp");
     assert!(!vm.take_debug_event(), "each debugger event was delivered once");
@@ -981,7 +971,7 @@ fn call_process_s_stop_without_a_pidfd_hears_the_second_press() {
             for _ in 0..presses { std::thread::sleep(std::time::Duration::from_millis(300)); assert!(signal.interrupt()); }
         }) };
         let started = std::time::Instant::now();
-        Leaf::new(&mut vm).call_process_stop(pid, None, None);
+        crate::threaded::toplevel(&mut vm, pid, |mut m, gc, pid| { super::leaf::call_process_stop(&mut m, gc, pid, None, None); });
         presser.join().unwrap();
         assert!(started.elapsed() < std::time::Duration::from_secs(10), "{script}: the stop outlasted the press");
         assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists(), "{script}: child {pid} still exists after the stop");
@@ -1000,8 +990,10 @@ fn call_process_s_reap_hands_a_live_child_on_at_its_deadline() {
     let (mut vm, _signal) = busy_vm();
     let child = std::process::Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
     let pid = i32::try_from(child.id()).unwrap();
-    let end = Leaf::new(&mut vm).call_process_reap(pid, &[], std::time::Duration::from_millis(50));
-    assert_eq!(end, super::leaf::ChildEnd::HandedOff, "a live child at the deadline is handed on");
+    let handed_off = crate::threaded::toplevel(&mut vm, pid, |mut m, gc, pid| {
+        super::leaf::call_process_reap(&mut m, gc, pid, &[], std::time::Duration::from_millis(50)) == super::leaf::ChildEnd::HandedOff
+    });
+    assert!(handed_off, "a live child at the deadline is handed on");
     assert!(vm.subprocesses.owns(pid), "the reaper owns the handed-off child");
     assert!(std::path::Path::new(&format!("/proc/{pid}")).exists(), "the child still runs");
     let _ = crate::host::kill(pid, libc::SIGKILL);
