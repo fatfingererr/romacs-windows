@@ -272,6 +272,7 @@ mod syntax_summary;
 mod surface;
 mod tails;
 mod prim;
+mod point_reads;
 
 /// Where escapes deferred to a reach wait (`Vm::defer_escape`), and the
 /// primitive a reach takes its own with.
@@ -530,15 +531,7 @@ enum Primitive {
     Assq,
     Setcar,
     Setcdr,
-    CurrentBuffer,
-    SetBuffer,
     Insert,
-    Point,
-    PointMin,
-    PointMax,
-    BufferSize,
-    GotoChar,
-    CharAfter,
     DeleteRegion,
     Substring,
     SearchForward,
@@ -783,16 +776,8 @@ const PRIMITIVES: &[(&str, Primitive)] = &[
     ("assq", Primitive::Assq),
     ("setcar", Primitive::Setcar),
     ("setcdr", Primitive::Setcdr),
-    ("current-buffer", Primitive::CurrentBuffer),
-    ("set-buffer", Primitive::SetBuffer),
     // The storage kernel under `insert' (prims/insdel.rs), which runs no hooks.
     ("#:vm2-insert", Primitive::Insert),
-    ("point", Primitive::Point),
-    ("point-min", Primitive::PointMin),
-    ("point-max", Primitive::PointMax),
-    ("buffer-size", Primitive::BufferSize),
-    ("goto-char", Primitive::GotoChar),
-    ("char-after", Primitive::CharAfter),
     // The storage kernel under `delete-region' (prims/insdel.rs), which runs no hooks.
     ("#:vm2-delete-region", Primitive::DeleteRegion),
     ("buffer-substring-no-properties", Primitive::Substring),
@@ -1445,9 +1430,6 @@ pub struct Vm {
     /// print.c's print_number_index: the last print-circle label assigned.
     // GC_CLASS(Free)
     print_number_index: usize,
-    /// buffer-undo-list's per-buffer index, once looked up.
-    // GC_CLASS(Free)
-    undo_list_slot: u16,
     // `Shown`'s Values are compared only while `collections` still matches, and
     // `previous` and the bar's caches go the same way; faces are hidden slots.
     // GC_CLASS(Cache)
@@ -2006,7 +1988,6 @@ impl Vm {
             known_slots: [usize::MAX; known::KNOWN_COUNT],
             case_symbols_slot: usize::MAX,
             print_number_index: 0,
-            undo_list_slot: u16::MAX,
             display_state: display::DisplayState::new(),
             window_state: window::WindowState::default(),
             world_version: 1,
@@ -4082,7 +4063,7 @@ impl Vm {
         if (p as usize) >= Primitive::DisplayDefineFace as usize {
             return self.display_primitive(p, start, n);
         }
-        if (p as usize) >= Primitive::CurrentBuffer as usize {
+        if (p as usize) >= Primitive::Insert as usize {
             return self.buffer_primitive(p, start, n);
         }
         let a = &self.mutator.stack[start..start + n];

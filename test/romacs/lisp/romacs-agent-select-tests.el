@@ -308,9 +308,12 @@
         ;; No harness runs: in effect at once, the model kept.
         (should (equal (romacs-agent--selection session) '(:model "a" :effort "high" :provider "claude")))
         (should (equal (romacs-agent-menu--effort-label) "Effort: high"))
+        ;; A harness switch waiting: replaced, one change waits at a time.
+        (puthash session (list :switch "codex" "c" nil nil nil) romacs-agent-renew--wanted)
         (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Default (low)"))
                   ((symbol-function 'romacs-agent--note) #'ignore))
           (call-interactively #'romacs-agent-chat-effort))
+        (should-not (romacs-agent-renew-pending-switch session))
         (should (equal (romacs-agent-menu--effort-label) "Effort: low (default)"))
         (should (equal (plist-get (romacs-agent-ui--header-inputs session) :effort) "low"))
         (setf (romacs-agent-model session) "a"

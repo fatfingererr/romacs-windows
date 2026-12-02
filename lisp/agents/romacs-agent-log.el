@@ -68,6 +68,7 @@
 (declare-function romacs-agent-log-faces-end "romacs-agent-log-faces" (start at))
 (declare-function romacs-agent-ask-open "romacs-agent-ask" (session id questions &optional place))
 (declare-function romacs-agent-ui--header-text "romacs-agent-ui" (inputs))
+(declare-function romacs-agent-ui-chip-of "romacs-agent-ui" (chat))
 (declare-function romacs-agent-ui--header-inputs "romacs-agent-ui" (session &optional summary))
 (declare-function romacs-agents "romacs-agent-board" ())
 (declare-function romacs-agent-board-open-threads "romacs-agent-board" (session))
@@ -1808,13 +1809,17 @@ store for a row on each tick."
 (defun romacs-agent-log--header-show ()
   "Make the header say what the session says now: a value, never a form,
 so a redisplay runs no Lisp for it; made only when what it reads changed."
-  (let ((inputs (romacs-agent-log--header-snapshot romacs-agent-log--session)))
+  (let ((inputs (romacs-agent-log--header-snapshot romacs-agent-log--session))
+        (chip (romacs-agent-ui-chip-of (current-buffer))))
     (unless (equal-including-properties inputs romacs-agent-log--header-made)
       (setq romacs-agent-log--header-made inputs)
       (let ((header (string-replace "%" "%%" (apply #'romacs-agent-log--header inputs))))
         (unless (equal-including-properties header header-line-format)
           (setq header-line-format header)
-          (force-mode-line-update))))))
+          (force-mode-line-update)))
+      ;; The composer shows the chip too: told when it is made anew.
+      (when (and romacs-agent-log--floating (not (eq chip (romacs-agent-ui-chip-of (current-buffer)))))
+        (romacs-agent-composer-refresh-header (current-buffer))))))
 
 (defun romacs-agent-log--header (inputs pending elapsed history)
   "Render the chat header from INPUTS, PENDING requests and ELAPSED seconds.
@@ -2841,6 +2846,7 @@ under C-c as well."
   "C-c C-n" #'romacs-agent-chat-new
   "C-c C-r" #'romacs-agent-chat-rename
   "C-c C-e" #'romacs-agent-chat-effort
+  "C-c C-m" #'romacs-agent-chat-switch
   ;; Elsewhere.
   "C-c C-j" #'romacs-agent-log-composer
   "C-c C-b" #'romacs-agents

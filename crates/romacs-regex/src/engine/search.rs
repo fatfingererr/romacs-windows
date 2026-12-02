@@ -419,6 +419,7 @@ fn search_unchecked(
     // that hits the fail-stack limit sets it, aborting the whole scan
     // (GNU re_search_2 propagates re_match_2_internal's -2 immediately).
     clear_matcher_overflow();
+    crate::host::rearm_quit_poll();
     // One scratch for the whole search (see re_match_candidate_in): lease
     // the per-thread one out of its cell for the duration (its Vec capacity
     // moves with it, nothing allocates) and hand it back on every exit; a
@@ -903,7 +904,10 @@ fn search_unchecked(
             let end = start.saturating_sub((-range) as usize);
             if use_fastmap {
                 // A case-folded search scans with its folded table, as forward,
-                // built by the first search long enough to repay it.
+                // built by the first search long enough to repay it; an
+                // unfolded one whose candidates start with 1-3 ASCII bytes
+                // finds them with memrchr (GNU's literal search is Boyer-Moore).
+                let unfolded;
                 let folded = match translate {
                     Some(table)
                         if start <= text_len
@@ -911,6 +915,10 @@ fn search_unchecked(
                                 == AsciiPreimage::AsciiOnly =>
                     {
                         pattern.folded_scan(table, start - end >= PREFILTER_MIN_BUILD_SPAN)
+                    }
+                    None if start <= text_len => {
+                        unfolded = pattern.sparse_ascii_fastmap().map(FoldedScan::Sparse);
+                        unfolded.as_ref()
                     }
                     _ => None,
                 };

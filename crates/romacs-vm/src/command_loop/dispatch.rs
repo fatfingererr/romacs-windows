@@ -98,7 +98,7 @@ fn quiet(cx: &mut Leaf<'_>, changed: Value, command: bool, undo_list: Value) -> 
 /// argument, no delete-selection action, not disabled, not obsolete, and
 /// no keyboard macro or autoload behind it. The writes made here; true
 /// when the caller is to call `call-interactively' on `this-command'.
-pub(super) fn prepare_command_execute(vm: &mut Vm) -> Done<bool> {
+pub(super) fn execute(vm: &mut Vm) -> Done<bool> {
     const FUNCTIONS: [Known; 2] = [Known::RomacsCommandExecute, Known::CommandExecute];
     const VARIABLES: [Known; 3] = [Known::DebugOnNextCall, Known::CurrentPrefixArg, Known::PrefixArg];
     if !ready(vm, &FUNCTIONS, &VARIABLES) || get(vm, Known::PrefixArg) != Value::NIL { return Ok(false); }
