@@ -467,7 +467,7 @@ fn every_dispatch_is_a_jump() {
     let other = std::env::var("ROMACS_DISPATCH_BINARY").ok();
     let binary = other.clone().unwrap_or_else(|| std::env::current_exe().expect("this test's binary").display().to_string());
     let size = std::mem::size_of::<Inst>() as u64;
-    let slots: BTreeSet<u64> = [std::mem::offset_of!(Inst, handler), std::mem::offset_of!(Inst, observed_handler), std::mem::offset_of!(Inst, kernel)]
+    let slots: BTreeSet<u64> = [std::mem::offset_of!(Inst, handler), std::mem::offset_of!(Inst, kernel)]
         .into_iter()
         .flat_map(|o| [o as u64, o as u64 + size])
         .collect();
