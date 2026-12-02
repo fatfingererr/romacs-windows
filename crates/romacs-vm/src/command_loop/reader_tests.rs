@@ -188,3 +188,23 @@ fn a_panic_inside_a_read_leaves_no_activation() {
     assert!(caught.is_err());
     assert!(vm.reads.idle());
 }
+
+/// A key bound to a command is looked up once in the active maps, once in
+/// each translation map, and once for its remapping, which `test_undefined`
+/// and the finished sequence share while no Lisp runs between them.
+#[test]
+fn a_bound_key_walks_each_map_once() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude_raw().unwrap();
+    shown(&mut vm, "(progn (use-local-map (make-sparse-keymap)) (define-key (current-local-map) [f5] 'ignore)
+                     (define-key (current-local-map) [f6] 'next-line)
+                     (define-key (current-local-map) [remap next-line] 'forward-line)
+                     (setq key-translation-map (make-sparse-keymap) input-decode-map (make-sparse-keymap)) nil)");
+    let walks = |vm: &mut Vm, key: &str| {
+        let before = crate::keymap::WALKS.with(std::cell::Cell::get);
+        let got = shown(vm, &format!("(let ((unread-command-events (list '{key}))) (list (read-key-sequence-vector nil) romacs--key-sequence-remapped))"));
+        (got, crate::keymap::WALKS.with(std::cell::Cell::get) - before)
+    };
+    assert_eq!(walks(&mut vm, "f5"), ("([f5] nil)".into(), 4), "the binding, two translation maps, one remapping");
+    assert_eq!(walks(&mut vm, "f6"), ("([f6] forward-line)".into(), 4), "the remapping found once serves both askers");
+}

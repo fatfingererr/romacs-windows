@@ -9,6 +9,13 @@
 use super::Decoded;
 use crate::{Result, Value, Vm};
 
+#[cfg(test)]
+thread_local! {
+    /// The walks this thread has begun (`walk_keys`), for tests that count a
+    /// key's lookups.
+    pub(crate) static WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Where a walk stopped.
 #[derive(Clone, Copy)]
 pub(crate) enum Walked {
@@ -135,6 +142,8 @@ impl Vm {
         self.walk_keys(map, Keys::Lisp(key), length, defaults)
     }
     fn walk_keys(&mut self, map: Value, keys: Keys, length: usize, defaults: bool) -> Result<(KeyWalk, Walked)> {
+        #[cfg(test)]
+        WALKS.with(|walks| walks.set(walks.get() + 1));
         let mut walk = KeyWalk::new(self, keys, length, defaults);
         // lookup_key_1: a cons is searched as it is, so a list of keymaps
         // acts as their composition; nil is an empty keymap.
