@@ -864,47 +864,7 @@ TLS session has made of bytes already taken are not counted."
 
 ;;;; Default filter and sentinel
 
-(defun internal-default-process-filter (proc text)
-  "Function used as default process filter.  GNU process.c
-Finternal_default_process_filter: insert TEXT at PROC's mark in its
-buffer, which is left current."
-  (or (processp proc) (signal 'wrong-type-argument (list 'processp proc)))
-  (or (stringp text) (signal 'wrong-type-argument (list 'stringp text)))
-  (let ((buffer (process-buffer proc)))
-    (if (and buffer (buffer-live-p buffer))
-        (let ((mark (process-mark proc))
-              opoint old-read-only old-begv old-zv before)
-          (set-buffer buffer)
-          (if (not (eq (not enable-multibyte-characters) (not (multibyte-string-p text))))
-              (setq text (if (multibyte-string-p text)
-                             (string-as-unibyte text)
-                           (string-to-multibyte text))))
-          ;; A multibyte buffer refuses a five-byte character, which GNU
-          ;; holds: checked before anything changes, the error naming the
-          ;; output's coding system.
-          (if enable-multibyte-characters
-              (let ((unheld (romacs--unheld-text
-                             text (if (marker-buffer mark) (marker-position mark) (point-max)))))
-                (if unheld (error "%s output: %s" (car (process-coding-system proc)) unheld))))
-          (setq opoint (point) old-read-only buffer-read-only
-                old-begv (point-min) old-zv (point-max))
-          (setq buffer-read-only nil)
-          (goto-char (if (marker-buffer mark) mark (point-max)))
-          (setq before (point))
-          (insert-before-markers text)
-          ;; read_process_output_after_insert.
-          (if (and (bufferp (process-buffer proc)) (not (eq (process-buffer proc) (current-buffer))))
-              (set-marker mark (with-current-buffer (process-buffer proc) (point)) (process-buffer proc))
-            (set-marker mark (point) (process-buffer proc)))
-          (let ((delta (- (point) before)))
-            (if (>= opoint before) (setq opoint (+ opoint delta)))
-            (if (> old-begv before) (setq old-begv (+ old-begv delta)))
-            (if (>= old-zv before) (setq old-zv (+ old-zv delta))))
-          (if (or (/= old-begv (point-min)) (/= old-zv (point-max)))
-              (narrow-to-region old-begv old-zv))
-          (setq buffer-read-only old-read-only)
-          (goto-char opoint))))
-  nil)
+;; `internal-default-process-filter' is native (prims/process_filter.rs).
 
 (defun internal-default-process-sentinel (proc msg)
   "Function used as default sentinel for processes.  GNU process.c
@@ -993,16 +953,27 @@ one of `romacs--process-dispatches', with no bound inside it."
 
 (defun romacs--dispose-process-output (proc text)
   "read_and_dispose_of_process_output: call PROC's filter on TEXT with the
-caller's match data preserved.  TEXT is a string, or a framed process's
-list of frames (`set-process-framing')."
-  (let ((filter (process-filter proc))
-        (match-data (match-data)))
-    (let ((inhibit-quit t)
-          (last-nonmenu-event t))
-      (unwind-protect
-          (if (if (stringp text) (> (string-bytes text) 0) text)
-              (romacs--process-dispatch filter (list proc text) "error in process filter: "))
-        (set-match-data match-data t)))))
+caller's match data preserved, as one of `romacs--process-dispatches'.
+TEXT is a string, or a framed process's list of frames
+(`set-process-framing').  An error is reported as `romacs--process-call'
+reports it."
+  (if (if (stringp text) (> (string-bytes text) 0) text)
+      (progn
+        (when romacs--process-dispatches
+          (setq romacs--process-dispatches (1- romacs--process-dispatches)))
+        ;; Not `save-match-data': subr.el defines it after this file.
+        (let ((match-data (match-data)))
+          (unwind-protect
+              (let ((inhibit-quit t)
+                    (last-nonmenu-event t)
+                    (romacs--process-dispatches nil))
+                (if debug-on-error
+                    (funcall (process-filter proc) proc text)
+                  (condition-case err
+                      (funcall (process-filter proc) proc text)
+                    (error (romacs--process-error (if (consp err) err (cons 'error err))
+                                                  "error in process filter: ")))))
+            (set-match-data match-data t))))))
 
 (defun romacs--exec-sentinel (proc reason)
   "exec_sentinel: call PROC's sentinel with REASON."
