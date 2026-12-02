@@ -5521,6 +5521,18 @@ else ended."
   (or (romacs-agent--stopped-state (romacs-agent-dir session))
       (if (romacs-agent--per-turn-p session) 'idle 'ended)))
 
+(defun romacs-agent--unsupervised-state (session)
+  "The state SESSION reads with no supervisor to attach to, its records'
+state given: nil when that stands (`ended', or `idle' between a per-turn
+harness's runs); else ended if stopped here (`romacs-agent--ended-state'),
+detached if a supervisor ever ran it or its harness runs per turn, and
+unstarted if none did."
+  (let ((state (romacs-agent-state session)) (per-turn (romacs-agent--per-turn-p session)))
+    (unless (or (eq state 'ended) (and per-turn (eq state 'idle)))
+      (cond ((romacs-agent-stopped session) (romacs-agent--ended-state session))
+            ((or per-turn (romacs-agent--recorded-p session)) 'detached)
+            (t 'unstarted)))))
+
 (declare-function romacs-agent-watch-stop "romacs-agent-watch" (session))
 
 (defun romacs-agent-stop (session &optional reaped)

@@ -1,9 +1,9 @@
 //! GNU editfns.c Fmessage through xdisp.c message3: log the text to the
 //! `messages-buffer-name' buffer, then show it unless `inhibit-message'.
 //!
-//! The Lisp half (lisp/vm/message.el) chooses the buffer and runs its
-//! mode on creation. A bare VM installs it on first use; other VMs
-//! install it with the prelude.
+//! The Lisp half (lisp/vm/message.el) creates the buffer, runs its mode,
+//! and handles partial lines and watched variables. A bare VM installs
+//! it on first use; other VMs install it with the prelude.
 use super::*;
 use std::io::Write;
 
@@ -23,7 +23,7 @@ defsubr! { name = "message", gnu = "editfns.c:3197", effect = Global,
 fn message(cx, format_string: Value; rest args) -> Step {
     // GNU message1 (0): nil or "" clears the echo area and logs nothing;
     // in batch, message_to_stderr writes an empty line.
-    let empty = cx.string_bytes(format_string).is_ok_and(|bytes| bytes.is_empty());
+    let empty = cx.string_shape(format_string).is_ok_and(|(len, _)| len == 0);
     if format_string == Value::NIL || empty {
         if !inhibited(cx)? {
             show(cx, Value::NIL)?;
@@ -52,6 +52,9 @@ fn formatted(cx: &mut Leaf<'_>, text: Value, _: &[Value]) -> Next {
 }
 
 fn installed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
+    if cx.try_append_whole_message(saved[0])? {
+        return logged(cx, Value::NIL, saved);
+    }
     Ok(Step::Call { f: cx.intern(DOLOG), args: vec![saved[0]], then: logged, saved: vec![saved[0]] })
 }
 

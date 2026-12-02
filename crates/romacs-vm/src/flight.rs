@@ -180,11 +180,16 @@ pub fn finish() {
 }
 
 /// A host result no two processes share, NAME's: logged whole when
-/// recording, the logged one when replaying, else LIVE's.
+/// recording, the logged one when replaying, else LIVE's. Counted as NAME.
 pub(crate) fn value<T: Logged>(name: &'static str, live: impl FnOnce() -> T) -> T {
+    crate::host_calls::count(name);
+    logged(name, live)
+}
+
+/// `value`, for a caller that counts the call itself.
+pub(crate) fn logged<T: Logged>(name: &'static str, live: impl FnOnce() -> T) -> T {
     /// What this call does, decided in one look at the flight.
     enum Now<T> { Live, Record, Replayed(T) }
-    crate::host_calls::count(name);
     if !active() {
         return live();
     }
