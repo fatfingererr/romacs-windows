@@ -41,17 +41,43 @@ pub struct Carry {
 /// a world serves every launch font.
 pub struct LaunchFont {
     pub family: String,
-    pub points: u32,
+    pub points: u16,
 }
 
 /// The default face's font (lisp/session/romacs-startup.el), which a launch
 /// font naming only a family or only a size keeps the rest of.
 const DEFAULT_FAMILY: &str = "Iosevka";
-const DEFAULT_POINTS: u32 = 14;
+const DEFAULT_POINTS: u16 = 14;
 
 impl LaunchFont {
     pub fn from_env() -> Result<Option<LaunchFont>, String> {
         Self::from_values(std::env::var("ROMACS_GUI_FONT").ok(), std::env::var("ROMACS_GUI_FONT_SIZE").ok())
+    }
+
+    /// The font the session's default face will have: the launch font,
+    /// else the default face's own.  A launch font the session refuses
+    /// gives the default face's: the session fails on it before its first
+    /// frame, and says so over this font.
+    pub fn session() -> LaunchFont {
+        Self::or_default(Self::from_env().ok().flatten())
+    }
+
+    /// FONT, else the default face's font.
+    fn or_default(font: Option<LaunchFont>) -> LaunchFont {
+        font.unwrap_or_else(|| LaunchFont { family: DEFAULT_FAMILY.into(), points: DEFAULT_POINTS })
+    }
+
+    /// The size in pixels, as the VM realizes a face's height: points at
+    /// 96 dots an inch.
+    fn pixel_size(&self) -> f32 {
+        f32::from(self.points) * 96.0 / 72.0
+    }
+
+    /// The family and the size in pixels, as the launch screen draws them
+    /// (`loading::start`).
+    pub fn screen(self) -> (String, f32) {
+        let size = self.pixel_size();
+        (self.family, size)
     }
 
     /// The launch font a FAMILY and a SIZE name, either of them alone
@@ -60,7 +86,7 @@ impl LaunchFont {
         if family.is_none() && size.is_none() { return Ok(None) }
         let family = family.unwrap_or_else(|| DEFAULT_FAMILY.into());
         if family.chars().any(char::is_control) { return Err("font family contains a control character".into()); }
-        let points = size.map_or(Ok(DEFAULT_POINTS), |size| size.parse::<u32>().map_err(|e| e.to_string()))?;
+        let points = size.map_or(Ok(DEFAULT_POINTS), |size| size.parse::<u16>().map_err(|e| e.to_string()))?;
         if !(6..=72).contains(&points) { return Err("font size must be 6..72 points".into()); }
         Ok(Some(LaunchFont { family, points }))
     }
@@ -310,6 +336,19 @@ mod tests {
         assert_eq!(font(Some("Monospace"), None), Ok(Some(("Monospace".to_owned(), 14))));
         assert_eq!(font(Some("Monospace"), Some("15")), Ok(Some(("Monospace".to_owned(), 15))));
         assert!(font(None, Some("90")).is_err());
+    }
+
+    /// Without a launch font, the launch screen's font is the one the
+    /// session's default face realizes (lisp/session/romacs-startup.el).
+    #[test]
+    fn without_a_launch_font_the_screen_has_the_session_default_faces_font() {
+        let mut vm = Vm::new();
+        vm.set_frame_geometry(1200, 800, 20, 10).unwrap();
+        startup::initialize(&mut vm).unwrap();
+        let face = vm.display_default_face().unwrap();
+        let font = LaunchFont::or_default(None);
+        assert_eq!(font.family, face.family);
+        assert!((font.pixel_size() - face.pixel_size).abs() < 0.01, "{} px, the session's {face:?}", font.pixel_size());
     }
 
     #[test]

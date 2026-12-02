@@ -321,6 +321,7 @@ impl RenderApp {
             return;
         }
         self.service_models(now);
+        self.render_dirty_documents(now.into_instant());
         self.refresh_monitor_snapshot(event_loop, true);
         self.complete_pending_scale_changes();
         self.presentation_observer.dispatch_pending();
@@ -434,7 +435,18 @@ impl RenderApp {
                 window_state.request_redraw();
             }
         }
-        let mut deadline = match service.wake {
+        match self.next_wake_deadline(service.wake, now) {
+            Some(deadline) => event_loop.set_control_flow(ControlFlow::WaitUntil(deadline)),
+            None => event_loop.set_control_flow(ControlFlow::Wait),
+        }
+    }
+
+    fn next_wake_deadline(
+        &mut self,
+        wake: super::frame_sched::LoopWake,
+        now: EventTime,
+    ) -> Option<std::time::Instant> {
+        let mut deadline = match wake {
             super::frame_sched::LoopWake::At(at) => Some(at.instant()),
             super::frame_sched::LoopWake::Idle => None,
         };
@@ -450,13 +462,17 @@ impl RenderApp {
         if let Some(model_wake) = self.model_deadline(now.into_instant()) {
             deadline = Some(deadline.map_or(model_wake, |d| d.min(model_wake)));
         }
+        // Document pages and answers arrive from the engine's threads.
+        if self.documents_busy() {
+            let poll = now.plus(super::documents::ENGINE_POLL).into_instant();
+            deadline = Some(deadline.map_or(poll, |d| d.min(poll)));
+        }
         if self.has_pending_images() {
             const IMAGE_DECODE_POLL_INTERVAL: std::time::Duration =
                 std::time::Duration::from_millis(16);
             let image_poll = now.plus(IMAGE_DECODE_POLL_INTERVAL).into_instant();
             deadline = Some(deadline.map_or(image_poll, |d| d.min(image_poll)));
         }
-
         if let Some(animation) = self.service_text_animations(now.into_instant()) {
             deadline = Some(deadline.map_or(animation, |d| d.min(animation)));
         }
@@ -469,10 +485,7 @@ impl RenderApp {
             let stats = stats.into_instant();
             deadline = Some(deadline.map_or(stats, |d| d.min(stats)));
         }
-        match deadline {
-            Some(deadline) => event_loop.set_control_flow(ControlFlow::WaitUntil(deadline)),
-            None => event_loop.set_control_flow(ControlFlow::Wait),
-        }
+        deadline
     }
 
     /// Draw a scene the evaluator just sent, now. The platform holds a redraw

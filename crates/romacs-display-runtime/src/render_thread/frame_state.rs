@@ -296,6 +296,7 @@ fn build_face_conflict_details(
 impl RenderApp {
     pub(super) fn prepare_frame_state_for_render(&mut self) {
         self.render_dirty_models();
+        self.render_dirty_documents(romacs_display_protocol::frame_time::observe_platform_now().into_instant());
         romacs_display_protocol::meter::spent(super::frame_cost::SCENES, || {
             self.prepare_page_scenes();
             self.process_shader_surfaces();

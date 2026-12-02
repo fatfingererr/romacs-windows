@@ -22,6 +22,7 @@ mod cursor_look;
 pub use cursor_look::cursor_light_outset;
 mod cursor_presentation;
 mod draw;
+mod documents;
 mod dynamic_buffer;
 mod frame_submission;
 mod paint;
@@ -99,6 +100,8 @@ pub struct WgpuRenderer {
     pub(super) caches: RenderCaches,
     /// Uploaded native models and their GPU budget (model/store.rs).
     pub(super) models: models::ModelCache,
+    /// Document surfaces and their page pictures (document/mod.rs).
+    pub(super) documents: documents::DocumentCache,
     /// Scene placements drawn into surfaces (scene_placements.rs).
     pub(super) scene_placements: scene_placements::ScenePlacements,
     /// Bounded asynchronous timestamp queries for frame-content passes.
@@ -825,8 +828,9 @@ impl WgpuRenderer {
             None
         };
 
-        let root_gpu_timer = crate::root_gpu_timing::RootGpuTimer::new(&device);
-        let stencil = StencilTargets::placeholder(&device);
+        // Adapter read: the render epoch, minted once at construction.
+        let render_start_time = romacs_display_protocol::frame_time::observe_platform_now();
+        let (root_gpu_timer, stencil) = (crate::root_gpu_timing::RootGpuTimer::new(&device), StencilTargets::placeholder(&device));
         let mut renderer = Self {
             device,
             queue,
@@ -864,14 +868,12 @@ impl WgpuRenderer {
             stencil,
             draw_parameters: draw::DrawParameterCache::new(bind_group_layout),
             submissions: Default::default(),
-            caches: RenderCaches {
-                image: image_cache,
-                surface: shader_surface_cache,
-            },
+            caches: RenderCaches { image: image_cache, surface: shader_surface_cache },
             root_gpu_timer,
             pane_quads: 0,
             arenas: VertexArenas::new(),
             models: models::ModelCache::new(),
+            documents: documents::DocumentCache::default(),
             scene_placements: Default::default(),
             frame_post: None,
             media_budget: crate::media_budget::MediaBudget::new(),
@@ -883,11 +885,10 @@ impl WgpuRenderer {
             cursor_look: romacs_display_protocol::CursorLookConfig::default(),
             cursor_focused: true,
             frame_effects: RendererFrameEffects::default(),
-            // Adapter read: the render epoch, minted once at construction.
-            render_start_time: romacs_display_protocol::frame_time::observe_platform_now(),
+            render_start_time,
             glyph_stats: GlyphRenderStats::new(),
             frame_sample: romacs_display_protocol::frame_time::FrameSample::new(
-                romacs_display_protocol::frame_time::observe_platform_now(),
+                render_start_time,
                 std::time::Duration::from_millis(16),
             ),
         };

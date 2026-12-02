@@ -2897,6 +2897,7 @@ A later saved value replaces this one; the entry itself stays."
 (romacs-mcp-enable-editor-tools)
 ;; Gnosis's agent API, when gnosis is installed (it loads at a tool's first call).
 (when (locate-library "gnosis-agent") (require 'romacs-agent-gnosis))
+(require 'romacs-agent-documents)
 (romacs-mcp-enable-session-tools)
 (romacs-mcp-enable-dev-tools)
 

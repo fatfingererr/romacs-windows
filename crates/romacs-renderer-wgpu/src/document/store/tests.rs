@@ -1,0 +1,188 @@
+use super::*;
+use std::sync::Mutex;
+
+#[derive(Default)]
+struct Host {
+    log: Vec<String>,
+    draws: Vec<DocumentDraw>,
+}
+
+impl DocumentGpuHost for Host {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss,
+        reason = "small positive test pixel dimensions"
+    )]
+    fn document_target(&mut self, id: u32, logical: (u32, u32), scale: f32) -> Result<(u32, u32), String> {
+        self.log.push(format!("target {id} {logical:?}"));
+        Ok(((logical.0 as f32 * scale) as u32, (logical.1 as f32 * scale) as u32))
+    }
+    fn document_page_upload(&mut self, _id: u32, key: PageKey, _w: u32, _h: u32, _rgba: &[u8]) -> Result<(), String> {
+        self.log.push(format!("upload {} {}", key.page, key.width));
+        Ok(())
+    }
+    fn document_page_drop(&mut self, _id: u32, key: PageKey) {
+        self.log.push(format!("drop {}", key.page));
+    }
+    fn document_draw(&mut self, _id: u32, draw: &DocumentDraw) -> Result<(), String> {
+        self.draws.push(draw.clone());
+        Ok(())
+    }
+    fn document_free(&mut self, id: u32) {
+        self.log.push(format!("free {id}"));
+    }
+}
+
+struct NoPending;
+impl Pending for NoPending {
+    fn cancel(&self) {}
+}
+
+/// Renders every page at once, white, and remembers what was asked.
+#[derive(Default)]
+struct Source {
+    asked: Mutex<Vec<(PageKey, bool)>>,
+}
+
+impl PageSource for Source {
+    fn render(&self, key: PageKey, ahead: bool, done: Box<dyn FnOnce(Result<Picture, String>) + Send>) -> Box<dyn Pending> {
+        self.asked.lock().unwrap().push((key, ahead));
+        done(Ok(Picture { width: key.width, height: 1, rgba: vec![255; key.width as usize * 4] }));
+        Box::new(NoPending)
+    }
+    fn link_at(&self, page: u32, _x: f32, _y: f32) -> Option<DocumentEvent> {
+        Some(DocumentEvent::Link { page: Some(page + 1), y: None, uri: None })
+    }
+    fn select(&self, page: u32, _from: (f32, f32), _to: (f32, f32)) -> Result<(String, Vec<PageRect>), String> {
+        Ok((format!("text of {page}"), vec![[0.0, 0.0, 10.0, 10.0]]))
+    }
+}
+
+fn opened(pages: usize) -> (DocumentStore, Arc<Source>, Host, Instant) {
+    let mut store = DocumentStore::default();
+    let source = Arc::new(Source::default());
+    store.create(1, (600, 800));
+    store.sender().send(Message::Opened(1, Ok((source.clone(), vec![(576.0, 776.0); pages])))).unwrap();
+    let mut host = Host::default();
+    let now = Instant::now();
+    store.tick(now, &mut host);
+    store.tick(now, &mut host);
+    (store, source, host, now)
+}
+
+#[test]
+fn opening_tells_lisp_and_draws_the_first_page() {
+    let (mut store, source, host, _) = opened(10);
+    let events = store.take_events();
+    assert!(events.contains(&(1, DocumentEvent::Ready { pages: 10 })));
+    assert!(matches!(events.last(), Some((1, DocumentEvent::Moved(place))) if place.page == 1));
+    let draw = host.draws.last().unwrap();
+    assert_eq!(draw.pages[0].key.page, 1);
+    let asked = source.asked.lock().unwrap();
+    assert!(asked.iter().any(|(k, ahead)| k.page == 1 && !ahead));
+    assert!(asked.iter().any(|(k, ahead)| k.page == 2 && *ahead));
+}
+
+#[test]
+fn a_scroll_eases_to_its_target_and_then_tells_where_it_is() {
+    let (mut store, _, mut host, now) = opened(10);
+    store.take_events();
+    store.update(1, DocumentChange::Scroll { lines: 0.0, pages: 3.0 });
+    let mut at = now;
+    let mut frames = 0;
+    loop {
+        at += Duration::from_millis(8);
+        frames += 1;
+        if !store.tick(at, &mut host).moving || frames > 200 {
+            break;
+        }
+        assert!(store.take_events().is_empty(), "nothing told while it moves");
+    }
+    assert!(frames > 5 && frames < 120, "eased over {frames} frames");
+    let events = store.take_events();
+    // Three screens down (2160 px) the top third is on page 4 (tops 12, 800, 1588, 2376).
+    assert!(matches!(events.as_slice(), [(1, DocumentEvent::Moved(place))] if place.page == 4));
+}
+
+#[test]
+fn goto_before_opening_lands_once_open() {
+    let mut store = DocumentStore::default();
+    store.create(1, (600, 800));
+    store.update(1, DocumentChange::Goto { page: 7, y: None, center: false });
+    let source = Arc::new(Source::default());
+    store.sender().send(Message::Opened(1, Ok((source, vec![(576.0, 776.0); 10])))).unwrap();
+    let mut host = Host::default();
+    store.tick(Instant::now(), &mut host);
+    let moved = store.take_events().into_iter().find_map(|(_, e)| match e { DocumentEvent::Moved(p) => Some(p), _ => None });
+    assert_eq!(moved.map(|p| (p.page, p.top)), Some((7, 0.0)));
+}
+
+#[test]
+fn zoom_keeps_the_place_and_shows_the_old_picture_meanwhile() {
+    let mut store = DocumentStore::default();
+    store.create(1, (600, 800));
+    let source = Arc::new(Source::default());
+    store.sender().send(Message::Opened(1, Ok((source, vec![(576.0, 776.0); 10])))).unwrap();
+    let mut host = Host::default();
+    store.tick(Instant::now(), &mut host);
+    store.tick(Instant::now(), &mut host);
+    store.update(1, DocumentChange::Goto { page: 4, y: Some(100.0), center: false });
+    store.update(1, DocumentChange::Zoom(2.0));
+    store.tick(Instant::now(), &mut host);
+    let place = store.take_events().into_iter().rev().find_map(|(_, e)| match e { DocumentEvent::Moved(p) => Some(p), _ => None }).unwrap();
+    assert_eq!(place.page, 4);
+    assert!((place.scale - 2.0).abs() < 0.01);
+}
+
+#[test]
+fn marks_on_shown_pages_become_tints() {
+    let (mut store, _, mut host, now) = opened(3);
+    store.update(1, DocumentChange::Marks(vec![
+        DocumentMark { page: 1, rect: [0.0, 0.0, 100.0, 20.0], color: [1.0, 1.0, 0.0, 0.4] },
+        DocumentMark { page: 3, rect: [0.0, 0.0, 100.0, 20.0], color: [1.0, 1.0, 0.0, 0.4] },
+    ]));
+    store.tick(now, &mut host);
+    let tints = &host.draws.last().unwrap().tints;
+    assert_eq!(tints.iter().filter(|t| t.color.map(f32::to_bits) == [1.0f32, 1.0, 0.0, 0.4].map(f32::to_bits)).count(), 1);
+}
+
+#[test]
+fn a_drag_selects_and_a_click_follows_a_link() {
+    let (mut store, _, mut host, now) = opened(3);
+    store.take_events();
+    store.press(1, (0.2, 0.2));
+    assert!(store.motion(1, (0.6, 0.3)));
+    store.release(1);
+    store.press(1, (0.5, 0.5));
+    store.release(1);
+    let mut events = Vec::new();
+    for _ in 0..200 {
+        store.tick(now, &mut host);
+        events.extend(store.take_events());
+        if events.len() >= 2 { break; }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(events.iter().any(|(_, e)| matches!(e, DocumentEvent::Selected { page: 1, text, .. } if text == "text of 1")));
+    assert!(events.iter().any(|(_, e)| matches!(e, DocumentEvent::Link { page: Some(2), .. })));
+}
+
+#[test]
+fn pictures_past_the_limit_are_dropped_far_ones_first() {
+    let (mut store, _, mut host, now) = opened(80);
+    for page in 1..=60 {
+        store.update(1, DocumentChange::Goto { page, y: None, center: false });
+        store.tick(now, &mut host);
+    }
+    let held = store.docs[&1].held.len();
+    assert!(held <= KEPT_PICTURES + 5, "held {held}");
+    assert!(host.log.iter().any(|l| l == "drop 1"));
+}
+
+#[test]
+fn free_cancels_and_releases_the_target() {
+    let (mut store, _, mut host, _) = opened(3);
+    store.free(1, Some(&mut host));
+    assert!(store.is_empty());
+    assert_eq!(host.log.last().unwrap(), "free 1");
+}

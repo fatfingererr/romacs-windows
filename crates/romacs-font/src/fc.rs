@@ -189,19 +189,31 @@ fn pattern_slice<'a>(set: *mut sys::FcFontSet) -> &'a [*mut sys::FcPattern] {
     }
 }
 
+/// The patterns of CONFIG's font set WHICH (`FcSetSystem` or
+/// `FcSetApplication`), borrowed while CONFIG is.
+fn config_set(config: &Config, which: sys::FcSetName) -> &[*mut sys::FcPattern] {
+    // UNSAFE(fontconfig 0.11 asks only the current configuration: module doc)
+    // SAFETY: the configuration is live and owns the set.
+    let set = unsafe { sys::FcConfigGetFonts(config.0.get(), which) };
+    if set.is_null() { &[] } else { pattern_slice(set) }
+}
+
 /// The files of CONFIG's application font set: the fonts this process added
 /// (`add_app_font_file`).
 pub(crate) fn application_files(config: &Config) -> Vec<String> {
-    // UNSAFE(fontconfig 0.11 asks only the current configuration: module doc)
-    // SAFETY: the configuration is live and owns the set.
-    let set = unsafe { sys::FcConfigGetFonts(config.0.get(), sys::FcSetApplication) };
-    if set.is_null() {
-        return Vec::new();
-    }
-    pattern_slice(set)
+    config_set(config, sys::FcSetApplication)
         .iter()
         .filter_map(|&pattern| PatternRef::new(pattern)?.string(fontconfig::FC_FILE))
         .collect()
+}
+
+/// Every face of CONFIG, the system's font set then the application's: the
+/// faces `FcFontSort` ranks.
+pub(crate) fn config_faces(config: &Config) -> impl Iterator<Item = PatternRef<'_>> {
+    [sys::FcSetSystem, sys::FcSetApplication]
+        .into_iter()
+        .flat_map(|which| config_set(config, which))
+        .filter_map(|&pattern| PatternRef::new(pattern))
 }
 
 /// A pattern owned by a font set.

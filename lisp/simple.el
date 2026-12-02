@@ -8798,8 +8798,30 @@ variables `truncate-lines' and `truncate-partial-width-windows'."
 (defun turn-on-visual-line-mode ()
   (visual-line-mode 1))
 
+;; Romacs: GNU's global mode turns `visual-line-mode' on in every buffer,
+;; wrapping tables and lists (ledger/divergences VM2-WRAP-DEFAULT).
+(defcustom romacs-wrap-excluded-modes
+  '(org-agenda-mode dired-mode hexl-mode doc-view-mode
+    image-dired-thumbnail-mode completion-list-mode)
+  "Major modes whose buffers truncate under `global-visual-line-mode'.
+A buffer whose major mode derives from one of these gets no
+`visual-line-mode' and truncates its lines: lists and tables whose
+modes do not truncate themselves, and modes whose own line commands
+`visual-line-mode-map' would shadow."
+  :type '(repeat (symbol :tag "Major mode"))
+  :group 'visual-line)
+
+(defun romacs-wrap--turn-on ()
+  "Turn on `visual-line-mode' for `global-visual-line-mode'.
+In a buffer that truncates its lines, or whose major mode derives from
+one of `romacs-wrap-excluded-modes', turn it off instead and truncate."
+  (if (not (or truncate-lines (derived-mode-p romacs-wrap-excluded-modes)))
+      (visual-line-mode 1)
+    (when visual-line-mode (visual-line-mode -1))
+    (setq truncate-lines t)))
+
 (define-globalized-minor-mode global-visual-line-mode
-  visual-line-mode turn-on-visual-line-mode)
+  visual-line-mode romacs-wrap--turn-on)
 
 
 (defun transpose-chars (arg)

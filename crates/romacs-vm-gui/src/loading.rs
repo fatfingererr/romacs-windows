@@ -404,13 +404,22 @@ fn snapshot(face: &Face, (width, height): (u32, u32), cell: (u32, u32), shown: &
     }
 }
 
+/// The screen's face: the bare VM's default face in FAMILY at SIZE pixels,
+/// the font the session's default face will have, so the logo's braille
+/// and the words are that font's own and no character waits for a
+/// platform fallback.
+fn screen_face(family: String, size: f32) -> Result<Face, String> {
+    Ok(Face { family, pixel_size: size, ..romacs_vm::Vm::new().display_default_face()? })
+}
+
 /// Show the screen as presentation 1, before any VM can, laid out by an
-/// engine of its own on a thread of its own; it keeps reporting until
-/// [`Loading::finish`].  Painted means submitted: the first frame never
-/// waits for the GPU to start.  PROFILE paces the bar, and this launch's
-/// events are written there when it ends.
-pub fn start(sender: Arc<PaintSender>, width: u32, height: u32, profile: Option<PathBuf>) -> Result<Loading, String> {
-    let face = romacs_vm::Vm::new().display_default_face()?;
+/// engine of its own on a thread of its own in FAMILY at SIZE pixels
+/// (`screen_face`); it keeps reporting until [`Loading::finish`].  Painted
+/// means submitted: the first frame never waits for the GPU to start.
+/// PROFILE paces the bar, and this launch's events are written there when
+/// it ends.
+pub fn start(sender: Arc<PaintSender>, width: u32, height: u32, (family, size): (String, f32), profile: Option<PathBuf>) -> Result<Loading, String> {
+    let face = screen_face(family, size)?;
     let expected = profile.as_deref().map(Profile::read).unwrap_or_default();
     *report() = Some(Report::new(expected));
     let stop = Arc::new(AtomicBool::new(false));
@@ -486,6 +495,15 @@ pub fn start(sender: Arc<PaintSender>, width: u32, height: u32, profile: Option<
 mod tests {
     use super::*;
 
+    /// The screen's face in the default face's font, 14 points of Iosevka
+    /// (lisp/session/romacs-startup.el; `world::LaunchFont` without a launch
+    /// font), with Romacs's fonts registered as the GUI registers them.
+    fn face() -> Face {
+        static REGISTERED: std::sync::Once = std::sync::Once::new();
+        REGISTERED.call_once(|| assert_eq!(crate::fonts::register_bundled_fonts(), Vec::<String>::new()));
+        screen_face("Iosevka".into(), 14.0 * 96.0 / 72.0).expect("a face")
+    }
+
     fn profile(events: &[(&str, f64)]) -> Profile {
         Profile { events: events.iter().map(|(k, t)| ((*k).to_owned(), *t)).collect() }
     }
@@ -534,7 +552,7 @@ mod tests {
 
     #[test]
     fn the_screen_says_what_startup_does_over_its_bar() {
-        let face = romacs_vm::Vm::new().display_default_face().expect("a default face");
+        let face = face();
         let steps = [Step { stage: "agents".into(), label: "Agents".into(), count: Some((3, 12)), failed: false },
                      Step { stage: "restore".into(), label: "Restoring buffers".into(), count: None, failed: true }];
         let frame = snapshot(&face, (800, 600), (20, 10), &Shown { t: 0.0, scale: 1.0, label: "Loading your init: org", filled: 0.5, steps: &steps, error: None });
@@ -556,6 +574,28 @@ mod tests {
         }
     }
 
+    /// The screen draws every character, the logo's braille, the bar's and
+    /// the words', in its face's own font: none waits for a platform
+    /// fallback.
+    #[test]
+    fn the_screen_draws_every_character_in_its_faces_own_font() {
+        let face = face();
+        let mut engine = romacs_layout::LayoutEngine::new().unwrap();
+        let cell = engine.frame_metrics(&face).unwrap();
+        let steps = [Step { stage: "agents".into(), label: "Agents".into(), count: Some((3, 12)), failed: false },
+                     Step { stage: "restore".into(), label: "Restoring buffers".into(), count: None, failed: true }];
+        let screen = snapshot(&face, (1280, 900), cell, &Shown { t: 0.0, scale: 1.0, label: "Loading your init: org", filled: 0.5,
+                                                               steps: &steps, error: None });
+        let (frame, _) = engine.layout_frame(&screen, 1, None).unwrap();
+        let drawn: Vec<(char, bool)> = frame.char_fonts.iter().flat_map(|(id, chars)| {
+            let own = frame.faces.get(id).and_then(|face| face.default_resolved_font_id);
+            chars.iter().map(move |(&ch, glyph)| (ch, Some(glyph.resolved_font_id) == own))
+        }).collect();
+        assert!(drawn.iter().any(|&(ch, _)| ('\u{2800}'..='\u{28FF}').contains(&ch)), "the logo's braille is laid out");
+        let fallen: Vec<char> = drawn.iter().filter(|(_, own)| !own).map(|&(ch, _)| ch).collect();
+        assert!(fallen.is_empty(), "drawn in another font: {fallen:?}");
+    }
+
     #[test]
     fn a_failed_startup_says_where_and_why_and_its_bar_stops() {
         let mut report = Report::new(Profile::default());
@@ -570,7 +610,7 @@ mod tests {
         assert_eq!(failed.error.as_deref(), Some("lisp/session/romacs-loadup-bootstrap.el: No such file or directory"));
         std::thread::sleep(Duration::from_millis(20));
         assert_eq!(report.now(), failed, "nothing moves once startup failed");
-        let face = romacs_vm::Vm::new().display_default_face().expect("a default face");
+        let face = face();
         let frame = snapshot(&face, (800, 600), (20, 10), &Shown { t: 0.0, scale: 1.0, label: &failed.label, filled: failed.filled,
                                                                    steps: &failed.steps, error: failed.error.as_deref() });
         let text = &frame.windows[0].snapshot.text.utf8;
@@ -595,7 +635,7 @@ mod tests {
 
     #[test]
     fn a_short_window_shows_a_failure_s_words_before_the_logo() {
-        let face = romacs_vm::Vm::new().display_default_face().expect("a default face");
+        let face = face();
         let cell = romacs_layout::LayoutEngine::new().unwrap().frame_metrics(&face).unwrap();
         let steps = [Step { stage: "agents".into(), label: "Agents".into(), count: Some((3, 12)), failed: false },
                      Step { stage: "init".into(), label: "Loading your init".into(), count: None, failed: true },

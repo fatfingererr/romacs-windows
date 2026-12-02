@@ -1,0 +1,14 @@
+[package]
+name = "romacs-documents"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The document engine behind Romacs's PDF viewer: MuPDF on a pool of worker threads"
+
+[dependencies]
+mupdf.workspace = true
+
+[lints]
+workspace = true

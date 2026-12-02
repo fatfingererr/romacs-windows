@@ -40,7 +40,7 @@
   "frames_submitted": 0,
   "lines_laid": 0,
   "rows_wrapped": 0,
-  "display_instructions_p90": 409000,
+  "display_instructions_p90": 455000,
   "trigger_instructions_note": "the trigger's bar (K2): its whole check, 50,000 instructions; the chat window's header line makes it stale with no band expanded, and the cycle runs, as on beta",
   "trigger_instructions": 11800
  },
@@ -55,7 +55,7 @@
   "frames_submitted": 0,
   "lines_laid": 0,
   "rows_wrapped": 0,
-  "display_instructions_p90": 408000,
+  "display_instructions_p90": 452000,
   "trigger_instructions_note": "the trigger's bar (K2): its whole check, 50,000 instructions; the chat window's header line makes it stale with no band expanded, and the cycle runs, as on beta",
   "trigger_instructions": 11800,
   "step_instructions_note": "beta's bar, 578,000, and the trigger's 50,000: the tick's step now includes the check that finds the chat's header and leaves it to the cycle"
@@ -463,7 +463,7 @@
   "lines_laid": 0,
   "rows_wrapped": 0,
   "trigger_instructions": 2060,
-  "display_instructions_p90": 806000,
+  "display_instructions_p90": 879000,
   "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost: held at the trigger's bar, 50,000 instructions"
  },
  "window-resize": {

@@ -417,6 +417,26 @@ impl PaintSender {
         self.send_model_request(crate::thread_comm::AssetCommand::ModelUpdate { id, req, change })
     }
 
+    /// Show the document in PATH, opened with PASSWORD, in a new view ID of
+    /// LOGICAL pixels.  False while the channel is full.
+    ///
+    /// # Errors
+    /// The render thread is gone.
+    pub fn create_document(&self, id: u32, path: std::path::PathBuf, password: Option<String>, logical: (u32, u32)) -> Result<bool, String> {
+        let (width, height) = logical;
+        romacs_display_protocol::call_count::count("sender.create_document");
+        self.send_model_request(crate::thread_comm::AssetCommand::DocumentCreate { id, path, password, width, height })
+    }
+
+    /// Lisp's request CHANGE for document view ID.  False while the channel is full.
+    ///
+    /// # Errors
+    /// The render thread is gone.
+    pub fn update_document(&self, id: u32, change: romacs_display_protocol::document::DocumentChange) -> Result<bool, String> {
+        romacs_display_protocol::call_count::count("sender.update_document");
+        self.send_model_request(crate::thread_comm::AssetCommand::DocumentUpdate { id, change })
+    }
+
     /// Free surface ID once no presented frame draws it: native models
     /// are the only surfaces the evaluator makes.  False while the channel
     /// is full.
