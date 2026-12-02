@@ -205,7 +205,8 @@ impl Vm {
     pub(super) fn redisplay_nested_input(&mut self) -> Result<()> {
         if !self.has_host_input() || self.redisplay_inhibited()? { return Ok(()); }
         if !self.echo_current() {
-            threaded::toplevel(self, (), |mut m, gc, ()| synchronize_echo(&mut m, gc))?;
+            // REENTRY(call_prepared_source_propagating, clean): parked caller roots are in their pair; the echo holds no native values
+            self.call_prepared_source_propagating(ECHO_SYNC, &[])?;
         }
         // REENTRY(freeze_host_frame, clean): the caller's turn is parked and the host takes an owned snapshot.
         let (started, frame) = self.freeze_host_frame();

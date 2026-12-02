@@ -304,6 +304,7 @@ fn romacs_read_key_sequence(call, dont_downcase_last: Value; optional command: V
 // the host should collect now.
 defsubr! { name = "romacs--idle-round", gnu = "keyboard.c:2830", effect = Global,
 fn romacs_idle_round(call; optional auto_save: Value) -> Reader {
+    // REENTRY(idle_round, rooted): the Reader call carries its engine permission and rooted result
     crate::command_loop::idle_round(call)
 }}
 

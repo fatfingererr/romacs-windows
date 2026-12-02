@@ -30,7 +30,7 @@ const ENTRIES: &[&str] = &[
     "call_prepared_source", "call_prepared_source_propagating", "invoke_prepared_with",
     "frame_snapshot", "freeze_host_frame", "resize_root_window", "read_source_raw",
     "catching", "with_nested_turn", "run_nested_input", "run_command_step", "redisplay_nested_input", "block_at_turn_lend",
-    "finish_owner_input", "replay_owner_input",
+    "owner_input_step", "read_owner_step", "idle_round", "run_owner_command",
 ];
 
 const CLASSES: &[&str] = &["suspended", "rooted", "clean", "held", "boundary", "collector"];

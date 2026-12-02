@@ -43,6 +43,7 @@ pub(crate) enum Admission {
 /// over this view. The stream and its recording are the real read's.
 pub(super) struct Preview {
     pub(super) pending: Vec<Value>,
+    at: usize,
     next: usize,
     physical: bool,
     verdict: Admission,
@@ -148,8 +149,8 @@ impl Vm {
         if preview_calls_lisp(self) { return Admission::Hold; }
         let at = self.reads.push(super::Act::new(None));
         self.reads.act(at).keyseq = Some(KeyseqFrame::new((false, true, true)));
-        self.reads.preview = Some(Preview { pending: pending.to_vec(), next: 0, physical, verdict: Admission::Hold });
-        let resolved = threaded::toplevel(self, at, run_preview);
+        self.reads.preview = Some(Preview { pending: pending.to_vec(), at, next: 0, physical, verdict: Admission::Hold });
+        let resolved = self.resolve_keyboard_preview();
         let verdict = self.reads.preview.take().map_or(Admission::Hold, |preview| preview.verdict);
         self.reads.pop(at);
         if resolved { verdict } else {
@@ -175,7 +176,8 @@ fn preview_calls_lisp(vm: &mut Vm) -> bool {
         })
 }
 
-fn run_preview<'b>(mut m: M<'_, 'b>, gc: Gc<'_, 'b>, at: usize) -> bool {
+pub(crate) fn run_preview<'b>(mut m: M<'_, 'b>, gc: Gc<'_, 'b>) -> bool {
+    let Some(at) = m.leaf((), |vm, ()| vm.reads.preview.as_ref().map(|preview| preview.at)) else { return false; };
     let out = m.leaf((), |vm, ()| vm.root_frame(&[Value::NIL]));
     let outcome = body(&mut m, gc, at, &out);
     m.leaf(out, Vm::drop_frame);
