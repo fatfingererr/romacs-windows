@@ -1,6 +1,6 @@
 //! A frame drawn through the root picture equals the same frame drawn whole,
 //! byte for byte, over a sequence of frames: edits in either of two windows,
-//! a scroll, cursor moves, styles and a glide, a blink, a selection and a
+//! a scroll, cursor moves and styles, a blink, a selection and a
 //! theme change, with a mode line, a border, a scroll bar, a boxed face and
 //! a wave underline on screen; at a whole and at a fractional device scale,
 //! and with rows that share slot ids.
@@ -18,11 +18,8 @@ struct Scene {
     fg: Color,
     bg: Color,
     cursor: (usize, usize, CursorStyle),
-    glide: Option<(f32, bool)>,
     /// A fringe bitmap wider than its column on the other window's last row.
     fringe: bool,
-    /// The renderer's scroll bar track opacity.
-    track_opacity: f32,
 }
 
 const ROW: f32 = 12.0;
@@ -223,24 +220,6 @@ fn scene_frame(scene: &Scene, scale: f32, shared_slots: bool) -> FrameGlyphBuffe
     frame
 }
 
-/// Where SCENE's gliding cursor is drawn this frame, if it glides.
-fn animated(scene: &Scene) -> Option<AnimatedCursor> {
-    scene.glide.map(|(x, trail)| AnimatedCursor {
-        window_id: DisplayWindowId::new(1),
-        x,
-        y: 1.0 + ROW,
-        width: CELL,
-        height: ROW,
-        corners: trail.then_some([
-            (x - 9.0, 4.0),
-            (x + CELL, 1.0 + ROW),
-            (x + CELL, 1.0 + 2.0 * ROW),
-            (x - 9.0, 9.0),
-        ]),
-        frame_id: DisplayFrameId::new(0),
-    })
-}
-
 /// The scenes a session goes through, and whether each shows its cursor.
 fn sequence() -> Vec<(&'static str, Scene, bool)> {
     let start = Scene {
@@ -251,14 +230,11 @@ fn sequence() -> Vec<(&'static str, Scene, bool)> {
         fg: Color::rgb(0.9, 0.9, 0.85),
         bg: Color::rgb(0.10, 0.12, 0.16),
         cursor: (0, 0, CursorStyle::FilledBox),
-        glide: None,
         fringe: false,
-        track_opacity: 0.6,
     };
     let mut steps = vec![("start", start.clone(), true)];
     let mut next = |name, change: &dyn Fn(&mut Scene), visible| {
         let mut scene = steps.last().unwrap().1.clone();
-        scene.glide = None;
         change(&mut scene);
         steps.push((name, scene, visible));
     };
@@ -268,12 +244,6 @@ fn sequence() -> Vec<(&'static str, Scene, bool)> {
     next(
         "cursor moves down",
         &|s| s.cursor = (1, 2, CursorStyle::FilledBox),
-        true,
-    );
-    next("cursor glides", &|s| s.glide = Some((9.5, false)), true);
-    next(
-        "cursor glides with a trail",
-        &|s| s.glide = Some((12.0, true)),
         true,
     );
     next("a character is typed", &|s| s.left[2] = "thxird", true);
@@ -328,7 +298,6 @@ fn sequence() -> Vec<(&'static str, Scene, bool)> {
     next("a cursor in a line of two heights", &|s| { s.first = 0; s.cursor = (0, 4, CursorStyle::FilledBox); }, true);
     next("a fringe indicator on a line with no text", &|s| { s.right[3] = ""; s.fringe = true; }, true);
     next("the fringe indicator goes", &|s| s.fringe = false, true);
-    next("the scroll bar's track opacity changes", &|s| s.track_opacity = 0.2, true);
     steps
 }
 
@@ -337,14 +306,12 @@ fn through_picture_equals_whole(scale: f32, shared_slots: bool, alpha: f32) {
         eprintln!("SKIP: no GPU adapter");
         return;
     };
-    h.renderer.effects.cursor_color_cycle.enabled = false;
     h.renderer.set_scale_factor(scale);
     let mut picture = RootPicture::new(&h.renderer, SnapshotSize::new(W, H).unwrap());
     let mut order = Vec::new();
     for (name, scene, visible) in sequence() {
         let mut frame = scene_frame(&scene, scale, shared_slots);
         frame.background_alpha = alpha;
-        h.renderer.effects.scroll_bar.track_opacity = scene.track_opacity;
         let mapping = mapping_for_scale(&frame, W, H, scale);
         h.atlas.set_current_frame_fonts(frame.font_bindings());
         let (whole_texture, whole_view) = make_tex(&h.renderer, "whole");
@@ -354,8 +321,6 @@ fn through_picture_equals_whole(scale: f32, shared_slots: bool, alpha: f32) {
             &mut h.atlas,
             mapping,
             visible,
-            animated(&scene),
-            None,
             None,
             None,
         );
@@ -365,7 +330,6 @@ fn through_picture_equals_whole(scale: f32, shared_slots: bool, alpha: f32) {
             view: &view,
             mapping,
             cursor_visible: visible,
-            animated_cursor: animated(&scene),
         };
         order.push((name, picture.paint(&mut h.renderer, &mut h.atlas, &frame, target)));
         let through = read_tex(&h.renderer, &texture);
@@ -410,8 +374,6 @@ fn through_picture_equals_whole(scale: f32, shared_slots: bool, alpha: f32) {
     for name in [
         "cursor blinks off",
         "cursor blinks on",
-        "cursor glides",
-        "cursor glides with a trail",
         "a bar cursor",
         "a hollow cursor",
     ] {
@@ -431,7 +393,6 @@ fn through_picture_equals_whole(scale: f32, shared_slots: bool, alpha: f32) {
     );
     assert_eq!(painted["a theme change"], Painted::Direct);
     assert_eq!(painted["nothing changed"], Painted::Whole);
-    assert_eq!(painted["the scroll bar's track opacity changes"], Painted::Direct, "a setting the picture was drawn under changed");
 }
 
 #[test]
@@ -455,4 +416,192 @@ fn a_frame_through_the_root_picture_equals_it_drawn_whole_where_rows_share_slots
 #[test]
 fn a_frame_through_the_root_picture_equals_it_drawn_whole_at_a_fractional_scale() {
     through_picture_equals_whole(1.5, false, 1.0);
+}
+
+
+#[test]
+fn a_filled_box_matches_whole_over_adjacent_ink() {
+    let mut h = try_harness().expect("this comparison requires a GPU adapter");
+
+    for (label, scale, frame_alpha, base_alpha, cursor_alpha) in [
+        ("opaque", 1.0, 1.0, 1.0, 1.0),
+        ("alpha-over-alpha", 1.0, 0.71, 1.0, 0.43),
+        ("fractional-device-scale", 1.25, 0.71, 1.0, 0.43),
+        ("nonopaque-base-color", 1.25, 0.71, 0.82, 0.43),
+    ] {
+        h.renderer.set_scale_factor(scale);
+        let mut frame = filled_box_frame();
+        frame.background_alpha = frame_alpha;
+        frame.background.a = base_alpha;
+        frame.active_cursor_mut().unwrap().color.a = cursor_alpha;
+        frame.active_cursor_mut().unwrap().cursor_fg.a = 0.73;
+
+        // A glyph outside the cursor's slot, next to its box.
+        frame.add_char('W', 9.0, 16.0, 10.0, 18.0, 14.0, false);
+
+        // Its second layer has a different ink color and baseline. The
+        // overlay and the face background must also stay in draw order.
+        face(
+            &mut frame,
+            1,
+            Color::new(0.80, 0.21, 0.31, 0.51),
+            Color::new(0.12, 0.42, 0.72, 0.58),
+        );
+        frame.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
+        let row = frame.slot_row(16.0);
+        frame.add_char_on_row(
+            'f',
+            (12.0, 16.0, row),
+            (10.0, 18.0, 12.0),
+            FaceId::new(1),
+            BoxVerticalEdges::Both,
+        );
+        if let Some(FrameGlyph::Char { composed, bidi_level, .. }) = frame.glyphs.last_mut() {
+            *composed = Some("ffi".into());
+            *bidi_level = 1;
+        }
+        frame.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::ModeLine, None);
+        frame.add_stretch(20.0, 25.0, 4.0, 5.0, Color::new(0.2, 0.7, 0.2, 0.53), FaceId::new(1), false);
+        frame.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
+        // Match the destination's real slot to exercise settled inversion too.
+        let slot = frame.glyphs[0].slot_id().unwrap();
+        frame.active_cursor_mut().unwrap().slot_id = slot;
+
+        h.atlas.set_current_frame_fonts(frame.font_bindings());
+        let mapping = mapping_for_scale(&frame, W, H, scale);
+        let (expected_texture, expected_view) = make_tex(&h.renderer, label);
+        let (actual_texture, actual_view) = make_tex(&h.renderer, label);
+        let mut picture = RootPicture::new(&h.renderer, SnapshotSize::new(W, H).unwrap());
+        let mut previous = None;
+        for (step, visible) in [("first", true), ("warm", true), ("blinked", false), ("shown", true)] {
+            h.renderer.render_frame_glyphs(
+                &expected_view,
+                &frame,
+                &mut h.atlas,
+                mapping,
+                visible,
+                None,
+                None,
+            );
+            let expected = read_tex(&h.renderer, &expected_texture);
+            let painted = picture.paint(
+                &mut h.renderer,
+                &mut h.atlas,
+                &frame,
+                PaintTarget {
+                    view: &actual_view,
+                    mapping,
+                    cursor_visible: visible,
+                },
+            );
+            let actual = read_tex(&h.renderer, &actual_texture);
+            let differing: Vec<_> = expected.chunks_exact(4).zip(actual.chunks_exact(4))
+                .enumerate().filter(|(_, (a, b))| a != b).collect();
+            assert!(
+                differing.is_empty(),
+                "{label}, {step}, {painted:?}: {} pixels differ, first {:?}",
+                differing.len(),
+                differing.first().map(|(i, (a, b))| (i % W as usize, i / W as usize, a, b)),
+            );
+            if let Some(previous) = previous.as_ref().filter(|_| step != "warm") {
+                assert_ne!(&expected, previous, "{label}, {step} must visibly change");
+            }
+            let expected_path = match (step, base_alpha == 1.0) {
+                (_, false) | ("first", true) => Painted::Direct,
+                ("warm", true) => Painted::Whole,
+                _ => Painted::Clean,
+            };
+            assert_eq!(painted, expected_path, "{label}, {step}");
+            previous = Some(expected);
+        }
+    }
+}
+
+/// One layout slot. The cluster has two glyphs in the same slot, the second
+/// extending beyond the first glyph's cell.
+fn typing_slot(frame: &mut FrameGlyphBuffer, ch: char, slot: DisplaySlotId, x: f32, y: f32) -> f32 {
+    let width = match ch {
+        'W' => 12.0,
+        'i' => 4.0,
+        '@' => 8.0,
+        _ => unreachable!("unexpected typing fixture character"),
+    };
+    let mut add = |ch, x, width| {
+        frame.add_char(ch, x, y, width, ROW, 9.0, false);
+        let Some(FrameGlyph::Char { slot_id, .. }) = frame.glyphs.last_mut() else {
+            unreachable!("add_char appends a character")
+        };
+        *slot_id = slot;
+    };
+    if ch == '@' {
+        add('i', x, 4.0);
+        add('l', x + 4.0, 4.0);
+    } else {
+        add(ch, x, width);
+    }
+    width
+}
+
+fn typing_frame(lines: [&str; 2], (row, col): (u32, u16)) -> FrameGlyphBuffer {
+    let mut frame = FrameGlyphBuffer::with_size(96.0, 64.0);
+    let window_id = DisplayWindowId::new(1);
+    frame.background = Color::BLACK;
+    frame.set_draw_context(window_id, GlyphRowRole::Text, None);
+    frame.set_face_with_font(
+        FaceId::new(NORMAL), Color::WHITE, Some(Color::BLACK), "DejaVu Sans",
+        400, false, 12.0, 0, None, 0, None, 0, None, false,
+    );
+    for (line, y, row) in [(lines[0], 0.0, 0), (lines[1], ROW, 1)] {
+        let mut x = 2.0;
+        for (ch, col) in line.chars().zip(0_u16..) {
+            x += typing_slot(&mut frame, ch, DisplaySlotId { window_id, row, col }, x, y);
+        }
+    }
+    frame.window_cursors.push(WindowCursor {
+        window_id,
+        slot_id: DisplaySlotId { window_id, row, col },
+        x: 2.0 + f32::from(col) * CELL,
+        y: if row == 0 { 0.0 } else { ROW },
+        width: CELL,
+        height: ROW,
+        style: CursorStyle::FilledBox,
+        color: Color::rgb(1.0, 0.5, 0.0),
+        cursor_fg: Color::BLACK,
+        ascent: 9.0,
+        active: true,
+    });
+    frame
+}
+
+#[test]
+fn typing_through_the_root_picture_equals_whole_frames() {
+    use Painted::{Clean, Direct, Regions, Whole};
+
+    let mut h = try_harness().expect("typing pixel comparison requires an offscreen GPU adapter");
+    let mut picture = RootPicture::new(&h.renderer, SnapshotSize::new(W, H).unwrap());
+    let steps = [
+        (["WiW", ""], (0, 3), Direct),
+        (["WiW", ""], (0, 3), Whole),
+        (["WiWi", ""], (0, 4), Regions(1)),
+        // Inserting the cluster wraps it to the next row. The empty cursor
+        // slot follows two glyphs tied at the preceding column.
+        (["WiWi", "@"], (1, 1), Regions(1)),
+        (["WiWi", "@"], (1, 0), Clean),
+        (["WiW@", ""], (0, 3), Regions(1)),
+        (["WiW", ""], (0, 3), Regions(1)),
+    ];
+    for (step, (lines, cursor, expected)) in steps.into_iter().enumerate() {
+        let frame = typing_frame(lines, cursor);
+        let mapping = mapping_for(&frame, W, H);
+        h.atlas.set_current_frame_fonts(frame.font_bindings());
+        h.renderer.render_frame_glyphs(
+            &h.view, &frame, &mut h.atlas, mapping, true, None, None,
+        );
+        let whole = read_back(&h);
+        let target = PaintTarget { view: &h.view, mapping, cursor_visible: true };
+        let painted = picture.paint(&mut h.renderer, &mut h.atlas, &frame, target);
+        let retained = read_back(&h);
+        assert!(retained == whole, "typing step {step}, {lines:?}, cursor {cursor:?}");
+        assert_eq!(painted, expected, "typing step {step}, {lines:?}");
+    }
 }

@@ -5,7 +5,7 @@ impl Vm {
     fn macroexpand_fault<T>(&mut self, name: &str, data: &[Value]) -> Result<T> {
         let condition = self.intern(name);
         let data = self.list_value(data);
-        self.propagated_escape = Some(threaded::Escape::Signal(condition, data));
+        self.mutator.propagated_escape = Some(threaded::Escape::Signal(condition, data));
         Err(format!("{name} in macroexpand"))
     }
 
@@ -47,20 +47,34 @@ impl Vm {
         {
             let form = self.expansion_form(function, 0)?;
             let form = Form::List(vec![Form::Sym("function".into()), form]);
+            // REENTRY(compile_request, held): an open compiler builder holds collection
             let entry = self.compile_request(&form)?.0;
             // ARGS are rooted across making the closure and read back.
             let frame = self.root_frame(args);
-            self.propagate_next = true;
+            self.mutator.propagate_next = true;
+            // REENTRY(execute_raw, rooted): ARGS are a frame across making the closure, read back
             let result = self.execute_raw(entry);
             self.release_request_entry(entry);
-            self.propagate_next = false;
+            self.mutator.propagate_next = false;
             let args: Vec<Value> = (0..args.len()).map(|i| self.rooted(&frame, i)).collect();
             self.drop_frame(frame);
+            // REENTRY(reader_call, clean): FUNCTION and ARGS are the call's own, rooted by it
             return self.reader_call(result?, &args);
         } else {
             function
         };
+        // REENTRY(reader_call, clean): FUNCTION and ARGS are the call's own, rooted by it
         self.reader_call(function, args)
+    }
+
+    /// FORM's arguments, its tail as a list: one that is none signals.
+    fn macro_arguments(&mut self, form: Value) -> Result<Vec<Value>> {
+        let arguments = self.cons_pair(form)?.1;
+        let Ok(args) = self.list_values(arguments) else {
+            let listp = self.intern("listp");
+            return self.macroexpand_fault("wrong-type-argument", &[listp, arguments]);
+        };
+        Ok(args)
     }
 
     pub(super) fn macroexpand_primitive(&mut self, args: &[Value]) -> Result<Value> {
@@ -69,6 +83,7 @@ impl Vm {
             let count = Value::integer(args.len() as i64)?;
             return self.macroexpand_fault("wrong-number-of-arguments", &[name, count]);
         }
+        // REENTRY(macroexpand_value, clean): ARGS are not used after the expansion
         self.macroexpand_value(args[0], args.get(1).copied().unwrap_or(Value::NIL))
     }
 
@@ -100,6 +115,8 @@ impl Vm {
             let mut symbol = definition;
             let mut entry = None;
             let mut aliases = HashSet::default();
+            // The global cells this step resolves through, as it reads them.
+            let mut cells = Vec::new();
             while definition.tag() == 7 || definition == Value::NIL || definition == Value::TRUE {
                 symbol = definition;
                 if !aliases.insert(symbol.0) {
@@ -112,6 +129,7 @@ impl Vm {
                 let Some(slot) = self.macro_symbol_slot(symbol) else {
                     return Ok(form);
                 };
+                cells.push((slot, self.slots[slot].version));
                 // Native macro cells store their expander directly; GNU's
                 // (macro . EXPANDER) discriminator lives in this side table.
                 if self.macros.contains(&slot) {
@@ -134,10 +152,14 @@ impl Vm {
                 self.slots[slot].function
             } else {
                 let macro_symbol = self.intern("macro");
+                // REENTRY(autoload_do_load, rooted): FORM and ENVIRONMENT are a frame, read back each step
                 let loaded = self.autoload_do_load(definition, symbol, macro_symbol)?;
                 let form = self.rooted(frame, 0);
-                // autoload_do_load can install an alias to a native macro.
+                // autoload_do_load can install an alias to a native macro:
+                // the cells it left are the ones resolved, not the autoload.
                 if let Some(slot) = self.macro_symbol_slot(symbol) {
+                    cells.pop();
+                    cells.extend(self.alias_cells(slot));
                     let end = self.macro_alias_end(slot);
                     if self.macros.contains(&end) {
                         self.slots[end].function
@@ -160,14 +182,9 @@ impl Vm {
             };
             // apply1 validates the argument spine only after a macro is found.
             let form = self.rooted(frame, 0);
-            let arguments = self.cons_pair(form)?.1;
-            let args = match self.list_values(arguments) {
-                Ok(args) => args,
-                Err(_) => {
-                    let listp = self.intern("listp");
-                    return self.macroexpand_fault("wrong-type-argument", &[listp, arguments]);
-                }
-            };
+            self.record_macro_uses(&cells);
+            let args = self.macro_arguments(form)?;
+            // REENTRY(call_macro_expander, rooted): FORM and ENVIRONMENT are a frame, read back each step
             let newform = self.call_macro_expander(expander, &args)?;
             let form = self.rooted(frame, 0);
             if newform == form {

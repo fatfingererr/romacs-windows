@@ -32,7 +32,7 @@ use std::process::Command;
 /// What starts a run, by name below `romacs_vm::threaded::`: the engine's
 /// driver and a lend's nested run. A call to one runs Lisp below the caller,
 /// as `eval` inside `eval` does; it does not continue the caller's code.
-const DRIVER: &[&str] = &["execute_args_inner", "execute_args::{{closure}}", "lend::Nested::run", "lend::Nested::run::{{closure}}"];
+const DRIVER: &[&str] = &["execute_args_inner", "lend::Nested::run", "lend::Nested::run::{{closure}}"];
 
 /// The functions allowed some breaks, by name below `romacs_vm::threaded::`,
 /// which (`stack`, `slot-call`, `frame-pointer`, `call NAME`, each
@@ -40,8 +40,7 @@ const DRIVER: &[&str] = &["execute_args_inner", "execute_args::{{closure}}", "le
 /// break lies on a path entered once per run, lend or debugger stop, not
 /// once per instruction.
 const ALLOWED: &[(&str, &[&str], &str)] = &[
-    ("execute_args_inner", &["gate:stack", "gate:slot-call"], "the engine's driver: it runs the first dispatch and each landing, and returns when the run does"),
-    ("execute_args::{{closure}}", &["release:stack", "release:slot-call"], "the engine's driver as a release build inlines it into its caller"),
+    ("execute_args_inner", &["stack", "slot-call"], "the engine's driver: it runs the first dispatch and each landing, and returns when the run does"),
     ("resolve_entry", &["stack"], "a call site's callee lowered or forced, then entered; its loop is a constant-stack case (alternating closures)"),
     ("retry_call", &["stack"], "resumes a call an autoload or a lambda list retried; its loop is a constant-stack case (lambda list by name)"),
     ("t2_enter_closure", &["stack"], "a T2 continuation's closure entry forces its callee first; its loop is a constant-stack case (T2 closure callback)"),

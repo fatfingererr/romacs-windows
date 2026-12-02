@@ -56,6 +56,18 @@ is sent."
     (romacs-agent--raise session '(:type done :seq 11))
     (should (romacs-agent-idle-due-p session (+ 1100 3600 -60)))))
 
+(ert-deftest romacs-agent-idle-uses-the-drivers-compaction-prompt ()
+  (let ((romacs-agent--drivers romacs-agent--drivers)
+        (romacs-agent--driver-table (copy-hash-table romacs-agent--driver-table))
+        (romacs-agent--driver-generation romacs-agent--driver-generation))
+    (romacs-agent-define-harness 'idle-test :idle-compact-prompt "/shrink")
+    (romacs-agent-idle-tests--with (:harness 'idle-test)
+      (should (romacs-agent-idle-due-p session 4550))
+      (romacs-agent-idle--compact session)
+      (should (equal sent '("/shrink")))
+      (romacs-agent--raise session '(:type input :text " /SHRINK preserve tasks" :seq 8))
+      (should (plist-get (romacs-agent-driver-state session) :compact-turn)))))
+
 (ert-deftest romacs-agent-idle-an-unknown-expiry-is-not-guessed ()
   (romacs-agent-idle-tests--with ()
     ;; A request served wholly from the cache reports no life.
@@ -64,6 +76,17 @@ is sent."
     ;; Five minutes on an API key: due then.
     (romacs-agent--raise session '(:type cache :ttl 300 :time 1300.0))
     (should (romacs-agent-idle-due-p session (+ 1300 300 -60)))))
+
+(ert-deftest romacs-agent-idle-only-compacts-when-a-message-can-go-now ()
+  (let ((now 4550))
+    (romacs-agent-idle-tests--with ()
+      (let ((romacs-agent-hold-functions (list (lambda (_) 'renewal))))
+        (should-not (romacs-agent-idle-due-p session now)))
+      (setf (romacs-agent-startup-pending session) t)
+      (should-not (romacs-agent-idle-due-p session now))
+      (setf (romacs-agent-startup-pending session) nil
+            (romacs-agent-settled-seq session) romacs-agent--inactive-settlement)
+      (should-not (romacs-agent-idle-due-p session now)))))
 
 (ert-deftest romacs-agent-idle-what-is-not-compacted ()
   (let ((at (+ 1000 3600 -60)))
@@ -100,8 +123,10 @@ is sent."
                    (romacs-mcp--object "type" "stream_event" "parent_tool_use_id" (or parent :null)
                                        "event" (romacs-mcp--object "type" "message_start"
                                                                    "message" (romacs-mcp--object "id" "m" "usage" (funcall usage 5 0)))))))
-      (should (equal (romacs-agent--claude-events session (funcall start nil)) '((:type cache :ttl 3600))))
-      (should-not (romacs-agent--claude-events session (funcall start "t1"))))))
+      (should (equal (romacs-agent--apply-record-events session (romacs-agent--claude-events session (funcall start nil)))
+                     '((:type cache :ttl 3600))))
+      (should-not (romacs-agent--apply-record-events session
+                                                     (romacs-agent--claude-events session (funcall start "t1")))))))
 
 (provide 'romacs-agent-idle-tests)
 ;;; romacs-agent-idle-tests.el ends here

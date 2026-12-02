@@ -42,6 +42,7 @@ runs: harnesses are never started."
           (romacs-agent--sessions (make-hash-table :test #'equal))
           (romacs-agent--children (make-hash-table :test #'equal))
           (romacs-agent--requests (make-hash-table :test #'equal))
+          (romacs-agent-store--db nil)
           (romacs-agent-tools--pending (make-hash-table :test #'equal))
           (romacs-agent-tools--waking (make-hash-table :test #'equal))
           (romacs-agent-tools--answered (make-hash-table :test #'equal))
@@ -75,7 +76,10 @@ runs: harnesses are never started."
                ;; Children start at once here (romacs-agent-launch-tests
                ;; has one that never does).
                ((symbol-function 'romacs-agent-tools--started) (lambda (_child then &rest _) (funcall then))))
-       (unwind-protect (progn ,@body) (delete-directory root t) (delete-directory run t)))))
+       (unwind-protect (progn ,@body)
+         (when (cdr romacs-agent-store--db) (sqlite-close (cdr romacs-agent-store--db)))
+         (delete-directory root t)
+         (delete-directory run t)))))
 
 (defun romacs-agent-lead-tests--args (&rest pairs)
   "A tool's arguments of PAIRS, as the endpoint parses them."
@@ -88,6 +92,8 @@ what waited for that end goes."
         (romacs-agent-reply child) result (romacs-agent-done-seq child) seq
         (romacs-agent-driver-state child) '(:ready t))
   (push (list seq result nil) (romacs-agent-ends child))
+  ;; Its summary told, as its done event tells it.
+  (romacs-agent--summary-stale (romacs-agent-id child))
   ;; Said on its attachment.
   (unless (process-live-p (romacs-agent-connection child)) (romacs-agent-test-attach child))
   (romacs-agent-tools--wake child)
@@ -170,7 +176,7 @@ what waited for that end goes."
 (ert-deftest romacs-agent-lead-resume-adopts-and-wakes-the-parent ()
   (romacs-agent-lead-tests--with
     (let* ((child (romacs-agent-get (gethash "taskId" (romacs-agent-lead-tests--adopt cwd "wake" "end"))))
-           (task (romacs-agent-tools--task child)))
+           (task (romacs-agent-tools--task (romacs-agent-summary (romacs-agent-id child)))))
       ;; The conversation's own session, its parent's task, resumed in its directory.
       (should (equal (gethash "conversation" task) romacs-agent-lead-tests--thread))
       (should (equal (gethash "parent" task) romacs-agent-lead-tests--lead))
@@ -227,7 +233,7 @@ wait gives the end it waited for once, in place of its wake."
                                                                   "taskId" (romacs-agent-id child))))))
         (should (equal (gethash "provider" limit) "claude"))
         (should-not (gethash "text" limit)))
-      (should (equal (gethash "result" (romacs-agent-tools--task child)) big)))))
+      (should (equal (gethash "result" (romacs-agent-tools--task (romacs-agent-summary (romacs-agent-id child)))) big)))))
 
 (ert-deftest romacs-agent-lead-resume-is-idempotent-and-owned ()
   (romacs-agent-lead-tests--with
@@ -241,6 +247,23 @@ wait gives the end it waited for once, in place of its wake."
       (setq caller romacs-agent-lead-tests--other)
       (let ((err (should-error (romacs-agent-lead-tests--adopt cwd) :type 'user-error)))
         (should (string-match-p "only the session that delegated it may take it over" (cadr err)))))))
+
+(ert-deftest romacs-agent-lead-resume-of-a-cancelled-task-says-so ()
+  ;; Taken over again once cancelled, by resume or its request: the answer
+  ;; says it is cancelled and that nothing was sent, at once, waited for or not.
+  (romacs-agent-lead-tests--with
+    (let ((child (romacs-agent-get (gethash "taskId" (romacs-agent-lead-tests--adopt cwd "clientRequestId" "r1")))))
+      (setf (romacs-agent-cancelled child) t)
+      ;; As a cancel tells its views.
+      (romacs-agent--changed child)
+      (dolist (record (list (romacs-agent-lead-tests--adopt cwd)
+                            (romacs-agent-lead-tests--adopt cwd "mode" "wait")
+                            (romacs-agent-lead-tests--adopt cwd "clientRequestId" "r1")))
+        (should (equal (gethash "taskId" record) (romacs-agent-id child)))
+        (should (equal (gethash "status" record) "cancelled"))
+        (should (string-match-p "cancelled: nothing was sent" (gethash "note" record))))
+      (should (= (romacs-agent-queue-length child) 1))
+      (should (= (length launched) 1)))))
 
 (ert-deftest romacs-agent-lead-resume-refusals ()
   (romacs-agent-lead-tests--with
@@ -307,7 +330,7 @@ wait gives the end it waited for once, in place of its wake."
       (should-not (romacs-agent-tools--wanted-p child 3))
       (should-not (romacs-agent-tools--wanted-p child 5))
       ;; Still the task's result.
-      (should (string-prefix-p "[quiet] still" (gethash "result" (romacs-agent-tools--task child))))
+      (should (string-prefix-p "[quiet] still" (gethash "result" (romacs-agent-tools--task (romacs-agent-summary (romacs-agent-id child))))))
       ;; A landing wakes it, and a failure does, empty or not.
       (romacs-agent-lead-tests--end child 7 "landed abc123")
       (setf (romacs-agent-failed child) t)
@@ -375,6 +398,15 @@ wait gives the end it waited for once, in place of its wake."
         (should (equal (sort (mapcar (lambda (row) (gethash "taskId" row)) all) #'string<)
                        (sort (list adopted (romacs-agent-id theirs)) #'string<)))
         (should (equal (gethash "conversation" (aref mine 0)) romacs-agent-lead-tests--thread))
+        ;; A page at a time: the rest by its next offset.
+        (let ((first (romacs-agent-tools--list (romacs-agent-lead-tests--args "all" t "limit" 1))))
+          (should (= (length (gethash "tasks" first)) 1))
+          (should (= (gethash "total" first) 2))
+          (should (= (gethash "nextOffset" first) 1))
+          (let ((rest (romacs-agent-tools--list (romacs-agent-lead-tests--args "all" t "limit" 1 "offset" 1))))
+            (should (eq (gethash "nextOffset" rest) :null))
+            (should-not (equal (gethash "taskId" (aref (gethash "tasks" rest) 0))
+                               (gethash "taskId" (aref (gethash "tasks" first) 0))))))
         (should (equal (gethash "cwd" (aref mine 0)) cwd))
         ;; Its tasks still wake it, and are still its own to talk to.
         (should (equal (plist-get (romacs-agent-options (romacs-agent-get adopted)) :parent)
@@ -389,6 +421,195 @@ wait gives the end it waited for once, in place of its wake."
         (should (= (gethash "resultChars" row) 1000))
         (should (<= (length (gethash "result" row)) 301))
         (should-not (gethash "next" row))))))
+
+(defun romacs-agent-lead-tests--stored-task (id parent)
+  "Register and store an idle session with ID and PARENT in the store."
+  (let ((task (romacs-agent--make :id id :harness 'claude :provider "claude"
+                                  :state 'idle :dir (expand-file-name id (romacs-agent--state-root))
+                                  :options (list :parent parent))))
+    (make-directory (romacs-agent-dir task) t)
+    (puthash id task romacs-agent--sessions)
+    (romacs-agent-store-put task)
+    (should (romacs-agent-store-row-session id))
+    task))
+
+(ert-deftest romacs-agent-lead-short-prefixes-are-refused ()
+  (romacs-agent-lead-tests--with
+    (let* ((caller-id (romacs-agent-tools--caller))
+           (task (romacs-agent-lead-tests--stored-task "abcdef01-0000-4000-8000-000000000000" caller-id)))
+      (dolist (prefix '("a" "ab" "abc" "abcdef0"))
+        (let* ((err (should-error (romacs-agent-tools--known prefix) :type 'user-error))
+               (message (cadr err)))
+          (should (string-prefix-p "No task " message))
+          (should (string-search "romacs_task_list" message))))
+      (should (eq task (romacs-agent-tools--known "abcdef01")))
+      (let ((exact (romacs-agent-lead-tests--stored-task "a" caller-id)))
+        (should (eq exact (romacs-agent-tools--known "a"))))
+      (should (eq (romacs-agent-get caller-id) (romacs-agent-tools--known caller-id))))))
+
+(ert-deftest romacs-agent-lead-task-prefix-obeys-list-visibility ()
+  (romacs-agent-lead-tests--with
+    (let* ((caller-id (romacs-agent-tools--caller))
+           (prefix "12345678")
+           (hidden (concat prefix "-0000-4000-8000-000000000000"))
+           (first (concat prefix "-0000-4000-8000-000000000001"))
+           (second (concat prefix "-0000-4000-8000-000000000002")))
+      (romacs-agent-lead-tests--stored-task hidden nil)
+      (let* ((all (gethash "tasks" (romacs-agent-tools--list (romacs-agent-lead-tests--args "all" t))))
+             (err (should-error (romacs-agent-tools--known prefix) :type 'user-error)))
+        (should (= (length all) 0))
+        (should (string-prefix-p "No task " (cadr err)))
+        (should-not (string-search hidden (cadr err))))
+      (remhash hidden romacs-agent--sessions)
+      (let ((task (romacs-agent-lead-tests--stored-task first caller-id)))
+        (should (eq task (romacs-agent-tools--known prefix))))
+      (romacs-agent-lead-tests--stored-task second caller-id)
+      (let ((message (cadr (should-error (romacs-agent-tools--known prefix) :type 'user-error))))
+        (should (string-search first message))
+        (should (string-search second message))
+        (should-not (string-search hidden message))))))
+
+(ert-deftest romacs-agent-lead-cancel-requires-ownership-after-lookup ()
+  (romacs-agent-lead-tests--with
+    (let ((task (romacs-agent-lead-tests--stored-task
+                 "abcdef01-0000-4000-8000-000000000000" romacs-agent-lead-tests--other)))
+      (cl-letf (((symbol-function 'romacs-agent-stop) #'ignore))
+        (dolist (id (list "abcdef01" (romacs-agent-id task)))
+          (let ((err (should-error (romacs-agent-tools--cancel (romacs-agent-lead-tests--args "taskId" id))
+                                   :type 'user-error)))
+            (should (string-search romacs-agent-lead-tests--other (cadr err)))))
+        (should-not (romacs-agent-cancelled task))
+        (should-not (file-exists-p (expand-file-name "cancelled" (romacs-agent-dir task))))
+        (cl-letf (((symbol-function 'romacs-agent-tools--caller) (lambda () romacs-agent-lead-tests--other)))
+          (romacs-agent-tools--cancel (romacs-agent-lead-tests--args "taskId" "abcdef01")))
+        (should (romacs-agent-cancelled task))))))
+
+(ert-deftest romacs-agent-lead-owner-refusal-names-a-working-route ()
+  (romacs-agent-lead-tests--with
+    (let* ((sender (romacs-agent-get (romacs-agent-tools--caller)))
+           (owner (romacs-agent-lead-tests--stored-task romacs-agent-lead-tests--other nil))
+           (task (romacs-agent-lead-tests--stored-task
+                  "abcdef01-0000-4000-8000-000000000000" (romacs-agent-id owner)))
+           (args (romacs-agent-lead-tests--args "taskId" (romacs-agent-id task) "message" "hi"))
+           (refusal (lambda ()
+                      (cadr (should-error (romacs-agent-tools--send args) :type 'user-error)))))
+      (let ((message (funcall refusal)))
+        (should (string-search (romacs-agent-id owner) message))
+        (should (string-search "ask the user" message))
+        (should-not (string-search "romacs_task_send" message))
+        (should-not (string-search "romacs_task_reply" message)))
+      (romacs-agent--set-options sender (list :parent (romacs-agent-id owner)))
+      (let ((message-id "m-abcdef01-0000-4000-8000-000000000000"))
+        (romacs-agent--received sender (list (romacs-agent-make-message
+                                           message-id "parent" (list :session (romacs-agent-id owner)))))
+        (let ((message
+               (cadr (should-error (romacs-agent-tools--cancel (romacs-agent-lead-tests--args
+                                                                "taskId" (romacs-agent-id task)))
+                                   :type 'user-error))))
+          (should (string-search "romacs_task_reply" message))
+          (should (string-search message-id message))))
+      (romacs-agent--set-options sender nil)
+      (romacs-agent--set-options owner (list :parent (romacs-agent-id sender)))
+      (should (string-search "romacs_task_send" (funcall refusal)))
+      (setf (romacs-agent-cancelled owner) t)
+      ;; As a cancel tells its views.
+      (romacs-agent--changed owner)
+      (should (string-search "ask the user" (funcall refusal))))))
+
+(ert-deftest romacs-agent-lead-reply-suggests-at-most-eight-ids ()
+  (romacs-agent-lead-tests--with
+    (let* ((receiver (romacs-agent-get (romacs-agent-tools--caller)))
+           (ids (cl-loop for i below 200
+                         collect (format "m-%08x-0000-4000-8000-000000000000" i)))
+           (messages (mapcar (lambda (id) (romacs-agent-make-message id "child" '(:session "sender"))) ids))
+           (prefix "m-0000000a"))
+      (romacs-agent--received receiver messages)
+      (should (= (length (romacs-agent-received receiver)) 200))
+      (let* ((err (should-error (romacs-agent-tools--reply (romacs-agent-lead-tests--args
+                                                           "messageId" prefix "text" "answer"))
+                                :type 'user-error))
+             (named (seq-filter (lambda (id) (string-search id (cadr err))) ids))
+             (matching (nth 10 ids))
+             (newest (car (last ids))))
+        (should (equal named (cons matching (last ids 7))))
+        (should (< (string-search matching (cadr err)) (string-search newest (cadr err))))))))
+
+(ert-deftest romacs-agent-lead-owner-route-refuses-a-missing-provider-directory ()
+  (let ((continue (symbol-function 'romacs-agent--continue)))
+    (romacs-agent-lead-tests--with
+      (let* ((caller-id (romacs-agent-tools--caller))
+             (owner (romacs-agent-lead-tests--stored-task romacs-agent-lead-tests--other caller-id))
+             (task (romacs-agent-lead-tests--stored-task
+                    "abcdef01-0000-4000-8000-000000000000" (romacs-agent-id owner)))
+             (provider-dir (make-temp-file (expand-file-name "provider-" (romacs-agent--state-root)) t)))
+        (setf (romacs-agent-state owner) 'detached
+              (romacs-agent-config-dir owner) provider-dir
+              (romacs-agent-host-socket owner) (romacs-agent--host-socket (romacs-agent-id owner)))
+        (delete-directory provider-dir)
+        (cl-letf (((symbol-function 'romacs-agent--continue) continue))
+          (let ((err (should-error (romacs-agent-tools--send (romacs-agent-lead-tests--args
+                                                              "taskId" (romacs-agent-id owner) "message" "hi"))
+                                   :type 'user-error)))
+            (should (string-search "configuration directory" (cadr err)))
+            (should (string-search provider-dir (cadr err))))
+          (let* ((err (should-error (romacs-agent-tools--send (romacs-agent-lead-tests--args
+                                                              "taskId" (romacs-agent-id task) "message" "hi"))
+                                    :type 'user-error))
+                 (message (cadr err)))
+            (should (string-search (romacs-agent-id owner) message))
+            (should-not (string-search "romacs_task_send" message))
+            (should (string-search "ask the user" message))))))))
+
+(ert-deftest romacs-agent-lead-owner-route-names-why-its-owner-cannot-take-a-message ()
+  ;; Its owner asked whether it can take a message: the refusal says why not.
+  (let ((continue (symbol-function 'romacs-agent--continue)))
+    (romacs-agent-lead-tests--with
+      (let* ((caller-id (romacs-agent-tools--caller))
+             (owner (romacs-agent-lead-tests--stored-task romacs-agent-lead-tests--other caller-id))
+             (task (romacs-agent-lead-tests--stored-task
+                    "abcdef01-0000-4000-8000-000000000000" (romacs-agent-id owner)))
+             (provider-dir (make-temp-file (expand-file-name "provider-" (romacs-agent--state-root)) t)))
+        (setf (romacs-agent-state owner) 'detached
+              (romacs-agent-config-dir owner) provider-dir
+              (romacs-agent-host-socket owner) (romacs-agent--host-socket (romacs-agent-id owner)))
+        (delete-directory provider-dir)
+        (cl-letf (((symbol-function 'romacs-agent--continue) continue))
+          (let ((message (cadr (should-error (romacs-agent-tools--send (romacs-agent-lead-tests--args
+                                                                       "taskId" (romacs-agent-id task) "message" "hi"))
+                                             :type 'user-error))))
+            (should (string-search "It cannot take a message now" message))
+            (should (string-search provider-dir message))
+            (should (string-search "ask the user" message))))))))
+
+(ert-deftest romacs-agent-lead-root-send-only-suggests-an-answer-to-that-session ()
+  (romacs-agent-lead-tests--with
+    (let* ((sender (romacs-agent-get (romacs-agent-tools--caller)))
+           (target (romacs-agent-lead-tests--child sender (file-name-directory (romacs-agent-dir sender))))
+           (target-id (romacs-agent-id target))
+           (other "m-aaaaaaaa-0000-4000-8000-000000000001")
+           (received "m-aaaaaaaa-0000-4000-8000-000000000002")
+           (args (romacs-agent-lead-tests--args "taskId" target-id "message" "hi"))
+           (refusal (lambda () (cadr (should-error (romacs-agent-tools--send args) :type 'user-error)))))
+      (setf (romacs-agent-options target) nil
+            (romacs-agent-state target) 'idle
+            (romacs-agent-driver-state target) '(:ready t))
+      (unwind-protect
+          (progn
+            (romacs-agent--received sender (list (romacs-agent-make-message other "external" '(:session "stranger"))))
+            (let ((message (funcall refusal)))
+              (should (string-search target-id message))
+              (should (string-search "ask the user" message))
+              (should-not (string-search "romacs_task_reply" message))
+              (should-not (string-search other message)))
+            (romacs-agent--received sender
+                                    (list (romacs-agent-make-message received "external" (list :session target-id))))
+            (let ((message (funcall refusal))
+                  (reply (romacs-agent-tools--reply (romacs-agent-lead-tests--args "messageId" received "text" "answer"))))
+              (should (string-search "romacs_task_reply" message))
+              (should (string-search received message))
+              (should-not (string-search other message))
+              (should (equal target-id (gethash "taskId" reply)))))
+        (delete-process (romacs-agent-connection target))))))
 
 (provide 'romacs-agent-lead-tests)
 ;;; romacs-agent-lead-tests.el ends here

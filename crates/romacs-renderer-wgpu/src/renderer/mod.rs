@@ -17,41 +17,32 @@ use super::vertex::{CoverageGlyphVertex, GlyphVertex, RectVertex, RoundedRectVer
 mod box_tessellation;
 mod child_frames;
 pub use child_frames::{ChildPreparationError, PreparedChildFrame};
-mod composition_ring;
-pub use composition_ring::CompositionRing;
 mod content;
-mod cursor_effects;
 mod cursor_look;
 pub use cursor_look::cursor_light_outset;
 mod cursor_presentation;
-mod deform;
 mod draw;
+mod documents;
 mod dynamic_buffer;
 mod frame_submission;
 mod paint;
 mod panes;
 mod target;
 pub use target::{NativeContentPlacement, RenderTarget};
-mod effect_common;
-mod effects_state;
+mod frame_effects;
 mod frame_pass;
 mod full_frame_texture;
 pub use full_frame_texture::FullFrameTexture;
-mod fx_state;
 mod glyphs;
 mod gpu_budget;
 pub(crate) use gpu_budget::GpuBudget;
 pub use gpu_budget::{BudgetExceeded, GpuBudgetOwner, UnpooledTexture};
 mod layer_backgrounds;
-mod layout_pass;
-pub use layout_pass::{PaneBlit, PaneSource};
 mod layer_chrome;
-mod layer_effects;
 mod layer_media;
 mod layer_text;
 mod media;
 mod models;
-mod pattern_effects;
 mod pointer_override;
 mod resources;
 mod root_picture;
@@ -62,12 +53,9 @@ mod snapshot_pool;
 pub(crate) use snapshot_pool::{SnapshotPool, SnapshotResources};
 pub use snapshot_pool::{SnapshotLease, SnapshotSize, texture_bytes};
 mod stats;
-mod transitions;
 mod ui_overlays;
-mod window_effects;
 
-pub use fx_state::RendererFrameEffects;
-pub(crate) use fx_state::*;
+pub use frame_effects::RendererFrameEffects;
 pub(crate) use resources::*;
 pub use stats::*;
 
@@ -112,6 +100,8 @@ pub struct WgpuRenderer {
     pub(super) caches: RenderCaches,
     /// Uploaded native models and their GPU budget (model/store.rs).
     pub(super) models: models::ModelCache,
+    /// Document surfaces and their page pictures (document/mod.rs).
+    pub(super) documents: documents::DocumentCache,
     /// Scene placements drawn into surfaces (scene_placements.rs).
     pub(super) scene_placements: scene_placements::ScenePlacements,
     /// Bounded asynchronous timestamp queries for frame-content passes.
@@ -136,19 +126,15 @@ pub struct WgpuRenderer {
     /// re-resolve on the next redisplay walk; imperative handles cannot).
     pub(super) surface_recreatable: std::collections::HashMap<u32, bool>,
 
-    // All visual effect configurations
-    pub effects: crate::effect_config::EffectsConfig,
     /// How cursors are drawn (`romacs-cursor-look-*').
     pub cursor_look: romacs_display_protocol::CursorLookConfig,
-    /// The frame's focus light for its cursor: 1 focused, 0 not, between
-    /// while it fades; the compositor sets it before each frame.
-    pub cursor_light: f32,
-    /// Grouped per-effect animation state (transferred by frame-effects swaps)
-    pub(super) fx: EffectsState,
-    /// Free-running animation clocks (transferred with preserve-if-unset semantics)
-    pub(super) clocks: EffectClocks,
-    /// Ambient clocks shared by every frame context (not transferred)
-    pub(super) ambient: AmbientClocks,
+    /// Whether the frame has the focus, which lights its cursor; the
+    /// compositor sets it before each frame.
+    pub cursor_focused: bool,
+    /// What the frame being drawn left animating (`with_frame_effects`).
+    pub(super) frame_effects: RendererFrameEffects,
+    /// The renderer's epoch, which the shaders' time counts from.
+    pub(super) render_start_time: romacs_display_protocol::frame_time::EventTime,
     pub glyph_stats: GlyphRenderStats,
     /// Absolute time this frame's animation samples target (the frame tick's
     /// target presentation time). Set by the runtime before each render so
@@ -159,17 +145,6 @@ pub struct WgpuRenderer {
     /// Set once per frame from the scheduler's tick, so two effects drawn in
     /// the same frame cannot disagree about what time it is.
     pub(super) frame_sample: romacs_display_protocol::frame_time::FrameSample,
-    /// Monotonic frame counter, advanced with [`Self::set_frame_sample`].
-    ///
-    /// Effects that need pseudo-random per-entity values used to reach for
-    /// `Instant::now().elapsed().subsec_nanos()`, entropy disguised as a clock
-    /// read. The frame's time sample cannot replace that — it is constant
-    /// across a frame, so it would collapse a scatter to a single value. This
-    /// counter is the entropy input instead: mixed with an entity index by
-    /// `effect_common::effect_entity_seed`, it gives every entity in a frame a
-    /// different seed and the same entity a different seed each frame, and
-    /// unlike the clock it replays identically.
-    pub(super) frame_seq: u64,
 }
 
 impl WgpuRenderer {
@@ -675,44 +650,6 @@ impl WgpuRenderer {
             Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
             "fs_copy",
         );
-        // Crossfades are a weighted sum of two complete premultiplied pictures,
-        // not source-over layers (which would change their background opacity).
-        let additive_component = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::One,
-            dst_factor: wgpu::BlendFactor::One,
-            operation: wgpu::BlendOperation::Add,
-        };
-        let transition_background_add_pipeline = make_rect_pipeline(
-            "Transition Background Complement",
-            wgpu::BlendState {
-                color: additive_component,
-                alpha: additive_component,
-            },
-            None,
-        );
-        let crossfade_add_pipeline = make_image_pipeline(
-            Some(wgpu::BlendState {
-                color: additive_component,
-                alpha: additive_component,
-            }),
-            "fs_copy",
-        );
-
-        // A pane patch replaces a fraction of the already placed destination
-        // with the same fraction of its old picture. The destination weight
-        // comes from the pane's fade, never from the old texture's pixel alpha.
-        let interpolate_component = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::One,
-            dst_factor: wgpu::BlendFactor::OneMinusConstant,
-            operation: wgpu::BlendOperation::Add,
-        };
-        let picture_interpolate_pipeline = make_image_pipeline(
-            Some(wgpu::BlendState {
-                color: interpolate_component,
-                alpha: interpolate_component,
-            }),
-            "fs_copy",
-        );
 
 
         // Opaque image pipeline — for XRGB/BGRX DMA-BUF textures where alpha=0x00.
@@ -743,36 +680,6 @@ impl WgpuRenderer {
             },
             bias: wgpu::DepthBiasState::default(),
         };
-
-        // Transition coverage: every rasterized picture fragment marks its
-        // pixel, then the frame background fills only unmarked pixels.
-        let transition_mark_face = wgpu::StencilFaceState {
-            compare: wgpu::CompareFunction::Always,
-            fail_op: wgpu::StencilOperation::Keep,
-            depth_fail_op: wgpu::StencilOperation::Keep,
-            pass_op: wgpu::StencilOperation::Replace,
-        };
-        let transition_composition_marked_pipeline = make_image_pipeline_with(
-            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-            "fs_copy",
-            Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Stencil8,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Always),
-                stencil: wgpu::StencilState {
-                    front: transition_mark_face,
-                    back: transition_mark_face,
-                    read_mask: 0xFF,
-                    write_mask: 0xFF,
-                },
-                bias: wgpu::DepthBiasState::default(),
-            }),
-        );
-        let transition_uncovered_background_pipeline = make_rect_pipeline(
-            "Transition Uncovered Background",
-            wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
-            Some(stencil_read_state.clone()),
-        );
 
         let stencil_background_rect_pipeline = make_rect_pipeline(
             "Stencil background_rect",
@@ -921,8 +828,9 @@ impl WgpuRenderer {
             None
         };
 
-        let root_gpu_timer = crate::root_gpu_timing::RootGpuTimer::new(&device);
-        let stencil = StencilTargets::placeholder(&device);
+        // Adapter read: the render epoch, minted once at construction.
+        let render_start_time = romacs_display_protocol::frame_time::observe_platform_now();
+        let (root_gpu_timer, stencil) = (crate::root_gpu_timing::RootGpuTimer::new(&device), StencilTargets::placeholder(&device));
         let mut renderer = Self {
             device,
             queue,
@@ -932,9 +840,6 @@ impl WgpuRenderer {
             pipelines: Pipelines {
                 rect: rect_pipeline,
                 background_rect: background_rect_pipeline,
-                transition_background_add: transition_background_add_pipeline,
-                transition_composition_marked: transition_composition_marked_pipeline,
-                transition_uncovered_background: transition_uncovered_background_pipeline,
                 background_rounded_rect: background_rounded_rect_pipeline,
                 rounded_rect: rounded_rect_pipeline,
                 rounded_fill: rounded_fill_pipeline,
@@ -947,8 +852,6 @@ impl WgpuRenderer {
                 surface_copy: surface_copy_pipeline,
                 native_copy: native_copy_pipeline,
                 composition: composition_pipeline,
-                crossfade_add: crossfade_add_pipeline,
-                picture_interpolate: picture_interpolate_pipeline,
                 opaque_image: opaque_image_pipeline,
                 stencil_background_rect: stencil_background_rect_pipeline,
                 stencil_background_rounded_rect: stencil_background_rounded_rect_pipeline,
@@ -965,14 +868,12 @@ impl WgpuRenderer {
             stencil,
             draw_parameters: draw::DrawParameterCache::new(bind_group_layout),
             submissions: Default::default(),
-            caches: RenderCaches {
-                image: image_cache,
-                surface: shader_surface_cache,
-            },
+            caches: RenderCaches { image: image_cache, surface: shader_surface_cache },
             root_gpu_timer,
             pane_quads: 0,
             arenas: VertexArenas::new(),
             models: models::ModelCache::new(),
+            documents: documents::DocumentCache::default(),
             scene_placements: Default::default(),
             frame_post: None,
             media_budget: crate::media_budget::MediaBudget::new(),
@@ -981,16 +882,13 @@ impl WgpuRenderer {
             width,
             height,
             scale_factor,
-            effects: crate::effect_config::EffectsConfig::default(),
             cursor_look: romacs_display_protocol::CursorLookConfig::default(),
-            cursor_light: 1.0,
-            fx: EffectsState::default(),
-            clocks: EffectClocks::default(),
-            ambient: AmbientClocks::default(),
+            cursor_focused: true,
+            frame_effects: RendererFrameEffects::default(),
+            render_start_time,
             glyph_stats: GlyphRenderStats::new(),
-            frame_seq: 0,
             frame_sample: romacs_display_protocol::frame_time::FrameSample::new(
-                romacs_display_protocol::frame_time::observe_platform_now(),
+                render_start_time,
                 std::time::Duration::from_millis(16),
             ),
         };
@@ -1092,9 +990,6 @@ impl WgpuRenderer {
 
     pub fn set_frame_sample(&mut self, sample: romacs_display_protocol::frame_time::FrameSample) {
         self.frame_sample = sample;
-        // A new sample is a new frame, and `frame_seq` is what effect seeds
-        // vary on from frame to frame (see the field's doc comment).
-        self.frame_seq = self.frame_seq.wrapping_add(1);
     }
 
     /// Render a scene to the configured surface.
@@ -1687,41 +1582,6 @@ impl WgpuRenderer {
         vertices.push(v(x0, y1));
     }
 
-    /// Add an arbitrary quad (4 corners) to the vertex list (6 vertices = 2 triangles).
-    /// Corners order: [TL, TR, BR, BL].
-    fn add_quad(&self, vertices: &mut Vec<RectVertex>, corners: &[(f32, f32); 4], color: &Color) {
-        let color_arr = [color.r, color.g, color.b, color.a];
-        let [tl, tr, br, bl] = *corners;
-
-        // Triangle 1: TL, TR, BL
-        vertices.push(RectVertex {
-            position: [tl.0, tl.1],
-            color: color_arr,
-        });
-        vertices.push(RectVertex {
-            position: [tr.0, tr.1],
-            color: color_arr,
-        });
-        vertices.push(RectVertex {
-            position: [bl.0, bl.1],
-            color: color_arr,
-        });
-
-        // Triangle 2: TR, BR, BL
-        vertices.push(RectVertex {
-            position: [tr.0, tr.1],
-            color: color_arr,
-        });
-        vertices.push(RectVertex {
-            position: [br.0, br.1],
-            color: color_arr,
-        });
-        vertices.push(RectVertex {
-            position: [bl.0, bl.1],
-            color: color_arr,
-        });
-    }
-
     /// Get the wgpu device.
     pub fn device(&self) -> &Arc<wgpu::Device> {
         &self.device
@@ -1756,10 +1616,6 @@ impl WgpuRenderer {
 
     // =========== Video Loading Methods ===========
 
-    // ========================================================================
-    // Offscreen texture management (for transitions)
-    // ========================================================================
-
     /// Get the surface format
     pub fn surface_format(&self) -> wgpu::TextureFormat {
         self.surface_format
@@ -1778,33 +1634,18 @@ impl WgpuRenderer {
 
     /// Draw parameters carrying a global content-alpha multiplier.
     ///
-    /// Only the child-frame composition path passes anything other than 1.0:
-    /// a child frame appearing or fading out scales every color it draws --
-    /// background, border, shadow and glyphs alike -- by one value, and
-    /// carrying that in the shared uniform snapshot is what keeps the
-    /// multiply out of every vertex builder.
+    /// A translucent child frame scales every color it draws -- background,
+    /// border, shadow and glyphs alike -- by one value, and carrying that in
+    /// the shared uniform snapshot is what keeps the multiply out of every
+    /// vertex builder.
     fn parameters_with_alpha(&self, size: [f32; 2], time: f32, alpha: f32) -> draw::DrawParameters {
-        self.parameters_for(size, time, alpha, 1.0, [0.0; 2])
-    }
-
-    /// Draw parameters carrying the full child-frame picture transform:
-    /// alpha, scale and its anchor.
-    fn parameters_for(
-        &self,
-        size: [f32; 2],
-        time: f32,
-        alpha: f32,
-        scale: f32,
-        pivot: [f32; 2],
-    ) -> draw::DrawParameters {
-        self.draw_parameters
-            .get(&self.device, size, time, alpha, scale, pivot)
+        self.draw_parameters.get(&self.device, size, time, alpha)
     }
 
     fn frame_parameters(&self) -> draw::DrawParameters {
         let time = self
             .frame_sample
-            .since_at_presentation(self.ambient.render_start_time)
+            .since_at_presentation(self.render_start_time)
             .as_secs_f32();
         self.parameters(
             [

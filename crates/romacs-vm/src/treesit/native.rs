@@ -1,19 +1,20 @@
 //! The tree-sitter runtime behind GNU treesit.c's primitives, through the
 //! tree-sitter crate's safe API. Grammars are dlopened as GNU does
-//! (`dynlib.c`). Three things stay raw, each for a stated reason: a node is
-//! kept as the runtime's `TSNode` beside an owner that keeps its tree alive
-//! (a Lisp value cannot hold the crate's borrowed `Node<'tree>`), so one
-//! conversion gives it back its lifetime; a node's type name is read raw,
-//! since the crate panics where the runtime has none; and queries are the
-//! runtime's own, since the crate's `Query` evaluates `#match?` and `#eq?`
-//! itself, with Rust's regex syntax, where GNU evaluates every predicate in
-//! Lisp. `prim/leaf/treesit.rs` uses the safe types below.
-use std::cell::{OnceCell, RefCell};
+//! (`dynlib.c`). A Lisp node stores the runtime's `TSNode` beside the
+//! owner of its generation, so a method can borrow the node for a call.
+//! Type names are read raw because the binding panics on a missing name.
+//! The Rust query engine borrows this module's trees for structural search.
 use std::ffi::{CStr, CString};
-use std::rc::Rc;
+use std::sync::Arc;
 use tree_sitter::ffi;
 
-pub(crate) use ffi::{TSInputEdit, TSNode, TSPoint};
+#[cfg(test)]
+#[path = "query_oracle_tests.rs"]
+mod query_oracle;
+
+pub(crate) use ffi::{TSInputEdit, TSPoint};
+use ffi::TSNode;
+pub(crate) use super::query::{GrammarGraphs, Match, PredicateStep, Query};
 
 pub(crate) const ABI_VERSION: u32 = tree_sitter::LANGUAGE_VERSION as u32;
 pub(crate) const MIN_ABI_VERSION: u32 = tree_sitter::MIN_COMPATIBLE_LANGUAGE_VERSION as u32;
@@ -105,6 +106,9 @@ fn library_file(address: *const std::ffi::c_void) -> Option<String> {
 }
 
 impl Language {
+    pub(super) fn binding(&self) -> &tree_sitter::Language {
+        &self.0
+    }
     /// The language a grammar's `tree_sitter_LANG` returns.
     pub(crate) fn from_function(function: tree_sitter_language::LanguageFn) -> Self {
         Language(tree_sitter::Language::new(function))
@@ -125,22 +129,64 @@ impl Language {
     }
 }
 
-/// A parse tree, deleted with its last handle. One `Tree` is one tree
-/// generation: every node of it holds this handle, so `ts_node_eq`, which
-/// compares the tree pointer, is stable for its nodes (§2.1). The second
-/// field is the tree's pinned copy once it shares its subtrees: a copy
-/// nothing edits. An edit of a tree copies the subtrees it shares instead of
-/// changing them in place, and a node of the tree points into those
-/// subtrees: the pinned copy keeps them for as long as any tree sharing
-/// them, and so any node of one, lives.
-// CELL(Plain)
-pub(crate) struct Tree(RefCell<tree_sitter::Tree>, OnceCell<Rc<tree_sitter::Tree>>);
+/// A parser's parse tree, the one text edits change: owned by its core,
+/// never shared. What nodes read is a [`Generation`] of it, frozen at the
+/// first node asked of a publication (`generation`) and kept by every node,
+/// walk and query cursor of that publication; an edit after it changes this
+/// tree only, copying the subtrees the generation shares, so a node sees its
+/// generation as it was made (as GNU's nodes keep their offsets).
+pub(crate) struct Tree {
+    tree: tree_sitter::Tree,
+    revision: Revision,
+    comparison: Option<Arc<Comparison>>,
+    parsed_from_scratch: bool,
+    /// The progress checks of the reparse that made it, one each hundred
+    /// parser operations; zero for a first parse (`Vm::treesit_parse_now`).
+    reparse_checks: u32,
+    generation: Option<Arc<Generation>>,
+}
+
+/// A tree generation nodes read: a copy of a parser's tree taken once per
+/// publication, which nothing edits. One `Generation` is one `TSTree`, so
+/// `ts_node_eq`, which compares the tree pointer, is stable for its nodes
+/// (§2.1), and each publication's nodes are a tree of their own.
+pub(crate) struct Generation {
+    tree: tree_sitter::Tree,
+}
+
+/// Copies of a parse share an origin when the parsers belong to the same
+/// text's registry, which applies each edit to the whole group. A copy
+/// across registries or a parser's private view edit starts a new origin.
+#[derive(Clone)]
+pub(crate) struct Revision {
+    origin: std::sync::Arc<()>,
+    edits: u64,
+}
+
+struct Comparison {
+    old: Revision,
+    included: Vec<(u32, u32)>,
+    changed: Vec<(u32, u32)>,
+}
+
+/// `Send`, as a `Vm` moving to another thread needs its trees' revisions to be.
+const _: fn() = || { fn send<T: Send>() {} send::<Revision>(); send::<Comparison>(); };
+
+impl Revision {
+    fn new() -> Self {
+        Self { origin: std::sync::Arc::new(()), edits: 0 }
+    }
+}
 
 /// A tree no thread holds yet, on its way to or from the one that parses.
-pub(crate) struct Loose(tree_sitter::Tree);
+pub(crate) struct Loose {
+    tree: tree_sitter::Tree,
+    parsed_from_scratch: bool,
+}
+
 impl Loose {
     pub(crate) fn tree(self) -> Tree {
-        Tree(RefCell::new(self.0), OnceCell::new())
+        Tree::new(self.tree, self.parsed_from_scratch, 0)
     }
 }
 
@@ -149,10 +195,44 @@ fn point(p: TSPoint) -> tree_sitter::Point {
 }
 
 impl Tree {
-    /// ts_tree_edit of this generation in place, as GNU edits its tree:
-    /// nodes made before the edit keep their old offsets.
-    pub(crate) fn edit(&self, edit: &TSInputEdit) {
-        self.0.borrow_mut().edit(&tree_sitter::InputEdit {
+    fn new(tree: tree_sitter::Tree, parsed_from_scratch: bool, reparse_checks: u32) -> Self {
+        Self { tree, revision: Revision::new(), comparison: None, parsed_from_scratch, reparse_checks, generation: None }
+    }
+
+    pub(crate) fn parsed_from_scratch(&self) -> bool {
+        self.parsed_from_scratch
+    }
+
+    /// The progress checks the reparse that made this tree took.
+    pub(crate) fn reparse_checks(&self) -> u32 {
+        self.reparse_checks
+    }
+
+    /// Forget what the reparse that made this tree took: it was a large
+    /// edit's, no measure of a small one's.
+    pub(crate) fn forget_reparse_checks(&mut self) {
+        self.reparse_checks = 0;
+    }
+
+    pub(crate) fn revision(&self) -> Revision {
+        self.revision.clone()
+    }
+
+    pub(crate) fn forget_revision(&mut self) {
+        self.revision = Revision::new();
+        self.comparison = None;
+    }
+
+    /// ts_tree_edit of this tree, as GNU edits its tree; the generation its
+    /// nodes read stays as it was.
+    pub(crate) fn edit(&mut self, edit: &TSInputEdit) {
+        self.comparison = None;
+        if let Some(edits) = self.revision.edits.checked_add(1) {
+            self.revision.edits = edits;
+        } else {
+            self.revision = Revision::new();
+        }
+        self.tree.edit(&tree_sitter::InputEdit {
             start_byte: edit.start_byte as usize,
             old_end_byte: edit.old_end_byte as usize,
             new_end_byte: edit.new_end_byte as usize,
@@ -161,41 +241,83 @@ impl Tree {
             new_end_position: point(edit.new_end_point),
         });
     }
-    pub(crate) fn root(&self) -> TSNode {
-        self.0.borrow().root_node().into_raw()
+    /// The generation this publication's nodes read, frozen at the first ask.
+    pub(crate) fn generation(&mut self) -> Arc<Generation> {
+        Arc::clone(self.generation.get_or_insert_with(|| Arc::new(Generation { tree: self.tree.clone() })))
     }
     /// This tree, new from a parse, to send to another thread.
     pub(crate) fn loose(self) -> Loose {
-        Loose(self.0.into_inner())
+        Loose { tree: self.tree, parsed_from_scratch: self.parsed_from_scratch }
     }
     /// `ts_tree_copy` for another thread to parse from: a tree of its own,
     /// sharing this one's subtrees. No node is made of it here.
     pub(crate) fn share(&self) -> Loose {
-        Loose(self.0.borrow().clone())
+        Loose { tree: self.tree.clone(), parsed_from_scratch: self.parsed_from_scratch }
     }
     /// ts_tree_copy: a tree of its own to edit, sharing this one's subtrees
-    /// until the edits part them, so O(1) in the tree's size. Only an
-    /// unedited tree: the nodes its pinned copy keeps are the ones it had.
+    /// until the edits part them, so O(1) in the tree's size, with this
+    /// tree's revision and comparison. Its nodes are a generation of its own.
     pub(crate) fn duplicate(&self) -> Tree {
-        let tree = self.0.borrow();
-        let pinned = self.1.get_or_init(|| Rc::new(tree.clone()));
-        Tree(RefCell::new(tree.clone()), OnceCell::from(pinned.clone()))
+        Tree { tree: self.tree.clone(), revision: self.revision.clone(), comparison: self.comparison.clone(),
+               parsed_from_scratch: self.parsed_from_scratch, reparse_checks: self.reparse_checks, generation: None }
     }
     /// ts_tree_get_changed_ranges from OLD to this tree, as byte ranges.
     pub(crate) fn changed_since(&self, old: &Tree) -> Vec<(u32, u32)> {
-        old.0.borrow().changed_ranges(&self.0.borrow()).map(|r| (r.start_byte as u32, r.end_byte as u32)).collect()
+        COMPARISONS.with(|n| n.set(n.get() + 1));
+        old.tree.changed_ranges(&self.tree)
+            .map(|r| (r.start_byte as u32, r.end_byte as u32)).collect()
     }
+
+    pub(crate) fn publish_comparison(&mut self, old: Revision, included: Vec<(u32, u32)>, changed: Vec<(u32, u32)>) {
+        self.comparison = Some(Arc::new(Comparison { old, included, changed }));
+    }
+
+    /// The published comparison belongs to this new tree. A handle with
+    /// different input still needs its own ranges for its notifiers.
+    pub(crate) fn compare(&mut self, old: &Tree, included: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
+        let revision = old.revision();
+        if let Some(published) = self.comparison.as_deref()
+            && Arc::ptr_eq(&published.old.origin, &revision.origin)
+            && published.old.edits == revision.edits && published.included == included
+        {
+            return published.changed.clone();
+        }
+        let changed = self.changed_since(old);
+        if self.comparison.is_none() && self.included_ranges() == included {
+            self.publish_comparison(revision, included, changed.clone());
+        }
+        changed
+    }
+
+    pub(crate) fn included_ranges(&self) -> Vec<(u32, u32)> {
+        byte_ranges(&self.tree.included_ranges())
+    }
+}
+
+impl Generation {
+    pub(crate) fn root(&self) -> Node {
+        self.tree.root_node().into()
+    }
+    pub(super) fn binding(&self) -> &tree_sitter::Tree {
+        &self.tree
+    }
+}
+
+fn byte_ranges(ranges: &[tree_sitter::Range]) -> Vec<(u32, u32)> {
+    let byte = |offset: usize| u32::try_from(offset).unwrap_or(u32::MAX);
+    ranges.iter().map(|range| (byte(range.start_byte), byte(range.end_byte))).collect()
 }
 
 /// One read of a parse: a run of the text, or a raw byte's two internal
 /// bytes (`mod.rs` `Reader`).
 pub(crate) enum Chunk<'a> {
     Text(&'a [u8]),
-    Raw([u8; 2]),
+    /// A placeholder's character in GNU's internal form: its LEN bytes.
+    Raw { bytes: [u8; 4], len: usize },
 }
 impl AsRef<[u8]> for Chunk<'_> {
     fn as_ref(&self) -> &[u8] {
-        match self { Chunk::Text(bytes) => bytes, Chunk::Raw(bytes) => bytes }
+        match self { Chunk::Text(bytes) => bytes, Chunk::Raw { bytes, len } => &bytes[..*len] }
     }
 }
 
@@ -208,6 +330,13 @@ pub(crate) trait Source {
 thread_local! {
     /// The parses this thread ran (`parses_on_this_thread`).
     static PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The changed-range comparisons this thread ran.
+    static COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+/// How many changed-range comparisons the calling thread has run.
+#[must_use]
+pub fn comparisons_on_this_thread() -> usize {
+    COMPARISONS.with(std::cell::Cell::get)
 }
 /// The parses every thread of the process has run.
 static PARSES_IN_PROCESS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -244,8 +373,7 @@ impl Parser {
     }
     /// `ts_parser_included_ranges`, as `set_included_ranges` takes them.
     pub(crate) fn included_ranges(&self) -> Vec<(u32, u32)> {
-        let byte = |offset: usize| u32::try_from(offset).unwrap_or(u32::MAX);
-        self.0.included_ranges().iter().map(|range| (byte(range.start_byte), byte(range.end_byte))).collect()
+        byte_ranges(&self.0.included_ranges())
     }
     /// Whether its included ranges show all of a text of LENGTH bytes: the
     /// runtime's default, or one range that covers it.
@@ -254,18 +382,59 @@ impl Parser {
     }
     /// ts_parser_parse of SOURCE, reusing OLD's unchanged subtrees.
     pub(crate) fn parse(&mut self, old: Option<&Tree>, source: &dyn Source) -> Option<Tree> {
-        let old = old.map(|tree| tree.0.borrow());
+        self.parse_until(old, source, &crate::quit::NativeStop::never()).expect("never stopped")
+    }
+    /// `parse`, asking STOP as it goes (the runtime's progress callback):
+    /// Err once STOP stopped it, the parser reset so that the next parse
+    /// starts afresh rather than resuming this one.
+    pub(crate) fn parse_until(&mut self, old: Option<&Tree>, source: &dyn Source, stop: &crate::quit::NativeStop)
+                              -> Result<Option<Tree>, crate::quit::Stopped> {
+        let mut calls = 0u32;
+        self.parse_checked(old, source, stop.armed(), || {
+            calls = calls.wrapping_add(1);
+            calls.is_multiple_of(64) && stop.due()
+        })
+    }
+    /// `parse`, given up past BUDGET of the parser's progress checks, one
+    /// each hundred parser operations, which it spends: Err then, the
+    /// parser reset.
+    pub(crate) fn parse_within(&mut self, old: Option<&Tree>, source: &dyn Source, budget: &mut u32)
+                               -> Result<Option<Tree>, crate::quit::Stopped> {
+        self.parse_checked(old, source, true, || match budget.checked_sub(1) {
+            Some(left) => { *budget = left; false }
+            None => true,
+        })
+    }
+    /// The parse, counting its progress checks and asking STOP at each
+    /// when ARMED.
+    fn parse_checked(&mut self, old: Option<&Tree>, source: &dyn Source, armed: bool, mut stop: impl FnMut() -> bool)
+                     -> Result<Option<Tree>, crate::quit::Stopped> {
         PARSES.with(|n| n.set(n.get() + 1));
         PARSES_IN_PROCESS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tree = self.0.parse_with_options(&mut |offset, _| source.read(offset), old.as_deref(), None)?;
-        Some(Tree(RefCell::new(tree), OnceCell::new()))
+        let (mut stopped, mut checks) = (false, 0u32);
+        let mut progress = |_: &tree_sitter::ParseState| {
+            checks = checks.saturating_add(1);
+            stopped = armed && stop();
+            if stopped { std::ops::ControlFlow::Break(()) } else { std::ops::ControlFlow::Continue(()) }
+        };
+        let options = tree_sitter::ParseOptions::new().progress_callback(&mut progress);
+        let tree = self.0.parse_with_options(&mut |offset, _| source.read(offset), old.map(|old| &old.tree), Some(options));
+        if stopped {
+            self.0.reset();
+            return Err(crate::quit::Stopped);
+        }
+        Ok(tree.map(|tree| Tree::new(tree, old.is_none(), if old.is_some() { checks } else { 0 })))
     }
 }
 
 /// A node of a live tree generation. Copy, as the runtime's TSNode is; the
-/// caller keeps its `Tree` alive (`TreeOwner` in `treesit::Node`).
+/// caller keeps its generation alive (`treesit::Node::tree`). `Send`, as the
+/// crate's node is: a generation is a frozen tree.
 #[derive(Clone, Copy)]
-pub(crate) struct Node(pub(crate) TSNode);
+pub(crate) struct Node(tree_sitter::Node<'static>);
+
+/// `Send`, as a `Vm` moving to another thread needs its Lisp nodes to be.
+const _: fn() = || { fn send<T: Send>() {} send::<Node>(); };
 
 macro_rules! node_flag {
     ($($name:ident),* $(,)?) => {$(
@@ -274,27 +443,27 @@ macro_rules! node_flag {
 }
 macro_rules! node_step {
     ($($name:ident),* $(,)?) => {$(
-        pub(crate) fn $name(self) -> Option<Node> { self.ts().$name().map(Node::from) }
+        pub(crate) fn $name(self) -> Option<Node> { self.0.$name().map(Node) }
     )*};
 }
 
 impl From<tree_sitter::Node<'_>> for Node {
+    /// NODE, kept past its borrow of the tree: its lifetime is the owner's,
+    /// which the type cannot name.
     fn from(node: tree_sitter::Node<'_>) -> Self {
-        Node(node.into_raw())
+        // SAFETY: a node of a tree its owner keeps alive (see the type),
+        // read only while the caller holds the node.
+        Node(unsafe { tree_sitter::Node::from_raw(node.into_raw()) })
     }
 }
 
 impl Node {
-    /// The crate's view of this node. Its lifetime is the owner's, which
-    /// the type cannot name: the view never leaves the method that asks.
-    fn ts(self) -> tree_sitter::Node<'static> {
-        // SAFETY: a node of a tree its owner keeps alive (see the type),
-        // read only while the caller holds the node.
-        unsafe { tree_sitter::Node::from_raw(self.0) }
+    pub(super) fn raw(self) -> TSNode {
+        self.0.into_raw()
     }
-    /// ts_node_is_null: no node, as a step past the last sibling gives.
-    pub(crate) fn is_null(self) -> bool {
-        self.0.id.is_null()
+    /// The crate's view of this node; nodes it reaches share its lifetime.
+    pub(super) fn ts(self) -> tree_sitter::Node<'static> {
+        self.0
     }
     node_flag! { is_named, is_missing, is_extra, has_error }
     node_step! { next_sibling, prev_sibling, next_named_sibling, prev_named_sibling }
@@ -303,7 +472,7 @@ impl Node {
         // SAFETY: the node's tree is live (see the type); a non-null name is
         // the grammar's static NUL-terminated string.
         unsafe {
-            let name = ffi::ts_node_type(self.0);
+            let name = ffi::ts_node_type(self.raw());
             (!name.is_null()).then(|| CStr::from_ptr(name).to_bytes())
         }
     }
@@ -317,17 +486,17 @@ impl Node {
         if named { self.ts().named_child_count() as u32 } else { self.ts().child_count() as u32 }
     }
     pub(crate) fn child(self, index: u32, named: bool) -> Option<Node> {
-        if named { self.ts().named_child(index) } else { self.ts().child(index) }.map(Node::from)
+        if named { self.0.named_child(index) } else { self.0.child(index) }.map(Node)
     }
     pub(crate) fn field_name_for_child(self, index: u32) -> Option<&'static [u8]> {
         self.ts().field_name_for_child(index).map(str::as_bytes)
     }
     pub(crate) fn child_by_field_name(self, name: &[u8]) -> Option<Node> {
-        self.ts().child_by_field_name(name).map(Node::from)
+        self.0.child_by_field_name(name).map(Node)
     }
     pub(crate) fn descendant_for_range(self, start: u32, end: u32, named: bool) -> Option<Node> {
         let (start, end) = (start as usize, end as usize);
-        if named { self.ts().named_descendant_for_byte_range(start, end) } else { self.ts().descendant_for_byte_range(start, end) }.map(Node::from)
+        if named { self.0.named_descendant_for_byte_range(start, end) } else { self.0.descendant_for_byte_range(start, end) }.map(Node)
     }
     /// ts_node_string: the S-expression of the subtree.
     pub(crate) fn sexp(self) -> Vec<u8> {
@@ -339,19 +508,21 @@ impl Node {
     }
     /// The identity `ts_node_eq` compares, for `sxhash-equal`.
     pub(crate) fn identity(self) -> (usize, usize) {
-        (self.0.tree as usize, self.0.id as usize)
+        let raw = self.raw();
+        (raw.tree as usize, raw.id as usize)
     }
 }
 
 /// A tree cursor, deleted when dropped. Like a node, it reads a tree its
 /// owner keeps alive.
+#[derive(Clone)]
 pub(crate) struct Cursor(tree_sitter::TreeCursor<'static>);
 impl Cursor {
     pub(crate) fn new(node: Node) -> Self {
         Self(node.ts().walk())
     }
     pub(crate) fn node(&self) -> Node {
-        Node::from(self.0.node())
+        Node(self.0.node())
     }
     pub(crate) fn parent(&mut self) -> bool {
         self.0.goto_parent()
@@ -368,112 +539,5 @@ impl Cursor {
     /// ts_tree_cursor_goto_first_child_for_byte: the child's index or -1.
     pub(crate) fn first_child_for_byte(&mut self, byte: u32) -> i64 {
         self.0.goto_first_child_for_byte(byte as usize).map_or(-1, |index| index as i64)
-    }
-}
-
-/// A compiled query, deleted when dropped. Nothing changes it once
-/// compiled: every method takes `&self` and only reads it, and a match
-/// runs on a cursor of its own (`matches`), so query objects may share one
-/// (`query_memo`).
-pub(crate) struct Query(*mut ffi::TSQuery);
-impl Drop for Query {
-    fn drop(&mut self) {
-        // SAFETY: owned since ts_query_new.
-        unsafe { ffi::ts_query_delete(self.0) };
-    }
-}
-
-/// One step of a pattern's predicates.
-pub(crate) enum PredicateStep<'a> {
-    /// A capture, by its index in the query.
-    Capture(u32),
-    String(&'a [u8]),
-    Done,
-}
-
-/// A match: its pattern and its captures (node, capture index), in order.
-pub(crate) struct Match {
-    pub pattern: u32,
-    pub captures: Vec<(Node, u32)>,
-}
-
-/// The LENGTH items at POINTER, which the runtime leaves NULL when there
-/// are none.
-///
-/// # Safety
-/// A non-null POINTER is valid for LENGTH reads for the caller's borrow.
-unsafe fn raw_slice<'a, T>(pointer: *const T, length: u32) -> &'a [T] {
-    if pointer.is_null() || length == 0 {
-        return &[];
-    }
-    // SAFETY: the caller's contract, for a non-null POINTER.
-    unsafe { std::slice::from_raw_parts(pointer, length as usize) }
-}
-
-impl Query {
-    /// ts_query_new of SOURCE for LANGUAGE, or the error's offset and
-    /// GNU's description of its type.
-    pub(crate) fn new(language: &Language, source: &[u8]) -> Result<Self, (u32, &'static str)> {
-        let (mut offset, mut kind) = (0, 0);
-        // A static grammar's copy is itself: no count is kept for it.
-        let language = language.0.clone().into_raw();
-        // SAFETY: SOURCE is read for its length; the language is loaded.
-        let query = unsafe { ffi::ts_query_new(language, source.as_ptr().cast(), source.len() as u32, &mut offset, &mut kind) };
-        if !query.is_null() {
-            return Ok(Self(query));
-        }
-        let message = match kind {
-            ffi::TSQueryErrorNone => "None",
-            ffi::TSQueryErrorSyntax => "Syntax error at",
-            ffi::TSQueryErrorNodeType => "Node type error at",
-            ffi::TSQueryErrorField => "Field error at",
-            ffi::TSQueryErrorCapture => "Capture error at",
-            ffi::TSQueryErrorStructure => "Structure error at",
-            _ => "Unknown error",
-        };
-        Err((offset, message))
-    }
-    pub(crate) fn pattern_count(&self) -> u32 {
-        // SAFETY: the query is live.
-        unsafe { ffi::ts_query_pattern_count(self.0) }
-    }
-    pub(crate) fn capture_name(&self, index: u32) -> &[u8] {
-        let mut length = 0;
-        // SAFETY: names live as long as the query.
-        unsafe { raw_slice(ffi::ts_query_capture_name_for_id(self.0, index, &mut length).cast(), length) }
-    }
-    fn string_value(&self, index: u32) -> &[u8] {
-        let mut length = 0;
-        // SAFETY: strings live as long as the query.
-        unsafe { raw_slice(ffi::ts_query_string_value_for_id(self.0, index, &mut length).cast(), length) }
-    }
-    pub(crate) fn predicates(&self, pattern: u32) -> Vec<PredicateStep<'_>> {
-        let mut length = 0;
-        // SAFETY: the steps live as long as the query.
-        let steps = unsafe { raw_slice(ffi::ts_query_predicates_for_pattern(self.0, pattern, &mut length), length) };
-        steps.iter().map(|step| match step.type_ {
-            ffi::TSQueryPredicateStepTypeCapture => PredicateStep::Capture(step.value_id),
-            ffi::TSQueryPredicateStepTypeString => PredicateStep::String(self.string_value(step.value_id)),
-            _ => PredicateStep::Done,
-        }).collect()
-    }
-    /// Every match of the query under NODE whose span overlaps the byte
-    /// RANGE, in ts_query_cursor_next_match order.
-    pub(crate) fn matches(&self, node: Node, range: (u32, u32)) -> Vec<Match> {
-        // SAFETY: the cursor is ours; NODE's tree is live (see `Node`); a
-        // match's captures are read before the next step.
-        unsafe {
-            let cursor = ffi::ts_query_cursor_new();
-            ffi::ts_query_cursor_set_byte_range(cursor, range.0, range.1);
-            ffi::ts_query_cursor_exec(cursor, self.0, node.0);
-            let mut out = Vec::new();
-            let mut found: ffi::TSQueryMatch = std::mem::zeroed();
-            while ffi::ts_query_cursor_next_match(cursor, &mut found) {
-                let captures = raw_slice(found.captures, u32::from(found.capture_count));
-                out.push(Match { pattern: u32::from(found.pattern_index), captures: captures.iter().map(|c| (Node(c.node), c.index)).collect() });
-            }
-            ffi::ts_query_cursor_delete(cursor);
-            out
-        }
     }
 }

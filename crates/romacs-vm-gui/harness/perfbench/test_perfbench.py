@@ -8,7 +8,9 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -16,6 +18,7 @@ from unittest import mock
 from pathlib import Path
 
 import perfbench as pb
+import headline
 import readme
 
 
@@ -33,6 +36,326 @@ def results(rows, native=True):
     meta = {'started': '20261105T180000Z', 'commit': 'a' * 40, 'fixtures': {'commit': 'b' * 40}, 'runs': 3,
             'max_load': 8.0, 'elb_native': native}
     return {'meta': meta, 'skipped': [], 'rows': pb.with_ratios(rows, None)}
+
+
+class Headline(unittest.TestCase):
+    def test_stream_packages_can_use_a_local_mirror_beside_the_gnu_pin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'perfbench-packages' / 'gptel'
+            source.mkdir(parents=True)
+            pb.git('init', '-q', cwd=source)
+            (source / 'gptel.el').write_text('(provide \'gptel)\n')
+            pb.git('add', 'gptel.el', cwd=source)
+            pb.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org',
+                   'commit', '-qm', 'package', cwd=source)
+            pin = pb.git('rev-parse', 'HEAD', cwd=source).strip()
+            work = root / 'work'
+            work.mkdir()
+            env = {'PATH': os.environ['PATH'], 'HOME': str(root / 'home'), 'GIT_ALLOW_PROTOCOL': 'file',
+                   'ROMACS_GNU_SOURCE': str(root / 'mirror')}
+            with mock.patch.dict(os.environ, env, clear=True):
+                checkout = pb.headline_package(work, 'gptel', 'https://invalid.example/gptel', pin)
+                with self.assertRaisesRegex(pb.Refused, 'does not match its pinned checkout'):
+                    pb.headline_package(work, 'gptel', 'https://invalid.example/gptel', '0' * 40)
+            self.assertEqual(pb.git('rev-parse', 'HEAD', cwd=checkout).strip(), pin)
+            self.assertEqual((checkout / 'gptel.el').read_text(), "(provide 'gptel)\n")
+
+    def test_failed_package_git_stderr_reaches_the_pin_log(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'bad-package'
+            source.mkdir()
+            ctx = mock.Mock(work=root, fixtures=root, log=mock.Mock())
+            stream = next(case.name for case in headline.ROWS if case.operation == 'stream')
+            with (mock.patch.dict(os.environ, {'ROMACS_PERFBENCH_GPTEL_SOURCE': str(source),
+                                             'ROMACS_GNU_SOURCE': str(root / 'mirror')}),
+                  mock.patch.object(headline, 'PACKAGES', {'gptel': headline.PACKAGES['gptel']}),
+                  mock.patch.object(headline, 'fixtures', return_value=({}, {}))):
+                pb.prepare_headline(ctx, {}, [stream])
+            name, log = ctx.log.call_args.args
+            self.assertEqual(name, 'headline gptel pin')
+            self.assertIn(f"fatal: repository '{source}' does not exist", log)
+
+    def test_save_refusal_names_the_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            corpus = work / 'mixed.txt'
+            corpus.write_bytes(b'a\n')
+            ctx = mock.Mock(work=work, runs=1, headline={'corpus': corpus})
+            batch = mock.Mock()
+            batch.once.side_effect = pb.Refused('editor exited 1: No such file or directory')
+            case = headline.Workload('visit edit save test', 'save', size=2)
+            figures = pb.headline_batch(ctx, batch, case)
+            attempted = batch.once.call_args.kwargs['extra']['PERFBENCH_FILE']
+            self.assertIn(attempted, figures['gnu']['failed'])
+            self.assertIn(attempted, figures['romacs']['failed'])
+
+    def test_save_peak_rss_runs_the_editor_without_gnu_time(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            ctx = mock.Mock(fixtures=work, engines={'gnu': '/bin/true'}, memory={}, store=None)
+            ctx.scratch.return_value = work / 'test.stat'
+            batch = pb.Batch.__new__(pb.Batch)
+            batch.ctx, batch.env, batch.world_ceiling = ctx, {'gnu': {}}, None
+            ctx.store_since.return_value = {}
+
+            def run(argv, env, cwd, timeout, *_args, **_options):
+                self.assertEqual(argv[0], sys.executable)
+                output, _, _ = pb_run(argv, env, cwd, timeout, check=True)
+                self.assertRegex(output, r'PERFBENCH_RSS [1-9][0-9]*')
+                return output + '\nPERFBENCH (:workload headline :skipped t :loaded nil)\n', 0, 1
+
+            pb_run = pb.run
+            with mock.patch.object(pb, 'run', side_effect=run):
+                batch.once('gnu', 'headline', skip=True, headline_run=True, rss=True)
+
+    def test_area_and_individual_rows_reach_the_runner(self):
+        names = [case.name for case in headline.ROWS]
+        self.assertEqual(len(names), 16)
+        self.assertEqual(len(set(names)), len(names))
+        self.assertEqual(pb.selection(['headline'], pb.catalogue()), (names, False))
+        self.assertEqual(pb.selection([names[-1]], pb.catalogue()), ([names[-1]], False))
+        self.assertEqual(pb.selection(['stream 100-byte chunk into * MB chat'], pb.catalogue()),
+                         ([case.name for case in headline.ROWS if case.operation == 'stream'], False))
+        self.assertEqual([group for group, _ in pb.plan(None, set(names), False)], [[name] for name in names])
+
+    def test_large_transcript_has_its_own_setup_deadline(self):
+        for case in headline.ROWS:
+            if case.operation == 'stream':
+                session = mock.Mock()
+                pb.headline_arm(None, session, case, Path('/tmp/done'))
+                timeout = session.ask.call_args.args[1]
+                if case.size == 100_000_000:
+                    self.assertGreater(timeout, pb.HEADLINE_TIMEOUT)
+                else:
+                    self.assertEqual(timeout, pb.HEADLINE_TIMEOUT)
+
+    def test_only_typing_loads_the_headline_stall_timer(self):
+        ctx = mock.Mock(headline={'packages': []})
+        for case in headline.ROWS:
+            if case.operation in headline.GUI:
+                session = mock.Mock()
+                with mock.patch.object(pb, 'Session', return_value=session):
+                    pb.headline_gui_setup(ctx, 'gnu', case, mock.Mock())
+                self.assertEqual(str(pb.SESSION_LISP) in session.ask.call_args.args[0],
+                                 case.operation != 'stream')
+
+    def test_corpus_order_ascii_newlines_and_checksum(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            for name, data in [('src/z.h', b'z\n'), ('src/a.c', b'a\n'), ('src/b.c', b'b'),
+                               ('lisp/sub/bad.el', b'\xc3\xa9\n'), ('lisp/sub/x.el', b'x\n'),
+                               ('lisp/sub.el', b's\n'), ('lisp/y.el', b'y\n'),
+                               ('lib-src/a.c', b'c\n'), ('test/z.el', b'last\n')]:
+                path = tree / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+            want = b'a\nz\ns\nx\ny\nc\n'
+            got = headline.corpus(tree, minimum=11)
+            self.assertEqual(got, want)
+            self.assertEqual(headline.corpus(tree, minimum=11), got)
+            digest = headline.sha256(want).hexdigest()
+            self.assertEqual(headline.verify_corpus(got, digest), digest)
+            with self.assertRaisesRegex(ValueError, 'pinned SHA-256'):
+                headline.verify_corpus(got + b'!', digest)
+
+    def test_row_reports_medians_raw_samples_and_an_independent_refusal(self):
+        case = headline.ROWS[-1]
+        gnu = [{'wall': .1, 'instructions': 123, 'block': .1, 'key_p99': .01,
+                'key_latencies': [.005, .01], 'check': 23}]
+        romacs = [{'wall': .2, 'instructions': 100, 'block': .05, 'key_p99': .02,
+                   'key_latencies': [.02], 'check': 23}]
+        made = pb.headline_row(case, 1, {'gnu': headline.figures(gnu), 'romacs': headline.figures(romacs)})
+        made = pb.with_ratios([made], None)[0]
+        self.assertEqual(made['wall_ratio'], 2)
+        self.assertEqual(made['instructions_ratio'], 100 / 123)
+        self.assertEqual(made['gnu']['samples'], gnu)
+        self.assertIsNone(made['romacs']['key_p99'])
+        self.assertEqual(made['romacs']['key_max'], .02)
+        table = '\n'.join(pb.headline_table({'rows': [made], 'meta': {}}))
+        for field in ('GNU', 'Romacs', '123', '2.00x', '0.1', 'max', 'n=1', 'raw'):
+            self.assertIn(field, table)
+        refused = headline.figures([], 'owner cannot start')
+        made = pb.headline_row(case, 1, {'gnu': headline.figures(gnu), 'romacs': refused})
+        self.assertIsNone(pb.with_ratios([made], None)[0]['wall_ratio'])
+        self.assertIsNone(made['romacs']['instructions'])
+        self.assertEqual(made['romacs']['samples'], [])
+        self.assertIn('owner cannot start', made['note'])
+
+    def test_a_failed_round_keeps_the_other_engines_measurement(self):
+        ctx = mock.Mock(runs=2)
+        case = headline.ROWS[-1]
+
+        def sample(engine):
+            if engine == 'romacs':
+                raise pb.Refused('owner cannot start')
+            return {'wall': 1, 'instructions': 10, 'check': 20}
+
+        made = pb.headline_rounds(ctx, case, sample)
+        self.assertEqual(len(made['gnu']['samples']), 2)
+        self.assertEqual(made['gnu']['instructions'], 10)
+        self.assertEqual(made['romacs']['failed'], 'owner cannot start')
+        self.assertIsNone(made['romacs']['wall'])
+
+    def test_peak_rss_survives_the_wall_load_gate(self):
+        case = next(case for case in headline.ROWS if case.size)
+        data = headline.figures([{'wall': 1, 'instructions': 10, 'peak_rss_kib': 70, 'check': 20}])
+        made = pb.headline_row(case, 1, {'gnu': data, 'romacs': dict(data)}) | {'load': 10}
+        pb.gate_walls([made], 8)
+        self.assertIsNone(made['gnu']['wall'])
+        self.assertEqual(made['gnu']['samples'][0]['wall'], 1)
+        self.assertEqual(made['gnu']['peak_rss_kib'], 70)
+
+    def test_stream_totals_become_cost_per_real_chunk(self):
+        case = next(case for case in headline.ROWS if case.operation == 'stream')
+        _, chunks = headline.stream_steps(case)
+        durations = [.01] * chunks
+        job = 2 + (chunks - 1) * headline.STREAM_GAP
+        report = [[0, job, None, chunks, None], None, durations, [case.size + 50], [1280, 900]]
+        counter = pb.headline_counters
+        measured = counter.Window(2, .8, 1000)
+        idle = counter.Window(1, .1, 100)
+        cost = counter.cost(measured, idle, chunks, net=True)
+        got = pb.headline_gui_figures(case, report, [], cost)
+        self.assertAlmostEqual(got['wall'], .6 / chunks)
+        self.assertEqual(got['instructions'], 800 / chunks)
+        self.assertEqual((got['idle_task_clock'], got['idle_instructions']), (.2, 200))
+        self.assertAlmostEqual(got['sync_wall'], .01)
+        self.assertAlmostEqual(got['job_chunk_wall'], 2 / chunks)
+        self.assertEqual(got['chunk_wall'], durations)
+        report[0][3] -= 1
+        with self.assertRaisesRegex(pb.Refused, f'expected {chunks} measured chunks'):
+            pb.headline_gui_figures(case, report, [], cost)
+
+    def test_stream_unresolved_metric_has_no_ratio_or_headline_win(self):
+        case = next(case for case in headline.ROWS if case.operation == 'stream')
+        counter = pb.headline_counters
+        zero = counter.Window(2, 0, 0)
+        gnu = counter.cost(counter.Window(2, 1, 1600), counter.Window(2, .26, 400), 1, net=True)
+        romacs = counter.cost(counter.Window(2, .1, 100), zero, 1, net=True)
+        self.assertIsNone(gnu['wall'])
+        self.assertEqual(gnu['instructions'], 1200)
+        figures = {engine: headline.figures([sample | {'check': 1}])
+                   for engine, sample in (('gnu', gnu), ('romacs', romacs))}
+        made = results([pb.headline_row(case, 1, figures)])
+        made['meta']['romacs_profile'] = 'release'
+        row = made['rows'][0]
+        self.assertIsNone(row['wall_ratio'])
+        self.assertAlmostEqual(row['instructions_ratio'], 100 / 1200)
+        self.assertIn('unresolved (idle 26% of gross)', '\n'.join(pb.headline_table(made)))
+        self.assertEqual(list(readme.wins(made)), [])
+        idle = counter.Window(2, 1, 1750)
+        cost = counter.cost(counter.Window(2, 1, 1600), idle, 1, net=True)
+        self.assertEqual((cost['wall'], cost['instructions']), (None, None))
+        self.assertEqual(cost['process_instructions'], 1600)
+
+    def test_paired_counters_refuse_partial_thread_coverage(self):
+        counter = pb.headline_counters
+        pairs = {123: (5, 6), 124: (7, 8), 125: (9, 10)}
+        reads = {5: (40_000_000, 40, 40), 6: (200, 40, 40),
+                 7: (20_000_000, 20, 20), 8: (300, 20, 20),
+                 9: (0, 0, 0), 10: (0, 0, 0)}
+        with mock.patch.object(counter, 'read_event', side_effect=reads.__getitem__):
+            got = counter.read_window(pairs, 123, .5)
+            self.assertEqual((got.elapsed, got.task_clock, got.instructions), (.5, .06, 500))
+            for incomplete in ((300, 20, 19), (300, 19, 19)):
+                reads[8] = incomplete
+                with self.assertRaisesRegex(RuntimeError, 'paired counters on thread 124'):
+                    counter.read_window(pairs, 123, .5)
+            reads[8] = (300, 20, 20)
+            reads[5] = reads[6] = (0, 0, 0)
+            self.assertEqual(counter.read_window(pairs, 123, .5), counter.Window(.5, .02, 300))
+            reads[7] = reads[8] = (0, 0, 0)
+            with self.assertRaisesRegex(RuntimeError, 'live editor process'):
+                counter.read_window(pairs, 123, .5)
+            self.assertEqual(counter.read_window(pairs, 123, .5, allow_idle=True), counter.Window(.5, 0, 0))
+
+    def test_stopped_editor_resumes_on_attach_failure(self):
+        counter = pb.headline_counters
+        with mock.patch.object(counter.os, 'kill') as send, \
+             mock.patch.object(counter.os, 'waitid', return_value=True) as wait:
+            with self.assertRaisesRegex(RuntimeError, 'attachment failed'):
+                with counter.stopped(123):
+                    raise RuntimeError('attachment failed')
+            self.assertEqual(send.call_args_list, [mock.call(123, counter.signal.SIGSTOP),
+                                                   mock.call(123, counter.signal.SIGCONT)])
+            wait.assert_called_once_with(os.P_PID, 123, os.WSTOPPED | os.WNOHANG)
+
+    def test_stream_window_includes_the_settle_after_the_last_chunk(self):
+        counter = pb.headline_counters
+        case = next(case for case in headline.ROWS if case.operation == 'stream')
+        session = mock.Mock()
+        actions = []
+
+        def counted(_pid, action, *, allow_idle=False):
+            actions.append('enable idle' if allow_idle else 'enable')
+            action()
+            actions.append('disable')
+            return counter.Window(2, .5, 200)
+
+        def settle(_cpu, idle=None, **_options):
+            actions.append('armed settle' if idle is None else 'final settle')
+            return .2
+
+        with mock.patch.object(counter, 'counted', side_effect=counted), \
+             mock.patch.object(counter, 'settle', side_effect=settle), \
+             mock.patch.object(pb.time, 'sleep', side_effect=lambda _: actions.append('idle')):
+            pb.headline_stream_counts(session, case, lambda: actions.append('chunks'))
+        self.assertEqual(actions, ['armed settle', 'enable idle', 'idle', 'disable',
+                                   'enable', 'chunks', 'final settle', 'disable'])
+        session.engine.keys.assert_called_once_with(['-k', 'F9'])
+
+    def test_armed_settle_waits_for_stability_and_stops_at_its_deadline(self):
+        counter = pb.headline_counters
+        for rates, target, outcome in [([1, .1, .1, .1, .1], None, .1),
+                                       ([2, 2, .2, .2, .2, .2], .2, .2),
+                                       ([2] * 10, .1, None)]:
+            with self.subTest(rates=rates, target=target):
+                clock = [0]
+                cumulative = iter([0] + [sum(rates[:idx]) * .5 for idx in range(1, len(rates) + 1)])
+
+                def sleep(seconds):
+                    clock[0] += seconds
+
+                with mock.patch.object(counter.time, 'monotonic', side_effect=lambda: clock[0]), \
+                     mock.patch.object(counter.time, 'sleep', side_effect=sleep):
+                    if outcome is None:
+                        with self.assertRaisesRegex(TimeoutError, 'did not settle'):
+                            counter.settle(lambda: next(cumulative), target, timeout=3)
+                        self.assertEqual(clock[0], 3)
+                    else:
+                        got = counter.settle(lambda: next(cumulative), target, timeout=4)
+                        self.assertAlmostEqual(got, outcome)
+                        self.assertGreaterEqual(clock[0], 2.5)
+
+    def test_p99_requires_200_overlapping_keys(self):
+        for n in (199, 200):
+            with self.subTest(n=n):
+                metrics = headline.key_metrics(list(range(1, n + 1)))
+                self.assertEqual((metrics['key_count'], metrics['key_max']), (n, n))
+                self.assertEqual(metrics['key_p99'], 198 if n == 200 else None)
+
+    def test_only_release_headline_wins_can_be_promoted(self):
+        case = headline.ROWS[0]
+        gnu, romacs = [headline.figures([{'wall': wall, 'instructions': count, 'check': 20}])
+                       for wall, count in ((1, 100), (.1, 10))]
+        made = results([pb.headline_row(case, 1, {'gnu': gnu, 'romacs': romacs})])
+        made['meta']['romacs_profile'] = 'gate'
+        self.assertEqual(list(readme.wins(made)), [])
+        made['meta']['romacs_profile'] = 'release'
+        self.assertEqual(len(list(readme.wins(made))), 1)
+
+    def test_gui_cleanup_escalates_promptly_on_a_stuck_editor(self):
+        session = mock.Mock()
+        editor = session.engine.process
+        editor.poll.return_value = None
+        editor.wait.side_effect = subprocess.TimeoutExpired('editor', 3)
+        pb.headline_stop(session)
+        editor.terminate.assert_called_once_with()
+        editor.wait.assert_called_once_with(timeout=3)
+        editor.kill.assert_called_once_with()
+        session.stop.assert_called_once_with()
 
 
 class Members(unittest.TestCase):
@@ -311,8 +634,10 @@ class Catalogue(unittest.TestCase):
         self.assertEqual(len(self.NAMES), len(set(self.NAMES)))
         self.assertEqual([n for n in self.NAMES if ',' in n], [])
 
-    def test_no_selection_is_every_row_but_the_whole_elb_suite(self):
-        self.assertEqual(pb.selection(None, pb.catalogue()), (self.NAMES, False))
+    def test_no_selection_excludes_headline_and_the_whole_elb_suite(self):
+        headline_names = {case.name for case in headline.ROWS}
+        self.assertEqual(pb.selection(None, pb.catalogue()),
+                         ([name for name in self.NAMES if name not in headline_names], False))
 
     def test_areas_pick_their_rows_and_no_others(self):
         chosen, every = pb.selection(['syntax,typing'], pb.catalogue())
@@ -354,7 +679,7 @@ class Catalogue(unittest.TestCase):
         self.assertEqual(len(steps), 2)
         self.assertTrue(all(any(n in ('prim gethash', 'key C-f text') for n in names) for names, _ in steps))
         self.assertEqual(len(pb.plan(None, set(self.NAMES), False)),
-                         len(pb.BATCH) + len(pb.syntax_rows()) + 6)
+                         len(pb.BATCH) + len(pb.syntax_rows()) + len(headline.ROWS) + 6)
 
 
 class Change(unittest.TestCase):
@@ -565,7 +890,8 @@ def installation(prefix, commit='c' * 40):
     for tree in ('lisp', 'etc', 'assets/fonts'):
         (share / tree).mkdir(parents=True)
     (share / 'lisp/bundled.json').write_text('{}')
-    (share / 'etc/romacs-runtime-epoch').write_text('4\n')
+    (share / 'etc/romacs-runtime-epoch.d').mkdir()
+    (share / 'etc/romacs-runtime-epoch.d/2026-11-26-perfbench-fixture').write_text('Fixture contract\n')
     (share / 'assets/fonts/a.ttf').write_text('font')
     (prefix / 'bin').mkdir()
     # Refuses as the binary does when a tree is not where it runs.
@@ -646,15 +972,61 @@ class Medians(unittest.TestCase):
 
 class Engine(unittest.TestCase):
     def test_a_failed_start_leaves_nothing_running(self):
+        started = []
         class Failing(pb.parity_live.Engine):
             def launch(self, tools):
-                self.processes.append(subprocess.Popen(['sleep', '60']))
+                started.append(subprocess.Popen(['sleep', '60']))
+                self.processes.append(started[-1])
                 raise TimeoutError('no init')
         with tempfile.TemporaryDirectory() as directory:
             engine = Failing('neomacs', [], Path(directory), None, {}, 1)
             with self.assertRaises(TimeoutError):
                 engine.start('tools')
-        self.assertIsNotNone(engine.processes[0].poll())
+        self.assertIsNotNone(started[0].poll())
+        self.assertEqual(engine.processes, [])
+
+
+class Launch(unittest.TestCase):
+    # A recorded run's `perf script -F comm,period' and `perf report --stats', cut short.
+    SCRIPT = ('         python3    1000000 \n'
+              '      llvmpipe-0    1000000 \n'
+              '    gpu adapters    1000000 \n'
+              '      llvmpipe-1    1000000 \n'
+              '    gpu adapters    1000000 \n')
+    STATS = ('\nAggregated stats:\n'
+             '               TOTAL events:       1316\n'
+             '              SAMPLE events:       1284  (97.6%)\n'
+             'instructions:u stats:\n'
+             '              SAMPLE events:       1284\n')
+
+    def test_llvmpipes_samples_come_off_the_whole_count(self):
+        self.assertEqual(pb.less_llvmpipe(5_400_000, self.SCRIPT, self.STATS), 3_400_000)
+        self.assertEqual(pb.less_llvmpipe(5_400_000, self.SCRIPT.replace('llvmpipe', 'glycin'), self.STATS),
+                         5_400_000)
+
+    def test_no_count_a_throttled_or_lost_sample_and_no_sample_are_no_figure(self):
+        self.assertIsNone(pb.less_llvmpipe(None, self.SCRIPT, self.STATS))
+        for line in ('            THROTTLE events:        175  ( 3.5%)', '        LOST_SAMPLES events:          8  ( 0.2%)'):
+            self.assertIsNone(pb.less_llvmpipe(5_400_000, self.SCRIPT, self.STATS + line + '\n'))
+        self.assertIsNone(pb.less_llvmpipe(5_400_000, '', self.STATS))
+
+    def test_only_engines_that_render_through_gl_are_recorded(self):
+        self.assertEqual(pb.GL_ENGINES, {'romacs', 'neomacs'})
+        self.assertEqual(pb.recorded(['emacs'], 's')[:2], ['perf', 'stat'])
+        self.assertEqual(pb.recorded(['emacs'], 's', 'd')[:2], ['perf', 'record'])
+
+    @unittest.skipUnless(shutil.which('perf'), 'no perf')
+    def test_a_recorded_run_and_a_stat_run_are_counted(self):
+        for recorded in (True, False):
+            with tempfile.TemporaryDirectory() as directory:
+                stat = Path(directory) / 'launch.stat'
+                data = Path(directory) / 'launch.data' if recorded else None
+                ran = subprocess.run(pb.recorded([sys.executable, '-c', 'sum(range(10 ** 6))'], stat, data),
+                                     capture_output=True, text=True, timeout=60)
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                counted = pb.recorded_instructions(stat, data)
+                self.assertGreater(counted, 0)
+                self.assertEqual(counted, pb.stat_instructions(stat.read_text()))  # no llvmpipe thread
 
 
 class Neomacs(unittest.TestCase):

@@ -1,6 +1,61 @@
 use super::*;
 
 #[test]
+fn entry_barrier_threaded_buffer_reads_stay_clean() {
+    let mut vm = Vm::new();
+    vm.eval_source_raw("(insert \"aéz\") (goto-char 2)")
+        .unwrap();
+    vm.check_buffer_entry_store(false, |vm, _| {
+        for (primitive, arg, expected) in [
+            (Primitive::Point, Value::NIL, 2),
+            (Primitive::PointMin, Value::NIL, 1),
+            (Primitive::PointMax, Value::NIL, 4),
+            (Primitive::BufferSize, Value::NIL, 3),
+            (Primitive::CharAfter, Value::NIL, i64::from(u32::from('é'))),
+            (
+                Primitive::CharAfter,
+                Value::integer(3).unwrap(),
+                i64::from(b'z'),
+            ),
+        ] {
+            assert_eq!(
+                buffer_read_value(vm, Value::reference(primitive as usize, 6), arg),
+                Some(Value::integer(expected).unwrap())
+            );
+        }
+        let goto = Value::reference(Primitive::GotoChar as usize, 6);
+        assert_eq!(buffer_read_value(vm, goto, Value::NIL), None);
+        assert_eq!(vm.point_char().ok(), Some(2));
+    });
+}
+
+#[test]
+fn entry_barrier_threaded_goto_char_in_a_unibyte_buffer_falls_back_clean() {
+    let mut vm = Vm::new();
+    vm.eval_source_raw("(set-buffer-multibyte nil) (insert \"abc\") (goto-char 2)")
+        .unwrap();
+    vm.check_buffer_entry_store(false, |vm, index| {
+        assert!(matches!(vm.objects[index], data::Object::ByteBuffer(_)));
+        let goto = Value::reference(Primitive::GotoChar as usize, 6);
+        assert_eq!(buffer_read_value(vm, goto, Value::integer(3).unwrap()), None);
+        assert_eq!(vm.point_char().ok(), Some(2));
+    });
+}
+
+#[test]
+fn entry_barrier_threaded_goto_char_dirties_the_buffer() {
+    let mut vm = Vm::new();
+    vm.eval_source_raw("(insert \"aéz\") (goto-char 2)")
+        .unwrap();
+    vm.check_buffer_entry_store(true, |vm, _| {
+        let goto = Value::reference(Primitive::GotoChar as usize, 6);
+        let destination = Value::integer(3).unwrap();
+        assert_eq!(buffer_read_value(vm, goto, destination), Some(destination));
+        assert_eq!(vm.point_char().ok(), Some(3));
+    });
+}
+
+#[test]
 fn callback_collects_and_forwards_suspended_stack_in_place() {
     let mut vm = Vm::new();
     vm.set_gc_moving(true);
@@ -11,10 +66,10 @@ fn callback_collects_and_forwards_suspended_stack_in_place() {
     }
     let function = vm.intern("collecting-reader");
     let value = vm.list_value(&[Value::NIL]);
-    vm.external_roots.push(value);
-    *vm.stack.test_vec() = vec![value, function];
-    let ptr = vm.stack.as_ptr();
-    let capacity = vm.stack.test_vec().capacity();
+    vm.mutator.external_roots.push(value);
+    *vm.mutator.stack.test_vec() = vec![value, function];
+    let ptr = vm.mutator.stack.as_ptr();
+    let capacity = vm.mutator.stack.test_vec().capacity();
     let before = vm.heap_stats().collections;
     let result = vm.reader_call(function, &[value]).unwrap();
     assert!(
@@ -22,10 +77,10 @@ fn callback_collects_and_forwards_suspended_stack_in_place() {
         "callback collection was inhibited"
     );
     assert_ne!(result, value, "fixture must force forwarding");
-    assert_eq!(vm.external_roots, vec![result]);
-    assert_eq!(*vm.stack, [result, function]);
-    assert_eq!(vm.stack.as_ptr(), ptr);
-    assert_eq!(vm.stack.test_vec().capacity(), capacity);
+    assert_eq!(vm.mutator.external_roots, vec![result]);
+    assert_eq!(*vm.mutator.stack, [result, function]);
+    assert_eq!(vm.mutator.stack.as_ptr(), ptr);
+    assert_eq!(vm.mutator.stack.test_vec().capacity(), capacity);
     assert_eq!(vm.cons_pair(result).unwrap().0.as_integer().unwrap(), 42);
 }
 
@@ -136,12 +191,12 @@ fn callback_preserves_an_open_builders_collection_hold() {
         .unwrap();
     let callback = vm.intern("inhibited-reader");
     // A compiler builder expanding a macro holds collection (`Vm::function').
-    vm.gc_holds += 1;
+    vm.mutator.gc_holds += 1;
     let before = vm.heap_stats().collections;
     let result = vm.reader_call(callback, &[]).unwrap();
     assert_eq!(result, Value::NIL, "garbage-collect returns nil while inhibited");
     assert_eq!(vm.heap_stats().collections, before);
-    assert_eq!(vm.gc_holds, 1);
+    assert_eq!(vm.mutator.gc_holds, 1);
 }
 
 /// Big payloads under a collection hold leave their request pending
@@ -153,13 +208,13 @@ fn a_held_collection_keeps_its_request_without_polling_at_every_return() {
     vm.install_lisp_prelude().unwrap();
     // GNU's threshold, which the 4 MB string passes (VM2-GC-PACING).
     vm.eval_source("(progn (setq gc-cons-threshold 800000) (defvar held-big nil))").unwrap();
-    vm.gc_holds += 1;
+    vm.mutator.gc_holds += 1;
     POLLS.with(|polls| polls.set(0));
     vm.eval_source("(progn (setq held-big (make-string 4000000 ?x)) (dotimes (_ 5000) (make-string 4 ?y)))").unwrap();
     let polls = POLLS.with(|polls| polls.get());
     assert!(vm.poll_requested(), "the request waits for the hold");
     assert!(polls < 50, "{polls} polls over 5000 native returns under a hold");
-    vm.gc_holds -= 1;
+    vm.mutator.gc_holds -= 1;
     let before = vm.heap_stats().collections;
     vm.eval_source("(dotimes (_ 3) (make-string 4 ?y))").unwrap();
     assert!(vm.heap_stats().collections > before, "collected once the hold ended");
@@ -173,9 +228,9 @@ fn a_collection_drops_idle_programs_code_and_nested_runs_relower_it() {
     let callee = vm.intern("spare-callee");
     let first = vm.reader_call(callee, &[Value::integer(1).unwrap()]).unwrap();
     assert_eq!(vm.display(first).unwrap(), "(1 (1 . tail))");
-    assert!(vm.spare_programs.iter().any(|p| p.code_len() > 0), "a nested run leaves its program idle");
+    assert!(vm.mutator_rest.spare_programs.iter().any(|p| p.code_len() > 0), "a nested run leaves its program idle");
     vm.collect(&mut []);
-    assert!(vm.spare_programs.iter().all(|p| p.code_len() == 0), "a collection drops idle lowered code");
+    assert!(vm.mutator_rest.spare_programs.iter().all(|p| p.code_len() == 0), "a collection drops idle lowered code");
     let again = vm.reader_call(callee, &[Value::integer(2).unwrap()]).unwrap();
     assert_eq!(vm.display(again).unwrap(), "(2 (2 . tail))");
 }
@@ -207,7 +262,7 @@ fn a_panic_out_of_a_site_leaf_forgets_the_site() {
     vm.set_host_input(Some(Box::new(PanickingPoll)));
     let caught = vm.catching(|vm| vm.eval_source_raw("(spare-poll)"));
     assert!(caught.is_err(), "the host panic propagates");
-    assert_eq!(vm.site_leaf, (0, 0));
+    assert_eq!(vm.mutator_rest.site_leaf, (0, 0));
     vm.set_host_input(None);
     let poll = vm.intern("spare-poll");
     assert_eq!(vm.reader_call(poll, &[]).unwrap(), Value::NIL);
@@ -220,12 +275,12 @@ fn a_job_claim_is_one_at_a_time_and_never_in_a_world() {
     let mut vm = Vm::new();
     let refused = vm.eval_source_raw("(condition-case e (progn (romacs--isolate-claim 1) (romacs--isolate-claim 2)) (error (error-message-string e)))").unwrap();
     assert_eq!(vm.display(refused).unwrap(), "\"Job 1 already runs here\"");
-    assert!(vm.signal_handlers.is_empty(), "the request's end took the marker");
+    assert!(vm.mutator.signal_handlers.is_empty(), "the request's end took the marker");
     assert_eq!(vm.isolate_claim(), None, "and with it the claim");
     vm.world_normalize();
     assert_eq!(vm.world_quiescent(), Ok(()), "normalizing forgot the stale record");
     vm.isolate_claim_job(3).unwrap();
-    vm.signal_handlers.clear();
+    vm.mutator.signal_handlers.clear();
     assert!(vm.world_quiescent().unwrap_err().contains("isolates"), "a stale record is refused");
 }
 
@@ -235,9 +290,9 @@ fn a_world_refuses_a_site_leaf_in_flight() {
     let mut vm = Vm::new();
     vm.world_normalize();
     assert_eq!(vm.world_quiescent(), Ok(()));
-    vm.site_leaf = (1, 1);
+    vm.mutator_rest.site_leaf = (1, 1);
     assert!(vm.world_quiescent().unwrap_err().contains("site_leaf"));
-    vm.site_leaf = (0, 0);
+    vm.mutator_rest.site_leaf = (0, 0);
 }
 
 /// A panic out of a host wait, with engines suspended by `eval' and the
@@ -252,11 +307,12 @@ fn a_panic_inside_suspended_calls_unwinds_the_suspension_state() {
     vm.set_host_input(Some(Box::new(PanickingHost)));
     let caught = vm.catching(|vm| vm.eval_source_raw("(let ((keep (list 1 2))) (eval '(read-from-minibuffer \"P: \")) keep)"));
     assert!(caught.is_err(), "the host panic propagates");
-    assert!(vm.suspended.is_empty(), "no suspended engine outlives the panic");
-    assert!(vm.stack.at_rest());
-    assert!(vm.external_roots.is_empty());
-    assert_eq!((vm.running_engines, vm.gc_holds, vm.rooted_write), (0, 0, false));
-    assert!(vm.signal_handlers.is_empty());
+    assert!(vm.mutator_rest.suspended.is_empty(), "no suspended engine outlives the panic");
+    assert!(vm.mutator.stack.at_rest());
+    assert!(vm.mutator.external_roots.is_empty());
+    assert_eq!((vm.mutator.running_engines, vm.mutator.gc_holds, vm.mutator.rooted_write), (0, 0, false));
+    assert!(vm.mutator.signal_handlers.is_empty());
+    assert!(!vm.has_host_input() && vm.ui_key.is_none(), "the panicked wait held the last host: the UI goes with it");
     vm.set_host_input(None);
     vm.collect(&mut []);
     vm.set_gc_stress(1);
@@ -287,7 +343,7 @@ fn a_panic_inside_a_cleanup_or_a_run_leaves_aftermath_idle() {
         let caught = vm.catching(|vm| vm.eval_source_raw(&form));
         assert!(caught.is_err(), "{name}: the host panic propagates");
         assert!(!vm.aftermath_held(), "{name}: idle again");
-        assert_eq!((vm.running_engines, vm.gc_holds), (0, 0), "{name}");
+        assert_eq!((vm.mutator.running_engines, vm.mutator.gc_holds), (0, 0), "{name}");
         vm.set_host_input(None);
         assert_finalizers_run(&mut vm, name);
     }
@@ -324,7 +380,7 @@ fn a_panic_in_a_run_at_a_request_end_leaves_aftermath_idle() {
         let nil = vm.compile_source("nil").unwrap();
         // The embedder's collection dooms it and leaves it pending.
         vm.collect(&mut []);
-        let roots = vm.external_roots.len();
+        let roots = vm.mutator.external_roots.len();
         vm.set_host_input(Some(Box::new(PanickingHost)));
         let caught = vm.catching(|vm| match name {
             "a request's end" => vm.eval_source_raw("nil").map(|_| ()),
@@ -332,8 +388,8 @@ fn a_panic_in_a_run_at_a_request_end_leaves_aftermath_idle() {
         });
         assert!(caught.is_err(), "{name}: the host panic propagates");
         assert!(!vm.aftermath_held(), "{name}: idle again");
-        assert_eq!(vm.external_roots.len(), roots, "{name}: no root frame left behind");
-        assert_eq!((vm.running_engines, vm.gc_holds), (0, 0), "{name}");
+        assert_eq!(vm.mutator.external_roots.len(), roots, "{name}: no root frame left behind");
+        assert_eq!((vm.mutator.running_engines, vm.mutator.gc_holds), (0, 0), "{name}");
         vm.set_host_input(None);
         assert_finalizers_run(&mut vm, name);
     }
@@ -413,7 +469,7 @@ fn a_reader_function_collects_under_a_suspended_engine() {
                                       (prog1 (car chars) (setq chars (cdr chars)))))))
                           kept))";
     assert_eq!(vm.eval_source(source).unwrap().display().unwrap(), "((a \"b\" (c)) (1 2))");
-    assert!(vm.suspended.is_empty(), "every engine took its state back");
+    assert!(vm.mutator_rest.suspended.is_empty(), "every engine took its state back");
 }
 
 /// A backtrace read while engines are suspended finds each frame's arguments
@@ -433,6 +489,21 @@ fn a_backtrace_reads_suspended_engines_through_a_moving_collection() {
     assert_eq!(out, "(\"kept\")");
 }
 
+#[test]
+fn a_parked_continuation_resumes_where_it_was() {
+    // `apply` of `funcall` runs its lambda in a continuation (`K_CODE`); the
+    // `eval` inside suspends the engine with that frame saved, after a moving
+    // collection, and the string the frames hold is read after it resumes.
+    let mut vm = Vm::new();
+    vm.set_gc_moving(true);
+    vm.eval_source_raw("(defun pc-rec (d s)
+                          (if (= d 0)
+                              (apply #'funcall (list (lambda () (garbage-collect) (cons s (eval '(+ 1 2) t)))))
+                            (cons d (pc-rec (1- d) s))))").unwrap();
+    let out = vm.eval_source("(pc-rec 3 (concat \"ke\" \"pt\"))").unwrap().display().unwrap();
+    assert_eq!(out, "(3 2 1 \"kept\" . 3)");
+    assert!(vm.mutator_rest.suspended.is_empty());
+}
 /// What a suspended engine runs is readable while it waits: which engine and
 /// function holds which registers, in the files the engines own.
 #[test]
@@ -441,16 +512,19 @@ fn suspended_activations_name_each_engine_and_its_registers() {
     vm.set_gc_stress(0);
     assert_eq!(vm.eval_source("(romacs--suspended-activations)").unwrap().display().unwrap(), "nil");
     vm.eval_source_raw("(defun sa-inner () (romacs--suspended-activations))").unwrap();
-    vm.eval_source_raw("(defun sa-outer () (eval '(sa-inner) t))").unwrap();
-    let out = vm.eval_source("(let* ((rows (sa-outer)) (first (car rows)))
-                                (list (> (length rows) 0) (car first) (car (cdr first))
-                                      (integerp (nth 2 first)) (nth 3 first) (natnump (nth 4 first))))")
+    vm.eval_source_raw("(defun sa-middle () (eval '(sa-inner) t))").unwrap();
+    vm.eval_source_raw("(defun sa-outer () (eval '(sa-middle) t))").unwrap();
+    // Two engines wait, each in its own file, oldest first; each row is the
+    // activation it was running, a called function's, above its file's start.
+    let out = vm.eval_source("(let ((rows (sa-outer)) (shape nil))
+                                (while rows
+                                  (let ((row (car rows)))
+                                    (setq shape (cons (list (car row) (car (cdr row)) (integerp (nth 2 row))
+                                                            (nth 3 row) (> (nth 4 row) 0))
+                                                      shape)))
+                                  (setq rows (cdr rows)))
+                                shape)")
         .unwrap().display().unwrap();
-    assert_eq!(out, "(t 0 function t 0 t)");
-    // The engine's last row is the activation it was running.
-    let last = vm.eval_source("(let ((rows (sa-outer)))
-                                 (while (cdr rows) (setq rows (cdr rows)))
-                                 (car (cdr (car rows))))").unwrap().display().unwrap();
-    assert_eq!(last, "running");
-    assert!(vm.suspended.is_empty());
+    assert_eq!(out, "((1 running t 1 t) (0 running t 0 t))");
+    assert!(vm.mutator_rest.suspended.is_empty());
 }

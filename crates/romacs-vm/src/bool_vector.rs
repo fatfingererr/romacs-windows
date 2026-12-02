@@ -1,5 +1,6 @@
 //! Packed, pointer-free storage; unused high bits are always zero.
 #[derive(Clone, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
+// GC_PUBLIC: bool-vector accessors
 pub(crate) struct BoolVector {
     pub(crate) len: usize,
     pub(crate) bytes: Vec<u8>,

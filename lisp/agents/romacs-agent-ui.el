@@ -7,8 +7,8 @@
 ;; Romacs's own interface to agent sessions (romacs-agent.el), beside the
 ;; chat itself (romacs-agent-log.el, its menu romacs-agent-menu.el):
 ;;
-;; - One state for a session (`romacs-agent-ui--state'), every view's:
-;;   the header, the workers' rows, the status bar and the agent board
+;; - One state for a session (`romacs-agent-ui--state-key'), every view's:
+;;   the header, the workers' rows and the agent board
 ;;   (romacs-agent-board.el, `romacs-agents').
 ;; - What runs under a session: its delegated sessions and its harness's
 ;;   own subagents, as rows, summarised in its header.
@@ -18,6 +18,7 @@
 (require 'romacs-truncate)
 (require 'cl-lib)
 (require 'romacs-agent)
+(require 'romacs-agent-summary)
 (require 'romacs-agent-glyphs)
 (require 'romacs-key-hint)
 (require 'romacs-agent-rows)
@@ -49,6 +50,9 @@
 (declare-function romacs-agent-switch "romacs-agent-switch" ())
 (declare-function romacs-agent-resume-time "romacs-agent-tools" (session))
 (declare-function romacs-agent-tools--cancel-resume "romacs-agent-tools" (session &optional why))
+(declare-function romacs-agent-watch-unit "romacs-agent-watch" (session))
+(declare-function romacs-agent-watch-label "romacs-agent-watch" (unit))
+(declare-function romacs-agent-store-unloaded "romacs-agent-store" (&optional parent))
 
 ;;; Faces
 
@@ -89,9 +93,18 @@ colour, which no theme's syntax faces can make read as an error.")
 (defface romacs-agent-effort-ultra '((t :inherit (romacs-agent-effort error) :underline t)) "Effort ultra.")
 (defface romacs-agent-context '((t :inherit font-lock-number-face))
   "Context tokens in a chat's header.")
-(defface romacs-agent-mode '((t :inherit default))
-  "The harness's permission mode in a chat's header: the text's own
-colour, never a syntax face's, which a theme may draw as an error.")
+(defface romacs-agent-mode-bypass '((t :inherit error :weight normal))
+  "A chat's header: its harness asks nothing.")
+(defface romacs-agent-mode-auto '((t :inherit warning :weight normal))
+  "A chat's header: a reviewer answers what its harness asks.")
+(defface romacs-agent-mode-ask '((t :inherit success :weight normal))
+  "A chat's header: its harness asks the user.")
+(defface romacs-agent-mode-edits '((t :inherit font-lock-builtin-face))
+  "A chat's header: its harness edits files unasked, and asks the rest.")
+(defface romacs-agent-mode-plan '((t :inherit font-lock-keyword-face :weight bold))
+  "A chat's header: its harness plans and changes nothing.")
+(defface romacs-agent-mode-unknown '((t :inherit shadow))
+  "A chat's header: its harness's permission mode not known.")
 (defface romacs-agent-section '((t :inherit font-lock-function-name-face :weight bold))
   "A project heading on the home page.")
 (defface romacs-agent-delegate '((t :inherit romacs-working-running))
@@ -174,11 +187,11 @@ one, else nil: the workers' rows name it."
                             '("harness's own"))
              " · "))
 
-(defun romacs-agent-ui--context-share (session)
-  "How full SESSION's context is, as \"NN%\", or nil when it is not known."
-  (let ((used (romacs-agent-context-used session)) (window (romacs-agent-context-window session)))
-    (and (numberp used) (numberp window) (> window 0)
-         (format "%d%%" (round (* 100.0 (/ used (float window))))))))
+(defun romacs-agent-ui--context-share (used window)
+  "How full a context of WINDOW tokens is with USED of them, as \"NN%\",
+or nil when either is not known."
+  (and (numberp used) (numberp window) (> window 0)
+       (format "%d%%" (round (* 100.0 (/ used (float window)))))))
 
 ;;; What runs under a session
 ;;
@@ -193,15 +206,16 @@ one, else nil: the workers' rows name it."
   "The sessions whose rows are to be made again.")
 (defvar romacs-agent-ui--children-timer nil)
 
+(defvar romacs-agent-ui--unloaded-waiting (make-hash-table :test #'equal)
+  "Persisted session IDs with live descendants, updated by the worker batch.")
+
 (defvar romacs-agent-ui-changed-hook nil
-  "Run once per batch of events that may change sessions' states, after
-their rows and the status bar: views of every session (the agent board)
-follow.")
+  "Run once per batch of events that may change sessions' states.
+The agent board and chat headers follow.")
 
 (defun romacs-agent-ui--batch ()
-  "Bring what sessions' events change up to date at the end of this batch
-of them: rows of `romacs-agent-ui--children-changed', the status bar,
-then `romacs-agent-ui-changed-hook'."
+  "At the end of a batch, refresh changed rows and run
+`romacs-agent-ui-changed-hook'."
   (unless romacs-agent-ui--children-timer
     (setq romacs-agent-ui--children-timer (run-at-time 0 nil #'romacs-agent-ui--children-flush))))
 
@@ -210,54 +224,96 @@ then `romacs-agent-ui-changed-hook'."
   (puthash session t romacs-agent-ui--children-changed)
   (romacs-agent-ui--batch))
 
+(defun romacs-agent-ui--store-filled ()
+  "Refresh retained worker snapshots that may depend on a repaired row."
+  (maphash
+   (lambda (_ session)
+     (when (seq-some (lambda (row)
+                       (when-let* (((memq (plist-get row :key) romacs-agent-ui--live-keys))
+                                   (child (plist-get row :session)))
+                         (not (eq child (gethash (romacs-agent-id child) romacs-agent--sessions)))))
+                     (romacs-agent-children-rows session))
+       (romacs-agent-ui--children-changed session)))
+   romacs-agent--sessions)
+  (dolist (id (hash-table-keys romacs-agent-ui--unloaded-waiting))
+    (when-let* ((parent (romacs-agent-get id t)))
+      (romacs-agent-ui--children-changed parent))))
+
+(add-hook 'romacs-agent-store-filled-hook #'romacs-agent-ui--store-filled)
+
 (defun romacs-agent-ui--children-flush ()
   (setq romacs-agent-ui--children-timer nil)
   (let ((sessions (hash-table-keys romacs-agent-ui--children-changed)))
     (clrhash romacs-agent-ui--children-changed)
     (romacs-agent-ui--flush-rows sessions)
-    (romacs-agent-ui--status-bar)
     ;; While a start restores, its views are told once, by the batch its
     ;; end runs (`romacs-agent-restored-hook'): not a turn of its loading
     ;; at a time, each redrawing every row.
-    (unless romacs-agent--restoring (run-hooks 'romacs-agent-ui-changed-hook))))
+    (unless romacs-agent--restoring (romacs-agent--run-hook 'romacs-agent-ui-changed-hook))))
 
 
 (defun romacs-agent-ui--flush-rows (sessions)
   "Make SESSIONS' rows again; their headers and an open actions menu
 follow, and the parent of one whose state that changed, in the next batch."
   (dolist (session sessions)
-    (romacs-agent-ui--summarize-children session)
-    (when-let* (((romacs-agent-ui--announce session))
-                (parent (romacs-agent-loaded (plist-get (romacs-agent-options session) :parent))))
-      (romacs-agent-ui--children-changed parent))
-    (romacs-agent-ui--header-refresh session)
-    ;; Its chat's actions menu, when open, lists its workers as they are.
-    (when-let* ((buffer (gethash (romacs-agent-id session) romacs-agent-log--chats))
-                ((buffer-live-p buffer))
-                ((buffer-live-p keymap-popup--buffer))
-                ((eq buffer (plist-get (keymap-popup--session-state keymap-popup--buffer) :source))))
-      (keymap-popup--refresh keymap-popup--buffer))))
+    (let ((owner (or (romacs-agent-loaded (romacs-agent-id session)) session)))
+      (romacs-agent-ui--summarize-children owner)
+      (when (romacs-agent-ui--worker-state-moved-p owner)
+        (romacs-agent-ui--parent-changed owner))
+      (romacs-agent-ui--header-refresh owner)
+      ;; Its chat's actions menu, when open, lists its workers as they are.
+      (when-let* ((buffer (gethash (romacs-agent-id owner) romacs-agent-log--chats))
+                  ((buffer-live-p buffer))
+                  ((buffer-live-p keymap-popup--buffer))
+                  ((eq buffer (plist-get (keymap-popup--session-state keymap-popup--buffer) :source))))
+        (keymap-popup--refresh keymap-popup--buffer)))))
+
+(defun romacs-agent-ui--parent-changed (session)
+  "Queue SESSION's parent, including a parent known only to the store."
+  (when-let* ((id (plist-get (romacs-agent-options session) :parent))
+              (parent (romacs-agent-get id t)))
+    (romacs-agent-ui--children-changed parent)))
+
+(defun romacs-agent-ui--put-unloaded-waiting (id live)
+  "Say whether session ID, not loaded, waits on a worker LIVE
+\(`romacs-agent-ui--unloaded-waiting'): its summary's state follows."
+  (if live (puthash id t romacs-agent-ui--unloaded-waiting) (remhash id romacs-agent-ui--unloaded-waiting))
+  (romacs-agent--summary-stale id))
+
+(defun romacs-agent-ui--worker-state-moved-p (session)
+  "Announce SESSION's state or update its persisted projection's liveness."
+  (let ((id (romacs-agent-id session)))
+    (if (eq (gethash id romacs-agent--sessions) session)
+        (progn
+          (romacs-agent-ui--put-unloaded-waiting id nil)
+          (romacs-agent-ui--announce session))
+      (let ((previous (gethash id romacs-agent-ui--unloaded-waiting))
+            (live (and (romacs-agent-ui--live-rows-p (romacs-agent-children-rows session)) t)))
+        (romacs-agent-ui--put-unloaded-waiting id live)
+        (not (eq previous live))))))
+
+(defun romacs-agent-ui-worker (session id)
+  "SESSION's harness worker with ID, if known."
+  (when-let* ((id) (workers (romacs-agent-subagents session)))
+    (gethash id workers)))
 
 (defun romacs-agent-ui--track-subagent (session event)
   "Keep what tool EVENT says of SESSION's harness's own subagents."
-  (let ((id (plist-get event :id)) (table (romacs-agent-subagents session)))
-    (if (eq (plist-get event :state) 'started)
-        (when (and (member (plist-get event :name) romacs-agent-ui--subagent-tools)
-                   (not (plist-get event :parent)))
-          (unless table (setq table (setf (romacs-agent-subagents session) (make-hash-table :test #'equal))))
-          (puthash id (list :tool id :subagent t :state "running" :time (plist-get event :time)
-                            :title (car (romacs-agent-ui--delegation (plist-get event :name) (plist-get event :input))))
-                   table)
-          (romacs-agent-ui--children-changed session))
-      ;; A task the harness runs on, in the background, ends by its own
-      ;; notice, not by its tool call returning.
-      (when-let* ((row (and table (gethash id table)))
-                  ((not (plist-get row :task))))
-        (let ((failed (eq (plist-get event :state) 'failed)))
-          (puthash id (plist-put (plist-put (plist-put row :state (if failed "failed" "completed")) :unseen failed)
-                                 :time (or (plist-get event :time) (plist-get row :time)))
-                   table))
-        (romacs-agent-ui--children-changed session)))))
+  (let* ((id (plist-get event :id)) (row (romacs-agent-ui-worker session id))
+         (parent (plist-get event :parent))
+         (name (plist-get event :name)) (time (plist-get event :time)))
+    (pcase (plist-get event :state)
+      ('started
+       (cond ((plist-get (romacs-agent-ui-worker session parent) :subagent)
+              (romacs-agent-ui--track-task session (list :id parent :state 'progress :activity name :time time)))
+             ((and (stringp id) (not row) (not parent) (member name romacs-agent-ui--subagent-tools))
+              (romacs-agent-ui--track-task
+               session (list :id id :state 'started :subagent t :time time
+                             :title (car (romacs-agent-ui--delegation name (plist-get event :input))))))))
+      ;; A background task ends by its own notice.
+      ((or 'completed 'failed)
+       (when (and row (plist-get row :subagent) (not (plist-get row :task)))
+         (romacs-agent-ui--track-task session event))))))
 
 (defun romacs-agent-ui--task-state (state)
   "A harness task's end STATE in a card's words."
@@ -270,53 +326,81 @@ whose row runs it.  A task's event finds its row by it, not by a scan.")
 (defun romacs-agent-ui--task-tools (session)
   "SESSION's table of running harness tasks (`romacs-agent-ui--task-tools')."
   (or (gethash session romacs-agent-ui--task-tools)
-      (puthash session (make-hash-table :test #'equal) romacs-agent-ui--task-tools)))
+      (let ((tasks (make-hash-table :test #'equal)))
+        (when-let* ((rows (romacs-agent-subagents session)))
+          (maphash (lambda (id row)
+                     (when-let* ((task (plist-get row :task))) (puthash task id tasks)))
+                   rows))
+        (puthash session tasks romacs-agent-ui--task-tools))))
 
 (defun romacs-agent-ui--forget-task (session row)
   "ROW no longer runs its task: SESSION's index forgets it."
   (when-let* ((task (plist-get row :task)))
     (remhash task (romacs-agent-ui--task-tools session))))
 
+(defun romacs-agent-ui--task-row (row event)
+  "Return worker ROW with the lifecycle change described by EVENT."
+  (let ((row (copy-sequence row))
+        (state (plist-get event :state)))
+    (pcase state
+      ('started
+       (when (plist-get event :subagent)
+         (setq row (plist-put (plist-put row :subagent t) :hidden nil)))
+       (unless (equal (plist-get row :state) "running")
+         (setq row (plist-put (plist-put row :activity nil) :started (plist-get event :time))))
+       (when (and (not (plist-get row :title)) (plist-get event :title))
+         (setq row (plist-put row :title (plist-get event :title))))
+       (setq row (plist-put row :state "running"))
+       (setq row (plist-put row :unseen nil))
+       (plist-put row :task (plist-get event :task)))
+      ('backgrounded (plist-put row :hidden nil))
+      ('progress
+       (if (equal (plist-get row :state) "running")
+           (plist-put (plist-put row :activity (plist-get event :activity))
+                      :time (or (plist-get event :time) (plist-get row :time)))
+         row))
+      ((or 'completed 'failed 'stopped)
+       (plist-put (plist-put (plist-put (plist-put row :task nil) :state (romacs-agent-ui--task-state state))
+                            :unseen (eq state 'failed))
+                  :time (or (plist-get event :time) (plist-get row :time))))
+      (_ row))))
+
 (defun romacs-agent-ui--track-task (session event)
   "Keep what task EVENT says of the work SESSION's harness runs under a tool
 call: its subagents, and commands.  The task's row is its tool's, made
 here for a tool that is not a subagent's: hidden while it runs in the
 foreground, as the tool's own card shows it."
-  (let* ((table (or (romacs-agent-subagents session)
-                    (setf (romacs-agent-subagents session) (make-hash-table :test #'equal))))
-         (id (or (plist-get event :id) (gethash (plist-get event :task) (romacs-agent-ui--task-tools session))))
-         (row (and id (or (gethash id table)
-                          (list :tool id :state "running" :time (plist-get event :time) :title (plist-get event :title)
-                                :hidden (not (plist-get event :background)))))))
-    (when row
-     (puthash id
-             (pcase (plist-get event :state)
-               ('started (puthash (plist-get event :task) id (romacs-agent-ui--task-tools session))
-                         (plist-put row :task (plist-get event :task)))
-               ('backgrounded (plist-put row :hidden nil))
-               ('progress (plist-put (plist-put row :activity (plist-get event :activity))
-                                     :time (or (plist-get event :time) (plist-get row :time))))
-               (end (let ((failed (eq end 'failed)))
-                      (romacs-agent-ui--forget-task session row)
-                      (plist-put (plist-put (plist-put (plist-put row :task nil) :state (romacs-agent-ui--task-state end))
-                                            :unseen failed)
-                                 :time (or (plist-get event :time) (plist-get row :time))))))
-             table)
-     (romacs-agent-ui--children-changed session))))
+  (let* ((table (romacs-agent-subagents session))
+         (task (plist-get event :task))
+         (id (or (plist-get event :id) (and task (gethash task (romacs-agent-ui--task-tools session)))))
+         (old (and id table (gethash id table)))
+         (state (plist-get event :state)))
+    (when (and id (or old (memq state '(started completed failed stopped))))
+      (let ((row (romacs-agent-ui--task-row
+                  (or old (list :tool id :state "running" :time (plist-get event :time) :started (plist-get event :time)
+                                :title (plist-get event :title) :subagent (plist-get event :subagent)
+                                :hidden (not (plist-get event :background))))
+                  event)))
+        (unless (equal old row)
+          (unless table (setq table (setf (romacs-agent-subagents session) (make-hash-table :test #'equal))))
+          (when (and old (not (equal (plist-get old :task) (plist-get row :task))))
+            (romacs-agent-ui--forget-task session old))
+          (when (and (eq state 'started) task) (puthash task id (romacs-agent-ui--task-tools session)))
+          (puthash id row table)
+          (romacs-agent-ui--children-changed session))))))
 
 (defun romacs-agent-ui--end-subagents (session next gone time)
-  "SESSION's turn ended at TIME: a subagent still running was cut, unless
-it runs on as a task, which only its harness's going (GONE) ends.  NEXT: a
-new turn starts, and last turn's failures have been seen."
+  "End SESSION's foreground workers at TIME, and background ones when GONE.
+When NEXT starts a new turn, discard the rows of finished workers."
   (when-let* ((table (romacs-agent-subagents session)))
-    (dolist (id (hash-table-keys table))
-      (let ((row (gethash id table)))
-        (cond (next (puthash id (plist-put row :unseen nil) table))
-              ((and (equal (plist-get row :state) "running") (or gone (not (plist-get row :task))))
-               (romacs-agent-ui--forget-task session row)
-               (puthash id (plist-put (plist-put (plist-put row :state "cancelled") :task nil)
-                                      :time (or time (plist-get row :time)))
-                        table)))))
+    (maphash (lambda (id row)
+               (let ((running (equal (plist-get row :state) "running")))
+                 (cond (next (unless running (remhash id table)))
+                       ((and running (or gone (not (plist-get row :task))))
+                        (romacs-agent-ui--forget-task session row)
+                        (puthash id (romacs-agent-ui--task-row row (list :state 'stopped :time time)) table)))))
+             table)
+    (when (zerop (hash-table-count table)) (setf (romacs-agent-subagents session) nil))
     (romacs-agent-ui--children-changed session)))
 
 (defconst romacs-agent-ui--state-statuses
@@ -324,8 +408,11 @@ new turn starts, and last turn's failures have been seen."
   "The `status' events that change what a session's state reads.")
 
 (defun romacs-agent-ui--state-event-p (event)
-  "Whether EVENT may change its session's state (`romacs-agent-ui--state')."
-  (or (memq (plist-get event :type) '(run session input approval answered done exit unstarted settled))
+  "Whether EVENT may change its session's state (`romacs-agent-ui--state-key'):
+a plan only when it is offered to proceed with (`romacs-agent-plan-offer')."
+  (or (memq (plist-get event :type)
+            '(run session input approval answered done exit unstarted settled watch-changed rolled-back))
+      (and (eq (plist-get event :type) 'plan) (plist-get event :proceed))
       (and (eq (plist-get event :type) 'status) (member (plist-get event :text) romacs-agent-ui--state-statuses))))
 
 (defvar romacs-agent-ui--announced (make-hash-table :test #'eq :weakness 'key)
@@ -348,30 +435,56 @@ an option or a selection that leaves it as it was redraws no row."
     (and (romacs-agent-ui--state-event-p event)
          (progn (romacs-agent-ui--announce session) t))))
 
-(defun romacs-agent-ui--track-children (session event)
-  "Note what EVENT changes of what runs under SESSION, or above it.
-Return whether SESSION's state may have moved (`romacs-agent-ui--state-moved-p'),
-decided once per event."
-  (let ((type (plist-get event :type))
-        (moved (romacs-agent-ui--state-moved-p session event)))
+(defun romacs-agent-ui-track-workers (session event)
+  "Update SESSION's harness workers from EVENT, for local or remote views."
+  (let ((type (plist-get event :type)))
     (pcase type
       ('tool (romacs-agent-ui--track-subagent session event))
       ('task (romacs-agent-ui--track-task session event))
       ('input (romacs-agent-ui--end-subagents session t nil nil))
-      ((or 'done 'exit) (romacs-agent-ui--end-subagents session nil (eq type 'exit) (plist-get event :time))))
-    (when moved
-      (when-let* ((parent (plist-get (romacs-agent-options session) :parent))
-                  (known (romacs-agent-loaded parent)))
-        (romacs-agent-ui--children-changed known)))
+      ((or 'done 'exit) (romacs-agent-ui--end-subagents session nil (eq type 'exit) (plist-get event :time))))))
+
+(defun romacs-agent-ui-reset-workers (session)
+  "Forget SESSION's worker state before replaying it from a fresh snapshot."
+  (remhash session romacs-agent-ui--task-tools)
+  (setf (romacs-agent-subagents session) nil)
+  (romacs-agent-ui--children-changed session))
+
+(defun romacs-agent-ui--restore-workers (session _manifest)
+  "Refresh the worker rows of SESSION, now that its saved state is loaded."
+  (romacs-agent-ui--children-changed session)
+  (romacs-agent-ui--parent-changed session))
+
+(add-hook 'romacs-agent-loaded-functions #'romacs-agent-ui--restore-workers)
+
+(defun romacs-agent-ui--track-children (session event)
+  "Note what EVENT changes of what runs under SESSION, or above it.
+Return whether SESSION's state may have moved (`romacs-agent-ui--state-moved-p'),
+decided once per event."
+  (let ((moved (romacs-agent-ui--state-moved-p session event)))
+    (romacs-agent-ui-track-workers session event)
+    (when (eq (plist-get event :type) 'watch-changed)
+      (romacs-agent-ui--children-changed session))
+    (when moved (romacs-agent-ui--parent-changed session))
     moved))
 
 ;; A row's :key is its state's (`romacs-agent-ui--states'), made with
 ;; the rows: drawing, ranking and its parent's state only read it.
 
 (defun romacs-agent-ui--child-row (child)
-  "Delegated session CHILD as a row."
-  (list :session child :key (romacs-agent-ui--state-key child) :title (romacs-agent-title child)
-        :time (romacs-agent-last-time child)))
+  "Delegated session CHILD as a row: its state's :key, and the one it
+shows once nothing goes on in it, :inactive."
+  (let* ((key (if (romacs-agent-settled-p child) 'settled (romacs-agent-ui--state-key child)))
+         (unit (and (eq key 'watching) (romacs-agent-watch-unit child))))
+    (list :session child :key key :inactive (romacs-agent-ui--inactive-key child key)
+          :title (romacs-agent-title child) :time (romacs-agent-last-time child)
+          :unit unit :activity (and unit (nth 2 (romacs-agent-ui--state-of key unit))))))
+
+(defun romacs-agent-ui--inactive-key (session key)
+  "The state SESSION, whose state is KEY, shows once nothing goes on in it."
+  (cond ((or (memq key '(failed unstarted)) (romacs-agent-failed session)) 'failed)
+        ((> (romacs-agent-done-seq session) 0) 'completed)
+        (t 'idle)))
 
 (defun romacs-agent-ui--row-key (row)
   "Harness task ROW's state key, by its status: a failure is news until a
@@ -383,8 +496,11 @@ turn of its session starts, a completion never (its session's turn tells it)."
   (romacs-agent-ui--rank (plist-get row :key)))
 
 (defun romacs-agent-ui--summarize-children (session)
-  "Make SESSION's rows, ranked, then the newest first, and its summary."
-  (let ((rows (append (mapcar #'romacs-agent-ui--child-row (romacs-agent-children session))
+  "Make SESSION's loaded and stored worker rows and its summary."
+  (let ((rows (append (mapcar #'romacs-agent-ui--child-row
+                              (append (romacs-agent-children session)
+                                      (when-let* ((id (romacs-agent-id session)))
+                                        (romacs-agent-store-unloaded id))))
                       (and (romacs-agent-subagents session)
                            (mapcar (lambda (row) (append (list :key (romacs-agent-ui--row-key row)) row))
                                    (cl-remove-if (lambda (row) (plist-get row :hidden))
@@ -394,7 +510,8 @@ turn of its session starts, a completion never (its session's turn tells it)."
                        (let ((x (romacs-agent-ui--row-rank a)) (y (romacs-agent-ui--row-rank b)))
                          (if (= x y) (> (or (plist-get a :time) 0) (or (plist-get b :time) 0)) (< x y)))))
           (romacs-agent-children-summary session)
-          (romacs-agent-ui--workers-summary (romacs-agent-children-rows session)))))
+          (romacs-agent-ui--workers-summary (romacs-agent-children-rows session)))
+    (romacs-agent--summary-stale (romacs-agent-id session))))
 
 (defconst romacs-agent-ui--worker-kinds
   '((approval approval "Needs approval" romacs-agent-approval)
@@ -425,8 +542,12 @@ every worker by title and state."
                                   romacs-agent-ui--worker-kinds))))
     (when parts
       (let ((text (mapconcat #'identity parts (propertize (if romacs-agent-glyphs " " " · ") 'face 'romacs-agent-dim)))
-            (listing (mapconcat (lambda (row) (format "%s: %s" (or (plist-get row :title) "task")
-                                                      (downcase (nth 2 (romacs-agent-ui--state-of (plist-get row :key))))))
+            (listing (mapconcat (lambda (row)
+                                  (let* ((key (plist-get row :key))
+                                         (activity (and (eq key 'watching) (plist-get row :activity))))
+                                    (format "%s: %s" (or (plist-get row :title) "task")
+                                            (or (and activity (or (get-text-property 0 'help-echo activity) activity))
+                                                (downcase (nth 2 (romacs-agent-ui--state-of key)))))))
                                 (seq-take rows 20) "\n")))
         (add-text-properties 0 (length text) (list 'help-echo listing) text)
         text))))
@@ -455,10 +576,6 @@ whole turn, and is seen now, as opening the task's chat sees it."
   "Follow SESSION's EVENT in what runs under it and above it, its header,
 and the views a changed state moves (the chat draws it itself)."
   (romacs-agent-ui--see-failed-children session event)
-  ;; A report comes with each request: the views follow only what it changes.
-  (when (and (eq (plist-get event :type) 'rate-limit)
-             (not (equal (romacs-agent-ui--pools-line) romacs-agent-ui--pools-shown)))
-    (romacs-agent-ui--batch))
   (let ((moved (romacs-agent-ui--track-children session event)))
     (romacs-agent-ui--header-refresh session)
     (when moved (romacs-agent-ui--batch))))
@@ -467,15 +584,15 @@ and the views a changed state moves (the chat draws it itself)."
 
 ;;; A session's state
 ;;
-;; One vocabulary for every view: a chat's header, its workers' rows and
-;; summary, and the status bar.  The states rank as T3 Code ranks its
+;; One vocabulary for a chat's header, its workers' rows and summary.
+;; The states rank as T3 Code ranks its
 ;; threads' (Sidebar.logic.ts), what wants the user first.
 
 (defcustom romacs-agent-glyphs t
-  "Whether chats say a state by a glyph (🤖 working, ✋ waiting for you, ❗
+  "Whether chats say a state by a glyph (🛠️ working, ✋ waiting for you, ❗
 failed...) where the frame can draw it: the word shows on hover."
   :type 'boolean :group 'romacs-agent
-  ;; Sessions' worker summaries, the status bar and chats' headers are
+  ;; Sessions' worker summaries and chats' headers are
   ;; made ahead: made again when it is set, never by loading this file
   ;; (which remakes the headers once its definitions are in, at its end).
   :initialize #'custom-initialize-default
@@ -491,6 +608,7 @@ failed...) where the frame can draw it: the word shows on hover."
      (failed failure "Failed" romacs-agent-error)
      (working working "Working" romacs-agent-running)
      (waiting waiting "Waiting on its workers" romacs-agent-running)
+     (watching watching "Waiting on job" romacs-agent-running)
      (completed completed "Completed" romacs-agent-done)
      ;; Nothing to say: no glyph.
      (idle nil "Idle" romacs-agent-dim)
@@ -501,30 +619,39 @@ failed...) where the frame can draw it: the word shows on hover."
      (settled nil "Settled" romacs-agent-dim)))
   "Every state a session or its worker is in, as (KEY GLYPH WORD FACE
 RANK), GLYPH its mark's role (`romacs-agent-glyph-alist'), RANK its
-place here.  The states ranked before `idle' are news.")
+place here.")
 
-(defconst romacs-agent-ui--live-keys '(approval question working waiting)
+(defconst romacs-agent-ui--live-keys '(approval question working waiting watching)
   "The states something still goes on in.")
 
-(defun romacs-agent-ui--state-of (key)
-  "The state KEY names."
-  (assq key romacs-agent-ui--states))
+(defun romacs-agent-ui--state-of (key &optional unit)
+  "The state KEY names, with words for UNIT when watching it."
+  (let ((state (assq key romacs-agent-ui--states)))
+    (if (and (eq key 'watching) unit)
+        (pcase-let ((`(,name ,glyph ,_ ,face ,rank) state))
+          (list name glyph (romacs-agent-watch-label unit) face rank))
+      state)))
 
 (defun romacs-agent-ui--rank (key)
   (nth 4 (romacs-agent-ui--state-of key)))
 
 (defun romacs-agent-ui--news-p (key)
-  "Whether state KEY says something to the user."
-  (< (romacs-agent-ui--rank key) (romacs-agent-ui--rank 'idle)))
+  "Whether state KEY reports news about a turn or its workers."
+  (and (not (eq key 'watching))
+       (< (romacs-agent-ui--rank key) (romacs-agent-ui--rank 'idle))))
 
-(defun romacs-agent-ui--workers-live-p (session)
-  "Whether one of SESSION's workers still goes on.  Its rows are ranked
-\(`romacs-agent-ui--summarize-children'): the live ones rank no later
-than `waiting', so the finished ones are never read."
-  (let ((last (romacs-agent-ui--rank 'waiting)))
-    (cl-loop for row in (romacs-agent-children-rows session)
+(defun romacs-agent-ui--live-rows-p (rows)
+  "Whether a ranked worker row in ROWS is live."
+  (let ((last (romacs-agent-ui--rank 'watching)))
+    (cl-loop for row in rows
              while (<= (romacs-agent-ui--row-rank row) last)
              thereis (memq (plist-get row :key) romacs-agent-ui--live-keys))))
+
+(defun romacs-agent-ui--workers-live-p (session)
+  "Whether one of SESSION's workers still goes on."
+  (or (romacs-agent-ui--live-rows-p (romacs-agent-children-rows session))
+      (and (not (gethash (romacs-agent-id session) romacs-agent--sessions))
+           (gethash (romacs-agent-id session) romacs-agent-ui--unloaded-waiting))))
 
 (defun romacs-agent-ui--state-key (session)
   "SESSION's state key (`romacs-agent-ui--states'), from its data alone:
@@ -532,14 +659,17 @@ its workers' as their rows were last made.  What goes on comes first,
 then a settled session says nothing more.  A delegated session's
 completion went to its parent: not news to the user."
   (let ((state (romacs-agent-state session)))
-    (cond ((eq state 'waiting-approval)
+    (cond ((eql (romacs-agent-settled-seq session) romacs-agent--inactive-settlement) 'settled)
+          ((eq state 'waiting-approval)
            (let ((questions (romacs-agent-questions session)))
              (if (and questions (not (seq-difference (romacs-agent-asks session) questions))) 'question 'approval)))
           ;; Cancelled, its failure is the user's own doing.
           ((and (romacs-agent-failed session) (romacs-agent-unseen-p session) (not (romacs-agent-cancelled session)))
            'failed)
           ((memq state '(starting running)) 'working)
+          ((romacs-agent-plan-offer-waits session) 'question)
           ((eq state 'history) 'history)
+          ((and (not (eq state 'ended)) (romacs-agent-watch-unit session)) 'watching)
           ((romacs-agent-ui--workers-live-p session) 'waiting)
           ((romacs-agent-settled-p session) 'settled)
           ((romacs-agent-cancelled session) 'ended)
@@ -551,9 +681,11 @@ completion went to its parent: not news to the user."
           ((eq state 'ended) 'ended)
           (t 'idle))))
 
-(defun romacs-agent-ui--state (session)
-  "SESSION's state, as (KEY GLYPH WORD FACE RANK)."
-  (romacs-agent-ui--state-of (romacs-agent-ui--state-key session)))
+(defun romacs-agent-ui--shown-key (key parent done failed)
+  "A session's state KEY (`romacs-agent-ui--state-key') as every view shows
+it: a delegated one whose PARENT is known and whose turn ended well
+\(DONE past 0, not FAILED) is done, where its parent's user reads it."
+  (if (and (eq key 'idle) parent (> done 0) (not failed)) 'completed key))
 
 (defun romacs-agent-ui--status-key (word)
   "A task's status WORD, as `romacs-agent-tools--status' or a harness
@@ -568,10 +700,10 @@ task's row says it, as a state key."
 
 (defun romacs-agent-ui--glyph (role word face)
   "The mark of ROLE, or WORD where glyphs are off or it cannot be drawn,
-in FACE, WORD its help."
+in FACE, with WORD's hover text or WORD itself as help."
   (let ((glyph (romacs-agent-glyph role)))
     (propertize (if (and romacs-agent-glyphs (romacs-agent-ui--drawable-p glyph)) glyph word)
-                'face face 'help-echo word)))
+                'face face 'help-echo (or (get-text-property 0 'help-echo word) word))))
 
 (defun romacs-agent-ui--drawable-p (glyph)
   "Whether the frame can draw GLYPH, a mark of one or more characters:
@@ -595,11 +727,11 @@ its word."
                 'face face 'help-echo (format "%d %s" count word))))
 
 (defun romacs-agent-ui--rollup (keys)
-  "State KEYS as a line of each news state's count (🤖2 ✋1), in rank
-order, or nil when none is news."
+  "Count live and news states in KEYS in rank order (✋1 🛠️2), or return nil."
   (let ((parts (delq nil (mapcar (lambda (state)
-                                   (let ((count (cl-count (car state) keys)))
-                                     (and (> count 0) (romacs-agent-ui--news-p (car state))
+                                   (let* ((key (car state)) (count (cl-count key keys)))
+                                     (and (> count 0)
+                                          (or (memq key romacs-agent-ui--live-keys) (romacs-agent-ui--news-p key))
                                           (romacs-agent-ui--count state count))))
                                  romacs-agent-ui--states))))
     (and parts (mapconcat #'identity parts (propertize (if romacs-agent-glyphs " " " · ") 'face 'romacs-agent-dim)))))
@@ -638,7 +770,7 @@ nothing more."
   (pcase key
     ((or 'approval 'question) 'you)
     ((or 'failed 'unstarted) 'failed)
-    ((or 'working 'waiting) 'working)
+    ((or 'working 'watching 'waiting) 'working)
     ('completed 'done)
     (_ 'idle)))
 
@@ -659,54 +791,13 @@ nothing more."
                                         romacs-agent-ui--marks))))
       (string-join parts " "))))
 
-(defvar romacs-mode-line-agent)
-
-;; Sessions a new server restored raised no events: their news shows.
+;; Restored sessions raised no events for the board.
 (add-hook 'romacs-agent-restored-hook #'romacs-agent-ui--batch)
-
-(defun romacs-agent-ui--pools-line ()
-  "The pools with an account at or near its limit, each as ⛽ its harness
-and how many of its accounts have room, its accounts in the hover: nil
-while every account has room and none warns."
-  (let ((parts nil))
-    (dolist (cell romacs-agent--drivers)
-      (let* ((pool (romacs-agent-pool (car cell)))
-             (rooms (mapcar (lambda (i) (romacs-agent-room-of (plist-get i :name))) pool)))
-        (when (cl-some (lambda (room) (memq (plist-get room :status) '(warning rejected))) rooms)
-          (push (propertize
-                 (format "%s%s %d/%d" (romacs-agent-glyph 'fuel) (car cell)
-                         (cl-count-if (lambda (i) (romacs-agent-room (plist-get i :name))) pool) (length pool))
-                 'face (if (cl-some (lambda (i) (romacs-agent-room (plist-get i :name))) pool) 'warning 'romacs-agent-error)
-                 'help-echo (mapconcat
-                             (lambda (i)
-                               (let ((room (romacs-agent-room-of (plist-get i :name))))
-                                 (format "%s: %s%s%s" (plist-get i :name)
-                                         (if room (plist-get room :status) "no report")
-                                         (if (numberp (plist-get room :used)) (format ", %d%% used" (round (* 100 (plist-get room :used)))) "")
-                                         (if (numberp (plist-get room :resets))
-                                             (format-time-string ", resets %a %H:%M" (plist-get room :resets)) ""))))
-                             pool "\n"))
-                parts))))
-    (and parts (mapconcat #'identity (nreverse parts) " "))))
-
-(defvar romacs-agent-ui--pools-shown nil "The pools line the status bar shows.")
-
-(defun romacs-agent-ui--status-bar ()
-  "Show every session's news in the status bar (`romacs-mode-line-agent'),
-and the pools whose accounts near their limits."
-  (setq romacs-agent-ui--pools-shown (romacs-agent-ui--pools-line))
-  (let ((keys nil))
-    (maphash (lambda (_ session) (push (romacs-agent-ui--state-key session) keys)) romacs-agent--sessions)
-    (let ((rollup (let ((parts (delq nil (list (romacs-agent-ui--rollup keys) romacs-agent-ui--pools-shown))))
-                    (and parts (mapconcat #'identity parts " ")))))
-      (unless (equal rollup (and (boundp 'romacs-mode-line-agent) (default-value 'romacs-mode-line-agent)))
-        (setq-default romacs-mode-line-agent rollup)
-        (force-mode-line-update t)))))
 
 ;;; The header
 ;;
 ;; A value, never a form: the buffer's `header-line-format' is the string
-;; `romacs-agent-ui--header-show' last made, so showing it runs no Lisp.
+;; `romacs-agent-log--header-show' last made, so showing it runs no Lisp.
 ;; It is made where the board's views are told a session changed: after
 ;; each of the session's events (a `changed' one too, for what no harness
 ;; event says), when the batch remakes the session's rows, and when what
@@ -728,67 +819,85 @@ and the pools whose accounts near their limits."
         (propertize effort 'face (if (facep face) face 'romacs-agent-effort)))
     (propertize "default" 'face 'romacs-agent-effort-default)))
 
-(defun romacs-agent-ui--header-inputs (session)
+(defun romacs-agent-ui--default-effort (session selection)
+  "The model default for SELECTION, using SESSION's running model when known."
+  (let* ((current (equal selection (romacs-agent--selection session)))
+         (model (and current (romacs-agent-model session)))
+         (reported (and current (plist-get (romacs-agent-driver-state session) :reported-effort))))
+    (or (and reported (equal model (car reported)) (cdr reported))
+        (romacs-agent--model-default-effort
+         session (if model (plist-put (copy-sequence selection) :model model) selection)))))
+
+(defvar-local romacs-agent-ui--header-default-effort nil
+  "The chat's running model and catalogue state, with its default effort.")
+
+(defun romacs-agent-ui--current-effort (session)
+  "The effort to display for SESSION, without reading a catalogue per event."
+  (or (plist-get (romacs-agent-options session) :effort)
+      (let* ((selection (romacs-agent--selection session))
+             (key (list selection (romacs-agent-model session) (romacs-agent-harness session)
+                        (plist-get (romacs-agent-driver-state session) :reported-effort)
+                        (gethash (romacs-agent-provider session) romacs-agent--models-probes)
+                        romacs-agent-models (romacs-agent--providers))))
+        (unless (equal key (car romacs-agent-ui--header-default-effort))
+          (setq romacs-agent-ui--header-default-effort
+                (cons key (romacs-agent-ui--default-effort session selection))))
+        (cdr romacs-agent-ui--header-default-effort))))
+
+(defun romacs-agent-ui--header-inputs (session &optional summary)
   "All that SESSION's header reads of it, a plist, with whether glyphs
 are on: the header is made from it (`romacs-agent-ui--header-text'), and
-made again when it differs."
-  (let ((options (romacs-agent-options session)) (switch (romacs-agent-pending-selection session)))
+made again when it differs.  Its state is as every view of it says it,
+its SUMMARY's (`romacs-agent-summary'), when given."
+  (let* ((switch (romacs-agent-pending-selection session))
+         (key (if summary (romacs-agent-summary-state-key summary) (romacs-agent-ui--state-key session))))
     (list :harness (romacs-agent-harness session) :provider (romacs-agent-provider session)
-          :mode (if (plist-get options :plan) 'plan (romacs-agent-permission-mode session))
-          :model (romacs-agent-model session) :effort (plist-get options :effort)
+          :mode (romacs-agent-mode-kind session) :mode-said (romacs-agent-permission-mode session)
+          :model (romacs-agent-model session) :effort (romacs-agent-ui--current-effort session)
           :switch (and switch (romacs-agent-ui--selection-label switch))
           :workers (romacs-agent-children-summary session)
-          :share (romacs-agent-ui--context-share session)
+          :share (romacs-agent-ui--context-share (romacs-agent-context-used session)
+                                                 (romacs-agent-context-window session))
           :resume (romacs-agent-resume-time session)
-          :state (romacs-agent-ui--state-key session)
+          :state key :unit (and (eq key 'watching) (romacs-agent-watch-unit session))
           :glyphs romacs-agent-glyphs)))
+
+(defun romacs-agent-ui--mode (kind said)
+  "Permission mode KIND (`romacs-agent-mode-kind') as a chat's header
+shows it, each in its colour, \"?\" when not known; SAID, the harness's
+own name for it, on hover."
+  (propertize (if kind (symbol-name kind) "?")
+              'face (pcase kind
+                      ('bypass 'romacs-agent-mode-bypass) ('auto 'romacs-agent-mode-auto)
+                      ('ask 'romacs-agent-mode-ask) ('edits 'romacs-agent-mode-edits)
+                      ('plan 'romacs-agent-mode-plan) (_ 'romacs-agent-mode-unknown))
+              'help-echo (if said (format "Permission mode: %s" said) "Permission mode not known yet")))
 
 (defun romacs-agent-ui--header-text (inputs)
   "A chat's header for INPUTS (`romacs-agent-ui--header-inputs'), only what
 is worth a glance, what matters most first: harness, its state, model and
-effort, the instance when not the harness's own, a permission mode other
-than bypassing them, a selection waiting, its workers, and how full its
-context is.  The whole line: a window too narrow for it shows its start,
-display clipping the band where the window ends."
-  (cl-destructuring-bind (&key harness provider mode model effort switch workers share state resume &allow-other-keys)
+effort, the instance when not the harness's own, its permission mode, a
+selection waiting, its workers, and how full its context is.  The whole
+line: a window too narrow for it shows its start, display clipping the
+band where the window ends."
+  (cl-destructuring-bind (&key harness provider mode mode-said model effort switch workers share state unit resume
+                               &allow-other-keys)
       inputs
     (mapconcat
      #'identity
      (delq nil
            (list (romacs-agent-ui--harness-icon harness)
-                 (romacs-agent-ui--label (romacs-agent-ui--state-of state))
+                 (romacs-agent-ui--label (romacs-agent-ui--state-of state unit))
                  (concat (propertize (or (romacs-agent-ui--instance nil harness model nil) "...")
                                      'face 'romacs-agent-model 'help-echo (and provider (format "account %s" provider)))
                          (if effort (concat " " (romacs-agent-ui--effort effort)) ""))
-                 (cond ((eq mode 'plan) (propertize "plan" 'face 'bold))
-                       ;; The usual modes go unsaid; another in the text's own colour.
-                       ((and mode (not (member mode '("default" "bypassPermissions")))) (propertize mode 'face 'romacs-agent-mode)))
+                 (romacs-agent-ui--mode mode mode-said)
                  (and switch (propertize (format "→ %s" switch) 'face 'warning))
                  (and resume (propertize (concat (romacs-agent-glyph 'resume) (format-time-string "%H:%M" resume)) 'face 'warning
                                          'help-echo "Resumes by itself when its limit resets; z in the actions menu cancels"))
                  workers
                  (and share (propertize share 'face 'romacs-agent-context))))
      "  ")))
-
-(defvar-local romacs-agent-ui--header nil
-  "What the chat's header was last made from (`romacs-agent-ui--header-inputs').")
-
-(defun romacs-agent-ui--header-format (text)
-  "TEXT as a header line shows it: each `%' said literally."
-  (string-replace "%" "%%" text))
-
-(defun romacs-agent-ui--header-show (&optional force)
-  "Make this chat's header say what its session says now.
-While what the header reads is what it was made from, nothing is made;
-while it would read the same, nothing is written, so display sees no
-change.  FORCE makes it again whatever it was made from."
-  (let ((inputs (romacs-agent-ui--header-inputs romacs-agent-ui--session)))
-    (unless (and (not force) (equal-including-properties inputs romacs-agent-ui--header))
-      (let ((header (romacs-agent-ui--header-format (romacs-agent-ui--header-text inputs))))
-        (setq romacs-agent-ui--header inputs)
-        (unless (equal-including-properties header header-line-format)
-          (setq header-line-format header)
-          (force-mode-line-update))))))
 
 (defun romacs-agent-ui--header-refresh (session)
   "Make the header of SESSION's chat say what SESSION says now: its
@@ -808,13 +917,23 @@ session is no recorded one."
         (setq romacs-agent-log--header-made nil)
         (romacs-agent-log--header-show)))))
 
+(defun romacs-agent-ui--models-reported (instance)
+  "Refresh the default effort in chats of INSTANCE."
+  (let ((provider (plist-get instance :name)))
+    (dolist (buffer (buffer-list))
+      (when-let* ((session (buffer-local-value 'romacs-agent-log--session buffer))
+                  ((equal (romacs-agent-provider session) provider)))
+        (with-current-buffer buffer
+          (setq romacs-agent-ui--header-default-effort nil)
+          (romacs-agent-log--header-show))))))
+
+(add-hook 'romacs-agent-models-changed-functions #'romacs-agent-ui--models-reported)
+
 (defun romacs-agent-ui--glyphs-changed ()
   "What draws a glyph changed (`romacs-agent-glyphs', a mark of
 `romacs-agent-glyph-alist', the frame's font):
-every session's workers' line, the status bar and every chat's header are
-made again."
+every session's workers' line and every chat's header are made again."
   (mapc #'romacs-agent-ui--summarize-children (romacs-agent-sessions))
-  (romacs-agent-ui--status-bar)
   (romacs-agent-ui--headers-remake))
 
 (add-hook 'after-setting-font-hook #'romacs-agent-ui--glyphs-changed)

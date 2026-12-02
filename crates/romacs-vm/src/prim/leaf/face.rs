@@ -116,7 +116,8 @@ impl Vm {
     pub(crate) fn initialize_face_slot(&mut self, name: &str, slot: usize) {
         if name == "face--new-frame-defaults" {
             let table = hash::HashTable::new(hash::Test::Eq, hash::Weakness::None, 8);
-            self.slots[slot].value = self.allocate_object(data::Object::HashTable(Box::new(table)));
+            let cell_value = self.allocate_object(data::Object::HashTable(Box::new(table)));
+            self.set_var(slot, cell_value);
             self.specials.insert(name.to_owned());
         }
     }
@@ -161,17 +162,17 @@ impl Leaf<'_> {
     /// Whether romacs-frame.el's display record is missing: GNU's Lisp is
     /// not in this VM.
     pub(crate) fn display_record_missing(&self) -> bool {
-        self.vm.slots[self.vm.face_keys.display_record].value == Value::UNBOUND
+        self.vm.var(self.vm.face_keys.display_record) == Value::UNBOUND
     }
 
     /// FRAME's memo table, made if CREATE (see `face_spec::recalc').
     pub(crate) fn face_memos(&mut self, frame: Value, create: bool) -> super::super::Out {
         let root = self.vm.face_keys.memos;
-        let mut table = self.vm.slots[root].value;
+        let mut table = self.vm.var(root);
         if table == Value::UNBOUND || table == Value::NIL {
             if !create { return Ok(Value::NIL); }
             table = self.face_table_new(hash::Weakness::Key);
-            self.vm.slots[root].value = table;
+            self.vm.set_var(root, table);
         }
         if let Some(local) = self.vm.declaration_hash_get(table, frame).map_err(Fault::Error)? { return Ok(local); }
         if !create { return Ok(Value::NIL); }
@@ -204,8 +205,9 @@ impl Leaf<'_> {
     /// calln (FUNCTION, ARGS...) from a face write: an exit from FUNCTION
     /// goes on through the caller, as GNU's call1 lets it.
     pub(crate) fn call_propagating(&mut self, function: Value, args: &[Value]) -> std::result::Result<(), Fault> {
+        // REENTRY(call_lisp_at_write, held): a leaf: its engine is not suspended; its callers hold only symbols, frames and lface vectors the leaf's held collection keeps in place
         let called = self.vm.call_lisp_at_write(function, args);
-        if self.vm.propagated_escape.is_some() { return Err(Fault::Escape); }
+        if self.vm.mutator.propagated_escape.is_some() { return Err(Fault::Escape); }
         called.map_err(Fault::Error)
     }
 
@@ -213,11 +215,7 @@ impl Leaf<'_> {
     /// the primitive as it would through GNU's Lisp loop.
     pub(crate) fn face_loop_quit(&mut self) -> std::result::Result<(), Fault> {
         if !self.vm.quit_poll_due() { return Ok(()); }
-        match self.vm.maybe_quit() {
-            None => Ok(()),
-            Some(crate::threaded::Escape::Signal(condition, data)) => Err(Fault::Signal(condition, data)),
-            Some(escape) => { self.vm.propagated_escape = Some(escape); Err(Fault::Escape) }
-        }
+        self.vm.quit_fault()
     }
 
     /// `(condition-case () ... (error nil))' around FAULT: Ok when FAULT is
@@ -228,13 +226,13 @@ impl Leaf<'_> {
         match fault {
             Fault::Signal(condition, _) if !self.vm.condition_matches(condition, error) => Err(fault),
             Fault::Escape => {
-                let swallowed = match self.vm.propagated_escape {
+                let swallowed = match self.vm.mutator.propagated_escape {
                     Some(Escape::Signal(condition, _)) => self.vm.condition_matches(condition, error),
                     Some(Escape::Error { .. }) => true,
                     _ => false,
                 };
                 if !swallowed { return Err(Fault::Escape); }
-                self.vm.propagated_escape = None;
+                self.vm.mutator.propagated_escape = None;
                 Ok(())
             }
             _ => Ok(()),
@@ -274,11 +272,11 @@ impl Leaf<'_> {
             return if self.kind(table) == Kind::HashTable { Ok(table) }
                 else { Err(Fault::Wrong("hash-table-p", table)) };
         }
-        let mut table = self.vm.slots[root].value;
+        let mut table = self.vm.var(root);
         if table == Value::UNBOUND || table == Value::NIL {
             if !create { return Ok(Value::NIL); }
             table = self.face_table_new(hash::Weakness::Key);
-            self.vm.slots[root].value = table;
+            self.vm.set_var(root, table);
         }
         if let Some(local) = self.vm.declaration_hash_get(table, frame).map_err(Fault::Error)? {
             return Ok(local);
@@ -372,15 +370,16 @@ impl Leaf<'_> {
         let table = self.face_table(frame, true)?;
         let value = if frame == Value::NIL {
             let counter = self.vm.slot("#:vm2-next-face-id");
-            let id = self.vm.slots[counter].value.integer_value().unwrap_or(0);
+            let id = self.vm.var(counter).integer_value().unwrap_or(0);
             let value = Value::integer(id).map_err(Fault::Error)?;
-            self.vm.slots[counter].value = Value::integer(id + 1).map_err(Fault::Error)?;
+            self.vm.set_var(counter, Value::integer(id + 1).map_err(Fault::Error)?);
             let key = self.intern("face");
             self.vm.put_symbol_property(face, key, value).map_err(Fault::Error)?;
             // Glyph codes name faces by these ids.
             let names = self.vm.slot("#:vm2-face-names");
             let entry = self.cons(value, face);
-            self.vm.slots[names].value = { let rest = self.vm.slots[names].value; let rest = if rest == Value::UNBOUND { Value::NIL } else { rest }; self.cons(entry, rest) };
+            let cell_value = { let rest = self.vm.var(names); let rest = if rest == Value::UNBOUND { Value::NIL } else { rest }; self.cons(entry, rest) };
+            self.vm.set_var(names, cell_value);
             self.cons(value, vector)
         } else { vector };
         self.vm.declaration_hash_put(table, face, value).map_err(Fault::Error)?;
@@ -392,7 +391,7 @@ impl Leaf<'_> {
     /// The face whose `face-id' is ID, else nil.
     pub(crate) fn face_named_by_id(&mut self, id: i64) -> Value {
         let names = self.vm.slot("#:vm2-face-names");
-        let mut list = self.vm.slots[names].value;
+        let mut list = self.vm.var(names);
         while let Some((entry, rest)) = self.pair(list) {
             if let Some((key, face)) = self.pair(entry) && key.integer_value() == Some(id) { return face; }
             list = rest;

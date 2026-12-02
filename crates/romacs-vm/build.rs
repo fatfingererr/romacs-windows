@@ -1,6 +1,9 @@
 use sha2::{Digest, Sha256};
 use std::{env, fs, path::Path, process::Command};
 
+#[path = "runtime_epoch_build.rs"]
+mod runtime_epoch_build;
+
 fn sources(root: &Path, dir: &Path, hash: &mut Sha256) {
     let mut paths: Vec<_> = fs::read_dir(dir)
         .unwrap()
@@ -270,6 +273,28 @@ impl Header<'_> {
     fn peek(&self) -> &str {
         self.tokens.get(self.pos).map_or("", |t| t.text.as_str())
     }
+    /// `expect("fn")` past an attribute, `#[...]`, when one comes first: a
+    /// primitive's body may declare an expected lint (defsubr!'s attribute arm).
+    fn function(&mut self) {
+        if self.peek() == "#" && self.tokens.get(self.pos + 1).is_some_and(|t| t.text == "[") {
+            self.pos += 2;
+            self.skip_attribute_body();
+        }
+        self.expect("fn");
+    }
+    /// Past the rest of an attribute whose `#[` was read.
+    fn skip_attribute_body(&mut self) {
+        let mut depth = 1;
+        while depth > 0 {
+            match self.peek() {
+                "" => self.fail("malformed declaration: unterminated attribute"),
+                "[" => depth += 1,
+                "]" => depth -= 1,
+                _ => {}
+            }
+            self.pos += 1;
+        }
+    }
     fn expect(&mut self, text: &str) {
         if self.peek() != text {
             self.fail(&format!(
@@ -384,7 +409,7 @@ fn declaration(path: &Path, ts: &[Token], pos: usize, module: &str, source: &str
     h.expect("=");
     let effect = h.ident();
     h.expect(",");
-    h.expect("fn");
+    h.function();
     let ident = h.ident();
     h.expect("(");
     let mut names = std::collections::BTreeSet::new();
@@ -501,6 +526,19 @@ fn source_gate(source: &str) -> Option<&'static str> {
 /// The attribute text that compiles an item under GATE.
 fn gate_attribute(gate: Option<&str>) -> String {
     gate.map_or_else(String::new, |gate| format!("#[cfg({gate})] "))
+}
+
+/// primitive_docs.rs for ROWS: each docstring by name, sorted. A gated
+/// primitive's row is under its gate, as its registration is: no build
+/// without the primitive carries its name or docstring.
+fn primitive_docs(rows: &[PrimitiveRow]) -> String {
+    let mut docs: Vec<(&str, &str, Option<&str>)> = rows.iter()
+        .filter_map(|r| r.doc.as_deref().map(|doc| (r.name.as_str(), doc, r.gate))).collect();
+    docs.sort_unstable();
+    let docs: String = docs.iter()
+        .map(|(name, doc, gate)| format!("    {}({name:?}, {doc:?}),\n", gate_attribute(*gate))).collect();
+    format!("/// Each Romacs primitive's docstring by name, sorted (build.rs `doc_above`).\n\
+             pub(crate) const PRIMITIVE_DOCS: &[(&str, &str)] = &[\n{docs}];\n")
 }
 
 fn generate_primitives(root: &Path, out: &Path) {
@@ -663,13 +701,7 @@ fn generate_primitives(root: &Path, out: &Path) {
     let manifest: Vec<_> = rows.iter().filter(|r| r.gate.is_none()).map(|r| format!(
         "{{\"name\":{},\"rust\":{},\"ident\":{},\"gnu\":{},\"effect\":{},\"min\":{},\"max\":{}}}",
         json_string(&r.name), json_string(&format!("{}:{}", r.source, r.line)), json_string(&r.ident), json_string(&r.gnu), json_string(&r.effect), r.arity, r.max.map_or_else(|| json_string("many"), |n| n.to_string()))).collect();
-    let mut docs: Vec<(&str, &str)> = rows.iter()
-        .filter_map(|r| r.doc.as_deref().map(|doc| (r.name.as_str(), doc))).collect();
-    docs.sort_unstable();
-    let docs: String = docs.iter().map(|(name, doc)| format!("    ({name:?}, {doc:?}),\n")).collect();
-    fs::write(out.join("primitive_docs.rs"), format!(
-        "/// Each Romacs primitive's docstring by name, sorted (build.rs `doc_above`).\n\
-         pub(crate) const PRIMITIVE_DOCS: &[(&str, &str)] = &[\n{docs}];\n")).unwrap();
+    fs::write(out.join("primitive_docs.rs"), primitive_docs(&rows)).unwrap();
     fs::write(out.join("prims_mods.rs"), modules).unwrap();
     fs::write(
         out.join("generated_prims.rs"),
@@ -810,7 +842,7 @@ fn main() {
     name_build_tree(&root, &out);
     generate_primitives(&root, &out);
     generate_variable_sites(&root, &out);
-    let mut hash = Sha256::new();
+    let mut hash = runtime_epoch_build::build_hash(&root.join("../.."));
     println!("cargo:rerun-if-changed=src");
     sources(&root, &root.join("src"), &mut hash);
     for path in [

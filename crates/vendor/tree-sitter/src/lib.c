@@ -5,14 +5,8 @@
 #include "./node.c"
 #include "./parser.c"
 #include "./point.c"
-#include "./query.c"
 #include "./stack.c"
 #include "./subtree.c"
 #include "./tree_cursor.c"
+#include "./query_adapter.c"
 #include "./tree.c"
-#include "./wasm_store.c"
-
-#ifdef TREE_SITTER_WASM_STDLIB
-#include "./wasm-stdlib/libc.c"
-#include "./wasm-stdlib/stdio.c"
-#endif

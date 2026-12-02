@@ -175,3 +175,17 @@ fn enum_bodies(data: &syn::DataEnum) -> syn::Result<(Tokens, Tokens, Tokens)> {
     };
     Ok((walk, settle, Tokens::new()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::marks;
+
+    #[test]
+    fn marks_are_read_and_an_unknown_one_is_refused() {
+        let root: syn::DeriveInput = syn::parse_quote! { #[snapshot(root)] struct Kept { values: Vec<u8> } };
+        let item = marks(&root.attrs).expect("parsed");
+        assert!(item.root && !item.at_rest);
+        let unknown: syn::DeriveInput = syn::parse_quote! { #[snapshot(other)] struct Kept { values: Vec<u8> } };
+        assert!(marks(&unknown.attrs).is_err());
+    }
+}

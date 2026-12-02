@@ -3927,9 +3927,7 @@ list can be applied to the current buffer."
                   (let ((list-i (cdr ulist)))
                     (while (markerp (car-safe (car list-i)))
                       (push (pop list-i) selective-list)))))
-            (let ((delta (undo-delta undo-elt)))
-              (when (/= 0 (cdr delta))
-                (push delta undo-deltas)))))))
+            (setq undo-deltas (undo--add-deltas undo-elt undo-deltas))))))
       (pop ulist))
     (nreverse selective-list)))
 
@@ -4057,6 +4055,18 @@ with < or <= based on USE-<."
             ;; position.  This edge case is described in the overview
             ;; comments.
             (max (car d) (- pos (cdr d)))))))
+
+(defun undo--add-deltas (undo-elt deltas)
+  "Add to DELTAS, a list of undo-deltas, those of UNDO-ELT not undone.
+A `combine-change-calls' group where it was recorded adds each of its own
+changes, the latest first, as they would have been recorded one by one."
+  (pcase undo-elt
+    ((and `(apply ,_ (,beg . ,end) undo--wrap-and-run-primitive-undo ,orig-beg ,orig-end ,list)
+          (guard (and (eql beg orig-beg) (eql end orig-end))))
+     (dolist (elt list deltas)
+       (setq deltas (undo--add-deltas elt deltas))))
+    (_ (let ((delta (undo-delta undo-elt)))
+         (if (= 0 (cdr delta)) deltas (cons delta deltas))))))
 
 ;; Return the first affected buffer position and the delta for an undo element
 ;; delta is defined as the change in subsequent buffer positions if we *did*
@@ -4231,6 +4241,14 @@ command in most circumstances."
             (setcdr bufs (cdr next))))))
     (push (current-buffer) undo-auto--undoably-changed-buffers))
   (undo-auto--boundary-ensure-timer))
+;; Romacs: the edit funnel skips the call while it would change nothing
+;; (the buffer already listed, the timer set) and both functions are still
+;; these definitions; advice or a redefinition replaces the function cell,
+;; and the call is made again (insdel.rs `undo_auto_quiet').
+(put 'undo-auto--undoable-change 'romacs--undo-auto-definition
+     (symbol-function 'undo-auto--undoable-change))
+(put 'undo-auto--boundary-ensure-timer 'romacs--undo-auto-definition
+     (symbol-function 'undo-auto--boundary-ensure-timer))
 ;; End auto-boundary section
 
 (defun undo-amalgamate-change-group (handle)
@@ -8780,8 +8798,30 @@ variables `truncate-lines' and `truncate-partial-width-windows'."
 (defun turn-on-visual-line-mode ()
   (visual-line-mode 1))
 
+;; Romacs: GNU's global mode turns `visual-line-mode' on in every buffer,
+;; wrapping tables and lists (ledger/divergences VM2-WRAP-DEFAULT).
+(defcustom romacs-wrap-excluded-modes
+  '(org-agenda-mode dired-mode hexl-mode doc-view-mode
+    image-dired-thumbnail-mode completion-list-mode)
+  "Major modes whose buffers truncate under `global-visual-line-mode'.
+A buffer whose major mode derives from one of these gets no
+`visual-line-mode' and truncates its lines: lists and tables whose
+modes do not truncate themselves, and modes whose own line commands
+`visual-line-mode-map' would shadow."
+  :type '(repeat (symbol :tag "Major mode"))
+  :group 'visual-line)
+
+(defun romacs-wrap--turn-on ()
+  "Turn on `visual-line-mode' for `global-visual-line-mode'.
+In a buffer that truncates its lines, or whose major mode derives from
+one of `romacs-wrap-excluded-modes', turn it off instead and truncate."
+  (if (not (or truncate-lines (derived-mode-p romacs-wrap-excluded-modes)))
+      (visual-line-mode 1)
+    (when visual-line-mode (visual-line-mode -1))
+    (setq truncate-lines t)))
+
 (define-globalized-minor-mode global-visual-line-mode
-  visual-line-mode turn-on-visual-line-mode)
+  visual-line-mode romacs-wrap--turn-on)
 
 
 (defun transpose-chars (arg)
@@ -9622,6 +9662,31 @@ The function should return non-nil if the two tokens do not match.")
     ol)
   "Overlay used to highlight the matching paren.")
 
+(defun blink-matching--position (end)
+  "Find the lexical opener for the delimiter ending at END."
+  (save-excursion
+    (save-restriction
+      (syntax-propertize end)
+      (when blink-matching-paren-distance
+        (narrow-to-region
+         (max (minibuffer-prompt-end) ;(point-min) unless minibuf.
+              (- end blink-matching-paren-distance))
+         end))
+      (let ((parse-sexp-ignore-comments
+             (and parse-sexp-ignore-comments
+                  (not blink-matching-paren-dont-ignore-comments))))
+        (condition-case ()
+            (progn
+              (forward-sexp-default-function -1)
+              ;; Backward motion skips prefix chars, so step back over them.
+              (while (and (< (point) (1- end))
+                          (let ((code (syntax-after (point))))
+                            (or (eq (syntax-class code) 6)
+                                (eq (logand 1048576 (car code)) 1048576))))
+                (forward-char 1))
+              (point))
+          (error nil))))))
+
 (defun blink-matching-open ()
   "Momentarily highlight the beginning of the sexp before point."
   (interactive)
@@ -9629,31 +9694,7 @@ The function should return non-nil if the two tokens do not match.")
 	     blink-matching-paren)
     (let* ((oldpos (point))
 	   (message-log-max nil) ; Don't log messages about paren matching.
-	   (blinkpos
-            (save-excursion
-              (save-restriction
-		(syntax-propertize (point))
-                (if blink-matching-paren-distance
-                    (narrow-to-region
-                     (max (minibuffer-prompt-end) ;(point-min) unless minibuf.
-                          (- (point) blink-matching-paren-distance))
-                     oldpos))
-                (let ((parse-sexp-ignore-comments
-                       (and parse-sexp-ignore-comments
-                            (not blink-matching-paren-dont-ignore-comments))))
-                  (condition-case ()
-                      (progn
-                        (forward-sexp -1)
-                        ;; backward-sexp skips backward over prefix chars,
-                        ;; so move back to the matching paren.
-                        (while (and (< (point) (1- oldpos))
-                                    (let ((code (syntax-after (point))))
-                                      (or (eq (syntax-class code) 6)
-                                          (eq (logand 1048576 (car code))
-                                              1048576))))
-                          (forward-char 1))
-                        (point))
-                    (error nil))))))
+           (blinkpos (blink-matching--position oldpos))
            (mismatch (funcall blink-matching-check-function blinkpos oldpos)))
       (cond
        (mismatch

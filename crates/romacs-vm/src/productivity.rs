@@ -19,7 +19,7 @@ impl Vm {
         if n == 0 {
             return Err("wrong primitive arity".into());
         }
-        let args = self.stack[start..start + n]
+        let args = self.mutator.stack[start..start + n]
             .iter()
             .map(|v| {
                 self.str_view(*v)
@@ -29,9 +29,14 @@ impl Vm {
                     .ok_or_else(|| "not-unicode-string".into())
             })
             .collect::<Result<Vec<_>>>()?;
-        let output = crate::host::command(&args[0])
-            .and_then(|mut command| command.args(&args[1..]).stdin(std::process::Stdio::null()).output())
-            .map_err(|e| e.to_string())?;
+        let output = self.issue(crate::host::Class::Acquisition, || crate::host::command(&args[0])
+            // HOST(acquisition): runs a child and reads its output (rule 1: acquisition first)
+            .and_then(|mut command| command.args(&args[1..]).stdin(std::process::Stdio::null()).output()));
+        // The only legacy primitive that issues: its escape commits here, on
+        // every exit, so the step after it (a site leaf, say) finds none
+        // pending; the legacy dispatch drains nothing (SPEC §3.2).
+        self.drain_escape();
+        let output = output.map_err(|e| e.to_string())?;
         if !output.status.success() {
             return Err(format!(
                 "process-lines: {} exited {}",
@@ -46,6 +51,17 @@ impl Vm {
         }
         Ok(self.list_value(&lines))
     }
+    /// The `format` primitive: its `%S` prints poll as GNU's `print_object`
+    /// does, before any text is made, so a quit leaves nothing behind;
+    /// inside the scope the engine's call target grants, so only the
+    /// primitive: `message` and `error` format with `format_string`.
+    pub(super) fn format_polled(&mut self, start: usize, n: usize) -> Result<Value> {
+        let formatted = self.format_string(start, n);
+        if formatted.as_ref().is_err_and(|error| error == crate::eval_data::PRINT_STOPPED) {
+            return self.native_poll_text().and_then(|()| self.format_string(start, n));
+        }
+        formatted
+    }
     pub(super) fn format_string(&mut self, start: usize, n: usize) -> Result<Value> {
         if n == 0 {
             return Err("wrong primitive arity".into());
@@ -53,10 +69,10 @@ impl Vm {
         // Copied out: `format_values' takes the whole VM.
         let mut short = [Value::NIL; 8];
         if n <= short.len() {
-            short[..n].copy_from_slice(&self.stack[start..start + n]);
+            short[..n].copy_from_slice(&self.mutator.stack[start..start + n]);
             return self.format_values(&short[..n], None);
         }
-        let arguments = self.stack[start..start + n].to_vec();
+        let arguments = self.mutator.stack[start..start + n].to_vec();
         self.format_values(&arguments, None)
     }
 

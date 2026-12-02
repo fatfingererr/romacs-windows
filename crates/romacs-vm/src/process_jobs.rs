@@ -58,6 +58,7 @@ impl Jobs {
     pub(crate) fn wake(&self) -> Option<Wake> { self.wake.clone() }
 
     pub fn start(&mut self, request: Request) -> Result<u64, String> {
+        crate::host::assert_wrapped(crate::host::Class::Escape);
         if !cfg!(target_os = "linux") {
             return Err("asynchronous CLI jobs require Linux process-group supervision".into());
         }
@@ -79,6 +80,7 @@ impl Jobs {
         let id = self.next_id.checked_add(1).ok_or("CLI job IDs exhausted")?;
         // Made on the submitting thread, whose host mode refuses it in a
         // world build: the worker's is its own.
+        // HOST(via process_start): `romacs--process-start` issues the job's start (Vm::issue)
         let command = crate::host::command(&request.argv[0]).map_err(|error| error.to_string())?;
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = cancel.clone();
@@ -88,6 +90,7 @@ impl Jobs {
         self.workers.retain(|worker| !worker.is_finished());
         let worker = std::thread::Builder::new()
             .name(format!("cli-job-{id}"))
+            // HOST(pure): starts a thread of this process, no outside resource (rule 5)
             .spawn(move || {
                 let output = run(request, command, worker_cancel);
                 if sender.send(Arc::new(output)).is_ok() {
@@ -182,9 +185,31 @@ fn run(_: Request, _: std::process::Command, _: Arc<AtomicBool>) -> Output {
     }
 }
 
+/// Write what is left of INPUT, from WRITTEN, to STDIN, as a nonblocking
+/// pipe takes it; STDIN closed once all of it is written or its reader
+/// went. An error ends the job.
+#[cfg(target_os = "linux")]
+fn feed(stdin: &mut Option<std::process::ChildStdin>, input: &[u8], written: &mut usize) -> Result<(), String> {
+    use std::io::Write;
+    if *written == input.len() {
+        stdin.take();
+    } else if let Some(pipe) = stdin.as_mut() {
+        match pipe.write(&input[*written..]) {
+            Ok(count) => *written += count,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
+                stdin.take();
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 fn run(request: Request, mut command: std::process::Command, cancel: Arc<AtomicBool>) -> Output {
-    use std::io::{Read, Write};
+    use std::io::Read;
     use std::os::fd::{AsFd, AsRawFd};
     use std::os::unix::process::CommandExt;
 
@@ -208,6 +233,7 @@ fn run(request: Request, mut command: std::process::Command, cancel: Arc<AtomicB
         }
     }
 
+    crate::host::assert_off_mutator();
     let mut output = Output {
         status: None,
         stdout: Vec::new(),
@@ -226,6 +252,8 @@ fn run(request: Request, mut command: std::process::Command, cancel: Arc<AtomicB
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .process_group(0)
+        // HOST(acquisition): starts the job's child
+        // HOST(thread): the job's watcher thread, which holds no Vm
         .spawn();
     let mut child = match child {
         Ok(child) => child,
@@ -239,8 +267,11 @@ fn run(request: Request, mut command: std::process::Command, cancel: Arc<AtomicB
     let mut stdin = child.stdin.take();
     let mut stdout = child.stdout.take().unwrap();
     let mut stderr = child.stderr.take().unwrap();
+    // HOST(thread): the job's watcher thread, which holds no Vm
     let setup = crate::host::set_nonblocking(stdout.as_fd())
+        // HOST(thread): the job's watcher thread, which holds no Vm
         .and_then(|()| crate::host::set_nonblocking(stderr.as_fd()))
+        // HOST(thread): the job's watcher thread, which holds no Vm
         .and_then(|()| crate::host::set_nonblocking(stdin.as_ref().unwrap().as_fd()));
     let mut written = 0;
     if let Err(error) = &setup {
@@ -265,21 +296,9 @@ fn run(request: Request, mut command: std::process::Command, cancel: Arc<AtomicB
                 break;
             }
         };
-        if written == request.input.len() {
-            stdin.take();
-        } else if let Some(pipe) = stdin.as_mut() {
-            match pipe.write(&request.input[written..]) {
-                Ok(count) => written += count,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
-                    stdin.take();
-                }
-                Err(error) => {
-                    output.error = Some(error.to_string());
-                    break;
-                }
-            }
+        if let Err(error) = feed(&mut stdin, &request.input, &mut written) {
+            output.error = Some(error);
+            break;
         }
         match crate::subprocess::child_exited(pid) {
             Ok(true) => break,
@@ -309,9 +328,13 @@ fn run(request: Request, mut command: std::process::Command, cancel: Arc<AtomicB
         }
     }
     // Keep the leader unreaped until its group is killed, pinning the numeric PID.
+    // HOST(thread): the job's watcher thread, which holds no Vm
     let _ = crate::host::kill(-pid, libc::SIGKILL);
+    // HOST(thread): the job's watcher thread, which holds no Vm
     let _ = crate::host::kill(pid, libc::SIGKILL);
     stdin.take();
+    // HOST(block): waits for the child to end
+    // HOST(thread): the job's watcher thread, which holds no Vm
     let waited = child.wait();
     crate::isolate::child_reaped(pid);
     match waited {

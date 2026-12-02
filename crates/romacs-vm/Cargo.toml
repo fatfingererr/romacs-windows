@@ -15,6 +15,7 @@ romacs-display-protocol = { path = "../romacs-display-protocol" }
 romacs-face = { path = "../romacs-face" }
 romacs-regex = { path = "../romacs-regex" }
 romacs-snapshot = { path = "../romacs-snapshot" }
+romacs-json = { path = "../romacs-json" }
 romacs-allocator.workspace = true
 romacs-logo = { path = "../romacs-logo" }
 str_indices = "=0.4.4"
@@ -42,6 +43,7 @@ unicode-bidi = "0.3.18"
 # Narrow ICU4X casing provider: simple scalar + contextual full-string Unicode.
 icu_casemap = "=2.3.0"
 icu_locale_core = "=2.3.0"
+writeable = "=0.6.4"
 ropey_stable = { package = "ropey", version = "=1.6.1", default-features = false, features = ["simd"] }
 # FxHash for maps keyed by VM-allocated slots and ids; foldhash, seeded per
 # map, for maps keyed by names that Lisp, files and the network supply.
@@ -69,6 +71,9 @@ tree-sitter = "=0.27.0"
 tree-sitter-language.workspace = true
 # dlopen of grammar libraries (treesit/native.rs), as GNU dynlib.c.
 libloading = "0.8"
+# Calls through C signatures Lisp names (foreign/native.rs), built from its
+# bundled source.
+libffi = "5.3"
 # A world image's header read from its bytes (world/arena.rs).
 bytemuck = { workspace = true, features = ["min_const_generics"] }
 # Read-only maps of the code-image store's entries (image.rs).
@@ -85,6 +90,9 @@ sha2 = "0.11"
 # (`declaration_stores`). Only test targets enable it, through the
 # dev-dependency on this crate below.
 test-hooks = []
+# The safepoint-gap probe (src/gap_probe.rs): a test build's record of the
+# spans no quit poll reaches. Off in every shipped build.
+safepoint-gap-probe = []
 
 [dev-dependencies]
 # This crate with its test hooks, for its own tests.
@@ -94,6 +102,8 @@ romacs-vm = { path = ".", features = ["test-hooks"] }
 # this out of the shipped graph. Without it such a test can only live outside
 # the repository, where it rots unrun.
 romacs-layout = { path = "../romacs-layout" }
+# Exercise raw queries with the same ABI tables as the editor.
+romacs-grammars = { path = "../romacs-grammars" }
 # Compile-fail proofs that the heap boundary is a type property (tests/compile_boundaries.rs).
 trybuild = "1.0"
 # The derive the compile-fail proofs of the snapshot contract use, which names this crate.

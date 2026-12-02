@@ -23,7 +23,6 @@ include = [
   "/src/*.c",
   "/src/portable/*",
   "/src/unicode/*",
-  "/src/wasm-stdlib/**/*",
   "/include/tree_sitter/api.h",
   "/LICENSE",
 ]
@@ -38,20 +37,10 @@ workspace = true
 
 [features]
 default = [ "std" ]
-std = [ "regex/std", "regex/perf" ]
-wasm = [ "std", "wasmtime-c-api" ]
+std = []
 
 [dependencies]
-regex = { default-features = false, features = [ "unicode" ], version = "1.12.3" }
-streaming-iterator = "0.1.9"
 tree-sitter-language.workspace = true
-
-[dependencies.wasmtime-c-api]
-default-features = false
-features = [ "cranelift", "gc", "gc-null" ]
-optional = true
-package = "wasmtime-c-api-impl"
-version = "48.0.1"
 
 [build-dependencies]
 bindgen = { optional = true, version = "0.72.1" }

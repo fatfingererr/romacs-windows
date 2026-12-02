@@ -22,16 +22,6 @@ pub struct TSTree {
 }
 #[repr(C)]
 #[derive(Debug)]
-pub struct TSQuery {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug)]
-pub struct TSQueryCursor {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug)]
 pub struct TSLookaheadIterator {
     _unused: [u8; 0],
 }
@@ -39,9 +29,6 @@ pub type TSDecodeFunction = ::core::option::Option<
     unsafe extern "C" fn(string: *const u8, length: u32, code_point: *mut i32) -> u32,
 >;
 pub const TSInputEncodingUTF8: TSInputEncoding = 0;
-pub const TSInputEncodingUTF16LE: TSInputEncoding = 1;
-pub const TSInputEncodingUTF16BE: TSInputEncoding = 2;
-pub const TSInputEncodingCustom: TSInputEncoding = 3;
 pub type TSInputEncoding = ::core::ffi::c_uint;
 pub const TSSymbolTypeRegular: TSSymbolType = 0;
 pub const TSSymbolTypeAnonymous: TSSymbolType = 1;
@@ -91,21 +78,6 @@ pub struct TSParseOptions {
     pub progress_callback:
         ::core::option::Option<unsafe extern "C" fn(state: *mut TSParseState) -> bool>,
 }
-pub const TSLogTypeParse: TSLogType = 0;
-pub const TSLogTypeLex: TSLogType = 1;
-pub type TSLogType = ::core::ffi::c_uint;
-#[repr(C)]
-#[derive(Debug)]
-pub struct TSLogger {
-    pub payload: *mut ::core::ffi::c_void,
-    pub log: ::core::option::Option<
-        unsafe extern "C" fn(
-            payload: *mut ::core::ffi::c_void,
-            log_type: TSLogType,
-            buffer: *const ::core::ffi::c_char,
-        ),
-    >,
-}
 #[doc = " A summary of a change to a text document.\n\n The `start_byte` and `start_point` values must be less than or equal to the\n `old_end_byte` and `old_end_point` values, respectively. Passing an edit\n that violates these invariants may produce nonsensical results."]
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -131,58 +103,6 @@ pub struct TSTreeCursor {
     pub id: *const ::core::ffi::c_void,
     pub context: [u32; 3usize],
 }
-#[repr(C)]
-#[derive(Debug)]
-pub struct TSQueryCapture {
-    pub node: TSNode,
-    pub index: u32,
-}
-pub const TSQuantifierZero: TSQuantifier = 0;
-pub const TSQuantifierZeroOrOne: TSQuantifier = 1;
-pub const TSQuantifierZeroOrMore: TSQuantifier = 2;
-pub const TSQuantifierOne: TSQuantifier = 3;
-pub const TSQuantifierOneOrMore: TSQuantifier = 4;
-pub type TSQuantifier = ::core::ffi::c_uint;
-#[repr(C)]
-#[derive(Debug)]
-pub struct TSQueryMatch {
-    pub id: u32,
-    pub pattern_index: u16,
-    pub capture_count: u16,
-    pub captures: *const TSQueryCapture,
-}
-pub const TSQueryPredicateStepTypeDone: TSQueryPredicateStepType = 0;
-pub const TSQueryPredicateStepTypeCapture: TSQueryPredicateStepType = 1;
-pub const TSQueryPredicateStepTypeString: TSQueryPredicateStepType = 2;
-pub type TSQueryPredicateStepType = ::core::ffi::c_uint;
-#[repr(C)]
-#[derive(Debug)]
-pub struct TSQueryPredicateStep {
-    pub type_: TSQueryPredicateStepType,
-    pub value_id: u32,
-}
-pub const TSQueryErrorNone: TSQueryError = 0;
-pub const TSQueryErrorSyntax: TSQueryError = 1;
-pub const TSQueryErrorNodeType: TSQueryError = 2;
-pub const TSQueryErrorField: TSQueryError = 3;
-pub const TSQueryErrorCapture: TSQueryError = 4;
-pub const TSQueryErrorStructure: TSQueryError = 5;
-pub const TSQueryErrorLanguage: TSQueryError = 6;
-pub type TSQueryError = ::core::ffi::c_uint;
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct TSQueryCursorState {
-    pub payload: *mut ::core::ffi::c_void,
-    pub current_byte_offset: u32,
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct TSQueryCursorOptions {
-    pub payload: *mut ::core::ffi::c_void,
-    pub progress_callback:
-        ::core::option::Option<unsafe extern "C" fn(state: *mut TSQueryCursorState) -> bool>,
-}
-#[doc = " The metadata associated with a language.\n\n Currently, this metadata can be used to check the [Semantic Version](https://semver.org/)\n of the language. This version information should be used to signal if a given parser might\n be incompatible with existing queries when upgrading between major versions, or minor versions\n if it's in zerover."]
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct TSLanguageMetadata {
@@ -219,7 +139,7 @@ unsafe extern "C" {
     pub fn ts_parser_included_ranges(self_: *const TSParser, count: *mut u32) -> *const TSRange;
 }
 unsafe extern "C" {
-    #[doc = " Use the parser to parse some source code and create a syntax tree.\n\n If you are parsing this document for the first time, pass `NULL` for the\n `old_tree` parameter. Otherwise, if you have already parsed an earlier\n version of this document and the document has since been edited, pass the\n previous syntax tree so that the unchanged parts of it can be reused.\n This will save time and memory. For this to work correctly, you must have\n already edited the old syntax tree using the [`ts_tree_edit`] function in a\n way that exactly matches the source code changes.\n\n The [`TSInput`] parameter lets you specify how to read the text. It has the\n following three fields:\n 1. [`read`]: A function to retrieve a chunk of text at a given byte offset\n    and (row, column) position. The function should return a pointer to the\n    text and write its length to the [`bytes_read`] pointer. The parser does\n    not take ownership of this buffer; it just borrows it until it has\n    finished reading it. The function should write a zero value to the\n    [`bytes_read`] pointer to indicate the end of the document.\n 2. [`payload`]: An arbitrary pointer that will be passed to each invocation\n    of the [`read`] function.\n 3. [`encoding`]: An indication of how the text is encoded. Either\n    `TSInputEncodingUTF8`, `TSInputEncodingUTF16LE`, `TSInputEncoding16BE`,\n    or `TSInputEncodingCustom`.\n 4. [`decode`]: A function to read one code point from the given input. This\n    function should return the number of bytes consumed and write the code point\n    to the [`code_point`] pointer, or write -1 if the input is invalid.\n\n This function returns a syntax tree on success, and `NULL` on failure. There\n are two possible reasons for failure:\n 1. The parser does not have a language assigned. Check for this using the\n    [`ts_parser_language`] function.\n 2. Parsing was cancelled due to the progress callback returning true. This callback\n    is passed in [`ts_parser_parse_with_options`] inside the [`TSParseOptions`] struct.\n\n [`read`]: TSInput::read\n [`payload`]: TSInput::payload\n [`encoding`]: TSInput::encoding\n [`bytes_read`]: TSInput::read\n [`decode`]: TSInput::decode\n [`code_point`]: TSDecodeFunction::code_point"]
+    #[doc = " Use the parser to parse some source code and create a syntax tree.\n\n If you are parsing this document for the first time, pass `NULL` for the\n `old_tree` parameter. Otherwise, if you have already parsed an earlier\n version of this document and the document has since been edited, pass the\n previous syntax tree so that the unchanged parts of it can be reused.\n This will save time and memory. For this to work correctly, you must have\n already edited the old syntax tree using the [`ts_tree_edit`] function in a\n way that exactly matches the source code changes.\n\n The [`TSInput`] parameter lets you specify how to read the text. It has the\n following fields:\n 1. [`read`]: A function to retrieve a chunk of text at a given byte offset\n    and (row, column) position. The function should return a pointer to the\n    text and write its length to the [`bytes_read`] pointer. The parser does\n    not take ownership of this buffer; it just borrows it until it has\n    finished reading it. The function should write a zero value to the\n    [`bytes_read`] pointer to indicate the end of the document.\n 2. [`payload`]: An arbitrary pointer that will be passed to each invocation\n    of the [`read`] function.\n 3. [`encoding`]: Set to `TSInputEncodingUTF8`.\n 4. [`decode`]: Unused. Set to `NULL`.\n\n This function returns a syntax tree on success, and `NULL` on failure. There\n are two possible reasons for failure:\n 1. The parser does not have a language assigned. Check for this using the\n    [`ts_parser_language`] function.\n 2. Parsing was cancelled due to the progress callback returning true. This callback\n    is passed in [`ts_parser_parse_with_options`] inside the [`TSParseOptions`] struct.\n\n [`read`]: TSInput::read\n [`payload`]: TSInput::payload\n [`encoding`]: TSInput::encoding\n [`bytes_read`]: TSInput::read\n [`decode`]: TSInput::decode"]
     pub fn ts_parser_parse(
         self_: *mut TSParser,
         old_tree: *const TSTree,
@@ -245,30 +165,8 @@ unsafe extern "C" {
     ) -> *mut TSTree;
 }
 unsafe extern "C" {
-    #[doc = " Use the parser to parse some source code stored in one contiguous buffer with\n a given encoding. The first four parameters work the same as in the\n [`ts_parser_parse_string`] method above. The final parameter indicates whether\n the text is encoded as UTF8 or UTF16."]
-    pub fn ts_parser_parse_string_encoding(
-        self_: *mut TSParser,
-        old_tree: *const TSTree,
-        string: *const ::core::ffi::c_char,
-        length: u32,
-        encoding: TSInputEncoding,
-    ) -> *mut TSTree;
-}
-unsafe extern "C" {
     #[doc = " Instruct the parser to start the next parse from the beginning.\n\n If the parser previously failed because of the progress callback, then\n by default, it will resume where it left off on the next call to\n [`ts_parser_parse`] or other parsing functions. If you don't want to resume,\n and instead intend to use this parser to parse some other document, you must\n call [`ts_parser_reset`] first."]
     pub fn ts_parser_reset(self_: *mut TSParser);
-}
-unsafe extern "C" {
-    #[doc = " Set the logger that a parser should use during parsing.\n\n The parser does not take ownership over the logger payload. If a logger was\n previously assigned, the caller is responsible for releasing any memory\n owned by the previous logger."]
-    pub fn ts_parser_set_logger(self_: *mut TSParser, logger: TSLogger);
-}
-unsafe extern "C" {
-    #[doc = " Get the parser's current logger."]
-    pub fn ts_parser_logger(self_: *const TSParser) -> TSLogger;
-}
-unsafe extern "C" {
-    #[doc = " Set the file descriptor to which the parser should write debugging graphs\n during parsing. The graphs are formatted in the DOT language. You may want\n to pipe these graphs directly to a `dot(1)` process in order to generate\n SVG output. You can turn off this logging by passing a negative number."]
-    pub fn ts_parser_print_dot_graphs(self_: *mut TSParser, fd: ::core::ffi::c_int);
 }
 unsafe extern "C" {
     #[doc = " Create a shallow copy of the syntax tree. This is very fast.\n\n You need to copy a syntax tree in order to use it on more than one thread at\n a time, as syntax trees are not thread safe."]
@@ -309,10 +207,6 @@ unsafe extern "C" {
         new_tree: *const TSTree,
         length: *mut u32,
     ) -> *mut TSRange;
-}
-unsafe extern "C" {
-    #[doc = " Write a DOT graph describing the syntax tree to the given file."]
-    pub fn ts_tree_print_dot_graph(self_: *const TSTree, file_descriptor: ::core::ffi::c_int);
 }
 unsafe extern "C" {
     #[doc = " Get the node's type as a null-terminated string."]
@@ -583,177 +477,6 @@ unsafe extern "C" {
     pub fn ts_tree_cursor_copy(cursor: *const TSTreeCursor) -> TSTreeCursor;
 }
 unsafe extern "C" {
-    #[doc = " Create a new query from a string containing one or more S-expression\n patterns. The query is associated with a particular language, and can\n only be run on syntax nodes parsed with that language.\n\n If all of the given patterns are valid, this returns a [`TSQuery`].\n If a pattern is invalid, this returns `NULL`, and provides two pieces\n of information about the problem:\n 1. The byte offset of the error is written to the `error_offset` parameter.\n 2. The type of error is written to the `error_type` parameter."]
-    pub fn ts_query_new(
-        language: *const TSLanguage,
-        source: *const ::core::ffi::c_char,
-        source_len: u32,
-        error_offset: *mut u32,
-        error_type: *mut TSQueryError,
-    ) -> *mut TSQuery;
-}
-unsafe extern "C" {
-    #[doc = " Delete a query, freeing all of the memory that it used."]
-    pub fn ts_query_delete(self_: *mut TSQuery);
-}
-unsafe extern "C" {
-    #[doc = " Create a copy of a query."]
-    pub fn ts_query_copy(self_: *const TSQuery) -> *mut TSQuery;
-}
-unsafe extern "C" {
-    #[doc = " Get the number of patterns, captures, or string literals in the query."]
-    pub fn ts_query_pattern_count(self_: *const TSQuery) -> u32;
-}
-unsafe extern "C" {
-    pub fn ts_query_capture_count(self_: *const TSQuery) -> u32;
-}
-unsafe extern "C" {
-    pub fn ts_query_string_count(self_: *const TSQuery) -> u32;
-}
-unsafe extern "C" {
-    #[doc = " Get the byte offset where the given pattern starts in the query's source.\n\n This can be useful when combining queries by concatenating their source\n code strings."]
-    pub fn ts_query_start_byte_for_pattern(self_: *const TSQuery, pattern_index: u32) -> u32;
-}
-unsafe extern "C" {
-    #[doc = " Get the byte offset where the given pattern ends in the query's source.\n\n This can be useful when combining queries by concatenating their source\n code strings."]
-    pub fn ts_query_end_byte_for_pattern(self_: *const TSQuery, pattern_index: u32) -> u32;
-}
-unsafe extern "C" {
-    #[doc = " Get all of the predicates for the given pattern in the query.\n\n The predicates are represented as a single array of steps. There are three\n types of steps in this array, which correspond to the three legal values for\n the `type` field:\n - `TSQueryPredicateStepTypeCapture` - Steps with this type represent names\n    of captures. Their `value_id` can be used with the\n   [`ts_query_capture_name_for_id`] function to obtain the name of the capture.\n - `TSQueryPredicateStepTypeString` - Steps with this type represent literal\n    strings. Their `value_id` can be used with the\n    [`ts_query_string_value_for_id`] function to obtain their string value.\n - `TSQueryPredicateStepTypeDone` - Steps with this type are *sentinels*\n    that represent the end of an individual predicate. If a pattern has two\n    predicates, then there will be two steps with this `type` in the array."]
-    pub fn ts_query_predicates_for_pattern(
-        self_: *const TSQuery,
-        pattern_index: u32,
-        step_count: *mut u32,
-    ) -> *const TSQueryPredicateStep;
-}
-unsafe extern "C" {
-    pub fn ts_query_is_pattern_rooted(self_: *const TSQuery, pattern_index: u32) -> bool;
-}
-unsafe extern "C" {
-    pub fn ts_query_is_pattern_non_local(self_: *const TSQuery, pattern_index: u32) -> bool;
-}
-unsafe extern "C" {
-    pub fn ts_query_is_pattern_guaranteed_at_step(self_: *const TSQuery, byte_offset: u32) -> bool;
-}
-unsafe extern "C" {
-    #[doc = " Get the name and length of one of the query's captures, or one of the\n query's string literals. Each capture and string is associated with a\n numeric id based on the order that it appeared in the query's source."]
-    pub fn ts_query_capture_name_for_id(
-        self_: *const TSQuery,
-        index: u32,
-        length: *mut u32,
-    ) -> *const ::core::ffi::c_char;
-}
-unsafe extern "C" {
-    #[doc = " Get the quantifier of the query's captures. Each capture is associated\n with a numeric id based on the order that it appeared in the query's source."]
-    pub fn ts_query_capture_quantifier_for_id(
-        self_: *const TSQuery,
-        pattern_index: u32,
-        capture_index: u32,
-    ) -> TSQuantifier;
-}
-unsafe extern "C" {
-    pub fn ts_query_string_value_for_id(
-        self_: *const TSQuery,
-        index: u32,
-        length: *mut u32,
-    ) -> *const ::core::ffi::c_char;
-}
-unsafe extern "C" {
-    #[doc = " Disable a certain capture within a query.\n\n This prevents the capture from being returned in matches, and also avoids\n any resource usage associated with recording the capture. Currently, there\n is no way to undo this."]
-    pub fn ts_query_disable_capture(
-        self_: *mut TSQuery,
-        name: *const ::core::ffi::c_char,
-        length: u32,
-    );
-}
-unsafe extern "C" {
-    #[doc = " Disable a certain pattern within a query.\n\n This prevents the pattern from matching and removes most of the overhead\n associated with the pattern. Currently, there is no way to undo this."]
-    pub fn ts_query_disable_pattern(self_: *mut TSQuery, pattern_index: u32);
-}
-unsafe extern "C" {
-    #[doc = " Create a new cursor for executing a given query.\n\n The cursor stores the state that is needed to iteratively search\n for matches. To use the query cursor, first call [`ts_query_cursor_exec`]\n to start running a given query on a given syntax node. Then, there are\n two options for consuming the results of the query:\n 1. Repeatedly call [`ts_query_cursor_next_match`] to iterate over all of the\n    *matches* in the order that they were found. Each match contains the\n    index of the pattern that matched, and an array of captures. Because\n    multiple patterns can match the same set of nodes, one match may contain\n    captures that appear *before* some of the captures from a previous match.\n 2. Repeatedly call [`ts_query_cursor_next_capture`] to iterate over all of the\n    individual *captures* in the order that they appear. This is useful if\n    you don't care about which pattern matched, and just want a single ordered\n    sequence of captures.\n\n If you don't care about consuming all of the results, you can stop calling\n [`ts_query_cursor_next_match`] or [`ts_query_cursor_next_capture`] at any point.\n  You can then start executing another query on another node by calling\n  [`ts_query_cursor_exec`] again."]
-    pub fn ts_query_cursor_new() -> *mut TSQueryCursor;
-}
-unsafe extern "C" {
-    #[doc = " Delete a query cursor, freeing all of the memory that it used."]
-    pub fn ts_query_cursor_delete(self_: *mut TSQueryCursor);
-}
-unsafe extern "C" {
-    #[doc = " Start running a given query on a given node."]
-    pub fn ts_query_cursor_exec(self_: *mut TSQueryCursor, query: *const TSQuery, node: TSNode);
-}
-unsafe extern "C" {
-    #[doc = " Start running a given query on a given node, with some options."]
-    pub fn ts_query_cursor_exec_with_options(
-        self_: *mut TSQueryCursor,
-        query: *const TSQuery,
-        node: TSNode,
-        query_options: *const TSQueryCursorOptions,
-    );
-}
-unsafe extern "C" {
-    #[doc = " Manage the maximum number of in-progress matches allowed by this query\n cursor.\n\n Query cursors have an optional maximum capacity for storing lists of\n in-progress captures. If this capacity is exceeded, then the\n earliest-starting match will silently be dropped to make room for further\n matches. This maximum capacity is optional — by default, query cursors allow\n any number of pending matches, dynamically allocating new space for them as\n needed as the query is executed."]
-    pub fn ts_query_cursor_did_exceed_match_limit(self_: *const TSQueryCursor) -> bool;
-}
-unsafe extern "C" {
-    pub fn ts_query_cursor_match_limit(self_: *const TSQueryCursor) -> u32;
-}
-unsafe extern "C" {
-    pub fn ts_query_cursor_set_match_limit(self_: *mut TSQueryCursor, limit: u32);
-}
-unsafe extern "C" {
-    #[doc = " Set the range of bytes in which the query will be executed.\n\n The query cursor will return matches that intersect with the given byte range.\n This means that a match may be returned even if some of its captures fall\n outside the specified range, as long as at least part of the match\n overlaps with the range.\n\n For example, if a query pattern matches a node that spans a larger area\n than the specified range, but part of that node intersects with the range,\n the entire match will be returned.\n\n NOTE: An `end_byte` of zero is interpreted as `UINT32_MAX`, making the range\n unbounded.\n\n This will return `false` if the start byte is greater than the end byte, otherwise\n it will return `true`."]
-    pub fn ts_query_cursor_set_byte_range(
-        self_: *mut TSQueryCursor,
-        start_byte: u32,
-        end_byte: u32,
-    ) -> bool;
-}
-unsafe extern "C" {
-    #[doc = " Set the range of (row, column) positions in which the query will be executed.\n\n The query cursor will return matches that intersect with the given point range.\n This means that a match may be returned even if some of its captures fall\n outside the specified range, as long as at least part of the match\n overlaps with the range.\n\n For example, if a query pattern matches a node that spans a larger area\n than the specified range, but part of that node intersects with the range,\n the entire match will be returned.\n\n NOTE: An `end_point` of `(0, 0)` is interpreted as `POINT_MAX`, making the\n range unbounded.\n\n This will return `false` if the start point is greater than the end point, otherwise\n it will return `true`."]
-    pub fn ts_query_cursor_set_point_range(
-        self_: *mut TSQueryCursor,
-        start_point: TSPoint,
-        end_point: TSPoint,
-    ) -> bool;
-}
-unsafe extern "C" {
-    #[doc = " Set the byte range within which all matches must be fully contained.\n\n Set the range of bytes in which matches will be searched for. In contrast to\n `ts_query_cursor_set_byte_range`, this will restrict the query cursor to only return\n matches where _all_ nodes are _fully_ contained within the given range. Both functions\n can be used together, e.g. to search for any matches that intersect line 5000, as\n long as they are fully contained within lines 4500-5500\n\n NOTE: An `end_byte` of zero is interpreted as `UINT32_MAX`, making the range\n unbounded."]
-    pub fn ts_query_cursor_set_containing_byte_range(
-        self_: *mut TSQueryCursor,
-        start_byte: u32,
-        end_byte: u32,
-    ) -> bool;
-}
-unsafe extern "C" {
-    #[doc = " Set the point range within which all matches must be fully contained.\n\n Set the range of bytes in which matches will be searched for. In contrast to\n `ts_query_cursor_set_point_range`, this will restrict the query cursor to only return\n matches where _all_ nodes are _fully_ contained within the given range. Both functions\n can be used together, e.g. to search for any matches that intersect line 5000, as\n long as they are fully contained within lines 4500-5500\n\n NOTE: An `end_point` of `(0, 0)` is interpreted as `POINT_MAX`, making the\n range unbounded."]
-    pub fn ts_query_cursor_set_containing_point_range(
-        self_: *mut TSQueryCursor,
-        start_point: TSPoint,
-        end_point: TSPoint,
-    ) -> bool;
-}
-unsafe extern "C" {
-    #[doc = " Advance to the next match of the currently running query.\n\n If there is a match, write it to `*match` and return `true`.\n Otherwise, return `false`."]
-    pub fn ts_query_cursor_next_match(self_: *mut TSQueryCursor, match_: *mut TSQueryMatch)
-    -> bool;
-}
-unsafe extern "C" {
-    pub fn ts_query_cursor_remove_match(self_: *mut TSQueryCursor, match_id: u32);
-}
-unsafe extern "C" {
-    #[doc = " Advance to the next capture of the currently running query.\n\n If there is a capture, write its match to `*match` and its index within\n the match's capture list to `*capture_index`. Otherwise, return `false`."]
-    pub fn ts_query_cursor_next_capture(
-        self_: *mut TSQueryCursor,
-        match_: *mut TSQueryMatch,
-        capture_index: *mut u32,
-    ) -> bool;
-}
-unsafe extern "C" {
-    #[doc = " Set the maximum start depth for a query cursor.\n\n This prevents cursors from exploring children nodes at a certain depth.\n Note if a pattern includes many children, then they will still be checked.\n\n The zero max start depth value can be used as a special behavior and\n it helps to destructure a subtree by staying on a node and using captures\n for interested parts. Note that the zero max start depth only limits a search\n depth for a pattern's root node but other nodes that are parts of the pattern\n may be searched at any depth as defined by the pattern structure.\n\n Set to `UINT32_MAX` to remove the maximum start depth."]
-    pub fn ts_query_cursor_set_max_start_depth(self_: *mut TSQueryCursor, max_start_depth: u32);
-}
-unsafe extern "C" {
     #[doc = " Get another reference to the given language."]
     pub fn ts_language_copy(self_: *const TSLanguage) -> *const TSLanguage;
 }
@@ -887,66 +610,6 @@ unsafe extern "C" {
     pub fn ts_lookahead_iterator_current_symbol_name(
         self_: *const TSLookaheadIterator,
     ) -> *const ::core::ffi::c_char;
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct wasm_engine_t {
-    _unused: [u8; 0],
-}
-pub type TSWasmEngine = wasm_engine_t;
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct TSWasmStore {
-    _unused: [u8; 0],
-}
-pub const TSWasmErrorKindNone: TSWasmErrorKind = 0;
-pub const TSWasmErrorKindParse: TSWasmErrorKind = 1;
-pub const TSWasmErrorKindCompile: TSWasmErrorKind = 2;
-pub const TSWasmErrorKindInstantiate: TSWasmErrorKind = 3;
-pub const TSWasmErrorKindAllocate: TSWasmErrorKind = 4;
-pub type TSWasmErrorKind = ::core::ffi::c_uint;
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct TSWasmError {
-    pub kind: TSWasmErrorKind,
-    pub message: *mut ::core::ffi::c_char,
-}
-unsafe extern "C" {
-    #[doc = " Create a Wasm store."]
-    pub fn ts_wasm_store_new(
-        engine: *mut TSWasmEngine,
-        error: *mut TSWasmError,
-    ) -> *mut TSWasmStore;
-}
-unsafe extern "C" {
-    #[doc = " Free the memory associated with the given Wasm store."]
-    pub fn ts_wasm_store_delete(arg1: *mut TSWasmStore);
-}
-unsafe extern "C" {
-    #[doc = " Create a language from a buffer of Wasm. The resulting language behaves\n like any other Tree-sitter language, except that in order to use it with\n a parser, that parser must have a Wasm store. Note that the language\n can be used with any Wasm store, it doesn't need to be the same store that\n was used to originally load it."]
-    pub fn ts_wasm_store_load_language(
-        arg1: *mut TSWasmStore,
-        name: *const ::core::ffi::c_char,
-        wasm: *const ::core::ffi::c_char,
-        wasm_len: u32,
-        error: *mut TSWasmError,
-    ) -> *const TSLanguage;
-}
-unsafe extern "C" {
-    #[doc = " Get the number of languages instantiated in the given Wasm store."]
-    pub fn ts_wasm_store_language_count(arg1: *const TSWasmStore) -> usize;
-}
-unsafe extern "C" {
-    #[doc = " Check if the language came from a Wasm module. If so, then in order to use\n this language with a Parser, that parser must have a Wasm store assigned."]
-    pub fn ts_language_is_wasm(arg1: *const TSLanguage) -> bool;
-}
-unsafe extern "C" {
-    #[doc = " Assign the given Wasm store to the parser. A parser must have a Wasm store\n in order to use Wasm languages."]
-    pub fn ts_parser_set_wasm_store(arg1: *mut TSParser, arg2: *mut TSWasmStore);
-}
-unsafe extern "C" {
-    #[doc = " Remove the parser's current Wasm store and return it. This returns NULL if\n the parser doesn't have a Wasm store."]
-    pub fn ts_parser_take_wasm_store(arg1: *mut TSParser) -> *mut TSWasmStore;
 }
 unsafe extern "C" {
     #[doc = " Set the allocation functions used by the library.\n\n By default, Tree-sitter uses the standard libc allocation functions,\n but aborts the process when an allocation fails. This function lets\n you supply alternative allocation functions at runtime.\n\n If you pass `NULL` for any parameter, Tree-sitter will switch back to\n its default implementation of that function.\n\n If you call this function after the library has already been used, then\n you must ensure that either:\n  1. All the existing objects have been freed.\n  2. The new allocator shares its state with the old one, so it is capable\n     of freeing memory that was allocated by the old allocator."]

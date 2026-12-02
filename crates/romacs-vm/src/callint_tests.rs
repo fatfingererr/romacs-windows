@@ -14,7 +14,7 @@ fn show(vm: &mut Vm, src: &str) -> String {
 
 fn table_entries(vm: &Vm) -> usize {
     let Some(&slot) = vm.names.get(crate::prim::INTERACTIVE_TABLE) else { return 0 };
-    let table = vm.slots[slot].value;
+    let table = vm.var(slot);
     if table == Value::UNBOUND {
         return 0;
     }

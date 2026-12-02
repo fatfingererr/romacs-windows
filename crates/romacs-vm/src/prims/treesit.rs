@@ -3,7 +3,8 @@
 //! (`treesit-parser-root-node', `treesit-parser-changed-regions') and what
 //! reaches them; a parse's notifiers, `#pred?' and function predicates
 //! cross the traced T2 boundary. The Lisp half (lisp/vm/treesit.el) is
-//! installed the first time a primitive needs it.
+//! installed with the VM's prelude, or else the first time a primitive
+//! needs it.
 use super::*;
 use crate::prim::leaf::treesit::Next as TsNext;
 
@@ -44,7 +45,8 @@ fn after(saved: &[Value]) -> Then {
 
 /// treesit_ensure_parsed for PARSER, then AFTER with ARGS.
 fn forced(cx: &mut Leaf<'_>, parser: Value, kind: i64, args: &[Value]) -> Next {
-    let ranges = cx.ts_reparse(parser)?;
+    // A parse stops consistently: nothing is written before it ends.
+    let ranges = cx.quittable(|cx| cx.ts_reparse(parser))?;
     let mut saved = vec![parser, ranges.unwrap_or(Value::NIL), Value::integer(kind).unwrap()];
     saved.extend_from_slice(args);
     if ranges.is_some() && cx.ts_parser(parser)?.notifiers != Value::NIL {

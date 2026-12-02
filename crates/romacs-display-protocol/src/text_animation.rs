@@ -11,7 +11,7 @@ use crate::types::{Color, FaceId};
 /// One animation over window WINDOW's text: its ROWS by COLS cells,
 /// whose first row is the window's visual row TOP (negative when scrolled
 /// above it), starting at column 0.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TextAnimation {
     /// The window, as its glyphs name it.
     pub window: u64,
@@ -36,7 +36,7 @@ pub struct TextAnimation {
 }
 
 /// What draws the cells.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum TextAnimationKind {
     /// The Romacs mark and wordmark (romacs-logo) in cells CELL_ASPECT as
     /// wide as high, a sweep of light crossing them.  A new EPOCH starts
@@ -62,7 +62,7 @@ pub enum TextAnimationKind {
 /// The colours the logo takes from the theme: the mark's light (the
 /// `romacs-landing-mark' face's foreground) and the wordmark's (the
 /// `romacs-landing-word' face's).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LogoColours {
     pub mark: [u8; 3],
     pub word: [u8; 3],
@@ -119,6 +119,7 @@ impl TextAnimation {
     /// The cells after MOVED seconds of motion, each a character and its
     /// colour (none for an empty cell).
     pub fn cells(&self, moved: f64) -> Vec<romacs_logo::Cell> {
+        let rgb = |[r, g, b]: [u8; 3]| (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b);
         match self.kind {
             TextAnimationKind::Logo { cell_aspect, .. } => {
                 let view = romacs_logo::View {
@@ -133,7 +134,6 @@ impl TextAnimation {
                 }
             }
             TextAnimationKind::Working { work, beats, colour, bead, .. } => {
-                let rgb = |[r, g, b]: [u8; 3]| (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b);
                 romacs_logo::working::thread(self.cols as usize, work, beats, rgb(colour), rgb(bead), moved)
             }
         }
@@ -272,43 +272,48 @@ fn text_slot(glyph: &FrameGlyph, animation: &TextAnimation) -> Option<DisplaySlo
     }
 }
 
-/// ANIMATION's window's first text row and column in FRAME, where its
-/// block is placed from.
-/// ANIMATION as FRAME shows it: a working thread only on its own row,
-/// a glyph row within the laid row the host placed it on
-/// (`TextAnimation::placed`'s RISE: a taller glyph on its line moves its
-/// text down within that row), whose cells must all hold braille,
-/// the thread's still frame, so it never paints over text not its own;
-/// none while motion is off, the evaluator's still frame showing alone.
-/// Any other kind as it is.
+/// ANIMATION as FRAME shows it: a working thread only where
+/// its own cells are, from a glyph row within the laid row the host
+/// placed it on (`TextAnimation::placed`'s RISE: a taller glyph on its
+/// line moves its text down within that row) whose cells, and those of
+/// the block's rows below it, all hold its still frame's kind of
+/// character (braille), so it never paints
+/// over text not its own (a line-number gutter, a wrapped line); none
+/// while motion is off, the evaluator's still frame showing alone.  Any
+/// other kind as it is.
 pub fn located(frame: &FrameGlyphBuffer, animation: &TextAnimation) -> Option<TextAnimation> {
-    if !matches!(animation.kind, TextAnimationKind::Working { .. }) {
+    if let TextAnimationKind::Logo { .. } = animation.kind {
         return Some(animation.clone());
     }
     if animation.still {
         return None;
     }
     let (first_row, first_col) = origin(frame, animation)?;
-    let text = |glyph: &FrameGlyph| match glyph {
-        FrameGlyph::Char { slot_id, char, y, row_role: GlyphRowRole::Text, .. }
-            if slot_id.window_id.get() as u64 == animation.window => Some((*slot_id, *char, *y)),
-        _ => None,
-    };
     let (top, height) = animation.rise?;
-    // The glyph rows within that laid row; the thread's is the one whose
-    // cells are all braille.
-    let mut rows: Vec<u32> = frame.glyphs.iter().filter_map(text)
-        .filter(|&(_, _, y)| y > top - 0.5 && y < top + height.max(1.0)).map(|(slot, ..)| slot.row).collect();
+    let ours = |c: char| ('\u{2800}'..='\u{28ff}').contains(&c);
+    // The glyph rows within that laid row, and the cells of its kind of
+    // character, by row and column from the window's first.
+    let mut rows: Vec<u32> = vec![];
+    let mut owned = std::collections::HashSet::new();
+    for glyph in &frame.glyphs {
+        if let FrameGlyph::Char { slot_id, char, y, row_role: GlyphRowRole::Text, composed: None, .. } = glyph
+            && slot_id.window_id.get() as u64 == animation.window
+        {
+            if *y > top - 0.5 && *y < top + height.max(1.0) { rows.push(slot_id.row); }
+            if ours(*char) { owned.insert((slot_id.row, u32::from(slot_id.col - first_col))); }
+        }
+    }
     rows.sort_unstable();
     rows.dedup();
-    let braille = |row: u32, col: u32| frame.glyphs.iter().filter_map(text).any(|(slot, char, _)| {
-        slot.row == row && u32::from(slot.col - first_col) == col && ('\u{2800}'..='\u{28ff}').contains(&char)
-    });
-    let row = rows.into_iter().find(|&row| (0..animation.cols).all(|col| braille(row, col)))?;
+    let row = rows.into_iter().find(|&row| {
+        (0..animation.rows).all(|r| (0..animation.cols).all(|col| owned.contains(&(row + r, col))))
+    })?;
     let top = i32::try_from(i64::from(row) - i64::from(first_row)).ok()?;
     Some(TextAnimation { top, ..animation.clone() })
 }
 
+/// ANIMATION's window's first text row and column in FRAME, where its
+/// block is placed from.
 fn origin(frame: &FrameGlyphBuffer, animation: &TextAnimation) -> Option<(u32, u16)> {
     frame.glyphs.iter().filter_map(|glyph| text_slot(glyph, animation)).fold(None, |origin: Option<(u32, u16)>, slot| {
         Some(origin.map_or((slot.row, slot.col), |(r, c)| (r.min(slot.row), c.min(slot.col))))

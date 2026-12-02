@@ -1,6 +1,6 @@
 //! romacs-term over GNU's Lisp (`--loadup'): the keys a terminal routes
 //! through the command loop, with GNU's minibuffer, keymaps and commands.
-use romacs_vm_gui::{command, startup};
+use romacs_vm_gui::startup;
 use romacs_vm::{CommandEvent, TerminalHost, TerminalSnapshot, Vm};
 use std::{cell::RefCell, rc::Rc};
 #[path = "support/home.rs"]
@@ -39,7 +39,7 @@ fn chars(text: &str) -> Vec<CommandEvent> { text.chars().map(|c| CommandEvent::C
 /// Type KEYS through the command loop, COMMANDS commands of them.
 fn type_keys(vm: &mut Vm, keys: Vec<CommandEvent>, commands: usize) -> Vec<Option<String>> {
     vm.set_host_input(Some(Box::new(Keyboard(keys.into()))));
-    let out = (0..commands).map(|_| command::run(vm).unwrap().signal.map(|s| format!("{} {}", s.condition, s.data))).collect();
+    let out = (0..commands).map(|_| vm.host_command().unwrap().signal.map(|s| format!("{} {}", s.condition, s.data))).collect();
     vm.set_host_input(None);
     out
 }
@@ -101,8 +101,7 @@ fn a_terminal_over_gnu_lisp_routes_keys_and_keeps_the_minibuffer_s() {
         assert_eq!(std::mem::take(&mut state.borrow_mut().sent), bytes, "AND_THROUGH_THE_COMMAND_LOOP");
         // An exception keeps a key with Emacs by either spelling: "TAB" the
         // Tab key and Ctrl+i, "C-<m>" Ctrl+m alone.
-        vm.eval_source("(let ((romacs-term-keymap-exceptions (append '(\"TAB\" \"C-<m>\") romacs-term-keymap-exceptions))
-                          (romacs-term-shell-exceptions nil))
+        vm.eval_source("(let ((romacs-term-keymap-exceptions (append '(\"TAB\" \"C-<m>\") romacs-term-keymap-exceptions)))
                       (romacs-term-update-keymaps))").unwrap();
         for (event, sent) in [("tab", false), ("C-i", false), ("C-m", false), ("return", true)] {
             assert_eq!(vm.terminal_passthrough_key(&CommandEvent::Named(event.into())).unwrap(), sent, "EXCEPTION_BY_EITHER_SPELLING {event}");

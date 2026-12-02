@@ -68,6 +68,12 @@ class Verdict(unittest.TestCase):
         self.assertNotIn('disturbed', row(10**7, 4 * 10**7))
         self.assertIn('no instruction counter', s.verdict(probe, {'instructions': None, 'disturbed': 0}, {'instructions': 10**7})['reason'])
 
+    def test_a_size_counts_the_median_of_its_heap_offsets(self):
+        runs = [{'instructions': 30}, {'instructions': 10}, {'instructions': 20}]
+        self.assertEqual(s.median_run(runs), {'instructions': 20})
+        self.assertEqual(s.median_run([{'instructions': 5}, {'instructions': None}]), {'instructions': None})
+        self.assertEqual(len(s.HEAP_OFFSETS) % 2, 1)
+
     def test_overall_needs_rows(self):
         self.assertEqual(s.overall([]), 'FAIL')
 

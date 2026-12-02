@@ -101,7 +101,7 @@ impl Leaf<'_> {
         let byte = self.line_boundary_byte(n, end)?;
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         if let data::Object::Buffer(b) = &self.vm.objects[index] {
-            let (point, buffer) = (b.point, self.vm.slots[self.vm.buffer_slot].value);
+            let (point, buffer) = (b.point, self.vm.buffer_cell());
             // A read that signals takes the general path, which first
             // checks what would make it unnecessary.
             if let Ok(false) = self.field_near_bytes(buffer, ByteOffset(byte), point) {
@@ -146,7 +146,7 @@ impl Leaf<'_> {
         let accessible = (begv..=zv).contains(&new) && (begv..=zv).contains(&old);
         if let (true, data::Object::Buffer(b)) = (accessible, &self.vm.objects[index]) {
             let byte = |n: i64| b.byte_of_char(CharOffset((n - 1) as usize)).map_err(Fault::Error);
-            let (new, old, buffer) = (byte(new)?, byte(old)?, self.vm.slots[self.vm.buffer_slot].value);
+            let (new, old, buffer) = (byte(new)?, byte(old)?, self.vm.buffer_cell());
             return self.field_near_bytes(buffer, new, old);
         }
         let key = self.intern("field");
@@ -189,14 +189,15 @@ impl Leaf<'_> {
                 && self.char_property_here(old - 1, capture)? != Value::NIL))
     }
 
-    /// Whether a newline lies between character positions A and B.
+    /// Whether a newline lies between character positions A and B, read
+    /// where that text lies.
     fn newline_between(&mut self, a: i64, b: i64) -> std::result::Result<bool, Fault> {
         let (low, high) = (a.min(b) as usize - 1, a.max(b) as usize - 1);
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         Ok(match &self.vm.objects[index] {
             data::Object::Buffer(b) => {
                 let byte = |n: usize| b.byte_of_char(crate::coordinates::CharOffset(n)).map_err(Fault::Error);
-                b.as_str().as_bytes()[byte(low)?.0..byte(high)?.0].contains(&b'\n')
+                b.newline_after(byte(low)?.0, byte(high)?.0).is_some()
             }
             data::Object::ByteBuffer(b) => b.bytes[low..high].contains(&b'\n'),
             _ => return Err(Fault::Error("buffer required".into())),

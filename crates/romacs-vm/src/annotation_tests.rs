@@ -6,20 +6,20 @@ fn keymap_query_preserves_the_threaded_register_allocation() {
     let buffer = vm.allocate_object(Object::Buffer(Box::new(
         text::Text::new(b"").unwrap().into(),
     )));
-    vm.slots[vm.buffer_slot].value = buffer;
+    vm.set_buffer_cell(buffer);
     let tag = Value::reference(vm.slot("keymap") + 1, 7);
     let map = vm.list_value(&[tag]);
     vm.annotated_mut(buffer).unwrap().local_keymap = map;
     let property = Value::reference(vm.slot("local-map") + 1, 7);
-    vm.stack.test_vec().clear();
-    vm.stack.test_vec().shrink_to_fit();
-    let registers = vm.stack.as_ptr();
-    let capacity = vm.stack.test_vec().capacity();
+    vm.mutator.stack.test_vec().clear();
+    vm.mutator.stack.test_vec().shrink_to_fit();
+    let registers = vm.mutator.stack.as_ptr();
+    let capacity = vm.mutator.stack.test_vec().capacity();
     assert!(vm.keymap_at_point(property).is_ok_and(|found| found == map));
     // A native leaf call cannot invalidate the interpreter's cached registers.
-    assert_eq!(vm.stack.as_ptr(), registers);
-    assert_eq!(vm.stack.test_vec().capacity(), capacity);
-    assert!(vm.stack.is_empty());
+    assert_eq!(vm.mutator.stack.as_ptr(), registers);
+    assert_eq!(vm.mutator.stack.test_vec().capacity(), capacity);
+    assert!(vm.mutator.stack.is_empty());
 }
 
 #[test]
@@ -186,7 +186,7 @@ fn notmuch_buffer_queries_use_the_interval_index() {
     let buffer = vm.allocate_object(Object::Buffer(Box::new(
         text::Text::new(&vec![b'x'; 886 * 1024]).unwrap().into(),
     )));
-    vm.slots[vm.buffer_slot].value = buffer;
+    vm.set_buffer_cell(buffer);
     let mut overlays = vec![Value::NIL; 6673];
     for j in 0..6673 {
         let i = (j * 197) % 6673;
@@ -211,24 +211,24 @@ fn notmuch_buffer_queries_use_the_interval_index() {
     assert_eq!(vm.annotated(buffer).unwrap().intervals.len(), 6673);
     for i in [0, 1, 3336, 6672] {
         let at = Value::integer(i as i64 * 100 + 26).unwrap();
-        vm.stack.test_vec().push(at);
+        vm.mutator.stack.test_vec().push(at);
         let result = vm
             .annotation_primitive(Primitive::OverlaysAt, 0, 1)
             .unwrap();
-        vm.stack.test_vec().clear();
+        vm.mutator.stack.test_vec().clear();
         assert_eq!(vm.list_values(result).unwrap(), [overlays[i]]);
-        vm.stack.test_vec()
+        vm.mutator.stack.test_vec()
             .extend([at, Value::integer(i as i64 * 100 + 30).unwrap()]);
         let result = vm
             .annotation_primitive(Primitive::OverlaysIn, 0, 2)
             .unwrap();
-        vm.stack.test_vec().clear();
+        vm.mutator.stack.test_vec().clear();
         assert_eq!(vm.list_values(result).unwrap(), [overlays[i]]);
-        vm.stack.test_vec().push(at);
+        vm.mutator.stack.test_vec().push(at);
         let next = vm
             .annotation_primitive(Primitive::NextOverlayChange, 0, 1)
             .unwrap();
-        vm.stack.test_vec().clear();
+        vm.mutator.stack.test_vec().clear();
         assert_eq!(next.as_integer().unwrap(), i as i64 * 100 + 51);
     }
     let b = vm.annotated_mut(buffer).unwrap();
@@ -266,6 +266,63 @@ fn notmuch_buffer_queries_use_the_interval_index() {
     );
     assert_eq!(called, 0);
 }
+#[test]
+fn same_range_overlay_move_validates_and_checks_effective_evaporation() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    for source in [
+        r#"(with-temp-buffer
+               (insert "abc")
+               (let ((foreign (point-marker)))
+                 (with-temp-buffer
+                   (insert "abc")
+                   (let ((o (make-overlay 1 4)))
+                     (and (condition-case nil
+                              (progn (move-overlay o foreign 4) nil)
+                            (error t))
+                          (eq o (move-overlay o 100 0))
+                          (eq o (move-overlay o (* 2 most-positive-fixnum)
+                                                (* 2 most-negative-fixnum)))
+                          (= (overlay-start o) 1)
+                          (= (overlay-end o) 4))))))"#,
+        r#"(with-temp-buffer
+               (insert "abc")
+               (let ((o (make-overlay 2 2))
+                     (category (make-symbol "ephemeral")))
+                 (put category 'evaporate t)
+                 (overlay-put o 'category category)
+                 (and (eq (overlay-buffer o) (current-buffer))
+                      (eq o (move-overlay o 2 2))
+                      (not (overlay-buffer o)))))"#,
+    ] {
+        assert_eq!(vm.eval_source_raw(source).unwrap(), Value::TRUE, "{source}");
+    }
+}
+
+#[test]
+fn same_range_move_only_invalidates_decorated_overlays() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    let overlay = vm.eval_source_raw(
+        r#"(progn (set-buffer (get-buffer-create "overlay movement"))
+                  (insert "abc") (make-overlay 1 4))"#,
+    ).unwrap();
+    let buffer = vm.buffer_cell();
+    let bounds = [Value::integer(1).unwrap(), Value::integer(4).unwrap()];
+    let revision = vm.annotated(buffer).unwrap().overlay_revision;
+    let insertion = vm.overlay(overlay).unwrap().inserted;
+    vm.move_overlay_object(overlay, bounds[0], bounds[1], buffer).unwrap();
+    assert_eq!(vm.annotated(buffer).unwrap().overlay_revision, revision);
+
+    // A nil-valued property still makes the overlay plist nonempty.
+    let face = vm.intern("face");
+    let Object::Overlay(o) = vm.object_mut(overlay).unwrap() else { unreachable!() };
+    o.properties.push((face, Value::NIL));
+    vm.move_overlay_object(overlay, bounds[0], bounds[1], buffer).unwrap();
+    assert!(vm.annotated(buffer).unwrap().overlay_revision > revision);
+    assert_eq!(vm.overlay(overlay).unwrap().inserted, insertion);
+}
+
 #[test]
 fn three_overlays_moved_9276_times_reuse_their_slots() {
     let mut vm = Vm::new();
@@ -323,7 +380,7 @@ fn identical_overlay_property_ties_keep_the_newest_identity_after_compaction() {
     let buffer = vm.allocate_object(Object::Buffer(Box::new(
         text::Text::new(b"abc").unwrap().into(),
     )));
-    vm.slots[vm.buffer_slot].value = buffer;
+    vm.set_buffer_cell(buffer);
     let key = Value::reference(vm.slot("face") + 1, 7);
     for i in 1..=32 {
         vm.allocate_object(Object::String(Box::new(data::LispString::new(
@@ -338,7 +395,7 @@ fn identical_overlay_property_ties_keep_the_newest_identity_after_compaction() {
             properties: vec![(key, Value::integer(i).unwrap())],
             inserted: 0,
         })));
-        let buffer = vm.slots[vm.buffer_slot].value;
+        let buffer = vm.buffer_cell();
         vm.move_overlay_object(
             overlay,
             Value::integer(1).unwrap(),
@@ -346,18 +403,18 @@ fn identical_overlay_property_ties_keep_the_newest_identity_after_compaction() {
             buffer,
         )
         .unwrap();
-        vm.stack.test_vec().extend([Value::integer(2).unwrap(), key]);
+        vm.mutator.stack.test_vec().extend([Value::integer(2).unwrap(), key]);
         let winner = vm
             .annotation_primitive(Primitive::GetCharProperty, 0, 2)
             .unwrap();
-        vm.stack.test_vec().clear();
+        vm.mutator.stack.test_vec().clear();
         assert_eq!(
             winner.as_integer().unwrap(),
             i,
             "newest overlay must win at population {i}"
         );
         vm.collect(&mut []);
-        let b = vm.annotated(vm.slots[vm.buffer_slot].value).unwrap();
+        let b = vm.annotated(vm.buffer_cell()).unwrap();
         let newest = b
             .intervals
             .query(1, 1, true, &b.anchors)
@@ -366,14 +423,88 @@ fn identical_overlay_property_ties_keep_the_newest_identity_after_compaction() {
             .max_by_key(|v| v.index(0).unwrap())
             .unwrap();
         assert_ne!(newest, overlay);
-        vm.stack.test_vec().extend([Value::integer(2).unwrap(), key]);
+        vm.mutator.stack.test_vec().extend([Value::integer(2).unwrap(), key]);
         let winner = vm
             .annotation_primitive(Primitive::GetCharProperty, 0, 2)
             .unwrap();
-        vm.stack.test_vec().clear();
+        vm.mutator.stack.test_vec().clear();
         assert_eq!(winner.as_integer().unwrap(), i, "newest overlay after GC");
     }
 }
+#[test]
+fn whole_buffer_overlay_clear_discards_the_index_and_keeps_other_anchors() {
+    for clear in ["(delete-all-overlays)", "(remove-overlays)"] {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        vm.eval_source_raw(
+            r#"(progn (set-buffer (get-buffer-create "clear overlay base"))
+                      (insert "abcd")
+                      (setq keep-marker (copy-marker 3)
+                            keep-overlay (make-overlay 2 4)
+                            empty-overlay (make-overlay 5 5))
+                      (overlay-put keep-overlay 'face 'bold)
+                      (setq sibling (make-indirect-buffer (current-buffer) "clear overlay sibling"))
+                      (with-current-buffer sibling
+                        (setq sibling-overlay (make-overlay 1 4)
+                              sibling-empty (make-overlay 2 2 nil t nil))))"#,
+        ).unwrap();
+        let buffer = vm.buffer_cell();
+        vm.eval_source_raw(clear).unwrap();
+        assert_eq!(vm.annotated(buffer).unwrap().intervals.storage_bytes(true), 0);
+        assert_eq!(vm.eval_source_raw(
+            r#"(and (not (overlay-buffer keep-overlay))
+                     (not (overlay-buffer empty-overlay))
+                     (eq (overlay-get keep-overlay 'face) 'bold)
+                     (= (marker-position keep-marker) 3)
+                     (eq (overlay-buffer sibling-overlay) sibling)
+                     (= (overlay-start sibling-overlay) 1))"#,
+        ).unwrap(), Value::TRUE, "{clear}");
+        assert_eq!(vm.eval_source_raw(
+            r#"(progn (goto-char 2)
+                      (insert "x")
+                      (and (= (overlay-start sibling-empty) 2)
+                           (= (overlay-end sibling-empty) 2)
+                           (= (marker-position keep-marker) 4)))"#,
+        ).unwrap(), Value::TRUE, "{clear}");
+    }
+}
+
+#[test]
+fn full_span_remove_can_keep_an_overlay_with_a_nil_key() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    let result = vm.eval_source_raw(
+        r#"(with-temp-buffer
+               (insert "abcdef")
+               (let ((removed (make-overlay 1 7))
+                     (kept (make-overlay 3 4)))
+                 (overlay-put kept nil 'keep)
+                 (remove-overlays)
+                 (and (not (overlay-buffer removed))
+                      (eq (overlay-buffer kept) (current-buffer))
+                      (= (overlay-start kept) 3)
+                      (= (overlay-end kept) 4))))"#,
+    ).unwrap();
+    assert_eq!(result, Value::TRUE);
+}
+
+#[test]
+fn full_span_remove_checks_effective_overlay_properties() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    let result = vm.eval_source_raw(
+        r#"(with-temp-buffer
+               (insert "abc")
+               (let ((o (make-overlay 1 4))
+                     (category (make-symbol "keep")))
+                 (put category 'keep t)
+                 (overlay-put o 'category category)
+                 (remove-overlays nil nil 'keep nil)
+                 (eq (overlay-buffer o) (current-buffer))))"#,
+    ).unwrap();
+    assert_eq!(result, Value::TRUE);
+}
+
 #[test]
 fn bulk_overlay_removal_scaling_and_evaporation_roots() {
     for evaporating in [false, true] {
@@ -395,7 +526,7 @@ fn bulk_overlay_removal_scaling_and_evaporation_roots() {
                 let buffer = vm.allocate_object(Object::Buffer(Box::new(
                     text::Text::new(&vec![b'x'; population * 2]).unwrap().into(),
                 )));
-                vm.slots[vm.buffer_slot].value = buffer;
+                vm.set_buffer_cell(buffer);
                 for i in 0..population {
                     let overlay = vm.allocate_object(Object::Overlay(Box::new(Overlay {
                         buffer: Value::NIL,
@@ -422,7 +553,7 @@ fn bulk_overlay_removal_scaling_and_evaporation_roots() {
                     }
                 }
                 vm.collect(&mut []);
-                let buffer = vm.slots[vm.buffer_slot].value;
+                let buffer = vm.buffer_cell();
                 assert_eq!(vm.annotated(buffer).unwrap().intervals.len(), population);
                 for (&anchor, &overlay) in &vm.annotated(buffer).unwrap().evaporating {
                     assert_eq!(vm.overlay(overlay).unwrap().start, Some(anchor));

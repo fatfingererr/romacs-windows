@@ -39,6 +39,21 @@ fn successful_accesses_do_not_allocate_errors() {
         );
     }
 }
+#[test]
+fn hash_hits_do_not_allocate_per_call() {
+    let mut vm = Vm::new();
+    vm.set_collection_floor(usize::MAX / 4);
+    vm.eval_source("(defvar H (make-hash-table)) (puthash 1 2 H)")
+        .unwrap();
+    for body in ["(gethash 1 H)", "(puthash 1 i H)"] {
+        let source = format!(
+            "(let ((i 0) result) (while (< i 1000) (setq result {body}) (setq i (1+ i))) (if result i 0))"
+        );
+        let allocations = count(&mut vm, &source);
+        assert!(allocations <= 2, "{body}: {allocations} allocations for 1000 calls");
+    }
+}
+
 /// `string=' and `string-lessp' read their arguments in place: a string
 /// or a symbol's name is compared where it lies, never copied first.
 #[test]
@@ -181,4 +196,24 @@ fn searches_and_scans_allocate_nothing_per_call() {
         // The execution frame may be allocated once; a call allocates nothing.
         assert!(allocations <= 8, "{body}: {allocations} allocations for 1000 calls");
     }
+}
+
+/// The first character cannot be printed. A longer unread suffix must not
+/// allocate a larger decoded copy before the writer reports that error.
+#[test]
+fn printing_an_unrepresentable_character_does_not_copy_its_suffix() {
+    let mut vm = Vm::new();
+    vm.set_collection_floor(usize::MAX / 4);
+    let print = vm.compile_source("(prin1-to-string print-input)").unwrap();
+    let mut counts = Vec::new();
+    for size in [16, 1 << 20] {
+        vm.eval_source(&format!("(setq print-input (concat (string #x110000) (make-string {size} ?a)))")).unwrap();
+        for _ in 0..2 {
+            assert!(vm.execute(print).is_err());
+        }
+        let (error, allocations, _, _) = measure(|| vm.execute(print));
+        assert!(error.err().unwrap().contains("printer extended character"));
+        counts.push(allocations);
+    }
+    assert_eq!(counts[1], counts[0], "printing copied the unread suffix: {counts:?}");
 }

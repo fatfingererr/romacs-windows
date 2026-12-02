@@ -394,6 +394,280 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pointer_hit_below_truncated_line_measures_only_visible_text() {
+        let mut h = hosted();
+        let measured = Rc::new(std::cell::Cell::new(0));
+        h.vm.set_layout_host(Some(Box::new(Counting {
+            host: Host { engine: h.engine.clone() },
+            measured: measured.clone(),
+        })));
+        let mut differences = Vec::new();
+        for preceding_rows in [0, 3] {
+            let counts = [100_000, 10_000_000].map(|length| {
+                h.eval(&format!(r#"(progn (erase-buffer) (setq truncate-lines t)
+                  (dotimes (_ {preceding_rows}) (insert "before\n"))
+                  (insert (make-string {length} ?x) "\nafter\n")
+                  (goto-char 1) (set-window-start nil 1))"#));
+                measured.set(0);
+                let hit = h.eval(&format!(
+                    "(nth 1 (posn-at-x-y 2 (+ 2 (* {} (frame-char-height))) (selected-window)))",
+                    preceding_rows + 1
+                ));
+                let expected = (preceding_rows * 7 + length + 2).to_string();
+                assert_eq!(hit, expected, "GNU hits the first character after the truncated line");
+                measured.get()
+            });
+            if counts[0] != counts[1] {
+                differences.push(format!(
+                    "after {preceding_rows} rows: expected GNU tail-independent work, Romacs measured {counts:?}"
+                ));
+            }
+        }
+        assert!(differences.is_empty(), "{}", differences.join("\n"));
+    }
+
+    /// Asking about a position far below the window lays out the window
+    /// and the row its bottom cuts, not the text between.
+    #[test]
+    fn a_far_position_lays_out_the_window_only() {
+        for text in ["some ordinary prose text", "λ → ✻ prose — mixed"] {
+            let mut costs = vec![];
+            for lines in [300, 30_000] {
+                let mut h = hosted();
+                let measured = Rc::new(std::cell::Cell::new(0));
+                h.vm.set_layout_host(Some(Box::new(Counting { host: Host { engine: h.engine.clone() }, measured: measured.clone() })));
+                h.eval(&format!(r#"(progn (erase-buffer) (dotimes (i {lines}) (insert (format "line %06d of {text}\n" i)))
+                  (goto-char 1) (set-window-start nil 1))"#));
+                h.paint();
+                for form in ["(pos-visible-in-window-p (point-max))", "(pos-visible-in-window-p (point-max) nil t)",
+                             "(posn-at-point (point-max))", "(posn-at-point (/ (point-max) 2))", "(pos-visible-in-window-p t nil t)"] {
+                    measured.set(0);
+                    let answer = h.eval(form);
+                    if form.contains("point-max") { assert_eq!(answer, "nil", "{text}: {form}"); }
+                    costs.push((lines, form, measured.get()));
+                }
+            }
+            let (near, far) = costs.split_at(costs.len() / 2);
+            let over: Vec<_> = near.iter().zip(far).filter(|(n, f)| f.2 > 5_000 || f.2 > n.2 + 100).collect();
+            assert!(over.is_empty(), "{text}: elements measured grow with the buffer: {over:?}");
+        }
+    }
+
+    /// Keys from a queue, with no host events.
+    struct Keys(std::collections::VecDeque<i64>);
+    impl romacs_vm::HostInput for Keys {
+        fn input_pending(&mut self) -> bool { !self.0.is_empty() }
+        fn next_event(&mut self, _: Option<std::time::Duration>) -> Result<romacs_vm::HostEvent, String> {
+            Ok(self.0.pop_front().map_or(romacs_vm::HostEvent::Timeout, |c| romacs_vm::HostEvent::Key(romacs_vm::CommandEvent::Character(c))))
+        }
+        fn redisplay(&mut self, _: romacs_vm::HostFrame<'_>) -> Result<Vec<romacs_vm::WindowEnd>, String> { Ok(vec![]) }
+    }
+
+    fn count_layout(vm: &mut Vm, engine: Rc<RefCell<romacs_layout::LayoutEngine>>) -> Rc<std::cell::Cell<usize>> {
+        let measured = Rc::new(std::cell::Cell::new(0));
+        vm.set_layout_host(Some(Box::new(Counting { host: Host { engine }, measured: measured.clone() })));
+        measured
+    }
+
+    fn tail_cost(measured: &std::cell::Cell<usize>, work: impl FnOnce()) -> (usize, Option<u64>) {
+        measured.set(0);
+        let before = romacs_vm::host::instruction_count();
+        work();
+        let instructions = before.zip(romacs_vm::host::instruction_count()).map(|(a, b)| b - a);
+        (measured.get(), instructions)
+    }
+
+    fn check_tail_scaling(label: &str, small: (usize, Option<u64>), large: (usize, Option<u64>)) {
+        assert_eq!(small.0, large.0, "{label}: host measurements depend on tail length");
+        if let (Some(small), Some(large)) = (small.1, large.1) {
+            assert!(large <= small * 2, "{label}: retired instructions grew from {small} to {large}");
+        }
+    }
+
+    #[test]
+    fn truncated_tail_query_cost() {
+        let mut h = hosted();
+        let measured = count_layout(&mut h.vm, h.engine.clone());
+        let mut results = Vec::new();
+        for rows in [0, 8] {
+            for size in [100 << 10, 10 << 20] {
+                h.eval(&format!(r#"(progn (erase-buffer) (setq truncate-lines t romacs-display-check nil)
+                  (dotimes (_ {rows}) (insert "above\n"))
+                  (setq tail-start (point))
+                  (insert (make-string {size} ?x) "\n")
+                  (setq below (point)) (insert "below\nthird\n")
+                  (goto-char 1) (set-window-start nil 1))"#));
+                for form in ["(posn-at-point below)", "(pos-visible-in-window-p below nil t)",
+                             "(progn (goto-char tail-start) (vertical-motion 1) (= (point) below))"] {
+                    let cost = tail_cost(&measured, || assert_ne!(h.eval(form), "nil", "{form}"));
+                    eprintln!("{rows} preceding rows, {size} bytes, {form}: {cost:?} (host elements, instructions)");
+                    assert!(cost.0 > 0, "{form}: no hosted measurements");
+                    results.push((rows, form, cost));
+                }
+            }
+        }
+        for pair in results.chunks_exact(6) {
+            for ((rows, form, small), (_, _, large)) in pair[..3].iter().zip(&pair[3..]) {
+                check_tail_scaling(&format!("{rows} preceding rows, {form}"), *small, *large);
+                // Position lookup measures once for visibility and again
+                // for the coordinates. The other queries walk the tail once.
+                let walks = if form.starts_with("(posn-at-point") { 2 } else { 1 };
+                let budget = walks * (16_384 + 128);
+                assert!(large.0 <= budget, "{form}: {} elements exceed {walks} long-line batches", large.0);
+            }
+        }
+    }
+
+    fn tail_command_costs(sizes: &[usize]) -> Vec<(usize, Option<u64>)> {
+        let sizes = sizes.to_vec();
+        std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+            let mut vm = Vm::new();
+            vm.set_frame_geometry(960, 800, 20, 10).unwrap();
+            vm.set_display_host(Some(Box::new(crate::fonts::Display::new().unwrap())));
+            crate::test_home::private_home(&mut vm, "truncated-tail-command");
+            crate::startup::initialize_loadup(&mut vm, crate::startup::Launch::Loadup, None).unwrap();
+            let engine = Rc::new(RefCell::new(romacs_layout::LayoutEngine::new().unwrap()));
+            let measured = count_layout(&mut vm, engine);
+            let mut costs = Vec::new();
+            for size in sizes {
+                vm.eval_source(&format!(r#"(progn (switch-to-buffer (get-buffer-create "truncated-tail"))
+                  (buffer-disable-undo) (erase-buffer) (setq truncate-lines t line-move-visual t noninteractive nil)
+                  (insert (make-string {size} ?x) "\nshort\n")
+                  (goto-char 1) (set-window-start nil 1))"#)).unwrap();
+                vm.display_apply_layout(&[]).unwrap();
+                for (key, command, point) in [(14, "next-line", size + 2), (16, "previous-line", 1)] {
+                    if size != 160 && key == 16 { break; }
+                    vm.set_host_input(Some(Box::new(Keys([key].into()))));
+                    let cost = tail_cost(&measured, || {
+                        let step = vm.host_command().unwrap();
+                        assert!(step.signal.is_none(), "{step:?}");
+                    });
+                    assert_eq!(vm.eval_source("(list last-command (point))").unwrap().display().unwrap(),
+                               format!("({command} {point})"));
+                    eprintln!("{command}, {size} bytes: {cost:?} (host elements, instructions)");
+                    assert!(cost.0 > 0, "{command}: no hosted measurements");
+                    costs.push(cost);
+                    vm.set_host_input(None);
+                }
+            }
+            costs
+        }).unwrap().join().unwrap()
+    }
+
+    #[test]
+    fn truncated_tail_command_cost() {
+        let costs = tail_command_costs(&[100 << 10, 10 << 20]);
+        // A measurement's batch or a few (the command asks several times),
+        // and no more for a longer line.
+        assert!(costs[1].0 <= costs[0].0 && costs[0].0 < 6 * 16_400, "C-n: host measurements depend on tail length: {costs:?}");
+    }
+
+    #[test]
+    fn truncated_tail_short_commands() {
+        let costs = tail_command_costs(&[160]);
+        assert_eq!(costs.len(), 2);
+    }
+
+    /// C-x h M-w in the loaded-up session: M-w asks whether the mark, at
+    /// the buffer's end, shows (`indicate-copied-region'), and lays out
+    /// no more of a long buffer than of a short one.
+    #[test]
+    fn copying_the_whole_buffer_lays_out_the_window_only() {
+        std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
+            let mut costs = vec![];
+            for lines in [300, 30_000] {
+                let mut vm = Vm::new();
+                vm.set_frame_geometry(960, 800, 20, 10).unwrap();
+                vm.set_display_host(Some(Box::new(crate::fonts::Display::new().unwrap())));
+                crate::test_home::private_home(&mut vm, "copy-region");
+                crate::startup::initialize_loadup(&mut vm, crate::startup::Launch::Loadup, None).unwrap();
+                let engine = Rc::new(RefCell::new(romacs_layout::LayoutEngine::new().unwrap()));
+                let measured = Rc::new(std::cell::Cell::new(0));
+                vm.set_layout_host(Some(Box::new(Counting { host: Host { engine: engine.clone() }, measured: measured.clone() })));
+                vm.eval_source(&format!(r#"(progn (switch-to-buffer (get-buffer-create "copied")) (buffer-disable-undo)
+                  (dotimes (i {lines}) (insert (format "line %06d of some prose\n" i))) (goto-char 1) (set-window-start nil 1)
+                  (setq transient-mark-mode t))"#)).unwrap();
+                let snapshot = vm.frame_snapshot(960, 800).unwrap();
+                let (_, ends) = engine.borrow_mut().layout_frame(&snapshot, 1, None).unwrap();
+                vm.display_apply_layout(&ends).unwrap();
+                vm.set_host_input(Some(Box::new(Keys([24, 104, 134_217_847].into()))));
+                assert!(vm.host_command().unwrap().signal.is_none());
+                assert_eq!(vm.eval_source("(list (point) (= (mark t) (point-max)))").unwrap().display().unwrap(), "(1 t)");
+                measured.set(0);
+                let copied = vm.host_command().unwrap();
+                assert!(copied.signal.is_none(), "{copied:?}");
+                assert_eq!(vm.eval_source("(list last-command (= (length (current-kill 0)) (buffer-size)))").unwrap().display().unwrap(),
+                           "(kill-ring-save t)");
+                costs.push(measured.get());
+                vm.set_host_input(None);
+            }
+            assert!(costs[0] > 0, "M-w asked whether the mark shows: {costs:?}");
+            assert!(costs[1] < 5_000 && costs[1] <= costs[0] + 100, "elements measured by M-w grow with the buffer: {costs:?}");
+        }).unwrap().join().unwrap();
+    }
+
+    /// The row the window's bottom cuts answers as it does in a taller
+    /// window, and every later position not at all: a tall row, a wrapped
+    /// line, a run of invisible text and overlay strings there.
+    #[test]
+    fn a_row_the_bottom_cuts_answers_as_in_a_taller_window() {
+        let cases = [
+            ("wrapped", r#"(dotimes (i 12) (insert (format "line %d\n" i)) (insert (make-string 150 ?w) "\n"))"#),
+            ("truncated", r#"(progn (setq truncate-lines t) (dotimes (i 40) (insert (format "line %d " i) (make-string 80 ?t) "\n")))"#),
+            ("tall", r#"(dotimes (i 40) (insert (format "line %d " i) (if (= (% i 3) 1) (propertize "BIG" 'face 'hosted-big) "") (make-string 70 ?x) "\n"))"#),
+            ("invisible", r#"(progn (setq buffer-invisibility-spec '((hid . t)))
+               (dotimes (i 40) (insert (format "line %d " i) (propertize (make-string 90 ?h) 'invisible (if (= (% i 2) 0) 'hid 'shown)) "\nnext\n")))"#),
+            ("hidden-lines", r#"(progn (setq buffer-invisibility-spec '(hid))
+               (dotimes (i 12) (insert (format "line %d\n" i)))
+               (insert (propertize (let ((s "")) (dotimes (n 400) (setq s (concat s (format "%d\n" n)))) s) 'invisible 'hid))
+               (dotimes (i 30) (insert (format "after %d\n" i))))"#),
+            ("strings", r#"(dotimes (i 40) (insert (format "line %d text\n" i))
+               (let ((o (make-overlay (- (point) 5) (- (point) 3))))
+                 (overlay-put o (if (= (% i 2) 0) 'before-string 'after-string) "mark ")))"#),
+            ("image", r#"(dotimes (i 40) (insert (format "line %d " i)
+               (propertize "pic" 'display '(image :type svg :data "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='70'><rect width='40' height='70'/></svg>"))
+               (make-string 70 ?x) "\n"))"#),
+            ("replaced", r#"(dotimes (i 40) (insert (format "line %d " i) (propertize "gone" 'display (if (= (% i 3) 0) "a\nb" "shown")) "end\n"))"#),
+        ];
+        let mut wrong = vec![];
+        for (name, insert) in cases {
+            let mut answers: Vec<Vec<String>> = vec![];
+            let mut body = 0;
+            for extra in [0, 400] {
+                let (line, column) = { let h = hosted(); (h.height / 20, h.width / 60) };
+                let mut h = hosted_with(Some((column * 60, line * 13 + 9 + extra)));
+                if name == "image" {
+                    h.vm.set_display_host(Some(Box::new(crate::fonts::Display::new().unwrap())));
+                    assert!(h.vm.open_display());
+                }
+                h.eval(&format!("(progn (setq auto-hscroll-mode nil truncate-partial-width-windows nil truncate-lines nil buffer-invisibility-spec t) (mapc #'delete-overlay (overlays-in 1 (point-max))) (erase-buffer) {insert} (goto-char 1) (set-window-start nil 1))"));
+                h.paint();
+                if name == "image" { assert_eq!(h.eval("(cdr (image-size (get-text-property (1- (search-forward \"pic\")) 'display) t))"), "70"); h.eval("(goto-char 1)"); }
+                if extra == 0 { body = h.eval("(window-body-height nil t)").parse().unwrap(); }
+                answers.push((1..2600).map(|pos| h.eval(&format!("(and (<= {pos} (point-max)) (pos-visible-in-window-p {pos} nil t))"))).collect());
+            }
+            let place = |answer: &str| -> Option<(i64, i64)> {
+                let mut fields = answer.trim_matches(['(', ')']).split(' ').map(|n| n.parse::<i64>().ok());
+                Some((fields.next()??, fields.next()??))
+            };
+            let (tall, mut cut) = (&answers[1], 0);
+            for (pos, (short, tall)) in answers[0].iter().zip(tall).enumerate().map(|(i, p)| (i + 1, p)) {
+                match (place(short), place(tall)) {
+                    (Some(s), t) => {
+                        if Some(s) != t { wrong.push(format!("{name}: {pos}: {short}, taller {tall}")); }
+                        cut += usize::from(short.split(' ').count() > 2);
+                    }
+                    (None, Some((_, y))) if y < body => wrong.push(format!("{name}: {pos}: not shown at {y} of {body}: {tall}")),
+                    (None, Some(_)) => {}
+                    (None, None) => {}
+                }
+            }
+            if cut == 0 { wrong.push(format!("{name}: no position is in the cut row")); }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.iter().take(40).cloned().collect::<Vec<_>>().join("\n"));
+    }
+
     /// A line longer than a measurement's batch is measured in parts, but
     /// never cut inside a sequence the layout composes into one glyph: a
     /// flag across the cut measures as the one glyph it paints.

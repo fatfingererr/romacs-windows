@@ -58,15 +58,20 @@ fn allocation_takes_the_lowest_free_entry_then_the_end() {
     assert_eq!(t.alloc(0), 20, "then the end");
 }
 
-/// Past a long run in use the scan finds the hole, at any offset.
+/// Past a long run in use the search finds an open card's free entries,
+/// at any offset in the card, in order; then the end.
 #[test]
 fn a_free_entry_is_found_past_a_long_live_run() {
-    for hole in [1, 7, 8, 9, 63, 64, 65, 1000] {
-        let mut t = table(1100);
-        let live: Vec<usize> = (0..1100).filter(|&i| i != hole).collect();
-        assert_eq!(sweep(&mut t, &live), 1);
-        assert_eq!(t.alloc(5), hole);
-        assert_eq!(t.unused(), 0);
+    for card in [0, 1, 15] {
+        for offset in [0, 1, 7, 8, 9, 31, 32] {
+            let mut t = table(1100);
+            let holes = card * CARD + offset..card * CARD + offset + 32;
+            let live: Vec<usize> = (0..1100).filter(|i| !holes.contains(i)).collect();
+            assert_eq!(sweep(&mut t, &live), 32);
+            assert!(t.is_open(card), "half of card {card} free");
+            for hole in holes { assert_eq!(t.alloc(5), hole); }
+            assert_eq!((t.unused(), t.alloc(5)), (0, 1100), "then the end");
+        }
     }
 }
 
@@ -159,8 +164,8 @@ fn minor_sweep(t: &mut Table<Value>, live: &[usize]) -> RangeSwept {
     let runs = t.touched();
     let raw = raw_for(t, true);
     for &i in live { assert!(raw.claim(i), "{i} young and unclaimed"); }
-    let swept = runs.into_iter().fold(RangeSwept::default(), |all, run| all.and(sweep_in(&raw, run, false, |_, v| *v = Value::NIL)));
-    t.swept(swept, false);
+    let swept = runs.iter().fold(RangeSwept::default(), |all, run| all.and(sweep_in(&raw, run.clone(), false, |_, v| *v = Value::NIL)));
+    t.swept(swept, false, &runs);
     swept
 }
 
@@ -175,19 +180,19 @@ fn a_minor_meets_only_the_cards_changed_since_the_last_collection() {
     let raw = raw_of(&mut t);
     for i in 0..256 { if i != 130 { assert!(raw.claim(i)); } }
     let swept = tests::sweep_whole(&raw, false, |_, v| *v = Value::NIL);
-    t.swept(swept, false);
+    t.swept(swept, false, &t.whole());
     assert!(t.settled() && t.touched().is_empty(), "a full leaves no card set");
     t.set(70, Value::TRUE);
     let (young, end) = (t.alloc(Value::NIL), t.alloc(Value::NIL));
-    assert_eq!((young, end), (130, 256), "the hole first, then the end");
-    assert_eq!(t.touched(), [64..192, 256..257]);
-    assert_eq!(t.read_again(), [70], "the old entry stored into, and no other");
-    // The young at the end dies: the table ends at the old entry below
-    // it, in a card the sweep passed.
+    assert_eq!((young, end), (256, 257), "past the lone hole, in a card mostly in use: at the end");
+    assert_eq!(t.touched(), [64..128, 256..258]);
+    assert_eq!(t.read_again(&t.touched()), [70], "the old entry stored into, and no other");
+    // The young at the end dies, and stays the table's: the next young
+    // take it again. A full cuts it.
     assert_eq!(minor_sweep(&mut t, &[70, young]).freed, 1, "the young dead");
-    assert!(t.old(70) && t.old(young) && t.old(255) && t.settled());
-    assert_eq!(t.len(), 256, "cut down to the last entry in use");
+    assert!(t.old(70) && t.old(young) && t.old(255) && t.is_free(130) && t.is_free(end) && t.settled());
     assert!(t.touched().is_empty(), "a minor leaves no card set");
+    assert_eq!((t.len(), t.alloc(Value::NIL)), (258, end), "where the last young died");
 }
 
 #[test]
@@ -287,7 +292,9 @@ fn a_word_of_survivors_of_every_colour_is_swept_to_old() {
     for i in (0..48).filter(|i| ![3, 12, 20].contains(i)) { assert!(t.mark(i)); }
     assert_eq!(t.sweep(false, |_| panic!("nothing is dead")), 0);
     assert!(t.settled() && t.is_free(20) && dirty(&t).is_empty());
-    assert_eq!((t.unused(), t.alloc((Value::NIL, Value::NIL))), (3, 20));
+    // A free entry, and two quarantined, among 48 in use and 16 past the
+    // end: the card is mostly in use, and keeps its hole.
+    assert_eq!((t.unused(), t.alloc((Value::NIL, Value::NIL))), (3, 48));
 }
 
 /// One word holding every colour a sweep can meet with all in use
@@ -311,6 +318,121 @@ fn one_word_of_every_colour_sweeps_to_exactly_old() {
     assert_eq!(t.colors, [old, old, QUARANTINED, FREE, old, old, old, old]);
     assert_eq!((t.len(), t.unused(), t.live()), (8, 2, 6));
     assert_eq!(t.alloc((Value::NIL, Value::NIL)), 3, "the free entry, never the quarantined one");
+}
+
+/// What a sweep of COLORS must leave, one entry at a time, as the
+/// collector's contract states it: each in use that no mark reached (to a
+/// minor, `OLD` counts as reached) is destroyed and becomes DEAD, every
+/// other in use exactly old, the rest as they were. The colours after, the
+/// destroyed in order, and the books (`RangeSwept`).
+fn swept_one_at_a_time(colors: &[u8], minor: bool, dead: u8) -> (Vec<u8>, Vec<usize>, RangeSwept) {
+    let sticky = if minor { OLD } else { 0 };
+    let (mut after, mut destroyed, mut books) = (colors.to_vec(), Vec::new(), RangeSwept::default());
+    for (i, color) in after.iter_mut().enumerate() {
+        if *color & IN_USE != 0 && *color & (MARK | sticky) == 0 {
+            *color = dead;
+            destroyed.push(i);
+            books.freed += 1;
+        } else if *color & IN_USE != 0 {
+            *color = OLD | IN_USE;
+        }
+        if *color != FREE { books.last = i + 1; }
+    }
+    (after, destroyed, books)
+}
+
+/// The sweep, eight colours at a time, does what one at a time would, in
+/// a minor or a full, freeing or quarantining, on colours of every kind
+/// mixed at random: the colours, the dead destroyed in index order, and
+/// the books. The table's length is no multiple of eight, so its last
+/// word is swept one entry at a time.
+#[test]
+fn the_sweep_by_words_agrees_with_one_entry_at_a_time() {
+    const KINDS: [u8; 10] = [FREE, QUARANTINED, IN_USE, IN_USE | DIRTY, OLD | IN_USE, OLD | DIRTY | IN_USE,
+                             IN_USE | MARK, OLD | IN_USE | MARK, IN_USE | DIRTY | MARK, OLD | DIRTY | IN_USE | MARK];
+    let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+    for round in 0..64 {
+        let (minor, quarantine) = (round % 2 == 1, round % 4 >= 2);
+        let mut t = table(8 * 40 + 5);
+        for color in &mut *t.colors {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            // Runs of one kind as well as mixed words: a word all dead, all
+            // survivors or all free is the common case.
+            let kind = (seed >> 33) as usize % (KINDS.len() + 3);
+            *color = if kind < KINDS.len() { KINDS[kind] } else { *color };
+        }
+        let before = t.colors.to_vec();
+        let (colors, destroyed, books) = swept_one_at_a_time(&before, minor, if quarantine { QUARANTINED } else { FREE });
+        let raw = raw_for(&mut t, minor);
+        let mut met = Vec::new();
+        let swept = sweep_in(&raw, 0..raw.len(), quarantine, |i, entry| { met.push(i); *entry = u64::MAX; });
+        assert_eq!((&t.colors[..], &met, swept), (&colors[..], &destroyed, books), "round {round}: minor {minor}, quarantine {quarantine}");
+        assert!(met.iter().all(|&i| t[i] == u64::MAX), "each dead destroyed");
+    }
+}
+
+/// A minor reads again only the cards an entry was stored into in: a card
+/// whose entries were only handed out holds no dirty old entry, and is
+/// swept but not read. A store after a handout, or before, makes it read.
+#[test]
+fn a_minor_reads_again_only_the_cards_stored_into() {
+    let mut t: Table<Value> = Table::default();
+    t.extend((0..320).map(|_| Value::NIL));
+    let raw = raw_of(&mut t);
+    // Half of cards 0 and 2 free: both open.
+    for i in (0..320).filter(|i| !(0..32).contains(i) && !(160..192).contains(i)) { assert!(raw.claim(i)); }
+    let swept = tests::sweep_whole(&raw, false, |_, v| *v = Value::NIL);
+    t.swept(swept, false, &t.whole());
+    let young: Vec<usize> = (0..32).map(|_| t.alloc(Value::NIL)).collect();
+    assert_eq!(young, (0..32).collect::<Vec<_>>(), "into a card no store reached");
+    t.set(130, Value::TRUE);
+    let stored = t.alloc(Value::NIL);
+    assert_eq!(stored, 160, "a handout into the card stored into");
+    t.set(260, Value::TRUE);
+    assert_eq!(t.touched(), [0..64, 128..192, 256..320], "every card changed is swept");
+    let stored: Vec<usize> = (0..t.cards.len()).filter(|&card| t.cards[card] & STORED != 0).collect();
+    assert_eq!(stored, [2, 4], "only those stored into are read");
+    assert_eq!(t.read_again(&t.touched()), [130, 260]);
+}
+
+/// Allocation takes free entries in the cards a sweep left at least half
+/// free, the lowest first, and pushes at the end when none is left: a
+/// card mostly in use keeps its holes, so the young never sit among the
+/// old entries of such a card (`table/open.rs`).
+#[test]
+fn allocation_fills_the_cards_left_half_free_and_passes_the_rest() {
+    let mut t = table(256);
+    // Card 1: 10 free; card 2: 40 free.
+    let holes = |i: &usize| (64..74).contains(i) || (130..170).contains(i);
+    let live: Vec<usize> = (0..256).filter(|i| !holes(i)).collect();
+    assert_eq!(sweep(&mut t, &live), 50);
+    assert!(!t.is_open(0) && !t.is_open(1) && t.is_open(2) && !t.is_open(3));
+    let taken: Vec<usize> = (0..41).map(|n| t.alloc(n)).collect();
+    assert_eq!(taken[..40], (130..170).collect::<Vec<_>>(), "card 2's holes, in order");
+    assert_eq!(taken[40], 256, "then the end, past card 1's");
+    assert!(!t.is_open(2), "found full and closed");
+    assert!((64..74).all(|i| t.is_free(i)) && t.unused() == 10);
+    // A stopped collection counts them again, as a full would.
+    t.clear_marks();
+    assert!(!t.is_open(1) && t.alloc(0) == 257);
+}
+
+/// A minor opens again the cards its young died in, and closes those its
+/// survivors filled: the next young go where the last died.
+#[test]
+fn a_minor_opens_the_cards_its_young_died_in() {
+    let mut t: Table<Value> = Table::default();
+    t.extend((0..256).map(|_| Value::NIL));
+    age(&mut t);
+    let young: Vec<usize> = (0..192).map(|_| t.alloc(Value::NIL)).collect();
+    assert_eq!(young, (256..448).collect::<Vec<_>>(), "no hole: at the end");
+    // Card 4's young all die, card 5 keeps one, card 6 keeps them all.
+    let live: Vec<usize> = std::iter::once(383).chain(384..448).collect();
+    assert_eq!(minor_sweep(&mut t, &live).freed, 127);
+    assert!(t.is_open(4) && t.is_open(5) && !t.is_open(6) && t.settled());
+    let next: Vec<usize> = (0..128).map(|_| t.alloc(Value::NIL)).collect();
+    assert_eq!(next[..127], (256..383).collect::<Vec<_>>(), "where the last young died");
+    assert_eq!(next[127], 448, "then past the card its survivors filled");
 }
 
 /// A filler that panics leaves no entry without a colour: a store into
@@ -556,6 +678,6 @@ fn a_changed_table_is_not_held() {
     let raw = raw_of(&mut t);
     for i in 0..100 { assert!(raw.claim(i)); }
     let swept = sweep_whole(&raw, false, |_, _| {});
-    t.swept(swept, false);
+    t.swept(swept, false, &t.whole());
     assert!(!raw.holds(&t), "swept with every entry kept");
 }

@@ -69,6 +69,8 @@ struct Reader<'a, 'r, 'm, 'b, 'g> {
     labels: BTreeMap<u64, usize>,
     /// The root of a `(CONDITION . DATA)` the read failed with, when known.
     signal: Option<usize>,
+    /// Elements read, counted for the poll between them (`Reader::poll`).
+    steps: crate::quit::Steps,
     /// The string's or buffer's next characters, decoded in one leaf call
     /// rather than one each (`Chunk`).
     chunk: Chunk,
@@ -457,8 +459,21 @@ impl Reader<'_, '_, '_, '_, '_> {
                 self.next()?;
                 return Ok(roots);
             }
+            if self.steps.tick() { self.poll()?; }
             roots.push(self.form(depth + 1)?);
         }
+    }
+    /// GNU's `maybe_quit` between a list's or a vector's elements, for a read
+    /// under the permission (Lisp's `read` and the loader): a quit fails the
+    /// read with its escape, and what was read of the form is dropped. It
+    /// leaves the symbols already interned, as a GNU read that fails partway
+    /// does, and publishes nothing else; a stream read so far stays read, as
+    /// at any other failure. A read of Romacs's own text, without the
+    /// permission, never stops.
+    fn poll(&mut self) -> Result<()> {
+        if self.gc.is_none() || !self.m.leaf((), |vm, ()| vm.inside_quit_scope(Vm::native_poll_text).is_err()) { return Ok(()); }
+        self.signal = self.m.leaf((), build::pending_signal);
+        Err("Quit".into())
     }
     fn table(&mut self, depth: usize) -> Result<usize> {
         let sub = self.peek() == Some(94);
@@ -784,6 +799,7 @@ impl Reader<'_, '_, '_, '_, '_> {
                         tail = Some(root);
                         break;
                     }
+                    if self.steps.tick() { self.poll()?; }
                     values.push(self.form(depth + 1)?);
                 }
                 Ok(self.m.leaf((vector, values, tail), build::sequence))
@@ -834,30 +850,7 @@ impl Reader<'_, '_, '_, '_, '_> {
                 }
                 _ => Err("unsupported # reader syntax".into()),
             },
-            63 => {
-                if matches!(self.peek(), Some(9 | 32)) {
-                    let c = self.next()?;
-                    return self.m.leaf(i64::from(c), build::integer);
-                }
-                let n = if self.peek() == Some(92) {
-                    self.next()?;
-                    self.escape()?
-                } else {
-                    self.next()? as i64
-                };
-                let following = self.peek();
-                self.unread_lookahead()?;
-                if following.is_some_and(|c| !Self::char_literal_follows(c)) {
-                    return Err("invalid character literal".into());
-                }
-                let base = n & !0x0fc00000;
-                let n = if (0x3fff80..=0x3fffff).contains(&base) {
-                    (n & 0x0fc00000) | (base - 0x3fff00)
-                } else {
-                    n
-                };
-                self.m.leaf(n, build::integer)
-            }
+            63 => self.character_literal(),
             34 => {
                 let mut s: Vec<u32> = Vec::new();
 
@@ -931,14 +924,55 @@ impl Reader<'_, '_, '_, '_, '_> {
             }
         }
     }
+
+    fn character_literal(&mut self) -> Result<usize> {
+        if matches!(self.peek(), Some(9 | 32)) {
+            let c = self.next()?;
+            return self.m.leaf(i64::from(c), build::integer);
+        }
+        let n = if self.peek() == Some(92) {
+            self.next()?;
+            self.escape()?
+        } else {
+            self.next()? as i64
+        };
+        let following = self.peek();
+        self.unread_lookahead()?;
+        if following.is_some_and(|c| !Self::char_literal_follows(c)) {
+            return Err("invalid character literal".into());
+        }
+        let base = n & !0x0fc00000;
+        let n = if (0x3fff80..=0x3fffff).contains(&base) {
+            (n & 0x0fc00000) | (base - 0x3fff00)
+        } else {
+            n
+        };
+        self.m.leaf(n, build::integer)
+    }
+
+    fn locate_error(&mut self, initial_byte: usize, message: String) -> String {
+        let bytes = match self.input {
+            Input::Host { .. } => Some(self.at),
+            Input::String { byte, root, .. } => {
+                let pending = match self.lookahead {
+                    Some(code) => self.m.leaf((root, code), build::string_width).unwrap_or(1),
+                    None => 0,
+                };
+                Some(byte - initial_byte - pending)
+            }
+            _ => None,
+        };
+        if let Some(bytes) = bytes { format!("{message} at byte {bytes}") } else { message }
+    }
 }
 
 /// One read of INPUT, under GC when it may call Lisp: THEN gets what it read
 /// (`super::Read`) at once, in a leaf, the read's roots already released, as
-/// a request's value goes straight to its leaf.
+/// a request's value goes straight to its leaf, with where the form began
+/// past whitespace and comments, which a read that failed has too.
 pub(super) fn read_input<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Option<Gc<'_, 'b>>, input: Input<'_>, b: B,
-    then: impl FnOnce(&mut Vm, B, super::Read) -> R + Copy + 'static) -> R {
-    let mark = m.leaf((), |vm, ()| vm.external_roots.len());
+    then: impl FnOnce(&mut Vm, B, super::Read, usize) -> R + Copy + 'static) -> R {
+    let mark = m.leaf((), |vm, ()| vm.mutator.external_roots.len());
     let initial_byte = match &input { Input::String { byte, .. } => *byte, _ => 0 };
     let mut reader = Reader {
         m,
@@ -950,6 +984,7 @@ pub(super) fn read_input<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Opt
         eof: false,
         labels: BTreeMap::new(),
         signal: None,
+        steps: crate::quit::Steps::default(),
         chunk: Chunk::default(),
         #[cfg(test)]
         collect_subforms: false,
@@ -965,38 +1000,22 @@ pub(super) fn read_input<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Opt
         reader.finish()?;
         Ok(r)
     });
-    let result = match result {
-        Ok(found) => Ok(found),
-        Err(message) => {
-            let bytes = match reader.input {
-                Input::Host { .. } => Some(reader.at),
-                Input::String { byte, root, .. } => {
-                    let pending = match reader.lookahead {
-                        Some(code) => reader.m.leaf((root, code), build::string_width).unwrap_or(1),
-                        None => 0,
-                    };
-                    Some(byte - initial_byte - pending)
-                }
-                _ => None,
-            };
-            Err(if let Some(bytes) = bytes { format!("{message} at byte {bytes}") } else { message })
-        }
-    };
+    let result = result.map_err(|message| reader.locate_error(initial_byte, message));
     // A buffer stream is left where the read reached, whatever its outcome.
     let result = match (reader.commit(), result) {
         (Err(e), Ok(_)) => Err(e),
         (_, result) => result,
     };
-    reader.m.leaf((result, reader.signal, mark, b), move |vm, (result, signal, mark, b)| {
+    reader.m.leaf(((result, begin), reader.signal, mark, b), move |vm, ((result, begin), signal, mark, b)| {
         let read = match result {
-            Ok(found) => Ok(found.map(|(root, begin, end)| (vm.external_roots[root], begin, end))),
+            Ok(found) => Ok(found.map(|(root, begin, end)| (vm.mutator.external_roots[root], begin, end))),
             Err(message) => {
-                let signal = signal.and_then(|root| vm.cons_pair(vm.external_roots[root]).ok());
+                let signal = signal.and_then(|root| vm.cons_pair(vm.mutator.external_roots[root]).ok());
                 Err((message, signal.or_else(|| vm.pending_eval_escape())))
             }
         };
-        vm.external_roots.truncate(mark);
-        then(vm, b, read)
+        vm.mutator.external_roots.truncate(mark);
+        then(vm, b, read, begin)
     })
 }
 
@@ -1020,7 +1039,7 @@ mod tests {
         let mut vm = Vm::new();
         let shown = crate::threaded::toplevel(&mut vm, (), |mut m, gc, ()| {
             let source = r#"("first" ["second" ("third")] '"fourth" . "tail")"#;
-            let mark = m.leaf((), |vm, ()| vm.external_roots.len());
+            let mark = m.leaf((), |vm, ()| vm.mutator.external_roots.len());
             let mut reader = Reader {
                 m: &mut m,
                 gc: Some(gc),
@@ -1031,13 +1050,14 @@ mod tests {
                 eof: false,
                 labels: BTreeMap::new(),
                 signal: None,
+                steps: crate::quit::Steps::default(),
                 chunk: Chunk::default(),
                 collect_subforms: true,
             };
             let root = reader.form(0);
             m.leaf((root, mark), |vm, (root, mark)| {
-                let shown = root.and_then(|root| vm.display(vm.external_roots[root]));
-                vm.external_roots.truncate(mark);
+                let shown = root.and_then(|root| vm.display(vm.mutator.external_roots[root]));
+                vm.mutator.external_roots.truncate(mark);
                 shown
             })
         });
@@ -1113,6 +1133,45 @@ mod tests {
         assert_eq!(evaluated(&mut vm, r#"(condition-case e (read "?\\N{BULLET}") (error (car (cdr e))))"#), r#""named""#);
         evaluated(&mut vm, r"(defun char-from-name (&rest _) (throw 'name 'thrown))");
         assert_eq!(evaluated(&mut vm, r#"(catch 'name (read "?\\N{BULLET}"))"#), "thrown");
+    }
+
+    /// A read under the permission stops between a list's elements: with a
+    /// press counted it ends in `quit`; under `inhibit-quit` it reads to its
+    /// end and the press stays pending. The read is called directly, as the
+    /// engine calls it past its entry poll, so only the reader's poll can
+    /// have quit it.
+    #[test]
+    fn a_long_list_read_quits_between_elements() {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude_raw().unwrap();
+        let signal = std::sync::Arc::new(crate::quit::QuitSignal::new());
+        vm.share_quit_signal(signal.clone());
+        vm.enter_busy();
+        let text = format!("({})", (0..5000).map(|i| i.to_string()).collect::<Vec<_>>().join(" "));
+        // 0: read whole; 1: quit; 2: another failure.
+        let read = |vm: &mut Vm| -> u8 {
+            let string = vm.make_lisp_string(text.clone().into_bytes(), false);
+            let end = vm.str_view(string).unwrap().len();
+            vm.mutator.external_roots.push(string);
+            let root = vm.mutator.external_roots.len() - 1;
+            let outcome = crate::threaded::toplevel(vm, (root, end), |mut m, gc, (root, end)| {
+                super::super::read_string(&mut m, Some(gc), (root, 0, end), (), |vm, (), read| match read {
+                    Ok(Some(_)) => 0,
+                    Err((_, Some((condition, _)))) if condition == vm.intern("quit") => 1,
+                    _ => 2,
+                })
+            });
+            vm.mutator.external_roots.truncate(root);
+            outcome
+        };
+        assert!(signal.interrupt(), "a busy evaluator takes the press");
+        assert_eq!(read(&mut vm), 1, "the read did not quit between elements");
+        vm.mutator.quit_unwinding = false;
+        vm.mutator.propagated_escape = None;
+        vm.eval_source_raw("(setq inhibit-quit t)").unwrap();
+        assert!(signal.interrupt(), "a busy evaluator takes the press");
+        assert_eq!(read(&mut vm), 0, "under inhibit-quit the read ends");
+        assert!(signal.due(), "inhibit-quit holds the press");
     }
 
     /// A read without the permission (`Vm::read_string_unlent`) calls no

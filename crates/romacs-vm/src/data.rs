@@ -66,44 +66,85 @@ impl super::gc::Consed {
 // CELL(Held)
 #[derive(Clone, romacs_snapshot::Snapshot)]
 pub(super) enum Object {
+    // GC_CLASS(Free)
     SyntaxTable(std::collections::BTreeMap<u32, romacs_regex::SyntaxClass>),
+    // GC_CLASS(Free)
     Float(f64),
+    // GC_CLASS(Free)
     Bignum(Box<num_bigint::BigInt>),
+    // GC_CLASS(Barrier)
     Window(Box<window::Window>),
+    // GC_CLASS(Barrier)
     Frame(Box<frame::Frame>),
+    // GC_CLASS(Barrier)
     Terminal(Box<frame::Terminal>),
+    // GC_CLASS(Barrier)
     WindowConfiguration(Box<crate::window::WindowConfiguration>),
     /// At rest in an image: `foreign_resource` refuses a live connection or
     /// statement, whose handles are SQLite's, in its own heap.
     #[snapshot(at_rest)]
+    // GC_CLASS(Free)
     Sqlite(Box<crate::sqlite::Handle>),
     /// At rest in an image: `foreign_resource` refuses every live treesit
     /// object.
     #[snapshot(at_rest)]
+    // GC_CLASS(Barrier)
     Treesit(Box<crate::treesit::Object>),
+    // GC_CLASS(Barrier)
     Process(Box<crate::subprocess::Process>),
+    // GC_CLASS(Barrier)
     Finalizer(Value), // alloc.c's: its function, nil once called (gc.rs dooms it)
     /// The main thread's object, the only one a threadless build has
     /// (VM2-THREAD1): what `process-thread' answers.
+    // GC_CLASS(Free)
     Thread,
+    // GC_CLASS(Barrier)
     String(Box<LispString>),
+    // GC_CLASS(Barrier)
     RawString(Box<LispString>),
+    // GC_CLASS(Barrier)
     Vector(Vec<Value>),
+    // GC_CLASS(Free)
     BoolVector(Box<BoolVector>),
+    // GC_CLASS(Barrier)
     Record(Vec<Value>),
+    // Their nodes are shared and locked, so a node's store hooks no one entry:
+    // their contents are written only through char_table.rs's funnel (`wrote`),
+    // which every write method passes and the collector's barrier will hook.
+    // Past it only the collector's own visits write (PAST_THE_BARRIER).
+    // GC_CLASS(Barrier)
     CharTable(Box<char_table::CharTable>),
+    // GC_CLASS(Barrier)
     SubCharTable(char_table::CharTableNodeHandle),
+    // GC_CLASS(Barrier)
     MapKeymapCursor(Box<crate::map_keymap::Cursor>),
+    // Text shared by indirect buffers is traced from the base alone.
+    // GC_CLASS(Barrier)
     Buffer(Box<annotations::AnnotatedBuffer>),
+    // GC_CLASS(Barrier)
     Marker(Box<annotations::Marker>),
+    // GC_CLASS(Barrier)
     Overlay(Box<annotations::Overlay>),
+    // GC_CLASS(Free)
     Bytes(Vec<u8>),
+    // GC_CLASS(Barrier)
     ByteBuffer(Box<bytes::ByteBuffer>),
+    // Stores go through its setters (`Table::hash_mut`, hash.rs alone), weak ones' too.
+    // GC_CLASS(Barrier)
     HashTable(Box<hash::HashTable>),
+    // GC_CLASS(Barrier)
     Obarray(Box<obarray::Obarray>),
+    /// An encoded value graph held whole, never placed in this VM: a seed
+    /// `romacs--seed-build` made, which a send forwards as it is
+    /// (`frozen/seed.rs`). At rest in an image: `foreign_resource` refuses
+    /// it, its sealed memfd being this process's.
+    #[snapshot(at_rest)]
+    // GC_CLASS(Free)
+    Backing(crate::frozen::Backing),
     /// A free table entry (table.rs `sweep`): no Value names it but a
     /// stale one, which finds no object here. Never in an image, whose
     /// tables are dense (gc.rs `collect_compacting`).
+    // GC_CLASS(Free)
     Free,
 }
 const _: [(); 32] = [(); size_of::<Object>()];
@@ -121,6 +162,7 @@ impl Object {
             // The terminal's device is the terminal host's, which a VM at
             // rest holds none of; the object is its parameters.
             Object::Terminal(_) => None,
+            Object::Backing(_) => Some("a frozen backing"),
             Object::SyntaxTable(_) | Object::Float(_) | Object::Bignum(_) | Object::Window(_) | Object::Frame(_)
             | Object::WindowConfiguration(_) | Object::String(_) | Object::RawString(_) | Object::Vector(_)
             | Object::BoolVector(_) | Object::Record(_) | Object::CharTable(_) | Object::SubCharTable(_)
@@ -131,6 +173,7 @@ impl Object {
 }
 /// String slots contain valid UTF-8; RawString slots contain all other bytes.
 #[derive(Clone, romacs_snapshot::Snapshot)]
+// GC_PUBLIC: string accessors
 pub(super) struct LispString {
     bytes: Vec<u8>,
     chars: usize,
@@ -153,7 +196,7 @@ const UTF8: u8 = 4;
 /// Unibyte text as an object: ASCII keeps the string slot, which every
 /// reader of text takes; only bytes above 127 are a byte string.
 pub(crate) fn unibyte_object(bytes: Vec<u8>) -> Object {
-    if bytes.is_ascii() { string_object(LispString::from_bytes(bytes, false)) } else { Object::Bytes(bytes) }
+    if bytes.is_ascii() { string_object(LispString::from_ascii(bytes, false)) } else { Object::Bytes(bytes) }
 }
 
 pub(crate) fn string_object(string: LispString) -> Object {
@@ -175,43 +218,54 @@ impl LispString {
             flag_scanned: std::cell::Cell::new(0),
         }
     }
-    pub fn from_bytes(bytes: Vec<u8>, multibyte: bool) -> Self {
-        if bytes.is_ascii() {
-            let chars=bytes.len();
-            return Self {
-                bytes, chars, flags: ASCII | UTF8 | if multibyte { MULTIBYTE } else { 0 },
-                properties: crate::properties::Properties::new(),
-                cursors:[std::cell::Cell::new((0,0)),std::cell::Cell::new((chars,chars))],
-                #[cfg(test)]
-                scanned: std::cell::Cell::new(0),
-            #[cfg(test)]
-            flag_scanned: std::cell::Cell::new(0),
-            };
-        }
-        let utf8 = std::str::from_utf8(&bytes);
-        let is_utf8 = bytes.is_ascii() || (multibyte && utf8.is_ok());
-        let chars = if !multibyte {
-            bytes.len()
-        } else if let Ok(text) = utf8 {
-            text.chars().count()
-        } else {
-            let mut rest = bytes.as_slice();
-            let mut count = 0;
-            while !rest.is_empty() {
-                let (_, width) =
-                    crate::lstring::decode_char(rest).expect("valid internal string encoding");
-                rest = &rest[width..];
-                count += 1;
-            }
-            count
-        };
-        let byte_len = bytes.len();
-        let is_ascii = bytes.is_ascii();
+    /// ASCII bytes validated by the caller, with their already-known metadata.
+    pub(super) fn from_ascii(bytes: Vec<u8>, multibyte: bool) -> Self {
+        let chars = bytes.len();
+        Self::with_metadata(bytes, chars, ASCII | UTF8 | if multibyte { MULTIBYTE } else { 0 })
+    }
 
+    pub fn from_bytes(bytes: Vec<u8>, multibyte: bool) -> Self {
+        let (chars, flags) = Self::measure_bytes(&bytes, multibyte);
+        Self::with_metadata(bytes, chars, flags)
+    }
+
+    pub(super) fn from_bytes_polled<E>(
+        bytes: Vec<u8>, multibyte: bool, mut poll: impl FnMut() -> std::result::Result<(), E>,
+    ) -> std::result::Result<Self, E> {
+        let mut chars = 0;
+        let mut flags = ASCII | UTF8 | if multibyte { MULTIBYTE } else { 0 };
+        for (index, part) in crate::lstring::byte_parts(&bytes, multibyte, crate::quit::KERNEL_CHUNK).enumerate() {
+            if index != 0 { poll()?; }
+            let (count, part_flags) = Self::measure_bytes(part, multibyte);
+            chars += count;
+            flags &= part_flags;
+        }
+        Ok(Self::with_metadata(bytes, chars, flags))
+    }
+
+    fn measure_bytes(bytes: &[u8], multibyte: bool) -> (usize, u8) {
+        let kind = if multibyte { MULTIBYTE } else { 0 };
+        if bytes.is_ascii() { return (bytes.len(), kind | ASCII | UTF8); }
+        if !multibyte { return (bytes.len(), kind); }
+        if let Ok(text) = std::str::from_utf8(bytes) {
+            return (text.chars().count(), kind | UTF8);
+        }
+        let mut rest = bytes;
+        let mut count = 0;
+        while !rest.is_empty() {
+            let (_, width) = crate::lstring::decode_char(rest).expect("valid internal string encoding");
+            rest = &rest[width..];
+            count += 1;
+        }
+        (count, kind)
+    }
+
+    fn with_metadata(bytes: Vec<u8>, chars: usize, flags: u8) -> Self {
+        let byte_len = bytes.len();
         Self {
             bytes,
             chars,
-            flags: u8::from(multibyte) * MULTIBYTE | u8::from(is_ascii) * ASCII | u8::from(is_utf8) * UTF8,
+            flags,
             properties: crate::properties::Properties::new(),
             cursors: [
                 std::cell::Cell::new((0, 0)),
@@ -223,6 +277,16 @@ impl LispString {
             flag_scanned: std::cell::Cell::new(0),
         }
     }
+
+    /// Keep the compact Bytes representation for an unpropertized unibyte result.
+    pub(super) fn into_concat_object(self) -> Object {
+        if !self.is_multibyte() && !self.is_ascii() && self.properties.is_empty() {
+            Object::Bytes(self.bytes)
+        } else {
+            string_object(self)
+        }
+    }
+
     pub fn as_str(&self) -> &str {
         assert!(self.is_utf8(), "String slot must contain UTF-8");
         // SAFETY: checked just above, and construction and every byte mutation
@@ -232,6 +296,7 @@ impl LispString {
         // it, with the flag.
         unsafe { std::str::from_utf8_unchecked(&self.bytes) }
     }
+    #[inline]
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -427,6 +492,12 @@ impl Vm {
         Ok(self.allocate_object(Object::Bignum(Box::new(integer))))
     }
 
+    /// Whether string VALUE's flag says its bytes are UTF-8 (no scan);
+    /// false when no flag is at hand.
+    pub(crate) fn string_flagged_utf8(&self, value: Value) -> bool {
+        value.index_if(0).is_some_and(|index| matches!(self.objects.get(index.wrapping_sub(1)),
+            Some(Object::String(s) | Object::RawString(s)) if s.is_utf8()))
+    }
     #[inline]
     pub(crate) fn str_view(&self, value: Value) -> Option<crate::lstring::StrView<'_>> {
         let index = value.index_if(0)?;
@@ -478,8 +549,8 @@ impl Vm {
     pub(super) fn charge_payload(&mut self, bytes: usize) {
         self.gc_payload_bytes = self.gc_payload_bytes.saturating_add(bytes);
     }
-    /// A new object: the lowest free entry of the table, else a new one
-    /// (`table.rs'). Every object enters here.
+    /// A new object: the lowest free entry of an open card of the table,
+    /// else a new one (`table/open.rs'). Every object enters here.
     pub(super) fn allocate_object(&mut self, object: Object) -> Value {
         self.charge_payload(payload_bytes(&object));
         self.allocation.allocated += profiled_bytes(&object) as u64;
@@ -493,7 +564,7 @@ impl Vm {
     #[inline(never)]
     pub(super) fn aset_kernel(&mut self, array: Value, at: Value, value: Value) -> bool {
         let Some(at) = at.integer_value().and_then(|n| usize::try_from(n).ok()) else { return false };
-        self.private_object_quiet(array).is_some_and(|i| self.objects.update_element(i, at, value).is_ok())
+        self.private_object_quiet(array).is_some_and(|i| self.update_element(i, at, value).is_ok())
     }
     /// The index of the private object ARRAY names, with no refusal left pending.
     fn private_object_quiet(&self, array: Value) -> Option<usize> {
@@ -510,11 +581,26 @@ impl Vm {
         self.allocation.consed.conses += 1;
         Value::reference(self.conses.alloc((car, cdr)), 3)
     }
+    /// As `alloc_cons`, for a caller that found the conses' flag byte 0. Out
+    /// of line, as the `cons` handler calls `alloc_cons` on beta: inlined it
+    /// would grow the handler eightfold.
+    #[inline(never)]
+    pub(super) fn alloc_cons_unflagged(&mut self, car: Value, cdr: Value) -> Value {
+        self.allocation.allocated += size_of::<(Value, Value)>() as u64;
+        self.allocation.consed.conses += 1;
+        Value::reference(self.conses.alloc_unflagged((car, cdr)), 3)
+    }
     /// A new cell holding VALUE: its index (a cell Value is tag 5).
     #[inline]
     pub(super) fn alloc_cell(&mut self, value: Value) -> usize {
         self.allocation.allocated += size_of::<Value>() as u64;
         self.cells.alloc(value)
+    }
+    /// As `alloc_cell`, for a caller that found the cells' flag byte 0.
+    #[inline]
+    pub(super) fn alloc_cell_unflagged(&mut self, value: Value) -> usize {
+        self.allocation.allocated += size_of::<Value>() as u64;
+        self.cells.alloc_unflagged(value)
     }
     /// A new closure.
     #[inline]
@@ -651,6 +737,27 @@ impl Vm {
         }
         Ok(values)
     }
+    /// `list_values` for a primitive's own walk (`copy-sequence`, `append`,
+    /// `apply`'s spread): polled every `KERNEL_CHUNK` elements
+    /// (`Vm::kernel_poll`, SCOPED from its engine target), nothing yet made
+    /// from the elements.
+    pub(super) fn list_values_polled<const SCOPED: bool>(&mut self, mut value: Value) -> Result<Vec<Value>> {
+        let mut values = Vec::new();
+        // One compare a step, for the circularity bound and the poll both.
+        let limit = self.list_limit();
+        let mut check = crate::quit::KERNEL_CHUNK.min(limit + 1);
+        while value != Value::NIL {
+            let (car, cdr) = self.cons_pair(value)?;
+            values.push(car);
+            value = cdr;
+            if values.len() >= check {
+                if values.len() > limit { return Err("circular list".into()); }
+                self.kernel_poll::<SCOPED>()?;
+                check = (check + crate::quit::KERNEL_CHUNK).min(limit + 1);
+            }
+        }
+        Ok(values)
+    }
     #[inline(never)]
     /// `apply`'s spread, written at AT, the caller's end: (FUNCTION, AT,
     /// COUNT), or Err(NEED) when the file needs NEED slots to hold it with
@@ -666,16 +773,19 @@ impl Vm {
         }
         // GNU eval.c Fapply: FUNCTION, ARGS..., then the spread list; with a
         // single argument the list's first element is the function.
-        let tail = self.list_values(self.stack[start + argc - 1])?;
-        let mut values = self.stack[start..start + argc - 1].to_vec();
+        // The spread is apply's own walk: polled in the scope it grants at
+        // its first chunk, its escape raised by `t2_prepare_apply`.
+        let list = self.mutator.stack[start + argc - 1];
+        let tail = self.list_values_polled::<true>(list)?;
+        let mut values = self.mutator.stack[start..start + argc - 1].to_vec();
         values.extend(tail);
         let target = values.first().copied().unwrap_or(Value::NIL);
         let values = values.get(1..).unwrap_or_default();
         let need = at + values.len() + crate::threaded::WINDOW;
-        if need > self.stack.len() {
+        if need > self.mutator.stack.len() {
             return Ok(Err(need));
         }
-        self.stack[at..at + values.len()].copy_from_slice(values);
+        self.mutator.stack[at..at + values.len()].copy_from_slice(values);
         Ok(Ok((target, at, values.len())))
     }
     #[inline(never)]
@@ -687,18 +797,25 @@ impl Vm {
         error: &str,
     ) -> Option<(Value, Value)> {
         let x = if argc > 0 {
-            self.stack[start]
+            self.mutator.stack[start]
         } else {
             Value::NIL
         };
         let y = if argc > 1 {
-            self.stack[start + 1]
+            self.mutator.stack[start + 1]
         } else {
             Value::NIL
         };
         if error == "buffer mutation refused: read-only" {
             let condition = self.intern("buffer-read-only");
-            let data = self.list_value(&[self.slots[self.buffer_slot].value]);
+            let data = self.list_value(&[self.buffer_cell()]);
+            return Some((condition, data));
+        }
+        // A native poll's escape, for a caller that takes only a condition
+        // (the engine takes any escape first, `primitive_value`).
+        if error == crate::quit::ESCAPED
+            && let Some(crate::threaded::Escape::Signal(condition, data)) = self.mutator.propagated_escape {
+            self.mutator.propagated_escape = None;
             return Some((condition, data));
         }
         if matches!(p, Primitive::Format | Primitive::Message) && error == "floating-point overflow" {
@@ -794,7 +911,7 @@ impl Vm {
             let predicate = self.intern("characterp");
             (
                 "wrong-type-argument",
-                vec![predicate, self.stack[start + 2]],
+                vec![predicate, self.mutator.stack[start + 2]],
             )
         } else if (error == "Attempt to store non-byte value into unibyte string" || error.starts_with("Cannot convert character at index")) {
             let message = self.make_lisp_string(error.as_bytes().to_vec(), true);
@@ -808,58 +925,7 @@ impl Vm {
         } else if error.contains("index out of range") {
             ("args-out-of-range", vec![x, y])
         } else if error.contains("required") || error.contains("value type") {
-            use Primitive::*;
-            let (predicate, value) = match p {
-                Load => ("stringp", x),
-                Require | Provide | Featurep => ("symbolp", x),
-                Car | Cdr => ("listp", x),
-                Memq | Assq | Member => ("listp", y),
-                Nth if self.bigint_value(x).is_none() => ("integerp", x),
-                Nth => {
-                    // nthcdr errors blame the original list; a final car error
-                    // blames the reached atom. Rewalk only on this cold path.
-                    let mut tail = y;
-                    let mut remaining = x.integer_value().map_or(usize::MAX, |n| n.max(0) as usize);
-                    while remaining != 0 {
-                        let Ok((_, next)) = self.cons_pair(tail) else {
-                            break;
-                        };
-                        tail = next;
-                        remaining -= 1;
-                    }
-                    ("listp", if remaining == 0 { tail } else { y })
-                }
-                Setcar | Setcdr => ("consp", x),
-                Length | Nreverse | CopySequence => ("sequencep", x),
-                Aref | Aset
-                    if !Self::image_string(x) && self.object_if(x).is_none() =>
-                {
-                    ("arrayp", x)
-                }
-                Aref | Aset if error == "character index required" => ("characterp", y),
-                Aref | Aset => ("fixnump", y),
-                CharAfter | OverlaysAt | NextOverlayChange => ("integer-or-marker-p", x),
-                OverlaysIn => ("integer-or-marker-p", if self.scalar_position(x).is_ok() { y } else { x }),
-                BufferSize => ("bufferp", x),
-                Add | Sub | Mul | Div | Abs | Less | Equal | Inc | Dec | Min | Max => {
-                    let value = self.stack[start..start + argc]
-                        .iter()
-                        .copied()
-                        .find(|v| {
-                            self.coerce_number(*v, p != Abs).is_err()
-                        })
-                        .unwrap_or(x);
-                    (
-                        if p == Abs {
-                            "numberp"
-                        } else {
-                            "number-or-marker-p"
-                        },
-                        value,
-                    )
-                }
-                _ => ("listp", x),
-            };
+            let (predicate, value) = self.required_argument(p, start, argc, x, y, error);
             let slot = self.slot(predicate);
             (
                 "wrong-type-argument",
@@ -872,6 +938,75 @@ impl Vm {
         let data = self.list_value(&values);
         Some((Value::reference(slot + 1, 7), data))
     }
+    /// The predicate and offending argument for a primitive's type error.
+    fn required_argument(&self, p: Primitive, start: usize, argc: usize, x: Value, y: Value, error: &str) -> (&'static str, Value) {
+        use Primitive::*;
+        match p {
+            Load => ("stringp", x),
+            Require | Provide | Featurep => ("symbolp", x),
+            Car | Cdr => ("listp", x),
+            Memq | Assq | Member => ("listp", y),
+            Nth if self.bigint_value(x).is_none() => ("integerp", x),
+            Nth => ("listp", self.nth_list_error_argument(x, y)),
+            Setcar | Setcdr => ("consp", x),
+            Length | Nreverse | CopySequence => ("sequencep", x),
+            Aref | Aset
+                if !Self::image_string(x) && self.object_if(x).is_none() =>
+            {
+                ("arrayp", x)
+            }
+            Aref | Aset if error == "character index required" => ("characterp", y),
+            Aref | Aset => ("fixnump", y),
+            CharAfter | OverlaysAt | NextOverlayChange => ("integer-or-marker-p", x),
+            OverlaysIn => ("integer-or-marker-p", if self.scalar_position(x).is_ok() { y } else { x }),
+            BufferSize => ("bufferp", x),
+            Add | Sub | Mul | Div | Abs | Less | Equal | Inc | Dec | Min | Max => {
+                let value = self.mutator.stack[start..start + argc]
+                    .iter()
+                    .copied()
+                    .find(|v| {
+                        self.coerce_number(*v, p != Abs).is_err()
+                    })
+                    .unwrap_or(x);
+                (
+                    if p == Abs {
+                        "numberp"
+                    } else {
+                        "number-or-marker-p"
+                    },
+                    value,
+                )
+            }
+            _ => ("listp", x),
+        }
+    }
+    /// On an nthcdr error, blame the original list; when the final car
+    /// fails, blame the atom reached. Only the error path repeats the walk.
+    fn nth_list_error_argument(&self, index: Value, list: Value) -> Value {
+        let count = index.integer_value().map_or(usize::MAX, |n| n.max(0) as usize);
+        let mut tail = list;
+        for _ in 0..count {
+            let Ok((_, next)) = self.cons_pair(tail) else { return list };
+            tail = next;
+        }
+        tail
+    }
+    /// `copy-sequence` of the list X: a new list, the caller's only once it
+    /// returns. Past a chunk, polled per chunk of the walk and of the build
+    /// (`Vm::kernel_poll`, SCOPED from its engine target).
+    pub(super) fn copy_list<const SCOPED: bool>(&mut self, x: Value) -> Result<Value> {
+        let values = self.list_values_polled::<SCOPED>(x)?;
+        if values.len() <= crate::quit::KERNEL_CHUNK {
+            return Ok(self.list_value(&values));
+        }
+        let mut copy = Value::NIL;
+        for (i, chunk) in values.rchunks(crate::quit::KERNEL_CHUNK).enumerate() {
+            if i > 0 { self.kernel_poll::<SCOPED>()?; }
+            for &value in chunk.iter().rev() { copy = self.alloc_cons(value, copy); }
+        }
+        Ok(copy)
+    }
+    // SMELL(long-function): an arm for each Object variant, each kind one decision a reader checks in place.
     pub(super) fn data_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Result<Value> {
         use Primitive::*;
         let arity = match p {
@@ -884,17 +1019,18 @@ impl Vm {
             return Err("wrong primitive arity".into());
         }
         if p == Vector {
-            return Ok(self.allocate_object(Object::Vector(self.stack[start..start + n].to_vec())));
+            return Ok(self.allocate_object(Object::Vector(self.mutator.stack[start..start + n].to_vec())));
         }
-        let x = self.stack[start];
+        let x = self.mutator.stack[start];
         let y = if n > 1 {
-            self.stack[start + 1]
+            self.mutator.stack[start + 1]
         } else {
             Value::NIL
         };
         match p {
             Aref | Aset => {
                 let index = y.as_integer()?;
+                if p == Aset && x.tag() == 4 { return Err("array required".into()); }
                 // data.c Faref, Faset: a char-table's index is a character.
                 if matches!(self.object_if(x), Some(Object::CharTable(_))) && !(0..=crate::lstring::MAX_CHAR as i64).contains(&index) {
                     return Err("character index required".into());
@@ -911,24 +1047,8 @@ impl Vm {
                             .ok_or("index out of range")? as i64,
                     );
                 }
-                if p == Aref && x.tag() == 4 && !self.closures[x.index(4)?].metadata.is_empty() {
-                    return self.closures[x.index(4)?].metadata.get(index).copied().ok_or_else(|| "index out of range".into());
-                }
-                // CLOSURE_CONSTANTS of a closure made where no lexical
-                // binding is visible: the dialect's empty environment, as
-                // nadvice reads it (VM2-CLOSEQ1).
-                // An ordinary closure's lambda list, slot 0 (VM2-CLOSEQ1).
-                if p == Aref && x.tag() == 4 && index == 0 {
-                    let function = self.closures[x.index(4)?].function;
-                    if let Some(params) = self.functions[function].params.clone() {
-                        return self.literal(&Form::List(params));
-                    }
-                }
-                if p == Aref && x.tag() == 4 && index == 2 {
-                    let function = self.closures[x.index(4)?].function;
-                    if let Some(dynamic) = self.functions[function].dynamic {
-                        return Ok(if dynamic { Value::NIL } else { self.list_value(&[Value::TRUE]) });
-                    }
+                if p == Aref && x.tag() == 4 {
+                    return self.closure_slot(x, index);
                 }
                 if p == Aref {
                     return match self.object(x)? {
@@ -962,16 +1082,17 @@ impl Vm {
                             | Object::Treesit(_)
                             | Object::Finalizer(_)
                             | Object::Thread
+                            | Object::Backing(_)
                             | Object::Process(_)
                         | Object::HashTable(_)
                         | Object::SyntaxTable(_) => Err("array required".into()),
                     };
                 }
                 self.object(x)?;
-                let value = self.stack[start + 2];
+                let value = self.mutator.stack[start + 2];
                 let table_slot = self.literal_table_slot(value);
                 let object = self.writable_object(x)?;
-                match self.objects.update_element(object, index, value) {
+                match self.update_element(object, index, value) {
                     Ok(()) => return Ok(value),
                     Err(crate::table::SlotFault::OutOfRange) => return Err("index out of range".into()),
                     Err(crate::table::SlotFault::NotSlots) => {}
@@ -985,6 +1106,7 @@ impl Vm {
                             .filter(|&n| n <= crate::lstring::MAX_CHAR)
                             .ok_or("character required")?;
                         s.set_code(coordinates::CharOffset(index), code)?;
+                        self.display_state.string_writes += 1;
                     }
                     Object::BoolVector(v) => {
                         if index >= v.len { return Err("index out of range".into()); }
@@ -1002,6 +1124,7 @@ impl Vm {
                         let octet = u8::try_from(code)
                             .map_err(|_| "Attempt to store non-byte value into unibyte string")?;
                         *v.get_mut(index).ok_or("index out of range")? = octet;
+                        self.display_state.string_writes += 1;
                     }
                     Object::SubCharTable(_) | Object::MapKeymapCursor(_)
                     | Object::Float(_)
@@ -1020,6 +1143,7 @@ impl Vm {
                             | Object::Treesit(_)
                             | Object::Finalizer(_)
                             | Object::Thread
+                            | Object::Backing(_)
                             | Object::Process(_)
                         | Object::HashTable(_)
                     | Object::SyntaxTable(_) => {
@@ -1047,8 +1171,7 @@ impl Vm {
                     return Ok(x);
                 }
                 if x.tag() == 3 {
-                    let values = self.list_values(x)?;
-                    return Ok(self.list_value(&values));
+                    return self.copy_list::<false>(x);
                 }
                 if Self::image_string(x) {
                     let copy = LispString::new(self.string_value(x)?);
@@ -1074,6 +1197,7 @@ impl Vm {
                             | Object::Treesit(_)
                             | Object::Finalizer(_)
                             | Object::Thread
+                            | Object::Backing(_)
                             | Object::Process(_)
                         | Object::HashTable(_)
                         | Object::SyntaxTable(_)

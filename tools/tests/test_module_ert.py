@@ -1,15 +1,18 @@
 """Exercise the module ERT command with real GNU ERT and negative hosts."""
+import errno
 import hashlib
 import json
 import os
 import runpy
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -120,6 +123,76 @@ time.sleep(30 if {hang!r} else 0)
             if state.exists():
                 self.assertEqual(state.read_text().rsplit(')', 1)[1].split()[0], 'Z')
 
+    def test_nothing_a_host_started_writes_after_its_file(self):
+        # An editor's subprocesses each run in a session of their own, and
+        # `setsid --fork' orphans its child: both write into the file's HOME
+        # after the host ends, until the runner has ended them.  Each records
+        # its pid here, by its host's.
+        writer = '''import os, pathlib, sys, time
+pidfile = pathlib.Path(sys.argv[1])
+pidfile.with_suffix(".new").write_text(str(os.getpid()))
+pidfile.with_suffix(".new").rename(pidfile)
+for count in range(100000):
+    try:
+        pathlib.Path(os.environ["HOME"], f"late-{os.getpid()}-{count}").write_text("")
+    except OSError:
+        pass
+    time.sleep(0.001)
+'''
+        fake = self.home / 'escaping-host'
+        fake.write_text(f'''#!{sys.executable}
+import os, pathlib, subprocess, sys, time
+print("HOME", os.environ["HOME"], flush=True)
+own, orphan = [pathlib.Path({str(self.home)!r}, f"{{kind}}-{{os.getpid()}}.pid") for kind in ("own", "orphan")]
+subprocess.Popen([sys.executable, "-c", {writer!r}, own], start_new_session=True)
+subprocess.run(["setsid", "--fork", sys.executable, "-c", {writer!r}, orphan], check=True)
+while not (own.exists() and orphan.exists()):
+    time.sleep(0.01)
+''')
+        fake.chmod(0o700)
+        self.addCleanup(self.kill_recorded)
+        result = self.invoke(binary=fake)
+        self.assertNotIn('Traceback', result.stderr)
+        self.assertIn('ERT complete:', result.stdout)
+        escapees = sorted(self.home.glob('*.pid'))
+        self.assertEqual(len(escapees), 4, 'two from the world build, two from the file')
+        for pidfile in escapees:
+            state = Path(f'/proc/{int(pidfile.read_text())}/stat')
+            alive = state.exists() and state.read_text().rsplit(')', 1)[1].split()[0] != 'Z'
+            self.assertFalse(alive, f'{pidfile.stem} outlived its host')
+        homes = [line.split(' ', 1)[1] for line in result.stdout.splitlines() if line.startswith('HOME ')]
+        self.assertTrue(homes, result.stdout)
+        self.assertFalse(any(Path(home).exists() for home in homes), 'a late write kept the HOME')
+
+    def kill_recorded(self):
+        for pidfile in self.home.glob('*.pid'):
+            try:
+                os.kill(int(pidfile.read_text()), signal.SIGKILL)
+            except (ProcessLookupError, ValueError):
+                pass
+
+    def test_an_orphan_that_ends_is_gone_while_its_host_runs(self):
+        # A test that waits for a detached process by its pid sees it end,
+        # as it would with init its parent: never a zombie until the file ends.
+        fake = self.home / 'waiting-host'
+        fake.write_text(f'''#!{sys.executable}
+import os, pathlib, subprocess, time
+pidfile = pathlib.Path(os.environ["HOME"], "orphan")
+subprocess.run(["setsid", "--fork", "sh", "-c", f"echo $$ > {{pidfile}}.new && mv {{pidfile}}.new {{pidfile}}"], check=True)
+while not pidfile.exists():
+    time.sleep(0.01)
+state = pathlib.Path(f"/proc/{{int(pidfile.read_text())}}/stat")
+for _ in range(500):
+    if not state.exists():
+        break
+    time.sleep(0.01)
+print("ORPHAN", "gone" if not state.exists() else "left", flush=True)
+''')
+        fake.chmod(0o700)
+        result = self.invoke(binary=fake)
+        self.assertIn('ORPHAN gone', result.stdout)
+        self.assertNotIn('ORPHAN left', result.stdout)
+
     def test_unknown_module_and_budget_refuse(self):
         select = runpy.run_path(str(ROOT / 'tools/test-ert'))
         self.assertEqual(select['module_suites']('unknown-module', select['directories'](ROOT)), [])
@@ -167,6 +240,123 @@ time.sleep(30 if {hang!r} else 0)
         result = self.invoke('--file', str(first))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('files=2 selected=2 started=2 completed=2 passed=2', result.stdout)
+
+    def test_run_has_a_short_private_runtime_directory_even_on_failure(self):
+        deep = self.home / ('deep-' * 16)
+        deep.mkdir()
+        record = self.home / 'runtime'
+        fake = self.home / 'runtime-host'
+        fake.write_text(f'''#!{sys.executable}
+import json, os, pathlib, stat
+runtime = pathlib.Path(os.environ['XDG_RUNTIME_DIR'])
+assert str(runtime) == os.environ['ROMACS_TEST_RUNTIME_ROOT']
+with open({str(record)!r}, 'a') as runs:
+    runs.write(json.dumps([str(runtime), stat.S_IMODE(runtime.stat().st_mode)]) + '\\n')
+raise SystemExit(1)
+''')
+        fake.chmod(0o700)
+        with patch.dict(os.environ, TMPDIR=str(deep), XDG_RUNTIME_DIR=str(deep)):
+            result = self.invoke(binary=fake)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('incomplete=1', result.stdout)
+        world, suite = [json.loads(line) for line in record.read_text().splitlines()]
+        self.assertEqual(world, suite)
+        runtime, mode = Path(suite[0]), suite[1]
+        parent = Path(f'/run/user/{os.getuid()}')
+        self.assertIn(runtime.parent, (parent, Path('/tmp')))
+        self.assertTrue(runtime.name.startswith('rte-'))
+        self.assertEqual(mode, 0o700)
+        self.assertFalse(runtime.exists())
+
+    def test_runtime_directory_falls_back_when_run_user_is_read_only(self):
+        runner = runpy.run_path(str(ROOT / 'tools/test-ert'))
+        create = tempfile.TemporaryDirectory
+        parent = f'/run/user/{os.getuid()}'
+
+        def mkdir(*, prefix, dir):
+            if str(dir) == parent:
+                raise OSError(errno.EROFS, 'read-only file system', parent)
+            return create(prefix=prefix, dir=dir)
+
+        with patch.object(tempfile, 'TemporaryDirectory', side_effect=mkdir) as make:
+            with runner['runtime_directory']() as name:
+                runtime = Path(name)
+                self.assertEqual(runtime.parent, Path('/tmp'))
+                self.assertEqual(runtime.stat().st_mode & 0o777, 0o700)
+        self.assertEqual([str(call.kwargs['dir']) for call in make.call_args_list], [parent, '/tmp'])
+        self.assertFalse(runtime.exists())
+
+    def test_interruption_reaps_running_hosts_and_cleans_runtime(self):
+        for number, phase in ((signal.SIGTERM, 'suite'), (signal.SIGHUP, 'world')):
+            with self.subTest(signal=number, phase=phase):
+                self.interrupt_runner(number, phase)
+
+    def interrupt_runner(self, number, phase):
+        fake = self.home / f'waiting-{phase}'
+        record = self.home / f'ready-{phase}'
+        fake.write_text(f'''#!{sys.executable}
+import json, os, pathlib, signal, subprocess, sys
+if ('--world-build' in sys.argv) != ({phase!r} == 'world'):
+    raise SystemExit(1)
+runtime = pathlib.Path(os.environ['XDG_RUNTIME_DIR'])
+(runtime / 'until-exit').touch()
+child = subprocess.Popen(['sleep', '120'], start_new_session=True)
+record = pathlib.Path({str(record)!r})
+record.with_suffix('.new').write_text(json.dumps([str(runtime), os.environ['HOME'], os.getpid(), child.pid]))
+record.with_suffix('.new').rename(record)
+signal.pause()
+''')
+        fake.chmod(0o700)
+        command = [sys.executable, str(ROOT / 'tools/test-ert'), '--file', str(self.fixture),
+                   '--binary', str(fake), '--store', str(self.home / 'store'), '--timeout', '120']
+        env = dict(os.environ, TMPDIR=str(self.home), XDG_RUNTIME_DIR=str(self.home))
+        with subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              env=env, start_new_session=True, text=True) as runner:
+            try:
+                deadline = time.monotonic() + 20
+                while not record.exists() and runner.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(record.exists(), f'{phase} host did not become ready')
+                runtime, home, host, child = json.loads(record.read_text())
+                self.assertTrue(Path(runtime).name.startswith('rte-'))
+                self.assertTrue(Path(home).is_relative_to(self.home))
+                self.addCleanup(shutil.rmtree, runtime, ignore_errors=True)
+                self.addCleanup(shutil.rmtree, home, ignore_errors=True)
+                self.assertTrue(Path(runtime, 'until-exit').is_file())
+                runner.send_signal(number)
+                output, _ = runner.communicate(timeout=15)
+                self.assertFalse(Path(runtime).exists(), output)
+                self.assertFalse(Path(home).exists(), output)
+                for pid in (host, child):
+                    self.assertFalse(Path(f'/proc/{pid}').exists(), output)
+                self.assertEqual(runner.returncode, 128 + number, output)
+            finally:
+                if runner.poll() is None:
+                    runner.kill()
+
+    def test_socket_fixture_uses_runner_root_or_tmp(self):
+        support = ROOT / 'test/romacs/lisp/romacs-test-socket.el'
+        env = os.environ.copy()
+        env.pop('XDG_RUNTIME_DIR', None)
+        env.pop('ROMACS_TEST_RUNTIME_ROOT', None)
+        owned = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='rte-', dir='/tmp')))
+        form = '''(let ((directory (romacs-test-socket-directory "rte-direct-")))
+                     (unwind-protect
+                         (princ (file-name-directory directory))
+                       (delete-directory directory)))'''
+        command = [self.binary, '-Q', '--batch', '-l', str(support), '--eval', form]
+        roots = ((Path('/tmp'), {}), (owned, {'ROMACS_TEST_RUNTIME_ROOT': str(owned)}))
+        for xdg in ({}, {'XDG_RUNTIME_DIR': str(self.home)}):
+            for expected, runtime in roots:
+                with self.subTest(root=expected, xdg=bool(xdg)):
+                    try:
+                        result = subprocess.run(command, env=env | xdg | runtime, capture_output=True,
+                                                text=True, timeout=20)
+                    except subprocess.TimeoutExpired as error:
+                        self.fail(f'{error}\nstdout:\n{error.stdout!r}\nstderr:\n{error.stderr!r}')
+                    output = f'stdout:\n{result.stdout}\nstderr:\n{result.stderr}'
+                    self.assertEqual(result.returncode, 0, output)
+                    self.assertEqual(Path(result.stdout), expected, output)
 
     def test_a_selector_that_empties_one_file_is_not_a_failure(self):
         other = self.home / 'other.el'

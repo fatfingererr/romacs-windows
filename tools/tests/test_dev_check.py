@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 loader = importlib.machinery.SourceFileLoader('dev_check', str(ROOT / 'tools/dev-check'))
@@ -195,15 +196,17 @@ class Toolchain(unittest.TestCase):
     def test_the_stage_runs_on_the_toolchains_path_and_puts_its_callers_back(self):
         seen, keep = [], {name: os.environ.get(name) for name in ('PATH', 'ROMACS_TOOLCHAIN_BIN', 'ROMACS_NEXTEST_BIN', 'CARGO_HOME')}
         real = check.run_tests
-        check.run_tests = lambda root, names, threads: seen.append(os.environ['PATH']) or ('ok', 'ran', [])
+        check.run_tests = lambda root, names, threads: seen.append(os.environ['PATH']) or ('ok', 'ran', [], [])
         try:
             os.environ.update(PATH='/nowhere', ROMACS_TOOLCHAIN_BIN=str(self.root / 'rust'),
                               ROMACS_NEXTEST_BIN=str(self.root / 'nextest'), CARGO_HOME='/h')
-            self.assertEqual(check.tests(ROOT, [], 1), ('ok', 'ran', []))
+            self.assertEqual(check.tests(ROOT, [], 1), ('ok', 'ran', [], []))
             self.assertEqual(seen, [os.pathsep.join(['/nowhere', str(self.root / 'rust'), str(self.root / 'nextest'), '/h/bin'])])
             self.assertEqual(os.environ['PATH'], '/nowhere')
             del os.environ['ROMACS_TOOLCHAIN_BIN']
-            self.assertEqual(check.tests(ROOT, [], 1)[0], 'SKIP')
+            status, _, _, failed = check.tests(ROOT, [], 1)
+            self.assertEqual(status, 'SKIP')
+            self.assertIsNone(failed)
             self.assertEqual((os.environ['PATH'], len(seen)), ('/nowhere', 1))
         finally:
             check.run_tests = real
@@ -315,8 +318,9 @@ class Tests(unittest.TestCase):
         ])
         self.assertEqual(check.failed_runs(log, '9 s'), ('FAIL', '1 test(s) failed of what the change reaches; and a package did not build (9 s)', [
             'romacs-vm::all quit_async::c_g_stops: it did not stop',
-            'crates/romacs-gnu-tests/tests/x.rs:3:16: error[E0433]: cannot find type `Path` in this scope; fix: make it compile']))
-        self.assertEqual(check.failed_runs('nothing useful', '9 s'), ('FAIL', 'the tests did not build or run (9 s)', ['fix: read the log']))
+            'crates/romacs-gnu-tests/tests/x.rs:3:16: error[E0433]: cannot find type `Path` in this scope; fix: make it compile'],
+            None))
+        self.assertEqual(check.failed_runs('nothing useful', '9 s'), ('FAIL', 'the tests did not build or run (9 s)', ['fix: read the log'], None))
 
     def test_a_failing_rule_is_named_with_what_it_printed(self):
         log = '\n'.join([
@@ -329,7 +333,7 @@ class Tests(unittest.TestCase):
             '        FAIL [   0.105s] (29/34) romacs-vm::all no_remote_references::cells_only_shrink',
         ])
         self.assertEqual(check.failures(log),
-                         [('romacs-vm::all no_remote_references::cells_only_shrink', ['Vm.new_field: a cell no census names'])])
+                         [(('romacs-vm::all', 'no_remote_references::cells_only_shrink'), ['Vm.new_field: a cell no census names'])])
 
 
 class Report(unittest.TestCase):
@@ -347,210 +351,203 @@ class Report(unittest.TestCase):
 
 
 class Epoch(unittest.TestCase):
-    def test_lisp_vm_beside_romacs_vm_rust_names_the_epoch(self):
-        status, _, findings = check.epoch({'lisp/vm/keyboard.el', 'crates/romacs-vm/src/prims/keyboard.rs'}, [], '2\n', '2\n')
-        self.assertEqual(status, 'ok')
-        self.assertEqual(len(findings), 1)
-        self.assertIn('lisp/vm/keyboard.el', findings[0])
-        self.assertIn(check.EPOCH, findings[0])
-
-    def test_a_raised_epoch_or_lisp_alone_is_quiet(self):
-        both = {'lisp/vm/keyboard.el', 'crates/romacs-vm/src/prims/keyboard.rs'}
-        self.assertEqual(check.epoch(both | {check.EPOCH}, ['0123abcd'], '3\n', '2\n')[:3:2], ('ok', []))
-        self.assertEqual(check.epoch({'lisp/vm/keyboard.el'}, [], '2\n', '2\n')[2], [])
-        self.assertEqual(check.epoch({'crates/romacs-vm/src/prims/keyboard.rs'}, [], '2\n', '2\n')[2], [])
-
-    def test_a_raise_not_above_the_trunk_fails_with_the_next_number(self):
-        for ours in ['3\n', '2\n']:
-            status, _, findings = check.epoch(set(), ['0123abcd'], ours, '3\n')
-            self.assertEqual(status, 'FAIL', ours)
-            self.assertIn('raise it to 4', findings[0])
-
-    def test_an_epoch_file_without_a_whole_number_fails(self):
-        for raised, ours, tip in [(['0123abcd'], 'oops\n', None), ([], 'oops\n', '3\n'), ([], '\u00b2\n', '3\n')]:
-            self.assertEqual(check.epoch(set(), raised, ours, tip)[0], 'FAIL', ours)
-
-    def test_a_generation_has_one_spelling(self):
-        for ours in ['03\n', '3\n\n', ' 3\n', '3 \n', '3\r\n', '']:
-            status, _, findings = check.epoch(set(), [], ours, '3\n')
-            self.assertEqual(status, 'FAIL', repr(ours))
-            self.assertIn('no leading zero', findings[0])
-        for ours in ['3', '3\n', '0\n', '10\n']:
-            self.assertEqual(check.epoch(set(), [], ours, '3\n')[0], 'ok', repr(ours))
-
-    # Shapes of a branch's history: its commits as (COMMIT, PARENT ...), each commit's
-    # generation (`t*` are the trunk's), and the branch's own raises.
-    SHAPES = [
-        ('a raise', [('r', 'b')], {'b': 2, 'r': 3}, {'r'}),
-        ('a full revert (S1): the raise still counts', [('v', 'r'), ('r', 'b')], {'b': 2, 'r': 3, 'v': 2}, {'r'}),
-        ('a partial revert (S5)', [('v', 'q'), ('q', 'r'), ('r', 'b')], {'b': 2, 'r': 3, 'q': 4, 'v': 3}, {'r', 'q'}),
-        ('the first of two raises reverted (S7)', [('v', 'q'), ('q', 'r'), ('r', 'b')], {'b': 3, 'r': 4, 'q': 5, 'v': 3},
-         {'r', 'q'}),
-        ('the same number, spelled again', [('f', 'r'), ('r', 'b')], {'b': 2, 'r': 3, 'f': 3}, {'r'}),
-        ('the trunk taken in, equal', [('m', 'r', 't3'), ('r', 'b')], {'b': 2, 'r': 3, 't3': 3, 'm': 3}, {'r'}),
-        ("the trunk's higher number taken", [('m', 'r', 't5'), ('r', 'b')], {'b': 2, 'r': 3, 't5': 5, 'm': 5}, {'r'}),
-        ("only the trunk's raise", [('m', 'c', 't3'), ('c', 'b')], {'b': 2, 'c': 2, 't3': 3, 'm': 3}, set()),
-        ('a raise in a merge commit', [('m', 'r', 't3'), ('r', 'b')], {'b': 2, 'r': 3, 't3': 3, 'm': 4}, {'r', 'm'}),
-        ('an uncommitted raise', [(check.TREE, 'h'), ('h', 'b')], {'b': 3, 'h': 3, check.TREE: 4}, {check.TREE}),
-        ('an uncommitted tree at its HEAD', [(check.TREE, 'h'), ('h', 'b')], {'b': 3, 'h': 3, check.TREE: 3}, set()),
-    ]
-
-    def test_own_raises_over_each_shape(self):
-        for name, lines, value, expected in self.SHAPES:
-            self.assertEqual(set(check.own_raises([list(line) for line in lines], value)), expected, name)
-
-
-class EpochHistory(unittest.TestCase):
-    """Two lanes raise the epoch to one number: the second fails as a lane, after
-    merging the trunk, and as the merged tree the queue checks."""
-
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.repo = Path(temp.name)
-        (self.repo / 'etc').mkdir()
+
+    def test_missing_and_empty_directories_fail(self):
+        self.assertEqual(check.epoch(self.repo)[0], 'FAIL')
+        (self.repo / check.EPOCH).mkdir(parents=True)
+        self.assertEqual(check.epoch(self.repo)[0], 'FAIL')
+
+    def test_malformed_names_and_non_files_fail(self):
+        directory = self.repo / check.EPOCH
+        directory.mkdir(parents=True)
+        (directory / '2026-11-26-one').write_text('first change\n')
+        (directory / 'next').write_text('wrong name\n')
+        (directory / '2026-11-26-subdir').mkdir()
+        status, _, findings = check.epoch(self.repo)
+        self.assertEqual(status, 'FAIL')
+        self.assertEqual(len(findings), 2)
+
+    def test_fragments_merge_and_change_the_digest(self):
         self.git('init', '-q', '-b', 'beta')
-        self.commit('base', {check.EPOCH: '2\n', 'a.txt': 'a\n'})
-        self.git('branch', 'first')
-        self.git('branch', 'second')
-        self.git('checkout', '-q', 'first')
-        self.commit('first raises', {check.EPOCH: '3\n'})
-        self.git('checkout', '-q', 'second')
-        self.commit('second raises', {check.EPOCH: '3\n', 'b.txt': 'b\n'})
-        self.git('checkout', '-q', 'beta')
-        self.git('merge', '-q', '--no-ff', '-m', 'land first', 'first')
+        (self.repo / check.EPOCH).mkdir(parents=True)
+        self.commit('base')
+        base = self.digest()
+        self.git('switch', '-q', '-c', 'first')
+        self.commit('one')
+        first = self.digest()
+        self.git('switch', '-q', '-c', 'second', 'beta')
+        self.commit('two')
+        second = self.digest()
+        self.git('merge', '-q', '--no-ff', '-m', 'combine fragments', 'first')
+        merged = self.digest()
+        self.assertEqual(len({base, first, second, merged}), 4)
+        self.assertEqual(sorted(p.name for p in (self.repo / check.EPOCH).iterdir()),
+                         ['2026-11-26-base', '2026-11-26-one', '2026-11-26-two'])
+        self.assertEqual(check.epoch(self.repo)[0], 'ok')
+
+    def digest(self):
+        from hashlib import sha256
+        names = sorted(p.name for p in (self.repo / check.EPOCH).iterdir())
+        return sha256(''.join(name + '\0' for name in names).encode()).hexdigest()
 
     def git(self, *args):
-        # A throwaway fixture: no identity, signing key or line-ending conversion of the caller's.
         subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false',
-                        '-c', 'core.autocrlf=false', *args], cwd=self.repo, check=True, stdout=subprocess.DEVNULL)
+                        *args], cwd=self.repo, check=True, stdout=subprocess.DEVNULL)
 
-    def commit(self, message, files):
-        for name, text in files.items():
-            (self.repo / name).write_text(text)
-        self.git('add', '.')
-        self.git('commit', '-q', '-m', message)
-
-    def stage(self):
-        names = check.load_gate().changed_names(self.repo, 'beta')
-        return check.epoch(names, *check.epoch_history(self.repo, 'beta'))
-
-    def test_the_second_equal_raise_fails_as_a_lane(self):
-        self.git('checkout', '-q', 'second')
-        status, _, findings = self.stage()
-        self.assertEqual(status, 'FAIL')
-        self.assertIn('raise it to 4', findings[0])
-
-    def test_the_second_equal_raise_fails_after_merging_the_trunk(self):
-        self.git('checkout', '-q', 'second')
-        self.git('merge', '-q', '--no-ff', '-m', 'merge beta', 'beta')
-        self.assertEqual(self.stage()[0], 'FAIL')
-
-    def test_the_second_equal_raise_fails_as_the_merged_tree_the_queue_checks(self):
-        self.git('checkout', '-q', '--detach', 'beta')
-        self.git('merge', '-q', '--no-ff', '-m', 'land second', 'second')
-        self.assertEqual((self.repo / check.EPOCH).read_text(), '3\n')
-        self.assertEqual(self.stage()[0], 'FAIL')
-
-    def test_raised_above_the_trunk_it_lands(self):
-        self.git('checkout', '-q', 'second')
-        self.git('merge', '-q', '--no-ff', '-m', 'merge beta', 'beta')
-        self.commit('second raises again', {check.EPOCH: '4\n'})
-        self.assertEqual(self.stage()[0], 'ok')
-        self.git('checkout', '-q', '--detach', 'beta')
-        self.git('merge', '-q', '--no-ff', '-m', 'land second', 'second')
-        self.assertEqual(self.stage()[0], 'ok')
-
-    def test_a_lane_taking_the_trunks_raise_raises_nothing(self):
-        self.git('checkout', '-q', '-b', 'third', 'beta~1')
-        self.commit('third', {'c.txt': 'c\n'})
-        self.git('merge', '-q', '--no-ff', '-m', 'merge beta', 'beta')
-        self.assertEqual(check.epoch_history(self.repo, 'beta'), ([], '3\n', '3\n'))
-        self.assertEqual(self.stage()[:3:2], ('ok', []))
-
-    def test_a_raise_made_in_a_merge_commit_counts(self):
-        self.git('checkout', '-q', '-b', 'fourth', 'beta~1')
-        self.commit('fourth', {'d.txt': 'd\n'})
-        self.git('merge', '-q', '--no-ff', '--no-commit', 'beta')
-        self.commit('merge beta, raising', {check.EPOCH: '4\n'})
-        raises, ours, tip = check.epoch_history(self.repo, 'beta')
-        self.assertEqual((len(raises), ours, tip), (1, '4\n', '3\n'))
-
-    def test_a_reverted_raise_still_takes_a_number_as_a_lane_or_merged(self):
-        self.git('checkout', '-q', '-b', 'reverted', 'beta~1')
-        self.commit('raise', {check.EPOCH: '3\n'})
-        self.commit('revert the raise', {check.EPOCH: '2\n'})
-        self.commit('docs', {'e.txt': 'e\n'})
-        self.assertIn('raise it to 4', self.stage()[2][0])
-        self.git('checkout', '-q', '--detach', 'beta')
-        self.git('merge', '-q', '--no-ff', '-m', 'land reverted', 'reverted')
-        self.assertIn('raise it to 4', self.stage()[2][0])
-
-    def test_a_carriage_return_in_the_file_fails_as_a_second_spelling(self):
-        self.git('checkout', '-q', '-b', 'crlf', 'beta')
-        self.commit('crlf', {check.EPOCH: '3\r\n'})
-        self.assertIn('no leading zero', self.stage()[2][0])
-
-    def test_a_missing_epoch_file_fails(self):
-        self.git('checkout', '-q', '-b', 'gone', 'beta')
-        self.git('rm', '-q', check.EPOCH)
-        self.git('commit', '-q', '-m', 'gone')
-        self.assertEqual(self.stage()[0], 'FAIL')
-
-    def test_a_commit_with_a_directory_at_the_path_holds_no_generation(self):
-        self.git('checkout', '-q', '-b', 'dir', 'beta')
-        self.git('rm', '-q', check.EPOCH)
-        (self.repo / check.EPOCH).mkdir(parents=True)
-        self.commit('a directory', {check.EPOCH + '/x': 'x\n'})
-        self.git('rm', '-q', '-r', check.EPOCH)
-        (self.repo / 'etc').mkdir(exist_ok=True)
-        self.commit('restored above the trunk', {check.EPOCH: '4\n'})
-        self.assertEqual(self.stage()[0], 'ok')
-
-    def test_a_second_spelling_fails_and_its_fix_raises_nothing(self):
-        self.git('checkout', '-q', '-b', 'spelled', 'beta')
-        self.commit('leading zero', {check.EPOCH: '03\n'})
-        self.assertIn('no leading zero', self.stage()[2][0])
-        self.commit('one spelling', {check.EPOCH: '3\n'})
-        self.assertEqual(self.stage()[:3:2], ('ok', []))
-
-    def test_an_uncommitted_raise_counts(self):
-        self.git('checkout', '-q', '-b', 'dirty', 'beta')
-        (self.repo / check.EPOCH).write_text('3\n')
-        self.assertFalse(check.epoch_history(self.repo, 'beta')[0])
-        (self.repo / check.EPOCH).write_text('4\n')
-        self.assertEqual(check.epoch_history(self.repo, 'beta'), ([check.TREE], '4\n', '3\n'))
-
-    def test_a_partial_revert_keeps_the_raise_it_leaves_as_a_lane_or_merged(self):
-        self.git('checkout', '-q', '-b', 'partial', 'beta~1')
-        self.commit('raise for one change', {check.EPOCH: '3\n', 'f.txt': 'f\n'})
-        self.commit('raise for another', {check.EPOCH: '4\n', 'g.txt': 'g\n'})
-        self.commit('revert the other', {check.EPOCH: '3\n', 'g.txt': ''})
-        status, _, findings = self.stage()
-        self.assertEqual(status, 'FAIL')
-        self.assertIn('raise it to 4', findings[0])
-        self.git('checkout', '-q', '--detach', 'beta')
-        self.git('merge', '-q', '--no-ff', '-m', 'land partial', 'partial')
-        self.assertEqual(self.stage()[0], 'FAIL')
-
-    def test_taking_the_trunks_higher_number_keeps_the_raise(self):
-        self.git('checkout', '-q', '-b', 'up', 'beta')
-        self.commit('up', {check.EPOCH: '4\n'})
-        self.git('checkout', '-q', 'beta')
-        self.git('merge', '-q', '--no-ff', '-m', 'land up', 'up')
-        self.git('checkout', '-q', 'second')
-        subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', 'merge', '-q', 'beta'], cwd=self.repo,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.commit('merge beta, taking its number', {check.EPOCH: '4\n'})
-        parents = subprocess.run(['git', 'rev-list', '--parents', '-n1', 'HEAD'], cwd=self.repo, capture_output=True, text=True)
-        self.assertEqual(len(parents.stdout.split()), 3)
-        status, _, findings = self.stage()
-        self.assertEqual(status, 'FAIL')
-        self.assertIn('raise it to 5', findings[0])
+    def commit(self, name):
+        fragment = Path(check.EPOCH) / f'2026-11-26-{name}'
+        (self.repo / fragment).write_text(f'{name} contract\n')
+        self.git('add', str(fragment))
+        self.git('commit', '-q', '-m', name)
 
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class Nonincremental(unittest.TestCase):
+    BINARY = 'romacs-vm::primitive_call_cost'
+    NAME = 'a_cold_list_scan_costs_what_the_plain_scan_does'
+    EXACT = f'(binary_id(={BINARY}) & test(={NAME}))'
+
+    def test_manifest_parses_as_binary_and_exact_name_pairs(self):
+        entries = check.impact.nonincremental_tests(ROOT)
+        self.assertIn((self.BINARY, self.NAME), entries)
+        self.assertIn(('romacs-vm', 'threaded::dispatch_tests::every_dispatch_is_a_jump'), entries)
+
+    def test_the_selected_test_runs_once_in_the_sibling_target(self):
+        stage, calls = self.run_stage(answer(files=[self.BINARY]))
+        self.assertEqual(stage[0], 'ok')
+        self.assertEqual(stage[-1], [])
+        vm, = [call for call in calls if call[1]['CARGO_TARGET_DIR'] == '/lane/target'
+               and 'romacs-vm' in call[0]]
+        cost, = [call for call in calls if call[1]['CARGO_TARGET_DIR'] == '/lane/target-nonincremental']
+        self.assertIn(self.EXACT, vm[0][-1].rsplit('& not (', 1)[1])
+        self.assertEqual(vm[1]['CARGO_INCREMENTAL'], '1')
+        self.assertEqual(cost[1]['CARGO_INCREMENTAL'], '0')
+        self.assertIn(self.EXACT, cost[0][-1])
+        self.assertNotIn('every_dispatch_is_a_jump', cost[0][-1])
+        self.assertEqual(cost[0][cost[0].index('--test-threads'):-2], vm[0][vm[0].index('--test-threads'):-2])
+
+    def test_a_change_reaching_no_cost_tests_keeps_its_normal_runs(self):
+        stage, calls = self.run_stage(answer(packages=['romacs-face']))
+        self.assertEqual(stage[0], 'ok')
+        self.assertTrue(calls)
+        for cmd, env in calls:
+            self.assertEqual(env['CARGO_TARGET_DIR'], '/lane/target')
+            self.assertNotIn(self.NAME, cmd[-1])
+
+    def test_failed_test_identities_include_both_builds(self):
+        stage, _ = self.run_stage(answer(files=[self.BINARY]), self.fail_runs)
+        self.assertEqual(stage[0], 'FAIL')
+        self.assertEqual(self.failed_receipt(stage)['failed_tests'], [
+            {'binary_id': 'romacs-vm::all', 'test': 'quit_polls::one_poll'},
+            {'binary_id': self.BINARY, 'test': self.NAME},
+        ])
+
+    def test_mixed_failures_leave_the_receipt_unknown(self):
+        cases = [
+            (101, 'error: could not compile'), (103, 'error: setup script failed'), (-9, ''),
+            (100, self.failure_log(self.BINARY, self.NAME).replace('FAIL [', 'TIMEOUT [')),
+            (100, self.failure_log(self.BINARY, self.NAME).replace('FAIL [', 'SIGABRT [')),
+            (100, self.failure_log(self.BINARY, self.NAME, failed=2)),
+            (100, 'error: setup script failed\n' + self.failure_log(self.BINARY, self.NAME)),
+            (100, self.failure_log(self.BINARY, self.NAME).replace('Starting 2', 'Starting 3')),
+        ]
+        for code, output in cases:
+            with self.subTest(code=code, output=output):
+                def fail(cmd, env, stdout):
+                    if env['CARGO_INCREMENTAL'] == '0':
+                        stdout.write(output)
+                        return code
+                    return self.fail_runs(cmd, env, stdout)
+
+                stage, _ = self.run_stage(answer(files=[self.BINARY]), fail)
+                self.assertEqual(stage[0], 'FAIL')
+                self.assertNotIn('failed_tests', self.failed_receipt(stage))
+
+    def failed_receipt(self, stage):
+        status, summary, findings, failed = stage
+        return check.receipt('tree', 'head', 'beta', [('tests', status, summary, findings)], 1, True, failed)
+
+    def fail_runs(self, cmd, env, stdout):
+        if 'romacs-vm' not in cmd:
+            return self.pass_run(stdout)
+        binary, name = ((self.BINARY, self.NAME) if env['CARGO_INCREMENTAL'] == '0'
+                        else ('romacs-vm::all', 'quit_polls::one_poll'))
+        stdout.write(self.failure_log(binary, name))
+        return 100
+
+    def failure_log(self, binary, name, failed=1):
+        row = f'        FAIL [   0.1s] (1/2) {binary} {name}\n'
+        return ('    Starting 2 tests across 1 binary\n' + row + '  stderr ───\n' +
+                f'     Summary [   0.1s] 2 tests run: {2 - failed} passed, {failed} failed, 0 skipped\n' +
+                row + 'error: test run failed\n')
+
+    def pass_run(self, stdout):
+        stdout.write('    Starting 1 test across 1 binary\n'
+                     '     Summary [   0.1s] 1 test run: 1 passed, 0 skipped\n')
+        return 0
+
+    def run_stage(self, selection, run_result=None):
+        calls = []
+
+        def run(cmd, *, env, stdout, **kwargs):
+            calls.append((cmd, env))
+            # Like the child process, write through the descriptor, outside the log's text buffer.
+            with os.fdopen(os.dup(stdout.fileno()), 'w', encoding='utf-8') as child_log:
+                status = run_result(cmd, env, child_log) if run_result else self.pass_run(child_log)
+            return subprocess.CompletedProcess(cmd, status)
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(check, 'log_path', return_value=Path(tmp) / 'tests.log'), \
+             patch.object(check.impact, 'metadata_of', return_value={'target_directory': '/lane/target'}), \
+             patch.object(check.impact, 'select', return_value=selection), \
+             patch.dict(os.environ, CARGO_TARGET_DIR='/lane/target', CARGO_INCREMENTAL='1'), \
+             patch.object(check.subprocess, 'run', side_effect=run):
+            stage = check.run_tests(ROOT, [], 1)
+        return stage, calls
+
+
+class Everything(unittest.TestCase):
+    """A change that reaches everything leaves the tests to the queue but still runs the structural
+    rules: Q's Cargo.lock change skipped every test here and bounced on four of them."""
+
+    def run_with(self, status):
+        seen = []
+        everything = {'everything': True, 'reasons': ['Cargo.lock'], 'packages': {}, 'files': {}, 'lisp': [],
+                      'filter': None, 'harnesses': {}, 'packages_to_build': [], 'leave': []}
+        saved = (check.impact.select, check.impact.metadata_of, check.execute)
+        check.impact.select = lambda names, root, meta: everything
+        check.impact.metadata_of = lambda root: {'target_directory': '/lane/target'}
+        def execute(root, runs, threads, separate, target):
+            seen.extend((runs, separate))
+            return status, Path('/dev/null'), '1 s, log x', None if status else []
+        check.execute = execute
+        try:
+            return check.run_tests(ROOT, ['Cargo.lock'], 1), seen
+        finally:
+            check.impact.select, check.impact.metadata_of, check.execute = saved
+
+    def test_the_structural_rules_run_and_the_rest_is_left(self):
+        (status, summary, _, failed), seen = self.run_with(0)
+        self.assertEqual(status, 'SKIP')
+        self.assertEqual(failed, [])
+        self.assertIn('structural rules and non-incremental tests hold', summary)
+        normal, separate = seen
+        filters = ' '.join(rule for _, _, rule in normal)
+        for rule in ('quit_polls', 'reentry_sites', 'no_remote_references'):
+            self.assertIn(rule, filters)
+        self.assertNotIn('package(', filters)
+        self.assertEqual({package for package, _, _ in separate}, {'romacs-vm', 'romacs-vm-gui'})
+
+    def test_a_broken_structural_rule_fails_the_stage(self):
+        (status, _, _, _), _ = self.run_with(4)
+        self.assertEqual(status, 'FAIL')
 
 
 class Receipt(unittest.TestCase):
@@ -562,7 +559,7 @@ class Receipt(unittest.TestCase):
         self.root = Path(tmp.name) / 'wt'
         self.root.mkdir()
         env = {'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t', 'GIT_COMMITTER_NAME': 't',
-               'GIT_COMMITTER_EMAIL': 't@t', 'XDG_CACHE_HOME': str(Path(tmp.name) / 'cache')}
+               'GIT_COMMITTER_EMAIL': 't@t', 'ROMACS_DEV_CHECK_RECEIPTS': str(Path(tmp.name) / 'receipts')}
         self.old = {k: os.environ.get(k) for k in env}
         os.environ.update(env)
         self.addCleanup(lambda: [os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
@@ -575,14 +572,52 @@ class Receipt(unittest.TestCase):
         self.stages = [('forecast', 'ok', '', []), ('lint', 'FAIL', 'x', ['y'])]
 
     def test_a_clean_worktree_gets_a_receipt_for_its_tree(self):
-        path = check.write_receipt(self.root, 'beta', self.stages, 1, True)
+        path = check.write_receipt(self.root, 'beta', self.stages, 1, True, [])
         tree = check.git(self.root, 'rev-parse', 'HEAD^{tree}').stdout.strip()
         self.assertEqual(path, check.receipt_path(tree))
         got = json.loads(path.read_text())
         self.assertEqual((got['tree'], got['exit'], got['tests'], got['stages'][1]),
                          (tree, 1, True, {'name': 'lint', 'status': 'FAIL'}))
 
+    def test_a_private_home_does_not_move_the_receipt(self):
+        import pwd
+        account = Path(pwd.getpwuid(os.getuid()).pw_dir) / '.cache/romacs/dev-check/receipts'
+        named = os.environ.pop('ROMACS_DEV_CHECK_RECEIPTS')
+        try:
+            old = {k: os.environ.get(k) for k in ('HOME', 'XDG_CACHE_HOME')}
+            os.environ.update({'HOME': '/private/home', 'XDG_CACHE_HOME': '/private/cache'})
+            try:
+                self.assertEqual(check.receipt_path('T'), account / 'T.json')
+            finally:
+                for k, v in old.items():
+                    os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        finally:
+            os.environ['ROMACS_DEV_CHECK_RECEIPTS'] = named
+
+    def test_the_receipt_names_each_failing_test(self):
+        failed = [('romacs-vm::primitive_call_cost', 'cold_scan'), ('romacs-vm', 'module::test')]
+        stages = [('tests', 'FAIL', '', [])]
+        path = check.write_receipt(self.root, 'beta', stages, 1, True, failed)
+        got = json.loads(path.read_text())
+        self.assertEqual(got['schema'], 1)
+        self.assertEqual(got['failed_tests'], [
+            {'binary_id': 'romacs-vm::primitive_call_cost', 'test': 'cold_scan'},
+            {'binary_id': 'romacs-vm', 'test': 'module::test'},
+        ])
+
+    def test_passed_tests_leave_an_empty_list(self):
+        path = check.write_receipt(self.root, 'beta', [('tests', 'ok', '', [])], 0, True, [])
+        self.assertEqual(json.loads(path.read_text())['failed_tests'], [])
+
+    def test_skipped_tests_leave_the_field_out(self):
+        for requested, stages in ((False, []), (True, [('tests', 'SKIP', '', [])])):
+            with self.subTest(requested=requested):
+                path = check.write_receipt(self.root, 'beta', stages, 2, requested, None)
+                got = json.loads(path.read_text())
+                self.assertEqual(got['tests'], requested)
+                self.assertNotIn('failed_tests', got)
+
     def test_a_worktree_with_uncommitted_changes_gets_none(self):
         (self.root / 'a').write_text('changed\n')
-        self.assertIsNone(check.write_receipt(self.root, 'beta', self.stages, 0, True))
+        self.assertIsNone(check.write_receipt(self.root, 'beta', self.stages, 0, True, []))
 

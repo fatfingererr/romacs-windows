@@ -1,5 +1,5 @@
 //! The grammars the executable ships (crates/romacs-grammars, ledger/divergences
-//! VM2-TREESIT-BUNDLED): each is the commit its GNU ts mode pins in
+//! VM2-TREESIT-BUNDLED): each matches its pinned commit in
 //! `treesit-language-source-alist', and the loader finds it after the
 //! user's grammar directories and before the system's, never for a
 //! language `treesit-load-name-override-list' names.
@@ -78,14 +78,24 @@ fn bundled_grammars_load_unless_overridden_and_before_the_systems() {
             printed(&mut vm, "(with-temp-buffer (insert \"fn f() {}\")
                 (string= (treesit-node-type (treesit-node-child (treesit-parser-root-node (treesit-parser-create 'rust)) 0))
                          \"function_item\"))"),
+            printed(&mut vm, "(with-temp-buffer (insert \"class Sample {}\")
+                (let ((root (treesit-parser-root-node (treesit-parser-create 'java))))
+                  (list (treesit-node-type root) (treesit-node-type (treesit-node-child root 0 t)))))"),
+            printed(&mut vm, "(with-temp-buffer (insert \"/* one /* two */ three */\\nobject Sample {}\")
+                (let ((root (treesit-parser-root-node (treesit-parser-create 'kotlin))))
+                  (list (treesit-node-type (treesit-node-child root 0 t))
+                        (treesit-node-type (treesit-node-child root 1 t))
+                        (treesit-node-check root 'has-error))))"),
         ]
     });
     assert_eq!(report, [
         "(nil not-found)",
         "t",
-        "(bash c cpp css go html javascript jsdoc json python rust toml tsx typescript yaml)",
+        "(bash c cpp css go html java javascript jsdoc json kotlin python rust toml tsx typescript yaml)",
         "nil",
         "t",
+        r#"("program" "class_declaration")"#,
+        r#"("block_comment" "object_declaration" nil)"#,
     ]);
 }
 
@@ -111,21 +121,21 @@ fn a_library_in_the_users_grammar_directory_comes_first() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "(symbol-error t)");
 }
 
-/// Each bundled grammar is the repository and commit its GNU ts mode
-/// names in `treesit-language-source-alist' (read from lisp/, its
-/// entries evaluated as the files would).
+/// Each bundled grammar matches its `treesit-language-source-alist' recipe.
+/// Read the recipes from Lisp and evaluate them as the libraries would.
 #[test]
-fn bundled_grammars_are_the_commits_gnu_pins() {
+fn bundled_grammars_match_the_install_recipes() {
     let user = scratch("pins");
     let report = on_big_stack(move || {
         let mut vm = bootstrapped(&user);
-        let files: Vec<String> = ["progmodes", "textmodes"].iter().flat_map(|dir| {
+        let mut files: Vec<String> = ["progmodes", "textmodes"].iter().flat_map(|dir| {
             std::fs::read_dir(root().join("lisp").join(dir)).unwrap().filter_map(|e| e.ok()).map(|e| e.path())
                 .filter(|p| p.extension().is_some_and(|x| x == "el")
                     && std::fs::read_to_string(p).is_ok_and(|t| t.contains("'treesit-language-source-alist")))
                 .map(|p| format!("{:?}", p.display().to_string()))
                 .collect::<Vec<_>>()
         }).collect();
+        files.push(format!("{:?}", root().join("lisp/treesit.el").display().to_string()));
         printed(&mut vm, &format!("(let (recipes)
             (dolist (file (list {}))
               (with-temp-buffer
@@ -177,4 +187,354 @@ fn a_visit_parses_early_and_leaves_no_parse_unused() {
                          (list major-mode (funcall idle))))))");
         assert_eq!(printed(&mut vm, &source), "((c-ts-mode 1000) (nil fundamental-mode) (fundamental-mode t) (fundamental-mode t))");
     });
+}
+
+/// A tree-sitter buffer in MODE showing TEXT with point after the first
+/// "retur", fontified by jit-lock as a session's is, the frame drawn once.
+fn typing_buffer(vm: &mut Vm, feature: &str, mode: &str, text: &str) {
+    typing_buffer_after(vm, feature, mode, text, "retur");
+}
+
+/// `typing_buffer' with point after the first AFTER.
+fn typing_buffer_after(vm: &mut Vm, feature: &str, mode: &str, text: &str, after: &str) {
+    let source = format!(
+        "(progn (require 'treesit) (require '{feature}) (load \"romacs-treesit\") \
+           (set-window-buffer nil (get-buffer-create \"typed\")) (set-buffer \"typed\") \
+           (insert {text:?}) ({mode}) (setq-local treesit-font-lock-level 4) (treesit-font-lock-recompute-features) \
+           (font-lock-mode 1) (jit-lock-register #'font-lock-fontify-region) \
+           (setq-local fontification-functions '(jit-lock-function)) \
+           (goto-char (point-min)) (search-forward {after:?}))");
+    vm.eval_source(&source).unwrap();
+    vm.frame_snapshot(800, 600).unwrap();
+}
+
+/// The face of the character before point after a frame of the key typing
+/// `n' with `self-insert-command', which inherits the face before it; and
+/// whether that frame left the edit to the next.
+fn type_n(vm: &mut Vm) -> (String, bool) {
+    vm.eval_source("(let ((last-command-event ?n)) (self-insert-command 1))").unwrap();
+    vm.defer_parse().unwrap();
+    vm.frame_snapshot(800, 600).unwrap();
+    let face = printed(vm, "(get-text-property (1- (point)) 'face)");
+    (face, vm.deferred_parse_done())
+}
+
+/// A key whose reparse fits `romacs-treesit-parse-budget' is parsed before
+/// its frame, which shows the character with its final face: `retur' typed
+/// to `return' is a keyword in that frame, in C, Rust and Python alike.
+#[test]
+fn a_key_within_the_parse_budget_shows_its_final_face() {
+    let user = scratch("final-face");
+    let faces = on_big_stack(move || {
+        let mut vm = bootstrapped(&user);
+        [("c-ts-mode", "c-ts-mode", "int f (void)\n{\n  retur 0;\n}\n"),
+         ("rust-ts-mode", "rust-ts-mode", "fn f() -> i32 {\n    retur 0;\n}\n"),
+         ("python", "python-ts-mode", "def f():\n    retur 0\n")]
+            .map(|(feature, mode, text)| {
+                typing_buffer(&mut vm, feature, mode, text);
+                let typed = type_n(&mut vm);
+                vm.eval_source("(kill-buffer \"typed\")").unwrap();
+                (mode, typed)
+            })
+    });
+    for (mode, (face, left)) in faces {
+        assert_eq!((face.as_str(), left), ("font-lock-keyword-face", false), "{mode}");
+    }
+}
+
+/// Past the budget the key's frame shows the character with the face it
+/// inherited, the parse stopped where the budget ran out; the next frame
+/// parses and shows its final face. That reparse took more than the
+/// budget too, so the next key goes to the frame without trying to parse
+/// first. A budget of zero never parses first.
+#[test]
+fn a_key_past_the_parse_budget_shows_before_its_parse() {
+    let user = scratch("past-budget");
+    let seen = on_big_stack(move || {
+        let mut vm = bootstrapped(&user);
+        let mut seen = Vec::new();
+        for budget in [1, 0] {
+            typing_buffer(&mut vm, "c-ts-mode", "c-ts-mode", &format!("{}int f (void)\n{{\n  retur 0;\n}}\n", "int a;\n".repeat(200)));
+            vm.eval_source(&format!("(setq romacs-treesit-parse-budget {budget})")).unwrap();
+            let (inherited, left) = type_n(&mut vm);
+            vm.defer_parse().unwrap();
+            vm.frame_snapshot(800, 600).unwrap();
+            let last = printed(&mut vm, "(get-text-property (1- (point)) 'face)");
+            vm.eval_source("(let ((last-command-event ?x)) (self-insert-command 1))").unwrap();
+            let parses = romacs_vm::treesit_parses_on_this_thread();
+            vm.defer_parse().unwrap();
+            let tried = romacs_vm::treesit_parses_on_this_thread() != parses;
+            vm.frame_snapshot(800, 600).unwrap();
+            seen.push((inherited != "font-lock-keyword-face", left, last, tried, vm.deferred_parse_done()));
+            vm.eval_source("(kill-buffer \"typed\")").unwrap();
+        }
+        seen
+    });
+    for (budget, (inherited, left, last, tried, next_left)) in [1, 0].into_iter().zip(seen) {
+        assert!(inherited && left, "budget {budget}: the key's frame shows the inherited face");
+        assert_eq!(last, "font-lock-keyword-face", "budget {budget}: the next frame parses");
+        assert!(!tried && next_left, "budget {budget}: a key after a reparse past the budget does not try");
+    }
+}
+
+/// A frame after every parse thread has landed: what the faces settle to.
+fn settled(vm: &mut Vm) {
+    for _ in 0..20_000 {
+        vm.land_treesit();
+        vm.defer_parse().unwrap();
+        vm.frame_snapshot(800, 600).unwrap();
+        let left = vm.deferred_parse_done();
+        if !left && printed(vm, "(romacs--treesit-parsing-p)") == "nil" { return; }
+        std::thread::sleep(std::time::Duration::from_micros(500));
+    }
+    panic!("the parse never settled");
+}
+
+/// ROUNDS times, KEY typed at point and taken back, each settled: the
+/// face its frame showed the character in, whether that frame left the
+/// edit to the next, and the face it settled to.
+fn typed_rounds(vm: &mut Vm, key: char, rounds: usize) -> Vec<(String, bool, String)> {
+    (0..rounds).map(|_| {
+        vm.eval_source(&format!("(let ((last-command-event ?{key})) (self-insert-command 1))")).unwrap();
+        vm.defer_parse().unwrap();
+        vm.frame_snapshot(800, 600).unwrap();
+        let shown = printed(vm, "(get-text-property (1- (point)) 'face)");
+        let left = vm.deferred_parse_done();
+        settled(vm);
+        let last = printed(vm, "(get-text-property (1- (point)) 'face)");
+        vm.eval_source("(delete-char -1)").unwrap();
+        settled(vm);
+        (shown, left, last)
+    }).collect()
+}
+
+/// A C buffer whose comment `/* ... *' runs over the lines after it, point
+/// after its last `*', the window showing it: a `/' closes it.
+const OPEN_COMMENT: &str = "int a;\n/* start\nint b;\nint c; *\nint d;\n";
+
+/// The face of OPEN_COMMENT's `int b' once a `/' closed the comment, its
+/// frame built as `frame' builds it, then settled.
+fn closed_comment_face(vm: &mut Vm, frame: impl FnOnce(&mut Vm)) -> String {
+    vm.eval_source("(let ((last-command-event ?/)) (self-insert-command 1))").unwrap();
+    frame(vm);
+    vm.deferred_parse_done();
+    settled(vm);
+    printed(vm, "(save-excursion (goto-char (point-min)) (search-forward \"int b\") (get-text-property (1- (point)) 'face))")
+}
+
+/// A frame that skips `pre-redisplay-functions' fontifies no buffer whose
+/// reparse is due, so the ranges the reparse changed are not lost: lines
+/// a `/' turns into a comment take the comment's face, whether the
+/// reparse landed from its thread before the frame laid the window out,
+/// or ran before the frame while another window deferred it.
+#[test]
+fn a_frame_without_pre_redisplay_loses_no_changed_ranges() {
+    let user = scratch("changed-ranges");
+    let faces = on_big_stack(move || {
+        let mut vm = bootstrapped(&user);
+        vm.set_background_wake(std::sync::Arc::new(|| {}));
+        // A: the reparse on its thread lands before the frame's layout.
+        typing_buffer_after(&mut vm, "c-ts-mode", "c-ts-mode", OPEN_COMMENT, "int c; *");
+        settled(&mut vm);
+        vm.eval_source("(setq romacs-treesit-parse-budget 0)").unwrap();
+        let landed = closed_comment_face(&mut vm, |vm| {
+            vm.defer_parse().unwrap();
+            for _ in 0..20_000 {
+                if printed(vm, "(romacs--treesit-parsing-p)") == "nil" { break; }
+                std::thread::sleep(std::time::Duration::from_micros(500));
+            }
+            vm.frame_snapshot(800, 600).unwrap();
+        });
+        vm.eval_source("(progn (setq romacs-treesit-parse-budget 50) (kill-buffer \"typed\"))").unwrap();
+        // B: another window's edit, whose parser tracks lines and columns
+        // and so parses on no thread, defers the frame.
+        vm.eval_source("(progn (set-window-buffer nil (get-buffer-create \"other\")) (set-buffer \"other\") (insert \"int z;\\n\") \
+            (let ((treesit-languages-require-line-column-tracking '(c))) (c-ts-mode)) \
+            (font-lock-mode 1) (jit-lock-register #'font-lock-fontify-region) \
+            (setq-local fontification-functions '(jit-lock-function)) \
+            (select-window (split-window)))").unwrap();
+        typing_buffer_after(&mut vm, "c-ts-mode", "c-ts-mode", OPEN_COMMENT, "int c; *");
+        settled(&mut vm);
+        vm.eval_source("(with-current-buffer \"other\" (goto-char (point-max)) (insert \"x\"))").unwrap();
+        let beside = closed_comment_face(&mut vm, |vm| {
+            vm.defer_parse().unwrap();
+            vm.frame_snapshot(800, 600).unwrap();
+        });
+        (landed, beside)
+    });
+    assert_eq!(faces, ("font-lock-comment-face".into(), "font-lock-comment-face".into()));
+}
+
+/// An embedded parser nothing asks once its text is out of view (JSDoc in
+/// `js-ts-mode'), and the parser of a killed indirect buffer, hold no key
+/// of the buffer back from its parse before its frame.
+#[test]
+fn parsers_nothing_asks_hold_no_key_back() {
+    let user = scratch("unasked");
+    let runs = on_big_stack(move || {
+        let mut vm = bootstrapped(&user);
+        vm.set_background_wake(std::sync::Arc::new(|| {}));
+        let text = format!("/** Add.\n * @param {{number}} x the thing\n */\nfunction f(x) {{\n  return x;\n}}\n{}function g(y) {{\n  retur y;\n}}\n",
+                           "const k = 1;\n".repeat(300));
+        typing_buffer_after(&mut vm, "js", "js-ts-mode", &text, "@param");
+        settled(&mut vm);
+        vm.eval_source("(progn (goto-char (point-max)) (search-backward \"retur\") (forward-char 5))").unwrap();
+        settled(&mut vm);
+        let embedded = printed(&mut vm, "(length (treesit-parser-list nil 'jsdoc t))");
+        let alone = typed_rounds(&mut vm, 'n', 6);
+        vm.eval_source("(let ((indirect (clone-indirect-buffer \"indirect\" nil))) \
+            (with-current-buffer indirect (treesit-parser-root-node (treesit-parser-create 'javascript nil t))) \
+            (kill-buffer indirect))").unwrap();
+        settled(&mut vm);
+        let killed = typed_rounds(&mut vm, 'n', 6);
+        (embedded, alone, killed)
+    });
+    let (embedded, alone, killed) = runs;
+    assert_ne!(embedded, "0", "the JSDoc comment made an embedded parser");
+    for (round, (shown, left, last)) in alone.into_iter().chain(killed).enumerate() {
+        assert!(!left && shown == "font-lock-keyword-face" && shown == last, "round {round}: shown {shown}, settled {last}, left {left}");
+    }
+}
+
+/// In a session that can be woken, as a live one is, each key of a run
+/// typed and taken back shows in its own frame the face its text settles
+/// to: a character completing `return' as a keyword, one typed right after
+/// `return' as no keyword, in C and Python alike.
+#[test]
+fn keys_in_a_woken_session_show_their_settled_faces() {
+    let user = scratch("woken");
+    let runs = on_big_stack(move || {
+        let mut vm = bootstrapped(&user);
+        vm.set_background_wake(std::sync::Arc::new(|| {}));
+        [("c-ts-mode", "c-ts-mode", "int f (void)\n{\n  retur 0;\n}\n", "retur", 'n'),
+         ("c-ts-mode", "c-ts-mode", "int f (void)\n{\n  return 0;\n}\n", "return", 'x'),
+         ("python", "python-ts-mode", "def f():\n    retur 0\n", "retur", 'n')]
+            .map(|(feature, mode, text, after, key)| {
+                typing_buffer_after(&mut vm, feature, mode, text, after);
+                settled(&mut vm);
+                let rounds = typed_rounds(&mut vm, key, 16);
+                vm.eval_source("(kill-buffer \"typed\")").unwrap();
+                (mode, key, rounds)
+            })
+    });
+    for (mode, key, rounds) in runs {
+        for (round, (shown, left, last)) in rounds.into_iter().enumerate() {
+            assert!(!left && shown == last, "{mode} {key} round {round}: shown {shown}, settled {last}, left {left}");
+            assert_eq!(shown == "font-lock-keyword-face", key == 'n', "{mode} {key} round {round}: {shown}");
+        }
+    }
+}
+
+/// A jit-lock buffer in MODE showing TEXT with point after the first
+/// AFTER, its fontification functions counted in `typed-fontify-calls',
+/// the frame drawn once.
+fn jit_lock_buffer(vm: &mut Vm, feature: &str, mode: &str, text: &str, after: &str) {
+    let source = format!(
+        "(progn (require '{feature}) (load \"romacs-treesit\") (defvar typed-fontify-calls 0) \
+           (set-window-buffer nil (get-buffer-create \"typed\")) (set-buffer \"typed\") \
+           (insert {text:?}) ({mode}) (font-lock-mode 1) (jit-lock-register #'font-lock-fontify-region) \
+           (setq-local fontification-functions \
+             (list (lambda (pos) (setq typed-fontify-calls (1+ typed-fontify-calls)) (jit-lock-function pos)))) \
+           (goto-char (point-min)) (search-forward {after:?}))");
+    vm.eval_source(&source).unwrap();
+    vm.frame_snapshot(800, 600).unwrap();
+}
+
+/// After a frame of the key typing KEY: the face of the character before
+/// point, whether it is still to fontify, how many times redisplay called
+/// the fontification functions, and whether the frame left the edit to
+/// the next.
+fn jit_lock_key(vm: &mut Vm, key: char) -> (String, String, String, bool) {
+    // As the command loop leaves it after the key's command.
+    vm.eval_source(&format!("(progn (setq typed-fontify-calls 0) (let ((last-command-event ?{key})) (self-insert-command 1)) \
+        (setq real-last-command 'self-insert-command))")).unwrap();
+    let unfontified = printed(vm, "(null (get-text-property (1- (point)) 'fontified))");
+    vm.defer_parse().unwrap();
+    vm.frame_snapshot(800, 600).unwrap();
+    let face = printed(vm, "(get-text-property (1- (point)) 'face)");
+    let calls = printed(vm, "typed-fontify-calls");
+    (face, format!("{unfontified} {calls}"), unfontified, vm.deferred_parse_done())
+}
+
+/// Whether a frame after FORM, run in the shown buffer as the command
+/// COMMAND, left its edit to the next.
+fn kept_after(vm: &mut Vm, form: &str, command: &str) -> bool {
+    vm.eval_source(&format!("(progn {form} (setq real-last-command '{command}))")).unwrap();
+    vm.defer_parse().unwrap();
+    vm.frame_snapshot(800, 600).unwrap();
+    let kept = vm.deferred_parse_done();
+    vm.defer_parse().unwrap();
+    vm.frame_snapshot(800, 600).unwrap();
+    vm.deferred_parse_done();
+    kept
+}
+
+/// A classic C buffer shows only what a typed character changed before
+/// fontifying it: a yank's text, which inherits no face, an edit in a
+/// buffer with Font Lock off, and a visited file's text are fontified in
+/// their own frame. A typed character above the window's start, which
+/// changes nothing the frame shows, still leaves the next frame owed.
+#[test]
+fn a_classic_c_buffer_keeps_only_typed_frames() {
+    let user = scratch("classic-c-typed");
+    let kept = on_big_stack(move || {
+        let mut vm = bootstrapped(&user);
+        jit_lock_buffer(&mut vm, "cc-mode", "c-mode", &format!("int f (void)\n{{\n  return 0;\n}}\n{}", "int a;\n".repeat(200)), "ret");
+        let yank = kept_after(&mut vm, "(insert \"ab\")", "yank");
+        let above = kept_after(&mut vm, "(progn (set-window-start nil (save-excursion (forward-line 50) (point))) \
+            (save-excursion (goto-char (point-min)) (let ((last-command-event ?x)) (self-insert-command 1))))", "self-insert-command");
+        let typed = kept_after(&mut vm, "(let ((last-command-event ?x)) (self-insert-command 1))", "self-insert-command");
+        let off = kept_after(&mut vm, "(progn (font-lock-mode -1) (setq-local fontification-functions nil) \
+            (let ((last-command-event ?x)) (self-insert-command 1)))", "self-insert-command");
+        vm.eval_source("(kill-buffer \"typed\")").unwrap();
+        let file = user.join("small.c");
+        std::fs::write(&file, "int\n").unwrap();
+        let visit = kept_after(&mut vm, &format!("(let ((buffer (find-file-noselect {:?}))) (set-window-buffer nil buffer) \
+            (with-current-buffer buffer (font-lock-mode 1) (jit-lock-register #'font-lock-fontify-region) \
+              (setq-local fontification-functions '(jit-lock-function))))", file.display().to_string()), "find-file");
+        (yank, above, typed, off, visit)
+    });
+    assert_eq!(kept, (false, true, true, false, false), "(yank, above the window, typed, Font Lock off, a visit)");
+}
+
+/// A classic C buffer shows a typed character before fontifying it: the
+/// change marks it unfontified as GNU's does, the key's frame calls no
+/// fontification function and draws the face it inherited (a keyword's,
+/// typed inside `return'), and the next frame fontifies it. Keys that come
+/// first are drawn so too until their edits pass the limit; Emacs Lisp
+/// fontifies in the key's own frame.
+#[test]
+fn a_classic_c_key_shows_before_its_fontification() {
+    let user = scratch("classic-c");
+    let seen = on_big_stack(move || {
+        let mut vm = bootstrapped(&user);
+        jit_lock_buffer(&mut vm, "cc-mode", "c-mode", "int f (void)\n{\n  return 0;\n}\n", "ret");
+        let flag = printed(&mut vm, "romacs-fontify-after-frame");
+        let key = jit_lock_key(&mut vm, 'x');
+        vm.eval_source("(setq typed-fontify-calls 0)").unwrap();
+        vm.defer_parse().unwrap();
+        vm.frame_snapshot(800, 600).unwrap();
+        let next = (printed(&mut vm, "(get-text-property (- (point) 1) 'face)"), printed(&mut vm, "typed-fontify-calls"), vm.deferred_parse_done());
+        // Keys that come before that frame: kept while within 8 bytes.
+        let first = jit_lock_key(&mut vm, 'y').3;
+        vm.eval_source("(insert \"abcdefg\")").unwrap();
+        vm.defer_parse().unwrap();
+        vm.frame_snapshot(800, 600).unwrap();
+        let at_limit = vm.deferred_parse_done();
+        vm.eval_source("(insert \"h\")").unwrap();
+        vm.defer_parse().unwrap();
+        vm.frame_snapshot(800, 600).unwrap();
+        let past = vm.deferred_parse_done();
+        vm.eval_source("(kill-buffer \"typed\")").unwrap();
+        jit_lock_buffer(&mut vm, "elisp-mode", "emacs-lisp-mode", "(defun f ()\n  (when t 0))\n", "whe");
+        let elisp = jit_lock_key(&mut vm, 'x');
+        (flag, key, next, (first, at_limit, past), elisp)
+    });
+    let (flag, (face, calls, unfontified, left), next, (first, at_limit, past), elisp) = seen;
+    assert_eq!(flag, "t", "c-mode asks to fontify after the frame");
+    assert_eq!((face.as_str(), calls.as_str(), unfontified.as_str(), left), ("font-lock-keyword-face", "t 0", "t", true),
+        "the key's frame draws the inherited face and fontifies nothing");
+    assert!(next.0 != "font-lock-keyword-face" && next.1 != "0" && !next.2, "the next frame fontifies: {next:?}");
+    assert_eq!((first, at_limit, past), (true, true, false), "kept while within the limit, then fontified");
+    assert!(elisp.1 != "t 0" && !elisp.3, "Emacs Lisp fontifies in the key's frame: {elisp:?}");
 }

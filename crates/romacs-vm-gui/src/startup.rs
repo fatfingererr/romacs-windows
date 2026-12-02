@@ -18,6 +18,9 @@ pub enum Launch {
     Loadup,
     /// `--gnu-lisp`: GNU's `loadup.el` and nothing romacs adds: no stand-ins,
     /// no Rum faces, no workspace. Shows what GNU's Lisp alone gives today.
+    /// The boot ends before `normal-top-level`; the session then takes GNU's
+    /// own steps of it before the command line ([`GNU_SESSION_STEPS`]), under
+    /// its own HOME and locale, and none of `command-line`.
     GnuOnly,
     /// Default (also `--no-gnu-lisp`): VM2's own workspace with no GNU Lisp
     /// and every stand-in.
@@ -372,7 +375,64 @@ pub fn drive_loadup(vm: &mut Vm, dir: &std::path::Path) -> Result<crate::loadup:
     // `noninteractive' while they load.  The interactive session begins
     // after the chain (lisp/session/romacs-gui-loadup.el).
     vm.eval_source("(setq noninteractive t)")?;
-    crate::loadup::drive_bootstrap(vm, &loadup_bootstrap(dir), &path)
+    let loadup = crate::loadup::drive_bootstrap(vm, &loadup_bootstrap(dir), &path)?;
+    // A file of the chain that signalled, which the chain goes on past
+    // where GNU's dump would stop, is noted as one of Romacs's Lisp is.
+    for failure in chain_failures(vm, &loadup, &path) {
+        note_lisp_error(vm, &failure)?;
+    }
+    Ok(loadup)
+}
+
+/// LOADUP's failures in the loader's words (`FILE: line N form K:
+/// MESSAGE`), in the order they ran, a form's load sites before the form:
+/// each site that signalled, at its file as SEARCH resolves it and the
+/// form the loader recorded failing there, and each top-level form of the
+/// chain that did, at that form.
+fn chain_failures(vm: &mut Vm, loadup: &crate::loadup::Loadup, search: &[std::path::PathBuf]) -> Vec<String> {
+    use crate::loadup::Outcome;
+    let mut failures = vec![];
+    for row in &loadup.rows {
+        let Outcome::Partial { failed, line, error, .. } = &row.outcome else { continue };
+        let message = site_message(vm, row.site.index).unwrap_or_else(|| error.clone());
+        // Line 0: no form of the file failed (its after-load hooks did, say),
+        // so the place is the site's call in the bootstrap.
+        let place = if *line == 0 {
+            placed(&message, &loadup.loadup, row.site.line, row.site.form + 1)
+        } else {
+            let file = crate::loadup::resolve(search, &row.site.name).unwrap_or_else(|| row.site.name.clone().into());
+            placed(&message, &file, *line, *failed)
+        };
+        failures.push((row.site.form, place));
+    }
+    // A form's own failure: the error that escaped it, after its first line,
+    // as the loader says a form's (which preloaded file it loads, here).
+    failures.extend(loadup.form_failures.iter().map(|f| {
+        let head = f.source.trim().lines().next().unwrap_or_default();
+        (f.form, placed(&format!("{head}: {}", f.error), &loadup.loadup, f.line, f.form + 1))
+    }));
+    failures.sort_by_key(|(form, _)| *form);
+    failures.into_iter().map(|(_, failure)| failure).collect()
+}
+
+/// MESSAGE placed at FILE, LINE and FORM in the loader's words, which
+/// [`lisp_error_fields`] reads back: the place is the drive's data, never
+/// one the message's text names.
+fn placed(message: &str, file: &std::path::Path, line: usize, form: usize) -> String {
+    format!("{}: line {line} form {form}: {message}", file.display())
+}
+
+/// What the condition the chain's load site SITE signalled says
+/// (`error-message-string'), when the drive's wrapper logged one
+/// (`romacs-loadup--log', src/loadup.rs) and it can be read.
+fn site_message(vm: &mut Vm, site: usize) -> Option<String> {
+    let message = vm.eval_source(&format!(
+        "(let ((e (cdr (assq {site} romacs-loadup--log)))) (and (eq (car-safe e) 'error) (error-message-string (cdr e))))"
+    )).ok()?;
+    if message == romacs_vm::Fixed::NIL {
+        return None;
+    }
+    message.bytes().ok().map(|bytes| String::from_utf8_lossy(bytes).into_owned())
 }
 
 /// Romacs's own directories of the Lisp tree `dir`, on top of GNU's: its
@@ -601,6 +661,26 @@ pub fn resume_loadup(vm: &mut Vm, launch: Launch, loadup: crate::loadup::Loadup)
     started
 }
 
+/// `--gnu-lisp`'s session steps, GNU's own forms of startup.el
+/// `normal-top-level` (startup.el:584-592, 640-668), taken at session time
+/// under the session's HOME and environment: the boot ends before them
+/// (loadup.rs, deviation 3), and `--gnu-lisp` has no startup of Romacs's.
+/// The command line is processed once, the per-user directory, Unix's
+/// end-of-line mnemonics and the locale. Not the rest of `command-line`.
+/// A chain that never defined GNU's startup has none of them to take.
+const GNU_SESSION_STEPS: &str = r#"(when (fboundp 'normal-top-level)
+  (setq command-line-processed t)
+  (setq startup--xdg-config-home-emacs
+        (let ((xdg-config-home (getenv-internal "XDG_CONFIG_HOME")))
+          (if xdg-config-home
+              (concat xdg-config-home "/emacs/")
+            startup--xdg-config-default)))
+  (setq user-emacs-directory
+        (startup--xdg-or-homedot startup--xdg-config-home-emacs nil))
+  (setq eol-mnemonic-dos "(DOS)"
+        eol-mnemonic-mac "(Mac)")
+  (set-locale-environment nil))"#;
+
 /// Romacs's Lisp a `--loadup` launch takes from its runtime tree before the
 /// chain, on the VM's own `defun`: the session's startup steps and its
 /// install command.
@@ -627,7 +707,7 @@ const SESSION_DEFINITIONS: [(Option<&str>, &[&str]); 7] = [
     // Layers are child frames, which GNU's frame.el makes. Pane chrome,
     // applied to the frame once the session is on its display
     // (romacs-gui-loadup.el), and the chrome colours layers use; the
-    // renderer's options (cursor motion, transitions, effects); a bar where
+    // renderer's options (cursor motion, window and layer animation); a bar where
     // text goes in, a block where it does not; Romacs's menus over layers
     // (one look, motion and keyboard model); its icons and its mode line,
     // off until `romacs-mode-line-mode' is enabled.
@@ -699,6 +779,19 @@ pub fn noted_lisp_errors(vm: &mut Vm) -> Result<Vec<serde_json::Value>, String> 
                                           \"[]\")"))?;
     let errors: Vec<String> = serde_json::from_slice(json.bytes()?).map_err(|e| format!("noted Lisp errors: {e}"))?;
     Ok(errors.iter().map(String::as_str).map(lisp_error_fields).collect())
+}
+
+/// Say on stderr each error of Romacs's Lisp a restored world's build
+/// noted, as a boot from source says them while it boots.
+///
+/// # Errors
+///
+/// The VM's error when it cannot read the notes.
+pub fn say_noted_lisp_errors(vm: &mut Vm) -> Result<(), String> {
+    for error in noted_lisp_errors(vm)? {
+        eprintln!("romacs: {}", error["error"].as_str().unwrap_or_default());
+    }
+    Ok(())
 }
 
 /// A noted error of Romacs's Lisp as JSON: its file and line where the
@@ -832,6 +925,7 @@ pub fn start_session(vm: &mut Vm, launch: Launch, loadup: crate::loadup::Loadup,
     // buffer.c's default is "%-" until bindings.el replaces it.
     let gnu_mode_line = vm.eval_source("(not (equal (default-value 'mode-line-format) \"%-\"))")? != romacs_vm::Fixed::NIL;
     if launch == Launch::GnuOnly {
+        vm.eval_source(GNU_SESSION_STEPS)?;
         return Ok(Started { launch, loadup: Some(loadup), bindings: vec![], gnu_mode_line, files: vec![] });
     }
     for path in EDITING_LISP { load_lisp(vm, &own_lisp(dir), path)?; }
@@ -964,13 +1058,16 @@ type Spans = std::rc::Rc<Vec<(usize, usize, usize)>>;
 /// Define each function of [`GNU_EDITING`] this VM lacks from its file in
 /// the tree DIR ([`gnu_source`]), read only for a file one is missing from.
 /// A function is missing when unbound; the kill ring's also while it is
-/// still the VM's native function, which GNU's replace.
+/// still the VM's native function, which GNU's replace, and `undefined'
+/// while it is keyboard.el's stand-in (`romacs--undefined-stand-in').
 fn define_gnu_editing(vm: &mut Vm, dir: &std::path::Path) -> Result<(), String> {
     for (file, names) in GNU_EDITING {
         let mut missing = Vec::new();
         for name in names {
             let test = if matches!(*name, "kill-new" | "current-kill") {
                 format!("(or (not (fboundp '{name})) (subrp (symbol-function '{name})))")
+            } else if *name == "undefined" {
+                "(or (not (fboundp 'undefined)) (eq (symbol-function 'undefined) romacs--undefined-stand-in))".to_owned()
             } else {
                 format!("(not (fboundp '{name}))")
             };
@@ -1313,13 +1410,10 @@ mod tests {
         let outcome = vm.command_event(CommandEvent::Character(code)).unwrap();
         assert!(outcome.signal.is_none(), "{outcome:?}");
     }
+    /// C-x CODE as one key sequence, through the command loop.
     fn chord(vm: &mut Vm, code: i64) {
-        // Test the installed complete key sequence. Native prefix accumulation
-        // belongs to the host/command loop, not this startup module.
-        printed(
-            vm,
-            &format!("(call-interactively (key-binding [24 {code}]))"),
-        );
+        let outcome = vm.command_keys(&[CommandEvent::Character(24), CommandEvent::Character(code)]).unwrap();
+        assert!(outcome.signal.is_none(), "{outcome:?}");
     }
 
     fn fileio_fixture(case: &str) -> (Vm, std::path::PathBuf) {
@@ -1521,7 +1615,7 @@ mod tests {
         let prompt = printed(&mut vm, "(with-current-buffer (window-buffer (minibuffer-window)) (buffer-string))");
         assert!(prompt.contains("(y/n"), "native close must show the keyboard quit prompt: {prompt}");
         assert!(!presentation.ready(), "must not overwrite an in-flight frame");
-        presentation.completed(1, std::time::Instant::now());
+        presentation.completed(1);
         assert!(presentation.ready(), "pending native-close prompt must redraw after the in-flight frame");
         fileio_native_keys(&mut vm, &[110]);
         assert_eq!(printed(&mut vm, "romacs-gui-quit-requested"), "nil");
@@ -2781,6 +2875,38 @@ mod tests {
         startup_after_the_init_startup_hook_inhibits: "startup-hook-inhibits",
         startup_after_the_init_screen_directory: "screen-directory",
         startup_after_the_init_screen_keys: "screen-keys",
+    }
+
+    /// The GNU Lisp boot ends before `normal-top-level` (loadup.rs,
+    /// deviation 3), so a world holds nothing of its builder's session: with
+    /// the whole tree under the builder's HOME, which this test arranges, no
+    /// `~' is cached from that HOME and `default-directory' stays absolute.
+    /// The session then takes GNU's steps under its own HOME and locale
+    /// (`GNU_SESSION_STEPS'): its directory is still there, its per-user
+    /// directory is under its HOME, and its coding systems are its locale's.
+    #[test]
+    fn a_boot_under_home_keeps_nothing_of_the_builders_session() {
+        let (booted, started) = on_evaluator(|| {
+            let dir = lisp_dir().canonicalize().unwrap();
+            let builder = dir.ancestors().nth(2).unwrap().to_string_lossy().into_owned();
+            let mut vm = Vm::new();
+            vm.set_frame_geometry(1200, 800, 20, 10).unwrap();
+            vm.eval_source(&format!("(setq process-environment (cons {} process-environment))", lisp_string(&format!("HOME={builder}")))).unwrap();
+            let loadup = initialize_chain(&mut vm, Launch::GnuOnly, None, &dir).unwrap();
+            install_session_definitions(&mut vm, Launch::GnuOnly, &dir).unwrap();
+            let state = "(list (string-prefix-p (expand-file-name \"~\") default-directory) (file-name-absolute-p default-directory) \
+                          (string-prefix-p \"~\" default-directory) abbreviated-home-dir command-line-processed)";
+            let booted = printed(&mut vm, state);
+            private_home(&mut vm, "boot-under-home");
+            vm.eval_source("(setq process-environment (append '(\"LANG=en_US.UTF-8\" \"LC_ALL\" \"LC_CTYPE\") process-environment))").unwrap();
+            resume_loadup(&mut vm, Launch::GnuOnly, loadup).unwrap();
+            (booted, printed(&mut vm, "(list (file-directory-p default-directory) (string-prefix-p \"~\" default-directory) command-line-processed \
+                                             (string-prefix-p (expand-file-name \"~\") (expand-file-name user-emacs-directory)) \
+                                             eol-mnemonic-dos current-locale-environment locale-coding-system)"))
+        });
+        assert_eq!(booted, "(t t nil nil nil)", "the boot: under HOME, absolute, no ~, no cached home, no command line");
+        assert_eq!(started, "(t nil t t \"(DOS)\" \"en_US.UTF-8\" utf-8-unix)",
+                   "the session: its directory, no ~, GNU's steps under its own HOME and locale");
     }
 
     /// `--loadup` on this tree: it runs the batch package runner's chain,

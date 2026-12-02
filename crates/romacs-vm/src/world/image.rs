@@ -37,29 +37,32 @@ impl Vm {
         // Also leaves the minors' books at rest (the holders unknown, no
         // cache or name logged), which `world_quiescent` need not ask.
         self.settle_generations();
+        self.slots.clear_written_since_restore();
+        // A leaf read kept for a list scan's rerun belongs to one live
+        // stop for Lisp, whose id means nothing after a restore.
+        self.forget_kept_reads();
+        // Keyed by objects' bits, which a compaction may change.
+        self.flight_texts.clear();
         Ok(AtRest(self))
     }
     /// Why this VM cannot be captured, or Ok when it can.
     pub fn world_quiescent(&self) -> Result<(), String> {
-        let checks: [(&str, bool); 47] = [
-            ("stack", self.stack.is_empty()),
-            ("site_leaf", self.site_leaf == (0, 0)),
+        let checks: [(&str, bool); 43] = [
+            ("stack", self.mutator.stack.is_empty()),
+            ("site_leaf", self.mutator_rest.site_leaf == (0, 0)),
             ("images", self.images.is_empty()),
-            ("dynamic", self.dynamic.is_empty()),
-            ("eval_depth", self.eval_depth == 0),
-            ("external_roots", self.external_roots.is_empty()),
-            ("suspended", self.suspended.is_empty()),
-            ("signal_handlers", self.signal_handlers.is_empty()),
-            ("propagated_escape", self.propagated_escape.is_none()),
-            ("host_input", self.host_input.is_none()),
-            ("host_wait", self.host_wait.is_none()),
-            ("layout_host", self.layout_host.is_none()),
-            ("display", self.display.is_none()),
+            ("dynamic", self.mutator.dynamic.is_empty()),
+            ("eval_depth", self.mutator.eval_depth == 0),
+            ("boundaries", self.boundaries_at_rest()),
+            ("external_roots", self.mutator.external_roots.is_empty()),
+            ("suspended", self.mutator_rest.suspended.is_empty()),
+            ("signal_handlers", self.mutator.signal_handlers.is_empty()),
+            ("propagated_escape", self.mutator.propagated_escape.is_none()),
+            ("reads", self.reads.idle()), // no key read in progress (command_loop)
+            ("ui_key", self.ui_key.is_none()),
             // Restored as the renderer's default, which the options in the
             // image must then also hold (lisp/ui/romacs-effects.el).
             ("visual", *self.visual == romacs_display_protocol::VisualConfig::default()),
-            ("session_host", self.session_host.is_none()),
-            ("terminal_host", self.terminal_host.is_none()),
             ("terminal_bindings", self.terminal_bindings.is_empty()),
             ("subprocesses", self.subprocesses.is_empty()),
             ("process_jobs", self.process_jobs.is_idle()),
@@ -72,9 +75,9 @@ impl Vm {
             ("local_zone", matches!(self.local_zone, LocalZone::Process)),
             ("tracking", self.tracking.is_none()),
             ("rooted", self.rooted.is_empty()),
-            ("execution", self.execution.holds_nothing()),
-            ("spare_programs", self.spare_programs.is_empty()),
-            ("regexp_cache", self.regexp_cache.is_empty()),
+            ("execution", self.mutator_rest.execution.holds_nothing()),
+            ("spare_programs", self.mutator_rest.spare_programs.is_empty()),
+            ("regexp_cache", self.mutator_rest.regexp_cache.is_empty()),
             ("treesit_queries", self.treesit_queries.is_empty()),
             ("flat_tables", self.flat_tables.is_empty()),
             ("mode_line_forms", self.mode_line_forms.is_empty()),
@@ -84,15 +87,14 @@ impl Vm {
             ("profiler", self.profiler.is_idle()),
             // A thread of this process: the running parse of a visit.
             ("treesit_early", crate::treesit::early_idle() && !self.objects.iter().any(|o| matches!(o, crate::data::Object::Buffer(b) if b.treesit.early.is_some()))),
-            ("suspended", self.suspended.is_empty()),
             // The collector's reentry state: no engine running or suspended,
             // no frame holding Values out of its sight.
-            ("suspended_stacks", self.stack.depth() == 0),
-            ("running_engines", self.running_engines == 0),
-            ("gc_holds", self.gc_holds == 0),
-            ("unwinding", self.unwinding == 0),
-            ("rooted_write", !self.rooted_write),
-            ("deferred_writes", self.deferred_writes.is_empty()),
+            ("suspended_stacks", self.mutator.stack.depth() == 0),
+            ("running_engines", self.mutator.running_engines == 0),
+            ("gc_holds", self.mutator.gc_holds == 0),
+            ("unwinding", self.mutator.unwinding == 0),
+            ("rooted_write", !self.mutator.rooted_write),
+            ("deferred_writes", self.mutator.deferred_writes.is_empty()),
             ("unclaimed_caches", self.request_code.unclaimed_caches_empty()),
             // What laying a window out found is this process's: derived,
             // never carried (`DisplayState::laid_empty`).
@@ -101,6 +103,11 @@ impl Vm {
         if let Some((field, _)) = checks.iter().find(|(_, ok)| !ok) {
             return Err(format!("no world captured: {field} is not at rest"));
         }
+        self.no_foreign_resource()
+    }
+    /// Why an object of this VM cannot be captured: a resource of this
+    /// process (`Object::foreign_resource`).
+    fn no_foreign_resource(&self) -> Result<(), String> {
         match self.objects.iter().enumerate().find_map(|(at, object)| Some((at, object.foreign_resource()?))) {
             Some((at, what)) => Err(format!("no world captured: object {at} is {what}, a resource of this process")),
             None => Ok(()),
@@ -132,6 +139,7 @@ impl Vm {
         self.reset_collection_counters();
         self.forget_system_name();
         self.forget_source_directory();
+        self.reseed_text_revisions();
     }
 }
 
@@ -142,6 +150,10 @@ impl Vm {
 /// records its type's tag and name, and `restore` checks both beside the
 /// key.
 pub fn capture<T: super::safe::SnapshotSafe + super::safe::Schema>(vm: Vm, mut carry: T, file: &std::fs::File, key: [u8; 32]) -> Result<usize, String> {
+    // L1's first-store images, which a world must never publish: a builder
+    // settles the heap first (`World::publish_world`). A capture cannot
+    // itself, as it needs the tables dense.
+    vm.require_no_l1_images()?;
     let mut vm = vm.at_rest_for_image()?;
     // A restore makes the image's entries the indices below each table's
     // length (`Vm::make_image_permanent`): a table with a free entry among
@@ -174,11 +186,13 @@ const TMPFS_MAGIC: u32 = 0x0102_1994;
 /// this build with ENOSPC instead, as any failed write does. On a disk
 /// the holes stay holes.
 fn whole_in_memory(file: &std::fs::File, len: usize) -> Result<(), String> {
-    // HOST(rustix::file): the type of filesystem of the image file the builder opened through host
+    crate::host::assert_off_mutator();
+    // HOST(rustix::file, pure): the type of filesystem of the image file the builder opened through host
     let in_memory = rustix::fs::fstatfs(file).map_err(|e| format!("world image: {e}"))?.f_type;
     if u32::try_from(in_memory).ok() != Some(TMPFS_MAGIC) {
         return Ok(());
     }
+    // HOST(thread, escape): fills the image file's holes, in a world capture, which consumes its VM: no turn follows
     rustix::fs::fallocate(file, rustix::fs::FallocateFlags::empty(), 0, len as u64)
         .map_err(|e| format!("world image in memory (tmpfs): {e}"))
 }
@@ -290,6 +304,8 @@ pub fn restore<T: super::safe::SnapshotSafe + 'static>(key: &[u8; 32]) -> Result
     // The at-rest fields are this process's to make, before anything runs.
     // Only the VM, the image's root, has them (`#[snapshot(root)]`).
     root.0.renew();
+    // The tally's scope is this process's: nothing installed it yet.
+    root.0.restore_boundaries();
     // To this process the image is a generation no collection frees, and of
     // which a full reads only what may name the rest.
     root.0.make_image_permanent();
@@ -360,6 +376,23 @@ mod tests {
         }
     }
 
+    /// P0A-9: a capture refuses a VM whose heap parts hold an image, before
+    /// it writes anything: a world must not publish a before-image.
+    #[test]
+    fn a_capture_refuses_an_open_heap_part() {
+        let mut vm = Vm::new();
+        let held = vm.alloc_cons(Value::TRUE, Value::NIL);
+        vm.set_l1(true);
+        vm.conses.set_car(held.index_if(3).expect("a cons"), Value::NIL);
+        let path = std::env::temp_dir().join(format!("romacs-l1-part-{}", std::process::id()));
+        let file = std::fs::File::create(&path).unwrap();
+        let refused = super::capture(vm, (), &file, [0; 32]).unwrap_err();
+        let written = file.metadata().unwrap().len();
+        let _ = std::fs::remove_file(&path);
+        assert!(refused.contains("l1_parts"), "{refused}");
+        assert_eq!(written, 0, "nothing written");
+    }
+
     /// An image's entries are the indices below each table's length, so a
     /// capture refuses a table with a free entry among them, before it
     /// writes anything.
@@ -399,11 +432,11 @@ mod tests {
             change(&mut vm);
             vm.world_quiescent().unwrap_err()
         };
-        assert!(not_captured(|vm| vm.stack.suspend()).contains("suspended_stacks"));
-        assert!(not_captured(|vm| vm.running_engines = 1).contains("running_engines"));
-        assert!(not_captured(|vm| vm.gc_holds = 1).contains("gc_holds"));
-        assert!(not_captured(|vm| vm.rooted_write = true).contains("rooted_write"));
-        assert!(not_captured(|vm| vm.deferred_writes.push((crate::watchers::NativeWrite::set(0, crate::Value::NIL), crate::Value::NIL))).contains("deferred_writes"));
+        assert!(not_captured(|vm| vm.mutator.stack.suspend()).contains("suspended_stacks"));
+        assert!(not_captured(|vm| vm.mutator.running_engines = 1).contains("running_engines"));
+        assert!(not_captured(|vm| vm.mutator.gc_holds = 1).contains("gc_holds"));
+        assert!(not_captured(|vm| vm.mutator.rooted_write = true).contains("rooted_write"));
+        assert!(not_captured(|vm| vm.mutator.deferred_writes.push((crate::watchers::NativeWrite::set(0, crate::Value::NIL), crate::Value::NIL))).contains("deferred_writes"));
         // A cache slot a builder reserved that no installed code owns.
         assert!(not_captured(|vm| { vm.install_cache(); }).contains("unclaimed_caches"));
         // A window's layout record, derived display state.

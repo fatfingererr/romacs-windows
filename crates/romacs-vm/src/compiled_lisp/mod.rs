@@ -28,7 +28,7 @@
 //! and this is no world build. Without a store every load reads source,
 //! as a GNU installation without `.elc` files.
 mod background;
-mod codec;
+pub(crate) mod codec;
 pub(crate) mod stats;
 mod tree;
 pub(crate) mod store;
@@ -96,8 +96,11 @@ struct Configured {
     /// A compile process's channel to the process that started it: the
     /// file it writes its record to (`write_record`).
     record: Option<PathBuf>,
+    /// A compile process another started: its standard error is the
+    /// store's compile log, which every compile's diagnostic reaches once.
+    nested: bool,
     /// This process's temporary directory, where the records of the
-    /// compile processes it starts are made (`run_compile`): its own, not
+    /// compile processes it starts are made (`start_compile`): its own, not
     /// the shared store, so a record a killed process leaves is no store's.
     scratch: PathBuf,
     // CELL(Plain)
@@ -109,7 +112,9 @@ impl Configured {
         if let Some(identity) = self.identity.get() {
             return Some(identity);
         }
-        let identity = (self.config.identity)()?;
+        // TODO(#436): the embedder's identity, made once (at the first compiled load, or a zygote's before it
+        // forks), runs the launcher's store (`World::new`, its manifest) on the mutator, unpaired
+        let identity = host::gap(|| (self.config.identity)())?;
         Some(self.identity.get_or_init(|| identity))
     }
 }
@@ -124,9 +129,16 @@ pub fn requested(interactive: bool) -> bool {
 }
 
 /// Load compiled Lisp with CONFIG for the rest of this process; a second
-/// call changes nothing.
-pub fn configure(config: Config) {
-    let chain = host::getenv(CHAIN).map(|c| c.to_string_lossy().into_owned()).unwrap_or_default();
+/// call changes nothing. COMPILING is the file a compile process compiles
+/// (`Vm::compile_lisp_file`): on its chain from the start, so no load of it
+/// while the process boots starts a compile of it, whose artifact the
+/// process would then find held, its diagnostic left in the compile log.
+pub fn configure(config: Config, compiling: Option<&Path>) {
+    crate::host::assert_off_mutator();
+    let inherited = host::getenv(CHAIN).map(|c| c.to_string_lossy().into_owned()).unwrap_or_default();
+    // By its true name, as a load names the file it reads (`admitted_load').
+    let own = compiling.map(|file| host::canonicalize(file).unwrap_or_else(|_| file.to_owned()));
+    let chain = on_chain(inherited, own.as_deref());
     let trace = host::getenv("ROMACS_COMPILED_LISP_TRACE").is_some();
     let no_prune = host::getenv(NO_PRUNE).is_some();
     // A launch marker, as PARENT is: compile-time code that reads
@@ -134,25 +146,53 @@ pub fn configure(config: Config) {
     let record = host::take_marker(RECORD).map(PathBuf::from);
     let scratch = scratch_dir(host::getenv("TMPDIR"));
     if host::getenv(BACKGROUND).is_some() {
+        // HOST(thread): process startup, before any VM of this process runs
         host::lower_priority(host::Priority::Idle);
     }
     // A compile process ends with the process that started it, and within
     // a deadline: nothing outlives a session or holds its queue forever.
     // The name is its own, not its children's (a world builder, say).
-    if let Some(parent) = host::take_marker(PARENT).and_then(|p| p.to_str()?.parse().ok()) {
+    let parent: Option<u32> = host::take_marker(PARENT).and_then(|p| p.to_str()?.parse().ok());
+    let nested = parent.is_some();
+    if let Some(parent) = parent {
+        // HOST(thread): process startup, before any VM of this process runs
         host::die_with_parent(parent);
         std::thread::spawn(|| {
             std::thread::sleep(std::time::Duration::from_secs(600));
+            // HOST(escape): stdout and stderr are sends another process reads
+            // HOST(thread): the compile's watchdog thread, which holds no Vm
             eprintln!("romacs-compile: deadline passed");
             // A nested compile this process waits on keeps its record file
             // in this process's temporary directory (the store's tmp/, the
             // compile environment's): a few bytes left there, read by
-            // nothing. A stated limit; see `run_compile`.
+            // nothing. A stated limit; see `finish_compile`.
+            // HOST(escape): the compile watchdog's exit, which its parent sees as the child's status
+            // HOST(thread): the compile's watchdog thread, which holds no Vm
             std::process::exit(124);
         });
     }
-    let _ = CONFIG.set(Configured { config, chain, trace, no_prune, record, scratch, identity: std::sync::OnceLock::new() });
+    let _ = CONFIG.set(Configured { config, chain, trace, no_prune, record, nested, scratch, identity: std::sync::OnceLock::new() });
 }
+
+/// The chain CHAIN with FILE on it, unless it is there already (the
+/// process that started this one put it there).
+fn on_chain(mut chain: String, file: Option<&Path>) -> String {
+    let name = file.map(|file| file.to_string_lossy().into_owned());
+    if let Some(name) = name.filter(|name| !chain.lines().any(|line| line == name.as_str())) {
+        chain.push_str(&name);
+        chain.push('\n');
+    }
+    chain
+}
+
+/// Whether this process is a compile process another started: its
+/// standard error is the store's compile log (`start_compile`), which says
+/// each compile's diagnostic and each world's errors once already.
+pub fn nested() -> bool {
+    configured().is_some_and(|configured| configured.nested)
+}
+
+
 
 /// Count a load of PATH that took ROUTE, once its input is in hand
 /// (`stats`).
@@ -161,11 +201,19 @@ pub(crate) fn note_load(path: &Path, route: Route) {
 }
 
 /// This process's compiled loads so far (`stats`), with the store and the
-/// compile identity that keyed them: None while unknown (no store, or no
-/// load has asked the identity yet).
+/// compile identity that keyed them: None while unknown (no store, or
+/// nothing has asked the identity yet: a load, or `identity`).
 pub(crate) fn stats() -> (stats::Stats, Option<&'static Path>, Option<&'static str>) {
     let identity = configured().and_then(|c| c.identity.get()).map(String::as_str);
     (stats::snapshot(), store_dir(), identity)
+}
+
+/// The compile identity that keys this process's compiled Lisp, made now
+/// when nothing has asked it yet (`Configured::identity`): None without a
+/// store, or when it cannot be made, which the next load asks again. A
+/// zygote asks it before it forks, so its children inherit it.
+pub(crate) fn identity() -> Option<&'static str> {
+    configured()?.identity()
 }
 
 /// Whether this process may compile Lisp: it loads compiled Lisp and runs
@@ -208,7 +256,7 @@ const NO_PRUNE: &str = "ROMACS_COMPILE_NO_PRUNE";
 /// In a compile process's environment: the file it writes its record to,
 /// the one thing the process that started it reads of it. Its standard
 /// output, with whatever the file's compile-time code prints, is dropped,
-/// and its standard error appended to the compile log (`run_compile`).
+/// and its standard error appended to the compile log (`start_compile`).
 const RECORD: &str = "ROMACS_COMPILE_RECORD";
 
 /// The exit status of a compile process whose file failed to compile: its
@@ -255,11 +303,13 @@ impl Record {
 ///
 /// When the artifact is not in the store, or the record cannot be written.
 pub fn write_record(artifact: &Path, held: bool, load_path: Vec<String>) -> std::result::Result<(), String> {
+    crate::host::assert_off_mutator();
     let Some(configured) = configured() else { return Ok(()) };
     let Some(file) = &configured.record else { return Ok(()) };
     let record = Record { artifact: artifact.to_owned(), held, load_path };
     let text = record.text(&configured.config.store)
         .ok_or_else(|| format!("{}: not an artifact of {}", artifact.display(), configured.config.store.display()))?;
+    // HOST(thread): the compile process's driver (romacs-vm-gui batch.rs) writes its record after the compile, outside any turn
     host::write(file, text).map_err(|e| format!("{}: {e}", file.display()))
 }
 
@@ -275,13 +325,16 @@ struct RecordFile(PathBuf);
 
 impl Drop for RecordFile {
     fn drop(&mut self) {
-        let _ = host::remove_file(&self.0);
+        // This process's own scratch file: the `cache` disposition (`KEPT`).
+        let _ = host::kept(host::Class::Cache, || host::remove_file(&self.0));
     }
 }
 
 /// A new file in this process's temporary directory for the record of a
-/// compile process `run_compile` starts.
+/// compile process `start_compile` starts.
 fn record_file(configured: &Configured) -> Option<RecordFile> {
+    crate::host::assert_wrapped(crate::host::Class::Escape);
+    // HOST(via compile_now): the loader's compile issues the start, this file with it (Vm::issue)
     host::temp_file(&configured.scratch.join("romacs-compile-record-XXXXXX")).ok().map(|(path, _)| RecordFile(path))
 }
 
@@ -321,20 +374,28 @@ fn compile_command(configured: &Configured, path: &Path, load_path: &[String])
 
 /// Run the compile process PROGRAM ARGS in ENVIRONMENT, its standard error
 /// appended to the store's compile log, within the compile deadline: its
-/// record (`RECORD`) when it succeeded, or exited with
-/// `COMPILE_FAILED_EXIT` (its artifact records why the file failed to
-/// compile; it loads as source). Its standard output, what the
+/// record (`RECORD`) when it succeeded. Its standard output, what the
 /// file's compile-time code prints, is dropped, as it always was: nothing
 /// reads it, and no log write can fail the compile.
-fn run_compile(configured: &Configured, program: OsString, args: Vec<OsString>, mut environment: Vec<(OsString, OsString)>) -> Option<Record> {
+/// Start the compile process: its child and the record file it writes,
+/// or None when it could not start.
+fn start_compile(configured: &Configured, program: OsString, args: Vec<OsString>, mut environment: Vec<(OsString, OsString)>)
+    -> Option<(std::process::Child, RecordFile)> {
+    crate::host::assert_wrapped(crate::host::Class::Escape);
     let store = &configured.config.store;
     let log = store::generation(store).join("compile.log");
-    let _ = host::create_dir_all(store::generation(store));
+    // Each effect before the spawn marks its progress, so a spawn that then
+    // fails leaves them committed (`Vm::issue`'s close).
+    // HOST(via compile_now): the loader's compile issues the start (Vm::issue)
+    if host::create_dir_all(store::generation(store)).is_ok() { host::crossing(host::Class::Acquisition); }
+    // HOST(via compile_now): the loader's compile issues the start (Vm::issue)
     let stderr = host::open_output(&log, host::OpenOptions::new().append(true).create(true))
-        .map(std::process::Stdio::from)
+        .map(|file| { host::crossing(host::Class::Acquisition); std::process::Stdio::from(file) })
         .unwrap_or_else(|_| std::process::Stdio::null());
     let record = record_file(configured)?;
+    host::crossing(host::Class::Acquisition);
     environment.push((RECORD.into(), record.0.clone().into()));
+    // HOST(via compile_now): the loader's compile issues the start (Vm::issue)
     let mut command = host::command(program).ok()?;
     command.args(args)
         .env_clear()
@@ -342,22 +403,71 @@ fn run_compile(configured: &Configured, program: OsString, args: Vec<OsString>, 
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(stderr);
-    let mut child = command.spawn().ok()?;
+    // HOST(acquisition): starts the compile's child
+    // HOST(via compile_now): the loader's compile issues the start (Vm::issue)
+    let child = command.spawn().ok()?;
+    Some((child, record))
+}
+
+/// The compile process, started and waited for to its end (`start_compile`,
+/// `await_compile`), for a caller that holds no `Vm`.
+fn run_compile(configured: &Configured, program: OsString, args: Vec<OsString>, environment: Vec<(OsString, OsString)>) -> Option<Record> {
+    let (mut child, record) = start_compile(configured, program, args, environment)?;
+    let status = await_compile(&mut child);
+    if status.is_none() {
+        let _ = kill_compile(&mut child);
+        reap_compile(&mut child);
+    }
+    compile_record(status, &record, &configured.config.store)
+}
+
+/// CHILD, a compile process, waited for until it ends: its status, or None
+/// once its deadline passed with it still running.
+fn await_compile(child: &mut std::process::Child) -> Option<std::process::ExitStatus> {
     let deadline = host::monotonic() + std::time::Duration::from_secs(600);
-    let status = loop {
+    loop {
+        // HOST(take): reaps a finished child without blocking: its exit is consumed
         match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
+            Ok(Some(status)) => return Some(status),
             Ok(None) if host::monotonic() < deadline => std::thread::sleep(std::time::Duration::from_millis(2)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
+            _ => return None,
         }
-    };
+    }
+}
+
+/// CHILD, a compile process past its deadline, killed.
+fn kill_compile(child: &mut std::process::Child) -> std::io::Result<()> {
+    crate::host::assert_wrapped(crate::host::Class::Escape);
+    // HOST(escape): kills the child: a signal another process receives
+    // HOST(via compile_now): the loader's compile issues the kill (Vm::issue)
+    child.kill()
+}
+
+/// CHILD, a killed compile process, reaped.
+fn reap_compile(child: &mut std::process::Child) {
+    crate::host::assert_wrapped(crate::host::Class::Block);
+    // HOST(block): waits for the child to end
+    // HOST(via compile_now): the loader's compile waits for its end (Vm::wait)
+    let _ = child.wait();
+}
+
+/// The compile's RECORD, read once its STATUS says it succeeded, or that
+/// its file failed to compile (`COMPILE_FAILED_EXIT`: the artifact says
+/// why, and the file loads as source): None when the process failed.
+fn compile_record(status: Option<std::process::ExitStatus>, record: &RecordFile, store: &Path) -> Option<Record> {
+    // TODO(#436): a record read by path, unpaired, until the shared-read slice
     let text = host::read_file(&record.0);
     status.is_some_and(|s| s.success() || s.code() == Some(COMPILE_FAILED_EXIT)).then_some(())?;
     Record::read(&text.ok()?, store)
+}
+
+/// Why an artifact of STATUS failed to compile, if it did: a file that
+/// loads as source by its own word (`no-byte-compile`) did not fail.
+fn failure(status: &store::Status) -> Option<String> {
+    match status {
+        store::Status::Error(reason) => Some(reason.clone()),
+        store::Status::Compiled | store::Status::Source(_) => None,
+    }
 }
 
 /// The `.el` files under DIR, its subdirectories' after its own, each
@@ -447,14 +557,17 @@ fn inputs_hold(store: &Path, artifact: &store::Artifact, load_path: &str,
                     json!(found.map(|p| p.to_string_lossy().into_owned())) == record["path"]
                 })
             }),
-            _ => {
+            // A fact asked again validates the derived store, its trace line
+            // that check's diagnostic: `cache` (`KEPT`).
+            _ => host::kept(host::Class::Cache, || {
+                // TODO(#436): a fact asked again, which can block (a FIFO, a slow NSS), inside kept(Cache), unpaired
                 let now = host::replay(record);
                 let holds = now.as_ref().is_some_and(|now| host::same_fact(record, now));
                 if !holds && configured().is_some_and(|c| c.trace) {
                     crate::host::event_line("romacs-compiled-lisp", &json!({"stale": record, "now": now}));
                 }
                 holds
-            }
+            }),
         };
         if holds {
             HOLDING.lock().unwrap().get_or_insert_default().insert(memo);
@@ -493,7 +606,7 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
     fn current_elc(&self, path: &Path) -> bool {
         let elc = path.with_extension("elc");
         let Ok(compiled) = host::metadata(&elc) else { return false };
-        let prefer_newer = self.names.get("load-prefer-newer").is_some_and(|&s| self.slots[s].value != Value::NIL);
+        let prefer_newer = self.names.get("load-prefer-newer").is_some_and(|&s| self.var(s) != Value::NIL);
         if !prefer_newer {
             return true;
         }
@@ -525,11 +638,16 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
                 background::note_miss(path, &load_path);
                 return Ok((Route::Miss(Miss::Deferred), None));
             }
-            None => match self.compile_now(path, &load_path)?
+            None => match self.compile_now(path, &load_path)
                 .and_then(|(artifact, held)| store::open(&artifact).ok().map(|data| (artifact, held, data))) {
                 // A compile that found an artifact holding already (another
                 // process published it since this one looked) compiled nothing.
-                Some((artifact, held, data)) => (if held { Route::Taken } else { Route::Compiled }, artifact, data),
+                Some((artifact, held, data)) => {
+                    if !held {
+                        self.say_failure(configured, path, &data.status);
+                    }
+                    (if held { Route::Taken } else { Route::Compiled }, artifact, data)
+                }
                 None => return Ok((Route::Miss(Miss::Failed), None)),
             },
         };
@@ -557,13 +675,21 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
     /// and whether it held already (its `Record`), or None when it did
     /// not, or PATH is being compiled already up the chain (its
     /// compile-time loads read source, as GNU's would with no `.elc`).
-    fn compile_now(&mut self, path: &Path, load_path: &[String]) -> Result<Option<(PathBuf, bool)>> {
-        let Some(configured) = configured() else { return Ok(None) };
-        let Some((program, args, environment)) = compile_command(configured, path, load_path) else { return Ok(None) };
+    fn compile_now(&mut self, path: &Path, load_path: &[String]) -> Option<(PathBuf, bool)> {
+        let configured = configured()?;
+        let (program, args, environment) = compile_command(configured, path, load_path)?;
         if configured.trace {
-            crate::host::event_line("romacs-compiled-lisp", &json!({"compile": path.to_string_lossy()}));
+            self.event_issued("romacs-compiled-lisp", &json!({"compile": path.to_string_lossy()}));
         }
-        Ok(run_compile(configured, program, args, environment).map(|record| (record.artifact, record.held)))
+        let Ok((mut child, record)) = self.issue(host::Class::Acquisition, || start_compile(configured, program, args, environment).ok_or(())) else { return None };
+        // The compile process runs to its end: a wait (L1b §3.1). Past its
+        // deadline it is killed, an issued escape, then reaped, a wait.
+        let status = self.wait("compile", || await_compile(&mut child));
+        if status.is_none() {
+            let _ = self.issue(host::Class::Escape, || kill_compile(&mut child));
+            self.wait("compile", || reap_compile(&mut child));
+        }
+        compile_record(status, &record, &configured.config.store).map(|record| (record.artifact, record.held))
     }
 
     /// Install unit INDEX of a compiled load, with SLOTS for its names:
@@ -606,40 +732,23 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
     /// reads source without compiling again until an input changes.
     pub fn compile_lisp_file(&mut self, source: &Path) -> Result<(PathBuf, bool, Option<String>)> {
         let configured = configured().ok_or("compiled Lisp is not configured in this process")?;
+        let config = &configured.config;
         let identity = configured.identity().ok_or("no compile world")?;
         let source = host::canonicalize(source).map_err(|e| format!("{}: {e}", source.display()))?;
         let load_path = self.load_path_roots()?;
-        let (path, held, status) = match self.stored(configured, &source, &load_path) {
-            Ok(Some((held, artifact))) => (held, true, artifact.status),
-            _ => {
-                let (path, status) = self.compile_fresh(configured, identity, &source)?;
-                (path, false, status)
+        if let Ok(Some((held, artifact))) = self.stored(configured, &source, &load_path) {
+            if let store::Status::Source(reason) | store::Status::Error(reason) = &artifact.status {
+                self.compile_report(&source, reason);
             }
-        };
-        let failed = match status {
-            store::Status::Compiled => None,
-            store::Status::Source(reason) => {
-                eprintln!("romacs-compile: {}: {reason}", source.display());
-                None
-            }
-            store::Status::Error(reason) => {
-                eprintln!("romacs-compile: {}: {reason}", source.display());
-                Some(reason)
-            }
-        };
-        Ok((path, held, failed))
-    }
-
-    /// Compile SOURCE, keyed by IDENTITY, and publish its artifact: its
-    /// path and status.
-    fn compile_fresh(&mut self, configured: &Configured, identity: &str, source: &Path) -> Result<(PathBuf, store::Status)> {
-        let config = &configured.config;
-        let digest = store::source_digest(&config.store, source).map_err(|e| e.to_string())?;
+            return Ok((held, true, failure(&artifact.status)));
+        }
+        let digest = store::source_digest(&config.store, &source).map_err(|e| e.to_string())?;
         let root = config.root.as_deref();
-        let key = store::key(identity, root, source, &digest);
+        let key = store::key(identity, root, &source, &digest);
         host::enter_record();
         let mut names = unit::Names::default();
-        let walked = self.compile_walk(source, &mut names);
+        // REENTRY(compile_walk, clean): the source, key and names are Rust data; nothing heap is used after the walk
+        let walked = self.compile_walk(&source, &mut names);
         let records = host::leave_record();
         let inputs: Vec<Json> = records.into_iter()
             .filter(|r| {
@@ -652,8 +761,14 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
         let mut inputs = inputs;
         let (status, units) = match walked {
             Ok(Ok(units)) => (store::Status::Compiled, units),
-            Ok(Err(reason)) => (store::Status::Source(reason), vec![]),
-            Err(reason) => (store::Status::Error(reason.to_string()), vec![]),
+            Ok(Err(reason)) => {
+                self.compile_report(&source, &reason);
+                (store::Status::Source(reason), vec![])
+            }
+            Err(reason) => {
+                self.compile_report(&source, &reason);
+                (store::Status::Error(reason.to_string()), vec![])
+            }
         };
         // A unit that kept a path of the tree (`macroexp-file-name' under
         // `eval-when-compile', say), as a string or as a symbol's name in the
@@ -663,15 +778,43 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
         if let Some(record) = store::root_record(root, captured) {
             inputs.push(record);
         }
-        let (bytes, inputs_digest) = store::encode(&status, &store::rooted_path(root, source), &inputs, &names.names, &units);
+        let (bytes, inputs_digest) = store::encode(&status, &store::rooted_path(root, &source), &inputs, &names.names, &units);
         let path = store::publish(&config.store, &key, &inputs_digest, &bytes).map_err(|e| e.to_string())?;
         if !configured.no_prune
             && let Ok(removed) = store::prune(&config.store, store::BUDGET, &Default::default())
             && !removed.is_empty()
         {
-            crate::host::event_line("romacs-compile", &json!({"pruned": removed.len()}));
+            self.event_issued("romacs-compile", &json!({"pruned": removed.len()}));
         }
-        Ok((path, status))
+        Ok((path, false, failure(&status)))
+    }
+
+    /// Say on standard error why the compile of PATH this process just
+    /// started failed (STATUS, its artifact's), as that compile said it in
+    /// the compile log: unless this process's standard error is that log. A
+    /// refusal by the file's own word (`no-byte-compile`) is no failure.
+    fn say_failure(&mut self, configured: &Configured, path: &Path, status: &store::Status) {
+        if let store::Status::Error(reason) = status && !configured.nested {
+            self.compile_report(path, reason);
+        }
+    }
+
+    /// An event line of KIND, an issued escape (`host::event_line`).
+    fn event_issued(&mut self, kind: &str, event: &serde_json::Value) {
+        let Ok(()) = self.issue(host::Class::Escape, || {
+            crate::host::event_line(kind, event);
+            Ok::<_, std::convert::Infallible>(())
+        });
+    }
+
+    /// REASON the compile of SOURCE failed, said on standard error: an
+    /// issued escape.
+    fn compile_report(&mut self, source: &Path, reason: &dyn std::fmt::Display) {
+        let Ok(()) = self.issue(host::Class::Escape, || {
+            // HOST(escape): stdout and stderr are sends another process reads
+            eprintln!("romacs-compile: {}: {reason}", source.display());
+            Ok::<_, std::convert::Infallible>(())
+        });
     }
 
     /// Walk SOURCE and compile what it emits: the units, or why the walk
@@ -679,8 +822,10 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
     /// compile.
     fn compile_walk(&mut self, source: &Path, names: &mut unit::Names)
         -> Result<std::result::Result<Vec<(usize, usize, usize, usize, Vec<u8>)>, String>> {
+        // REENTRY(eval_source_raw, clean): each call's value is used before the next call; :eof is in the initial obarray, whose symbols are never reclaimed
         self.eval_source_raw("(require 'romacs-compile)")?;
         let file = serde_json::to_string(&source.to_string_lossy()).map_err(|e| e.to_string())?;
+        // REENTRY(eval_source_raw, clean): each call's value is used before the next call; :eof is in the initial obarray, whose symbols are never reclaimed
         let begun = self.eval_source_raw(&format!("(romacs-compile--begin {file})"))?;
         if begun != Value::NIL {
             return Ok(Err(self.source_string(begun).unwrap_or("not compiled").to_owned()));
@@ -688,6 +833,7 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
         let eof = self.intern(":eof");
         let mut units = vec![];
         loop {
+            // REENTRY(eval_source_raw, clean): each call's value is used before the next call; :eof is in the initial obarray, whose symbols are never reclaimed
             let next = self.eval_source_raw("(romacs-compile--next)")?;
             if next == eof {
                 break;
@@ -709,20 +855,24 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
                 emitted.push((form, numbers, specials));
             }
             for (form, [byte, end, line, ordinal], specials) in emitted {
+                // REENTRY(compile_unit, clean): each emission is a Rust form before any unit compiles; :eof is in the initial obarray, whose symbols are never reclaimed
                 let data = match self.compile_unit(&form, specials, names) {
                     Ok(data) => data,
+                    // A constant a unit cannot keep: the file is source by design.
+                    Err(reason) if reason.starts_with(unit::UNSERIALISABLE) => return Ok(Err(format!("line {}: {reason}", line?))),
                     Err(reason) => return Err(format!("line {}: {reason}", line?).into()),
                 };
                 units.push((ordinal?, byte?, end?, line?, data));
             }
         }
+        // REENTRY(eval_source_raw, clean): each call's value is used before the next call; :eof is in the initial obarray, whose symbols are never reclaimed
         let report = self.eval_source_raw("(romacs-compile--end)")?;
         let not_inlined: Vec<String> = self.list_values(report)?.get(1).map_or(Ok(vec![]), |v| self.list_values(*v))?
             .into_iter()
             .filter_map(|s| s.index_if(7).map(|slot| self.symbol_names[slot - 1].clone()))
             .collect();
         if !not_inlined.is_empty() {
-            eprintln!("romacs-compile: {}: {}", source.display(), json!({"not-inlined": not_inlined}));
+            self.compile_report(source, &json!({"not-inlined": not_inlined}));
         }
         Ok(Ok(units))
     }
@@ -730,13 +880,14 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
     /// FORM compiled into one unit's bytes, with SPECIALS the names the
     /// file declared special so far.
     fn compile_unit(&mut self, form: &Form, specials: NameSet<String>, names: &mut unit::Names) -> Result<Vec<u8>> {
-        let saved = (std::mem::replace(&mut self.file_specials, specials),
-                     std::mem::replace(&mut self.lazy_regime, false),
-                     std::mem::replace(&mut self.defer_expansion_errors, false));
-        self.seed_file_specials = true;
+        let saved = (std::mem::replace(&mut self.mutator.file_specials, specials),
+                     std::mem::replace(&mut self.mutator.lazy_regime, false),
+                     std::mem::replace(&mut self.mutator.defer_expansion_errors, false));
+        self.mutator.seed_file_specials = true;
+        // REENTRY(compile_request, clean): FORM is Rust data; the result is a function id the encoder reads afterwards
         let compiled = self.compile_request(form);
-        self.seed_file_specials = false;
-        (self.file_specials, self.lazy_regime, self.defer_expansion_errors) = saved;
+        self.mutator.seed_file_specials = false;
+        (self.mutator.file_specials, self.mutator.lazy_regime, self.mutator.defer_expansion_errors) = saved;
         let (entry, _) = compiled?;
         let mut out = codec::Writer::default();
         let encoded = unit::Encoder::new(self, names).unit(entry, &mut out);

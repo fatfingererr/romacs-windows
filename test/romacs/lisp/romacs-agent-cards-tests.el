@@ -26,11 +26,11 @@
   (romacs-agent-cards-tests--with-chat session
     (ignore session)
     (setf (romacs-agent-title child) "a (nested) title")
-    (should (equal (romacs-agent-tools--wake-parse (romacs-agent-tools--wake-text child '(1 "r\ns" t)))
+    (should (equal (romacs-agent-tools--wake-parse (romacs-agent-tools--wake-text (romacs-agent-summary (romacs-agent-id child)) '(1 "r\ns" t)))
                    (list :id romacs-agent-cards-tests--child :title "a (nested) title" :state "failed" :reply-to nil
                          :result "r\ns")))
     ;; A turn that answered a message names it.
-    (should (equal (plist-get (romacs-agent-tools--wake-parse (romacs-agent-tools--wake-text child '(1 "r" nil "m-12ab")))
+    (should (equal (plist-get (romacs-agent-tools--wake-parse (romacs-agent-tools--wake-text (romacs-agent-summary (romacs-agent-id child)) '(1 "r" nil "m-12ab")))
                               :reply-to)
                    "m-12ab"))
     (should-not (romacs-agent-tools--wake-parse "hello"))))
@@ -44,8 +44,7 @@
     (let ((romacs-agent-glyphs nil) (romacs-agent-default-provider "claude"))
       (cl-flet ((header () (substring-no-properties
                             (romacs-agent-ui--header-text (romacs-agent-ui--header-inputs session)))))
-        (should (equal (header) (concat (romacs-agent-ui--harness-icon 'claude) "  Working  opus-5-5 high  44%")))
-        ;; A mode other than bypassing approvals is worth a glance.
+        (should (equal (header) (concat (romacs-agent-ui--harness-icon 'claude) "  Working  opus-5-5 high  bypass  44%")))
         (setf (romacs-agent-permission-mode session) "plan")
         (should (string-search "  plan  " (header)))
         ;; Another account of the harness is named only on hover: the harness is what shows.

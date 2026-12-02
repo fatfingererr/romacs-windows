@@ -25,7 +25,7 @@ use romacs_display_protocol::face::{Face, FaceAttributes, UnderlineStyle};
 use romacs_display_protocol::frame_glyphs::{FrameGlyph, FrameGlyphBuffer, MaterializedFaceData};
 use romacs_display_protocol::types::FaceId;
 use romacs_display_protocol::types::Rect;
-use romacs_display_protocol::types::{AnimatedCursor, Color};
+use romacs_display_protocol::types::Color;
 use std::collections::HashSet;
 
 /// Snap a glyph origin's physical-pixel position to the nearest whole pixel with
@@ -212,23 +212,18 @@ impl WgpuRenderer {
         offset_x: f32,
         offset_y: f32,
         cursor_visible: bool,
-        animated_cursor: Option<AnimatedCursor>,
         clip_corner_radius: f32,
         pointer_selection: Option<romacs_display_protocol::PointerAppearanceSelection>,
         scissor: Option<(u32, u32, u32, u32)>,
         content_alpha: f32,
-        content_scale: f32,
-        content_pivot: [f32; 2],
     ) {
-        let draw = self.parameters_for(
+        let draw = self.parameters_with_alpha(
             [
                 surface_width as f32 / self.scale_factor,
                 surface_height as f32 / self.scale_factor,
             ],
             0.0,
             content_alpha,
-            content_scale,
-            content_pivot,
         );
         if self.may_reset_arenas() {
             self.arenas.glyph.begin_frame();
@@ -507,29 +502,18 @@ impl WgpuRenderer {
                             *thumb_size,
                         )
                     };
-                    let radius = tw.min(th) * self.effects.scroll_bar.thumb_radius;
+                    let radius = tw.min(th) * super::layer_chrome::SCROLL_BAR_THUMB_RADIUS;
                     scroll_bar_thumbs.push((tx, ty, tw, th, radius, *thumb_color));
                 }
                 _ => {}
             }
         }
 
-        let animated_cursor_with_offset = animated_cursor.map(|animated| AnimatedCursor {
-            x: animated.x + offset_x,
-            y: animated.y + offset_y,
-            corners: animated
-                .corners
-                .map(|corners| corners.map(|(x, y)| (x + offset_x, y + offset_y))),
-            ..animated
-        });
-
         // One entry per window (the selected window's is `active'): every
         // cursor draws through the emitter the frame pass uses, so a child
-        // frame's looks and moves as the root frame's does.
-        let mut behind_text_cursor_vertices: Vec<RectVertex> = Vec::new();
+        // frame's looks as the root frame's does.
         let mut cursor_glow_vertices = Vec::new();
         for cursor in &frame.window_cursors {
-            let cursor_effects = frame.effective_window_cursor_effects(cursor.window_id, &self.effects).clone();
             let (x, y, width, height) = frame.cursor_draw_rect(
                 cursor.slot_id,
                 cursor.style,
@@ -537,29 +521,24 @@ impl WgpuRenderer {
                 (cursor.x, cursor.y, cursor.width, cursor.height),
             );
             self.emit_cursor_visual(
-                cursor.window_id,
                 (x + offset_x, y + offset_y, width, height),
-                cursor.slot_id,
                 cursor.style,
                 &cursor.color,
                 cursor.cursor_fg,
-                &cursor_effects,
                 cursor_visible,
-                &animated_cursor_with_offset,
                 cursor.active,
                 &mut cursor_bg_vertices,
-                &mut behind_text_cursor_vertices,
                 &mut cursor_glow_vertices,
                 &mut cursor_vertices,
             );
         }
-        let cursor_inverse_video = self.active_cursor_inverse_video(frame, cursor_visible, animated_cursor.as_ref());
+        let cursor_inverse_video = self.active_cursor_inverse_video(frame, cursor_visible);
 
         // --- Step 2: Collect text glyphs (with overstrike and composed) ---
         let mut mask_data: Vec<(AnyAtlasEntry, [CoverageGlyphVertex; 6])> = Vec::new();
         let mut subpixel_data: Vec<(AnyAtlasEntry, [CoverageGlyphVertex; 6])> = Vec::new();
         let mut color_data: Vec<(AnyAtlasEntry, [GlyphVertex; 6])> = Vec::new();
-        let opaque_text = frame.background_alpha == 1.0 && !frame.text_over_backgrounds;
+        let opaque_text = frame.background_alpha == 1.0;
         let enable_subpixel = glyph_atlas.subpixel_enabled() && opaque_text;
 
         let mut text_face_cache: Option<(FaceId, MaterializedFaceData)> = None;
@@ -612,7 +591,6 @@ impl WgpuRenderer {
                     let baseline_y = *baseline + offset_y;
                     let phys_y = baseline_y * sf;
                     let (x_int, y_int, x_bin, y_bin) = snap_glyph_origin(phys_x, phys_y);
-                    let font_identity = glyph_atlas.glyph_font_identity_for_char(face, *ch);
 
                     let subpixel_request = if enable_subpixel {
                         SubpixelRequest::Enabled
@@ -626,7 +604,7 @@ impl WgpuRenderer {
                             text: text.clone(),
                             face_id,
                             font_size_bits: font_size.to_bits(),
-                            font_identity,
+                            font_identity: glyph_atlas.glyph_font_identity_for_char(face, *ch),
                             glyph_stream_identity: glyph_atlas
                                 .glyph_stream_identity_for_composed(face, text),
                             x_bin,
@@ -651,7 +629,6 @@ impl WgpuRenderer {
                             charcode: *ch as u32,
                             face_id,
                             font_size_bits: font_size.to_bits(),
-                            font_identity,
                             x_bin,
                             y_bin,
                         };
@@ -1323,15 +1300,6 @@ impl WgpuRenderer {
                 pass.set_bind_group(0, draw.binding(), &[]);
                 pass.set_vertex_buffer(0, upload.buffer_slice());
                 pass.draw(0..cursor_bg_vertices.len() as u32, 0..1);
-            }
-            if let Some(upload) =
-                self.arenas
-                    .rect
-                    .upload(&self.device, &self.queue, &behind_text_cursor_vertices)
-            {
-                pass.set_pipeline(rect_pl);
-                pass.set_vertex_buffer(0, upload.buffer_slice());
-                pass.draw(0..behind_text_cursor_vertices.len() as u32, 0..1);
             }
 
             // --- Draw rounded box fills ---

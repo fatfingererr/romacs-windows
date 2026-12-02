@@ -285,7 +285,14 @@ See `eldoc-documentation-strategy' for more detail."
                  (eldoc--supported-p)))
     ;; Don't ignore, but also don't full-on signal errors
     (with-demoted-errors "eldoc error: %s"
-      (eldoc-print-current-symbol-info)) ))
+      ;; Give way to arriving input and to C-g, and ask again on the
+      ;; next idle when they ended the request.
+      (let (done)
+        (unwind-protect
+            (while-no-input
+              (eldoc-print-current-symbol-info)
+              (setq done t))
+          (unless done (setq eldoc--last-request-state nil)))))))
 
 (defun eldoc-schedule-timer ()
   "Ensure `eldoc-timer' is running.

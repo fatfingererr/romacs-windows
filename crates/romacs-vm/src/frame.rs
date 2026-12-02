@@ -40,6 +40,7 @@ impl Default for TopGeometry {
     }
 }
 #[derive(Clone, romacs_snapshot::Snapshot)]
+// GC_PUBLIC: frame accessors
 pub(super) struct Frame {
     pub root: Value,
     pub selected: Value,
@@ -120,6 +121,7 @@ pub(crate) struct ChildGeometry {
     pub border: u32,
 }
 #[derive(Clone, romacs_snapshot::Snapshot)]
+// GC_PUBLIC: terminal accessors
 pub(super) struct Terminal {
     pub frame: Value,
     pub live: bool,
@@ -138,7 +140,7 @@ impl Terminal {
 }
 impl Vm {
     pub(super) fn frame_value_peek(&self) -> Value {
-        self.names.get(SELECTED_FRAME).map_or(Value::UNBOUND, |&i| self.slots[i].value)
+        self.names.get(SELECTED_FRAME).map_or(Value::UNBOUND, |&i| self.var(i))
     }
     /// The top-level frame FRAME is, or is a descendant of.
     pub(super) fn top_frame(&self, frame: Value) -> Value {
@@ -186,7 +188,7 @@ impl Vm {
     /// Live frames, newest first.
     pub(super) fn frames(&self) -> Vec<Value> {
         let mut out = vec![];
-        let mut tail = self.names.get(FRAME_LIST).map_or(Value::NIL, |&i| self.slots[i].value);
+        let mut tail = self.names.get(FRAME_LIST).map_or(Value::NIL, |&i| self.var(i));
         while let Ok((frame, rest)) = self.cons_pair(tail) {
             out.push(frame);
             tail = rest;
@@ -196,7 +198,7 @@ impl Vm {
     fn set_frames(&mut self, frames: &[Value]) {
         let list = self.list_value(frames);
         let slot = self.slot(FRAME_LIST);
-        self.slots[slot].value = list;
+        self.set_var(slot, list);
     }
     /// FRAME's parent chain, nearest first.
     pub(super) fn frame_ancestors(&self, mut frame: Value) -> Vec<Value> {
@@ -226,7 +228,7 @@ impl Vm {
         t.frame = frame;
         for name in [SELECTED_FRAME, "#:vm2-last-nonminibuffer-frame"] {
             let slot = self.slot(name);
-            self.slots[slot].value = frame;
+            self.set_var(slot, frame);
         }
         self.set_frames(&[frame]);
         self.window_mut(root)?.frame = frame;
@@ -293,25 +295,25 @@ impl Vm {
         let mut frames = self.frames();
         frames.insert(0, frame);
         self.set_frames(&frames);
-        self.display_state.version += 1;
+        self.display_state.invalidate();
         Ok(frame)
     }
     /// keyboard.c internal_last_event_frame: the frame the last input
     /// event came from, nil before any.
     pub(crate) fn last_event_frame(&self) -> Value {
-        self.names.get(LAST_EVENT_FRAME).map(|&i| self.slots[i].value).filter(|&v| v != Value::UNBOUND).unwrap_or(Value::NIL)
+        self.names.get(LAST_EVENT_FRAME).map(|&i| self.var(i)).filter(|&v| v != Value::UNBOUND).unwrap_or(Value::NIL)
     }
     /// Forget the last event's frame (internal_last_event_frame nil), so the
     /// next event names its frame anew; `last-event-frame' keeps it.
     fn forget_last_event_frame(&mut self) {
         let slot = self.slot(LAST_EVENT_FRAME);
-        self.slots[slot].value = Value::NIL;
+        self.set_var(slot, Value::NIL);
     }
     /// Note FRAME as the last event's, and `last-event-frame' with it.
     fn set_last_event_frame(&mut self, frame: Value) {
         for name in [LAST_EVENT_FRAME, "last-event-frame"] {
             let slot = self.slot(name);
-            self.slots[slot].value = frame;
+            self.set_var(slot, frame);
         }
     }
     /// keyboard.c make_lispy_switch_frame: `(switch-frame FRAME)'.
@@ -339,27 +341,32 @@ impl Vm {
         let switching = frame != self.last_event_frame() && frame != self.frame_value_peek();
         self.set_last_event_frame(frame);
         let slot = self.slot(UNREAD_SWITCH_FRAME);
-        if switching || !matches!(self.slots[slot].value, Value::NIL | Value::UNBOUND) {
+        if switching || !matches!(self.var(slot), Value::NIL | Value::UNBOUND) {
             let event = self.switch_frame_event(frame);
             let slot = self.slot(UNREAD_SWITCH_FRAME);
-            self.slots[slot].value = event;
+            self.set_var(slot, event);
         }
     }
     /// read_char's `unread_switch_frame', taken: the `switch-frame' event a
     /// focus change or a delayed key sequence left, else nil.
     pub(crate) fn take_unread_switch_frame(&mut self) -> Value {
         let slot = self.slot(UNREAD_SWITCH_FRAME);
-        match std::mem::replace(&mut self.slots[slot].value, Value::NIL) { Value::UNBOUND => Value::NIL, event => event }
+        match self.replace_var(slot, Value::NIL) { Value::UNBOUND => Value::NIL, event => event }
+    }
+    /// Whether a `switch-frame' waits in `unread_switch_frame'.
+    pub(crate) fn unread_switch_frame_waits(&mut self) -> bool {
+        let slot = self.slot(UNREAD_SWITCH_FRAME);
+        !matches!(self.var(slot), Value::NIL | Value::UNBOUND)
     }
     /// read_key_sequence's `delayed_switch_frame' at its end: EVENT is
     /// read next.
     pub(crate) fn set_unread_switch_frame(&mut self, event: Value) {
         let slot = self.slot(UNREAD_SWITCH_FRAME);
-        self.slots[slot].value = event;
+        self.set_var(slot, event);
     }
     /// Whether the host shows more top-level frames than the first.
     pub(crate) fn host_top_level_frames(&mut self) -> bool {
-        self.host_input.as_mut().is_some_and(|host| host.top_level_frames())
+        self.with_host_input(|host| host.top_level_frames()).unwrap_or(false)
     }
     /// frame.el `frame-use-time': the highest `window-use-time' of any
     /// window in FRAME's window tree, 0 for none.
@@ -407,7 +414,7 @@ impl Vm {
         (f.root, f.selected) = (Value::NIL, Value::NIL);
         let frames: Vec<Value> = self.frames().into_iter().filter(|&f| f != frame).collect();
         self.set_frames(&frames);
-        self.display_state.version += 1;
+        self.display_state.invalidate();
         Ok(())
     }
     /// frame.c candidate_frame: whether `next-frame' with MINIBUF accepts
@@ -487,12 +494,13 @@ impl Vm {
             }
             (window.x, window.y, window.width, window.height) = (x, y, w, h);
         }
-        self.display_state.version += 1;
+        self.display_state.invalidate();
         Ok(())
     }
-    /// FRAME's fringe widths, none on a frame without a window system.
+    /// FRAME's fringe widths, none on a frame without a window system
+    /// (`fringes_shown`).
     pub(crate) fn frame_fringes(&self, frame: Value) -> Result<[u32; 2]> {
-        Ok(if self.window_system_open() { self.frame(frame)?.fringes } else { [0, 0] })
+        Ok(if self.fringes_shown() { self.frame(frame)?.fringes } else { [0, 0] })
     }
     /// A child frame's geometry request as it stands.
     pub(super) fn child_geometry(&self, frame: Value) -> Result<ChildGeometry> {
@@ -534,7 +542,7 @@ impl Vm {
         f.selected = Value::NIL;
         let frames: Vec<Value> = self.frames().into_iter().filter(|&f| f != frame).collect();
         self.set_frames(&frames);
-        self.display_state.version += 1;
+        self.display_state.invalidate();
         Ok(())
     }
     /// Select FRAME and its selected window (frame.c do_switch_frame).
@@ -552,7 +560,7 @@ impl Vm {
         }
         // do_switch_frame: no frame here is minibuffer-only.
         let slot = self.slot("#:vm2-last-nonminibuffer-frame");
-        self.slots[slot].value = frame;
+        self.set_var(slot, frame);
         Ok(())
     }
     /// Whether FRAME shows: it and its ancestors are live and visible.
@@ -569,11 +577,19 @@ impl Vm {
     /// raised or lowered. GNU leaves stacking to the window manager;
     /// `z-group' is not read.
     pub(crate) fn child_frames_bottom_up(&self, root: Value) -> Vec<Value> {
-        let mut out: Vec<Value> = self.frames().into_iter()
-            .filter(|&f| f != root && self.frame(f).is_ok_and(|f| f.live) && self.top_frame(f) == root).collect();
-        let key = |vm: &Self, f: Value| (vm.frame_ancestors(f).len(), vm.frame(f).map_or(0, |f| f.z));
-        out.sort_by_key(|&f| key(self, f));
-        out
+        self.stacked(self.frames().into_iter()
+            .filter(|&f| f != root && self.frame(f).is_ok_and(|f| f.live) && self.top_frame(f) == root).collect())
+    }
+    /// Those of `child_frames_bottom_up' that show (`frame_shown'), in
+    /// that order: what a frame snapshot of ROOT paints over its windows.
+    pub(crate) fn shown_child_frames(&self, root: Value) -> Vec<Value> {
+        self.stacked(self.frames().into_iter()
+            .filter(|&f| f != root && self.frame_shown(f) && self.top_frame(f) == root).collect())
+    }
+    /// FRAMES, child frames, lowest first.
+    fn stacked(&self, mut frames: Vec<Value>) -> Vec<Value> {
+        frames.sort_by_cached_key(|&f| (self.frame_ancestors(f).len(), self.frame(f).map_or(0, |f| f.z)));
+        frames
     }
     /// The live child frame of top-level frame ROOT hosting its
     /// minibuffer window.
@@ -594,7 +610,7 @@ impl Vm {
             self.set_child_geometry(frame, geometry)?;
         }
         self.relayout_top_frame(root)?;
-        self.display_state.version += 1;
+        self.display_state.invalidate();
         Ok(())
     }
     /// Keep a hosting FRAME's top in place as the minibuffer window's lines
@@ -613,7 +629,7 @@ impl Vm {
         self.window_state.next_frame += 1;
         let z = self.window_state.next_frame as i64;
         self.frame_mut(frame)?.z = if raise { z } else { -z };
-        self.display_state.version += 1;
+        self.display_state.invalidate();
         Ok(())
     }
 }
@@ -628,7 +644,7 @@ impl crate::window::Windows<'_> {
     pub(crate) fn take_unread_switch_frame(&mut self) -> Value { self.vm.take_unread_switch_frame() }
     pub(crate) fn unread_switch_frame_pending(&mut self) -> bool {
         let slot = self.vm.slot(UNREAD_SWITCH_FRAME);
-        !matches!(self.vm.slots[slot].value, Value::NIL | Value::UNBOUND)
+        !matches!(self.vm.var(slot), Value::NIL | Value::UNBOUND)
     }
     pub(crate) fn set_unread_switch_frame(&mut self, event: Value) { self.vm.set_unread_switch_frame(event) }
     /// Whether the host shows top-level frames beyond the first.
@@ -638,6 +654,10 @@ impl crate::window::Windows<'_> {
     /// The selected frame's top-level frame.
     pub(crate) fn selected_top_frame(&mut self) -> Value {
         self.vm.selected_top_frame()
+    }
+    /// Whether frames show fringes (`Vm::fringes_shown`).
+    pub(crate) fn fringes_shown(&self) -> bool {
+        self.vm.fringes_shown()
     }
     /// FRAME's display identity (`frame-id').
     pub(crate) fn frame_display_id(&mut self, frame: Value) -> std::result::Result<u64, Fault> {
@@ -667,7 +687,7 @@ impl crate::window::Windows<'_> {
     /// PARAMETERS stored, laid out at the selected frame's size until the
     /// caller sizes it.
     pub(crate) fn create_top_frame(&mut self, mini: Option<Value>, parameters: Vec<(Value, Value)>) -> Out {
-        let current = self.vm.slots[self.vm.buffer_slot].value;
+        let current = self.vm.buffer_cell();
         let buffer = if self.vm.minibuffer_window_buffer() == Some(current) {
             self.vm.named_buffer("*scratch*").unwrap_or(current)
         } else { current };
@@ -694,7 +714,7 @@ impl crate::window::Windows<'_> {
         let iconified = iconified && !visible;
         if (f.visible, f.iconified) != (visible, iconified) {
             (f.visible, f.iconified) = (visible, iconified);
-            self.vm.display_state.version += 1;
+            self.vm.display_state.invalidate();
         }
         Ok(())
     }
@@ -734,8 +754,8 @@ impl crate::window::Windows<'_> {
     pub(crate) fn delete_top_frame(&mut self, frame: Value) -> std::result::Result<(), Fault> {
         self.vm.delete_top_frame(frame).map_err(internal)?;
         let slot = self.vm.slot("#:vm2-last-nonminibuffer-frame");
-        if self.vm.frame(self.vm.slots[slot].value).map_or(true, |f| !f.live) {
-            self.vm.slots[slot].value = self.vm.frame_value_peek();
+        if self.vm.frame(self.vm.var(slot)).map_or(true, |f| !f.live) {
+            self.vm.set_var(slot, self.vm.frame_value_peek());
         }
         Ok(())
     }
@@ -744,7 +764,7 @@ impl crate::window::Windows<'_> {
         let frame = self.decode_live_frame(frame)?;
         let top = self.vm.top_frame(frame);
         let id = self.vm.frame(top).map_err(internal)?.id;
-        if let Some(host) = self.vm.host_input.as_mut() { host.focus_frame(id); }
+        self.vm.with_host_input(|host| host.focus_frame(id));
         Ok(())
     }
     /// A live child frame, or GNU's error for the top-level frame CALLER cannot
@@ -756,7 +776,7 @@ impl crate::window::Windows<'_> {
     pub(crate) fn create_child_frame(&mut self, parent: Value, geometry: ChildGeometry, parameters: Vec<(Value, Value)>) -> Out {
         let parent = self.decode_live_frame(parent)?;
         // make_frame: the current buffer, unless it is a minibuffer.
-        let current = self.vm.slots[self.vm.buffer_slot].value;
+        let current = self.vm.buffer_cell();
         let buffer = if self.vm.minibuffer_window_buffer() == Some(current) {
             self.vm.named_buffer("*scratch*").unwrap_or(current)
         } else { current };
@@ -799,7 +819,7 @@ impl crate::window::Windows<'_> {
             let f = self.vm.frame_mut(frame).map_err(internal)?;
             if f.visible != visible {
                 f.visible = visible;
-                self.vm.display_state.version += 1;
+                self.vm.display_state.invalidate();
             }
         }
         Ok(())
@@ -840,10 +860,10 @@ impl crate::window::Windows<'_> {
         self.vm.host_minibuffer(root, host).map_err(internal)?;
         Ok(frame)
     }
-    /// `romacs--minibuffer-host': the child frame hosting the selected
-    /// frame's minibuffer window, or nil.
-    pub(crate) fn minibuffer_host(&mut self) -> Out {
-        Ok(self.vm.minibuffer_host(self.vm.selected_top_frame()).unwrap_or(Value::NIL))
+    /// The child frame hosting FRAME's top-level minibuffer, or nil.
+    pub(crate) fn minibuffer_host(&mut self, frame: Value) -> Out {
+        let frame = self.decode_live_frame(frame)?;
+        Ok(self.vm.minibuffer_host(self.vm.top_frame(frame)).unwrap_or(Value::NIL))
     }
     /// Whether FRAME (nil, the selected one) is a live child frame.
     pub(crate) fn is_child_frame(&mut self, frame: Value) -> std::result::Result<bool, Fault> {

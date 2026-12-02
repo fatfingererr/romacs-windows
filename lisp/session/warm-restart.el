@@ -320,6 +320,9 @@ STRATEGY is `blocked', `file', `text', `indirect', `handler' or `dropped'."
                  ((and (not (stringp (buffer-local-value 'warm-restart-left-out base))) (warm-restart--text-at-risk-p))
                   (cons 'text (format "indirect buffer of %s, which is not carried: its text is carried apart" (buffer-name base))))
                  (t (cons 'dropped (format "indirect buffer of %s, which is not carried" (buffer-name base))))))
+     ;; A view of a file, whose text is not the file's.
+     ((and buffer-file-name (not (buffer-modified-p)) (warm-restart--handler))
+      (cons 'handler (format "%s restores its file" major-mode)))
      (buffer-file-name (cons 'file (if (buffer-modified-p) "unsaved text carried" "visits a file")))
      ((warm-restart--handler) (cons 'handler (format "%s restores it" major-mode)))
      ((setq regenerable (warm-restart--regenerable)) (cons 'dropped regenerable))
@@ -904,7 +907,12 @@ it was dropped instead."
 (defun warm-restart--restore-file (record blobs)
   "Visit RECORD's file, put its carried text back, and return the buffer.
 A buffer with carried text keeps the old visited-file modtime, so saving
-over a file changed on disk still asks."
+over a file changed on disk still asks.  A clean file's text lives on
+disk, or in a live buffer still visiting it: with neither, it is
+reported, not restored empty."
+  (unless (or (plist-get record :blob) (file-exists-p (plist-get record :file))
+              (get-file-buffer (plist-get record :file)))
+    (error "%s no longer exists" (plist-get record :file)))
   (let* ((enable-local-variables :safe)
          (large-file-warning-threshold nil)
          (text (warm-restart--carried-text record blobs))

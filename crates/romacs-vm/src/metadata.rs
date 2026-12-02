@@ -11,7 +11,7 @@ impl Vm {
         } {
             return Err("wrong primitive arity".into());
         }
-        let args = self.stack[start..start + n].to_vec();
+        let args = self.mutator.stack[start..start + n].to_vec();
         if p == SetAdvertisedCallingConvention {
             // Resolve exactly as indirect-function: non-symbols are themselves,
             // unbound symbols yield nil, aliases follow function cells.
@@ -24,13 +24,13 @@ impl Vm {
                 if function == Value::UNBOUND { function = Value::NIL; }
             }
             let slot = self.slot("advertised-signature-table");
-            if self.slots[slot].value == Value::UNBOUND {
+            if self.var(slot) == Value::UNBOUND {
                 let table = hash::HashTable::new(hash::Test::Eq, hash::Weakness::Key, 65);
                 let table = self.allocate_object(data::Object::HashTable(Box::new(table)));
-                self.slots[slot].value = table;
+                self.set_var(slot, table);
                 self.specials.insert("advertised-signature-table".into());
             }
-            let table = self.slots[slot].value;
+            let table = self.var(slot);
             // Hash kernels do not collect; stack arguments are roots at the
             // next wait point, and the table lives in the ordinary traced slot.
             self.declaration_hash_put(table, function, args[1])?;

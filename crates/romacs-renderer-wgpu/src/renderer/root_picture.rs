@@ -16,7 +16,7 @@
 //! 3. Draw each cursor as a patch of the target, the same way: its extent
 //!    (`WgpuRenderer::cursor_extents`, the box of everything its layers draw
 //!    this frame, and every glyph in its slot) repainted with the cursor on.
-//!    So a move of point, a blink and a glide frame change no row, and every
+//!    So a move of point and a blink change no row, and every
 //!    cursor style takes one path.
 //!
 //! Ink can leave its cell (a mark above a tightly set row, a descender, a
@@ -38,7 +38,7 @@
 use std::collections::HashMap;
 
 use romacs_display_protocol::frame_glyphs::{DisplaySlotId, FrameGlyph, FrameGlyphBuffer};
-use romacs_display_protocol::types::{AnimatedCursor, Rect};
+use romacs_display_protocol::types::Rect;
 
 use super::super::glyph_atlas::WgpuGlyphAtlas;
 use super::{FullFrameTexture, RenderTarget, SnapshotSize, UnpooledTexture, WgpuRenderer};
@@ -65,14 +65,27 @@ pub enum Painted {
 }
 
 /// Where a frame's root pass is painted and how its cursors show: the
-/// target view and its mapping (its surface is the picture's size), whether
-/// the cursors are on, and where a gliding cursor is this frame.
+/// target view and its mapping (its surface is the picture's size), and
+/// whether the cursors are on.
 #[derive(Clone, Copy)]
 pub struct PaintTarget<'a> {
     pub view: &'a wgpu::TextureView,
     pub mapping: romacs_display_protocol::PresentMapping,
     pub cursor_visible: bool,
-    pub animated_cursor: Option<AnimatedCursor>,
+}
+
+impl PaintTarget<'_> {
+    fn paint_direct(self, renderer: &mut WgpuRenderer, atlas: &mut WgpuGlyphAtlas, frame: &FrameGlyphBuffer) {
+        renderer.render_frame_glyphs(
+            self.view,
+            frame,
+            atlas,
+            self.mapping,
+            self.cursor_visible,
+            None,
+            None,
+        );
+    }
 }
 
 /// The root glyph pass's cursorless pixels, and the frame they show.
@@ -93,9 +106,6 @@ struct Shown {
     indexed: Indexed,
     scale_bits: u32,
     subpixel: bool,
-    /// The renderer's effect settings it was drawn under: a pass reads some
-    /// even with every effect off (a scroll bar's track opacity).
-    effects: crate::effect_config::EffectsConfig,
     pictured: bool,
     /// Per cursor slot: the glyph that places a cursor there and the box of
     /// the glyphs in it (`slot_facts`), found once per shown frame.
@@ -150,17 +160,19 @@ impl RootPicture {
         frame: &FrameGlyphBuffer,
         target: PaintTarget<'_>,
     ) -> Painted {
-        let PaintTarget {
-            view,
-            mapping,
-            cursor_visible,
-            animated_cursor,
-        } = target;
+        let mapping = target.mapping;
+        // A patch starts with an opacity-adjusted background draw. The
+        // base color must cover the saved pixels exactly as a clear would.
+        if frame.background.a != 1.0 {
+            self.shown = None;
+            target.paint_direct(renderer, atlas, frame);
+            return Painted::Direct;
+        }
         let (scale_bits, subpixel) = (renderer.scale_factor().to_bits(), atlas.subpixel_enabled());
         let shown = self
             .shown
             .take()
-            .filter(|s| s.scale_bits == scale_bits && s.subpixel == subpixel && s.effects == renderer.effects);
+            .filter(|s| s.scale_bits == scale_bits && s.subpixel == subpixel);
         let repeats = shown
             .as_ref()
             .is_some_and(|s| damage::repeats(&s.indexed.frame, frame));
@@ -172,21 +184,20 @@ impl RootPicture {
         let plan = match &shown {
             None => Plan::Whole,
             Some(s) if repeats => Plan::Clean {
-                rows: damage::text_rows(&s.indexed, |_| true),
+                rows: damage::text_rows(&s.indexed.runs, |_| true),
             },
             Some(s) => {
                 let inks = reach::Inks { all: self.reach, rows: &self.rows };
                 damage::plan(&s.indexed, frame, &runs, inks, renderer.scale_factor())
             }
         };
-        let keep = |frame: &FrameGlyphBuffer, runs: Vec<Run>, pictured, effects| Shown {
+        let keep = |frame: &FrameGlyphBuffer, runs: Vec<Run>, pictured| Shown {
             indexed: Indexed {
                 frame: frame.glyph_pass_copy(),
                 runs,
             },
             scale_bits,
             subpixel,
-            effects,
             pictured,
             slots: HashMap::new(),
         };
@@ -194,18 +205,8 @@ impl RootPicture {
             // A frame that needs a whole repaint is drawn as it comes: the
             // next frame may not repeat it (scrolling, a change of theme).
             (Plan::Whole, _) => {
-                renderer.render_frame_glyphs(
-                    view,
-                    frame,
-                    atlas,
-                    mapping,
-                    cursor_visible,
-                    animated_cursor,
-                    None,
-                    None,
-                    None,
-                );
-                self.shown = Some(keep(frame, runs, false, renderer.effects.clone()));
+                target.paint_direct(renderer, atlas, frame);
+                self.shown = Some(keep(frame, runs, false));
                 return Painted::Direct;
             }
             // Repeating, wholly or in part, a frame the picture does not
@@ -215,7 +216,7 @@ impl RootPicture {
                 (self.repaint(renderer, atlas, shown, mapping), Painted::Whole)
             }
             (Plan::Regions { .. }, Some(shown)) if !shown.pictured => (
-                self.repaint(renderer, atlas, keep(frame, runs, true, renderer.effects.clone()), mapping),
+                self.repaint(renderer, atlas, keep(frame, runs, true), mapping),
                 Painted::Whole,
             ),
             (Plan::Clean { rows }, Some(mut shown)) => {
@@ -231,7 +232,7 @@ impl RootPicture {
                 },
                 Some(_),
             ) => {
-                let mut shown = keep(frame, runs, true, renderer.effects.clone());
+                let mut shown = keep(frame, runs, true);
                 if !self.carry(renderer, &moves) {
                     // No texture to move through: picture the frame whole.
                     let shown = self.repaint(renderer, atlas, shown, mapping);
@@ -329,7 +330,7 @@ impl RootPicture {
         let picture = self.texture.view().clone();
         for scissor in scissors {
             with_glyphs(&mut shown.indexed.frame, Vec::new(), false, |sub| {
-                renderer.render_frame_glyphs_impl(&picture, sub, atlas, mapping, false, None, None, None, None, true, Some(scissor));
+                renderer.render_frame_glyphs_impl(&picture, sub, atlas, mapping, false, None, None, true, Some(scissor));
             });
         }
     }
@@ -359,8 +360,6 @@ impl RootPicture {
                         false,
                         None,
                         None,
-                        None,
-                        None,
                         true,
                         Some(scissor),
                     );
@@ -384,7 +383,7 @@ impl RootPicture {
         let cursors = std::mem::take(&mut shown.indexed.frame.window_cursors);
         let frame = &shown.indexed.frame;
         ((), self.reach, self.rows) = reach::seen(|| {
-            renderer.render_frame_glyphs(&picture, frame, atlas, mapping, false, None, None, None, None);
+            renderer.render_frame_glyphs(&picture, frame, atlas, mapping, false, None, None);
         });
         shown.indexed.frame.window_cursors = cursors;
         shown.pictured = true;
@@ -403,7 +402,6 @@ impl RootPicture {
             view: target,
             mapping,
             cursor_visible,
-            animated_cursor,
         } = target;
         let surface = mapping.surface();
         let device = (surface.device_width().get(), surface.device_height().get());
@@ -433,7 +431,7 @@ impl RootPicture {
         let anchor_glyphs: Vec<FrameGlyph> = held.iter().map(|&at| shown.indexed.frame.glyphs[at].clone()).collect();
         let mut extents = Vec::new();
         with_glyphs(&mut shown.indexed.frame, anchor_glyphs, true, |sub| {
-            extents = renderer.cursor_extents(sub, cursor_visible, animated_cursor.as_ref());
+            extents = renderer.cursor_extents(sub, cursor_visible);
         });
         let extents: Vec<Rect> = extents
             .into_iter()
@@ -454,8 +452,6 @@ impl RootPicture {
                             atlas,
                             mapping,
                             cursor_visible,
-                            animated_cursor,
-                            None,
                             None,
                             None,
                             true,
@@ -492,7 +488,7 @@ fn with_glyphs(
     cursors: bool,
     draw: impl FnOnce(&FrameGlyphBuffer),
 ) {
-    let all = std::mem::replace(&mut frame.glyphs, glyphs);
+    let all = std::mem::replace(&mut frame.glyphs, glyphs.into());
     let kept = if cursors {
         Vec::new()
     } else {
@@ -519,13 +515,8 @@ fn adopt_presentation(shown: &mut FrameGlyphBuffer, frame: &FrameGlyphBuffer) {
 /// colours wherever it is (a row set shorter than the frame's cell can give
 /// two glyphs one slot).
 fn slot_facts(frame: &FrameGlyphBuffer, slot: DisplaySlotId) -> (Option<usize>, Option<Rect>) {
-    let in_slot = frame
-        .glyphs
-        .iter()
-        .filter(|g| g.slot_id() == Some(slot))
-        .filter_map(FrameGlyph::geometry)
-        .reduce(damage::union);
-    (frame.cursor_anchor(slot), in_slot)
+    let (anchor, glyphs) = frame.cursor_anchor_and_slot(slot);
+    (anchor, glyphs.filter_map(FrameGlyph::geometry).reduce(damage::union))
 }
 
 /// Where A and B, both on whole device pixels at SCALE, overlap on a

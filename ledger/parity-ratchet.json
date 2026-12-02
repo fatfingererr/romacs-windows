@@ -1,32 +1,38 @@
 {
- "about": "Parity floors. Written ONLY by `python3 tools/lib/parity_ratchet.py record`; checked in the gate (gnu-tests/runner/tests/parity_ratchet.rs, crates/romacs-vm/tests/parity_ratchet.rs) and by tools/check-derived. gnu_suite.passed counts REDUCED-harness passes (romacs-mini-ert, NOT GNU ert.el); gnu_suite.real_ert counts passes under GNU ert.el; gnu_suite.honest.counted counts GENUINE members whose file loaded. A lost protected member fails; a gain fails until recorded; the vacuous_budget may only decrease, and a budget member that stops passing is progress.",
+ "about": "Parity floors. Written ONLY by `python3 tools/lib/parity_ratchet.py record`; checked in the gate (crates/romacs-gnu-tests/tests/parity_ratchet.rs, crates/romacs-vm/tests/parity_ratchet.rs) and by tools/check-derived. gnu_suite.passed counts REDUCED-harness passes (romacs-mini-ert, NOT GNU ert.el); gnu_suite.real_ert counts passes under GNU ert.el; gnu_suite.honest.counted counts GENUINE members whose file loaded. A lost protected member fails; the trunk recorder publishes gains. The vacuous_budget may only decrease, and a budget member that stops passing is progress.",
  "census": {
   "cold": {
    "chain": null,
-   "gnu_parity_loaded": 116,
+   "gnu_parity_loaded": 132,
    "loaded": [
     "lisp/case-table.el",
     "lisp/cedet/cedet-cscope.el",
     "lisp/cedet/cedet-files.el",
     "lisp/cedet/cedet-global.el",
     "lisp/cedet/cedet-idutils.el",
+    "lisp/cedet/cedet.el",
     "lisp/cedet/ede/makefile-edit.el",
     "lisp/color.el",
     "lisp/cus-face.el",
     "lisp/dos-vars.el",
     "lisp/emacs-lisp/backquote.el",
+    "lisp/emacs-lisp/check-declare.el",
     "lisp/emacs-lisp/compat.el",
     "lisp/emacs-lisp/cond-star.el",
     "lisp/emacs-lisp/debug-early.el",
     "lisp/emacs-lisp/easy-mmode.el",
     "lisp/emacs-lisp/faceup.el",
     "lisp/emacs-lisp/let-alist.el",
+    "lisp/emacs-lisp/lisp-mnt.el",
+    "lisp/emacs-lisp/map-ynp.el",
     "lisp/emacs-lisp/range.el",
     "lisp/emacs-lisp/regexp-opt.el",
     "lisp/emacs-lisp/regi.el",
+    "lisp/emacs-lisp/rmc.el",
     "lisp/emacs-lisp/tq.el",
     "lisp/emulation/edt-lk201.el",
     "lisp/emulation/edt-pc.el",
+    "lisp/emulation/edt-vt100.el",
     "lisp/emulation/keypad.el",
     "lisp/env.el",
     "lisp/find-file.el",
@@ -37,6 +43,7 @@
     "lisp/gnus/canlock.el",
     "lisp/gnus/gnus-range.el",
     "lisp/gnus/gssapi.el",
+    "lisp/help-at-pt.el",
     "lisp/help-macro.el",
     "lisp/image/compface.el",
     "lisp/indent.el",
@@ -60,8 +67,10 @@
     "lisp/mail/mail-utils.el",
     "lisp/mail/mailheader.el",
     "lisp/mail/qp.el",
+    "lisp/mail/reporter.el",
     "lisp/mail/rfc6068.el",
     "lisp/mail/rfc822.el",
+    "lisp/mail/unrmail.el",
     "lisp/mail/yenc.el",
     "lisp/mh-e/mh-buffers.el",
     "lisp/mouse-copy.el",
@@ -74,7 +83,9 @@
     "lisp/nxml/rng-pttrn.el",
     "lisp/nxml/rng-uri.el",
     "lisp/obarray.el",
+    "lisp/obsolete/bruce.el",
     "lisp/obsolete/cdl.el",
+    "lisp/obsolete/gs.el",
     "lisp/obsolete/html2text.el",
     "lisp/obsolete/idlw-toolbar.el",
     "lisp/obsolete/inversion.el",
@@ -91,8 +102,10 @@
     "lisp/org/org-version.el",
     "lisp/password-cache.el",
     "lisp/play/animate.el",
+    "lisp/play/cookie1.el",
     "lisp/play/dissociate.el",
     "lisp/play/morse.el",
+    "lisp/play/spook.el",
     "lisp/play/studly.el",
     "lisp/progmodes/executable.el",
     "lisp/reposition.el",
@@ -101,6 +114,7 @@
     "lisp/talk.el",
     "lisp/term/AT386.el",
     "lisp/term/bobcat.el",
+    "lisp/term/common-win.el",
     "lisp/term/cygwin.el",
     "lisp/term/internal.el",
     "lisp/term/iris-ansi.el",
@@ -110,6 +124,7 @@
     "lisp/term/sun.el",
     "lisp/term/tty-colors.el",
     "lisp/term/vt200.el",
+    "lisp/term/w32console.el",
     "lisp/term/wyse50.el",
     "lisp/textmodes/page.el",
     "lisp/textmodes/po.el",
@@ -119,6 +134,7 @@
     "lisp/time-stamp.el",
     "lisp/timezone.el",
     "lisp/url/url-domsuf.el",
+    "lisp/vc/diff.el",
     "lisp/w32-vars.el",
     "lisp/widget.el"
    ]
@@ -141,7 +157,7 @@
      "loaded": true
     },
     {
-     "file": "../../../<preload form>",
+     "file": "<preload form>",
      "forms_completed": 0,
      "loaded": true
     },
@@ -167,7 +183,7 @@
     },
     {
      "file": "lisp/custom.el",
-     "forms_completed": 91,
+     "forms_completed": 92,
      "loaded": true
     },
     {
@@ -202,22 +218,22 @@
     },
     {
      "file": "lisp/window.el",
-     "forms_completed": 433,
+     "forms_completed": 438,
      "loaded": true
     },
     {
-     "file": "../../../<preload form>",
+     "file": "<preload form>",
      "forms_completed": 0,
      "loaded": true
     },
     {
-     "file": "../../../<preload form>",
+     "file": "<preload form>",
      "forms_completed": 0,
      "loaded": true
     },
     {
      "file": "lisp/files.el",
-     "forms_completed": 445,
+     "forms_completed": 448,
      "loaded": true
     },
     {
@@ -226,7 +242,7 @@
      "loaded": true
     },
     {
-     "file": "../../../<preload form>",
+     "file": "<preload form>",
      "forms_completed": 103,
      "loaded": true
     },
@@ -242,7 +258,7 @@
     },
     {
      "file": "lisp/loaddefs.el",
-     "forms_completed": 5425,
+     "forms_completed": 5401,
      "loaded": true
     },
     {
@@ -251,7 +267,7 @@
      "loaded": true
     },
     {
-     "file": "../../../<preload form>",
+     "file": "<preload form>",
      "forms_completed": 176,
      "loaded": true
     },
@@ -276,7 +292,7 @@
      "loaded": true
     }
    ],
-   "gnu_parity_loaded": 398,
+   "gnu_parity_loaded": 451,
    "loaded": [
     "lisp/abbrev.el",
     "lisp/align.el",
@@ -284,8 +300,11 @@
     "lisp/ansi-color.el",
     "lisp/ansi-osc.el",
     "lisp/array.el",
+    "lisp/auth-source.el",
+    "lisp/autoinsert.el",
     "lisp/autorevert.el",
     "lisp/avoid.el",
+    "lisp/battery.el",
     "lisp/bind-key.el",
     "lisp/bindings.el",
     "lisp/bs.el",
@@ -302,12 +321,19 @@
     "lisp/cedet/cedet-idutils.el",
     "lisp/cedet/cedet.el",
     "lisp/cedet/data-debug.el",
+    "lisp/cedet/ede/auto.el",
     "lisp/cedet/ede/autoconf-edit.el",
+    "lisp/cedet/ede/detect.el",
     "lisp/cedet/ede/make.el",
     "lisp/cedet/ede/makefile-edit.el",
+    "lisp/cedet/ede/source.el",
+    "lisp/cedet/ede/srecode.el",
     "lisp/cedet/mode-local.el",
     "lisp/cedet/semantic/wisent/wisent.el",
+    "lisp/cedet/srecode.el",
+    "lisp/cedet/srecode/fields.el",
     "lisp/cedet/srecode/filters.el",
+    "lisp/cedet/srecode/table.el",
     "lisp/color.el",
     "lisp/comint.el",
     "lisp/completion-preview.el",
@@ -339,6 +365,7 @@
     "lisp/emacs-lisp/byte-run.el",
     "lisp/emacs-lisp/cconv.el",
     "lisp/emacs-lisp/check-declare.el",
+    "lisp/emacs-lisp/cl-generic.el",
     "lisp/emacs-lisp/cl-indent.el",
     "lisp/emacs-lisp/cl-lib.el",
     "lisp/emacs-lisp/cl-macs.el",
@@ -347,11 +374,16 @@
     "lisp/emacs-lisp/comp-common.el",
     "lisp/emacs-lisp/compat.el",
     "lisp/emacs-lisp/cond-star.el",
+    "lisp/emacs-lisp/copyright.el",
     "lisp/emacs-lisp/cursor-sensor.el",
     "lisp/emacs-lisp/debug-early.el",
     "lisp/emacs-lisp/derived.el",
     "lisp/emacs-lisp/easy-mmode.el",
     "lisp/emacs-lisp/easymenu.el",
+    "lisp/emacs-lisp/eieio-base.el",
+    "lisp/emacs-lisp/eieio-core.el",
+    "lisp/emacs-lisp/eieio-datadebug.el",
+    "lisp/emacs-lisp/eieio.el",
     "lisp/emacs-lisp/eldoc.el",
     "lisp/emacs-lisp/ewoc.el",
     "lisp/emacs-lisp/faceup.el",
@@ -362,12 +394,15 @@
     "lisp/emacs-lisp/generic.el",
     "lisp/emacs-lisp/gv.el",
     "lisp/emacs-lisp/helper.el",
+    "lisp/emacs-lisp/hierarchy.el",
     "lisp/emacs-lisp/inline.el",
     "lisp/emacs-lisp/let-alist.el",
     "lisp/emacs-lisp/lisp-mnt.el",
     "lisp/emacs-lisp/loaddefs-gen.el",
     "lisp/emacs-lisp/macroexp.el",
     "lisp/emacs-lisp/map-ynp.el",
+    "lisp/emacs-lisp/map.el",
+    "lisp/emacs-lisp/memory-report.el",
     "lisp/emacs-lisp/oclosure.el",
     "lisp/emacs-lisp/package-activate.el",
     "lisp/emacs-lisp/pcase.el",
@@ -379,7 +414,10 @@
     "lisp/emacs-lisp/ring.el",
     "lisp/emacs-lisp/rmc.el",
     "lisp/emacs-lisp/rx.el",
+    "lisp/emacs-lisp/seq.el",
     "lisp/emacs-lisp/shadow.el",
+    "lisp/emacs-lisp/shortdoc-doc.el",
+    "lisp/emacs-lisp/shortdoc.el",
     "lisp/emacs-lisp/smie.el",
     "lisp/emacs-lisp/subr-x.el",
     "lisp/emacs-lisp/syntax.el",
@@ -388,6 +426,7 @@
     "lisp/emacs-lisp/timer.el",
     "lisp/emacs-lisp/tq.el",
     "lisp/emacs-lisp/track-changes.el",
+    "lisp/emacs-lisp/vtable.el",
     "lisp/emacs-lock.el",
     "lisp/emulation/edt-lk201.el",
     "lisp/emulation/edt-mapper.el",
@@ -400,6 +439,17 @@
     "lisp/epg.el",
     "lisp/erc/erc-common.el",
     "lisp/erc/erc-compat.el",
+    "lisp/eshell/em-glob.el",
+    "lisp/eshell/em-xtra.el",
+    "lisp/eshell/esh-arg.el",
+    "lisp/eshell/esh-ext.el",
+    "lisp/eshell/esh-io.el",
+    "lisp/eshell/esh-module.el",
+    "lisp/eshell/esh-opt.el",
+    "lisp/eshell/esh-proc.el",
+    "lisp/eshell/esh-util.el",
+    "lisp/eshell/esh-worker.el",
+    "lisp/expand.el",
     "lisp/face-remap.el",
     "lisp/faces.el",
     "lisp/fileloop.el",
@@ -414,10 +464,12 @@
     "lisp/format.el",
     "lisp/forms.el",
     "lisp/fringe.el",
+    "lisp/generic-x.el",
     "lisp/gnus/canlock.el",
     "lisp/gnus/gmm-utils.el",
     "lisp/gnus/gnus-range.el",
     "lisp/gnus/gssapi.el",
+    "lisp/gnus/smime.el",
     "lisp/help-at-pt.el",
     "lisp/help-macro.el",
     "lisp/help.el",
@@ -426,9 +478,12 @@
     "lisp/hippie-exp.el",
     "lisp/hl-line.el",
     "lisp/ibuf-macs.el",
+    "lisp/iimage.el",
+    "lisp/image-file.el",
     "lisp/image.el",
     "lisp/image/compface.el",
     "lisp/image/exif.el",
+    "lisp/image/image-converter.el",
     "lisp/image/image-dired-util.el",
     "lisp/image/wallpaper.el",
     "lisp/imenu.el",
@@ -455,6 +510,7 @@
     "lisp/jit-lock.el",
     "lisp/jka-cmpr-hook.el",
     "lisp/jka-compr.el",
+    "lisp/json.el",
     "lisp/keymap.el",
     "lisp/language/china-util.el",
     "lisp/language/cyril-util.el",
@@ -474,6 +530,7 @@
     "lisp/mail/mail-prsvr.el",
     "lisp/mail/mail-utils.el",
     "lisp/mail/mailheader.el",
+    "lisp/mail/mspools.el",
     "lisp/mail/qp.el",
     "lisp/mail/reporter.el",
     "lisp/mail/rfc6068.el",
@@ -493,15 +550,19 @@
     "lisp/msb.el",
     "lisp/mwheel.el",
     "lisp/net/ange-ftp.el",
+    "lisp/net/dbus.el",
     "lisp/net/dictionary-connection.el",
     "lisp/net/dig.el",
     "lisp/net/dns.el",
+    "lisp/net/gnutls.el",
+    "lisp/net/goto-addr.el",
     "lisp/net/hmac-def.el",
     "lisp/net/hmac-md5.el",
     "lisp/net/ldap.el",
     "lisp/net/net-utils.el",
     "lisp/net/ntlm.el",
     "lisp/net/pop3.el",
+    "lisp/net/puny.el",
     "lisp/net/rfc2104.el",
     "lisp/net/sasl-cram.el",
     "lisp/net/sasl-digest.el",
@@ -516,7 +577,9 @@
     "lisp/net/telnet.el",
     "lisp/net/tramp-uu.el",
     "lisp/net/trampver.el",
+    "lisp/net/zeroconf.el",
     "lisp/newcomment.el",
+    "lisp/notifications.el",
     "lisp/novice.el",
     "lisp/nxml/nxml-enc.el",
     "lisp/nxml/nxml-maint.el",
@@ -538,6 +601,7 @@
     "lisp/obarray.el",
     "lisp/org/ob-eval.el",
     "lisp/org/org-duration.el",
+    "lisp/org/org-entities.el",
     "lisp/org/org-faces.el",
     "lisp/org/org-macs.el",
     "lisp/org/org-version.el",
@@ -585,10 +649,12 @@
     "lisp/progmodes/executable.el",
     "lisp/progmodes/flymake-cc.el",
     "lisp/progmodes/glasses.el",
+    "lisp/progmodes/modula2.el",
     "lisp/progmodes/prog-mode.el",
     "lisp/progmodes/subword.el",
     "lisp/ps-mule.el",
     "lisp/ps-print.el",
+    "lisp/ps-samp.el",
     "lisp/pulse.el",
     "lisp/repeat.el",
     "lisp/reposition.el",
@@ -599,7 +665,9 @@
     "lisp/rtree.el",
     "lisp/scroll-all.el",
     "lisp/scroll-lock.el",
+    "lisp/send-to.el",
     "lisp/shell.el",
+    "lisp/skeleton.el",
     "lisp/sort.el",
     "lisp/soundex.el",
     "lisp/sqlite-mode.el",
@@ -675,15 +743,16 @@
     "lisp/x-dnd.el",
     "lisp/xdg.el",
     "lisp/xml.el",
-    "lisp/xt-mouse.el"
+    "lisp/xt-mouse.el",
+    "lisp/yank-media.el"
    ]
   }
  },
  "gnu_suite": {
   "characterised": {
-   "lisp/subr-tests.el": 81,
-   "src/data-tests.el": 54,
-   "src/fns-tests.el": 78
+   "lisp/subr-tests.el": 83,
+   "src/data-tests.el": 57,
+   "src/fns-tests.el": 80
   },
   "classes": {
    "lisp/abbrev-tests.el::abbrev--table-symbols-test": {
@@ -1074,6 +1143,51 @@
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "lisp/arc-mode-tests.el::arc-mode-test-archive-int-to-mode": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/arc-mode-tests.el::arc-mode-test-type-ar": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/arc-mode-tests.el::arc-mode-test-type-split-zip": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/arc-mode-tests.el::arc-mode-test-type-zip": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/arc-mode-tests.el::arc-mode-test-zip-extract-gz": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/arc-mode-tests.el::arc-mode-test-zip-extract-tar-and-gz": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -6122,6 +6236,15 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "lisp/completion-preview-tests.el::completion-preview-insert-subword": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "lisp/completion-preview-tests.el::completion-preview-insert-word": {
     "class": "UNPROBEABLE",
     "counted": false,
@@ -6536,6 +6659,15 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "lisp/dired-tests.el::dired-test-bug7131": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "lisp/dired-tests.el::dired-test-directory-files": {
     "class": "UNPROBEABLE",
     "counted": false,
@@ -6554,6 +6686,51 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "lisp/dired-tests.el::dired-test-filename-with-newline-1": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/dired-tests.el::dired-test-filename-with-newline-2": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/dired-tests.el::dired-test-hide-absolute-location-disabled": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/dired-tests.el::dired-test-hide-absolute-location-enabled": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/dired-tests.el::dired-test-ls-error-message": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "lisp/dired-tests.el::dired-test-set-dired--ls-error-buffer": {
     "class": "UNPROBEABLE",
     "counted": false,
@@ -6564,6 +6741,24 @@
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "lisp/dired-tests.el::files-tests-bug-50630": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/dired-tests.el::files-tests-insert-directory-shows-files": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/dired-tests.el::files-tests-insert-directory-shows-free": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -16484,6 +16679,15 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "lisp/emacs-lisp/bindat-tests.el::bindat-test--strz-fixedlen-unpack": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "lisp/emacs-lisp/bindat-tests.el::bindat-test--strz-legacy-fixedlen-len": {
     "class": "UNPROBEABLE",
     "counted": false,
@@ -16520,6 +16724,15 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "lisp/emacs-lisp/bindat-tests.el::bindat-test--strz-legacy-fixedlen-unpack": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "lisp/emacs-lisp/bindat-tests.el::bindat-test--strz-varlen-len": {
     "class": "UNPROBEABLE",
     "counted": false,
@@ -16530,6 +16743,15 @@
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "lisp/emacs-lisp/bindat-tests.el::bindat-test--strz-varlen-pack": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/emacs-lisp/bindat-tests.el::bindat-test--strz-varlen-unpack": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -16627,6 +16849,15 @@
     "method": "stale",
     "vacuous_catch": [],
     "why": "probe verdict WRONG-ERROR rested on a void catch this measurement no longer shows (was: ); probe it again"
+   },
+   "lisp/emacs-lisp/bytecomp-tests.el::bytecomp--byte-op-error-backtrace": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "lisp/emacs-lisp/bytecomp-tests.el::bytecomp--fun-value-as-head": {
     "class": "UNPROBEABLE",
@@ -21679,6 +21910,17 @@
     "vacuous_catch": [],
     "why": ""
    },
+   "lisp/emacs-lisp/ert-tests.el::ert-test-explain-equal-keymaps": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [
+     22
+    ],
+    "file_loaded": false,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "lisp/emacs-lisp/ert-tests.el::ert-test-should-error-argument": {
     "class": "GENUINE",
     "counted": false,
@@ -21920,6 +22162,15 @@
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "lisp/emacs-lisp/find-func-tests.el::find-func-tests--locate-macro-generated-symbols": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/emacs-lisp/find-func-tests.el::find-func-tests--locate-symbols": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -24673,6 +24924,15 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "lisp/emacs-lisp/nadvice-tests.el::advice-test-bug61179": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "lisp/emacs-lisp/nadvice-tests.el::advice-test-call-interactively": {
     "class": "UNPROBEABLE",
     "counted": false,
@@ -24728,6 +24988,24 @@
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "lisp/emacs-lisp/nadvice-tests.el::advice-test-print": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/emacs-lisp/nadvice-tests.el::advice-tests-combination": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/emacs-lisp/nadvice-tests.el::advice-tests-nadvice": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -26483,6 +26761,15 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "lisp/emacs-lisp/syntax-tests.el::syntax-propertize--shift-groups-and-backrefs": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "lisp/emacs-lisp/tabulated-list-tests.el::tabulated-list-groups": {
     "class": "UNPROBEABLE",
     "counted": false,
@@ -27051,6 +27338,15 @@
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "lisp/emacs-lisp/timer-tests.el::timer-next-integral-multiple-of-time-3": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/emacs-lisp/timer-tests.el::timer-test-multiple-of-time": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -29705,6 +30001,15 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "lisp/eshell/em-ls-tests.el::em-ls-test-bug27844": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "lisp/eshell/em-pred-tests.el::em-pred-test/combine-predicate-and-modifier": {
     "class": "UNPROBEABLE",
     "counted": false,
@@ -30156,6 +30461,24 @@
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "lisp/eshell/esh-arg-tests.el::esh-arg-test/special-reference/default": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/eshell/esh-arg-tests.el::esh-arg-test/special-reference/marker": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/eshell/esh-arg-tests.el::esh-arg-test/special-reference/nested": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -33305,6 +33628,15 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "lisp/help-fns-tests.el::help-fns-test-describe-symbol": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "lisp/help-fns-tests.el::help-fns-test-find-keymap-name": {
     "class": "UNPROBEABLE",
     "counted": false,
@@ -33701,6 +34033,24 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "lisp/help-tests.el::help-tests-substitute-command-keys/shadow": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/help-tests.el::help-tests-substitute-command-keys/test-mode": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "lisp/help-tests.el::help-tests-substitute-command-keys/undefined-map": {
     "class": "UNPROBEABLE",
     "counted": false,
@@ -33917,6 +34267,15 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "lisp/image-file-tests.el::insert-image-file": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "lisp/image-tests.el::image--set-property": {
     "class": "UNPROBEABLE",
     "counted": false,
@@ -34052,6 +34411,24 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "lisp/image-tests.el::image-type-from-file-name": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/image-tests.el::image-type/from-filename": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "lisp/image/exif-tests.el::test-exif-parse": {
     "class": "UNPROBEABLE",
     "counted": false,
@@ -34116,6 +34493,15 @@
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "lisp/image/gravatar-tests.el::gravatar-size": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/image/image-dired-tests.el::image-dired-tests-get-exif-file-name": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -34251,6 +34637,24 @@
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "lisp/image/wallpaper-tests.el::wallpaper--get-default-file/empty-gives-nil": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/image/wallpaper-tests.el::wallpaper--get-default-file/file-at-point": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/image/wallpaper-tests.el::wallpaper--get-default-file/visiting-file": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -34395,6 +34799,15 @@
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "lisp/international/mule-tests.el::find-auto-coding--bug27391": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/international/mule-tests.el::mule-cmds--test-universal-coding-system-argument": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -35564,6 +35977,15 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "lisp/jsonrpc-tests.el::doesnt-time-out": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "lisp/jsonrpc-tests.el::returns-3": {
     "class": "UNPROBEABLE",
     "counted": false,
@@ -35645,6 +36067,51 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "lisp/language/viet-util-tests.el::viet-util-test-viqr": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/loadhist-tests.el::loadhist-test-unload-feature-alias": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/loadhist-tests.el::loadhist-tests-feature-file": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/loadhist-tests.el::loadhist-tests-feature-symbols": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/loadhist-tests.el::loadhist-tests-file-dependents": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "lisp/loadhist-tests.el::loadhist-tests-file-loadhist-lookup": {
     "class": "UNPROBEABLE",
     "counted": false,
@@ -35654,7 +36121,25 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "lisp/loadhist-tests.el::loadhist-tests-file-provides": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "lisp/loadhist-tests.el::loadhist-tests-file-requires": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/loadhist-tests.el::loadhist-tests-unload-feature": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -35682,6 +36167,15 @@
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "lisp/ls-lisp-tests.el::ls-lisp-test-bug27631": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/ls-lisp-tests.el::ls-lisp-test-bug27693": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -35924,6 +36418,24 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "lisp/mail/qp-tests.el::qp-test--quoted-printable-encode-region": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/mail/qp-tests.el::qp-test--quoted-printable-encode-string": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "lisp/mail/rfc2045-tests.el::rfc2045-test-encode-string": {
     "class": "UNPROBEABLE",
     "counted": false,
@@ -35961,6 +36473,24 @@
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "lisp/mail/rfc2047-tests.el::test-rfc2047-fold-short": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/mail/rfc6068-tests.el::rfc6068-parse-mailto-url": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/mail/rfc6068-tests.el::rfc6068-unhexify-string": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -37211,6 +37741,15 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "lisp/net/eww-tests.el::eww-test/display/html": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "lisp/net/eww-tests.el::eww-test/history/back-forward": {
     "class": "UNPROBEABLE",
     "counted": false,
@@ -37257,6 +37796,60 @@
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "lisp/net/eww-tests.el::eww-test/history/reload-in-place": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/net/eww-tests.el::eww-test/readable/default-readable": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/net/eww-tests.el::eww-test/readable/default-readable/non-readable-page": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/net/eww-tests.el::eww-test/readable/reload-resets-readable": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/net/eww-tests.el::eww-test/readable/toggle-display": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/net/eww-tests.el::eww-test/tag/textarea/reload": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/net/eww-tests.el::eww-test/tag/textarea/starts-on-new-line": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -37670,6 +38263,15 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "lisp/net/shr-tests.el::shr-test/zoom-image": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "lisp/net/shr-tests.el::use-cookies": {
     "class": "UNPROBEABLE",
     "counted": false,
@@ -37896,6 +38498,15 @@
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "lisp/net/tramp-tests.el::tramp-test31-list-system-processes": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/net/tramp-tests.el::tramp-test31-memory-info": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -40867,6 +41478,60 @@
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "lisp/progmodes/python-tests.el::python-hideshow-hide-levels-4": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/progmodes/python-tests.el::python-imenu-create-flat-index-1": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/progmodes/python-tests.el::python-imenu-create-flat-index-2": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/progmodes/python-tests.el::python-imenu-create-index-1": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/progmodes/python-tests.el::python-imenu-create-index-2": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/progmodes/python-tests.el::python-imenu-create-index-3": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/progmodes/python-tests.el::python-imenu-create-index-4": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -44601,6 +45266,15 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "lisp/progmodes/subword-tests.el::subword-tests2": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "lisp/progmodes/tcl-tests.el::tcl-mode-beginning-of-defun-1": {
     "class": "UNPROBEABLE",
     "counted": false,
@@ -45187,6 +45861,42 @@
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "lisp/saveplace-tests.el::saveplace-test-forget-unreadable-files": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/server-tests.el::server-tests/emacsclient/eval": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/server-tests.el::server-tests/emacsclient/server-edit": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/server-tests.el::server-tests/server-start/no-stop-prompt-without-client": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/server-tests.el::server-tests/server-start/sets-minor-mode": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -45798,6 +46508,15 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "lisp/simple-tests.el::test-undo-region": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "lisp/simple-tests.el::test-yank-in-context": {
     "class": "UNPROBEABLE",
     "counted": false,
@@ -45952,6 +46671,15 @@
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "lisp/so-long-tests/so-long-tests.el::so-long-tests-file-local-so-long-mode-short-form": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/so-long-tests/so-long-tests.el::so-long-tests-invisible-buffer-function": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -46311,6 +47039,15 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "lisp/subr-tests.el::subr-multiple-command-partition-arguments": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "lisp/subr-tests.el::subr-replace-regexp-in-string": {
     "class": "UNPROBEABLE",
     "counted": false,
@@ -46447,6 +47184,15 @@
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "lisp/subr-tests.el::subr-test-kbd": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/subr-tests.el::subr-test-key-valid-p": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -46879,6 +47625,15 @@
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "lisp/tar-mode-tests.el::tar-mode-test-tar-extract-gz": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/tar-mode-tests.el::tar-mode-test-tar-extract-zip-and-gz": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -48885,6 +49640,15 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "lisp/thingatpt-tests.el::thing-at-point-looking-at": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "lisp/thingatpt-tests.el::thing-at-point-looking-at-overlapping-matches": {
     "class": "UNPROBEABLE",
     "counted": false,
@@ -50137,6 +50901,24 @@
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "lisp/time-stamp-tests.el::time-stamp-zformat-illegal-options": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/time-tests.el::time-tests-display-time-update": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/time-tests.el::time-tests-display-time-update--load": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -52414,6 +53196,24 @@
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "lisp/vc/log-edit-tests.el::log-edit-fill-entry-joining": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/vc/log-edit-tests.el::log-edit-fill-entry-no-defun-list-wrapping": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "lisp/vc/log-edit-tests.el::log-edit-fill-entry-space-substitution": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -55801,7 +56601,84 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "src/buffer-tests.el::buffer-tests--overlays-equal-1-A": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [
+     31
+    ],
+    "file_loaded": false,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "src/buffer-tests.el::buffer-tests--overlays-equal-1-B": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [
+     31
+    ],
+    "file_loaded": false,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "src/buffer-tests.el::buffer-tests--overlays-equal-1-C": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [
+     31
+    ],
+    "file_loaded": false,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "src/buffer-tests.el::buffer-tests--overlays-equal-1-D": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [
+     31
+    ],
+    "file_loaded": false,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "src/buffer-tests.el::buffer-tests--overlays-equal-1-E": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [
+     31
+    ],
+    "file_loaded": false,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "src/buffer-tests.el::buffer-tests--overlays-equal-1-F": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [
+     31
+    ],
+    "file_loaded": false,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "src/buffer-tests.el::buffer-tests--overlays-equal-1-G": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [
+     31
+    ],
+    "file_loaded": false,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "src/buffer-tests.el::buffer-tests--overlays-equal-1-H": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [
@@ -57418,6 +58295,17 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "src/buffer-tests.el::test-labeled-narrowing": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [
+     31
+    ],
+    "file_loaded": false,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "src/buffer-tests.el::test-make-indirect-buffer-1": {
     "class": "UNPROBEABLE",
     "counted": false,
@@ -57551,6 +58439,28 @@
     "why": ""
    },
    "src/buffer-tests.el::test-overlay-lists-1": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [
+     31
+    ],
+    "file_loaded": false,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "src/buffer-tests.el::test-overlay-multibyte-transition-1": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [
+     31
+    ],
+    "file_loaded": false,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "src/buffer-tests.el::test-overlay-multibyte-transition-2": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [
@@ -57776,6 +58686,15 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "src/casefiddle-tests.el::casefiddle-tests-casing-word": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "src/casefiddle-tests.el::casefiddle-tests-char-casing": {
     "class": "UNPROBEABLE",
     "counted": false,
@@ -57939,6 +58858,15 @@
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "src/coding-tests.el::ert-test-coding-prefer-utf-8": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "src/coding-tests.el::ert-test-unibyte-buffer-dos-eol-decode": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -58136,6 +59064,15 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "src/data-tests.el::data-tests-%-mod": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "src/data-tests.el::data-tests-+": {
     "class": "UNPROBEABLE",
     "counted": false,
@@ -58271,6 +59208,15 @@
     "vacuous_catch": [],
     "why": ""
    },
+   "src/data-tests.el::data-tests-kill-all-local-variables": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "src/data-tests.el::data-tests-kill-all-local-variables-permanent-local": {
     "class": "UNPROBEABLE",
     "counted": false,
@@ -58281,6 +59227,15 @@
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "src/data-tests.el::data-tests-kill-all-local-variables-reset": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "src/data-tests.el::data-tests-local-variable-watchers": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -58433,6 +59388,15 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "src/decompress-tests.el::zlib--decompress": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "src/doc-tests.el::doc-tests-documentation/autoloaded-defun": {
     "class": "UNPROBEABLE",
     "counted": false,
@@ -58505,6 +59469,15 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "src/editfns-tests.el::editfns-tests--bug76124": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "src/editfns-tests.el::editfns-tests--insert-via-replace": {
     "class": "UNPROBEABLE",
     "counted": false,
@@ -58515,6 +59488,15 @@
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "src/editfns-tests.el::editfns-tests--replace-region": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "src/editfns-tests.el::editfns-tests--transpose-equal-but-not": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -58667,7 +59649,43 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "src/editfns-tests.el::test-group-name": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "src/editfns-tests.el::test-translate-region-internal": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "src/editfns-tests.el::transpose-ascii-regions-test": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "src/editfns-tests.el::transpose-nonascii-regions-test-1": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "src/editfns-tests.el::transpose-nonascii-regions-test-2": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -58729,6 +59747,15 @@
     "method": "inspection",
     "vacuous_catch": [],
     "why": ""
+   },
+   "src/eval-tests.el::eval-tests--internal-delete-indirect-variable": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "src/eval-tests.el::eval-tests--let*--integer": {
     "class": "UNPROBEABLE",
@@ -58937,7 +59964,25 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "src/floatfns-tests.el::big-round": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "src/floatfns-tests.el::bignum-abs": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "src/floatfns-tests.el::bignum-expt": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -58956,6 +60001,15 @@
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "src/floatfns-tests.el::bignum-mod": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "src/floatfns-tests.el::bignum-round": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -59163,6 +60217,15 @@
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "src/fns-tests.el::fns--copy-alist": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "src/fns-tests.el::fns--string-to-unibyte-multibyte": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -59801,6 +60864,15 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "src/fns-tests.el::test-nthcdr-circular": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "src/fns-tests.el::test-nthcdr-simple": {
     "class": "GENUINE",
     "counted": true,
@@ -59874,6 +60946,42 @@
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "src/font-tests.el::font-parse-xlfd-test": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "src/image-tests.el::image-tests-image-mask-p/error-on-nongraphical-display": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "src/image-tests.el::image-tests-image-metadata/error-on-nongraphical-display": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "src/image-tests.el::image-tests-image-size/error-on-nongraphical-display": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "src/image-tests.el::image-tests-init-image-library": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -60305,6 +61413,15 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "src/keyboard-tests.el::keyboard-tests-rks-switch-frame-delayed": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "src/keyboard-tests.el::keyboard-tests-rks-unbound-returns-sequence": {
     "class": "UNPROBEABLE",
     "counted": false,
@@ -60324,6 +61441,60 @@
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "src/keyboard-tests.el::keyboard-unread-command-events": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "src/keymap-tests.el::describe-buffer-bindings/header-in-current-buffer": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "src/keymap-tests.el::describe-buffer-bindings/menu-item-filter-hide-binding": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "src/keymap-tests.el::describe-buffer-bindings/menu-item-filter-show-binding": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "src/keymap-tests.el::describe-buffer-bindings/returns-nil": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "src/keymap-tests.el::help--describe-vector/bug-9293-one-shadowed-in-range": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "src/keymap-tests.el::help--describe-vector/bug-9293-same-command-does-not-shadow": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -60513,6 +61684,15 @@
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "src/keymap-tests.el::keymap-test-keymaps-for-non-buffer-positions": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "src/keymap-tests.el::keymap-text-char-description": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -60927,6 +62107,15 @@
     "why": "probe verdict VACUOUS rested on a void catch this measurement no longer shows (was: ); probe it again"
    },
    "src/lread-tests.el::lread-long-hex-integer": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "src/lread-tests.el::lread-lread--substitute-object-in-subtree": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -61440,6 +62629,15 @@
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "src/minibuf-tests.el::try-completion-symbol-list-predicate": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "src/print-tests.el::print-unibyte-symbols": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -62026,6 +63224,15 @@
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "src/regex-emacs-tests.el::regexp-unibyte-multibyte": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "src/regex-emacs-tests.el::regexp-unibyte-unibyte": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -63051,6 +64258,15 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "src/terminal-tests.el::frame-initial-p": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "src/textprop-tests.el::textprop-interval-immutability": {
     "class": "UNPROBEABLE",
     "counted": false,
@@ -63402,6 +64618,15 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "src/xdisp-tests.el::test-get-display-property": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "src/xdisp-tests.el::test-messages-buffer-name": {
     "class": "UNPROBEABLE",
     "counted": false,
@@ -63456,6 +64681,15 @@
     "vacuous_catch": [],
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
+   "src/xfaces-tests.el::xfaces-color-distance": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
    "src/xfaces-tests.el::xfaces-internal-color-values-from-color-spec": {
     "class": "UNPROBEABLE",
     "counted": false,
@@ -63475,6 +64709,15 @@
     "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
    },
    "src/xfaces-tests.el::xfaces-test-face-equality": {
+    "class": "UNPROBEABLE",
+    "counted": false,
+    "failed_forms": [],
+    "file_loaded": true,
+    "method": null,
+    "vacuous_catch": [],
+    "why": "no probe evidence for this member: protected like a genuine pass, never counted as one until probed"
+   },
+   "src/xml-tests.el::libxml-tests": {
     "class": "UNPROBEABLE",
     "counted": false,
     "failed_forms": [],
@@ -64057,17 +65300,17 @@
    "by_class": {
     "GENUINE": 199,
     "HARNESS-SELF": 2,
-    "UNPROBEABLE": 6199,
+    "UNPROBEABLE": 6327,
     "VACUOUS": 3,
     "WRONG-ERROR": 1,
     "WRONG-ERROR-DATA": 7
    },
    "counted": 90,
    "genuine": 199,
-   "unprobeable": 6199,
+   "unprobeable": 6327,
    "vacuous_budget": 13
   },
-  "passed": 6411,
+  "passed": 6539,
   "passing": {
    "lisp/abbrev-tests.el": [
     "abbrev--table-symbols-test",
@@ -64127,7 +65370,12 @@
     "apropos-tests-words-to-regexp-2"
    ],
    "lisp/arc-mode-tests.el": [
-    "arc-mode-test-archive-int-to-mode"
+    "arc-mode-test-archive-int-to-mode",
+    "arc-mode-test-type-ar",
+    "arc-mode-test-type-split-zip",
+    "arc-mode-test-type-zip",
+    "arc-mode-test-zip-extract-gz",
+    "arc-mode-test-zip-extract-tar-and-gz"
    ],
    "lisp/auth-source-pass-tests.el": [
     "auth-source-pass--disambiguate-extract-host-from-hostname",
@@ -64756,6 +66004,7 @@
     "completion-preview-insert-mid-symbol",
     "completion-preview-insert-nonsubword",
     "completion-preview-insert-sexp",
+    "completion-preview-insert-subword",
     "completion-preview-insert-word",
     "completion-preview-mid-symbol-cycle",
     "completion-preview-multiple-matches",
@@ -64820,10 +66069,18 @@
     "dired-autoload",
     "dired-test-bug22694",
     "dired-test-bug25609",
+    "dired-test-bug7131",
     "dired-test-directory-files",
     "dired-test-directory-files-and-attributes",
+    "dired-test-filename-with-newline-1",
+    "dired-test-filename-with-newline-2",
+    "dired-test-hide-absolute-location-disabled",
+    "dired-test-hide-absolute-location-enabled",
+    "dired-test-ls-error-message",
     "dired-test-set-dired--ls-error-buffer",
-    "files-tests-bug-50630"
+    "files-tests-bug-50630",
+    "files-tests-insert-directory-shows-files",
+    "files-tests-insert-directory-shows-free"
    ],
    "lisp/dired-x-tests.el": [
     "dired-x--string-to-number"
@@ -65530,12 +66787,15 @@
     "bindat-test--strz-fixedlen-len-overflow",
     "bindat-test--strz-fixedlen-pack",
     "bindat-test--strz-fixedlen-pack-overflow",
+    "bindat-test--strz-fixedlen-unpack",
     "bindat-test--strz-legacy-fixedlen-len",
     "bindat-test--strz-legacy-fixedlen-len-overflow",
     "bindat-test--strz-legacy-fixedlen-pack",
     "bindat-test--strz-legacy-fixedlen-pack-overflow",
+    "bindat-test--strz-legacy-fixedlen-unpack",
     "bindat-test--strz-varlen-len",
     "bindat-test--strz-varlen-pack",
+    "bindat-test--strz-varlen-unpack",
     "bindat-test-format-vector",
     "bindat-test-ip-to-string",
     "bindat-test-pack",
@@ -65550,6 +66810,7 @@
     "make-obsolete-variable"
    ],
    "lisp/emacs-lisp/bytecomp-tests.el": [
+    "bytecomp--byte-op-error-backtrace",
     "bytecomp--fun-value-as-head",
     "bytecomp-condition-case-success",
     "bytecomp-local-defvar",
@@ -66099,6 +67360,7 @@
    "lisp/emacs-lisp/ert-tests.el": [
     "ert-test-body-runs",
     "ert-test-deftest-lexical-binding-t",
+    "ert-test-explain-equal-keymaps",
     "ert-test-should-error-argument",
     "ert-test-should-value",
     "ert-test-with-demoted-errors"
@@ -66133,7 +67395,8 @@
    "lisp/emacs-lisp/find-func-tests.el": [
     "find-func-tests--library-completion",
     "find-func-tests--locate-advised-symbols",
-    "find-func-tests--locate-macro-generated-symbols"
+    "find-func-tests--locate-macro-generated-symbols",
+    "find-func-tests--locate-symbols"
    ],
    "lisp/emacs-lisp/float-sup-tests.el": [
     "float-sup-degrees-and-radians"
@@ -66465,13 +67728,16 @@
     "memory-report-sizes-vectors"
    ],
    "lisp/emacs-lisp/nadvice-tests.el": [
+    "advice-test-bug61179",
     "advice-test-call-interactively",
     "advice-test-called-interactively-p",
     "advice-test-called-interactively-p-around",
     "advice-test-interactive",
     "advice-test-multiples",
     "advice-test-preactivate",
-    "advice-test-print"
+    "advice-test-print",
+    "advice-tests-combination",
+    "advice-tests-nadvice"
    ],
    "lisp/emacs-lisp/oclosure-tests.el": [
     "oclosure-test",
@@ -66688,6 +67954,9 @@
     "test-string-truncate-left",
     "test-with-buffer-unmodified-if-unchanged"
    ],
+   "lisp/emacs-lisp/syntax-tests.el": [
+    "syntax-propertize--shift-groups-and-backrefs"
+   ],
    "lisp/emacs-lisp/tabulated-list-tests.el": [
     "tabulated-list-groups",
     "tabulated-list-groups-with-path",
@@ -66761,6 +68030,7 @@
    "lisp/emacs-lisp/timer-tests.el": [
     "timer-next-integral-multiple-of-time-2",
     "timer-next-integral-multiple-of-time-3",
+    "timer-test-multiple-of-time",
     "timer-test-repeat-arg"
    ],
    "lisp/emacs-lisp/unsafep-tests.el": [
@@ -67104,7 +68374,8 @@
    ],
    "lisp/eshell/em-ls-tests.el": [
     "em-ls-test-bug27817",
-    "em-ls-test-bug27843"
+    "em-ls-test-bug27843",
+    "em-ls-test-bug27844"
    ],
    "lisp/eshell/em-pred-tests.el": [
     "em-pred-test/combine-predicate-and-modifier",
@@ -67164,6 +68435,8 @@
     "esh-arg-test/escape/newline-conditional",
     "esh-arg-test/special-reference/buffer",
     "esh-arg-test/special-reference/default",
+    "esh-arg-test/special-reference/marker",
+    "esh-arg-test/special-reference/nested",
     "esh-arg-test/special-reference/quoted",
     "esh-arg-test/special-reference/special-characters",
     "esh-arg-test/special-reference/var-expansion"
@@ -67563,6 +68836,7 @@
     "help-fns-test-describe-keymap/not-keymap",
     "help-fns-test-describe-keymap/symbol",
     "help-fns-test-describe-keymap/value",
+    "help-fns-test-describe-symbol",
     "help-fns-test-find-keymap-name",
     "help-fns-test-funny-names",
     "help-fns-test-interactive-built-in",
@@ -67611,6 +68885,8 @@
     "help-tests-substitute-command-keys/no-change-2",
     "help-tests-substitute-command-keys/quotes",
     "help-tests-substitute-command-keys/remap",
+    "help-tests-substitute-command-keys/shadow",
+    "help-tests-substitute-command-keys/test-mode",
     "help-tests-substitute-command-keys/undefined-map",
     "help-tests-substitute-key-bindings/help-key-binding-face",
     "help-tests-substitute-key-bindings/help-key-binding-no-face",
@@ -67644,6 +68920,9 @@
     "ido-directory-too-big-p",
     "ido-tests--other-window-frame"
    ],
+   "lisp/image-file-tests.el": [
+    "insert-image-file"
+   ],
    "lisp/image-tests.el": [
     "image--set-property",
     "image-find-image",
@@ -67659,7 +68938,9 @@
     "image-type-from-file-header-test/tiff",
     "image-type-from-file-header-test/webp",
     "image-type-from-file-header-test/xbm",
-    "image-type-from-file-header-test/xpm"
+    "image-type-from-file-header-test/xpm",
+    "image-type-from-file-name",
+    "image-type/from-filename"
    ],
    "lisp/image/exif-tests.el": [
     "test-exif-parse",
@@ -67672,6 +68953,9 @@
     "gravatar-force-default",
     "gravatar-hash",
     "gravatar-size"
+   ],
+   "lisp/image/image-dired-tests.el": [
+    "image-dired-tests-get-exif-file-name"
    ],
    "lisp/image/image-dired-util-tests.el": [
     "image-dired-thumb-name/per-directory",
@@ -67691,6 +68975,8 @@
     "wallpaper--format-arg/width",
     "wallpaper--format-arg/workspace",
     "wallpaper--get-default-file/empty-gives-nil",
+    "wallpaper--get-default-file/file-at-point",
+    "wallpaper--get-default-file/visiting-file",
     "wallpaper--image-file-regexp/return-string",
     "wallpaper-set/calls-wallpaper-set-function"
    ],
@@ -67717,6 +69003,7 @@
    ],
    "lisp/international/mule-tests.el": [
     "find-auto-coding--bug27391",
+    "mule-cmds--test-universal-coding-system-argument",
     "mule-cmds-tests--encode-ebcdic",
     "mule-cmds-tests--ucs-names-missing-names",
     "mule-cmds-tests--ucs-names-old-name-override",
@@ -67856,6 +69143,7 @@
     "deferred-action-complex-tests",
     "deferred-action-intime",
     "deferred-action-toolate",
+    "doesnt-time-out",
     "returns-3",
     "scontrol-anxious-nested",
     "scontrol-remote-during-sync-1",
@@ -67868,9 +69156,18 @@
    "lisp/kmacro-tests.el": [
     "kmacro-tests--cl-print"
    ],
+   "lisp/language/viet-util-tests.el": [
+    "viet-util-test-viqr"
+   ],
    "lisp/loadhist-tests.el": [
+    "loadhist-test-unload-feature-alias",
+    "loadhist-tests-feature-file",
+    "loadhist-tests-feature-symbols",
+    "loadhist-tests-file-dependents",
     "loadhist-tests-file-loadhist-lookup",
-    "loadhist-tests-file-requires"
+    "loadhist-tests-file-provides",
+    "loadhist-tests-file-requires",
+    "loadhist-tests-unload-feature"
    ],
    "lisp/lpr-tests.el": [
     "lpr-test-lpr-eval-switch",
@@ -67878,6 +69175,7 @@
    ],
    "lisp/ls-lisp-tests.el": [
     "ls-lisp-test-bug27631",
+    "ls-lisp-test-bug27693",
     "ls-lisp-test-bug55787",
     "ls-lisp-test-bug70271"
    ],
@@ -67919,7 +69217,9 @@
    ],
    "lisp/mail/qp-tests.el": [
     "qp-test--quoted-printable-decode-region",
-    "qp-test--quoted-printable-decode-string"
+    "qp-test--quoted-printable-decode-string",
+    "qp-test--quoted-printable-encode-region",
+    "qp-test--quoted-printable-encode-string"
    ],
    "lisp/mail/rfc2045-tests.el": [
     "rfc2045-test-encode-string"
@@ -67929,6 +69229,10 @@
     "test-rfc2047-fold-long",
     "test-rfc2047-fold-long-short",
     "test-rfc2047-fold-short"
+   ],
+   "lisp/mail/rfc6068-tests.el": [
+    "rfc6068-parse-mailto-url",
+    "rfc6068-unhexify-string"
    ],
    "lisp/mail/rfc822-tests.el": [
     "rfc822-email-invalid-address-escaped-at-sign",
@@ -68103,12 +69407,19 @@
     "eudcb-mailabbrev"
    ],
    "lisp/net/eww-tests.el": [
+    "eww-test/display/html",
     "eww-test/history/back-forward",
     "eww-test/history/before-navigate/clone-previous",
     "eww-test/history/before-navigate/delete-future-history",
     "eww-test/history/before-navigate/ignore-history",
     "eww-test/history/new-page",
-    "eww-test/history/reload-in-place"
+    "eww-test/history/reload-in-place",
+    "eww-test/readable/default-readable",
+    "eww-test/readable/default-readable/non-readable-page",
+    "eww-test/readable/reload-resets-readable",
+    "eww-test/readable/toggle-display",
+    "eww-test/tag/textarea/reload",
+    "eww-test/tag/textarea/starts-on-new-line"
    ],
    "lisp/net/hmac-md5-tests.el": [
     "hmac-md5-test-encode-string"
@@ -68176,6 +69487,7 @@
    "lisp/net/shr-tests.el": [
     "dom-print-escape",
     "shr-srcset",
+    "shr-test/zoom-image",
     "use-cookies"
    ],
    "lisp/net/socks-tests.el": [
@@ -68208,6 +69520,7 @@
     "tramp-test26-file-name-completion-boundaries",
     "tramp-test31-interrupt-process",
     "tramp-test31-list-system-processes",
+    "tramp-test31-memory-info",
     "tramp-test31-process-attributes",
     "tramp-test33-environment-variables-and-port-numbers",
     "tramp-test34-connection-local-variables",
@@ -68623,6 +69936,12 @@
     "python-hideshow-hide-levels-2",
     "python-hideshow-hide-levels-3",
     "python-hideshow-hide-levels-4",
+    "python-imenu-create-flat-index-1",
+    "python-imenu-create-flat-index-2",
+    "python-imenu-create-index-1",
+    "python-imenu-create-index-2",
+    "python-imenu-create-index-3",
+    "python-imenu-create-index-4",
     "python-indent-after-async-block-1",
     "python-indent-after-async-block-2",
     "python-indent-after-async-block-3",
@@ -69046,7 +70365,8 @@
     "sql-tests-remove-cont-prompts-pass-through"
    ],
    "lisp/progmodes/subword-tests.el": [
-    "subword-tests"
+    "subword-tests",
+    "subword-tests2"
    ],
    "lisp/progmodes/tcl-tests.el": [
     "tcl-mode-beginning-of-defun-1",
@@ -69132,6 +70452,12 @@
    "lisp/saveplace-tests.el": [
     "saveplace-test-forget-unreadable-files"
    ],
+   "lisp/server-tests.el": [
+    "server-tests/emacsclient/eval",
+    "server-tests/emacsclient/server-edit",
+    "server-tests/server-start/no-stop-prompt-without-client",
+    "server-tests/server-start/sets-minor-mode"
+   ],
    "lisp/ses-tests.el": [
     "ses-tests-jump-B2-lowcase",
     "ses-tests-jump-B2-lowcase-keys",
@@ -69206,6 +70532,7 @@
     "simple-tests-zap-to-char",
     "simple-text-count-lines-non-ascii",
     "simple-transpose-subr",
+    "test-undo-region",
     "test-yank-in-context",
     "undo-auto--boundaries-added",
     "undo-auto-boundary-timer"
@@ -69232,6 +70559,7 @@
     "so-long-tests-file-local-so-long-mode-long-form",
     "so-long-tests-file-local-so-long-mode-long-form2",
     "so-long-tests-file-local-so-long-mode-short-form",
+    "so-long-tests-invisible-buffer-function",
     "so-long-tests-major-mode",
     "so-long-tests-max-lines",
     "so-long-tests-minor-mode",
@@ -69279,6 +70607,7 @@
     "subr-match-substitute-replacement",
     "subr-member-if",
     "subr-member-if-compiler-macro",
+    "subr-multiple-command-partition-arguments",
     "subr-replace-regexp-in-string",
     "subr-string-trim",
     "subr-string-trim-left",
@@ -69295,6 +70624,7 @@
     "subr-test-global-key-binding",
     "subr-test-internal--format-docstring-line",
     "subr-test-kbd",
+    "subr-test-key-valid-p",
     "subr-test-local-key-binding",
     "subr-test-minusp",
     "subr-test-plusp",
@@ -69349,6 +70679,7 @@
    ],
    "lisp/tar-mode-tests.el": [
     "tar-mode-test-tar-extract-gz",
+    "tar-mode-test-tar-extract-zip-and-gz",
     "tar-mode-test-tar-grind-file-mode"
    ],
    "lisp/tempo-tests.el": [
@@ -69609,6 +70940,7 @@
     "test-symbol-thing-2",
     "test-symbol-thing-3",
     "test-symbol-thing-4",
+    "thing-at-point-looking-at",
     "thing-at-point-looking-at-overlapping-matches",
     "thing-at-point-providers",
     "thing-at-point-tests",
@@ -69753,6 +71085,8 @@
     "time-stamp-zformat-illegal-options"
    ],
    "lisp/time-tests.el": [
+    "time-tests-display-time-update",
+    "time-tests-display-time-update--load",
     "time-tests-emacs-init-time",
     "time-tests-emacs-uptime",
     "time-tests-world-clock",
@@ -70040,6 +71374,8 @@
     "log-edit-fill-entry-indented-func-entries",
     "log-edit-fill-entry-initial-wrapping",
     "log-edit-fill-entry-joining",
+    "log-edit-fill-entry-no-defun-list-wrapping",
+    "log-edit-fill-entry-space-substitution",
     "log-edit-fill-entry-trailing-prose"
    ],
    "lisp/vc/smerge-mode-tests.el": [
@@ -70401,7 +71737,14 @@
     "buffer-tests--overlays-at-1-Q",
     "buffer-tests--overlays-at-1-R",
     "buffer-tests--overlays-at-1-S",
+    "buffer-tests--overlays-equal-1-A",
+    "buffer-tests--overlays-equal-1-B",
     "buffer-tests--overlays-equal-1-C",
+    "buffer-tests--overlays-equal-1-D",
+    "buffer-tests--overlays-equal-1-E",
+    "buffer-tests--overlays-equal-1-F",
+    "buffer-tests--overlays-equal-1-G",
+    "buffer-tests--overlays-equal-1-H",
     "buffer-tests--overlays-equal-1-I",
     "buffer-tests--overlays-in-1-A",
     "buffer-tests--overlays-in-1-B",
@@ -70548,6 +71891,7 @@
     "test-delete-overlay-1",
     "test-delete-overlay-2",
     "test-generate-new-buffer-name-bug27966",
+    "test-labeled-narrowing",
     "test-make-indirect-buffer-1",
     "test-make-indirect-buffer-clone-hook",
     "test-move-overlay-1",
@@ -70561,6 +71905,8 @@
     "test-overlay-insert-before-markers-at-start",
     "test-overlay-insert-before-markers-empty",
     "test-overlay-lists-1",
+    "test-overlay-multibyte-transition-1",
+    "test-overlay-multibyte-transition-2",
     "test-overlay-priorities-1",
     "test-overlay-priorities-2",
     "test-overlay-props-1",
@@ -70586,6 +71932,7 @@
     "casefiddle-invalid-region-extract-function",
     "casefiddle-tests-case-table",
     "casefiddle-tests-casing-character",
+    "casefiddle-tests-casing-word",
     "casefiddle-tests-char-casing",
     "casefiddle-tests-char-properties"
    ],
@@ -70612,7 +71959,8 @@
     "ert-test-coding-binary",
     "ert-test-coding-bogus-coding-systems",
     "ert-test-coding-latin",
-    "ert-test-coding-prefer-utf-8"
+    "ert-test-coding-prefer-utf-8",
+    "ert-test-unibyte-buffer-dos-eol-decode"
    ],
    "src/data-tests.el": [
     "binding-test-defvar-in-let",
@@ -70636,6 +71984,7 @@
     "bool-vector-set-difference-op",
     "bool-vector-union-op",
     "bool-vector-xor-op",
+    "data-tests-%-mod",
     "data-tests-+",
     "data-tests--let-buffer-local",
     "data-tests--let-buffer-local-no-unwind-other-buffers",
@@ -70651,8 +72000,10 @@
     "data-tests-bignum",
     "data-tests-defalias",
     "data-tests-fset",
+    "data-tests-kill-all-local-variables",
     "data-tests-kill-all-local-variables-permanent-local",
     "data-tests-kill-all-local-variables-reset",
+    "data-tests-local-variable-watchers",
     "data-tests-logand",
     "data-tests-logcount",
     "data-tests-logcount-2",
@@ -70670,6 +72021,9 @@
     "data-tests-varalias-watchers",
     "data-tests-variable-watchers"
    ],
+   "src/decompress-tests.el": [
+    "zlib--decompress"
+   ],
    "src/doc-tests.el": [
     "doc-tests-documentation/autoloaded-defun",
     "doc-tests-documentation/autoloaded-macro",
@@ -70681,8 +72035,10 @@
     "delete-region-undo-markers-1",
     "delete-region-undo-markers-2",
     "editfns-tests--before/after-change-functions",
+    "editfns-tests--bug76124",
     "editfns-tests--insert-via-replace",
     "editfns-tests--replace-region",
+    "editfns-tests--transpose-equal-but-not",
     "find-fields",
     "format-%d-float",
     "format-%d-large-float",
@@ -70699,7 +72055,11 @@
     "replace-buffer-contents-1",
     "replace-buffer-contents-2",
     "replace-buffer-contents-bug31837",
-    "test-translate-region-internal"
+    "test-group-name",
+    "test-translate-region-internal",
+    "transpose-ascii-regions-test",
+    "transpose-nonascii-regions-test-1",
+    "transpose-nonascii-regions-test-2"
    ],
    "src/eval-tests.el": [
     "defvar/bug31072",
@@ -70708,6 +72068,7 @@
     "eval-tests--error-id",
     "eval-tests--handler-bind",
     "eval-tests--if-dot-string",
+    "eval-tests--internal-delete-indirect-variable",
     "eval-tests--let*--integer",
     "eval-tests--let*--string",
     "eval-tests--let*--vector",
@@ -70735,9 +72096,12 @@
     "fileio-tests/null-character"
    ],
    "src/floatfns-tests.el": [
+    "big-round",
     "bignum-abs",
+    "bignum-expt",
     "bignum-logb",
     "bignum-mod",
+    "bignum-round",
     "bignum-to-float",
     "divide-extreme-sign",
     "floatfns-tests-abs",
@@ -70763,6 +72127,7 @@
    ],
    "src/fns-tests.el": [
     "fns--copy-alist",
+    "fns--string-to-unibyte-multibyte",
     "fns-append",
     "fns-concat",
     "fns-test-base64url-encode-region",
@@ -70833,6 +72198,7 @@
     "test-hash-table-wrong-keywords",
     "test-line-number-at-position",
     "test-maphash",
+    "test-nthcdr-circular",
     "test-nthcdr-simple",
     "test-plist",
     "test-proper-list-p",
@@ -70844,6 +72210,12 @@
    "src/font-tests.el": [
     "font-parse-tests",
     "font-parse-xlfd-test"
+   ],
+   "src/image-tests.el": [
+    "image-tests-image-mask-p/error-on-nongraphical-display",
+    "image-tests-image-metadata/error-on-nongraphical-display",
+    "image-tests-image-size/error-on-nongraphical-display",
+    "image-tests-init-image-library"
    ],
    "src/indent-tests.el": [
     "indent-tests-move-to-column-invis-1tab",
@@ -70899,11 +72271,18 @@
     "keyboard-tests-rks-no-upcase-fallback",
     "keyboard-tests-rks-prefix-then-key",
     "keyboard-tests-rks-shifted-function-key-fallback",
+    "keyboard-tests-rks-switch-frame-delayed",
     "keyboard-tests-rks-unbound-returns-sequence",
     "keyboard-tests-rks-upcase-fallback",
     "keyboard-unread-command-events"
    ],
    "src/keymap-tests.el": [
+    "describe-buffer-bindings/header-in-current-buffer",
+    "describe-buffer-bindings/menu-item-filter-hide-binding",
+    "describe-buffer-bindings/menu-item-filter-show-binding",
+    "describe-buffer-bindings/returns-nil",
+    "help--describe-vector/bug-9293-one-shadowed-in-range",
+    "help--describe-vector/bug-9293-same-command-does-not-shadow",
     "keymap---get-keyelt/runs-menu-item-filter",
     "keymap--key-description",
     "keymap-define-key/keyboard-macro",
@@ -70925,6 +72304,7 @@
     "keymap-store_in_keymap-XFASTINT-on-non-characters",
     "keymap-test-duplicate-definitions",
     "keymap-test-keymaps-for-non-buffer-positions",
+    "keymap-text-char-description",
     "keymap-unset-test-remove-and-inheritance",
     "keymap-where-is-internal",
     "keymap-where-is-internal/advertised-binding",
@@ -70973,6 +72353,7 @@
     "lread-function-source",
     "lread-invalid-bytecodes",
     "lread-long-hex-integer",
+    "lread-lread--substitute-object-in-subtree",
     "lread-many-modifiers",
     "lread-record-1",
     "lread-string-char-name",
@@ -71036,6 +72417,7 @@
     "try-completion-symbol-list-predicate"
    ],
    "src/print-tests.el": [
+    "print-unibyte-symbols",
     "test-dots",
     "test-prin1-overrides",
     "test-prin1-to-string-overrides",
@@ -71099,7 +72481,8 @@
     "regexp-eszett",
     "regexp-multibyte-multibyte",
     "regexp-multibyte-unibyte",
-    "regexp-unibyte-multibyte"
+    "regexp-unibyte-multibyte",
+    "regexp-unibyte-unibyte"
    ],
    "src/search-tests.el": [
     "search-test--replace-match-update-data"
@@ -71220,6 +72603,9 @@
     "syntax-pps-comments-lisp-43",
     "test-from-to-parse-partial-sexp"
    ],
+   "src/terminal-tests.el": [
+    "frame-initial-p"
+   ],
    "src/textprop-tests.el": [
     "textprop-interval-immutability",
     "textprop-tests-font-lock--remove-face-from-text-property",
@@ -71268,6 +72654,7 @@
     "undo-tests-selective-apply-2"
    ],
    "src/xdisp-tests.el": [
+    "test-get-display-property",
     "test-messages-buffer-name",
     "xdisp-tests--minibuffer-resizing",
     "xdisp-tests--minibuffer-scroll",
@@ -71276,27 +72663,99 @@
     "xdisp-tests--window-text-pixel-size-trailing-space"
    ],
    "src/xfaces-tests.el": [
+    "xfaces-color-distance",
     "xfaces-internal-color-values-from-color-spec",
     "xfaces-test-circular-inheritance",
     "xfaces-test-face-equality"
+   ],
+   "src/xml-tests.el": [
+    "libxml-tests"
    ]
   },
   "real_ert": {
-   "adapter_sha256": "c4e3865f15f108e786cb390a566083757c89cc4b6d29ed0a0fe2a7934eb72f2f",
+   "abort_details": {
+    "lisp/autorevert-tests.el": {
+     "error": "abnormal ERT process exit",
+     "tail": [
+      "Reverting buffer `auto-revert-test9iY1Sv'",
+      "Reverting buffer `auto-revert-test9iY1Sv'",
+      "   passed   5/18  auto-revert-test02-auto-revert-deleted-file (1.309894 sec)",
+      "Reverting buffer `auto-revert-testpcAxs9'",
+      "Reverting buffer `auto-revert-testpcAxs9'",
+      "error in process filter: Wrong type argument: stringp, nil"
+     ]
+    },
+    "lisp/dnd-tests.el": {
+     "error": "native ERT timed out",
+     "tail": [
+      "   passed  1/8  dnd-tests-begin-drag-files (0.157679 sec)",
+      "   passed  2/8  dnd-tests-begin-file-drag (0.029356 sec)",
+      "   passed  3/8  dnd-tests-begin-text-drag (0.000157 sec)",
+      "   passed  4/8  dnd-tests-default-file-name-handlers (0.000142 sec)",
+      "   passed  5/8  dnd-tests-direct-save (0.000377 sec)",
+      "   passed  6/8  dnd-tests-get-local-file-uri (0.000100 sec)"
+     ]
+    },
+    "lisp/emacs-lisp/edebug-tests.el": {
+     "error": "abnormal ERT process exit",
+     "tail": [
+      "Edebug: f@cl-flet@694",
+      "Edebug: gate@cl-flet@695",
+      "Edebug: edebug-test-code-cl-flet1",
+      "   passed   4/49  edebug-tests--conflicting-internal-names (0.834304 sec)",
+      "Edebug: edebug-test-code-range",
+      "Lisp nesting exceeds `max-lisp-eval-depth': 1701"
+     ]
+    },
+    "lisp/progmodes/elisp-mode-tests.el": {
+     "error": "Command '['/home/thanos/.cache/ng/4hzgbuow/romacs-gnu-ert', '--harness-kind', 'real', '--harness', '/home/thanos/.cache/ng/4hzgbuow/test/tmp/gts-real-n5xm7kuj/reference/ert.el', '--plan', '/home/thanos/.cache/ng/4hzgbuow/test/tmp/gts-real-n5xm7kuj/lisp__progmodes__elisp-mode-tests.el/lisp__progmodes__elisp-mode-tests.el.plan.json', '--selector', 't', '--ert-adapter', 'romacs-batch', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/vc', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/use-package', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/url', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/textmodes', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/progmodes', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/play', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/org', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/nxml', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/net', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/mh-e', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/mail', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/leim', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/language', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/international', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/image', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/gnus', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/eshell', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/erc', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/emulation', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/emacs-lisp', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/cedet', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/calendar', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/calc', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/obsolete', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/agents', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/completion', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/graphics', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/session', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/terminal', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/ui', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/packages/fsm', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/packages/gnosis', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/packages/jabber', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/packages/keymap-popup', '--load-path', '/home/thanos/.cache/ng/4hzgbuow/test/tmp/gts-tree-e7g7lxe9/test/lisp/progmodes', '--bootstrap-regime', 'gnu-ert', '--preload', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/session/romacs-loadup-bootstrap.el', '--preload', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/help-fns.el', '--preload', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/emacs-lisp/romacs-cl-print.el']' timed out after 300 seconds",
+     "tail": [
+      "   FAILED  18/65  elisp-shorthand-byte-compile-a-file (0.064091 sec) at elisp-mode-tests.el:1086",
+      "   passed  19/65  elisp-shorthand-completion-at-point (0.041145 sec)",
+      "   passed  20/65  elisp-shorthand-escape (0.000779 sec)",
+      "   passed  21/65  elisp-shorthand-load-a-file (0.017090 sec)",
+      "   passed  22/65  elisp-shorthand-read-buffer (0.000100 sec)",
+      "   passed  23/65  elisp-shorthand-read-from-string (0.000053 sec)"
+     ]
+    },
+    "src/keyboard-tests.el": {
+     "error": "Command '['/home/thanos/.cache/ng/4hzgbuow/romacs-gnu-ert', '--harness-kind', 'real', '--harness', '/home/thanos/.cache/ng/4hzgbuow/test/tmp/gts-real-n5xm7kuj/reference/ert.el', '--plan', '/home/thanos/.cache/ng/4hzgbuow/test/tmp/gts-real-n5xm7kuj/src__keyboard-tests.el/src__keyboard-tests.el.plan.json', '--selector', 't', '--ert-adapter', 'romacs-batch', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/vc', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/use-package', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/url', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/textmodes', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/progmodes', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/play', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/org', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/nxml', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/net', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/mh-e', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/mail', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/leim', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/language', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/international', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/image', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/gnus', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/eshell', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/erc', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/emulation', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/emacs-lisp', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/cedet', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/calendar', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/calc', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/obsolete', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/agents', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/completion', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/graphics', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/session', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/terminal', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/ui', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/packages/fsm', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/packages/gnosis', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/packages/jabber', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/packages/keymap-popup', '--load-path', '/home/thanos/.cache/ng/4hzgbuow/test/tmp/gts-tree-e7g7lxe9/test/src', '--bootstrap-regime', 'gnu-ert', '--preload', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/session/romacs-loadup-bootstrap.el', '--preload', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/help-fns.el', '--preload', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/emacs-lisp/romacs-cl-print.el']' timed out after 300 seconds",
+     "tail": [
+      "{\"entries\":[{\"error\":null,\"file\":\"/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/session/romacs-loadup-bootstrap.el\",\"loaded\":true,\"retained_failed_prefix\":false},{\"error\":null,\"file\":\"/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/help-fns.el\",\"loaded\":true,\"retained_failed_prefix\":false},{\"error\":null,\"file\":\"/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/emacs-lisp/romacs-cl-print",
+      "{\"event\":\"harness\",\"file\":\"/home/thanos/.cache/ng/4hzgbuow/test/tmp/gts-real-n5xm7kuj/reference/ert.el\",\"ok\":true}",
+      "{\"automatic_window_isolation\":false,\"condition_format\":\"native-prin1\",\"event\":\"ert-adapter\",\"name\":\"romacs-batch\"}",
+      "Running 26 tests (2026-11-29 10:27:55+0200, selector `t')",
+      "   passed   1/26  keyboard-inhibit-interaction (0.003179 sec)",
+      "   passed   2/26  keyboard-lossage-size (0.000102 sec)"
+     ]
+    },
+    "src/process-tests.el": {
+     "error": "abnormal ERT process exit",
+     "tail": [
+      "  SKIPPED  process-tests/broken-pipe/pipe-all",
+      "  SKIPPED  process-tests/broken-pipe/pipe-stdin",
+      "{\"entries\":[{\"error\":null,\"file\":\"/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/session/romacs-loadup-bootstrap.el\",\"loaded\":true,\"retained_failed_prefix\":false},{\"error\":null,\"file\":\"/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/help-fns.el\",\"loaded\":true,\"retained_failed_prefix\":false},{\"error\":null,\"file\":\"/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/emacs-lisp/romacs-cl-print",
+      "{\"event\":\"harness\",\"file\":\"/home/thanos/.cache/ng/4hzgbuow/test/tmp/gts-real-n5xm7kuj/reference/ert.el\",\"ok\":true}",
+      "{\"automatic_window_isolation\":false,\"condition_format\":\"native-prin1\",\"event\":\"ert-adapter\",\"name\":\"romacs-batch\"}",
+      "{\"error\":\"/home/thanos/.cache/ng/4hzgbuow/test/tmp/gts-tree-e7g7lxe9/test/src/process-tests.el: line 428 form 40: (defvar internet-is-working\\n  (progn\\n    (require 'dns)\\n    (dns-query \\\"google.com\\\"))): (void-function network-interface-list)\",\"event\":\"setup\",\"failed_forms\":[{\"byte\":18331,\"error\":\"(void-function network-interface-list)\",\"file\":\"/home/thanos/.cache/ng/4hzgbuow/test/tmp/gts-tree-e7g7lxe9/test/src/process-tests.el\",\"line\":428,\"ordinal\":40,\"source\":\"(defvar internet-is-working\\n  (progn\\n   "
+     ]
+    }
+   },
+   "adapter_sha256": "0628b530f9b2d6ff281ec1e2a365ef6a7131209a3767309befb4bba50685f52c",
    "ert_adapter": {
     "automatic_window_isolation": false,
     "condition_format": "native-prin1",
     "name": "romacs-batch",
-    "sha256": "07d6dfdb3052ff688813632fb46ffbe0b91db73cd4d833287be8598d16b3d7c4"
+    "sha256": "aafc43593d89b0abd6e816684df827f53ee98cbadb9b050701ca8727da98a2e5"
    },
-   "files": 400,
-   "files_aborted": 7,
+   "files": 410,
+   "files_aborted": 6,
    "harness": "gnu-ert: GNU ert.el with Romacs batch adapter, pinned GNU oracle",
    "is_gnu_ert": true,
    "is_unmodified_gnu_ert": false,
-   "of": 6411,
+   "of": 6539,
    "oracle_sha256": "a31ba7aa12a7e4bbdda6ab9e19dab8338340f81f8100c33ac3843d10e176c8d8",
-   "passed": 6313,
+   "passed": 6442,
    "passing": {
     "lisp/abbrev-tests.el": [
      "abbrev--table-symbols-test",
@@ -71356,7 +72815,12 @@
      "apropos-tests-words-to-regexp-2"
     ],
     "lisp/arc-mode-tests.el": [
-     "arc-mode-test-archive-int-to-mode"
+     "arc-mode-test-archive-int-to-mode",
+     "arc-mode-test-type-ar",
+     "arc-mode-test-type-split-zip",
+     "arc-mode-test-type-zip",
+     "arc-mode-test-zip-extract-gz",
+     "arc-mode-test-zip-extract-tar-and-gz"
     ],
     "lisp/auth-source-pass-tests.el": [
      "auth-source-pass--disambiguate-extract-host-from-hostname",
@@ -71982,6 +73446,7 @@
      "completion-preview-insert-mid-symbol",
      "completion-preview-insert-nonsubword",
      "completion-preview-insert-sexp",
+     "completion-preview-insert-subword",
      "completion-preview-insert-word",
      "completion-preview-mid-symbol-cycle",
      "completion-preview-multiple-matches",
@@ -72046,10 +73511,18 @@
      "dired-autoload",
      "dired-test-bug22694",
      "dired-test-bug25609",
+     "dired-test-bug7131",
      "dired-test-directory-files",
      "dired-test-directory-files-and-attributes",
+     "dired-test-filename-with-newline-1",
+     "dired-test-filename-with-newline-2",
+     "dired-test-hide-absolute-location-disabled",
+     "dired-test-hide-absolute-location-enabled",
+     "dired-test-ls-error-message",
      "dired-test-set-dired--ls-error-buffer",
-     "files-tests-bug-50630"
+     "files-tests-bug-50630",
+     "files-tests-insert-directory-shows-files",
+     "files-tests-insert-directory-shows-free"
     ],
     "lisp/dired-x-tests.el": [
      "dired-x--string-to-number"
@@ -72747,12 +74220,15 @@
      "bindat-test--strz-fixedlen-len-overflow",
      "bindat-test--strz-fixedlen-pack",
      "bindat-test--strz-fixedlen-pack-overflow",
+     "bindat-test--strz-fixedlen-unpack",
      "bindat-test--strz-legacy-fixedlen-len",
      "bindat-test--strz-legacy-fixedlen-len-overflow",
      "bindat-test--strz-legacy-fixedlen-pack",
      "bindat-test--strz-legacy-fixedlen-pack-overflow",
+     "bindat-test--strz-legacy-fixedlen-unpack",
      "bindat-test--strz-varlen-len",
      "bindat-test--strz-varlen-pack",
+     "bindat-test--strz-varlen-unpack",
      "bindat-test-format-vector",
      "bindat-test-ip-to-string",
      "bindat-test-pack",
@@ -72767,6 +74243,7 @@
      "make-obsolete-variable"
     ],
     "lisp/emacs-lisp/bytecomp-tests.el": [
+     "bytecomp--byte-op-error-backtrace",
      "bytecomp--fun-value-as-head",
      "bytecomp-condition-case-success",
      "bytecomp-local-defvar",
@@ -73305,6 +74782,7 @@
     "lisp/emacs-lisp/ert-tests.el": [
      "ert-test-body-runs",
      "ert-test-deftest-lexical-binding-t",
+     "ert-test-explain-equal-keymaps",
      "ert-test-should-error-argument",
      "ert-test-should-value",
      "ert-test-with-demoted-errors"
@@ -73335,6 +74813,12 @@
     ],
     "lisp/emacs-lisp/faceup-tests/faceup-test-files.el": [
      "faceup-files"
+    ],
+    "lisp/emacs-lisp/find-func-tests.el": [
+     "find-func-tests--library-completion",
+     "find-func-tests--locate-advised-symbols",
+     "find-func-tests--locate-macro-generated-symbols",
+     "find-func-tests--locate-symbols"
     ],
     "lisp/emacs-lisp/float-sup-tests.el": [
      "float-sup-degrees-and-radians"
@@ -73666,13 +75150,15 @@
      "memory-report-sizes-vectors"
     ],
     "lisp/emacs-lisp/nadvice-tests.el": [
+     "advice-test-bug61179",
      "advice-test-call-interactively",
      "advice-test-called-interactively-p",
      "advice-test-called-interactively-p-around",
      "advice-test-interactive",
      "advice-test-multiples",
      "advice-test-preactivate",
-     "advice-test-print"
+     "advice-test-print",
+     "advice-tests-combination"
     ],
     "lisp/emacs-lisp/oclosure-tests.el": [
      "oclosure-test",
@@ -73889,6 +75375,9 @@
      "test-string-truncate-left",
      "test-with-buffer-unmodified-if-unchanged"
     ],
+    "lisp/emacs-lisp/syntax-tests.el": [
+     "syntax-propertize--shift-groups-and-backrefs"
+    ],
     "lisp/emacs-lisp/tabulated-list-tests.el": [
      "tabulated-list-groups",
      "tabulated-list-groups-with-path",
@@ -73962,6 +75451,7 @@
     "lisp/emacs-lisp/timer-tests.el": [
      "timer-next-integral-multiple-of-time-2",
      "timer-next-integral-multiple-of-time-3",
+     "timer-test-multiple-of-time",
      "timer-test-repeat-arg"
     ],
     "lisp/emacs-lisp/unsafep-tests.el": [
@@ -74305,7 +75795,8 @@
     ],
     "lisp/eshell/em-ls-tests.el": [
      "em-ls-test-bug27817",
-     "em-ls-test-bug27843"
+     "em-ls-test-bug27843",
+     "em-ls-test-bug27844"
     ],
     "lisp/eshell/em-pred-tests.el": [
      "em-pred-test/combine-predicate-and-modifier",
@@ -74365,6 +75856,8 @@
      "esh-arg-test/escape/newline-conditional",
      "esh-arg-test/special-reference/buffer",
      "esh-arg-test/special-reference/default",
+     "esh-arg-test/special-reference/marker",
+     "esh-arg-test/special-reference/nested",
      "esh-arg-test/special-reference/quoted",
      "esh-arg-test/special-reference/special-characters",
      "esh-arg-test/special-reference/var-expansion"
@@ -74764,6 +76257,7 @@
      "help-fns-test-describe-keymap/not-keymap",
      "help-fns-test-describe-keymap/symbol",
      "help-fns-test-describe-keymap/value",
+     "help-fns-test-describe-symbol",
      "help-fns-test-find-keymap-name",
      "help-fns-test-funny-names",
      "help-fns-test-interactive-built-in",
@@ -74812,6 +76306,8 @@
      "help-tests-substitute-command-keys/no-change-2",
      "help-tests-substitute-command-keys/quotes",
      "help-tests-substitute-command-keys/remap",
+     "help-tests-substitute-command-keys/shadow",
+     "help-tests-substitute-command-keys/test-mode",
      "help-tests-substitute-command-keys/undefined-map",
      "help-tests-substitute-key-bindings/help-key-binding-face",
      "help-tests-substitute-key-bindings/help-key-binding-no-face",
@@ -74845,6 +76341,9 @@
      "ido-directory-too-big-p",
      "ido-tests--other-window-frame"
     ],
+    "lisp/image-file-tests.el": [
+     "insert-image-file"
+    ],
     "lisp/image-tests.el": [
      "image--set-property",
      "image-find-image",
@@ -74860,7 +76359,9 @@
      "image-type-from-file-header-test/tiff",
      "image-type-from-file-header-test/webp",
      "image-type-from-file-header-test/xbm",
-     "image-type-from-file-header-test/xpm"
+     "image-type-from-file-header-test/xpm",
+     "image-type-from-file-name",
+     "image-type/from-filename"
     ],
     "lisp/image/exif-tests.el": [
      "test-exif-parse",
@@ -74873,6 +76374,9 @@
      "gravatar-force-default",
      "gravatar-hash",
      "gravatar-size"
+    ],
+    "lisp/image/image-dired-tests.el": [
+     "image-dired-tests-get-exif-file-name"
     ],
     "lisp/image/image-dired-util-tests.el": [
      "image-dired-thumb-name/per-directory",
@@ -74892,6 +76396,8 @@
      "wallpaper--format-arg/width",
      "wallpaper--format-arg/workspace",
      "wallpaper--get-default-file/empty-gives-nil",
+     "wallpaper--get-default-file/file-at-point",
+     "wallpaper--get-default-file/visiting-file",
      "wallpaper--image-file-regexp/return-string",
      "wallpaper-set/calls-wallpaper-set-function"
     ],
@@ -74918,6 +76424,7 @@
     ],
     "lisp/international/mule-tests.el": [
      "find-auto-coding--bug27391",
+     "mule-cmds--test-universal-coding-system-argument",
      "mule-cmds-tests--encode-ebcdic",
      "mule-cmds-tests--ucs-names-missing-names",
      "mule-cmds-tests--ucs-names-old-name-override",
@@ -75057,6 +76564,7 @@
      "deferred-action-complex-tests",
      "deferred-action-intime",
      "deferred-action-toolate",
+     "doesnt-time-out",
      "returns-3",
      "scontrol-anxious-nested",
      "scontrol-remote-during-sync-1",
@@ -75069,9 +76577,18 @@
     "lisp/kmacro-tests.el": [
      "kmacro-tests--cl-print"
     ],
+    "lisp/language/viet-util-tests.el": [
+     "viet-util-test-viqr"
+    ],
     "lisp/loadhist-tests.el": [
+     "loadhist-test-unload-feature-alias",
+     "loadhist-tests-feature-file",
+     "loadhist-tests-feature-symbols",
+     "loadhist-tests-file-dependents",
      "loadhist-tests-file-loadhist-lookup",
-     "loadhist-tests-file-requires"
+     "loadhist-tests-file-provides",
+     "loadhist-tests-file-requires",
+     "loadhist-tests-unload-feature"
     ],
     "lisp/lpr-tests.el": [
      "lpr-test-lpr-eval-switch",
@@ -75079,6 +76596,7 @@
     ],
     "lisp/ls-lisp-tests.el": [
      "ls-lisp-test-bug27631",
+     "ls-lisp-test-bug27693",
      "ls-lisp-test-bug55787",
      "ls-lisp-test-bug70271"
     ],
@@ -75120,7 +76638,9 @@
     ],
     "lisp/mail/qp-tests.el": [
      "qp-test--quoted-printable-decode-region",
-     "qp-test--quoted-printable-decode-string"
+     "qp-test--quoted-printable-decode-string",
+     "qp-test--quoted-printable-encode-region",
+     "qp-test--quoted-printable-encode-string"
     ],
     "lisp/mail/rfc2045-tests.el": [
      "rfc2045-test-encode-string"
@@ -75130,6 +76650,10 @@
      "test-rfc2047-fold-long",
      "test-rfc2047-fold-long-short",
      "test-rfc2047-fold-short"
+    ],
+    "lisp/mail/rfc6068-tests.el": [
+     "rfc6068-parse-mailto-url",
+     "rfc6068-unhexify-string"
     ],
     "lisp/mail/rfc822-tests.el": [
      "rfc822-email-invalid-address-escaped-at-sign",
@@ -75304,12 +76828,19 @@
      "eudcb-mailabbrev"
     ],
     "lisp/net/eww-tests.el": [
+     "eww-test/display/html",
      "eww-test/history/back-forward",
      "eww-test/history/before-navigate/clone-previous",
      "eww-test/history/before-navigate/delete-future-history",
      "eww-test/history/before-navigate/ignore-history",
      "eww-test/history/new-page",
-     "eww-test/history/reload-in-place"
+     "eww-test/history/reload-in-place",
+     "eww-test/readable/default-readable",
+     "eww-test/readable/default-readable/non-readable-page",
+     "eww-test/readable/reload-resets-readable",
+     "eww-test/readable/toggle-display",
+     "eww-test/tag/textarea/reload",
+     "eww-test/tag/textarea/starts-on-new-line"
     ],
     "lisp/net/hmac-md5-tests.el": [
      "hmac-md5-test-encode-string"
@@ -75377,6 +76908,7 @@
     "lisp/net/shr-tests.el": [
      "dom-print-escape",
      "shr-srcset",
+     "shr-test/zoom-image",
      "use-cookies"
     ],
     "lisp/net/socks-tests.el": [
@@ -75409,6 +76941,7 @@
      "tramp-test26-file-name-completion-boundaries",
      "tramp-test31-interrupt-process",
      "tramp-test31-list-system-processes",
+     "tramp-test31-memory-info",
      "tramp-test31-process-attributes",
      "tramp-test33-environment-variables-and-port-numbers",
      "tramp-test34-connection-local-variables",
@@ -75789,6 +77322,12 @@
      "python-hideshow-hide-levels-2",
      "python-hideshow-hide-levels-3",
      "python-hideshow-hide-levels-4",
+     "python-imenu-create-flat-index-1",
+     "python-imenu-create-flat-index-2",
+     "python-imenu-create-index-1",
+     "python-imenu-create-index-2",
+     "python-imenu-create-index-3",
+     "python-imenu-create-index-4",
      "python-indent-after-async-block-1",
      "python-indent-after-async-block-2",
      "python-indent-after-async-block-3",
@@ -76212,7 +77751,8 @@
      "sql-tests-remove-cont-prompts-pass-through"
     ],
     "lisp/progmodes/subword-tests.el": [
-     "subword-tests"
+     "subword-tests",
+     "subword-tests2"
     ],
     "lisp/progmodes/tcl-tests.el": [
      "tcl-mode-beginning-of-defun-1",
@@ -76298,6 +77838,12 @@
     "lisp/saveplace-tests.el": [
      "saveplace-test-forget-unreadable-files"
     ],
+    "lisp/server-tests.el": [
+     "server-tests/emacsclient/eval",
+     "server-tests/emacsclient/server-edit",
+     "server-tests/server-start/no-stop-prompt-without-client",
+     "server-tests/server-start/sets-minor-mode"
+    ],
     "lisp/ses-tests.el": [
      "ses-tests-jump-B2-lowcase",
      "ses-tests-jump-B2-lowcase-keys",
@@ -76372,6 +77918,7 @@
      "simple-tests-zap-to-char",
      "simple-text-count-lines-non-ascii",
      "simple-transpose-subr",
+     "test-undo-region",
      "test-yank-in-context",
      "undo-auto--boundaries-added",
      "undo-auto-boundary-timer"
@@ -76398,6 +77945,7 @@
      "so-long-tests-file-local-so-long-mode-long-form",
      "so-long-tests-file-local-so-long-mode-long-form2",
      "so-long-tests-file-local-so-long-mode-short-form",
+     "so-long-tests-invisible-buffer-function",
      "so-long-tests-major-mode",
      "so-long-tests-max-lines",
      "so-long-tests-minor-mode",
@@ -76445,6 +77993,7 @@
      "subr-match-substitute-replacement",
      "subr-member-if",
      "subr-member-if-compiler-macro",
+     "subr-multiple-command-partition-arguments",
      "subr-replace-regexp-in-string",
      "subr-string-trim",
      "subr-string-trim-left",
@@ -76461,6 +78010,7 @@
      "subr-test-global-key-binding",
      "subr-test-internal--format-docstring-line",
      "subr-test-kbd",
+     "subr-test-key-valid-p",
      "subr-test-local-key-binding",
      "subr-test-minusp",
      "subr-test-plusp",
@@ -76515,6 +78065,7 @@
     ],
     "lisp/tar-mode-tests.el": [
      "tar-mode-test-tar-extract-gz",
+     "tar-mode-test-tar-extract-zip-and-gz",
      "tar-mode-test-tar-grind-file-mode"
     ],
     "lisp/tempo-tests.el": [
@@ -76775,6 +78326,7 @@
      "test-symbol-thing-2",
      "test-symbol-thing-3",
      "test-symbol-thing-4",
+     "thing-at-point-looking-at",
      "thing-at-point-looking-at-overlapping-matches",
      "thing-at-point-providers",
      "thing-at-point-tests",
@@ -76919,6 +78471,8 @@
      "time-stamp-zformat-illegal-options"
     ],
     "lisp/time-tests.el": [
+     "time-tests-display-time-update",
+     "time-tests-display-time-update--load",
      "time-tests-emacs-init-time",
      "time-tests-emacs-uptime",
      "time-tests-world-clock",
@@ -77206,6 +78760,8 @@
      "log-edit-fill-entry-indented-func-entries",
      "log-edit-fill-entry-initial-wrapping",
      "log-edit-fill-entry-joining",
+     "log-edit-fill-entry-no-defun-list-wrapping",
+     "log-edit-fill-entry-space-substitution",
      "log-edit-fill-entry-trailing-prose"
     ],
     "lisp/vc/smerge-mode-tests.el": [
@@ -77567,7 +79123,14 @@
      "buffer-tests--overlays-at-1-Q",
      "buffer-tests--overlays-at-1-R",
      "buffer-tests--overlays-at-1-S",
+     "buffer-tests--overlays-equal-1-A",
+     "buffer-tests--overlays-equal-1-B",
      "buffer-tests--overlays-equal-1-C",
+     "buffer-tests--overlays-equal-1-D",
+     "buffer-tests--overlays-equal-1-E",
+     "buffer-tests--overlays-equal-1-F",
+     "buffer-tests--overlays-equal-1-G",
+     "buffer-tests--overlays-equal-1-H",
      "buffer-tests--overlays-equal-1-I",
      "buffer-tests--overlays-in-1-A",
      "buffer-tests--overlays-in-1-B",
@@ -77714,6 +79277,7 @@
      "test-delete-overlay-1",
      "test-delete-overlay-2",
      "test-generate-new-buffer-name-bug27966",
+     "test-labeled-narrowing",
      "test-make-indirect-buffer-1",
      "test-make-indirect-buffer-clone-hook",
      "test-move-overlay-1",
@@ -77727,6 +79291,8 @@
      "test-overlay-insert-before-markers-at-start",
      "test-overlay-insert-before-markers-empty",
      "test-overlay-lists-1",
+     "test-overlay-multibyte-transition-1",
+     "test-overlay-multibyte-transition-2",
      "test-overlay-priorities-1",
      "test-overlay-priorities-2",
      "test-overlay-props-1",
@@ -77752,6 +79318,7 @@
      "casefiddle-invalid-region-extract-function",
      "casefiddle-tests-case-table",
      "casefiddle-tests-casing-character",
+     "casefiddle-tests-casing-word",
      "casefiddle-tests-char-casing",
      "casefiddle-tests-char-properties"
     ],
@@ -77778,7 +79345,8 @@
      "ert-test-coding-binary",
      "ert-test-coding-bogus-coding-systems",
      "ert-test-coding-latin",
-     "ert-test-coding-prefer-utf-8"
+     "ert-test-coding-prefer-utf-8",
+     "ert-test-unibyte-buffer-dos-eol-decode"
     ],
     "src/data-tests.el": [
      "binding-test-defvar-in-let",
@@ -77802,6 +79370,7 @@
      "bool-vector-set-difference-op",
      "bool-vector-union-op",
      "bool-vector-xor-op",
+     "data-tests-%-mod",
      "data-tests-+",
      "data-tests--let-buffer-local",
      "data-tests--let-buffer-local-no-unwind-other-buffers",
@@ -77817,8 +79386,10 @@
      "data-tests-bignum",
      "data-tests-defalias",
      "data-tests-fset",
+     "data-tests-kill-all-local-variables",
      "data-tests-kill-all-local-variables-permanent-local",
      "data-tests-kill-all-local-variables-reset",
+     "data-tests-local-variable-watchers",
      "data-tests-logand",
      "data-tests-logcount",
      "data-tests-logcount-2",
@@ -77836,6 +79407,9 @@
      "data-tests-varalias-watchers",
      "data-tests-variable-watchers"
     ],
+    "src/decompress-tests.el": [
+     "zlib--decompress"
+    ],
     "src/doc-tests.el": [
      "doc-tests-documentation/autoloaded-defun",
      "doc-tests-documentation/autoloaded-macro",
@@ -77847,8 +79421,10 @@
      "delete-region-undo-markers-1",
      "delete-region-undo-markers-2",
      "editfns-tests--before/after-change-functions",
+     "editfns-tests--bug76124",
      "editfns-tests--insert-via-replace",
      "editfns-tests--replace-region",
+     "editfns-tests--transpose-equal-but-not",
      "find-fields",
      "format-%d-float",
      "format-%d-large-float",
@@ -77865,7 +79441,11 @@
      "replace-buffer-contents-1",
      "replace-buffer-contents-2",
      "replace-buffer-contents-bug31837",
-     "test-translate-region-internal"
+     "test-group-name",
+     "test-translate-region-internal",
+     "transpose-ascii-regions-test",
+     "transpose-nonascii-regions-test-1",
+     "transpose-nonascii-regions-test-2"
     ],
     "src/eval-tests.el": [
      "defvar/bug31072",
@@ -77874,6 +79454,7 @@
      "eval-tests--error-id",
      "eval-tests--handler-bind",
      "eval-tests--if-dot-string",
+     "eval-tests--internal-delete-indirect-variable",
      "eval-tests--let*--integer",
      "eval-tests--let*--string",
      "eval-tests--let*--vector",
@@ -77901,9 +79482,12 @@
      "fileio-tests/null-character"
     ],
     "src/floatfns-tests.el": [
+     "big-round",
      "bignum-abs",
+     "bignum-expt",
      "bignum-logb",
      "bignum-mod",
+     "bignum-round",
      "bignum-to-float",
      "divide-extreme-sign",
      "floatfns-tests-abs",
@@ -77929,6 +79513,7 @@
     ],
     "src/fns-tests.el": [
      "fns--copy-alist",
+     "fns--string-to-unibyte-multibyte",
      "fns-append",
      "fns-concat",
      "fns-test-base64url-encode-region",
@@ -77999,6 +79584,7 @@
      "test-hash-table-wrong-keywords",
      "test-line-number-at-position",
      "test-maphash",
+     "test-nthcdr-circular",
      "test-nthcdr-simple",
      "test-plist",
      "test-proper-list-p",
@@ -78010,6 +79596,12 @@
     "src/font-tests.el": [
      "font-parse-tests",
      "font-parse-xlfd-test"
+    ],
+    "src/image-tests.el": [
+     "image-tests-image-mask-p/error-on-nongraphical-display",
+     "image-tests-image-metadata/error-on-nongraphical-display",
+     "image-tests-image-size/error-on-nongraphical-display",
+     "image-tests-init-image-library"
     ],
     "src/indent-tests.el": [
      "indent-tests-move-to-column-invis-1tab",
@@ -78046,6 +79638,12 @@
      "json-serialize/wrong-hash-key-type"
     ],
     "src/keymap-tests.el": [
+     "describe-buffer-bindings/header-in-current-buffer",
+     "describe-buffer-bindings/menu-item-filter-hide-binding",
+     "describe-buffer-bindings/menu-item-filter-show-binding",
+     "describe-buffer-bindings/returns-nil",
+     "help--describe-vector/bug-9293-one-shadowed-in-range",
+     "help--describe-vector/bug-9293-same-command-does-not-shadow",
      "keymap---get-keyelt/runs-menu-item-filter",
      "keymap--key-description",
      "keymap-define-key/keyboard-macro",
@@ -78067,6 +79665,7 @@
      "keymap-store_in_keymap-XFASTINT-on-non-characters",
      "keymap-test-duplicate-definitions",
      "keymap-test-keymaps-for-non-buffer-positions",
+     "keymap-text-char-description",
      "keymap-unset-test-remove-and-inheritance",
      "keymap-where-is-internal",
      "keymap-where-is-internal/advertised-binding",
@@ -78115,6 +79714,7 @@
      "lread-function-source",
      "lread-invalid-bytecodes",
      "lread-long-hex-integer",
+     "lread-lread--substitute-object-in-subtree",
      "lread-many-modifiers",
      "lread-record-1",
      "lread-string-char-name",
@@ -78178,6 +79778,7 @@
      "try-completion-symbol-list-predicate"
     ],
     "src/print-tests.el": [
+     "print-unibyte-symbols",
      "test-dots",
      "test-prin1-overrides",
      "test-prin1-to-string-overrides",
@@ -78216,7 +79817,8 @@
      "regexp-eszett",
      "regexp-multibyte-multibyte",
      "regexp-multibyte-unibyte",
-     "regexp-unibyte-multibyte"
+     "regexp-unibyte-multibyte",
+     "regexp-unibyte-unibyte"
     ],
     "src/search-tests.el": [
      "search-test--replace-match-update-data"
@@ -78337,6 +79939,9 @@
      "syntax-pps-comments-lisp-43",
      "test-from-to-parse-partial-sexp"
     ],
+    "src/terminal-tests.el": [
+     "frame-initial-p"
+    ],
     "src/textprop-tests.el": [
      "textprop-interval-immutability",
      "textprop-tests-font-lock--remove-face-from-text-property",
@@ -78385,6 +79990,7 @@
      "undo-tests-selective-apply-2"
     ],
     "src/xdisp-tests.el": [
+     "test-get-display-property",
      "test-messages-buffer-name",
      "xdisp-tests--minibuffer-resizing",
      "xdisp-tests--minibuffer-scroll",
@@ -78393,9 +79999,13 @@
      "xdisp-tests--window-text-pixel-size-trailing-space"
     ],
     "src/xfaces-tests.el": [
+     "xfaces-color-distance",
      "xfaces-internal-color-values-from-color-spec",
      "xfaces-test-circular-inheritance",
      "xfaces-test-face-equality"
+    ],
+    "src/xml-tests.el": [
+     "libxml-tests"
     ]
    }
   },
@@ -79338,36 +80948,203 @@
   }
  ],
  "provenance": {
-  "census_sha256": "319572d051ce8a753306f2415bb5b35398f7459e469768a9384111580183260f",
-  "commit": "24707c7715702b786f01420275110c1ba3d2628f",
-  "gnu_ert_sha256": "c4e3865f15f108e786cb390a566083757c89cc4b6d29ed0a0fe2a7934eb72f2f",
-  "host": "constantinople",
-  "loadavg_after": [
-   3.79,
-   7.36,
-   12.19
-  ],
-  "loadavg_before": [
-   12.44,
-   20.9,
-   18.14
-  ],
-  "recorded_at": "2026-11-03T08:37:23+0200",
-  "repeat_runs_identical": 2,
-  "seconds_per_run": [
+  "census_sha256": "0e42d142f577b5d66786650c32f980fb02fb504abd3866ddef9d408e0a9ba1e3",
+  "commit": "6f5348717426089a01e26be0194a9116150e048d",
+  "gnu_ert_sha256": "0628b530f9b2d6ff281ec1e2a365ef6a7131209a3767309befb4bba50685f52c",
+  "gnu_runs": [
    {
-    "census_cold": 7.8,
-    "census_warm": 385.3,
-    "gnu_suite": 395.4
+    "abort_details": {},
+    "cold": 132,
+    "passed": 6538,
+    "warm": 451
    },
    {
-    "census_cold": 6.2,
-    "census_warm": 262.9,
-    "gnu_suite": 429.2
+    "abort_details": {},
+    "cold": 132,
+    "passed": 6539,
+    "warm": 451
    }
   ],
-  "seconds_total": 2105.8,
-  "tree": "f11fff6bd0f7b503df9e45df729a12200bef6c49"
+  "host": "constantinople",
+  "loadavg_after": [
+   3.52,
+   6.7,
+   14.77
+  ],
+  "loadavg_before": [
+   10.41,
+   20.38,
+   35.34
+  ],
+  "real_ert_runs": [
+   {
+    "abort_details": {
+     "lisp/autorevert-tests.el": {
+      "error": "abnormal ERT process exit",
+      "tail": [
+       "Reverting buffer `auto-revert-testT0Mdoo'",
+       "Reverting buffer `auto-revert-testT0Mdoo'",
+       "Reverting buffer `auto-revert-testT0Mdoo'",
+       "   passed   5/18  auto-revert-test02-auto-revert-deleted-file (1.309279 sec)",
+       "Reverting buffer `auto-revert-testuG3J66'",
+       "error in process filter: Wrong type argument: stringp, nil"
+      ]
+     },
+     "lisp/dnd-tests.el": {
+      "error": "native ERT timed out",
+      "tail": [
+       "   passed  1/8  dnd-tests-begin-drag-files (0.153505 sec)",
+       "   passed  2/8  dnd-tests-begin-file-drag (0.031324 sec)",
+       "   passed  3/8  dnd-tests-begin-text-drag (0.000137 sec)",
+       "   passed  4/8  dnd-tests-default-file-name-handlers (0.000110 sec)",
+       "   passed  5/8  dnd-tests-direct-save (0.000371 sec)",
+       "   passed  6/8  dnd-tests-get-local-file-uri (0.000095 sec)"
+      ]
+     },
+     "lisp/emacs-lisp/edebug-tests.el": {
+      "error": "abnormal ERT process exit",
+      "tail": [
+       "Edebug: f@cl-flet@694",
+       "Edebug: gate@cl-flet@695",
+       "Edebug: edebug-test-code-cl-flet1",
+       "   passed   4/49  edebug-tests--conflicting-internal-names (0.794316 sec)",
+       "Edebug: edebug-test-code-range",
+       "Lisp nesting exceeds `max-lisp-eval-depth': 1701"
+      ]
+     },
+     "lisp/progmodes/elisp-mode-tests.el": {
+      "error": "Command '['/home/thanos/.cache/ng/4hzgbuow/romacs-gnu-ert', '--harness-kind', 'real', '--harness', '/home/thanos/.cache/ng/4hzgbuow/test/tmp/gts-real-m7fiaph2/reference/ert.el', '--plan', '/home/thanos/.cache/ng/4hzgbuow/test/tmp/gts-real-m7fiaph2/lisp__progmodes__elisp-mode-tests.el/lisp__progmodes__elisp-mode-tests.el.plan.json', '--selector', 't', '--ert-adapter', 'romacs-batch', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/vc', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/use-package', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/url', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/textmodes', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/progmodes', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/play', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/org', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/nxml', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/net', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/mh-e', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/mail', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/leim', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/language', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/international', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/image', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/gnus', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/eshell', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/erc', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/emulation', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/emacs-lisp', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/cedet', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/calendar', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/calc', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/obsolete', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/agents', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/completion', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/graphics', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/session', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/terminal', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/ui', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/packages/fsm', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/packages/gnosis', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/packages/jabber', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/packages/keymap-popup', '--load-path', '/home/thanos/.cache/ng/4hzgbuow/test/tmp/gts-tree-out5m286/test/lisp/progmodes', '--bootstrap-regime', 'gnu-ert', '--preload', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/session/romacs-loadup-bootstrap.el', '--preload', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/help-fns.el', '--preload', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/emacs-lisp/romacs-cl-print.el']' timed out after 300 seconds",
+      "tail": [
+       "   FAILED  18/65  elisp-shorthand-byte-compile-a-file (0.059444 sec) at elisp-mode-tests.el:1086",
+       "   passed  19/65  elisp-shorthand-completion-at-point (0.038141 sec)",
+       "   passed  20/65  elisp-shorthand-escape (0.000561 sec)",
+       "   passed  21/65  elisp-shorthand-load-a-file (0.015611 sec)",
+       "   passed  22/65  elisp-shorthand-read-buffer (0.000110 sec)",
+       "   passed  23/65  elisp-shorthand-read-from-string (0.000054 sec)"
+      ]
+     },
+     "src/keyboard-tests.el": {
+      "error": "Command '['/home/thanos/.cache/ng/4hzgbuow/romacs-gnu-ert', '--harness-kind', 'real', '--harness', '/home/thanos/.cache/ng/4hzgbuow/test/tmp/gts-real-m7fiaph2/reference/ert.el', '--plan', '/home/thanos/.cache/ng/4hzgbuow/test/tmp/gts-real-m7fiaph2/src__keyboard-tests.el/src__keyboard-tests.el.plan.json', '--selector', 't', '--ert-adapter', 'romacs-batch', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/vc', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/use-package', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/url', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/textmodes', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/progmodes', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/play', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/org', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/nxml', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/net', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/mh-e', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/mail', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/leim', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/language', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/international', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/image', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/gnus', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/eshell', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/erc', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/emulation', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/emacs-lisp', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/cedet', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/calendar', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/calc', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/obsolete', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/agents', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/completion', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/graphics', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/session', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/terminal', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/ui', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/packages/fsm', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/packages/gnosis', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/packages/jabber', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/packages/keymap-popup', '--load-path', '/home/thanos/.cache/ng/4hzgbuow/test/tmp/gts-tree-out5m286/test/src', '--bootstrap-regime', 'gnu-ert', '--preload', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/session/romacs-loadup-bootstrap.el', '--preload', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/help-fns.el', '--preload', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/emacs-lisp/romacs-cl-print.el']' timed out after 300 seconds",
+      "tail": [
+       "{\"entries\":[{\"error\":null,\"file\":\"/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/session/romacs-loadup-bootstrap.el\",\"loaded\":true,\"retained_failed_prefix\":false},{\"error\":null,\"file\":\"/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/help-fns.el\",\"loaded\":true,\"retained_failed_prefix\":false},{\"error\":null,\"file\":\"/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/emacs-lisp/romacs-cl-print",
+       "{\"event\":\"harness\",\"file\":\"/home/thanos/.cache/ng/4hzgbuow/test/tmp/gts-real-m7fiaph2/reference/ert.el\",\"ok\":true}",
+       "{\"automatic_window_isolation\":false,\"condition_format\":\"native-prin1\",\"event\":\"ert-adapter\",\"name\":\"romacs-batch\"}",
+       "Running 26 tests (2026-11-29 10:18:58+0200, selector `t')",
+       "   passed   1/26  keyboard-inhibit-interaction (0.003468 sec)",
+       "   passed   2/26  keyboard-lossage-size (0.000127 sec)"
+      ]
+     },
+     "src/process-tests.el": {
+      "error": "abnormal ERT process exit",
+      "tail": [
+       "  SKIPPED  process-tests/broken-pipe/pipe-all",
+       "  SKIPPED  process-tests/broken-pipe/pipe-stdin",
+       "{\"entries\":[{\"error\":null,\"file\":\"/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/session/romacs-loadup-bootstrap.el\",\"loaded\":true,\"retained_failed_prefix\":false},{\"error\":null,\"file\":\"/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/help-fns.el\",\"loaded\":true,\"retained_failed_prefix\":false},{\"error\":null,\"file\":\"/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/emacs-lisp/romacs-cl-print",
+       "{\"event\":\"harness\",\"file\":\"/home/thanos/.cache/ng/4hzgbuow/test/tmp/gts-real-m7fiaph2/reference/ert.el\",\"ok\":true}",
+       "{\"automatic_window_isolation\":false,\"condition_format\":\"native-prin1\",\"event\":\"ert-adapter\",\"name\":\"romacs-batch\"}",
+       "{\"error\":\"/home/thanos/.cache/ng/4hzgbuow/test/tmp/gts-tree-out5m286/test/src/process-tests.el: line 428 form 40: (defvar internet-is-working\\n  (progn\\n    (require 'dns)\\n    (dns-query \\\"google.com\\\"))): (void-function network-interface-list)\",\"event\":\"setup\",\"failed_forms\":[{\"byte\":18331,\"error\":\"(void-function network-interface-list)\",\"file\":\"/home/thanos/.cache/ng/4hzgbuow/test/tmp/gts-tree-out5m286/test/src/process-tests.el\",\"line\":428,\"ordinal\":40,\"source\":\"(defvar internet-is-working\\n  (progn\\n   "
+      ]
+     }
+    },
+    "files": 410,
+    "passed": 6442
+   },
+   {
+    "abort_details": {
+     "lisp/autorevert-tests.el": {
+      "error": "abnormal ERT process exit",
+      "tail": [
+       "Reverting buffer `auto-revert-test9iY1Sv'",
+       "Reverting buffer `auto-revert-test9iY1Sv'",
+       "   passed   5/18  auto-revert-test02-auto-revert-deleted-file (1.309894 sec)",
+       "Reverting buffer `auto-revert-testpcAxs9'",
+       "Reverting buffer `auto-revert-testpcAxs9'",
+       "error in process filter: Wrong type argument: stringp, nil"
+      ]
+     },
+     "lisp/dnd-tests.el": {
+      "error": "native ERT timed out",
+      "tail": [
+       "   passed  1/8  dnd-tests-begin-drag-files (0.157679 sec)",
+       "   passed  2/8  dnd-tests-begin-file-drag (0.029356 sec)",
+       "   passed  3/8  dnd-tests-begin-text-drag (0.000157 sec)",
+       "   passed  4/8  dnd-tests-default-file-name-handlers (0.000142 sec)",
+       "   passed  5/8  dnd-tests-direct-save (0.000377 sec)",
+       "   passed  6/8  dnd-tests-get-local-file-uri (0.000100 sec)"
+      ]
+     },
+     "lisp/emacs-lisp/edebug-tests.el": {
+      "error": "abnormal ERT process exit",
+      "tail": [
+       "Edebug: f@cl-flet@694",
+       "Edebug: gate@cl-flet@695",
+       "Edebug: edebug-test-code-cl-flet1",
+       "   passed   4/49  edebug-tests--conflicting-internal-names (0.834304 sec)",
+       "Edebug: edebug-test-code-range",
+       "Lisp nesting exceeds `max-lisp-eval-depth': 1701"
+      ]
+     },
+     "lisp/progmodes/elisp-mode-tests.el": {
+      "error": "Command '['/home/thanos/.cache/ng/4hzgbuow/romacs-gnu-ert', '--harness-kind', 'real', '--harness', '/home/thanos/.cache/ng/4hzgbuow/test/tmp/gts-real-n5xm7kuj/reference/ert.el', '--plan', '/home/thanos/.cache/ng/4hzgbuow/test/tmp/gts-real-n5xm7kuj/lisp__progmodes__elisp-mode-tests.el/lisp__progmodes__elisp-mode-tests.el.plan.json', '--selector', 't', '--ert-adapter', 'romacs-batch', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/vc', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/use-package', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/url', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/textmodes', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/progmodes', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/play', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/org', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/nxml', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/net', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/mh-e', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/mail', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/leim', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/language', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/international', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/image', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/gnus', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/eshell', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/erc', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/emulation', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/emacs-lisp', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/cedet', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/calendar', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/calc', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/obsolete', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/agents', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/completion', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/graphics', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/session', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/terminal', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/ui', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/packages/fsm', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/packages/gnosis', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/packages/jabber', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/packages/keymap-popup', '--load-path', '/home/thanos/.cache/ng/4hzgbuow/test/tmp/gts-tree-e7g7lxe9/test/lisp/progmodes', '--bootstrap-regime', 'gnu-ert', '--preload', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/session/romacs-loadup-bootstrap.el', '--preload', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/help-fns.el', '--preload', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/emacs-lisp/romacs-cl-print.el']' timed out after 300 seconds",
+      "tail": [
+       "   FAILED  18/65  elisp-shorthand-byte-compile-a-file (0.064091 sec) at elisp-mode-tests.el:1086",
+       "   passed  19/65  elisp-shorthand-completion-at-point (0.041145 sec)",
+       "   passed  20/65  elisp-shorthand-escape (0.000779 sec)",
+       "   passed  21/65  elisp-shorthand-load-a-file (0.017090 sec)",
+       "   passed  22/65  elisp-shorthand-read-buffer (0.000100 sec)",
+       "   passed  23/65  elisp-shorthand-read-from-string (0.000053 sec)"
+      ]
+     },
+     "src/keyboard-tests.el": {
+      "error": "Command '['/home/thanos/.cache/ng/4hzgbuow/romacs-gnu-ert', '--harness-kind', 'real', '--harness', '/home/thanos/.cache/ng/4hzgbuow/test/tmp/gts-real-n5xm7kuj/reference/ert.el', '--plan', '/home/thanos/.cache/ng/4hzgbuow/test/tmp/gts-real-n5xm7kuj/src__keyboard-tests.el/src__keyboard-tests.el.plan.json', '--selector', 't', '--ert-adapter', 'romacs-batch', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/vc', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/use-package', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/url', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/textmodes', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/progmodes', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/play', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/org', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/nxml', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/net', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/mh-e', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/mail', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/leim', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/language', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/international', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/image', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/gnus', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/eshell', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/erc', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/emulation', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/emacs-lisp', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/cedet', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/calendar', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/calc', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/obsolete', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/agents', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/completion', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/graphics', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/session', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/terminal', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/ui', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/packages/fsm', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/packages/gnosis', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/packages/jabber', '--load-path', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/packages/keymap-popup', '--load-path', '/home/thanos/.cache/ng/4hzgbuow/test/tmp/gts-tree-e7g7lxe9/test/src', '--bootstrap-regime', 'gnu-ert', '--preload', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/session/romacs-loadup-bootstrap.el', '--preload', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/help-fns.el', '--preload', '/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/emacs-lisp/romacs-cl-print.el']' timed out after 300 seconds",
+      "tail": [
+       "{\"entries\":[{\"error\":null,\"file\":\"/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/session/romacs-loadup-bootstrap.el\",\"loaded\":true,\"retained_failed_prefix\":false},{\"error\":null,\"file\":\"/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/help-fns.el\",\"loaded\":true,\"retained_failed_prefix\":false},{\"error\":null,\"file\":\"/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/emacs-lisp/romacs-cl-print",
+       "{\"event\":\"harness\",\"file\":\"/home/thanos/.cache/ng/4hzgbuow/test/tmp/gts-real-n5xm7kuj/reference/ert.el\",\"ok\":true}",
+       "{\"automatic_window_isolation\":false,\"condition_format\":\"native-prin1\",\"event\":\"ert-adapter\",\"name\":\"romacs-batch\"}",
+       "Running 26 tests (2026-11-29 10:27:55+0200, selector `t')",
+       "   passed   1/26  keyboard-inhibit-interaction (0.003179 sec)",
+       "   passed   2/26  keyboard-lossage-size (0.000102 sec)"
+      ]
+     },
+     "src/process-tests.el": {
+      "error": "abnormal ERT process exit",
+      "tail": [
+       "  SKIPPED  process-tests/broken-pipe/pipe-all",
+       "  SKIPPED  process-tests/broken-pipe/pipe-stdin",
+       "{\"entries\":[{\"error\":null,\"file\":\"/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/session/romacs-loadup-bootstrap.el\",\"loaded\":true,\"retained_failed_prefix\":false},{\"error\":null,\"file\":\"/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/help-fns.el\",\"loaded\":true,\"retained_failed_prefix\":false},{\"error\":null,\"file\":\"/home/thanos/.cache/forge/checks/trunk-parity-floors-6f5348717426-ecet5w69/worktree/lisp/emacs-lisp/romacs-cl-print",
+       "{\"event\":\"harness\",\"file\":\"/home/thanos/.cache/ng/4hzgbuow/test/tmp/gts-real-n5xm7kuj/reference/ert.el\",\"ok\":true}",
+       "{\"automatic_window_isolation\":false,\"condition_format\":\"native-prin1\",\"event\":\"ert-adapter\",\"name\":\"romacs-batch\"}",
+       "{\"error\":\"/home/thanos/.cache/ng/4hzgbuow/test/tmp/gts-tree-e7g7lxe9/test/src/process-tests.el: line 428 form 40: (defvar internet-is-working\\n  (progn\\n    (require 'dns)\\n    (dns-query \\\"google.com\\\"))): (void-function network-interface-list)\",\"event\":\"setup\",\"failed_forms\":[{\"byte\":18331,\"error\":\"(void-function network-interface-list)\",\"file\":\"/home/thanos/.cache/ng/4hzgbuow/test/tmp/gts-tree-e7g7lxe9/test/src/process-tests.el\",\"line\":428,\"ordinal\":40,\"source\":\"(defvar internet-is-working\\n  (progn\\n   "
+      ]
+     }
+    },
+    "files": 410,
+    "passed": 6442
+   }
+  ],
+  "recorded_at": "2026-11-29T10:32:54+0200",
+  "repeat_runs": 2,
+  "seconds_per_run": [
+   {
+    "census_cold": 10.1,
+    "census_warm": 350.4,
+    "gnu_suite": 685.6
+   },
+   {
+    "census_cold": 5.7,
+    "census_warm": 278.9,
+    "gnu_suite": 383.5
+   }
+  ],
+  "seconds_total": 2803.3,
+  "tree": "4fc09d6f358e0985a1cb4ef31e67144e9921466e",
+  "unstable_gnu_passes": {
+   "lisp/net/tramp-tests.el::tramp-test47-file-notifications": [
+    "errored ((error \"VM2 kill-emacs without a session host is unsupported\")) -- GNU passed, romacs errored",
+    "passed"
+   ]
+  },
+  "unstable_real_ert_passes": {}
  },
  "schema": 2
 }

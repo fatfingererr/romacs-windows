@@ -745,6 +745,9 @@ be used instead.
 \\{emacs-lisp-mode-map}"
   :group 'lisp
   (defvar project-vc-external-roots-function)
+  ;; `lisp-mode-variables' shares its constant tail with every Lisp mode's
+  ;; buffers: change a copy, or `lisp-data-mode' buffers get the props below.
+  (setq font-lock-defaults (copy-tree font-lock-defaults))
   (setcar font-lock-defaults
           '(lisp-el-font-lock-keywords
             lisp-el-font-lock-keywords-1
@@ -2592,10 +2595,23 @@ ARGS is the argument list of function SYM."
                   ((zerop start) doc)
                   (t (substring doc start))))))))
 
+;; Whether the walk back from point, its state PPSS, can find no call.
+;; At top level `elisp--beginning-of-sexp' ends at `point-min', so only a
+;; symbol there is one.  After an unmatched close paren it ends at that
+;; paren instead: a depth below 0 shows one, unless PPSS was parsed from
+;; a later top-level position, as `syntax-ppss' may.
+(defun elisp--no-call-to-find-p (ppss)
+  (or (nth 8 ppss)
+      (and (null (nth 1 ppss))
+           (= (nth 0 ppss) 0)
+           (save-excursion
+             (goto-char (point-min))
+             (not (elisp--current-symbol))))))
+
 ;; Return a list of current function name and argument index.
 (defun elisp--fnsym-in-current-sexp ()
   (save-excursion
-    (unless (nth 8 (syntax-ppss))
+    (unless (elisp--no-call-to-find-p (syntax-ppss))
       (let ((argument-index (1- (elisp--beginning-of-sexp))))
         ;; If we are at the beginning of function name, this will be -1.
         (when (< argument-index 0)

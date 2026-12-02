@@ -1,16 +1,17 @@
-//! Isolates: worker VMs in child processes that exchange frozen values
+//! Isolates: worker VMs in child processes that exchange frozen values and text
 //! (vm-concurrency design §4, §4.6). This is the substrate the Lisp half
 //! (lisp/vm/isolate.el) drives: spawning a worker with a control socket,
-//! packets of frozen values in either direction, waiting on the sockets and
+//! packets in either direction, waiting on the sockets and
 //! on the workers' pidfds, signals, and the children a worker reports so the
 //! parent can reach their process groups after a kill.
 //!
 //! A packet is a frame: KIND, GENERATION, then either the frozen encoding
 //! inline (below a page) or a sealed memfd passed beside the packet. The
 //! same frame carries a job, a result, an error or a message; what the value
-//! means is the Lisp half's. Values are never decoded here: a frame waits in
-//! the peer's inbox as bytes or a descriptor until Lisp takes it, when it is
-//! attached as a frozen region (`frozen.rs`).
+//! means is the Lisp half's. A frozen value waits in the peer's inbox as
+//! bytes or a descriptor until Lisp takes it, when it is attached as a
+//! frozen region (`frozen.rs`). A text frame carries inline UTF-8 and is
+//! delivered as an ordinary string.
 //!
 //! Lifecycle, as the design states it: a worker installs `PR_SET_PDEATHSIG`
 //! and checks its parent's pid; SIGTERM ends its loop and drops its VM, whose
@@ -21,15 +22,14 @@
 //! signals the leader alone and says so. SIGUSR1 is the interrupt the
 //! engine's safepoints turn into `quit` (`threaded.rs`).
 use super::*;
-use crate::frozen::Backing;
+use crate::frozen::{Backing, INLINE_LIMIT};
 use std::collections::VecDeque;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 
-pub(crate) const PROTOCOL: u32 = 1;
 const HEADER: usize = 10;
 /// A packet buffer: the header, an inline frozen encoding, and slack for
-/// the text frames.
-const PACKET: usize = crate::frozen::INLINE_LIMIT + 1024;
+/// hello.
+const PACKET: usize = INLINE_LIMIT + 1024;
 const FLAG_SEALED: u8 = 1;
 /// How long a worker has to end after SIGTERM, past `isolate-kill-timeout',
 /// the spawner's own escalation while it lives.
@@ -38,12 +38,14 @@ const TERMINATION_SECONDS: u32 = 2;
 /// Frame kinds. `fork' (spawner to zygote: make a child, whose socket
 /// rides beside the frame), `forked' (zygote to spawner: its pid and
 /// pidfd) and `reaped' (zygote to spawner: a child's wait status) are the
-/// zygote protocol (worker-vms design §2.2); `died' is never sent.
+/// zygote protocol (worker-vms design §2.2); `died` is never sent. `ping`
+/// (spawner to owner) and `pong` (owner to spawner) are liveness
+/// (`crate::owner`), sent and answered in Rust, never queued for Lisp.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
 pub(crate) enum Kind {
     Hello = 1, Job = 2, Result = 3, Error = 4, Message = 5, Child = 6, Retire = 7, Bye = 8, Died = 9, Interrupt = 10,
-    Fork = 11, Forked = 12, Reaped = 13, Memory = 14,
+    Fork = 11, Forked = 12, Reaped = 13, Memory = 14, Text = 15, Ping = 16, Pong = 17,
 }
 
 impl Kind {
@@ -51,15 +53,17 @@ impl Kind {
         match self {
             Kind::Hello => "hello", Kind::Job => "job", Kind::Result => "result", Kind::Error => "error", Kind::Message => "message",
             Kind::Child => "child", Kind::Retire => "retire", Kind::Bye => "bye", Kind::Died => "died", Kind::Interrupt => "interrupt",
-            Kind::Fork => "fork", Kind::Forked => "forked", Kind::Reaped => "reaped", Kind::Memory => "memory",
+            Kind::Fork => "fork", Kind::Forked => "forked", Kind::Reaped => "reaped", Kind::Memory => "memory", Kind::Text => "text",
+            Kind::Ping => "ping", Kind::Pong => "pong",
         }
     }
     /// The kinds Lisp posts (`romacs--isolate-post').
-    const POSTED: [Kind; 9] = [Kind::Hello, Kind::Job, Kind::Result, Kind::Error, Kind::Message, Kind::Child, Kind::Retire, Kind::Bye, Kind::Interrupt];
-    /// `memory' is among them, never among POSTED: only a job child's
-    /// `job_memory_exit' sends it, from Rust.
-    const RECEIVED: [Kind; 13] = [Kind::Hello, Kind::Job, Kind::Result, Kind::Error, Kind::Message, Kind::Child, Kind::Retire, Kind::Bye,
-                                  Kind::Interrupt, Kind::Fork, Kind::Forked, Kind::Reaped, Kind::Memory];
+    const POSTED: [Kind; 10] = [Kind::Hello, Kind::Job, Kind::Result, Kind::Error, Kind::Message, Kind::Child, Kind::Retire,
+                               Kind::Bye, Kind::Interrupt, Kind::Text];
+    /// `memory`, `ping` and `pong` are among them, never among `POSTED`:
+    /// only Rust sends them (a job child's `job_memory_exit`, `crate::owner`).
+    const RECEIVED: [Kind; 16] = [Kind::Hello, Kind::Job, Kind::Result, Kind::Error, Kind::Message, Kind::Child, Kind::Retire, Kind::Bye,
+                                  Kind::Interrupt, Kind::Fork, Kind::Forked, Kind::Reaped, Kind::Memory, Kind::Text, Kind::Ping, Kind::Pong];
     pub(crate) fn parse(name: &str) -> Option<Self> {
         Self::POSTED.into_iter().find(|k| k.name() == name)
     }
@@ -71,21 +75,50 @@ impl Kind {
 pub(crate) enum Payload {
     None,
     Frozen(Backing),
+    /// A frame whose value cannot be read (a sealed frame that came
+    /// without its descriptor): taken as its generation's frame error.
+    Unreadable(&'static str),
     Text(String),
     Status(i32),
     /// A `fork' frame's socket, the child's end.
     Socket(OwnedFd),
 }
 
-/// What a frame reports about processes, taken as it is read rather than
-/// queued for Lisp: a worker's subprocess spawned (`child') or reaped
-/// (`retire'), and a zygote's child forked (`forked', for the spawner's
-/// worker ID) or reaped (`reaped').
+fn inline_text(bytes: &[u8]) -> Result<&str> {
+    if bytes.len() > INLINE_LIMIT {
+        return Err(format!("Isolate text frame exceeds the {INLINE_LIMIT}-byte inline limit"));
+    }
+    std::str::from_utf8(bytes).map_err(|_| "Isolate text frame requires valid UTF-8".into())
+}
+
+fn receive_text(bytes: &[u8], flags: u8, fds: &[OwnedFd]) -> std::io::Result<Payload> {
+    if flags != 0 || !fds.is_empty() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Isolate text frame must be inline"));
+    }
+    let text = inline_text(bytes).map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    Ok(Payload::Text(text.to_owned()))
+}
+
+fn decode_generation(bytes: [u8; 8]) -> std::io::Result<u64> {
+    let generation = u64::from_le_bytes(bytes);
+    if generation > Value::MAX_FIXNUM as u64 {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "isolate frame generation is outside the fixnum range"));
+    }
+    Ok(generation)
+}
+
+/// What a frame reports, taken as it is read rather than queued for Lisp:
+/// a worker's subprocess spawned (`child`) or reaped (`retire`), a
+/// zygote's child forked (`forked`, for the spawner's worker ID) or reaped
+/// (`reaped`), and liveness: a spawner's `ping` and an owner's `pong`,
+/// each naming its sequence number.
 pub(crate) enum Report {
     Child(i32, Option<OwnedFd>),
     Retire(i32),
     Forked { id: u64, pid: i32, pidfd: Option<OwnedFd> },
     Reaped { pid: i32, status: i32 },
+    Ping(u64),
+    Pong(u64),
 }
 
 /// How a worker ended: its wait status, or unknown (a forked worker,
@@ -137,16 +170,31 @@ impl Peer {
             Payload::Frozen(Backing::Inline(inline)) => bytes.extend_from_slice(inline),
             Payload::Frozen(Backing::Sealed(file)) => { bytes[9] = FLAG_SEALED; fd = Some(file.as_fd()); }
             Payload::Socket(socket) => fd = Some(socket.as_fd()),
+            // Only a received frame is unreadable.
+            Payload::Unreadable(reason) => return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, *reason)),
         }
         self.send_bytes(&bytes, fd, wait)
+    }
+
+    /// Send a control frame of KIND, a ping or a pong, SEQ, not waiting for
+    /// room: the owner's channel to its master, runtime-internal, neither
+    /// issued nor counted (L1b §3.2; `host::send_control`).
+    fn send_control(&self, kind: Kind, seq: u64) -> std::io::Result<()> {
+        let mut bytes = Vec::with_capacity(HEADER);
+        bytes.push(kind as u8);
+        bytes.extend_from_slice(&seq.to_le_bytes());
+        bytes.push(0);
+        crate::host::send_control(self.socket.as_fd(), &bytes)
     }
 
     /// Send BYTES, one packet, with FD beside it; WAIT as `send'.
     fn send_bytes(&self, bytes: &[u8], fd: Option<BorrowedFd<'_>>, wait: bool) -> std::io::Result<()> {
         loop {
+            // TODO(#436): a frame's send, issued by no caller: a mandatory one keeps its retry and its peer until its own slice
             match crate::host::send_packet(self.socket.as_fd(), bytes, fd) {
                 Err(e) if wait && e.kind() == std::io::ErrorKind::WouldBlock => {
                     if crate::host::terminate_pending() { return Err(e); }
+                    // TODO(#436): a mandatory send's wait for room, unpaired, until the isolate slice
                     let ready = crate::subprocess::poll(&[(self.socket.as_raw_fd(), libc::POLLOUT)], Some(std::time::Duration::from_millis(200)))?;
                     if ready.first().is_some_and(|r| r & (libc::POLLERR | libc::POLLHUP) != 0) { return Err(e); }
                 }
@@ -155,24 +203,41 @@ impl Peer {
         }
     }
 
-    /// Read every packet the socket holds now (`receive` each).
-    fn drain(&mut self, mut report: impl FnMut(Report)) -> std::io::Result<()> {
+    /// Read every packet the socket holds now (`receive` each): how many.
+    fn drain(&mut self, mut report: impl FnMut(Report)) -> std::io::Result<usize> {
+        let mut read = 0;
         while !self.closed {
             match self.receive(&mut report) {
-                Ok(Received::Frame) => {}
+                Ok(Received::Frame) => read += 1,
                 Ok(Received::Nothing) | Ok(Received::Closed) => break,
                 Err(e) => return Err(e),
             }
         }
-        Ok(())
+        Ok(read)
+    }
+
+    /// In a worker, drain the spawner's socket, answering each `ping` at
+    /// once with its `pong` (`crate::owner`); every other frame stays
+    /// queued for its turn. Whether any frame was queued. A pong that finds
+    /// the socket full is dropped: the spawner's next ping asks again.
+    fn drain_answering(&mut self) -> std::io::Result<bool> {
+        let before = self.inbox.len();
+        let mut pings = Vec::new();
+        self.drain(|report| if let Report::Ping(seq) = report { pings.push(seq) })?;
+        for seq in pings {
+            let _ = self.send_control(Kind::Pong, seq);
+        }
+        Ok(self.inbox.len() != before)
     }
 
     /// Read one packet into the inbox: the frame, or a process report,
     /// which REPORT takes.
     fn receive(&mut self, report: &mut impl FnMut(Report)) -> std::io::Result<Received> {
+        // TODO(#436): a frame's receive, classed block until the socket's nonblocking lifetime is proven
         let received = match crate::host::recv_packet(self.socket.as_fd(), PACKET) {
             // A peer that died with frames of ours unread: the error comes
             // once, ahead of its own last frames and then the close.
+            // TODO(#436): the same receive, once more after a reset
             Err(e) if e.raw_os_error() == Some(libc::ECONNRESET) => crate::host::recv_packet(self.socket.as_fd(), PACKET),
             first => first,
         };
@@ -187,7 +252,7 @@ impl Peer {
         };
         if bytes.len() < HEADER { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "short isolate frame")); }
         let kind = Kind::of(bytes[0]).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "unknown isolate frame"))?;
-        let generation = u64::from_le_bytes(bytes[1..9].try_into().unwrap());
+        let generation = decode_generation(bytes[1..9].try_into().unwrap())?;
         let sealed = bytes[9] & FLAG_SEALED != 0;
         let body = &bytes[HEADER..];
         let int = |at: usize| -> std::io::Result<i32> {
@@ -195,22 +260,25 @@ impl Peer {
             Ok(i32::from_le_bytes(bytes.try_into().unwrap()))
         };
         let payload = match kind {
-            Kind::Child | Kind::Retire | Kind::Forked | Kind::Reaped => {
+            Kind::Child | Kind::Retire | Kind::Forked | Kind::Reaped | Kind::Ping | Kind::Pong => {
                 report(match kind {
                     Kind::Child => Report::Child(int(0)?, fds.pop()),
                     Kind::Retire => Report::Retire(int(0)?),
                     Kind::Forked => Report::Forked { id: generation, pid: int(0)?, pidfd: fds.pop() },
+                    Kind::Ping => Report::Ping(generation),
+                    Kind::Pong => Report::Pong(generation),
                     _ => Report::Reaped { pid: int(0)?, status: int(4)? },
                 });
                 return Ok(Received::Frame);
             }
             Kind::Fork => Payload::Socket(fds.pop().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "fork frame without a socket"))?),
             Kind::Hello => Payload::Text(String::from_utf8_lossy(body).into_owned()),
+            Kind::Text => receive_text(body, bytes[9], &fds)?,
             Kind::Bye | Kind::Interrupt | Kind::Memory => Payload::None,
             Kind::Job | Kind::Result | Kind::Error | Kind::Message => {
                 if sealed {
-                    let fd = fds.pop().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "sealed frame without a descriptor"))?;
-                    Payload::Frozen(Backing::Sealed(std::sync::Arc::new(std::fs::File::from(fd))))
+                    fds.pop().map_or(Payload::Unreadable("sealed frame without a descriptor"),
+                                     |fd| Payload::Frozen(Backing::Sealed(std::sync::Arc::new(std::fs::File::from(fd)))))
                 } else {
                     Payload::Frozen(Backing::Inline(std::sync::Arc::new(body.to_vec())))
                 }
@@ -225,15 +293,22 @@ impl Peer {
 enum Received { Frame, Nothing, Closed }
 
 /// Read what worker ID's socket holds: its subprocess reports into its
-/// children, a zygote's fork reports into FORKED and REAPED.
-fn drain_worker(id: u64, worker: &mut Worker, forked: &mut Vec<(u64, i32, Option<OwnedFd>)>, reaped: &mut Vec<(u64, i32, i32)>) -> std::io::Result<()> {
+/// children, a zygote's fork reports into FORKED and REAPED, an owner's
+/// pongs into its ping state. Whether anything but a pong was read: a pong
+/// is no news for Lisp.
+fn drain_worker(id: u64, worker: &mut Worker, forked: &mut Vec<(u64, i32, Option<OwnedFd>)>, reaped: &mut Vec<(u64, i32, i32)>) -> std::io::Result<bool> {
     let children = &mut worker.children;
-    worker.peer.drain(|report| match report {
+    let ping = &mut worker.ping;
+    let mut pongs = 0;
+    let read = worker.peer.drain(|report| match report {
         Report::Child(pid, pidfd) => { children.insert(pid, pidfd); }
         Report::Retire(pid) => { children.remove(&pid); }
         Report::Forked { id: child, pid, pidfd } => forked.push((child, pid, pidfd)),
         Report::Reaped { pid, status } => reaped.push((id, pid, status)),
-    })
+        Report::Pong(seq) => { pongs += 1; ping.answered(seq); }
+        Report::Ping(_) => {}
+    })?;
+    Ok(read > pongs)
 }
 
 /// Whether forked WORKER, of zygote ZYGOTE, is gone without a pidfd to
@@ -260,9 +335,34 @@ pub(crate) struct Worker {
     zygote: Option<u64>,
     /// The wait status its zygote reported.
     reported: Option<i32>,
+    /// Its liveness, once it serves as an owner (`crate::owner`).
+    pub(crate) ping: crate::owner::Ping,
+    /// The strongest signal asked of it before its zygote reported it,
+    /// sent once the report comes (`Vm::isolate_signal`).
+    held: Option<i32>,
 }
 
 impl Worker {
+    /// Send it ping SEQ, not waiting for room (`crate::owner`).
+    pub(crate) fn send_ping(&self, seq: u64) {
+        let _ = self.peer.send_control(Kind::Ping, seq);
+    }
+
+    /// Send it SIGNAL, through its pidfd when it has one. Gone already is
+    /// no error for a forked worker, which its zygote reaps.
+    fn signal(&self, signal: i32) -> std::io::Result<()> {
+        let sent = match &self.pidfd {
+            // TODO(#436): a worker's signal, issued by no caller while its pidfd stays in place
+            Some(pidfd) => crate::host::pidfd_send_signal(pidfd.as_fd(), signal, false),
+            // TODO(#436): a worker's signal by pid, as its pidfd's
+            None => crate::host::kill(self.pid, signal),
+        };
+        match sent {
+            Err(e) if e.raw_os_error() == Some(libc::ESRCH) && self.zygote.is_some() => Ok(()),
+            other => other,
+        }
+    }
+
     /// It ended as EXIT: published as one Died frame.
     fn die(&mut self, exit: Exit) {
         self.status = Some(exit);
@@ -296,6 +396,8 @@ impl PoolMemory {
     /// Measure every half second, at a worker's priority, until the VM
     /// that owns MEMORY is gone.
     fn sample(memory: std::sync::Weak<PoolMemory>) {
+        crate::host::assert_off_mutator();
+        // HOST(thread): the pool's memory sampler thread, which holds no Vm
         crate::host::lower_priority(crate::host::Priority::Worker);
         loop {
             std::thread::sleep(std::time::Duration::from_millis(500));
@@ -327,6 +429,9 @@ pub(crate) struct Isolates {
     /// In a zygote: children forked and not yet reported, by generation:
     /// pid and the gate's write end, which lets the child run.
     unreleased: HashMap<u64, (i32, OwnedFd)>,
+    /// In a worker: it serves as an owner, so every wait it makes answers
+    /// its spawner's pings (`crate::owner`).
+    pub(crate) owner: bool,
 }
 
 impl Isolates {
@@ -335,10 +440,26 @@ impl Isolates {
     }
 }
 
-/// The hello a worker sends first: protocol, executable, boot.
+/// The build this process is, as its embedder named it once at start
+/// (`set_build_id`), else this crate's own (`VM2_COMPILER_ID`, its sources
+/// and features): a worker's binary identity. A fork has its zygote's, being
+/// its image.
+static BUILD_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Name the build this process is, once, before it spawns or serves a
+/// worker: the executable's `ROMACS_BUILD_ID`. A later call is ignored.
+pub fn set_build_id(id: &str) {
+    let _ = BUILD_ID.set(id.to_owned());
+}
+
+/// This process's binary identity (`set_build_id`).
+pub(crate) fn build_id() -> &'static str {
+    BUILD_ID.get().map_or(env!("VM2_COMPILER_ID"), String::as_str)
+}
+
+/// The hello a worker sends first: binary identity and boot.
 pub(crate) fn hello(boot: &str) -> String {
-    let exe = crate::host::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
-    format!("romacs-isolate\n{PROTOCOL}\n{exe}\n{boot}")
+    format!("romacs-isolate\n{}\n{boot}", build_id())
 }
 
 /// The worker's parent socket, for what runs off the VM: the reports of the
@@ -360,10 +481,12 @@ const REPORT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 fn send_report(socket: BorrowedFd<'_>, bytes: &[u8], pidfd: Option<BorrowedFd<'_>>) -> std::io::Result<()> {
     let deadline = crate::host::monotonic() + REPORT_WAIT;
     loop {
+        // TODO(#436): a worker's report, from wherever its event happens, in no issuance; its bounded wait for room is unpaired
         match crate::host::send_packet(socket, bytes, pidfd) {
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 let left = deadline.saturating_duration_since(crate::host::monotonic());
                 if left.is_zero() { return Err(e); }
+                // TODO(#436): a worker report's bounded wait for room, unpaired, until the isolate slice
                 crate::subprocess::poll(&[(socket.as_raw_fd(), libc::POLLOUT)], Some(left))?;
             }
             sent => return sent,
@@ -385,6 +508,7 @@ pub(crate) fn job_memory_exit() -> ! {
     if let Some(socket) = parent_socket() {
         let _ = send_report(socket.as_fd(), &report_frame(Kind::Memory, 0, &[]), None);
     }
+    // TODO(#436): a job child's exit past its budget, from inside a collection, in no issuance
     crate::host::exit_at_once(JOB_MEMORY_EXIT)
 }
 
@@ -394,6 +518,7 @@ pub(crate) fn job_memory_exit() -> ! {
 /// report outlives it, as after a crash (VM2-ISOLATE-MEMORY).
 pub(crate) fn child_spawned(pid: i32) {
     if let Some(socket) = parent_socket() {
+        // TODO(#436): the report's pidfd, made wherever the spawn is, in no issuance
         let pidfd = crate::host::pidfd_open(pid);
         let _ = send_report(socket.as_fd(), &report_frame(Kind::Child, 0, &[pid]), pidfd.as_ref().map(|fd| fd.as_fd()));
     }
@@ -402,6 +527,8 @@ pub(crate) fn child_spawned(pid: i32) {
 /// A child PID was reaped: its report is retired.
 pub(crate) fn child_reaped(pid: i32) {
     if let Some(socket) = parent_socket() {
+        // TODO(#436): a reaped child's report to its spawner, from wherever its reap is: in no issuance, and unmarked inside
+        // the reap's (`reap_children`), which it is no part of, until the isolate slice
         let _ = crate::host::send_packet(socket.as_fd(), &report_frame(Kind::Retire, 0, &[pid]), None);
     }
 }
@@ -410,12 +537,12 @@ impl Vm {
     /// Spawn a worker: PROGRAM with ARGS, its id. The first frame it sends
     /// is its hello, which `isolate_take` returns for the Lisp half to check.
     pub(crate) fn isolate_start(&mut self, program: &std::path::Path, args: &[std::ffi::OsString]) -> Result<u64> {
-        let (ours, theirs) = crate::host::socketpair().map_err(|e| e.to_string())?;
-        let pid = crate::host::spawn_isolate(program, args, theirs).map_err(|e| format!("Cannot start isolate worker: {e}"))?;
-        let pidfd = crate::host::pidfd_open(pid);
+        let (ours, theirs) = self.issue(crate::host::Class::Acquisition, crate::host::socketpair).map_err(|e| e.to_string())?;
+        let pid = self.issue(crate::host::Class::Acquisition, || crate::host::spawn_isolate(program, args, theirs)).map_err(|e| format!("Cannot start isolate worker: {e}"))?;
+        let pidfd = self.issue(crate::host::Class::Acquisition, || crate::host::pidfd_open(pid).ok_or(())).ok();
         self.isolates.next += 1;
         let id = self.isolates.next;
-        self.isolates.workers.insert(id, Worker { peer: Peer::new(ours), pid, pidfd, children: HashMap::default(), status: None, zygote: None, reported: None });
+        self.isolates.workers.insert(id, Worker { peer: Peer::new(ours), pid, pidfd, children: HashMap::default(), status: None, zygote: None, reported: None, ping: crate::owner::Ping::default(), held: None });
         Ok(id)
     }
 
@@ -423,12 +550,12 @@ impl Vm {
     /// pair, the child's end sent in a `fork' frame. The child's id, its
     /// pid and pidfd known once the zygote reports it forked.
     pub(crate) fn isolate_fork_request(&mut self, zygote: u64) -> Result<u64> {
-        let (ours, theirs) = crate::host::socketpair().map_err(|e| e.to_string())?;
+        let (ours, theirs) = self.issue(crate::host::Class::Acquisition, crate::host::socketpair).map_err(|e| e.to_string())?;
         let id = self.isolates.next + 1;
         let peer = &self.isolates.workers.get(&zygote).ok_or_else(|| format!("no isolate {zygote}"))?.peer;
         peer.send(Kind::Fork, id, &Payload::Socket(theirs), false).map_err(|e| format!("Cannot ask zygote {zygote} to fork: {e}"))?;
         self.isolates.next = id;
-        let worker = Worker { peer: Peer::new(ours), pid: 0, pidfd: None, children: HashMap::default(), status: None, zygote: Some(zygote), reported: None };
+        let worker = Worker { peer: Peer::new(ours), pid: 0, pidfd: None, children: HashMap::default(), status: None, zygote: Some(zygote), reported: None, ping: crate::owner::Ping::default(), held: None };
         self.isolates.workers.insert(id, worker);
         Ok(id)
     }
@@ -443,9 +570,9 @@ impl Vm {
     pub(crate) fn isolate_fork(&mut self, generation: u64) -> Result<Option<i32>> {
         let socket = self.isolates.fork_sockets.remove(&generation).ok_or_else(|| format!("no fork asked as {generation}"))?;
         if let Some(refusal) = self.isolate_fork_refusal() { return Err(refusal); }
-        let (gate, release) = crate::host::pipe().map_err(|e| format!("fork gate: {e}"))?;
+        let (gate, release) = self.issue(crate::host::Class::Acquisition, crate::host::pipe).map_err(|e| format!("fork gate: {e}"))?;
         let zygote = crate::host::pid() as i32;
-        let pid = crate::host::fork_isolate().map_err(|e| format!("fork: {e}"))?;
+        let pid = self.issue(crate::host::Class::Acquisition, crate::host::fork_isolate).map_err(|e| format!("fork: {e}"))?;
         if pid == 0 {
             drop(release);
             self.fork_child_reinit(socket, zygote, gate)?;
@@ -460,12 +587,12 @@ impl Vm {
     /// spawner, with its pidfd, then let it run.
     pub(crate) fn isolate_release(&mut self, generation: u64) -> Result<()> {
         let (pid, release) = self.isolates.unreleased.remove(&generation).ok_or_else(|| format!("no child forked as {generation}"))?;
-        let pidfd = crate::host::pidfd_open(pid);
+        let pidfd = self.issue(crate::host::Class::Acquisition, || crate::host::pidfd_open(pid).ok_or(())).ok();
         let parent = self.isolates.parent.as_ref().ok_or("a zygote serves a spawner")?;
         parent.send_bytes(&report_frame(Kind::Forked, generation, &[pid]), pidfd.as_ref().map(|fd| fd.as_fd()), true)
             .map_err(|e| format!("Cannot report a fork: {e}"))?;
         if let Some(pidfd) = pidfd { self.isolates.forked.insert(pid, pidfd); }
-        crate::host::open_gate(release).map_err(|e| format!("Cannot release a child: {e}"))
+        self.issue(crate::host::Class::Escape, || crate::host::open_gate(release)).map_err(|e| format!("Cannot release a child: {e}"))
     }
 
     /// The proportional memory of worker ID, or of every live worker, in
@@ -490,6 +617,7 @@ impl Vm {
         let memory = std::sync::Arc::new(PoolMemory { pids: std::sync::Mutex::new(pids), kilobytes: total.into() });
         let sampler = std::sync::Arc::downgrade(&memory);
         // Without the thread the figure stays as first measured.
+        // HOST(pure): starts a thread of this process, no outside resource (rule 5)
         let _ = std::thread::Builder::new().name("romacs-pool-memory".into()).stack_size(64 * 1024).spawn(move || PoolMemory::sample(sampler));
         self.isolates.pool_memory = Some(memory);
         total
@@ -502,7 +630,7 @@ impl Vm {
     /// (`Vm::catching`). O(1).
     pub(crate) fn isolate_claim(&self) -> Option<u64> {
         let (index, generation) = self.isolates.claim?;
-        matches!(self.signal_handlers.get(index), Some(&crate::threaded::SignalHandler::Job(g)) if g == generation)
+        matches!(self.mutator.signal_handlers.get(index), Some(&crate::threaded::SignalHandler::Job(g)) if g == generation)
             .then_some(generation)
     }
     /// `romacs--isolate-claim': GENERATION's job runs from here, inside the
@@ -512,8 +640,8 @@ impl Vm {
         if let Some(running) = self.isolate_claim() {
             return Err(format!("Job {running} already runs here"));
         }
-        self.isolates.claim = Some((self.signal_handlers.len(), generation));
-        self.signal_handlers.push(crate::threaded::SignalHandler::Job(generation));
+        self.isolates.claim = Some((self.mutator.signal_handlers.len(), generation));
+        self.mutator.signal_handlers.push(crate::threaded::SignalHandler::Job(generation));
         Ok(())
     }
     /// Forget a claim whose entry is gone, as a world is normalized.
@@ -549,7 +677,9 @@ impl Vm {
     /// It waits at GATE for the zygote's release, and exits unrun if the
     /// zygote ends first.
     fn fork_child_reinit(&mut self, socket: OwnedFd, zygote: i32, gate: OwnedFd) -> Result<()> {
-        crate::host::forked_child_reset(zygote).map_err(|e| e.to_string())?;
+        self.issue(crate::host::Class::Acquisition, || crate::host::forked_child_reset(zygote)).map_err(|e| e.to_string())?;
+        // HOST(escape): the worker exits when its gate closes unwritten: its parent sees the status
+        // TODO(#436): a forked child's wait for its release and its exit, unpaired and unissued until the fork's own slice
         if !crate::host::await_gate(gate) { std::process::exit(0); }
         // The zygote's children, requests and socket are not this child's.
         self.isolates.forked.clear();
@@ -571,14 +701,9 @@ impl Vm {
         self.isolates.parent.as_ref().expect("adopted").send(Kind::Hello, 0, &hello, true).map_err(|e| e.to_string())
     }
 
-    /// Make the next collection compact the heap's tables, and after it
-    /// reserve room in each for NEEDED more entries: a zygote's children
-    /// then push into fresh pages instead of reusing free entries spread
-    /// over shared ones, or copying a whole table to grow it.
-    pub(crate) fn isolate_compact_next(&mut self) {
-        self.allocation.compact = true;
-    }
-
+    /// Reserve room in the heap's tables for NEEDED more entries: a
+    /// zygote's children then push into it instead of copying a whole
+    /// table to grow it.
     pub(crate) fn isolate_reserve(&mut self, needed: usize) {
         self.conses.reserve(needed);
         self.objects.reserve(needed / 4);
@@ -591,10 +716,28 @@ impl Vm {
 
     /// In a worker: descriptor FD is the socket to the spawner (peer 0).
     pub(crate) fn isolate_adopt_parent(&mut self, socket: OwnedFd) {
-        let _ = crate::host::set_nonblocking(socket.as_fd());
+        let _ = self.issue(crate::host::Class::Escape, || crate::host::set_nonblocking(socket.as_fd()));
         let peer = Peer::new(socket);
         *PARENT_SOCKET.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = std::sync::Arc::downgrade(&peer.socket);
         self.isolates.parent = Some(peer);
+    }
+
+    /// In a worker: the socket to its spawner, while it is open.
+    pub(crate) fn isolate_parent_socket(&self) -> Option<RawFd> {
+        self.isolates.parent.as_ref().filter(|p| !p.closed).map(|p| p.socket.as_raw_fd())
+    }
+
+    /// In a worker: read what its spawner sent, answering pings at once
+    /// (`Peer::drain_answering`). Whether a frame was queued.
+    pub(crate) fn isolate_drain_parent(&mut self) -> std::io::Result<bool> {
+        match &mut self.isolates.parent {
+            Some(parent) => parent.drain_answering(),
+            None => Ok(false),
+        }
+    }
+
+    pub(crate) fn isolate_worker_mut(&mut self, id: u64) -> Result<&mut Worker> {
+        self.isolates.workers.get_mut(&id).ok_or_else(|| format!("no isolate {id}"))
     }
 
     pub(crate) fn isolate_has_parent(&self) -> bool {
@@ -611,6 +754,7 @@ impl Vm {
     /// ended (`process_select`), which reaches no safepoint before it waits
     /// again.
     pub(crate) fn isolate_quit_taken(&mut self) -> bool {
+        if !self.mutator.process_signals { return false; }
         // A termination quits once, whatever `inhibit-quit' says: the
         // worker's loop then ends (`romacs--isolate-terminated-p'). It
         // supersedes an interrupt still pending and the job's claim, so the
@@ -618,6 +762,9 @@ impl Vm {
         if crate::host::take_terminate_quit() {
             crate::host::take_interrupt();
             self.isolates.claim = None;
+            // The signal consumed is recorded in the quit it raises: a take
+            // settled here (L1b §3.3).
+            self.take_settled();
             return true;
         }
         let slot = self.slot("inhibit-quit");
@@ -626,8 +773,10 @@ impl Vm {
         }
         // Held, not taken, while a run of aftermath masks the job: taken now
         // it would find no job to quit and be lost.
-        if self.aftermath_runs > 0 { return false; }
-        crate::host::take_interrupt() && self.isolate_interrupt_targets_running()
+        if self.mutator.aftermath_runs > 0 { return false; }
+        let taken = crate::host::take_interrupt();
+        if taken { self.take_settled(); }
+        taken && self.isolate_interrupt_targets_running()
     }
 
     /// In a worker, the quit a native wait raises once its poll ended with
@@ -635,10 +784,10 @@ impl Vm {
     /// take (`isolate_quit_taken`), raised here since the wait's loop reaches
     /// no safepoint before it waits again. None to go on waiting.
     pub(crate) fn worker_quit(&mut self) -> Option<crate::prim::Fault> {
-        if !crate::host::interrupt_pending() || !self.isolate_quit_taken() {
+        if !self.process_interrupt_pending() || !self.isolate_quit_taken() {
             return None;
         }
-        self.quit_unwinding = true;
+        self.mutator.quit_unwinding = true;
         Some(crate::prim::Fault::Signal(self.intern("quit"), Value::NIL))
     }
 
@@ -653,7 +802,7 @@ impl Vm {
         // No spawner to name a generation: the signal is taken as it is.
         let Some(parent) = self.isolates.parent.as_mut() else { return true };
         let Some(running) = running else { return false };
-        let _ = parent.drain(|_| {});
+        let _ = parent.drain_answering();
         let before = parent.inbox.len();
         parent.inbox.retain(|frame| frame.kind != Kind::Interrupt || frame.generation != running);
         let targeted = parent.inbox.len() != before;
@@ -679,11 +828,16 @@ impl Vm {
         }
     }
 
-    /// Send VALUE as a frame of KIND with GENERATION to peer ID: frozen as
-    /// it is when it is a region's root, else frozen now.
+    /// Send VALUE as a frame of KIND with GENERATION to peer ID. Data is
+    /// frozen unless KIND is text, which sends only the string's bytes.
     pub(crate) fn isolate_post(&mut self, id: u64, kind: Kind, generation: u64, value: Value) -> std::result::Result<(), crate::frozen::FreezeError> {
         let payload = match kind {
             Kind::Hello => Payload::Text(self.str_view(value).map(|v| String::from_utf8_lossy(v.bytes()).into_owned()).unwrap_or_default()),
+            Kind::Text => {
+                let view = self.str_view(value).ok_or_else(|| crate::frozen::FreezeError::Failed("Isolate text frame requires a string".into()))?;
+                let text = inline_text(view.bytes()).map_err(crate::frozen::FreezeError::Failed)?;
+                Payload::Text(text.to_owned())
+            }
             Kind::Bye | Kind::Interrupt => Payload::None,
             _ => {
                 let backing = match self.frozen_backing(value) {
@@ -711,6 +865,8 @@ impl Vm {
     /// beside its own descriptors, and drains it on waking; the flags, not
     /// the bytes, say what happened.
     pub(crate) fn worker_wake_fd(&self) -> Option<RawFd> {
+        // The pipe is the process's: only its own mutator drains it.
+        if !self.mutator.process_signals { return None; }
         self.isolates.parent.as_ref().and(crate::host::isolate_wake_fd())
     }
 
@@ -738,31 +894,41 @@ impl Vm {
     /// A worker's socket closing with nothing in it is no news: the worker
     /// is exiting, and exit closes its descriptors before its pidfd turns
     /// readable, so the wait goes on for the death that follows.
-    pub(crate) fn isolate_wait(&mut self, timeout: Option<std::time::Duration>) -> Result<bool> {
+    /// EXTRA, polled beside them, ends the wait when one is ready, read by
+    /// nothing here: an owner's loop waits on its processes so (`process_wait_fds`).
+    pub(crate) fn isolate_wait(&mut self, timeout: Option<std::time::Duration>, extra: &[(RawFd, i16)]) -> Result<bool> {
         // Interrupted or terminating: no wait, but what the sockets hold is
         // still read (the frame naming the interrupt's job is there).
-        let interrupted = crate::host::interrupt_pending() || crate::host::terminate_pending();
+        let interrupted = self.process_interrupt_pending() || (self.mutator.process_signals && crate::host::terminate_pending());
         let timeout = if interrupted { Some(std::time::Duration::ZERO) } else { timeout };
         let deadline = timeout.map(|timeout| crate::host::monotonic() + timeout);
         loop {
             let timeout = deadline.map(|deadline| deadline.saturating_duration_since(crate::host::monotonic()));
-            let fds = self.isolate_fds();
+            let mut fds = self.isolate_fds();
+            fds.extend_from_slice(extra);
             if fds.is_empty() {
-                if let Some(timeout) = timeout { std::thread::sleep(timeout.min(std::time::Duration::from_millis(50))); }
+                if let Some(timeout) = timeout { self.wait("romacs--isolate-wait", || std::thread::sleep(timeout.min(std::time::Duration::from_millis(50)))); }
                 return Ok(interrupted);
             }
-            let ready = crate::subprocess::poll(&fds, timeout).map_err(|e| e.to_string())?;
+            // The main VM's wait ends on a C-g, as a process wait does
+            // (`poll_quittable'): `isolate-await' pumps it, half a second at
+            // a time. A worker or an owner reads its wake pipe and its
+            // spawner's socket here itself, and keeps its own poll.
+            let main = self.isolates.parent.is_none() && self.worker_wake_fd().is_none() && self.owner_control_fd().is_none();
+            let ready = if main { self.poll_quittable(&fds, timeout) } else { self.wait("romacs--isolate-wait", || crate::subprocess::poll(&fds, timeout)) }
+                .map_err(|e| e.to_string())?;
             let ready: Vec<RawFd> = fds.iter().zip(ready).filter(|(_, r)| *r != 0).map(|((fd, _), _)| *fd).collect();
             let mut news = false;
             if let Some(wake) = self.worker_wake_fd() && ready.contains(&wake) {
                 crate::host::drain_isolate_wake();
                 news = true;
             }
-            let interrupted = interrupted || crate::host::interrupt_pending();
+            let interrupted = interrupted || self.process_interrupt_pending();
             if ready.is_empty() { return Ok(interrupted); }
+            news |= extra.iter().any(|(fd, _)| ready.contains(fd));
             if let Some(parent) = &mut self.isolates.parent && ready.contains(&parent.socket.as_raw_fd()) {
-                parent.drain(|_| {}).map_err(|e| e.to_string())?;
-                news = true;
+                // A ping alone is answered here and is no news.
+                news |= parent.drain_answering().map_err(|e| e.to_string())? || parent.closed;
             }
             news |= self.reap_forked(&ready);
             // Every report is read and applied before any death is settled:
@@ -773,8 +939,8 @@ impl Vm {
                 let gone = worker.status.is_none() && worker.pidfd.as_ref().is_some_and(|fd| ready.contains(&fd.as_raw_fd()));
                 if gone || ready.contains(&worker.peer.socket.as_raw_fd()) {
                     let before = worker.peer.inbox.len();
-                    drain_worker(id, worker, &mut forked, &mut reaped).map_err(|e| e.to_string())?;
-                    news |= !worker.peer.closed || worker.peer.inbox.len() != before;
+                    let read = drain_worker(id, worker, &mut forked, &mut reaped).map_err(|e| e.to_string())?;
+                    news |= (read && !worker.peer.closed) || worker.peer.inbox.len() != before;
                 }
                 if gone { exited.push(id); }
             }
@@ -813,6 +979,7 @@ impl Vm {
         for (id, pid, pidfd) in forked {
             if let Some(worker) = workers.get_mut(&id) && worker.pid == 0 {
                 (worker.pid, worker.pidfd) = (pid, pidfd);
+                if let Some(signal) = worker.held.take() { let _ = worker.signal(signal); }
             }
         }
         for (zygote, pid, status) in reaped {
@@ -835,44 +1002,61 @@ impl Vm {
         !orphans.is_empty()
     }
 
-    /// The next frame from peer ID as `(KIND GENERATION VALUE)`, its value
-    /// attached as a frozen region, or nil when none waits. A frame whose
-    /// value cannot be attached now stays queued and the error is signalled.
+    /// The next frame from peer ID as `(KIND GENERATION VALUE)`, or nil
+    /// when none waits. Its value is taken as `take_backing` says: a data
+    /// graph attached as a frozen region, a code graph placed as private
+    /// copies (or an ordinary string for text and hello). A frame whose
+    /// value is malformed is spent, and taken as `(frame-error GENERATION
+    /// (KIND REASON))` (O7m §4.2), so its receiver answers its generation
+    /// and serves the next frame. A frame that cannot be attached now, every
+    /// region id being live, stays queued and the error is signalled.
     pub(crate) fn isolate_take(&mut self, id: u64) -> Result<Value> {
-        let Some(mut frame) = self.peer_mut(id)?.inbox.pop_front() else { return Ok(Value::NIL) };
-        // A fork's socket waits here for `isolate_fork'.
-        if let Payload::Socket(_) = frame.payload
-            && let Payload::Socket(socket) = std::mem::replace(&mut frame.payload, Payload::None) {
-            self.isolates.fork_sockets.insert(frame.generation, socket);
-        }
-        let value = match &frame.payload {
-            Payload::None | Payload::Socket(_) => Value::NIL,
-            Payload::Text(text) => self.make_lisp_string(text.as_bytes().to_vec(), true),
-            Payload::Status(status) => Value::integer(i64::from(*status))?,
-            Payload::Frozen(backing) => match self.attach(backing.clone()) {
+        let Some(frame) = self.peer_mut(id)?.inbox.pop_front() else { return Ok(Value::NIL) };
+        let generation = Value::integer(frame.generation as i64)?;
+        let value = match frame.payload {
+            Payload::None => Value::NIL,
+            Payload::Socket(socket) => {
+                self.isolates.fork_sockets.insert(frame.generation, socket);
+                Value::NIL
+            }
+            Payload::Text(text) => self.make_lisp_string(text.into_bytes(), true),
+            Payload::Status(status) => Value::integer(i64::from(status))?,
+            Payload::Frozen(backing) => match self.take_backing(&backing) {
                 Ok(root) => root,
-                Err(error) => { self.peer_mut(id)?.inbox.push_front(frame); return Err(error); }
+                Err(crate::frozen::Taken::Full(error)) => {
+                    self.peer_mut(id)?.inbox.push_front(Frame { payload: Payload::Frozen(backing), ..frame });
+                    return Err(error);
+                }
+                Err(crate::frozen::Taken::Malformed(reason)) => return Ok(self.frame_error(frame.kind, generation, reason)),
             },
+            Payload::Unreadable(reason) => return Ok(self.frame_error(frame.kind, generation, reason.into())),
         };
         let kind = self.intern(frame.kind.name());
-        let generation = Value::integer(frame.generation as i64)?;
         Ok(self.list_value(&[kind, generation, value]))
     }
 
-    pub(crate) fn isolate_signal(&self, id: u64, signal: i32) -> Result<()> {
-        let worker = self.isolates.workers.get(&id).ok_or_else(|| format!("no isolate {id}"))?;
-        // A worker not forked yet has nothing to signal; its zygote's end
-        // ends it (`unforkable').
-        if worker.status.is_some() || worker.pid == 0 { return Ok(()); }
-        let sent = match &worker.pidfd {
-            Some(pidfd) => crate::host::pidfd_send_signal(pidfd.as_fd(), signal, false),
-            None => crate::host::kill(worker.pid, signal),
-        };
-        match sent {
-            // Gone already: a forked worker its zygote has reaped.
-            Err(e) if e.raw_os_error() == Some(libc::ESRCH) && worker.zygote.is_some() => Ok(()),
-            other => other.map_err(|e| e.to_string()),
+    /// A spent frame of KIND at GENERATION whose value could not be read,
+    /// as taken: `(frame-error GENERATION (KIND REASON))`.
+    fn frame_error(&mut self, kind: Kind, generation: Value, reason: String) -> Value {
+        let (spent, kind) = (self.intern("frame-error"), self.intern(kind.name()));
+        let reason = self.make_lisp_string(reason.into_bytes(), true);
+        let detail = self.list_value(&[kind, reason]);
+        self.list_value(&[spent, generation, detail])
+    }
+
+    /// Send worker ID SIGNAL. One its zygote has not reported yet holds it
+    /// until the report (`apply_fork_reports`), the strongest asked (SIGKILL
+    /// over SIGTERM over the rest): its zygote releases it then, so a kill
+    /// asked before still lands.
+    pub(crate) fn isolate_signal(&mut self, id: u64, signal: i32) -> Result<()> {
+        let strength = |signal: i32| match signal { libc::SIGKILL => 2, libc::SIGTERM => 1, _ => 0 };
+        let worker = self.isolates.workers.get_mut(&id).ok_or_else(|| format!("no isolate {id}"))?;
+        if worker.status.is_some() { return Ok(()); }
+        if worker.pid == 0 {
+            worker.held = Some(worker.held.filter(|&held| strength(held) > strength(signal)).unwrap_or(signal));
+            return Ok(());
         }
+        worker.signal(signal).map_err(|e| e.to_string())
     }
 
     /// The worker's exit once it has exited, reaping it. A death seen here
@@ -886,7 +1070,7 @@ impl Vm {
             (None, None) => worker.exited(),
             (None, Some(zygote)) => match &worker.pidfd {
                 Some(pidfd) => {
-                    let ready = crate::subprocess::poll(&[(pidfd.as_raw_fd(), libc::POLLIN)], Some(std::time::Duration::ZERO)).map_err(|e| e.to_string())?;
+                    let ready = crate::subprocess::poll_now(&[(pidfd.as_raw_fd(), libc::POLLIN)]).map_err(|e| e.to_string())?;
                     if ready.first().is_some_and(|r| *r != 0) { worker.exited() } else { None }
                 }
                 None => unforkable(&self.isolates.workers, zygote, worker).then_some(Exit::Unknown),
@@ -898,6 +1082,9 @@ impl Vm {
             let _ = drain_worker(id, self.isolates.workers.get_mut(&id).expect("found"), &mut forked, &mut reaped);
             self.apply_fork_reports(forked, reaped);
             self.isolates.workers.get_mut(&id).expect("found").die(exit);
+            // The exit, first consumed here, is a take whose record is the
+            // worker's status (L1b §3.3).
+            self.take_settled();
         }
         Ok(self.isolates.workers.get(&id).expect("found").status)
     }
@@ -924,10 +1111,10 @@ impl Vm {
         for (pid, pidfd) in children {
             let outcome = match pidfd {
                 None => "unreachable".to_owned(),
-                Some(pidfd) => match crate::host::pidfd_send_signal(pidfd.as_fd(), libc::SIGHUP, true) {
+                Some(pidfd) => match self.issue(crate::host::Class::Escape, || crate::host::pidfd_send_signal(pidfd.as_fd(), libc::SIGHUP, true)) {
                     Ok(()) => "ok".into(),
                     Err(e) if e.raw_os_error() == Some(libc::ESRCH) => "gone".into(),
-                    Err(e) if e.raw_os_error() == Some(libc::EINVAL) => match crate::host::pidfd_send_signal(pidfd.as_fd(), libc::SIGHUP, false) {
+                    Err(e) if e.raw_os_error() == Some(libc::EINVAL) => match self.issue(crate::host::Class::Escape, || crate::host::pidfd_send_signal(pidfd.as_fd(), libc::SIGHUP, false)) {
                         Ok(()) => "leader-only".into(),
                         Err(e) => e.to_string(),
                     },
@@ -968,13 +1155,16 @@ impl Vm {
 /// gone before the prctl leaves another), the isolate signals caught, and
 /// descriptor FD taken as the control socket.
 pub fn worker_socket(fd: i32, parent: Option<i32>) -> std::result::Result<OwnedFd, String> {
+    crate::host::assert_off_mutator();
     // Before any VM: a zygote must hold no thread, and an isolate inherits
     // whatever asks for them.
     crate::gc_mark::forbid_threads();
+    // HOST(thread): the isolate worker's own startup, before its VM serves
     crate::host::set_parent_death_signal(libc::SIGTERM).map_err(|e| e.to_string())?;
     if let Some(parent) = parent && crate::host::parent_pid() != parent {
         return Err(format!("isolate worker: parent {parent} is gone"));
     }
+    // HOST(thread): the isolate worker's own startup, before its VM serves
     crate::host::catch_isolate_signals().map_err(|e| e.to_string())?;
     crate::host::limit_termination(TERMINATION_SECONDS);
     // UNSAFE(a descriptor inherited by number has no safe owner: from_raw_fd is unsafe)
@@ -985,8 +1175,8 @@ pub fn worker_socket(fd: i32, parent: Option<i32>) -> std::result::Result<OwnedF
 
 /// A worker that cannot boot as its spawner asked, for REASON: its hello
 /// over SOCKET says `unavailable` and why, in place of a boot. The spawner
-/// settles the worker's jobs with that (`romacs--isolate-world-refused` in
-/// `lisp/vm/isolate.el`) and ends the worker, rather than starting it
+/// settles the worker's jobs with that (the `world-refused` row in
+/// `lisp/vm/isolate-lifecycle.el`) and ends the worker, rather than starting it
 /// again. Until then the socket stays open, however long the spawner
 /// takes, so a job it writes meanwhile finds a worker, not a closed
 /// socket, and is settled by the refusal; and a zygote's unforked children
@@ -1000,6 +1190,8 @@ pub fn worker_socket(fd: i32, parent: Option<i32>) -> std::result::Result<OwnedF
 ///
 /// When the hello cannot be sent or the socket read.
 pub fn refuse(socket: OwnedFd, reason: &str) -> std::result::Result<(), String> {
+    crate::host::assert_off_mutator();
+    // HOST(thread): the isolate worker's own startup, before its VM serves
     let _ = crate::host::set_nonblocking(socket.as_fd());
     let text = hello(&format!("{REFUSED}\n{}", reason.replace('\n', " ")));
     let mut peer = Peer::new(socket);
@@ -1018,7 +1210,7 @@ const REFUSED: &str = "unavailable";
 /// The reason a worker's hello TEXT gives for refusing to boot as asked
 /// (`refuse`), or None for a worker that booted.
 pub(crate) fn refusal(text: &str) -> Option<&str> {
-    let mut lines = text.splitn(5, '\n').skip(3);
+    let mut lines = text.splitn(4, '\n').skip(2);
     (lines.next() == Some(REFUSED)).then(|| lines.next().unwrap_or(""))
 }
 
@@ -1029,13 +1221,18 @@ impl Vm {
     /// A child forked from it serves the same loop, from the zygote's
     /// fork onward, and exits here: no main thread is left to return to.
     pub fn serve_isolate(&mut self, socket: OwnedFd, boot: &str) -> std::result::Result<(), String> {
+        crate::host::assert_off_mutator();
         self.isolate_adopt_parent(socket);
         let text = hello(boot);
         self.isolates.parent.as_ref().expect("adopted").send(Kind::Hello, 0, &Payload::Text(text), true).map_err(|e| e.to_string())?;
         let served = self.eval_source("(romacs--isolate-serve)").map(|_| ());
         if crate::host::forked_child() {
             let shutdown = self.shutdown_background_processes();
+            // HOST(escape): stdout and stderr are sends another process reads
+            // HOST(thread): the isolate worker's end, after its VM served
             if let Err(error) = served.as_ref().and(shutdown.as_ref()) { eprintln!("isolate worker: {error}"); }
+            // HOST(escape): ends the process: its parent sees the status
+            // HOST(thread): the isolate worker's end, after its VM served
             std::process::exit(i32::from(served.is_err() || shutdown.is_err()));
         }
         served
@@ -1045,6 +1242,103 @@ impl Vm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn packet(kind: Kind, generation: u64, flags: u8, body: &[u8]) -> Vec<u8> {
+        let mut packet = report_frame(kind, generation, &[]);
+        packet[9] = flags;
+        packet.extend_from_slice(body);
+        packet
+    }
+
+    fn assert_refused(peer: &mut Peer, sender: &OwnedFd, packet: &[u8], fd: Option<BorrowedFd<'_>>, reason: &str) {
+        crate::host::send_packet(sender.as_fd(), packet, fd).unwrap();
+        let error = peer.receive(&mut |_| panic!("unexpected process report"))
+            .err().unwrap_or_else(|| panic!("accepted {reason}"));
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains(reason), "{error}");
+        assert!(peer.inbox.is_empty());
+    }
+
+    #[test]
+    fn wire_generations_must_fit_a_nonnegative_fixnum() {
+        let (receiver, sender) = crate::host::socketpair().unwrap();
+        let mut vm = Vm::new();
+        vm.isolates.parent = Some(Peer::new(receiver));
+        let frozen = vm.encode_frozen(Value::TRUE).unwrap_or_else(|_| panic!("t must freeze"));
+        let max = Value::MAX_FIXNUM as u64;
+        for (kind, body) in [(Kind::Text, b"payload".as_slice()), (Kind::Message, frozen.as_slice())] {
+            let peer = vm.isolates.parent.as_mut().unwrap();
+            for generation in [max + 1, u64::MAX] {
+                assert_refused(peer, &sender, &packet(kind, generation, 0, body), None, "generation");
+            }
+            crate::host::send_packet(sender.as_fd(), &packet(kind, max, 0, body), None).unwrap();
+            assert!(matches!(peer.receive(&mut |_| unreachable!()).unwrap(), Received::Frame));
+            let value = vm.isolate_take(0).unwrap();
+            let [tag, generation, _] = vm.list_values(value).unwrap().try_into().unwrap();
+            assert_eq!(tag, vm.intern(kind.name()));
+            assert_eq!(generation.integer_value(), Some(Value::MAX_FIXNUM));
+        }
+    }
+
+    #[test]
+    fn text_packets_must_fit_inline_and_carry_no_flags_or_descriptor() {
+        let (receiver, sender) = crate::host::socketpair().unwrap();
+        let mut peer = Peer::new(receiver);
+        let extra_byte = vec![b'x'; INLINE_LIMIT + 1];
+        let truncated = vec![b'x'; PACKET];
+        for (body, flags, fd, reason) in [
+            (extra_byte.as_slice(), 0, None, "inline limit"),
+            (truncated.as_slice(), 0, None, "larger than its buffer"),
+            (b"text", FLAG_SEALED, None, "must be inline"),
+            (b"text", 0, Some(sender.as_fd()), "must be inline"),
+        ] {
+            assert_refused(&mut peer, &sender, &packet(Kind::Text, 0, flags, body), fd, reason);
+        }
+    }
+
+    #[test]
+    fn a_worker_text_reply_waits_for_socket_space() {
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+        use std::time::Duration;
+
+        let (worker, parent) = crate::host::socketpair().unwrap();
+        rustix::net::sockopt::set_socket_send_buffer_size(&worker, INLINE_LIMIT * 2).unwrap();
+        // Fill the worker's socket with equally sized packets before it starts the reply.
+        let peer = Peer::new(worker);
+        let filler = Payload::Text("x".repeat(INLINE_LIMIT));
+        let mut queued = 0;
+        loop {
+            match peer.send(Kind::Text, 0, &filler, false) {
+                Ok(()) => queued += 1,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) => panic!("filling worker socket: {e}"),
+            }
+        }
+        assert!(queued > 0);
+        let (started, sending) = channel();
+        let (done, result) = channel();
+        let worker = std::thread::spawn(move || {
+            let mut vm = Vm::new();
+            vm.isolates.parent = Some(peer);
+            let value = vm.make_lisp_string(vec![b'y'; INLINE_LIMIT], true);
+            started.send(()).unwrap();
+            done.send(vm.isolate_post(0, Kind::Text, 17, value).is_ok()).unwrap();
+        });
+        sending.recv_timeout(Duration::from_secs(5)).unwrap();
+        let was_waiting = result.recv_timeout(Duration::from_millis(100));
+        for _ in 0..queued {
+            crate::host::recv_packet(parent.as_fd(), PACKET).unwrap().unwrap();
+        }
+        let sent = result.recv_timeout(Duration::from_secs(5));
+        let reply = crate::host::recv_packet(parent.as_fd(), PACKET);
+        drop(parent);
+        worker.join().unwrap();
+        assert_eq!(was_waiting, Err(RecvTimeoutError::Timeout));
+        assert_eq!(sent, Ok(true));
+        let (bytes, fds) = reply.unwrap().unwrap();
+        assert!(fds.is_empty());
+        assert_eq!(bytes, packet(Kind::Text, 17, 0, &[b'y'; INLINE_LIMIT]));
+    }
 
     /// A peer that dies with a frame of ours unread: the reset comes first,
     /// and its last frame and report still come through, then the close.
@@ -1064,5 +1358,27 @@ mod tests {
         assert_eq!(peer.inbox.iter().map(|frame| frame.kind).collect::<Vec<_>>(), [Kind::Memory]);
         assert_eq!(reported, [42]);
         assert!(peer.closed);
+    }
+
+    /// A worker's drain answers each ping at once with its pong, and
+    /// leaves every other frame queued; a ping is no frame of Lisp's.
+    #[test]
+    fn a_drain_answers_pings_and_leaves_other_frames_queued() {
+        let (ours, theirs) = crate::host::socketpair().unwrap();
+        crate::host::set_nonblocking(ours.as_fd()).unwrap();
+        crate::host::set_nonblocking(theirs.as_fd()).unwrap();
+        let mut worker = Peer::new(ours);
+        let mut spawner = Peer::new(theirs);
+        spawner.send(Kind::Ping, 1, &Payload::None, false).unwrap();
+        spawner.send(Kind::Bye, 0, &Payload::None, false).unwrap();
+        spawner.send(Kind::Ping, 2, &Payload::None, false).unwrap();
+        assert!(worker.drain_answering().unwrap(), "the bye was queued");
+        assert_eq!(worker.inbox.iter().map(|frame| frame.kind).collect::<Vec<_>>(), [Kind::Bye]);
+        let mut pongs = Vec::new();
+        spawner.drain(|report| if let Report::Pong(seq) = report { pongs.push(seq) }).unwrap();
+        assert_eq!(pongs, [1, 2]);
+        assert!(spawner.inbox.is_empty(), "a pong is no frame of Lisp's");
+        spawner.send(Kind::Ping, 3, &Payload::None, false).unwrap();
+        assert!(!worker.drain_answering().unwrap(), "a ping alone queues nothing");
     }
 }

@@ -188,7 +188,30 @@ fn set_process_filter(cx, process: Value, filter: Value) {
     }
     cx.set_process_slot(process, Slot::Filter, filter)?;
     put_childp(cx, process, ":filter", filter)?;
+    cx.setup_process_decoder(process)?;
     Ok(filter)
+}}
+
+// setup_process_coding_systems: decode PROCESS's output as its filter and
+// buffer now ask (`setup_process_decoder').  For subprocess.el.
+defsubr! { name = "romacs--proc-setup-decoder", gnu = "romacs:process", effect = Global,
+fn proc_setup_decoder(cx, process: Value) {
+    check_process(cx, process)?;
+    cx.setup_process_decoder(process)?;
+    Ok(Value::NIL)
+}}
+
+// The default filter's check of its TEXT before it changes the buffer:
+// the error, without the coding system, that inserting TEXT at position
+// AT of a multibyte buffer would signal (a five-byte character, text.rs
+// `Unheld'), or nil.  A string flagged UTF-8 is held without a scan.
+defsubr! { name = "romacs--unheld-text", gnu = "romacs:process", effect = Pure,
+fn unheld_text(cx, text: Value, at: Value) {
+    let at = at.integer_value().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", at))?;
+    Ok(match cx.unheld_text(text, at)? {
+        None => Value::NIL,
+        Some(message) => cx.make_string(message.into_bytes(), true),
+    })
 }}
 
 defsubr! { name = "set-process-sentinel", gnu = "process.c:1464", effect = Global,
@@ -324,7 +347,7 @@ fn internal_default_signal_process(cx, process: Value, sigcode: Value; optional 
         let name = cx.symbol_name(sigcode)?;
         crate::subprocess::signal_number(&name).ok_or_else(|| Fault::Error(format!("Undefined signal name {name}")))?
     };
-    let result = if crate::host::kill(pid as i32, signo).is_ok() { 0 } else { -1 };
+    let result = if cx.issue(crate::host::Class::Escape, || crate::host::kill(pid as i32, signo)).is_ok() { 0 } else { -1 };
     Ok(Value::integer(result).map_err(Fault::Error)?)
 }}
 
@@ -439,9 +462,18 @@ fn proc_deactivate(cx, process: Value) {
 }}
 
 defsubr! { name = "romacs--proc-select", gnu = "process.c:5358", effect = Global,
-fn proc_select(cx, wait_proc: Value, just_this_one: Value, seconds: Value; optional read_kbd: Value) {
+fn proc_select(cx, wait_proc: Value, just_this_one: Value, seconds: Value; optional read_kbd: Value, send_proc: Value) {
     let seconds = if seconds == Value::NIL { None } else { Some(cx.float_value(seconds).or_else(|_| seconds.integer_value().map(|n| n as f64).ok_or_else(|| Fault::Wrong("numberp", seconds)))?) };
-    cx.process_select(wait_proc, just_this_one != Value::NIL, seconds, read_kbd != Value::NIL)
+    cx.process_select(wait_proc, just_this_one != Value::NIL, seconds, read_kbd != Value::NIL, send_proc)
+}}
+
+// GNU maybe_quit, where wait_reading_process_output calls it at the top of
+// each round and as it ends (process.c:5422, 6204): a C-g a timer, filter
+// or sentinel held under `inhibit-quit' quits now. Returns nil.
+defsubr! { name = "romacs--maybe-quit", gnu = "process.c:5422", effect = Global,
+fn maybe_quit(cx) {
+    cx.maybe_quit()?;
+    Ok(Value::NIL)
 }}
 
 // How many waits on processes have found something to handle since startup (output,
@@ -475,9 +507,20 @@ fn proc_changed(cx, process: Value) {
 }}
 
 // Mark PROCESS's status as changed, as GNU's `p->tick = ++process_tick' does: the next
-// status notification reports it.  Returns nil.
+// status notification reports it.  With PROCESS nil, raise the global tick alone,
+// no process's own moved: the next notification visits every process whose status
+// it has not notified (a worker's bounded pass, `romacs--process-status-row').
+// Returns nil.
 defsubr! { name = "romacs--proc-tick", gnu = "romacs:process", effect = Global,
-fn proc_tick(cx, process: Value) { check_process(cx, process)?; cx.process_tick(process); Ok(Value::NIL) }}
+fn proc_tick(cx, process: Value) {
+    if process == Value::NIL {
+        cx.process_ticks_raise();
+    } else {
+        check_process(cx, process)?;
+        cx.process_tick(process);
+    }
+    Ok(Value::NIL)
+}}
 
 defsubr! { name = "romacs--proc-status-finish", gnu = "process.c:7889", effect = Global,
 fn proc_status_finish(cx, process: Value) { cx.process_status_finish(process) }}
@@ -493,6 +536,19 @@ fn proc_send(cx, process: Value, bytes: Value) {
     let bytes = if bytes == Value::NIL { None } else { Some(cx.string_view(bytes)?.bytes().to_vec()) };
     cx.process_send(process, bytes)
 }}
+
+// Frame PROCESS's output by KIND (lines, content-length or nil), each frame at most LIMIT
+// bytes (nil: none): its filter is then called with the list of whole frames a read completed.
+defsubr! { name = "romacs--proc-set-framing", gnu = "romacs:process", effect = Global,
+fn proc_set_framing(cx, process: Value, kind: Value, limit: Value) { cx.process_set_framing(process, kind, limit) }}
+
+// PROCESS's framing, (KIND . LIMIT), or nil.
+defsubr! { name = "romacs--proc-framing", gnu = "romacs:process", effect = Reads,
+fn proc_framing(cx, process: Value) { cx.process_framing(process) }}
+
+// The bytes PROCESS holds unsent, written as its peer reads.
+defsubr! { name = "romacs--proc-unsent", gnu = "romacs:process", effect = Reads,
+fn proc_unsent(cx, process: Value) { cx.process_unsent(process) }}
 
 defsubr! { name = "romacs--proc-send-eof", gnu = "process.c:7441", effect = Global,
 fn proc_send_eof(cx, process: Value) { cx.process_send_eof(process)?; Ok(process) }}
@@ -524,8 +580,9 @@ fn check_directory(cx, dir: Value, curdir: Value) {
 
 defsubr! { name = "romacs--decode-output", gnu = "callproc.c:812", effect = Global,
 fn decode_output(cx, bytes: Value, coding: Value) {
-    let bytes = cx.string_view(bytes)?.bytes().to_vec();
-    cx.decode_output(bytes, coding)
+    let bytes = cx.string_view(bytes)?;
+    // It makes a new string, nothing yet inserted: its decode quits per pass.
+    cx.quittable(|cx| cx.decode_output(bytes.bytes(), coding))
 }}
 
 defsubr! { name = "romacs--signal-description", gnu = "callproc.c:933", effect = Pure,
@@ -544,16 +601,41 @@ fn call_output(cx: &Leaf<'_>, spec: Value) -> std::result::Result<CallOutput, Fa
 }
 
 // OUTPUT: `pipe', nil (discard) or a file name; ERROR: t (with output), nil
-// or a file name.
+// or a file name; TOKEN: the caller's fresh cons, registered as its quit's
+// token if the wait quits with output read, so the caller owns it before
+// the wait can publish it (`romacs--call-process-retire').
 defsubr! { name = "romacs--call-process-run", gnu = "callproc.c:351", effect = Global,
-fn call_process_run(cx, argv: Value, env: Value, dir: Value, infile: Value, output: Value, error: Value, wait: Value) {
+fn call_process_run(cx, argv: Value, env: Value, dir: Value, infile: Value, output: Value, error: Value, wait: Value, token: Value) {
+    if !matches!(cx.kind(token), Kind::Cons) { return Err(Fault::Wrong("consp", token)); }
     let argv = byte_list(cx, argv)?;
     let env = byte_list(cx, env)?;
     let dir = cx.string_view(dir)?.bytes().to_vec();
     let infile = cx.string_view(infile)?.bytes().to_vec();
     let output = if output == Value::TRUE { CallOutput::Pipe } else { call_output(cx, output)? };
     let error = call_output(cx, error)?;
-    cx.call_process_run(&argv, &env, &dir, &infile, output, error, wait != Value::NIL)
+    // Its wait quits: the child is interrupted and reaped later.
+    cx.quittable(|cx| cx.call_process_run(&argv, &env, &dir, &infile, output, error, wait != Value::NIL, token))
+}}
+
+// The quit `romacs--call-process-run' took in its wait, raised again once
+// call-process has inserted the output read before it: as C-g's quit
+// (`quit_unwinding' set), here, with no Lisp between it and the unwind, so
+// a macro expansion it leaves defers it to the form's reach instead of
+// expanding the macro, and running its child, again. C-g's only for TOKEN,
+// the token the wait returned and not yet raised, which it takes; any other
+// call signals a plain quit.
+defsubr! { name = "romacs--call-process-quit", gnu = "callproc.c:351", effect = Global,
+fn call_process_quit(cx; optional token: Value) {
+    Err(cx.call_process_requit(token))
+}}
+
+// call-process's TOKEN retired however the call ends, raised or not, so no
+// token outlives its call (`romacs--call-process-quit').
+defsubr! { name = "romacs--call-process-retire", gnu = "callproc.c:351", effect = Global,
+fn call_process_retire(cx, token: Value) {
+    if !matches!(cx.kind(token), Kind::Cons) { return Err(Fault::Wrong("consp", token)); }
+    cx.take_requit(token);
+    Ok(Value::NIL)
 }}
 
 // The wait status STATUS, an integer from `waitpid', as (exit . CODE) for a process
@@ -607,7 +689,7 @@ fn network_lookup_address_info(cx, name: Value; optional family: Value, hint: Va
     let numeric = if hint == Value::NIL { false }
         else if hint == cx.intern("numeric") { true }
         else { return Err(Fault::Error("Unsupported hints value".into())) };
-    match crate::host::lookup_addresses(&text, family, numeric) {
+    match cx.wait("network-lookup-address-info", || crate::host::lookup_addresses(&text, family, numeric)) {
         Ok(addresses) => {
             let items: Vec<Value> = addresses.into_iter().map(|a| address_vector(cx, a)).collect();
             Ok(Step::Done(cx.coding_list(&items)))

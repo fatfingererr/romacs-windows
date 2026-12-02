@@ -4,8 +4,8 @@
 
 ;;; Commentary:
 
-;; Every mark a view of agents draws (the chat, its rows, the board, the
-;; mode line, the menus) by the role it plays, in one table a user may
+;; Every mark a view of agents draws (the chat, its rows, the board and
+;; the menus) by the role it plays, in one table a user may
 ;; change: `romacs-agent-glyph-alist' (`romacs-agent-glyphs' says whether
 ;; a state is said by its glyph or its word).  The views read a mark as they draw,
 ;; so a change shows in what is drawn next, no reload.  A row hung
@@ -20,7 +20,9 @@
     (prompt "❯" "Before the user's message")
     (steer "↪" "Before a message sent while the agent works")
     (composer "❯" "Before the composer's line")
-    (tool "●" "Before a tool call's row")
+    (queue-held "»" "Before a queued message being edited")
+    (queue-other "<" "Before a queued message from elsewhere")
+    (tool "·" "Before a tool call without its own mark")
     (output "⎿" "Before what a call put out")
     (running "⋮" "Before a running call's last lines")
     (subagent "│" "The rule a subagent's work hangs on")
@@ -68,20 +70,21 @@
     ;; A session's state, where views show it
     (approval "✋" "A session that needs an approval")
     (question "❓" "A session that asks the user")
-    (failure "❗" "A session failed, or never started")
-    (working "🤖" "A session working")
+    (failure "✗" "A session failed, or never started")
+    (working "🛠️" "A session working")
     (threads "🧵" "Threads live under a session")
-    (waiting "⏳" "A session waiting on its workers")
-    (completed "✅" "A session that completed")
+    (watching "⏳" "A session waiting on a watched job")
+    (waiting "👥" "A session waiting on its workers")
+    (completed "✓" "A session that completed")
     (detached "🔌" "A session detached")
     (ended "⏹" "A session ended")
     (history "📜" "A session from history")
-    (fuel "⛽" "Before a model's limit")
     (resume "⏰" "Before when a session resumes")
     (chip-you "◆" "A chip: needs the user")
     (chip-working "●" "A chip: working")
     ;; The board and the answering layer
     (board-threads "▸" "Before a session's thread count on the board")
+    (board-settled "✔️" "Before the project's settled thread count on the board")
     (board-history "◇" "Before a session from history on the board")
     (board-open "˅" "A board row whose threads show")
     (board-closed "›" "A board row whose threads are folded")
@@ -92,12 +95,20 @@
     (unchecked "☐" "A choice not picked, any of several")
     (own "✎" "Before the user's own answer")
     (send "↵" "Before the key that sends the answers")
-    (attachment "▫" "An attachment, where its icon cannot be drawn"))
+    (attachment "▫" "An attachment, where its icon cannot be drawn")
+    ;; The *Limits* view
+    (limits-bar "▅" "A usage bar's fill, a cell of it: short of the row's top")
+    (limits-slack "╌" "The unused rest of a usage bar: a light track")
+    (limits-taut "▅" "A usage bar used up, end to end")
+    (limits-tick "⡇" "Where a usage window's time is, on its bar: within its row")
+    (limits-ahead "⠉" "A window used faster than its time runs: a dot high")
+    (limits-on "⠤" "A window used as fast as its time runs: a dot level")
+    (limits-under "⣀" "A window used slower than its time runs: a dot low")
+    (limits-paused "⏸" "Before an account whose limits cannot be asked now"))
   "Each mark's role, its default and what it marks: (ROLE DEFAULT DOC).")
 
 (defvar romacs-agent-glyph-alist-changed-hook nil
-  "Run once `romacs-agent-glyph-alist' is set: views that draw ahead (a
-chat's header, the status bar) draw again.")
+  "Run after `romacs-agent-glyph-alist' is set to refresh the agent views.")
 
 (defcustom romacs-agent-glyph-alist
   (mapcar (pcase-lambda (`(,role ,default ,_)) (cons role default)) romacs-agent-glyphs--roles)

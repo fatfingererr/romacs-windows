@@ -47,8 +47,9 @@ const SIDES: &[(&str, Side)] = &[
     ("display.startup_progress", Own),
     // main.rs: hooks that call the paint sender.
     ("display.set_frame_alpha", Through), ("display.set_visual_config", Through), ("display.lose_device", Through),
-    // fonts.rs: native models go to the renderer through the paint sender.
+    // fonts.rs: native models and document views go to the renderer through the paint sender.
     ("display.model_available", Through), ("display.create_model", Through), ("display.update_model", Through),
+    ("display.create_document", Through), ("display.update_document", Through),
     // fonts.rs: noted in the evaluator's own residency list; the command
     // goes later, as `sender.free_surface`.
     ("display.free_surface", Own),
@@ -67,8 +68,10 @@ const SIDES: &[(&str, Side)] = &[
     ("input.clipboard_text", Through), ("input.set_clipboard_text", Through), ("input.display_animates", Through),
     ("input.native_window", Through), ("input.pointer", Through), ("input.take_key_repeats", Through),
     ("input.top_level_frames", Through), ("input.focus_frame", Through), ("input.event_frame", Through),
-    // prompt.rs: a list kept for the next wait, and the images' own flag.
-    ("input.watch_processes", Own), ("input.images_behind", Own),
+    // prompt.rs: a list kept for the next wait, and the images' own flag;
+    // the keys' latency records, a diagnostic written only under
+    // --trace-latency.
+    ("input.watch_processes", Own), ("input.images_behind", Own), ("input.typing_settled", Own),
     // terminal_service.rs: each session's mirror is locked against the
     // thread that reads its helper's pushes, and the mailbox against every
     // session's.
@@ -79,7 +82,8 @@ const SIDES: &[(&str, Side)] = &[
     ("sender.submit_scene", Cross), ("sender.load_image", Cross), ("sender.retire_image", Cross),
     ("sender.debug_lose_device", Cross), ("sender.set_frame_alpha", Cross), ("sender.set_title", Cross),
     ("sender.hide", Cross), ("sender.set_visual_config", Cross), ("sender.raise", Cross),
-    ("sender.shutdown", Cross), ("sender.on_render", Cross), ("sender.create_model", Cross), ("sender.update_model", Cross), ("sender.free_surface", Cross),
+    ("sender.shutdown", Cross), ("sender.on_render", Cross), ("sender.create_model", Cross), ("sender.update_model", Cross),
+    ("sender.create_document", Cross), ("sender.update_document", Cross), ("sender.free_surface", Cross),
     // requests that block for the render thread's answer (a rendered
     // presentation, the clipboard, a window made):
     ("sender.wait_for_render", Cross), ("sender.clipboard_text", Cross), ("sender.set_clipboard_text", Cross),
@@ -96,7 +100,7 @@ const SIDES: &[(&str, Side)] = &[
 
 /// The host.rs results that are the process's own: its clocks, counters,
 /// identity, entropy and environment.
-const OWN: &[&str] = &["monotonic", "clock", "boot-clock", "run-time", "instructions", "display-instructions", "tid", "pid", "ppid", "processors",
+const OWN: &[&str] = &["monotonic", "clock", "boot-clock", "run-time", "instructions", "display-instructions", "display-trigger-instructions", "tid", "pid", "ppid", "processors",
                        "entropy", "getenv", "environment", "cwd", "umask"];
 
 /// NAME's side.
@@ -182,6 +186,8 @@ impl DisplayHost for Counted<Box<dyn DisplayHost>> {
         fn create_model(&mut self, id: u32, model: ModelCreate) -> Result<(), String>;
         fn update_model(&mut self, id: u32, req: u64, change: romacs_display_protocol::model::ModelChange) -> Result<(), String>;
         fn free_surface(&mut self, id: u32);
+        fn create_document(&mut self, id: u32, document: crate::DocumentCreate) -> Result<(), String>;
+        fn update_document(&mut self, id: u32, change: romacs_display_protocol::document::DocumentChange) -> Result<(), String>;
     }
 }
 
@@ -191,6 +197,7 @@ impl HostInput for Counted<Box<dyn HostInput>> {
         fn key_pending(&mut self) -> bool;
         fn redisplay(&mut self, frame: HostFrame) -> Result<Vec<WindowEnd>, String>;
         fn next_event(&mut self, timeout: Option<Duration>) -> Result<HostEvent, String>;
+        fn typing_settled(&mut self, outcomes: Vec<crate::KeyOutcome>) -> Vec<crate::KeyOutcome>;
         fn watch_processes(&mut self, fds: &[(std::os::fd::RawFd, i16)]);
         fn images_behind(&mut self) -> bool;
         fn clipboard_text(&mut self) -> Result<Option<String>, String>;

@@ -36,8 +36,16 @@ fn encode_chars(chars: impl IntoIterator<Item = u32>, multibyte: bool) -> Vec<u8
 fn widen_string(cx: &mut Leaf<'_>, value: Value) -> Out {
     let string = cx.string_view(value)?;
     if string.is_multibyte() { return Ok(value); }
-    let chars = string.chars().map(|c| if c >= 128 { c + BYTE8_OFFSET } else { c });
-    let bytes = encode_chars(chars, true);
+    // A part of about 16 KB at a time, polled between (inside its caller's
+    // own scope): the string is made after.
+    let bytes = cx.quittable(|cx| {
+        let mut bytes = Vec::with_capacity(string.bytes.len());
+        for part in string.view().char_parts(1 << 14) {
+            bytes.extend(encode_chars(part.map(|c| if c >= 128 { c + BYTE8_OFFSET } else { c }), true));
+            cx.native_poll()?;
+        }
+        Ok(bytes)
+    })?;
     Ok(cx.make_string(bytes, true))
 }
 
@@ -110,6 +118,8 @@ fn string(cx; rest args) {
 
 defsubr! { name = "make-string", gnu = "alloc.c:make-string", effect = Pure,
 fn make_string(cx, length: Value, initial: Value; optional multibyte: Value) {
+    // Bytes filled between two polls; a string of one part never polls.
+    const PART: usize = 1 << 14;
     let count = length.integer_value().and_then(|n| usize::try_from(n).ok())
         .ok_or_else(|| Fault::Wrong("wholenump", length))?;
     let code = character(initial)?;
@@ -119,7 +129,22 @@ fn make_string(cx, length: Value, initial: Value; optional multibyte: Value) {
         .ok_or_else(|| Fault::Error("String overflow".into()))?;
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(size).map_err(|_| Fault::Error("String overflow".into()))?;
-    for _ in 0..count { bytes.extend_from_slice(&unit); }
+    let fill = |bytes: &mut Vec<u8>, n: usize| for _ in 0..n { bytes.extend_from_slice(&unit); };
+    if count <= PART {
+        fill(&mut bytes, count);
+    } else {
+        // Filled a part at a time, polled between: the string is made after.
+        cx.quittable(|cx| {
+            let mut left = count;
+            while left > 0 {
+                let part = left.min(PART);
+                fill(&mut bytes, part);
+                left -= part;
+                if left > 0 { cx.native_poll()?; }
+            }
+            Ok(())
+        })?;
+    }
     Ok(cx.make_string(bytes, multibyte))
 }}
 
@@ -326,9 +351,9 @@ mod tests {
 }
 
 defsubr! { name = "sxhash", gnu = "fns.c:4166", effect = Pure,
-fn sxhash(cx, value: Value) { Ok(cx.sxhash(value)) }}
+fn sxhash(cx, value: Value) { cx.sxhash_quittable(value) }}
 defsubr! { name = "sxhash-equal", gnu = "fns.c:4166", effect = Pure,
-fn sxhash_equal(cx, value: Value) { Ok(cx.sxhash(value)) }}
+fn sxhash_equal(cx, value: Value) { cx.sxhash_quittable(value) }}
 
 defsubr! { name = "sxhash-eq", gnu = "fns.c:5617", effect = Reads,
 fn sxhash_eq(cx, value: Value) { cx.sxhash_eq(value) }}
@@ -336,14 +361,14 @@ fn sxhash_eq(cx, value: Value) { cx.sxhash_eq(value) }}
 // identity.
 defsubr! { name = "sxhash-eql", gnu = "fns.c:5627", effect = Reads,
 fn sxhash_eql(cx, value: Value) {
-    if matches!(cx.kind(value), Kind::Float | Kind::Bignum) { Ok(cx.sxhash(value)) } else { cx.sxhash_eq(value) }
+    if matches!(cx.kind(value), Kind::Float | Kind::Bignum) { cx.sxhash_quittable(value) } else { cx.sxhash_eq(value) }
 }}
 // The contract is that `equal-including-properties' objects hash alike.
 // GNU also mixes each string interval's plist into the hash, which breaks
 // that contract for equal plists in another order or split; the `equal'
 // hash keeps it, and hash values are never comparable across Emacsen.
 defsubr! { name = "sxhash-equal-including-properties", gnu = "fns.c:5649", effect = Pure,
-fn sxhash_equal_including_properties(cx, value: Value) { Ok(cx.sxhash(value)) }}
+fn sxhash_equal_including_properties(cx, value: Value) { cx.sxhash_quittable(value) }}
 defsubr! { name = "fillarray", gnu = "fns.c:3308", effect = MutatesArgs,
 fn fillarray(cx, array: Value, item: Value) {
     if cx.kind(array) == Kind::Vector {

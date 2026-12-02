@@ -107,6 +107,11 @@ impl Leaf<'_> {
             None => Ok(()),
         }
     }
+    /// DB's connection, for a test that reaches below the primitives.
+    #[cfg(test)]
+    pub(crate) fn sqlite_connection_of(&mut self, db: Value) -> Result<Arc<Connection>> {
+        self.sqlite_connection(db)
+    }
     fn sqlite_connection(&mut self, db: Value) -> Result<Arc<Connection>> {
         self.sqlite_check(db, false)?;
         match &self.sqlite_handle(db).expect("checked").state {
@@ -125,12 +130,12 @@ impl Leaf<'_> {
             None => (format!(":memory:{}", MEMORY_COUNT.fetch_add(1, Ordering::Relaxed) + 1).into_bytes(), true),
         };
         let name = c_string(&name);
-        if crate::host::sqlite_open(name).is_err() {
-            return Ok(Value::NIL);
-        }
-        let Some(connection) = Connection::open(name, readonly != Value::NIL, disable_uri == Value::NIL, memory) else {
-            return Ok(Value::NIL);
-        };
+        let opened = self.vm.issue(crate::host::Class::Acquisition, || {
+            crate::host::sqlite_open(name).map_err(drop)?;
+            // HOST(acquisition): `sqlite-open`'s connection and the file SQLite may make; host::sqlite_open is its guard
+            Connection::open(name, readonly != Value::NIL, disable_uri == Value::NIL, memory).ok_or(())
+        });
+        let Ok(connection) = opened else { return Ok(Value::NIL) };
         let handle = Handle { name: String::from_utf8_lossy(name).into_owned(), state: State::Database(Some(connection)) };
         Ok(self.vm.allocate_object(data::Object::Sqlite(Box::new(handle))))
     }
@@ -238,7 +243,7 @@ impl Leaf<'_> {
 
     /// row_to_value: text decoded as `utf-8' without recording the coding
     /// system (code_convert_string_norecord), always multibyte.
-    fn sqlite_row(&mut self, statement: &Statement) -> Out {
+    fn sqlite_row(&mut self, statement: &mut Statement) -> Out {
         let columns = statement.row();
         let inhibit = self.intern("inhibit-eol-conversion");
         let inhibit = self.variable_value(inhibit)?.is_some_and(|v| v != Value::NIL);
@@ -257,22 +262,41 @@ impl Leaf<'_> {
         }
         Ok(self.sqlite_list(values))
     }
-    fn sqlite_column_names(&mut self, statement: &Statement) -> Value {
+    fn sqlite_column_names(&mut self, statement: &mut Statement) -> Value {
         let names: Vec<Value> = statement.column_names().iter().map(|n| self.sqlite_string(n)).collect();
         self.sqlite_list(names)
     }
 
+    /// Deliver a stop the progress handler requested after SQLite rolled back.
+    fn sqlite_outcome(&mut self, step: Step) -> Result<Step> {
+        // Only the handler's own stop is the quit: any other error (a
+        // constraint, say, whose statement may have committed rows, or an
+        // interrupt an SQL function returned) is signaled as itself, and a
+        // press waits for the next poll.
+        match step {
+            Step::Stopped => {
+                self.native_poll()?;
+                Ok(Step::Error(crate::sqlite::INTERRUPT))
+            }
+            step => Ok(step),
+        }
+    }
+
     pub(crate) fn sqlite_execute(&mut self, db: Value, query: Value, values: Value) -> Out {
         let mut statement = self.sqlite_prepare(db, query, values, false, true)?;
-        match statement.step() {
-            Step::Row => {
-                let mut rows = vec![self.sqlite_row(&statement)?];
-                while matches!(statement.step(), Step::Row) {
-                    rows.push(self.sqlite_row(&statement)?);
-                }
-                Ok(self.sqlite_list(rows))
-            }
+        let probe = self.native_stop();
+        let mut rows = vec![];
+        // A writing statement (INSERT ... RETURNING) must quit in its step,
+        // where SQLite rolls it back. Finalizing it between rows would commit.
+        let end = statement.visit_rows(&probe, |statement| {
+            rows.push(self.sqlite_row(statement)?);
+            Ok(())
+        })?;
+        let end = self.sqlite_outcome(end)?;
+        if !rows.is_empty() { return Ok(self.sqlite_list(rows)); }
+        match end {
             Step::Done => Value::integer(statement.connection().changes()).map_err(Fault::Error),
+            Step::Row | Step::Stopped => unreachable!("all rows visited and stop delivered"),
             Step::Error(code) => {
                 let message = statement.connection().errmsg();
                 let message = self.sqlite_string(&message);
@@ -289,13 +313,21 @@ impl Leaf<'_> {
             return Ok(self.vm.allocate_object(data::Object::Sqlite(Box::new(set))));
         }
         let mut rows = vec![];
-        // A step that fails ends the rows, as in GNU.
-        while matches!(statement.step(), Step::Row) {
-            rows.push(self.sqlite_row(&statement)?);
-        }
+        let probe = self.native_stop();
+        // A step that fails ends the rows, as in GNU. Polled between rows
+        // only when it writes nothing: a writing statement's quit comes only
+        // through its steps, as `sqlite_execute`'s does.
+        let polled = statement.readonly();
+        let mut steps = super::quit_poll::Steps::default();
+        let end = statement.visit_rows(&probe, |statement| {
+            if polled && steps.tick() { self.native_poll()?; }
+            rows.push(self.sqlite_row(statement)?);
+            Ok(())
+        })?;
+        self.sqlite_outcome(end)?;
         let rows = self.sqlite_list(rows);
         if return_type == self.intern("full") {
-            let columns = self.sqlite_column_names(&statement);
+            let columns = self.sqlite_column_names(&mut statement);
             return Ok(self.cons(columns, rows));
         }
         Ok(rows)
@@ -304,7 +336,11 @@ impl Leaf<'_> {
     /// sqlite_exec of SQL in DB: t when it succeeded, else nil.
     pub(crate) fn sqlite_exec(&mut self, db: Value, sql: &[u8]) -> Out {
         let connection = self.sqlite_connection(db)?;
-        Ok(if connection.exec(sql) { Value::TRUE } else { Value::NIL })
+        let stop = self.native_stop();
+        let done = connection.exec(sql, &stop);
+        // As in `sqlite_outcome`: only the handler's own stop is the quit.
+        if matches!(done, Step::Stopped) { self.native_poll()?; }
+        Ok(if matches!(done, Step::Done) { Value::TRUE } else { Value::NIL })
     }
     pub(crate) fn sqlite_execute_batch(&mut self, db: Value, statements: Value) -> Out {
         self.sqlite_check(db, false)?;
@@ -334,7 +370,13 @@ impl Leaf<'_> {
     /// passed the allowlist.
     pub(crate) fn sqlite_load_extension(&mut self, db: Value, path: &[u8]) -> Out {
         let connection = self.sqlite_connection(db)?;
-        Ok(if connection.load_extension(c_string(path)) { Value::TRUE } else { Value::NIL })
+        match connection.load_extension(c_string(path), &self.native_stop()) {
+            Ok(loaded) => Ok(if loaded { Value::TRUE } else { Value::NIL }),
+            Err(_) => {
+                self.native_poll()?;
+                Err(self.sqlite_message("interrupted"))
+            }
+        }
     }
 
     pub(crate) fn sqlite_next(&mut self, set: Value) -> Out {
@@ -344,12 +386,24 @@ impl Leaf<'_> {
         let State::Set { statement, eof } = &mut self.sqlite_handle_mut(set).state else { unreachable!("checked") };
         if *eof { return Ok(Value::NIL); }
         let mut statement = statement.take().expect("checked");
-        let step = statement.step();
+        let probe = self.native_stop();
+        let step = self.sqlite_outcome(statement.step(&probe));
+        let State::Set { statement: slot, eof } = &mut self.sqlite_handle_mut(set).state else { unreachable!("checked") };
+        let step = match step {
+            Ok(step) => step,
+            // SQLite rolled the interrupted step back and reset the
+            // statement, which would start the set over: the set ends here.
+            Err(quit) => {
+                *slot = Some(statement);
+                *eof = true;
+                return Err(quit);
+            }
+        };
         *eof = matches!(step, Step::Done);
         let result = match step {
             Step::Done => Ok(Value::NIL),
-            Step::Row => self.sqlite_row(&statement),
-            Step::Error(_) => {
+            Step::Row => self.sqlite_row(&mut statement),
+            Step::Error(_) | Step::Stopped => {
                 let message = statement.connection().errmsg();
                 Err(self.sqlite_message(&message))
             }
@@ -362,7 +416,7 @@ impl Leaf<'_> {
 
     pub(crate) fn sqlite_columns(&mut self, set: Value) -> Out {
         self.sqlite_check(set, true)?;
-        let State::Set { statement: Some(statement), .. } = &self.sqlite_handle(set).expect("checked").state else { unreachable!("checked") };
+        let State::Set { statement: Some(statement), .. } = &mut self.sqlite_handle_mut(set).state else { unreachable!("checked") };
         let names = statement.column_names();
         let names: Vec<Value> = names.iter().map(|n| self.sqlite_string(n)).collect();
         Ok(self.sqlite_list(names))

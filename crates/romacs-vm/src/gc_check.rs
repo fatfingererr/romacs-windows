@@ -37,6 +37,7 @@ impl Vm {
     /// ROOTS: every entry is marked, and every function, region and obarray
     /// symbol is in CODE, REGIONS and SYMBOLS, the mark's own.
     pub(super) fn check_reachable(&mut self, roots: &[Value], code: &[bool], regions: &[bool], symbols: &HashSet<usize>) {
+        self.check_order_live();
         let reached = self.reference_walk(roots);
         let marked = [self.conses.marks().collect::<Vec<_>>(), self.closures.marks().collect(), self.cells.marks().collect(), self.objects.marks().collect()];
         for (t, (reached, marked)) in reached.tables.iter().zip(&marked).enumerate() {
@@ -52,6 +53,15 @@ impl Vm {
         }
         if let Some(slot) = reached.symbols.iter().find(|slot| !symbols.contains(slot)) {
             panic!("the reference marker reached obarray symbol {slot}, which the mark did not");
+        }
+    }
+
+    /// Each linked buffer is live and knows its node. A kill takes its
+    /// buffer out of the order before it dies.
+    fn check_order_live(&self) {
+        for (node, buffer) in self.buffer_order.linked() {
+            assert!(self.buffer_state(buffer).is_ok_and(|s| s.live), "the buffer order holds {buffer:?}, which is not a live buffer");
+            assert_eq!(self.order_node(buffer), Some(node), "buffer {buffer:?} does not know its node in the order");
         }
     }
 
@@ -74,6 +84,30 @@ impl Vm {
                 let holder = self.holder(&reached, Self::entry_value(t, i));
                 panic!("the minor missed a young {} entry, {holder}: young entry {i}", TABLES[t]);
             }
+        }
+    }
+
+    /// Under verify, at a minor that reads no holder of char-table nodes
+    /// (`Vm::node_holders`): no old holder in HOLDERS that nothing stored
+    /// into reaches a Value in a node stamped since the last collection, as
+    /// the minor's own visit would have read it.
+    pub(super) fn check_nodes_unwritten(&mut self, holders: &[u32]) {
+        let since = self.allocation.since;
+        for &i in holders {
+            let i = i as usize;
+            if self.objects.stored_into(i) { continue; }
+            let read = |entry: &mut data::Object, since: u64| {
+                let (mut n, mut seen) = (0, HashSet::default());
+                match entry {
+                    data::Object::CharTable(t) => t.collector_visit_values(&mut seen, since, &mut |_| n += 1),
+                    data::Object::SubCharTable(node) => char_table::collector_visit_node(node, &mut seen, since, &mut |_| n += 1),
+                    data::Object::MapKeymapCursor(c) => c.collector_visit_values(&mut seen, since, &mut |_| n += 1),
+                    _ => {}
+                }
+                n
+            };
+            let entry = &mut self.objects.collector_entries_mut()[i];
+            assert_eq!(read(entry, since), read(entry, u64::MAX), "old holder {i} has a node written since the last collection, and no char-table write was counted");
         }
     }
 
@@ -121,6 +155,19 @@ impl Vm {
         young.unwrap_or_else(|| "held by no entry: a root, code or a symbol names it".to_string())
     }
 
+    /// The Values Rust state holds for the reference walk: the escape in
+    /// flight, signal handlers, the backtrace and the profiler, the
+    /// runtime tables, the case tables, the command point and the charsets.
+    fn reference_rust_roots(&mut self, values: &mut Vec<Value>) {
+        if let Some(escape) = &mut self.mutator.propagated_escape { escape.visit_values(&mut |v| values.push(*v)); }
+        for handler in &mut self.mutator.signal_handlers { handler.visit_values(&mut |v| values.push(*v)); }
+        self.mutator.backtrace.visit_values(&mut |v| values.push(*v));
+        self.profiler.visit_values(&mut |v| values.push(*v));
+        self.visit_runtime_tables(&mut |v| values.push(*v));
+        values.extend_from_slice(&self.standard_case_tables);
+        values.push(self.command_point.1);
+        self.charsets.trace(values);
+    }
     /// The reference walk, from ROOTS and the VM's own roots.
     fn reference_walk(&mut self, roots: &[Value]) -> Reached {
         let mut r = Reached {
@@ -131,31 +178,21 @@ impl Vm {
         };
         let (mut values, mut code) = (roots.to_vec(), Vec::new());
         values.extend(self.register_roots().into_iter().flatten().copied());
-        values.extend_from_slice(&self.external_roots);
+        values.extend_from_slice(&self.mutator.external_roots);
+        self.visit_heap_parts(&mut |v| values.push(*v));
         values.extend(self.doomed_finalizers.iter().copied());
         values.extend(self.permanent_symbol_names.values().copied());
-        for binding in &self.terminal_bindings {
-            values.push(binding.buffer);
-            values.extend_from_slice(&binding.away);
-            values.extend_from_slice(&binding.unremapped_maps);
-        }
-        if let Some(escape) = &mut self.propagated_escape { escape.visit_values(&mut |v| values.push(*v)); }
-        for handler in &mut self.signal_handlers { handler.visit_values(&mut |v| values.push(*v)); }
-        self.backtrace.visit_values(&mut |v| values.push(*v));
-        self.profiler.visit_values(&mut |v| values.push(*v));
-        self.forwarded.visit_values(&mut |v| values.push(*v));
-        values.extend_from_slice(&self.standard_case_tables);
-        values.push(self.command_point.1);
-        self.charsets.trace(&mut values);
+        self.reference_buffer_roots(&mut values);
+        self.reference_rust_roots(&mut values);
         // HOST(dynamic:saved): verify's reference marker: the saved values are roots it reads again
-        for &(slot, old, buffer, _) in &self.dynamic {
-            values.extend([old, self.slots[slot].value, buffer, Value::reference(slot + 1, 7)]);
+        for &(slot, old, buffer, _) in &self.mutator.dynamic {
+            values.extend([old, self.var(slot), buffer, Value::reference(slot + 1, 7)]);
         }
         // Every symbol but those of an obarray of their own is a root; a
         // buffer-local value is its buffer's (`PerBuffer`).
         for (slot, s) in self.slots.iter().enumerate() {
             if self.obarray_symbol_names.contains_key(&slot) { continue; }
-            values.extend([s.function, s.plist, s.value]);
+            values.extend([s.function, s.plist, s.raw_value()]);
             if let Some(Some(VariableRedirect::Alias(target))) = self.variable_redirects.get(slot) {
                 values.push(Value::reference(target + 1, 7));
             }
@@ -164,10 +201,15 @@ impl Vm {
             let own = id.value().index_if(7).and_then(|n| n.checked_sub(1)).is_some_and(|slot| self.obarray_symbol_names.contains_key(&slot));
             if !own { for &(key, value) in &entry.properties { values.extend([key, value]); } }
         }
-        let active = !self.stack.at_rest();
+        // L1's function images, as a table function (`heap_part.rs`).
+        for (id, function) in self.functions.images() {
+            code.push(id);
+            reference_body(function, &mut values, &mut code);
+        }
+        let active = !self.mutator.stack.at_rest();
         code.extend((0..self.request_code.live.len()).filter(|&id| self.request_code.live[id] && (active || self.request_code.permanent[id])));
         self.source_code_roots(&mut code);
-        for engine in &mut self.suspended {
+        for engine in &mut self.mutator_rest.suspended {
             engine.visit_values(&mut |v| values.push(*v));
         }
         let mut native = HashSet::default();
@@ -180,6 +222,15 @@ impl Vm {
                 return r;
             }
         }
+    }
+
+    fn reference_buffer_roots(&self, values: &mut Vec<Value>) {
+        for binding in &self.terminal_bindings {
+            values.push(binding.buffer);
+            values.extend_from_slice(&binding.away);
+            values.extend_from_slice(&binding.unremapped_maps);
+        }
+        values.extend(self.buffer_order.iter());
     }
 
     /// V's children onto VALUES and CODE, the first time the walk meets it.
@@ -215,7 +266,7 @@ impl Vm {
                 let slot = v.payload() as usize - 1;
                 if let Some(&name) = self.obarray_symbol_names.get(&slot) && r.symbols.insert(slot) {
                     let s = &self.slots[slot];
-                    values.extend([name, s.value, s.function, s.plist]);
+                    values.extend([name, s.raw_value(), s.function, s.plist]);
                     if let Some(entry) = self.conditions.entries.get(&conditions::SymbolId::new(v).unwrap()) {
                         for &(key, value) in &entry.properties { values.extend([key, value]); }
                     }
@@ -250,7 +301,7 @@ impl Vm {
                     Marker(m) => m.visit_values(&mut push),
                     Overlay(o) => o.visit_values(&mut push),
                     Obarray(t) => t.visit_values(&mut push),
-                    Float(_) | Bignum(_) | BoolVector(_) | Bytes(..) | SyntaxTable(_) | Sqlite(_) | Thread | Free => {}
+                    Float(_) | Bignum(_) | BoolVector(_) | Bytes(..) | SyntaxTable(_) | Sqlite(_) | Thread | Backing(_) | Free => {}
                 }
             }
             _ => {}
@@ -260,20 +311,26 @@ impl Vm {
     /// Function ID's values and the functions it makes, the first time.
     fn reference_function(&self, id: usize, r: &mut Reached, values: &mut Vec<Value>, code: &mut Vec<usize>) {
         if id >= r.functions.len() || std::mem::replace(&mut r.functions[id], true) { return; }
-        let function = &self.functions[id];
-        for op in &function.code {
-            let mut op = *op;
-            op.visit_values(&mut |v| values.push(*v));
-            if let Op::Closure(_, child, _) = op { code.push(child); }
-        }
-        if let Some(lazy) = &function.lazy { values.push(lazy.body); }
-        if let Some(body) = &function.pending {
-            values.extend_from_slice(&body.values);
-            code.extend_from_slice(&body.children);
-        }
-        for program in std::iter::once(&self.execution).chain(&self.spare_programs) {
+        reference_body(&self.functions[id], values, code);
+        for program in std::iter::once(&self.mutator_rest.execution).chain(&self.mutator_rest.spare_programs) {
             program.lowered_values(id, &mut |v| values.push(v), &mut |f| code.push(f));
         }
+    }
+}
+
+/// FUNCTION's own values and the functions its code names, for the
+/// reference walk: a table function's (`reference_function`) and a heap
+/// part's image.
+fn reference_body(function: &Function, values: &mut Vec<Value>, code: &mut Vec<usize>) {
+    for op in &function.code {
+        let mut op = *op;
+        op.visit_values(&mut |v| values.push(*v));
+        if let Op::Closure(_, child, _) = op { code.push(child); }
+    }
+    if let Some(lazy) = &function.lazy { values.push(lazy.body); }
+    if let Some(body) = &function.pending {
+        values.extend_from_slice(&body.values);
+        code.extend_from_slice(&body.children);
     }
 }
 

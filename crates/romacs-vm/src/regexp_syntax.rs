@@ -145,7 +145,7 @@ mod tests {
                 (capitalize "one-two"))"#,
         );
         assert_eq!(vm.display(value).unwrap(), "((2) (1) \"One-two\")");
-        let table = vm.slots[vm.names["syntax-copy"]].value;
+        let table = vm.var(vm.names["syntax-copy"]);
         assert_eq!(vm.regexp_property_class(table, 45), Some(SyntaxClass::Word));
         let value = run(
             &mut vm,
@@ -209,13 +209,13 @@ pub(crate) struct VmSyntax<'a> {
 /// The current buffer's category table, else the standard one; none before
 /// either exists (a bare VM), when the built-in default stands in.
 fn category_table(vm: &Vm) -> Option<Value> {
-    let own = match vm.object_if(vm.slots[vm.buffer_slot].value) {
+    let own = match vm.object_if(vm.buffer_cell()) {
         Some(Object::Buffer(b)) => b.category_table,
         Some(Object::ByteBuffer(b)) => b.category_table,
         _ => Value::NIL,
     };
     if own != Value::NIL { return Some(own); }
-    let standard = vm.slots[*vm.names.get("#:vm2-standard-category-table")?].value;
+    let standard = vm.var(*vm.names.get("#:vm2-standard-category-table")?);
     (standard != Value::NIL && standard != Value::UNBOUND).then_some(standard)
 }
 
@@ -332,10 +332,10 @@ impl Vm {
 
     fn regexp_standard_syntax(&mut self) -> Value {
         let slot = self.search_slots().standard_syntax;
-        if self.slots[slot].value == Value::NIL {
+        if self.var(slot) == Value::NIL {
             self.make_standard_syntax(slot);
         }
-        self.slots[slot].value
+        self.var(slot)
     }
     /// The standard syntax table, made into SLOT at its first use.
     #[cold]
@@ -396,7 +396,8 @@ impl Vm {
             );
             table.set(code as usize, entry).expect("ASCII index");
         }
-        self.slots[slot].value = self.allocate_object(Object::CharTable(Box::new(table)));
+        let cell_value = self.allocate_object(Object::CharTable(Box::new(table)));
+        self.set_var(slot, cell_value);
     }
     fn regexp_current_syntax(&mut self) -> SearchResult<Value> {
         let index = self.buffer_index()?;
@@ -427,10 +428,11 @@ impl Vm {
     pub(crate) fn regexp_syntax_entry(&mut self, code: i64, matching: Value) -> Value {
         if matching == Value::NIL && (0..16).contains(&code) {
             let slot = self.slot("#:vm2-syntax-code-objects");
-            if self.slots[slot].value == Value::UNBOUND {
-                self.slots[slot].value = self.allocate_object(Object::Vector(vec![Value::NIL; 16]));
+            if self.var(slot) == Value::UNBOUND {
+                let cell_value = self.allocate_object(Object::Vector(vec![Value::NIL; 16]));
+                self.set_var(slot, cell_value);
             }
-            let root = self.slots[slot].value;
+            let root = self.var(slot);
             let index = root.index(0).unwrap() - 1;
             if let Object::Vector(values) = &self.objects[index] {
                 if values[code as usize] != Value::NIL { return values[code as usize]; }
@@ -445,7 +447,7 @@ impl Vm {
     /// TABLE when it is a syntax table; builds no error.
     fn syntax_table_of(&self, table: Value) -> Option<&CharTable> {
         // The purpose symbol: the search slots have it once a search ran.
-        let purpose = match &self.regexp_cache.slots {
+        let purpose = match &self.mutator_rest.regexp_cache.slots {
             Some(slots) => Some(slots.syntax_table),
             None => self.names.get("syntax-table").copied(),
         };
@@ -527,7 +529,7 @@ impl Vm {
         };
         let (object, base) = match subject {
             Some(subject) => (subject, self.object_if(subject).map_or(0, start)),
-            None => (self.slots[self.buffer_slot].value, start(&self.objects[index])),
+            None => (self.buffer_cell(), start(&self.objects[index])),
         };
         self.regexp_syntax_source(current, object, base)
     }
@@ -566,7 +568,7 @@ impl Vm {
         // The binding where the search runs: `syntax-propertize' sets it
         // buffer-locally, and a treesit `#match?' searches its parser's
         // buffer, which need not be current.
-        let current_buffer = self.slots[self.buffer_slot].value;
+        let current_buffer = self.buffer_cell();
         let lookup = match self.object_if(object) {
             Some(Object::Buffer(_) | Object::ByteBuffer(_)) if object != current_buffer => {
                 let slot = self.search_slots().lookup_properties.symbol(0);

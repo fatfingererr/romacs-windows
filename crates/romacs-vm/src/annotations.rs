@@ -144,6 +144,11 @@ fn annotation_definition(name: &str) -> Option<serde_json::Value> {
 }
 
 impl Vm {
+    #[inline(always)]
+    fn set_annotation_list(&mut self, slot: usize, entries: &[Value]) {
+        let list = self.list_value(entries);
+        self.set_var(slot, list);
+    }
     // Initialize allocation-bearing defaults only when first interned. VMs that
     // never use annotations need not retain an otherwise unused Lisp graph.
     pub(super) fn initialize_annotation_slot(&mut self, name: &str, slot: usize) {
@@ -154,13 +159,13 @@ impl Vm {
                 let value = self.alloc_cons(key, Value::TRUE);
                 entries.push(value);
             }
-            self.slots[slot].value = self.list_value(&entries);
+            self.set_annotation_list(slot, &entries);
         } else if name == "yank-excluded-properties" {
             let entries: Vec<_> = YANK_EXCLUDED
                 .iter()
                 .map(|key| Value::reference(self.slot(key) + 1, 7))
                 .collect();
-            self.slots[slot].value = self.list_value(&entries);
+            self.set_annotation_list(slot, &entries);
         }
         if name == "yank-handled-properties" {
             let mut entries = vec![];
@@ -173,7 +178,7 @@ impl Vm {
                 let entry = self.alloc_cons(key, function);
                 entries.push(entry);
             }
-            self.slots[slot].value = self.list_value(&entries);
+            self.set_annotation_list(slot, &entries);
         }
         if let Some(definition) = annotation_definition(name) {
             let form = Form::from_json(definition).expect("valid built-in annotation definition");
@@ -201,7 +206,13 @@ impl Vm {
     }
     fn annotation_set_variable(&mut self, name: &str, value: Value) {
         let slot = self.slot(name);
-        self.slots[slot].value = value;
+        self.set_var(slot, value);
+    }
+    /// insert-for-yank-1's `(setq this-command COMMAND)`: an input-stream
+    /// cell, so through the variable's forward, not its symbol slot.
+    fn annotation_set_command(&mut self, command: Value) -> Result<()> {
+        let slot = self.slot("this-command");
+        self.assign_variable(slot, command)
     }
     fn annotation_yank_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Result<Value> {
         use Primitive::*;
@@ -210,11 +221,11 @@ impl Vm {
                 if !(1..=2).contains(&n) {
                     return Err("wrong primitive arity".into());
                 }
-                let string = self.stack[start];
+                let string = self.mutator.stack[start];
                 self.str_view(string).ok_or("string required")?;
                 let old = self.annotation_variable("kill-ring");
                 let values = self.list_values(old)?;
-                let ring = if n == 2 && self.stack[start + 1] != Value::NIL && old != Value::NIL {
+                let ring = if n == 2 && self.mutator.stack[start + 1] != Value::NIL && old != Value::NIL {
                     let at = self.writable_cons(old)?;
                     self.conses.set_car(at, string);
                     old
@@ -259,9 +270,9 @@ impl Vm {
                     }
                     tail = self.cons_pair(tail)?.1;
                 }
-                let at = (offset as i64 + self.stack[start].as_integer()?)
+                let at = (offset as i64 + self.mutator.stack[start].as_integer()?)
                     .rem_euclid(values.len() as i64) as usize;
-                if n == 1 || self.stack[start + 1] == Value::NIL {
+                if n == 1 || self.mutator.stack[start + 1] == Value::NIL {
                     let mut tail = ring;
                     for _ in 0..at {
                         tail = self.cons_pair(tail)?.1;
@@ -274,7 +285,7 @@ impl Vm {
                 if n != 1 {
                     return Err("wrong primitive arity".into());
                 }
-                let source = self.stack[start];
+                let source = self.mutator.stack[start];
                 let text = self.str_view(source).ok_or("string required")?.to_owned();
                 let properties = if let Some(Object::String(s) | Object::RawString(s)) =
                     self.object_if(source)
@@ -343,12 +354,12 @@ impl Vm {
                     return Err("wrong primitive arity".into());
                 }
                 let index = self.buffer_index()?;
-                let object = self.slots[self.buffer_slot].value;
-                let a = usize::try_from(self.stack[start].as_integer()?)
+                let object = self.buffer_cell();
+                let a = usize::try_from(self.mutator.stack[start].as_integer()?)
                     .map_err(|_| "index out of range")?;
-                let end = usize::try_from(self.stack[start + 1].as_integer()?)
+                let end = usize::try_from(self.mutator.stack[start + 1].as_integer()?)
                     .map_err(|_| "index out of range")?;
-                let key = self.stack[start + 2];
+                let key = self.mutator.stack[start + 2];
                 let value = self.annotation_resolve(&self.annotation_raw(object, a)?, key)?;
                 let Object::Buffer(t) = &self.objects[index] else {
                     return Err("text buffer required".into());
@@ -378,7 +389,7 @@ impl Vm {
                 if n != 3 {
                     return Err("wrong primitive arity".into());
                 }
-                let value = self.stack[start];
+                let value = self.mutator.stack[start];
                 if value == Value::NIL
                     || p == YankFontLockFace
                         && self.annotation_variable("font-lock-defaults") != Value::NIL
@@ -409,8 +420,8 @@ impl Vm {
                             .ok_or("index out of range")?,
                     ))
                 };
-                let a = t.byte_of_char(offset(self.stack[start + 1])?)?;
-                let b = t.byte_of_char(offset(self.stack[start + 2])?)?;
+                let a = t.byte_of_char(offset(self.mutator.stack[start + 1])?)?;
+                let b = t.byte_of_char(offset(self.mutator.stack[start + 2])?)?;
                 let range = a.min(b)..a.max(b);
                 if range.start < t.accessible().start || range.end > t.accessible().end {
                     return Err("index out of range".into());
@@ -442,12 +453,12 @@ impl Vm {
                 if n != 4 {
                     return Err("wrong primitive arity".into());
                 }
-                let fields = self.list_values(self.stack[start + 2])?;
-                let noexclude = self.stack[start + 3] == Value::NIL;
+                let fields = self.list_values(self.mutator.stack[start + 2])?;
+                let noexclude = self.mutator.stack[start + 3] == Value::NIL;
                 let excluded = if noexclude {
                     Some(vec![])
                 } else if let Some(i) = self.names.get("yank-excluded-properties") {
-                    let value = self.slots[*i].value;
+                    let value = self.var(*i);
                     if value == Value::TRUE {
                         None
                     } else {
@@ -473,8 +484,8 @@ impl Vm {
                             .ok_or("index out of range")?,
                     ))
                 };
-                let a = t.byte_of_char(offset(self.stack[start])?)?;
-                let b = t.byte_of_char(offset(self.stack[start + 1])?)?;
+                let a = t.byte_of_char(offset(self.mutator.stack[start])?)?;
+                let b = t.byte_of_char(offset(self.mutator.stack[start + 1])?)?;
                 let range = a.min(b)..a.max(b);
                 if !noexclude {
                     if let Some(keys) = excluded {
@@ -501,7 +512,7 @@ impl Vm {
                     );
                 }
                 if let Some(command) = fields.get(4).filter(|v| **v != Value::NIL) {
-                    self.annotation_set_variable("this-command", *command);
+                    self.annotation_set_command(*command)?;
                 }
                 Ok(Value::NIL)
             }
@@ -524,7 +535,7 @@ impl Vm {
                 .any(|name| self.property_key(name) == Some(key))
                 .then_some(true));
         };
-        for entry in self.list_values(self.slots[*slot].value)? {
+        for entry in self.list_values(self.var(*slot))? {
             let (symbol, flag) = self.cons_pair(entry)?;
             if symbol == key.symbol() {
                 return Ok(Some(flag != Value::NIL));
@@ -651,7 +662,12 @@ impl Vm {
             vec![]
         };
         let right = if at < end { t.properties.properties_at(at) } else { vec![] };
-        let inherited = self.annotation_inherited(left, right, same_run)?;
+        // No property on either side: nothing to inherit.
+        let inherited = if left.is_empty() && right.is_empty() {
+            vec![]
+        } else {
+            self.annotation_inherited(left, right, same_run)?
+        };
         self.buffer_primitive(if before { Primitive::InsertBeforeMarkers } else { Primitive::Insert }, start, n)?;
         let Object::Buffer(t) = self.objects.entry_mut(index) else {
             unreachable!()
@@ -690,10 +706,10 @@ impl Vm {
     /// `annotation_variable` of the variable at SLOT.
     fn annotation_slot_value(&self, slot: usize) -> Value {
         // Nil current is the `*scratch*' not yet made, which has no locals.
-        let local = self.slots[self.buffer_slot].value.object_index_if()
+        let local = self.buffer_cell().object_index_if()
             .and_then(|index| self.per_buffer(index))
             .and_then(|b| b.locals().get(Value::reference(slot + 1, 7)));
-        let value = local.unwrap_or(self.slots[slot].value);
+        let value = local.unwrap_or(self.var(slot));
         if value == Value::UNBOUND { Value::NIL } else { value }
     }
     pub(super) fn annotation_plist(&self, mut plist: Value, key: Value) -> Result<Option<Value>> {
@@ -717,7 +733,7 @@ impl Vm {
     /// their symbol data lives in the slots named "nil" and "t", as their
     /// function cells and alias targets already do (prim.rs). `None` means
     /// nil/t before anything was stored there, i.e. an empty plist.
-    fn plist_owner(&self, symbol: Value) -> Result<Option<usize>> {
+    pub(super) fn plist_owner(&self, symbol: Value) -> Result<Option<usize>> {
         if symbol == Value::NIL || symbol == Value::TRUE {
             let name = if symbol == Value::NIL { "nil" } else { "t" };
             return Ok(self.names.get(name).copied());
@@ -731,7 +747,7 @@ impl Vm {
         }
         Ok(Some(slot))
     }
-    fn plist_owner_mut(&mut self, symbol: Value) -> Result<usize> {
+    pub(super) fn plist_owner_mut(&mut self, symbol: Value) -> Result<usize> {
         if symbol == Value::NIL || symbol == Value::TRUE {
             return Ok(self.slot(if symbol == Value::NIL { "nil" } else { "t" }));
         }
@@ -818,6 +834,7 @@ impl Vm {
                         break;
                     }
                     self.conses.set_car(rest.index(3).expect("private cons"), value);
+                    self.slots.mark_written_since_restore(owner);
                     return Ok(value);
                 }
                 prev = Some(rest);
@@ -838,7 +855,10 @@ impl Vm {
                     let cell = self.list_value(&[key, value]);
                     match prev {
                         None => self.slots[owner].plist = cell,
-                        Some(prev) => self.conses.set_cdr(prev.index(3).expect("private cons"), cell),
+                        Some(prev) => {
+                            self.conses.set_cdr(prev.index(3).expect("private cons"), cell);
+                            self.slots.mark_written_since_restore(owner);
+                        }
                     }
                     return Ok(value);
                 }
@@ -1070,8 +1090,8 @@ impl Vm {
             if n != 2 {
                 return Err("wrong primitive arity".into());
             }
-            let a = self.scalar_position(self.stack[start])?;
-            let b = self.scalar_position(self.stack[start + 1])?;
+            let a = self.scalar_position(self.mutator.stack[start])?;
+            let b = self.scalar_position(self.mutator.stack[start + 1])?;
             let index = self.buffer_index()?;
             if let Object::ByteBuffer(bb) = &self.objects[index] {
                 // A unibyte buffer's substring is unibyte, its positions
@@ -1108,12 +1128,12 @@ impl Vm {
             if n != if p == Get { 2 } else { 3 } {
                 return Err("wrong primitive arity".into());
             }
-            let symbol = self.stack[start];
-            let key = self.stack[start + 1];
+            let symbol = self.mutator.stack[start];
+            let key = self.mutator.stack[start + 1];
             if p == Get {
                 return self.symbol_property(symbol, key);
             }
-            let value = self.stack[start + 2];
+            let value = self.mutator.stack[start + 2];
             return self.put_symbol_property(symbol, key, value);
         }
         let raw_query = p == RawPropertiesAt;
@@ -1125,7 +1145,7 @@ impl Vm {
             return Err("wrong primitive arity".into());
         }
         let object = if n == if raw_query { 2 } else { 3 } {
-            self.stack[start + n - 1]
+            self.mutator.stack[start + n - 1]
         } else {
             Value::NIL
         };
@@ -1133,7 +1153,7 @@ impl Vm {
         let current = if object == Value::NIL { Some(self.buffer_index()?) } else { None };
         // validate_interval_range: CHECK_FIXNUM_COERCE_MARKER.
         let at =
-            usize::try_from(self.scalar_position(self.stack[start])?).map_err(|_| "index out of range")?;
+            usize::try_from(self.scalar_position(self.mutator.stack[start])?).map_err(|_| "index out of range")?;
         let place = match current {
             Some(index) => Self::annotation_place_in(&self.objects[index], at)?,
             None => self.annotation_place(object, at)?,
@@ -1145,7 +1165,7 @@ impl Vm {
             }
             Ok(self.list_value(&values))
         } else {
-            self.annotation_resolve(&place, self.stack[start + 1])
+            self.annotation_resolve(&place, self.mutator.stack[start + 1])
         }
     }
 }
@@ -1163,9 +1183,9 @@ mod tests {
     fn a_property_variable_reads_its_default_when_no_buffer_is_current() {
         let mut vm = Vm::new();
         run(&mut vm, serde_json::json!(["set-default", ["quote", "char-property-alias-alist"], ["quote", [["p", "q"]]]]));
-        let current = std::mem::replace(&mut vm.slots[vm.buffer_slot].value, Value::NIL);
+        let current = vm.replace_buffer_cell(Value::NIL);
         let read = vm.annotation_variable("char-property-alias-alist");
-        vm.slots[vm.buffer_slot].value = current;
+        vm.set_buffer_cell(current);
         assert_eq!(vm.display(read).unwrap(), "((p q))");
     }
     #[test]
@@ -1229,6 +1249,7 @@ use crate::{
 use std::ops::{Deref, DerefMut, Range};
 #[repr(C)]
 #[derive(Clone, romacs_snapshot::Snapshot)]
+// GC_PUBLIC: buffer accessors
 pub(crate) struct AnnotatedBuffer {
     text: Text,
     /// The markers and overlay ends of the text, shared with the buffer's
@@ -1372,6 +1393,20 @@ impl AnnotatedBuffer {
             }
         }
     }
+    /// The quiet insertion of S at point (`threaded::quiet_insert`): an
+    /// append at the end, else the general kernel's replacement of the
+    /// empty range at point, markers following by their insertion types.
+    /// False for the general call.
+    pub fn quiet_insert_utf8(&mut self, s: &str) -> bool {
+        if !self.state.live { return false; }
+        if self.text.point.0 == self.text.len_bytes() {
+            return self.append_utf8(s);
+        }
+        #[cfg(test)]
+        QUIET_INTERIOR.with(|n| n.set(n.get() + 1));
+        let at = self.text.point;
+        self.replace(at..at, s.as_bytes()).is_ok()
+    }
     pub fn append_utf8(&mut self, s: &str) -> bool {
         if !self.state.live { return false; }
         let pos = self.anchors.extent();
@@ -1394,25 +1429,29 @@ impl AnnotatedBuffer {
     /// Every Value the buffer holds; of its text's properties, what READING
     /// says (`BodyProperties`).
     pub(crate) fn visit_values(&mut self, reading: crate::properties::Reading, f: &mut impl FnMut(&mut Value)) {
-        self.visit_values_but(reading, None, true, f);
+        self.visit_values_but(reading, None, f);
     }
     /// A live buffer's undo list is weak, unless it is its base's and so not in
     /// its slot; a dead buffer's is held like the rest of it (`mark_buffer`).
     pub(crate) fn owns_undo_list(&self) -> bool {
         self.state.live && self.base == Value::NIL
     }
-    /// `visit_values`, passing over per-buffer slot SKIP (`Vm::undo_round`),
-    /// and over the Lisp locals unless LOCALS (`PerBuffer::visit_values_but`).
-    pub(crate) fn visit_values_but(&mut self, reading: crate::properties::Reading, skip: Option<u16>, locals: bool, f: &mut impl FnMut(&mut Value)) {
+    /// `visit_values`, passing over per-buffer slot SKIP (`Vm::undo_round`).
+    pub(crate) fn visit_values_but(&mut self, reading: crate::properties::Reading, skip: Option<u16>, f: &mut impl FnMut(&mut Value)) {
         f(&mut self.local_keymap);
         for root in &mut self.case_tables { f(root); }
-        self.per_buffer.visit_values_but(skip, locals, f);
+        self.per_buffer.visit_values_but(skip, f);
         self.text.visit_view_values(f);
         // An indirect buffer holds its base alive; the text they share is
         // the base's to visit, once, as collection rewrites what it visits.
+        // A minor rewrites nothing, and reads of the text only what was
+        // stored since the last collection: a store through an indirect
+        // buffer marks that buffer's entry alone, so each buffer the minor
+        // reads reads the text too. (Making or killing an indirect buffer
+        // marks its base's entry.)
         f(&mut self.base);
         for buffer in &mut self.indirect { f(buffer); }
-        if self.base == Value::NIL { self.text.visit_values(reading, f); }
+        if self.base == Value::NIL || !reading.whole { self.text.visit_values(reading, f); }
         self.intervals.visit_values(f);
         for v in self.evaporating.values_mut() {
             f(v);
@@ -1443,6 +1482,7 @@ impl AnnotatedBuffer {
     }
 }
 #[derive(Clone, romacs_snapshot::Snapshot)]
+// GC_PUBLIC: marker accessors
 pub(crate) struct Marker {
     pub buffer: Value,
     pub anchor: Option<Anchor>,
@@ -1452,6 +1492,7 @@ pub(crate) struct Marker {
     pub last_position: i64,
 }
 #[derive(Clone, romacs_snapshot::Snapshot)]
+// GC_PUBLIC: overlay accessors
 pub(crate) struct Overlay {
     pub buffer: Value,
     pub start: Option<Anchor>,
@@ -1514,4 +1555,10 @@ impl TailWalk {
         }
         false
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The insertions inside a buffer that took the quiet path.
+    pub(crate) static QUIET_INTERIOR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }

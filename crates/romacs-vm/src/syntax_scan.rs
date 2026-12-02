@@ -14,6 +14,7 @@
 //!
 //! The syntax of a position is always looked up at that exact position,
 //! which is what gl_state's interval bookkeeping arranges in GNU.
+use self::forward::{comment_pair, string_part, symbol_part, token, Part, Token};
 use std::collections::BTreeMap;
 
 pub(crate) const SWHITESPACE: i32 = 0;
@@ -67,7 +68,7 @@ pub(crate) fn comment_plain(s: i32) -> bool {
 }
 
 /// A character position (1-based, like GNU's charpos) and its byte offset.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) struct Pos {
     pub char: i64,
     pub byte: usize,
@@ -93,6 +94,16 @@ pub(crate) trait Text {
     /// none (as here): the scanner reads the rest one at a time.
     fn pass(&self, at: Pos, _limit: i64, _plain: impl Fn(u8, i32) -> bool) -> Passed {
         Passed { to: at, last: None, before: None }
+    }
+    /// Whether the scan should stop for a quit poll (`Halt::Poll`): asked
+    /// once a step; a text whose scans no quit reaches never says so.
+    fn stop_due(&self) -> bool {
+        false
+    }
+    /// Whether the scan should stop for a quit poll now, uncounted: for a
+    /// loop that counts its own steps (`Scanner::poll_counted`).
+    fn stop_uncounted(&self) -> bool {
+        false
     }
 }
 
@@ -135,11 +146,14 @@ pub(crate) enum Halt {
     Propertize(i64, i64),
     /// Call `syntax-ppss' at this position.
     Ppss(i64),
+    /// Poll quit (`Vm::native_poll`), then go on: a stop where the scan
+    /// has changed nothing.
+    Poll,
 }
 pub(crate) type R<T> = Result<T, Halt>;
 
 /// Where `forw_comment` goes on: the code after each update that can stop.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) enum ForwAt { Read, EscapeSkipped, Incomment, NestedChecks }
 
 impl ForwAt {
@@ -147,7 +161,7 @@ impl ForwAt {
 }
 
 /// `forw_comment`'s whole state between two steps.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) struct Forw { pub at: ForwAt, pub from: Pos, pub nesting: i64, pub syntax: i32, pub code: i32, pub prev_syntax: i32 }
 
 /// `forw_comment` stopped for Lisp, at FORW.
@@ -181,6 +195,18 @@ pub(crate) struct ParseState {
     /// started from a state that carries it continues exactly.
     pub continuation: Option<Continuation>,
 }
+impl ParseState {
+    fn finish_levels(&mut self, levels: &[Level], in_symbol: bool, symbol_prev: i64, spent: bool) {
+        let (top, parents) = levels.split_last().expect("a current level");
+        self.thislevelstart = top.prev;
+        self.prevlevelstart = parents.last().map_or(-1, |level| level.last);
+        self.levelstarts = parents.iter().map(|level| Some(level.last)).collect();
+
+        let top_prev = if in_symbol { symbol_prev } else { top.prev };
+        self.continuation = Some(Continuation { in_symbol, top_last: top.last, top_prev, spent });
+    }
+}
+
 impl Default for ParseState {
     /// internalize_parse_state (Qnil, ...).
     fn default() -> Self {
@@ -304,7 +330,7 @@ impl<S> From<Halt> for Stopped<S> {
 /// check after its step, the dispatch on the character stepped over, and
 /// inside a symbol, a comment or a string. Backward, `back_comment`'s
 /// decode, which asks `syntax-ppss`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) enum ScanAt { #[default] Top, Stepped, Dispatch, Symbol, Comment, String, Decode }
 impl ScanAt {
     pub(crate) const ALL: [ScanAt; 7] = [
@@ -316,7 +342,7 @@ impl ScanAt {
 /// depths only `scan_lists`'s. A scan stopped for Lisp goes on from them:
 /// GNU's scan calls Lisp and goes on, so what it read before is not read
 /// again.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) struct Scan {
     pub at: ScanAt,
     pub from: Pos,
@@ -336,6 +362,22 @@ pub(crate) struct Scan {
     pub mark: Pos,
     /// The comment scan it stopped in.
     pub forw: Option<Forw>,
+    /// The lowest depth a forward list scan reached since it set it, for a
+    /// summary of how far a span falls (`crate::syntax_summary::lists`).
+    /// A stop for Lisp does not keep it.
+    pub low: i64,
+    /// Where a forward list scan last set `last_good' at its floor since it
+    /// was cleared, the value it stored notwithstanding: a leaf's summary
+    /// records this, not a change of `last_good' (`crate::syntax_index`).
+    /// A stop for Lisp does not keep it.
+    pub assigned: Option<i64>,
+}
+impl Scan {
+    /// The position a forward scan has read to: a comment scan's own,
+    /// where it stopped in one, else FROM.
+    pub(crate) fn reached(&self) -> Pos {
+        self.forw.map_or(self.from, |forw| forw.from)
+    }
 }
 
 impl<T: Text> Scanner<'_, T> {
@@ -348,7 +390,21 @@ impl<T: Text> Scanner<'_, T> {
             _ => stop,
         }
     }
-    fn update_forward(&self, charpos: i64) -> R<()> {
+    /// A step's quit poll: `Halt::Poll` when the text asks to stop.
+    #[inline]
+    fn poll(&self) -> R<()> {
+        if self.text.stop_due() { Err(Halt::Poll) } else { Ok(()) }
+    }
+    /// A quit poll for a loop that counts its steps in STEPS, a local the
+    /// compiler keeps in a register: the text is asked once in 1024 steps.
+    #[inline]
+    fn poll_counted(&self, steps: &mut u32) -> R<()> {
+        *steps = steps.wrapping_add(1);
+        if steps.is_multiple_of(1024) && self.text.stop_uncounted() { Err(Halt::Poll) } else { Ok(()) }
+    }
+    /// UPDATE_SYNTAX_TABLE_FORWARD (CHARPOS): a stop for propertization
+    /// where CHARPOS has reached `syntax-propertize--done', short of ZV.
+    pub(crate) fn update_forward(&self, charpos: i64) -> R<()> {
         // UPDATE_SYNTAX_TABLE_FORWARD's just-in-time parse_sexp_propertize.
         match self.options.propertize_done {
             Some(done) if done <= charpos && done < self.zv.char => {
@@ -406,7 +462,7 @@ impl<T: Text> Scanner<'_, T> {
         let Forw { mut at, mut from, mut nesting, mut syntax, mut code, mut prev_syntax } = forw;
         macro_rules! update {
             ($next:expr) => {
-                if let Err(halt) = self.update_forward(from.char) {
+                if let Err(halt) = self.update_forward(from.char).and_then(|()| self.poll()) {
                     return Err(CommentHalt { halt, forw: Forw { at: $next, from, nesting, syntax, code, prev_syntax } });
                 }
             };
@@ -497,10 +553,9 @@ impl<T: Text> Scanner<'_, T> {
         Ok((true, from, nesting, SMAX))
     }
 
-    /// back_comment: whether a comment ends at FROM, and where it starts.
-    fn back_comment(&mut self, from: Pos, stop: i64, comnested: bool, comstyle: i32) -> R<(bool, Pos)> {
-        let comment_end = from;
-        let mut from = from;
+    /// back_comment: whether a comment ends at COMMENT_END, and where it starts.
+    fn back_comment(&mut self, comment_end: Pos, stop: i64, comnested: bool, comstyle: i32) -> R<(bool, Pos)> {
+        let mut from = comment_end;
         let mut string_style = -1;
         let mut string_lossage = false;
         let mut comment_lossage = false;
@@ -509,7 +564,10 @@ impl<T: Text> Scanner<'_, T> {
         let mut nesting = 1;
         let mut syntax = 0;
         let mut lossage = false;
+        let mut steps = 0u32;
         while from.char != stop {
+            // A poll stops where the scan starts again.
+            self.poll_counted(&mut steps)?;
             from = self.text.dec(from);
             let prev_syntax = syntax;
             let mut c = self.text.char_at(from) as i32;
@@ -583,12 +641,10 @@ impl<T: Text> Scanner<'_, T> {
                 _ => {}
             }
         }
-        if !lossage {
-            from = comstart_pos.unwrap_or(comment_end);
-            self.update_forward(if comstart_pos.is_some() { from.char - 1 } else { from.char })?;
-            return Ok((from.char != comment_end.char, from));
-        }
-        self.back_decode(comment_end, comnested, comstyle, defun_start)
+        if lossage { return self.back_decode(comment_end, comnested, comstyle, defun_start); }
+        let start = comstart_pos.unwrap_or(comment_end);
+        self.update_forward(if comstart_pos.is_some() { start.char - 1 } else { start.char })?;
+        Ok((start.char != comment_end.char, start))
     }
 
     /// `back_comment`'s lossage: whether a comment ends at `comment_end`
@@ -656,6 +712,7 @@ impl<T: Text> Scanner<'_, T> {
             // property syntax.
             let mut point = self.line_start(pos, 1);
             while point.char > self.begv.char {
+                self.poll()?;
                 if self.text.table_syntax(self.text.char_at(point)) & 0xff == SOPEN {
                     self.setup(point.char + 1, -1)?;
                     if self.text.syntax(point) & 0xff == SOPEN { break; }
@@ -687,9 +744,9 @@ impl<T: Text> Scanner<'_, T> {
     fn two_char_comment_start(&self, state: &mut ParseState, prev_from_syntax: i32, prev_from: Pos, from: Pos) -> bool {
         if !comstart_first(prev_from_syntax) { return false; }
         let syntax = self.text.syntax(from);
-        if !comstart_second(syntax) { return false; }
-        state.comstyle = comment_style(syntax, prev_from_syntax);
-        state.incomment = if nested(prev_from_syntax) || nested(syntax) { 1 } else { -1 };
+        let Some(comment) = comment_pair(prev_from_syntax, syntax) else { return false };
+        state.comstyle = comment.style;
+        state.incomment = if comment.nested { 1 } else { -1 };
         state.comstr_start = prev_from.char;
         true
     }
@@ -799,6 +856,7 @@ impl<T: Text> Scanner<'_, T> {
                         return Err(suspend!(halt, $next, None));
                     }
                 }
+                if let Err(halt) = self.poll() { return Err(suspend!(halt, $next, None)); }
             }};
         }
         macro_rules! cur {
@@ -860,27 +918,24 @@ impl<T: Text> Scanner<'_, T> {
                     if from.char < end && self.two_char_comment_start(state, prev_from_syntax, prev_from, from) {
                         inc_from!(At::CommentStarted);
                         At::CommentStarted
-                    } else if prefix(prev_from_syntax) {
-                        At::Top
                     } else {
-                        let code = prev_from_syntax & 0xff;
-                        match code {
-                            SESCAPE | SCHARQUOTE | SWORD | SSYMBOL if stopbefore => At::Stop,
-                            SESCAPE | SCHARQUOTE => { cur!().last = prev_from.char; At::Quoted }
-                            SWORD | SSYMBOL => { cur!().last = prev_from.char; At::Symbol }
-                            SCOMMENT_FENCE => {
+                        match token(prev_from_syntax, prev_from_syntax & 0xff) {
+                            Token::Escape | Token::Word if stopbefore => At::Stop,
+                            Token::Escape => { cur!().last = prev_from.char; At::Quoted }
+                            Token::Word => { cur!().last = prev_from.char; At::Symbol }
+                            Token::CommentFence => {
                                 state.comstyle = ST_COMMENT_STYLE;
                                 state.incomment = -1;
                                 state.comstr_start = prev_from.char;
                                 At::AtComment
                             }
-                            SCOMMENT => {
+                            Token::Comment => {
                                 state.comstyle = comment_style(prev_from_syntax, 0);
                                 state.incomment = if nested(prev_from_syntax) { 1 } else { -1 };
                                 state.comstr_start = prev_from.char;
                                 At::AtComment
                             }
-                            SOPEN => {
+                            Token::Open => {
                                 if stopbefore { At::Stop } else {
                                     depth += 1;
                                     maxdepth = maxdepth.max(depth);
@@ -893,7 +948,7 @@ impl<T: Text> Scanner<'_, T> {
                                     if targetdepth == depth { At::Done } else { At::Top }
                                 }
                             }
-                            SCLOSE => {
+                            Token::Close => {
                                 depth -= 1;
                                 if depth < mindepth { mindepth = depth; }
                                 if levels.len() > 1 { levels.pop(); }
@@ -901,11 +956,11 @@ impl<T: Text> Scanner<'_, T> {
                                 level.prev = level.last;
                                 if targetdepth == depth { At::Done } else { At::Top }
                             }
-                            SSTRING | SSTRING_FENCE => {
+                            delimiter @ (Token::String | Token::StringFence) => {
                                 state.comstr_start = from.char - 1;
                                 if stopbefore { At::Stop } else {
                                     cur!().last = prev_from.char;
-                                    state.instring = if code == SSTRING {
+                                    state.instring = if delimiter == Token::String {
                                         self.text.char_at(prev_from) as i32
                                     } else {
                                         ST_STRING_STYLE
@@ -930,7 +985,7 @@ impl<T: Text> Scanner<'_, T> {
                         // Constituents that start no comment, after one
                         // that does not either.
                         if !comstart_first(prev_from_syntax) {
-                            pass!(|_, s| matches!(s & 0xff, SWORD | SSYMBOL | SQUOTE) && !comstart_first(s));
+                            pass!(|_, s| matches!(symbol_part(s & 0xff), Part::Body) && !comstart_first(s));
                             if from.char >= end { break; }
                         }
                         if self.two_char_comment_start(state, prev_from_syntax, prev_from, from) {
@@ -938,14 +993,14 @@ impl<T: Text> Scanner<'_, T> {
                             next = Some(At::SymbolToComment);
                             break;
                         }
-                        match self.text.syntax(from) & 0xff {
-                            SCHARQUOTE | SESCAPE => {
+                        match symbol_part(self.text.syntax(from) & 0xff) {
+                            Part::Escape => {
                                 inc_from!(At::SymbolQuoted);
                                 next = Some(At::SymbolQuoted);
                                 break;
                             }
-                            SWORD | SSYMBOL | SQUOTE => {}
-                            _ => {
+                            Part::Body => {}
+                            Part::End => {
                                 ended = true;
                                 break;
                             }
@@ -1007,8 +1062,9 @@ impl<T: Text> Scanner<'_, T> {
                     if boundary_stop { At::Done } else { At::Top }
                 }
                 At::InString | At::QuotedInString => {
-                    let nofence = state.instring != ST_STRING_STYLE;
                     let instring = state.instring;
+                    let fenced = instring == ST_STRING_STYLE;
+                    let terminator = instring.cast_unsigned();
                     let mut quoted = matches!(at, At::QuotedInString);
                     let mut next = None;
                     loop {
@@ -1019,15 +1075,14 @@ impl<T: Text> Scanner<'_, T> {
                             if from.char >= end { next = Some(At::Done); break; }
                             let c = self.text.char_at(from);
                             let c_code = self.text.syntax(from) & 0xff;
-                            if nofence && c as i32 == state.instring && c_code == SSTRING { break; }
-                            match c_code {
-                                SSTRING_FENCE if !nofence => break,
-                                SCHARQUOTE | SESCAPE => {
+                            match string_part(c, c_code, terminator, fenced) {
+                                Part::End => break,
+                                Part::Escape => {
                                     // Going on inline is entering QuotedInString.
                                     inc_from!(At::QuotedInString);
                                     quoted = true;
                                 }
-                                _ => {}
+                                Part::Body => {}
                             }
                         }
                         if quoted {
@@ -1065,19 +1120,15 @@ impl<T: Text> Scanner<'_, T> {
         }
         state.depth = depth;
         state.mindepth = mindepth;
-        state.thislevelstart = levels.last().expect("a current level").prev;
-        state.prevlevelstart = if levels.len() == 1 { -1 } else { levels[levels.len() - 2].last };
         state.location = from.char;
-        state.levelstarts = levels[..levels.len() - 1].iter().map(|l| Some(l.last)).collect();
         state.prev_syntax = if comstartend_first(prev_from_syntax) || state.quoted { prev_from_syntax } else { SMAX };
         state.maxdepth = maxdepth;
-        let top = levels.last().expect("a current level");
-        let top_prev = if in_symbol { symbol_prev } else { top.prev };
-        state.continuation = Some(Continuation { in_symbol, top_last: top.last, top_prev, spent });
+        state.finish_levels(&levels, in_symbol, symbol_prev, spent);
         Ok(())
     }
 }
 
+mod forward;
 mod lists;
 
 #[cfg(test)]

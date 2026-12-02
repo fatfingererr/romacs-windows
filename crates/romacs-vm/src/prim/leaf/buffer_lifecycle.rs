@@ -23,7 +23,7 @@ impl Leaf<'_> {
         // or with LIVE an active one, of depth 1 to the current level.
         // Before the first read made the list, *Minibuf-0* is the buffer
         // the mini-window shows.
-        let variable = |vm: &Vm, name: &str| vm.names.get(name).map_or(Value::NIL, |&slot| vm.slots[slot].value);
+        let variable = |vm: &Vm, name: &str| vm.names.get(name).map_or(Value::NIL, |&slot| vm.var(slot));
         let level = variable(self.vm, "romacs--minibuf-level").integer_value().unwrap_or(0);
         let mut depth = None;
         let list = variable(self.vm, "romacs--minibuffer-list");
@@ -77,7 +77,7 @@ impl Leaf<'_> {
             .vm
             .names
             .get(&format!("#:vm2-buffer:{name}"))
-            .map(|slot| self.vm.slots[*slot].value)
+            .map(|slot| self.vm.var(*slot))
             .filter(|v| *v != Value::UNBOUND)
             .unwrap_or(Value::NIL))
     }
@@ -92,7 +92,7 @@ impl Leaf<'_> {
         let function = self.symbol_function(symbol).unwrap_or(Value::NIL);
         if function == Value::NIL { return false; }
         let slot = self.vm.slot(WINDOW_REPLACER);
-        function != self.vm.slots[slot].value
+        function != self.vm.var(slot)
             || self.vm.buffer_state(buffer).is_ok_and(|s| s.window_named)
     }
     /// DEFINITION, window.el's own `replace-buffer-in-windows`, recorded as
@@ -100,7 +100,7 @@ impl Leaf<'_> {
     /// exactly it, not advice around it.
     pub fn note_window_replacer(&mut self, definition: Value) {
         let slot = self.vm.slot(WINDOW_REPLACER);
-        self.vm.slots[slot].value = definition;
+        self.vm.set_var(slot, definition);
     }
     /// buffer.c candidate_buffer: B can be `other-buffer''s choice against
     /// BUFFER, being a live buffer other than BUFFER whose name does not
@@ -116,7 +116,7 @@ impl Leaf<'_> {
     pub fn other_buffer_unpredicated(&mut self, buffer: Value, visible_ok: bool) -> std::result::Result<Option<Value>, Fault> {
         let visible = if visible_ok { Vec::new() } else { self.windows().visible_buffers()? };
         let mut notsogood = None;
-        for b in self.buffer_order() {
+        for b in self.vm.buffer_order.iter() {
             if !self.other_buffer_candidate(b, buffer) { continue; }
             if !visible.contains(&b) { return Ok(Some(b)); }
             notsogood.get_or_insert(b);
@@ -158,18 +158,35 @@ impl Leaf<'_> {
     }
     /// BUFFER, live, is current: `set-buffer' with no name to look up.
     pub fn make_current(&mut self, buffer: Value) {
-        self.vm.slots[self.vm.buffer_slot].value = buffer;
-    }
-    /// The buffer list's order as it stands, dead buffers not yet dropped
-    /// included.
-    pub fn buffer_order(&self) -> Vec<Value> {
-        self.vm.buffer_order_snapshot()
+        self.vm.set_buffer_cell(buffer);
     }
     /// buffer-list: the live buffers in the buffer list's order.
     pub fn lifecycle_list(&mut self) -> Value {
         let order: Vec<Value> = self.vm.buffer_order().into_iter()
             .filter(|&b| self.vm.buffer_state(b).is_ok_and(|s| s.live)).collect();
         order.into_iter().rev().fold(Value::NIL, |tail, b| self.cons(b, tail))
+    }
+    pub(crate) fn buffer_order_walk(&self) -> crate::buffer_order::BufferOrderWalk {
+        self.vm.buffer_order.walk()
+    }
+    pub(crate) fn buffer_order_next(&self, walk: &mut crate::buffer_order::BufferOrderWalk) -> Option<Value> {
+        self.vm.buffer_order.advance(walk)
+    }
+    /// The name of a live BUFFER, still in the buffer model.
+    pub(crate) fn live_buffer_name(&self, buffer: Value) -> Option<&str> {
+        self.buffer_state(buffer).filter(|state| state.live)?.name.as_deref()
+    }
+    /// Materialize BUFFER's name after it has passed the completion filters.
+    pub(crate) fn buffer_completion_name(&mut self, buffer: Value) -> Option<Value> {
+        let name = crate::buffer::buffer_name_object(self.live_buffer_name(buffer)?);
+        Some(self.vm.allocate_object(name))
+    }
+    /// EXCEPT in the model's name encoding, when it can equal a buffer name.
+    pub(crate) fn buffer_completion_exclusion(&self, except: Value) -> Option<String> {
+        let view = self.vm.str_view(except)?;
+        let name = crate::buffer::buffer_name_from_view(&view);
+        (name.chars().count() == view.chars && crate::buffer::buffer_name_bytes(&name).as_ref() == view.bytes)
+            .then_some(name)
     }
     pub(crate) fn rename_buffer_model(&mut self, buffer: Value, name: &str) -> std::result::Result<(), Fault> {
         self.vm.rename_buffer_model(buffer, name).map_err(Fault::Error)
@@ -178,12 +195,7 @@ impl Leaf<'_> {
     /// The buffer list with LEAD first, in that order, then every other
     /// buffer in its present order: a whole order in one rebuild.
     pub(crate) fn lead_buffer_order(&mut self, lead: &[Value]) {
-        let order = self.vm.buffer_order();
-        let present: std::collections::HashSet<u64> = order.iter().map(|b| b.0).collect();
-        let mut led = std::collections::HashSet::new();
-        let mut out: Vec<Value> = lead.iter().copied().filter(|b| present.contains(&b.0) && led.insert(b.0)).collect();
-        out.extend(order.into_iter().filter(|b| !led.contains(&b.0)));
-        self.vm.set_buffer_order(&out);
+        self.vm.lead_buffer_order(lead);
     }
     /// Whether a use of the random state is not captured in this world build.
     pub(crate) fn random_tracked(&self) -> bool {

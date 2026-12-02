@@ -149,12 +149,14 @@ impl Vm {
     /// the lowered code, whose handlers are addresses in this executable;
     /// each function is lowered again at its first call.
     pub fn world_normalize(&mut self) {
-        self.execution = crate::threaded::Program::default();
-        self.spare_programs.clear();
+        self.mutator_rest.execution = crate::threaded::Program::default();
+        self.mutator_rest.spare_programs.clear();
         // Compiled patterns' SIMD searchers hold function pointers; each is
         // compiled again at its first search.
-        self.regexp_cache = Default::default();
-        // Compiled queries are the runtime's memory, made again at first use.
+        self.mutator_rest.regexp_cache = Default::default();
+        // Compiled queries are plain Rust data (`query::Program`), but the
+        // memo is keyed by each grammar's `TSLanguage` address, which moves
+        // with each process; each is compiled again at first use.
         self.treesit_queries = crate::treesit::query_memo::Memo::default();
         self.flat_tables.forget();
         self.mode_line_forms.clear();
@@ -167,7 +169,7 @@ impl Vm {
         // environment lists before a world capture; restore rebuilds them
         for name in ["process-environment", "initial-environment", "exec-path"] {
             let slot = self.slot(name);
-            self.slots[slot].value = Value::NIL;
+            self.set_var(slot, Value::NIL);
         }
         self.environment_snapshot = None;
         self.isolate_forget_claim();
@@ -228,7 +230,7 @@ impl Vm {
                     self.track_variable(slot, Root::Observed);
                 }
             }
-            self.backtrace.observe();
+            self.mutator.backtrace.observe();
         } else {
             self.end_startup();
         }
@@ -255,7 +257,7 @@ impl Vm {
     }
 
     fn end_startup(&mut self) {
-        let calls = self.backtrace.observed();
+        let calls = self.mutator.backtrace.observed();
         let tracking = self.tracking_mut();
         tracking.observing = false;
         let observed: Vec<usize> = tracking.cells.iter().filter(|(_, cell)| cell.root == Root::Observed).map(|(&slot, _)| slot).collect();
@@ -314,7 +316,7 @@ impl Vm {
             Some(VariableRedirect::Forwarded(Fwd::Tracked(_))) => {}
             Some(VariableRedirect::Plain | VariableRedirect::Forwarded(_)) => {
                 // HOST(dynamic:saved): reads the bound variable, not the saved value
-                let older = (0..self.dynamic.len()).filter(|&at| self.dynamic[at].0 == slot).collect();
+                let older = (0..self.mutator.dynamic.len()).filter(|&at| self.mutator.dynamic[at].0 == slot).collect();
                 self.tracking_mut().cells.insert(slot, Cell { root, redirect, older });
                 self.variable_redirects[slot] = Some(VariableRedirect::Forwarded(Fwd::Tracked(slot as u32)));
             }
@@ -405,7 +407,7 @@ impl Vm {
     /// An ACCESS to the tracked variable at SLOT, then F through its own
     /// redirect.
     pub(crate) fn tracked<T>(&mut self, slot: usize, access: Access, f: impl FnOnce(&mut Vm) -> T) -> T {
-        let buffer = self.slots[self.buffer_slot].value;
+        let buffer = self.buffer_cell();
         self.tracked_access(slot, access, buffer);
         self.untracked(slot, f)
     }
@@ -420,6 +422,7 @@ impl Vm {
         let read = matches!(access, Access::Read | Access::SavedRead);
         if host::in_startup() {
             if cell.root == Root::Observed {
+                // HOST(pure): the world recorder's own output, not a process's
                 if read { self.observe(Input::Variable(slot)) } else { self.output(slot) }
             }
             return;
@@ -430,8 +433,9 @@ impl Vm {
         let per_buffer = matches!(cell.redirect, Some(VariableRedirect::Forwarded(Fwd::Buffer(_))));
         let saved = matches!(access, Access::SavedRead | Access::SavedWrite);
         // HOST(dynamic:saved): reads the bound variable, owner or flag, not the saved value
-        let shadowed = !saved && self.dynamic.iter().enumerate().any(|(at, &(bound, _, owner, kind))|
-            bound == slot && !cell.older.contains(&at) && (!per_buffer || kind == crate::Let::Default || owner == buffer));
+        let shadowed = !saved && self.mutator.dynamic.iter().enumerate().any(|(at, &(bound, _, owner, kind))|
+            bound == slot && !cell.older.contains(&at) && (!per_buffer || kind == crate::Let::Default || owner == buffer)
+                && self.binding_here(slot, owner));
         if !shadowed {
             let within = self.innermost_function();
             host::note_uncaptured("per-process", json!({"root": cell.root as u8, "access": access_name(access),
@@ -442,13 +446,13 @@ impl Vm {
     /// The functions of the innermost COUNT Lisp calls, innermost first,
     /// for a reader of what was not captured to find the code that made it.
     pub(super) fn innermost_calls(&self, count: usize) -> Vec<String> {
-        self.backtrace.frames.iter().rev().take(count).filter_map(|frame| self.symbol_name_of(frame.function)).collect()
+        self.mutator.backtrace.frames.iter().rev().take(count).filter_map(|frame| self.symbol_name_of(frame.function)).collect()
     }
 
     /// The function the innermost Lisp call is in, for the reader of what
     /// was not captured: the site names the top-level form, this the code under it.
     pub(super) fn innermost_function(&self) -> Option<String> {
-        self.backtrace.frames.last().and_then(|frame| self.symbol_name_of(frame.function))
+        self.mutator.backtrace.frames.last().and_then(|frame| self.symbol_name_of(frame.function))
     }
 
     /// ACCESS to the value a `let` saved in dynamic entry AT, by
@@ -463,7 +467,7 @@ impl Vm {
     /// The tracked variable at SLOT lost its innermost binding, the dynamic
     /// entry past the stack's end.
     pub(crate) fn tracked_unbound(&mut self, slot: usize) {
-        let at = self.dynamic.len();
+        let at = self.mutator.dynamic.len();
         if let Some(cell) = self.tracking.as_mut().and_then(|tracking| tracking.cells.get_mut(&slot)) {
             cell.older.retain(|&older| older != at);
         }

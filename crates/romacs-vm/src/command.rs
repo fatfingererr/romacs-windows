@@ -6,6 +6,64 @@ use data::Object;
 pub enum CommandEvent {
     Character(i64),
     Named(String),
+    /// A wheel or button event at a pixel of the top frame: the reader
+    /// makes it Lisp's event, its position and click count with it
+    /// (`romacs--pointer-event').
+    Pointer(PointerEvent),
+}
+impl CommandEvent {
+    /// The key as the keymaps' event, or None for a pointer.
+    pub(super) fn key_value(&self, vm: &mut Vm) -> Option<Result<Value>> {
+        Some(match self {
+            Self::Character(code) => Value::integer(*code),
+            Self::Named(name) => Ok(vm.intern(name)),
+            Self::Pointer(_) => return None,
+        })
+    }
+}
+/// What the pointer did at (X, Y) of the top-level frame, in its pixels.
+/// MODIFIERS is the event symbol's modifier prefix (`C-M-').
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PointerEvent {
+    pub x: i32,
+    pub y: i32,
+    pub modifiers: String,
+    pub action: PointerAction,
+}
+/// A button's edge, or a wheel turned LINES lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointerAction {
+    Press(u32),
+    Release(u32),
+    Wheel { direction: &'static str, lines: u32 },
+}
+impl PointerAction {
+    /// The symbol's base: `down-mouse-1', `mouse-1', `wheel-down'.
+    #[must_use]
+    pub fn base(self) -> String {
+        match self {
+            Self::Press(button) => format!("down-mouse-{button}"),
+            Self::Release(button) => format!("mouse-{button}"),
+            Self::Wheel { direction, .. } => format!("wheel-{direction}"),
+        }
+    }
+    fn lines(self) -> u32 {
+        match self { Self::Wheel { lines, .. } => lines, _ => 1 }
+    }
+}
+impl PointerEvent {
+    /// The event as the reader's Lisp takes it, which makes it a mouse
+    /// event: `(romacs-pointer PREFIX BASE X Y LINES AGE)', PREFIX and BASE
+    /// symbols, PREFIX nil for none, AGE the milliseconds since it arrived.
+    pub(super) fn value(&self, vm: &mut Vm, age: std::time::Duration) -> Result<Value> {
+        let head = vm.intern("romacs-pointer");
+        let prefix = if self.modifiers.is_empty() { Value::NIL } else { vm.intern(&self.modifiers) };
+        let base = vm.intern(&self.action.base());
+        let (x, y) = (Value::integer(i64::from(self.x))?, Value::integer(i64::from(self.y))?);
+        let lines = Value::integer(i64::from(self.action.lines()))?;
+        let age = Value::integer(i64::try_from(age.as_millis()).unwrap_or(i64::MAX >> 3))?;
+        Ok(vm.list_value(&[head, prefix, base, x, y, lines, age]))
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommandSignal {
@@ -23,6 +81,11 @@ pub struct CommandOutcome {
 fn sym(s: &str) -> Form {
     Form::Sym(s.into())
 }
+/// A lambda's executable FORMS, never empty: GNU's `function' makes an
+/// empty body `(nil)'.
+fn executable_forms(forms: &[Form]) -> Vec<Form> {
+    if forms.is_empty() { vec![sym("nil")] } else { forms.to_vec() }
+}
 fn call(s: &str, a: Vec<Form>) -> Form {
     Form::List(std::iter::once(sym(s)).chain(a).collect())
 }
@@ -31,136 +94,29 @@ fn quote(f: Form) -> Form {
 }
 /// A signal as text: its condition and its data.
 type SignalText = (String, String);
-/// The command the event's binding names and a signal it ended in, or None for
-/// an undefined key. It holds the permission and no Value (`crate::brand`): each
-/// request's value goes straight to a leaf.
-fn run_command_event<'b>(mut m: Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, event: Form) -> Result<Option<(String, Option<SignalText>)>> {
-    let m = &mut m;
-    let set_event = call("setq", vec![
-        sym("last-command-event"),
-        quote(event.clone()),
-        sym(crate::prim::prims::keyboard::COMMAND_KEYS),
-        Form::Vector(vec![event.clone()]),
-        sym(crate::prim::prims::keyboard::SINGLE_KEY_START),
-        Form::Int(0),
-    ]);
-    threaded::eval_form(m, gc.by_ref(), &set_event, (), ignored)?;
-    // The GUI records the keys of a sequence it resolved itself.
-    m.leaf(&event, |vm, event| {
-        if !matches!(event, Form::Sym(name) if name == "romacs-gui-sequence") {
-            vm.record_recent_key(match event { Form::Int(c) => RecentKey::Char(*c), Form::Sym(name) => RecentKey::Event(name.clone()), _ => unreachable!("an event's form") });
-        }
+/// keyboard.c `command_loop_2` for one command through ENTRY,
+/// `romacs--run-host-command` or `romacs--run-transport-command`: the
+/// command it ran and the signal it ended in. It holds the permission and
+/// no Value (`crate::brand`): the value goes straight to a leaf.
+fn run_host_command<'b>(mut m: Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, entry: &'static str) -> Result<(Option<String>, Option<SignalText>)> {
+    let frame = m.leaf(entry, |vm, entry| {
+        let f = vm.intern(entry);
+        vm.root_frame(&[f])
     });
-    let binding = call("key-binding", vec![Form::Vector(vec![event])]);
-    let Some(command) = threaded::eval_form(m, gc.by_ref(), &binding, (), bound_command)? else {
-        threaded::eval_form(m, gc.by_ref(), &call("setq", vec![sym("prefix-arg"), sym("nil")]), (), ignored)?;
-        return Ok(None);
+    let ran = threaded::call_frame(&mut m, gc, &frame, (), host_outcome);
+    m.leaf(frame, Vm::drop_frame);
+    ran
+}
+/// `romacs--host-command`'s (COMMAND . ERROR) as text: COMMAND nil for a
+/// key that ran no command, ERROR nil or (CONDITION . DATA).
+fn host_outcome(vm: &mut Vm, (): (), ran: Result<Value>) -> Result<(Option<String>, Option<SignalText>)> {
+    let (command, error) = vm.cons_pair(ran?)?;
+    let command = if command == Value::NIL { None } else { Some(vm.display(command)?) };
+    let signal = if error == Value::NIL { None } else {
+        let (condition, data) = vm.cons_pair(error)?;
+        Some((vm.display(condition)?, vm.display(data)?))
     };
-    // command_loop_1: the previous command's undo boundaries, then the
-    // point record_point compares against.
-    let boundary = call("if", vec![
-        call("fboundp", vec![quote(sym("undo-auto--add-boundary"))]),
-        call("undo-auto--add-boundary", vec![]),
-    ]);
-    threaded::eval_form(m, gc.by_ref(), &boundary, (), ignored)?;
-    m.leaf((), |vm, ()| vm.note_command_point())?;
-    let signal = threaded::eval_form(m, gc.by_ref(), &command_form(), (), command_signal)?;
-    let finished = call("setq", vec![
-        sym("last-command"), sym("this-command"),
-        sym("real-last-command"), sym("real-this-command"),
-    ]);
-    threaded::eval_form(m, gc.by_ref(), &finished, (), ignored)?;
-    Ok(Some((command, signal)))
-}
-fn ignored(_: &mut Vm, (): (), value: Result<Value>) -> Result<()> {
-    value.map(|_| ())
-}
-/// The key's binding, installed as the command to run and named; None when it
-/// runs no command, which GNU records as the pseudo-event (nil . nil).
-fn bound_command(vm: &mut Vm, (): (), binding: Result<Value>) -> Result<Option<String>> {
-    let binding = binding?;
-    if binding == Value::NIL || vm.resolve_keymap(binding).is_some() {
-        if binding == Value::NIL { vm.record_recent_key(RecentKey::Command("nil".into())); }
-        return Ok(None);
-    }
-    // GNU's Vthis_command is the binding itself: a symbol, or a closure such
-    // as a keymap's lambda (keyboard.c command_loop_1).  The variable roots it.
-    let symbol = binding.index(7).ok().and_then(|i| vm.symbol_names.get(i.saturating_sub(1)).cloned());
-    let this_command = vm.slot("this-command");
-    vm.assign_variable(this_command, binding)?;
-    let command = match &symbol {
-        Some(name) => name.clone(),
-        None => vm.display(binding)?,
-    };
-    if let Some(name) = symbol { vm.record_recent_key(RecentKey::Command(name)); }
-    Ok(Some(command))
-}
-/// The signal the command form's value reports, as text.
-fn command_signal(vm: &mut Vm, (): (), outcome: Result<Value>) -> Result<Option<SignalText>> {
-    let outcome = outcome?;
-    if outcome == Value::NIL { return Ok(None); }
-    let (condition, data) = vm.cons_pair(outcome)?;
-    Ok(Some((vm.display(condition)?, vm.display(data)?)))
-}
-/// Run `this-command' as GNU's command loop does: the value is nil, or the
-/// signal `condition-case' caught.
-fn command_form() -> Form {
-    let form = call(
-        "progn",
-        vec![
-            call("setq", vec![
-                sym("real-this-command"), sym("this-command"),
-                sym("current-prefix-arg"), sym("prefix-arg"),
-                sym("prefix-arg"), sym("nil"),
-            ]),
-            call(
-                "condition-case",
-                vec![
-                    sym("#:command-error"),
-                    call(
-                        "progn",
-                        vec![
-                            call(
-                                "unless",
-                                vec![
-                                    call(
-                                        "and",
-                                        vec![
-                                            call("fboundp", vec![quote(sym("romacs-delete-selection-before-command"))]),
-                                            call("romacs-delete-selection-before-command", vec![sym("this-command")]),
-                                        ],
-                                    ),
-                                    call("call-interactively", vec![sym("real-this-command")]),
-                                ],
-                            ),
-                            sym("nil"),
-                        ],
-                    ),
-                    Form::List(vec![
-                        Form::List(vec![sym("error"), sym("quit")]),
-                        call("setq", vec![sym("prefix-arg"), sym("nil")]),
-                        sym("#:command-error"),
-                    ]),
-                ],
-            ),
-        ],
-    );
-    call("let", vec![
-        Form::List(vec![
-            Form::List(vec![sym("#:command-buffer"), call("current-buffer", vec![])]),
-            Form::List(vec![sym("#:command-tick"), call("buffer-chars-modified-tick", vec![])]),
-        ]),
-        call("prog1", vec![form,
-            call("when", vec![
-                call("and", vec![
-                    call("eq", vec![sym("#:command-buffer"), call("current-buffer", vec![])]),
-                    call("/=", vec![sym("#:command-tick"), call("buffer-chars-modified-tick", vec![])]),
-                    call("fboundp", vec![quote(sym("deactivate-mark"))]),
-                ]),
-                call("deactivate-mark", vec![sym("t")]),
-            ]),
-        ]),
-    ])
+    Ok((command, signal))
 }
 enum CommandFault {
     Internal(String),
@@ -208,6 +164,7 @@ impl Vm {
             }
             _ => false,
         };
+        let params = args.list()?;
         // `defun' (byte-run.el:462-487) first takes its metadata forms in any
         // order, as `byte-run--parse-body' does (byte-run.el:324-356): the
         // first docstring (a string with more body, or `(:documentation
@@ -246,8 +203,8 @@ impl Vm {
         let mut doc_register = None;
         // `(:documentation FORM)': GNU evaluates FORM when the closure is
         // made (eval_sub, eval.c:594-600) and takes it out of the body. VM2
-        // retains the resulting object in CLOSURE_DOC_STRING. A
-        // string docstring stays in the body, where `lambda' handles it.
+        // retains the resulting object in CLOSURE_DOC_STRING, as it does a
+        // string docstring taken from the body below.
         let (owned, body): (Vec<Form>, &[Form]) = if head_is(body.first(), ":documentation") {
             let doc = match &body[0] {
                 // Fcar (XCDR (docstring)): a dotted tail after FORM is ignored.
@@ -273,12 +230,13 @@ impl Vm {
             builder.emit(Op::Const(register, doc));
             doc_register = Some(register);
         }
-        if body.is_empty() {
-            let result = self.lambda_with_metadata(builder, args.list()?, &[sym("nil")], exposed)?;
-            return Ok(if let Some(doc) = doc_register { self.closure_native_call(builder, Primitive::ClosureDocument, &[result, doc]) } else { result });
-        }
-        if !head_is(body.get(i), "interactive") {
-            let result = self.lambda_with_metadata(builder, args.list()?, body, exposed)?;
+        // The metadata is parsed once, here, as Ffunction parses it: what
+        // follows the docstring and the interactive form is the executable
+        // body, all that compiling, a lazy body and the closure's key see.
+        let interactive = head_is(body.get(i), "interactive");
+        let executable = executable_forms(&body[i + usize::from(interactive)..]);
+        if !interactive {
+            let result = self.lambda_with_metadata(builder, params, &executable, exposed)?;
             return Ok(if let Some(doc) = doc_register { self.closure_native_call(builder, Primitive::ClosureDocument, &[result, doc]) } else { result });
         }
         // make-interpreted-closure (eval.c:539-544): the spec is (car (cdr
@@ -298,19 +256,11 @@ impl Vm {
             }
             _ => unreachable!("head_is matched a list"),
         };
-        let mut lambda = vec![sym("lambda"), args.clone()];
-        lambda.extend_from_slice(&body[..i]);
-        lambda.extend_from_slice(&body[i + 1..]);
-        if i + 1 == body.len() {
-            // `if (NILP (cdr)) cdr = Fcons (Qnil, Qnil)': the body is never empty.
-            lambda.push(sym("nil"));
-        }
         let thunk = match &spec {
             form if self.form_is_string(form) => sym("nil"),
             Form::Sym(s) if s == "nil" => sym("nil"),
             form => call("function", vec![Form::List(vec![sym("lambda"), Form::List(vec![]), form.clone()])]),
         };
-        let executable = lambda[2..].to_vec();
         // One slot value, registered and in the closure's slot 5, as GNU's
         // closure holds it once. [SPEC MODES] is a fresh vector for each
         // closure, as make-interpreted-closure's Fvector makes it.
@@ -328,16 +278,16 @@ impl Vm {
             }
             None => spec_reg,
         };
-        let saved_captures = std::mem::replace(&mut self.keep_captures, exposed);
-        self.closure_key_extra = key_extra;
-        let parts = self.expr(builder, &call("function", vec![Form::List(lambda)]))
+        let saved_captures = std::mem::replace(&mut self.mutator.keep_captures, exposed);
+        self.mutator.closure_key_extra = key_extra;
+        let parts = self.lambda(builder, params, &executable)
             .and_then(|closure| Ok((closure, self.expr(builder, &thunk)?)));
-        self.closure_key_extra.clear();
-        self.keep_captures = saved_captures;
+        self.mutator.closure_key_extra.clear();
+        self.mutator.keep_captures = saved_captures;
         let (closure, thunk) = parts?;
         let register = crate::prim::subr_named("#:vm2-set-interactive-form").expect("registration subr");
         let result = Self::native_call(builder, register, &[closure, spec_reg, thunk]);
-        let result = if exposed { self.expose_closure(builder, args.list()?, &executable, result)? } else { result };
+        let result = if exposed { self.expose_closure(builder, params, &executable, result)? } else { result };
         let doc = match doc_register { Some(doc) => doc, None => { let doc = builder.reg(); builder.emit(Op::Const(doc, Value::NIL)); doc } };
         Ok(self.closure_native_call(builder, Primitive::ClosureDocument, &[result, doc, spec_reg]))
     }
@@ -375,59 +325,67 @@ impl Vm {
             let command = self.intern(name);
             self.keymap_store(global, event, command, false).unwrap();
         }
-        for name in [
-            "last-command-event",
-            "this-command",
-            "last-command",
-            "current-prefix-arg",
-            "prefix-arg",
-        ] {
-            if !self.names.contains_key(name) {
-                self.declare_special_raw(name, Value::NIL);
-            }
-        }
     }
-    /// Execute one complete, owned event. Recoverable Lisp signals are returned
-    /// structurally, not inferred from error text; every outcome requests redraw.
-    pub fn command_event(&mut self, event: CommandEvent) -> Result<CommandOutcome> {
-        self.ensure_keymaps();
-        let event_form = match event {
-            CommandEvent::Character(c) => {
-                if c < 0 {
-                    return Err("invalid event".into());
-                }
-                Value::integer(c)?;
-                Form::Int(c)
-            }
-            CommandEvent::Named(name) => {
-                if name.is_empty() {
-                    return Err("empty event symbol".into());
-                }
-                sym(&name)
-            }
-        };
-        let ran = threaded::toplevel(self, event_form, run_command_event)?;
-        let Some((command, signal)) = ran else {
-            return Ok(CommandOutcome {
-                command: None,
-                signal: None,
-                bell: true,
-                message: Some("Key is undefined".to_owned()),
-                redisplay: true,
-            });
-        };
+    /// One command whose keys the command loop reads
+    /// (`romacs--run-host-command`): from the unread queues, a keyboard
+    /// macro, then the host keyboard. What ran, and the signal it ended in,
+    /// reported by the loop's error report as any command's; every outcome
+    /// requests redraw. The host GUI calls it whenever input waits.
+    ///
+    /// # Errors
+    /// When the command loop cannot run, and when a signal leaves the loop's
+    /// own error report (a `command-error-function` that signals): the loop's
+    /// top reset is then skipped, as for the live GUI.
+    pub fn host_command(&mut self) -> Result<CommandOutcome> {
+        self.run_command("romacs--run-host-command")
+    }
+    fn run_command(&mut self, entry: &'static str) -> Result<CommandOutcome> {
+        let ran = threaded::toplevel(self, entry, run_host_command);
+        // An embedder's request ends as `eval_source`'s does: a pending escape
+        // retired, a collection due served, then what collections left.
+        // REENTRY(finish_request, collector): the outcome is owned text, no Value is held
+        self.finish_request(ran.as_ref().map(|_| Value::NIL).map_err(Clone::clone))?;
+        let (command, signal) = ran?;
         let signal = signal.map(|(condition, data)| CommandSignal { condition, data });
-        let message = signal
-            .as_ref()
-            .map(|s| format!("{}: {}", s.condition, s.data));
-
-        Ok(CommandOutcome {
-            command: Some(command),
-            bell: signal.is_some(),
-            signal,
-            message,
-            redisplay: true,
-        })
+        let message = signal.as_ref().map(|s| format!("{}: {}", s.condition, s.data));
+        Ok(CommandOutcome { command, bell: signal.is_some(), signal, message, redisplay: true })
+    }
+    /// One complete key sequence, EVENTS, run as a command for an embedder
+    /// with no host keyboard: queued as host keys, (t . EVENT), ahead of
+    /// `unread-command-events`, and read by the command loop
+    /// (`romacs--run-transport-command`). A read past them ends input at once
+    /// (`romacs--queue-transport`): a lone prefix ends so, as a batch read
+    /// with nothing left does, and so does a recursive edit a command enters.
+    ///
+    /// # Errors
+    /// For an event no key can be (a negative character, an empty name), and
+    /// as `host_command`.
+    pub fn command_keys(&mut self, events: &[CommandEvent]) -> Result<CommandOutcome> {
+        let unread = self.slot("unread-command-events");
+        let mut queue = self.variable_value(unread)?;
+        if queue == Value::UNBOUND { queue = Value::NIL; }
+        // Nothing is queued until the write below, so a bad event leaves no trace.
+        for event in events.iter().rev() {
+            let event = match event {
+                CommandEvent::Character(c) if *c < 0 => return Err("invalid event".into()),
+                CommandEvent::Character(c) => Value::integer(*c)?,
+                CommandEvent::Named(name) if name.is_empty() => return Err("empty event symbol".into()),
+                CommandEvent::Named(name) => self.intern(name),
+                CommandEvent::Pointer(_) => return Err("a pointer event needs a host keyboard".into()),
+            };
+            let key = self.alloc_cons(Value::TRUE, event);
+            queue = self.alloc_cons(key, queue);
+        }
+        // A native write, telling no watcher, as GNU's C stores unread events.
+        self.assign_variable(unread, queue)?;
+        self.run_command("romacs--run-transport-command")
+    }
+    /// EVENT as one complete key sequence (`command_keys`).
+    ///
+    /// # Errors
+    /// As `command_keys`.
+    pub fn command_event(&mut self, event: CommandEvent) -> Result<CommandOutcome> {
+        self.command_keys(std::slice::from_ref(&event))
     }
     pub(super) fn command_primitive(
         &mut self,
@@ -452,7 +410,7 @@ impl Vm {
             CommandFault::Internal(s) => {
                 if s == "buffer mutation refused: read-only" {
                     let condition = self.intern("buffer-read-only");
-                    let data = self.list_value(&[self.slots[self.buffer_slot].value]);
+                    let data = self.list_value(&[self.buffer_cell()]);
                     *signal = Some((condition, data));
                 }
                 s
@@ -483,12 +441,12 @@ impl Vm {
             return Err(CommandFault::Internal("wrong primitive arity".into()));
         }
         let count = if n == 0
-            || (self.stack[start] == Value::NIL
+            || (self.mutator.stack[start] == Value::NIL
                 && matches!(p, ForwardChar | BackwardChar | BeginningOfLine | EndOfLine))
         {
             1
         } else {
-            self.stack[start].as_integer()?
+            self.mutator.stack[start].as_integer()?
         };
         if matches!(p, BeginningOfLine | EndOfLine) {
             // cmds.c: point to the field-respecting line boundary.
@@ -538,13 +496,6 @@ impl Vm {
 }
 
 impl Vm {
-    /// record_char for a host that reads a key sequence's prefix keys itself.
-    pub fn record_recent_event(&mut self, event: &CommandEvent) {
-        self.record_recent_key(match event {
-            CommandEvent::Character(c) => RecentKey::Char(*c),
-            CommandEvent::Named(name) => RecentKey::Event(name.clone()),
-        });
-    }
     /// record_char for an event, or with COMMAND the command loop's
     /// (nil . COMMAND), as the Lisp half reads them. Only the shapes
     /// `RecentKey' holds are recorded: characters, symbol events and symbol

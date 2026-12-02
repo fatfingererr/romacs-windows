@@ -44,6 +44,7 @@ use std::ffi::OsString;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
+/// The format written to the manifest.
 pub const FORMAT: &str = "romacs-world 3";
 /// Set in a builder: the store it publishes to.
 const BUILD_ENV: &str = "ROMACS_WORLD_BUILD";
@@ -139,6 +140,8 @@ fn file_digest(store: &Path, file: &std::fs::File, remember: bool) -> std::io::R
     }
     let digest = content_digest(file, meta.len())?;
     if remember {
+        crate::host::assert_off_mutator();
+        // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
         let _ = store_subdir(&store.join("ids")).and_then(|()| host::write_store_file(&cached, hex(&digest)));
     }
     Ok(digest)
@@ -231,6 +234,8 @@ pub fn pinned_dirs(base: &Path) -> std::io::Result<PathBuf> {
 /// first, as two processes starting builders in one fresh store may both
 /// try. A file or a symlink there is refused.
 fn subdir(dir: &Path, mode: u32) -> std::io::Result<()> {
+    crate::host::assert_off_mutator();
+    // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
     match host::create_dir(dir, mode) {
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             if host::symlink_metadata(dir).is_ok_and(|meta| meta.file_type().is_dir()) { Ok(()) } else { Err(e) }
@@ -279,10 +284,27 @@ fn library_content(library: &arena::Library) -> Result<(String, String), String>
 }
 
 /// The digest of the libraries this process loaded before its first
+/// allocation (`libraries_digest_of`), made once per process: those
+/// libraries stay mapped as they were, so a second hash of them, as each
+/// compile identity asks twice (`World::new`, then `libraries_identity`),
+/// could only repeat the first. A process forked after it is made inherits
+/// it, mapped as its parent's.
+fn libraries_digest() -> Result<[u8; 32], String> {
+    static DIGEST: std::sync::OnceLock<Result<[u8; 32], String>> = std::sync::OnceLock::new();
+    DIGEST.get_or_init(libraries_digest_of).clone()
+}
+
+/// How many times this process made `libraries_digest_of`.
+#[cfg(test)]
+static LIBRARIES_DIGESTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The digest of the libraries this process loaded before its first
 /// allocation, each by its name and `library_content`, in no order, since
 /// where each loaded is random. An error when one cannot be identified, or
 /// more were loaded than the inventory holds.
-fn libraries_digest() -> Result<[u8; 32], String> {
+fn libraries_digest_of() -> Result<[u8; 32], String> {
+    #[cfg(test)]
+    LIBRARIES_DIGESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let libraries = arena::libraries().ok_or("more libraries are loaded than the inventory holds")?;
     let mut entries = libraries.iter()
         .map(|l| library_content(l).map(|(id, hash)| format!("{} {id} {hash}", String::from_utf8_lossy(l.name))))
@@ -333,22 +355,28 @@ const MARKER_TEXT: &str = "romacs-world-store 1\n";
 /// (`marker_error`). It must be owned by this user, private to them (§9.2),
 /// and no symlink (`owned_store`); $HOME or `/` is used with a warning.
 fn private_store(store: &Path) -> std::io::Result<()> {
+    crate::host::assert_off_mutator();
     let home = host::getenv("HOME").map(PathBuf::from);
     // Made, with whatever is missing on the way, relative to directories
     // checked on the way down.
+    // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
     let dir = host::open_store_dir(store, true)?;
     owned_store(&dir, store, home.as_deref())?;
     // Marked and read under a lock on the directory itself, released as it
     // closes: processes that start at once on a new store all find it
     // empty, and one must make and write the marker before any other reads
     // it, or the others' exclusive creation of it fails (EEXIST).
+    // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
     host::lock(&dir, host::Flock::Exclusive)?;
     // Read through the directory opened again under the lock: btrfs lists
     // to a directory's reader only the entries it had when the reader
     // opened it, so a marker made since would not be seen through DIR.
+    // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
     let now = host::open_store_dir(store, false)?;
     let identity = |fd: &std::os::fd::OwnedFd| -> std::io::Result<(u64, u64)> {
         use std::os::unix::fs::MetadataExt;
+        // HOST(acquisition): duplicates a store descriptor for its stat, closed at once
+        // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
         host::file_metadata(&std::fs::File::from(fd.try_clone()?)).map(|m| (m.dev(), m.ino()))
     };
     if identity(&now)? != identity(&dir)? {
@@ -384,6 +412,9 @@ fn store_path(store: &Path) -> std::io::Result<PathBuf> {
 /// never through a symlink.
 fn write_marker(dir: &std::os::fd::OwnedFd) -> std::io::Result<()> {
     use std::io::Write;
+    crate::host::assert_off_mutator();
+    // HOST(escape): the marker's bytes; the new file is open_store_file_at's acquisition
+    // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
     host::open_store_file_at(dir.as_fd(), MARKER, host::StoreOpen::New)?.write_all(MARKER_TEXT.as_bytes())
 }
 
@@ -393,6 +424,8 @@ fn write_marker(dir: &std::os::fd::OwnedFd) -> std::io::Result<()> {
 fn marker_error(dir: &std::os::fd::OwnedFd) -> Option<String> {
     use std::io::Read;
     use std::os::unix::fs::MetadataExt;
+    crate::host::assert_off_mutator();
+    // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
     let mut file = match host::open_store_file_at(dir.as_fd(), MARKER, host::StoreOpen::Read) {
         Ok(file) => file,
         Err(e) => return Some(format!("its {MARKER} cannot be opened as a file of its own: {e}")),
@@ -412,7 +445,10 @@ fn marker_error(dir: &std::os::fd::OwnedFd) -> Option<String> {
 /// else may enter, and it is neither HOME nor `/`.
 fn owned_store(dir: &std::os::fd::OwnedFd, store: &Path, home: Option<&Path>) -> std::io::Result<()> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    crate::host::assert_off_mutator();
     let fail = |why: &str| Err(std::io::Error::other(format!("world store {}: {why}", store.display())));
+    // HOST(acquisition): duplicates a store descriptor for its stat, closed at once
+    // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
     let meta = host::file_metadata(&std::fs::File::from(dir.try_clone()?))?;
     if !meta.file_type().is_dir() {
         return fail("not a directory");
@@ -427,11 +463,13 @@ fn owned_store(dir: &std::os::fd::OwnedFd, store: &Path, home: Option<&Path>) ->
     let same = |other: &Path| host::metadata(other).is_ok_and(|m| (m.dev(), m.ino()) == (meta.dev(), meta.ino()));
     let home_or_root = same(Path::new("/")) || home.is_some_and(same);
     if home_or_root {
+        // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
         host::event_line("romacs-world", &json!({"warning": "the world store is the home or root directory", "store": store.display().to_string()}));
     }
     // The user's own store, open to others: made private again, as a world
     // maps its images and its directory holds no one else's.
     if !home_or_root && meta.permissions().mode() & 0o777 != 0o700
+        // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
         && host::make_store_private(dir).is_err() {
         return fail("open to others, and not made private (0700)");
     }
@@ -442,6 +480,8 @@ fn owned_store(dir: &std::os::fd::OwnedFd, store: &Path, home: Option<&Path>) ->
 /// `host::open_store_dir` without making anything, owned, private, not
 /// HOME or `/` (`owned_store`), and marked as a store.
 fn checked_store(store: &Path, home: Option<&Path>) -> std::io::Result<()> {
+    crate::host::assert_off_mutator();
+    // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
     let dir = host::open_store_dir(store, false)?;
     owned_store(&dir, store, home)?;
     match marker_error(&dir) {
@@ -473,10 +513,12 @@ fn identity_entry(name: &str) -> bool {
 /// The key of this executable, the libraries it loaded and RECIPE, the
 /// executable's digest through STORE's cache (REMEMBER as `file_digest`).
 fn world_key(store: &Path, recipe: &[String], remember: bool) -> std::io::Result<[u8; 32]> {
+    crate::host::assert_off_mutator();
+    // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
     let executable = file_digest(store, &host::open_world_file("/proc/self/exe")?, remember)?;
     let libraries = libraries_digest()
         .map_err(|e| std::io::Error::other(format!("the libraries this process loaded cannot all be identified: {e}")))?;
-    let mut text = format!("{FORMAT}\nexecutable {}\nlibraries {}\n", hex(&executable), hex(&libraries));
+    let mut text = format!("executable {}\nlibraries {}\n", hex(&executable), hex(&libraries));
     for line in recipe {
         text.push_str(line);
         text.push('\n');
@@ -613,7 +655,9 @@ impl World {
             }
             let now = match environment {
                 Some(environment) if record["kind"] == "env" => Some(Self::env_record(&expected, environment)),
-                _ => host::replay(record),
+                // A fact asked again validates the store, derived: `cache` (`KEPT`).
+                // TODO(#436): a fact asked again, which can block (a FIFO, a slow NSS), inside kept(Cache), unpaired
+                _ => host::kept(host::Class::Cache, || host::replay(record)),
             };
             match now {
                 Some(now) if host::same_fact(&expected, &now) => {}
@@ -666,6 +710,7 @@ impl World {
             .is_some_and(|cached| cached == sha) {
             return true;
         }
+        // TODO(#436): a fact file read by path, unpaired, until the shared-read slice
         let Ok(mut input) = host::open_input(path, 0) else { return false };
         let (Ok(before), Ok(bytes)) = (input.stat(), input.read_range(0, u64::MAX)) else { return false };
         if hex(&sha256(&bytes)) != sha {
@@ -674,7 +719,8 @@ impl World {
         let stable = input.stat().is_ok_and(|after| identity_name(&after) == identity_name(&before));
         let settled = (before.mtime().max(before.ctime()).max(0) as u64).saturating_add(RACY_SECONDS) < now_seconds();
         if remember && stable && settled {
-            let _ = store_subdir(&self.store.join("ids")).and_then(|()| host::write_store_file(self.read_entry(&before), sha));
+            // The digest cache is derived: `cache` (`KEPT`).
+            let _ = host::kept(host::Class::Cache, || store_subdir(&self.store.join("ids")).and_then(|()| host::write_store_file(self.read_entry(&before), sha)));
         }
         true
     }
@@ -692,6 +738,8 @@ impl World {
     /// The image MANIFEST names, opened, when its content is the one it
     /// binds; REMEMBER as `file_digest` takes it.
     fn checked_image(&self, manifest: &Json, remember: bool) -> Result<std::fs::File, Json> {
+        crate::host::assert_off_mutator();
+        // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
         let image = host::open_store_file(self.file(".rwi"), host::StoreOpen::Read).map_err(|e| json!({"missing": e.to_string()}))?;
         let digest = file_digest(&self.store, &image, remember).map_err(|e| json!({"image": e.to_string()}))?;
         match manifest["image"].as_str() {
@@ -778,6 +826,7 @@ impl World {
     #[must_use]
     pub fn for_test<T: super::safe::SnapshotSafe + super::safe::Schema + 'static>(store: PathBuf, recipe: &[String],
                                                             build: impl FnOnce() -> Result<(Vm, T), String>) -> Option<(Vm, T)> {
+        crate::host::assert_off_mutator();
         // Before the key, which reads this executable.
         if !host::one_test_process() || !arena::serves_heap() || arena::mapped_image().is_some() {
             return None;
@@ -799,17 +848,24 @@ impl World {
                 // The family's other worlds are of this executable before it
                 // was rebuilt, which nothing restores: gone before the build.
                 if let Err(error) = world.prune_family_to_current() {
+                    // HOST(escape): stdout and stderr are sends another process reads
+                    // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
                     eprintln!("test world: prune failed: {error}");
                 }
                 let outcome = world.begin_build().map_err(|e| e.to_string())
                     .and_then(|()| world.build(|| build().map(|(vm, carry)| (vm, carry, Json::Null))));
                 if let Err(error) = &outcome {
+                    // HOST(escape): stdout and stderr are sends another process reads
+                    // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
                     eprintln!("test world: {error}");
                 }
+                // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
                 host::exit_at_once(i32::from(outcome.is_err()))
             }
             Launch::Chain { reason } => {
                 // Said, so a test that needs its world can tell why it has none.
+                // HOST(escape): stdout and stderr are sends another process reads
+                // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
                 eprintln!("test world: booting from source: {reason}");
                 None
             }
@@ -854,14 +910,13 @@ impl World {
     /// build.
     fn build_for(&self, reason: Json, builder_args: impl FnOnce() -> Vec<OsString>, wait: bool,
                  on_wait: impl FnOnce(&Json)) -> Result<(std::fs::File, Json), Json> {
+        crate::host::assert_off_mutator();
         let mut reason = self.explained(reason);
         let first = reason.clone();
         let mut on_wait = Some(on_wait);
         let mut announce = || if let Some(f) = on_wait.take() { f(&first) };
         let lock = loop {
-            if reason.get("uncaptured").is_some() {
-                return Err(json!({"world": reason}));
-            }
+            if reason.get("uncaptured").is_some() { return Err(json!({"world": reason})) }
             if let Some(seconds) = self.retry_in() {
                 return Err(json!({"world": reason, "retry_in": seconds}));
             }
@@ -903,6 +958,8 @@ impl World {
             // not record itself.
             std::thread::spawn(move || {
                 let mut child = child;
+                // HOST(block): waits for the child to end
+                // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
                 let status = child.wait();
                 world.note_builder_end(status.map(|s| s.to_string()).map_err(|e| e.to_string()), attempts, published);
             });
@@ -930,9 +987,12 @@ impl World {
 
     /// The world's lock, if no builder holds it.
     fn try_lock(&self) -> std::io::Result<Option<std::fs::File>> {
+        crate::host::assert_off_mutator();
         let _store = self.store_lock(host::Flock::Shared)?;
+        // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
         let file = host::open_store_file(self.file(".lock"), host::StoreOpen::Write { create: true, truncate: false })?;
         pause_for_test();
+        // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
         Ok(host::lock(&file, host::Flock::TryExclusive)?.then_some(file))
     }
 
@@ -970,16 +1030,23 @@ impl World {
     /// no handlers (`host::spawn_isolate` does the same).
     fn start_builder(&self, args: Vec<OsString>, lock: std::fs::File) -> std::io::Result<std::process::Child> {
         use std::os::unix::process::CommandExt;
+        crate::host::assert_off_mutator();
         let pinned = self.pinned_dir()?;
+        // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
         let log = host::open_store_file(self.file(".log"), host::StoreOpen::Write { create: true, truncate: true })?;
         let mut env = pinned_env(&host::env_snapshot(), &pinned);
         env.push((BUILD_ENV.into(), self.store.clone().into_os_string()));
         env.push((LOCK_ENV.into(), "0".into()));
+        // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
         let mut command = host::command(host::current_exe()?)?;
         // The builder holds the lock this process took, on its descriptor 0;
         // this one's copy closes once the builder runs.
         command.args(args).env_clear().envs(env).current_dir(pinned.join("cwd"))
+            // HOST(acquisition): duplicates the log descriptor for the child's output
+            // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
             .stdin(lock).stdout(log.try_clone()?).stderr(log).process_group(0);
+        // HOST(acquisition): starts the world builder's child
+        // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
         command.spawn()
     }
 
@@ -1017,9 +1084,14 @@ impl World {
     /// Hold `KEY.use` shared for this process's life, stamped with the time:
     /// the world is in use, and was just now (`prune`).
     fn mark_use(&self) {
+        crate::host::assert_off_mutator();
         let Ok(_store) = self.store_lock(host::Flock::Shared) else { return };
+        // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
         if let Ok(file) = host::open_store_file(self.file(".use"), host::StoreOpen::Write { create: true, truncate: false }) {
+            // HOST(escape): the usage marker's time, which pruning reads: metadata others see
+            // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
             let _ = file.set_modified(host::clock());
+            // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
             if host::lock(&file, host::Flock::TryShared).unwrap_or(false) {
                 std::mem::forget(file);
             }
@@ -1037,9 +1109,10 @@ impl World {
     /// nothing it cannot capture reaches the image. The lock is held until
     /// the process exits.
     pub fn begin_build(&self) -> std::io::Result<()> {
+        use std::os::fd::FromRawFd;
+        crate::host::assert_off_mutator();
         // The launcher's lock, handed on; taking it again on the same open
         // file only confirms it.
-        use std::os::fd::FromRawFd;
         let handed = host::take_marker(LOCK_ENV).and_then(|fd| fd.to_str()?.parse::<i32>().ok());
         // Without one, the world's lock is opened and locked under the
         // store's, held until the flock is: `prune` cannot unlink it between.
@@ -1052,15 +1125,18 @@ impl World {
             Some(fd) => unsafe { std::fs::File::from_raw_fd(fd) },
             None => {
                 store = Some(self.store_lock(host::Flock::Shared)?);
+                // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
                 let lock = host::open_store_file(self.file(".lock"), host::StoreOpen::Write { create: true, truncate: false })?;
                 pause_for_test();
                 lock
             }
         };
+        // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
         if !host::lock(&lock, host::Flock::TryExclusive)? {
             return Err(std::io::Error::other("another builder holds the lock"));
         }
         drop(store);
+        // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
         host::close_on_exec(&lock)?;
         std::mem::forget(lock);
         self.remove_abandoned()?;
@@ -1080,9 +1156,13 @@ impl World {
     /// Publish BYTES as this world's SUFFIX file, read-only.
     fn publish(&self, suffix: &str, bytes: &[u8]) -> std::io::Result<()> {
         use std::io::Write;
+        crate::host::assert_off_mutator();
         let (temporary, mut file) = self.temporary(suffix)?;
+        // HOST(escape): writes a world store file
+        // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
         file.write_all(bytes)?;
         read_only(&temporary)?;
+        // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
         host::rename(&temporary, self.file(suffix))
     }
 
@@ -1114,6 +1194,8 @@ impl World {
     /// A new file for what will be published as SUFFIX: a unique name, so
     /// no file a builder left behind stands in its way.
     fn temporary(&self, suffix: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
+        crate::host::assert_off_mutator();
+        // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
         host::temp_file(&self.file(&format!("{suffix}.XXXXXX")))
     }
 
@@ -1121,6 +1203,7 @@ impl World {
     /// temporaries, read-only once they were written. Only the holder of
     /// the lock runs this, so no builder is still writing one.
     fn remove_abandoned(&self) -> std::io::Result<()> {
+        crate::host::assert_off_mutator();
         let prefix = format!("{}.", hex(&self.key));
         for entry in host::read_dir(&self.store)? {
             let name = entry?.file_name();
@@ -1130,6 +1213,7 @@ impl World {
                 _ => false,
             };
             if temporary {
+                // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
                 host::remove_file(self.store.join(&name))?;
             }
         }
@@ -1142,6 +1226,7 @@ impl World {
     /// manifest only, so launches boot from source until its records
     /// change. The image's length.
     fn finish_build<T: super::safe::SnapshotSafe + super::safe::Schema>(&self, mut vm: Vm, carry: T, events: Json) -> Result<usize, String> {
+        crate::host::assert_off_mutator();
         vm.world_check_inputs();
         // Kept to the end: whatever fails from here on is recorded with it.
         let trace = host::leave_build().ok_or("no world build was recording")?;
@@ -1151,6 +1236,7 @@ impl World {
         }
         match self.publish_world(vm, carry, &trace, events) {
             Ok(len) => {
+                // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
                 let _ = host::remove_file(self.file(".failed"));
                 Ok(len)
             }
@@ -1170,21 +1256,30 @@ impl World {
     /// Capture VM and CARRY as this world's image and publish it with the
     /// manifest of TRACE and EVENTS: the image's length.
     fn publish_world<T: super::safe::SnapshotSafe + super::safe::Schema>(&self, mut vm: Vm, carry: T, trace: &Json, events: Json) -> Result<usize, String> {
+        crate::host::assert_off_mutator();
         let mut manifest = self.manifest(trace, trace["uncaptured"].clone(), events);
         vm.world_lift();
         vm.world_normalize();
+        // No L1 image reaches the world (`image::capture` refuses one).
+        vm.settle_l1_for_export()?;
         // Dense, as `image::capture` requires.
+        // REENTRY(collect_compacting, collector): a build's end: no engine runs, and the VM is all the image holds
         vm.collect_compacting();
         let (temporary, file) = self.temporary(".rwi").map_err(|e| e.to_string())?;
         let placed = image::capture(vm, carry, &file, self.key).and_then(|len| {
+            // HOST(escape): forces a world store file's writes to disk: no inverse
+            // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
             file.sync_all().map_err(|e| e.to_string())?;
             read_only(&temporary).map_err(|e| e.to_string())?;
+            // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
             host::rename(&temporary, self.file(".rwi")).map_err(|e| e.to_string()).map(|()| len)
         });
         // An image not placed goes now: what it holds of a full store (in
         // memory, a tmpfs) is not to wait for the next build's sweep.
+        // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
         let len = placed.inspect_err(|_| { let _ = host::remove_file(&temporary); })?;
         // Hashed from the file as published, which also caches it.
+        // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
         let image = host::open_store_file(self.file(".rwi"), host::StoreOpen::Read).map_err(|e| e.to_string())?;
         let digest = file_digest(&self.store, &image, true).map_err(|e| e.to_string())?;
         manifest["image"] = json!(hex(&digest));
@@ -1269,10 +1364,9 @@ pub fn reset(store: &Path, everything: bool) -> std::io::Result<usize> {
 }
 
 fn reset_in(store: &Path, everything: bool, home: Option<&Path>) -> std::io::Result<usize> {
+    crate::host::assert_off_mutator();
     let store = &store_path(store)?;
-    if host::symlink_metadata(store).is_err() {
-        return Ok(0);
-    }
+    if host::symlink_metadata(store).is_err() { return Ok(0) }
     checked_store(store, home)?;
     let _store = lock_store(store, host::Flock::Exclusive)?;
     let mut removed = 0;
@@ -1284,10 +1378,13 @@ fn reset_in(store: &Path, everything: bool, home: Option<&Path>) -> std::io::Res
             .and_then(|text| serde_json::from_str::<Json>(&text).ok())
             .is_some_and(|m| m["uncaptured"].as_array().is_some_and(|r| !r.is_empty()));
         // A world's lock or use file goes only when no process holds it.
+        // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
         let held = |suffix: &str| ["lock", "use"].contains(&suffix) && host::open_store_file(&path, host::StoreOpen::Write { create: false, truncate: false })
+            // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
             .is_ok_and(|file| !host::lock(&file, host::Flock::TryExclusive).unwrap_or(false));
         match world_file(name) {
             Some((_, suffix)) if regular(&path) && !held(suffix) && (everything || suffix == "failed" || (suffix == "json" && uncaptured())) => {
+                // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
                 host::remove_file(&path)?;
                 removed += 1;
             }
@@ -1300,6 +1397,7 @@ fn reset_in(store: &Path, everything: bool, home: Option<&Path>) -> std::io::Res
             for entry in host::read_dir(&ids)? {
                 let name = entry?.file_name().to_string_lossy().into_owned();
                 if identity_entry(&name) && regular(&ids.join(&name)) {
+                    // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
                     host::remove_file(ids.join(&name))?;
                     removed += 1;
                 }
@@ -1308,6 +1406,7 @@ fn reset_in(store: &Path, everything: bool, home: Option<&Path>) -> std::io::Res
         let p = store.join("p");
         if real_dir(&p) {
             for name in ["cwd", "tmp", "bin"] {
+                // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
                 if real_dir(&p.join(name)) && host::remove_dir(p.join(name)).is_ok() {
                     removed += 1;
                 }
@@ -1322,6 +1421,7 @@ fn reset_in(store: &Path, everything: bool, home: Option<&Path>) -> std::io::Res
                 let key = name.strip_suffix(".last.json").or_else(|| name.strip_suffix(".json"));
                 let plan = key.is_some_and(|key| key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()));
                 if plan && regular(&plans.join(&name)) {
+                    // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
                     host::remove_file(plans.join(&name))?;
                     removed += 1;
                 }
@@ -1359,6 +1459,7 @@ impl World {
 
     fn prune_in(&self, home: Option<&Path>, own_family: bool, most: usize) -> std::io::Result<Vec<String>> {
         use std::os::unix::fs::MetadataExt;
+        crate::host::assert_off_mutator();
         checked_store(&self.store, home)?;
         // No process is between opening a world's lock or use file and
         // locking it while this is held: each lock below is as it is.
@@ -1374,7 +1475,9 @@ impl World {
             }
         }
         let held = |path: PathBuf| -> bool {
+            // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
             host::open_store_file(&path, host::StoreOpen::Write { create: false, truncate: false })
+                // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
                 .is_ok_and(|file| !host::lock(&file, host::Flock::TryExclusive).unwrap_or(false))
         };
         let worlds: Vec<Stored> = files.iter().map(|(key, files)| Stored {
@@ -1392,12 +1495,13 @@ impl World {
         for key in prune_plan(&worlds, &current, now_seconds(), most) {
             // Taken now, these say no builder or restored process came since.
             let locks: Vec<std::fs::File> = ["lock", "use"].iter()
+                // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
                 .filter_map(|s| host::open_store_file(self.store.join(format!("{key}.{s}")), host::StoreOpen::Write { create: false, truncate: false }).ok())
                 .collect();
-            if locks.iter().any(|f| !host::lock(f, host::Flock::TryExclusive).unwrap_or(false)) {
-                continue;
-            }
+            // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
+            if locks.iter().any(|f| !host::lock(f, host::Flock::TryExclusive).unwrap_or(false)) { continue }
             for (name, _) in &files[&key] {
+                // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
                 host::remove_file(self.store.join(name))?;
             }
             deleted.push(key);
@@ -1414,6 +1518,7 @@ impl World {
                 let old = host::symlink_metadata(entry.path())
                     .is_ok_and(|m| m.file_type().is_file() && now_seconds().saturating_sub(m.mtime().max(0) as u64) > UNUSED);
                 if old && identity_entry(&name) && !referenced.contains(&name) {
+                    // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
                     host::remove_file(entry.path())?;
                 }
             }
@@ -1498,7 +1603,10 @@ fn family<'a>(recipe: impl Iterator<Item = &'a str>) -> String {
 
 /// STORE's store-wide lock (`World::store_lock`), taken as KIND.
 fn lock_store(store: &Path, how: host::Flock) -> std::io::Result<std::fs::File> {
+    crate::host::assert_off_mutator();
+    // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
     let file = host::open_store_file(store.join(STORE_LOCK), host::StoreOpen::Write { create: true, truncate: false })?;
+    // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
     if !host::lock(&file, how)? {
         return Err(std::io::ErrorKind::WouldBlock.into());
     }
@@ -1514,7 +1622,9 @@ fn pause_for_test() {}
 
 #[cfg(feature = "test-hooks")]
 fn pause_for_test() {
+    crate::host::assert_off_mutator();
     let Some(dir) = host::getenv("ROMACS_WORLD_TEST_PAUSE_LOCK").map(PathBuf::from) else { return };
+    // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
     let _ = host::write_store_file(dir.join("paused"), b"");
     let deadline = host::monotonic() + std::time::Duration::from_secs(60);
     while !host::probe(host::Probe::Exists, dir.join("resume")) && host::monotonic() < deadline {
@@ -1530,14 +1640,20 @@ fn now_seconds() -> u64 {
 /// Wait for CHILD for up to TIMEOUT: its status, or why there is none, after
 /// killing it at the deadline.
 fn wait_bounded(mut child: std::process::Child, timeout: std::time::Duration) -> Result<String, String> {
+    crate::host::assert_off_mutator();
     let deadline = host::monotonic() + timeout;
     loop {
+        // HOST(take): reaps a finished child without blocking: its exit is consumed
         match child.try_wait() {
             Ok(Some(status)) if status.success() => return Ok(status.to_string()),
             Ok(Some(status)) => return Err(format!("the builder ended: {status}")),
             Ok(None) if host::monotonic() < deadline => std::thread::sleep(std::time::Duration::from_millis(50)),
             Ok(None) => {
+                // HOST(escape): kills the child: a signal another process receives
+                // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
                 let _ = child.kill();
+                // HOST(block): waits for the child to end
+                // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
                 let _ = child.wait();
                 return Err(format!("the builder ran past {} s and was killed", timeout.as_secs()));
             }
@@ -1549,7 +1665,9 @@ fn wait_bounded(mut child: std::process::Child, timeout: std::time::Duration) ->
 /// Make the file at PATH readable by its owner only, as a published world's
 /// files are (§9.2).
 fn read_only(path: &Path) -> std::io::Result<()> {
+    crate::host::assert_off_mutator();
     let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).map_err(std::io::Error::other)?;
+    // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
     host::chmod(&path, 0o400, false)
 }
 
@@ -2318,6 +2436,18 @@ mod tests {
         // The same file, loaded at two addresses, hashes differently: a
         // world keyed on it is not found again, and launches boot from source.
         assert_ne!(library_content(&a).unwrap(), library_content(&b).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_libraries_are_hashed_once_per_process() {
+        // A compile identity asks the digest twice (`World::new`, then
+        // `libraries_identity`): the second is the first's, not a rehash.
+        let dir = std::env::temp_dir().join(format!("romacs-libraries-once-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        World::new(dir.join("worlds"), vec!["consumer test".to_owned()]).unwrap();
+        libraries_identity().unwrap();
+        assert_eq!(LIBRARIES_DIGESTS.load(std::sync::atomic::Ordering::Relaxed), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -3,8 +3,8 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; A session's thread goes on under another instance (Claude Code to Codex,
-;; or another account) as a new session started on a brief: the thread's
+;; A brief of a session's thread, for the new conversation a renewal or a
+;; switch to another harness goes on in (romacs-agent-renew): the thread's
 ;; history as context, chosen to a budget, then what to do next.  As T3
 ;; Code's context handoff does, the first request, the last request and the
 ;; last reply are always kept, the rest newest first while the budget
@@ -101,6 +101,25 @@ format of FROM (default a handoff's)."
   "Whether TEXT is the wake of a delegated task: context, not a request."
   (and (fboundp 'romacs-agent-tools--wakes-parse) (romacs-agent-tools--wakes-parse text)))
 
+(defun romacs-agent-handoff--sender (message)
+  "Who sent MESSAGE, another session's, as a brief names it."
+  (format "%s (%s)" (plist-get (plist-get message :from) :name) (plist-get message :kind)))
+
+(defun romacs-agent-handoff--message-items (messages text)
+  "A brief's items for an input of TEXT, MESSAGES' (other sessions', not
+the user's request).  One turn may take several (romacs#405): each with
+its sender and its own text when their texts make up TEXT; else (their
+texts kept bounded, or one delivery's results) one item of TEXT naming
+every sender."
+  (if (and (cdr messages)
+           (equal (mapconcat (lambda (m) (or (plist-get m :text) "")) messages "\n\n") text))
+      (mapcar (lambda (m) (list :role 'tool :text (format "Message from %s: %s" (romacs-agent-handoff--sender m)
+                                                          (plist-get m :text))))
+              messages)
+    (list (list :role 'tool :text (format "Message from %s: %s"
+                                          (string-join (delete-dups (mapcar #'romacs-agent-handoff--sender messages)) ", ")
+                                          text)))))
+
 (defun romacs-agent-handoff-items (events)
   "A thread's EVENTS (`romacs-agent-events') as a brief's items: each
 request (a delegated task's wake as context), each tool call started at
@@ -116,13 +135,10 @@ streamed (an imported transcript has no turn ends, only messages)."
           ('gap (close-turn) (push (list :role 'note :text (plist-get event :text)) items))
           ('input (close-turn)
                   (when-let* ((text (plist-get event :text)))
-                    (push (if-let* ((message (car (plist-get event :messages))))
-                              ;; Another session's, not the user's request.
-                              (list :role 'tool :text (format "Message from %s (%s): %s"
-                                                              (plist-get (plist-get message :from) :name)
-                                                              (plist-get message :kind) text))
-                            (list :role (if (romacs-agent-handoff--wake-p text) 'tool 'user) :text text))
-                          items)))
+                    (if-let* ((messages (plist-get event :messages)))
+                        (dolist (item (romacs-agent-handoff--message-items messages text))
+                          (push item items))
+                      (push (list :role (if (romacs-agent-handoff--wake-p text) 'tool 'user) :text text) items))))
           ('delta (unless (plist-get event :parent) (push (plist-get event :text) streamed)))
           ('message-end (unless (plist-get event :parent)
                           (when streamed (setq reply (apply #'concat (reverse streamed)) streamed nil))))
@@ -135,7 +151,6 @@ streamed (an imported transcript has no turn ends, only messages)."
       (close-turn))
     (nreverse items)))
 
-(declare-function romacs-agent-start "romacs-agent")
 (declare-function romacs-agent-history-events "romacs-agent-history")
 
 (defun romacs-agent-handoff-thread (session journal-events)
@@ -150,25 +165,6 @@ JOURNAL-EVENTS, what its journal holds (`romacs-agent-events')."
                              (list first (list :type 'gap :text "earlier turns of this thread left out"))))
                       (car read))))
           journal-events))
-
-(defun romacs-agent-handoff (session events provider model next &optional options)
-  "Go on with SESSION's thread, EVENTS (`romacs-agent-handoff-thread'),
-under instance PROVIDER on MODEL (nil for its own), in a new session on
-SESSION's project, to do NEXT: started on a brief of the thread
-\(`romacs-agent-handoff-brief'), with start OPTIONS besides; a task's
-parent, wake rule, role and worktree carry over.  Return the new session."
-  (let ((from (mapconcat #'identity (delq nil (list (romacs-agent-provider session)
-                                                    (or (romacs-agent-model session)
-                                                        (plist-get (romacs-agent-options session) :model))))
-                         " · ")))
-    (romacs-agent-start (romacs-agent-cwd session)
-                        (romacs-agent-handoff-brief (romacs-agent-handoff-items events) from next)
-                        (format "%s (→ %s)" (romacs-agent-title session) provider)
-                        provider (append (and model (list :model model)) options
-                                         ;; A task goes on as the same parent's, by its rule.
-                                         (cl-loop for key in '(:parent :wake :role :worktree :branch)
-                                                  when (plist-get (romacs-agent-options session) key)
-                                                  append (list key (plist-get (romacs-agent-options session) key)))))))
 
 (provide 'romacs-agent-handoff)
 ;;; romacs-agent-handoff.el ends here

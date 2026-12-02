@@ -234,19 +234,21 @@ impl<const N: usize> Places<N> {
 impl Vm {
     /// GNU eval.c:747: search oldest-first for this exact symbol, without
     /// following aliases. A buffer's local's lets (`SPECPDL_LET_LOCAL`) are
-    /// excluded. Saved values are already traced by `dynamic`.
+    /// excluded, and so is a stream cell's made on another stream, whose
+    /// saved value is that stream's. Saved values are already traced by
+    /// `dynamic`.
     pub(super) fn default_toplevel_binding(&mut self, slot: usize) -> Option<usize> {
         // HOST(dynamic:saved): reads the bound variable, owner or flag, not the saved value
-        self.dynamic.iter().position(|&(bound, _, _, kind)| bound == slot && kind != Let::Local)
+        self.mutator.dynamic.iter().position(|&(bound, _, owner, kind)| bound == slot && kind != Let::Local && self.binding_here(slot, owner))
     }
 
     /// GNU eval.c:766: the oldest SPECPDL_LET_LOCAL of exactly this symbol
     /// in BUFFER, by the symbol each binding recorded and its owner buffer.
     pub(super) fn local_toplevel_binding(&mut self, slot: usize, buffer: Value) -> Option<usize> {
         let symbol = Value::reference(slot + 1, 7);
-        self.backtrace.bindings.iter().filter(|(_, bound)| *bound == symbol).map(|(at, _)| *at).find(|&at| {
+        self.mutator.backtrace.bindings.iter().filter(|(_, bound)| *bound == symbol).map(|(at, _)| *at).find(|&at| {
             // HOST(dynamic:saved): reads the bound variable, owner or flag, not the saved value
-            let (_, _, owner, kind) = self.dynamic[at];
+            let (_, _, owner, kind) = self.mutator.dynamic[at];
             owner == buffer && kind == Let::Local
         })
     }
@@ -284,17 +286,26 @@ impl Vm {
     /// plist later must not demote the alias to a plist redirect.
     pub(super) fn make_variable_alias(&mut self, new: usize, base: usize) {
         for slot in [new, base] {
+            self.slots.mark_written_since_restore(slot);
             let name = self.symbol_names[slot].clone();
             self.specials.insert(name);
         }
         self.variable_redirects.resize(self.variable_redirects.len().max(new.max(base) + 1), None);
         self.variable_redirects[new] = Some(VariableRedirect::Alias(base));
     }
+    /// `makunbound` of SLOT, an alias: the alias undone, SLOT plain again by
+    /// its name's initial redirect, and void (GNU data.c:782-786).
+    fn unalias_void(&mut self, slot: usize) {
+        self.variable_redirects[slot] = None;
+        let name = self.symbol_names[slot].clone();
+        self.initialize_variable_redirect(&name, slot);
+        self.set_var(slot, Value::UNBOUND);
+    }
     /// SYMBOL's alias undone (Finternal_delete_indirect_variable): plain and
     /// void.
     pub(super) fn delete_variable_alias(&mut self, slot: usize) {
         self.variable_redirects[slot] = None;
-        self.slots[slot].value = Value::UNBOUND;
+        self.set_var(slot, Value::UNBOUND);
     }
     // Redirects contain stable slot IDs, never untraced moving-heap Values.
     // Publication is set-only: GNU data.c:2385-2408 removes a local entry
@@ -386,13 +397,13 @@ impl Vm {
         if !create || self.slots[slot].localness == Localness::Explicit { return Ok(Binding::Default); }
         // Assignment within a default binding belongs to that binding in
         // its originating buffer, not to a newly created local entry.
-        let current = self.slots[self.buffer_slot].value;
+        let current = self.buffer_cell();
         // HOST(dynamic:saved): reads the bound variable, owner or flag, not the saved value
-        let shadowed = self.dynamic.iter().rev().any(|(bound, _, owner, kind)| {
-            *kind == Let::Default && *bound == slot && (*owner == current || (*owner == Value::NIL && self.names.get("#:vm2-buffer:*scratch*").is_some_and(|i| self.slots[*i].value == current)))
+        let shadowed = self.mutator.dynamic.iter().rev().any(|(bound, _, owner, kind)| {
+            *kind == Let::Default && *bound == slot && (*owner == current || (*owner == Value::NIL && self.names.get("#:vm2-buffer:*scratch*").is_some_and(|i| self.var(*i) == current)))
         });
         if shadowed { return Ok(Binding::Default); }
-        let value = if let Some(fwd) = self.localized_forwarded(slot) { self.forwarded_value(fwd)? } else { self.slots[slot].value };
+        let value = if let Some(fwd) = self.localized_forwarded(slot) { self.forwarded_value(fwd)? } else { self.var(slot) };
         self.store_local(buffer, slot, Err(at), LocalStore::Make(value));
         Ok(Binding::Local(LocalEntry { buffer, at }))
     }
@@ -442,7 +453,7 @@ impl Vm {
         if let Some(fwd) = self.forwarding(slot) {
             return match fwd {
                 forwarded::Fwd::Buffer(i) => Ok(self.forwarded_buffer_value(buffer.object_index()?, i)),
-                forwarded::Fwd::Tracked(_) => Ok(self.slots[slot].value),
+                forwarded::Fwd::Tracked(_) => Ok(self.var(slot)),
                 _ => self.forwarded_value(fwd),
             };
         }
@@ -454,19 +465,22 @@ impl Vm {
                 return self.forwarded_default(fwd);
             }
         }
-        Ok(self.slots[slot].value)
+        Ok(self.var(slot))
     }
     pub(super) fn variable_value(&mut self, slot: usize) -> Result<Value> {
         #[cfg(test)]
         VARIABLE_READS.with(|reads| reads.set(reads.get() + 1));
         let base = self.indirect_variable(slot);
+        if base == self.multibyte_slot {
+            return Ok(if self.buffer_text_p() { Value::TRUE } else { Value::NIL });
+        }
         let binding = self.binding(base, false)?;
         if let Binding::Local(local) = binding {
             return Ok(self.local_value(local));
         }
         match self.native_forwarding(base) {
             Some(fwd) => self.forwarded_value(fwd),
-            None => Ok(self.slots[base].value),
+            None => Ok(self.var(base)),
         }
     }
     /// The values of PLACES' variables in the current buffer, each as
@@ -475,7 +489,7 @@ impl Vm {
     /// for [`Self::find_places`].
     #[inline]
     pub(crate) fn read_places<const N: usize>(&self, places: &Places<N>) -> Option<[Value; N]> {
-        if places.buffer != self.slots[self.buffer_slot].value || places.epoch != self.forwarded.collection_epoch {
+        if places.buffer != self.buffer_cell() || places.epoch != self.forwarded.collection_epoch {
             return None;
         }
         let locals = self.per_buffer(places.index)?.locals();
@@ -491,7 +505,7 @@ impl Vm {
                 return None;
             }
             values[i] = match place {
-                Place::Slot(slot) => self.slots[slot].value,
+                Place::Slot(slot) => self.var(slot),
                 Place::Local(symbol) => locals.get(symbol)?,
                 Place::Native(fwd) => self.forwarded.stored(fwd)?,
                 Place::Each => return None,
@@ -512,7 +526,7 @@ impl Vm {
             places.found[i] = (self.variable_redirects.get(symbol).copied().flatten(), self.variable_place(symbol)?);
         }
         places.index = self.buffer_index()?;
-        places.buffer = self.slots[self.buffer_slot].value;
+        places.buffer = self.buffer_cell();
         places.version = self.per_buffer(places.index).map_or(0, |b| b.locals().version());
         places.epoch = self.forwarded.collection_epoch;
         Ok(values)
@@ -520,13 +534,13 @@ impl Vm {
     /// Where `variable_value` reads SLOT's value in the current buffer.
     fn variable_place(&mut self, slot: usize) -> Result<Place> {
         use forwarded::Fwd;
-        if self.indirect_variable(slot) != slot {
+        if slot == self.multibyte_slot || self.indirect_variable(slot) != slot {
             return Ok(Place::Each);
         }
         let local = matches!(self.binding(slot, false)?, Binding::Local(_)).then(|| Place::Local(Value::reference(slot + 1, 7)));
         Ok(match self.native_forwarding(slot) {
             Some(fwd @ (Fwd::Obj(_) | Fwd::Bool(_) | Fwd::Int(_))) => local.unwrap_or(Place::Native(fwd)),
-            Some(Fwd::Buffer(_) | Fwd::Tracked(_)) => Place::Each,
+            Some(Fwd::Buffer(_) | Fwd::Stream(_) | Fwd::Tracked(_)) => Place::Each,
             None => local.unwrap_or(Place::Slot(slot)),
         })
     }
@@ -559,7 +573,7 @@ impl Vm {
         }
         match self.binding(base, true)? {
             Binding::Local(local) => self.store_local(local.buffer, base, Ok(local.at), LocalStore::Set(value)),
-            Binding::Default => self.slots[base].value = value,
+            Binding::Default => self.set_var(base, value),
         }
         Ok(())
     }
@@ -568,7 +582,7 @@ impl Vm {
     pub(super) fn default_value(&mut self, slot: usize) -> Result<Value> {
         match self.native_forwarding(slot) {
             Some(fwd) => self.forwarded_default(fwd),
-            None => Ok(self.slots[slot].value),
+            None => Ok(self.var(slot)),
         }
     }
     /// GNU `set_default_internal` (data.c:2063) at SLOT, after its checks.
@@ -576,7 +590,7 @@ impl Vm {
         match self.native_forwarding(slot) {
             Some(fwd) => self.set_forwarded_default(slot, fwd, value, forwarded::SetFlag::Set),
             None => {
-                self.slots[slot].value = value;
+                self.set_var(slot, value);
                 Ok(())
             }
         }
@@ -584,23 +598,28 @@ impl Vm {
     /// `set_variable_value's notifications of the value in FRAME.
     fn notify_set(&mut self, base: usize, frame: &crate::gc::RootFrame) -> Result<()> {
         if self.rooted(frame, 0) == Value::UNBOUND {
+            // REENTRY(notify_watchers_at, rooted): VALUE is read from the caller's frame before each call
             return self.notify_watchers_at(base, Value::UNBOUND, "makunbound", Some(Value::NIL));
         }
+        // REENTRY(notify_watchers, rooted): VALUE is read from the caller's frame before each call
         self.notify_watchers(base, self.rooted(frame, 0), "set")?;
         // set_internal's set_default_internal reports again.
         if let Some(forwarded::Fwd::Buffer(i)) = self.forwarding(base) {
             let buffer = self.buffer_index()?;
+            // REENTRY(notify_watchers_at, rooted): VALUE is read from the caller's frame before each call
             if self.sets_shadowed_default(base, i, buffer) { self.notify_watchers_at(base, self.rooted(frame, 0), "set", Some(Value::NIL))?; }
         }
         Ok(())
     }
     /// Declare the forwarded global built-in at SLOT one with buffer-local
     /// values.
+    /// A stream cell has no buffer-local values (`forwarded::not_buffer_local`).
     pub(super) fn promote_forwarded_local(&mut self, slot: usize, explicit: bool) -> Result<()> {
+        if matches!(self.forwarding(slot), Some(forwarded::Fwd::Stream(_))) { return Err(forwarded::not_buffer_local(self, slot)); }
         if matches!(self.forwarding(slot), Some(forwarded::Fwd::Bool(_)))
             // HOST(dynamic:saved): reads saved values of a localized Boolean, which the tracking never
             // holds
-            && self.dynamic.iter().any(|(bound, old, _, _)| *bound == slot && *old != Value::NIL && *old != Value::TRUE) {
+            && self.mutator.dynamic.iter().any(|(bound, old, _, _)| *bound == slot && *old != Value::NIL && *old != Value::TRUE) {
             return Err(format!("VM2 localized Boolean default requires nil or t: {}", self.symbol_names[slot]));
         }
         if !self.localized(slot) {
@@ -619,30 +638,30 @@ impl Vm {
         // would see it, so a build does not capture that.
         if let Some(forwarded::Fwd::Tracked(cell)) = self.native_forwarding(base) {
             self.tracked_watched(base);
+            // REENTRY(bind_variable, clean): a tracked variable's binding, again through the tracking: VALUE is passed on and nothing is used after
             return self.untracked(cell as usize, |vm| vm.bind_variable(slot, value));
         }
         let mut local = self.binding(base, false)?;
         let forwarded = self.native_forwarding(base).filter(|_| local == Binding::Default);
         let binding = match (forwarded, local) {
             (Some(fwd), _) => self.forwarded_binding(base, fwd).map_err(forwarded::fault_text)?,
-            (None, Binding::Local(at)) => (base, self.local_value(at), self.slots[self.buffer_slot].value, Let::Local),
-            (None, Binding::Default) => {
-                let kind = if self.localized(base) { Let::Default } else { Let::Plain };
-                (base, self.slots[base].value, self.slots[self.buffer_slot].value, kind)
-            }
+            (None, Binding::Local(at)) => (base, self.local_value(at), self.buffer_cell(), Let::Local),
+            (None, Binding::Default) => self.default_binding(base),
         };
         if base != self.buffer_slot {
-            self.backtrace.bind(self.dynamic.len(), Value::reference(base + 1, 7));
+            self.mutator.backtrace.bind(self.mutator.dynamic.len(), Value::reference(base + 1, 7));
         }
         // HOST(dynamic:saved): specbind: pushes a new binding, saving the value it shadows
-        self.dynamic.push(binding);
+        self.mutator.dynamic.push(binding);
         let mut value = value;
         if self.variable_trapped(base) {
             // The value is rooted across its watchers and read back.
             let frame = self.root_frame(&[value]);
             let notified = if matches!(forwarded, Some(forwarded::Fwd::Buffer(_))) && binding.3 == Let::Default {
+                // REENTRY(notify_watchers_at, rooted): VALUE is a frame, read back for the store; the old value is a binding
                 self.notify_watchers_at(base, value, "set", Some(Value::NIL))
             } else {
+                // REENTRY(notify_watchers, rooted): VALUE is a frame, read back for the store; the old value is a binding
                 self.notify_watchers(base, value, "let")
             };
             [value] = self.release_frame(frame);
@@ -651,7 +670,7 @@ impl Vm {
             local = self.binding(base, false)?;
         }
         if let Some(fwd) = forwarded {
-            return self.store_forwarded_binding(base, fwd, value, binding.3).map_err(forwarded::fault_text);
+            return self.store_forwarded_binding(base, fwd, value, binding.3, binding.2).map_err(forwarded::fault_text);
         }
         let value = match self.localized_forwarded(base) {
             Some(fwd) => Self::localized_value(fwd, value).map_err(forwarded::fault_text)?,
@@ -659,9 +678,16 @@ impl Vm {
         };
         match local {
             Binding::Local(local) => self.store_local(local.buffer, base, Ok(local.at), LocalStore::Set(value)),
-            Binding::Default => self.slots[base].value = value,
+            Binding::Default => self.set_var(base, value),
         }
         Ok(())
+    }
+    /// The binding a `let` of the default value of the variable at BASE
+    /// saves.
+    fn default_binding(&mut self, base: usize) -> (usize, Value, Value, Let) {
+        let kind = if self.localized(base) { Let::Default } else { Let::Plain };
+        let saved = self.var(base);
+        (base, saved, self.buffer_cell(), kind)
     }
     pub(super) fn make_local_variable(&mut self, slot: usize) -> Result<()> {
         if self.protected_variable_slot(slot) || self.interned_keyword_slot(slot) { return Err("setting constant".into()); }
@@ -704,7 +730,7 @@ impl Vm {
     pub(super) fn variable_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Result<Value> {
         use Primitive::*;
         if n != if matches!(p, DefvarSetDefault | Set) { 2 } else { 1 } { return Err("wrong primitive arity".into()); }
-        let symbol = self.stack[start];
+        let symbol = self.mutator.stack[start];
         if symbol == Value::NIL || symbol == Value::TRUE {
             return match p {
                 SymbolValue => Ok(symbol),
@@ -720,10 +746,7 @@ impl Vm {
             // GNU data.c:782-786: makunbound of an alias undoes the alias and
             // leaves the alias itself void; the base keeps its value.
             if self.protected_variable_slot(slot) { return Err("setting constant".into()); }
-            self.variable_redirects[slot] = None;
-            let name = self.symbol_names[slot].clone();
-            self.initialize_variable_redirect(&name, slot);
-            self.slots[slot].value = Value::UNBOUND;
+            self.unalias_void(slot);
             return Ok(symbol);
         }
         let original = slot;
@@ -735,12 +758,13 @@ impl Vm {
                 // ORIGINAL, not the resolved base: an alias of nil, t or a
                 // keyword is itself constant (GNU copies trapped_write).
                 if self.protected_variable_slot(original) || self.interned_keyword_slot(slot) { return Err("setting constant".into()); }
-                let value = if p == Set { self.stack[start+1] } else { Value::UNBOUND };
+                let value = if p == Set { self.mutator.stack[start+1] } else { Value::UNBOUND };
                 // A write nothing hears stores at once; a heard one waits for
                 // its engine's drain (`Vm::write_from_native`).
-                if self.deferred_writes.is_empty() && !self.variable_trapped(slot) {
+                if self.mutator.deferred_writes.is_empty() && !self.variable_trapped(slot) {
                     self.assign_variable(slot, value)?;
                 } else {
+                    // REENTRY(write_from_native, held): set and makunbound: queued for the legacy call's engine, which always runs here, so the watchers run at the drain; with no engine, at once with collection held (rooted_write unset)
                     self.write_from_native(crate::watchers::NativeWrite::set(slot, value)).map_err(crate::watchers::fault_text)?;
                 }
                 Ok(if p == Set { value } else { symbol })
@@ -765,7 +789,7 @@ impl Vm {
             MakeVariableBufferLocal => {
                 // data.c Fmake_variable_buffer_local: a plain void variable's
                 // default becomes nil; a localized one keeps it.
-                if !self.localized(slot) && self.slots[slot].value == Value::UNBOUND { self.slots[slot].value = Value::NIL; }
+                if !self.localized(slot) && self.var(slot) == Value::UNBOUND { self.set_var(slot, Value::NIL); }
                 if self.slots[slot].localness != Localness::Automatic { self.slots[slot].localness = Localness::Automatic; }
                 self.declare_local(slot, Localness::Automatic);
                 Ok(symbol)
@@ -780,7 +804,7 @@ impl Vm {
             DefvarBoundp if self.native_forwarding(slot).is_some() => Ok(Value::TRUE),
             DefvarSetDefault if self.native_forwarding(slot).is_some() => {
                 let fwd = self.native_forwarding(slot).unwrap();
-                let value = self.stack[start+1];
+                let value = self.mutator.stack[start+1];
                 self.set_forwarded_default(slot, fwd, value, forwarded::SetFlag::Set).map_err(forwarded::fault_text)?;
                 Ok(value)
             }
@@ -789,18 +813,19 @@ impl Vm {
             DefvarBoundp => {
                 // HOST(dynamic:saved): saved-binding accessor: defvar's boundp; variable_primitive
                 // checks a tracked variable first (F2)
-                let shadowed_unbound = self.dynamic.iter().find(|(s,_,_,kind)| *s==slot && *kind != Let::Local).is_some_and(|(_,v,_,_)| *v == Value::UNBOUND);
-                Ok(truth(self.slots[slot].value != Value::UNBOUND && !shadowed_unbound))
+                let shadowed_unbound = self.mutator.dynamic.iter().find(|(s,_,_,kind)| *s==slot && *kind != Let::Local).is_some_and(|(_,v,_,_)| *v == Value::UNBOUND);
+                Ok(truth(self.var(slot) != Value::UNBOUND && !shadowed_unbound))
             }
             // GNU Fdefvar without a value at a loading file's own level: the
             // name is special for the rest of the file, and macroexp.el's
             // `macroexp--dynvars' records it as macroexpand--all-toplevel does.
             DefvarFileLocal => {
                 let name = self.symbol_names[original].clone();
-                if self.file_specials.insert(name) {
+                if self.mutator.file_specials.insert(name) {
                     let dynvars = self.slot("macroexp--dynvars");
                     let declared = self.variable_value(dynvars)?;
                     let declared = self.keymap_cons(symbol, declared);
+                    // REENTRY(set_variable_value, held): the file-local defvar's `macroexp--dynvars`, in place beside defvar's set-default; its engine is not suspended, so nothing collects
                     self.set_variable_value(dynvars, declared)?;
                 }
                 Ok(symbol)
@@ -811,16 +836,17 @@ impl Vm {
             // A current binding the value itself bound is set, as GNU sets it
             // where no let shadowed (DefvarBoundp decided before the value ran).
             DefvarSetDefault => {
-                let value = self.stack[start+1];
-                let shadow = if self.slots[slot].value == Value::UNBOUND { None } else {
+                let value = self.mutator.stack[start+1];
+                let shadow = if self.var(slot) == Value::UNBOUND { None } else {
                     // HOST(dynamic:saved): saved-binding accessor: defvar's set-default;
                     // variable_primitive checks a tracked variable first (F2)
-                    self.dynamic.iter_mut().find(|(s,_,_,kind)| *s==slot && *kind != Let::Local).filter(|(_,v,_,_)| *v == Value::UNBOUND)
+                    self.mutator.dynamic.iter_mut().find(|(s,_,_,kind)| *s==slot && *kind != Let::Local).filter(|(_,v,_,_)| *v == Value::UNBOUND)
                 };
                 if let Some((_,old,_,_)) = shadow { *old = value; }
                 else {
+                    // REENTRY(notify_watchers_at, held): defvar's set-default, in place: a tracked variable's defvar records its saved write at the call, which a queued store would repeat as a plain write
                     self.notify_watchers_at(slot, value, "set", Some(Value::NIL))?;
-                    self.slots[slot].value = value;
+                    self.set_var(slot, value);
                 }
                 Ok(value)
             }

@@ -91,8 +91,10 @@ fn write_auto_save_list(cx, file: Value, text: Value) {
     let bytes = cx.string_view(text)?.bytes().to_vec();
     let mut options = crate::host::OpenOptions::new();
     options.write(true).create(true).truncate(true);
-    if let Ok(mut out) = crate::host::open_output(&path, &options) {
-        let _ = out.write_all(&bytes);
+    // TODO(#436): the auto-save list opened by path, which a FIFO there blocks, until its own slice
+    if let Ok(mut out) = cx.issue(crate::host::Class::Acquisition, || crate::host::open_output(&path, &options)) {
+        // HOST(escape): writes the auto-save file
+        let _ = cx.issue(crate::host::Class::Escape, || out.write_all(&bytes));
         let _ = cx.fileio_close_output(out);
     }
     Ok(Value::NIL)
@@ -122,8 +124,7 @@ fn clear_buffer_auto_save_failure(cx) {
 
 defsubr! { name = "unix-sync", gnu = "fileio.c:3783", effect = Global,
 fn unix_sync(cx) {
-    let _ = cx;
-    crate::host::sync_all().map_err(|e| Fault::Error(e.to_string()))?;
+    cx.issue(crate::host::Class::Escape, crate::host::sync_all).map_err(|e| Fault::Error(e.to_string()))?;
     Ok(Value::NIL)
 }}
 
@@ -144,6 +145,8 @@ fn standard_stream(cx: &mut Leaf<'_>, stream: Value) -> std::result::Result<i32,
 
 fn flush(fd: i32) {
     use std::io::Write;
+    // HOST(escape): stdout and stderr are sends another process reads
+    // TODO(#436): a standard stream's flush, outside an issuance until its writers are accounted
     let _ = match fd { 1 => std::io::stdout().flush(), 2 => std::io::stderr().flush(), _ => Ok(()) };
 }
 
@@ -159,6 +162,6 @@ defsubr! { name = "file--close-stream", gnu = "fileio.c:6620", effect = Global,
 fn file_close_stream(cx, stream: Value) {
     let fd = standard_stream(cx, stream)?;
     flush(fd);
-    let _ = crate::host::close_standard_stream(fd);
+    let _ = cx.issue(crate::host::Class::Escape, || crate::host::close_standard_stream(fd));
     Ok(Value::NIL)
 }}

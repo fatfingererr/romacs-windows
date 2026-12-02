@@ -2,9 +2,10 @@
 """Run bundled Lisp packages' ERT suites on a prebuilt host, without Cargo.
 
 As GNU's test/Makefile.in runs its own: each test file in a fresh process with
-a private HOME, under SELECTOR, the default leaving out expensive and unstable
-tests.  With neither --module nor --file, every bundled package with suites
-runs.  A suite is a file under test/packages (the bundled packages') or
+a private HOME and the run's short, private XDG_RUNTIME_DIR, under SELECTOR,
+the default leaving out expensive and unstable tests.  With neither --module
+nor --file, every bundled package with suites runs.  A suite is a file under
+test/packages (the bundled packages') or
 test/romacs/lisp (Romacs's own Lisp's) that defines a test; the rest are
 support files its suites require.  The run first prepares one batch world in a
 store, which every file then restores rather than booting GNU's Lisp from
@@ -45,6 +46,7 @@ SCRUBBED = ('DISPLAY', 'WAYLAND_DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'EMACSLOAD
 EMPTY_SELECTION = 'empty or invalid selection inventory'
 NOTHING = dict(selected=0, started=0, completed=0, passed=0, failed=0, skipped=0)
 XDG = ('XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME')
+REAPER = ROOT / 'tools/lib/reaper.py'
 
 
 def directories(root):
@@ -104,14 +106,16 @@ def driver(path, selector):
             f"(setq ert-scoreboard-selector '{selector})\n(kill-emacs (progn {reporter}))\n")
 
 
-def host_environment(home, binary, store, compiled=False):
+def host_environment(home, runtime_dir, binary, store, compiled=False):
     """A file's private HOME, with worlds off unless the run has a world STORE: a
     throwaway HOME would only start a world builder of its own.  COMPILED loads
     libraries compiled, through the store's compiled-Lisp store."""
     env = {k: v for k, v in os.environ.items() if k not in SCRUBBED}
     runtime = binary.parent / 'lisp'
     env.setdefault('ROMACS_LISP_DIR', str(runtime if runtime.is_dir() else ROOT / 'lisp'))
-    env.update(HOME=str(home), TMPDIR=str(home), ROMACS_COMPILED_LISP='on' if compiled and store else 'off')
+    env.update(HOME=str(home), TMPDIR=str(home), XDG_RUNTIME_DIR=runtime_dir,
+               ROMACS_TEST_RUNTIME_ROOT=runtime_dir,
+               ROMACS_COMPILED_LISP='on' if compiled and store else 'off')
     if store is None:
         env['ROMACS_WORLD'] = 'off'
     else:
@@ -127,7 +131,7 @@ def host_command(binary, store):
     return [str(binary), *(['--world-store', str(store)] if store else []), '-Q', '--batch']
 
 
-def prepared_store(binary, persistent, directory, timeout):
+def prepared_store(binary, persistent, directory, runtime_dir, timeout, interrupted):
     """The batch world store in PERSISTENT, its world built for this host once
     (`--world-build --batch`, a no-op when an earlier run built it) for every file
     to restore, or None and why: a host that cannot build one runs each file
@@ -137,9 +141,11 @@ def prepared_store(binary, persistent, directory, timeout):
     store, home = persistent / 'worlds', directory / 'home'
     store.mkdir(parents=True, exist_ok=True)
     home.mkdir()
-    env = host_environment(home, binary, store)
+    env = host_environment(home, runtime_dir, binary, store)
     status = run_host([str(binary), '--world-store', str(store), '--world-build', '--batch'],
-                      env, home, directory / 'prepare.log', timeout)
+                      env, home, directory / 'prepare.log', timeout, interrupted)
+    if interrupted():
+        return None, None
     if status == 0 and any(store.glob('**/*.rwi')):
         return store, None
     log = (directory / 'prepare.log').read_text(encoding='utf-8', errors='replace').strip()
@@ -147,40 +153,38 @@ def prepared_store(binary, persistent, directory, timeout):
     return None, why
 
 
-def session_members(session):
-    """The processes of SESSION, by /proc: a host's own process groups, as a world
-    builder's, stay in the session it was started in."""
-    members = []
-    for stat in Path('/proc').glob('[0-9]*/stat'):
+def wait_host(process, timeout, interrupted):
+    deadline = time.monotonic() + timeout
+    while not interrupted() and (remaining := deadline - time.monotonic()) > 0:
         try:
-            fields = stat.read_text().rsplit(')', 1)[1].split()
-        except (OSError, IndexError):
-            continue
-        if int(fields[3]) == session:
-            members.append(int(stat.parent.name))
-    return members
+            return process.wait(timeout=min(0.2, remaining))
+        except subprocess.TimeoutExpired:
+            pass
+    return None
 
 
-def run_host(command, env, home, log, timeout):
+def run_host(command, env, home, log, timeout, interrupted):
     """The host's status, or None when it ran out of TIMEOUT; either way nothing it
-    started outlives it.  It starts in its private HOME, so `default-directory' is
-    never the source tree: a test that writes or locks a relative file does it
-    there.  Its output goes to a file: a descendant keeping it open cannot hold
-    the run."""
+    started outlives it.  An interruption ends the wait the same way.
+    It runs under the reaper (tools/lib/reaper.py), the parent
+    every process it starts comes back to, in a session of its own or not: an
+    editor's subprocesses each are.  Once the reaper ends, they all have, so none
+    writes in the directories the caller removes.  It starts in its private HOME,
+    so `default-directory' is never the source tree: a test that writes or locks a
+    relative file does it there.  Its output goes to a file: a descendant keeping
+    it open cannot hold the run."""
     with log.open('wb') as sink:
-        process = subprocess.Popen(command, stdout=sink, stderr=subprocess.STDOUT, env=env,
+        if interrupted():
+            return None
+        process = subprocess.Popen([sys.executable, '-I', str(REAPER), *command], stdout=sink,
+                                   stderr=subprocess.STDOUT, env=dict(env, REAPER_PARENT=str(os.getpid())),
                                    cwd=home, start_new_session=True)
     try:
-        return process.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return None
+        return wait_host(process, timeout, interrupted)
     finally:
-        for pid in [process.pid, *session_members(process.pid)]:
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        process.wait()
+        if process.returncode is None:
+            process.terminate()
+            process.wait()
 
 
 def verdict(output, status):
@@ -198,17 +202,21 @@ def verdict(output, status):
                 failed=counts['failed'], skipped=counts['skipped'])
 
 
-def run_suite(path, selector, binary, timeout, load_paths, store, compiled=False):
+def run_suite(path, selector, binary, timeout, load_paths, store, runtime_dir, compiled, interrupted):
+    if interrupted():
+        return None
     with tempfile.TemporaryDirectory(prefix='romacs-ert-') as temp:
         home = Path(temp)
         script = home / 'driver.el'
         script.write_text(driver(path, selector))
-        env = host_environment(home, binary, store, compiled)
+        env = host_environment(home, runtime_dir, binary, store, compiled)
         command = host_command(binary, store)
         for directory in load_paths + [path.parent]:
             command += ['-L', str(directory)]
         started = time.monotonic()
-        status = run_host(command + ['-l', str(script)], env, home, home / 'output', timeout)
+        status = run_host(command + ['-l', str(script)], env, home, home / 'output', timeout, interrupted)
+        if interrupted():
+            return None
         output = (home / 'output').read_text(encoding='utf-8', errors='replace')
     result = (dict(NOTHING, status='timeout', reason=f'no result within {timeout:g}s')
               if status is None else verdict(output, status))
@@ -243,7 +251,39 @@ def selection(args, bases):
     return all_suites(bases)
 
 
-def main():
+def runtime_directory():
+    try:
+        return tempfile.TemporaryDirectory(prefix='rte-', dir=f'/run/user/{os.getuid()}')
+    except OSError:
+        return tempfile.TemporaryDirectory(prefix='rte-', dir='/tmp')
+
+
+def run_files(args, files, binary, load_paths, interrupted):
+    with (runtime_directory() as runtime_dir,
+          tempfile.TemporaryDirectory(prefix='romacs-ert-world-') as world):
+        before = time.monotonic()
+        store, why = prepared_store(binary, args.store.expanduser(), Path(world), runtime_dir,
+                                    args.timeout, interrupted)
+        if interrupted():
+            return []
+        print(f'ERT batch world: prepared in {time.monotonic() - before:.2f}s' if store else
+              f'ERT batch world: none ({why}); each file boots from source', flush=True)
+        with ThreadPoolExecutor(args.jobs) as pool:
+            futures = [pool.submit(run_suite, p, args.selector, binary, args.timeout, load_paths, store,
+                                   runtime_dir, args.compiled, interrupted) for p in files]
+            results = []
+            for future in futures:
+                result = future.result()
+                if interrupted():
+                    for pending in futures:
+                        pending.cancel()
+                    break
+                results.append(result)
+                report(result, args.logs)
+    return results
+
+
+def main(interrupted):
     started = time.monotonic()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--module', default=os.environ.get('MODULE', ''))
@@ -284,19 +324,9 @@ def main():
         args.logs.mkdir(parents=True, exist_ok=True)
     print(f'ERT module={args.module or "all"} files={len(files)} selector={args.selector} '
           f'jobs={args.jobs} timeout={args.timeout:g}s host={binary}', flush=True)
-    load_paths = directories(ROOT)
-    with tempfile.TemporaryDirectory(prefix='romacs-ert-world-') as world:
-        before = time.monotonic()
-        store, why = prepared_store(binary, Path(args.store).expanduser(), Path(world), args.timeout)
-        print(f'ERT batch world: prepared in {time.monotonic() - before:.2f}s' if store else
-              f'ERT batch world: none ({why}); each file boots from source', flush=True)
-        with ThreadPoolExecutor(args.jobs) as pool:
-            futures = [pool.submit(run_suite, p, args.selector, binary, args.timeout, load_paths, store,
-                                   args.compiled) for p in files]
-            results = []
-            for future in futures:
-                results.append(future.result())
-                report(results[-1], args.logs)
+    results = run_files(args, files, binary, bases, interrupted)
+    if interrupted():
+        return 1
     total = {key: sum(r[key] for r in results) for key in ('selected', 'started', 'completed', 'passed', 'failed', 'skipped')}
     classes = {name: sum(r['status'] == name for r in results) for name in ('fail', 'timeout', 'incomplete')}
     print(f"ERT complete: files={len(results)} selected={total['selected']} started={total['started']} "
@@ -311,5 +341,22 @@ def main():
     return 0
 
 
+def cli():
+    caught = None
+
+    def stop(number, _frame):
+        nonlocal caught
+        if caught is None:
+            caught = number
+
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, stop)
+    status = main(lambda: caught)
+    if caught is not None:
+        print(f'ERT interrupted by {signal.Signals(caught).name}', file=sys.stderr)
+        return 128 + caught
+    return status
+
+
 if __name__ == '__main__':
-    sys.exit(main())
+    sys.exit(cli())

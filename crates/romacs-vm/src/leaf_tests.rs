@@ -7,6 +7,40 @@ fn ok<T>(result: std::result::Result<T, Fault>) -> T {
 fn int(n: i64) -> Value { Value::integer(n).unwrap() }
 
 #[test]
+fn entry_barrier_initialized_case_mapping_stays_clean() {
+    let mut vm = Vm::new();
+    vm.eval_source_raw(
+        "(setq entry-case (make-char-table 'case-table)) (set-case-table entry-case)",
+    )
+    .unwrap();
+    vm.check_buffer_entry_store(false, |vm, _| {
+        let expected = vm.var(vm.names["entry-case"]);
+        assert_eq!(ok(Leaf::new(vm).current_case_mapping(true)), expected);
+    });
+}
+
+#[test]
+fn entry_barrier_initializing_case_mapping_dirties_the_buffer() {
+    let mut vm = Vm::new();
+    vm.eval_source_raw("(current-buffer)").unwrap();
+    let index = vm.buffer_index().unwrap();
+    let data::Object::Buffer(text) = vm.objects.entry_mut(index) else {
+        panic!("expected a multibyte buffer")
+    };
+    text.case_tables = [Value::NIL; 4];
+
+    vm.check_buffer_entry_store(true, |vm, index| {
+        let expected = vm.standard_case_tables;
+        assert_ne!(expected[0], Value::NIL);
+        assert_eq!(ok(Leaf::new(vm).current_case_mapping(true)), expected[0]);
+        let data::Object::Buffer(text) = &vm.objects[index] else {
+            panic!("expected a multibyte buffer")
+        };
+        assert_eq!(text.case_tables, expected);
+    });
+}
+
+#[test]
 fn leaf_capability_surface_is_present() {
     let source = include_str!("prim.rs");
     let leaf = source.split("mod leaf {").nth(1).unwrap().split("pub(crate) use leaf::Leaf;").next().unwrap();
@@ -211,7 +245,7 @@ fn a_unibyte_buffers_mirror_follows_every_edit() {
     vm.install_lisp_prelude().unwrap();
     vm.eval_source(r#"(progn (set-buffer (get-buffer-create "mirror")) (set-buffer-multibyte nil)
                         (insert (unibyte-string 65 195 169 10 66 255 67)))"#).unwrap();
-    let buffer = vm.slots[vm.buffer_slot].value;
+    let buffer = vm.buffer_cell();
     vm.mirror_shown(buffer).unwrap();
     for edit in [
         "(insert (unibyte-string 200 97))",
@@ -244,7 +278,7 @@ fn a_unibyte_buffers_boundaries_are_the_mirrors() {
     vm.install_lisp_prelude().unwrap();
     vm.eval_source(r#"(progn (set-buffer (get-buffer-create "bounds")) (set-buffer-multibyte nil)
                         (insert (unibyte-string 255 65 66 254 67)) (put-text-property 2 3 'x 1))"#).unwrap();
-    let buffer = vm.slots[vm.buffer_slot].value;
+    let buffer = vm.buffer_cell();
     vm.mirror_shown(buffer).unwrap();
     let end = ByteOffset(7);
     let next = |vm: &Vm, at: usize| -> usize { vm.next_property_boundary(buffer, ByteOffset(at), end).unwrap().0 };

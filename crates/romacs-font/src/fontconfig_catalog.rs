@@ -7,8 +7,9 @@
 
 use romacs_display_protocol::font::FontSlantKind;
 use crate::fc::{self, CharSet, FontSet, LangSet, ObjectSet, Pattern, PatternRef};
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CStr, CString};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// One Fontconfig pattern, projected to what scoring and replay need.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,7 +41,9 @@ impl ListedFace {
 /// every call this module makes holds this lock, over what the catalog
 /// answers from.
 pub(crate) fn serialize() -> std::sync::MutexGuard<'static, State> {
-    static LOCK: std::sync::Mutex<State> = std::sync::Mutex::new(State { files: Vec::new(), config: None, generation: 0 });
+    static LOCK: std::sync::Mutex<State> = std::sync::Mutex::new(State {
+        files: Vec::new(), config: None, generation: 0, sorts: (0, BTreeMap::new()),
+    });
     LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
@@ -54,7 +57,13 @@ pub(crate) struct State {
     /// Counts the changes to what the catalog lists: each configuration
     /// prepared, and each file added to the one held.
     generation: u64,
+    /// `sort_faces`' answers, with the generation they were sorted in.
+    sorts: (u64, Sorts),
 }
+
+/// `sort_faces`' answers in one generation: by family, then by the faces
+/// covering the character (`covering`).
+type Sorts = BTreeMap<String, HashMap<Box<[u64]>, Arc<[ListedFace]>>>;
 
 impl State {
     /// The configuration every question asks: Fontconfig's current one once
@@ -64,7 +73,7 @@ impl State {
     /// added is tried again at the next question.
     fn prepare(&mut self) -> Option<&fc::Config> {
         let current = fc::Config::current()?;
-        let State { files, config, generation } = self;
+        let State { files, config, generation, .. } = self;
         if config.as_ref() != Some(&current) {
             *config = Some(current);
             *generation += 1;
@@ -78,6 +87,25 @@ impl State {
             *generation += u64::from(*added);
         }
         Some(config)
+    }
+
+    /// `sort_faces` in the prepared configuration: its answer for CH's
+    /// covering faces, sorted at the first character they cover.
+    fn sorted(&mut self, family: &str, ch: char) -> Option<Arc<[ListedFace]>> {
+        self.prepare()?;
+        let State { config, generation, sorts: (sorted_in, sorts), .. } = self;
+        let config = config.as_ref()?;
+        if *sorted_in != *generation {
+            sorts.clear();
+            *sorted_in = *generation;
+        }
+        let covering = covering(config, ch);
+        if let Some(faces) = sorts.get(family).and_then(|by_covering| by_covering.get(&covering)) {
+            return Some(Arc::clone(faces));
+        }
+        let faces: Arc<[ListedFace]> = sort_faces_inner(config, family, ch)?.into();
+        sorts.entry(family.to_owned()).or_default().insert(covering, Arc::clone(&faces));
+        Some(faces)
     }
 }
 
@@ -93,7 +121,7 @@ pub(crate) fn register_font_file(path: &std::path::Path) -> bool {
     }
     // A reload adds the file again, maybe after the working directory moved,
     // so it is kept by its absolute name, as Fontconfig names its faces.
-    // HOST(std::path::absolute): reads the working directory for a relative PATH
+    // HOST(std::path::absolute, pure): reads the working directory for a relative PATH
     let Ok(path) = std::path::absolute(path) else {
         return false;
     };
@@ -298,12 +326,29 @@ fn list_families_inner(config: &fc::Config) -> Option<Vec<String>> {
 /// scalable faces whose charset has CH. This is the order the platform's
 /// alias and preference rules (for example "emoji prefers a colour font")
 /// produce; enumeration order carries no such preference.
-pub(crate) fn sort_faces(family: &str, ch: char) -> Vec<ListedFace> {
+///
+/// A face's charset scores 0 or 1 against CH, so the order is a function of
+/// FAMILY and the faces covering CH: one sort answers every character with
+/// the same covering faces (all of braille, say) until the catalog's
+/// generation moves.
+pub(crate) fn sort_faces(family: &str, ch: char) -> Arc<[ListedFace]> {
     if handle().is_none() {
-        return Vec::new();
+        return Arc::new([]);
     }
     let mut state = serialize();
-    state.prepare().and_then(|config| sort_faces_inner(config, family, ch)).unwrap_or_default()
+    state.sorted(family, ch).unwrap_or_else(|| Arc::new([]))
+}
+
+/// The faces of CONFIG having CH, as a bitmap over `fc::config_faces`.
+fn covering(config: &fc::Config, ch: char) -> Box<[u64]> {
+    let mut words = Vec::new();
+    for (index, face) in fc::config_faces(config).enumerate() {
+        if face.has_char(ch) {
+            words.resize(words.len().max(index / 64 + 1), 0);
+            words[index / 64] |= 1 << (index % 64);
+        }
+    }
+    words.into_boxed_slice()
 }
 
 fn sort_faces_inner(config: &fc::Config, family: &str, ch: char) -> Option<Vec<ListedFace>> {
@@ -359,3 +404,7 @@ fn listed_face(pattern: PatternRef<'_>, requested_family: Option<&str>) -> Optio
                    pattern.int(fontconfig::FC_WIDTH).unwrap_or(100)),
     })
 }
+
+#[cfg(test)]
+#[path = "fontconfig_catalog/tests/sort_test.rs"]
+mod sort_tests;

@@ -11,6 +11,7 @@
 ;;; Code:
 
 (require 'romacs-agent)
+(require 'romacs-agent-claude-history)
 (require 'romacs-agent-gate)
 (require 'parse-time)
 
@@ -91,8 +92,11 @@ conversation anew under a new id."
     (cl-return-from romacs-agent--claude-rollback
       (list 'relaunch (lambda ()
                         (let ((native (romacs-agent--uuid)))
+                          ;; Its manifest first: a write that fails leaves
+                          ;; the session, and what its views say, as they were.
+                          (romacs-agent--manifest-put session "harnessSession" native)
                           (setf (romacs-agent-harness-session session) native)
-                          (romacs-agent--manifest-put session "harnessSession" native))))))
+                          (romacs-agent--changed session))))))
   '(relaunch))
 
 (defun romacs-agent--claude-renew (_session)
@@ -280,6 +284,7 @@ runs is that subagent's: no event."
                   (pcase (gethash "subtype" line)
                     ("task_started" (list :state 'started :task (gethash "task_id" line)
                                           :title (romacs-agent--value (gethash "description" line))
+                                          :subagent (equal (gethash "task_type" line) "local_agent")
                                           :background (or (eq (gethash "is_backgrounded" line) t)
                                                           (equal (gethash "task_type" line) "local_agent"))))
                     ("task_progress" (list :state 'progress
@@ -289,18 +294,16 @@ runs is that subagent's: no event."
                                       ("completed" 'completed) ("failed" 'failed) (_ 'stopped))
                              :summary (romacs-agent--value (gethash "summary" line)))))))))))
 
-(defun romacs-agent--claude-mode-refused (session id response)
-  "The events of Claude Code refusing mode switch ID, RESPONSE: said; a
-switch into plan mode leaves the session out of it, and one out of plan
-mode is tried again to the default."
-  (let ((asked (plist-get (romacs-agent-driver-state session) :mode-asked)))
+(defun romacs-agent--claude-mode-refused (state id response)
+  "Decode Claude Code's mode refusal RESPONSE for ID and prior driver STATE."
+  (let ((asked (plist-get state :mode-asked)))
     (cons (list :type 'error :text (format "Claude Code would not switch to %s mode: %s"
                                            (or asked "that") (or (romacs-agent--value (gethash "error" response)) "")))
-          (if (equal asked "plan") (list (list :type 'plan-refused))
-            (unless (member asked '(nil "default"))
-            (list (list :type 'handshake
-                        :state (list :owed (append (plist-get (romacs-agent-driver-state session) :owed)
-                                                   (list (list :line (format "romacs-mode-default-%s" id) "default")))))))))))
+          (cond ((equal asked "plan") (list (list :type 'plan-refused)))
+                ((not (member asked '(nil "default")))
+                 (list (list :type 'handshake
+                             :state (list :owed (append (plist-get state :owed)
+                                                        (list (list :line (format "romacs-mode-default-%s" id) "default")))))))))))
 
 (defun romacs-agent--claude-plan (session on from)
   "The line putting SESSION's Claude Code in plan mode when ON, else back
@@ -327,179 +330,258 @@ cache, it reports none) or does not say."
         (cond ((wrote "ephemeral_1h_input_tokens") 3600)
               ((wrote "ephemeral_5m_input_tokens") 300))))))
 
-(cl-defun romacs-agent--claude-events (session line)
-  "The events of LINE, one of Claude Code's stream-json objects."
-  (let ((type (gethash "type" line))
-        (parent (romacs-agent--value (gethash "parent_tool_use_id" line)))
-        (compacting (romacs-agent-compacting session)))
+(defun romacs-agent--claude-request-event (id request)
+  "The approval event for REQUEST ID from Claude Code."
+  (when (hash-table-p request)
+    (let ((tool (gethash "tool_name" request))
+          (input (gethash "input" request)))
+      (list :type 'approval :request-id id :tool tool :input input
+            :description (gethash "description" request) :plan (equal tool "ExitPlanMode")
+            :questions (and (equal tool "AskUserQuestion") (romacs-agent--claude-questions input))))))
+
+(defun romacs-agent--claude-control-request (owed id request)
+  "Decode Claude Code's control REQUEST with ID and the currently OWED lines."
+  (pcase (gethash "subtype" request)
+    ("hook_callback"
+     (list (list :type 'handshake
+                 :state (list :owed (append owed (list (list :hook id request)))))))
+    ("can_use_tool"
+     (let* ((event (romacs-agent--claude-request-event id request))
+            (input (plist-get event :input))
+            (plan (and (plist-get event :plan) (hash-table-p input)
+                       (romacs-agent--value (gethash "plan" input)))))
+       (append
+        (and (stringp plan) (not (string-empty-p (string-trim plan))) (list (list :type 'plan :text plan)))
+        (list (append event
+                      (list :user (and (member (plist-get event :tool) '("AskUserQuestion" "ExitPlanMode")) t)
+                            :approval-wire request))))))))
+
+(defun romacs-agent--claude-control-response (response state selection approval)
+  "Decode RESPONSE with driver STATE and its known SELECTION or APPROVAL."
+  (let ((id (gethash "request_id" response))
+        (subtype (gethash "subtype" response)))
+    (when id
+      (cond
+       (selection
+        (list (list :type 'selection-ack :request-id id :ok (equal subtype "success"))))
+       ((equal id (plist-get state :initialize))
+        (let* ((answer (gethash "response" response))
+               (models (and (hash-table-p answer) (romacs-agent--claude-models answer))))
+          (append (when models (list (list :type 'model-inventory :models models)))
+                  '((:type handshake :state (:initialized t))))))
+       (approval
+        (list (list :type 'approval-withdrawn :request-id id)))
+       ((string-prefix-p "romacs-usage-" id) (list (romacs-agent--claude-usage-answer response)))
+       ((and (string-prefix-p "romacs-mode-" id) (equal subtype "error"))
+        (romacs-agent--claude-mode-refused state id response))))))
+
+(defun romacs-agent--claude-system-events (line)
+  "Decode a Claude Code system LINE."
+  (pcase (gethash "subtype" line)
+    ("init" (list (list :type 'session :model (gethash "model" line)
+                        :harness-session (gethash "session_id" line)
+                        :permission-mode (gethash "permissionMode" line)
+                        :mcp (gethash "mcp_servers" line))))
+    ("status" (append (and (stringp (gethash "permissionMode" line))
+                           (list (list :type 'mode :permission-mode (gethash "permissionMode" line))))
+                      (romacs-agent--claude-status line)))
+    ((or "task_started" "task_progress" "task_notification" "task_updated") (romacs-agent--claude-task line))
+    (_ nil)))
+
+(defun romacs-agent--claude-stream-events (line parent id)
+  "Decode streamed Claude Code LINE from PARENT with prior message ID."
+  (let ((event (gethash "event" line)))
+    (pcase (and event (gethash "type" event))
+      ("message_start"
+       (let ((message (gethash "message" event)))
+         (cons (list :type 'record-state :state (list :message (gethash "id" message)))
+               (unless parent
+                 (list (list :type 'cache :ttl (romacs-agent--claude-cache-ttl (gethash "usage" message))))))))
+      ("content_block_delta"
+       (let ((delta (gethash "delta" event)))
+         (cons (list :type 'record-state :state (list :streamed id))
+               (pcase (gethash "type" delta)
+                 ("text_delta" (list (list :type 'delta :text (gethash "text" delta) :parent parent :message id)))
+                 ("thinking_delta" (list (list :type 'thinking :text (gethash "thinking" delta) :parent parent))))))))))
+
+(defun romacs-agent--claude-message-events (message parent streamed)
+  "Decode a Claude assistant MESSAGE from PARENT, already STREAMED when non-nil."
+  (let ((id (gethash "id" message))
+        (usage (gethash "usage" message))
+        (text nil))
+    (append
+     ;; The prompt this call sent: the context it fills.
+     (when (and (hash-table-p usage) (not parent))
+       (list (list :type 'usage :context-used (+ (or (gethash "input_tokens" usage) 0)
+                                                 (or (gethash "cache_read_input_tokens" usage) 0)
+                                                 (or (gethash "cache_creation_input_tokens" usage) 0)))))
+     (cl-loop for block across (gethash "content" message)
+              for btype = (gethash "type" block)
+              when (equal btype "text") do (setq text t)
+              when (and (equal btype "thinking") (not streamed))
+              collect (list :type 'thinking :text (gethash "thinking" block) :parent parent)
+              when (and (equal btype "text") (not streamed))
+              collect (list :type 'delta :text (gethash "text" block) :parent parent :message id)
+              when (equal btype "tool_use")
+              collect (list :type 'tool :state 'started :id (gethash "id" block)
+                            :name (gethash "name" block) :input (gethash "input" block)
+                            :parent parent))
+     ;; The message's text is whole: its view may render it once.
+     (when text (list (list :type 'message-end :message id :parent parent))))))
+
+(defun romacs-agent--claude-assistant-events (line parent streamed)
+  "Decode a live Claude assistant LINE from PARENT, already STREAMED when non-nil.
+An API error's code (its `error') is kept for the turn's end, the next
+line (`romacs-agent--claude-result-events')."
+  (let ((uuid (gethash "uuid" line))
+        (message (gethash "message" line))
+        (code (romacs-agent--value (gethash "error" line))))
+    (append (when (and (not parent) (stringp uuid))
+              (list (list :type 'record-state :state (list :resume-at uuid))))
+            (when (and (not parent) (stringp code))
+              (list (list :type 'handshake :state (list :api-error code))))
+            (romacs-agent--claude-message-events message parent streamed))))
+
+(defun romacs-agent--claude-user-events (line parent compacting)
+  "Decode a Claude Code user LINE from PARENT, with its prior COMPACTING state."
+  (let ((content (gethash "content" (gethash "message" line))))
+    (cond
+     ;; The synthetic line right after a boundary is its summary: a
+     ;; string from /compact, text blocks from an automatic compaction.
+     ((and compacting (eq (gethash "isSynthetic" line) t))
+      (list (list :type 'compacted :text (romacs-agent--text-of content))))
+     ;; Another Claude Code session's message, to this session's own
+     ;; conversation: an input, said to be theirs.
+     ((and (not parent)
+           ;; Text, never a tool's result: those are most of these lines.
+           (or (stringp content)
+               (and (> (length content) 0) (equal (gethash "type" (aref content 0)) "text")))
+           (romacs-agent--claude-peer line (romacs-agent--text-of content))))
+     ((stringp content) (romacs-agent--claude-injected content parent))
+     ;; Text blocks of what came from elsewhere (no tool's result).
+     ((and (not (cl-some (lambda (b) (and (hash-table-p b) (equal (gethash "type" b) "tool_result"))) content))
+           (romacs-agent--claude-incoming (romacs-agent--text-of content)))
+      (romacs-agent--claude-injected (romacs-agent--text-of content) parent))
+     (t
+      (cl-loop for block across content
+               for btype = (gethash "type" block)
+               when (equal btype "tool_result")
+               collect (list :type 'tool :state (if (eq (gethash "is_error" block) t) 'failed 'completed)
+                             :id (gethash "tool_use_id" block)
+                             :output (romacs-agent--text-of (gethash "content" block))
+                             :parent parent)
+               when (equal btype "text")
+               collect (list :type 'status :text (gethash "text" block) :parent parent))))))
+
+(defun romacs-agent--claude-result-events (line api-error &optional refused)
+  "Decode a Claude Code result LINE, API-ERROR the code its turn's API
+error said (`romacs-agent--claude-assistant-events'), or nil; REFUSED,
+its account refused a request of the turn
+\(`romacs-agent--claude-rate-limit-event')."
+  (list (list :type 'done :cost (gethash "total_cost_usd" line)
+              :error (eq (gethash "is_error" line) t) :text (gethash "result" line)
+              ;; Its account's sign-in refused.
+              :failure (and (eq (gethash "is_error" line) t) (equal api-error "authentication_failed")
+                            'authentication)
+              ;; Refused at a usage limit: its instance's, or its model's
+              ;; alone (one that needs usage credits the account has spent;
+              ;; its other models still run).
+              ;; A turn that says no API error at all, a compaction's, ends
+              ;; at the limit its account's report said it was refused at.
+              :limit (pcase (romacs-agent--value (gethash "api_error" line))
+                       ("usage_limit_reached" t) ("model_requires_usage_credits" 'model)
+                       ('nil (and refused (not api-error) t)))
+              :reason (romacs-agent--claude-reason line)
+              :duration (let ((ms (gethash "duration_ms" line))) (and (numberp ms) (/ ms 1000.0)))
+              :context-window (let ((usage (gethash "modelUsage" line)) (window nil))
+                                (when (hash-table-p usage)
+                                  (maphash (lambda (_ model)
+                                             (let ((size (and (hash-table-p model) (gethash "contextWindow" model))))
+                                               (when (numberp size) (setq window (max size (or window 0))))))
+                                           usage))
+                                window))))
+
+(defun romacs-agent--claude-rate-limit-event (line)
+  "Decode the usage window reported in Claude Code LINE, a patch of its
+account's limits (`romacs-agent-usage').  One that refuses its account
+is kept for the turn's end (`romacs-agent--claude-result-events'): a
+failed compaction's end says no API error of its own."
+  (let ((info (gethash "rate_limit_info" line)))
+    (when (hash-table-p info)
+      (let ((event (list :type 'rate-limit
+                         :status (romacs-agent--claude-limit-status (gethash "status" info))
+                         :window (romacs-agent--value (gethash "rateLimitType" info))
+                         :windows (romacs-agent--claude-windows info))))
+        (cons event (and (romacs-agent-refuses-account-p event)
+                         (list (list :type 'handshake :state (list :refused t)))))))))
+
+(defun romacs-agent--claude-events (session line)
+  "Decode a Claude Code output LINE using SESSION's context."
+  (romacs-agent--claude-decode 'out line (romacs-agent--claude-decode-context session 'out line)))
+
+(defun romacs-agent--claude-decode-context (session direction line)
+  "Read the values needed to decode Claude's LINE in DIRECTION."
+  (if (eq direction 'in)
+      (list :owed (plist-get (romacs-agent-driver-state session) :owed))
+    (append
+     (list :compacting (romacs-agent-compacting session))
+     (pcase (gethash "type" line)
+       ("stream_event" (list :message (romacs-agent-message session)))
+       ("result" (let ((state (romacs-agent-driver-state session)))
+                   (list :api-error (plist-get state :api-error) :refused (plist-get state :refused))))
+       ("assistant"
+        (list :streamed (gethash (gethash "id" (gethash "message" line)) (romacs-agent-streamed session))))
+       ("control_request" (list :owed (plist-get (romacs-agent-driver-state session) :owed)))
+       ("control_response"
+        (let ((id (gethash "request_id" (gethash "response" line))))
+          (list :state (romacs-agent-driver-state session)
+                :selection (and id (member id (plist-get (romacs-agent-pending-selection session) :waiting)) t)
+                :approval (and id (gethash id (romacs-agent-approvals session)) t))))))))
+
+(defun romacs-agent--claude-decode (direction line context)
+  "Decode Claude's LINE in DIRECTION using CONTEXT."
+  (if (eq direction 'in)
+      (romacs-agent--claude-decode-input line (plist-get context :owed))
+    (romacs-agent--claude-decode-output line context)))
+
+(defun romacs-agent--claude-decode-output (line context)
+  "Decode Claude Code's output LINE using the previous CONTEXT."
+  (let* ((type (gethash "type" line))
+         (parent (romacs-agent--value (gethash "parent_tool_use_id" line)))
+         (compacting (plist-get context :compacting))
+         (boundary (and (equal type "system") (equal (gethash "subtype" line) "compact_boundary"))))
     ;; Only the next line can be the summary: a compaction cut short leaves
     ;; no mark for a later run's line to match.
-    (setf (romacs-agent-compacting session) nil)
-    (pcase type
-      ("system"
-       (pcase (gethash "subtype" line)
-         ("init" (list (list :type 'session :model (gethash "model" line)
-                             :harness-session (gethash "session_id" line)
-                             :permission-mode (gethash "permissionMode" line)
-                             :mcp (gethash "mcp_servers" line))))
-         ("status" (append (and (stringp (gethash "permissionMode" line))
-                                (list (list :type 'mode :permission-mode (gethash "permissionMode" line))))
-                           (romacs-agent--claude-status line)))
-         ("compact_boundary" (setf (romacs-agent-compacting session) t) nil)
-         ((or "task_started" "task_progress" "task_notification" "task_updated") (romacs-agent--claude-task line))
-         (_ nil)))
-      ("stream_event"
-       (let* ((event (gethash "event" line))
-              (kind (and event (gethash "type" event))))
-         (pcase kind
-           ("message_start"
-            (setf (romacs-agent-message session) (gethash "id" (gethash "message" event)))
-            ;; A top-level request: how long the prompt cache it wrote lives.
-            (unless parent
-              (list (list :type 'cache :ttl (romacs-agent--claude-cache-ttl (gethash "usage" (gethash "message" event)))))))
-           ("content_block_delta"
-            (let* ((delta (gethash "delta" event)) (dtype (gethash "type" delta)))
-              (puthash (romacs-agent-message session) t (romacs-agent-streamed session))
-              (pcase dtype
-                ("text_delta" (list (list :type 'delta :text (gethash "text" delta) :parent parent
-                                          :message (romacs-agent-message session))))
-                ("thinking_delta" (list (list :type 'thinking :text (gethash "thinking" delta) :parent parent))))))
-           (_ nil))))
-      ("assistant"
-       ;; The conversation's last message: where a resume after a rollback
-       ;; or renewal with nothing said since goes on (`romacs-agent--claude-head').
-       (when (and (not parent) (stringp (gethash "uuid" line)))
-         (setf (romacs-agent-driver-state session)
-               (plist-put (romacs-agent-driver-state session) :resume-at (gethash "uuid" line))))
-       (let* ((message (gethash "message" line))
-              (id (gethash "id" message))
-              (streamed (gethash id (romacs-agent-streamed session)))
-              (usage (gethash "usage" message))
-              (text nil))
-         (append
-          ;; The prompt this call sent: the context it fills.
-          (when (and (hash-table-p usage) (not parent))
-            (list (list :type 'usage :context-used (+ (or (gethash "input_tokens" usage) 0)
-                                                      (or (gethash "cache_read_input_tokens" usage) 0)
-                                                      (or (gethash "cache_creation_input_tokens" usage) 0)))))
-          (cl-loop for block across (gethash "content" message)
-                   for btype = (gethash "type" block)
-                   when (equal btype "text") do (setq text t)
-                   when (and (equal btype "thinking") (not streamed))
-                   collect (list :type 'thinking :text (gethash "thinking" block) :parent parent)
-                   when (and (equal btype "text") (not streamed))
-                   collect (list :type 'delta :text (gethash "text" block) :parent parent :message id)
-                   when (equal btype "tool_use")
-                   collect (progn
-                             (puthash (gethash "id" block) (or parent t) (romacs-agent-tools session))
-                             (list :type 'tool :state 'started :id (gethash "id" block)
-                                   :name (gethash "name" block) :input (gethash "input" block)
-                                   :parent parent)))
-          ;; The message's text is whole: its view may render it once.
-          (when text (list (list :type 'message-end :message id :parent parent))))))
-      ("user"
-       (let ((content (gethash "content" (gethash "message" line))))
-         (cond
-          ;; The synthetic line right after a boundary is its summary: a
-          ;; string from /compact, text blocks from an automatic compaction.
-          ((and compacting (eq (gethash "isSynthetic" line) t))
-           (list (list :type 'compacted :text (romacs-agent--text-of content))))
-          ;; Another Claude Code session's message, to this session's own
-          ;; conversation: an input, said to be theirs.
-          ((and (not parent)
-                ;; Text, never a tool's result: those are most of these lines.
-                (or (stringp content)
-                    (and (> (length content) 0) (equal (gethash "type" (aref content 0)) "text")))
-                (romacs-agent--claude-peer line (romacs-agent--text-of content))))
-          ((stringp content) (romacs-agent--claude-injected content parent))
-          ;; Text blocks of what came from elsewhere (no tool's result).
-          ((and (not (cl-some (lambda (b) (and (hash-table-p b) (equal (gethash "type" b) "tool_result"))) content))
-                (romacs-agent--claude-incoming (romacs-agent--text-of content)))
-           (romacs-agent--claude-injected (romacs-agent--text-of content) parent))
-          (t
-           (cl-loop for block across content
-                    for btype = (gethash "type" block)
-                    when (equal btype "tool_result")
-                    collect (list :type 'tool :state (if (eq (gethash "is_error" block) t) 'failed 'completed)
-                                  :id (gethash "tool_use_id" block)
-                                  :output (romacs-agent--text-of (gethash "content" block))
-                                  :parent parent)
-                    when (equal btype "text")
-                    collect (list :type 'status :text (gethash "text" block) :parent parent))))))
-      ("result"
-       (list (list :type 'done :cost (gethash "total_cost_usd" line)
-                   :error (eq (gethash "is_error" line) t) :text (gethash "result" line)
-                   ;; Refused at a usage limit: its instance's, or its model's
-                   ;; alone (one that needs usage credits the account has spent;
-                   ;; its other models still run).
-                   :limit (pcase (gethash "api_error" line)
-                            ("usage_limit_reached" t) ("model_requires_usage_credits" 'model))
-                   :reason (romacs-agent--claude-reason line)
-                   :duration (let ((ms (gethash "duration_ms" line))) (and (numberp ms) (/ ms 1000.0)))
-                   :context-window (let ((usage (gethash "modelUsage" line)) (window nil))
-                                     (when (hash-table-p usage)
-                                       (maphash (lambda (_ model)
-                                                  (let ((size (and (hash-table-p model) (gethash "contextWindow" model))))
-                                                    (when (numberp size) (setq window (max size (or window 0))))))
-                                                usage))
-                                     window))))
-      ("control_request"
-       (let ((request (gethash "request" line)))
-         (when (equal (gethash "subtype" request) "hook_callback")
-           ;; Answered when written, live: a replay judges nothing.
-           (cl-return-from romacs-agent--claude-events
-             (list (list :type 'handshake
-                         :state (list :owed (append (plist-get (romacs-agent-driver-state session) :owed)
-                                                    (list (list :hook (gethash "request_id" line) request))))))))
-         (when (equal (gethash "subtype" request) "can_use_tool")
-           (puthash (gethash "request_id" line) request (romacs-agent-approvals session))
-           (append
-            ;; A plan presented: shown, and asked of the user.
-            (let ((plan (and (equal (gethash "tool_name" request) "ExitPlanMode") (hash-table-p (gethash "input" request))
-                             (romacs-agent--value (gethash "plan" (gethash "input" request))))))
-              (and (stringp plan) (not (string-empty-p (string-trim plan))) (list (list :type 'plan :text plan))))
-            (list (list :type 'approval :request-id (gethash "request_id" line)
-                       :plan (equal (gethash "tool_name" request) "ExitPlanMode")
-                       :tool (gethash "tool_name" request) :input (gethash "input" request)
-                       ;; A question, or a plan to approve, is the user's alone.
-                       :user (and (member (gethash "tool_name" request) '("AskUserQuestion" "ExitPlanMode")) t)
-                       :questions (and (equal (gethash "tool_name" request) "AskUserQuestion")
-                                       (romacs-agent--claude-questions (gethash "input" request)))
-                       :description (gethash "description" request)))))))
-      ("control_response"
-       (let* ((response (gethash "response" line)) (id (gethash "request_id" response)))
-         (cond ((and id (romacs-agent--select-answered session id (equal (gethash "subtype" response) "success"))))
-               ;; This run's initialize answered, however: its hooks are on
-               ;; when it took them, and messages may go.
-               ((and id (equal id (plist-get (romacs-agent-driver-state session) :initialize)))
-                (romacs-agent--claude-keep-models session (gethash "response" response))
-                (cl-return-from romacs-agent--claude-events
-                  (list (list :type 'handshake :state (list :initialized t)))))
-               ((and id (gethash id (romacs-agent-approvals session)))
-                (remhash id (romacs-agent-approvals session)))
-               ;; A mode it would not take: out of plan mode, back to the
-               ;; default rather than stay (T3 Code's fallback).
-               ((and id (string-prefix-p "romacs-mode-" id) (equal (gethash "subtype" response) "error"))
-                (cl-return-from romacs-agent--claude-events (romacs-agent--claude-mode-refused session id response))))
-         nil))
-      ;; Asked for no more; an older run's records may hold one.
-      ("prompt_suggestion" nil)
-      ;; Its instance's usage, after each request.
-      ("rate_limit_event"
-       (let ((info (gethash "rate_limit_info" line)))
-         (when (hash-table-p info)
-           (list (list :type 'rate-limit
-                       :status (romacs-agent--claude-limit-status (gethash "status" info))
-                       :used (romacs-agent--value (gethash "utilization" info))
-                       :resets (romacs-agent--value (gethash "resetsAt" info))
-                       :window (romacs-agent--value (gethash "rateLimitType" info))
-                       :windows (romacs-agent--claude-windows info))))))
-      ;; A running tool's heartbeat (its seconds so far): its task notices
-      ;; say what it does.
-      ("tool_progress" nil)
-      ;; A queued command's start and end: its input and its turn say it.
-      ("command_lifecycle" nil)
-      (_ (list (list :type 'unknown :raw line))))))
+    (append (unless (eq compacting boundary)
+              (list (list :type 'record-state :state (list :compacting boundary))))
+            (pcase type
+              ("system" (romacs-agent--claude-system-events line))
+              ("stream_event" (romacs-agent--claude-stream-events line parent (plist-get context :message)))
+              ("assistant"
+               (romacs-agent--claude-assistant-events line parent (plist-get context :streamed)))
+              ("user" (romacs-agent--claude-user-events line parent compacting))
+              ("result" (let ((api-error (plist-get context :api-error))
+                              (refused (plist-get context :refused)))
+                          ;; Its turn's error and refusal end with it.
+                          (append (and api-error (list (list :type 'handshake :state (list :api-error nil))))
+                                  (and refused (list (list :type 'handshake :state (list :refused nil))))
+                                  (romacs-agent--claude-result-events line api-error refused))))
+              ("control_request"
+               (romacs-agent--claude-control-request (plist-get context :owed)
+                                                   (gethash "request_id" line) (gethash "request" line)))
+              ("control_response"
+               (romacs-agent--claude-control-response (gethash "response" line) (plist-get context :state)
+                                                      (plist-get context :selection) (plist-get context :approval)))
+              ;; Asked for no more; an older run's records may hold one.
+              ("prompt_suggestion" nil)
+              ;; Its instance's usage, after each request.
+              ("rate_limit_event" (romacs-agent--claude-rate-limit-event line))
+              ;; A running tool's heartbeat (its seconds so far): its task notices
+              ;; say what it does.
+              ("tool_progress" nil)
+              ;; A queued command's start and end: its input and its turn say it.
+              ("command_lifecycle" nil)
+              (_ (list (list :type 'unknown :raw line)))))))
 
 ;;; An account's usage, asked without a turn
 
@@ -507,8 +589,132 @@ cache, it reports none) or does not say."
   "Where Claude Code itself reads its account's usage (its /usage view):
 every window's, nothing spent asking.")
 
-(defconst romacs-agent--claude-usage-windows '("five_hour" "seven_day" "seven_day_opus" "seven_day_sonnet")
-  "The windows asked, those turns report too (`romacs-agent--claude-windows').")
+(defun romacs-agent--claude-iso (text)
+  "TEXT, an ISO 8601 time, in seconds since the epoch; nil for no time."
+  (and (stringp text) (float-time (parse-iso8601-time-string text))))
+
+(defun romacs-agent--claude-percent (table key)
+  "TABLE's KEY, a percentage, or nil when it is not a number."
+  (let ((value (and (hash-table-p table) (gethash key table))))
+    (and (numberp value) value)))
+
+(defconst romacs-agent--claude-model-weeks '(("seven_day_opus" . "Weekly · Opus") ("seven_day_sonnet" . "Weekly · Sonnet"))
+  "The account's own weekly windows of one model family, by id, and their
+names: full, they refuse the account.")
+
+(defun romacs-agent--claude-window (id used resets)
+  "Claude window ID, USED until RESETS, as a usage window: an Opus or
+Sonnet week named so (`romacs-agent--claude-model-weeks')."
+  (if-let* ((label (cdr (assoc id romacs-agent--claude-model-weeks))))
+      (romacs-agent-usage-window id used resets :minutes 10080 :label label)
+    (romacs-agent-usage-window id used resets)))
+
+(defun romacs-agent--claude-rows (limits)
+  "The usage windows LIMITS name, as (ID PERCENT RESETS MODEL) each:
+five_hour, seven_day and the Opus and Sonnet weeks as themselves, and
+those of one model (model_scoped, as `get_usage' says them, or the
+endpoint's `limits'), MODEL its name."
+  (let ((all (gethash "limits" limits)))
+    (cl-flet ((kind (name) (seq-filter (lambda (l) (and (hash-table-p l) (equal (gethash "kind" l) name)))
+                                       (if (vectorp all) all []))))
+      (append
+       (cl-loop for (id . also) in '(("five_hour" . "session") ("seven_day" . "weekly_all"))
+                for window = (gethash id limits)
+                for other = (car (kind also))
+                for percents = (delq nil (list (romacs-agent--claude-percent window "utilization")
+                                               (romacs-agent--claude-percent other "percent")))
+                when percents
+                collect (list id (apply #'max percents)
+                              (romacs-agent--claude-iso (or (and (hash-table-p window) (gethash "resets_at" window))
+                                                            (and other (gethash "resets_at" other))))))
+       (cl-loop for row across (let ((rows (gethash "model_scoped" limits))) (if (vectorp rows) rows []))
+                for percent = (romacs-agent--claude-percent row "utilization")
+                when (and percent (stringp (gethash "display_name" row)))
+                collect (list nil percent (romacs-agent--claude-iso (gethash "resets_at" row)) (gethash "display_name" row)))
+       (cl-loop for row in (kind "weekly_scoped")
+                for model = (let ((scope (gethash "scope" row)))
+                              (and (hash-table-p scope) (hash-table-p (gethash "model" scope))
+                                   (gethash "display_name" (gethash "model" scope))))
+                for percent = (romacs-agent--claude-percent row "percent")
+                when (and percent (stringp model))
+                collect (list nil percent (romacs-agent--claude-iso (gethash "resets_at" row)) model))
+       (cl-loop for id in '("seven_day_opus" "seven_day_sonnet")
+                for percent = (romacs-agent--claude-percent (gethash id limits) "utilization")
+                when percent
+                collect (list id percent (romacs-agent--claude-iso (gethash "resets_at" (gethash id limits)))))))))
+
+(defun romacs-agent--claude-spend (limits)
+  "The share of its monthly spending limit LIMITS say the account has
+spent, a percentage, or nil when it has none: its spend when that is in
+one currency and scale, else its extra usage's."
+  (let* ((spend (gethash "spend" limits)) (extra (gethash "extra_usage" limits)))
+    (cl-flet ((share (used limit) (and (numberp used) (numberp limit) (> limit 0) (* 100.0 (/ (float used) limit)))))
+      (or (when (and (hash-table-p spend) (eq (gethash "enabled" spend) t))
+            (let ((used (gethash "used" spend)) (limit (gethash "limit" spend)))
+              (and (hash-table-p used) (hash-table-p limit)
+                   (equal (gethash "currency" used) (gethash "currency" limit))
+                   (equal (gethash "exponent" used) (gethash "exponent" limit))
+                   (share (gethash "amount_minor" used) (gethash "amount_minor" limit)))))
+          (when (and (hash-table-p extra) (eq (gethash "is_enabled" extra) t))
+            (or (share (gethash "used_credits" extra) (gethash "monthly_limit" extra))
+                (romacs-agent--claude-percent extra "utilization")))))))
+
+(defun romacs-agent--claude-scoped-id (model first)
+  "The id of MODEL's own weekly window: `romacs-agent-usage-overage' for
+the FIRST, the one a turn's overage report names."
+  (if first romacs-agent-usage-overage
+    (concat "seven_day_" (replace-regexp-in-string "[^a-z0-9]+" "_" (downcase model)))))
+
+(defun romacs-agent--claude-limits (limits)
+  "LIMITS, the rate_limits `get_usage' answers or the usage endpoint's
+answer (the same keys), as usage windows (`romacs-agent-usage'): a
+window it names as null, or with no number, is not known, never 0%."
+  (let ((first t) (windows nil))
+    (pcase-dolist (`(,id ,percent ,resets ,model) (romacs-agent--claude-rows limits))
+      (let ((id (or id (prog1 (romacs-agent--claude-scoped-id model first) (setq first nil)))))
+        (unless (assoc id windows)
+          (push (if model
+                    (romacs-agent-usage-window id (/ percent 100.0) resets :minutes 10080 :scope model
+                                               :label (concat "Weekly · " model))
+                  (romacs-agent--claude-window id (/ percent 100.0) resets))
+                windows))))
+    (when-let* ((spend (romacs-agent--claude-spend limits)))
+      (push (romacs-agent-usage-window "monthly_spend" (/ spend 100.0) nil :kind 'monthly :label "Monthly spend"
+                                       :scope 'credits)
+            windows))
+    (nreverse windows)))
+
+(defun romacs-agent--claude-snapshot (limits time &optional plan)
+  "A `rate-limit' snapshot of LIMITS (`romacs-agent--claude-limits') as of
+TIME, the account's PLAN when known: one naming no window says none
+applies.  Nil when LIMITS is no answer."
+  (when (hash-table-p limits)
+    (append (list :type 'rate-limit :snapshot t :windows (romacs-agent--claude-limits limits))
+            (and time (list :time time))
+            (and (stringp plan) (list :plan plan)))))
+
+(defun romacs-agent--claude-usage-request (session)
+  "The control request asking SESSION's Claude Code for its account's
+usage (`:usage-request'), once it is initialized: its plan limits alone,
+not the scan of its transcripts, and answered beside its turns."
+  (when (plist-get (romacs-agent-driver-state session) :initialized)
+    (romacs-mcp--object "type" "control_request"
+                        "request_id" (format "romacs-usage-%d" (romacs-agent-request-id session))
+                        "request" (romacs-mcp--object "subtype" "get_usage" "skip_behaviors" t "detached" t))))
+
+(defun romacs-agent--claude-usage-answer (response)
+  "What Claude Code's RESPONSE to `get_usage' says of its account: a
+`rate-limit' snapshot, else its limits marked paused, and why."
+  (let* ((answer (gethash "response" response))
+         (snapshot (and (equal (gethash "subtype" response) "success") (hash-table-p answer)
+                        (eq (gethash "rate_limits_available" answer) t)
+                        (romacs-agent--claude-snapshot (gethash "rate_limits" answer) nil
+                                                       (romacs-agent--value (gethash "subscription_type" answer))))))
+    (or snapshot
+        (list :type 'rate-limit
+              :paused (cond ((not (equal (gethash "subtype" response) "success"))
+                             (format "its session could not say: %s" (or (romacs-agent--value (gethash "error" response)) "refused")))
+                            (t "its sign-in has no plan limits"))))))
 
 (defun romacs-agent--claude-token (home)
   "The Claude.ai sign-in kept at HOME: (TOKEN . EXPIRES), EXPIRES in
@@ -520,30 +726,33 @@ seconds since the epoch, or nil."
               ((stringp token)))
     (cons token (/ (or (gethash "expiresAt" oauth) 0) 1000.0))))
 
+;; Only Claude Code's own sessions renew a sign-in.  A renewal rotates the
+;; refresh token, and a session holding the old one then loses the account's
+;; sign-in when it renews in turn: so Romacs reads the sign-in, and runs no
+;; Claude Code that would renew it (a models probe, `claude auth status').
+
+(defconst romacs-agent--claude-renew-margin 600
+  "Seconds before its expiry by which Claude Code may renew a sign-in: it
+renews minutes ahead, so one with less left is not touched.")
+
+(defun romacs-agent--claude-renew-due (sign-in)
+  "Why SIGN-IN (`romacs-agent--claude-token') is not to be touched now, its
+renewal due (`romacs-agent--claude-renew-margin'), or nil: none, or a
+fresh one."
+  (when (and sign-in (<= (cdr sign-in) (+ (float-time) romacs-agent--claude-renew-margin)))
+    "token lapsed, start a session to refresh"))
+
+(defun romacs-agent--claude-credentials-stamp (home)
+  "The stamp of the sign-in kept at HOME (`:credentials-stamp' of
+`romacs-agent-define-harness'), its credentials file's
+\(`romacs-agent--file-stamp'): Claude Code rewrites that file as its user
+signs in or it renews the sign-in.  Nil with none."
+  (romacs-agent--file-stamp (expand-file-name ".credentials.json" home)))
+
 (defun romacs-agent--claude-usage-report (object time)
-  "OBJECT, what Claude's usage endpoint answered, as a `rate-limit' event
-as of TIME: each window binding the account, its use (a percentage
-there) as a fraction, refused once full, one it names as null unused;
-nil when it names none."
-  (let ((windows
-         (delq nil (mapcar (lambda (name)
-                             (when-let* ((window (pcase (gethash name object 'absent)
-                                                   ('absent nil)
-                                                   ((and found (pred hash-table-p)) found)
-                                                   (_ (make-hash-table :test #'equal))))
-                                         (percent (gethash "utilization" window 0))
-                                         ((numberp percent)))
-                               (let ((used (/ percent 100.0)) (resets (gethash "resets_at" window)))
-                                 (list :name name :status (if (>= used 1.0) 'rejected 'allowed) :used used
-                                       :resets (and (stringp resets)
-                                                    (float-time (parse-iso8601-time-string resets)))))))
-                           romacs-agent--claude-usage-windows))))
-    (when windows
-      (let ((fullest (car (sort (copy-sequence windows) (lambda (a b) (> (plist-get a :used) (plist-get b :used)))))))
-        (list :type 'rate-limit :time time
-              :status (if (cl-find 'rejected windows :key (lambda (w) (plist-get w :status))) 'rejected 'allowed)
-              :used (plist-get fullest :used) :resets (plist-get fullest :resets) :window (plist-get fullest :name)
-              :windows windows)))))
+  "OBJECT, what Claude's usage endpoint answered, as a `rate-limit'
+snapshot as of TIME (`romacs-agent--claude-snapshot'), or nil."
+  (romacs-agent--claude-snapshot object time))
 
 (defun romacs-agent--claude-run (name command environment then)
   "Run COMMAND in ENVIRONMENT, its stdout kept; THEN is called with it and
@@ -559,9 +768,9 @@ its exit status once it ends.  The process is returned."
                      (funcall then text (process-exit-status process))))))))
 
 (defun romacs-agent--claude-fetch-usage (token callback)
-  "Ask the usage endpoint by TOKEN; CALLBACK with its report or nil, as of
-when it was asked: a turn's report made meanwhile is newer.  The token
-goes to curl on its stdin, never on a command line."
+  "Ask the usage endpoint by TOKEN; CALLBACK with its report, or with nil
+and why not, as of when it was asked: a turn's report made meanwhile is
+newer.  The token goes to curl on its stdin, never on a command line."
   (let* ((asked (float-time))
          (process
          (romacs-agent--claude-run
@@ -571,72 +780,64 @@ goes to curl on its stdin, never on a command line."
                 romacs-agent--claude-usage-url)
           process-environment
           (lambda (text status)
-            (funcall callback
-                     (when-let* (((eql status 0))
-                                 (end (string-search "\n" text (max 0 (- (length text) 5))))
-                                 ((equal (substring text (1+ end)) "200"))
-                                 (object (ignore-errors (json-parse-string (substring text 0 end)
-                                                                           :object-type 'hash-table
-                                                                           :null-object nil :false-object nil))))
-                       (and (hash-table-p object) (romacs-agent--claude-usage-report object asked))))))))
+            (let* ((end (and (eql status 0) (string-search "\n" text (max 0 (- (length text) 5)))))
+                   (code (and end (substring text (1+ end))))
+                   (object (and (equal code "200")
+                                (ignore-errors (json-parse-string (substring text 0 end)
+                                                                  :object-type 'hash-table
+                                                                  :null-object nil :false-object nil))))
+                   (report (and (hash-table-p object) (romacs-agent--claude-usage-report object asked))))
+              (funcall callback report
+                       (unless report
+                         (pcase code
+                           ('nil "no answer")
+                           ("401" "its sign-in was refused")
+                           ("429" "asked too often: ask later")
+                           ("200" "no limit reported")
+                           (_ (format "answered %s" code))))))))))
     (process-send-string process (format "Authorization: Bearer %s\n" token))
     (process-send-eof process)))
 
 (defun romacs-agent--claude-usage (home callback)
   "Ask the usage of the account signed in at HOME (`:usage' of
-`romacs-agent-define-harness'); CALLBACK with its report, or nil when not
-known: no sign-in, no answer.  A token expired is renewed by Claude Code
-itself, in place (`claude auth status'): renewing it here would rotate the
-account's tokens under its sessions."
-  (let ((fresh (lambda (sign-in) (and sign-in (> (cdr sign-in) (+ (float-time) 60))))))
-    (if-let* ((sign-in (romacs-agent--claude-token home)) ((funcall fresh sign-in)))
-        (romacs-agent--claude-fetch-usage (car sign-in) callback)
-      (if (null (romacs-agent--claude-token home))
-          (funcall callback nil)
-        (romacs-agent--claude-run
-         "romacs-agent-sign-in" (list romacs-agent-claude-program "auth" "status" "--json")
-         ;; Its default directory is its variable unset, as a session's.
-         (let ((environment (romacs-agent--harness-environment)))
-           (if (equal home (romacs-agent--home 'claude nil)) environment
-             (cons (concat "CLAUDE_CONFIG_DIR=" home) environment)))
-         (lambda (_text _status)
-           (let ((sign-in (romacs-agent--claude-token home)))
-             (if (not (funcall fresh sign-in))
-                 (funcall callback nil)
-               (condition-case nil (romacs-agent--claude-fetch-usage (car sign-in) callback)
-                 (error (funcall callback nil)))))))))))
+`romacs-agent-define-harness'); CALLBACK with its report, or with nil and
+why not: no sign-in, one due to renew (`romacs-agent--claude-renew-due'),
+no answer."
+  (if-let* ((sign-in (romacs-agent--claude-token home)))
+      (if-let* ((due (romacs-agent--claude-renew-due sign-in)))
+          (funcall callback nil due)
+        (romacs-agent--claude-fetch-usage (car sign-in) callback))
+    (funcall callback nil "not signed in")))
 
 (defun romacs-agent--claude-limit-status (status)
   (pcase status ("rejected" 'rejected) ("allowed_warning" 'warning) (_ 'allowed)))
 
+(defconst romacs-agent--claude-stream-ids
+  (list "five_hour" "seven_day" "seven_day_opus" "seven_day_sonnet" romacs-agent-usage-overage)
+  "The windows a turn's report may patch: the account's own (its Opus and
+Sonnet weeks among them: full, they refuse the account, as its turns'
+ends say), and the overage's, which a snapshot names.  Another model's
+window (model_scoped) is known from snapshots alone.")
+
+(defun romacs-agent--claude-stream-window (id status used resets)
+  "Window ID a turn's report says is USED (a fraction) until RESETS
+\(seconds since the epoch), STATUS its word: full once rejected, but for
+the overage's; nil when its use is not known or ID is no window a turn
+patches (`romacs-agent--claude-stream-ids')."
+  (let ((used (if (and (equal status "rejected") (not (equal id romacs-agent-usage-overage))) 1.0 used)))
+    (and (numberp used) (member id romacs-agent--claude-stream-ids)
+         (romacs-agent--claude-window id used (and (numberp resets) resets)))))
+
 (defun romacs-agent--claude-windows (info)
-  "Each limit window INFO, a rate_limit_info, reports: plists of :name
-\(five_hour, seven_day...), :status (nil when not said), :used (a
-fraction) and :resets.  The report's own window (its rateLimitType) is
-its top level's, what a unified row of it does not say taken from there."
-  (let* ((windows (gethash "unifiedWindows" info))
-         (top (romacs-agent--value (gethash "rateLimitType" info)))
-         (rows nil))
-    (when (hash-table-p windows)
-      (maphash (lambda (name window)
-                 (when (hash-table-p window)
-                   (let ((own (equal name top)))
-                     (push (list :name name
-                                 :status (let ((status (or (romacs-agent--value (gethash "status" window))
-                                                           (and own (romacs-agent--value (gethash "status" info))))))
-                                           (and status (romacs-agent--claude-limit-status status)))
-                                 :used (romacs-agent--value (or (gethash "utilization" window)
-                                                                (and own (gethash "utilization" info))))
-                                 :resets (romacs-agent--value (or (gethash "resetsAt" window)
-                                                                  (and own (gethash "resetsAt" info)))))
-                           rows))))
-               windows))
-    (when (and top (not (cl-find top rows :key (lambda (w) (plist-get w :name)) :test #'equal)))
-      (push (list :name top :status (romacs-agent--claude-limit-status (gethash "status" info))
-                  :used (romacs-agent--value (gethash "utilization" info))
-                  :resets (romacs-agent--value (gethash "resetsAt" info)))
-            rows))
-    (nreverse rows)))
+  "The window INFO, a rate_limit_info, reports, as usage windows
+\(`romacs-agent-usage'): its own alone (its rateLimitType), a turn's
+report patching only that, from its unifiedWindows row, else its top
+level."
+  (when-let* ((top (romacs-agent--value (gethash "rateLimitType" info))))
+    (let ((row (let ((windows (gethash "unifiedWindows" info)))
+                 (and (hash-table-p windows) (gethash top windows)))))
+      (cl-flet ((field (key) (romacs-agent--value (or (and (hash-table-p row) (gethash key row)) (gethash key info)))))
+        (delq nil (list (romacs-agent--claude-stream-window top (field "status") (field "utilization") (field "resetsAt"))))))))
 
 (defun romacs-agent--claude-models (answer)
   "The model rows in ANSWER, what Claude Code says to `initialize': each
@@ -645,21 +846,13 @@ else of the answer, which also describes the account.  The \"default\"
 alias is no model."
   (let ((models (gethash "models" answer)))
     (cl-loop for model across (if (vectorp models) models [])
-             for id = (or (romacs-agent--value (gethash "resolvedModel" model)) (gethash "value" model))
-             for efforts = (romacs-agent--value (gethash "supportedEffortLevels" model))
+             for id = (and (hash-table-p model)
+                           (or (romacs-agent--value (gethash "resolvedModel" model)) (gethash "value" model)))
+             for efforts = (and id (romacs-agent--value (gethash "supportedEffortLevels" model)))
              when (and (stringp id) (not (equal (gethash "value" model) "default")))
              ;; No efforts is what it says too: not left to the catalogue.
              collect (cons id (list :label (or (romacs-agent--value (gethash "displayName" model)) id)
                                     :efforts (and (vectorp efforts) (append efforts nil)))))))
-
-(defun romacs-agent--claude-keep-models (session answer)
-  "Keep the models in ANSWER, SESSION's run's `initialize' answer, when it
-names any and SESSION's records are its live ones: one that names none
-leaves those kept before, and a replay (a copy drawn again, the journal
-read in a batch process) is an old answer, under settings of its own."
-  (when-let* (((romacs-agent--live-p session)) ((hash-table-p answer))
-              (rows (romacs-agent--claude-models answer)))
-    (romacs-agent--keep-models (romacs-agent--instance (romacs-agent-provider session) 'claude) rows)))
 
 (defun romacs-agent--claude-models-probe (instance)
   "How INSTANCE's Claude Code is asked for its models with no session
@@ -667,16 +860,22 @@ read in a batch process) is an old answer, under settings of its own."
 the user's settings, so its models are a session's, but running none of
 their hooks, nor the instance's own arguments, which may name more.  Nil
 for an instance whose arguments name settings of their own: its sessions
-alone say what it offers."
-  (unless (seq-some (lambda (word) (string-match-p "\\`--setting\\(?:s\\|-sources\\)\\(?:=\\|\\'\\)" word))
-                    (plist-get instance :arguments))
+alone say what it offers.  Not while its sign-in is due to renew
+\(`romacs-agent--claude-renew-due'): the probe would renew it."
+  (cond
+   ((seq-some (lambda (word) (string-match-p "\\`--setting\\(?:s\\|-sources\\)\\(?:=\\|\\'\\)" word))
+              (plist-get instance :arguments))
+    nil)
+   ((romacs-agent--claude-renew-due
+     (romacs-agent--claude-token (romacs-agent--home 'claude (plist-get instance :config-dir)))))
+   (t
     (list :argv (list (plist-get instance :program) "-p" "--output-format" "stream-json"
                       "--input-format" "stream-json" "--verbose" "--no-session-persistence"
                       "--strict-mcp-config" "--settings" "{\"disableAllHooks\":true}")
           :input (concat (json-serialize (romacs-mcp--object "type" "control_request" "request_id" "romacs-models"
                                                              "request" (romacs-mcp--object "subtype" "initialize")))
                          "\n")
-          :read #'romacs-agent--claude-probed-models)))
+          :read #'romacs-agent--claude-probed-models))))
 
 (defun romacs-agent--claude-probed-models (line)
   "What LINE says to the models probe's `initialize', or nil."
@@ -706,24 +905,26 @@ EFFORT.  Neither can be cleared in a live harness: `restart' then."
 ;; is this user's private state, whoever can rewrite it can read those files
 ;; anyway, and a recalled image shows in the tray before anything is sent.
 (defun romacs-agent--claude-input-events (session line)
-  "The events of LINE, written to SESSION's harness: a user's prompt, or
-an approval answered."
+  "Decode LINE as written to SESSION's harness."
+  (romacs-agent--claude-decode 'in line (romacs-agent--claude-decode-context session 'in line)))
+
+(defun romacs-agent--claude-decode-input (line owed)
+  "Decode outbound LINE with the currently OWED requests."
   (pcase (gethash "type" line)
     ("user" (list (list :type 'input :text (romacs-agent--text-of (gethash "content" (gethash "message" line)))
                         :images (append (gethash "images" line) nil))
-                  ;; Spoken to before any initialize: a run of before, ready as it is.
-                  (list :type 'handshake :state (list :spoken t))))
+                  ;; Spoken to before any initialize: a run of before, ready as
+                  ;; it is.  A refusal reported before it was another turn's.
+                  (list :type 'handshake :state (list :spoken t :refused nil))))
     ("control_request"
-     (let ((owed (plist-get (romacs-agent-driver-state session) :owed)))
-       (pcase (gethash "subtype" (gethash "request" line))
-         ("initialize" (list (list :type 'handshake :state (list :initialize (gethash "request_id" line)))))
-         ("set_permission_mode"
-          (list (list :type 'handshake
-                      :state (list :mode-asked (gethash "mode" (gethash "request" line))
-                                   :owed (cl-remove (gethash "request_id" line) owed :key #'cadr :test #'equal))))))))
+     (pcase (gethash "subtype" (gethash "request" line))
+       ("initialize" (list (list :type 'handshake :state (list :initialize (gethash "request_id" line)))))
+       ("set_permission_mode"
+        (list (list :type 'handshake
+                    :state (list :mode-asked (gethash "mode" (gethash "request" line))
+                                 :owed (cl-remove (gethash "request_id" line) owed :key #'cadr :test #'equal)))))))
     ("control_response"
      (let* ((id (gethash "request_id" (gethash "response" line)))
-            (owed (plist-get (romacs-agent-driver-state session) :owed))
             (why (let ((out (gethash "response" (gethash "response" line))))
                    (and (hash-table-p out) (hash-table-p (gethash "hookSpecificOutput" out))
                         (gethash "additionalContext" (gethash "hookSpecificOutput" out))))))
@@ -731,7 +932,6 @@ an approval answered."
            ;; A reply it owed, written: owed no more; what it told is shown.
            (append (and (stringp why) (list (list :type 'status :text why)))
                    (list (list :type 'handshake :state (list :owed (cl-remove id owed :key #'cadr :test #'equal)))))
-         (remhash id (romacs-agent-approvals session))
          (let ((out (gethash "response" (gethash "response" line))))
            (list (list :type 'answered :request-id id
                        :behavior (and (hash-table-p out) (gethash "behavior" out))
@@ -748,23 +948,28 @@ an approval answered."
   "The hooks Romacs takes on each run: Claude Code tells it of every
 edit before writing it (`romacs-agent-gate-check').")
 
+(defun romacs-agent--claude-startup-action (state plan mode)
+  "Return Claude's next action from STATE, the requested PLAN and current MODE."
+  (cond ((plist-get state :owed) :reply)
+        ((and (plist-get state :initialized) plan (not (equal mode "plan"))
+              (not (equal (plist-get state :mode-asked) "plan")))
+         :plan)
+        ((or (plist-get state :initialized) (plist-get state :spoken)) :ready)
+        ((not (plist-get state :initialize)) :initialize)))
+
 (defun romacs-agent--claude-next (session)
-  "SESSION's next driver line: a reply it owes Claude Code, else this
-run's initialize, with Romacs's hooks; ready once that is answered."
+  "Return SESSION's next line owed to Claude Code, or its startup step."
   (let ((state (romacs-agent-driver-state session)))
-    (cond ((plist-get state :owed) (romacs-agent--claude-reply session (car (plist-get state :owed))))
-          ;; In plan mode, the harness not: put it there, once, whatever
-          ;; started it (a launch, a resume, a detached session attached).
-          ((and (plist-get state :initialized) (plist-get (romacs-agent-options session) :plan)
-                (not (equal (romacs-agent-permission-mode session) "plan"))
-                (not (equal (plist-get state :mode-asked) "plan")))
-           (romacs-agent--claude-plan session t nil))
-          ((or (plist-get state :initialized) (plist-get state :spoken)) :ready)
-          ((plist-get state :initialize) nil)
-          (t (romacs-mcp--object
-              "type" "control_request"
-              "request_id" (format "romacs-init-%d" (romacs-agent-request-id session))
-              "request" (romacs-mcp--object "subtype" "initialize" "hooks" romacs-agent--claude-hooks))))))
+    (pcase (romacs-agent--claude-startup-action state (plist-get (romacs-agent-options session) :plan)
+                                                (romacs-agent-permission-mode session))
+      (:reply (romacs-agent--claude-reply session (car (plist-get state :owed))))
+      (:plan (romacs-agent--claude-plan session t nil))
+      (:ready :ready)
+      (:initialize
+       (romacs-mcp--object
+        "type" "control_request"
+        "request_id" (format "romacs-init-%d" (romacs-agent-request-id session))
+        "request" (romacs-mcp--object "subtype" "initialize" "hooks" romacs-agent--claude-hooks))))))
 
 (defun romacs-agent--claude-hook (request)
   "The answer to hook REQUEST: what the gate tells the model of an edit,
@@ -860,13 +1065,13 @@ says: its length."
   "In a buffer of journal lines, a function of a line's start and end
 saying whether it is a `stream_event' of a content block an `assistant'
 record among them says whole; nil when none does.  Claude writes an
-`assistant' record as each of a message's blocks ends, in order, under
-the message's id: a message's first N blocks are whole when its records
-hold N.  A block cut short, or still streaming, has none: its deltas
-are read, and every message's own start and end, so a block read takes
-its message's id.  A stream line starts with its message's id
-\(`api_message_id') and names its block by the event's `index'; no
-string can hold a quoted key."
+`assistant' record as each of a message's blocks ends, before the next
+begins, under the message's id: a block is whole when a record of its
+message follows, wherever the lines begin.  One cut short, or still
+streaming, has none: its deltas are read, and every message's own start
+and end.  A stream line starts with its message's id (`api_message_id')
+and a block's names it by the event's `index'; no string can hold a
+quoted key."
   (let ((whole (make-hash-table :test #'equal)))
     (goto-char (point-min))
     (while (re-search-forward romacs-agent--claude-assistant-end nil t)
@@ -878,22 +1083,21 @@ string can hold a quoted key."
              (id (and (hash-table-p message) (gethash "id" message)))
              (content (and id (gethash "content" message))))
         (when (and (stringp id) (vectorp content))
-          (puthash id (+ (gethash id whole 0) (length content)) whole))))
+          (puthash id (line-beginning-position) whole))))
     (and (> (hash-table-count whole) 0)
          (lambda (start end)
            (and (eq (char-after (+ start 9)) ?a)
                 (save-excursion
                   (goto-char start)
                   (when-let* (((looking-at "{\"out\":{\"api_message_id\":\"\\([^\"]+\\)\""))
-                              (blocks (gethash (match-string 1) whole))
+                              (last (gethash (match-string 1) whole))
+                              ((< start last))
                               ((progn (goto-char end)
                                       (looking-back romacs-agent--claude-stream-end (max start (- end 200))))))
                     (goto-char start)
-                    ;; A block's event says which.  A message's own (its
-                    ;; start, its end) are read: a block of it still read
-                    ;; takes its id from its start.
-                    (and (re-search-forward "\"index\":\\([0-9]+\\)" end t)
-                         (< (string-to-number (match-string 1)) blocks)))))))))
+                    ;; A message's own events (its start, its end) name
+                    ;; no block, and are read.
+                    (re-search-forward "\"index\":[0-9]+" end t))))))))
 
 (defun romacs-agent--claude-session-rules (request)
   "The permission updates allowing REQUEST's tool for the rest of the
@@ -944,10 +1148,46 @@ environment."
                                                   (file-expand-wildcards (expand-file-name (format "projects/*/%s" id) home))))
                         (list (concat "file-history/" id) (concat "session-env/" id))))))
 
+(defconst romacs-agent--claude-project-max 200
+  "The longest project name Claude Code files under projects/ as it is:
+a longer one is cut there and given a hash this cannot make.")
+
+(defun romacs-agent--claude-project (directory)
+  "The directory under projects/ where Claude Code files the
+conversations run in DIRECTORY: its path, each character but an ASCII
+letter or digit a hyphen."
+  (replace-regexp-in-string "[^A-Za-z0-9]" "-" (directory-file-name (expand-file-name directory))))
+
+(defun romacs-agent--claude-cwd-copies (home session froms to)
+  "The copies, (SOURCE . TARGET) under HOME, that let SESSION's Claude
+Code conversation resume from TO, where Claude Code looks: its transcript
+and the directory beside it, from the project of the first of the names
+FROMS that holds it to TO's.  `lost' when none does, or TO's project's
+name is longer than Claude Code keeps."
+  (let* ((projects (expand-file-name "projects" home)) (id (romacs-agent--native-id session))
+         (new (romacs-agent--claude-project to))
+         (old (cl-loop for from in froms
+                       for project = (romacs-agent--claude-project from)
+                       when (and (<= (length project) romacs-agent--claude-project-max)
+                                 (file-exists-p (expand-file-name (concat project "/" id ".jsonl") projects)))
+                       return project)))
+    (if (or (null old) (> (length new) romacs-agent--claude-project-max)) 'lost
+      (cl-loop for name in (list (concat id ".jsonl") id)
+               for source = (expand-file-name name (expand-file-name old projects))
+               when (file-exists-p source)
+               collect (cons source (expand-file-name name (expand-file-name new projects)))))))
+
+(defun romacs-agent--claude-mode-kind (mode)
+  "Claude Code's permission MODE among every harness's (`romacs-agent-mode-kind')."
+  (pcase mode
+    ("bypassPermissions" 'bypass) ("auto" 'auto) ("default" 'ask) ("acceptEdits" 'edits) ("plan" 'plan)))
+
 (romacs-agent-define-harness 'claude
   :display "Claude Code" :icon 'claude :t3-driver "claudeAgent"
   :config-variable "CLAUDE_CONFIG_DIR" :config-default "~/.claude"
   :program-option 'romacs-agent-claude-program :arguments-option 'romacs-agent-claude-arguments
+  :idle-compact-prompt "/compact"
+  :mode-kind #'romacs-agent--claude-mode-kind
   ;; What Claude Code sets for the commands it runs (a parent session's).
   :scrub '("CLAUDECODE" "CLAUDE_AGENT_SDK_VERSION" "CLAUDE_CODE_CHILD_SESSION" "CLAUDE_CODE_ENTRYPOINT"
            "CLAUDE_CODE_EXECPATH" "CLAUDE_CODE_MESSAGING_SOCKET" "CLAUDE_CODE_MESSAGING_TOKEN"
@@ -957,6 +1197,7 @@ environment."
   ;; Its calls' results, told from their text: parsed when opened.
   :result-summary #'romacs-agent--claude-result-summary
   :conversation-files #'romacs-agent--claude-conversation-files
+  :cwd-copies #'romacs-agent--claude-cwd-copies
   :rollback #'romacs-agent--claude-rollback
   :resume-at #'romacs-agent--claude-cursor
   ;; A renewed conversation is named by Romacs, as a first one is.
@@ -970,15 +1211,18 @@ environment."
   :input #'romacs-agent--claude-user
   :interrupt #'romacs-agent--claude-interrupt
   :respond #'romacs-agent--claude-respond
-  :events #'romacs-agent--claude-events
+  :request-event #'romacs-agent--claude-request-event
+  :decode #'romacs-agent--claude-decode
+  :decode-context #'romacs-agent--claude-decode-context
   :usage #'romacs-agent--claude-usage
-  :input-events #'romacs-agent--claude-input-events
+  :usage-request #'romacs-agent--claude-usage-request
+  :credentials-stamp #'romacs-agent--claude-credentials-stamp
   ;; A turn the harness's end cut short goes on (Claude Code's own switch).
   :resume-environment '("CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1")
   :native-id-p #'romacs-agent--uuid-p
-  :history '(:files romacs-agent-history--claude-files :find romacs-agent-history--claude-find
-             :keep romacs-agent-history--claude-keep
-             :describe romacs-agent-history--claude-describe :events romacs-agent-history--claude-events))
+  :history '(:files romacs-agent-claude-history--files :find romacs-agent-claude-history--find
+             :keep romacs-agent-claude-history--keep
+             :describe romacs-agent-claude-history--describe :events romacs-agent-claude-history--events))
 
 (provide 'romacs-agent-claude)
 ;;; romacs-agent-claude.el ends here

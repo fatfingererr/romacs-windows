@@ -161,8 +161,10 @@ impl ImageRegion {
             return Err("image key must be 64 lowercase hexadecimal digits".into());
         }
         let manifest =
-            // HOST(std::fs): the code-image store, reached only through the vm2 adapter's --image,
-            // --code-image and --cache-store; world builds refuse images (M1)
+            // TODO(#436): the code-image store read by path, unpaired, until the shared-read slice
+            // HOST(std::fs, block): the code-image store, reached only through the vm2 adapter's --image,
+            // --code-image and --cache-store; world builds refuse images (M1); a read by path, which
+            // a FIFO there would block
             std::fs::read(store.join(format!("{key}.pages"))).map_err(|e| e.to_string())?;
         let header = manifest
             .split_first_chunk::<8>()
@@ -179,10 +181,12 @@ impl ImageRegion {
         if bytes == 0 || hashes.len() != pages || !partial.is_empty() {
             return Err("invalid page manifest length".into());
         }
-        // HOST(File::open): the code-image store, reached only through the vm2 adapter's --image,
-        // --code-image and --cache-store; world builds refuse images (M1)
+        // TODO(#436): the code-image store opened by path, unpaired, until the shared-read slice
+        // HOST(File::open, block): the code-image store, reached only through the vm2 adapter's --image,
+        // --code-image and --cache-store; world builds refuse images (M1); an open by path, which
+        // a FIFO there would block
         let file = File::open(store.join(key)).map_err(|e| e.to_string())?;
-        // HOST(metadata): the code-image store, reached only through the vm2 adapter's --image,
+        // HOST(metadata, pure): the code-image store, reached only through the vm2 adapter's --image,
         // --code-image and --cache-store; world builds refuse images (M1)
         if file.metadata().map_err(|e| e.to_string())?.len() != bytes as u64 {
             return Err("image length differs from authenticated manifest".into());
@@ -287,6 +291,29 @@ impl ImageRegion {
         Ok(pair)
     }
     pub(super) fn string(&self, index: usize) -> Result<&str> {
+        let (start, end) = self.string_range(index)?;
+        self.verify(start, end)?;
+        std::str::from_utf8(self.data().get(start..end).ok_or("string outside image blob")?)
+            .map_err(|_| "image string is not UTF-8".into())
+    }
+    /// The character at byte AT of string INDEX and its width in bytes, or
+    /// None at its end, for a reader that has had the string whole from
+    /// `string`: the string's record and bounds and the pages under the
+    /// character are checked again, but not the whole text.
+    pub(super) fn string_char(&self, index: usize, at: usize) -> Result<Option<(u32, usize)>> {
+        let (start, end) = self.string_range(index)?;
+        let from = start.checked_add(at).ok_or("string offset overflow")?;
+        if from >= end {
+            return Ok(None);
+        }
+        let lead = *self.data().get(from).ok_or("string outside image blob")?;
+        let width = match lead { 0..=0x7f => 1, 0xc0..=0xdf => 2, 0xe0..=0xef => 3, _ => 4 };
+        let to = end.min(from + width);
+        self.verify(from, to)?;
+        Ok(Some(crate::lstring::string_char(&self.data()[from..to])))
+    }
+    /// String INDEX's byte range in the blob, its record checked.
+    fn string_range(&self, index: usize) -> Result<(usize, usize)> {
         if index >= self.strings {
             return Err("image string index out of range".into());
         }
@@ -304,9 +331,7 @@ impl ImageRegion {
             .checked_add(offset)
             .ok_or("string offset overflow")?;
         let end = start.checked_add(len).ok_or("string length overflow")?;
-        self.verify(start, end)?;
-        std::str::from_utf8(data.get(start..end).ok_or("string outside image blob")?)
-            .map_err(|_| "image string is not UTF-8".into())
+        Ok((start, end))
     }
 }
 
@@ -353,9 +378,17 @@ impl ImageBuilder {
         }
         bytes
     }
-    /// Publish a new immutable inode atomically. Never overwrite an existing key.
+    /// Publish a new immutable inode atomically. Never overwrite an existing
+    /// key. The store is content-addressed, so its writes are DESIGN §2.3's
+    /// `cache` disposition (`host::kept`): no boundary.
     pub fn publish(&self, store: &Path, source_digest: [u8; 32]) -> Result<String> {
+        crate::host::kept(crate::host::Class::Cache, || self.publish_kept(store, source_digest))
+    }
+
+    /// `publish`'s work, inside the store's `cache` scope.
+    fn publish_kept(&self, store: &Path, source_digest: [u8; 32]) -> Result<String> {
         use std::io::Write;
+        crate::host::assert_wrapped(crate::host::Class::Escape);
         let bytes = self.encode(source_digest);
         let mut manifest = MANIFEST.to_vec();
         manifest.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
@@ -363,17 +396,19 @@ impl ImageBuilder {
             manifest.extend_from_slice(&Sha256::digest(page));
         }
         let key = content_key(&manifest);
-        // HOST(std::fs): the code-image store, reached only through the vm2 adapter's --image,
+        // HOST(via publish): the store's entry runs it in host::kept(Cache)
+        // HOST(std::fs, acquisition): the code-image store, reached only through the vm2 adapter's --image,
         // --code-image and --cache-store; world builds refuse images (M1)
         std::fs::create_dir_all(store).map_err(|e| e.to_string())?;
         for (name, bytes) in [
             (format!("{key}.pages"), manifest.as_slice()),
             (key.clone(), bytes.as_slice()),
         ] {
-            // HOST(std::process::id): the code-image store, reached only through the vm2 adapter's
+            // HOST(std::process::id, pure): the code-image store, reached only through the vm2 adapter's
             // --image, --code-image and --cache-store; world builds refuse images (M1)
             let temporary = store.join(format!(".{name}-{}", std::process::id()));
-            // HOST(OpenOptions, std::fs): the code-image store, reached only through the vm2
+            // HOST(via publish): the store's entry runs it in host::kept(Cache)
+            // HOST(OpenOptions, std::fs, acquisition): the code-image store, reached only through the vm2
             // adapter's --image, --code-image and --cache-store; world builds refuse images (M1)
             let mut file = std::fs::OpenOptions::new()
                 .write(true)
@@ -381,32 +416,45 @@ impl ImageBuilder {
                 .open(&temporary)
                 .map_err(|e| e.to_string())?;
             let result = (|| {
+                // HOST(via publish): the store's entry runs it in host::kept(Cache)
+                // HOST(escape): writes the code-image store's new file
                 file.write_all(bytes).map_err(|e| e.to_string())?;
+                // HOST(via publish): the store's entry runs it in host::kept(Cache)
+                // HOST(escape): forces the code-image store's writes to disk: no inverse
                 file.sync_all().map_err(|e| e.to_string())?;
+                // HOST(via publish): the store's entry runs it in host::kept(Cache)
+                // HOST(escape): makes the code-image store's new file read-only: metadata others see
                 file.set_permissions(std::fs::Permissions::from_mode(0o444))
                     .map_err(|e| e.to_string())?;
-                // HOST(std::fs): the code-image store, reached only through the vm2 adapter's
+                // HOST(via publish): the store's entry runs it in host::kept(Cache)
+                // HOST(std::fs, acquisition): the code-image store, reached only through the vm2 adapter's
                 // --image, --code-image and --cache-store; world builds refuse images (M1)
                 match std::fs::hard_link(&temporary, store.join(&name)) {
                     Ok(()) => (),
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                        // HOST(std::fs): the code-image store, reached only through the vm2
+                        // TODO(#436): the code-image store read by path, unpaired, until the shared-read slice
+                        // HOST(std::fs, block): the code-image store, reached only through the vm2
                         // adapter's --image, --code-image and --cache-store; world builds refuse
-                        // images (M1)
+                        // images (M1); a read by path, which a FIFO there would block
                         if std::fs::read(store.join(&name)).map_err(|e| e.to_string())? != bytes {
                             return Err("existing image content mismatch".into());
                         }
                     }
                     Err(e) => return Err(e.to_string()),
                 }
-                // HOST(File::open): the code-image store, reached only through the vm2 adapter's
-                // --image, --code-image and --cache-store; world builds refuse images (M1)
+                // TODO(#436): the code-image store opened by path, unpaired, until the shared-read slice
+                // HOST(File::open, block): the code-image store, reached only through the vm2 adapter's
+                // --image, --code-image and --cache-store; world builds refuse images (M1); a fresh
+                // open by path, which a FIFO put at that name would block
                 File::open(store)
+                    // HOST(via publish): the store's entry runs it in host::kept(Cache)
+                    // HOST(escape): forces the code-image store's writes to disk: no inverse
                     .and_then(|d| d.sync_all())
                     .map_err(|e| e.to_string())?;
                 Ok(())
             })();
-            // HOST(std::fs): the code-image store, reached only through the vm2 adapter's --image,
+            // HOST(via publish): the store's entry runs it in host::kept(Cache)
+            // HOST(std::fs, escape): the code-image store, reached only through the vm2 adapter's --image,
             // --code-image and --cache-store; world builds refuse images (M1)
             let cleanup = std::fs::remove_file(temporary).map_err(|e| e.to_string());
             result?;
@@ -480,6 +528,14 @@ impl Vm {
             .ok_or("no image attached")?
             .string(index & !IMAGE)
     }
+    /// The character at byte AT of V, an image string (`ImageRegion::string_char`).
+    pub(crate) fn image_string_char(&self, v: Value, at: usize) -> Result<Option<(u32, usize)>> {
+        let index = v.index(0)?;
+        if index & IMAGE == 0 || crate::frozen::region_of(index) != 0 {
+            return Err("string required".into());
+        }
+        self.image.as_ref().ok_or("no image attached")?.string_char(index & !IMAGE, at)
+    }
     /// V is not a private heap object: a reference into the executable
     /// image (region 0) or a frozen region (`frozen.rs`). Such a value is
     /// never traced, moved or written.
@@ -523,6 +579,35 @@ mod tests {
         let store = std::env::temp_dir().join(format!("vm2-{label}-{}", std::process::id()));
         let key = builder.publish(&store, [42; 32]).unwrap();
         (ImageRegion::open(&store, &key).unwrap(), store)
+    }
+    /// A key that is an executable image's multibyte string, its character
+    /// bound to a keymap that binds it again, looked up and defined whole:
+    /// the walk reads the mapped text once, with its bounds and pages
+    /// checked at each event but not the whole string again, so its work
+    /// grows linearly (the evaluator's instructions at N and 4N).
+    #[test]
+    fn an_image_string_key_is_walked_once() {
+        let work = |n: usize| -> f64 {
+            let mut b = ImageBuilder::default();
+            let text = b.string_raw(&"\u{e9}".repeat(n));
+            b.cons_raw(text, Value::NIL);
+            let (image, store) = stored(&b, &format!("key-walk-{n}"));
+            let mut vm = Vm::new();
+            vm.attach_image(image.clone()).unwrap();
+            vm.declare_special_raw("kw-image-key", image.string_reference_raw(0).unwrap());
+            let form = "(let ((m (make-sparse-keymap))) (define-key m (vector ?\\xe9) m) \
+                (let* ((before (romacs-instructions)) (found (eq (lookup-key m kw-image-key) m)) \
+                       (defined (progn (define-key (make-sparse-keymap) kw-image-key 'ignore) t))) \
+                  (list found defined (- (romacs-instructions) before))))";
+            let got = vm.eval_source_raw(form).and_then(|v| vm.display(v)).unwrap();
+            std::fs::remove_dir_all(store).unwrap();
+            let fields: Vec<&str> = got.trim_matches(|c| c == '(' || c == ')').split(' ').collect();
+            assert_eq!(fields[..2], ["t", "t"], "the walk reads the image key whole: {got}");
+            fields[2].parse().unwrap_or_else(|_| panic!("an instruction count: {got}"))
+        };
+        let (small, large) = (work(4000), work(16000));
+        let exponent = (large / small).ln() / 4f64.ln();
+        assert!(exponent <= 1.25, "exponent {exponent:.3} ({small} -> {large} instructions) over 1.25");
     }
     #[test]
     fn invalid_image_edges_and_partial_records_fail_closed() {

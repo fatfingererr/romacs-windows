@@ -14,13 +14,17 @@ impl Leaf<'_> {
     fn line_text(&mut self) -> std::result::Result<(String, usize, usize, fn(char) -> usize), Fault> {
         use crate::text::Newlines as _;
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        let (text, start, point, raw) = match &self.vm.objects[index] {
+        let (line, start, point) = match &self.vm.objects[index] {
             crate::data::Object::Buffer(b) => {
                 let (r, point, body) = (b.accessible(), b.point.0, b.body());
                 let start = body.previous_newline(point, r.start.0).map_or(r.start.0, |at| at + 1);
                 let end = body.next_newline(point, r.end.0).unwrap_or(r.end.0);
-                let text = b.slice(crate::coordinates::ByteOffset(start)..crate::coordinates::ByteOffset(end)).map_err(Fault::Error)?;
-                (text, start, point, b.raw_in(start..end).to_vec())
+                // A placeholder stands in for its character, of its width: a
+                // raw byte shows as `\NNN', four columns like a C1 control; a
+                // lone surrogate or a code above U+10FFFF one column, as GNU
+                // counts them.
+                let range = crate::coordinates::ByteOffset(start)..crate::coordinates::ByteOffset(end);
+                (b.slice_standing_in(range, &crate::text::COLUMN_STAND_INS).map_err(Fault::Error)?.into_owned(), start, point)
             }
             crate::data::Object::ByteBuffer(b) => {
                 let (r, point) = (b.restriction.start.0..b.restriction.end.0, b.point.0);
@@ -33,13 +37,9 @@ impl Leaf<'_> {
             }
             _ => unreachable!(),
         };
-        if !text.is_char_boundary(point - start) {
+        if !line.is_char_boundary(point - start) {
             return Err(Fault::Error("VM2 columns cannot display non-UTF-8 bytes".into()));
         }
-        // A raw byte shows as `\NNN': four columns, like a C1 control.
-        let line: String = text.char_indices()
-            .map(|(at, c)| if raw.binary_search(&((start + at) as u32)).is_ok() { '\u{80}' } else { c })
-            .collect();
         Ok((line, point - start, start, char::len_utf8))
     }
     pub fn set_point_byte(&mut self, byte: usize) -> std::result::Result<(), Fault> {
@@ -103,9 +103,55 @@ impl Leaf<'_> {
     }
     pub fn native_current_column(&mut self) -> super::super::Out {
         let rule = self.vm.width_rule().map_err(Fault::Error)?;
-        let (line, point, ..) = self.line_text()?;
-        let column = line[..point].chars().fold(0, |column, c| column + rule.columns(c as u32, column));
+        let stop = self.native_stop();
+        let column = if let Some(column) = self.line_column(&rule, &stop)? {
+            column
+        } else {
+            // Stopped for the probe: the poll quits, or, nothing to quit
+            // for after all, the line is counted again unpolled.
+            self.native_poll()?;
+            self.line_column(&rule, &crate::quit::NativeStop::never())?
+                .ok_or_else(|| Fault::Error("Column scan stopped without a quit probe".into()))?
+        };
         Value::integer(column as i64).map_err(Fault::Error)
+    }
+    /// Point's column in its line, its widths folded where the text lies,
+    /// chunk by chunk, STOP asked between chunks: None once it stopped.
+    /// Nothing is copied. A raw byte shows as `\NNN`: four columns, like a
+    /// C1 control; a unibyte buffer's byte above 127 likewise; another
+    /// placeholder as its character (`TextBody::column_code`).
+    fn line_column(&mut self, rule: &crate::width_rule::WidthRule, stop: &crate::quit::NativeStop) -> std::result::Result<Option<usize>, Fault> {
+        use crate::text::Newlines as _;
+        let index = self.vm.buffer_index().map_err(Fault::Error)?;
+        let mut column = 0;
+        match &self.vm.objects[index] {
+            crate::data::Object::Buffer(b) => {
+                let (r, point, body) = (b.accessible(), b.point.0, b.body());
+                let start = body.previous_newline(point, r.start.0).map_or(r.start.0, |at| at + 1);
+                let mut at = start;
+                for chunk in body.chunks_in(start..point) {
+                    let text = std::str::from_utf8(chunk)
+                        .map_err(|_| Fault::Error("VM2 columns cannot display non-UTF-8 bytes".into()))?;
+                    for (offset, c) in text.char_indices() {
+                        column += rule.columns(b.column_code(at + offset, c), column);
+                    }
+                    at += chunk.len();
+                    if at < point && stop.due() { return Ok(None); }
+                }
+            }
+            crate::data::Object::ByteBuffer(b) => {
+                let (r, point) = (b.restriction.start.0, b.point.0);
+                let start = b.bytes.previous_newline(point, r).map_or(r, |at| at + 1);
+                for part in b.bytes[start..point].chunks(1 << 14) {
+                    for &byte in part {
+                        column += rule.columns(if byte < 128 { u32::from(byte) } else { 0x80 }, column);
+                    }
+                    if stop.due() { return Ok(None); }
+                }
+            }
+            _ => unreachable!(),
+        }
+        Ok(Some(column))
     }
 
     fn character_property(&mut self, pos: Value, key: Value) -> super::super::Out {

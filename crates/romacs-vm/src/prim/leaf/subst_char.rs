@@ -8,14 +8,12 @@ impl Leaf<'_> {
     /// validate_region and the characters' checks, then the character
     /// positions of START..END holding FROM, and END.
     pub fn subst_char_hits(&mut self, start: Value, end: Value, from: Value, to: Value) -> std::result::Result<(Vec<i64>, i64), Fault> {
-        let position = |leaf: &Self, v: Value| -> std::result::Result<i64, Fault> {
-            match leaf.marker_position(v) {
-                Some(Some(n)) => Ok(n),
-                Some(None) => Err(Fault::Error("Marker does not point anywhere".into())),
-                None => v.integer_value().ok_or_else(|| Fault::Wrong("integer-or-marker-p", v)),
-            }
+        let position = |v: Value| match self.marker_position(v) {
+            Some(Some(n)) => Ok(n),
+            Some(None) => Err(Fault::Error("Marker does not point anywhere".into())),
+            None => v.integer_value().ok_or_else(|| Fault::Wrong("integer-or-marker-p", v)),
         };
-        let (mut lo, mut hi) = (position(self, start)?, position(self, end)?);
+        let (mut lo, mut hi) = (position(start)?, position(end)?);
         if lo > hi { std::mem::swap(&mut lo, &mut hi); }
         let character = |v: Value| v.integer_value().filter(|&c| (0..=crate::lstring::MAX_CHAR as i64).contains(&c))
             .map(|c| c as u32).ok_or_else(|| Fault::Wrong("characterp", v));
@@ -29,7 +27,7 @@ impl Leaf<'_> {
         };
         // validate_region: args_out_of_range_3 (current_buffer, START, END).
         if lo < begv || hi > zv {
-            let buffer = self.vm.slots[self.vm.buffer_slot].value;
+            let buffer = self.vm.buffer_cell();
             let data = self.cons(end, Value::NIL);
             let data = self.cons(start, data);
             let data = self.cons(buffer, data);
@@ -38,19 +36,34 @@ impl Leaf<'_> {
         if multibyte && crate::lstring::char_string(from_c, &mut [0; 5]) != crate::lstring::char_string(to_c, &mut [0; 5]) {
             return Err(Fault::Error("Characters in \u{2018}subst-char-in-region\u{2019} have different byte-lengths".into()));
         }
-        // Character positions holding FROM.
-        let hits: Vec<usize> = match &self.vm.objects[index] {
-            data::Object::Buffer(b) => {
-                let mut hits = Vec::new();
-                for at in (lo - 1) as usize..(hi - 1) as usize {
-                    if b.character_of_char(CharOffset(at)).map_err(Fault::Error)? == Some(from_c) { hits.push(at); }
+        let position = |at: i64| usize::try_from(at - 1).map_err(|_| Fault::Error("Args out of range".into()));
+        let span = position(lo)?..position(hi)?;
+        let chunk = if multibyte { super::quit_poll::POLL_STEPS as usize } else { 1 << 16 };
+        Ok((self.find_subst_hits(index, span, from_c, chunk)?, hi))
+    }
+
+    /// A quit during this scan leaves the buffer untouched.
+    fn find_subst_hits(&mut self, index: usize, span: std::ops::Range<usize>, from: u32, chunk: usize)
+                       -> std::result::Result<Vec<i64>, Fault> {
+        let mut hits = Vec::new();
+        for start in span.clone().step_by(chunk) {
+            let part = start..span.end.min(start + chunk);
+            match &self.vm.objects[index] {
+                data::Object::Buffer(b) => {
+                    for at in part {
+                        if b.character_of_char(CharOffset(at)).map_err(Fault::Error)? == Some(from) {
+                            hits.push(at as i64 + 1);
+                        }
+                    }
                 }
-                hits
+                data::Object::ByteBuffer(b) => {
+                    hits.extend(part.filter(|&at| u32::from(b.bytes[at]) == from).map(|at| at as i64 + 1));
+                }
+                _ => unreachable!("buffer checked above"),
             }
-            data::Object::ByteBuffer(b) => ((lo - 1) as usize..(hi - 1) as usize).filter(|&at| u32::from(b.bytes[at]) == from_c).collect(),
-            _ => unreachable!(),
-        };
-        Ok((hits.into_iter().map(|at| at as i64 + 1).collect(), hi))
+            self.native_poll()?;
+        }
+        Ok(hits)
     }
 
     /// modify_text's tail for a change of POS..END once its hooks ran: the
@@ -68,7 +81,7 @@ impl Leaf<'_> {
             _ => unreachable!(),
         };
         state.record_text_change((end - pos) as usize);
-        if noundo { keep_unmodified(&mut state.modification); }
+        if noundo { state.modification.keep_unmodified(); }
         Ok(())
     }
 
@@ -80,6 +93,8 @@ impl Leaf<'_> {
         let mut encoded = [0; 5];
         let width = crate::lstring::char_string(to_c, &mut encoded);
         let text = &encoded[..width];
+        // NOPOLL: the hits, each a same-width overwrite; inside modify_text's
+        // bracket, which a quit would leave without its after-change call.
         for &at in hits {
             if !noundo { self.vm.record_change(index, at).map_err(Fault::Error)?; }
             match self.vm.objects.entry_mut(index) {
@@ -94,10 +109,4 @@ impl Leaf<'_> {
         self.vm.display_state.version += 1;
         Ok(())
     }
-}
-
-/// NOUNDO: a buffer unmodified before this change stays unmodified.
-fn keep_unmodified(m: &mut crate::modification::Modification) {
-    if m.save_modiff == m.modiff - 1 { m.save_modiff = m.modiff; }
-    if m.autosave_modiff == m.modiff - 1 { m.autosave_modiff = m.modiff; }
 }

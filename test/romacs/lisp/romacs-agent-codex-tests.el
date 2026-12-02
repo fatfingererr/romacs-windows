@@ -14,6 +14,27 @@
 (defvar romacs-agent-codex-tests--written nil
   "What the session wrote, newest first: (OBJECT . JOURNAL).")
 
+(ert-deftest romacs-agent-codex-collaboration-reports-worker-lifecycle ()
+  (let ((session (romacs-agent--make :harness 'codex :harness-session "parent"))
+        (romacs-agent-ui--children-timer 'coalesced))
+    (cl-flet ((item (json)
+                (let* ((notification (json-parse-string json))
+                       (events (romacs-agent--codex-events session notification)))
+                  (dolist (event events) (romacs-agent-ui-track-workers session event))
+                  events)))
+      (item "{\"method\":\"item/completed\",\"params\":{\"item\":{\"type\":\"collabAgentToolCall\",\"id\":\"spawn\",\"tool\":\"spawnAgent\",\"prompt\":\"Audit changes\",\"agentsStates\":{\"child\":{\"status\":\"running\"}}}}}")
+      (item "{\"method\":\"item/completed\",\"params\":{\"item\":{\"type\":\"subAgentActivity\",\"id\":\"started\",\"kind\":\"started\",\"agentThreadId\":\"child\",\"agentPath\":\"/root/audit\"}}}")
+      (item "{\"method\":\"item/started\",\"params\":{\"threadId\":\"child\",\"item\":{\"type\":\"commandExecution\",\"id\":\"command\",\"command\":\"sleep 30\"}}}")
+      (should-not (item "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"child\",\"turn\":{\"status\":\"completed\"}}}"))
+      (romacs-agent-ui-track-workers session '(:type done))
+      (let ((row (gethash "child" (romacs-agent-subagents session))))
+        (should (= (hash-table-count (romacs-agent-subagents session)) 1))
+        (should (equal (plist-get row :state) "running"))
+        (should (equal (plist-get row :activity) "sleep 30"))
+        (should (equal (plist-get row :title) "Audit changes")))
+      (item "{\"method\":\"item/completed\",\"params\":{\"item\":{\"type\":\"subAgentActivity\",\"id\":\"finished\",\"kind\":\"completed\",\"agentThreadId\":\"child\",\"agentPath\":\"/root/audit\"}}}")
+      (should (equal (plist-get (gethash "child" (romacs-agent-subagents session)) :state) "completed")))))
+
 (defun romacs-agent-codex-tests--json (object)
   "OBJECT as the journal gives it back: parsed from its JSON."
   (json-parse-string (romacs-agent--json object) :object-type 'hash-table :null-object :null :false-object :false))
@@ -27,7 +48,7 @@ journals what its harness writes."
           (romacs-agent--sessions (make-hash-table :test #'equal))
           (romacs-agent-codex-tests--written nil)
           (seq 0)
-          (session (romacs-agent--make :id "c" :harness 'codex :provider "codex" :cwd "/work" :dir dir
+          (session (romacs-agent--make :id "c" :harness 'codex :provider "codex" :cwd dir :dir dir
                                        :title "t" :state 'starting :caught-up t ,@fields)))
      (puthash "c" session romacs-agent--sessions)
      (unwind-protect
@@ -68,7 +89,7 @@ journals what its harness writes."
     (let ((start (romacs-agent-codex-tests--handshake session #'last-written #'echo #'out)))
       (should (equal (gethash "method" start) "thread/start"))
       (should (equal (gethash "developerInstructions" (gethash "params" start)) (romacs-agent--instructions session)))
-      (should (equal (gethash "cwd" (gethash "params" start)) "/work"))
+      (should (equal (gethash "cwd" (gethash "params" start)) dir))
       (should (equal (gethash "model" (gethash "params" start)) "m"))
       (echo)
       (should-not (romacs-agent--ready-p session))
@@ -79,6 +100,24 @@ journals what its harness writes."
       (should (eq (romacs-agent-state session) 'idle))
       ;; One of each step.
       (should (= (length romacs-agent-codex-tests--written) 3)))))
+
+(ert-deftest romacs-agent-codex-keeps-the-journaled-thread-if-the-manifest-write-fails ()
+  (romacs-agent-codex-tests--with ()
+    (let ((start (romacs-agent-codex-tests--handshake session #'last-written #'echo #'out))
+          (observed nil))
+      (echo)
+      (let ((romacs-agent-event-functions
+             (list (lambda (s event)
+                     (when (eq (plist-get event :type) 'session)
+                       (setq observed (romacs-agent-harness-session s)))))))
+        (cl-letf (((symbol-function 'romacs-agent--manifest-put)
+                   (lambda (&rest _) (signal 'file-error '("Cannot replace manifest")))))
+          (out "id" (gethash "id" start)
+               "result" (romacs-mcp--object "thread" (romacs-mcp--object "id" "thread-kept") "model" "m"))))
+      (should (equal observed "thread-kept"))
+      (should (equal (romacs-agent-harness-session session) "thread-kept"))
+      (should (equal (romacs-agent-model session) "m"))
+      (should (eq (romacs-agent-state session) 'idle)))))
 
 (ert-deftest romacs-agent-codex-resumes-its-thread ()
   ;; A thread `codex exec' made goes on the same way.
@@ -156,6 +195,60 @@ journals what its harness writes."
     (should (romacs-agent-failed session))
     ;; No turn: nothing to interrupt.
     (should-error (romacs-agent-interrupt session) :type 'user-error)))
+
+(defun romacs-agent-codex-tests--tier (request)
+  "The service tier REQUEST asks for: nil when it names none."
+  (gethash "serviceTier" (gethash "params" request)))
+
+(ert-deftest romacs-agent-codex-sends-no-tier-of-its-own ()
+  (romacs-agent-codex-tests--with ()
+    (romacs-agent-codex-tests--ready session)
+    (romacs-agent-send session "hello")
+    (should (equal (gethash "method" (last-written)) "turn/start"))
+    (should-not (romacs-agent-codex-tests--tier (last-written)))))
+
+(ert-deftest romacs-agent-codex-sends-the-chosen-tier-with-each-turn ()
+  (let ((romacs-agent-codex-service-tier "default"))
+    (romacs-agent-codex-tests--with ()
+      (romacs-agent-codex-tests--ready session)
+      (dolist (text '("one" "two"))
+        (romacs-agent-send session text)
+        (should (equal (gethash "method" (last-written)) "turn/start"))
+        (should (equal (romacs-agent-codex-tests--tier (last-written)) "default"))
+        (echo)
+        (notify "turn/started" "threadId" "th" "turn" (romacs-mcp--object "id" text))
+        (notify "turn/completed" "threadId" "th"
+                "turn" (romacs-mcp--object "id" text "status" "completed" "error" :null))))
+    ;; The turn alone moves a thread: its start, resume and fork name none.
+    (romacs-agent-codex-tests--with ()
+      (should-not (romacs-agent-codex-tests--tier
+                   (romacs-agent-codex-tests--handshake session #'last-written #'echo #'out))))
+    (romacs-agent-codex-tests--with (:harness-session "01ee")
+      (let ((resume (romacs-agent-codex-tests--handshake session #'last-written #'echo #'out)))
+        (should (equal (gethash "method" resume) "thread/resume"))
+        (should-not (romacs-agent-codex-tests--tier resume))))
+    (romacs-agent-codex-tests--with (:options '(:fork "01ff"))
+      (let ((fork (romacs-agent-codex-tests--handshake session #'last-written #'echo #'out)))
+        (should (equal (gethash "method" fork) "thread/fork"))
+        (should-not (romacs-agent-codex-tests--tier fork))))))
+
+(ert-deftest romacs-agent-codex-says-a-refused-tier ()
+  (let ((romacs-agent-codex-service-tier "no-such-tier") (events nil))
+    (romacs-agent-codex-tests--with ()
+      (romacs-agent-codex-tests--ready session)
+      (romacs-agent-send session "hello")
+      (let ((sent (last-written))
+            (romacs-agent-event-functions (list (lambda (_ event) (push event events)))))
+        (echo)
+        (out "id" (gethash "id" sent)
+             "error" (romacs-mcp--object "code" -32600 "message" "Unsupported service_tier: no-such-tier"))
+        (should (equal (romacs-agent-codex-tests--tier sent) "no-such-tier"))
+        (should (cl-some (lambda (event)
+                           (equal (plist-get event :text) "Unsupported service_tier: no-such-tier"))
+                         events))
+        (should (romacs-agent-failed session))
+        ;; Nothing is sent in its place.
+        (should (= (length romacs-agent-codex-tests--written) 1))))))
 
 (ert-deftest romacs-agent-codex-late-start-acknowledgement ()
   ;; The turn ended before its turn/start was answered: it stays over, so
@@ -291,6 +384,33 @@ journals what its harness writes."
 (defun romacs-agent-codex-tests--question (id text &rest fields)
   (apply #'romacs-mcp--object "id" id "question" text "isOther" t "isSecret" :false fields))
 
+(ert-deftest romacs-agent-codex-pending-request-matches-live-approval ()
+  (let ((romacs-agent-approval-policy 'ask))
+    (romacs-agent-codex-tests--with ()
+      (romacs-agent-codex-tests--ready session)
+      (let* ((events nil)
+             (romacs-agent-event-functions (list (lambda (_session event) (push event events))))
+             (params (romacs-mcp--object
+                      "reason" "Please review" "command" "make" "cwd" "/work"
+                      "grantRoot" "/work" "permissions" (romacs-mcp--object "network" t)
+                      "questions" (vector (romacs-agent-codex-tests--question "color" "Which color?")))))
+        (cl-loop for method in '("item/commandExecution/requestApproval"
+                                "item/fileChange/requestApproval"
+                                "item/permissions/requestApproval"
+                                "item/tool/requestUserInput")
+                 for id from 1
+                 do (setq events nil)
+                 do (out "id" id "method" method "params" params)
+                 do (let* ((live (cl-find 'approval events :key (lambda (event) (plist-get event :type))))
+                           (handle (plist-get live :request-id))
+                           (request (gethash handle (romacs-agent-approvals session)))
+                           (pending (romacs-agent-request-event session handle request)))
+                      (should request)
+                      (dolist (key '(:tool :description :questions :user))
+                        (should (equal (plist-get live key) (plist-get pending key))))
+                      (should (equal (json-serialize (plist-get live :input))
+                                     (json-serialize (plist-get pending :input))))))))))
+
 (ert-deftest romacs-agent-codex-questions ()
   ;; Codex's questions are an approval's, by their text; the wire's by id.
   (romacs-agent-codex-tests--with ()
@@ -360,7 +480,29 @@ journals what its harness writes."
     (should (plist-get (romacs-agent-driver-state session) :owed))))
 
 (defun romacs-agent-codex-tests--events (session line)
-  (romacs-agent--codex-events session (romacs-agent-codex-tests--json line)))
+  "Fold LINE and return the public events seen by SESSION's observers."
+  (let* ((events nil)
+         (romacs-agent-event-functions
+          (list (lambda (_ event) (push (romacs-agent--without event '(:seq :last :time)) events)))))
+    (romacs-agent--record session (romacs-mcp--object "seq" (1+ (romacs-agent-seq session))
+                                                     "out" (romacs-agent-codex-tests--json line)))
+    (nreverse events)))
+
+(ert-deftest romacs-agent-codex-decoding-leaves-reply-and-stream-state-to-the-journal ()
+  (let* ((session (romacs-agent--make :id "c" :harness 'codex :reply "earlier"))
+         (delta (romacs-mcp--object "method" "item/agentMessage/delta"
+                                   "params" (romacs-mcp--object "itemId" "m" "delta" "new")))
+         (completed (romacs-mcp--object "method" "item/completed"
+                                       "params" (romacs-mcp--object
+                                                 "item" (romacs-mcp--object "id" "m" "type" "agentMessage" "text" "new")))))
+    (romacs-agent--codex-events session delta)
+    (romacs-agent--codex-events session completed)
+    (should-not (gethash "m" (romacs-agent-streamed session)))
+    (should (equal (romacs-agent-reply session) "earlier"))
+    (romacs-agent--record session (romacs-mcp--object "seq" 1 "out" delta))
+    (romacs-agent--record session (romacs-mcp--object "seq" 2 "out" completed))
+    (should (gethash "m" (romacs-agent-streamed session)))
+    (should (equal (romacs-agent-reply session) "new"))))
 
 (ert-deftest romacs-agent-codex-notifications ()
   (let ((session (romacs-agent--make :id "c" :harness 'codex :driver-state (list :turn "t1"))))
@@ -419,6 +561,42 @@ journals what its harness writes."
       (should (equal (types (events "error" "willRetry" :false "error" (romacs-mcp--object "message" "r"))) '(error)))
       (should-not (events "mcpServer/startupStatus/updated" "name" "x")))))
 
+(ert-deftest romacs-agent-codex-a-refused-sign-in-is-its-failure ()
+  ;; codex-cli 0.171's app-server schema: a turn's error says why in
+  ;; codexErrorInfo, "unauthorized" when its account's sign-in is refused.
+  (let ((session (romacs-agent--make :id "c" :harness 'codex)))
+    (cl-flet ((done (info)
+                (setf (romacs-agent-driver-state session) (list :turn "t1"))
+                (cl-find 'done (romacs-agent-codex-tests--events
+                                session (romacs-mcp--object
+                                         "method" "turn/completed"
+                                         "params" (romacs-mcp--object
+                                                   "threadId" "th"
+                                                   "turn" (romacs-mcp--object
+                                                           "id" "t1" "status" "failed"
+                                                           "error" (romacs-mcp--object "message" "401 Unauthorized"
+                                                                                       "codexErrorInfo" info)))))
+                         :key (lambda (event) (plist-get event :type)))))
+      (let ((refused (done "unauthorized")))
+        (should (eq (plist-get refused :failure) 'authentication))
+        (should (equal (plist-get refused :reason) "401 Unauthorized"))
+        (should-not (plist-get refused :limit)))
+      (let ((spent (done "usageLimitExceeded")))
+        (should (plist-get spent :limit))
+        (should-not (plist-get spent :failure))))))
+
+(ert-deftest romacs-agent-codex-reports-the-configured-thread-effort ()
+  (let ((session (romacs-agent--make :id "c" :harness 'codex :options '(:model "configured"))))
+    (dolist (reported '("m" :null))
+      (let* ((model (romacs-agent--value reported))
+             (expected (or model "configured"))
+             (result (romacs-mcp--object "thread" (romacs-mcp--object "id" "t")
+                                        "model" reported "reasoningEffort" "xhigh")))
+        (romacs-agent-codex-tests--events session (romacs-mcp--object "id" "thread/start:1" "result" result))
+        (should (equal (romacs-agent-model session) expected))
+        (should (equal (plist-get (romacs-agent-driver-state session) :reported-effort)
+                       (cons expected "xhigh")))))))
+
 (ert-deftest romacs-agent-codex-reads-exec-journals ()
   ;; A session an earlier Romacs ran by `codex exec' replays as it did.
   (let ((session (romacs-agent--make :id "c" :harness 'codex :options '(:model "m"))))
@@ -468,7 +646,7 @@ journals what its harness writes."
                   ("{\"out\":{\"id\":3,\"method\":\"item/commandExecution/requestApproval\",\"params\":{\"command\":\"ls\",\"itemId\":\"exec-2\",\"threadId\":\"t\",\"turnId\":\"u\"}},\"seq\":8,\"t\":1.0}" . nil)))
          (skip (with-temp-buffer
                  (dolist (line lines) (insert (car line) "\n"))
-                 (romacs-agent--codex-streamed-skip))))
+                 (romacs-agent--codex-index-skip))))
     (with-temp-buffer
       (dolist (line lines)
         (erase-buffer)

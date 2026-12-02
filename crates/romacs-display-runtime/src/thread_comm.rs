@@ -152,6 +152,11 @@ pub enum InputEvent {
         id: u32,
         error: String,
     },
+    /// Something the render thread reports about document view `id`.
+    Document {
+        id: u32,
+        event: romacs_display_protocol::document::DocumentEvent,
+    },
     /// Something the renderer reports about native model `id` (design §3):
     /// load outcome, request settlement, readiness, camera and picks.
     Model {
@@ -180,8 +185,7 @@ pub enum InputEvent {
     /// pair of surface coordinates. A pair sitting here would be the wrong
     /// answer waiting to be used: it is the pointer's position on the root
     /// surface, while everything a drop has to be resolved against belongs to
-    /// the presentation, and the two are different pixels for the length of a
-    /// pane morph.
+    /// the presentation.
     FileDrop {
         paths: Vec<String>,
     },
@@ -322,6 +326,15 @@ pub(crate) fn is_lossy_input_event(event: &InputEvent) -> bool {
     )
 }
 
+/// Whether EVENT is a pointer's button or wheel, whose click count reads
+/// when the platform delivered it, however late it is read.
+fn is_pointer_action(event: &InputEvent) -> bool {
+    matches!(
+        event,
+        InputEvent::PositionedPointer(PositionedPointerInput { action: PointerAction::Button { .. } | PointerAction::Scroll { .. }, .. })
+    )
+}
+
 /// Lifecycle commands for the render thread.
 #[derive(Debug)]
 pub(crate) enum LifecycleCommand {
@@ -386,6 +399,11 @@ pub(crate) enum AssetCommand {
     },
     /// Retire an image after its last render presentation releases it.
     ImageRetire { image: ImageId },
+    /// OWNER died (contract A4), sent right after its DEAD state, so it
+    /// lands after the owner's uploads and before those of its slot's next
+    /// owner: its panes are torn down and SLOT's fonts and images forgotten
+    /// here, in that order. Exempt from the channel's capacity.
+    OwnerDied { owner: u64, slot: u8 },
     /// Create native model `id`: OBJ meshes drawn by the renderer's mesh
     /// pass at `view` on `background` (sRGB RGBA, alpha linear), `width`
     /// by `height` logical pixels.  It loads on its own thread.
@@ -405,6 +423,20 @@ pub(crate) enum AssetCommand {
     },
     /// Free native model `id` once no presented frame draws it.
     ModelFree { id: u32 },
+    /// Show the document in `path` in a new view `id`, `width` by `height`
+    /// logical pixels; it opens on the engine's threads.
+    DocumentCreate {
+        id: u32,
+        path: std::path::PathBuf,
+        password: Option<String>,
+        width: u32,
+        height: u32,
+    },
+    /// Lisp's request for document view `id`.
+    DocumentUpdate {
+        id: u32,
+        change: romacs_display_protocol::document::DocumentChange,
+    },
     /// Debug-only: latch the device-lost flag so the full device-loss
     /// recovery path (GPU rebuild + `Fact::DisplayReset`) runs against
     /// a healthy device. Sent by the hidden `romacs--debug-lose-device`
@@ -461,11 +493,14 @@ pub(crate) struct PaintScene {
     pub root: romacs_display_protocol::FrameGlyphBuffer,
     pub children: Vec<romacs_display_protocol::FrameGlyphBuffer>,
     pub text_animations: Vec<(u64, romacs_display_protocol::text_animation::TextAnimation)>,
+    /// The scene is the first to show a native key's effect: it draws as
+    /// soon as it arrives (`FrameCoordinator::scene_slot_open`).
+    pub input: bool,
 }
 
 impl From<romacs_display_protocol::FrameGlyphBuffer> for PaintScene {
     fn from(root: romacs_display_protocol::FrameGlyphBuffer) -> Self {
-        Self { root, children: Vec::new(), text_animations: Vec::new() }
+        Self { root, children: Vec::new(), text_animations: Vec::new(), input: false }
     }
 }
 
@@ -538,6 +573,8 @@ impl ThreadComms {
         let render = RenderComms {
             input_interrupt: None,
             keep_alive_without_frames: false,
+            pixel_policy: crate::render_thread::PixelPolicy::Physical,
+            maximize_primary: false,
             cmd_rx: self.cmd_rx,
             input_tx: self.input_tx,
             facts_tx: self.facts_tx,
@@ -575,6 +612,9 @@ pub trait InputInterrupt: Send + Sync {
 
 /// Render thread communication handle
 pub(crate) struct RenderComms {
+    pub pixel_policy: crate::render_thread::PixelPolicy,
+    /// The primary window opens maximized (`PaintHost::maximize_primary`).
+    pub maximize_primary: bool,
     /// The embedder's quit for a busy evaluator, when it has one.
     pub input_interrupt: Option<Arc<dyn InputInterrupt>>,
     /// Daemon root, rather than the primary native frame, owns display lifetime.
@@ -639,6 +679,7 @@ impl RenderComms {
             InputEvent::ImageStateChanged { .. } => "image-state-changed",
             InputEvent::SurfaceCreateFailed { .. } => "surface-create-failed",
             InputEvent::Model { .. } => "model",
+            InputEvent::Document { .. } => "document",
             InputEvent::FrameShaderFailed { .. } => "frame-shader-failed",
             InputEvent::MenuSelection { .. } => "menu-selection",
             InputEvent::FileDrop { .. } => "file-drop",
@@ -672,7 +713,10 @@ impl RenderComms {
         if let InputEvent::WindowResize { width, height, emacs_frame_id, .. } = event {
             self.tell(Fact::WindowSize { frame: emacs_frame_id, width, height });
         }
-        self.queue_input(event, None);
+        let delivery = is_pointer_action(&event).then(|| {
+            romacs_display_protocol::input_progress::InputDelivery::with_ingress(Some(romacs_display_protocol::frame_time::observe_platform_now()))
+        });
+        self.queue_input(event, delivery);
     }
 
     /// Native key repeats use evaluator consumption, not bridge dequeueing,
@@ -680,12 +724,13 @@ impl RenderComms {
     pub(super) fn send_key_input_with_receipt(
         &self,
         event: InputEvent,
+        ingress: Option<romacs_display_protocol::frame_time::EventTime>,
     ) -> Option<romacs_display_protocol::input_progress::InputReceipt> {
         if self.input_interrupt.as_ref().is_some_and(|hook| hook.interrupt(&event)) {
             return None;
         }
         let delivery = matches!(&event, InputEvent::Key { pressed: true, .. })
-            .then(romacs_display_protocol::input_progress::InputDelivery::new);
+            .then(|| romacs_display_protocol::input_progress::InputDelivery::with_ingress(ingress));
         let receipt = delivery.as_ref().map(|delivery| delivery.receipt());
         self.queue_input(event, delivery);
         receipt
@@ -696,7 +741,6 @@ impl RenderComms {
         event: InputEvent,
         delivery: Option<romacs_display_protocol::input_progress::InputDelivery>,
     ) {
-        crate::paint_host::trace_key_enqueue(&event, delivery.as_ref());
         // A close orders with the render facts before it on their stream.
         if let InputEvent::WindowClose { emacs_frame_id } = event { self.tell(Fact::FrameClosed(emacs_frame_id)); }
         Self::trace_input_received(&event);

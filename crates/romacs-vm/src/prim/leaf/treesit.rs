@@ -211,6 +211,13 @@ impl Leaf<'_> {
         let alist = self.ts_value("treesit-language-remap-alist")?;
         Ok(self.ts_assq(language, alist).and_then(|e| self.pair(e)).map_or(language, |(_, to)| to))
     }
+    /// BASE's stem under `user-emacs-directory`'s tree-sitter/, expanded.
+    fn ts_user_stem(&mut self, base: &[u8]) -> R<Vec<u8>> {
+        let user = self.ts_value("user-emacs-directory")?;
+        let mut sub = b"tree-sitter/".to_vec();
+        sub.extend_from_slice(base);
+        self.ts_expand(&sub, user)
+    }
     /// treesit_load_language: LANGUAGE's grammar and file, or the signal
     /// data of `treesit-load-language-error'.
     pub(crate) fn ts_load(&mut self, language: Value) -> R<std::result::Result<(native::Language, Option<String>), Value>> {
@@ -242,10 +249,7 @@ impl Leaf<'_> {
         for dir in self.ts_list_values(extra) {
             stems.push(self.ts_expand(&base, dir)?);
         }
-        let user = self.ts_value("user-emacs-directory")?;
-        let mut sub = b"tree-sitter/".to_vec();
-        sub.extend_from_slice(&base);
-        stems.push(self.ts_expand(&sub, user)?);
+        stems.push(self.ts_user_stem(&base)?);
         let suffixes = self.ts_value("dynamic-library-suffixes")?;
         let suffixes: Vec<Vec<u8>> = self.ts_list_values(suffixes).into_iter().filter_map(|s| self.string_bytes(s).ok()).collect();
         let mut errors = Vec::new();
@@ -327,6 +331,12 @@ impl Leaf<'_> {
         &mut self.ts_buffer_text_mut(base).expect("a multibyte buffer").treesit
     }
 
+    /// BASE's parser of LANGUAGE and TAG for BUFFER, one to reuse, if any.
+    fn ts_reused_parser(&self, base: Value, buffer: Value, language: Value, tag: Value) -> Option<Value> {
+        self.ts_registry(base).parsers.iter().map(|(p, _)| *p).find(|&p| {
+            self.ts_parser(p).is_ok_and(|p| p.tag == tag && p.language == language && p.buffer == buffer)
+        })
+    }
     pub(crate) fn ts_parser_create(&mut self, language: Value, buffer: Value, no_reuse: Value, tag: Value) -> Out {
         self.ts_symbol(language)?;
         self.ts_symbol(tag)?;
@@ -340,13 +350,8 @@ impl Leaf<'_> {
         self.ts_check_size(base)?;
         let remapped = self.ts_remap(language)?;
         self.ts_symbol(remapped)?;
-        if no_reuse == Value::NIL {
-            let reuse = self.ts_registry(base).parsers.iter().map(|(p, _)| *p).find(|&p| {
-                self.ts_parser(p).is_ok_and(|p| p.tag == tag && p.language == language && p.buffer == buffer)
-            });
-            if let Some(parser) = reuse {
-                return Ok(parser);
-            }
+        if no_reuse == Value::NIL && let Some(parser) = self.ts_reused_parser(base, buffer, language, tag) {
+            return Ok(parser);
         }
         let lang = self.ts_language(remapped)?;
         let mut native = native::Parser::new();
@@ -430,7 +435,7 @@ impl Leaf<'_> {
 
     pub(crate) fn ts_make_node(&mut self, parser: Value, node: native::Node) -> Value {
         let p = self.ts_parser(parser).ok().expect("a parser");
-        let tree = p.core.borrow().tree.clone().expect("a parsed tree");
+        let tree = p.core.borrow_mut().tree.as_mut().map(native::Tree::generation).expect("a parsed tree");
         let timestamp = p.timestamp;
         self.ts_allocate(ts::Object::Node(ts::Node { parser, node, tree, timestamp }))
     }
@@ -516,16 +521,25 @@ impl Leaf<'_> {
         if !native.sees_all(length) {
             return None;
         }
-        self.ts_registry(self.ts_base(p.buffer)).parsers.iter().find_map(|(other, other_core)| {
+        let parsers = &self.ts_registry(self.ts_base(p.buffer)).parsers;
+        parsers.iter().find_map(|(other, other_core)| {
             if *other == parser {
                 return None;
             }
             let c = other_core.borrow();
-            let tree = c.tree.as_ref().filter(|_| (c.fresh || !first) && !c.need_reparse && c.visible == core.visible
+            let tree = c.tree.as_ref().filter(|tree| (!first || tree.parsed_from_scratch()) && !c.need_reparse && c.visible == core.visible
                 && c.linecols.is_some() == core.linecols.is_some())?;
             let o = self.ts_parser(*other).ok().filter(|o| o.buffer == p.buffer)?;
             let n = o.native.borrow();
-            (n.language() == native.language() && n.sees_all(length)).then(|| tree.duplicate())
+            (n.language() == native.language() && n.sees_all(length)).then(|| {
+                let mut copy = tree.duplicate();
+                // buffer-swap-text moves the registry with the text, while
+                // parser Lisp objects keep their buffer identities.
+                if c.linecols != core.linecols || !parsers.iter().any(|(member, _)| *member == parser) {
+                    copy.forget_revision();
+                }
+                copy
+            })
         })
     }
 
@@ -541,6 +555,9 @@ impl Leaf<'_> {
         }
         self.ts_symbol(language)?;
         self.ts_check_size(base)?;
+        if self.vm.treesit_shared(buffer).map_err(Fault::Error)? {
+            return Ok(Value::NIL);
+        }
         let registry = self.ts_registry(base);
         if !registry.parsers.is_empty() || registry.early.is_some() {
             return Ok(Value::NIL);
@@ -561,14 +578,9 @@ impl Leaf<'_> {
     pub(crate) fn ts_parsing_p(&mut self) -> Out {
         let buffer = self.current_buffer()?;
         let Some(data::Object::Buffer(_)) = self.vm.object_if(buffer) else { return Ok(Value::NIL) };
-        let base = self.ts_base(buffer);
-        if self.ts_registry_mut(base).early.as_mut().is_some_and(crate::treesit::Early::pending) {
-            return Ok(Value::TRUE);
-        }
-        Ok(flag(self.ts_registry(base).parsers.iter().any(|(_, core)| {
-            let mut c = core.borrow_mut();
-            (c.tree.is_none() && c.waiting_slot) || c.ahead.as_mut().is_some_and(|ahead| !ahead.ready())
-        })))
+        let pending = self.vm.treesit_early_pending(buffer).map_err(Fault::Error)?
+            || self.vm.treesit_ahead_running(buffer).map_err(Fault::Error)?;
+        Ok(flag(pending))
     }
     /// The tree of the early parse of PARSER's buffer, which only a first
     /// parse uses: a parser that sees what that parse saw waits for it, and
@@ -601,14 +613,21 @@ impl Leaf<'_> {
             return Ok(());
         }
         let (core, base, native) = (p.core.clone(), self.ts_base(p.buffer), p.native.clone());
+        // With no parse thread to wait for, the native parser owns the
+        // input poll. It keeps an inhibited press pending at its source.
+        if core.borrow().ahead.is_none() && (core.borrow().tree.is_some() || self.ts_registry(base).early.is_none()) {
+            return self.vm.worker_quit().map_or(Ok(()), Err);
+        }
         let slice = crate::quit::QUIT_SLICE;
         loop {
             let (first, length) = { let c = core.borrow(); (c.tree.is_none(), c.visible.1 - c.visible.0) };
+            // HOST(pure): waits on a thread of this process, no outside peer (rule 5)
             let ahead = core.borrow_mut().ahead.as_mut().is_none_or(|ahead| ahead.wait(slice));
             // Only an early parse this parser can take is worth its wait.
             let early = !first || {
                 let native = native.borrow();
                 let (language, sees_all) = (native.language(), native.sees_all(u32::try_from(length).unwrap_or(u32::MAX)));
+                // HOST(pure): waits on a thread of this process, no outside peer (rule 5)
                 !self.ts_registry_mut(base).early.as_mut().is_some_and(|early| early.pending_for(language.as_ref(), sees_all) && !early.wait(slice))
             };
             // A press during the slice that got the tree quits too.
@@ -617,7 +636,7 @@ impl Leaf<'_> {
                     None => {}
                     Some(crate::threaded::Escape::Signal(condition, data)) => return Err(Fault::Signal(condition, data)),
                     Some(escape) => {
-                        self.vm.propagated_escape = Some(escape);
+                        self.vm.mutator.propagated_escape = Some(escape);
                         return Err(Fault::Escape);
                     }
                 }
@@ -632,6 +651,30 @@ impl Leaf<'_> {
             }
         }
     }
+    /// Select a current tree, or the nearest old tree to reparse.
+    fn ts_reparse_source(
+        &mut self,
+        parser: Value,
+        first: bool,
+        ahead: Option<(native::Tree, bool)>,
+    ) -> (Option<native::Tree>, Option<native::Tree>) {
+        if let Some((tree, false)) = ahead {
+            return (Some(tree), None);
+        }
+        if let Some(twin) = self.ts_twin_tree(parser, first) {
+            return (Some(twin), None);
+        }
+        let source = match ahead {
+            None if first => self.ts_early_tree(parser),
+            other => other,
+        };
+        match source {
+            Some((tree, false)) => (Some(tree), None),
+            Some((tree, true)) => (None, Some(tree)),
+            None => (None, None),
+        }
+    }
+
     /// treesit_ensure_parsed up to its notifiers: the changed ranges when it
     /// parsed, None when no parse was due. A parse leaves the parser
     /// `within_reparse' for its notifiers (`ts_reparse_done').
@@ -643,8 +686,7 @@ impl Leaf<'_> {
         let buffer = self.ts_parser(parser)?.buffer;
         self.ts_check_size(self.ts_base(buffer))?;
         self.ts_sync_visible(parser)?;
-        let p = self.ts_parser(parser)?;
-        let (core, native) = (p.core.clone(), p.native.clone());
+        let core = self.ts_parser(parser)?.core.clone();
         if !core.borrow().need_reparse {
             self.ts_parser_mut(parser).within_reparse = false;
             return Ok(None);
@@ -653,52 +695,76 @@ impl Leaf<'_> {
             self.ts_parser_mut(parser).within_reparse = false;
             return Err(quit);
         }
-        let (old, visible) = { let c = core.borrow(); (c.tree.clone(), c.visible) };
-        // A reparse a frame started on a thread: its tree, waited for, is
-        // this parse's if the text has not changed since it began, and the
-        // nearest old tree if it has.
+        // A copy of the old tree to parse from and compare with (its subtrees
+        // shared, its included ranges copied), and the
+        // core keeps its own until the new one replaces it.
+        let (old, visible) = { let c = core.borrow(); (c.tree.as_ref().map(native::Tree::duplicate), c.visible) };
         let ahead = core.borrow_mut().ahead.take();
-        // A killed buffer's parser parses as it always has: no thread's,
-        // twin's or early tree, all of the text the buffer had, is used.
-        let live = self.ts_live(buffer);
-        let ahead = ahead.filter(|_| live);
-        let ahead = ahead.and_then(|ahead| ahead.finish(self.ts_buffer_text(self.ts_base(buffer))?))
-            .filter(|(_, region, ..)| *region == visible);
-        let (ahead, ahead_changed) = match ahead {
-            Some((tree, _, edited, changed)) => (Some((tree, edited)), changed),
-            None => (None, None),
-        };
-        let twin = if live { self.ts_twin_tree(parser, old.is_none()) } else { None };
-        let early = if live && old.is_none() && twin.is_none() { self.ts_early_tree(parser) } else { None };
-        let (done, behind) = match ahead.or(early) {
-            Some((tree, false)) => (Some(tree), None),
-            Some((tree, true)) => (None, Some(tree)),
-            None => (twin, None),
-        };
-        let new = done.or_else(|| {
-            let text = self.ts_buffer_text(buffer).filter(|_| self.ts_live(buffer)).map(|t| &**t);
-            let reader = ts::Reader::new(text, ((visible.0 - 1) as usize, (visible.1 - 1) as usize));
-            // A thread's tree that fell behind the text is newer than the old one.
-            native.borrow_mut().parse(behind.as_ref().or(old.as_deref()), &reader)
-        });
-        let Some(new) = new else {
-            return Err(self.ts_signal("treesit-parse-error", &[buffer]));
-        };
-        let new = Rc::new(new);
-        // The thread compared the same two trees, when it parsed this one.
-        let changed = old.as_ref().map(|old| ahead_changed.unwrap_or_else(|| new.changed_since(old)));
+        let mut new = self.ts_reparse_tree(parser, buffer, visible, old.as_ref(), ahead)?;
+        // A large edit's reparse (a yank) tells nothing of what a typed
+        // key's will take (`Vm::treesit_parse_now').
+        let limit = self.vm.treesit_show_limit();
+        if self.ts_buffer_text(self.ts_base(buffer)).is_some_and(|text| i64::try_from(text.unshown.edited()).unwrap_or(i64::MAX) > limit) {
+            new.forget_reparse_checks();
+        }
+        let changed = old.as_ref().map(|old| {
+            let included = self.ts_parser(parser).map(|p| p.native.borrow().included_ranges())?;
+            Ok(new.compare(old, included))
+        }).transpose()?;
         {
             let mut c = core.borrow_mut();
             c.tree = Some(new);
             c.need_reparse = false;
             c.waiting_slot = false;
-            c.fresh = old.is_none() && behind.is_none();
         }
         self.ts_parser_mut(parser).timestamp += 1;
-        let ranges = match changed {
+        Ok(Some(self.ts_reparse_ranges(buffer, visible.0, changed)))
+    }
+
+    fn ts_reparse_tree(&mut self, parser: Value, buffer: Value, visible: (i64, i64),
+                       old: Option<&native::Tree>, ahead: Option<ts::ahead::Ahead>) -> R<native::Tree> {
+        // A reparse a frame started on a thread: its tree, waited for, is
+        // this parse's if the text has not changed since it began, and the
+        // nearest old tree if it has.
+        // A killed buffer's parser parses as it always has: no thread's,
+        // twin's or early tree, all of the text the buffer had, is used.
+        let live = self.ts_live(buffer);
+        let (done, behind) = if live {
+            let ahead = ahead.and_then(|ahead| ahead.finish(self.ts_buffer_text(self.ts_base(buffer))?))
+                .filter(|(_, region, _)| *region == visible)
+                .map(|(tree, _, edited)| (tree, edited));
+            self.ts_reparse_source(parser, old.is_none(), ahead)
+        } else {
+            (None, None)
+        };
+        match done {
+            Some(tree) => Some(tree),
+            // A thread's tree that fell behind the text is newer than the old one.
+            None => self.ts_parse_visible(parser, visible, behind.as_ref().or(old))?,
+        }.ok_or_else(|| self.ts_signal("treesit-parse-error", &[buffer]))
+    }
+
+    fn ts_parse_visible(&mut self, parser: Value, visible: (i64, i64), old: Option<&native::Tree>) -> R<Option<native::Tree>> {
+        let p = self.ts_parser(parser)?;
+        let (buffer, native) = (p.buffer, p.native.clone());
+        loop {
+            let text = self.ts_buffer_text(buffer).filter(|_| self.ts_live(buffer)).map(|t| &**t);
+            let reader = ts::Reader::new(text, ((visible.0 - 1) as usize, (visible.1 - 1) as usize));
+            if let Ok(tree) = native.borrow_mut().parse_until(old, &reader, &self.native_stop()) {
+                return Ok(tree);
+            }
+            // Leave the parser ready for its next caller if the poll quits.
+            self.ts_parser_mut(parser).within_reparse = false;
+            self.native_poll()?;
+            self.ts_parser_mut(parser).within_reparse = true;
+        }
+    }
+
+    fn ts_reparse_ranges(&mut self, buffer: Value, visible_beg: i64, changed: Option<Vec<(u32, u32)>>) -> Value {
+        match changed {
             Some(changed) => {
                 let pairs: Vec<Value> = changed.into_iter().map(|(b, e)| {
-                    let (b, e) = (self.ts_char(buffer, visible.0 + i64::from(b)), self.ts_char(buffer, visible.0 + i64::from(e)));
+                    let (b, e) = (self.ts_char(buffer, visible_beg + i64::from(b)), self.ts_char(buffer, visible_beg + i64::from(e)));
                     self.cons(fixnum(b), fixnum(e))
                 }).collect();
                 self.ts_list(&pairs)
@@ -708,8 +774,7 @@ impl Leaf<'_> {
                 let whole = self.cons(fixnum(self.ts_char(buffer, region.begv_byte)), fixnum(self.ts_char(buffer, region.zv_byte)));
                 self.cons(whole, Value::NIL)
             }
-        };
-        Ok(Some(ranges))
+        }
     }
     pub(crate) fn ts_reparse_done(&mut self, parser: Value) {
         if self.ts_parser(parser).is_ok() {
@@ -719,9 +784,9 @@ impl Leaf<'_> {
     /// The root node of PARSER's current tree; a parser never parsed (its
     /// notifier re-entered it) parses nothing here.
     pub(crate) fn ts_root(&mut self, parser: Value) -> Out {
-        let tree = self.ts_parser(parser)?.core.borrow().tree.clone();
+        let tree = self.ts_parser(parser)?.core.borrow_mut().tree.as_mut().map(native::Tree::generation);
         match tree {
-            Some(tree) => Ok(self.ts_make_node(parser, native::Node(tree.root()))),
+            Some(tree) => Ok(self.ts_make_node(parser, tree.root())),
             None => Err(self.ts_signal("treesit-parse-error", &[self.ts_parser(parser)?.buffer])),
         }
     }
@@ -833,8 +898,8 @@ fn cursor_to(cursor: &mut native::Cursor, target: native::Node, start: u32, end:
 
 /// treesit_cursor_helper: a cursor on NODE made from TREE's root, so its
 /// parents and siblings are reachable; None past the recursion limit.
-pub(crate) fn cursor_on(tree: &native::Tree, node: native::Node) -> Option<native::Cursor> {
-    let mut cursor = native::Cursor::new(native::Node(tree.root()));
+pub(crate) fn cursor_on(tree: &native::Generation, node: native::Node) -> Option<native::Cursor> {
+    let mut cursor = native::Cursor::new(tree.root());
     cursor_to(&mut cursor, node, node.start(), node.end(), RECURSION_LIMIT).then_some(cursor)
 }
 
@@ -1180,32 +1245,41 @@ impl Leaf<'_> {
 
     /// SOURCE (a string, or a sexp expanded) compiled for LANGUAGE, or the
     /// `treesit-query-error' it signals.
-    fn ts_compile(&mut self, language: native::Language, source: Value) -> R<Rc<ts::Compiled>> {
+    fn ts_compile(&mut self, language: native::Language, source: Value) -> R<std::sync::Arc<ts::Compiled>> {
         let expanded = if self.pair(source).is_some() { Some(self.ts_query_expand_bytes(source)?) } else { None };
         let text = match &expanded { Some(e) => std::borrow::Cow::Borrowed(&e.bytes[..]), None => self.string_bytes(source)?.into() };
         match self.vm.treesit_queries.compiled(&language, &text) {
             Ok(compiled) => Ok(compiled),
-            Err((offset, message)) => {
+            Err(error) => {
                 // The signal names the text compiled: a sexp's expansion.
                 let source = expanded.map_or(source, |e| self.ts_expanded_value(e));
-                let data = [self.string(message), fixnum(i64::from(offset) + 1), source, self.string("Debug the query with `treesit-query-validate'")];
-                Err(self.ts_signal("treesit-query-error", &data))
+                Err(self.ts_query_error(error, source))
             }
         }
     }
-    /// treesit_ensure_query_compiled for the compiled query QUERY.
-    pub(crate) fn ts_ensure_compiled(&mut self, query: Value) -> R<Rc<ts::Compiled>> {
-        let q = self.ts_query(query)?;
-        if let Some(compiled) = &q.compiled {
-            return Ok(compiled.clone());
-        }
-        let (language, source) = (q.language, q.source);
+    /// The `treesit-query-error` for the compiler's ERROR in SOURCE.
+    fn ts_query_error(&mut self, (offset, message): (u32, &'static str), source: Value) -> Fault {
+        let data = [self.string(message), fixnum(i64::from(offset) + 1), source, self.string("Debug the query with `treesit-query-validate'")];
+        self.ts_signal("treesit-query-error", &data)
+    }
+    /// The grammar of a query of LANGUAGE, remapped as GNU's
+    /// `treesit_ensure_query_compiled` does.
+    fn ts_query_language(&mut self, language: Value) -> R<native::Language> {
         let remapped = self.ts_remap(language)?;
         if self.kind(remapped) != Kind::Symbol {
             let message = self.string("Invalid language symbol");
             return Err(self.ts_signal("treesit-query-error", &[message, remapped]));
         }
-        let lang = self.ts_language(remapped)?;
+        self.ts_language(remapped)
+    }
+    /// treesit_ensure_query_compiled for the compiled query QUERY.
+    pub(crate) fn ts_ensure_compiled(&mut self, query: Value) -> R<std::sync::Arc<ts::Compiled>> {
+        let q = self.ts_query(query)?;
+        if let Some(compiled) = &q.compiled {
+            return Ok(compiled.clone());
+        }
+        let (language, source) = (q.language, q.source);
+        let lang = self.ts_query_language(language)?;
         let compiled = self.ts_compile(lang, source)?;
         if let ts::Object::Query(q) = self.ts_mut(query) {
             q.compiled = Some(compiled.clone());
@@ -1338,6 +1412,7 @@ impl Leaf<'_> {
     /// override in OVERRIDES beside it.
     pub(crate) fn ts_query_combine(&mut self, language: Value, queries: &[Value], overrides: &[Value]) -> Out {
         let mut text = Vec::new();
+        let mut parts = Vec::with_capacity(queries.len());
         let mut spans = Vec::with_capacity(queries.len());
         let mut first = 0u32;
         for (&query, &overriding) in queries.iter().zip(overrides) {
@@ -1346,17 +1421,24 @@ impl Leaf<'_> {
             text.push(b'\n');
             spans.push(self.cons(fixnum(i64::from(first)), overriding));
             first += compiled.query.pattern_count();
+            parts.push(compiled);
         }
         let combined = if let [only] = queries {
             *only
         } else {
-            let source = self.ts_text_value(&text);
-            let query = self.ts_allocate(ts::Object::Query(ts::Query { language, source, compiled: None }));
-            self.ts_ensure_compiled(query)?;
-            query
+            self.ts_joined_query(language, &parts, &text)?
         };
         let spans = self.vector_from(spans);
         Ok(self.cons(combined, spans))
+    }
+    /// A query of LANGUAGE whose text is TEXT, PARTS's texts joined,
+    /// compiled from PARTS (`query_memo::Memo::joined`).
+    fn ts_joined_query(&mut self, language: Value, parts: &[std::sync::Arc<ts::Compiled>], text: &[u8]) -> Out {
+        let grammar = self.ts_query_language(language)?;
+        let outcome = self.vm.treesit_queries.joined(&grammar, parts, text);
+        let source = self.ts_text_value(text);
+        let compiled = outcome.map_err(|error| self.ts_query_error(error, source))?;
+        Ok(self.ts_allocate(ts::Object::Query(ts::Query { language, source, compiled: Some(compiled) })))
     }
     fn ts_capture_with(&mut self, node: Value, query: Value, beg: Value, end: Value, flags: i64, fontify: Option<(ts::Fontify, Value)>) -> R<Next> {
         let n = self.ts_check_node(node)?;
@@ -1379,12 +1461,31 @@ impl Leaf<'_> {
             }
             _ => (0, u32::MAX),
         };
-        let found = compiled.query.matches(n.node, range);
+        // A query stops consistently between matches: nothing is written
+        // before it ends.
+        let scan = |stop: &crate::quit::NativeStop| {
+            compiled.query.matches(&n.tree, n.node, range, stop)
+                .map_err(|_| Fault::Error("Invalid node for tree-sitter query".into()))
+        };
+        let found = self.quittable(|cx| {
+            if let Some(found) = scan(&cx.native_stop())? { return Ok(found); }
+            cx.native_poll()?;
+            scan(&crate::quit::NativeStop::never())?
+                .ok_or_else(|| Fault::Error("Uninterruptible tree-sitter query stopped".into()))
+        })?;
+        self.ts_capture_matches(n, compiled, found, flags, fontify)
+    }
+
+    fn ts_capture_matches(&mut self, n: ts::Node, compiled: std::sync::Arc<ts::Compiled>, found: Vec<native::Match>,
+                          flags: i64, fontify: Option<(ts::Fontify, Value)>) -> R<Next> {
         let mut names: Vec<Option<Value>> = Vec::new();
         let (fontify, overriding) = fontify.map_or((None, Value::NIL), |(f, o)| (Some(f), o));
         let mut values = vec![n.parser, Value::NIL, overriding, fixnum(flags)];
         let mut matches = Vec::with_capacity(found.len());
+        // The captures as Lisp: a query's, which writes nothing, stops anywhere.
+        let mut steps = crate::quit::Steps::default();
         for m in found {
+            if fontify.is_none() && steps.tick() { self.quittable(Leaf::native_poll)?; }
             let start = values.len();
             for &(node, index) in &m.captures {
                 let index = index as usize;
@@ -1409,7 +1510,7 @@ impl Leaf<'_> {
             matches.sort_by_key(|&(pattern, _, _)| f.setting(pattern));
         }
         let state = ts::Capture { compiled, matches, at: 0, predicate: 0, passed: Vec::new(), timestamp, fontify };
-        let task = self.ts_allocate(ts::Object::Task(ts::Task { values, state: Rc::new(RefCell::new(ts::TaskState::Capture(state))) }));
+        let task = self.ts_allocate(ts::Object::Task(ts::Task { values, state: Box::new(RefCell::new(ts::TaskState::Capture(state))) }));
         self.ts_capture_run(task)
     }
 
@@ -1540,11 +1641,9 @@ impl Leaf<'_> {
 
     /// Run TASK's predicates from where it stopped.
     fn ts_capture_run(&mut self, task: Value) -> R<Next> {
+        let compiled = self.ts_capture_state(task).compiled.clone();
         loop {
-            let (compiled, at, predicate, matches_len) = {
-                let s = self.ts_capture_state(task);
-                (s.compiled.clone(), s.at, s.predicate, s.matches.len())
-            };
+            let (at, predicate, matches_len) = { let s = self.ts_capture_state(task); (s.at, s.predicate, s.matches.len()) };
             if at >= matches_len || self.ts_fontify_boundary(task, at) {
                 return self.ts_capture_finish(task);
             }
@@ -1818,11 +1917,12 @@ impl Leaf<'_> {
         }
     }
     /// A walk task over CURSOR of NODE's parser.
-    fn ts_walk_task(&mut self, node: Value, predicate: Value, process: Value, cursor: native::Cursor, tree: Rc<native::Tree>, kind: ts::WalkKind) -> Value {
-        let parser = self.ts_node(node).ok().expect("a node").parser;
+    fn ts_walk_task(&mut self, node: Value, predicate: Value, process: Value, cursor: native::Cursor, tree: std::sync::Arc<native::Generation>, kind: ts::WalkKind) -> Value {
+        let n = self.ts_node(node).ok().expect("a node");
+        let (parser, timestamp) = (n.parser, n.timestamp);
         let values = vec![parser, predicate, process, Value::NIL];
-        let walk = ts::Walk { cursor, tree, results: Vec::new(), pending: None, kind };
-        self.ts_allocate(ts::Object::Task(ts::Task { values, state: Rc::new(RefCell::new(ts::TaskState::Walk(walk))) }))
+        let walk = ts::Walk { cursor, tree, timestamp, results: Vec::new(), pending: None, kind };
+        self.ts_allocate(ts::Object::Task(ts::Task { values, state: Box::new(RefCell::new(ts::TaskState::Walk(walk))) }))
     }
 
     pub(crate) fn ts_node_match_p(&mut self, node: Value, predicate: Value, ignore_missing: Value) -> R<Next> {
@@ -1836,9 +1936,9 @@ impl Leaf<'_> {
         self.ts_walk_run(task)
     }
     /// The parser's current tree and a cursor on NODE in it.
-    fn ts_helper_cursor(&mut self, node: Value) -> R<Option<(native::Cursor, Rc<native::Tree>)>> {
+    fn ts_helper_cursor(&mut self, node: Value) -> R<Option<(native::Cursor, std::sync::Arc<native::Generation>)>> {
         let n = self.ts_node(node)?.clone();
-        let Some(tree) = self.ts_parser(n.parser)?.core.borrow().tree.clone() else { return Ok(None) };
+        let Some(tree) = self.ts_parser(n.parser)?.core.borrow_mut().tree.as_mut().map(native::Tree::generation) else { return Ok(None) };
         Ok(cursor_on(&tree, n.node).map(|c| (c, tree)))
     }
     pub(crate) fn ts_search_subtree(&mut self, node: Value, predicate: Value, backward: Value, all: Value, depth: Value) -> R<Next> {
@@ -1924,8 +2024,7 @@ impl Leaf<'_> {
     }
     fn ts_walk_node(&mut self, task: Value, node: native::Node) -> Value {
         let parser = self.ts_task(task).values[WALK_PARSER];
-        let tree = self.ts_walk(task).tree.clone();
-        let timestamp = self.ts_parser(parser).map_or(0, |p| p.timestamp);
+        let (tree, timestamp) = { let walk = self.ts_walk(task); (walk.tree.clone(), walk.timestamp) };
         self.ts_allocate(ts::Object::Node(ts::Node { parser, node, tree, timestamp }))
     }
     fn ts_walk_call(&mut self, task: Value, f: Value, node: Value, guarded: bool) -> Next {

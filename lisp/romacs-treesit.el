@@ -21,11 +21,14 @@
 ;; with every change since, and `show-paren-mode's idle timer, which
 ;; highlights no paren until the tree is there.
 
-;; A typed character does not wait for its parse either.  A frame shows an
-;; edit of `romacs-treesit-show-before-parse' bytes or fewer as the text
-;; stands, with the faces the character inherited, and the next frame
-;; parses and fontifies it: a parse of a large function takes longer than a
-;; display's frame (`defer_parse' in display.rs).
+;; A typed character is parsed before the frame that shows it when its
+;; parse fits `romacs-treesit-parse-budget', counted in the parser's own
+;; work, so the frame shows it with its final faces.  A parse past the
+;; budget does not hold the key: a frame shows an edit of
+;; `romacs-treesit-show-before-parse' bytes or fewer as the text stands,
+;; with the faces the character inherited, while the parse runs on a
+;; thread, and the frame after it parses and fontifies it, unless more keys
+;; come first (`defer_parse' in display.rs).
 
 ;;; Code:
 
@@ -33,15 +36,28 @@
   "Largest edit, in bytes, a frame shows before the parse it needs.
 Typing shows at once and takes its faces a frame later.  A larger edit,
 such as a yank, waits for its parse, so that no plain text flashes.  Zero
-waits for every parse, as GNU does."
+waits for every parse, as GNU does.  The same limit holds a buffer that
+fontifies after the frame (`romacs-fontify-after-frame', classic C)."
   :type 'integer
+  :group 'treesit)
+
+(defcustom romacs-treesit-parse-budget 50
+  "Parser work a frame may spend parsing a small edit before showing it.
+Counted in the parser's progress checks, one each hundred parser
+operations.  An edit whose parse fits shows with its final faces; past
+it, the parse runs on a thread and the edit shows at once with the faces
+it inherited, as `romacs-treesit-show-before-parse' allows.  A buffer
+whose last reparse took more than this, such as a large file full of
+parse errors, goes to the thread without trying.  Zero never parses
+before the frame."
+  :type 'natnum
   :group 'treesit)
 
 (defconst romacs-treesit--mode-languages
   '((bash-ts-mode . bash) (c-ts-mode . c) (c++-ts-mode . cpp)
     (c-or-c++-ts-mode . c) (css-ts-mode . css) (go-ts-mode . go)
-    (js-ts-mode . javascript) (json-ts-mode . json)
-    (mhtml-ts-mode . html) (python-ts-mode . python)
+    (java-ts-mode . java) (js-ts-mode . javascript) (json-ts-mode . json)
+    (kotlin-ts-mode . kotlin) (mhtml-ts-mode . html) (python-ts-mode . python)
     (rust-ts-mode . rust) (toml-ts-mode . toml) (tsx-ts-mode . tsx)
     (typescript-ts-mode . typescript) (yaml-ts-mode . yaml))
   "The language each tree-sitter mode's primary parser reads.")

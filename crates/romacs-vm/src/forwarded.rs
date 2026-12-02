@@ -15,6 +15,13 @@
 //! | `specbind` + `do_specbind`         | [`Vm::bind_forwarded`]           |
 //! | `do_one_unbind` (LET/DEFAULT/LOCAL)| [`Vm::unbind_forwarded`]         |
 //!
+//! A KBOARD variable (`Lisp_Fwd_Kboard_Obj`) is a context cell of the
+//! current input stream (`Fwd::Stream`, `command_loop/stream.rs`): set A of
+//! command-loop DESIGN §2.1, GNU's five `DEFVAR_KBOARD` command variables
+//! with the five `DEFVAR_LISP` ones and the Lisp `defvar` that change with
+//! them on every key. A `let` of one records its stream and restores that
+//! stream's cell; its watchers see what GNU reports for its class.
+//!
 //! VM2's redirect is [`VariableRedirect::Forwarded`], resolved lazily from the
 //! symbol NAME like the other redirects, so a code image (which rebuilds slots
 //! by name) acquires it too, and an uninterned symbol of the same name never
@@ -40,14 +47,16 @@ use crate::world::Access;
 use crate::local_vars::LocalVars;
 
 /// GNU `Lisp_Fwd` kinds (lisp.h). The payload indexes the matching vector
-/// of [`Forwarded`]. `Lisp_Fwd_Kboard_Obj` is not modelled (no variable the
-/// chain or census reaches needs it).
+/// of [`Forwarded`], or for `Stream` the input stream's cells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) enum Fwd {
     Obj(u16),
     Bool(u16),
     Int(u16),
     Buffer(u16),
+    /// `Lisp_Fwd_Kboard_Obj`, as Romacs keeps it: context cell I of the
+    /// mutator's current input stream (`Streams::cell`).
+    Stream(u16),
     /// A world build's tracking (`crate::world`) around the variable at this
     /// slot: its own redirect is kept by the tracking, and every access checks
     /// the tracking, then acts through that redirect. Only `native_forwarding`
@@ -248,8 +257,6 @@ pub(crate) static C_SPECIALS: &[CVariable] = &[
     CVariable { name: "last-input-event", gnu: "keyboard.c:13773", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "last-kbd-macro", gnu: "macros.c:442", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "last-nonmenu-event", gnu: "keyboard.c:13767", kind: Kind::Lisp(Init::Nil) },
-    CVariable { name: "last-prefix-arg", gnu: "callint.c:872", kind: Kind::Lisp(Init::Nil) },
-    CVariable { name: "last-repeatable-command", gnu: "keyboard.c:13826", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "line-number-display-limit", gnu: "xdisp.c:38806", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "line-number-display-limit-width", gnu: "xdisp.c:38812", kind: Kind::Int(200) },
     CVariable { name: "line-prefix", gnu: "xdisp.c:39142", kind: Kind::Lisp(Init::Nil) },
@@ -523,6 +530,24 @@ pub(crate) enum Kind {
     /// `DEFVAR_PER_BUFFER` with a positive `PER_BUFFER_IDX`: local in a
     /// buffer only once set there.
     PerBuffer { default: Init, predicate: Option<Predicate> },
+    /// A context cell of each input stream (`Fwd::Stream`), nil in a new
+    /// stream, of the class GNU defines it in.
+    Stream(StreamClass),
+}
+
+/// The GNU class of an input stream's context cell, which decides the
+/// operations its watchers see (command-loop DESIGN §2.1, pinned probe):
+/// `set-default` reports `set` once, or twice for a C global; an unbind
+/// reports `set` (KBOARD), `set` then `unlet` (a C global) or `unlet` (a
+/// Lisp variable).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StreamClass {
+    /// `DEFVAR_KBOARD`.
+    Kboard,
+    /// `DEFVAR_LISP`.
+    Global,
+    /// A Lisp `defvar`.
+    Lisp,
 }
 
 pub(crate) struct CVariable {
@@ -825,6 +850,21 @@ pub(crate) static C_VARIABLES: &[CVariable] = &[
     CVariable { name: "find-word-boundary-function-table", gnu: "syntax.c:3798", kind: Kind::Lisp(Init::CharTable(&CharTableInit { purpose: None, extras: &[], init: Init::Nil, ranges: &[] })) },
     // No shipped Lisp sets it (VM2-DEFVAR-INERT).
     CVariable { name: "buffer-access-fontify-functions", gnu: "editfns.c:4834", kind: Kind::Lisp(Init::Nil) },
+    // Set A (command-loop DESIGN §2.1): the input stream's context cells,
+    // `command_loop::stream::CELL_COUNT` of them, kept last so no other
+    // variable's place moves.
+    CVariable { name: "this-command", gnu: "keyboard.c:13832", kind: Kind::Stream(StreamClass::Global) },
+    CVariable { name: "real-this-command", gnu: "keyboard.c:13838", kind: Kind::Stream(StreamClass::Global) },
+    CVariable { name: "this-original-command", gnu: "keyboard.c:13857", kind: Kind::Stream(StreamClass::Global) },
+    CVariable { name: "last-command", gnu: "keyboard.c:13805", kind: Kind::Stream(StreamClass::Kboard) },
+    CVariable { name: "real-last-command", gnu: "keyboard.c:13822", kind: Kind::Stream(StreamClass::Kboard) },
+    CVariable { name: "last-repeatable-command", gnu: "keyboard.c:13826", kind: Kind::Stream(StreamClass::Kboard) },
+    CVariable { name: "prefix-arg", gnu: "callint.c:861", kind: Kind::Stream(StreamClass::Kboard) },
+    CVariable { name: "current-prefix-arg", gnu: "callint.c:876", kind: Kind::Stream(StreamClass::Global) },
+    CVariable { name: "last-prefix-arg", gnu: "callint.c:872", kind: Kind::Stream(StreamClass::Kboard) },
+    CVariable { name: "last-command-event", gnu: "keyboard.c:13763", kind: Kind::Stream(StreamClass::Global) },
+    // GNU's is a Lisp defvar (simple.el:4116): divergence D008.
+    CVariable { name: "undo-auto--this-command-amalgamating", gnu: "simple.el:4116", kind: Kind::Stream(StreamClass::Lisp) },
 ];
 
 /// xdisp.c:38853's shape, in Romacs's name (VM2-TITLE):
@@ -929,6 +969,7 @@ impl Default for Forwarded {
                     store.defaults.push(Value::UNBOUND);
                     store.buffer_vars.push(index);
                 }
+                Kind::Stream(_) => {}
             }
         }
         let Some(Fwd::Int(i)) = Forwarded::lookup("max-lisp-eval-depth") else { unreachable!() };
@@ -975,7 +1016,7 @@ pub(crate) fn always_local_names() -> &'static [&'static str] {
 /// storage, numbered in table order. A function of `C_VARIABLES` alone, so
 /// each process builds it for itself and no world image holds it.
 static PLACES: std::sync::LazyLock<HashMap<&'static str, Fwd>> = std::sync::LazyLock::new(|| {
-    let mut counts = [0u16; 4];
+    let mut counts = [0u16; 5];
     let mut next = |kind: usize| {
         counts[kind] += 1;
         counts[kind] - 1
@@ -986,10 +1027,22 @@ static PLACES: std::sync::LazyLock<HashMap<&'static str, Fwd>> = std::sync::Lazy
             Kind::Bool(_) => Fwd::Bool(next(1)),
             Kind::Int(_) => Fwd::Int(next(2)),
             Kind::PerBuffer { .. } => Fwd::Buffer(next(3)),
+            Kind::Stream(_) => Fwd::Stream(next(4)),
         };
         (var.name, fwd)
     }).collect()
 });
+
+/// The class of each stream cell, by its `Fwd::Stream` index: a function of
+/// `C_VARIABLES` alone.
+static STREAM_CLASSES: std::sync::LazyLock<Vec<StreamClass>> = std::sync::LazyLock::new(|| {
+    C_VARIABLES.iter().filter_map(|var| match var.kind { Kind::Stream(class) => Some(class), _ => None }).collect()
+});
+
+/// The GNU class of stream cell I.
+pub(crate) fn stream_class(i: u16) -> StreamClass {
+    STREAM_CLASSES[usize::from(i)]
+}
 
 /// `debug-on-next-call''s index among the boolean variables.
 static NEXT_CALL: std::sync::LazyLock<u16> = std::sync::LazyLock::new(|| {
@@ -1006,7 +1059,19 @@ impl Forwarded {
             Fwd::Bool(i) => Some(if self.bools[i as usize] { Value::TRUE } else { Value::NIL }),
             Fwd::Int(i) => Value::integer(self.ints[i as usize]).ok(),
             Fwd::Obj(i) => Some(self.objects[i as usize]).filter(|&value| value != Value::UNBOUND),
-            Fwd::Buffer(_) | Fwd::Tracked(_) => None,
+            Fwd::Buffer(_) | Fwd::Stream(_) | Fwd::Tracked(_) => None,
+        }
+    }
+    /// The evaluator's direct read (`threaded::global`): an object or
+    /// Boolean built-in's value, UNBOUND for every other kind and for an
+    /// initial value not yet made, which the variable's own path reads.
+    #[inline(always)]
+    #[expect(clippy::inline_always, reason = "a dispatch handler's read: a call would break its tail jump (threaded_dispatch_tests)")]
+    pub(super) fn read_now(&self, fwd: Fwd) -> Value {
+        match fwd {
+            Fwd::Obj(i) => self.objects[i as usize],
+            Fwd::Bool(i) => if self.bools[i as usize] { Value::TRUE } else { Value::NIL },
+            _ => Value::UNBOUND,
         }
     }
     #[inline(always)]
@@ -1154,13 +1219,11 @@ impl PerBuffer {
             *value = None;
         }
     }
-    /// Every Value it holds, passing over slot SKIP, and over the Lisp
-    /// locals unless LOCALS (a minor's read of a buffer nothing stored into
-    /// since the last collection: each store into them marks the buffer).
-    pub(crate) fn visit_values_but(&mut self, skip: Option<u16>, locals: bool, visit: &mut impl FnMut(&mut Value)) {
+    /// Every Value it holds, passing over slot SKIP.
+    pub(crate) fn visit_values_but(&mut self, skip: Option<u16>, visit: &mut impl FnMut(&mut Value)) {
         if let Some(marker) = &mut self.4 { visit(marker); }
         if let Some(list) = &mut self.5 { visit(list); }
-        if locals { self.6.visit_values(visit); }
+        self.6.visit_values(visit);
         let skip = skip.map(usize::from);
         for (_, v) in self.0.iter_mut().enumerate().filter(|&(i, _)| Some(i) != skip) {
             if let Some(v) = v { visit(v); }
@@ -1188,6 +1251,8 @@ const WRONG_TYPE: &str = "forwarded variable wrong-type-argument ";
 /// data.c wrong_choice and wrong_range: `(error MESSAGE VALUE)'.
 const WRONG_VALUE: &str = "forwarded variable error ";
 const UNBINDABLE: &str = "Built-in variable may not be unbound : ";
+/// `error` with the rest as its message and no datum.
+const PLAIN_ERROR: &str = "forwarded variable plain error ";
 
 impl Vm {
     /// GNU `garbage_collect`'s end (alloc.c:6004): one more `gcs-done';
@@ -1318,9 +1383,9 @@ impl Vm {
             Kind::Lisp(init) => self.materialize(init),
             Kind::Bool(b) => if b { Value::TRUE } else { Value::NIL },
             Kind::Int(n) => Value::integer(n).expect("C initial value is a fixnum"),
-            Kind::PerBuffer { .. } => unreachable!("C_SPECIALS holds no per-buffer variables"),
+            Kind::PerBuffer { .. } | Kind::Stream(_) => unreachable!("C_SPECIALS holds no per-buffer or stream variables"),
         };
-        self.slots[slot].value = value;
+        self.set_var(slot, value);
         if !NOT_SPECIAL.contains(&name) {
             self.specials.insert(name.to_owned());
         }
@@ -1335,7 +1400,8 @@ impl Vm {
     pub(crate) fn reseed_environment_variables(&mut self) {
         for variable in C_SPECIALS {
             if let Kind::Lisp(init @ Init::Getenv(..)) = variable.kind && let Some(&slot) = self.names.get(variable.name) {
-                self.slots[slot].value = self.materialize(init);
+                let cell_value = self.materialize(init);
+                self.set_var(slot, cell_value);
             }
         }
     }
@@ -1354,7 +1420,7 @@ impl Vm {
                 self.make_lisp_string(text.as_bytes().to_vec(), !text.is_ascii())
             }
             Init::SystemName => prim::prims::sysname::initial_value(self),
-            Init::SourceDirectory => match crate::host::source_directory().and_then(|dir| dir.to_str().map(|d| format!("{}/", d.trim_end_matches('/')))) {
+            Init::SourceDirectory => match self.wait("source-directory", crate::host::source_directory).and_then(|dir| dir.to_str().map(|d| format!("{}/", d.trim_end_matches('/')))) {
                 Some(text) => self.make_lisp_string(text.as_bytes().to_vec(), !text.is_ascii()),
                 None => Value::NIL,
             },
@@ -1512,6 +1578,18 @@ impl Vm {
         let buffer = self.per_buffer_owner(buffer, i);
         if let Some(locals) = self.per_buffer_mut(buffer) { locals.set(i, value); }
     }
+    /// As `set_undo_list_of`, for the collector (`apply_undo_edits`): past
+    /// L1's hooks, the buffer's card and `DIRTY` alone.
+    pub(crate) fn collector_set_undo_list_of(&mut self, buffer: usize, value: Value) {
+        let i = self.undo_list_index();
+        let buffer = self.per_buffer_owner(buffer, i);
+        if buffer >= self.objects.len() { return; }
+        match self.objects.collector_entry_mut(buffer) {
+            data::Object::Buffer(b) => b.per_buffer.set(i, value),
+            data::Object::ByteBuffer(b) => b.per_buffer.set(i, value),
+            _ => {}
+        }
+    }
     /// BUFFER's own undo slot, for a collection, which neither fills a slot
     /// nor follows an indirect buffer's to its base (`Vm::undo_round`).
     pub(crate) fn own_undo_list(&self, buffer: usize) -> Value {
@@ -1541,7 +1619,7 @@ impl Vm {
     /// `*scratch*' not yet made) the startup directory.
     pub(crate) fn inherited_directory(&mut self) -> Value {
         let Some(Fwd::Buffer(i)) = Forwarded::lookup("default-directory") else { unreachable!("declared") };
-        let current = self.slots[self.buffer_slot].value;
+        let current = self.buffer_cell();
         if let Some(buffer) = current.object_index_if()
             && self.per_buffer(buffer).is_some()
         {
@@ -1585,8 +1663,8 @@ impl Vm {
     pub(crate) fn file_visits(&self) -> Vec<(Value, Vec<u8>, Option<(u64, u64)>, Option<Vec<u8>>)> {
         let Some(Fwd::Buffer(i)) = Forwarded::lookup("buffer-file-name") else { return Vec::new() };
         // In the buffer list's order, as get-file-buffer walks Vbuffer_alist.
-        let mut buffers = self.buffer_order_snapshot();
-        let current = self.slots[self.buffer_slot].value;
+        let mut buffers = self.buffer_order();
+        let current = self.buffer_cell();
         if !buffers.contains(&current) { buffers.push(current); }
         buffers.into_iter().filter_map(|buffer| {
             let index = buffer.index(0).ok()?.checked_sub(1)?;
@@ -1625,9 +1703,9 @@ impl Vm {
             locals.3.as_deref().is_some_and(|saved| std::path::Path::new(std::ffi::OsStr::from_bytes(saved)) == truename)
                 && locals.get(i).and_then(|name| self.file_name_bytes(name)).is_some()
         };
-        let current = self.slots[self.buffer_slot].value;
+        let current = self.buffer_cell();
         if visits(&current) { return Some(current); }
-        self.buffer_order_snapshot().into_iter().find(visits)
+        self.buffer_order().into_iter().find(visits)
     }
 
     /// GNU `bset_<field> (current_buffer, VALUE)`: write the current buffer's
@@ -1662,6 +1740,7 @@ impl Vm {
                 let buffer = self.buffer_index()?;
                 self.forwarded_buffer_value(buffer, i)
             }
+            Fwd::Stream(i) => self.streams().cell(self.stream(), i),
             Fwd::Tracked(slot) => return self.tracked(slot as usize, Access::Read, |vm| vm.variable_value(slot as usize)),
         })
     }
@@ -1715,6 +1794,7 @@ impl Vm {
                     self.per_buffer_mut(buffer).expect("live buffer").set(i, value);
                 }
             }
+            Fwd::Stream(i) => self.store_stream(crate::command_loop::Store::Cell(i, value)),
             Fwd::Tracked(_) => unreachable!("set_forwarded acts through the tracking"),
         }
         Ok(())
@@ -1723,13 +1803,13 @@ impl Vm {
     /// while BUFFER was current is in effect.
     fn let_shadows_buffer_binding(&self, slot: usize, buffer: Value) -> bool {
         // HOST(dynamic:saved): reads the bound variable, owner or flag, not the saved value
-        self.dynamic.iter().any(|&(bound, _, owner, kind)| bound == slot && kind == Let::Default && owner == buffer)
+        self.mutator.dynamic.iter().any(|&(bound, _, owner, kind)| bound == slot && kind == Let::Default && owner == buffer)
     }
     /// GNU `set_internal` (data.c:1806): setting per-buffer variable I with
     /// no local value in BUFFER, within a `let' of its default made there,
     /// sets the default through set_default_internal.
     pub(super) fn sets_shadowed_default(&self, slot: usize, i: u16, buffer: usize) -> bool {
-        !self.per_buffer_local_p(buffer, i) && self.let_shadows_buffer_binding(slot, self.slots[self.buffer_slot].value)
+        !self.per_buffer_local_p(buffer, i) && self.let_shadows_buffer_binding(slot, self.buffer_cell())
     }
     /// GNU `set_internal`, SYMBOL_FORWARDED arm (data.c:1791-1818).
     pub(super) fn set_forwarded(&mut self, slot: usize, fwd: Fwd, value: Value, flag: SetFlag) -> std::result::Result<(), Fault> {
@@ -1774,7 +1854,12 @@ impl Vm {
     /// default (SPECPDL_LET_DEFAULT).
     pub(super) fn forwarded_binding(&mut self, slot: usize, fwd: Fwd) -> std::result::Result<(usize, Value, Value, Let), Fault> {
         let old = self.forwarded_value(fwd).map_err(Fault::Error)?;
-        let owner = self.slots[self.buffer_slot].value;
+        // GNU's `let.where.kbd`: a stream cell's binding records its stream,
+        // as a fixnum, which the collector passes over.
+        let owner = match fwd {
+            Fwd::Stream(_) => Value::integer(i64::try_from(self.stream().number()).unwrap_or(i64::MAX)).map_err(Fault::Error)?,
+            _ => self.buffer_cell(),
+        };
         // Only a per-buffer variable needs the current buffer; binding any
         // other forwarded variable must not create the initial one.
         let let_default = self.localized_forwarded(slot).is_some() || match fwd {
@@ -1789,7 +1874,14 @@ impl Vm {
     }
     /// GNU `do_specbind`'s store for a forwarded SLOT, once its binding is
     /// recorded: a failed store leaves that binding to restore OLD.
-    pub(super) fn store_forwarded_binding(&mut self, slot: usize, fwd: Fwd, value: Value, kind: Let) -> std::result::Result<(), Fault> {
+    /// A stream cell's binding stores into the stream it recorded in OWNER,
+    /// whatever stream a `let` watcher made current meanwhile.
+    pub(super) fn store_forwarded_binding(&mut self, slot: usize, fwd: Fwd, value: Value, kind: Let, owner: Value) -> std::result::Result<(), Fault> {
+        if let Fwd::Stream(i) = fwd {
+            let stream = self.binding_stream(slot, owner).ok_or_else(|| Fault::Error(LOST_STREAM.into()))?;
+            self.streams_mut().store(stream, crate::command_loop::Store::Cell(i, value));
+            return Ok(());
+        }
         let value = match self.localized_forwarded(slot) { Some(localized) => Self::localized_value(localized, value)?, None => value };
         if kind == Let::Default {
             self.set_forwarded_default(slot, fwd, value, SetFlag::Bind)
@@ -1834,10 +1926,14 @@ impl Vm {
                     let predicate = self.intern("integerp");
                     let condition = self.intern("wrong-type-argument");
                     let data = self.list_value(&[predicate, old]);
-                    self.propagated_escape = Some(crate::threaded::Escape::Signal(condition, data));
+                    self.mutator.propagated_escape = Some(crate::threaded::Escape::Signal(condition, data));
                     return Err("forwarded variable wrong-type-argument integerp".into());
                 };
                 self.forwarded.ints[i as usize] = n;
+            }
+            Fwd::Stream(i) => {
+                let stream = owner_stream(self, owner).ok_or(LOST_STREAM)?;
+                self.streams_mut().store(stream, crate::command_loop::Store::Cell(i, old));
             }
             Fwd::Buffer(i) if let_default => self.forwarded.defaults[i as usize] = old,
             Fwd::Buffer(i) => {
@@ -1850,11 +1946,25 @@ impl Vm {
     /// `unbind_forwarded's notifications, reading OLD and OWNER from FRAME
     /// before each.
     fn notify_unbind_forwarded(&mut self, slot: usize, fwd: Fwd, frame: &crate::gc::RootFrame, let_default: bool) -> Result<()> {
+        // A stream cell reports what GNU reports for its class: KBOARD one
+        // `set`, a C global `set` then `unlet` (below), a Lisp one `unlet`.
+        if let Fwd::Stream(i) = fwd {
+            match stream_class(i) {
+                // REENTRY(notify_watchers_at, rooted): OLD and OWNER are read from the caller's frame before each call
+                StreamClass::Kboard => return self.notify_watchers_at(slot, self.rooted(frame, 0), "set", Some(Value::NIL)),
+                // REENTRY(notify_watchers, rooted): OLD and OWNER are read from the caller's frame before each call
+                StreamClass::Lisp => return self.notify_watchers(slot, self.rooted(frame, 0), "unlet"),
+                StreamClass::Global => {}
+            }
+        }
         if matches!(fwd, Fwd::Buffer(_)) && !let_default {
+            // REENTRY(notify_watchers_at, rooted): OLD and OWNER are read from the caller's frame before each call
             return self.notify_watchers_at(slot, self.rooted(frame, 0), "unlet", Some(self.rooted(frame, 1)));
         }
+        // REENTRY(notify_watchers_at, rooted): OLD and OWNER are read from the caller's frame before each call
         self.notify_watchers_at(slot, self.rooted(frame, 0), "set", Some(Value::NIL))?;
         if !matches!(fwd, Fwd::Buffer(_)) && self.localized_forwarded(slot).is_none() {
+            // REENTRY(notify_watchers, rooted): OLD and OWNER are read from the caller's frame before each call
             self.notify_watchers(slot, self.rooted(frame, 0), "unlet")?;
         }
         Ok(())
@@ -1874,6 +1984,7 @@ impl Vm {
                 }
                 Ok(())
             }
+            Fwd::Stream(_) => self.promote_forwarded_local(slot, true),
             Fwd::Tracked(_) => self.tracked(slot, Access::Write, |vm| vm.make_local_variable(slot)),
         }
     }
@@ -1886,6 +1997,9 @@ impl Vm {
         } else if error.starts_with(UNBINDABLE) {
             let message = self.make_lisp_string(error.as_bytes().to_vec(), true);
             ("error", vec![message])
+        } else if let Some(message) = error.strip_prefix(PLAIN_ERROR) {
+            let message = self.make_lisp_string(message.as_bytes().to_vec(), false);
+            ("error", vec![message])
         } else if let Some(message) = error.strip_prefix(WRONG_VALUE) {
             let message = self.make_lisp_string(message.as_bytes().to_vec(), false);
             ("error", vec![message, value])
@@ -1895,6 +2009,34 @@ impl Vm {
         let condition = self.intern(condition);
         Some((condition, self.list_value(&data)))
     }
+}
+
+/// The stream a stream cell's binding recorded (`Vm::forwarded_binding`).
+fn owner_stream(vm: &Vm, owner: Value) -> Option<crate::command_loop::StreamId> {
+    owner.integer_value().and_then(|n| usize::try_from(n).ok()).and_then(|n| vm.streams().id(n))
+}
+
+const LOST_STREAM: &str = "a stream cell's binding records a live stream";
+
+impl Vm {
+    /// The stream a binding of SLOT made with OWNER recorded, when SLOT is
+    /// a stream cell (GNU's `let.where.kbd`): what its saved value, its
+    /// restore and every reader of saved bindings belong to.
+    pub(crate) fn binding_stream(&self, slot: usize, owner: Value) -> Option<crate::command_loop::StreamId> {
+        if matches!(self.forwarding_ref(slot), Some(Fwd::Stream(_))) { owner_stream(self, owner) } else { None }
+    }
+    /// Whether a binding of SLOT made with OWNER binds the variable the
+    /// current stream sees: any binding but a stream cell's on another stream.
+    pub(crate) fn binding_here(&self, slot: usize, owner: Value) -> bool {
+        self.binding_stream(slot, owner).is_none_or(|stream| stream == self.stream())
+    }
+}
+
+/// data.c's refusal of a buffer-local value for a KBOARD variable
+/// (`make-local-variable`, `make-variable-buffer-local`, `data.c:2222`,
+/// `:2287`), which Romacs's stream cells all share (divergence D007).
+pub(crate) fn not_buffer_local(vm: &Vm, slot: usize) -> String {
+    format!("{PLAIN_ERROR}Symbol {} may not be buffer-local", vm.symbol_names[slot])
 }
 
 /// The DEFVAR_LISP variables `insert-file-contents' and `write-region' read

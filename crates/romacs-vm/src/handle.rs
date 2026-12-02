@@ -77,6 +77,29 @@ impl<'vm> Local<'vm> {
     pub fn bytes(self) -> Result<&'vm [u8]> {
         self.vm.bytes_value(self.value)
     }
+    /// The node this buffer occupies in the order arena, for image tests.
+    #[cfg(feature = "test-hooks")]
+    pub fn buffer_order_node(self) -> Option<u32> {
+        self.vm.order_node(self.value)
+    }
+    /// A copy of the bytes of this frozen backing (`romacs--seed-build`).
+    ///
+    /// # Errors
+    ///
+    /// When this is no frozen backing, or its memfd cannot be read.
+    #[cfg(feature = "test-hooks")]
+    pub fn seed_backing_bytes(self) -> Result<Vec<u8>> {
+        self.vm.backing_bytes(self.value)
+    }
+    /// How this closure holds its body: `eager`, `pending`, `mapped` or `lazy`.
+    ///
+    /// # Errors
+    ///
+    /// When this is no closure.
+    #[cfg(feature = "test-hooks")]
+    pub fn function_body_kind(self) -> Result<&'static str> {
+        self.vm.function_body_kind(self.value)
+    }
     /// Overlays of this buffer covering a UTF-8 byte boundary. The visitor
     /// receives each overlay as a `Local` of the same borrow.
     pub fn visit_overlays_at(
@@ -202,6 +225,7 @@ impl Vm {
     /// there is nothing outside the VM to root or rewrite.
     pub fn collect_garbage(&mut self) {
         self.collection_log.explicit = true;
+        // REENTRY(collect, collector): embedder API: no engine runs and handles are rooted
         self.collect(&mut []);
     }
     /// Collect now and compact the tables: every live entry moves down and
@@ -210,6 +234,7 @@ impl Vm {
     /// `compacts').
     pub fn collect_compacting(&mut self) {
         self.allocation.compact = true;
+        // REENTRY(collect, collector): embedder API: no engine runs and handles are rooted
         self.collect(&mut []);
     }
     /// The command loop's idle collection: as `collect_garbage`, but
@@ -218,6 +243,7 @@ impl Vm {
     /// caches: the key waits for no collection that has not begun moving
     /// the heap. Whether it collected.
     pub fn collect_garbage_until_key(&mut self) -> bool {
+        // REENTRY(collect_until_key, collector): embedder API: no engine runs and handles are rooted
         self.collect_until_key(&mut [], true)
     }
     /// The calls entered so far: one for every Lisp function called and for
@@ -226,21 +252,23 @@ impl Vm {
     /// Lisp run alone, not on the host or its load, so the difference
     /// across a command pins how much Lisp that command runs.
     pub fn calls_entered(&self) -> usize {
-        self.backtrace.calls_entered()
+        self.mutator.backtrace.calls_entered()
     }
     /// How many times `where-is-internal` walked keymaps for their
     /// bindings, which its cache saves: what a test of that cache counts.
     pub fn where_is_walks(&self) -> usize {
-        let walks = self.names.get(crate::where_is::WALKS).and_then(|&slot| self.slots[slot].value.integer_value());
+        let walks = self.names.get(crate::where_is::WALKS).and_then(|&slot| self.var(slot).integer_value());
         walks.and_then(|walks| usize::try_from(walks).ok()).unwrap_or(0)
     }
     /// Evaluate a UTF-8 source file sequentially in this persistent strand.
     /// This call may mark and compact; the result borrows the VM.
     pub fn eval_source(&mut self, source: &str) -> Result<Local<'_>> {
+        // REENTRY(eval_source_raw, boundary): embedder API: the result is a Local borrowing the VM
         let value = self.eval_source_raw(source)?;
         Ok(Local::new(self, value))
     }
     pub fn eval_form(&mut self, form: &crate::Form) -> Result<Local<'_>> {
+        // REENTRY(eval_form_raw, boundary): embedder API: the result is a Local borrowing the VM
         let value = self.eval_form_raw(form)?;
         Ok(Local::new(self, value))
     }
@@ -249,11 +277,14 @@ impl Vm {
     /// end is a request's (`finish_request`): a collection due runs, then what
     /// collections left pending (VM2-GC-FINALIZER).
     pub fn execute(&mut self, function: usize) -> Result<Local<'_>> {
+        // REENTRY(execute_raw, boundary): embedder API: the result is a Local borrowing the VM
         let outcome = self.execute_raw(function);
+        // REENTRY(finish_request, collector): the outcome is its root, rewritten in place
         let value = self.finish_request(outcome)?;
         Ok(Local::new(self, value))
     }
     pub fn load_file(&mut self, path: &std::path::Path) -> Result<Local<'_>> {
+        // REENTRY(load_file_raw, boundary): embedder API: the result is a Local borrowing the VM
         let value = self.load_file_raw(path)?;
         Ok(Local::new(self, value))
     }
@@ -273,12 +304,14 @@ impl Vm {
                 Arg::Rooted(r) => r.get(self).map(|l| l.value),
             })
             .collect::<Result<Vec<Value>>>()?;
+        // REENTRY(invoke_prepared_raw, boundary): embedder API: arguments come from Rooted handles
         let value = self.invoke_prepared_raw(handle, &args)?;
         Ok(Local::new(self, value))
     }
     /// Read one datum, returning its UTF-8 byte end offset. Comments and
     /// whitespace alone return None.
     pub fn read_source(&mut self, source: &str) -> Result<Option<(Local<'_>, usize)>> {
+        // REENTRY(read_source_raw, boundary): the embedder's read: its caller holds no Value
         let read = self.read_source_raw(source)?;
         Ok(read.map(|(value, end)| (Local::new(self, value), end)))
     }
@@ -366,6 +399,7 @@ impl Vm {
     /// Every collection, automatic or explicit, enters here. Live `Rooted`
     /// slots are appended to the caller's roots and written back forwarded.
     pub(crate) fn collect(&mut self, roots: &mut [Value]) {
+        // REENTRY(collect_until_key, collector): every collection: the caller's roots are traced and forwarded
         self.collect_until_key(roots, false);
     }
     /// Collect, or with `until_key` stop while marking once the host has a key
@@ -402,7 +436,7 @@ impl Vm {
     /// freed (`twin.rs'): forked from the state the collection starts from.
     fn collect_twinned(&mut self, roots: &mut [Value], until_key: bool) -> bool {
         let twin = crate::twin::fork_marks(self, roots);
-        let collected = self.collect_marked(roots, until_key);
+        let collected = self.collect_at_wait(roots, until_key);
         if let Some(twin) = twin && collected {
             crate::twin::check(self, twin);
         }
@@ -507,7 +541,7 @@ mod tests {
         vm.set_host_input(Some(Box::new(PanicAfter(3))));
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vm.collect_garbage_until_key()));
         assert!(unwound.is_err(), "the fixture panics part way through");
-        assert!(vm.host_input.is_some(), "the host is back after the panic");
+        assert!(vm.has_host_input(), "the host is back after the panic");
         vm.set_host_input(None);
         vm.collect_garbage();
         vm.eval_source_raw("(let ((i 0)) (while (< i 300000) (cons i nil) (setq i (1+ i))))").unwrap();

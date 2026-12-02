@@ -80,6 +80,10 @@ pub(crate) enum ShownKind {
     Relative { factor: f64, c: char },
     /// An image a placeholder space stands for: the elements' image AT.
     Image(u32),
+    /// LEN of the buffer's characters from CHARPOS, at BYTE, each shown as
+    /// itself in the buffer's face (`Source::plain_run'): printable ASCII,
+    /// TABs and newlines.
+    Run { byte: usize, len: usize },
 }
 
 /// How the host shows ELEM: None where it shows nothing of it (outside
@@ -162,8 +166,16 @@ impl<'a> Leaf<'a> {
         let cursor = self.intern("cursor");
         let mut source = Source::new(self, view, from)?;
         let (mut out, mut images) = (vec![], vec![]);
-        for index in 0.. {
+        let mut index = 0;
+        loop {
+            if runs_allowed() && let Some((charpos, byte, len)) = source.plain_run(index, to)? {
+                #[cfg(test)]
+                RUN_CHARS.set(RUN_CHARS.get() + len);
+                out.push(Shown { c: ' ', face: FaceKey::Buffer(charpos), charpos, kind: ShownKind::Run { byte, len }, replaces: true, whitespace: false });
+                continue;
+            }
             let Some(e) = source.slot(index)?.elem else { break };
+            index += 1;
             if e.charpos > to || e.charpos == to && (to < zv || e.method == Method::Buffer) { break; }
             let Some(Some(c)) = host_char(&mut source, &e)? else { continue };
             // A space replaces when the buffer's display made it, not a string's.
@@ -194,12 +206,31 @@ impl<'a> Leaf<'a> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Deliver no runs (`ShownKind::Run'): every character an element,
+    /// for comparing the two.
+    pub(crate) static NO_RUNS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The characters this thread's conversions took in runs.
+    pub(crate) static RUN_CHARS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+/// Whether runs of plain characters may be delivered at once.
+fn runs_allowed() -> bool {
+    #[cfg(test)]
+    return !NO_RUNS.get();
+    #[cfg(not(test))]
+    true
+}
+
 pub(super) struct Hosted<'l, 'a> {
     source: Source<'l, 'a>,
     /// The host's advance and own row height for the elements from BASE
     /// on, by index since the last reset.
     base: usize,
     glyphs: Vec<(i64, i64, i64, bool)>,
+    /// The elements measured since the last reset: none past them was
+    /// delivered.
+    measured: usize,
     /// The elements the next measurement reaches at least: none past the
     /// line the walk starts on, for most questions are of a row or two,
     /// then doubling to CHUNK, for each measurement has a fixed cost.
@@ -212,12 +243,12 @@ pub(super) struct Hosted<'l, 'a> {
 
 impl<'l, 'a> Hosted<'l, 'a> {
     pub(super) fn new(source: Source<'l, 'a>) -> Self {
-        Hosted { source, base: 0, glyphs: vec![], reach: 0, default_height: 0, default_ascent: 0 }
+        Hosted { source, base: 0, glyphs: vec![], measured: 0, reach: 0, default_height: 0, default_ascent: 0 }
     }
     pub(super) fn source(&mut self) -> &mut Source<'l, 'a> { &mut self.source }
     /// Deliver from START, a line start, again.
     pub(super) fn reset(&mut self, start: i64) -> R<()> {
-        (self.base, self.glyphs, self.reach) = (0, vec![], 0);
+        (self.base, self.glyphs, self.measured, self.reach) = (0, vec![], 0, 0);
         self.source.reset(start)
     }
     /// The host's advance and own height for element INDEX.
@@ -253,6 +284,7 @@ impl<'l, 'a> Hosted<'l, 'a> {
         let measured = self.source.leaf().vm.host_measure_elements(window, &shown).map_err(Fault::Error)?;
         self.base = index;
         self.glyphs = measured.glyphs.iter().zip(&measured.ascents).zip(&measured.fallback).map(|((&(w, h), &a), &f)| (i64::from(w), i64::from(h), i64::from(a), f)).collect();
+        self.measured = self.measured.max(index + self.glyphs.len());
         (self.default_height, self.default_ascent) = (i64::from(measured.face_heights[0]), i64::from(measured.face_ascents[0]));
         Ok(())
     }
@@ -268,6 +300,14 @@ impl<'l, 'a> Hosted<'l, 'a> {
 impl Elements for Hosted<'_, '_> {
     fn poll(&mut self) -> R<()> { self.source.poll() }
     fn line_at(&mut self, index: usize) -> R<i64> { self.source.line_at(index) }
+    fn skip_hidden_tail(&mut self, delivered: usize) -> R<bool> {
+        // The measured elements are walked: they cost nothing more. Those
+        // generated past them, to see where a batch may be cut, no iterator
+        // has reached.
+        if delivered < self.measured { return Ok(false); }
+        self.source.pass_tail(delivered)?;
+        Ok(true)
+    }
     fn slot(&mut self, index: usize) -> R<Slot> {
         let slot = self.source.slot(index)?;
         let Some(e) = slot.elem else { return Ok(slot) };

@@ -21,7 +21,7 @@ mod model_tests {
             let mut vm = Vm::new();
             vm.eval_source_raw(source).unwrap();
             let slot = vm.slot("escaped-temp");
-            let buffer = vm.slots[slot].value;
+            let buffer = vm.var(slot);
             assert!(!vm.buffer_state(buffer).unwrap().live, "{source}");
             assert!(vm.buffer_state(buffer).unwrap().name.is_none());
             assert!(vm.require_live_buffer(buffer).is_err());
@@ -57,7 +57,7 @@ mod model_tests {
           (move-overlay moved-overlay 1 2 tmp)
           (set-buffer big)"#).unwrap();
         let slot = vm.slot("tmp");
-        let tmp = vm.slots[slot].value;
+        let tmp = vm.var(slot);
         let index = tmp.index(0).unwrap() - 1;
         let work = (vm.local_slots(index).len(), vm.buffer_referrers(index).len(), vm.referrers().windows.len());
         vm.eval_source_raw("(kill-buffer tmp)").unwrap();
@@ -170,7 +170,7 @@ mod model_tests {
             assert_referrers_kept(&vm);
             let after = vm.referrers.as_ref().unwrap();
             assert!(after.windows.len() < before.windows.len(), "a window died");
-            let index = |vm: &mut Vm, name: &str| { let slot = vm.slot(name); vm.slots[slot].value.index(0).unwrap() - 1 };
+            let index = |vm: &mut Vm, name: &str| { let slot = vm.slot(name); vm.var(slot).index(0).unwrap() - 1 };
             let (kr, marker, overlay) = (index(&mut vm, "kr"), index(&mut vm, "kr-marker"), index(&mut vm, "kr-overlay"));
             let mut expected = vec![marker, overlay];
             expected.sort_unstable();
@@ -247,7 +247,7 @@ mod model_tests {
         vm.eval_source_raw(r#"(setq ex (get-buffer-create "ex")) (with-current-buffer ex (insert "abcdef"))"#).unwrap();
         vm.referrers();
         let slot = vm.slot("ex");
-        let ex = vm.slots[slot].value.index(0).unwrap() - 1;
+        let ex = vm.var(slot).index(0).unwrap() - 1;
         for _ in 0..20 {
             vm.eval_source_raw("(dotimes (_ 200) (with-current-buffer ex (save-excursion (goto-char 3))))").unwrap();
             vm.collect(&mut []);
@@ -270,7 +270,7 @@ mod model_tests {
         vm.eval_source_raw(r#"
           (while (< i 5000) (set-marker m 1 a) (set-marker m 1 b) (setq i (1+ i)))"#).unwrap();
         let slot = vm.slot("a");
-        let a = vm.slots[slot].value.index(0).unwrap() - 1;
+        let a = vm.var(slot).index(0).unwrap() - 1;
         let listed = vm.referrers.as_ref().and_then(|r| r.chains.get(&a)).map_or(0, |c| c.members.len());
         assert!(listed < 128, "{listed}");
     }
@@ -312,7 +312,7 @@ mod model_tests {
           ok"#).unwrap();
         assert_eq!(ok, Value::TRUE);
         let slot = vm.slot("s");
-        let Some(Object::String(s) | Object::RawString(s)) = vm.object_if(vm.slots[slot].value) else { panic!("string") };
+        let Some(Object::String(s) | Object::RawString(s)) = vm.object_if(vm.var(slot)) else { panic!("string") };
         let scanned = s.scanned.get();
         assert!(scanned > 0 && scanned < 4 * 6000, "{scanned}");
     }
@@ -354,7 +354,7 @@ mod model_tests {
         let mut vm = Vm::new();
         vm.eval_source_raw("(setq lifecycle-buffer (get-buffer-create \"locals-cleanup\" t)) (with-current-buffer lifecycle-buffer (set (make-local-variable 'lifecycle-local) 9))").unwrap();
         let buffer_slot = vm.slot("lifecycle-buffer");
-        let index = vm.slots[buffer_slot].value.index(0).unwrap() - 1;
+        let index = vm.var(buffer_slot).index(0).unwrap() - 1;
         let variable = vm.slot("lifecycle-local");
         assert_eq!(vm.local_slots(index), [variable], "the buffer holds its local");
         vm.eval_source_raw("(kill-buffer lifecycle-buffer)").unwrap();
@@ -365,19 +365,19 @@ mod model_tests {
     fn buffer_identity_and_ticks_survive_representation_changes_and_collection() {
         let mut vm = Vm::new();
         let buffer = vm.create_named_buffer("model-test", false).unwrap();
-        vm.slots[vm.buffer_slot].value = buffer;
+        vm.set_buffer_cell(buffer);
         vm.eval_source_raw("(insert \"abc\") (put-text-property 1 2 'model-property t)").unwrap();
-        let buffer = vm.slots[vm.buffer_slot].value;
+        let buffer = vm.buffer_cell();
         assert_eq!((vm.buffer_state(buffer).unwrap().modiff, vm.buffer_state(buffer).unwrap().chars_modiff), (4, 3));
         vm.convert_buffer_utf8(false).unwrap();
         vm.collect(&mut []);
-        let buffer = vm.slots[vm.buffer_slot].value;
+        let buffer = vm.buffer_cell();
         let state = vm.buffer_state(buffer).unwrap();
         assert_eq!(state.name.as_deref(), Some("model-test"));
         assert_eq!((state.modiff, state.chars_modiff), (4, 3));
         assert!(state.live && state.modified());
         vm.convert_buffer_utf8(true).unwrap();
-        assert_eq!(vm.named_buffer("model-test"), Some(vm.slots[vm.buffer_slot].value));
+        assert_eq!(vm.named_buffer("model-test"), Some(vm.buffer_cell()));
     }
 }
 
@@ -408,6 +408,34 @@ fn buffer_name_has_raw(name: &str) -> bool {
     name.chars().any(|c| u32::from(c) >= RAW_NAME_BASE + 0x80)
 }
 
+/// A model name character in Lisp's character space.
+pub(crate) fn buffer_name_code(c: char) -> u32 {
+    let code = u32::from(c);
+    if code >= RAW_NAME_BASE + 0x80 { code - RAW_NAME_BASE + lstring::BYTE8_OFFSET } else { code }
+}
+
+/// NAME encoded for a matcher that reads GNU internal bytes.
+pub(crate) fn buffer_name_bytes(name: &str) -> std::borrow::Cow<'_, [u8]> {
+    if !buffer_name_has_raw(name) {
+        return std::borrow::Cow::Borrowed(name.as_bytes());
+    }
+    let mut bytes = Vec::with_capacity(name.len());
+    for code in name.chars().map(buffer_name_code) {
+        let mut encoded = [0; 5];
+        let n = lstring::char_string(code, &mut encoded);
+        bytes.extend_from_slice(&encoded[..n]);
+    }
+    std::borrow::Cow::Owned(bytes)
+}
+
+/// A buffer name ready to enter Lisp's heap.
+pub(crate) fn buffer_name_object(name: &str) -> Object {
+    match buffer_name_bytes(name) {
+        std::borrow::Cow::Borrowed(_) => Object::String(Box::new(data::LispString::new(name))),
+        std::borrow::Cow::Owned(bytes) => data::string_object(data::LispString::from_bytes(bytes, true)),
+    }
+}
+
 /// The text GNU displays for the name: a raw byte as `\NNN`.
 pub(crate) fn buffer_name_shown(name: &str) -> std::borrow::Cow<'_, str> {
     if !buffer_name_has_raw(name) {
@@ -423,14 +451,47 @@ pub(crate) fn buffer_name_shown(name: &str) -> std::borrow::Cow<'_, str> {
 /// its multibyte form (`octets_to_multibyte`): each byte above 127 grows
 /// to a two-byte raw character, and the runs stretch with it.
 pub(crate) fn widened_properties(from: &properties::Properties, octets: &[u8], base: usize, into: &mut properties::Properties) {
-    if from.is_empty() { return; }
-    let widths: Vec<usize> = std::iter::once(0).chain(octets.iter().scan(0, |at, &b| { *at += if b < 128 { 1 } else { 2 }; Some(*at) })).collect();
-    for (range, values) in from.runs(ByteOffset(0)..ByteOffset(octets.len())) {
-        let range = ByteOffset(base + widths[range.start.0])..ByteOffset(base + widths[range.end.0]);
-        for (key, value) in values {
-            into.put(range.clone(), key, value);
+    let _ = widened_properties_polled(from, octets, base, into, widened_widths(|| false));
+}
+
+/// Count widened octets with a shared budget across property runs and parts.
+pub(crate) fn widened_widths(mut stopped: impl FnMut() -> bool)
+    -> impl FnMut(&[u8]) -> std::result::Result<usize, crate::quit::Stopped> {
+    let mut left = crate::quit::KERNEL_CHUNK;
+    let mut steps = crate::quit::Steps::default();
+    move |mut octets| {
+        if steps.tick() && stopped() { return Err(crate::quit::Stopped); }
+        let mut width = octets.len();
+        while !octets.is_empty() {
+            if left == 0 {
+                if stopped() { return Err(crate::quit::Stopped); }
+                left = crate::quit::KERNEL_CHUNK;
+            }
+            let count = left.min(octets.len());
+            let (chunk, rest) = octets.split_at(count);
+            width += chunk.iter().filter(|&&byte| byte >= 128).count();
+            left -= count;
+            octets = rest;
         }
+        Ok(width)
     }
+}
+
+/// The destination may be partial if WIDTH stops with a quit pending.
+pub(crate) fn widened_properties_polled(
+    from: &properties::Properties, octets: &[u8], base: usize, into: &mut properties::Properties,
+    mut width: impl FnMut(&[u8]) -> std::result::Result<usize, crate::quit::Stopped>,
+) -> std::result::Result<(), crate::quit::Stopped> {
+    if from.is_empty() { return Ok(()); }
+    let mut start = base;
+    for (range, values) in from.runs(ByteOffset(0)..ByteOffset(octets.len())) {
+        let end = start + width(&octets[range.start.0..range.end.0])?;
+        for (key, value) in values {
+            into.put(ByteOffset(start)..ByteOffset(end), key, value);
+        }
+        start = end;
+    }
+    Ok(())
 }
 
 /// The objects that name a buffer, by index in `objects` (`Vm::referrers`).
@@ -516,18 +577,7 @@ impl Vm {
     }
     /// The Lisp string of the buffer name NAME.
     pub(crate) fn buffer_name_value(&mut self, name: &str) -> Value {
-        if !buffer_name_has_raw(name) {
-            return self.allocate_object(Object::String(Box::new(data::LispString::new(name))));
-        }
-        let mut bytes = Vec::with_capacity(name.len());
-        for c in name.chars() {
-            let code = u32::from(c);
-            let code = if code >= RAW_NAME_BASE + 0x80 { code - RAW_NAME_BASE + lstring::BYTE8_OFFSET } else { code };
-            let mut encoded = [0; 5];
-            let n = lstring::char_string(code, &mut encoded);
-            bytes.extend_from_slice(&encoded[..n]);
-        }
-        self.make_lisp_string(bytes, true)
+        self.allocate_object(buffer_name_object(name))
     }
     /// The model's name for the Lisp string VALUE, or None for another
     /// object.
@@ -560,9 +610,11 @@ impl Vm {
         if self.buffer_state(value)?.live { Ok(()) }
         else { Err("Selecting deleted buffer".into()) }
     }
+    /// The live buffer named NAME. A lookup makes nothing, as GNU's: a name
+    /// no buffer ever had has no slot, and answers None.
     pub(crate) fn named_buffer(&mut self, name: &str) -> Option<Value> {
-        let slot = self.slot(&format!("#:vm2-buffer:{name}"));
-        let value = self.slots[slot].value;
+        let slot = *self.names.get(&format!("#:vm2-buffer:{name}"))?;
+        let value = self.var(slot);
         self.buffer_state(value).ok().filter(|b| b.live && b.name.as_deref() == Some(name)).map(|_| value)
     }
     pub(crate) fn create_named_buffer(&mut self, name: &str, unique: bool) -> Result<Value> {
@@ -588,67 +640,63 @@ impl Vm {
         let value = self.allocate_object(Object::Buffer(Box::new(buffer)));
         self.set_directory_of(value.index(0)? - 1, directory);
         let slot = self.slot(&format!("#:vm2-buffer:{name}"));
-        self.slots[slot].value = value;
+        self.set_var(slot, value);
         // Fget_buffer_create: no undo for buffers whose names start with a
         // space. An indirect buffer shares its base's (Bug#18180).
         if !indirect {
             let undo = if name.starts_with(' ') { Value::TRUE } else { Value::NIL };
             self.set_undo_list_of(value.index(0)? - 1, undo);
         }
-        let mut order = self.buffer_order();
-        order.push(value);
-        self.set_buffer_order(&order);
+        let node = self.buffer_order.push_back(value);
+        self.buffer_state_mut(value)?.order_node = Some(node);
         Ok(value)
     }
-    /// GNU's Vbuffer_alist order: creation order, with buried buffers moved
-    /// to the end; kept as a list in a traced hidden slot.
-    pub(crate) fn buffer_order(&mut self) -> Vec<Value> {
-        let slot = self.slot(BUFFER_ORDER);
-        let list = self.slots[slot].value;
-        if list == Value::UNBOUND { Vec::new() } else { self.list_values(list).unwrap_or_default() }
-    }
-    /// The buffer list's order without creating its slot.
-    pub(crate) fn buffer_order_snapshot(&self) -> Vec<Value> {
-        let Some(&slot) = self.names.get(BUFFER_ORDER) else { return Vec::new() };
-        let list = self.slots[slot].value;
-        if list == Value::UNBOUND { Vec::new() } else { self.list_values(list).unwrap_or_default() }
+    /// GNU's Vbuffer_alist order (buffer_order.rs), copied out for a reader
+    /// that walks it whole.
+    pub(crate) fn buffer_order(&self) -> Vec<Value> {
+        self.buffer_order.iter().collect()
     }
     /// *scratch* exists from startup in GNU; VM2 makes it on first use, so
     /// until it has been made once, its name counts as taken.
     pub(crate) fn scratch_unmade(&self) -> bool {
         !self.names.contains_key("#:vm2-buffer:*scratch*")
     }
-    pub(crate) fn set_buffer_order(&mut self, buffers: &[Value]) {
-        let list = self.list_value(buffers);
-        let slot = self.slot(BUFFER_ORDER);
-        self.slots[slot].value = list;
-    }
     /// Frename_buffer's renaming: BUFFER (live) is now NAME, keeping its
     /// place in the buffer list.
     pub(crate) fn rename_buffer_model(&mut self, buffer: Value, name: &str) -> Result<()> {
         let old = self.buffer_state(buffer)?.name.clone().ok_or("buffer has no name")?;
         let old_slot = self.slot(&format!("#:vm2-buffer:{old}"));
-        if self.slots[old_slot].value == buffer { self.slots[old_slot].value = Value::UNBOUND; }
+        if self.var(old_slot) == buffer { self.set_var(old_slot, Value::UNBOUND); }
         let slot = self.slot(&format!("#:vm2-buffer:{name}"));
-        self.slots[slot].value = buffer;
+        self.set_var(slot, buffer);
         self.buffer_state_mut(buffer)?.name = Some(name.to_owned());
         self.display_state.version += 1;
         Ok(())
     }
-    /// Fbury_buffer_internal: BUFFER moves to the end of the buffer list.
-    /// buffer.c record_buffer's list: BUFFER first.
+    /// buffer.c record_buffer's list: BUFFER, when in it, first.
     pub(crate) fn record_buffer_model(&mut self, buffer: Value) {
-        let mut order = self.buffer_order();
-        if order.first() == Some(&buffer) || !order.contains(&buffer) { return; }
-        order.retain(|&b| b != buffer);
-        order.insert(0, buffer);
-        self.set_buffer_order(&order);
+        if let Some(node) = self.order_node(buffer) { self.buffer_order.move_to_front(node); }
     }
+    /// Fbury_buffer_internal: BUFFER, when in the buffer list, moves to its
+    /// end. A killed buffer is in no list and stays out (GNU's own crashes).
     pub(crate) fn bury_buffer_model(&mut self, buffer: Value) {
-        let mut order = self.buffer_order();
-        order.retain(|&b| b != buffer);
-        order.push(buffer);
-        self.set_buffer_order(&order);
+        if let Some(node) = self.order_node(buffer) { self.buffer_order.move_to_back(node); }
+    }
+    /// The buffers LEAD, in their order and each once, move to the front of
+    /// the buffer list, ahead of the rest in theirs; one not in it is skipped.
+    pub(crate) fn lead_buffer_order(&mut self, lead: &[Value]) {
+        let mut seen = std::collections::HashSet::new();
+        let leaders: Vec<u32> = lead.iter().filter(|b| seen.insert(b.0)).filter_map(|&b| self.order_node(b)).collect();
+        for &node in leaders.iter().rev() { self.buffer_order.move_to_front(node); }
+    }
+    /// BUFFER leaves the buffer list (its kill).
+    pub(crate) fn unlist_buffer(&mut self, buffer: Value) {
+        if let Ok(state) = self.buffer_state_mut(buffer) && let Some(node) = state.order_node.take() {
+            self.buffer_order.release(node);
+        }
+    }
+    pub(crate) fn order_node(&self, buffer: Value) -> Option<u32> {
+        self.buffer_state(buffer).ok().and_then(|s| s.order_node)
     }
     /// buffer.c other_buffer_safely, the last defence of Fkill_buffer once
     /// `replace-buffer-in-windows' and `other-buffer' (the Lisp half,
@@ -741,13 +789,11 @@ impl Vm {
         // A live buffer is registered under its name alone (rename_buffer_model).
         if let Some(name) = self.buffer_state(value)?.name.clone()
             && let Some(&slot) = self.names.get(&format!("#:vm2-buffer:{name}"))
-            && self.slots[slot].value == value
+            && self.var(slot) == value
         {
-            self.slots[slot].value = Value::UNBOUND;
+            self.set_var(slot, Value::UNBOUND);
         }
-        let mut order = self.buffer_order();
-        order.retain(|&b| b != value);
-        self.set_buffer_order(&order);
+        self.unlist_buffer(value);
         let index = value.index(0)? - 1;
         let windows: Vec<Value> = self.referrers().windows.clone().into_iter().filter_map(|i| {
             match &self.objects[i] {
@@ -755,7 +801,8 @@ impl Vm {
                 _ => None,
             }
         }).collect();
-        if self.slots[self.buffer_slot].value == value || !windows.is_empty() {
+        if self.buffer_cell() == value || !windows.is_empty() {
+            let order = self.buffer_order();
             let replacement = self.other_buffer_safely(&order, value, !windows.is_empty())?;
             let point = match self.object(replacement)? {
                 Object::Buffer(b) => b.char_of_byte(b.point)?.0,
@@ -775,8 +822,8 @@ impl Vm {
                 w.end_valid = false;
                 w.vscroll_px = 0;
             }
-            if self.slots[self.buffer_slot].value == value {
-                self.slots[self.buffer_slot].value = replacement;
+            if self.buffer_cell() == value {
+                self.set_buffer_cell(replacement);
             }
         }
         // A killed buffer's markers keep where they were, as charpos does:
@@ -819,8 +866,9 @@ impl Vm {
         let mut retained = if has_filename { fields.clone() } else { Default::default() };
         retained.retain_locals(&kept);
         let mut state = self.buffer_state(value)?.clone();
+        // HOST(pure): the buffer's own state, not a process
         state.kill();
-        self.resolved_buffer = None;
+        self.mutator.resolved_buffer = None;
         *self.objects.entry_mut(index) = match &self.objects[index] {
             Object::ByteBuffer(_) => Object::ByteBuffer(Box::new(bytes::ByteBuffer::empty(state, retained))),
             Object::Buffer(b) => {
@@ -843,9 +891,9 @@ impl Vm {
         start: usize,
         object: Value,
     ) -> Result<Value> {
-        let key = Key::of(self.stack[start + 1]).ok_or("symbol required")?;
+        let key = Key::of(self.mutator.stack[start + 1]).ok_or("symbol required")?;
         let at =
-            usize::try_from(self.stack[start].as_integer()?).map_err(|_| "index out of range")?;
+            usize::try_from(self.mutator.stack[start].as_integer()?).map_err(|_| "index out of range")?;
         if Self::image_string(object) {
             let text = self.string_value(object)?;
             if at <= text.chars().count() {
@@ -876,15 +924,15 @@ impl Vm {
         }
     }
     pub(super) fn buffer_text_p(&self) -> bool {
-        let current = self.slots[self.buffer_slot].value;
+        let current = self.buffer_cell();
         current == Value::NIL || matches!(self.object_if(current), Some(Object::Buffer(_)))
     }
     /// The current buffer's object index: nil makes `*scratch*` current, a
     /// killed buffer signals. Resolved once per value of the slot.
     #[inline]
     pub(super) fn buffer_index(&mut self) -> Result<usize> {
-        if let Some((value, index)) = self.resolved_buffer
-            && value == self.slots[self.buffer_slot].value
+        if let Some((value, index)) = self.mutator.resolved_buffer
+            && value == self.buffer_cell()
         {
             #[cfg(any(test, debug_assertions))]
             self.verify_resolved_buffer(value, index);
@@ -896,13 +944,14 @@ impl Vm {
     fn resolve_buffer(&mut self) -> Result<usize> {
         #[cfg(test)]
         { self.buffer_resolutions += 1; }
-        if self.slots[self.buffer_slot].value == Value::NIL {
-            self.slots[self.buffer_slot].value = self.create_named_buffer("*scratch*", false)?;
+        if self.buffer_cell() == Value::NIL {
+            let cell_value = self.create_named_buffer("*scratch*", false)?;
+            self.set_buffer_cell(cell_value);
         }
-        let v = self.slots[self.buffer_slot].value;
+        let v = self.buffer_cell();
         self.require_live_buffer(v)?;
         let index = v.index(0)? - 1;
-        self.resolved_buffer = Some((v, index));
+        self.mutator.resolved_buffer = Some((v, index));
         Ok(index)
     }
     /// The record still says what resolving afresh would: a missed drop
@@ -915,7 +964,7 @@ impl Vm {
     }
     pub(super) fn ensure_buffer_writable(&mut self) -> Result<()> {
         self.buffer_index()?;
-        if self.change_prepared {
+        if self.mutator.change_prepared {
             return Ok(());
         }
         let read_only = self.slot("buffer-read-only");
@@ -957,8 +1006,8 @@ impl Vm {
             return self.edge_primitive(p, start, n);
         }
         // editfns.c Fbuffer_size: a given BUFFER's whole text.
-        if p == BufferSize && n == 1 && self.stack[start] != Value::NIL {
-            return match self.object_if(self.stack[start]) {
+        if p == BufferSize && n == 1 && self.mutator.stack[start] != Value::NIL {
+            return match self.object_if(self.mutator.stack[start]) {
                 Some(Object::Buffer(t)) => Value::integer(t.len_chars() as i64),
                 Some(Object::ByteBuffer(b)) => Value::integer(b.bytes.len() as i64),
                 _ => Err("buffer required".into()),
@@ -987,7 +1036,7 @@ impl Vm {
                     else { self.named_buffer(&name).ok_or_else(|| format!("no buffer named {name}"))? };
             }
             self.require_live_buffer(v)?;
-            self.slots[self.buffer_slot].value = v;
+            self.set_buffer_cell(v);
             return Ok(v);
         }
         let object = if p == GetProperty && n == 3 {
@@ -1012,7 +1061,7 @@ impl Vm {
             self.buffer_index()?
         };
         if p == CurrentBuffer {
-            return Ok(self.slots[self.buffer_slot].value);
+            return Ok(self.buffer_cell());
         }
         // A labeled restriction bounds narrowing and widening
         // (prim/leaf/labeled_restrictions.rs).
@@ -1030,7 +1079,7 @@ impl Vm {
         }
         let mut inserted_properties = properties::Properties::new();
         let inserted = if p == Insert {
-            self.insertion_text(&self.stack[start..start + n].to_vec(), &mut inserted_properties)?
+            self.insertion_text(&self.mutator.stack[start..start + n].to_vec(), &mut inserted_properties)?
         } else {
             vec![]
         };
@@ -1074,7 +1123,7 @@ impl Vm {
                 t.point = t
                     .byte_of_char(CharOffset(c.min(t.len_chars())))?
                     .clamp(accessible.start, accessible.end);
-                Ok(self.stack[start])
+                Ok(self.mutator.stack[start])
             }
             CharAfter => {
                 let b = if let Some(b) = char_after_marker {
@@ -1112,7 +1161,7 @@ impl Vm {
                 self.family_fetch(marks);
                 edited?;
                 if let Some(at) = at {
-                    self.evaporate_overlays_at(self.slots[self.buffer_slot].value, at..at)?;
+                    self.evaporate_overlays_at(self.buffer_cell(), at..at)?;
                 }
                 Ok(Value::NIL)
             }
@@ -1178,7 +1227,7 @@ impl Vm {
             DeleteRegion | Substring | Narrow => &[0, 1],
             _ => &[],
         };
-        let mut args = self.stack[start..start + n].to_vec();
+        let mut args = self.mutator.stack[start..start + n].to_vec();
         for &slot in positions {
             if let Some(&value) = args.get(slot)
                 && matches!(self.object_if(value), Some(Object::Marker(_)))
@@ -1202,6 +1251,26 @@ impl Vm {
             _ => Err("bytes required".into()),
         }
     }
+    pub(crate) fn string_as_unibyte<const SCOPED: bool>(&mut self, value: Value) -> Result<Value> {
+        let view = self.str_view(value).ok_or("string required")?;
+        if !view.is_multibyte() { return Ok(value); }
+        let ascii = view.len() == view.bytes().len();
+        let bytes = match lstring::unibyte_octets(view, || self.kernel_stop_due::<SCOPED>()) {
+            Ok(bytes) => bytes,
+            Err(crate::quit::Stopped) => {
+                self.kernel_poll::<SCOPED>()?;
+                let view = self.str_view(value).ok_or("string required")?;
+                lstring::unibyte_octets(view, || false).unwrap_or_else(|_| unreachable!())
+            }
+        };
+        let object = if ascii {
+            data::string_object(data::LispString::from_ascii(bytes, false))
+        } else {
+            Object::Bytes(bytes)
+        };
+        Ok(self.allocate_object(object))
+    }
+
     fn edge_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Result<Value> {
         use Primitive::*;
         if matches!(p, EncodeBufferUtf8 | DecodeBufferUtf8) {
@@ -1211,7 +1280,7 @@ impl Vm {
             return self.convert_buffer_utf8(p == DecodeBufferUtf8);
         }
         if p == ByteString {
-            let b = self.stack[start..start + n]
+            let b = self.mutator.stack[start..start + n]
                 .iter()
                 .map(|v| u8::try_from(v.as_integer()?).map_err(|_| "invalid octet".into()))
                 .collect::<Result<Vec<_>>>()?;
@@ -1220,35 +1289,28 @@ impl Vm {
         if n != if p == BufferString { 0 } else { 1 } {
             return Err("wrong primitive arity".into());
         }
-        if matches!(p, EncodeUtf8 | DecodeUtf8 | StringToBytes | IsMultibyte) {
-            let v = self.stack[start];
+        if p == EncodeUtf8 {
+            return self.string_as_unibyte::<false>(self.mutator.stack[start]);
+        }
+        if matches!(p, DecodeUtf8 | StringToBytes | IsMultibyte) {
+            let v = self.mutator.stack[start];
             if p == IsMultibyte {
                 return Ok(if self.str_view(v).is_some_and(|view|view.is_multibyte()) { Value::TRUE } else { Value::NIL });
             }
             let view = self.str_view(v).ok_or("string required")?.to_owned();
             if p == DecodeUtf8 {
                 if view.is_multibyte() { return Ok(v); }
-                let (bytes, _) = crate::text::octets_as_multibyte(view.bytes());
+                let (bytes, _) = crate::text::internal_as_multibyte(view.bytes());
                 return Ok(self.make_lisp_string(bytes, true));
             }
             if !view.is_multibyte() { return Ok(v); }
-            let b = if p == StringToBytes {
-                let mut bytes = Vec::with_capacity(view.len());
-                for (index, code) in view.chars().enumerate() {
-                    let byte = if code > lstring::MAX_5_BYTE_CHAR { code - lstring::BYTE8_OFFSET } else { code };
-                    if code >= 128 && code <= lstring::MAX_5_BYTE_CHAR { return Err(format!("Cannot convert character at index {index} to unibyte")); }
-                    bytes.push(byte as u8);
-                }
-                bytes
-            } else {
-                let mut bytes = Vec::new();
-                for code in view.chars() {
-                    if code > lstring::MAX_5_BYTE_CHAR { bytes.push((code-lstring::BYTE8_OFFSET) as u8); }
-                    else { let mut encoded=[0;5]; let n=lstring::char_string(code,&mut encoded); bytes.extend_from_slice(&encoded[..n]); }
-                }
-                bytes
-            };
-            return Ok(self.allocate_object(data::unibyte_object(b)));
+            let mut bytes = Vec::with_capacity(view.len());
+            for (index, code) in view.chars().enumerate() {
+                let byte = if code > lstring::MAX_5_BYTE_CHAR { code - lstring::BYTE8_OFFSET } else { code };
+                if code >= 128 && code <= lstring::MAX_5_BYTE_CHAR { return Err(format!("Cannot convert character at index {index} to unibyte")); }
+                bytes.push(byte as u8);
+            }
+            return Ok(self.allocate_object(data::unibyte_object(bytes)));
         }
         let index = self.buffer_index()?;
         if p == BufferString {
@@ -1271,14 +1333,14 @@ impl Vm {
             if n != 1 {
                 return Err("wrong primitive arity".into());
             }
-            let args = self.stack[start..start + n].to_vec();
+            let args = self.mutator.stack[start..start + n].to_vec();
             let result = self.byte_buffer_primitive(InsertFileBytes, start, n, index, &args);
             if result.is_ok() {
                 self.display_state.version += 1;
             }
             return result;
         }
-        self.convert_buffer_utf8(self.stack[start] != Value::NIL)
+        self.convert_buffer_utf8(self.mutator.stack[start] != Value::NIL)
     }
     fn convert_buffer_utf8(&mut self, text: bool) -> Result<Value> {
         let index = self.buffer_index()?;
@@ -1287,15 +1349,18 @@ impl Vm {
         }
         // This is an explicit text/byte boundary, not a second text encoding.
         // Conversion preserves octets and byte-canonical metadata or fails atomically.
-        let buffer = self.slots[self.buffer_slot].value;
+        let buffer = self.buffer_cell();
         let mut overlays = self.overlay_ends(buffer)?;
         let replacement = match (&self.objects[index], text) {
             (Object::Buffer(t), false) => {
                 let mut b = Self::unibyte_storage(t)?;
+                // A position moves back one byte per raw-byte character before it.
+                let raw_bytes = t.raw_byte_offsets();
+                let compact = |at: usize| at - raw_bytes.partition_point(|&p| (p as usize) < at);
                 for (overlay, start, end) in &mut overlays {
                     let o = self.overlay(*overlay)?;
                     for anchor in [o.start, o.end].into_iter().flatten() { b.anchors.remove(anchor); }
-                    (*start, *end) = (t.raw_compaction(*start), t.raw_compaction(*end));
+                    (*start, *end) = (compact(*start), compact(*end));
                 }
                 Some(Object::ByteBuffer(Box::new(b)))
             }
@@ -1307,20 +1372,20 @@ impl Vm {
                 let (text, grown) = Text::decode_binary(b)?;
                 let mut a: crate::annotations::AnnotatedBuffer = text.into();
                 // The markers keep their bytes, moved past the raw bytes
-                // that grew (str_as_multibyte), and must start characters.
+                // that grew (str_as_multibyte); one inside a character
+                // moves past it, as GNU's does.
                 let text = a.as_str().as_bytes();
                 let map = |i: usize| i + grown.partition_point(|&g| g < i);
-                if !b.anchors.is_empty()
-                    && (1..b.bytes.len()).any(|i| (text[map(i)] & 0xc0) == 0x80 && b.anchors.any_between(i as u32, i as u32)) {
-                    return Err("cannot decode buffer with a marker inside a character".into());
-                }
+                let mut anchors = b.anchors.clone();
+                markers_past_characters(&mut anchors, b.bytes.len(), |i| (text[map(i)] & 0xc0) == 0x80);
                 // An overlay's end inside a character moves past it.
                 let character = |i: usize| (map(i)..).find(|&at| text.get(at).is_none_or(|c| c & 0xc0 != 0x80)).unwrap_or(text.len());
                 for (_, start, end) in &mut overlays { (*start, *end) = (character(*start), character(*end)); }
-                *a.anchors = b.anchors.clone();
+                *a.anchors = anchors;
                 for &g in grown.iter().rev() {
                     assert!(a.anchors.insert(g as u32 + 1, 1, true));
                 }
+                Self::pins_to_characters(&mut a);
                 a.state = b.state.clone();
                 a.per_buffer = b.per_buffer.clone();
                 a.case_tables = b.case_tables;
@@ -1332,8 +1397,16 @@ impl Vm {
         if let Some(o) = replacement {
             *self.objects.entry_mut(index) = o;
             self.adopt_overlays(buffer, overlays)?;
+            self.setup_buffer_process_decoder(buffer)?;
         }
         Ok(if text { Value::TRUE } else { Value::NIL })
+    }
+    /// A's pins moved past any character they now fall inside, as GNU's
+    /// set-buffer-multibyte moves markers (advance_to_char_boundary).
+    fn pins_to_characters(a: &mut crate::annotations::AnnotatedBuffer) {
+        if !a.anchors.has_pins() { return; }
+        let text = a.as_str().as_bytes().to_vec();
+        a.anchors.move_pins(|at| (at as usize..).find(|&i| text.get(i).is_none_or(|c| c & 0xc0 != 0x80)).unwrap_or(text.len()) as u32);
     }
     /// T's unibyte storage, where its overlays cannot follow (VM2-MD2).
     fn unibyte_buffer(t: &crate::annotations::AnnotatedBuffer) -> Result<bytes::ByteBuffer> {
@@ -1357,7 +1430,7 @@ impl Vm {
         b.anchors = (*t.anchors).clone();
         // Each raw-byte character shrinks to its byte: the markers move
         // as for the deletion of its second byte.
-        for &p in t.raw_offsets().iter().rev() {
+        for &p in t.raw_byte_offsets().iter().rev() {
             assert!(b.anchors.delete(p + 1, p + 2));
         }
         Ok(b)
@@ -1453,12 +1526,13 @@ impl Vm {
         }).collect::<Result<Vec<Value>>>()?;
         let mut grafted = Default::default();
         let inserted = if p == Insert {
-            let (bytes, properties) = self.unibyte_insertion(&self.stack[start..start + n])?;
+            let (bytes, properties) = self.unibyte_insertion(&self.mutator.stack[start..start + n])?;
             grafted = properties;
             bytes
         } else if p == InsertFileBytes {
             let path = String::from_utf8(self.string_bytes(args[0])?)
                 .map_err(|_| "invalid filename")?;
+            // TODO(#436): insert-file-bytes' file read by path, unpaired, until the shared-read slice
             crate::host::read_file(path).map_err(|e| e.to_string())?
         } else {
             vec![]
@@ -1486,7 +1560,7 @@ impl Vm {
             GotoChar => {
                 b.point = ByteOffset(args[0].as_integer()?.saturating_sub(1).max(0) as usize)
                     .clamp(r.start, r.end);
-                Ok(self.stack[start])
+                Ok(self.mutator.stack[start])
             }
             CharAfter => {
                 let at = if n == 0 || args[0] == Value::NIL {
@@ -1520,7 +1594,7 @@ impl Vm {
                 let deleted = region(args[0], args[1])?;
                 let at = deleted.start;
                 b.replace(deleted, b"")?;
-                self.evaporate_unibyte(self.slots[self.buffer_slot].value, at..at)?;
+                self.evaporate_unibyte(self.buffer_cell(), at..at)?;
                 Ok(Value::NIL)
             }
             Substring => {
@@ -1673,7 +1747,7 @@ mod tests {
             .or_default()
             .insert(vm.intern_property_key("x"), leaf);
         let buffer = vm.allocate_object(Object::ByteBuffer(Box::new(b)));
-        vm.slots[vm.buffer_slot].value = buffer;
+        vm.set_buffer_cell(buffer);
         let f = vm
             .compile(&form(serde_json::json!(["set-buffer-multibyte", "t"])))
             .unwrap();
@@ -1851,7 +1925,7 @@ mod tests {
         // those legitimate roots before asserting unreachable graph reclamation.
         vm.functions.clear();
         vm.caches.clear();
-        vm.execution = Default::default();
+        vm.mutator_rest.execution = Default::default();
         vm.collect(&mut []);
         assert_eq!(vm.heap_objects(), 0);
     }
@@ -1909,7 +1983,7 @@ mod tests {
         let mut roots = [vm.execute_raw(f).unwrap()];
         // Keep the GC assertion about external roots, not the name registry.
         let registry = vm.slot("#:vm2-buffer:rooted-live");
-        vm.slots[registry].value = Value::UNBOUND;
+        vm.set_var(registry, Value::UNBOUND);
         let churn = vm.compile(&form(serde_json::json!(["let",[["i",0]],["while",["<","i",100000],["with-temp-buffer",["insert",{"string":"🙂"}]],["setq","i",["1+","i"]]],7]))).unwrap();
         assert_eq!(
             vm.execute_rooted(churn, &mut roots)
@@ -1974,7 +2048,6 @@ mod tests {
 }
 
 /// The hidden slot holding the buffer list's order.
-const BUFFER_ORDER: &str = "#:vm2-buffer-order";
 
 fn buffer_object(vm: &Vm, object: Value) -> bool {
     matches!(vm.object_if(object), Some(Object::Buffer(_) | Object::ByteBuffer(_)))
@@ -2079,7 +2152,7 @@ impl Vm {
         use crate::prim::Fault;
         let object = if object == Value::NIL {
             self.buffer_index().map_err(Fault::Error)?;
-            self.slots[self.buffer_slot].value
+            self.buffer_cell()
         } else {
             object
         };
@@ -2198,8 +2271,8 @@ impl Vm {
     /// first-change entry and the modification count.
     pub(crate) fn property_modify_tail(&mut self, buffer: Value, hooks: bool) -> std::result::Result<(), crate::prim::Fault> {
         use crate::prim::Fault;
-        let current = self.slots[self.buffer_slot].value;
-        self.slots[self.buffer_slot].value = buffer;
+        let current = self.buffer_cell();
+        self.set_buffer_cell(buffer);
         let result = (|| -> std::result::Result<(), Fault> {
             if hooks {
                 self.mark_deactivated()?;
@@ -2215,7 +2288,7 @@ impl Vm {
             }
             Ok(())
         })();
-        self.slots[self.buffer_slot].value = current;
+        self.set_buffer_cell(current);
         result
     }
 
@@ -2236,12 +2309,12 @@ impl Vm {
         let index = plan.object.object_index().map_err(Fault::Error)?;
         if undo {
             let undo = self.property_undo(plan.object, plan.range.clone(), &plan.change)?;
-            let current = self.slots[self.buffer_slot].value;
-            self.slots[self.buffer_slot].value = plan.object;
+            let current = self.buffer_cell();
+            self.set_buffer_cell(plan.object);
             let result = undo.iter().try_for_each(|(beg, end, prop, value)| {
                 self.record_property_change(*beg, *end, *prop, *value).map_err(Fault::Error)
             });
-            self.slots[self.buffer_slot].value = current;
+            self.set_buffer_cell(current);
             result?;
         }
         let faces = match plan.change {
@@ -2254,8 +2327,12 @@ impl Vm {
                 install_change(&mut buffer.properties, change, range, faces);
                 self.display_state.version += 1;
             }
-            Object::String(string) | Object::RawString(string) => install_change(&mut string.properties, change, range, faces),
+            Object::String(string) | Object::RawString(string) => {
+                install_change(&mut string.properties, change, range, faces);
+                self.display_state.string_writes += 1;
+            }
             Object::Bytes(bytes) => {
+                self.display_state.string_writes += 1;
                 let mut string = Box::new(data::LispString::from_bytes(bytes.clone(), false));
                 install_change(&mut string.properties, change, range, faces);
                 *self.objects.entry_mut(index) = if string.is_utf8() { Object::String(string) } else { Object::RawString(string) };
@@ -2364,15 +2441,15 @@ impl Vm {
     pub(crate) fn modification_hooks_in(&mut self, buffer: Value, range: std::ops::Range<ByteOffset>) -> std::result::Result<Vec<Value>, crate::prim::Fault> {
         if self.textget_nowhere(buffer, &[Key::MODIFICATION_HOOKS]) { return Ok(Vec::new()); }
         let runs = self.property_runs(buffer, range, &[Key::MODIFICATION_HOOKS]);
-        let current = self.slots[self.buffer_slot].value;
-        self.slots[self.buffer_slot].value = buffer;
+        let current = self.buffer_cell();
+        self.set_buffer_cell(buffer);
         let mut hooks = Vec::new();
         let result = runs.iter().try_for_each(|(_, plist)| {
             let value = self.text_property_in(plist, Key::MODIFICATION_HOOKS)?;
             if value != Value::NIL && hooks.last() != Some(&value) { hooks.push(value); }
             Ok(())
         });
-        self.slots[self.buffer_slot].value = current;
+        self.set_buffer_cell(current);
         result.map(|()| hooks)
     }
 
@@ -2764,5 +2841,21 @@ impl Vm {
             }
         }
         Ok(())
+    }
+}
+
+/// ANCHORS, a unibyte text's LEN bytes' markers, moved past each character
+/// the text becomes multibyte (set-buffer-multibyte) that they would be
+/// inside, as GNU's are: CONTINUES says whether byte I continues one, its
+/// bytes kept (none of a character grows).
+fn markers_past_characters(anchors: &mut crate::anchors::AnchorTree, len: usize, continues: impl Fn(usize) -> bool) {
+    let mut i = 1;
+    while !anchors.is_empty() && i < len {
+        if !continues(i) { i += 1; continue; }
+        let end = (i..len).find(|&j| !continues(j)).unwrap_or(len);
+        if anchors.any_between(i as u32, end as u32 - 1) {
+            assert!(anchors.delete(i as u32, end as u32) && anchors.insert(i as u32, (end - i) as u32, true));
+        }
+        i = end;
     }
 }

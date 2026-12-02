@@ -174,7 +174,10 @@ fn table_entries_are_unique_and_cite_gnu() {
     for v in C_VARIABLES {
         assert!(seen.insert(v.name), "duplicate {}", v.name);
         let (file, line) = v.gnu.split_once(':').expect("FILE:LINE");
-        assert!(file.ends_with(".c") && line.parse::<u32>().is_ok(), "{}: {}", v.name, v.gnu);
+        // A Lisp stream cell cites its `defvar' (D008).
+        let lisp = matches!(v.kind, Kind::Stream(StreamClass::Lisp));
+        let extension = std::path::Path::new(file).extension().and_then(|e| e.to_str());
+        assert!((extension == Some("c") || lisp && extension == Some("el")) && line.parse::<u32>().is_ok(), "{}: {}", v.name, v.gnu);
     }
     // Every variable's place is its kind's storage numbered in table
     // order, and the store holds that variable there.
@@ -188,6 +191,7 @@ fn table_entries_are_unique_and_cite_gnu() {
             Kind::PerBuffer { .. } => (Fwd::Buffer(i), C_VARIABLES[store.buffer_vars[before]].name == v.name),
             Kind::Bool(initial) => (Fwd::Bool(i), store.bools[before] == initial),
             Kind::Int(initial) => (Fwd::Int(i), store.ints[before] == initial),
+            Kind::Stream(class) => (Fwd::Stream(i), stream_class(i) == class),
         };
         assert_eq!(Forwarded::lookup(v.name), Some(expected), "{}'s place", v.name);
         assert!(held, "the store does not hold {} at {expected:?}", v.name);
@@ -254,4 +258,25 @@ fn echo_area_clear_hook_is_bound_and_not_special() {
     let mut vm = Vm::new();
     let v = vm.eval_source_raw("(list (boundp 'echo-area-clear-hook) (special-variable-p 'echo-area-clear-hook))").unwrap();
     assert_eq!(vm.display(v).unwrap(), "(t nil)");
+}
+
+/// The names of the stream cells of CLASS, in cell order.
+fn stream_cell_names(class: StreamClass) -> impl Iterator<Item = &'static str> {
+    C_VARIABLES.iter().filter(move |var| matches!(var.kind, Kind::Stream(c) if c == class)).map(|var| var.name)
+}
+
+/// The stream cells are `command_loop::stream::CELL_COUNT` and come last,
+/// so no other variable's place moves; the KBOARD ones are GNU's, the ones
+/// `variable-binding-locus` answers a terminal for (`KBOARD_VARIABLES`).
+#[test]
+fn stream_cells_are_set_a_and_last() {
+    let first = C_VARIABLES.iter().position(|v| matches!(v.kind, Kind::Stream(_))).expect("stream cells");
+    assert!(C_VARIABLES[first..].iter().all(|v| matches!(v.kind, Kind::Stream(_))));
+    assert_eq!(C_VARIABLES.len() - first, crate::command_loop::stream::CELL_COUNT);
+    for name in stream_cell_names(StreamClass::Kboard) {
+        assert!(crate::prim::prims::buffer_locals::KBOARD_VARIABLES.contains(&name), "{name} is GNU's DEFVAR_KBOARD");
+    }
+    for name in stream_cell_names(StreamClass::Global).chain(stream_cell_names(StreamClass::Lisp)) {
+        assert!(!crate::prim::prims::buffer_locals::KBOARD_VARIABLES.contains(&name), "{name} is no DEFVAR_KBOARD");
+    }
 }

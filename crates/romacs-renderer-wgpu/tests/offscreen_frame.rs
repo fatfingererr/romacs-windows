@@ -10,12 +10,10 @@
 //! Skips (passes) cleanly where no GPU adapter is available.
 
 use romacs_display_protocol::face::BoxVerticalEdges;
-#[path = "offscreen_frame/fade_edges_test.rs"]
-mod fade_edges_test;
+#[path = "offscreen_frame/cursor_test.rs"]
+mod cursor_test;
 #[path = "offscreen_frame/gl33_test.rs"]
 mod gl33_test;
-#[path = "offscreen_frame/indent_guides_test.rs"]
-mod indent_guides_test;
 #[path = "offscreen_frame/menu_test.rs"]
 mod menu_test;
 #[path = "offscreen_frame/opacity_test.rs"]
@@ -30,7 +28,7 @@ use romacs_display_protocol::frame_glyphs::{
 };
 use romacs_display_protocol::image::EncodedBytes;
 use romacs_display_protocol::types::{
-    AnimatedCursor, Color, DisplayFrameId, DisplayWindowId, FaceId,
+    Color, DisplayWindowId, FaceId,
 };
 use romacs_display_protocol::{
     BoxType, DeviceScale, Face, FaceAttributes, FrameRect, GeometrySize, ImageColorContext,
@@ -173,8 +171,6 @@ fn gnu_box_line_width_is_one_device_pixel_at_two_x_scale() {
         false,
         None,
         None,
-        None,
-        None,
     );
     let buf = read_back(&h);
 
@@ -205,13 +201,10 @@ fn child_frame_box_line_width_is_one_device_pixel_at_two_x_scale() {
         0.0,
         0.0,
         false,
-        None,
         0.0,
         None,
         None,
         1.0,
-        1.0,
-        [0.0; 2],
     );
     let buf = read_back(&h);
 
@@ -507,8 +500,6 @@ fn renders_background_and_cursor(h: &mut Harness) {
         true,
         None,
         None,
-        None,
-        None,
     );
     let buf = read_back(h);
     // A corner pixel is background (dark blue-ish), definitely not the red cursor.
@@ -610,8 +601,6 @@ fn inline_image_samples_only_its_source_slice(h: &mut Harness) {
         false,
         None,
         None,
-        None,
-        None,
     );
     let rendered = read_back(h);
     let sampled = px(&rendered, 24, 24);
@@ -706,8 +695,6 @@ fn unboxed_image_face_background_fills_the_glyph_box_extent() {
         false,
         None,
         None,
-        None,
-        None,
     );
     let rendered = read_back(&h);
     let content = px(&rendered, 24, 24);
@@ -773,8 +760,6 @@ fn stale_presentation_is_clipped_at_native_scale_after_surface_growth() {
         false,
         None,
         None,
-        None,
-        None,
     );
     let buf = read_back(&h);
 
@@ -805,8 +790,6 @@ fn ime_preedit_cjk_background_covers_the_shaped_run() {
         &mut h.atlas,
         mapping_for(&frame, W, H),
         false,
-        None,
-        None,
         None,
         None,
     );
@@ -901,8 +884,6 @@ fn negative_box_line_width_paints_an_inset_border() {
         false,
         None,
         None,
-        None,
-        None,
     );
     let buf = read_back(&h);
     let top = px(&buf, 40, 20);
@@ -967,8 +948,6 @@ fn negative_box_border_does_not_cover_a_one_cell_glyph() {
         false,
         None,
         None,
-        None,
-        None,
     );
     let buf = read_back(&h);
     assert!(
@@ -992,13 +971,10 @@ fn child_frame_negative_box_border_does_not_cover_a_one_cell_glyph() {
         0.0,
         0.0,
         false,
-        None,
         0.0,
         None,
         None,
         1.0,
-        1.0,
-        [0.0; 2],
     );
     let buf = read_back(&h);
     assert!(
@@ -1077,8 +1053,6 @@ fn primary_frame_rounded_extend_box_has_no_terminal_vertical_edge() {
         false,
         None,
         None,
-        None,
-        None,
     );
     assert_open_ended_box(&read_back(&h));
 }
@@ -1098,13 +1072,10 @@ fn child_frame_rounded_extend_box_has_no_terminal_vertical_edge() {
         0.0,
         0.0,
         false,
-        None,
         0.0,
         None,
         None,
         1.0,
-        1.0,
-        [0.0; 2],
     );
     assert_open_ended_box(&read_back(&h));
 }
@@ -1121,8 +1092,6 @@ fn primary_frame_sharp_extend_box_has_no_terminal_vertical_edge() {
         &mut h.atlas,
         mapping_for(&frame, W, H),
         false,
-        None,
-        None,
         None,
         None,
     );
@@ -1144,13 +1113,10 @@ fn child_frame_sharp_extend_box_has_no_terminal_vertical_edge() {
         0.0,
         0.0,
         false,
-        None,
         0.0,
         None,
         None,
         1.0,
-        1.0,
-        [0.0; 2],
     );
     assert_open_ended_box(&read_back(&h));
 }
@@ -1167,8 +1133,6 @@ fn cursor_visible_false_suppresses_cursor() {
         &mut h.atlas,
         mapping_for(&frame, W, H),
         false,
-        None,
-        None,
         None,
         None,
     );
@@ -1273,8 +1237,6 @@ fn presented_pointer_integration_image_relief_flips_edge_polarity_without_moving
             &mut h.atlas,
             mapping_for(&frame, W, H),
             false,
-            None,
-            None,
             None,
             selection,
         );
@@ -1424,8 +1386,6 @@ fn composite_matches_full_render() {
         true,
         None,
         None,
-        None,
-        None,
     );
     let full = read_tex(&h.renderer, &ta);
 
@@ -1439,8 +1399,6 @@ fn composite_matches_full_render() {
         false,
         None,
         None,
-        None,
-        None,
     );
     let (tc, vc) = make_tex(&h.renderer, "composite");
     let bg = h.renderer.create_texture_bind_group(&vs);
@@ -1451,7 +1409,7 @@ fn composite_matches_full_render() {
         ))
         .blit_retained(&bg);
     h.renderer
-        .render_cursor_only(&vc, &frame, mapping_for(&frame, W, H), true, None, None);
+        .render_cursor_only(&vc, &frame, mapping_for(&frame, W, H), true, None);
     let comp = read_tex(&h.renderer, &tc);
 
     // Compare: allow tiny per-channel tolerance for the sRGB blit round-trip.
@@ -1490,14 +1448,11 @@ fn composite_matches_full_render() {
 /// blue cursor, as the compositor reuses it across cursor-only frames.
 /// Returns (the static scene alone, the red composite, the blue composite).
 fn composite_cursor_colors(h: &mut Harness) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
-    // The default config cycles cursor color from time; disable it so the
-    // frame's explicit cursor colors drive the pixels for this test.
-    h.renderer.effects.cursor_color_cycle.enabled = false;
     let frame_a = frame_with_cursor(Color::rgb(1.0, 0.0, 0.0)); // red cursor
     let frame_b = frame_with_cursor(Color::rgb(0.0, 0.4, 1.0)); // blue cursor
 
     let (_ts, vs) = make_tex(&h.renderer, "static");
-    h.renderer.render_frame_glyphs(&vs, &frame_a, &mut h.atlas, mapping_for(&frame_a, W, H), false, None, None, None, None);
+    h.renderer.render_frame_glyphs(&vs, &frame_a, &mut h.atlas, mapping_for(&frame_a, W, H), false, None, None);
     let bg = h.renderer.create_texture_bind_group(&vs);
 
     let composite = |h: &mut Harness, frame: Option<&FrameGlyphBuffer>, label: &str| {
@@ -1506,7 +1461,7 @@ fn composite_cursor_colors(h: &mut Harness) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
             .begin_draw(romacs_renderer_wgpu::renderer::RenderTarget::new(&view, mapping_for(&frame_a, W, H).surface()))
             .blit_retained(&bg);
         if let Some(frame) = frame {
-            h.renderer.render_cursor_only(&view, frame, mapping_for(frame, W, H), true, None, None);
+            h.renderer.render_cursor_only(&view, frame, mapping_for(frame, W, H), true, None);
         }
         read_tex(&h.renderer, &texture)
     };
@@ -1622,254 +1577,6 @@ fn filled_box_frame() -> FrameGlyphBuffer {
         cursor_fg: Color::rgb(0.05, 0.05, 0.05),
     });
     frame
-}
-
-#[test]
-fn filled_box_composite_matches_full_render() {
-    let Some(mut h) = try_harness() else {
-        return;
-    };
-    h.renderer.effects.cursor_color_cycle.enabled = false;
-    let frame = filled_box_frame();
-    h.atlas.set_current_frame_fonts(frame.font_bindings());
-
-    // A: full render with the filled-box cursor inline.
-    let (ta, va) = make_tex(&h.renderer, "fb-full");
-    h.renderer.render_frame_glyphs(
-        &va,
-        &frame,
-        &mut h.atlas,
-        mapping_for(&frame, W, H),
-        true,
-        None,
-        None,
-        None,
-        None,
-    );
-    let full = read_tex(&h.renderer, &ta);
-
-    // B: cursorless static -> blit -> scissored cell redraw (box + char).
-    let (_ts, vs) = make_tex(&h.renderer, "fb-static");
-    h.renderer.render_frame_glyphs(
-        &vs,
-        &frame,
-        &mut h.atlas,
-        mapping_for(&frame, W, H),
-        false,
-        None,
-        None,
-        None,
-        None,
-    );
-    let (tc, vc) = make_tex(&h.renderer, "fb-composite");
-    let bg = h.renderer.create_texture_bind_group(&vs);
-    h.renderer
-        .begin_draw(romacs_renderer_wgpu::renderer::RenderTarget::new(
-            &vc,
-            mapping_for(&frame, W, H).surface(),
-        ))
-        .blit_retained(&bg);
-    // Match the runtime sequence exactly: render_cursor_only draws the box
-    // (cursor_bg) unscissored, then the scissored cell redraw adds box + char.
-    h.renderer
-        .render_cursor_only(&vc, &frame, mapping_for(&frame, W, H), true, None, None);
-    // cursor cell = the glyph cell (20,16,10,18)
-    h.renderer.render_frame_cell_loaded(
-        &vc,
-        &frame,
-        &mut h.atlas,
-        mapping_for(&frame, W, H),
-        true,
-        None,
-        (20, 16, 10, 18),
-    );
-    let comp = read_tex(&h.renderer, &tc);
-
-    let mut max_diff = 0i32;
-    for y in 0..H {
-        for x in 0..W {
-            let a = pxb(&full, x, y);
-            let b = pxb(&comp, x, y);
-            for c in 0..4 {
-                let d = (a[c] as i32 - b[c] as i32).abs();
-                if d > max_diff {
-                    max_diff = d;
-                }
-            }
-        }
-    }
-    eprintln!("filled-box composite vs full: max_diff={}", max_diff);
-    assert!(
-        max_diff <= 2,
-        "filled-box composite must match full render, max_diff={max_diff}"
-    );
-}
-
-#[test]
-fn filled_box_vertical_motion_keeps_destination_text_normal_until_arrival() {
-    let Some(mut h) = try_harness() else {
-        return;
-    };
-    h.renderer.effects.cursor_color_cycle.enabled = false;
-    let frame = filled_box_frame();
-    h.atlas.set_current_frame_fonts(frame.font_bindings());
-
-    let render = |h: &mut Harness, label, visible, animated_cursor| {
-        let (texture, view) = make_tex(&h.renderer, label);
-        h.renderer.render_frame_glyphs(
-            &view,
-            &frame,
-            &mut h.atlas,
-            mapping_for(&frame, W, H),
-            visible,
-            animated_cursor,
-            None,
-            None,
-            None,
-        );
-        read_tex(&h.renderer, &texture)
-    };
-
-    let cursorless = render(&mut h, "fb-motion-cursorless", false, None);
-    let in_flight = render(
-        &mut h,
-        "fb-motion-in-flight",
-        true,
-        Some(AnimatedCursor {
-            window_id: DisplayWindowId::new(1),
-            x: 20.0,
-            y: 38.0,
-            width: 10.0,
-            height: 18.0,
-            corners: None,
-            frame_id: DisplayFrameId::new(0),
-        }),
-    );
-    let settled = render(&mut h, "fb-motion-settled", true, None);
-
-    for y in 16..34 {
-        for x in 20..30 {
-            assert_eq!(
-                pxb(&in_flight, x, y),
-                pxb(&cursorless, x, y),
-                "destination cell must retain ordinary text until the visual box arrives"
-            );
-        }
-    }
-    assert!(
-        (16..34).any(|y| (20..30).any(|x| pxb(&settled, x, y) != pxb(&cursorless, x, y))),
-        "settled box must apply GNU inverse video at the destination"
-    );
-    assert!(
-        (38..56).any(|y| (20..30).any(|x| pxb(&in_flight, x, y) != pxb(&cursorless, x, y))),
-        "the in-flight box must still be drawn at its animated geometry"
-    );
-}
-
-#[test]
-fn child_filled_box_motion_uses_the_same_inverse_video_contract() {
-    let Some(mut h) = try_harness() else {
-        return;
-    };
-    h.renderer.effects.cursor_color_cycle.enabled = false;
-    let frame = filled_box_frame();
-    h.atlas.set_current_frame_fonts(frame.font_bindings());
-    let offset_x = 4.0;
-    let offset_y = 2.0;
-
-    let render = |h: &mut Harness, label, visible, animated_cursor| {
-        let (texture, view) = make_tex(&h.renderer, label);
-        // Establish a deterministic root surface because child content uses
-        // LoadOp::Load, then composite the child through its dedicated path.
-        h.renderer.render_frame_glyphs(
-            &view,
-            &frame,
-            &mut h.atlas,
-            mapping_for(&frame, W, H),
-            false,
-            None,
-            None,
-            None,
-            None,
-        );
-        h.renderer.render_frame_content(
-            &view,
-            &frame,
-            &mut h.atlas,
-            W,
-            H,
-            offset_x,
-            offset_y,
-            visible,
-            animated_cursor,
-            0.0,
-            None,
-            None,
-            1.0,
-            1.0,
-            [0.0; 2],
-        );
-        read_tex(&h.renderer, &texture)
-    };
-
-    let cursorless = render(&mut h, "child-fb-motion-cursorless", false, None);
-    let in_flight = render(
-        &mut h,
-        "child-fb-motion-in-flight",
-        true,
-        Some(AnimatedCursor {
-            window_id: DisplayWindowId::new(1),
-            x: 20.0,
-            y: 38.0,
-            width: 10.0,
-            height: 18.0,
-            corners: None,
-            frame_id: DisplayFrameId::new(0),
-        }),
-    );
-    let settled = render(&mut h, "child-fb-motion-settled", true, None);
-
-    for y in 18..36 {
-        for x in 24..34 {
-            assert_eq!(
-                pxb(&in_flight, x, y),
-                pxb(&cursorless, x, y),
-                "child destination must retain ordinary text until its cursor arrives"
-            );
-        }
-    }
-    assert!(
-        (18..36).any(|y| (24..34).any(|x| pxb(&settled, x, y) != pxb(&cursorless, x, y))),
-        "settled child cursor must apply inverse video at its offset destination"
-    );
-    assert!(
-        (40..58).any(|y| (24..34).any(|x| pxb(&in_flight, x, y) != pxb(&cursorless, x, y))),
-        "child in-flight body must include the child-frame offset exactly once"
-    );
-}
-
-#[test]
-fn filled_box_cell_redraw_ignores_stale_cell_below_resized_surface() {
-    let Some(mut h) = try_harness() else {
-        return;
-    };
-    let frame = filled_box_frame();
-    h.atlas.set_current_frame_fonts(frame.font_bindings());
-
-    // Model a rapid shrink: the committed frame still places the cursor cell
-    // at y=16..34, while the newly acquired surface is only eight pixels tall.
-    // The stale cell has no intersection with the render target and must be
-    // skipped rather than encoded as an out-of-bounds zero-height scissor.
-    let (_target, view) = make_tex_sized(&h.renderer, "resized-below-cursor", W, 8);
-    h.renderer.render_frame_cell_loaded(
-        &view,
-        &frame,
-        &mut h.atlas,
-        mapping_for(&frame, W, 8),
-        true,
-        None,
-        (20, 16, 10, 18),
-    );
 }
 
 /// A PNG wide and tall enough to band — over `BANDING_MIN_PIXELS` — whose every
@@ -2368,8 +2075,6 @@ fn a_frame_drawn_mid_decode_shows_only_the_rows_that_have_arrived() {
         &mut h.atlas,
         mapping_for(&frame, W, H),
         false,
-        None,
-        None,
         None,
         None,
     );

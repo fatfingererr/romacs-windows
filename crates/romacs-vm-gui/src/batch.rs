@@ -68,14 +68,18 @@ pub fn run(args: Vec<String>, quick: bool, store: Option<PathBuf>) -> Result<(),
 /// packages (startup.el:1367), the end of initialization
 /// (`romacs--after-init'), then `command-line-1' over the rest (`-L',
 /// `-l', `-f', `--eval' and the others), then `(kill-emacs t)'
-/// (startup.el:1748-1751). An error that reaches top level goes to
-/// `command-error-function' as keyboard.c cmd_error sends it, whose batch
-/// default prints it and ends the session with status 255; top_level_1's
-/// handler is GNU's C `error', so the debugger may run first. The VM up to
+/// (startup.el:1748-1751), all of it under `top-level''s catch, as GNU's
+/// `top_level_1` evaluates `normal-top-level'. An error that reaches top
+/// level goes to `command-error-function' as keyboard.c cmd_error sends it,
+/// whose batch default prints it and ends the session with status 255;
+/// top_level_1's handler is GNU's C `error', so the debugger may run first.
+/// A throw to `top-level' abandons the rest and enters the command loop at
+/// depth 0 (keyboard.c `command_loop`) under its own catch, as GNU's batch
+/// does: a throw out of that loop ends the session normally. The VM up to
 /// the chain's end is the batch world's ([`boot`]).
 fn run_emacs(args: Vec<String>, quick: bool, store: Option<PathBuf>) -> Result<(), String> {
     let (quick, args) = command_line_options(args, quick);
-    configure_compiled_lisp(store.as_deref(), false);
+    configure_compiled_lisp(store.as_deref(), false, None);
     super::spawn_evaluator(move || -> Result<(), String> {
         // A flight recording or replay (ROMACS_FLIGHT) covers the boot too.
         romacs_vm::flight::start_from_environment()?;
@@ -90,12 +94,15 @@ fn run_emacs(args: Vec<String>, quick: bool, store: Option<PathBuf>) -> Result<(
         let args: Vec<String> = args.iter().map(|arg| super::startup::lisp_string(arg)).collect();
         let start = if quick { super::startup::QUICK_START } else { super::startup::SITE_LISP_START };
         vm.eval_source(&format!(
-            "(progn (setq command-line-args (cons (expand-file-name invocation-name invocation-directory) (list {}))
-                          command-line-default-directory default-directory)
-                    {start}
-                    (romacs--after-init)
-                    (condition-case err (command-line-1 (cdr command-line-args))
-                      ((debug t) (funcall command-error-function err \"\" nil) (kill-emacs -1)))
+            "(progn (catch 'top-level
+                      (setq command-line-args (cons (expand-file-name invocation-name invocation-directory) (list {}))
+                            command-line-default-directory default-directory)
+                      {start}
+                      (romacs--after-init)
+                      (condition-case err (command-line-1 (cdr command-line-args))
+                        ((debug t) (funcall command-error-function err \"\" nil) (kill-emacs -1)))
+                      (kill-emacs t))
+                    (catch 'top-level (romacs--run-command-loop))
                     (kill-emacs t))",
             args.join(" ")))?;
         Err("kill-emacs returned".into())
@@ -171,10 +178,11 @@ fn compiled_store(worlds: Option<&Path>, interactive: bool) -> Option<(PathBuf, 
 /// and that world's identity keys every artifact. An interactive session
 /// never waits for a compile: a load with no artifact reads source and the
 /// session compiles the file in the background (lisp/session/romacs-precompile.el).
-pub fn configure_compiled_lisp(worlds: Option<&Path>, interactive: bool) {
+/// COMPILING is the file a compile process compiles.
+pub fn configure_compiled_lisp(worlds: Option<&Path>, interactive: bool, compiling: Option<&Path>) {
     if !romacs_vm::compiled_lisp::requested(interactive) || romacs_vm::world::store::disabled() { return; }
     let Some((store, compiles)) = compiled_store(worlds, interactive) else { return };
-    configure_store(store, compiles, interactive);
+    configure_store(store, compiles, interactive, compiling);
 }
 
 /// Load compiled Lisp in a worker isolate from STORE, the store its
@@ -184,7 +192,7 @@ pub fn configure_compiled_lisp(worlds: Option<&Path>, interactive: bool) {
 /// time.
 pub fn configure_worker_compiled_lisp(store: PathBuf) {
     if !romacs_vm::compiled_lisp::requested(true) || romacs_vm::world::store::disabled() { return; }
-    configure_store(store, false, true);
+    configure_store(store, false, true, None);
 }
 
 /// The installation's Lisp trees, every directory of it a session loads
@@ -203,8 +211,9 @@ fn installation_lisp(dir: &Path, runtime_root: &Path) -> Vec<PathBuf> {
 }
 
 /// Load compiled Lisp from STORE; COMPILES when this process may compile
-/// into it; DEFER_MISSES when no load may wait for a compile.
-fn configure_store(store: PathBuf, compiles: bool, defer_misses: bool) {
+/// into it; DEFER_MISSES when no load may wait for a compile; COMPILING,
+/// the file a compile process compiles.
+fn configure_store(store: PathBuf, compiles: bool, defer_misses: bool, compiling: Option<&Path>) {
     let Ok(dir) = super::startup::lisp_root(&super::startup::lisp_dir()) else { return };
     let Ok(exe) = std::env::current_exe() else { return };
     // The tree the Lisp lies in, by its true name (DIR is canonical): the
@@ -266,7 +275,7 @@ fn configure_store(store: PathBuf, compiles: bool, defer_misses: bool) {
         }),
         runtime,
         root,
-    });
+    }, compiling);
 }
 
 /// `--compile-lisp FILE`: a compile process. The batch session's VM, with
@@ -278,7 +287,7 @@ fn configure_store(store: PathBuf, compiles: bool, defer_misses: bool) {
 pub fn compile_lisp(file: PathBuf, store: Option<PathBuf>) -> Result<(), String> {
     let file = std::path::absolute(&file).map_err(|e| e.to_string())?;
     if let Some(home) = std::env::var_os("HOME") { std::env::set_current_dir(home).map_err(|e| e.to_string())?; }
-    configure_compiled_lisp(store.as_deref(), false);
+    configure_compiled_lisp(store.as_deref(), false, Some(&file));
     let failed = super::spawn_evaluator(move || -> Result<bool, String> {
         let mut vm = boot(store, true)?;
         // A tree's compile (none given) keeps the chain's own.
@@ -314,7 +323,7 @@ pub fn compile_lisp(file: PathBuf, store: Option<PathBuf>) -> Result<(), String>
 /// faults are files that failed to compile (their artifacts say so, and
 /// they load as source) exits with status 2, for the installer to judge.
 pub fn compile_lisp_tree(jobs: usize) -> Result<(), String> {
-    configure_compiled_lisp(None, true);
+    configure_compiled_lisp(None, true, None);
     let summary = romacs_vm::compiled_lisp::compile_tree(jobs)?;
     println!("{summary}");
     let empty = |field: &str| summary[field].as_array().is_none_or(Vec::is_empty);
@@ -346,9 +355,14 @@ fn diagnose(what: &serde_json::Value) {
 }
 
 /// A restored VM made this process's: its startup steps taken
-/// (`romacs-world-restart`).
+/// (`romacs-world-restart`), and the errors of Romacs's Lisp its world's
+/// build noted said on stderr, as a boot from source says them: unless
+/// that is the compile log, which its build's said them in.
 fn restarted(mut vm: Vm) -> Result<Vm, String> {
     vm.world_reinit();
+    if !romacs_vm::compiled_lisp::nested() {
+        super::startup::say_noted_lisp_errors(&mut vm)?;
+    }
     vm.eval_source("(romacs-world-restart)")?;
     Ok(vm)
 }
@@ -470,7 +484,8 @@ pub fn prepare(store: PathBuf) -> Result<(), String> {
     let world = World::new(store, recipe(&dir)).map_err(|e| e.to_string())?;
     match world.prepare(|| builder_args(&world), |_| {}) {
         Ok(manifest) => {
-            romacs_vm::host::event_line("romacs-world", &serde_json::json!({"mode": "prepared", "launch": "batch", "key": manifest["key"]}));
+            romacs_vm::host::event_line("romacs-world", &serde_json::json!({"mode": "prepared", "launch": "batch", "key": manifest["key"],
+                                                                         "lisp_errors": manifest["events"]["lisp_errors"]}));
             Ok(())
         }
         Err(reason) => Err(format!("batch world not prepared: {reason}")),
@@ -533,7 +548,13 @@ fn chain(dir: &Path) -> Result<Vm, String> {
 fn build(world: &World, dir: &Path) -> Result<usize, String> {
     world.begin_build().map_err(|e| e.to_string())?;
     romacs_vm::host::end_at_dump_point();
-    world.build(|| Ok((chain(dir)?, (), serde_json::json!({}))))
+    world.build(|| {
+        let mut vm = chain(dir)?;
+        // Romacs's Lisp that failed in the build, for the manifest: each
+        // session restored from the world says the same errors itself.
+        let events = serde_json::json!({"lisp_errors": super::startup::noted_lisp_errors(&mut vm)?});
+        Ok((vm, (), events))
+    })
 }
 
 /// The leading options startup.el `command-line' consumes before

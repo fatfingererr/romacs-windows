@@ -9,6 +9,10 @@ mod callint_tests;
 #[cfg(test)]
 mod search_scaling_tests;
 #[cfg(test)]
+mod insdel_prepare_tests;
+#[cfg(test)]
+mod undo_auto_quiet_tests;
+#[cfg(test)]
 mod file_name_handler_tests;
 #[cfg(test)]
 mod keymap_tests;
@@ -31,23 +35,33 @@ mod obarray;
 mod names;
 mod command_set;
 mod command;
+mod command_loop;
 mod interpreted_closure;
+use interpreted_closure::{CaptureBinding, CaptureLayout, CaptureSlot};
 mod cell_pairs;
 mod oclosure;
 mod host_input;
+mod typing;
+pub use typing::{KeyOutcome, Outcome, SubmittedFrame, TypingPicture, Unattributed};
+pub use display::{DisplayAcceptance, Staleness};
 mod quit;
+mod gap_probe;
 pub use gc_mark::{forbid_threads as forbid_gc_threads, set_workers as set_gc_workers};
 pub use quit::QuitSignal;
 #[cfg(feature = "test-hooks")]
 pub use hash::declaration_stores;
+#[cfg(feature = "test-hooks")]
+pub use treesit::query_memo::SharedGraphsCheck;
 mod bidi;
 mod layout_host;
 mod display_host;
 mod session_host;
+mod ui;
 mod terminal_host;
 mod terminal_keys;
 mod process_jobs;
 mod subprocess;
+mod framing;
 mod tls;
 mod html;
 mod html_entities;
@@ -62,11 +76,12 @@ mod environment;
 mod watchers;
 mod user_db;
 mod locale_info;
-pub use command::{CommandEvent, CommandOutcome, CommandSignal};
+pub use command::{CommandEvent, CommandOutcome, CommandSignal, PointerAction, PointerEvent};
 pub use host_input::{HostEvent, HostFrame, HostInput, NativeWindow, QUIT_CHAR};
 pub use subprocess::ProcessWatch;
 pub use layout_host::LayoutHost;
-pub use display_host::{DECODE_QUIT, DisplayHost, FaceFont, FontEntity, FontQuery, GlyphMetrics, ModelCreate, NO_MODELS, OpenedFont, OtfTable};
+pub use owner::display::{OwnerDisplay, cursor_colour, placed_animations};
+pub use display_host::{DECODE_QUIT, DisplayHost, DocumentCreate, FaceFont, FontEntity, FontQuery, GlyphMetrics, ModelCreate, NO_MODELS, OpenedFont, OtfTable};
 pub use graphics::{ImageFacts, ImageQuery, ImageSource};
 pub use session_host::SessionHost;
 pub use romacs_layout_input::WindowEnd;
@@ -116,8 +131,12 @@ impl std::hash::BuildHasher for NameState {
 use std::sync::Arc;
 mod code_image;
 mod sqlite;
+mod foreign;
+mod document_host;
+pub use document_host::{DocumentHost, set_document_host};
 mod treesit;
 pub use treesit::native::parses_on_this_thread as treesit_parses_on_this_thread;
+pub use treesit::native::comparisons_on_this_thread as treesit_comparisons_on_this_thread;
 pub use treesit::native::parses_in_process as treesit_parses_in_process;
 pub use treesit::{BundledGrammar, register_bundled_grammars};
 mod random;
@@ -131,22 +150,30 @@ mod indirect;
 use romacs_brand as brand;
 mod gc;
 mod registers;
+mod mutator;
 mod gc_check;
 mod gc_image;
 mod functions;
 mod epoch;
 mod slots;
+mod stamps;
+mod boundary;
+mod heap_part;
 mod gc_mark;
 mod table;
 mod handle;
 pub use handle::{Arg, Fixed, Local, Rooted};
 mod image;
 mod frozen;
+mod function_codec;
 mod isolate;
+mod owner;
 mod keeper;
 pub use isolate::worker_socket as isolate_worker_socket;
 pub use isolate::refuse as isolate_refuse;
+pub use isolate::set_build_id as isolate_set_build_id;
 mod request_code;
+mod macro_record;
 pub use gc::HeapStats;
 pub use image::{ImageBuilder, ImageRegion};
 pub mod anchors;
@@ -154,6 +181,7 @@ mod active_keymaps;
 mod annotation_primitives;
 mod annotations;
 mod buffer;
+mod buffer_order;
 mod buffer_swap;
 mod bytes;
 mod modification;
@@ -167,6 +195,7 @@ mod let_forms;
 mod symkey;
 mod display;
 mod display_stats;
+pub use display_stats::TriggerBracket;
 mod fringe;
 mod tab_bar;
 mod overlay_order;
@@ -184,6 +213,7 @@ mod profiler;
 mod threaded;
 
 mod expand;
+mod match_save;
 mod save_excursion;
 mod closure_key;
 mod numbers;
@@ -208,6 +238,7 @@ mod productivity;
 mod protocol;
 mod reader;
 mod regexp;
+mod line_events;
 mod syntax_index;
 mod markdown;
 mod syntax_scan;
@@ -693,6 +724,11 @@ enum Primitive {
 }
 /// The file declaring [`PRIMITIVES`], relative to the source tree.
 pub(crate) const PRIMITIVES_FILE: &str = file!();
+/// A lib.rs primitive's name, for the gap probe (`gap_probe`).
+pub(crate) fn legacy_primitive_name(primitive: Primitive) -> &'static str {
+    PRIMITIVES.iter().find(|(_, p)| *p == primitive).map_or("(legacy)", |(name, _)| name)
+}
+
 const PRIMITIVES: &[(&str, Primitive)] = &[
     ("+", Primitive::Add),
     ("/", Primitive::Div),
@@ -1093,12 +1129,11 @@ struct Function {
     /// holds an interpreted closure's body before macroexp.el is loaded.
     /// `code` is empty while this is present; every frame entry forces it.
     lazy: Option<Arc<LazyBody>>,
-    /// Whether it was compiled under dynamic binding, recorded where its
-    /// closure site sees no lexical binding: GNU's interpreted closure
-    /// keeps its whole visible environment, so there `(aref CLOSURE 2)'
-    /// is the dialect's alone, nil or (t). Code images and older cache
-    /// entries do not record it.
+    /// The binding dialect for interpreting an empty capture environment.
     dynamic: Option<bool>,
+    /// Slot 2 metadata in capture-register order, with the local special
+    /// declarations. Code images do not record this layout.
+    environment: Option<CaptureLayout>,
     /// A compiled-Lisp body not yet decoded (`compiled_lisp`), decoded at
     /// its first call as a `mapped_code` body is. `code` is empty while it
     /// is here.
@@ -1113,6 +1148,10 @@ struct Function {
     /// the source has no canonical spelling; such closures compare by
     /// identity.
     key: Option<u128>,
+    /// The function cells its compile expanded through, sorted
+    /// (`macro_record`): empty for code no compile here made (images,
+    /// compiled Lisp) and for a lazy body until it is forced.
+    macros: Box<[macro_record::MacroUse]>,
 }
 /// A function body a compiled load left in its artifact's bytes
 /// (`Vm::decode_pending`), with what the body names: a collection keeps
@@ -1137,7 +1176,7 @@ struct PendingBody {
 /// Everything else is compiler-owned Rust data and needs no tracing. The
 /// captured lexical environment is NOT here: it is the closure's ordinary
 /// capture vector, one register per visible lexical binding in `names` order.
-#[derive(Debug, romacs_snapshot::Snapshot)]
+#[derive(Clone, Debug, romacs_snapshot::Snapshot)]
 struct LazyBody {
     body: Value,
     args: Vec<Form>,
@@ -1159,8 +1198,21 @@ struct LazyBody {
     evaluated: bool,
     /// A deferred form of a loading file's own (`Builder::file_level`).
     file_level: bool,
-    /// Made while interpreting a source file (`Vm::interpreting_source`).
+    /// Made while interpreting a source file (`Mutator::interpreting_source`).
     interpreting: bool,
+}
+impl LazyBody {
+    /// The lexical environment the body compiles in: one binding per
+    /// capture register, as the closure was made.
+    fn outer(&self) -> NameMap<Name, Binding> {
+        self.names
+            .iter()
+            .zip(&self.cells)
+            .enumerate()
+            .zip(self.lates.iter().zip(&self.shadows))
+            .map(|((reg, (name, &cell)), (&late, &shadow))| (name.clone(), Binding { reg, cell, late, shadow }))
+            .collect()
+    }
 }
 #[derive(Clone, Copy)]
 struct Binding {
@@ -1253,33 +1305,7 @@ struct Cache {
     version: u64,
     target: Value,
 }
-#[derive(romacs_snapshot::Snapshot)]
-struct Slot {
-    value: Value,
-    function: Value,
-    version: u64,
-    /// GNU `u.s.plist` (lisp.h): the symbol's own property list, owned by the
-    /// symbol OBJECT, never by its name. A moving heap Value: a collector
-    /// root, marked and forwarded with the slot (gc.rs).
-    plist: Value,
-    /// Whether and how the variable may have buffer-local values, which
-    /// each buffer keeps in its own store (`local_vars.rs`).
-    localness: Localness,
-    /// Object-owned declaration flag for uninterned symbols.
-    declared_special: bool,
-}
-impl Slot {
-    const fn new() -> Self {
-        Self {
-            value: Value::UNBOUND,
-            function: Value::UNBOUND,
-            version: 1,
-            plist: Value::NIL,
-            localness: Localness::Never,
-            declared_special: false,
-        }
-    }
-}
+use slots::Slot;
 /// A variable's declaration as one with buffer-local values: written at
 /// its first localization (GNU's `SYMBOL_LOCALIZED` and `local_if_set`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
@@ -1319,7 +1345,7 @@ pub(crate) enum Let {
     /// `SPECPDL_LET_LOCAL`: the owner buffer's local.
     Local,
 }
-#[derive(romacs_snapshot::Snapshot)]
+#[derive(Clone, romacs_snapshot::Snapshot)]
 struct Closure {
     function: usize,
     captures: Vec<Value>,
@@ -1352,6 +1378,12 @@ pub(crate) const RECENT_KEYS: usize = 300;
 #[derive(Clone, romacs_snapshot::Snapshot)]
 pub(crate) enum LocalZone { Process, Wall, Utc, Rule(String) }
 
+/// `Vm::attention`'s bit: a region attached under id pressure asks for a
+/// collection soon.
+pub(crate) const ATTEND_REGION_COLLECT: u8 = 1;
+/// `Vm::attention`'s bit: an issued escape waits for its commit.
+pub(crate) const ATTEND_ESCAPE: u8 = 2;
+
 // What a world image may hold of a VM (`world::safe`): every field, each
 // SnapshotSafe or, at rest, checked by `world_quiescent`: the hosts, the
 // children and jobs, the mapped code image, the tracking, the lowered code
@@ -1366,407 +1398,488 @@ pub(crate) enum LocalZone { Process, Wall, Utc, Rule(String) }
 #[derive(romacs_snapshot::Snapshot)]
 #[snapshot(root)]
 pub struct Vm {
+    // GC_CLASS(Root)
     charsets: charset::Registry,
+    // GC_CLASS(Root)
     standard_case_tables: [Value; 4],
+    // GC_CLASS(Root)
+    json_empty_vector: Value,
     /// undo.c's point_before_last_command_or_undo and its buffer.
+    // GC_CLASS(Root)
     command_point: (i64, Value),
-    /// A storage kernel runs inside insdel's bracket, which checked read-only.
-    change_prepared: bool,
     /// The slots insdel's bracket reads on every change, once resolved.
+    // GC_CLASS(Free)
     change_slots: Option<insdel::ChangeSlots>,
+    /// The symbols the native typing path names on every key, each resolved
+    /// on first use (usize::MAX until then).
+    // GC_CLASS(Free)
+    typing_slots: [usize; insdel::TYPING_COUNT],
+    // GC_CLASS(Free)
     case_symbols_slot: usize,
     /// print.c's print_number_index: the last print-circle label assigned.
+    // GC_CLASS(Free)
     print_number_index: usize,
     /// buffer-undo-list's per-buffer index, once looked up.
+    // GC_CLASS(Free)
     undo_list_slot: u16,
+    // `Shown`'s Values are compared only while `collections` still matches, and
+    // `previous` and the bar's caches go the same way; faces are hidden slots.
+    // GC_CLASS(Cache)
     display_state: display::DisplayState,
+    // GC_CLASS(Free)
     window_state: window::WindowState,
+    // GC_CLASS(Free)
     world_version: u64,
-    /// A Lisp-called motion runs, whose polls may quit (`Vm::native_poll`).
-    /// Off in redisplay, which never unwinds half done.
-    motion_quit: bool,
     // CELL(Plain)
     #[cfg(test)]
+    // GC_CLASS(Free)
     variable_read_probes: std::cell::Cell<usize>,
     #[cfg(test)]
+    // GC_CLASS(Free)
     speculative_hits: usize,
     #[cfg(test)]
+    // GC_CLASS(Free)
     inline_hits: usize,
     #[cfg(test)]
+    // GC_CLASS(Free)
     disable_inline: bool,
     #[cfg(test)]
+    // GC_CLASS(Free)
     speculative_misses: usize,
     /// Times `buffer_index` resolved the current buffer afresh.
     #[cfg(test)]
+    // GC_CLASS(Free)
     buffer_resolutions: usize,
-    regexp: regexp::MatchState,
+    /// The running mutator's context (`mutator.rs`).
+    pub(crate) mutator: mutator::Mutator,
+    /// `S`, the write log's open segment (`stamps.rs`): from 1, advanced
+    /// only by `Vm::segment_boundary`, never repeating.
+    // L1's segment counter and its heap stamps' offset (stamps.rs): numbers.
+    // GC_CLASS(Free)
+    segment: u64,
+    /// Whether the write log's barrier is on (`Vm::set_l1`), whatever a
+    /// replay leaves of the heaps' `L1` bits.
+    // Whether L1 is on, whether this mutator replays, and the ordered
+    // receiver's count (stamps.rs): flags and a number.
+    // GC_CLASS(Free)
+    l1: bool,
+    /// Where the heaps' stamps count from (`stamps.rs`): `B = 2(S - base)`.
+    // GC_CLASS(Free)
+    stamp_base: u64,
+    /// The rest of that context, which no world image holds: the engines'
+    /// parked activations and lowered code (`mutator.rs`).
     #[snapshot(at_rest)]
-    regexp_cache: regexp::PatternCache,
+    pub(crate) mutator_rest: mutator::MutatorRest,
     /// Compiled tree-sitter queries by grammar and text (`treesit::query_memo`).
     #[snapshot(at_rest)]
+    // Compiled tree-sitter queries by grammar and text: no Value (`treesit::query_memo`).
+    // GC_CLASS(Free)
     treesit_queries: treesit::query_memo::Memo,
     /// The char tables read as flat rows (`char_table::flat`).
     #[snapshot(at_rest)]
+    // Copies of char tables' entries, dropped at every collection
+    // (`clear_collection_caches`) and every char-table write.
+    // GC_CLASS(Cache)
     flat_tables: char_table::FlatTables,
     /// The call caches filled since the last collection, up to
     /// `gc::CACHES_FILLED` (`Vm::empty_dead_caches`): only these may name
     /// what a minor frees.
     #[snapshot(at_rest)]
+    // GC_CLASS(Free)
     caches_filled: Vec<u32>,
-    /// The objects whose storage records its own writes (`gc::shares_storage`),
-    /// as the last minor found them all, or None where no minor since a full,
-    /// a promotion or a restore knows them: the minor that needs them then
-    /// asks every object its kind (`Vm::minor`).
+    /// The objects holding char-table nodes (`gc::shares_nodes`), as the
+    /// last collection left them all, or None where no collection since a
+    /// compaction, a promotion or a restore knows them: the minor that needs
+    /// them then asks every object its kind (`Vm::node_holders`).
     #[snapshot(at_rest)]
+    // Object indices and call-cache ids, as a minor reads them (gc.rs).
+    // GC_CLASS(Free)
     shared_holders: Option<Vec<u32>>,
+    /// `char_table::writes` when the last collection or promotion ended:
+    /// while it is unchanged, no char-table node was written since, and a
+    /// minor reads no holder of one (`Vm::node_holders`). 0 after a restore,
+    /// which the process's count is past once anything wrote a node.
+    #[snapshot(at_rest)]
+    // GC_CLASS(Free)
+    node_writes: u64,
     /// Romacs's own mode-line segment values (`romacs-mode-line-*`) as
     /// the expander's forms, by variable slot, while the value is the same
     /// object: dropped when that value dies, rewritten when it moves.
     #[snapshot(at_rest)]
+    // An entry goes when the value it was converted from dies (gc.rs), and
+    // a moving collection rewrites that value.
+    // GC_CLASS(Cache)
     mode_line_forms: std::collections::HashMap<usize, (Value, Form)>,
     /// GNU's image caches (graphics.rs): facts of the images frames have
     /// loaded, their pixels the display host's.
     #[snapshot(at_rest)]
+    // GC_CLASS(Free)
     images: graphics::ImageCache,
     /// The closures `(lambda ...)' lists called as functions compiled to,
     /// by the list object (`Vm::lambda_list_closure`): an ephemeron, each
     /// entry traced while its list lives and moved with it (`Vm::weak_round`).
     #[snapshot(at_rest)]
+    // An ephemeron table: unlike `mode_line_forms`, whose entries keep
+    // nothing alive, an entry here is traced while its list, the key, lives
+    // (gc.rs `weak_round`), so what it holds survives through it.
+    // GC_CLASS(Root)
     lambda_lists: std::collections::HashMap<u64, source_cache::LambdaList>,
-    /// The status bar's last fitted line (a `display::mode_line::Band'),
-    /// kept for a click to read (`Vm::status_bar_target'); its object
-    /// constants are traced handles.
+    /// The status bar's last fitted line, kept for a click to read
+    /// (`Vm::status_bar_target'); its object constants are traced handles.
     #[snapshot(at_rest)]
-    status_bar_line: Option<Box<dyn std::any::Any>>,
-    execution_fatal: bool,
+    // A `Band`: its object constants are `Rooted` handles, and its `rule` keeps
+    // a `CharTableView` no root list reads. Inert: those Values reach only
+    // `== NIL` and `integer_value()` (width_rule.rs), so a stale one changes
+    // nothing.
+    // GC_CLASS(Cache)
+    status_bar_line: Option<display::BarLine>,
+    // GC_CLASS(Free)
     loader: loader::Loader,
+    // GC_CLASS(Free)
     source_cache: source_cache::SourceCache,
+    // GC_CLASS(Free)
     macros: HashSet<usize>,
-    expanding: Vec<usize>,
-    compile_depth: usize,
-    /// Active Lisp evaluation depth, shared by reentrant execution engines.
-    eval_depth: usize,
-    /// GNU `eval` with a nil LEXICAL argument: every binding the form makes
-    /// is dynamic (src/eval.c Feval, `internal-interpreter-environment' nil).
-    dynamic_scope: bool,
-    /// An escape leaving a reentrant `eval`'s engine, re-raised by the caller's
-    /// engine. Traced by the collector while present.
-    propagated_escape: Option<threaded::Escape>,
-    /// The instruction and registers of the leaf a site is running with no
-    /// activation, as addresses; (0, 0) otherwise. Lisp that leaf reaches
-    /// records the activation first (`Vm::record_site_leaf`).
-    #[snapshot(at_rest)]
-    site_leaf: (usize, usize),
-    signal_handlers: Vec<threaded::SignalHandler>,
-    backtrace: backtrace::Backtrace,
     /// profiler.c's CPU and memory profilers (`profiler.rs`).
     #[snapshot(at_rest)]
+    // GC_CLASS(Root)
     profiler: profiler::Profiler,
-    propagated_escape_hooked: bool,
-    propagated_eval_depth: Option<usize>,
-    /// Set immediately before executing an `eval` form; consumed by the engine.
-    propagate_next: bool,
-    /// The embedder's keyboard while one is attached (host_input.rs).
-    #[snapshot(at_rest)]
-    host_input: Option<Box<dyn host_input::HostInput>>,
-    /// A host wait in progress, its host moved out of `host_input`.
-    #[snapshot(at_rest)]
-    host_wait: Option<host_input::HostWait>,
     /// A host event a `switch-frame' event went before, and the id of the
     /// top-level frame it came from: the next read's (host_input.rs).
     #[snapshot(at_rest)]
+    // GC_CLASS(Free)
     deferred_event: Option<(host_input::HostEvent, Option<u64>)>,
-    /// The embedder's layout while one is attached (layout_host.rs).
+    /// The native keys command steps read, and the frames that showed
+    /// what the steps did (typing.rs).
     #[snapshot(at_rest)]
-    layout_host: Option<Box<dyn layout_host::LayoutHost>>,
-    /// The embedder's window system while one is attached (display_host.rs).
+    // GC_CLASS(Free)
+    typing: typing::Typing,
+    /// This VM's key to the UI its host attached on the host's thread
+    /// (ui.rs): the layout, session, display and terminal hosts live
+    /// there, not in the VM.
+    /// Detach every host before moving a VM to another thread.
     #[snapshot(at_rest)]
-    display: Option<display_host::Display>,
+    // GC_CLASS(Free)
+    ui_key: Option<ui::UiKey>,
     /// The visual configuration Lisp asked for (`romacs--effect-set'),
     /// which the open display shows.
     #[snapshot(at_rest)]
+    // GC_CLASS(Free)
     visual: Box<romacs_display_protocol::VisualConfig>,
-    /// The embedder's end of the session while one is attached (session_host.rs).
-    #[snapshot(at_rest)]
-    session_host: Option<session_host::SessionHost>,
     /// keyboard.c timer_idleness_start_time: when the command loop began
     /// waiting idle for a key, while it does.
     #[snapshot(at_rest)]
+    // GC_CLASS(Free)
     idle_since: Option<std::time::Instant>,
     /// `romacs--redisplay-since-mark': None unmarked; marked, the first
     /// redisplay's microseconds after the mark, None until it runs.
+    // GC_CLASS(Free)
     redisplay_since_mark: Option<Option<u64>>,
     /// The windows redisplay left plain for a first parse (`land_treesit').
+    // GC_CLASS(Free)
     treesit_plain: Vec<u64>,
     /// The frame being built shows a small edit before its parse
-    /// (`defer_parse'): the windows it left as they are.
+    /// (`defer_parse'): the windows it leaves as they are.
+    // GC_CLASS(Free)
     treesit_deferred: Option<Vec<u64>>,
-    /// The last frame was that: the next parses, whatever it shows.
-    treesit_parse_owed: bool,
-    /// The host's `C-g', shared with its input thread (quit.rs).
-    quit: std::sync::Arc<quit::QuitSignal>,
+    /// A parse that frame defers runs on a thread, whose landing wakes the
+    /// next (`land_treesit').
+    // GC_CLASS(Free)
+    treesit_running: bool,
     /// keyboard.c force_quit_count: `C-g's in a row that found `quit-flag' set.
+    // GC_CLASS(Free)
     force_quit_count: u8,
     /// The escapes deferred to a reach so far (`defer_escape`): each one`s
     /// id, never used again, so code compiled for a spent one takes no other.
+    // GC_CLASS(Free)
     deferred_escapes: i64,
     /// `quit-flag', `inhibit-quit' and `throw-on-input''s symbol slots, for
     /// the evaluator's quit polls (quit.rs).
+    // GC_CLASS(Free)
     quit_slots: [usize; 3],
     /// The symbols face primitives compare against.
+    // Interned symbols, which no collection frees, and indices.
+    // GC_CLASS(Free)
     pub(crate) face_keys: crate::prim::FaceKeys,
     /// The slots of `debug-on-event' and of the user signal events, in
     /// host::USER_SIGNAL_NAMES's order (`Vm::debug_event_mask').
+    // GC_CLASS(Free)
     debug_event_slots: [usize; 3],
+    /// `current-message' and `minibuffer-depth''s symbol slots, the symbols
+    /// Lisp read since startup calls (`Vm::echo_current').
+    // GC_CLASS(Free)
+    echo_function_slots: [usize; 2],
     /// Counts keymap stores and parent changes, GNU's two flushes of the
     /// reverse-map cache `where-is-internal' keeps (keymap.c where_is_cache).
+    // GC_CLASS(Free)
     keymap_generation: u64,
     #[snapshot(at_rest)]
+    // GC_CLASS(Free)
     process_jobs: process_jobs::Jobs,
     /// GNU process.c chan_process and friends: subprocess descriptors.
     #[snapshot(at_rest)]
+    // GC_CLASS(Free)
     subprocesses: subprocess::Table,
+    // GC_CLASS(Free)
     environment_snapshot: Option<Vec<Vec<u8>>>,
     /// SYMBOL_TRAPPED_WRITE base slots: variables with watchers (watchers.rs).
+    // GC_CLASS(Free)
     trapped: HashSet<usize>,
-    /// Variables whose watchers run now, each trapped again as its call ends
-    /// (`Vm::notify_watchers_at`), or as a panic is caught (`Vm::catching`).
-    retrap: Vec<usize>,
     /// etc/DOC as last read, keyed by path and modification time (prims/doc.rs).
+    // GC_CLASS(Free)
     doc_file: Option<(std::path::PathBuf, std::time::SystemTime, std::sync::Arc<prim::prims::doc::DocFile>)>,
-    #[snapshot(at_rest)]
-    terminal_host: Option<Box<dyn terminal_host::TerminalHost>>,
+    // GC_CLASS(Root)
     terminal_bindings: Vec<terminal_host::TerminalBinding>,
-    pending_specials: NameSet<String>,
-    /// Names a one-argument top-level `(defvar NAME)` declared in the file
-    /// being loaded: special for the rest of that file only (GNU Fdefvar,
-    /// eval.c:990-996, consing onto the `internal-interpreter-environment'
-    /// that readevalloop binds once per file). Saved and restored per load.
-    file_specials: NameSet<String>,
-    /// Set by the loader for exactly one root compilation of a file's form,
-    /// so that compilation (and nothing nested in it) starts from
-    /// `file_specials`.
-    seed_file_specials: bool,
-    /// The next built function is a loading file's form (`Builder::file_level`):
-    /// set by the loader around its top-level compile, and by a deferred
-    /// form's thunk made in one.
-    file_level_request: bool,
-    /// R215: compile `lambda' bodies lazily (GNU's non-eager load regime).
-    lazy_regime: bool,
-    /// Loading a file GNU would read as source (no compiled form,
-    /// `Vm::gnu_loads_compiled'): GNU's readevalloop interprets its forms,
-    /// so its `let's bind late (`Op::BindLate'), as `eval''s do.
-    interpreting_source: bool,
-    /// R215: compile a failing form as a deferred reach-time expansion.
-    defer_expansion_errors: bool,
-    /// Compiling for `eval', which GNU interprets: a macro call whose
-    /// expansion escapes, or a call whose function a form run before it may
-    /// still define, defers to its reach (`defer_expansion_errors'), and a
-    /// `lambda' with nothing to capture compiles at its first call.
-    evaluating: bool,
-    /// A quit (or `throw-on-input' throw) `maybe_quit' raised from C-g or
-    /// `quit-flag' is unwinding: no `catch' or `condition-case' has ended it
-    /// since. An unwind-protect cleanup that replaces it keeps it set, so
-    /// what leaves an expansion it began in is told apart from an error the
-    /// macro raised after catching a quit (`quit_watched').
-    quit_unwinding: bool,
-    /// The error objects (CONDITION . DATA) of the `no-catch'es throws that
-    /// found no live catch made, while those errors escape, the newest last:
-    /// an error with one of these very objects, made afresh for each signal,
-    /// is that throw, not one Lisp signalled (`defer_escape' holds it again
-    /// as the throw). Each retires when its error is caught; they are weak
-    /// (gc.rs), so one whose error a Rust caller discards goes at the next
-    /// collection and keeps nothing alive.
-    thrown_no_catch: Vec<Value>,
-    /// The next form compiled is a deferred call reached (`force_lazy'): its
-    /// own expansion signals there, the forms inside it defer as ever.
-    strict_root: bool,
-    /// The head of the deferred call being reached, while it compiles: with
-    /// no function, that call compiles to signal void-function at once, not
-    /// to defer again. Consumed by the call's own compilation.
-    reached_head: Option<String>,
-    /// As `reached_head', for a head no name reaches.
-    reached_generated: Option<GeneratedName>,
-    /// Set for the builder about to be created (`Builder::loader_order`).
-    loader_order_request: bool,
-    /// Consumed by the next `function` call: keep every capture register.
-    keep_captures: bool,
-    /// Consumed by the next lambda compiled: the closure slots `closure`
-    /// takes out of its body (an interactive spec and its modes), which its
-    /// structural key covers as GNU's `equal` compares them (`closure_key`).
-    closure_key_extra: Vec<Form>,
-    /// Eager `lambda' bodies being compiled around the current form.
-    lambda_depth: usize,
+    /// The buffer list's order (buffer_order.rs): roots for collection.
+    // The buffer list's order: read at every mark and rewritten when objects
+    // move. Its buffers' name slots are symbols Lisp can set, so the order
+    // roots them itself (buffer_order.rs).
+    // GC_CLASS(Root)
+    buffer_order: buffer_order::BufferOrder,
     /// The windows the last window change functions run saw
     /// (host_input.rs `window_change_signature').
+    // GC_CLASS(Free)
     window_change_seen: Vec<u64>,
-    expanded_macros: Vec<(usize, u64)>,
-    expanded_symbols: NameSet<String>,
+    /// The macro cells the open compiles expanded through, by scope
+    /// (`macro_record`).
+    // GC_CLASS(Free)
+    macro_record: macro_record::MacroRecord,
     #[snapshot(at_rest)]
+    // GC_CLASS(Free)
     image: Option<std::sync::Arc<ImageRegion>>,
     /// Frozen regions by id (`frozen.rs`); index 0 is the image above.
     #[snapshot(at_rest)]
+    // A frozen region's symbols, read once it is marked. Written when it is
+    // placed and when its hash tables are put in, both before it is returned
+    // and before any heap Value names it, with no collection between
+    // (frozen.rs), so no store.
+    // GC_CLASS(Rescanned)
     regions: frozen::Regions,
     #[snapshot(at_rest)]
+    // GC_CLASS(Free)
     region_free: Vec<usize>,
     /// The regions attached since the last collection, which a minor frees
     /// when it does not reach them (`Vm::sweep_young_regions`).
     #[snapshot(at_rest)]
+    // GC_CLASS(Free)
     region_young: Vec<usize>,
-    /// Three quarters of the region ids are live: collect at the next entry.
+    /// Why the step path must stop, one bit a reason (`ATTEND_*`): the one
+    /// test a generated call's return makes, whatever the reason, as GNU's
+    /// pending-signals word. `ATTEND_REGION_COLLECT`: three quarters of the
+    /// region ids are live, collect at the next entry (`frozen.rs`);
+    /// `ATTEND_ESCAPE`: an issued escape waits for its commit
+    /// (`boundary.rs`). Each reason clears only its own bit.
     #[snapshot(at_rest)]
-    region_collect: bool,
+    // GC_CLASS(Free)
+    attention: u8,
     /// Worker isolates and, in a worker, the parent peer (`isolate.rs`).
     #[snapshot(at_rest)]
+    // GC_CLASS(Free)
     isolates: isolate::Isolates,
     /// This session's keeper, once attached (`keeper.rs`).
     #[snapshot(at_rest)]
+    // GC_CLASS(Free)
     keeper: Option<keeper::Link>,
     /// GNU inotify.c inotifyfd: the file notification instance, made by
     /// the first watch and closed with the last (`prim/leaf/inotify.rs`).
     #[snapshot(at_rest)]
+    // GC_CLASS(Free)
     inotify: Option<std::os::fd::OwnedFd>,
+    // GC_CLASS(Free)
     buffer_slot: usize,
-    /// The current buffer as `buffer_index` last resolved it: the slot's
-    /// value then, a live buffer, and its object index. Kept by value, not
-    /// by writer: `let` and its unwinding write the slot like any special
-    /// variable, and a different value simply resolves again. Killing a
-    /// buffer and a collection (which may move buffers) drop it.
-    resolved_buffer: Option<(Value, usize)>,
+    // GC_CLASS(Free)
     pub(crate) multibyte_slot: usize,
+    // GC_CLASS(Free)
     truncate_lines_slot: usize,
     /// The slots of `permanent-local' and `permanent-local-hook', the
     /// properties `kill-all-local-variables' asks each Lisp local about, and
     /// of the hook it runs first.
+    // GC_CLASS(Free)
     pub(crate) permanent_local_slot: usize,
+    // GC_CLASS(Free)
     pub(crate) permanent_local_hook_slot: usize,
+    // GC_CLASS(Free)
     pub(crate) change_major_mode_hook_slot: usize,
     /// The slot of `obarray`, the variable, kept from its making
     /// (`Vm::slot`); `usize::MAX` until then (`Vm::initial_obarray`).
+    // GC_CLASS(Free)
     obarray_slot: usize,
     /// Owner of syntax.c's defun-start cache (`BufferState::defun_start`).
+    // GC_CLASS(Free)
     defun_start_epoch: u64,
+    /// The last id given a forward list scan's leaf read carried across a
+    /// stop for Lisp (`syntax_index::forward`): one counter for every
+    /// buffer's index, so a rerun in another buffer never joins a read.
+    // GC_CLASS(Free)
+    pub(crate) suspension_ids: u64,
+    // An alias names a symbol slot, a Value in all but type.
+    // GC_CLASS(Owed)
     variable_redirects: Vec<Option<VariableRedirect>>,
     /// Storage of GNU's built-in (C) variables; collector roots (`gc.rs`).
+    // GC_CLASS(Root)
     forwarded: forwarded::Forwarded,
+    /// The input streams (GNU's KBOARDs, `command_loop/stream.rs`), reached
+    /// through `streams` and `streams_mut`; collector roots.
+    // The input streams and the reads in progress (command_loop/stream.rs).
+    // GC_CLASS(Root)
+    streams: command_loop::Streams,
+    /// The key reads in progress and the reader's scratch
+    /// (`command_loop::Reads`): no image holds a read; collector roots.
+    #[snapshot(at_rest)]
+    // GC_CLASS(Root)
+    reads: command_loop::Reads,
+    // GC_CLASS(Free)
     fixnum_slots: [usize; 2],
     /// `char-property-alias-alist' and `default-text-properties', which
     /// textget reads for every property a character does not have.
+    // GC_CLASS(Free)
     textget_slots: [usize; 2],
+    // GC_CLASS(Free)
     gc_stats: HeapStats,
+    /// The flight recorder's text digests for this VM's steps (flight.rs).
+    // GC_CLASS(Free)
+    flight_texts: flight::TextDigests,
     /// Where the last collection's time went (`romacs--gc-phases').
+    // GC_CLASS(Free)
     gc_times: gc::GcTimes,
     /// What the last mark counted (`garbage-collect's statistics).
+    // GC_CLASS(Free)
     gc_census: gc::Census,
     /// The restored world image, as `make_image_permanent` found it.
+    // The restored image's symbols of obarrays of their own, by slot: roots of
+    // every full (a minor reclaims no symbol); the rest of it holds no Value.
+    // GC_CLASS(Root)
     world_image: gc_image::WorldImage,
     /// The collections since the usage log last read them.
+    // GC_CLASS(Free)
     collection_log: gc::CollectionLog,
+    // GC_CLASS(Free)
     gc_retained: usize,
     /// Payload bytes (string text, vector slots) allocated since the last
     /// collection, which GNU charges to `consing_until_gc' with the objects
     /// themselves (alloc.c make_uninit_multibyte_string, allocate_vectorlike).
+    // GC_CLASS(Free)
     gc_payload_bytes: usize,
     /// `gc_payload_bytes` as the last collection left it: what the minors
     /// since the last full promoted (`Vm::minor`).
     #[snapshot(at_rest)]
+    // GC_CLASS(Free)
     payload_settled: usize,
     /// Vector and record slots the last collection kept, which it traced:
     /// with `gc_retained', the live heap the proportional rule paces by, so
     /// a big kept vector spaces out the collections that trace it.
+    // GC_CLASS(Free)
     gc_retained_slots: usize,
     /// Compiled code units (IR ops, lowered instructions) the last
     /// collection traced: with `gc_retained', what a collection traverses.
+    // GC_CLASS(Free)
     gc_code: usize,
     /// An embedder's pacing floor (`set_collection_floor'), which replaces
     /// the Lisp pacing variables while set.
+    // GC_CLASS(Free)
     gc_floor: Option<usize>,
     /// In a child forked for one job: the heap it was forked with and the
     /// growth over it allowed, in objects (`Vm::set_job_budget`).
+    // GC_CLASS(Free)
     job_budget: Option<(usize, usize)>,
     /// The payload the last collection kept, as allocation charges it
     /// (`data::payload_bytes`), measured only for a job's budget
     /// (`Vm::job_live`).
+    // GC_CLASS(Free)
     gc_retained_payload: usize,
-    /// Open frames that keep heap Values in untraced Rust storage across a
-    /// call that can run Lisp: compiler builders and watcher notifications
-    /// from native writers (`gc.rs`, `Vm::may_collect`).
-    gc_holds: usize,
-    /// Engines between entry and exit, suspended or not; those not in
-    /// `suspended` hold untraced registers and code.
-    running_engines: usize,
-    /// The writer notifying watchers is an engine write suspended for it,
-    /// whose own Values the write roots (`threaded::watched_write`).
-    rooted_write: bool,
-    /// A native call's writes its watchers will hear (`watchers.rs`), each with
-    /// the buffer current then, until the engine that called it completes it.
-    /// Never traced: no collection runs while it holds any (`may_collect`).
-    deferred_writes: Vec<(watchers::NativeWrite, Value)>,
     /// Test mode: a moving collection at every Nth Lisp entry (`gc.rs`).
+    // GC_CLASS(Free)
     gc_stress: gc::Stress,
     /// What the funnels have handed out (gc.rs).
+    // GC_CLASS(Free)
     allocation: gc::Allocation,
     /// The initial obarray's names, by their bytes (names.rs).
+    // GC_CLASS(Free)
     names: names::Names,
     /// By slot, whether `names' maps the slot's name to it: membership of
     /// the initial obarray, answered without hashing the name.
+    // GC_CLASS(Free)
     initial_obarray: Vec<bool>,
+    // GC_CLASS(Free)
     symbol_names: Vec<String>,
+    // Read for the symbols marked, which own-obarray ones are only if reached.
+    // GC_CLASS(Rescanned)
     obarray_symbol_names: HashMap<usize, Value>,
+    // GC_CLASS(Root)
     permanent_symbol_names: HashMap<u64, Value>,
     /// The symbol names made since the last collection, the only ones a
     /// minor can find young: those `permanent_symbol_names` took, and those
     /// of symbols of obarrays of their own (`obarray_symbol_names`).
     #[snapshot(at_rest)]
+    // What that map took since the last collection: a minor's roots for it,
+    // a full reading the map; emptied at every collection.
+    // GC_CLASS(Root)
     names_added: Vec<Value>,
     // CELL(Held)
+    // Weak references to nodes the case tables own.
+    // GC_CLASS(Cache)
     native_case_roots: [std::sync::Weak<std::sync::Mutex<char_table::CharTableNode>>; 4],
+    // GC_CLASS(Free)
     obarray_free_slots: Vec<usize>,
+    // GC_CLASS(Free)
     generated_symbols: HashMap<GeneratedName, usize>,
+    // GC_CLASS(Free)
     generated_slots: HashMap<usize, GeneratedName>,
+    // GC_CLASS(Root)
     slots: slots::Slots,
+    // GC_CLASS(Free)
     specials: NameSet<String>,
     /// Bumped whenever a symbol stops being special or an uninterned one's
     /// declaration changes: with the size of `specials', which an insertion
     /// that matters grows, it keys `special_cache'.
+    // GC_CLASS(Free)
     special_changes: u64,
     /// Per slot, `slot_is_special''s last answer and the key it held under
     /// (`Vm::special_key'), for the late bindings' check at each `let'.
+    // GC_CLASS(Free)
     special_cache: Vec<u64>,
+    // Each function's ops hold constants, traced from the code that is live.
+    // GC_CLASS(Root)
     functions: functions::Functions,
+    // GC_CLASS(Root)
     request_code: request_code::RequestCode,
-    #[snapshot(at_rest)]
-    execution: threaded::Program,
-    /// Programs of finished nested engine runs (registers all NIL again,
-    /// lowered code kept), reused by the next nested run
-    /// (`threaded::Vm::end_nested_execution`). Code invalidation and the
-    /// collector reach them as they reach `execution`.
-    #[snapshot(at_rest)]
-    spare_programs: Vec<threaded::Program>,
     /// By argument count, the permanent function through which native code
     /// calls Lisp (`threaded::Vm::reader_call`), compiled at first use.
+    // GC_CLASS(Free)
     reader_trampolines: Vec<Option<usize>>,
+    // GC_CLASS(Barrier)
     closures: table::Table<Closure>,
+    // GC_CLASS(Barrier)
     cells: table::Table<Value>,
+    // A paired cell's trace pushes the pair's Value, and its writes will shade.
+    // GC_CLASS(Owed)
     cell_pairs: cell_pairs::CellPairs,
     /// fns.c `random's generator, seeded from entropy as at GNU startup.
+    // GC_CLASS(Free)
     random: random::Random,
     /// A world build's P tracking (`world`); None outside build mode.
     #[snapshot(at_rest)]
+    // GC_CLASS(Free)
     tracking: Option<Box<world::Tracking>>,
     /// glibc's localtime_offset: the last mktime result's difference from
     /// its local time, where the next encode-time starts its search.
+    // GC_CLASS(Free)
     mktime_offset: i64,
     /// glibc's rule_dstoff, which __tzfile_default lends a rule-less TZ.
+    // GC_CLASS(Free)
     tz_rule_dstoff: i64,
     /// The local time zone set-time-zone-rule installed.
+    // GC_CLASS(Free)
     local_zone: LocalZone,
     /// keyboard.c recent_keys: the last input events and the commands they
     /// ran, as names (the heap may compact under the command loop).
+    // GC_CLASS(Free)
     recent_keys: std::collections::VecDeque<RecentKey>,
     /// keyboard.c lossage_limit: how many RECENT_KEYS entries are kept.
+    // GC_CLASS(Free)
     lossage_limit: usize,
+    // GC_CLASS(Barrier)
     conses: table::Table<(Value, Value)>,
+    // GC_CLASS(Barrier)
     objects: table::Table<data::Object>,
     /// The objects that name a buffer: each buffer's markers and overlays
     /// (GNU's BUF_MARKERS and overlay trees) and the windows, so a buffer's
@@ -1774,51 +1887,41 @@ pub struct Vm {
     /// `referrers` first lists them; a collection keeps it, without what
     /// died and with what moved where it went (`Referrers::forget`,
     /// `Referrers::forward`). A chain may name a member that left it.
+    // GC_CLASS(Cache)
     referrers: Option<buffer::Referrers>,
     /// The `all-completions' walks begun, and the case ranges the latest
     /// one folds with: (walk, canon table root, ranges)
     /// (prim/leaf/completion.rs `walk_case_ranges').
+    // GC_CLASS(Free)
     completion_walks: u64,
     /// The symbols M-x lists (`command_set.rs`).
+    // GC_CLASS(Free)
     command_set: command_set::CommandSet,
+    // GC_CLASS(Free)
     completion_case_memo: Option<(u64, usize, std::sync::Arc<Vec<(u32, u32, i64)>>)>,
+    // GC_CLASS(Cache)
     caches: Vec<Cache>,
-    /// The register files, the running engine's current (`registers.rs`).
-    stack: registers::Registers,
-    external_roots: Vec<Value>,
     /// alloc.c's `finalizers': every finalizer not yet found unreachable.
     /// Not roots; the collector dooms those it does not reach.
+    // Not roots: the collector dooms those it does not reach.
+    // GC_CLASS(Cache)
     finalizers: Vec<Value>,
     /// alloc.c's `doomed_finalizers': unreachable finalizers kept alive
     /// until `romacs--run-finalizers' calls their functions.
+    // GC_CLASS(Root)
     doomed_finalizers: std::collections::VecDeque<Value>,
     /// A collection ended since `post-gc-hook' last ran or was found nil (`Vm::post_gc_hook_due').
+    // GC_CLASS(Free)
     post_gc_due: bool,
     /// A collection found a list for `undo-outer-limit-function`, and the
     /// aftermath has not looked (`Vm::take_undo_offer`).
+    // GC_CLASS(Free)
     undo_offers_due: bool,
-    /// Escapes being unwound, in any engine: routing takes it, the driver gives
-    /// it back. While nonzero no aftermath starts (`Vm::aftermath_held`).
-    unwinding: usize,
-    /// Runs of aftermath in progress (`Vm::run_aftermath'): while nonzero an
-    /// interrupt naming the job waits (`threaded::isolate_quit'), so
-    /// finalizers and `post-gc-hook' never take it.
-    aftermath_runs: usize,
-    /// Suspended engines' own state, owned here until they resume: traced and
-    /// forwarded in place, and dropped with the engine by a caught panic.
-    #[snapshot(at_rest)]
-    suspended: Vec<threaded::Suspended>,
-    /// Menu-item `:filter' results for the keymap walk in progress, as
-    /// (menu item, result); set and cleared around one walk, which never
-    /// collects.
-    keymap_filters: Vec<(Value, Value)>,
-    /// The first filter that walk needed: (menu item, filter, definition).
-    keymap_pending_filter: Option<(Value, Value, Value)>,
-    /// The `let` bindings in effect: (variable, saved value, buffer current
-    /// when bound, kind).
-    dynamic: Vec<(usize, Value, Value, Let)>,
+    // Custom symbols' entries are read with their symbol, and will shade at their store.
+    // GC_CLASS(Owed)
     conditions: conditions::Registry,
     /// Embedder `Rooted` handles; see handle.rs.
+    // GC_CLASS(Root)
     rooted: handle::RootSet,
 }
 impl Default for Vm {
@@ -1843,22 +1946,34 @@ impl Vm {
     pub(crate) fn private_objects(&self) -> usize {
         self.conses.live() + self.cells.live() + self.closures.live() + self.objects.live()
     }
+    /// The specials that say how text properties are read and yanked
+    /// (textprop.c, subr.el), and the slots `get-text-property' reads.
+    fn declare_text_property_specials(&mut self) {
+        self.declare_special_raw("default-text-properties", Value::NIL);
+        self.declare_special_raw("char-property-alias-alist", Value::NIL);
+        self.textget_slots = [self.slot("char-property-alias-alist"), self.slot("default-text-properties")];
+        for name in ["text-property-default-nonsticky", "yank-excluded-properties", "yank-handled-properties"] {
+            self.specials.insert(name.into());
+        }
+    }
+
+    // SMELL(long-function): the VM's one constructor, a field a line
     pub fn new() -> Self {
         // emacs_wd is taken when Emacs starts, not when first used.
         let _ = environment::startup_directory();
         let mut vm = Self {
             charsets: charset::Registry::default(),
             standard_case_tables: [Value::NIL; 4],
+            json_empty_vector: Value::NIL,
             command_point: (0, Value::NIL),
-            change_prepared: false,
             change_slots: None,
+            typing_slots: [usize::MAX; insdel::TYPING_COUNT],
             case_symbols_slot: usize::MAX,
             print_number_index: 0,
             undo_list_slot: u16::MAX,
             display_state: display::DisplayState::new(),
             window_state: window::WindowState::default(),
             world_version: 1,
-            motion_quit: false,
             #[cfg(test)]
             variable_read_probes: std::cell::Cell::new(0),
             #[cfg(test)]
@@ -1871,11 +1986,15 @@ impl Vm {
             speculative_misses: 0,
             #[cfg(test)]
             buffer_resolutions: 0,
-            regexp: regexp::MatchState::default(),
-            regexp_cache: regexp::PatternCache::default(),
+            mutator: mutator::Mutator::new(),
+            segment: 1,
+            l1: false,
+            stamp_base: 0,
+            mutator_rest: mutator::MutatorRest::default(),
             treesit_queries: treesit::query_memo::Memo::default(),
             flat_tables: char_table::FlatTables::default(),
             shared_holders: None,
+            node_writes: 0,
             caches_filled: Vec::new(),
             names_added: Vec::new(),
             payload_settled: 0,
@@ -1883,91 +2002,59 @@ impl Vm {
             images: Default::default(),
             lambda_lists: Default::default(),
             status_bar_line: None,
-            execution_fatal: false,
             loader: loader::Loader::default(),
             source_cache: source_cache::SourceCache::default(),
             macros: HashSet::default(),
-            expanding: vec![],
-            compile_depth: 0,
-            eval_depth: 0,
-            dynamic_scope: false,
-            propagated_escape: None,
-            site_leaf: (0, 0),
-            signal_handlers: Vec::new(),
-            backtrace: backtrace::Backtrace::default(),
             profiler: profiler::Profiler::default(),
-            propagated_escape_hooked: false,
-            propagated_eval_depth: None,
-            host_input: None,
-            host_wait: None,
             deferred_event: None,
-            layout_host: None,
-            display: None,
+            typing: typing::Typing::default(),
+            ui_key: None,
             visual: Box::default(),
-            session_host: None,
             idle_since: None,
             redisplay_since_mark: None,
             treesit_plain: Vec::new(),
             treesit_deferred: None,
-            treesit_parse_owed: false,
-            quit: std::sync::Arc::default(),
+            treesit_running: false,
             force_quit_count: 0,
             deferred_escapes: 0,
             quit_slots: [0; 3],
             face_keys: crate::prim::FaceKeys::EMPTY,
             debug_event_slots: [0; 3],
+            echo_function_slots: [0; 2],
             keymap_generation: 0,
             process_jobs: process_jobs::Jobs::default(),
             subprocesses: subprocess::Table::default(),
             environment_snapshot: Some(environment::snapshot()),
             trapped: HashSet::default(),
-            retrap: Vec::new(),
             doc_file: None,
-            terminal_host: None,
             terminal_bindings: Vec::new(),
-            propagate_next: false,
-            pending_specials: NameSet::default(),
-            file_specials: NameSet::default(),
-            seed_file_specials: false,
-            file_level_request: false,
-            lazy_regime: false,
-            interpreting_source: false,
-            defer_expansion_errors: false,
-            evaluating: false,
-            quit_unwinding: false,
-            thrown_no_catch: Vec::new(),
-            strict_root: false,
-            reached_head: None,
-            reached_generated: None,
-            loader_order_request: false,
-            keep_captures: false,
-            closure_key_extra: Vec::new(),
-            lambda_depth: 0,
+            buffer_order: buffer_order::BufferOrder::default(),
             window_change_seen: Vec::new(),
-            expanded_macros: vec![],
-            expanded_symbols: NameSet::default(),
+            macro_record: macro_record::MacroRecord::default(),
             image: None,
             regions: frozen::Regions::default(),
             region_free: Vec::new(),
             region_young: Vec::new(),
-            region_collect: false,
+            attention: 0,
             isolates: isolate::Isolates::default(),
             keeper: None,
             inotify: None,
             buffer_slot: 0,
-            resolved_buffer: None,
             multibyte_slot: 0,
             truncate_lines_slot: usize::MAX,
             permanent_local_slot: usize::MAX,
             permanent_local_hook_slot: usize::MAX,
             change_major_mode_hook_slot: usize::MAX,
             obarray_slot: usize::MAX,
-            defun_start_epoch: 0,
+            defun_start_epoch: 0, suspension_ids: 0,
             variable_redirects: Vec::new(),
             forwarded: forwarded::Forwarded::default(),
+            streams: command_loop::Streams::default(),
+            reads: command_loop::Reads::default(),
             fixnum_slots: [usize::MAX; 2],
             textget_slots: [usize::MAX; 2],
             gc_stats: HeapStats::default(),
+            flight_texts: Default::default(),
             gc_times: Default::default(),
             gc_census: Default::default(),
             world_image: gc_image::WorldImage::default(),
@@ -1979,10 +2066,6 @@ impl Vm {
             gc_floor: None,
             job_budget: None,
             gc_retained_payload: 0,
-            gc_holds: 0,
-            running_engines: 0,
-            rooted_write: false,
-            deferred_writes: Vec::new(),
             gc_stress: gc::Stress::from_env(),
             allocation: Default::default(),
             names: names::Names::default(),
@@ -2000,8 +2083,6 @@ impl Vm {
             special_cache: Vec::new(),
             functions: functions::Functions::default(),
             request_code: request_code::RequestCode::default(),
-            execution: threaded::Program::default(),
-            spare_programs: Vec::new(),
             reader_trampolines: Vec::new(),
             closures: Default::default(),
             cells: Default::default(),
@@ -2020,18 +2101,10 @@ impl Vm {
             command_set: command_set::CommandSet::default(),
             completion_case_memo: None,
             caches: vec![],
-            stack: registers::Registers::new(),
-            external_roots: vec![],
             finalizers: vec![],
             doomed_finalizers: Default::default(),
             post_gc_due: false,
             undo_offers_due: false,
-            unwinding: 0,
-            aftermath_runs: 0,
-            suspended: vec![],
-            keymap_filters: Vec::new(),
-            keymap_pending_filter: None,
-            dynamic: vec![],
             conditions: conditions::Registry::default(),
             rooted: handle::RootSet::default(),
         };
@@ -2074,19 +2147,11 @@ impl Vm {
         // already-read forms compile their bindings dynamically.
         vm.specials.extend(forwarded::C_SPECIALS.iter().map(|v| v.name)
             .filter(|name| !forwarded::NOT_SPECIAL.contains(name)).map(str::to_owned));
-        vm.quit_slots = ["quit-flag", "inhibit-quit", "throw-on-input"].map(|name| vm.slot(name));
-        vm.face_keys = crate::prim::FaceKeys::new(&mut vm);
-        let [usr2, usr1] = crate::host::USER_SIGNAL_NAMES;
-        vm.debug_event_slots = ["debug-on-event", usr2, usr1].map(|name| vm.slot(name));
+        vm.capture_symbol_slots();
         vm.declare_special_raw("inhibit-eol-conversion", Value::NIL);
         vm.declare_special_raw("text-quoting-style", Value::NIL);
         vm.declare_special_raw("internal--text-quoting-flag", Value::TRUE);
-        vm.declare_special_raw("default-text-properties", Value::NIL);
-        vm.declare_special_raw("char-property-alias-alist", Value::NIL);
-        vm.textget_slots = [vm.slot("char-property-alias-alist"), vm.slot("default-text-properties")];
-        vm.specials.insert("text-property-default-nonsticky".into());
-        vm.specials.insert("yank-excluded-properties".into());
-        vm.specials.insert("yank-handled-properties".into());
+        vm.declare_text_property_specials();
         vm.declare_special_raw("font-lock-defaults", Value::NIL);
         // keyboard.c:13843: the command that entered the innermost
         // minibuffer, which read_minibuf binds (lisp/vm/minibuf.el).
@@ -2097,22 +2162,10 @@ impl Vm {
             "kill-buffer-query-functions",
             "kill-ring-yank-pointer",
             "yank-undo-function",
-            // keyboard.c / minibuf.c DEFVARs that call-interactively reads,
-            // saves and restores (callint.c:282-299, 792-795).
-            "this-command",
-            "this-original-command",
-            "real-this-command",
-            "real-last-command",
-            "last-command",
-            "prefix-arg",
-            "current-prefix-arg",
-            "last-command-event",
+            // minibuf.c's DEFVAR that call-interactively adds to
+            // (callint.c:792-795). The command variables it saves and
+            // restores are input-stream cells (forwarded.rs, Fwd::Stream).
             "command-history",
-            // keyboard.c this_command_keys, this_single_command_key_start
-            // and raw_keybuf (prims/keyboard.rs, lisp/vm/keyboard.el).
-            "romacs--command-keys",
-            "romacs--single-command-key-start",
-            "romacs--raw-command-keys",
             // minibuf.c / buffer.c DEFVARs read by call-interactively's
             // add-to-history fallback and `*' code. GNU's buffer-read-only
             // is per-buffer; VM2's is one global (DIVERGENCES VM2-CALLINT1).
@@ -2156,9 +2209,7 @@ impl Vm {
         for name in ["print-length", "print-level", "print-escape-nonascii", "print-escape-multibyte", "print-escape-control-characters", "print-circle", "print-escape-newlines", "menu-bar-mode", "truncate-lines"] {
             vm.declare_special_raw(name, Value::NIL);
         }
-        for name in ["kill-buffer-hook", "kill-buffer-query-functions", "buffer-list-update-hook"] {
-            vm.declare_special_raw(name, Value::NIL);
-        }
+        vm.declare_special_raw("buffer-list-update-hook", Value::NIL);
         vm.declare_special_raw("macroexp--dynvars", Value::NIL);
         vm.truncate_lines_slot = vm.slot("truncate-lines");
         vm.permanent_local_slot = vm.slot("permanent-local");
@@ -2170,11 +2221,26 @@ impl Vm {
         for name in forwarded::Forwarded::names() {
             vm.specials.insert(name.into());
         }
+        vm.finish_initialization()
+    }
+
+    fn finish_initialization(mut self) -> Self {
         // Code-image loading reuses this constructor before replacing the
         // symbol catalog. Intrinsic redirects must therefore start cold too;
         // retaining Plain here would mask an image's already-interned plist.
-        vm.variable_redirects.clear();
-        vm
+        self.variable_redirects.clear();
+        self.slots.clear_written_since_restore();
+        self
+    }
+    /// The symbols the VM reads by slot from its first form on, interned in
+    /// this order: the quit polls', the face primitives', `debug-on-event''s
+    /// and the user signals', and the echo guard's public functions.
+    fn capture_symbol_slots(&mut self) {
+        self.quit_slots = ["quit-flag", "inhibit-quit", "throw-on-input"].map(|name| self.slot(name));
+        self.face_keys = crate::prim::FaceKeys::new(self);
+        let [usr2, usr1] = crate::host::USER_SIGNAL_NAMES;
+        self.debug_event_slots = ["debug-on-event", usr2, usr1].map(|name| self.slot(name));
+        self.echo_function_slots = ["current-message", "minibuffer-depth"].map(|name| self.slot(name));
     }
     /// Publish a semantic function-cell write atomically with both invalidators.
     /// Slot stamps retain precise source-macro dependencies; the world epoch
@@ -2193,7 +2259,7 @@ impl Vm {
             .ok_or("function version overflow")?;
         let old = std::mem::replace(&mut self.slots[slot].function, value);
         self.charge_definition(old, value);
-        self.slots[slot].version = version;
+        let previous = std::mem::replace(&mut self.slots[slot].version, version);
         if is_macro {
             self.macros.insert(slot);
         } else {
@@ -2201,6 +2267,9 @@ impl Vm {
         }
         self.world_version = world;
         self.command_set.changed(slot);
+        if self.macro_record.named(slot) {
+            self.log_macro_write(slot, previous);
+        }
         Ok(())
     }
     /// Record whether `names' maps SLOT's name to SLOT.
@@ -2233,6 +2302,7 @@ impl Vm {
         self.set_initial_obarray(i, true);
         self.symbol_names.push(name.to_owned());
         self.slots.push(Slot::new());
+        self.l1_born_symbol(i);
         self.initialize_variable_redirect(name, i);
         self.initialize_annotation_slot(name, i);
         self.initialize_case_table_slot(name, i);
@@ -2246,11 +2316,8 @@ impl Vm {
         // is a plain symbol, as in GNU.
         if name == "obarray" && self.obarray_slot == usize::MAX {
             self.obarray_slot = i;
-            self.slots[i].value = self.allocate_object(data::Object::Obarray(Box::new(obarray::Obarray::new(3, true))));
-            self.specials.insert(name.to_owned());
-        }
-        if name == "current-prefix-arg" {
-            self.slots[i].value = Value::NIL;
+            let cell_value = self.allocate_object(data::Object::Obarray(Box::new(obarray::Obarray::new(3, true))));
+            self.set_var(i, cell_value);
             self.specials.insert(name.to_owned());
         }
         i
@@ -2275,7 +2342,7 @@ impl Vm {
     pub(crate) fn special_kind(&self, name: &str) -> SpecialKind {
         if self.specials.contains(name) {
             SpecialKind::Global
-        } else if self.file_specials.contains(name) {
+        } else if self.mutator.file_specials.contains(name) {
             SpecialKind::FileLocal
         } else {
             SpecialKind::Lexical
@@ -2285,27 +2352,30 @@ impl Vm {
     pub(crate) fn declare_special_raw(&mut self, name: &str, value: Value) {
         self.specials.insert(name.to_owned());
         let i = self.slot(name);
-        self.slots[i].value = value;
+        self.set_var(i, value);
     }
     pub fn compile(&mut self, form: &Form) -> Result<usize> {
-        if self.compile_depth == 0 {
-            self.pending_specials.clear();
-            self.expanded_macros.clear();
-            self.expanded_symbols.clear();
+        self.compile_entry(form, &NameMap::default(), NameSet::default()).map(|(id, _)| id)
+    }
+    fn compile_entry(
+        &mut self, form: &Form, outer: &NameMap<Name, Binding>, mut specials: NameSet<String>,
+    ) -> Result<(usize, Vec<Name>)> {
+        if self.mutator.compile_depth == 0 {
+            self.mutator.pending_specials.clear();
+            self.macro_record.expansions = 0;
+            self.mutator.expanded_symbols.clear();
         }
-        self.compile_depth += 1;
-        let seed = if std::mem::take(&mut self.seed_file_specials) {
-            self.file_specials.clone()
-        } else {
-            NameSet::default()
-        };
-        self.loader_order_request = true;
-        let result = self
-            .function(&[], std::slice::from_ref(form), &NameMap::default(), &seed)
-            .map(|(id, _)| id);
-        self.compile_depth -= 1;
-        if self.compile_depth == 0 {
-            self.pending_specials.clear();
+        self.mutator.compile_depth += 1;
+        if std::mem::take(&mut self.mutator.seed_file_specials) {
+            specials.extend(self.mutator.file_specials.iter().cloned());
+        }
+        self.mutator.loader_order_request = true;
+        let scope = self.open_request_scope();
+        let result = self.function(&[], std::slice::from_ref(form), outer, &specials);
+        self.close_scope(scope);
+        self.mutator.compile_depth -= 1;
+        if self.mutator.compile_depth == 0 {
+            self.mutator.pending_specials.clear();
         }
         result
     }
@@ -2321,9 +2391,11 @@ impl Vm {
         outer: &NameMap<Name, Binding>,
         local_specials: &NameSet<String>,
     ) -> Result<(usize, Vec<Name>)> {
-        self.gc_holds += 1;
+        self.mutator.gc_holds += 1;
+        let scope = self.open_function_scope();
         let result = self.build_function(args, body, outer, local_specials);
-        self.gc_holds -= 1;
+        self.close_scope(scope);
+        self.mutator.gc_holds -= 1;
         result
     }
     fn build_function(
@@ -2333,16 +2405,16 @@ impl Vm {
         outer: &NameMap<Name, Binding>,
         local_specials: &NameSet<String>,
     ) -> Result<(usize, Vec<Name>)> {
-        let keep_captures = std::mem::take(&mut self.keep_captures);
-        let key_extra = std::mem::take(&mut self.closure_key_extra);
+        let keep_captures = std::mem::take(&mut self.mutator.keep_captures);
+        let key_extra = std::mem::take(&mut self.mutator.closure_key_extra);
         let mut b = Builder {
             code: vec![],
             next: 0,
             env: NameMap::default(),
             sites: vec![],
             local_specials: local_specials.clone(),
-            loader_order: std::mem::take(&mut self.loader_order_request),
-            file_level: std::mem::take(&mut self.file_level_request),
+            loader_order: std::mem::take(&mut self.mutator.loader_order_request),
+            file_level: std::mem::take(&mut self.mutator.file_level_request),
         };
         // Stable order is essential: HashMap iteration order is not a closure ABI.
         let mut names: Vec<_> = outer.keys().cloned().collect();
@@ -2412,18 +2484,16 @@ impl Vm {
                 }
             }
         }
-        // GNU's definition expansion consumes metadata before compiling the
-        // executable body. Do not invoke a user-defined `declare' macro here.
-        let mut body = body;
-        if body.len() > 1 && body.first().is_some_and(|form| self.form_is_string(form)) {
-            body = &body[1..];
-        }
-        while matches!(body.first(), Some(Form::List(items)) if matches!(items.first(), Some(Form::Sym(name)) if name == "declare"))
+        // BODY holds the executable forms, its metadata already parsed
+        // (`closure'). Leading `declare' forms run nothing: do not invoke a
+        // user-defined `declare' macro for them.
+        let mut code = body;
+        while matches!(code.first(), Some(Form::List(items)) if matches!(items.first(), Some(Form::Sym(name)) if name == "declare"))
         {
-            body = &body[1..];
+            code = &code[1..];
         }
         let deferred = self.deferred_escapes;
-        let r = self.progn(&mut b, body)?;
+        let r = self.progn(&mut b, code)?;
         // An escape deferred while this body compiled belongs to the
         // evaluation that compiled it. A reach it passed over has not taken
         // it, so the body's end does, inside that same evaluation; every
@@ -2439,30 +2509,12 @@ impl Vm {
         // Discover actual free variables from compiled operands, after macro
         // expansion and lexical shadowing. Nested lambdas have already pruned
         // their sites, so transitive free variables are included precisely.
-        let mut used = vec![false; names.len()];
-        for op in &mut b.code {
-            op.map_registers(&mut |r| {
-                if r < used.len() {
-                    used[r] = true;
-                }
-                r
-            });
-        }
-        for &r in b.sites.iter().flatten() {
-            if r < used.len() {
-                used[r] = true;
-            }
-        }
-        if keep_captures { used.fill(true); }
+        let used = used_captures(&mut b, names.len(), keep_captures);
         let capture_mutations = mutations[..names.len()]
             .iter()
             .zip(&used)
             .filter_map(|(&mutated, &keep)| keep.then_some(mutated || keep_captures))
             .collect();
-        if keep_captures {
-            used.fill(true);
-        }
-        let visible = names.len();
         let retained = used.iter().filter(|&&keep| keep).count();
         let removed = names.len() - retained;
         if removed != 0 {
@@ -2492,9 +2544,11 @@ impl Vm {
                 .filter_map(|(name, keep)| keep.then_some(name))
                 .collect();
         }
+        let macros = self.function_record();
         let id = self.install_function(Function {
             capture_mutations,
             mapped_code: None,
+            environment: Some(self.capture_layout(&names, outer, local_specials, Some(&b.code))),
             code: optimize(b.code, &b.sites, b.next),
             regs: b.next,
             captures: names.len(),
@@ -2504,9 +2558,10 @@ impl Vm {
             sites: b.sites,
             lazy: None,
             pending: None,
-            dynamic: (visible == 0).then_some(self.dynamic_scope),
+            dynamic: Some(self.mutator.dynamic_scope),
             params: Some(args.to_vec()),
-            key: closure_key::of_forms(self, &closure_key::Context { dynamic: self.dynamic_scope, names: &names, specials: local_specials }, args, body, &key_extra),
+            key: closure_key::of_forms(self, &closure_key::Context { dynamic: self.mutator.dynamic_scope, names: &names, specials: local_specials }, args, body, &key_extra),
+            macros,
         });
         Ok((id, names))
     }
@@ -2534,14 +2589,14 @@ impl Vm {
         // call: GNU's interpreter decides whether each `let' binds
         // dynamically when it runs, after the files loaded since have
         // declared their variables special (VM2-LATE-SPECIAL1).
-        if self.lazy_regime || ((self.lambda_depth > 0 || self.evaluating) && b.env.is_empty()) {
+        if self.mutator.lazy_regime || ((self.mutator.lambda_depth > 0 || self.mutator.evaluating) && b.env.is_empty()) {
             return self.lazy_lambda(b, args, body, false);
         }
-        // Ordinary closures retain only executable state. Source metadata is
-        // reserved for explicit make-interpreted-closure values.
-        self.lambda_depth += 1;
+        // Eager compilation keeps the lambda list and capture names, but
+        // only a lazily held body keeps its source forms.
+        self.mutator.lambda_depth += 1;
         let compiled = self.function(args, body, &b.env, &b.local_specials);
-        self.lambda_depth -= 1;
+        self.mutator.lambda_depth -= 1;
         let (id, names) = match compiled {
             Ok(function) => function,
             // Loading a function must not execute its body. Keep the owner's
@@ -2559,13 +2614,17 @@ impl Vm {
         b.emit(Op::Closure(r, id, site));
         Ok(r)
     }
+    /// A `defmacro' BODY's executable forms: byte-run.el's `defmacro' keeps
+    /// its docstring out of the body, as `function' would.
+    fn macro_body<'a>(&self, body: &'a [Form]) -> &'a [Form] {
+        if body.len() > 1 && self.form_is_string(&body[0]) { &body[1..] } else { body }
+    }
     /// R215: a closure over an UNEXPANDED body, compiled at its first call.
-    /// It captures every visible lexical binding (GNU's interpreted closure
-    /// captures its whole environment), since free variables are unknown
+    /// It captures every visible lexical binding, since free variables are unknown
     /// until expansion. Each capture is reported as mutated, so no binding
     /// it can see is ever unboxed out from under the later compilation.
     fn lazy_lambda(&mut self, b: &mut Builder, args: &[Form], body: &[Form], deferred: bool) -> Result<usize> {
-        let key_extra = std::mem::take(&mut self.closure_key_extra);
+        let key_extra = std::mem::take(&mut self.mutator.closure_key_extra);
         let (arity, required, rest) = lambda_arity(args)?;
         let mut names: Vec<Name> = b.env.keys().cloned().collect();
         names.sort();
@@ -2581,13 +2640,14 @@ impl Vm {
             lates,
             shadows,
             local_specials: b.local_specials.clone(),
-            pending_specials: self.pending_specials.clone(),
-            dynamic_scope: self.dynamic_scope,
+            pending_specials: self.mutator.pending_specials.clone(),
+            dynamic_scope: self.mutator.dynamic_scope,
             deferred,
-            evaluated: self.evaluating,
+            evaluated: self.mutator.evaluating,
             file_level: deferred && b.file_level,
-            interpreting: self.interpreting_source,
+            interpreting: self.mutator.interpreting_source,
         };
+        let macros = self.lazy_record();
         let id = self.install_function(Function {
             capture_mutations: vec![true; names.len()],
             mapped_code: None,
@@ -2598,11 +2658,13 @@ impl Vm {
             required,
             rest,
             sites: vec![],
-            dynamic: names.is_empty().then_some(self.dynamic_scope),
+            dynamic: Some(self.mutator.dynamic_scope),
+            environment: Some(self.capture_layout(&names, &b.env, &b.local_specials, None)),
             lazy: Some(Arc::new(lazy)),
             pending: None,
             params: Some(args.to_vec()),
-            key: closure_key::of_forms(self, &closure_key::Context { dynamic: self.dynamic_scope, names: &names, specials: &b.local_specials }, args, body, &key_extra),
+            key: closure_key::of_forms(self, &closure_key::Context { dynamic: self.mutator.dynamic_scope, names: &names, specials: &b.local_specials }, args, body, &key_extra),
+            macros,
         });
         let regs = names.iter().map(|n| b.env[n].reg).collect();
         let site = b.sites.len();
@@ -2628,41 +2690,37 @@ impl Vm {
             Form::Sym(nil) if nil == "nil" => vec![],
             _ => return Err("invalid lazy body".into()),
         };
-        let outer: NameMap<Name, Binding> = lazy
-            .names
-            .iter()
-            .zip(&lazy.cells)
-            .enumerate()
-            .zip(lazy.lates.iter().zip(&lazy.shadows))
-            .map(|((reg, (name, &cell)), (&late, &shadow))| (name.clone(), Binding { reg, cell, late, shadow }))
-            .collect();
-        let saved_regime = std::mem::replace(&mut self.lazy_regime, true);
-        let saved_defer = std::mem::replace(&mut self.defer_expansion_errors, true);
-        let saved_strict = std::mem::replace(&mut self.strict_root, lazy.deferred);
-        let saved_scope = std::mem::replace(&mut self.dynamic_scope, lazy.dynamic_scope);
-        let saved_pending = std::mem::replace(&mut self.pending_specials, lazy.pending_specials.clone());
-        let saved_evaluating = std::mem::replace(&mut self.evaluating, lazy.evaluated);
-        let saved_interpreting = std::mem::replace(&mut self.interpreting_source, lazy.interpreting);
-        if self.compile_depth == 0 {
-            self.expanded_macros.clear();
-            self.expanded_symbols.clear();
+        let outer = lazy.outer();
+        let saved_regime = std::mem::replace(&mut self.mutator.lazy_regime, true);
+        let saved_defer = std::mem::replace(&mut self.mutator.defer_expansion_errors, true);
+        let saved_strict = std::mem::replace(&mut self.mutator.strict_root, lazy.deferred);
+        let saved_scope = std::mem::replace(&mut self.mutator.dynamic_scope, lazy.dynamic_scope);
+        let saved_pending = std::mem::replace(&mut self.mutator.pending_specials, lazy.pending_specials.clone());
+        let saved_evaluating = std::mem::replace(&mut self.mutator.evaluating, lazy.evaluated);
+        let saved_interpreting = std::mem::replace(&mut self.mutator.interpreting_source, lazy.interpreting);
+        if self.mutator.compile_depth == 0 {
+            self.macro_record.expansions = 0;
+            self.mutator.expanded_symbols.clear();
         }
-        self.compile_depth += 1;
-        self.keep_captures = true;
+        self.mutator.compile_depth += 1;
+        self.mutator.keep_captures = true;
+        let scope = self.open_detached_scope();
         // A deferred form is evaluated at its reach, as GNU's interpreter
         // evaluates it: an unbound head is named before the arguments run.
-        self.loader_order_request = lazy.deferred;
-        self.file_level_request = lazy.file_level;
+        self.mutator.loader_order_request = lazy.deferred;
+        self.mutator.file_level_request = lazy.file_level;
+        // REENTRY(compile_lazy_request, held): an open compiler builder holds collection
         let result = self.compile_lazy_request(&lazy.args, &body, &outer, &lazy.local_specials);
-        self.keep_captures = false;
-        self.compile_depth -= 1;
-        self.lazy_regime = saved_regime;
-        self.defer_expansion_errors = saved_defer;
-        self.strict_root = saved_strict;
-        self.dynamic_scope = saved_scope;
-        self.pending_specials = saved_pending;
-        self.interpreting_source = saved_interpreting;
-        self.evaluating = saved_evaluating;
+        self.close_scope(scope);
+        self.mutator.keep_captures = false;
+        self.mutator.compile_depth -= 1;
+        self.mutator.lazy_regime = saved_regime;
+        self.mutator.defer_expansion_errors = saved_defer;
+        self.mutator.strict_root = saved_strict;
+        self.mutator.dynamic_scope = saved_scope;
+        self.mutator.pending_specials = saved_pending;
+        self.mutator.interpreting_source = saved_interpreting;
+        self.mutator.evaluating = saved_evaluating;
         let (compiled, names) = result?;
         if names != lazy.names {
             return Err("lazy body changed its capture layout".into());
@@ -2671,6 +2729,7 @@ impl Vm {
         function.capture_mutations = vec![true; names.len()];
         // The closure stays the one its key named before its first call.
         function.key = self.functions[id].key;
+        function.macros = macro_record::union(&self.functions[id].macros, &function.macros);
         self.functions.set(id, Arc::new(function));
         Ok(())
     }
@@ -2688,23 +2747,23 @@ impl Vm {
         // With no function yet, it compiles as a call that signals
         // void-function before any argument runs (`reached_head'); the calls
         // in its arguments defer as ever.
-        if std::mem::take(&mut self.strict_root) {
+        if std::mem::take(&mut self.mutator.strict_root) {
             if let Form::List(items) = f {
                 match items.first() {
-                    Some(Form::Sym(head)) => self.reached_head = Some(head.clone()),
-                    Some(Form::Generated(id)) => self.reached_generated = Some(*id),
+                    Some(Form::Sym(head)) => self.mutator.reached_head = Some(head.clone()),
+                    Some(Form::Generated(id)) => self.mutator.reached_generated = Some(*id),
                     _ => {}
                 }
             }
             let result = self.expr_now(b, f);
-            self.reached_head = None;
-            self.reached_generated = None;
+            self.mutator.reached_head = None;
+            self.mutator.reached_generated = None;
             return result;
         }
-        if self.evaluating && self.defer_expansion_errors {
+        if self.mutator.evaluating && self.mutator.defer_expansion_errors {
             return self.expr_evaluated(b, f);
         }
-        if !self.defer_expansion_errors || !matches!(f, Form::List(a) if !a.is_empty()) {
+        if !self.mutator.defer_expansion_errors || !matches!(f, Form::List(a) if !a.is_empty()) {
             return self.expr_now(b, f);
         }
         let (code, next, sites) = (b.code.len(), b.next, b.sites.len());
@@ -2714,7 +2773,7 @@ impl Vm {
             Ok(r) => Ok(r),
             // A throw to a catch around the compilation is no failure of
             // this form: it leaves now, as GNU's eager expansion's would.
-            Err(error) if matches!(self.propagated_escape, Some(threaded::Escape::Throw(..))) => Err(error),
+            Err(error) if matches!(self.mutator.propagated_escape, Some(threaded::Escape::Throw(..))) => Err(error),
             Err(_) => {
                 // GNU expands this form only when evaluation reaches it, and
                 // signals then (eval.c eval_sub). Discard the partial code and
@@ -2742,9 +2801,13 @@ impl Vm {
         if !matches!(head, Form::Sym(name) if !name.starts_with("#:")) && !matches!(head, Form::Generated(_)) {
             return self.expr_now(b, f);
         }
+        if let Some(body) = self.native_save_match_data(f) {
+            return self.save_match_data(b, body);
+        }
         if self.head_slot(head).is_none_or(|slot| self.function_void(slot)) {
             return self.reach_thunk(b, f);
         }
+        // REENTRY(expand_macro, held): an open compiler builder holds collection
         let (expanded, quit) = self.quit_watched(|vm| vm.expanding_alone(|vm| vm.expand_macro(f)));
         match expanded {
             Ok(Some(expansion)) => self.expr(b, &expansion),
@@ -2755,19 +2818,19 @@ impl Vm {
     /// RUN with a `Boundary' innermost on the handler stack: no handler or
     /// catch around the compilation sees what it signals or throws.
     fn expanding_alone<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
-        let mark = self.signal_handlers.len();
-        self.signal_handlers.push(threaded::SignalHandler::Boundary);
+        let mark = self.mutator.signal_handlers.len();
+        self.mutator.signal_handlers.push(threaded::SignalHandler::Boundary);
         let result = run(self);
-        self.signal_handlers.truncate(mark);
+        self.mutator.signal_handlers.truncate(mark);
         result
     }
     /// RUN's result, and whether it failed with a quit from C-g still
     /// unwinding out of it (`quit_unwinding'), which then still unwinds.
     fn quit_watched<T>(&mut self, run: impl FnOnce(&mut Self) -> Result<T>) -> (Result<T>, bool) {
-        let saved = std::mem::replace(&mut self.quit_unwinding, false);
+        let saved = std::mem::replace(&mut self.mutator.quit_unwinding, false);
         let result = run(self);
-        let quit = result.is_err() && self.quit_unwinding;
-        self.quit_unwinding = saved || quit;
+        let quit = result.is_err() && self.mutator.quit_unwinding;
+        self.mutator.quit_unwinding = saved || quit;
         (result, quit)
     }
     /// F, whose expansion just escaped: F expands again at its reach. When
@@ -2781,7 +2844,7 @@ impl Vm {
     /// the evaluation left some other way, ends with the request or the
     /// worker's job (`drop_deferred_escapes`): nothing later raises it.
     fn expansion_failed(&mut self, b: &mut Builder, f: &Form, quit: bool) -> Result<usize> {
-        let escape = self.propagated_escape.take();
+        let escape = self.mutator.propagated_escape.take();
         let ended = match &escape {
             Some(threaded::Escape::Error { object, .. }) => Some(*object),
             _ => None,
@@ -2806,7 +2869,7 @@ impl Vm {
             threaded::Escape::Signal(condition, data) => (false, condition, data),
             threaded::Escape::Error { object, .. } => {
                 let (condition, data) = self.cons_pair(object).ok()?;
-                match (self.thrown_no_catch.contains(&object), self.cons_pair(data)) {
+                match (self.mutator.thrown_no_catch.contains(&object), self.cons_pair(data)) {
                     (true, Ok((tag, rest))) => match self.cons_pair(rest) {
                         Ok((value, Value::NIL)) => (true, tag, value),
                         _ => (false, condition, data),
@@ -2831,7 +2894,7 @@ impl Vm {
         // Only `defer_escape` makes the symbol: a VM no C-g interrupted in
         // an expansion never has it.
         let Some(&slot) = self.names.get(DEFERRED_ESCAPES) else { return vec![] };
-        match self.slots[slot].value {
+        match self.var(slot) {
             Value::UNBOUND => vec![],
             list => self.list_values(list).unwrap_or_default(),
         }
@@ -2840,7 +2903,8 @@ impl Vm {
     /// watcher, alias or buffer-local value may hide or reorder an entry.
     fn set_deferred_escape_list(&mut self, entries: &[Value]) {
         let slot = self.slot(DEFERRED_ESCAPES);
-        self.slots[slot].value = self.list_value(entries);
+        let cell_value = self.list_value(entries);
+        self.set_var(slot, cell_value);
     }
     /// Take the escape deferred under ID, if it still waits: whether it is
     /// a throw, and its condition and data or tag and value.
@@ -2851,20 +2915,20 @@ impl Vm {
         self.set_deferred_escape_list(&pending);
         // What is raised is the quit C-g began, still unwinding, as when
         // `maybe_quit` raised it: an expansion it leaves defers it again.
-        self.quit_unwinding = true;
+        self.mutator.quit_unwinding = true;
         Some((entry[1] != Value::NIL, entry[2], entry[3]))
     }
     /// A request or a worker's job ends: an escape still deferred was left
     /// by an evaluation that ended some other way, and ends with it.
     pub(crate) fn drop_deferred_escapes(&mut self) {
         let Some(&slot) = self.names.get(DEFERRED_ESCAPES) else { return };
-        if !matches!(self.slots[slot].value, Value::UNBOUND | Value::NIL) {
-            self.slots[slot].value = Value::NIL;
+        if !matches!(self.var(slot), Value::UNBOUND | Value::NIL) {
+            self.set_var(slot, Value::NIL);
         }
     }
     /// OBJECT's error has ended: no throw's mark is kept for it.
     pub(crate) fn retire_thrown_no_catch(&mut self, object: Value) {
-        self.thrown_no_catch.retain(|&marked| marked != object);
+        self.mutator.thrown_no_catch.retain(|&marked| marked != object);
     }
     /// A call of a closure, made here, whose body is F, compiled when the
     /// call is reached (GNU expands F then, eval.c eval_sub).
@@ -2928,6 +2992,10 @@ impl Vm {
         }
     }
     fn expr_now(&mut self, b: &mut Builder, f: &Form) -> Result<usize> {
+        if let Some(body) = self.native_save_match_data(f) {
+            return self.save_match_data(b, body);
+        }
+        // REENTRY(expand_macro, held): an open compiler builder holds collection
         if let Some(expanded) = self.expand_macro(f)? {
             return self.expr(b, &expanded);
         }
@@ -3025,8 +3093,8 @@ impl Vm {
                             return self.expr(b, &Form::List(aliased));
                         }
                         let void = self.function_void(slot);
-                        if self.defer_expansion_errors && void
-                            && self.reached_generated.take_if(|reached| reached == id).is_none()
+                        if self.mutator.defer_expansion_errors && void
+                            && self.mutator.reached_generated.take_if(|reached| reached == id).is_none()
                         {
                             return Err("defer unresolved function".into());
                         }
@@ -3150,7 +3218,7 @@ impl Vm {
                         }
                         let slot = self.slot(name);
                         if rest.len() > 1 {
-                            self.pending_specials.insert(name.into());
+                            self.mutator.pending_specials.insert(name.into());
                             let quote = |form: &Form| Form::List(vec![Form::Sym("quote".into()), form.clone()]);
                             let doc = quote(rest.get(2).unwrap_or(&Form::Sym("nil".into())));
                             if head == "defconst" {
@@ -3206,7 +3274,7 @@ impl Vm {
                         let name = rest[0].sym()?;
                         let slot = self.slot(name);
                         let closure = if head == "defmacro" {
-                            self.lambda(b, rest[1].list()?, &rest[2..])?
+                            self.lambda(b, rest[1].list()?, self.macro_body(&rest[2..]))?
                         } else {
                             self.closure(b, &rest[1], &rest[2..], true, false)?
                         };
@@ -3304,7 +3372,7 @@ impl Vm {
                             // Code `eval' compiles binds as GNU's interpreter
                             // does: dynamically when the symbol is special as
                             // the binding is made (VM2-LATE-SPECIAL1).
-                            let late = cell && (self.evaluating || self.interpreting_source) && matches!(name, Name::Source(_));
+                            let late = cell && (self.mutator.evaluating || self.mutator.interpreting_source) && matches!(name, Name::Source(_));
                             let bind = (name, Binding { reg, cell, late, shadow: None });
                             if head == "let*" {
                                 let dynamic = self.bind(b, &bind);
@@ -3376,8 +3444,8 @@ impl Vm {
                             // Non-eager Lisp bodies may name a macro before its
                             // defining file is loaded. Keep that entire form
                             // unevaluated until reached, not just its arguments.
-                            if self.defer_expansion_errors && self.function_void(slot)
-                                && self.reached_head.take_if(|reached| reached == head).is_none()
+                            if self.mutator.defer_expansion_errors && self.function_void(slot)
+                                && self.mutator.reached_head.take_if(|reached| reached == head).is_none()
                             {
                                 return Err(format!("defer unresolved function {head}"));
                             }
@@ -3517,8 +3585,8 @@ impl Vm {
     /// stays a local and never takes a symbol slot.
     fn binds_dynamically(&self, b: &Builder, name: &Name, local: bool) -> bool {
         match name {
-            Name::Generated(id) => self.dynamic_scope && self.generated_symbols.contains_key(id),
-            Name::Source(n) => self.dynamic_scope || self.specials.contains(n.as_str()) || self.pending_specials.contains(n.as_str())
+            Name::Generated(id) => self.mutator.dynamic_scope && self.generated_symbols.contains_key(id),
+            Name::Source(n) => self.mutator.dynamic_scope || self.specials.contains(n.as_str()) || self.mutator.pending_specials.contains(n.as_str())
                 || (local && b.local_specials.contains(n.as_str())),
         }
     }
@@ -3673,6 +3741,7 @@ impl Vm {
     /// Execute a live zero-argument function. Invalid or retired IDs return an
     /// `"invalid function"` error; IDs returned by `compile` remain live.
     pub(crate) fn execute_raw(&mut self, function: usize) -> Result<Value> {
+        // REENTRY(execute_rooted, clean): no roots
         self.execute_rooted(function, &mut [])
     }
     /// Keep embedder-held Values alive and rewrite them across automatic GC.
@@ -3684,6 +3753,7 @@ impl Vm {
             return Err("entry function needs arguments or captures".into());
         }
         let frame = self.root_frame(roots);
+        // REENTRY(execute, rooted): ROOTS are a frame, written back after
         let outcome = threaded::execute(self, function);
         for (i, root) in roots.iter_mut().enumerate() {
             *root = self.rooted(&frame, i);
@@ -3696,44 +3766,57 @@ impl Vm {
     /// terminal (print.c PRINTPREPARE), not to standard output.
     pub fn set_echo_area_host(&mut self, rendered: bool) {
         let slot = self.slot(prim::ECHO_AREA_HOST);
-        self.slots[slot].value = if rendered { Value::TRUE } else { Value::NIL };
+        self.set_var(slot, if rendered { Value::TRUE } else { Value::NIL });
     }
     /// The echo area's message for `current-message`, as an embedder that
     /// renders the echo area itself shows or clears it.
     pub fn set_echo_area_message(&mut self, text: Option<&str>) {
         let value = text.map_or(Value::NIL, |t| self.make_lisp_string(t.as_bytes().to_vec(), !t.is_ascii()));
         let slot = self.slot(prim::ECHO_AREA_MESSAGE);
-        self.slots[slot].value = value;
+        self.set_var(slot, value);
     }
     /// Whether the echo area shows a message for `current-message'.
     pub fn echo_area_message_shown(&mut self) -> bool {
         let slot = self.slot(prim::ECHO_AREA_MESSAGE);
-        self.slots[slot].value != Value::NIL
+        self.var(slot) != Value::NIL
     }
     /// Unwinding pops every binding; one whose restore signals keeps its
     /// value, as GNU's popped entry does. That signal is dropped and the
     /// escape already in flight kept (see `unbind_one`), rooted across the
     /// watchers, which may collect.
     fn unwind(&mut self, n: usize) {
+        self.unwind_with(n, false);
+    }
+    /// `unwind`, except that with REPLACE an escape a restore makes (an
+    /// unlet watcher's signal or throw) replaces the one in flight, as the
+    /// engine's own unwinding routes it (`threaded::unbind_from`).
+    fn unwind_with(&mut self, n: usize, replace: bool) {
         for _ in 0..n {
-            let mut escape = self.propagated_escape.take();
-            let pending = (std::mem::take(&mut self.propagated_escape_hooked), self.propagated_eval_depth.take());
+            let mut escape = self.mutator.propagated_escape.take();
+            let pending = (std::mem::take(&mut self.mutator.propagated_escape_hooked), self.mutator.propagated_eval_depth.take());
             let mut values = vec![];
             if let Some(escape) = &mut escape { escape.visit_values(&mut |value| values.push(*value)); }
             let frame = self.root_frame(&values);
-            let _ = self.unbind_one();
+            // REENTRY(unbind_one, rooted): with REPLACE, an escape the restore makes replaces the pending one instead; the escape in flight is a frame across the restore; `rooted_write` says whether the watchers may collect, as the caller's Values allow
+            let replaced = self.unbind_one().is_err() && replace && self.mutator.propagated_escape.is_some();
+            if replaced {
+                self.drop_frame(frame);
+                continue;
+            }
             let mut rooted = self.rooted_values(&frame).iter();
             if let Some(escape) = &mut escape { escape.visit_values(&mut |value| *value = *rooted.next().expect("each value was rooted")); }
             self.drop_frame(frame);
-            self.propagated_escape = escape;
-            (self.propagated_escape_hooked, self.propagated_eval_depth) = pending;
+            self.mutator.propagated_escape = escape;
+            (self.mutator.propagated_escape_hooked, self.mutator.propagated_eval_depth) = pending;
         }
     }
     /// GNU `unbind_to` on normal completion: a restore that signals
     /// propagates, and the bindings under it unwind with that escape.
     fn unbind(&mut self, n: usize) -> Result<()> {
         for left in (0..n).rev() {
+            // REENTRY(unbind_one, clean): no Value in this frame, and the binding stack is traced; `rooted_write` says whether the watchers may collect, as the caller's Values allow
             if let Err(error) = self.unbind_one() {
+                // REENTRY(unwind, clean): no Value in this frame; `unwind` roots the signal it carries
                 self.unwind(left);
                 return Err(error);
             }
@@ -3748,9 +3831,10 @@ impl Vm {
     /// which reports `set'.
     pub(crate) fn unbind_one(&mut self) -> Result<()> {
         // HOST(dynamic:saved): unbind: restores the saved value as the binding ends
-        let (slot, value, owner, kind) = self.dynamic.pop().expect("compiler balances bindings");
-        let symbol = self.backtrace.bindings.last().filter(|(at, _)| *at == self.dynamic.len()).map(|(_, symbol)| *symbol);
-        self.backtrace.unbind(self.dynamic.len());
+        let (slot, value, owner, kind) = self.mutator.dynamic.pop().expect("compiler balances bindings");
+        let symbol = self.mutator.backtrace.bindings.last().filter(|(at, _)| *at == self.mutator.dynamic.len()).map(|(_, symbol)| *symbol);
+        // REENTRY(unbind, clean): backtrace bookkeeping, runs no Lisp
+        self.mutator.backtrace.unbind(self.mutator.dynamic.len());
         let base = symbol.and_then(|symbol| symbol.index_if(7)).map(|index| index - 1);
         // A `let' moves a tracked value back unread; a watcher would see it.
         if let Some(forwarded::Fwd::Tracked(cell)) = self.native_forwarding(slot) {
@@ -3777,6 +3861,7 @@ impl Vm {
             let (mut value, mut owner) = (value, owner);
             if self.variable_trapped(base) {
                 let frame = self.root_frame(&[value, owner]);
+                // REENTRY(notify_watchers_at, rooted): the popped VALUE and OWNER are a frame, read back for the restore
                 let notified = self.notify_watchers_at(base, value, "unlet", Some(owner));
                 [value, owner] = self.release_frame(frame);
                 notified?;
@@ -3791,7 +3876,7 @@ impl Vm {
                 Some(forwarded::Fwd::Int(_)) if value.integer_value().is_none() => {
                     let (predicate, condition) = (self.intern("integerp"), self.intern("wrong-type-argument"));
                     let data = self.list_value(&[predicate, value]);
-                    self.propagated_escape = Some(crate::threaded::Escape::Signal(condition, data));
+                    self.mutator.propagated_escape = Some(crate::threaded::Escape::Signal(condition, data));
                     return Err(forwarded::fault_text(crate::prim::Fault::Wrong("integerp", value)));
                 }
                 Some(forwarded::Fwd::Bool(_)) => if value == Value::NIL { Value::NIL } else { Value::TRUE },
@@ -3799,25 +3884,31 @@ impl Vm {
             };
             match target {
                 Some(local) => self.store_local(local.buffer, base, Ok(local.at), crate::variable_runtime::LocalStore::Set(value)),
-                None => self.slots[base].value = value,
+                None => self.set_var(base, value),
             }
             return Ok(());
         }
         if let Some(fwd) = self.native_forwarding(slot) {
+            // REENTRY(unbind_forwarded, rooted): it roots OLD and OWNER itself
             return self.unbind_forwarded(slot, fwd, value, owner, kind);
         }
-        let mut value = value;
-        if let Some(base) = base && self.variable_trapped(base) {
-            let frame = self.root_frame(&[value]);
-            let notified = if self.localized(base) { self.notify_watchers_at(base, value, "set", Some(Value::NIL)) }
-                else { self.notify_watchers(base, value, "unlet") };
-            [value] = self.release_frame(frame);
-            notified?;
-        }
+        let value = self.unlet_watchers(base, value)?;
         if slot != self.buffer_slot || value == Value::NIL || self.live_buffer_value(value) {
-            self.slots[slot].value = value;
+            self.set_var(slot, value);
         }
         Ok(())
+    }
+    /// The watchers of the variable at BASE told of an unbinding that puts
+    /// VALUE back: the value read back, unless one signalled.
+    fn unlet_watchers(&mut self, base: Option<usize>, value: Value) -> Result<Value> {
+        let Some(base) = base.filter(|&base| self.variable_trapped(base)) else { return Ok(value) };
+        let frame = self.root_frame(&[value]);
+        // REENTRY(notify_watchers_at, rooted): the popped VALUE and OWNER are a frame, read back for the restore
+        let notified = if self.localized(base) { self.notify_watchers_at(base, value, "set", Some(Value::NIL)) }
+            // REENTRY(notify_watchers, rooted): the popped VALUE is a frame, read back for the restore
+            else { self.notify_watchers(base, value, "unlet") };
+        let [value] = self.release_frame(frame);
+        notified.map(|()| value)
     }
     /// OWNER's local of the variable at BASE, if OWNER is live and still has
     /// one.
@@ -3828,6 +3919,7 @@ impl Vm {
         let buffer = owner.index_if(0)? - 1;
         Some(crate::variable_runtime::LocalEntry { buffer, at: self.local_at(buffer, base)?.ok()? })
     }
+    // SMELL(long-function): an arm for each Object variant, each kind one decision a reader checks in place.
     #[inline(never)]
     fn primitive(&mut self, p: Primitive, start: usize, n: usize) -> Result<Value> {
         use Primitive::*;
@@ -3886,7 +3978,7 @@ impl Vm {
         }
         // The other loader primitives are lent from the engine (`loader_body`).
         if matches!(p, Provide | Featurep) {
-            let args = self.stack[start..start + n].to_vec();
+            let args = self.mutator.stack[start..start + n].to_vec();
             return self.feature_primitive(p, &args);
         }
         if matches!(p, Load | Require | Eval | Macroexpand | AutoloadDoLoad | ReadHostEvent | FormatModeLine) {
@@ -3895,12 +3987,12 @@ impl Vm {
         if p == Message {
             // The echo area holds the last message; (message nil) clears it.
             let echo = self.slot(prim::ECHO_AREA_MESSAGE);
-            if n >= 1 && self.stack[start] == Value::NIL {
-                self.slots[echo].value = Value::NIL;
+            if n >= 1 && self.mutator.stack[start] == Value::NIL {
+                self.set_var(echo, Value::NIL);
                 return Ok(Value::NIL);
             }
             let value = self.format_string(start, n)?;
-            self.slots[echo].value = value;
+            self.set_var(echo, value);
             // GNU writes the bytes it formatted: a unibyte string's as they
             // are, a raw-byte character as its byte.
             let view = self.str_view(value).ok_or("message: format made no string")?;
@@ -3916,6 +4008,8 @@ impl Vm {
                 line.extend_from_slice(view.bytes());
             }
             line.push(b'\n');
+            // HOST(escape): stdout and stderr are sends another process reads
+            // TODO(#436): the legacy #:vm2-message ordinal's stderr write, outside an issuance
             let _ = std::io::Write::write_all(&mut std::io::stderr().lock(), &line);
             return Ok(value);
         }
@@ -3926,7 +4020,7 @@ impl Vm {
             return self.process_lines(start, n);
         }
         if p == Format {
-            return self.format_string(start, n);
+            return self.format_polled(start, n);
         }
         if matches!(
             p,
@@ -3940,7 +4034,7 @@ impl Vm {
         if (p as usize) >= Primitive::CurrentBuffer as usize {
             return self.buffer_primitive(p, start, n);
         }
-        let a = &self.stack[start..start + n];
+        let a = &self.mutator.stack[start..start + n];
         let arity = match p {
             Inc | Dec | Car | Cdr | Length | Nreverse => Some(1),
             Cons => Some(2),
@@ -3953,8 +4047,8 @@ impl Vm {
             Cons => {
                 Ok(self.alloc_cons(a[0], a[1]))
             }
+            Length if a[0].tag() == 4 => Value::integer(self.closure_length(a[0])? as i64),
             Length => {
-                if a[0].tag() == 4 && !self.closures[a[0].index(4)?].metadata.is_empty() { return Value::integer(self.closures[a[0].index(4)?].metadata.len() as i64); }
                 if a[0] != Value::NIL && a[0].tag() == 0 {
                     // Three sources: mapped UTF-8 strings, heap strings/vectors,
                     // and byte strings. Text counts scalars; byte strings count
@@ -3987,6 +4081,7 @@ impl Vm {
                             | data::Object::Treesit(_)
                             | data::Object::Finalizer(_)
                             | data::Object::Thread
+                            | data::Object::Backing(_)
                             | data::Object::Process(_)
                             | data::Object::HashTable(_) => {
                                 return Err("sequence required".into());
@@ -4002,13 +4097,14 @@ impl Vm {
                     tails::TailEnd::Circular(_) => Err("circular list".into()),
                 }
             }
-            Nreverse => self.core_nreverse(a[0]),
+            Nreverse => self.core_nreverse::<false>(a[0]),
             _ => Err("primitive requires executor adapter".into()),
         }
     }
     pub(crate) fn display(&self, v: Value) -> Result<String> {
         self.display_depth(v, 0)
     }
+    // SMELL(long-function): an arm for each Object variant, each kind one decision a reader checks in place.
     fn display_depth(&self, v: Value, depth: usize) -> Result<String> {
         if depth > 100 {
             return Err("display depth exceeded".into());
@@ -4034,6 +4130,7 @@ impl Vm {
                 // print.c PVEC_FINALIZER.
                 data::Object::Finalizer(function) => Ok(if *function == Value::NIL { "#<finalizer used>" } else { "#<finalizer>" }.into()),
                 data::Object::Thread => Ok("#<thread>".into()),
+                data::Object::Backing(b) => Ok(format!("#<frozen-backing {} bytes>", b.len())),
                 data::Object::Process(p) => Ok(format!("#<process {}>", self.process_name_text(p))),
                 data::Object::Marker(_) => Ok(self.marker_text(v, false).unwrap_or_else(|| "#<marker>".into())),
                 data::Object::Overlay(_) => Ok("#<overlay>".into()),
@@ -4367,4 +4464,24 @@ mod object_index_tests {
     fn a_release_build_signals_for_nils_entry() {
         assert!(Value::NIL.object_index().is_err());
     }
+}
+
+/// Which of the first CAPTURES registers B's code and closure sites read:
+/// a body's free variables after expansion and shadowing; all when KEEP.
+fn used_captures(b: &mut Builder, captures: usize, keep: bool) -> Vec<bool> {
+    let mut used = vec![keep; captures];
+    for op in &mut b.code {
+        op.map_registers(&mut |r| {
+            if r < captures {
+                used[r] = true;
+            }
+            r
+        });
+    }
+    for &r in b.sites.iter().flatten() {
+        if r < captures {
+            used[r] = true;
+        }
+    }
+    used
 }

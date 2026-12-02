@@ -368,6 +368,7 @@ fn insert_expanded(cx: &mut Leaf<'_>, orig: Value, saved: &[Value]) -> Next {
 /// that are read.
 fn open_for_reading(path: &std::path::Path) -> std::io::Result<crate::host::Input> {
     let flags = libc::O_NONBLOCK;
+    // TODO(#436): insert-file-contents' file opened by path (nonblocking, but its directories by path), unpaired, until the shared-read slice
     crate::host::open_input(path, flags)
 }
 
@@ -376,7 +377,7 @@ fn open_for_reading(path: &std::path::Path) -> std::io::Result<crate::host::Inpu
 // property. A selected handler is called (`handler').
 
 // GNU Fmemq validates a dotted tail only when search reaches it.
-fn handler_member(cx: &Leaf<'_>, value: Value, list: Value) -> std::result::Result<bool, Fault> {
+fn handler_member(cx: &mut Leaf<'_>, value: Value, list: Value) -> std::result::Result<bool, Fault> {
     let mut tail = list;
     let mut tortoise = list;
     let mut steps = 0u64;
@@ -385,10 +386,66 @@ fn handler_member(cx: &Leaf<'_>, value: Value, list: Value) -> std::result::Resu
         tail = rest;
         if tail == tortoise { return Err(Fault::Circular(tail)); }
         steps += 1;
-        if steps & 4095 == 0 && steps.is_power_of_two() { tortoise = tail; }
+        if steps & 4095 == 0 {
+            cx.quittable(Leaf::native_poll)?;
+            if steps.is_power_of_two() { tortoise = tail; }
+        }
     }
     if tail != Value::NIL { return Err(Fault::Wrong("listp", list)); }
     Ok(false)
+}
+
+#[test]
+fn leaf_poll_handler_member() {
+    use crate::prim::quit_reach_tests::{busy_vm, eval, quit_signalled};
+
+    // The real regex search can take a waiting press before membership runs.
+    let (mut vm, signal) = busy_vm();
+    let handlers = eval(&mut vm, "(setq handlers (make-list 20000 'other))");
+    let needle = eval(&mut vm, "'load");
+    assert!(signal.interrupt());
+    let outcome = handler_member(&mut Leaf::new(&mut vm), needle, handlers).map(|_| Value::NIL);
+    assert!(quit_signalled(&mut vm, &outcome), "membership did not quit");
+    assert!(!signal.due());
+    vm.mutator.quit_unwinding = false;
+
+    eval(&mut vm, "(setq inhibit-quit t)");
+    assert!(signal.interrupt());
+    let outcome = handler_member(&mut Leaf::new(&mut vm), needle, handlers);
+    assert_eq!(outcome.ok(), Some(false));
+    assert!(signal.due());
+}
+
+/// The operations a symbol handler accepts, or nil if it accepts any.
+fn handler_operations(cx: &mut Leaf<'_>, handler: Value, operations_key: Value) -> Out {
+    if !cx.is_symbol(handler) { return Ok(Value::NIL); }
+    let mut plist = cx.symbol_plist(handler)?;
+    let mut left = cx.list_limit().saturating_add(1);
+    while left > 0 {
+        let count = left.min(4096);
+        for _ in 0..count {
+            let Some((key, rest)) = cx.pair(plist) else { return Ok(Value::NIL); };
+            let Some((value, rest)) = cx.pair(rest) else { return Ok(Value::NIL); };
+            if key == operations_key { return Ok(value); }
+            plist = rest;
+        }
+        left -= count;
+        if left > 0 { cx.quittable(Leaf::native_poll)?; }
+    }
+    Ok(Value::NIL)
+}
+
+/// Short proper lists can rule a handler out without raising an error or
+/// polling. Leave nil (any operation), dotted, cyclic and long lists to
+/// the ordinary match-first path.
+fn handler_excludes_operation(cx: &Leaf<'_>, operation: Value, mut operations: Value) -> bool {
+    for _ in 0..8 {
+        let Some((head, tail)) = cx.pair(operations) else { return false };
+        if head == operation { return false; }
+        if tail == Value::NIL { return true; }
+        operations = tail;
+    }
+    false
 }
 
 /// GNU fileio.c:370: greatest match position wins, first entry wins ties.
@@ -408,19 +465,21 @@ pub(super) fn find_file_name_handler(cx: &mut Leaf<'_>, filename: Value, operati
         chain = tail;
         if chain == tortoise { return Err(refuse("cyclic file-name-handler-alist")); }
         steps += 1;
-        if steps & 4095 == 0 && steps.is_power_of_two() { tortoise = chain; }
-        let Some((pattern, handler)) = cx.pair(entry) else { continue };
-        let mut operations = Value::NIL;
-        if cx.is_symbol(handler) {
-            let mut plist = cx.symbol_plist(handler)?;
-            for _ in 0..=cx.list_limit() {
-                let Some((key, rest)) = cx.pair(plist) else { break };
-                let Some((value, rest)) = cx.pair(rest) else { break };
-                if key == operations_key { operations = value; break; }
-                plist = rest;
-            }
+        if steps & 4095 == 0 {
+            cx.quittable(Leaf::native_poll)?;
+            if steps.is_power_of_two() { tortoise = chain; }
         }
+        let Some((pattern, handler)) = cx.pair(entry) else { continue };
+        let operations = handler_operations(cx, handler, operations_key)?;
         if !cx.is_string(pattern) { continue; }
+        // A cold pattern must still run through the matcher so an invalid
+        // regexp signals even when its handler excludes the operation.
+        if operations != Value::NIL && handler_excludes_operation(cx, operation, operations)
+            && cx.file_name_pattern_cached(pattern)
+        {
+            cx.quittable(Leaf::native_poll)?;
+            continue;
+        }
         let Some(at) = cx.file_name_match(pattern, filename)? else { continue };
         if position.is_some_and(|old| at <= old) { continue; }
         if operations != Value::NIL && !handler_member(cx, operation, operations)? { continue; }
@@ -435,6 +494,48 @@ defsubr! { name = "find-file-name-handler", gnu = "fileio.c:370", effect = Globa
 fn find_file_name_handler_primitive(cx, filename: Value, operation: Value) {
     find_file_name_handler(cx, filename, operation)
 }}
+
+#[test]
+fn file_name_handler_checks_regexp_before_operations() {
+    let mut vm = crate::Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    for (pattern, operations, expected) in [
+        (r#""[""#, "(write-region)", "invalid-regexp"),
+        (r#""[""#, "(file-remote-p)", "invalid-regexp"),
+        (r#""NEVER""#, "(write-region . invalid)", "nil"),
+        (r#""example""#, "(write-region . invalid)", "wrong-type-argument"),
+        (r#""example""#, "(file-remote-p . invalid)", "test-handler"),
+        ("'invalid", "(write-region . invalid)", "nil"),
+        (r#""example""#, "(write-region)", "nil"),
+        (r#""example""#, "(file-remote-p)", "test-handler"),
+    ] {
+        let form = format!(r#"(progn
+            (put 'test-handler 'operations '{operations})
+            (let ((file-name-handler-alist (list (cons {pattern} 'test-handler))))
+              (condition-case err (find-file-name-handler "/example" 'file-remote-p)
+                (error (car err)))))"#);
+        for _ in 0..2 {
+            let result = vm.eval_source(&form).and_then(|value| value.display()).unwrap();
+            assert_eq!(result, expected, "{pattern} with {operations}");
+        }
+    }
+}
+
+#[test]
+fn file_name_handler_checks_mutated_regexp_again() {
+    let mut vm = crate::Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    let result = vm.eval_source(r#"(progn
+        (put 'test-handler 'operations '(write-region))
+        (let* ((pattern (copy-sequence "x"))
+               (file-name-handler-alist (list (cons pattern 'test-handler))))
+          (find-file-name-handler "x" 'file-remote-p)
+          (find-file-name-handler "x" 'file-remote-p)
+          (aset pattern 0 91)
+          (condition-case err (find-file-name-handler "x" 'file-remote-p)
+            (error (car err)))))"#).and_then(|value| value.display()).unwrap();
+    assert_eq!(result, "invalid-regexp");
+}
 
 /// GNU `fix_position' (editfns.c) for a region bound.
 fn position(cx: &Leaf<'_>, v: Value) -> std::result::Result<i64, Fault> {
@@ -699,7 +800,7 @@ fn write_file(cx: &mut Leaf<'_>, r: &[Value], encoded: Value) -> Out {
         // fileio.c:5645: an auto-save file is created with its mode bits.
         if let Some(bits) = auto_save_bits { options.mode(bits); }
     }
-    let mut file = crate::host::open_output(&path, &options).map_err(|e| file_errno(cx, "Opening output file", name, &e))?;
+    let mut file = cx.issue(crate::host::Class::Acquisition, || crate::host::open_output(&path, &options)).map_err(|e| file_errno(cx, "Opening output file", name, &e))?;
     {
         use std::io::{Seek, SeekFrom};
         if let Some(offset) = offset {

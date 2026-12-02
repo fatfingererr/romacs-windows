@@ -6,6 +6,7 @@
 use crate::Vm;
 
 mod models;
+mod documents;
 pub(crate) use models::Surfaces;
 
 /// An installed font face: GNU's font-entity, with styles in font.c's
@@ -184,6 +185,29 @@ pub trait DisplayHost {
     }
     /// Free surface ID once no presented frame shows it.
     fn free_surface(&mut self, _id: u32) {}
+    /// Create document view surface ID as DOCUMENT describes. It opens
+    /// asynchronously: its outcome comes back as a
+    /// [`crate::HostEvent::Document`].
+    /// # Errors
+    /// The display's refusal (no renderer, or busy); nothing was created.
+    fn create_document(&mut self, _id: u32, _document: DocumentCreate) -> Result<(), String> {
+        Err(NO_MODELS.into())
+    }
+    /// Lisp's request for document view ID.
+    /// # Errors
+    /// The display's refusal (no renderer, or busy); nothing was sent.
+    fn update_document(&mut self, _id: u32, _change: romacs_display_protocol::document::DocumentChange) -> Result<(), String> {
+        Err(NO_MODELS.into())
+    }
+}
+
+/// What showing a document asks of the display.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DocumentCreate {
+    pub path: std::path::PathBuf,
+    pub password: Option<String>,
+    /// Logical pixels.
+    pub size: (u32, u32),
 }
 
 /// A display without native model support says so.
@@ -233,36 +257,38 @@ impl Vm {
     pub fn set_display_host(&mut self, host: Option<Box<dyn DisplayHost>>) {
         // Another display's font-objects are none of this one's.
         let objects = self.slot(crate::prim::FONT_OBJECTS);
-        self.slots[objects].value = crate::Value::NIL;
-        self.display = host.map(|host| Display { host: Box::new(crate::host_calls::Counted(host)), open: false, face_fonts: rustc_hash::FxHashMap::default(), font_objects: FontObjects::default(), surfaces: Surfaces::default() });
+        self.set_var(objects, crate::Value::NIL);
+        // Nor is the bar it painted: its band, click map and expansion.
+        self.status_bar_line = None;
+        self.display_state.forget_status_bar();
+        let display = host.map(|host| Display { host: Box::new(crate::host_calls::Counted(host)), open: false, face_fonts: rustc_hash::FxHashMap::default(), font_objects: FontObjects::default(), surfaces: Surfaces::default() });
+        self.ui_set(display, |ui| &mut ui.display);
     }
     /// Put the frame on the attached display, as GNU's window-system
     /// initialization does: from here `framep' and `window-system' answer
     /// the display's backend. False when no display is attached.
     pub fn open_display(&mut self) -> bool {
-        let Some(display) = self.display.as_mut() else { return false };
-        display.open = true;
         // What Lisp asked for before the display opened shows on it.
-        if *self.visual != romacs_display_protocol::VisualConfig::default() {
-            display.host.set_visual_config(&self.visual);
-        }
-        true
+        let visual = (*self.visual != romacs_display_protocol::VisualConfig::default()).then(|| (*self.visual).clone());
+        self.with_display(|display| {
+            display.open = true;
+            if let Some(visual) = &visual { display.host.set_visual_config(visual); }
+        }).is_some()
     }
-    /// The open display's host, if the frame is on one.
-    pub(crate) fn window_system_host(&mut self) -> Option<&mut (dyn DisplayHost + 'static)> {
-        match self.display.as_mut() { Some(display) if display.open => Some(display.host.as_mut()), _ => None }
+    /// Whether frames show fringes: on an open display, and in an owner,
+    /// whose frames are laid out for its master's display with none open
+    /// here (`WindowState::laid_for_display`).
+    pub(crate) fn fringes_shown(&self) -> bool {
+        self.window_system_open() || self.window_state.laid_for_display
     }
     /// Whether the frame is on an open display: GNU's FRAME_WINDOW_P.
     pub(crate) fn window_system_open(&self) -> bool {
-        self.display.as_ref().is_some_and(|display| display.open)
+        self.ui_ref(|ui| ui.display.as_ref().is_some_and(|display| display.open)).unwrap_or(false)
     }
     /// GNU's frame type: the open display's backend symbol, else t.
     pub(crate) fn frame_type(&mut self) -> crate::Value {
-        match self.display.as_ref().filter(|display| display.open) {
-            Some(display) => {
-                let name = display.host.window_system().to_owned();
-                self.intern(&name)
-            }
+        match self.with_window_system_host(|host| host.window_system().to_owned()) {
+            Some(name) => self.intern(&name),
             None => crate::Value::TRUE,
         }
     }

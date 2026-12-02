@@ -247,6 +247,38 @@ fn terminal_styles_are_buffer_owned_and_invalid_ranges_do_not_mutate_the_buffer(
     }
 }
 
+/// A terminal's table starts over once it is full: the publication whose
+/// own colours fill it, like each before and after, names its faces in the
+/// table it publishes with (an image previewed in true colour).
+#[test]
+fn a_publication_that_fills_the_terminals_face_table_shows_its_own_colors() {
+    use romacs_vm::{TerminalColor, TerminalStyle, TerminalStyleRun};
+    let (mut vm, state) = setup();
+    vm.poll_terminal_output().unwrap();
+    for frame in 0..10_u32 {
+        // Eight rows of 75 cells, each cell in a colour of its own.
+        let color = |cell: usize| { let n = frame * 600 + cell as u32; [1, (n >> 8) as u8, n as u8] };
+        let text = vec!["x".repeat(75); 8].join("\n");
+        let cells: Vec<usize> = text.char_indices().filter(|(_, c)| *c == 'x').map(|(at, _)| at).collect();
+        let style = |cell| TerminalStyle { foreground: TerminalColor::Rgb(color(cell)), background: TerminalColor::Rgb([9, 9, 9]), inverse: false, hidden: false };
+        {
+            let mut output = state.borrow_mut();
+            output.snapshot.styles = cells.iter().enumerate().map(|(cell, &at)| TerminalStyleRun { bytes: at..at + 1, style: style(cell) }).collect::<Vec<_>>().into();
+            output.snapshot.text = text.as_str().into();
+            output.snapshot.cursor_byte = 0;
+            output.snapshot.revision += 1;
+            output.pending = true;
+        }
+        vm.poll_terminal_output().unwrap();
+        let shown = vm.frame_snapshot(800, 600).unwrap().windows.remove(0).snapshot;
+        for (cell, &at) in cells.iter().enumerate() {
+            let run = shown.text.face_runs.iter().find(|r| r.bytes.contains(&at)).unwrap();
+            let face = shown.faces.get(run.face.0 as usize).map(|face| face.foreground);
+            assert_eq!(face, Some(color(cell)), "frame {frame} cell {cell}: handle {} of {} faces", run.face.0, shown.faces.len());
+        }
+    }
+}
+
 #[test]
 fn snapshots_are_validated_before_mutating_text() {
     let (mut vm, state) = setup();

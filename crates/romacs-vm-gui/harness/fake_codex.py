@@ -18,6 +18,8 @@ script on the prompt's first line:
 Every turn is logged to $FAKE_HARNESS_LOG as one JSON line (the thread,
 whether it was resumed, the turn's model and effort, CODEX_HOME, the
 prompt's first line, the process's argv and pid).
+A spent file in CODEX_HOME makes accepted turns end at the usage limit.
+A refuse file makes turn/start return a JSON-RPC error before acceptance.
 """
 import json
 import os
@@ -25,6 +27,8 @@ import sys
 import threading
 import time
 import uuid
+
+from fake_harness import delegated_say, evaluator_reply, message_body
 
 LOG = os.environ.get('FAKE_HARNESS_LOG')
 OUT = threading.Lock()
@@ -57,8 +61,9 @@ class Thread:
 
 def reply_for(prompt, first):
     if prompt.startswith('Evaluate the learner response'):
-        from fake_harness import evaluator_reply
         return evaluator_reply(prompt)
+    if (reply := delegated_say(prompt)) is not None:
+        return reply
     if first.startswith('say '):
         return first[4:]
     return f'VERDICT: APPROVE\nreviewed {len(prompt.splitlines())} lines'
@@ -67,34 +72,43 @@ def reply_for(prompt, first):
 def script_line(prompt):
     """The prompt's script: its first line, after a delegated task's role
     preamble (`Act as the ROLE sub-agent for this task.')."""
-    lines = [l for l in prompt.strip().splitlines() if l.strip()]
+    lines = [l for l in message_body(prompt).strip().splitlines() if l.strip()]
     if lines and lines[0].startswith('Act as the ') and lines[0].endswith(' sub-agent for this task.'):
         lines = lines[1:]
     return lines[0] if lines else ''
 
 
-def run_turn(thread, turn, prompt):
-    first = script_line(prompt)
-    notify('turn/started', threadId=thread.id, turn={'id': turn, 'status': 'inProgress'})
-    status, error = 'completed', None
+def turn_outcome(thread, turn, prompt, first):
     if first == 'fail':
-        status, error = 'failed', {'message': 'the fake model failed'}
-        reply = None
-    elif first.startswith('wait '):
+        return 'failed', {'message': 'the fake model failed'}, None
+    if first.startswith('wait '):
         path, deadline = first.split(' ', 1)[1], time.monotonic() + 60
         while not os.path.exists(path) and time.monotonic() < deadline and thread.turn == turn:
             thread.stop.wait(.05)
-        status, error, reply = ('completed', None, 'released') if thread.turn == turn else ('interrupted', None, None)
-    elif first.startswith('slow '):
+        return ('completed', None, 'released') if thread.turn == turn else ('interrupted', None, None)
+    if first.startswith('slow '):
         thread.stop.wait(float(first.split()[1]))
         if thread.turn != turn:
-            status, error, reply = 'interrupted', None, None
-        elif thread.steers:
-            reply = 'steered: ' + thread.steers[-1]
-        else:
-            reply = 'slow done'
-    else:
-        reply = reply_for(prompt, first)
+            return 'interrupted', None, None
+        return 'completed', None, 'steered: ' + thread.steers[-1] if thread.steers else 'slow done'
+    return 'completed', None, reply_for(prompt, first)
+
+
+def account_marker(name):
+    home = os.environ.get('CODEX_HOME')
+    return home and os.path.isfile(os.path.join(home, name))
+
+
+def run_turn(thread, turn, prompt):
+    first = script_line(prompt)
+    notify('turn/started', threadId=thread.id, turn={'id': turn, 'status': 'inProgress'})
+    status, error, reply = turn_outcome(thread, turn, prompt, first)
+    if account_marker('spent'):
+        notify('account/rateLimits/updated', rateLimits={'primary': {'usedPercent': 100, 'windowDurationMins': 300,
+                                                                     'resetsAt': int(time.time()) + 3600}})
+        status, error, reply = 'failed', {'message': 'Usage limit reached', 'codexErrorInfo': 'usageLimitExceeded'}, None
+    if status == 'completed':
+        log_input(thread, seen=prompt)
     if reply is not None:
         item = f'msg_{uuid.uuid4().hex}'
         notify('item/started', threadId=thread.id, turnId=turn,
@@ -113,16 +127,40 @@ def text_of(params):
     return ''.join(item.get('text', '') for item in params.get('input', []) if item.get('type') == 'text')
 
 
-def log_turn(thread, params, prompt):
+def log_input(thread, **fields):
+    if LOG:
+        with open(LOG, 'a') as handle:
+            handle.write(json.dumps({'t': time.time(), 'pid': os.getpid(), 'session': thread.id,
+                                     'config_dir': os.environ.get('CODEX_HOME'), **fields}) + '\n')
+
+
+def log_turn(thread, params, prompt, refused):
     if LOG:
         first = script_line(prompt)
+        fields = {'attempted': prompt} if refused else {'received': prompt}
         with open(LOG, 'a') as handle:
             handle.write(json.dumps({'t': time.time(), 'codex': thread.id, 'resumed': thread.resumed,
                                      'model': params.get('model'), 'effort': params.get('effort'),
                                      'argv': sys.argv[1:], 'pid': os.getpid(),
                                      'codex_home': os.environ.get('CODEX_HOME'), 'prompt': first[:200],
+                                     'last': (prompt.strip().splitlines() or [''])[-1][:200],
+                                     'input': prompt, 'cwd': os.readlink('/proc/self/cwd'),
+                                     'session': thread.id, 'config_dir': os.environ.get('CODEX_HOME'), **fields,
                                      'env': {k: v for k, v in os.environ.items()
                                              if k.startswith(('ROMACS_', 'CLAUDE', 'CODEX_', 'T3CODE_', 'AGENT_TEST_'))}}) + '\n')
+
+
+def start_turn(thread, rid, params):
+    prompt = text_of(params)
+    refused = account_marker('refuse')
+    log_turn(thread, params, prompt, refused)
+    if refused:
+        emit({'id': rid, 'error': {'code': -32000, 'message': 'turn/start refused'}})
+        return
+    turn = str(uuid.uuid4())
+    thread.turn = turn
+    emit({'id': rid, 'result': {'turn': {'id': turn, 'status': 'inProgress'}}})
+    threading.Thread(target=run_turn, args=(thread, turn, prompt), daemon=True).start()
 
 
 def main():
@@ -138,12 +176,7 @@ def main():
             thread = Thread(params.get('threadId') or str(uuid.uuid4()), method == 'thread/resume')
             emit({'id': rid, 'result': {'thread': {'id': thread.id}, 'model': params.get('model') or 'fake'}})
         elif method == 'turn/start':
-            turn = str(uuid.uuid4())
-            prompt = text_of(params)
-            log_turn(thread, params, prompt)
-            thread.turn = turn
-            emit({'id': rid, 'result': {'turn': {'id': turn, 'status': 'inProgress'}}})
-            threading.Thread(target=run_turn, args=(thread, turn, prompt), daemon=True).start()
+            start_turn(thread, rid, params)
         elif method == 'turn/steer':
             if thread.turn and params.get('expectedTurnId') == thread.turn:
                 thread.steers.append(text_of(params))

@@ -9,7 +9,7 @@ use crate::{data::Object, *};
 use romacs_layout_input::{BandMarks, Face, FaceHandle, FaceRun, Pill, Segment, StatusBarSnapshot, TextSlice};
 
 /// What the bar's expansion depends on (`Vm::bar_key').
-#[derive(Clone, PartialEq, Eq, romacs_snapshot::Snapshot)]
+#[derive(Clone, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) struct BarKey {
     epoch: u64, collections: u64, faces: (u64, u64), columns: usize, focused: bool,
     minibuffer: (u64, u64, u64),
@@ -17,10 +17,23 @@ pub(crate) struct BarKey {
 }
 
 /// What the owner's line depends on (`Vm::line_key').
-#[derive(Clone, PartialEq, Eq, romacs_snapshot::Snapshot)]
+#[derive(Clone, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) struct LineKey {
     id: u64, buffer: u64, name: Option<String>, format: u64, modiff: u64, modified: bool,
     point: i64, start: i64, size: (u32, u32), accessible: (usize, usize),
+}
+
+/// Where a frame's status bar goes and what it shows
+/// (`Vm::status_bar_plan'): the window whose line it is, whether that
+/// window has the focus, its width in columns, its place (x, y, width,
+/// height) and the key its line is expanded under.
+pub(crate) struct BarPlan {
+    owner: Value,
+    focused: bool,
+    window: u64,
+    columns: usize,
+    pub(crate) place: (u32, u32, u32, u32),
+    pub(crate) key: BarKey,
 }
 
 /// The corner radius of a segment's pill, in pixels.
@@ -67,6 +80,50 @@ impl Vm {
     /// Lisp.
     /// The frame is the top-level frame whose id is FRAME.
     pub(crate) fn status_bar_snapshot(&mut self, frame: u64) -> Result<Option<StatusBarSnapshot>> {
+        let Some(BarPlan { owner, focused, window, columns, place: (x, y, width, height), key }) = self.status_bar_plan(frame)? else { return Ok(None) };
+        let place = |bar: StatusBarSnapshot| StatusBarSnapshot { x, y, width, height, ..bar };
+        // Expanded again only when GNU's redisplay would update the line
+        // (`BarKey'); otherwise the last expansion is shown where the bar is now.
+        if let Some((known, bar)) = &self.display_state.bar_cache && *known == key {
+            return Ok(Some(place(bar.clone())));
+        }
+        // Whether the owner's buffer is modified, read before its line's Lisp
+        // runs: that may collect, which moves windows (`owner' is not rooted).
+        let buffer = self.window(owner)?.buffer;
+        // The owner's buffer's faces: its `face-remapping-alist' remaps the
+        // bar's faces as it would the window's own mode line.
+        let table = self.window_faces(owner)?;
+        let modified = matches!(self.object(buffer)?, Object::Buffer(b) if b.state.modified());
+        let band = self.status_bar_band(owner, columns)?;
+        // Kept for a click, which reads it as a string (`status_bar_target').
+        self.status_bar_line = band.clone().map(super::BarLine);
+        let ft = self.face_table(&table);
+        let base_name = if self.named(ft, "mode-line-active").is_some() { "mode-line-active" } else { "mode-line" };
+        let base = self.named(ft, base_name).ok_or("mode-line face required")?;
+        let (text, runs, props, segments) = band.map_or_else(Default::default, |band| (band.text, band.runs, band.props, band.segments));
+        // Its pills read whether its buffer is modified (`romacs-pill-modified').
+        let marks = self.band_marks(&text, &props, &segments, &table, base_name, if modified { text.len() } else { 0 })?;
+        // The bar's faces: its base face first, then those its runs use.
+        let ft = self.face_table(&table);
+        let mut faces = vec![ft.face(base)];
+        let mut local: std::collections::HashMap<u32, FaceHandle> = std::collections::HashMap::new();
+        let mut face_runs = vec![];
+        for (bytes, name) in runs {
+            let Some(handle) = self.band_face(ft, &name, base_name) else { continue };
+            let face = *local.entry(handle.0).or_insert_with(|| {
+                faces.push(ft.face(handle));
+                FaceHandle(faces.len() as u32 - 1)
+            });
+            face_runs.push(FaceRun { bytes, face });
+        }
+        let bar = StatusBarSnapshot { x: 0, y: 0, width: 0, height: 0,
+            text: TextSlice { extends: vec![], utf8: text, face_runs, raw: vec![] }, face: FaceHandle(0), faces, window, focused, marks };
+        self.display_state.bar_cache = Some((key, bar.clone()));
+        Ok(Some(place(bar)))
+    }
+    /// Where top-level frame FRAME's status bar goes and what its line is
+    /// expanded under (`BarKey'); None when the frame wants none.
+    pub(crate) fn status_bar_plan(&mut self, frame: u64) -> Result<Option<BarPlan>> {
         let top = self.frame_of_id(frame)?;
         let native = self.top_geometry(top)?;
         let reserved = native.status_reserved;
@@ -81,44 +138,13 @@ impl Vm {
         let root = self.frame(top)?.root;
         let y = if self.status_bar_top(top) { self.window(root)?.y.saturating_sub(reserved) }
                 else { height - native.mini_reserved - reserved };
-        let place = |bar: StatusBarSnapshot| StatusBarSnapshot { x: border, y: border + y, width, height: reserved, ..bar };
-        // Expanded again only when GNU's redisplay would update the line
-        // (`BarKey'); otherwise the last expansion is shown where the bar is now.
         let key = self.bar_key(owner, focused, columns)?;
-        if let Some((known, bar)) = &self.display_state.bar_cache && *known == key {
-            return Ok(Some(place(bar.clone())));
-        }
-        // Whether the owner's buffer is modified, read before its line's Lisp
-        // runs: that may collect, which moves windows (`owner' is not rooted).
-        let buffer = self.window(owner)?.buffer;
-        // The owner's buffer's faces: its `face-remapping-alist' remaps the
-        // bar's faces as it would the window's own mode line.
-        let table = self.window_faces(owner)?;
-        let modified = matches!(self.object(buffer)?, Object::Buffer(b) if b.state.modified());
-        let band = self.status_bar_band(owner, columns)?;
-        // Kept for a click, which reads it as a string (`status_bar_target').
-        self.status_bar_line = band.clone().map(|band| Box::new(band) as Box<dyn std::any::Any>);
-        let base_name = if self.named(&table, "mode-line-active").is_some() { "mode-line-active" } else { "mode-line" };
-        let base = self.named(&table, base_name).ok_or("mode-line face required")?;
-        let (text, runs, props, segments) = band.map_or_else(Default::default, |band| (band.text, band.runs, band.props, band.segments));
-        // Its pills read whether its buffer is modified (`romacs-pill-modified').
-        let marks = self.band_marks(&text, &props, &segments, &table, base_name, if modified { text.len() } else { 0 })?;
-        // The bar's faces: its base face first, then those its runs use.
-        let mut faces = vec![table.face(base)];
-        let mut local: std::collections::HashMap<u32, FaceHandle> = std::collections::HashMap::new();
-        let mut face_runs = vec![];
-        for (bytes, name) in runs {
-            let Some(handle) = self.band_face(&table, &name, base_name) else { continue };
-            let face = *local.entry(handle.0).or_insert_with(|| {
-                faces.push(table.face(handle));
-                FaceHandle(faces.len() as u32 - 1)
-            });
-            face_runs.push(FaceRun { bytes, face });
-        }
-        let bar = StatusBarSnapshot { x: 0, y: 0, width: 0, height: 0,
-            text: TextSlice { extends: vec![], utf8: text, face_runs, raw: vec![] }, face: FaceHandle(0), faces, window, focused, marks };
-        self.display_state.bar_cache = Some((key, bar.clone()));
-        Ok(Some(place(bar)))
+        Ok(Some(BarPlan { owner, focused, window, columns, place: (border, border + y, width, reserved), key }))
+    }
+    /// The key the status bar was last expanded under (`Vm::bar_key'):
+    /// after a redisplay, the one the bar it painted was.
+    pub(crate) fn status_bar_expanded(&self) -> Option<BarKey> {
+        self.display_state.bar_cache.as_ref().map(|(key, _)| key.clone())
     }
     /// The window title's format, and what a format of `%b' depends on
     /// (`romacs--title-format-static-p'): the selected window's buffer, its
@@ -153,7 +179,7 @@ impl Vm {
         Ok(BarKey {
             epoch: self.display_state.mode_line_epoch, collections: self.gc_stats.collections,
             // The owner's table changes with its buffer's remapping too.
-            faces: (self.display_state.face_revision, self.window_faces(owner)?.id), columns, focused,
+            faces: (self.display_state.face_revision, self.window_faces(owner)?.id()), columns, focused,
             minibuffer: (self.variable_value(level)?.0, self.variable_value(origin)?.0, self.selected_window_value()?.0),
             line,
         })
@@ -184,9 +210,12 @@ impl Vm {
     /// `romacs-pill-modified' face where it names one: the bar's own
     /// line, whose buffer is modified.
     pub(super) fn band_marks(&mut self, text: &str, props: &[(std::ops::Range<usize>, mode_line::Projected)],
-                  segments: &[(std::ops::Range<usize>, mode_line::Projected)], table: &super::FaceTable, base: &str, modified: usize) -> Result<BandMarks> {
+                  segments: &[(std::ops::Range<usize>, mode_line::Projected)], table: &super::TableRef, base: &str, modified: usize) -> Result<BandMarks> {
         let mut marks = BandMarks::default();
-        let structural: Vec<Segment> = segments.iter().filter_map(|(bytes, projected)| self.segment_of(bytes, projected, table, base, bytes.start < modified)).collect();
+        // Every segment's faces under one table, before the icon work.
+        let ft = self.face_table(table);
+        let structural: Vec<Segment> = segments.iter().filter_map(|(bytes, projected)| self.segment_of(bytes, projected, ft, base, bytes.start < modified)).collect();
+        let found: Vec<Option<Segment>> = props.iter().map(|(bytes, projected)| self.segment_of(bytes, projected, ft, base, bytes.start < modified)).collect();
         // A string's segment inside a construct of the same name is that
         // construct's: each name's ranges, ordered, searched per run.
         let mut by_name: std::collections::HashMap<&str, Vec<std::ops::Range<usize>>> = std::collections::HashMap::new();
@@ -197,8 +226,8 @@ impl Vm {
             at > 0 && ranges[at - 1].end >= bytes.end
         });
         let mut icons: Option<std::collections::HashMap<u64, char>> = None;
-        for (bytes, projected) in props {
-            if let Some(segment) = self.segment_of(bytes, projected, table, base, bytes.start < modified) && !contained(&segment.name, bytes) {
+        for ((bytes, projected), segment) in props.iter().zip(found) {
+            if let Some(segment) = segment && !contained(&segment.name, bytes) {
                 match marks.segments.last_mut() {
                     // One segment's pieces are adjacent runs of its name.
                     Some(last) if last.name == segment.name && last.bytes.end == segment.bytes.start && last.pill == segment.pill => {
@@ -388,13 +417,13 @@ impl Vm {
         let Some(format) = self.window_mode_line_format(window)? else { return Ok(None) };
         let format = self.band_format_form(format);
         let [root, buffer_slot, saved, selection] = ["#:vm2-status-bar-window", "#:vm2-status-bar-buffer", "#:vm2-status-bar-current", "#:vm2-status-bar-selected"].map(|name| self.slot(name));
-        self.slots[root].value = window;
-        self.slots[buffer_slot].value = self.window(window)?.buffer;
-        self.slots[saved].value = self.slots[self.buffer_slot].value;
-        self.slots[self.buffer_slot].value = self.slots[buffer_slot].value;
+        self.set_var(root, window);
+        self.set_var(buffer_slot, self.window(window)?.buffer);
+        self.set_var(saved, self.buffer_cell());
+        self.set_buffer_cell(self.var(buffer_slot));
         self.display_state.building_band = true;
         let outcome = (|| {
-            let window = self.slots[root].value;
+            let window = self.var(root);
             let [_, below] = self.window_dividers(window)?;
             let text_height = self.window(window)?.height.saturating_sub(below);
             let mut state = self.mode_line_state(root, buffer_slot, text_height)?;
@@ -402,18 +431,18 @@ impl Vm {
             state.marks = true;
             let frame = self.frame_value_peek();
             let selected = self.frame(frame)?.selected;
-            self.slots[selection].value = selected;
+            self.set_var(selection, selected);
             self.frame_mut(frame)?.selected = window;
             let band = self.mode_line_band(&format, &state);
             let frame = self.frame_value_peek();
-            self.frame_mut(frame)?.selected = self.slots[selection].value;
+            self.frame_mut(frame)?.selected = self.var(selection);
             band
         })();
         self.display_state.building_band = false;
-        if self.buffer_state(self.slots[saved].value).is_ok_and(|b| b.live) {
-            self.slots[self.buffer_slot].value = self.slots[saved].value;
+        if self.buffer_state(self.var(saved)).is_ok_and(|b| b.live) {
+            self.set_buffer_cell(self.var(saved));
         }
-        for slot in [root, buffer_slot, saved, selection] { self.slots[slot].value = Value::UNBOUND; }
+        for slot in [root, buffer_slot, saved, selection] { self.set_var(slot, Value::UNBOUND); }
         outcome.map(Some)
     }
     /// BAR, the bar top-level frame ROOT wants, when its last layout made
@@ -472,16 +501,13 @@ impl crate::window::Windows<'_> {
         let Some(id) = self.vm.display_state.bar_target(at) else { return Ok(Value::NIL) };
         // The kept line as a string, built now: no Lisp runs, it allocates.
         let Some(line) = self.vm.status_bar_line.take() else { return Ok(Value::NIL) };
-        let string = match line.downcast_ref::<mode_line::Band>() {
-            Some(band) => self.vm.mode_line_string(band, Value::NIL),
-            None => Ok(Value::NIL),
-        };
+        let string = self.vm.mode_line_string(&line.0, Value::NIL);
         self.vm.status_bar_line = Some(line);
         let string = string.map_err(crate::prim::Fault::Error)?;
         let slot = self.vm.slot("#:vm2-status-bar-string");
-        self.vm.slots[slot].value = string;
+        self.vm.set_var(slot, string);
         let window = self.window_of_id(Value::integer(id as i64).map_err(crate::prim::Fault::Error)?)?;
-        let string = std::mem::replace(&mut self.vm.slots[slot].value, Value::UNBOUND);
+        let string = self.vm.replace_var(slot, Value::UNBOUND);
         if window == Value::NIL || string == Value::NIL { return Ok(Value::NIL); }
         Ok(self.vm.list_value(&[window, string, column]))
     }

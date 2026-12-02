@@ -15,19 +15,24 @@ impl Leaf<'_> {
         }
         crate::host::current_dir().map_err(|e| Fault::Error(e.to_string()))
     }
+    #[inline(always)]
+    fn charset_map_path(&mut self) -> Value {
+        let slot = self.vm.slot("charset-map-path");
+        self.vm.specials.insert("charset-map-path".into());
+        if self.vm.var(slot) == Value::UNBOUND {
+            let directory = crate::host::runtime_root().join("etc/charsets");
+            let path = self.string(&directory.to_string_lossy());
+            let paths = self.cons(path, Value::NIL);
+            self.vm.set_var(slot, paths);
+        }
+        self.vm.var(slot)
+    }
     fn charset_map_entries(&mut self, map: Value, min: u32, max: u32) -> std::result::Result<Vec<crate::charset::map::Entry>, Fault> {
         if matches!(self.kind(map), Kind::String | Kind::Bytes) {
             use std::os::unix::ffi::OsStringExt;
             let filename = std::ffi::OsString::from_vec(self.string_view(map)?.bytes().to_vec());
-            let slot = self.vm.slot("charset-map-path");
-            self.vm.specials.insert("charset-map-path".into());
-            if self.vm.slots[slot].value == Value::UNBOUND {
-                let directory = crate::host::runtime_root().join("etc/charsets");
-                let path = self.string(&directory.to_string_lossy());
-                self.vm.slots[slot].value = self.cons(path, Value::NIL);
-            }
+            let mut tail = self.charset_map_path();
             let mut directories = Vec::new();
-            let mut tail = self.vm.slots[slot].value;
             while let Some((head, rest)) = self.pair(tail) {
                 if head == Value::NIL { directories.push(std::path::PathBuf::new()); }
                 else { directories.push(std::path::PathBuf::from(std::ffi::OsString::from_vec(self.string_view(head)?.bytes().to_vec()))); }
@@ -41,6 +46,7 @@ impl Leaf<'_> {
                     let path = directory.join(suffixed);
                     // openp: only a relative candidate reads the directory.
                     let path = if path.is_absolute() { path } else { self.charset_map_base()?.join(path) };
+                    // TODO(#436): a charset map read by path, unpaired, until the shared-read slice
                     match crate::host::read_file(path) {
                         Ok(bytes) => return Ok(crate::charset::map::read_entries(&bytes, min, max)),
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
@@ -262,7 +268,7 @@ impl Leaf<'_> {
         }
         if old.is_none() {
             let slot=self.vm.slot("charset-list");
-            self.vm.slots[slot].value=self.cons(a[0],self.vm.slots[slot].value);
+            self.vm.prepend_charset_name(slot, a[0]);
             let position=if a[9] != Value::NIL {self.vm.charsets.ordered.len()} else {self.vm.charsets.ordered.iter().position(|id| self.vm.charsets.records[self.vm.charsets.ids[*id]].supplementary).unwrap_or(self.vm.charsets.ordered.len())};
             self.vm.charsets.ordered.insert(position,id); self.vm.charsets.ordered_tick+=1;
         }

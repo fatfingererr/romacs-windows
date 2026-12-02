@@ -85,9 +85,13 @@ fn owned_events_keymaps_unbound_signal_and_recovery() {
     let out = vm
         .command_event(CommandEvent::Named("unbound-test".into()))
         .unwrap();
+    // `undefined` runs for it, as in pinned GNU: no signal, its echo
+    // `<unbound-test> is undefined`.
+    assert_eq!(out.command, None);
     assert!(out.signal.is_none());
-    assert!(out.bell);
-    assert!(out.message.unwrap().contains("undefined"));
+    assert!(!out.bell);
+    assert_eq!(out.message, None);
+    assert_eq!(text(&mut vm, "(current-message)"), "\"<unbound-test> is undefined\"");
     assert!(out.redisplay);
     vm.eval_source("(global-set-key [left] 'beginning-of-line)")
         .unwrap();
@@ -96,12 +100,14 @@ fn owned_events_keymaps_unbound_signal_and_recovery() {
     vm.command_event(CommandEvent::Character('Ω' as i64))
         .unwrap();
     assert_eq!(vm.display_snapshot(640, 480).unwrap().text.utf8, "Ωλ");
+    // Between commands, at the loop's top: no command running and no keys,
+    // as pinned GNU's `(this-command-keys)` reads "" there.
     assert_eq!(
         text(
             &mut vm,
             "(list last-command-event this-command last-command (this-command-keys))"
         ),
-        "(937 self-insert-command self-insert-command [937])"
+        "(937 nil self-insert-command \"\")"
     );
 }
 #[test]
@@ -113,7 +119,9 @@ fn explicit_nil_unbinds_default_character_range() {
         out.command.is_none(),
         "explicit nil must beat default range"
     );
-    assert!(out.bell);
+    // `undefined` runs, as in pinned GNU: its echo `λ is undefined`.
+    assert!(!out.bell);
+    assert_eq!(text(&mut vm, "(current-message)"), "\"λ is undefined\"");
     assert_eq!(vm.display_snapshot(640, 480).unwrap().text.utf8, "");
 }
 #[test]
@@ -209,13 +217,6 @@ fn recent_keys_record_events_and_their_commands() {
         vm.command_event(CommandEvent::Character('b' as i64)).unwrap();
     }
     assert_eq!(text(&mut vm, "(list (length (recent-keys)) (length (recent-keys t)) (aref (recent-keys t) 0))"), "(150 300 98)");
-    // A host that resolves a prefix sequence records its keys; the transport
-    // event that runs the sequence's command is not an input key.
-    vm.record_recent_event(&CommandEvent::Character(24));
-    vm.record_recent_event(&CommandEvent::Character(6));
-    vm.eval_source("(define-key (current-global-map) [romacs-gui-sequence] 'ignore)").unwrap();
-    vm.command_event(CommandEvent::Named("romacs-gui-sequence".into())).unwrap();
-    assert_eq!(text(&mut vm, "(let ((k (recent-keys t))) (list (aref k (- (length k) 3)) (aref k (- (length k) 2)) (aref k (- (length k) 1))))"), "(24 6 (nil . ignore))");
 }
 
 /// keyboard.c Flossage_size against pinned GNU (`emacs -Q --batch`): the
@@ -250,4 +251,79 @@ fn a_closure_binding_runs_as_the_command() {
     assert_eq!(text(&mut vm, "(list (functionp (car closure-ran)) (eq (car closure-ran) (car (cdr closure-ran)))
                                     (eq last-command (car closure-ran)) (eq real-last-command last-command))"),
                "(t t t t)");
+}
+/// An embedder's command has its event as its keys. `last-command-event`
+/// is an input-stream cell, which takes no buffer-local value (divergence
+/// D007).
+#[test]
+fn a_command_event_is_its_own_key() {
+    let mut vm = Vm::new();
+    vm.eval_source("(progn (set-default 'last-command-event 'default) \
+                    (defvar probe nil) (global-set-key [f7] (lambda () (interactive) (setq probe (this-command-keys-vector)))))")
+        .unwrap();
+    vm.command_event(CommandEvent::Named("f7".into())).unwrap();
+    assert_eq!(text(&mut vm, "probe"), "[f7]");
+}
+
+/// keyboard.c `command_loop_1` runs `pre-command-hook` before each command
+/// and `post-command-hook` after it, an undefined key's too. Pinned GNU,
+/// the same events unread as (t . E) into `recursive-edit`:
+/// `(pre self-insert-command) (post self-insert-command nil [97]) (pre nil)
+/// (post nil … [unbound-test])`.
+#[test]
+fn a_command_event_runs_the_command_hooks() {
+    let mut vm = Vm::new();
+    vm.eval_source("(progn (defvar hook-log nil)
+        (setq pre-command-hook (list (lambda () (setq hook-log (cons (list 'pre this-command) hook-log)))))
+        (setq post-command-hook (list (lambda () (setq hook-log (cons (list 'post this-command last-command (this-command-keys-vector)) hook-log))))))")
+        .unwrap();
+    vm.command_event(CommandEvent::Character('a' as i64)).unwrap();
+    vm.command_event(CommandEvent::Named("unbound-test".into())).unwrap();
+    assert_eq!(text(&mut vm, "(reverse hook-log)"),
+        "((pre self-insert-command) (post self-insert-command nil [97]) (pre nil) (post nil self-insert-command [unbound-test]))");
+}
+
+/// keyboard.c `command_loop_1` calls `undefined` for a key bound to nothing,
+/// an explicit nil included. Pinned GNU: `([955] [unbound-test])`.
+#[test]
+fn an_unbound_command_event_runs_undefined() {
+    let mut vm = Vm::new();
+    vm.eval_source("(progn (defvar undefined-keys nil) (global-set-key [955] nil)
+        (defun undefined () (interactive) (setq undefined-keys (cons (this-single-command-keys) undefined-keys))))")
+        .unwrap();
+    vm.command_event(CommandEvent::Named("unbound-test".into())).unwrap();
+    vm.command_event(CommandEvent::Character(955)).unwrap();
+    assert_eq!(text(&mut vm, "undefined-keys"), "([955] [unbound-test])");
+}
+
+/// `command_event` takes one complete key sequence: a lone prefix reads on
+/// past the queue, which with no host keyboard ends as a batch read does,
+/// and the next event runs as its own command.
+#[test]
+fn a_lone_prefix_command_event_ends_at_the_end_of_input() {
+    let mut vm = Vm::new();
+    let out = vm.command_event(CommandEvent::Character(24)).unwrap();
+    assert_eq!(out.command, None);
+    let signal = out.signal.expect("end of input");
+    assert_eq!((signal.condition.as_str(), signal.data.as_str()), ("end-of-file", "(\"Error reading from stdin\")"));
+    let out = vm.command_event(CommandEvent::Character('a' as i64)).unwrap();
+    assert_eq!(out.command.as_deref(), Some("self-insert-command"));
+    assert!(out.signal.is_none(), "{out:?}");
+    assert_eq!(text(&mut vm, "(list (buffer-string) unread-command-events)"), "(\"a\" nil)");
+}
+
+/// A command whose error reporter signals again: that signal leaves the
+/// host shell, and `command_event` returns it as its error. Its request is
+/// finished there, as `eval_source` finishes one, so no escape is left
+/// pending (a world capture would refuse it) before any other Lisp runs.
+#[test]
+fn a_reporter_signal_leaves_no_escape_pending() {
+    let mut vm = Vm::new();
+    vm.eval_source("(progn (defun boom () (interactive) (error \"boom\")) (global-set-key [f8] 'boom)
+        (setq command-error-function (lambda (_data _context _signal) (error \"reporter\"))))")
+        .unwrap();
+    let out = vm.command_event(CommandEvent::Named("f8".into()));
+    assert!(out.is_err(), "the reporter's signal is the event's error: {out:?}");
+    let quiescent = vm.world_quiescent();
+    assert!(!format!("{quiescent:?}").contains("propagated_escape"), "{quiescent:?}");
 }

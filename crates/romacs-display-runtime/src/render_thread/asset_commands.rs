@@ -71,7 +71,13 @@ impl RenderApp {
             AssetCommand::ModelUpdate { id, req, change } => {
                 self.handle_model_update(id, req, change);
             }
+            AssetCommand::ModelFree { id } if self.documents.contains(id) => self.handle_document_free(id),
             AssetCommand::ModelFree { id } => self.handle_model_free(id),
+            AssetCommand::DocumentCreate { id, path, password, width, height } => {
+                self.handle_document_create(id, path, password, (width, height));
+            }
+            AssetCommand::DocumentUpdate { id, change } => self.handle_document_update(id, change),
+            AssetCommand::OwnerDied { owner, slot } => self.bury(owner, slot),
             AssetCommand::DebugSimulateDeviceLoss => {
                 tracing::warn!(
                     "simulating wgpu device loss (debug): rebuilding GPU state on the next pass"

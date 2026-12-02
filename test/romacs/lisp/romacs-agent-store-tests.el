@@ -57,11 +57,11 @@ journal one turn long."
     (should-not (romacs-agent-store--missing))
     (should (= (hash-table-count romacs-agent--sessions) 0))
     (should (equal (sqlite-select (romacs-agent-store--open)
-                                  "select id, title, cwd, state, cost, last_time from sessions order by id")
-                   `(("aaaaaaaa-0000-4000-8000-000000000001" "one" "/p/one/" "detached" nil
+                                  "select id, title, cwd, state, failed, cost, last_time from sessions order by id")
+                   `(("aaaaaaaa-0000-4000-8000-000000000001" "one" "/p/one/" "detached" nil nil
                       ,(float-time (file-attribute-modification-time
                                     (file-attributes (expand-file-name "aaaaaaaa-0000-4000-8000-000000000001/journal.jsonl" root)))))
-                     ("aaaaaaaa-0000-4000-8000-000000000002" "two kept" "/p/one/" "idle" 0.5 101.0))))
+                     ("aaaaaaaa-0000-4000-8000-000000000002" "two kept" "/p/one/" "idle" 0 0.5 101.0))))
     ;; Filled again: nothing to do.
     (should (= (romacs-agent-store-fill) 0))))
 
@@ -79,6 +79,142 @@ journal one turn long."
       (romacs-agent--keep session 'idle)
       (should (equal (sqlite-select (romacs-agent-store--open) "select title, state from sessions")
                      '(("second" "idle")))))))
+
+(ert-deftest romacs-agent-store-cancelled-child-is-no-longer-live ()
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (romacs-agent-store-tests--with
+    (let* ((id "aaaaaaaa-0000-4000-8000-000000000001")
+           (session (romacs-agent--make :id id :harness 'claude :state 'running
+                                        :dir (expand-file-name id root) :seq 3 :options '(:parent "parent")))
+           (romacs-agent--keeping nil))
+      (record id "child")
+      (puthash id session romacs-agent--sessions)
+      (romacs-agent--keep session)
+      (should (equal (nth 8 (romacs-agent-store-row id)) "running"))
+      (cl-incf (romacs-agent-seq session))
+      (cl-letf (((symbol-function 'romacs-mcp--instance) #'ignore)
+                ((symbol-function 'romacs-agent-tools--caller) (lambda () "parent"))
+                ((symbol-function 'run-with-idle-timer) #'ignore))
+        (romacs-agent--keep-soon session)
+        (romacs-agent-tools--cancel (romacs-mcp--object "taskId" id)))
+      (should (eq (romacs-agent-state session) 'ended))
+      (should (equal (nth 8 (romacs-agent-store-row id)) "ended"))
+      (romacs-agent--keep-pending)
+      (remhash id romacs-agent--sessions)
+      (let ((unloaded (car (romacs-agent-store-unloaded "parent"))))
+        (should (eq (romacs-agent-state unloaded) 'ended))
+        (should-not (memq (romacs-agent-ui--state-key unloaded) romacs-agent-ui--live-keys))))))
+
+(ert-deftest romacs-agent-store-fill-repairs-stale-stopped-rows ()
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (romacs-agent-store-tests--with
+    (let ((expected
+           (cl-loop for (stale marker state) in '(("running" "" ended) ("starting" "" ended)
+                                                 ("waiting-approval" "reaped" idle) ("running" nil running))
+                    for n from 0
+                    for id = (format "aaaaaaaa-0000-4000-8000-%012d" n)
+                    for dir = (expand-file-name id root)
+                    do (record id "child")
+                    do (should (romacs-agent-store-write (list :id id :dir dir :harness "claude" :state stale)))
+                    do (when marker (with-temp-file (expand-file-name "stopped" dir) (insert marker)))
+                    do (should (equal (nth 8 (romacs-agent-store-row id)) stale))
+                    collect (cons id state))))
+      (should (= (romacs-agent-store-fill) 0))
+      (should (equal (mapcar (lambda (entry) (romacs-agent-state (romacs-agent-store-row-session (car entry))))
+                             expected)
+                     (mapcar #'cdr expected))))))
+
+(defmacro romacs-agent-store-tests--with-resume (&rest body)
+  "Run BODY with a recorded running child SESSION, its ID and private ROOT."
+  (declare (indent 0))
+  `(romacs-agent-store-tests--with
+     (let* ((id "aaaaaaaa-0000-4000-8000-000000000001")
+            (session (romacs-agent--make :id id :harness 'claude :state 'running :cwd root
+                                         :dir (expand-file-name id root) :seq 3 :options '(:parent "parent")
+                                         :host-socket (romacs-agent--host-socket id)))
+            (romacs-agent--attempts (make-hash-table :test #'eq))
+            (romacs-agent--launched (make-hash-table :test #'equal))
+            (romacs-agent--resuming (make-hash-table :test #'equal))
+            (romacs-agent-events-store nil))
+       (record id "child")
+       (puthash id session romacs-agent--sessions)
+       (romacs-agent--keep session)
+       ,@body)))
+
+(defun romacs-agent-store-tests--resume (session &optional fail)
+  "Resume SESSION with a stubbed supervisor, whose launch errors if FAIL."
+  (cl-letf (((symbol-function 'romacs-agent--check-resume) #'ignore)
+            ((symbol-function 'romacs-agent-relay-claimed) #'ignore)
+            ((symbol-function 'romacs-agent--attach) #'ignore)
+            ((symbol-function 'romacs-agent--argv) (lambda (&rest _) '("true")))
+            ((symbol-function 'run-at-time) #'ignore)
+            ((symbol-function 'call-process)
+             (lambda (program &rest _)
+               (should (equal program "systemd-run"))
+               (when fail (error "Could not start test supervisor"))
+               0)))
+    (romacs-agent-resume session)))
+
+(ert-deftest romacs-agent-store-resume-publishes-a-live-row-before-keep ()
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (romacs-agent-store-tests--with-resume
+    (romacs-agent-stop session)
+    (should (equal (nth 8 (romacs-agent-store-row id)) "ended"))
+    (romacs-agent-store-tests--resume session)
+    (should-not (romacs-agent-stopped session))
+    (should (= (romacs-agent-seq session) 3))
+    (let ((unloaded (romacs-agent-store-row-session id)))
+      (should (eq (romacs-agent-state unloaded) 'starting))
+      (should (eq (romacs-agent-ui--state-key unloaded) 'working)))))
+
+(ert-deftest romacs-agent-store-resume-wins-over-an-in-flight-repair ()
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (romacs-agent-store-tests--with-resume
+    (romacs-agent--set-stopped session t)
+    (let ((reader (sqlite-open (romacs-agent-store--file)))
+          (execute (symbol-function 'sqlite-execute))
+          (resumed nil))
+      (unwind-protect
+          (cl-letf (((symbol-function 'sqlite-execute)
+                     (lambda (db sql &optional values)
+                       (when (and (eq db reader) (not resumed))
+                         (setq resumed t)
+                         (romacs-agent-store-tests--resume session))
+                       (funcall execute db sql values))))
+            (romacs-agent-store--repair-stopped reader)
+            (should resumed)
+            (should-not (romacs-agent-stopped session))
+            (should (equal (nth 8 (romacs-agent-store-row id)) "starting")))
+        (sqlite-close reader)))))
+
+(ert-deftest romacs-agent-store-failed-resume-publishes-unstarted ()
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (romacs-agent-store-tests--with-resume
+    (romacs-agent-stop session)
+    (should-error (romacs-agent-store-tests--resume session t))
+    (should (eq (romacs-agent-state session) 'unstarted))
+    (should (equal (nth 8 (romacs-agent-store-row id)) "unstarted"))))
+
+(ert-deftest romacs-agent-store-fill-refreshes-retained-worker-rows ()
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (romacs-agent-store-tests--with
+    (let* ((id "aaaaaaaa-0000-4000-8000-000000000001")
+           (dir (expand-file-name id root))
+           (parent (romacs-agent--make :id "parent" :harness 'claude :state 'idle))
+           (romacs-agent-ui--children-changed (make-hash-table :test #'eq))
+           (romacs-agent-ui--children-timer nil)
+           (romacs-agent-ui-changed-hook nil))
+      (record id "child")
+      (puthash "parent" parent romacs-agent--sessions)
+      (romacs-agent-store-write (list :id id :dir dir :harness "claude" :state "running" :parent "parent"))
+      (romacs-agent-ui--summarize-children parent)
+      (should (eq (plist-get (car (romacs-agent-children-rows parent)) :key) 'working))
+      (with-temp-file (expand-file-name "stopped" dir))
+      (romacs-agent-store-fill)
+      (cl-letf (((symbol-function 'run-at-time) #'ignore))
+        (romacs-agent--run-hook 'romacs-agent-store-filled-hook)
+        (romacs-agent-ui--children-flush))
+      (should (eq (plist-get (car (romacs-agent-children-rows parent)) :key) 'ended)))))
 
 (ert-deftest romacs-agent-store-a-rename-reaches-the-row ()
   ;; A rename at a state already kept rewrites no row by its keep: its
@@ -153,7 +289,7 @@ journal one turn long."
         (should-not (romacs-agent-loaded old))
         (should (romacs-agent-get live))
         (should-not (member old journals))
-        (let ((shown (mapcar #'romacs-agent-id (romacs-agent-board--sessions))))
+        (let ((shown (mapcar #'romacs-agent-summary-id (romacs-agent-summary nil))))
           (should (member old shown))
           (should (member live shown)))
         (let ((found (romacs-agent-get old)))
@@ -202,6 +338,65 @@ journal one turn long."
         (should-not romacs-agent--restoring)
         (should-not (romacs-agent-loaded old))
         (should (romacs-agent-get live))))))
+
+;; A store not read yet (of another version while the writer makes it
+;; again for this build) is rows unknown, not none: the start waits for
+;; it, loading nothing, never every session as unlisted; read, it goes on.
+(ert-deftest romacs-agent-store-an-unread-store-holds-the-restore ()
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (romacs-agent-store-tests--with
+    (let ((old "aaaaaaaa-0000-4000-8000-000000000001") (live "aaaaaaaa-0000-4000-8000-000000000002")
+          (romacs-agent--restore-pending nil) (romacs-agent--restoring nil)
+          (romacs-agent--restored nil) (romacs-agent--restore-count 0)
+          (romacs-agent-store-readable-hook nil) (romacs-agent--restore-retry nil) (retry nil))
+      (record old "old")
+      (record live "live" t)
+      (romacs-agent-store-fill)
+      (sqlite-execute (romacs-agent-store--open) "update sessions set state = 'running' where id = ?" (list live))
+      (cl-letf (((symbol-function 'romacs-agent--attach) (lambda (&rest _) nil))
+                ((symbol-function 'romacs-agent--endpoint) #'ignore)
+                ((symbol-function 'romacs-agent--sweep) #'ignore)
+                ((symbol-function 'romacs-agent-store-fill-soon) #'ignore)
+                ((symbol-function 'romacs-startup-progress) #'ignore)
+                ((symbol-function 'run-at-time) (lambda (_time _repeat f &rest args) (apply f args))))
+        (cl-letf (((symbol-function 'romacs-agent-store--open) #'ignore))
+          (should-error (romacs-agent-store-listed-ids) :type 'romacs-agent-store-unread)
+          ;; Absent while the editor's writer is still to make it: not yet, not none.
+          (let ((file (romacs-agent-store--file)))
+            (cl-letf (((symbol-function 'romacs-agent-store--file) (lambda () (concat file ".absent")))
+                      ((symbol-function 'romacs-agent-writer-queued-p) (lambda () t)))
+              (should-error (romacs-agent-store-listed-ids) :type 'romacs-agent-store-unread)
+              (should-error (romacs-agent-store--missing) :type 'romacs-agent-store-unread)))
+          (cl-letf (((symbol-function 'run-at-time)
+                     (lambda (_time _repeat f &rest args)
+                       (if (eq f #'romacs-agent--restore-when-readable) (setq retry (timer-create)) (apply f args)))))
+            (romacs-agent-restore-soon))
+          (should-not romacs-agent--restoring)
+          (should (zerop (hash-table-count romacs-agent--sessions)))
+          (should (memq #'romacs-agent--restore-when-readable romacs-agent-store-readable-hook))
+          ;; Tried again later too, should no writer answer.
+          (should retry)
+          ;; A view meanwhile loads none either, nor takes it for restored.
+          (should-not (romacs-agent--load-new))
+          (romacs-agent-restore)
+          (should-not (eq romacs-agent--restored romacs-agent--sessions)))
+        (run-hooks 'romacs-agent-store-readable-hook)
+        (should-not romacs-agent-store-readable-hook)
+        (should-not (romacs-agent-loaded old))
+        (should (romacs-agent-get live))))))
+
+;; The sessions a fill finds load late and run the restore's hook again:
+;; no second fill, nor turns' fill, on the first's heels.
+(ert-deftest romacs-agent-store-a-late-load-fills-nothing-again ()
+  (require 'romacs-agent-turns)
+  (let ((fills 0) (turns 0) (romacs-agent-store--filled nil) (romacs-agent-turns--filled-at-restore nil))
+    (cl-letf (((symbol-function 'romacs-agent-store-fill-soon) (lambda () (cl-incf fills) (setq romacs-agent-store--filled t)))
+              ((symbol-function 'romacs-agent-turns-fill-soon) (lambda (&rest _) (cl-incf turns))))
+      (dotimes (_ 3)
+        (romacs-agent-store--fill-at-restore)
+        (romacs-agent-turns--fill-at-restore)))
+    (should (= fills 1))
+    (should (= turns 1))))
 
 ;; A first start, no rows yet: their fill runs aside, only the live
 ;; session is loaded; once the fill has run, one still with no row is
@@ -257,7 +452,7 @@ journal one turn long."
   ;; or still in a journal.
   (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
   (romacs-agent-store-tests--with
-    (let* ((n 0) (ids (cl-loop for name in '(quiet ending busy wanting behind journal)
+    (let* ((n 0) (ids (cl-loop for name in '(quiet ending busy wanting behind journal settled)
                                collect (cons name (format "aaaaaaaa-0000-4000-8000-0000000001%02d" (cl-incf n)))))
            (romacs-agent--quiet (make-hash-table :test #'equal)) (romacs-agent--quiet-timer nil)
            (romacs-agent-events--made nil) (romacs-agent-events--imported (make-hash-table :test #'equal))
@@ -277,6 +472,8 @@ journal one turn long."
                             (list (if (eq name 'busy) "running" "idle") (if (eq name 'wanting) 1 0) id))))
         ;; Written while no editor was there: past its kept state.
         (append 'behind 3)
+        (append 'settled 3)
+        (should (romacs-agent-settle-recorded (id 'settled)))
         (pcase-dolist (`(,_ . ,id) ids) (romacs-agent-store-tests--live id))
         (unwind-protect
             (cl-letf (((symbol-function 'romacs-agent--attach) (lambda (session &rest _) (push (romacs-agent-id session) attached)))
@@ -286,6 +483,8 @@ journal one turn long."
               (romacs-agent-restore)
               (should-not (romacs-agent-loaded (id 'quiet)))
               (should-not (romacs-agent-loaded (id 'ending)))
+              (should-not (romacs-agent-loaded (id 'settled)))
+              (should-not (gethash (id 'settled) romacs-agent--quiet))
               (dolist (name '(busy wanting behind journal)) (should (romacs-agent-loaded (id name))))
               ;; Nothing written: still rows.
               (romacs-agent--quiet-tick)
@@ -375,7 +574,7 @@ journal one turn long."
 
 (ert-deftest romacs-agent-store-an-older-table-is-made-again-and-the-rest-kept ()
   ;; A database whose sessions table an earlier build made: made again with
-  ;; this build's columns, its rows, records and the board's folds kept.
+  ;; this build's columns, its rows, records and an unrelated table kept.
   (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
   (romacs-agent-store-tests--with
     (ignore #'record)
@@ -386,8 +585,8 @@ journal one turn long."
         (sqlite-execute db "insert into sessions values ('old', '/x', 'idle')")
         (sqlite-execute db "create table events (session text not null, seq integer not null, t real, kind text, record text not null)")
         (sqlite-execute db "insert into events values ('old', 1, 1.0, 'note', '{}')")
-        (sqlite-execute db "create table board_folds (project text primary key)")
-        (sqlite-execute db "insert into board_folds values ('/p')")
+        (sqlite-execute db "create table legacy_metadata (name text primary key)")
+        (sqlite-execute db "insert into legacy_metadata values ('kept')")
         (sqlite-pragma db "user_version = 3")
         (sqlite-close db))
       (let ((db (romacs-agent-store--open)))
@@ -395,7 +594,7 @@ journal one turn long."
         (should (member "seq" (mapcar #'cadr (sqlite-select db "pragma table_info(sessions)"))))
         (should (equal (sqlite-select db "select id, dir, state, seq from sessions") '(("old" "/x" "idle" nil))))
         (should (equal (sqlite-select db "select session, seq from events") '(("old" 1))))
-        (should (equal (sqlite-select db "select project from board_folds") '(("/p"))))))))
+        (should (equal (sqlite-select db "select name from legacy_metadata") '(("kept"))))))))
 
 (defconst romacs-agent-store-tests--older-open
   '("drop table if exists sessions"
@@ -420,8 +619,8 @@ writes: the sessions table made again in its form, the rest left.")
   ;; A store this build migrated, opened by an earlier build (a rollback),
   ;; then by this one again: the earlier one makes its sessions table
   ;; again, this one reforms it with the rows it holds; the records, what
-  ;; is imported, the turns and the board's folds are kept, and an
-  ;; imported session reads as it did.
+  ;; is imported and the turns are kept, and an imported session reads
+  ;; as it did.
   (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
   (require 'romacs-agent-events)
   (romacs-agent-store-tests--with
@@ -431,7 +630,6 @@ writes: the sessions table made again in its form, the rest left.")
       (make-directory (file-name-directory (romacs-agent-store--file)) t)
       (let ((session (romacs-agent--make :id "imp" :dir (expand-file-name "imp" root))))
         (should (romacs-agent-events-import session))
-        (romacs-agent-store-fold "/p/one/" t)
         (let* ((db (romacs-agent-store--open))
                (kept (romacs-agent-store-tests--tables db))
                (seqs (lambda ()
@@ -524,7 +722,7 @@ writes: the sessions table made again in its form, the rest left.")
 
 (ert-deftest romacs-agent-store-unloaded-keep-what-the-board-reads ()
   ;; Shown from its row alone, a settled session is still settled; its
-  ;; parent's task list has it; settling the finished acts on it loaded.
+  ;; parent's task list has it.
   (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
   (require 'romacs-agent-board)
   (require 'romacs-agent-tools)
@@ -542,18 +740,7 @@ writes: the sessions table made again in its form, the rest left.")
       (cl-letf (((symbol-function 'romacs-agent-tools--caller) (lambda () parent)))
         (should (equal (mapcar (lambda (task) (gethash "taskId" task))
                                (gethash "tasks" (romacs-agent-tools--list (romacs-mcp--object))))
-                       (list child))))
-      (let ((settled nil))
-        (cl-letf (((symbol-function 'romacs-agent-board--finished)
-                   (lambda (_rows) (list (gethash child (car romacs-agent-board--unloaded)))))
-                  ((symbol-function 'romacs-agent-board--shown-rows) #'ignore)
-                  ((symbol-function 'romacs-agent-board--redraw) #'ignore)
-                  ((symbol-function 'y-or-n-p) (lambda (&rest _) t))
-                  ((symbol-function 'romacs-agent-settle) (lambda (s) (push s settled))))
-          (romacs-agent-board--sessions)
-          (romacs-agent-board-settle-finished))
-        (should (equal (mapcar #'romacs-agent-id settled) (list child)))
-        (should (eq (car settled) (romacs-agent-get child)))))))
+                       (list child)))))))
 
 (ert-deftest romacs-agent-store-settled-before-later-activity ()
   ;; Unloaded with no kept state: settled only when settled since its last
@@ -571,41 +758,67 @@ writes: the sessions table made again in its form, the rest left.")
         (should-not (romacs-agent-settled-p (cl-find early shown :key #'romacs-agent-id :test #'equal)))
         (should (romacs-agent-settled-p (cl-find late shown :key #'romacs-agent-id :test #'equal)))))))
 
-(ert-deftest romacs-agent-store-settle-finished-past-a-gone-one ()
-  ;; Settling the finished: one gone meanwhile is skipped, the rest are
-  ;; settled, each as loaded.
+;; A settlement the writer has not yet put in a row: this editor's reads
+;; of the row say it already, and a second settle on a row drawn before
+;; it never takes it back.
+(ert-deftest romacs-agent-store-rows-say-a-settlement-on-its-way ()
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (romacs-agent-store-tests--with
+    (let ((id "aaaaaaaa-0000-4000-8000-000000000012") (held nil)
+          (romacs-agent-store--settlements (make-hash-table :test #'equal)))
+      (record id "settling")
+      (romacs-agent-store-fill)
+      (cl-flet ((stored () (car (sqlite-select (romacs-agent-store--open)
+                                               "select settled_seq from sessions where id = ?" (list id))))
+                (land () (dolist (write (nreverse held)) (funcall write)) (setq held nil)))
+        (cl-letf (((symbol-function 'romacs-agent-write)
+                   (lambda (function args &optional done _key)
+                     (push (lambda () (let ((answer (list 'ok (apply function args))))
+                                        (when done (funcall done answer))))
+                           held)
+                     'queued)))
+          (should (romacs-agent-settle-recorded id))
+          (should (equal (stored) '(nil)))
+          (should (romacs-agent-settled-p (romacs-agent-store-row-session id)))
+          (should (romacs-agent-settled-p (cl-find id (romacs-agent-store-unloaded) :key #'romacs-agent-id :test #'equal)))
+          (land)
+          (should (equal (stored) (list romacs-agent--inactive-settlement)))
+          (should (zerop (hash-table-count romacs-agent-store--settlements)))
+          ;; s again on its row as drawn before the write: it stays settled.
+          (should (romacs-agent-settle-recorded id))
+          (land)
+          (should (romacs-agent-settled-p (romacs-agent-store-row-session id)))
+          (should (romacs-agent-settle-recorded id t))
+          (should-not (romacs-agent-settled-p (romacs-agent-store-row-session id)))
+          (land)
+          (should (equal (stored) '(nil))))))))
+
+(ert-deftest romacs-agent-store-settle-finished-leaves-records-unloaded ()
   (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
   (require 'romacs-agent-board)
   (romacs-agent-store-tests--with
-    (let ((gone "aaaaaaaa-0000-4000-8000-000000000010") (kept "aaaaaaaa-0000-4000-8000-000000000011") (settled nil))
+    (let ((gone "aaaaaaaa-0000-4000-8000-000000000010") (kept "aaaaaaaa-0000-4000-8000-000000000011"))
       (record gone "gone") (record kept "kept")
       (romacs-agent-store-fill)
-      (romacs-agent-board--sessions)
-      (let ((finished (list (gethash gone (car romacs-agent-board--unloaded))
-                            (gethash kept (car romacs-agent-board--unloaded)))))
+      (let ((finished (romacs-agent-store-unloaded)))
         (delete-directory (expand-file-name gone root) t)
-        (cl-letf (((symbol-function 'romacs-agent-board--finished) (lambda (_rows) finished))
-                  ((symbol-function 'romacs-agent-board--shown-rows) #'ignore)
+        (cl-letf (((symbol-function 'romacs-agent-board--finished) (lambda (_rows) (mapcar #'romacs-agent-id finished)))
+                  ((symbol-function 'romacs-list-shown-rows) #'ignore)
                   ((symbol-function 'romacs-agent-board--redraw) #'ignore)
-                  ((symbol-function 'y-or-n-p) (lambda (&rest _) t))
-                  ((symbol-function 'romacs-agent-settle) (lambda (s) (push s settled))))
+                  ((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
           (romacs-agent-board-settle-finished)))
-      (should (equal (mapcar #'romacs-agent-id settled) (list kept)))
-      (should (eq (car settled) (romacs-agent-get kept))))))
-
-(ert-deftest romacs-agent-store-keeps-the-board-s-folds ()
-  ;; Folded projects are kept, and kept past the sessions' table made
-  ;; again for another form of it.
-  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
-  (romacs-agent-store-tests--with
-    (romacs-agent-store-fold "/p/one" t)
-    (romacs-agent-store-fold "/p/two" t)
-    (romacs-agent-store-fold "/p/two" nil)
-    (should (equal (romacs-agent-store-folded) '("/p/one")))
-    (sqlite-pragma (cdr romacs-agent-store--db) "user_version = 0")
-    (sqlite-close (cdr romacs-agent-store--db))
-    (setq romacs-agent-store--db nil)
-    (should (equal (romacs-agent-store-folded) '("/p/one")))))
+      (should-not (romacs-agent-loaded kept))
+      (let ((row (romacs-agent-store-row-session kept)))
+        (should (romacs-agent-settled-p row))
+        (should-not (romacs-agent-store--settlement-pending-p (romacs-agent-dir row)))
+        (should (romacs-agent--unloaded-p (romacs-agent-dir row)))
+        (with-temp-buffer
+          (romacs-agent-board-mode)
+          (cl-letf (((symbol-function 'romacs-list-row) (lambda () (list :summary (romacs-agent-summary kept) :key 'settled)))
+                    ((symbol-function 'romacs-agent-board--redraw) #'ignore))
+            (call-interactively (keymap-lookup romacs-agent-board-mode-map "s")))))
+      (should-not (romacs-agent-settled-p (romacs-agent-store-row-session kept)))
+      (should-not (romacs-agent-loaded kept)))))
 
 ;;; romacs-agent-store-tests.el ends here
 
@@ -627,6 +840,13 @@ has it: in a transaction of its own, after the statement FIRST when given."
     (with-timeout (30 (delete-process holder) (error "The lock was never taken"))
       (while (not held) (accept-process-output holder 0.1)))
     holder))
+
+(ert-deftest romacs-agent-store-written-to-bounds-its-wal ()
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (romacs-agent-store-tests--with
+    (romacs-agent-store-fill)
+    (should (eql (caar (sqlite-select (cdr romacs-agent-store--db) "pragma journal_size_limit"))
+                 romacs-agent-store--wal-limit))))
 
 (ert-deftest romacs-agent-store-fill-waits-out-another-process-s-lock ()
   ;; Another process holds the store's write lock longer than a connection
@@ -753,6 +973,51 @@ has it: in a transaction of its own, after the statement FIRST when given."
         (should (sqlite-select db "select 1 from sqlite_master where type = 'index' and name = 'sessions_parent'"))
         (should-not (sqlite-select db "select 1 from sqlite_master where name = 'sessions_reformed'"))))))
 
+(ert-deftest romacs-agent-store-v5-migration-leaves-unknown-failures-without-reading-folds ()
+  (romacs-agent-store-tests--with
+    (let* ((session (romacs-agent--make :id "old" :dir root :harness 'claude
+                                       :state 'idle :done-seq 7 :failed t))
+           (db (romacs-agent-store--open)))
+      (should (romacs-agent-store--put session nil))
+      (should-not (sqlite-select db "select 1 from sqlite_master where name = 'turns'"))
+      (sqlite-execute db "alter table sessions drop column failed")
+      (sqlite-pragma db "user_version = 5")
+      (sqlite-close db)
+      (setq romacs-agent-store--db nil)
+      (cl-letf (((symbol-function 'romacs-agent-store--read-fold)
+                 (lambda (&rest _) (error "Migration read a fold"))))
+        (let ((migrated (romacs-agent-store--open)))
+          (should migrated)
+          (should (equal (sqlite-select migrated "pragma user_version") `((,romacs-agent-store--version))))
+          (should (equal (sqlite-select migrated "select id, done_seq, attention, failed from sessions")
+                         '(("old" 7 1 nil))))
+          (should-not (romacs-agent-failed (romacs-agent-store-row-session "old"))))))))
+
+(ert-deftest romacs-agent-store-v5-migration-uses-the-last-turn-through-done ()
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (romacs-agent-store-tests--with
+    (ignore #'record)
+    (let ((db (sqlite-open (romacs-agent-store--file))))
+      (unwind-protect
+          (progn
+            (sqlite-execute db "create table sessions (id text primary key, dir text not null, done_seq integer)")
+            (sqlite-execute db "insert into sessions values ('bad', '/b', 7), ('good', '/g', 7),
+                               ('unknown', '/u', 7), ('missing', '/m', 7)")
+            (sqlite-execute db "create table turns (session text, first_seq integer, status text,
+                               primary key (session, first_seq)) without rowid")
+            (sqlite-execute db "insert into turns values ('bad', 1, 'done'), ('bad', 4, 'failed'),
+                               ('bad', 8, 'done'), ('good', 1, 'failed'), ('good', 7, 'done'),
+                               ('unknown', 1, 'failed'), ('unknown', 4, null), ('missing', 8, 'failed')")
+            (sqlite-pragma db "user_version = 5"))
+        (sqlite-close db)))
+    (cl-letf (((symbol-function 'romacs-agent-store--read-fold)
+               (lambda (&rest _) (error "Migration read a fold"))))
+      (let ((db (romacs-agent-store--open)))
+        (should db)
+        (should (equal (sqlite-select db "pragma user_version") '((7))))
+        (should (equal (sqlite-select db "select id, failed from sessions order by id")
+                       '(("bad" 1) ("good" 0) ("missing" nil) ("unknown" nil))))))))
+
 (ert-deftest romacs-agent-store-a-start-chooses-from-rows-as-from-files ()
   ;; A start chooses the sessions to load from the rows, the marks and one
   ;; listing of where sockets are: the same as asking each session's own
@@ -816,6 +1081,24 @@ has it: in a transaction of its own, after the statement FIRST when given."
       (should (equal (romacs-agent-store--marked-ids
                       (format "romacs-agent-store: filled 0\nromacs-agent-store: marked %s\n" one))
                      (list one))))))
+
+(ert-deftest romacs-agent-store-gui-start-restores-marks-without-a-supervisor ()
+  (let* ((root (make-temp-file "romacs-cold-start-" t))
+         (process-environment (copy-sequence process-environment))
+         (noninteractive nil)
+         (restored nil))
+    (setenv "XDG_STATE_HOME" (expand-file-name "state" root))
+    (setenv "XDG_RUNTIME_DIR" (expand-file-name "run" root))
+    (unwind-protect
+        (cl-letf (((symbol-function 'run-at-time) (lambda (_time _repeat then) (funcall then)))
+                  ((symbol-function 'romacs-agent-restore-soon) (lambda () (setq restored t))))
+          (romacs-agent--marks-known)
+          (romacs-agent--restore-at-startup)
+          (should-not restored)
+          (romacs-agent-mark "aaaaaaaa-0000-4000-8000-000000000001" 'watches t)
+          (romacs-agent--restore-at-startup)
+          (should restored))
+      (delete-directory root t))))
 
 (ert-deftest romacs-agent-store-a-start-asks-of-the-marked-and-the-live-alone ()
   ;; Its marks known, an editor's start asks whether to load only the
@@ -933,3 +1216,32 @@ has it: in a transaction of its own, after the statement FIRST when given."
           (should-not romacs-agent--restore-pending)
           (should-not romacs-agent--late-loads)
           (should (= timers 0)))))))
+
+(ert-deftest romacs-agent-store-cursor-follows-peer-row-updates ()
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (romacs-agent-store-tests--with
+    (should (romacs-agent-store-write '(:id "a" :dir "/a" :title "before")))
+    (should (romacs-agent-store-write '(:id "b" :dir "/b" :title "other")))
+    (make-directory (expand-file-name "a" root))
+    (let* ((initial (cdr (romacs-agent-store-rows-since nil)))
+           (peer (sqlite-open (romacs-agent-store--file)))
+           (dir (expand-file-name "a" root)))
+      (unwind-protect
+          (progn
+            (let ((romacs-agent-store--db (cons (car romacs-agent-store--db) peer)))
+              (romacs-agent-store--title-row "a" "after"))
+            (pcase-let ((`(,ids . ,renamed) (romacs-agent-store-rows-since initial)))
+              (should (equal ids '("a")))
+              (should (> renamed initial))
+              (with-temp-file (expand-file-name "manifest.json" dir)
+                (insert "{\"seenSeq\":2,\"settledSeq\":2}"))
+              (let ((romacs-agent-store--db (cons (car romacs-agent-store--db) peer)))
+                (romacs-agent-store--settlement-row "a" dir))
+              (pcase-let ((`(,ids . ,settled) (romacs-agent-store-rows-since renamed)))
+                (should (equal ids '("a")))
+                (should (> settled renamed))
+                (should (equal (romacs-agent-store-rows-since settled) (cons nil settled))))
+              (should (equal (sqlite-select (romacs-agent-store--open)
+                                            "select title, settled_seq from sessions where id = 'a'")
+                             '(("after" 2))))))
+        (sqlite-close peer)))))

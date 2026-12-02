@@ -18,6 +18,9 @@ use crate::table::Stores;
 #[cfg(test)]
 #[path = "fixnum_hash_tests.rs"]
 mod fixnum_tag_tests;
+#[path = "hash_walk.rs"]
+mod walk;
+use walk::{WALK_CHUNK, Walk};
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
@@ -107,6 +110,7 @@ impl Weakness {
 }
 
 #[derive(Clone, romacs_snapshot::Snapshot)]
+// GC_PUBLIC: hash table accessors
 pub(super) struct HashTable {
     pub(super) test: Test,
     pub(super) weakness: Weakness,
@@ -364,10 +368,28 @@ fn mix(mut x: u64) -> u64 {
 fn combine(x: u64, y: u64) -> u64 {
     (x << 4).wrapping_add(x >> 60).wrapping_add(y)
 }
-fn hash_bytes(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
-        (h ^ b as u64).wrapping_mul(0x0100_0000_01b3)
+const HASH_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+
+#[inline]
+fn fold_hash_bytes(bytes: &[u8], hash: u64) -> u64 {
+    bytes.iter().fold(hash, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
     })
+}
+
+/// Only a standalone Lisp hash supplies a stop probe. Table hashing and
+/// rehashing always finish, and use the same byte fold.
+fn hash_bytes<const POLL: bool>(bytes: &[u8], vm: &Vm) -> Option<u64> {
+    use crate::quit::KERNEL_CHUNK;
+    if !POLL || bytes.len() <= KERNEL_CHUNK {
+        return Some(fold_hash_bytes(bytes, HASH_OFFSET));
+    }
+    let mut hash = HASH_OFFSET;
+    for (index, chunk) in bytes.chunks(KERNEL_CHUNK).enumerate() {
+        if index != 0 && vm.own_stop_due() { return None; }
+        hash = fold_hash_bytes(chunk, hash);
+    }
+    Some(hash)
 }
 const SXHASH_MAX_DEPTH: usize = 3;
 const SXHASH_MAX_LEN: usize = 7;
@@ -378,8 +400,17 @@ pub(super) enum HashFault {
     Wrong(&'static str, Value),
     Arity(Primitive, usize),
     Internal(String),
+    /// A polled `equal` walk its quit probe stopped (`Walk::polled`).
+    Stopped,
 }
 type Hashed<T> = std::result::Result<T, HashFault>;
+
+struct Lookup<T> {
+    index: usize,
+    found: Option<T>,
+    hash: u64,
+    moving: bool,
+}
 
 /// Comparison view of a Lisp object for GNU `internal_equal` and `sxhash`.
 enum Shape<'a> {
@@ -406,9 +437,6 @@ enum Shape<'a> {
 pub(super) fn is_hash_primitive(p: Primitive) -> bool {
     (Primitive::MakeHashTable as usize..=Primitive::HashValueAt as usize).contains(&(p as usize))
 }
-
-/// The pairs `equal' has met past GNU's depth limit, made when first needed.
-type Seen = Option<HashMap<u64, Vec<u64>>>;
 
 impl Vm {
     fn moving_reference(v: Value) -> bool {
@@ -497,52 +525,27 @@ impl Vm {
             _ => Shape::Atom,
         }
     }
-    /// GNU `sxhash_obj`; `moving` is set when the hash reads a heap index.
-    pub(super) fn sxhash(&self, v: Value, depth: usize, moving: &mut bool) -> u64 {
-        self.sxhash_mode(v, depth, moving, false)
-    }
     /// Public hashes cannot expose the arena indices repaired by table rehashing.
-    pub(super) fn public_sxhash(&self, v: Value) -> u64 {
-        self.sxhash_mode(v, 0, &mut false, true)
+    pub(super) fn public_sxhash<const POLL: bool>(&self, v: Value) -> Option<u64> {
+        self.sxhash_mode::<POLL>(v, 0, &mut false, true)
     }
-    fn sxhash_mode(&self, v: Value, depth: usize, moving: &mut bool, public: bool) -> u64 {
-        if depth > SXHASH_MAX_DEPTH {
-            return 0;
-        }
-        match self.shape(v) {
+
+    fn sxhash_mode<const POLL: bool>(&self, v: Value, depth: usize, moving: &mut bool, public: bool) -> Option<u64> {
+        if depth > SXHASH_MAX_DEPTH { return Some(0); }
+        Some(match self.shape(v) {
             Shape::Atom if public && Self::moving_reference(v) => v.tag() as u64,
             Shape::Atom => v.0,
             Shape::Float(bits) => bits,
-            Shape::Bignum(n) => hash_bytes(&n.to_signed_bytes_le()),
-            Shape::Text { bytes, .. } => hash_bytes(bytes),
-            Shape::BoolVector(bits) => combine(bits.len as u64, hash_bytes(&bits.bytes)),
-            Shape::Cons => {
-                let mut hash = 0;
-                let mut tail = v;
-                if depth < SXHASH_MAX_DEPTH {
-                    for _ in 0..SXHASH_MAX_LEN {
-                        let Ok((car, cdr)) = self.cons_pair(tail) else {
-                            break;
-                        };
-                        hash = combine(hash, self.sxhash_mode(car, depth + 1, moving, public));
-                        tail = cdr;
-                    }
-                }
-                if tail != Value::NIL {
-                    hash = combine(hash, self.sxhash_mode(tail, depth + 1, moving, public));
-                }
-                hash
-            }
-            Shape::Vector(items) | Shape::Record(items) => items
-                .iter()
-                .take(SXHASH_MAX_LEN)
-                .fold(items.len() as u64, |h, &x| {
-                    combine(h, self.sxhash_mode(x, depth + 1, moving, public))
-                }),
-            // What every two `equal' closures share, whichever way they were
-            // compared: how many values their environments hold now (a kept
-            // environment's bindings, else the captures). Nothing that
-            // moves enters it.
+            Shape::Bignum(n) => hash_bytes::<POLL>(&n.to_signed_bytes_le(), self)?,
+            Shape::Text { bytes, .. } => hash_bytes::<POLL>(bytes, self)?,
+            Shape::BoolVector(bits) => combine(bits.len as u64, hash_bytes::<POLL>(&bits.bytes, self)?),
+            Shape::Cons => self.sxhash_cons::<POLL>(v, depth, moving, public)?,
+            Shape::Vector(items) | Shape::Record(items) => items.iter().take(SXHASH_MAX_LEN)
+                .try_fold(items.len() as u64, |h, &x| {
+                    Some(combine(h, self.sxhash_mode::<POLL>(x, depth + 1, moving, public)?))
+                })?,
+            // What every two `equal' closures share: the number of bindings
+            // in a kept environment, or the number of captures.
             Shape::Closure(_, captures, _, slots) => match slots.get(2) {
                 Some(&env) => crate::closure_key::environment_values(self, env).map_or(0, |values| values.len()) as u64,
                 None => captures.len() as u64,
@@ -561,38 +564,59 @@ impl Vm {
             // What every two `equal' tables share without a walk of their
             // characters: purpose, default and how many extra slots.
             Shape::CharTable(t) => combine(
-                combine(self.sxhash_mode(t.purpose(), depth + 1, moving, public), self.sxhash_mode(t.default(), depth + 1, moving, public)),
+                combine(self.sxhash_mode::<POLL>(t.purpose(), depth + 1, moving, public)?,
+                        self.sxhash_mode::<POLL>(t.default(), depth + 1, moving, public)?),
                 t.extras().len() as u64),
             Shape::Opaque => {
                 *moving |= Self::moving_reference(v);
                 if public { 0 } else { v.0 }
             }
-        }
+        })
     }
+
+    fn sxhash_cons<const POLL: bool>(&self, mut tail: Value, depth: usize, moving: &mut bool, public: bool) -> Option<u64> {
+        let mut hash = 0;
+        if depth < SXHASH_MAX_DEPTH {
+            for _ in 0..SXHASH_MAX_LEN {
+                let Ok((car, cdr)) = self.cons_pair(tail) else { break };
+                hash = combine(hash, self.sxhash_mode::<POLL>(car, depth + 1, moving, public)?);
+                tail = cdr;
+            }
+        }
+        if tail != Value::NIL {
+            hash = combine(hash, self.sxhash_mode::<POLL>(tail, depth + 1, moving, public)?);
+        }
+        Some(hash)
+    }
+
     /// The table's hash function: (hash, depends on a moving heap index).
     fn hash_key(&self, test: Test, key: Value) -> (u64, bool) {
-        let mut moving = false;
-        let hash = match (test, self.shape(key)) {
-            (Test::Equal | Test::User(_, Native::EqualIncludingProperties), _) => self.sxhash(key, 0, &mut moving),
-            (Test::User(_, Native::FunctionEqual), _) => match crate::profiler::code_identity(&self.closures, key) {
+        let identity = || Self::identity_hash(key);
+        match test {
+            Test::Eq => identity(),
+            Test::Eql => match self.object_if(key) {
+                Some(data::Object::Float(f)) => (f.to_bits(), false),
+                Some(data::Object::Bignum(n)) => (fold_hash_bytes(&n.to_signed_bytes_le(), HASH_OFFSET), false),
+                _ => identity(),
+            },
+            Test::Equal | Test::User(_, Native::EqualIncludingProperties) => {
+                let mut moving = false;
+                let hash = self.sxhash_mode::<false>(key, 0, &mut moving, false).unwrap_or_else(|| unreachable!());
+                (hash, moving)
+            }
+            Test::User(_, Native::FunctionEqual) => match crate::profiler::code_identity(&self.closures, key) {
                 // A closure's compiled function is a stable index.
-                Some(crate::profiler::Identity::Code(function)) => combine(function as u64, 4),
+                Some(crate::profiler::Identity::Code(function)) => (combine(function as u64, 4), false),
                 // An explicit closure's body can move while the closure
                 // does not, which `forward' would not notice: one bucket.
-                Some(crate::profiler::Identity::Body(_)) => combine(0, 5),
-                _ => {
-                    moving = Self::moving_reference(key);
-                    key.0
-                }
+                Some(crate::profiler::Identity::Body(_)) => (combine(0, 5), false),
+                _ => identity(),
             },
-            (Test::Eql, Shape::Float(bits)) => bits,
-            (Test::Eql, Shape::Bignum(n)) => hash_bytes(&n.to_signed_bytes_le()),
-            _ => {
-                moving = Self::moving_reference(key);
-                key.0
-            }
-        };
-        (hash, moving)
+        }
+    }
+    /// An `eq` hash: KEY's own bits, and whether a compaction can move it.
+    fn identity_hash(key: Value) -> (u64, bool) {
+        (key.0, Self::moving_reference(key))
     }
     /// GNU `Feql`: floats by bit pattern, so 0.0 and -0.0 differ and NaNs
     /// with identical bits match.
@@ -614,7 +638,7 @@ impl Vm {
     }
     /// GNU `internal_equal` (plain `equal`): cycle-aware and depth-limited.
     pub(super) fn equal(&self, a: Value, b: Value) -> Hashed<bool> {
-        self.equal_at(a, b, 0, &mut None, false)
+        self.equal_at(a, b, 0, &mut Walk::default(), false)
     }
     /// `equal' for a primitive whose faults travel as text
     /// (`primitive_condition').
@@ -624,6 +648,31 @@ impl Vm {
             HashFault::Internal(text) => text,
             _ => "equal failed".to_owned(),
         })
+    }
+    /// `equal` called as itself, at its engine site: the walk polled
+    /// (`Walk::polled`), UNBOUND on a fault or a stop, which the primitive's
+    /// full call raises or polls (`equal_primitive`).
+    #[inline(never)]
+    pub(super) fn equal_site_kernel(&self, a: Value, b: Value) -> Value {
+        match self.equal_at(a, b, 0, &mut Walk::polled(), false) {
+            Ok(true) => Value::TRUE,
+            Ok(false) => Value::NIL,
+            Err(_) => Value::UNBOUND,
+        }
+    }
+    /// `equal` called as itself, inside the scope its call target grants:
+    /// the walk polled; stopped, the poll quits (`native_poll_text`), or,
+    /// with nothing to quit for after all, the walk runs again unpolled.
+    /// Nothing is made, so a stop anywhere is consistent.
+    pub(super) fn equal_primitive(&mut self, a: Value, b: Value) -> Result<bool> {
+        match self.equal_at(a, b, 0, &mut Walk::polled(), false) {
+            Err(HashFault::Stopped) => {
+                self.native_poll_text()?;
+                self.equal_text(a, b)
+            }
+            Ok(equal) => Ok(equal),
+            Err(_) => self.equal_text(a, b),
+        }
     }
     /// `equal' for a kernel: UNBOUND on a fault, which the primitive raises.
     #[inline(never)]
@@ -637,14 +686,14 @@ impl Vm {
     /// internal_equal with EQUAL_INCLUDING_PROPERTIES: strings must also
     /// carry equal text properties at every position.
     pub(crate) fn equal_including_properties(&self, a: Value, b: Value) -> Hashed<bool> {
-        self.equal_at(a, b, 0, &mut None, true)
+        self.equal_at(a, b, 0, &mut Walk::default(), true)
     }
     fn equal_at(
         &self,
         mut a: Value,
         mut b: Value,
         mut depth: usize,
-        seen: &mut Seen,
+        walk: &mut Walk,
         props: bool,
     ) -> Hashed<bool> {
         loop {
@@ -662,7 +711,7 @@ impl Vm {
                         | Shape::Overlay(..)
                         | Shape::Opaque
                 ) {
-                    let pairs = seen.get_or_insert_default().entry(a.0).or_default();
+                    let pairs = walk.seen.get_or_insert_default().entry(a.0).or_default();
                     if pairs.contains(&b.0) {
                         return Ok(true);
                     }
@@ -676,7 +725,7 @@ impl Vm {
             // the tag says so without classifying either operand.
             match (a.tag(), b.tag()) {
                 (3, 3) => {
-                    let (tail, other, verdict) = self.equal_spine(a, b, depth, seen, false, props)?;
+                    let (tail, other, verdict) = self.equal_spine(a, b, depth, walk, false, props)?;
                     if let Some(verdict) = verdict {
                         return Ok(verdict);
                     }
@@ -696,7 +745,7 @@ impl Vm {
                     return Ok(m == n && x == y && (!props || self.string_intervals_equal(a, b)?));
                 }
                 (Shape::Vector(x), Shape::Vector(y))
-                | (Shape::Record(x), Shape::Record(y)) => return self.equal_items(x, y, depth, seen, props),
+                | (Shape::Record(x), Shape::Record(y)) => return self.equal_items(x, y, depth, walk, props),
                 (Shape::Closure(f, x, doc_x, slots_x), Shape::Closure(g, y, doc_y, slots_y)) => {
                     // Closures that keep their slots (make-interpreted-closure)
                     // are compared by what those slots hold now, as GNU's
@@ -709,7 +758,7 @@ impl Vm {
                     if !slots_x.is_empty() && !slots_y.is_empty() {
                         if slots_x.len() != slots_y.len() { return Ok(false); }
                         for (i, (&a, &b)) in slots_x.iter().zip(slots_y).enumerate() {
-                            let same = if i == 2 { self.same_environment_shape(a, b) } else { self.equal_at(a, b, depth + 1, seen, props)? };
+                            let same = if i == 2 { self.same_environment_shape(a, b) } else { self.equal_at(a, b, depth + 1, walk, props)? };
                             if !same { return Ok(false); }
                         }
                     } else if slots_x.is_empty() && slots_y.is_empty() {
@@ -730,7 +779,7 @@ impl Vm {
                     // holds now for a closure that keeps its slots (a caller
                     // may have replaced a binding), else what the captures'
                     // cells hold.
-                    if !self.equal_at(doc_x, doc_y, depth + 1, seen, props)? { return Ok(false); }
+                    if !self.equal_at(doc_x, doc_y, depth + 1, walk, props)? { return Ok(false); }
                     let values = |slots: &[Value], captures: &[Value]| match slots.get(2) {
                         Some(&env) => crate::closure_key::environment_values(self, env),
                         None => Some(captures.iter().map(|&c| self.captured(c)).collect()),
@@ -738,7 +787,7 @@ impl Vm {
                     let (Some(x), Some(y)) = (values(slots_x, x), values(slots_y, y)) else { return Ok(false) };
                     if x.len() != y.len() { return Ok(false); }
                     for (&x, &y) in x.iter().zip(&y) {
-                        if !self.equal_at(x, y, depth + 1, seen, props)? { return Ok(false); }
+                        if !self.equal_at(x, y, depth + 1, walk, props)? { return Ok(false); }
                     }
                     return Ok(true);
                 }
@@ -747,14 +796,14 @@ impl Vm {
                 }
                 // fns.c internal_equal: treesit_node_eq.
                 (Shape::TreesitNode(x), Shape::TreesitNode(y)) => return Ok(x == y),
-                (Shape::CharTable(x), Shape::CharTable(y)) => return self.char_tables_equal((a, x), (b, y), depth, seen, props),
+                (Shape::CharTable(x), Shape::CharTable(y)) => return self.char_tables_equal((a, x), (b, y), depth, walk, props),
                 (Shape::Overlay(x, r, p), Shape::Overlay(y, s, q)) => {
                     if x != y || r != s || p.len() != q.len() {
                         return Ok(false);
                     }
                     for (&(k, v), &(l, w)) in p.iter().zip(q) {
-                        if !self.equal_at(k, l, depth + 1, seen, props)?
-                            || !self.equal_at(v, w, depth + 1, seen, props)?
+                        if !self.equal_at(k, l, depth + 1, walk, props)?
+                            || !self.equal_at(v, w, depth + 1, walk, props)?
                         {
                             return Ok(false);
                         }
@@ -774,17 +823,17 @@ impl Vm {
     /// pair past its depth limit, so a table that holds itself is no
     /// exponential walk.
     fn char_tables_equal(&self, (a, x): (Value, &crate::char_table::CharTable), (b, y): (Value, &crate::char_table::CharTable),
-                         depth: usize, seen: &mut Seen, props: bool) -> Hashed<bool> {
-        let pairs = seen.get_or_insert_default().entry(a.0).or_default();
+                         depth: usize, walk: &mut Walk, props: bool) -> Hashed<bool> {
+        let pairs = walk.seen.get_or_insert_default().entry(a.0).or_default();
         if pairs.contains(&b.0) { return Ok(true); }
         pairs.push(b.0);
-        let same = |a: Value, b: Value, seen: &mut Seen| self.equal_at(a, b, depth + 1, seen, props);
-        if !same(x.purpose(), y.purpose(), seen)? || !same(x.default(), y.default(), seen)?
-            || !same(x.parent(), y.parent(), seen)? || x.extras().len() != y.extras().len() {
+        let same = |a: Value, b: Value, walk: &mut Walk| self.equal_at(a, b, depth + 1, walk, props);
+        if !same(x.purpose(), y.purpose(), walk)? || !same(x.default(), y.default(), walk)?
+            || !same(x.parent(), y.parent(), walk)? || x.extras().len() != y.extras().len() {
             return Ok(false);
         }
         for (&a, &b) in x.extras().iter().zip(y.extras()) {
-            if !same(a, b, seen)? { return Ok(false); }
+            if !same(a, b, walk)? { return Ok(false); }
         }
         let internal = |e: String| HashFault::Internal(e);
         // A compressed block's 128 values, its nil ones the default
@@ -800,10 +849,10 @@ impl Vm {
             let ((u, _, to_a), (v, _, to_b)) = (x.span(at).map_err(internal)?, y.span(at).map_err(internal)?);
             let to = to_a.min(to_b);
             match (block(x, u)?, block(y, v)?) {
-                (None, None) => if !same(u, v, seen)? { return Ok(false); },
+                (None, None) => if !same(u, v, walk)? { return Ok(false); },
                 (p, q) => for c in at..=to {
                     let one = |values: &Option<Vec<Value>>, plain: Value| values.as_ref().map_or(plain, |values| values[c % 128]);
-                    if !same(one(&p, u), one(&q, v), seen)? { return Ok(false); }
+                    if !same(one(&p, u), one(&q, v), walk)? { return Ok(false); }
                 },
             }
             at = to + 1;
@@ -835,16 +884,20 @@ impl Vm {
         x: &[Value],
         y: &[Value],
         depth: usize,
-        seen: &mut Seen,
+        walk: &mut Walk,
         props: bool,
     ) -> Hashed<bool> {
         if x.len() != y.len() {
             return Ok(false);
         }
-        for (&x, &y) in x.iter().zip(y) {
-            if !self.equal_at(x, y, depth + 1, seen, props)? {
-                return Ok(false);
+        // A chunk at a time, a polled walk asked between.
+        for (x, y) in x.chunks(WALK_CHUNK).zip(y.chunks(WALK_CHUNK)) {
+            for (&x, &y) in x.iter().zip(y) {
+                if !self.equal_at(x, y, depth + 1, walk, props)? {
+                    return Ok(false);
+                }
             }
+            if walk.stopped(x.len(), self) { return Err(HashFault::Stopped); }
         }
         Ok(true)
     }
@@ -856,21 +909,21 @@ impl Vm {
         mut a: Value,
         mut b: Value,
         depth: usize,
-        seen: &mut Seen,
+        walk: &mut Walk,
         b_circular: bool,
         props: bool,
     ) -> Hashed<(Value, Value, Option<bool>)> {
         // GNU `FOR_EACH_TAIL_STEP_CYCLEP`: the tortoise starts at the head and
         // only advances at power-of-two steps that are multiples of 4096.
         let mut tortoise = a;
-        let mut steps = 0u64;
+        let mut steps = 0usize;
         while a.tag() == 3 {
             if b.tag() != 3 {
                 return Ok((a, b, Some(false)));
             }
             let (x, a_next) = self.cons_pair(a).map_err(HashFault::Internal)?;
             let (y, b_next) = self.cons_pair(b).map_err(HashFault::Internal)?;
-            if !self.equal_at(x, y, depth + 1, seen, props)? {
+            if !self.equal_at(x, y, depth + 1, walk, props)? {
                 return Ok((a, b, Some(false)));
             }
             b = b_next;
@@ -883,31 +936,30 @@ impl Vm {
                 let verdict = if b_circular {
                     true
                 } else {
-                    b.tag() == 3 && self.equal_spine(b, a, depth, seen, true, props)?.2 == Some(true)
+                    b.tag() == 3 && self.equal_spine(b, a, depth, walk, true, props)?.2 == Some(true)
                 };
                 return Ok((a, b, Some(verdict)));
             }
             steps += 1;
-            if steps.is_multiple_of(4096) && steps.is_power_of_two() {
-                tortoise = a;
+            // The tortoise's own count paces a polled walk's asks.
+            if steps.is_multiple_of(WALK_CHUNK) {
+                if steps.is_power_of_two() { tortoise = a; }
+                if walk.stopped(WALK_CHUNK, self) { return Err(HashFault::Stopped); }
             }
         }
+        if walk.spine_ended(steps, self) { return Err(HashFault::Stopped); }
         if b_circular {
             return Ok((a, b, Some(false)));
         }
         Ok((a, b, None))
     }
 
-    /// The private index of the table V, for writing: a frozen table
-    /// refuses with GNU's read-only error (`frozen.rs`).
-    fn table_index(&self, v: Value) -> Hashed<usize> {
-        match self.object_if(v) {
-            Some(data::Object::HashTable(_)) if !Self::image_value(v) => {
-                Ok(v.payload() as usize - 1)
-            }
-            Some(data::Object::HashTable(_)) => Err(HashFault::Error(crate::frozen::READ_ONLY, Some(v))),
-            _ => Err(HashFault::Wrong("hash-table-p", v)),
+    /// GNU's read-only error for an already checked frozen table.
+    fn check_table_writable(v: Value) -> Hashed<()> {
+        if Self::image_value(v) {
+            return Err(HashFault::Error(crate::frozen::READ_ONLY, Some(v)));
         }
+        Ok(())
     }
     /// The table V, private or frozen, for reading.
     fn table(&self, v: Value) -> Hashed<&HashTable> {
@@ -926,55 +978,122 @@ impl Vm {
         }
         table
     }
+    /// Build an ordinary JSON hash table before publishing it. Its values
+    /// have no older owner, so insertion into these local vectors cannot
+    /// need a write barrier. An equal key keeps its slot and spelling.
+    pub(super) fn table_from_json(&self, entries: &[[Value; 2]]) -> Hashed<HashTable> {
+        let mut table = HashTable::new(Test::Equal, Weakness::None, entries.len());
+        // Small objects fit without growing. Cap the reservation because a
+        // document can mention the same key any number of times.
+        let capacity = entries.len().min(8);
+        table.keys.reserve_exact(capacity);
+        table.values.reserve_exact(capacity);
+        table.hashes.reserve_exact(capacity);
+        table.moving.reserve_exact(capacity);
+        table.next.reserve_exact(capacity);
+        if capacity > 4 {
+            table.buckets.resize(16, END);
+        }
+        for &[key, value] in entries {
+            let (hash, moving) = self.hash_key(Test::Equal, key);
+            if let Some(slot) = self.table_key_slot(&table, key, hash)? {
+                table.values[slot] = value;
+            } else {
+                table.insert(key, value, hash, moving);
+            }
+        }
+        Ok(table)
+    }
+
     fn table_mut(&mut self, i: usize) -> (&mut HashTable, Stores<'_>) {
         self.objects.hash_mut(i).expect("checked hash table")
     }
-    /// Re-hash keys whose hash read a heap index, then rebuild the chains.
-    /// A frozen table's keys never move, so it is never stale.
-    fn fresh_table(&mut self, v: Value) -> Hashed<()> {
-        if Self::image_value(v) {
-            self.table(v)?;
-            return Ok(());
+    /// Compute replacement hashes while the old table is still borrowed.
+    #[cold]
+    fn moving_hashes(&self, t: &HashTable) -> Vec<(usize, (u64, bool))> {
+        t.entries()
+            .filter(|(slot, _, _)| t.moving[*slot])
+            .map(|(slot, key, _)| (slot, self.hash_key(t.test, key)))
+            .collect()
+    }
+    /// The same keys and values, in new chains: nothing is stored.
+    #[cold]
+    fn fresh_table(&mut self, i: usize, hashes: Vec<(usize, (u64, bool))>) {
+        let (table, _) = self.table_mut(i);
+        for (slot, (hash, moving)) in hashes {
+            table.hashes[slot] = hash;
+            table.moving[slot] = moving;
         }
-        let i = self.table_index(v)?;
-        let table = self.table(v)?;
-        if table.stale {
-            let test = table.test;
-            let hashes: Vec<_> = table
-                .entries()
-                .filter(|(slot, _, _)| table.moving[*slot])
-                .map(|(slot, key, _)| (slot, self.hash_key(test, key)))
-                .collect();
-            // The same keys and values, in new chains: nothing is stored.
-            let (table, _) = self.table_mut(i);
-            for (slot, (hash, moving)) in hashes {
-                table.hashes[slot] = hash;
-                table.moving[slot] = moving;
+        table.rebuild();
+        table.stale = false;
+    }
+    /// Rehash TABLE if a collection left it stale, so that lookups in it
+    /// are indexed again. Frozen tables never become stale.
+    pub(super) fn freshen_table(&mut self, table: Value) {
+        let Ok(t) = self.table(table) else { return };
+        if !t.stale { return; }
+        let Some(index) = table.index_if(0).and_then(|i| i.checked_sub(1)) else { return };
+        if t.test == Test::Eq {
+            // An `eq` hash is its key's own: rehashed in place, nothing copied.
+            let (t, _) = self.table_mut(index);
+            for slot in 0..t.keys.len() {
+                if t.keys[slot] != UNUSED && t.moving[slot] {
+                    (t.hashes[slot], t.moving[slot]) = Self::identity_hash(t.keys[slot]);
+                }
             }
-            table.rebuild();
-            table.stale = false;
+            t.rebuild();
+            t.stale = false;
+        } else {
+            let hashes = self.moving_hashes(t);
+            self.fresh_table(index, hashes);
         }
-        Ok(())
     }
     /// GNU `hash_find`: `eq` first, then the stored hash and the test.
-    fn table_lookup(
+    fn table_lookup<T>(
         &mut self,
         table: Value,
         key: Value,
-    ) -> Hashed<(Option<usize>, u64, bool)> {
-        self.fresh_table(table)?;
+        hit: impl FnOnce(&HashTable, usize) -> T,
+    ) -> Hashed<Lookup<T>> {
         let t = self.table(table)?;
+        let index = table.payload() as usize - 1;
+        let t = if t.stale {
+            self.freshen_table(table);
+            self.table(table)?
+        } else {
+            t
+        };
         let (hash, moving) = self.hash_key(t.test, key);
-        let mut at = t.chain(hash);
+        let found = self.table_key_slot(t, key, hash)?.map(|slot| hit(t, slot));
+        Ok(Lookup { index, found, hash, moving })
+    }
+    #[inline]
+    fn table_key_slot(&self, table: &HashTable, key: Value, hash: u64) -> Hashed<Option<usize>> {
+        let mut at = table.chain(hash);
         while at != END {
             let slot = at as usize;
-            let stored = t.keys[slot];
-            if key == stored || t.hashes[slot] == hash && self.keys_match(t.test, key, stored)? {
-                return Ok((Some(slot), hash, moving));
+            let stored = table.keys[slot];
+            if key == stored || table.hashes[slot] == hash && self.keys_match(table.test, key, stored)? {
+                return Ok(Some(slot));
             }
-            at = t.next[slot];
+            at = table.next[slot];
         }
-        Ok((None, hash, moving))
+        Ok(None)
+    }
+    fn hash_put(&mut self, table: Value, key: Value, value: Value) -> Hashed<Value> {
+        let Lookup { index, found, hash, moving } = self.table_lookup(table, key, |_, slot| slot)?;
+        Self::check_table_writable(table)?;
+        let (table, stores) = self.table_mut(index);
+        table.put(stores, found, key, value, hash, moving);
+        Ok(value)
+    }
+    fn hash_remove(&mut self, table: Value, key: Value) -> Hashed<Value> {
+        let Lookup { index, found, .. } = self.table_lookup(table, key, |_, slot| slot)?;
+        Self::check_table_writable(table)?;
+        if let Some(slot) = found {
+            self.table_mut(index).0.remove(slot);
+        }
+        Ok(Value::NIL)
     }
     pub(super) fn hash_call(
         &mut self,
@@ -1028,23 +1147,22 @@ impl Vm {
         table: Value,
         key: Value,
     ) -> Result<Option<Value>> {
-        let (found, _, _) = self
-            .table_lookup(table, key)
-            .map_err(|_| "hash table required")?;
-        Ok(found.and_then(|slot| self.table(table).ok().map(|t| t.values[slot])))
+        self.table_lookup(table, key, |t, slot| t.values[slot])
+            .map(|found| found.found)
+            .map_err(|_| "hash table required".into())
     }
 
     pub(crate) fn completion_hash_find(&mut self, table: Value, key: Value) -> std::result::Result<Option<(Value, Value)>, prim::Fault> {
-        let (found, _, _) = self.table_lookup(table, key).map_err(|fault| match fault {
+        let found = self.table_lookup(table, key, |t, slot| (t.keys[slot], t.values[slot])).map_err(|fault| match fault {
             HashFault::Wrong(predicate, value) => prim::Fault::Wrong(predicate, value),
             HashFault::Error(message, value) => match value {
                 Some(value) if message == "circular-list" => prim::Fault::Circular(value),
                 _ => prim::Fault::Error(message.into()),
             },
             HashFault::Internal(message) => prim::Fault::Error(message),
-            HashFault::Arity(_, _) => unreachable!(),
+            HashFault::Arity(_, _) | HashFault::Stopped => unreachable!(),
         })?;
-        Ok(found.and_then(|slot| self.table(table).ok()?.entry(slot)))
+        Ok(found.found)
     }
     pub(super) fn declaration_hash_entries(&self, table: Value) -> Result<Vec<(Value, Value)>> {
         let table = self.table(table).map_err(|_| "hash table required")?;
@@ -1052,13 +1170,7 @@ impl Vm {
     }
     pub(super) fn declaration_hash_remove(&mut self, table: Value, key: Value) -> Result<()> {
         count_declaration_store();
-        let (found, _, _) = self.table_lookup(table, key).map_err(|_| "hash table required")?;
-        let i = self.table_index(table).map_err(|_| "hash table required")?;
-        if let Some(slot) = found {
-            let (table, _) = self.table_mut(i);
-            table.remove(slot);
-        }
-        Ok(())
+        self.hash_remove(table, key).map(|_| ()).map_err(|_| "hash table required".into())
     }
     pub(super) fn declaration_hash_put(
         &mut self,
@@ -1067,13 +1179,7 @@ impl Vm {
         value: Value,
     ) -> Result<()> {
         count_declaration_store();
-        let (found, hash, moving) = self
-            .table_lookup(table, key)
-            .map_err(|_| "hash table required")?;
-        let i = self.table_index(table).map_err(|_| "hash table required")?;
-        let (table, stores) = self.table_mut(i);
-        table.put(stores, found, key, value, hash, moving);
-        Ok(())
+        self.hash_put(table, key, value).map(|_| ()).map_err(|_| "hash table required".into())
     }
     fn hash_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Hashed<Value> {
         use Primitive::*;
@@ -1087,44 +1193,49 @@ impl Vm {
         if !arity {
             return Err(HashFault::Arity(p, n));
         }
-        let args = self.stack[start..start + n].to_vec();
+        let args = &self.mutator.stack[start..start + n];
         let truth = |b: bool| if b { Value::TRUE } else { Value::NIL };
         match p {
-            MakeHashTable => self.make_hash_table(&args),
+            MakeHashTable => {
+                let options = self.hash_table_options(args)?;
+                self.make_hash_table(options)
+            }
             HashTableP => Ok(truth(self.table(args[0]).is_ok())),
             Gethash => {
-                let (found, _, _) = self.table_lookup(args[1], args[0])?;
-                Ok(match found {
-                    Some(slot) => self.table(args[1])?.values[slot],
-                    None => args.get(2).copied().unwrap_or(Value::NIL),
-                })
+                let default = args.get(2).copied().unwrap_or(Value::NIL);
+                let found = self.table_lookup(args[1], args[0], |t, slot| t.values[slot])?;
+                Ok(found.found.unwrap_or(default))
             }
-            HashTableContainsP => Ok(truth(self.table_lookup(args[1], args[0])?.0.is_some())),
-            Puthash => {
-                let (key, value) = (args[0], args[1]);
-                let (found, hash, moving) = self.table_lookup(args[2], key)?;
-                let i = self.table_index(args[2])?;
-                let (table, stores) = self.table_mut(i);
-                table.put(stores, found, key, value, hash, moving);
+            HashTableContainsP => Ok(truth(self.table_lookup(args[1], args[0], |_, _| ())?.found.is_some())),
+            Puthash => self.hash_put(args[2], args[0], args[1]),
+            Remhash => self.hash_remove(args[1], args[0]),
+            Clrhash => {
+                let v = args[0];
+                self.table(v)?;
+                Self::check_table_writable(v)?;
+                self.table_mut(v.payload() as usize - 1).0.clear();
+                Ok(v)
+            }
+            DefineHashTableTest => {
+                let (name, functions) = (args[0], [args[1], args[2]]);
+                let property = self.intern("hash-table-test");
+                let value = self.list_value(&functions);
+                self.put_symbol_property(name, property, value)
+                    .map_err(HashFault::Internal)?;
                 Ok(value)
             }
-            Remhash => {
-                let (found, _, _) = self.table_lookup(args[1], args[0])?;
-                let i = self.table_index(args[1])?;
-                if let Some(slot) = found {
-                    self.table_mut(i).0.remove(slot);
-                }
-                Ok(Value::NIL)
-            }
-            Clrhash => {
-                let i = self.table_index(args[0])?;
-                self.table_mut(i).0.clear();
-                Ok(args[0])
-            }
-            HashTableCount => Ok(Value::integer(self.table(args[0])?.count() as i64).unwrap()),
-            HashTableSize => Ok(Value::integer(self.table(args[0])?.size() as i64).unwrap()),
+            HashNext | HashKeyAt | HashValueAt => self.hash_iterate(p, args[0], args[1]),
+            _ => self.hash_table_property(p, args[0]),
+        }
+    }
+    fn hash_table_property(&mut self, p: Primitive, value: Value) -> Hashed<Value> {
+        use Primitive::*;
+        let table = self.table(value)?;
+        match p {
+            HashTableCount => Ok(Value::integer(table.count() as i64).unwrap()),
+            HashTableSize => Ok(Value::integer(table.size() as i64).unwrap()),
             HashTableTest => {
-                let name = match self.table(args[0])?.test {
+                let name = match table.test {
                     Test::Eq => "eq",
                     Test::Eql => "eql",
                     Test::Equal => "equal",
@@ -1133,7 +1244,7 @@ impl Vm {
                 Ok(self.intern(name))
             }
             HashTableWeakness => {
-                let name = self.table(args[0])?.weakness.name();
+                let name = table.weakness.name();
                 Ok(if name == "nil" {
                     Value::NIL
                 } else {
@@ -1141,7 +1252,6 @@ impl Vm {
                 })
             }
             HashTableRehashSize | HashTableRehashThreshold => {
-                self.table(args[0])?;
                 let nominal = if p == HashTableRehashSize {
                     1.5
                 } else {
@@ -1150,47 +1260,33 @@ impl Vm {
                 Ok(self.allocate_object(data::Object::Float(nominal)))
             }
             CopyHashTable => {
-                let copy = self.table(args[0])?.clone();
+                let copy = table.clone();
                 Ok(self.allocate_object(data::Object::HashTable(Box::new(copy))))
             }
             HashTableKeys | HashTableValues => {
                 // subr-x pushes in maphash order, so the result is reversed.
-                let t = self.table(args[0])?;
-                let mut items: Vec<_> = t
+                let mut items: Vec<_> = table
                     .entries()
                     .map(|(_, k, v)| if p == HashTableKeys { k } else { v })
                     .collect();
                 items.reverse();
                 Ok(self.list_value(&items))
             }
-            DefineHashTableTest => {
-                let property = self.intern("hash-table-test");
-                let value = self.list_value(&args[1..]);
-                self.put_symbol_property(args[0], property, value)
-                    .map_err(HashFault::Internal)?;
-                Ok(value)
-            }
-            HashNext => {
-                let from = args[1]
-                    .as_integer()
-                    .map_err(|_| HashFault::Wrong("integerp", args[1]))?;
-                let next = self.table(args[0])?.next_used(from.max(0) as usize);
-                Ok(next.map_or(Value::NIL, |i| Value::integer(i as i64).unwrap()))
-            }
-            HashKeyAt | HashValueAt => {
-                let at = args[1]
-                    .as_integer()
-                    .map_err(|_| HashFault::Wrong("integerp", args[1]))?;
-                // Primitive calls never collect, so the slot found by HashNext
-                // is still the one the lowered loop reads.
-                let (k, v) = self
-                    .table(args[0])?
-                    .entry(at.max(0) as usize)
-                    .ok_or_else(|| HashFault::Internal("maphash slot vanished".into()))?;
-                Ok(if p == HashKeyAt { k } else { v })
-            }
             _ => unreachable!("hash primitive dispatch"),
         }
+    }
+    fn hash_iterate(&self, p: Primitive, table: Value, at: Value) -> Hashed<Value> {
+        let at = at.as_integer().map_err(|_| HashFault::Wrong("integerp", at))?.max(0) as usize;
+        let table = self.table(table)?;
+        if p == Primitive::HashNext {
+            let next = table.next_used(at);
+            return Ok(next.map_or(Value::NIL, |i| Value::integer(i as i64).unwrap()));
+        }
+        // Primitive calls never collect, so the slot found by HashNext
+        // is still the one the lowered loop reads.
+        let (key, value) = table.entry(at)
+            .ok_or_else(|| HashFault::Internal("maphash slot vanished".into()))?;
+        Ok(if p == Primitive::HashKeyAt { key } else { value })
     }
     /// GNU `hash_table_from_plist` (lread.c:3153), for the reader's
     /// `#s(hash-table ...)`. PLIST is everything after `hash-table`. Only
@@ -1240,12 +1336,10 @@ impl Vm {
         }
         params.push(self.intern(":size"));
         params.push(Value::integer(items.len() as i64 / 2).map_err(HashFault::Internal)?);
-        let table = self.make_hash_table(&params)?;
+        let options = self.hash_table_options(&params)?;
+        let table = self.make_hash_table(options)?;
         for pair in items.chunks_exact(2) {
-            let (found, hash, moving) = self.table_lookup(table, pair[0])?;
-            let i = self.table_index(table)?;
-            let (t, stores) = self.table_mut(i);
-            t.put(stores, found, pair[0], pair[1], hash, moving);
+            self.hash_put(table, pair[0], pair[1])?;
         }
         Ok(table)
     }
@@ -1276,6 +1370,7 @@ impl Vm {
                 ("error", values)
             }
             HashFault::Internal(message) => return Err(message),
+            HashFault::Stopped => unreachable!("only `equal' called as itself polls"),
         };
         let symbol = self.intern(condition);
         let data = self.list_value(&data);
@@ -1300,7 +1395,7 @@ impl Vm {
     }
     /// GNU `Fmake_hash_table`: pairs are consumed from the end, so the first
     /// occurrence of a keyword wins and the last invalid keyword is reported.
-    fn make_hash_table(&mut self, args: &[Value]) -> Hashed<Value> {
+    fn hash_table_options(&self, args: &[Value]) -> Hashed<(Value, Value, Value)> {
         if args.len() % 2 == 1 {
             return Err(HashFault::Error("Odd number of arguments", None));
         }
@@ -1323,7 +1418,10 @@ impl Vm {
                 }
             }
         }
-        let test = if test == Value::NIL || test == self.intern("eql") {
+        Ok((test, weakness, size))
+    }
+    fn resolve_hash_test(&mut self, test: Value) -> Hashed<Test> {
+        Ok(if test == Value::NIL || test == self.intern("eql") {
             Test::Eql
         } else if test == self.intern("eq") {
             Test::Eq
@@ -1346,7 +1444,10 @@ impl Vm {
                     ));
                 }
             }
-        };
+        })
+    }
+    fn make_hash_table(&mut self, (test, weakness, size): (Value, Value, Value)) -> Hashed<Value> {
+        let test = self.resolve_hash_test(test)?;
         let size = if size == Value::NIL {
             0
         } else {

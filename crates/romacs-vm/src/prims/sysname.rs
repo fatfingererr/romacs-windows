@@ -46,7 +46,8 @@ fn sleep_for(cx, seconds: Value; optional milliseconds: Value) -> Step {
                 return Err(Fault::Error("VM2 sleep-for with pending timers is unsupported (timers do not run while it waits)".into()));
             }
         }
-        std::thread::sleep(std::time::Duration::from_secs_f64(duration.min(1e9)));
+        let duration = std::time::Duration::from_secs_f64(duration.min(1e9));
+        cx.wait("sleep-for", || std::thread::sleep(duration));
     }
     Ok(Step::Done(Value::NIL))
 }}
@@ -84,6 +85,12 @@ fn invocation_name(cx) { copied_variable(cx, "invocation-name") }}
 
 defsubr! { name = "invocation-directory", gnu = "emacs.c:666", effect = Reads,
 fn invocation_directory(cx) { copied_variable(cx, "invocation-directory") }}
+
+// (romacs-runtime-epoch): the generation of the runtime tree this executable was built for.
+defsubr! { name = "romacs-runtime-epoch", gnu = "romacs:runtime-epoch", effect = Reads,
+fn romacs_runtime_epoch(cx) {
+    Ok(cx.string(crate::host::RUNTIME_EPOCH))
+}}
 
 defsubr! { name = "byteorder", gnu = "data.c:3695", effect = Pure,
 fn byteorder(_cx) { Ok(Value::integer(if cfg!(target_endian = "little") { 108 } else { 66 }).unwrap()) }}

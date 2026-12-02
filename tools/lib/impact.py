@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """What a change can reach: the Rust tests, live harnesses and Lisp it calls for.
 
-  python3 -B tools/lib/impact.py select [--root ROOT] [--base REV] [PATH...]
-  python3 -B tools/lib/impact.py plan   [--root ROOT] [--base REV] [PATH...]
+  python3 -B tools/lib/impact.py select [--root ROOT] [--base REV] [--landing] [PATH...]
+  python3 -B tools/lib/impact.py plan   [--root ROOT] [--base REV] [--landing] [PATH...]
+  python3 -B tools/lib/impact.py nonincremental-tests [--root ROOT]
 
 The one map from changed paths to what must run, for the small gate, the
 train's tier 1 and dev-check (they import `select`; the command prints its
@@ -41,6 +42,13 @@ paths (or its own file), though its package is selected: the answer leaves it
 (`leave`), unless everything runs. A change that reaches romacs-vm-gui's
 binary or the runtime tree it reads calls for every standard harness
 (HARNESSES); HARNESS_RULES add others for their paths.
+
+For Forge landing (--landing), whole-package checks cover the changed
+packages and tree readers only. Matching PATH_GATED tests also run when
+their package is outside that selection. Harnesses follow HARNESS_RULES
+and changes to the harness scripts or their imports. The post-landing suite
+covers dependent packages and the standard harnesses. Unmapped paths still
+return everything for the caller to handle.
 """
 import argparse
 import json
@@ -60,7 +68,7 @@ STRUCTURAL = ('romacs-vm::reentry_sites', 'romacs-vm::compile_boundaries', 'roma
               'romacs-vm::no_remote_references', 'romacs-vm::heap_boundary', 'romacs-vm::oclosure_boundary',
               'romacs-vm::gc_threads_forbidden', 'romacs-vm::primitive_registry', 'romacs-vm::production_registry',
               'romacs-vm::host_boundary_lint', 'romacs-vm::fault_lazy_lint', 'romacs-vm::primitive_gc_boundary',
-              'romacs-gui-tests::harness_contract')
+              'romacs-vm::quit_polls', 'romacs-gui-tests::harness_contract')
 
 # The structural rules whose compile-fail fixtures run the compiler: minutes
 # when their inputs changed, where the rest take seconds once the test target
@@ -71,6 +79,37 @@ SLOW_RULES = ('romacs-vm::compile_boundaries', 'romacs-vm::primitive_gc_boundary
 # (ROMACS_GATE_EVIDENCE, prepared by tools/gate for its own run): the parity
 # ratchets. Only the gate runs them; a check of its own leaves them out.
 GATE_ONLY = 'test(/(^|::)parity_ratchet_/)'
+
+NONINCREMENTAL_TESTS = 'tools/lib/nonincremental_tests.txt'
+
+
+def nonincremental_tests(root):
+    """Read the exact Nextest (binary ID, test name) pairs shared with Forge."""
+    entries = {}
+    path = pathlib.Path(root) / NONINCREMENTAL_TESTS
+    for number, line in enumerate(path.read_text().splitlines(), 1):
+        names, _, reason = line.partition('#')
+        if not names.strip():
+            continue
+        match = re.fullmatch(r'([\w-]+(?:::[\w-]+)?)\s+(\w+(?:::\w+)*)', names.strip(), re.ASCII)
+        if not match or not reason.strip() or match.groups() in entries:
+            raise ValueError(f'{NONINCREMENTAL_TESTS}:{number}: expected a unique binary ID and test name followed by # reason')
+        entries[match.groups()] = None
+    return tuple(entries)
+
+
+def selected_nonincremental(entries, answer):
+    """The listed tests selected through a whole package or an integration test file."""
+    def reached(binary, name):
+        package, _, target = binary.partition('::')
+        if package in answer['packages']:
+            return True
+        if target in test_modules.FOLDED.get(package, ()):
+            target = name.partition('::')[0]
+        return bool(target) and f'{package}::{target}' in answer['files']
+
+    return tuple(entries) if answer['everything'] else tuple(entry for entry in entries if reached(*entry))
+
 
 # A rule that scans one crate's sources, kept as a unit test of that crate:
 # its package, and the nextest filter of the rule. It runs when the crate
@@ -107,14 +146,17 @@ PATH_GATED = {
         r'|crates/romacs-vm-gui/src/(?:batch|main)\.rs$)'),
 }
 
+STAGE_HARNESSES = ('display_stages', 'render_stages')
+
 # The live harnesses a check runs for any change that reaches the editor
 # (crates/romacs-vm-gui/harness/NAME_live.py, each taking --binary and --output).
 HARNESSES = ('world', 'autoloads', 'completion', 'fontify', 'timers', 'popup', 'lines', 'find_file',
-             'entry_prompts', 'requests', 'landing_anim', 'layout_journey', 'chrome', 'scaling', 'display_stages')
+             'entry_prompts', 'requests', 'landing_anim', 'layout_journey', 'chrome', 'scaling', *STAGE_HARNESSES)
 # More harnesses, each for the paths only it drives end to end.
 HARNESS_RULES = (
-    # The agent client end to end (sessions, selections and restarts, relays, tools).
-    (re.compile(r'^(?:lisp/agents/romacs-(?:agent|mcp)[^/]*\.el|crates/romacs-mcp/'
+    # The agent client end to end (sessions, selections and restarts, relays, tools),
+    # its board a list (romacs-list.el).
+    (re.compile(r'^(?:lisp/agents/romacs-(?:agent|mcp)[^/]*\.el|lisp/ui/romacs-list\.el|crates/romacs-mcp/'
                 r'|crates/romacs-vm-gui/harness/(?:agent_live|fake_[a-z]+)\.py)'), 'agent'),
     # A startup that fails holds its screen until the window is closed: the evaluator's end
     # (main.rs, exit.rs), the screen (loading.rs) and the Lisp errors it shows (startup.rs).
@@ -206,7 +248,8 @@ def includers(support, sources, tests_dir):
 
 def harness_users(changed, root):
     """The live harnesses (HARNESSES and the rules' names) whose script is
-    CHANGED (a module of HARNESS_DIR) or imports it, directly or not."""
+    CHANGED (a module of HARNESS_DIR) or imports it, directly or not.
+    The stage harnesses measure shared scenarios, so either selects both."""
     harness = root / HARNESS_DIR
     modules = {p.stem: p.read_text(errors='replace') for p in harness.glob('*.py')}
     wanted, found = {pathlib.PurePosixPath(changed).stem}, set()
@@ -216,10 +259,11 @@ def harness_users(changed, root):
         pattern = re.compile(rf'^\s*(?:import\s+{re.escape(name)}\b|from\s+{re.escape(name)}\s+import\b)', re.M)
         wanted |= {m for m, text in modules.items() if m not in found and pattern.search(text)}
     names = set(HARNESSES) | {name for _, name in HARNESS_RULES}
-    return {m[:-len('_live')] for m in found if m.endswith('_live') and m[:-len('_live')] in names}
+    users = {m[:-len('_live')] for m in found if m.endswith('_live') and m[:-len('_live')] in names}
+    return users.union(STAGE_HARNESSES) if users.intersection(STAGE_HARNESSES) else users
 
 
-def select(paths, root, metadata):
+def select(paths, root, metadata, landing=False):
     """What a change to PATHS (relative to ROOT) can reach. A dict:
     everything (bool) and reasons; packages and files ({name: why}: every
     test of a package, the tests of a file `PACKAGE::FILE`); harnesses
@@ -232,7 +276,7 @@ def select(paths, root, metadata):
     packages, files, harnesses, reasons, lisp = {}, {}, {}, [], []
 
     def whole(package, why):
-        for name in sorted(reach[package]):
+        for name in (package,) if landing else sorted(reach[package]):
             packages.setdefault(name, why if name == package else f'depends on {package} ({why})')
 
     def owner(path):
@@ -267,6 +311,8 @@ def select(paths, root, metadata):
                     files.setdefault(f'{package}::{pathlib.PurePosixPath(user).stem}', f'includes {rest}')
                 if not users:
                     whole(package, f'{rest}: no test file names it')
+            elif rest == 'tests/all/standalone.txt' and package in test_modules.PACKAGES:
+                packages.setdefault(package, f'{rest} changed')
             else:
                 sources = sources or rust_sources(root, dirs)
                 name = pathlib.PurePosixPath(path).name
@@ -296,11 +342,17 @@ def select(paths, root, metadata):
         return {'everything': True, 'reasons': reasons, 'packages': {}, 'files': {}, 'lisp': lisp, 'filter': None,
                 'harnesses': {name: 'everything runs' for name in HARNESSES} | harnesses,
                 'packages_to_build': sorted(dirs), 'leave': []}
-    # A gated test its package would run, which no path calls for.
-    leave = sorted(test for test, rx in PATH_GATED.items()
-                   if test.split('::')[0] in packages and test not in files
-                   and not any(rx.match(path) for path in paths))
-    if EDITOR in packages:
+    leave = []
+    for test, rx in sorted(PATH_GATED.items()):
+        whole_package = test.split('::')[0] in packages
+        if test in files or not (whole_package or landing):
+            continue
+        matching = next((path for path in paths if rx.match(path)), None)
+        if whole_package and matching is None:
+            leave.append(test)
+        elif not whole_package and matching is not None:
+            files[test] = f'gated by {matching}'
+    if not landing and EDITOR in packages:
         for name in HARNESSES:
             harnesses.setdefault(name, f'{EDITOR}: {packages[EDITOR]}')
     rules = [test_file(binary) for binary in STRUCTURAL] + [rule for crate, rule in sorted(CRATE_RULES.items())
@@ -316,7 +368,7 @@ def select(paths, root, metadata):
 
 
 def runs(answer, root, leave=()):
-    """ANSWER (select's) as one run a package: [(package, cargo target flags,
+    """ANSWER (select's, including landing) as one run a package: [(package, cargo target flags,
     nextest filter)], for a caller that runs each package alone; None when
     everything runs. A package's filter keeps the terms that name it. LEAVE
     are test files, `PACKAGE::FILE` (as SLOW_RULES), that no run takes, though
@@ -370,13 +422,20 @@ def metadata_of(root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('command', choices=('select', 'plan'))
+    parser.add_argument('command', choices=('select', 'plan', 'nonincremental-tests'))
     parser.add_argument('paths', nargs='*')
     parser.add_argument('--root', type=pathlib.Path, default=pathlib.Path(__file__).resolve().parents[2])
     parser.add_argument('--base', default='beta')
+    parser.add_argument('--landing', action='store_true', help='select checks for Forge landing')
     args = parser.parse_args()
+    if args.command == 'nonincremental-tests':
+        try:
+            print(json.dumps(nonincremental_tests(args.root)))
+        except (OSError, ValueError) as error:
+            parser.exit(1, f'{error}\n')
+        return 0
     paths = args.paths or changed(args.root, args.base)
-    answer = select(paths, args.root, metadata_of(args.root))
+    answer = select(paths, args.root, metadata_of(args.root), landing=args.landing)
     print(json.dumps(answer if args.command == 'select' else runs(answer, args.root), indent=1))
     return 0
 

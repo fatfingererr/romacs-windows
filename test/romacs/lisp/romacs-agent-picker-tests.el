@@ -117,6 +117,14 @@
         (should (equal (mapcar #'car (romacs-agent--models (plist-put (copy-sequence instance) :program other)))
                        '("a" "b")))))))
 
+(defun romacs-agent-picker--record-output (session line)
+  "Fold LINE and collect the public events raised for SESSION."
+  (let* ((events nil)
+         (romacs-agent-event-functions
+          (list (lambda (_ event) (push (romacs-agent--without event '(:seq :last :time)) events)))))
+    (romacs-agent--record session (romacs-mcp--object "seq" (1+ (romacs-agent-seq session)) "out" line))
+    (nreverse events)))
+
 (ert-deftest romacs-agent-picker-the-run-s-initialize-brings-the-models ()
   (romacs-agent-picker--with
       ((session (romacs-agent--make :id "s" :harness 'claude :provider "claude" :caught-up t
@@ -129,10 +137,13 @@
                                                                           "response" body))))
            (answer (romacs-agent-picker--answer (romacs-agent-picker--model "x" "model-x" "X" '("low")))))
       ;; Another's answer is nothing to keep.
-      (should-not (romacs-agent--claude-events session (funcall response "other" answer)))
+      (should-not (romacs-agent-picker--record-output session (funcall response "other" answer)))
+      (should-not (file-exists-p (romacs-agent--models-file "claude")))
+      ;; Decoding alone leaves the cache unchanged.
+      (romacs-agent--claude-events session (funcall response "romacs-init-1" answer))
       (should-not (file-exists-p (romacs-agent--models-file "claude")))
       ;; The run's own: its models kept, and the run is initialized.
-      (should (equal (romacs-agent--claude-events session (funcall response "romacs-init-1" answer))
+      (should (equal (romacs-agent-picker--record-output session (funcall response "romacs-init-1" answer))
                      '((:type handshake :state (:initialized t)))))
       (should (assoc "model-x" (romacs-agent--models (romacs-agent--configured "claude")))))))
 
@@ -150,7 +161,7 @@
        (romacs-agent-providers `(("claude" :program ,program))))
     (romacs-agent--keep-models (romacs-agent--configured "claude") '(("kept" :label "Kept")))
     (let ((answer (romacs-agent-picker--answer (romacs-agent-picker--model "x" "model-x" "X" '("low")))))
-      (should (equal (romacs-agent--claude-events
+      (should (equal (romacs-agent-picker--record-output
                       copy (romacs-mcp--object "type" "control_response"
                                                "response" (romacs-mcp--object "subtype" "success"
                                                                               "request_id" "romacs-init-1"
@@ -165,7 +176,7 @@
        (romacs-agent--sessions (let ((table (make-hash-table :test #'equal))) (puthash "s" session table) table))
        (romacs-agent-providers `(("claude" :program ,program))))
     ;; Refused, it keeps nothing, yet the run goes on: messages are not held.
-    (should (equal (romacs-agent--claude-events
+    (should (equal (romacs-agent-picker--record-output
                     session (romacs-mcp--object "type" "control_response"
                                                 "response" (romacs-mcp--object "subtype" "error" "request_id" "r" "error" "no")))
                    '((:type handshake :state (:initialized t)))))
@@ -217,9 +228,9 @@
   "A `completing-read' giving ANSWERS in turn, each prompt, group and
 affixation it saw pushed on the list in cell ASKED."
   (lambda (prompt table &rest _)
-    (let* ((metadata (cdr (completion-metadata "" table nil)))
-           (group (alist-get 'group-function metadata))
-           (affix (alist-get 'affixation-function metadata))
+    (let* ((metadata (completion-metadata "" table nil))
+           (group (completion-metadata-get metadata 'group-function))
+           (affix (completion-metadata-get metadata 'affixation-function))
            (answer (pop (car answers))))
       (push (list prompt
                   (and group (funcall group answer nil))
@@ -247,31 +258,51 @@ affixation it saw pushed on the list in cell ASKED."
       (should (equal (nth 3 (cadr (car asked))) '("Codex · C")))
       (should (string-match-p "Effort.*high" (caar (car asked)))))))
 
-(ert-deftest romacs-agent-picker-handoff-opens-in-originating-window ()
-  (let ((session (romacs-agent--make :title "Source"))
-        (target (generate-new-buffer " *handoff target*"))
-        callback options)
+(ert-deftest romacs-agent-picker-handoff-keeps-the-chat-buffer ()
+  ;; Another harness: the same session goes on, so the chat stays its own,
+  ;; its draft as it was.
+  (let* ((romacs-agent-log--chats (make-hash-table :test #'equal))
+         (source (romacs-agent--make :id "source" :title "Source" :harness 'claude :state 'idle))
+         (buffer (romacs-agent-log-chat source t))
+         (switched nil))
     (unwind-protect
-        (save-window-excursion
-          (with-temp-buffer
-            (switch-to-buffer (current-buffer))
-            (let ((window (selected-window))
-                  (display-buffer-alist '(("handoff target" (display-buffer-no-window)
-                                          (allow-no-window . t)))))
-              (cl-letf (((symbol-function 'romacs-agent-events-async)
-                         (lambda (_ then) (setq callback then)))
-                        ((symbol-function 'romacs-agent-handoff)
-                         (lambda (_ _events _provider _model _next opts)
-                           (setq options opts)
-                           target))
-                        ((symbol-function 'romacs-agent-log-chat) (lambda (&rest _) target))
-                        ((symbol-function 'romacs-agent-log-source-seen) #'ignore))
-                (romacs-agent-menu--hand-off session "codex" "astra" "Continue" "high")
-                (funcall callback nil)
-                (should (equal options '(:effort "high")))
-                (should (eq (selected-window) window))
-                (should (eq (window-buffer window) target))))))
-      (kill-buffer target))))
+        (with-current-buffer buffer
+          (setq romacs-agent-log--filled t)
+          (goto-char (point-max))
+          (insert "Draft to keep")
+          (cl-letf (((symbol-function 'romacs-agent-switch-harness)
+                     (lambda (&rest args) (setq switched (butlast args)))))
+            (romacs-agent-menu--hand-off source "codex" "astra" "Continue" "high"))
+          (should (equal switched (list source "codex" "astra" "high" "Continue")))
+          (should (eq romacs-agent-log--session source))
+          (should (equal (romacs-agent-log--draft) "Draft to keep")))
+      (kill-buffer buffer))))
+
+(ert-deftest romacs-agent-picker-handoff-default-matches-the-path ()
+  (romacs-agent-picker--with
+      ((romacs-agent-providers `(("claude" :program ,program :effort "high")
+                                 ("codex" :program ,program :effort "high")))
+       (romacs-agent-models '((claude ("a" :efforts ("medium" "high") :default-effort "medium"))
+                              (codex ("c" :efforts ("medium" "high") :default-effort "medium"))))
+       (session (romacs-agent--make :harness 'claude :provider "claude" :options '(:model "a" :effort "high")))
+       (fields (list :provider "claude" :model "a" :efforts '("medium" "high") :default-effort "medium"))
+       answer selection)
+    (cl-letf (((symbol-function 'romacs-agent-menu--session) (lambda () session))
+              ((symbol-function 'romacs-agent--pick-row) (lambda (&rest _) (cons "model" fields)))
+              ((symbol-function 'completing-read)
+               (lambda (_ table &rest _)
+                 (should (member answer (all-completions "" table)))
+                 answer))
+              ((symbol-function 'read-string) (lambda (&rest _) "Continue"))
+              ((symbol-function 'romacs-agent-select) (lambda (&rest args) (setq selection args)))
+              ((symbol-function 'romacs-agent-menu--hand-off) (lambda (&rest args) (setq selection args))))
+      (setq answer "Default (medium)")
+      (call-interactively #'romacs-agent-chat-handoff)
+      (should (equal selection (list session "a" nil "claude")))
+      (setq fields (plist-put (plist-put fields :provider "codex") :model "c")
+            answer "Default (high)")
+      (call-interactively #'romacs-agent-chat-handoff)
+      (should (equal selection (list session "codex" "c" "Continue" nil))))))
 
 (ert-deftest romacs-agent-picker-reads-compatible-legacy-model-cache ()
   (romacs-agent-picker--with
@@ -369,7 +400,7 @@ affixation it saw pushed on the list in cell ASKED."
               ((symbol-function 'romacs-agent-start)
                (lambda (&rest _) (interactive) (setq started (called-interactively-p 'any)))))
       (with-temp-buffer
-        (insert (propertize "row\n" 'romacs-agent-board-row (list :kind 'project :cwd (directory-file-name sub))))
+        (insert (propertize "row\n" 'romacs-list-row (list :kind 'project :cwd (directory-file-name sub))))
         (goto-char (point-min))
         (romacs-agent-board-new)
         (should (equal offered sub))

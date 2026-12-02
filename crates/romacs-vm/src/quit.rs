@@ -40,6 +40,14 @@ pub struct QuitSignal {
 /// How long a quittable wait blocks between looks at the press count.
 pub(crate) const QUIT_SLICE: std::time::Duration = std::time::Duration::from_millis(40);
 
+/// Which events the caller can act on when its kernel wait wakes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WaitFor {
+    Input,
+    Child,
+    ChildStop,
+}
+
 const BUSY: u32 = 1 << 31;
 /// A call's deadline passed (`arm_deadline'): taken, like a press, at the
 /// evaluator's next safepoint while it is busy, and only for that call.
@@ -116,6 +124,12 @@ impl QuitSignal {
         self.word.load(Ordering::Relaxed) & (PRESSES | DEADLINE) != 0
     }
 
+    /// Whether a passed deadline waits that is the current call's, without
+    /// taking it.
+    pub(crate) fn deadline_current(&self) -> bool {
+        self.word.load(Ordering::Relaxed) & DEADLINE != 0 && crate::host::call_deadline::expired_is_current()
+    }
+
     /// Take a passed deadline: whether it was the current call's.
     pub(crate) fn take_deadline(&self) -> bool {
         self.word.fetch_and(!DEADLINE, Ordering::AcqRel) & DEADLINE != 0 && crate::host::call_deadline::expired_is_current()
@@ -125,6 +139,12 @@ impl QuitSignal {
     /// one no longer counts.
     pub(crate) fn set_deadline(&self, passed: bool) {
         if passed { self.word.fetch_or(DEADLINE, Ordering::AcqRel); } else { self.word.fetch_and(!DEADLINE, Ordering::AcqRel); }
+    }
+
+    /// A synchronous child uses one press to interrupt and the next to kill.
+    pub(crate) fn take_one(&self) -> u32 {
+        u32::from(self.word.fetch_update(Ordering::AcqRel, Ordering::Acquire, |word|
+            (word & PRESSES != 0).then(|| word - 1)).is_ok())
     }
 
     /// Take the presses counted so far.
@@ -145,12 +165,12 @@ impl Vm {
     /// so this is the dynamic value. Unbound reads as nil.
     #[inline(always)]
     pub(crate) fn quit_variables(&self) -> [Value; 3] {
-        self.quit_slots.map(|slot| match self.slots[slot].value { v if v == Value::UNBOUND => Value::NIL, v => v })
+        self.quit_slots.map(|slot| match self.var(slot) { v if v == Value::UNBOUND => Value::NIL, v => v })
     }
 
     /// The quit signal the host's input thread shares with this evaluator.
     pub fn quit_signal(&self) -> std::sync::Arc<QuitSignal> {
-        self.quit.clone()
+        self.mutator.quit.clone()
     }
 
     /// Whether an engine entering Lisp should poll at once: a press is
@@ -158,8 +178,20 @@ impl Vm {
     /// and a compare: every engine entry asks.
     #[inline(always)]
     pub(crate) fn quit_due(&self) -> bool {
-        let (pressed, busy) = self.quit.state();
-        pressed || (busy && self.slots[self.quit_slots[0]].value != Value::NIL && self.slots[self.quit_slots[0]].value != Value::UNBOUND)
+        let (pressed, busy) = self.mutator.quit.state();
+        pressed || (busy && self.var(self.quit_slots[0]) != Value::NIL && self.var(self.quit_slots[0]) != Value::UNBOUND)
+    }
+
+    /// Whether a native loop's entry should stop before it starts, as
+    /// GNU's maybe_quit: `quit_due`, or a user signal still queued that
+    /// `debug-on-event' may name, then the full [`Self::native_stop_due`].
+    /// The queue, not the arrival flag: a safepoint that looked while
+    /// `debug-on-event' named another event cleared the flag and left the
+    /// signal counted. A few loads where nothing is pending: every short
+    /// scan asks.
+    #[inline(always)]
+    pub(crate) fn entry_stop_due(&self) -> bool {
+        (self.quit_due() || crate::host::user_signal_waiting(u8::MAX)) && self.native_stop_due()
     }
 
     /// The engine's periodic safepoint also polls inside `while-no-input',
@@ -167,28 +199,170 @@ impl Vm {
     /// kbd_buffer_store_event sets `quit-flag' to `throw-on-input').
     pub(crate) fn quit_poll_due(&self) -> bool {
         let [flag, _, throw_on_input] = self.quit_variables();
-        self.quit.due() || (self.quit.busy() && (flag != Value::NIL || throw_on_input != Value::NIL))
+        self.mutator.quit.due() || (self.mutator.quit.busy() && (flag != Value::NIL || throw_on_input != Value::NIL))
     }
 
-    /// A long native loop's poll, between steps it can stop at: an inspect
-    /// request is answered and the loop goes on; a quit, in a Lisp-called
-    /// motion only, is `maybe_quit''s, so what it holds stays held. A C-g
-    /// counts only while `inhibit-quit' is nil, a debug event whatever it
-    /// is, as handle_user_signal clears it.
+    /// The one poll of a long native loop, between steps it can stop at,
+    /// as GNU's C loops call `maybe_quit`: an inspect request is answered
+    /// and the loop goes on; a quit, inside a primitive Lisp called that
+    /// declared its loop's stops consistent (`Leaf::quittable`), is
+    /// `maybe_quit`'s, so what the loop did stays done. A C-g counts only
+    /// while `inhibit-quit` is nil, a debug event whatever it is, as
+    /// `handle_user_signal` clears it. A loop that cannot hold the VM between
+    /// its steps (a comparator, a C library's callback) asks
+    /// [`Self::native_stop`] instead, stops at a consistent point, and polls
+    /// here.
+    // Out of line: a loop reaches it once a chunk, never on its short path.
+    #[cold]
     pub(crate) fn native_poll(&mut self) -> std::result::Result<(), crate::prim::Fault> {
         if crate::host::inspect_pending() { self.with_site_leaf(|vm| vm.inspect_capture()); }
-        if !self.motion_quit || !self.native_quit_reached() { return Ok(()); }
-        let press = self.quit.due() && self.quit_variables()[1] == Value::NIL;
-        if !press && !crate::host::user_signal_waiting(self.debug_event_mask()) { return Ok(()); }
+        if !self.mutator.native_quit || !self.native_quit_reached() { return Ok(()); }
+        crate::gap_probe::safepoint(Some(self));
+        if !self.native_quit_wanted() { return Ok(()); }
+        self.quit_fault()
+    }
+
+    /// Whether a native poll quits now: a press, or `quit-flag` already set
+    /// (a C-g an `inhibit-quit` held, then released), while `inhibit-quit`
+    /// is nil (under it either stays pending), or a debug event whatever it
+    /// is. GNU's `maybe_quit` reads `Vquit_flag` the same way.
+    fn native_quit_wanted(&self) -> bool {
+        let [flag, inhibit, _] = self.quit_variables();
+        let press = (self.mutator.quit.due() || flag != Value::NIL) && inhibit == Value::NIL;
+        press || crate::host::user_signal_waiting(self.debug_event_mask())
+    }
+
+    /// [`Self::native_poll`] for a loop whose failures are text (the
+    /// reader, a primitive the engine runs as a kernel): inside a scope its
+    /// own entry granted ([`Self::inside_quit_scope`]), where the caller
+    /// raises the escape it leaves in `propagated_escape`, as
+    /// [`Self::poll_quit`] leaves it; the failure is [`ESCAPED`]. Reached
+    /// without one (the source cache's direct tier calls the same kernels),
+    /// it only answers inspections.
+    // Out of line, as `native_poll`.
+    #[cold]
+    pub(crate) fn native_poll_text(&mut self) -> crate::Result<()> {
+        if crate::host::inspect_pending() { self.with_site_leaf(|vm| vm.inspect_capture()); }
+        if !self.mutator.native_quit || !self.native_quit_reached() { return Ok(()); }
+        crate::gap_probe::safepoint(Some(self));
+        if !self.native_quit_wanted() { return Ok(()); }
+        self.escape_pending().map_err(|_| ESCAPED.into())
+    }
+
+    /// A gated kernel's poll at one of its chunk boundaries, which a call
+    /// shorter than a chunk never reaches. SCOPED when the engine's own
+    /// call target called the kernel, which raises the poll's escape as it
+    /// raises a scope's (`primitive_value`): the scope is granted here, at
+    /// the first poll, rather than around every call, since no poll comes
+    /// earlier. Otherwise the poll is `native_poll_text`'s in whatever scope
+    /// the caller holds.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn kernel_poll<const SCOPED: bool>(&mut self) -> crate::Result<()> {
+        if SCOPED { self.inside_quit_scope(Self::native_poll_text) } else { self.native_poll_text() }
+    }
+
+    /// [`Self::native_stop_due`] for a gated kernel ([`Self::kernel_poll`]):
+    /// SCOPED, its own entry is the scope, whatever the flag says.
+    pub(crate) fn kernel_stop_due<const SCOPED: bool>(&self) -> bool {
+        (SCOPED || self.mutator.native_quit) && self.own_stop_due()
+    }
+
+    /// BODY outside any quit scope, the caller's restored after. A scope is
+    /// granted only at a primitive's own entry (`Leaf::quittable`) and ends
+    /// at any entry below it: Lisp its native code runs (`execute_args`, the
+    /// one way native code enters Lisp) and a primitive it enters natively
+    /// (a subr watcher). A primitive Lisp calls so starts outside one, and a
+    /// predicate's `puthash` never quits inside the caller's scope. Lisp a
+    /// primitive calls by `Step::Call` runs after the scope has closed.
+    #[inline]
+    pub(crate) fn outside_quit_scope<T>(&mut self, body: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = std::mem::replace(&mut self.mutator.native_quit, false);
+        let result = body(self);
+        self.mutator.native_quit = outer;
+        result
+    }
+
+    /// BODY inside a quit scope, granted at a primitive's own entry where
+    /// its caller raises the escape a poll leaves (`Leaf::quittable` for a
+    /// leaf, the engine's call target for a kernel, the reader's entry).
+    #[expect(clippy::inline_always, reason = "format's and equal's call targets grant it every call: out of line, its closure shim showed in the short calls' instruction profiles")]
+    #[inline(always)]
+    pub(crate) fn inside_quit_scope<T>(&mut self, body: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = std::mem::replace(&mut self.mutator.native_quit, true);
+        let result = body(self);
+        self.mutator.native_quit = outer;
+        result
+    }
+
+    /// `maybe_quit` inside a primitive: its escape as the primitive's
+    /// fault, a `throw-on-input` throw left in `propagated_escape`.
+    pub(crate) fn quit_fault(&mut self) -> std::result::Result<(), crate::prim::Fault> {
         match self.maybe_quit() {
-            Some(crate::threaded::Escape::Signal(condition, data)) => Err(crate::prim::Fault::Signal(condition, data)),
-            _ => Ok(()),
+            Some(escape) => Err(self.quit_as_fault(escape)),
+            None => Ok(()),
+        }
+    }
+
+    fn quit_as_fault(&mut self, escape: Escape) -> crate::prim::Fault {
+        match escape {
+            Escape::Signal(condition, data) => crate::prim::Fault::Signal(condition, data),
+            other => {
+                self.mutator.propagated_escape = Some(other);
+                crate::prim::Fault::Escape
+            }
+        }
+    }
+
+    /// At a child's wait, take one physical press. A second still belongs
+    /// to the stop. Report a spent call budget so its owner bounds cleanup.
+    pub(crate) fn native_poll_child(&mut self) -> (Option<crate::prim::Fault>, bool) {
+        if crate::host::inspect_pending() { self.with_site_leaf(|vm| vm.inspect_capture()); }
+        if !self.mutator.native_quit || !self.native_quit_reached() { return (None, false); }
+        crate::gap_probe::safepoint(Some(self));
+        if !self.quit_poll_due() && !crate::host::user_signal_waiting(self.debug_event_mask()) {
+            return (None, false);
+        }
+        let (escape, expired) = self.maybe_quit_taking(QuitSignal::take_one);
+        (escape.map(|e| self.quit_as_fault(e)), expired)
+    }
+
+    /// [`NativeStop::due`] for a loop that holds the VM borrowed: the same
+    /// answer, with nothing taken from the VM to ask it.
+    pub(crate) fn native_stop_due(&self) -> bool {
+        self.mutator.native_quit && self.own_stop_due()
+    }
+
+    /// [`Self::native_stop_due`] for a walk its own primitive asked to poll
+    /// (`equal`'s, `Walk::polled`): that primitive's entry is the scope,
+    /// whatever the flag says, and every other caller of the walk asks
+    /// nothing.
+    pub(crate) fn own_stop_due(&self) -> bool {
+        if !self.native_quit_reached() { return false; }
+        crate::gap_probe::safepoint(None);
+        let [flag, inhibit, _] = self.quit_variables();
+        (inhibit == Value::NIL && (self.mutator.quit.pressed() || self.mutator.quit.deadline_current() || flag != Value::NIL))
+            || crate::host::user_signal_waiting(self.debug_event_mask())
+    }
+
+    /// What [`Self::native_poll`] would quit for, as a probe a loop can ask
+    /// without the VM: armed only where the poll would act, so a stop it
+    /// asks for always ends in `quit`.
+    pub(crate) fn native_stop(&self) -> NativeStop {
+        let [flag, inhibit, _] = self.quit_variables();
+        let armed = self.mutator.native_quit && self.native_quit_reached();
+        NativeStop {
+            quit: (armed && inhibit == Value::NIL).then(|| self.mutator.quit.clone()),
+            latched: armed && inhibit == Value::NIL && flag != Value::NIL,
+            debug_events: if armed { self.debug_event_mask() } else { 0 },
         }
     }
     /// Whether a quit raised in a native loop would be acted on: the
-    /// evaluator is busy, and no form is compiling.
+    /// evaluator is busy. A form compiling runs Lisp only in its macros'
+    /// expansions, whose quit, a safepoint's or a native poll's, the
+    /// compiler already defers to the form's reach (`expansion_failed').
     pub(crate) fn native_quit_reached(&self) -> bool {
-        self.quit.busy() && self.compile_depth == 0 && self.expanding.is_empty()
+        self.mutator.quit.busy()
     }
 
     /// GNU maybe_quit at a safepoint, with handle_interrupt for each press
@@ -197,49 +371,72 @@ impl Vm {
     /// GNU's would, inside the handlers around the form's reach or around
     /// the load, and its escape propagates to them.
     pub(crate) fn maybe_quit(&mut self) -> Option<Escape> {
-        if !self.quit.busy() {
-            return None;
+        self.maybe_quit_taking(QuitSignal::take).0
+    }
+
+    fn maybe_quit_taking(&mut self, take: fn(&QuitSignal) -> u32) -> (Option<Escape>, bool) {
+        if !self.mutator.quit.busy() {
+            return (None, false);
         }
         self.take_debug_event();
-        for _ in 0..self.quit.take() {
+        for _ in 0..take(&self.mutator.quit) {
             self.handle_interrupt();
         }
         // A call's budget spent is its C-g (`romacs--call-deadline').
-        if self.quit.take_deadline() {
+        let expired = self.mutator.quit.take_deadline();
+        if expired {
             self.set_quit_variable("quit-flag", Value::TRUE);
         }
         let [flag, inhibit, throw_on_input] = self.quit_variables();
         if flag == Value::NIL && throw_on_input != Value::NIL && self.host_input_pending() {
             self.set_quit_variable("quit-flag", throw_on_input);
-            return self.maybe_quit();
+            let (escape, next_expired) = self.maybe_quit_taking(take);
+            return (escape, expired || next_expired);
         }
         if flag == Value::NIL || inhibit != Value::NIL {
-            return None;
+            return (None, expired);
         }
         // process_quit_flag.
         self.set_quit_variable("quit-flag", Value::NIL);
-        self.quit_unwinding = true;
+        self.mutator.quit_unwinding = true;
         if flag == throw_on_input {
-            return Some(Escape::Throw(flag, Value::TRUE));
+            return (Some(Escape::Throw(flag, Value::TRUE)), expired);
         }
         let quit = self.intern("quit");
-        Some(Escape::Signal(quit, Value::NIL))
+        (Some(Escape::Signal(quit, Value::NIL)), expired)
     }
 
     /// `maybe_quit' for Rust that runs between Lisp evaluations (the
     /// loader between forms): the escape left for the caller to propagate.
     pub(crate) fn poll_quit(&mut self) -> crate::Result<()> {
+        crate::gap_probe::safepoint(Some(self));
         if !self.quit_poll_due() {
             return Ok(());
         }
+        self.escape_pending()
+    }
+
+    /// `maybe_quit`'s escape, if any, left in `propagated_escape`.
+    fn escape_pending(&mut self) -> crate::Result<()> {
         match self.maybe_quit() {
             None => Ok(()),
             Some(escape) => {
-                self.propagated_escape = Some(escape);
-                self.propagated_escape_hooked = false;
+                self.mutator.propagated_escape = Some(escape);
+                self.mutator.propagated_escape_hooked = false;
                 Err("Quit".into())
             }
         }
+    }
+
+    /// An isolate's interrupt or termination is pending
+    /// (`host::interrupt_pending`), for its process's own mutator only
+    /// (`Mutator::process_signals`): a second mutator never takes it.
+    pub(crate) fn process_interrupt_pending(&self) -> bool {
+        self.mutator.process_signals && crate::host::interrupt_pending()
+    }
+    /// `host::safepoint_pending`, for its process's own mutator only.
+    pub(crate) fn process_safepoint_pending(&self) -> bool {
+        self.mutator.process_signals && crate::host::safepoint_pending()
     }
 
     /// keyboard.c handle_user_signal for a signal that arrived since the
@@ -248,6 +445,8 @@ impl Vm {
     /// and quits into the debugger ([`Self::debug_event`]); any other stays
     /// an input event for the next read. Whether one was taken.
     pub fn take_debug_event(&mut self) -> bool {
+        // A second mutator leaves the process's signals to its own one.
+        if !self.mutator.process_signals { return false; }
         crate::host::clear_user_signal_arrival();
         let taken = crate::host::take_user_signals(self.debug_event_mask());
         if taken {
@@ -257,10 +456,12 @@ impl Vm {
     }
 
     /// The user signals `debug-on-event' names, as a mask of
-    /// host::USER_SIGNAL_NAMES: what a native probe stops for.
+    /// host::USER_SIGNAL_NAMES: what a native probe stops for. None for a
+    /// mutator that is not its process's own (`Mutator::process_signals`).
     pub(crate) fn debug_event_mask(&self) -> u8 {
+        if !self.mutator.process_signals { return 0; }
         let [variable, events @ ..] = self.debug_event_slots;
-        let value = self.slots[variable].value;
+        let value = self.var(variable);
         events.iter().enumerate().fold(0, |mask, (i, &slot)| if value == Value::reference(slot + 1, 7) { mask | 1 << i } else { mask })
     }
 
@@ -299,7 +500,7 @@ impl Vm {
     /// When `quit-flag' is `throw-on-input''s tag the read returns nothing
     /// and leaves it for the next safepoint, which throws.
     pub(crate) fn take_read_quit(&mut self) -> ReadQuit {
-        for _ in 0..self.quit.take() {
+        for _ in 0..self.mutator.quit.take() {
             self.handle_interrupt();
         }
         let [flag, _, throw_on_input] = self.quit_variables();
@@ -313,22 +514,32 @@ impl Vm {
         ReadQuit::Key
     }
 
+    /// Whether this VM's mutator is its process's own, which takes the
+    /// process's OS signals: an isolate's interrupt and termination,
+    /// `sigusr1' and `sigusr2', the call deadline (`Mutator::process_signals`).
+    /// Every VM is made so; an embedder running a second mutator in the same
+    /// process makes it without them, and presses it through its own word
+    /// (`Vm::quit_signal`).
+    pub fn set_process_signals(&mut self, own: bool) {
+        self.mutator.process_signals = own;
+    }
+
     /// Share SIGNAL with the host's input thread, the evaluator waiting for
     /// input until the host says it runs a command (`enter_busy').
     pub fn share_quit_signal(&mut self, signal: std::sync::Arc<QuitSignal>) {
         signal.set_busy(false);
-        self.quit = signal;
+        self.mutator.quit = signal;
     }
 
     /// The host runs a command: a C-g typed from now on quits it.
     pub fn enter_busy(&mut self) {
-        self.quit.set_busy(true);
+        self.mutator.quit.set_busy(true);
     }
 
     /// The host's command ended: a C-g it did not take sets `quit-flag', as
     /// GNU's handle_interrupt does, for the next read (`take_quit_key').
     pub fn leave_busy(&mut self) {
-        for _ in 0..self.quit.set_busy(false) {
+        for _ in 0..self.mutator.quit.set_busy(false) {
             self.handle_interrupt();
         }
     }
@@ -344,12 +555,13 @@ impl Vm {
     ///
     /// Any other error SOURCE's evaluation ends with.
     pub fn eval_as_wait(&mut self, source: &str) -> crate::Result<Option<crate::Local<'_>>> {
+        // REENTRY(eval_source_raw, boundary): embedder API: the result is a Local borrowing the VM, or none for a quit, whose flag is a constant
         let (result, quit) = self.quit_watched(|vm| vm.eval_source_raw(source));
         match result {
             Ok(value) => Ok(Some(crate::Local::new(self, value))),
             Err(_) if quit => {
                 // The quit ends here: nothing further unwinds from it.
-                self.quit_unwinding = false;
+                self.mutator.quit_unwinding = false;
                 self.set_quit_variable("quit-flag", Value::TRUE);
                 Ok(None)
             }
@@ -366,7 +578,7 @@ impl Vm {
         if !self.quit_input_pending() {
             return false;
         }
-        for _ in 0..self.quit.take() {
+        for _ in 0..self.mutator.quit.take() {
             self.handle_interrupt();
         }
         self.set_quit_variable("quit-flag", Value::NIL);
@@ -390,6 +602,13 @@ impl Vm {
         let _ = self.assign_variable(slot, value);
     }
 
+    /// A C-g a timer, filter or sentinel took into `quit-flag' under its
+    /// `inhibit-quit', now free to quit at GNU's next `maybe_quit'.
+    pub(crate) fn quit_held(&self) -> bool {
+        let [flag, inhibit, _] = self.quit_variables();
+        self.mutator.quit.busy() && flag != Value::NIL && inhibit == Value::NIL
+    }
+
     /// subprocess::poll of FDS for at most TIMEOUT, which a host's C-g, a
     /// debug event or a worker's interrupt or termination ends early, as
     /// keyboard input or a signal wakes GNU's select: while a host shares
@@ -398,45 +617,159 @@ impl Vm {
     /// (`worker_wake_fd'), whose wake returns at once with FDS's events as
     /// they are, for the caller to quit (`worker_quit') or dispatch them. A
     /// press or debug event returns no events, for the next safepoint.
-    pub(crate) fn poll_quittable(&self, fds: &[(std::os::fd::RawFd, i16)], timeout: Option<std::time::Duration>)
+    pub(crate) fn poll_quittable(&mut self, fds: &[(std::os::fd::RawFd, i16)], timeout: Option<std::time::Duration>)
                                  -> std::io::Result<Vec<i16>> {
+        self.poll_for(fds, timeout, WaitFor::Input)
+    }
+
+    /// Wait on FDS and the worker wake pipe. A running child can quit on
+    /// a debugger event; a child being stopped leaves that event for Lisp.
+    /// In an owner the wait answers its spawner's pings (`poll_answering`).
+    pub(crate) fn poll_for(&mut self, fds: &[(std::os::fd::RawFd, i16)], timeout: Option<Duration>,
+                           events: WaitFor) -> std::io::Result<Vec<i16>> {
+        let active = events != WaitFor::Child || (self.mutator.native_quit && self.native_quit_reached());
+        let debug = if active && events != WaitFor::ChildStop { self.debug_event_mask() } else { 0 };
+        // A debug event ends it too, without a host (handle_user_signal
+        // interrupts GNU's select).
+        let shared = active && std::sync::Arc::strong_count(&self.mutator.quit) > 1;
+        let quit = self.mutator.quit.clone();
+        let pending = || active && match events {
+            WaitFor::Input => quit.pressed(),
+            WaitFor::Child | WaitFor::ChildStop => quit.due(),
+        };
         let wake = self.worker_wake_fd();
         let set: Vec<_> = fds.iter().copied().chain(wake.map(|fd| (fd, libc::POLLIN))).collect();
         // FDS's events and whether the wake pipe woke it (drained, so an
         // interrupt `inhibit-quit' holds does not wake the next wait).
-        let poll = |timeout| -> std::io::Result<(Vec<i16>, bool)> {
-            let mut revents = crate::subprocess::poll(&set, timeout)?;
+        let poll = |vm: &mut Self, timeout| -> std::io::Result<(Vec<i16>, bool)> {
+            let mut revents = vm.poll_answering(&set, timeout)?;
             let woken = wake.is_some() && revents.pop().is_some_and(|r| r != 0);
             if woken { crate::host::drain_isolate_wake(); }
             Ok((revents, woken))
         };
-        // A debug event ends it too, without a host (handle_user_signal
-        // interrupts GNU's select).
-        let debug = self.debug_event_mask();
-        if std::sync::Arc::strong_count(&self.quit) == 1 && debug == 0 {
-            return Ok(poll(timeout)?.0);
+        if !shared && debug == 0 && (events == WaitFor::Input || !pending()) {
+            return Ok(poll(self, timeout)?.0);
         }
         let deadline = timeout.map(|timeout| crate::host::monotonic() + timeout);
         loop {
-            if self.quit.pressed() || crate::host::user_signal_waiting(debug) {
+            crate::gap_probe::safepoint(Some(self));
+            if pending() || crate::host::user_signal_waiting(debug) {
                 return Ok(vec![0; fds.len()]);
             }
             let left = deadline.map(|end| end.saturating_duration_since(crate::host::monotonic()));
-            let (revents, woken) = poll(Some(left.map_or(QUIT_SLICE, |left| left.min(QUIT_SLICE))))?;
+            let (revents, woken) = poll(self, Some(left.map_or(QUIT_SLICE, |left| left.min(QUIT_SLICE))))?;
             if woken || revents.iter().any(|&r| r != 0) || left.is_some_and(|left| left <= QUIT_SLICE) {
                 return Ok(revents);
             }
         }
     }
 
+    /// `subprocess::poll` of SET for at most TIMEOUT. In an owner it watches
+    /// its spawner's socket too: pings there are answered and the wait goes
+    /// on; any other frame stays queued for its turn (ownership design O1
+    /// §2.7), so a turn blocked in a wait is never wedged.
+    fn poll_answering(&mut self, set: &[(std::os::fd::RawFd, i16)], timeout: Option<Duration>) -> std::io::Result<Vec<i16>> {
+        let Some(control) = self.owner_control_fd() else { return self.wait("poll", || crate::subprocess::poll(set, timeout)) };
+        let deadline = timeout.map(|timeout| crate::host::monotonic() + timeout);
+        let watched: Vec<_> = set.iter().copied().chain([(control, libc::POLLIN)]).collect();
+        loop {
+            let left = deadline.map(|end| end.saturating_duration_since(crate::host::monotonic()));
+            let mut revents = self.wait("poll", || crate::subprocess::poll(&watched, left))?;
+            let control_ready = revents.pop().is_some_and(|r| r != 0);
+            if !control_ready || revents.iter().any(|&r| r != 0) || left.is_some_and(|left| left.is_zero()) {
+                if control_ready { self.owner_answer_pings(); }
+                return Ok(revents);
+            }
+            self.owner_answer_pings();
+            // The spawner gone: its end is the loop's to see.
+            if self.owner_control_fd().is_none() { return Ok(revents); }
+        }
+    }
+
     /// A quit read_char would return as the quit character.
     pub(crate) fn quit_input_pending(&self) -> bool {
-        self.quit.pressed() || self.quit_variables()[0] != Value::NIL
+        self.mutator.quit.pressed() || self.quit_variables()[0] != Value::NIL
     }
 
     pub(crate) fn host_input_pending(&mut self) -> bool {
         // A key a `switch-frame' went before is input not yet read.
-        self.deferred_event.is_some() || self.host_input.as_mut().is_some_and(|host| host.input_pending())
+        self.deferred_event.is_some() || self.with_host_input(|host| host.input_pending()).unwrap_or(false)
+    }
+}
+
+/// The failure of a primitive whose failures are text when a native poll's
+/// escape waits in `propagated_escape` ([`Vm::native_poll_text`]): the
+/// engine raises that escape, a quit or `throw-on-input`'s throw.
+pub(crate) const ESCAPED: &str = "a native poll's escape is pending";
+
+/// Elements a kernel the engine runs for a primitive (`append`, `min`,
+/// `max`, `copy-sequence`, `nreverse`) takes between its polls.
+pub(crate) const KERNEL_CHUNK: usize = 1 << 14;
+
+/// Steps between two polls of a long loop: GNU's `rarely_quit` polls
+/// every 2^16 steps of a cheap loop, `invisible.rs` every 1024.
+pub(crate) const POLL_STEPS: u32 = 1024;
+
+/// A step counter for a loop: true every [`POLL_STEPS`] steps.
+#[derive(Default)]
+pub(crate) struct Steps(u32);
+
+impl Steps {
+    #[inline]
+    pub(crate) fn tick(&mut self) -> bool {
+        self.0 = self.0.wrapping_add(1);
+        self.0.is_multiple_of(POLL_STEPS)
+    }
+}
+
+/// A loop its quit probe stopped ([`NativeStop`]): it made nothing, and
+/// polls (`Vm::native_poll`).
+#[derive(Debug)]
+pub(crate) struct Stopped;
+
+#[cfg(test)]
+#[path = "quit/query_polls_tests.rs"]
+pub(crate) mod query_polls;
+
+/// A loop's quit probe, taken from the VM before the loop
+/// ([`Vm::native_stop`]): whether a press or a debug event waits that
+/// `native_poll` would quit for. It reads one atomic word.
+#[derive(Clone)]
+pub(crate) struct NativeStop {
+    quit: Option<std::sync::Arc<QuitSignal>>,
+    /// `quit-flag` was already set when the probe was made, with
+    /// `inhibit-quit` nil: the first ask stops.
+    latched: bool,
+    debug_events: u8,
+}
+
+impl NativeStop {
+    /// A probe that never stops: for a loop no quit may reach.
+    pub(crate) fn never() -> Self {
+        Self { quit: None, latched: false, debug_events: 0 }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_signal(quit: std::sync::Arc<QuitSignal>) -> Self {
+        Self { quit: Some(quit), latched: false, debug_events: 0 }
+    }
+
+    /// Whether it may ever say to stop: a probe that cannot needs no
+    /// callback installed.
+    pub(crate) fn armed(&self) -> bool {
+        self.quit.is_some() || self.debug_events != 0
+    }
+
+    /// Whether to stop and poll: a press, the current call's deadline or
+    /// a debug event, each of which `native_poll` quits for, so a loop
+    /// that stops ends in the quit. Where it is armed, a safepoint.
+    #[inline]
+    pub(crate) fn due(&self) -> bool {
+        #[cfg(test)]
+        if let Some(due) = query_polls::record() { return due; }
+        if self.quit.is_some() { crate::gap_probe::safepoint(None); }
+        self.latched || self.quit.as_ref().is_some_and(|quit| quit.pressed() || quit.deadline_current())
+            || crate::host::user_signal_waiting(self.debug_events)
     }
 }
 

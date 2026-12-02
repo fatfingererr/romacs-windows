@@ -29,8 +29,10 @@ impl Vm {
                     .map(|i| format!("vm2-handle-arg-{i}"))
                     .collect::<Vec<_>>()
                     .join(" ");
+                // REENTRY(prepare_source, clean): no caller Values
                 self.prepare_source(&format!("(lambda ({args}) ({name} {args}))"))?
             } else {
+                // REENTRY(prepare_source, clean): no caller Values
                 self.prepare_source(source)?
             };
             return Ok(json!({"handle":handle.0}));
@@ -48,6 +50,7 @@ impl Vm {
                 .iter()
                 .map(|v| self.input_value(v, 0))
                 .collect::<Result<Vec<_>>>()?;
+            // REENTRY(invoke_prepared_raw, boundary): ARGS become the engine's registers before it can collect
             let value = self.invoke_prepared_raw(PreparedHandle(handle), &args)?;
             return Ok(json!({"result":self.typed_value(value)?}));
         }
@@ -63,6 +66,7 @@ impl Vm {
             if request.get("ir") == Some(&Json::Bool(true)) {
                 return Ok(json!({"ir":self.request_source_ir(source)?}));
             }
+            // REENTRY(eval_source_raw, boundary): a protocol request: the result is printed right after
             let value = self.eval_source_raw(source)?;
             return Ok(json!({"value":self.display(value)?,"result":self.typed_value(value)?}));
         }
@@ -103,6 +107,7 @@ impl Vm {
     pub(crate) fn typed_value(&self, v: Value) -> Result<Json> {
         self.typed_depth(v, 0)
     }
+    // SMELL(long-function): an arm for each Object variant, each kind one decision a reader checks in place.
     fn typed_depth(&self, v: Value, depth: usize) -> Result<Json> {
         if depth > 100 {
             return Err("result depth exceeded".into());
@@ -145,6 +150,7 @@ impl Vm {
                 data::Object::Treesit(_) => Ok(json!({"type":"treesit"})),
                 data::Object::Finalizer(_) => Ok(json!({"type":"finalizer"})),
                 data::Object::Thread => Ok(json!({"type":"thread"})),
+                data::Object::Backing(_) => Ok(json!({"type":"frozen-backing"})),
                 data::Object::Process(_) => Ok(json!({"type":"process"})),
                 data::Object::Marker(_) => Ok(json!({"type":"marker"})),
                 data::Object::Overlay(_) => Ok(json!({"type":"overlay"})),

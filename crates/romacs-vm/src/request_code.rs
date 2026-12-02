@@ -27,6 +27,11 @@ pub(super) struct RequestCode {
 }
 
 impl RequestCode {
+    /// Whether function ID is free for an install to reuse, for tests.
+    #[cfg(test)]
+    pub(super) fn is_free(&self, id: usize) -> bool {
+        self.free.contains(&id)
+    }
     /// The function ids free for a request to take.
     pub(super) fn free_ids(&self) -> &[usize] {
         &self.free
@@ -69,7 +74,7 @@ impl Vm {
         let id = if request
             && let Some(id) = code.free.pop()
         {
-            self.functions.set(id, Arc::new(function));
+            self.functions.set_fresh(id, Arc::new(function));
             code.live[id] = true;
             id
         } else {
@@ -206,10 +211,22 @@ impl Vm {
     }
 
     pub(super) fn compile_request(&mut self, form: &Form) -> Result<(usize, Vec<usize>)> {
+        // REENTRY(compile, held): an open compiler builder holds collection
+        self.request_compilation(|vm| vm.compile(form))
+    }
+
+    pub(super) fn compile_eval_request(
+        &mut self, form: &Form, outer: &NameMap<Name, Binding>, specials: NameSet<String>,
+    ) -> Result<(usize, Vec<Name>)> {
+        self.request_compilation(|vm| vm.compile_entry(form, outer, specials)).map(|(entry, _)| entry)
+    }
+
+    fn request_compilation<T>(&mut self, compile: impl FnOnce(&mut Self) -> Result<T>) -> Result<(T, Vec<usize>)> {
         let previous = self.request_code.compiling;
         let start = self.request_code.compiled.len();
         self.request_code.compiling = true;
-        let result = self.compile(form);
+        // REENTRY(compile, held): an open compiler builder holds collection
+        let result = compile(self);
         if result.is_err() {
             self.request_code.since_collection += 1;
         }
@@ -266,8 +283,10 @@ impl Vm {
                 lazy: None,
                 pending: None,
                 dynamic: None,
+                environment: None,
                 params: None,
                 key: None,
+                macros: Box::default(),
             },
         );
         if self.request_code.live[id] && !self.request_code.permanent[id] {
@@ -309,13 +328,16 @@ impl Vm {
     /// heap `Value` must be passed to `execute_rooted`/`collect` as a root or not
     /// reused; embedders hold `Local`/`Rooted` (handle.rs) and cannot get one.
     pub(crate) fn eval_form_raw(&mut self, form: &Form) -> Result<Value> {
+        // REENTRY(compile_request, held): an open compiler builder holds collection
         let outcome = self.compile_request(form).and_then(|(id, _)| {
+            // REENTRY(execute_raw, clean): FORM's objects are rooted
             let outcome = self.execute_raw(id);
             // A top-level request entry is never wrapped in a Closure. Its
             // children may escape, but the entry itself has a single owner.
             self.release_request_entry(id);
             outcome
         });
+        // REENTRY(finish_request, collector): the request's result is its root
         self.finish_request(outcome)
     }
 
@@ -323,12 +345,17 @@ impl Vm {
     /// `:eval'), through its cached code (`cached_datum'). One with no
     /// structural key is compiled for this use alone, as `eval_form_raw'.
     pub(crate) fn eval_datum_raw(&mut self, form: &Form) -> Result<Value> {
+        // REENTRY(cached_datum, held): an open compiler builder holds collection
         match self.cached_datum(form) {
             Ok(Some(function)) => {
+                // REENTRY(execute_raw, clean): the cached code roots its constants
                 let outcome = self.execute_raw(function);
+                // REENTRY(finish_request, collector): the request's result is its root
                 self.finish_request(outcome)
             }
+            // REENTRY(eval_form_raw, clean): FORM's objects are rooted
             Ok(None) => self.eval_form_raw(form),
+            // REENTRY(finish_request, collector): the request's result is its root
             Err(error) => self.finish_request(Err(error)),
         }
     }
@@ -344,35 +371,37 @@ impl Vm {
     }
 
     pub(super) fn finish_request(&mut self, mut outcome: Result<Value>) -> Result<Value> {
-        if self.eval_depth == 0 {
-            self.propagated_escape = None;
-            self.propagated_escape_hooked = false;
-            self.propagated_eval_depth = None;
+        if self.mutator.eval_depth == 0 {
+            self.mutator.propagated_escape = None;
+            self.mutator.propagated_escape_hooked = false;
+            self.mutator.propagated_eval_depth = None;
             self.drop_deferred_escapes();
         }
         // A request boundary: no engine's registers are live here, and any
         // suspended frame or caller below holds its Values in traced storage
         // unless it holds collection (`Vm::may_collect`). Only an outermost
         // request retires request code, so only one collects for its count.
-        let outermost = self.stack.depth() == 0;
+        let outermost = self.mutator.stack.depth() == 0;
         if self.may_collect(0)
-            && self.stack.is_empty()
+            && self.mutator.stack.is_empty()
             && (self.collection_due()
                 || (outermost && self.request_code.since_collection >= self.code_collection_threshold()))
         {
             match &mut outcome {
                 Ok(value) => self.collect(std::slice::from_mut(value)),
+                // REENTRY(collect, collector): at a request boundary, when may_collect(0)
                 Err(_) => self.collect(&mut []),
             }
             // A nested request's caller polls soon for what this left.
-            if self.eval_depth > 0 && self.aftermath_pending() { self.request_poll(); }
+            if self.mutator.eval_depth > 0 && self.aftermath_pending() { self.request_poll(); }
         }
         // An embedder's request ends here: a safe point for what collections
         // left pending, its result rooted (VM2-GC-FINALIZER). The run's
         // failures are its own (its finalizers' are logged).
-        debug_assert!(self.eval_depth > 0 || !self.aftermath_held(), "no engine runs at a request's end");
-        if self.eval_depth == 0 && let Some(runner) = self.safe_runner(0) {
+        debug_assert!(self.mutator.eval_depth > 0 || !self.aftermath_held(), "no engine runs at a request's end");
+        if self.mutator.eval_depth == 0 && let Some(runner) = self.safe_runner(0) {
             let frame = self.root_frame(&[*outcome.as_ref().unwrap_or(&Value::NIL)]);
+            // REENTRY(run_aftermath, rooted): the outcome's value is a RootFrame across the run, read back
             let _ = self.run_aftermath(runner, false);
             let [value] = self.release_frame(frame);
             if let Ok(kept) = &mut outcome { *kept = value; }
@@ -384,6 +413,16 @@ impl Vm {
     /// collects: 1024 functions, or a quarter of the code installed, so that,
     /// as with objects (`gc_threshold`), the collections a load pays grow
     /// with what it adds rather than with what the heap already holds.
+    /// The request-owned functions alive, and the cache slots past the
+    /// image's they own: what placed code adds while it is held and gives
+    /// back once a collection finds it dropped.
+    pub(crate) fn request_code_counts(&self) -> (usize, usize) {
+        let code = &self.request_code;
+        let live = (0..self.functions.len()).filter(|&id| code.live[id] && !code.permanent[id]);
+        live.fold((0, 0), |(functions, caches), id| {
+            (functions + 1, caches + owned_caches(&self.functions[id]).filter(|&c| c >= code.image_caches).count())
+        })
+    }
     pub(super) fn code_collection_threshold(&self) -> usize {
         ((self.functions.len() - self.request_code.free.len()) / 4).max(1024)
     }
@@ -419,12 +458,14 @@ impl Vm {
                 self.request_code.free_caches.push(cache);
             }
         }
-        let f = Arc::get_mut(self.functions.change(id)).expect("request code is private at a wait point");
+        // Retirement is the collector's: past L1's hooks, which would share the Arc.
+        let f = Arc::get_mut(self.functions.collector_change(id)).expect("request code is private at a wait point");
         f.code = Vec::new();
         f.sites = Vec::new();
         f.capture_mutations = Vec::new();
         f.lazy = None;
         f.pending = None;
+        f.macros = Box::default();
         self.request_code.live[id] = false;
         self.request_code.free.push(id);
     }
@@ -760,7 +801,7 @@ mod tests {
             }
             assert_eq!(vm.eval_source_raw("(retire-keeper 1)").unwrap().as_integer().unwrap(), 2);
             vm.collect(&mut []);
-            sizes.push((vm.execution.sites(), vm.caches.len()));
+            sizes.push((vm.mutator_rest.execution.sites(), vm.caches.len()));
         }
         // Natural collections land anywhere in a round; kept code would add 200 caches a round.
         assert!(sizes[5].0 < sizes[1].0 * 2 && sizes[5].1 < sizes[1].1 * 2, "sites and caches grew across rounds: {sizes:?}");
@@ -809,7 +850,7 @@ mod tests {
         assert!(vm.caches.len() <= 1024, "IR caches grow");
         vm.collect(&mut []);
         assert!(vm.request_code.live.iter().all(|live| !live));
-        assert!(vm.execution.code_is_empty());
+        assert!(vm.mutator_rest.execution.code_is_empty());
     }
     #[test]
     fn request_roots_preserve_definitions_closures_literals_and_warm_calls() {

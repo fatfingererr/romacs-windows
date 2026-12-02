@@ -73,7 +73,7 @@ impl Leaf<'_> {
             None
         };
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        let buffer = self.vm.slots[self.vm.buffer_slot].value;
+        let buffer = self.vm.buffer_cell();
         let data::Object::Buffer(b) = &self.vm.objects[index] else {
             return Err(Fault::Error("VM2 translate-region-internal in a unibyte buffer is unsupported".into()));
         };

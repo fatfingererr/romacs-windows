@@ -277,9 +277,10 @@ impl Vm {
     pub(super) fn apply_undo_edits(&mut self, edits: Vec<UndoEdit>) {
         for edit in edits {
             match edit {
-                UndoEdit::Cdr(i, next) => self.conses.set_cdr(i, next),
-                UndoEdit::List(buffer, list) => self.set_undo_list_of(buffer, list),
-                UndoEdit::Compacted(buffer) => self.note_undo_compacted(Value::reference(buffer + 1, 0)),
+                // The collector's writes: past L1's hooks (`heap_part.rs`).
+                UndoEdit::Cdr(i, next) => self.conses.collector_set_cdr(i, next),
+                UndoEdit::List(buffer, list) => self.collector_set_undo_list_of(buffer, list),
+                UndoEdit::Compacted(buffer) => self.collector_note_undo_compacted(buffer),
                 UndoEdit::Offer => self.undo_offers_due = true,
             }
         }
@@ -288,6 +289,16 @@ impl Vm {
     /// `BUF_COMPACT` (BUFFER) = `BUF_MODIFF` (BUFFER).
     fn note_undo_compacted(&mut self, buffer: Value) {
         let state = self.buffer_state_mut(buffer).expect("a buffer");
+        state.compact = state.modiff;
+    }
+    /// As `note_undo_compacted`, for the collector (`apply_undo_edits`) and
+    /// the buffer at entry BUFFER: past L1's hooks, its card and `DIRTY` alone.
+    fn collector_note_undo_compacted(&mut self, buffer: usize) {
+        let state = match self.objects.collector_entry_mut(buffer) {
+            data::Object::Buffer(b) => &mut b.state,
+            data::Object::ByteBuffer(b) => &mut b.state,
+            _ => return,
+        };
         state.compact = state.modiff;
     }
 
@@ -539,7 +550,7 @@ impl Vm {
     pub(crate) fn record_property_change(&mut self, beg: i64, end: i64, prop: Value, value: Value) -> Result<()> {
         let buffer = self.current_undo_buffer()?;
         if self.undo_list_of(buffer) == Value::TRUE { return Ok(()); }
-        if !self.buffer_state(self.slots[self.buffer_slot].value)?.modified() { self.record_first_change()?; }
+        if !self.buffer_state(self.buffer_cell())?.modified() { self.record_first_change()?; }
         let (beg, end) = (Value::integer(beg)?, Value::integer(end)?);
         let mut entry = self.alloc_cons(beg, end);
         for item in [value, prop, Value::NIL] {
@@ -583,7 +594,7 @@ impl Vm {
         }
         let cause = self.slot("undo-auto--last-boundary-cause");
         let explicit = Value::reference(self.slot("explicit") + 1, 7);
-        self.slots[cause].value = explicit;
+        self.set_var(cause, explicit);
         self.note_command_point()?;
         Ok(Value::NIL)
     }

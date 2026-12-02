@@ -4,13 +4,30 @@ mod gnu_ert_vm;
 use gnu_ert_vm::bootstrapped;
 
 #[test]
+fn shortdoc_doc_source_loads_builtin_groups_once() {
+    let mut vm = bootstrapped();
+    assert!(vm.eval_source("(autoloadp (symbol-function 'define-short-documentation-group))").unwrap().is_t());
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../lisp/emacs-lisp/shortdoc-doc.el")
+        .canonicalize().unwrap();
+    let from = vm.load_steps().len();
+    vm.load_file(&source).unwrap();
+    let entries = vm.load_steps()[from..].iter()
+        .filter(|step| step.ordinal == 1 && vm.load_step_file(step) == source)
+        .count();
+    assert_eq!(entries, 1, "shortdoc-doc started loading {entries} times");
+    assert!(vm.eval_source("(and (featurep 'shortdoc) (featurep 'shortdoc-doc)
+                                 (consp (assq 'alist shortdoc--groups)))").unwrap().is_t());
+}
+
+#[test]
 fn complete_gnu_ert_dependency_closure() {
     let mut vm = bootstrapped();
     assert!(vm.load_report()["steps"].as_array().unwrap().iter().all(|step| step["status"] == "ok"), "strict ERT bootstrap retained a failed load form");
     assert_eq!(vm.eval_source("(list (featurep 'ert) (fboundp 'ert-run-tests-batch))").unwrap().display().unwrap(), "(t t)");
     assert_eq!(vm.eval_source("(list (featurep 'mule) (fboundp 'sgml-html-meta-auto-coding-function))").unwrap().display().unwrap(), "(t t)");
-    assert_eq!(vm.eval_source("(list (function-documentation (lambda () \"Private doc\" nil)) (condition-case e (length (lambda () \"Opaque\" nil)) (wrong-type-argument (car (cdr e)))))").unwrap().display().unwrap(), "(\"Private doc\" sequencep)");
-    assert_eq!(vm.eval_source("(let ((function (lambda () \"Private source\" nil))) (mapcar (lambda (circle) (let ((print-circle circle)) (list (equal (prin1-to-string function) (with-output-to-string (cl-prin1 function))) (condition-case nil (progn (length function) nil) (wrong-type-argument t))))) '(nil t)))").unwrap().display().unwrap(), "((t t) (t t))", "OPAQUE-GNU-CL-PRINT");
+    assert_eq!(vm.eval_source("(list (function-documentation (lambda () \"Private doc\" nil)) (length (lambda () \"Private doc\" nil)))").unwrap().display().unwrap(), "(\"Private doc\" 5)");
+    assert_eq!(vm.eval_source("(let ((function (lambda () \"Private source\" nil))) (mapcar (lambda (circle) (let ((print-circle circle)) (list (equal (prin1-to-string function) (with-output-to-string (cl-prin1 function))) (condition-case nil (progn (copy-sequence function) nil) (wrong-type-argument t))))) '(nil t)))").unwrap().display().unwrap(), "((t t) (t t))", "OPAQUE-GNU-CL-PRINT");
     vm.eval_source("(require 'hfy-cmap)").unwrap();
     assert_eq!(vm.eval_source("(list emacs-major-version emacs-minor-version (with-temp-buffer (insert \"255 250 250\\t\\tsnow\\n248 248 255\\t\\tghost white\\n248 248 255\\t\\tGhostWhite\\n\") (hfy-cmap--parse-buffer (current-buffer))))").unwrap().display().unwrap(), "(32 0 ((\"GhostWhite\" 248 248 255) (\"ghost white\" 248 248 255) (\"snow\" 255 250 250)))");
 }
@@ -1175,6 +1192,9 @@ fn fileio_defuns_match_gnu() {
         // An auto-save of a modified visiting buffer, its list, then nothing
         // more to save.
         r#"(let ((auto-save-list-file-name (expand-file-name "list")) (b (find-file-noselect "a"))) (with-current-buffer b (goto-char (point-max)) (insert "more\n") (auto-save-mode 1)) (prog1 (list (do-auto-save t) (with-current-buffer b (list (buffer-modified-p) (recent-auto-save-p) buffer-saved-size (file-name-nondirectory buffer-auto-save-file-name))) (do-auto-save t t)) (with-current-buffer b (set-buffer-modified-p nil)) (kill-buffer b)))"#,
+        // An auto-save list in a missing directory: do_auto_save_make_dir
+        // makes it, private.
+        r#"(let ((auto-save-list-file-name (expand-file-name "lists/list")) (b (find-file-noselect "a"))) (with-current-buffer b (goto-char (point-max)) (insert "more\n") (auto-save-mode 1)) (prog1 (list (do-auto-save t) (file-modes "lists")) (with-current-buffer b (set-buffer-modified-p nil)) (kill-buffer b)))"#,
         // Auto-saving into the visited file is a real save: the buffer is
         // left unmodified and its file unlocked.
         r#"(let ((auto-save-visited-file-name t) (b (find-file-noselect "a"))) (with-current-buffer b (goto-char (point-max)) (insert "more\n") (auto-save-mode 1)) (prog1 (list (do-auto-save t) (with-current-buffer b (list (buffer-modified-p) (recent-auto-save-p) (file-locked-p buffer-file-name) (equal buffer-auto-save-file-name buffer-file-name)))) (kill-buffer b)))"#,

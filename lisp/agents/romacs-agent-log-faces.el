@@ -68,16 +68,14 @@ one before where it last ended written again; keep why, should it fail."
           (let* ((read-from (or romacs-agent-log-faces--current start))
                  (from (if romacs-agent-log-faces--whole
                            ;; Read whole: a definition reaches back as well.
-                           (progn (romacs-markdown-fontify-region start end) start)
-                         (romacs-markdown-fontify-region read-from end romacs-agent-log-faces--end))))
+                           (progn (romacs-markdown-fontify-region start end nil (or romacs-agent-log-faces--end t)) start)
+                         (romacs-markdown-fontify-region read-from end romacs-agent-log-faces--end t))))
             ;; A definition just read: whole from now on, and now.
             (when (and (not romacs-agent-log-faces--whole)
                        (romacs-agent-log-faces--defines-p read-from end))
               (setq romacs-agent-log-faces--whole t)
-              (romacs-markdown-fontify-region start end)
+              (romacs-markdown-fontify-region start end nil t)
               (setq from start))
-            ;; Its marks hidden where their faces show what they mean.
-            (romacs-markdown-hide-markup from end)
             (setq romacs-agent-log-faces--current (set-marker (or romacs-agent-log-faces--current (make-marker)) from)
                   romacs-agent-log-faces--end (set-marker (or romacs-agent-log-faces--end (make-marker)) end))))
       (error (setq romacs-agent-log-faces--failed (error-message-string err))

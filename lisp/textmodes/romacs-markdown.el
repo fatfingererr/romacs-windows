@@ -154,28 +154,50 @@ Its faces go in front of those already there."
                    (add-face-text-property (+ beg at) (+ beg next) face))
                  (setq at next)))))))
 
+(defun romacs-markdown--colour-grown (language beg end grown)
+  "Colour BEG..END of the current buffer, a fence's text as LANGUAGE, when
+it has changed only from GROWN on and is coloured before that."
+  (require 'romacs-treesit-code)
+  (let ((base (alist-get 'code-block romacs-markdown-faces)))
+    (cond ((not (romacs-treesit-code-language-p language))
+           (romacs-lexical-colour-grown language beg end grown base))
+          ((romacs-markdown--lasting-buffer-p)
+           (romacs-treesit-fontify-grown language beg end grown base))
+          ;; Coloured whole, its own face first put back over what was.
+          (t (put-text-property beg grown 'face base)
+             (romacs-markdown--colour-code language beg end)))))
+
 (defun romacs-markdown--colour-codes (codes)
-  "Colour CODES, each (LANGUAGE BEG END) a code block's text in the current
-buffer, as their languages."
-  (pcase-dolist (`(,name ,beg ,end) codes)
+  "Colour CODES, each (LANGUAGE BEG END GROWN) a code block's text in the
+current buffer, as their languages; GROWN, when not nil, is where that
+text has changed from since it was last coloured."
+  (pcase-dolist (`(,name ,beg ,end ,grown) codes)
     (when-let* ((language (romacs-markdown--language name)) ((< beg end)))
-      (romacs-markdown--colour-code language beg end))))
+      (cond ((not grown) (romacs-markdown--colour-code language beg end))
+            ((< grown end) (romacs-markdown--colour-grown language beg end grown))))))
 
 ;;; Fontifying and structure
 
-(defun romacs-markdown-fontify-region (beg end &optional from)
+(defun romacs-markdown-fontify-region (beg end &optional from hide)
   "Face BEG..END of the current buffer as one Markdown document, in place.
 Only `face' changes, and no undo is recorded.  With FROM, a position or
 a marker, the text before FROM has not changed since the last call on
 this region: the blocks from the one before FROM's are refaced, the
 others are left as they are.  Code blocks are coloured as their
-language.  Return the position the faces were rewritten from: the start
-of a top-level block, from which the region may be read again as a
-document of its own."
+language.  With HIDE, `romacs-markdown-hide-markup' hides the marks, in
+what FROM or a changed face leaves to hide or show; HIDE a position or
+a marker stands for FROM in that alone.  Return the position the faces
+were rewritten from: the start of a top-level block, from which the
+region may be read again as a document of its own."
   (with-silent-modifications
-    (pcase-let ((`(,start . ,codes) (romacs-markdown--fontify beg end romacs-markdown-faces
-                                                            (if (markerp from) (marker-position from) from))))
+    (pcase-let* ((from (if (markerp from) (marker-position from) from))
+                 (`(,start ,changed . ,codes) (romacs-markdown--fontify beg end romacs-markdown-faces from)))
       (romacs-markdown--colour-codes codes)
+      ;; What hides a character is its face and itself: those before are as
+      ;; they were.  A language's colours are no marks.
+      (when hide
+        (let ((same (if (eq hide t) from hide)))
+          (romacs-markdown-hide-markup (if same (max start (min same (or changed same))) start) end)))
       start)))
 
 (defun romacs-markdown--hidden-faces ()
@@ -183,6 +205,22 @@ document of its own."
 hides: inline ones and headings."
   (delq nil (mapcar (lambda (kind) (alist-get kind romacs-markdown-faces))
                     '(emphasis strong strike code heading-1 heading-2 heading-3 heading-4 heading-5 heading-6))))
+
+(defun romacs-markdown--hide-run (beg end hide hidden)
+  "Make BEG..END hidden as a mark where HIDE wants it, shown elsewhere.
+HIDDEN is its `invisible' now, nil or `romacs-markdown-markup', over all
+of it; what is as it should be is not written."
+  (save-excursion
+    (goto-char beg)
+    (let ((shown beg))
+      (while (and hide (re-search-forward "[*_~`#=\t -]+" end t))
+        (when (and hidden (< shown (match-beginning 0)))
+          (remove-text-properties shown (match-beginning 0) '(invisible nil)))
+        (unless hidden
+          (put-text-property (match-beginning 0) (match-end 0) 'invisible 'romacs-markdown-markup))
+        (setq shown (match-end 0)))
+      (when (and hidden (< shown end))
+        (remove-text-properties shown end '(invisible nil))))))
 
 (defun romacs-markdown-hide-markup (beg end)
   "Make invisible, as `romacs-markdown-markup', the marks BEG..END is
@@ -204,13 +242,8 @@ them while its `buffer-invisibility-spec' has `romacs-markdown-markup'."
                  (faces (ensure-list (get-text-property at 'face)))
                  (invisible (get-text-property at 'invisible))
                  (hide (and markup (eq (car faces) markup) (seq-some (lambda (face) (memq face hidden)) (cdr faces)))))
-            (when (eq invisible 'romacs-markdown-markup)
-              (remove-text-properties at next '(invisible nil)))
-            (when (and hide (memq invisible '(nil romacs-markdown-markup)))
-              (save-excursion
-                (goto-char at)
-                (while (re-search-forward "[*_~`#=\t -]+" next t)
-                  (put-text-property (match-beginning 0) (match-end 0) 'invisible 'romacs-markdown-markup))))
+            (when (if invisible (eq invisible 'romacs-markdown-markup) hide)
+              (romacs-markdown--hide-run at next hide invisible))
             (setq at next)))))))
 
 (defun romacs-markdown-plain-string (text)
@@ -244,12 +277,14 @@ string, or nil) and `:body' (START . END); an item's `:ordered'."
     (romacs-markdown-fontify-region (point-min) (point-max))
     (buffer-string)))
 
-(defun romacs-markdown-table-grid (source width)
+(defun romacs-markdown-table-grid (source width &optional natural)
   "SOURCE, a pipe table, as a grid at most WIDTH columns wide, faced.
 Columns share the width by what they hold and cells wrap at spaces; a
 table too wide for its narrowest columns is drawn as panels of columns,
-each with its header.  Nil when SOURCE holds no table."
-  (romacs-markdown--table-grid source width romacs-markdown-faces))
+each with its header.  With NATURAL, return (GRID . NATURAL-WIDTH).
+Nil when SOURCE holds no table."
+  (let ((grid (romacs-markdown--table-grid source width romacs-markdown-faces)))
+    (if natural grid (car grid))))
 
 (provide 'romacs-markdown)
 ;;; romacs-markdown.el ends here

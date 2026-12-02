@@ -475,7 +475,8 @@ fn zone_rule(cx: &mut Leaf<'_>, value: Value) -> std::result::Result<ZoneRule, F
         Some(r) if r.starts_with('/') => std::path::PathBuf::from(r),
         Some(r) => std::path::PathBuf::from(ZONEINFO).join(r),
     };
-    match crate::host::zone_file(&path) {
+    // A zone file is read by path, which can name a FIFO: a wait (L1b §3.1).
+    match cx.wait("zone file", || crate::host::zone_file(&path)) {
         Ok(bytes) if bytes.starts_with(b"TZif") => {
             let file = crate::tzfile::TzFile::parse(&bytes)
                 .ok_or_else(|| Fault::Error("VM2 unsupported TZif rule or timestamp".into()))?;
@@ -487,7 +488,7 @@ fn zone_rule(cx: &mut Leaf<'_>, value: Value) -> std::result::Result<ZoneRule, F
             let Some(rule) = rule else { return Ok(utc()) };
             let posix = crate::posix_tz::PosixTz::parse(rule);
             if posix.ruleless && let Some((std, dst)) = posix.zones()
-                && let Some(rules) = crate::host::zone_file(std::path::Path::new(ZONEINFO).join("posixrules")).ok()
+                && let Some(rules) = cx.wait("zone file", || crate::host::zone_file(std::path::Path::new(ZONEINFO).join("posixrules"))).ok()
                     .and_then(|bytes| crate::tzfile::TzFile::parse(&bytes)) {
                 let retained = cx.tz_rule_dstoff();
                 cx.set_tz_rule_dstoff(rules.rule_dstoff(retained));
@@ -694,24 +695,57 @@ fn decode_time(cx; optional time: Value, tz: Value, form: Value) {
 }}
 // GNU frac_to_double rounds the exact ratio, not two rounded integer casts.
 fn stamp_float(s: Stamp) -> f64 {
+    let (n, d) = (s.ticks.unsigned_abs(), s.hz.unsigned_abs());
+    let magnitude = ratio_in_words(n, d).unwrap_or_else(|| ratio_in_bignums(n, d));
+    if s.ticks < 0 { -magnitude } else { magnitude }
+}
+
+/// How far N is shifted left for N / D to be a 53-bit integer, or D, when
+/// negative, given their bit lengths and whether N is BELOW D's power.
+fn significand_shift(n_bits: u64, d_bits: u64, below: impl FnOnce(i64) -> bool) -> i64 {
+    let exponent = i64::try_from(n_bits).unwrap_or(i64::MAX) - i64::try_from(d_bits).unwrap_or(i64::MAX);
+    52 - (exponent - i64::from(below(exponent)))
+}
+
+/// The 53-bit QUOTIENT of N shifted by SHIFT, rounded half to even by how its
+/// remainder doubled compares with the divisor, and scaled back.
+fn round_ratio(quotient: u64, twice: std::cmp::Ordering, shift: i64) -> f64 {
+    let up = twice.is_gt() || (twice.is_eq() && quotient & 1 != 0);
+    // 2^-SHIFT: a ratio of 128-bit words shifts by at most 180.
+    let scale = f64::from_bits(((1023 - shift) as u64) << 52);
+    (quotient + u64::from(up)) as f64 * scale
+}
+
+/// N / D, D positive, as GNU rounds it, while the shifted operands fit in
+/// 128 bits: a time of any current stamp does.
+fn ratio_in_words(n: u128, d: u128) -> Option<f64> {
+    if n == 0 { return Some(0.0); }
+    let bits = |v: u128| u128::BITS - v.leading_zeros();
+    let shift = significand_shift(bits(n).into(), bits(d).into(), |exponent| {
+        if exponent >= 0 { n < d << exponent } else { n << -exponent < d }
+    });
+    // N and D both keep a spare bit, for the remainder doubled.
+    let (n, d) = if shift >= 0 {
+        (if u32::try_from(shift).ok()? > n.leading_zeros().checked_sub(1)? { return None } else { n << shift }, d)
+    } else {
+        (n, if u32::try_from(-shift).ok()? > d.leading_zeros().checked_sub(1)? { return None } else { d << -shift })
+    };
+    let q = n / d;
+    let r = n - q * d;
+    Some(round_ratio(u64::try_from(q).ok()?, (r << 1).cmp(&d), shift))
+}
+
+/// `ratio_in_words' for what does not fit.
+fn ratio_in_bignums(n: u128, d: u128) -> f64 {
     use num_bigint::BigUint;
-    if s.ticks == 0 { return 0.0; }
-    let n = BigUint::from(s.ticks.unsigned_abs());
-    let d = BigUint::from(s.hz as u128);
-    let mut exponent = n.bits() as i32 - d.bits() as i32;
-    let below = if exponent >= 0 { n < (&d << exponent as usize) }
-        else { (&n << (-exponent) as usize) < d };
-    if below { exponent -= 1; }
-    let scale = 52 - exponent;
-    let (n, d) = if scale >= 0 { (n << scale as usize, d) }
-        else { (n, d << (-scale) as usize) };
-    let q = &n / &d;
-    let remainder = n % &d;
-    let mut significand: u64 = q.try_into().expect("53-bit time significand");
-    let twice = remainder << 1usize;
-    if twice > d || (twice == d && significand & 1 != 0) { significand += 1; }
-    let result = significand as f64 * 2.0_f64.powi(-scale);
-    if s.ticks < 0 { -result } else { result }
+    if n == 0 { return 0.0; }
+    let (n, d) = (BigUint::from(n), BigUint::from(d));
+    let shift = significand_shift(n.bits(), d.bits(), |exponent| {
+        if exponent >= 0 { n < (&d << exponent.unsigned_abs()) } else { (&n << exponent.unsigned_abs()) < d }
+    });
+    let (n, d) = if shift >= 0 { (n << shift.unsigned_abs(), d) } else { (n, d << shift.unsigned_abs()) };
+    let quotient: u64 = (&n / &d).try_into().expect("53-bit time significand");
+    round_ratio(quotient, ((n % &d) << 1usize).cmp(&d), shift)
 }
 
 defsubr! { name = "float-time", gnu = "timefns.c:1307", effect = Global,
@@ -883,6 +917,36 @@ mod tests {
     #[test] fn current_time_zone_oracle() { replay_time("current-time-zone",16); }
     #[test] fn decode_time_oracle() { replay_time("decode-time",34); }
     #[test] fn float_time_oracle() { replay_time("float-time",21); }
+
+    /// The word path gives the bignum path's float wherever it answers: the
+    /// ties and their neighbours, each side of a power of two, both signs of
+    /// the shift, and the last operands that fit; and it declines past them.
+    #[test]
+    fn float_time_words_agree_with_bignums() {
+        let mut answered = 0;
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
+        let mut pairs: Vec<(u128, u128)> = Vec::new();
+        for n_bits in 1..=127 {
+            for d_bits in 1..=127 {
+                let (n, d) = (1u128 << (n_bits - 1), 1u128 << (d_bits - 1));
+                pairs.extend([(n, d), (n, d.saturating_sub(1).max(1)), (n - 1, d), (n + 1, d), (n, d + 1), (n - 1, d + 1)]);
+                let wide = |r: u64, bits: u32| ((u128::from(r) << 64) | u128::from(r.rotate_left(17))) >> (128 - bits) | 1;
+                pairs.push((wide(next(), n_bits), wide(next(), d_bits)));
+            }
+        }
+        let odd = (1u128 << 53) + 1;
+        pairs.extend([(odd, 1 << 53), (odd + 2, 1 << 53), (odd * 3, 3 << 53), (u128::from(u64::MAX), 1_000_000_000), (1_764_422_400_123_456_789, 1_000_000_000)]);
+        for (n, d) in pairs {
+            if let Some(words) = ratio_in_words(n, d) {
+                assert_eq!(words.to_bits(), ratio_in_bignums(n, d).to_bits(), "{n} / {d}");
+                answered += 1;
+            }
+        }
+        assert!(answered > 50_000, "{answered} pairs fit in words");
+        assert!(ratio_in_words(1_764_422_400_123_456_789, 1_000_000_000).is_some(), "a current time fits");
+        assert!(ratio_in_words(1, 1 << 100).is_none(), "a quotient past 128 bits does not");
+    }
 
     #[test]
     fn float_time_live_clock_bracket() {

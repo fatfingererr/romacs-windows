@@ -34,6 +34,8 @@
 use crate::Value;
 use crate::data::Object;
 use crate::hash::HashTable;
+use crate::heap_part::HeapEntry;
+use crate::stamps::Stamps;
 use std::ops::Index;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -50,10 +52,29 @@ const DIRTY: u8 = 0x08;
 /// The entry survived a collection.
 const OLD: u8 = 0x10;
 const LOW_BITS: u64 = 0x0101_0101_0101_0101;
+/// A heap's flag byte, which the barrier's holder test reads at every store
+/// and handout: any bit set sends the store to the slow path, out of line.
+/// On beta a heap is a table (and `Slots`, and `Functions`). `L1`: the write
+/// log is on (P2-BUILD-PLAN §7); with it clear the byte is 0 and a store
+/// touches no stamp.
+pub(crate) const L1: u8 = 0x01;
+/// Beside `L1`: this mutator replays Lisp (`Vm::set_replaying`), so the slow
+/// paths record nothing. Stamps still follow the table (`L1` alone says so).
+pub(crate) const REPLAYING: u8 = 0x02;
+/// The bits under which a first store is recorded: `L1`, not replaying.
+pub(crate) const RECORDS: u8 = L1 | REPLAYING;
 /// Entries a card covers (`Table::cards`): a multiple of eight, so that a
 /// card's colours are whole words.
 pub(crate) const CARD: usize = 64;
+/// A card's bit (`Table::cards`): an entry of it was stored into, or made
+/// young to be read again. Every store writes the card's byte to this.
+const STORED: u8 = 0x01;
+/// A card's bit: an entry of it was handed out. Its old entries are clean
+/// unless `STORED` is set too, so a minor sweeps the card but reads none
+/// of it again.
+const FRESH: u8 = 0x02;
 
+mod open;
 /// Bytes of entries past which a table stops copying to grow.
 const RESERVE_FROM: usize = 1 << 20;
 /// The address space such a table takes, once. Pages are committed as they
@@ -63,6 +84,31 @@ const RESERVE_BYTES: usize = 8 << 30;
 /// Values a table's log holds before it gives up: only a native loop that
 /// never polls puts so many between two collections.
 const LOG_GIVES_UP: usize = 1 << 19;
+
+/// Up to eight bytes as one word, the first lowest, the rest zero.
+#[inline]
+fn word_of(bytes: &[u8]) -> u64 {
+    match <[u8; 8]>::try_from(bytes) {
+        Ok(word) => u64::from_le_bytes(word),
+        Err(_) => bytes.iter().rev().fold(0, |word, &byte| word << 8 | u64::from(byte)),
+    }
+}
+
+/// RUNS, the entries of the set cards so far, with those of the cards SET
+/// says are set, word W's eight, each card ended at the table's LEN.
+fn add_cards(runs: &mut Vec<std::ops::Range<usize>>, w: usize, mut set: u64, len: usize) {
+    while set != 0 {
+        let k = set.trailing_zeros() as usize / 8;
+        set &= !(0xFF << (k * 8));
+        let card = w * 8 + k;
+        let range = card * CARD..((card + 1) * CARD).min(len);
+        if range.is_empty() { return; }
+        match runs.last_mut() {
+            Some(run) if run.end == range.start => run.end = range.end,
+            _ => runs.push(range),
+        }
+    }
+}
 
 /// Whether an entry of colour COLOR is in use and no mark has reached it.
 /// STICKY is `OLD` in a minor collection's mark, to which every old entry
@@ -75,31 +121,29 @@ fn unreached(color: u8, sticky: u8) -> bool {
 
 #[path = "table_image.rs"]
 mod image_set;
+mod storage;
+use storage::Storage;
+#[cfg(test)]
+#[path = "table_storage_tests.rs"]
+mod storage_tests;
 use image_set::ImageSet;
 #[path = "table_sweep.rs"]
 mod sweep;
 use sweep::Sweep;
 
 /// What a sweep of entries did (`RawTable::sweep_range`): how many it freed,
-/// the end of the last still in use, and the lowest freed (`usize::MAX` for
-/// none). Sweeps of several ranges add up (`RangeSwept::and`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// and the end of the last still in use. Sweeps of several ranges add up
+/// (`RangeSwept::and`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct RangeSwept {
     pub(crate) freed: usize,
     pub(crate) last: usize,
-    pub(crate) lowest: usize,
-}
-
-impl Default for RangeSwept {
-    fn default() -> Self {
-        Self { freed: 0, last: 0, lowest: usize::MAX }
-    }
 }
 
 impl RangeSwept {
     /// This sweep's figures and OTHER's, of ranges apart.
     pub(crate) fn and(self, other: Self) -> Self {
-        Self { freed: self.freed + other.freed, last: self.last.max(other.last), lowest: self.lowest.min(other.lowest) }
+        Self { freed: self.freed + other.freed, last: self.last.max(other.last) }
     }
 }
 
@@ -146,6 +190,8 @@ impl<T> RawTable<T> {
     pub(crate) fn is_free(&self, i: usize) -> bool {
         self.color(i).load(Ordering::Relaxed) & IN_USE == 0
     }
+    /// The entries it holds, for a test's whole sweep.
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.len
     }
@@ -164,9 +210,9 @@ impl<T> RawTable<T> {
     }
     /// A sweep of entries RANGE: each dead one through DESTROY, which leaves a
     /// tombstone owning nothing, then free (QUARANTINE: quarantined), and
-    /// every survivor exactly old. The entries freed, the end of the last
-    /// still in use, and the lowest freed (`usize::MAX` for none). SAFETY:
-    /// RANGE is this caller's alone, and starts on a multiple of 8.
+    /// every survivor exactly old. The entries freed, and the end of the
+    /// last still in use. SAFETY: RANGE is this caller's alone, and starts
+    /// on a multiple of 8.
     pub(crate) unsafe fn sweep_range(&self, range: std::ops::Range<usize>, quarantine: bool, mut destroy: impl FnMut(usize, &mut T)) -> RangeSwept {
         assert!(range.end <= self.len, "a range past its table");
         debug_assert!(range.start % 8 == 0);
@@ -184,14 +230,14 @@ impl<T> RawTable<T> {
         // a mark in a minor's sweep; in a full's, an untouched image entry is
         // reached by its index.
         let old_too = if self.sticky == 0 { 0 } else { LOW_BITS };
-        let mut sweep = Sweep { colors, entries, base, sticky: self.sticky, old_too, dead, quarantine, destroy: &mut destroy, freed: 0, last: 0, lowest: usize::MAX };
+        let mut sweep = Sweep { colors, entries, base, sticky: self.sticky, old_too, dead, quarantine, destroy: &mut destroy, freed: 0, last: 0 };
         // The range below the image's end asks which of its entries are the
         // image's; the rest is swept as if no image were restored.
         let image_end = self.image.len.saturating_sub(base).min(range.len());
         let mut at = 0;
         while at < image_end { at = sweep.step::<true>(at, image_end, &self.image); }
         while at < range.len() { at = sweep.step::<false>(at, range.len(), &self.image); }
-        RangeSwept { freed: sweep.freed, last: sweep.last, lowest: sweep.lowest }
+        RangeSwept { freed: sweep.freed, last: sweep.last }
     }
     /// Entry I, which any thread may read. SAFETY: nothing writes it for as
     /// long as this lives.
@@ -284,9 +330,20 @@ pub(crate) struct Stores<'t> {
     /// no DIRTY, so it is remembered here, whatever is put (a symbol of an
     /// obarray of its own, which only a full reclaims, too).
     image: Option<(&'t mut u64, u64)>,
+    /// The holder's heap has its `L1` bit set: L1's hash funnels record.
+    l1: bool,
+    /// The table was born in the open segment: they log nothing for it.
+    born: bool,
 }
 
 impl Stores<'_> {
+    /// Whether L1's own hash funnels record this operation: the heap's `L1`
+    /// bit is set and the table is not born in the segment (`hash.rs`'s,
+    /// L1b's).
+    #[expect(dead_code, reason = "L1b's hash funnels (hash.rs) read it")]
+    pub(crate) fn logs(&self) -> bool {
+        self.l1 && !self.born
+    }
     #[inline]
     pub(crate) fn stored(&mut self, new: Value) {
         if self.weak {
@@ -300,9 +357,10 @@ impl Stores<'_> {
 
 #[derive(romacs_snapshot::Snapshot)]
 pub(crate) struct Table<T> {
-    entries: Vec<T>,
-    colors: Vec<u8>,
-    /// No free entry lies below this.
+    entries: Storage<T>,
+    colors: Storage<u8>,
+    /// No free entry of an open card lies below this (`open`): where
+    /// allocation looks first, `usize::MAX` when no card is open.
     cursor: usize,
     /// Entries FREE.
     free: usize,
@@ -321,15 +379,23 @@ pub(crate) struct Table<T> {
     /// Which marks the colours hold: a new mark, or marks cleared, is another.
     generation: u64,
     barrier: Barrier,
-    /// A byte per `CARD` entries, set when an entry of the card is handed
-    /// out or stored into, and cleared when a collection leaves every entry
-    /// old and clean. Outside a set card every entry in use is exactly old
-    /// and clean (image bits aside), so a minor reads and sweeps the set
-    /// cards alone: what changed since the last collection, not the table.
-    /// Never shorter than the colours need (`store_parts`).
-    cards: Vec<u8>,
+    /// A byte per `CARD` entries, `FRESH` when an entry of the card is
+    /// handed out and `STORED` when one is stored into, and cleared when a
+    /// collection leaves every entry old and clean. Outside a set card every
+    /// entry in use is exactly old and clean (image bits aside), so a minor
+    /// sweeps the set cards alone, and reads again only the `STORED` ones:
+    /// what changed since the last collection, not the table. Never shorter
+    /// than the colours need (`store_parts`).
+    cards: Storage<u8>,
+    /// A bit per card, set while the card is open: allocation takes free
+    /// entries in open cards alone (`table/open.rs`).
+    open: Vec<u64>,
     /// The restored image's entries (`ImageSet`).
     image: ImageSet,
+    /// This heap's flag byte (`L1`).
+    flags: u8,
+    /// L1's stamp of each entry while `L1` is set (`stamps.rs`).
+    stamps: Stamps,
     /// A full's mark stands: the image's untouched entries count as reached.
     image_reached: bool,
     /// Free entries `alloc' has handed out again, for tests.
@@ -340,7 +406,7 @@ pub(crate) struct Table<T> {
 impl<T> Default for Table<T> {
     fn default() -> Self {
         Self {
-            entries: Vec::new(), colors: Vec::new(), cursor: 0, free: 0, quarantined: 0, reserved: false, high: 0, marking: false, sticky: 0, generation: 0, barrier: Barrier::default(), image: ImageSet::default(), image_reached: false, cards: Vec::new(),
+            entries: Storage::default(), colors: Storage::default(), cursor: 0, free: 0, quarantined: 0, reserved: false, high: 0, marking: false, sticky: 0, generation: 0, barrier: Barrier::default(), image: ImageSet::default(), flags: 0, stamps: Stamps::default(), image_reached: false, cards: Storage::default(), open: Vec::new(),
             #[cfg(test)]
             reused: 0,
         }
@@ -364,24 +430,38 @@ impl<'a, T> IntoIterator for &'a Table<T> {
 }
 
 impl Table<(Value, Value)> {
+    /// As `set_car` or `set_cdr` (FIELD 0 or 1), for a caller that found this
+    /// heap's flag byte 0: GC's card and `DIRTY` alone, and no call.
+    #[inline(always)]
+    pub(crate) fn set_half_unflagged(&mut self, i: usize, field: usize, new: Value) {
+        debug_assert_eq!(self.flags, 0, "the caller found the flag byte clear");
+        let (entry, color, _, _) = self.store_parts(i);
+        *color |= DIRTY;
+        if field == 0 { entry.0 = new } else { entry.1 = new }
+    }
     #[inline]
     pub(crate) fn set_car(&mut self, i: usize, new: Value) {
-        let (entry, color, _) = self.store_at(i);
+        let (entry, color) = self.store_at(i);
         *color |= DIRTY;
         entry.0 = new;
     }
     #[inline]
     pub(crate) fn set_cdr(&mut self, i: usize, new: Value) {
-        let (entry, color, _) = self.store_at(i);
+        let (entry, color) = self.store_at(i);
         *color |= DIRTY;
         entry.1 = new;
+    }
+    /// As `set_cdr`, for the collector (`apply_undo_edits`): past the
+    /// barrier's hooks, its card and `DIRTY` alone.
+    pub(crate) fn collector_set_cdr(&mut self, i: usize, new: Value) {
+        self.collector_entry_mut(i).1 = new;
     }
 }
 
 impl Table<Value> {
     #[inline]
     pub(crate) fn set(&mut self, i: usize, new: Value) {
-        let (entry, color, _) = self.store_at(i);
+        let (entry, color) = self.store_at(i);
         *color |= DIRTY;
         *entry = new;
     }
@@ -391,7 +471,7 @@ impl Table<Object> {
     /// Store NEW in slot K of the vector or record at entry I.
     #[inline]
     pub(crate) fn update_element(&mut self, i: usize, k: usize, new: Value) -> Result<(), SlotFault> {
-        let (entry, color, _) = self.store_at(i);
+        let (entry, color) = self.store_at(i);
         let (Object::Vector(items) | Object::Record(items)) = entry else {
             return Err(SlotFault::NotSlots);
         };
@@ -400,15 +480,52 @@ impl Table<Object> {
         *slot = new;
         Ok(())
     }
+    /// The old value of slot K of the vector or record at entry I, for the
+    /// ordered receiver (`Vm::update_element`), K checked first: none for a
+    /// vector of at most `SMALL` slots (its heap part images it whole) or a
+    /// holder born in the segment.
+    pub(crate) fn ordered_slot(&self, i: usize, k: usize) -> Result<Option<Value>, SlotFault> {
+        Ok(self.ordered_slots(i, k..k + 1)?.map(|old| old[0]))
+    }
+    /// As `ordered_slot`, for the slots RANGE (`Vm::update_elements`).
+    pub(crate) fn ordered_slots(&self, i: usize, range: std::ops::Range<usize>) -> Result<Option<&[Value]>, SlotFault> {
+        let (ordered, items) = match self.entries.get(i) {
+            Some(Object::Vector(items)) => (items.len() > crate::heap_part::SMALL, items),
+            Some(Object::Record(items)) => (true, items),
+            _ => return Err(SlotFault::NotSlots),
+        };
+        let old = items.get(range).ok_or(SlotFault::OutOfRange)?;
+        Ok((ordered && !self.born(i)).then_some(old))
+    }
+    /// The slots RANGE of the vector or record at entry I, to rewrite in
+    /// place: `update_element` for many slots at once, through the same
+    /// barrier (`Vm::update_elements`).
+    pub(crate) fn elements_mut(&mut self, i: usize, range: std::ops::Range<usize>) -> Result<&mut [Value], SlotFault> {
+        let (entry, color) = self.store_at(i);
+        let (Object::Vector(items) | Object::Record(items)) = entry else {
+            return Err(SlotFault::NotSlots);
+        };
+        let slots = items.get_mut(range).ok_or(SlotFault::OutOfRange)?;
+        *color |= DIRTY;
+        Ok(slots)
+    }
     /// The hash table at entry I, if it is one, and what its stores tell. Not
     /// `entry_mut`: a whole-entry hook would re-trace the table on every put.
+    /// A flagged heap's hook sees the handout first (a hash table is a
+    /// holder: its puts are its own funnels').
     #[inline]
     pub(crate) fn hash_mut(&mut self, i: usize) -> Option<(&mut HashTable, Stores<'_>)> {
+        if self.flags != 0 {
+            if !matches!(self.entries.get(i), Some(Object::HashTable(_))) { return None; }
+            self.flagged_store(i);
+        }
+        let l1 = self.flags & RECORDS == L1;
+        let born = l1 && self.born(i);
         let (entry, color, barrier, image) = self.store_parts(i);
         let Object::HashTable(table) = entry else { return None };
         let weak = table.weakness != crate::hash::Weakness::None;
         let image = (i < image.len).then(|| (&mut image.remembered[i / 64], 1 << (i % 64)));
-        Some((&mut **table, Stores { barrier, color, weak, image }))
+        Some((&mut **table, Stores { barrier, color, weak, image, l1, born }))
     }
     /// A put of VALUE into the hash table at entry I, as far as the barrier
     /// knows, for a test elsewhere of what empties the log.
@@ -424,13 +541,7 @@ impl Table<Object> {
     /// Entry TARGET to change, beside entry SOURCE to read, a different one.
     pub(crate) fn entry_mut_with(&mut self, target: usize, source: usize) -> (&mut Object, &Object) {
         *self.store_at(target).1 |= DIRTY;
-        if source < target {
-            let (low, high) = self.entries.split_at_mut(target);
-            (&mut high[0], &low[source])
-        } else {
-            let (low, high) = self.entries.split_at_mut(source);
-            (&mut low[target], &high[0])
-        }
+        self.entries.pair_mut(target, source)
     }
 }
 
@@ -440,12 +551,12 @@ pub(crate) trait WholeEntry {}
 impl WholeEntry for Object {}
 impl WholeEntry for crate::Closure {}
 
-impl<T: WholeEntry> Table<T> {
+impl<T: WholeEntry + HeapEntry> Table<T> {
     /// Entry I, to change anywhere. The borrow keeps everything else off this
     /// table while it lives, and nothing runs Lisp without the VM it is part of.
     #[inline]
     pub(crate) fn entry_mut(&mut self, i: usize) -> &mut T {
-        let (entry, color, _) = self.store_at(i);
+        let (entry, color) = self.store_at(i);
         *color |= DIRTY;
         entry
     }
@@ -459,13 +570,89 @@ impl<T: WholeEntry> Table<T> {
     }
 }
 
-impl<T> Table<T> {
-    /// Entry I, its colour and the log, borrowed apart: what a store needs,
-    /// for one test of I.
+impl<T: HeapEntry> Table<T> {
+    /// Entry I and its colour, borrowed apart: what a store needs, for one
+    /// test of I. Two references, so the flagged path returns them in
+    /// registers: a handler that inlines a store keeps its dispatch a jump.
     #[inline(always)]
-    fn store_at(&mut self, i: usize) -> (&mut T, &mut u8, &mut Barrier) {
-        let (entry, color, barrier, _) = self.store_parts(i);
-        (entry, color, barrier)
+    fn store_at(&mut self, i: usize) -> (&mut T, &mut u8) {
+        if self.flags != 0 {
+            return self.store_at_flagged(i);
+        }
+        let (entry, color, _, _) = self.store_parts(i);
+        (entry, color)
+    }
+    /// `store_at` in a flagged heap, out of line: the hook, then the parts,
+    /// returned, so the inlined store has nothing to take back from a call.
+    #[cold]
+    #[inline(never)]
+    fn store_at_flagged(&mut self, i: usize) -> (&mut T, &mut u8) {
+        self.flagged_store(i);
+        let (entry, color, _, _) = self.store_parts(i);
+        (entry, color)
+    }
+    /// The slow path of a store or handout into entry I of a flagged heap,
+    /// before the write: L1's first store of the segment into an old entry
+    /// keeps its before-image, in place, in the heap's part (`heap_part.rs`).
+    #[cold]
+    #[inline(never)]
+    fn flagged_store(&mut self, i: usize) {
+        if self.flags & RECORDS == L1 && self.stamps.first(i) {
+            let image = self.entries[i].image();
+            self.stamps.take(i, image);
+        }
+    }
+    /// Entry I to wipe (`clear-string`), past L1's hooks: its card and
+    /// `DIRTY` alone, and any image of it the heap's part took in the segment
+    /// zeroed, so no copy of the secret is left. The wipe is a write L1 does
+    /// not log and cannot undo.
+    pub(crate) fn unlogged_entry_mut(&mut self, i: usize) -> &mut T {
+        self.stamps.wipe_images(i);
+        let (entry, color, _, _) = self.store_parts(i);
+        *color |= DIRTY;
+        entry
+    }
+    /// Entry I as the collector writes it, past the barrier's hooks: its
+    /// card and `DIRTY` alone.
+    pub(crate) fn collector_entry_mut(&mut self, i: usize) -> &mut T {
+        let (entry, color, _, _) = self.store_parts(i);
+        *color |= DIRTY;
+        entry
+    }
+}
+
+impl<T> Table<T> {
+    /// Whether entry I was born in the open segment (`Stamps::born`): L1's
+    /// own funnels log nothing for it.
+    #[inline]
+    pub(crate) fn born(&self, i: usize) -> bool {
+        self.stamps.born(i)
+    }
+    /// This heap's flag byte (`L1`).
+    #[inline(always)]
+    pub(crate) fn flags(&self) -> u8 {
+        self.flags
+    }
+    /// How many entries a handler's hot path may reach inline: a handler
+    /// whose index is past it leaves for its general path by tail call,
+    /// making no cold call that returns.
+    #[inline(always)]
+    pub(crate) fn inline_len(&self) -> usize {
+        self.entries.len()
+    }
+    /// Entry I if a handler's hot path may reach it inline (`inline_len`).
+    #[inline(always)]
+    pub(crate) fn inline_get(&self, i: usize) -> Option<&T> {
+        self.entries.get(i)
+    }
+    /// Whether this heap's part holds no first-store image.
+    pub(crate) fn part_is_empty(&self) -> bool {
+        self.stamps.part_is_empty()
+    }
+    /// L1's stamps (`stamps.rs`), for tests.
+    #[cfg(test)]
+    pub(crate) fn stamps(&self) -> &Stamps {
+        &self.stamps
     }
     /// As `store_at`, with the image's set beside: what a hash table's
     /// stores need.
@@ -473,17 +660,20 @@ impl<T> Table<T> {
     fn store_parts(&mut self, i: usize) -> (&mut T, &mut u8, &mut Barrier, &mut ImageSet) {
         debug_assert!(self.colors.len() >= self.entries.len(), "a colour for every entry");
         debug_assert!(self.cards.len() * CARD >= self.colors.len(), "a card for every colour");
+        // `colors` is never the shorter than `entries`, and `cards` covers
+        // every colour, at any instruction: `push` and `collector_prepend`
+        // lengthen the colours first, `cut` and `collector_compact` shorten
+        // the entries first, and `dense` makes them equal; `push`,
+        // `collector_prepend` and `dense` lengthen the cards before the
+        // colours, and `cut` shortens them after.
         let entry = &mut self.entries[i];
-        // SAFETY: I is within `entries` (just indexed), and `colors` is never
-        // the shorter, at any instruction, so that a panic part way leaves it
-        // so: `push` and `collector_prepend` lengthen the colours first, `cut`
-        // and `collector_compact` shorten the entries first, and `dense`
-        // makes them equal. Nothing else changes either length. `cards`
-        // covers every colour the same way: `push`, `collector_prepend` and
-        // `dense` lengthen it before the colours, and `cut` shortens it after.
+        // SAFETY: I is within `entries` (just indexed), and `colors` is
+        // never the shorter, at any instruction, so that a panic part way
+        // leaves it so; `cards` covers every colour the same way (above).
         // (No bounds check on the card: this is every store's path.)
+        // UNSAFE(bounds checks: every store's path, where two more checks measured +0.35% on keys-c)
         let color = unsafe {
-            *self.cards.get_unchecked_mut(i / CARD) = 1;
+            *self.cards.get_unchecked_mut(i / CARD) = STORED;
             self.colors.get_unchecked_mut(i)
         };
         (entry, color, &mut self.barrier, &mut self.image)
@@ -507,33 +697,69 @@ impl<T> Table<T> {
     pub(crate) fn collector_entries_mut(&mut self) -> &mut [T] {
         &mut self.entries
     }
-    /// A new entry holding VALUE: the lowest free one, else one at the end.
-    /// Its index.
+    /// A new entry holding VALUE: the lowest free one of an open card
+    /// (`table/open.rs`), else one at the end. Its index.
     #[inline]
     pub(crate) fn alloc(&mut self, value: T) -> usize {
-        if self.free == 0 {
-            return self.push(value);
+        if self.flags != 0 {
+            return self.alloc_flagged(value);
         }
-        let i = self.next_free();
+        self.alloc_stamped(value, false)
+    }
+    /// `alloc` in a flagged heap, out of line, so the inlined allocation is
+    /// beta's behind one test.
+    #[inline(never)]
+    fn alloc_flagged(&mut self, value: T) -> usize {
+        let stamp = self.flags & L1 != 0;
+        self.alloc_stamped(value, stamp)
+    }
+    /// As `alloc`, for a caller that found this heap's flag byte 0: no stamp.
+    #[inline]
+    pub(crate) fn alloc_unflagged(&mut self, value: T) -> usize {
+        self.alloc_stamped(value, false)
+    }
+    /// `alloc`, writing `B` to the entry's stamp when STAMP.
+    #[inline(always)]
+    fn alloc_stamped(&mut self, value: T, stamp: bool) -> usize {
+        if self.free == 0 {
+            return self.push_stamped(value, stamp);
+        }
+        let Some(i) = self.next_free() else { return self.push_stamped(value, stamp) };
         #[cfg(test)]
         { self.reused += 1; }
         self.free -= 1;
         self.cursor = i + 1;
-        self.cards[i / CARD] = 1;
+        self.cards.set(i / CARD, FRESH);
         self.colors[i] = IN_USE;
+        if stamp { self.stamps.born_at(i); }
         self.entries[i] = value;
         i
     }
     /// A new entry at the end, whatever is free below it. Its index.
     #[inline]
     pub(crate) fn push(&mut self, value: T) -> usize {
+        if self.flags != 0 {
+            return self.push_flagged(value);
+        }
+        self.push_stamped(value, false)
+    }
+    /// `push` in a flagged heap, out of line (`alloc_flagged`).
+    #[inline(never)]
+    fn push_flagged(&mut self, value: T) -> usize {
+        let stamp = self.flags & L1 != 0;
+        self.push_stamped(value, stamp)
+    }
+    /// `push`, writing `B` to the entry's stamp when STAMP.
+    #[inline(always)]
+    fn push_stamped(&mut self, value: T, stamp: bool) -> usize {
         if self.entries.len() == self.entries.capacity() {
             self.grow();
         }
         // The card and the colour first: no entry is ever without them (`store_at`).
         let i = self.colors.len();
-        if i / CARD == self.cards.len() { self.cards.push(1) } else { self.cards[i / CARD] = 1 }
+        if i / CARD == self.cards.len() { self.cards.push(FRESH) } else { self.cards.set(i / CARD, FRESH) }
         self.colors.push(IN_USE);
+        if stamp { self.stamps.pushed(); }
         self.entries.push(value);
         self.entries.len() - 1
     }
@@ -542,15 +768,18 @@ impl<T> Table<T> {
             self.push(value);
         }
     }
-    /// The lowest free entry at or above `cursor', there being one: the
-    /// first zero colour, found as `memchr` finds a byte, many at a time.
+    /// The lowest free entry of an open card at or above `cursor`: the next
+    /// of the card the last allocation took one from, when it is free, else
+    /// the open cards' (`next_open_free`). A cursor inside a card is in an
+    /// open one: allocation and the search leave it so, and a sweep puts it
+    /// on a card's start.
     #[inline]
-    fn next_free(&self) -> usize {
+    fn next_free(&mut self) -> Option<usize> {
         let at = self.cursor;
-        if self.colors[at] == FREE {
-            return at;
+        if !at.is_multiple_of(CARD) && self.colors.get(at) == Some(&FREE) {
+            return Some(at);
         }
-        at + memchr::memchr(FREE, &self.colors[at..]).expect("a table's count of free entries")
+        self.next_open_free()
     }
     /// Room for at least one more: past RESERVE_FROM, where a copy would be
     /// a stall a person can feel, once and for all (`may_reserve').
@@ -647,7 +876,9 @@ impl<T> Table<T> {
             free += usize::from(*color == FREE);
             quarantined += usize::from(*color == QUARANTINED);
         }
-        (self.free, self.quarantined, self.cursor, self.marking, self.sticky, self.image_reached) = (free, quarantined, 0, false, 0, false);
+        (self.free, self.quarantined, self.marking, self.sticky, self.image_reached) = (free, quarantined, false, 0, false);
+        // What a sweep stopped part way freed is handed out as a full's is.
+        self.open_swept(&self.whole(), false);
         self.generation += 1;
     }
     /// After a completed mark: every dead entry through DESTROY, which leaves
@@ -658,30 +889,26 @@ impl<T> Table<T> {
         let raw = tests::raw_of(self);
         let mut destroy = destroy;
         let swept = tests::sweep_whole(&raw, quarantine, |_, entry| destroy(entry));
-        self.swept(swept, quarantine);
+        self.swept(swept, quarantine, &self.whole());
         swept.freed
     }
     /// The books of a sweep in ranges (`RawTable::sweep_range'), SWEPT in
-    /// all: a full's of every entry, a minor's of the set cards (`touched`).
-    pub(crate) fn swept(&mut self, swept: RangeSwept, quarantine: bool) {
+    /// all, of RUNS: a full's every entry (`whole`), a minor's set cards
+    /// (`touched`).
+    pub(crate) fn swept(&mut self, swept: RangeSwept, quarantine: bool, runs: &[std::ops::Range<usize>]) {
         if quarantine { self.quarantined += swept.freed } else { self.free += swept.freed }
-        // No free entry lay below the cursor, and the sweep freed none
-        // below its lowest: `next_free` starts from there, not from the
-        // bottom of an old generation it would cross each minor.
-        if !quarantine { self.cursor = self.cursor.min(swept.lowest); }
-        // A minor swept the set cards alone: what is in use in the others,
-        // old, ends the table where it is above the last it swept.
-        let last = if self.sticky == OLD {
-            let len = self.colors.len().min(self.entries.len());
-            self.colors[swept.last.min(len)..len].iter().rposition(|&color| color != FREE).map_or(swept.last, |i| swept.last + i + 1)
-        } else {
-            swept.last
-        };
+        let minor = self.sticky == OLD;
         (self.marking, self.sticky, self.image_reached) = (false, 0, false);
         self.generation += 1;
         // Every survivor is old and clean, so nothing logged still stands.
         self.barrier = Barrier::default();
-        self.cut(last);
+        // A full's dead tail is cut. A minor's is young it freed, which the
+        // next young take again from its open cards: it stays.
+        if !minor {
+            self.cut(swept.last);
+        }
+        // Which of the cards it swept are open now.
+        self.open_swept(runs, minor);
         self.cards.fill(0);
     }
     /// Drop the entries from LEN on, all free tombstones.
@@ -690,6 +917,7 @@ impl<T> Table<T> {
         self.free -= self.entries.len() - len;
         self.entries.truncate(len);
         self.colors.truncate(len);
+        self.stamps.truncate(len);
         self.cards.truncate(len.div_ceil(CARD));
     }
     /// Give back what the table holds beyond twice its entries, or FLOOR:
@@ -700,6 +928,7 @@ impl<T> Table<T> {
             let keep = len.saturating_mul(2).max(floor);
             self.entries.shrink_to(keep);
             self.colors.shrink_to(keep);
+            self.stamps.shrink_to(keep);
             return;
         }
         let keep = len.saturating_add(budget).saturating_mul(2);
@@ -751,6 +980,7 @@ impl<T> Table<T> {
             i += 1;
             live
         });
+        if self.flags & L1 != 0 { self.stamps.compact(map); }
         self.dense();
     }
     /// N fillers in front of every entry, which move up past them.
@@ -761,6 +991,7 @@ impl<T> Table<T> {
         // Cards and colours for them first, whatever FILLER does (`store_at`).
         self.cards.resize((self.entries.len() + n).div_ceil(CARD), 0);
         self.colors.resize(self.entries.len() + n, FREE);
+        if self.flags & L1 != 0 { self.stamps.prepend(n); }
         self.entries.splice(0..0, std::iter::repeat_with(filler).take(n));
         self.dense();
     }
@@ -770,6 +1001,7 @@ impl<T> Table<T> {
         // cards before the colours.
         self.cards.resize(self.entries.len().div_ceil(CARD), 0);
         self.colors.resize(self.entries.len(), OLD | IN_USE);
+        debug_assert!(self.flags & L1 == 0 || self.stamps.len() == self.entries.len(), "a stamp for every entry while L1 is on");
         // The image's colours are written only where a mark is to clear:
         // its pages stay the image's.
         let image = self.image.len.min(self.colors.len());
@@ -778,6 +1010,7 @@ impl<T> Table<T> {
         }
         self.colors[image..].fill(OLD | IN_USE);
         (self.cursor, self.free, self.quarantined, self.marking, self.sticky, self.image_reached) = (self.entries.len(), 0, 0, false, 0, false);
+        self.open.clear();
         self.cards.fill(0);
         self.generation += 1;
         self.barrier = Barrier::default();
@@ -789,24 +1022,28 @@ impl<T> Table<T> {
     /// and read as it does the young; being roots, all survive, and the
     /// sweep leaves them old again. No other colour is written. A minor that
     /// ends any other way promotes everything (`Vm::promote_all`), which
-    /// ages them again. Only the set cards are looked at (`touched`), and in
-    /// them a word of eight colours with none dirty is passed at one test.
-    pub(crate) fn read_again(&mut self) -> Vec<usize> {
+    /// ages them again. Only the cards of RUNS (`touched`) stored into are
+    /// looked at (`STORED`), and in them a word of eight colours with none
+    /// dirty is passed at one test.
+    pub(crate) fn read_again(&mut self, runs: &[std::ops::Range<usize>]) -> Vec<usize> {
         let mut again = Vec::new();
-        let runs = self.touched();
-        let image = &mut self.image;
+        let (cards, image) = (&self.cards, &mut self.image);
+        let dirty = LOW_BITS * u64::from(DIRTY);
         for run in runs {
-            let colors = &mut self.colors[run.clone()];
-            for (w, word) in colors.chunks_mut(8).enumerate() {
-                if word.iter().all(|&color| color & DIRTY == 0) { continue; }
-                for (k, color) in word.iter_mut().enumerate() {
-                    if *color & (IN_USE | OLD | DIRTY) == (IN_USE | OLD | DIRTY) {
-                        let i = run.start + w * 8 + k;
-                        // A store into an image entry, recorded before the
-                        // sweep clears its DIRTY.
-                        if i < image.len { image.remember(i); }
-                        *color &= !OLD;
-                        again.push(i);
+            for card in run.start / CARD..run.end.div_ceil(CARD) {
+                if cards[card] & STORED == 0 { continue; }
+                let start = card * CARD;
+                for (w, word) in self.colors[start..(start + CARD).min(run.end)].chunks_mut(8).enumerate() {
+                    if word_of(word) & dirty == 0 { continue; }
+                    for (k, color) in word.iter_mut().enumerate() {
+                        if *color & (IN_USE | OLD | DIRTY) == (IN_USE | OLD | DIRTY) {
+                            let i = start + w * 8 + k;
+                            // A store into an image entry, recorded before the
+                            // sweep clears its DIRTY.
+                            if i < image.len { image.remember(i); }
+                            *color &= !OLD;
+                            again.push(i);
+                        }
                     }
                 }
             }
@@ -814,24 +1051,23 @@ impl<T> Table<T> {
         again
     }
     /// The entries of the set cards, in runs of whole cards (the last cut
-    /// at the table's end): all of the table a minor reads or sweeps.
+    /// at the table's end): all of the table a minor reads again or sweeps,
+    /// found once, a word of eight cards at a time: a table's are mostly
+    /// clear.
     pub(crate) fn touched(&self) -> Vec<std::ops::Range<usize>> {
         let len = self.entries.len();
         let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
-        // Eight cards a word: a table's cards are mostly clear.
-        for (w, word) in self.cards.chunks(8).enumerate() {
-            if word.iter().all(|&set| set == 0) { continue; }
-            for (k, _) in word.iter().enumerate().filter(|&(_, &set)| set != 0) {
-                let card = w * 8 + k;
-                let range = card * CARD..((card + 1) * CARD).min(len);
-                if range.is_empty() { return runs; }
-                match runs.last_mut() {
-                    Some(run) if run.end == range.start => run.end = range.end,
-                    _ => runs.push(range),
-                }
-            }
+        let (words, rest) = self.cards.as_slice().as_chunks::<8>();
+        for (w, word) in words.iter().enumerate() {
+            let set = u64::from_le_bytes(*word);
+            if set != 0 { add_cards(&mut runs, w, set, len); }
         }
+        add_cards(&mut runs, words.len(), word_of(rest), len);
         runs
+    }
+    /// The whole table as one run: what a full sweeps.
+    pub(crate) fn whole(&self) -> Vec<std::ops::Range<usize>> {
+        std::iter::once(0..self.entries.len()).collect()
     }
     /// Under verify, at a minor's start: every entry in use outside a set
     /// card is exactly old and clean, which is what lets a minor pass the
@@ -862,7 +1098,7 @@ impl<T> Table<T> {
             if *color & (IN_USE | OLD) == (IN_USE | OLD) && whole(entry) {
                 *color &= !OLD;
                 // Young for this collection: its sweep must meet it.
-                self.cards[i / CARD] = 1;
+                self.cards.set(i / CARD, STORED);
                 again.push(i);
             }
         }
@@ -1008,7 +1244,7 @@ impl<T> Table<T> {
     }
     /// The colours as they are, for the serial re-mark to compare.
     pub(crate) fn colors(&self) -> Vec<u8> {
-        self.colors.clone()
+        self.colors.to_vec()
     }
     /// Whether a mark in progress reached each entry.
     pub(crate) fn marks(&self) -> impl Iterator<Item = bool> + '_ {
@@ -1023,3 +1259,17 @@ mod tests;
 #[cfg(test)]
 #[path = "table_image_tests.rs"]
 mod image_tests;
+
+impl<T: HeapEntry> crate::stamps::Heap for Table<T> {
+    fn l1_parts(&mut self) -> (&mut u8, &mut Stamps, usize) {
+        (&mut self.flags, &mut self.stamps, self.entries.len())
+    }
+    fn visit_part(&mut self, f: &mut dyn FnMut(&mut Value)) {
+        for (i, image) in self.stamps.part_mut() {
+            let mut target = T::target(*i);
+            f(&mut target);
+            *i = T::index(target);
+            image.visit_values(&mut |v| f(v));
+        }
+    }
+}

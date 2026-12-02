@@ -24,6 +24,12 @@ fn symbol_plist(cx, symbol: Value) {
     cx.observed_symbol_plist(symbol)
 }}
 
+// Return non-nil if SYMBOL's slot was written since image restore.
+defsubr! { name = "romacs--written-p", gnu = "romacs:symbol", effect = Reads,
+fn symbol_written_p(cx, symbol: Value) {
+    cx.symbol_written_p(symbol)
+}}
+
 defsubr! { name = "setplist", gnu = "data.c:1029", effect = Global,
 fn setplist(cx, symbol: Value, newplist: Value) {
     cx.set_symbol_plist(symbol, newplist)
@@ -43,7 +49,7 @@ fn native_comp_function_p(_cx, _object: Value) {
     Ok(Value::NIL)
 }}
 
-// Romacs loads no native modules (ledger/defun-census.tsv `module-load'), so nothing
+// Romacs loads no native modules (ledger/defun-gaps/module-load), so nothing
 // is a module function; help.el and packages asking about a function's kind
 // get GNU's answer for every other object.
 defsubr! { name = "module-function-p", gnu = "data.c:551", effect = Pure,

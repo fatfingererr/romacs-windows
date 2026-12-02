@@ -611,8 +611,20 @@ contents, so two equal states print the same."
       (should-not (romacs-agent-loaded romacs-agent-kept-tests--id))
       (should (romacs-agent-get romacs-agent-kept-tests--id)))))
 
+(ert-deftest romacs-agent-kept-a-failed-load-leaves-it-unknown ()
+  ;; A read that fails mid-load (a store read signals) leaves the session
+  ;; unknown, never half loaded: the next ask loads it whole.
+  (romacs-agent-kept-tests--with
+    (romacs-agent-kept-tests--write dir (romacs-agent-kept-tests--claude))
+    (clrhash romacs-agent--sessions)
+    (cl-letf (((symbol-function 'romacs-agent--restore-kept) (lambda (&rest _) (error "Store busy"))))
+      (should-error (romacs-agent-get romacs-agent-kept-tests--id)))
+    (should-not (romacs-agent-loaded romacs-agent-kept-tests--id))
+    (should (romacs-agent-get romacs-agent-kept-tests--id))))
+
 ;; Worker VMs as these tests see them: a job is held until `--work' runs
-;; it in a VM of its own (a private session table), then its callback.
+;; it in a VM of its own (private session, kept and summary tables), then
+;; its callback.
 (defmacro romacs-agent-kept-tests--with-workers (&rest body)
   "BODY with every journal folded aside, its job pushed on `jobs'."
   (declare (indent 0))
@@ -636,10 +648,43 @@ contents, so two equal states print the same."
 (defun romacs-agent-kept-tests--work (future)
   "Run FUTURE's job as its worker would, then its callback, then load on."
   (setf (nth 4 future) (let ((romacs-agent--sessions (make-hash-table :test #'equal))
-                             (romacs-agent--kept (make-hash-table :test #'eq :weakness 'key)))
+                             (romacs-agent--kept (make-hash-table :test #'eq :weakness 'key))
+                             (romacs-agent--summaries (make-hash-table :test #'equal)))
                          (funcall (nth 1 future) (nth 2 future))))
   (funcall (nth 3 future) future)
   (romacs-agent-kept-tests--drain))
+
+(ert-deftest romacs-agent-kept-a-worker-loads-the-journals-driver ()
+  (romacs-agent-kept-tests--with
+    (let* ((file (expand-file-name "kept-driver.el" root))
+           (worker-drivers (copy-sequence romacs-agent--drivers))
+           (worker-table (copy-hash-table romacs-agent--driver-table))
+           (romacs-agent--drivers (copy-sequence romacs-agent--drivers))
+           (romacs-agent--driver-table (copy-hash-table romacs-agent--driver-table))
+           (romacs-agent--driver-generation romacs-agent--driver-generation)
+           (manifest-file (expand-file-name "manifest.json" dir))
+           (manifest (romacs-agent--read-json manifest-file)))
+      (with-temp-file file
+        (prin1 '(romacs-agent-define-harness 'kept-fixture :lifetime 'persistent
+                  :events (lambda (_session line)
+                            (list (list :type 'record-state :state (list :reply (gethash "message" line))))))
+               (current-buffer)))
+      (load file nil t)
+      (puthash "harness" "kept-fixture" manifest)
+      (romacs-agent--write-json manifest-file manifest)
+      (romacs-agent-kept-tests--write
+       dir (list (romacs-agent-kept-tests--record 1 "out" (romacs-mcp--object "message" "decoded by fixture"))))
+      (romacs-agent-kept-tests--with-workers
+        (let* ((session (romacs-agent--load dir))
+               (future (car jobs))
+               (bindings (plist-get (nth 5 future) :bindings)))
+          (let ((romacs-agent--drivers worker-drivers) (romacs-agent--driver-table worker-table)
+                (romacs-agent--driver-generation 0))
+            (cl-progv (mapcar #'car bindings) (mapcar #'cdr bindings)
+              (setf (nth 4 future) (funcall (nth 1 future) (nth 2 future)))))
+          (funcall (nth 3 future) future)
+          (romacs-agent-kept-tests--drain)
+          (should (equal (romacs-agent-reply session) "decoded by fixture")))))))
 
 (ert-deftest romacs-agent-kept-a-long-journal-folds-aside ()
   ;; No kept state, a journal too long to fold in the editor: a worker
@@ -793,6 +838,42 @@ contents, so two equal states print the same."
               (romacs-agent-kept-tests--drain))
             (should-not read))
           (should (= romacs-agent--fold-running 0)))))))
+
+(defmacro romacs-agent-kept-tests--fold-summary (finish)
+  "Load the session folded aside, draw its summary, FINISH its fold (a
+function of the session and the worker's job), and check its summary
+says its folded state, as one made anew does."
+  `(progn
+     (require 'romacs-agent-summary)
+     (romacs-agent-kept-tests--with
+       (romacs-agent-kept-tests--write dir (romacs-agent-kept-tests--claude))
+       (romacs-agent-kept-tests--with-workers
+         (clrhash romacs-agent--sessions)
+         (let* ((romacs-agent--summaries (make-hash-table :test #'equal))
+                (id romacs-agent-kept-tests--id)
+                (session (romacs-agent--load dir))
+                (drawn (romacs-agent-summary id)))
+           (funcall ,finish session (car jobs))
+           (should-not (gethash id romacs-agent--folding))
+           (let ((anew (let ((romacs-agent--summaries (make-hash-table :test #'equal)))
+                         (romacs-agent-summary id))))
+             (should-not (equal drawn anew))
+             (should (equal (romacs-agent-summary id) anew))))))))
+
+(ert-deftest romacs-agent-kept-a-fold-here-leaves-no-summary-behind ()
+  ;; Acted on while a worker folded it, after the worker kept its state.
+  (romacs-agent-kept-tests--fold-summary
+   (lambda (session future)
+     (let ((romacs-agent--sessions (make-hash-table :test #'equal))
+           (romacs-agent--kept (make-hash-table :test #'eq :weakness 'key))
+           (romacs-agent--summaries (make-hash-table :test #'equal)))
+       (funcall (nth 1 future) (nth 2 future)))
+     (cl-letf (((symbol-function 'romacs-agent--connect) #'ignore))
+       (romacs-agent--fold-now session)))))
+
+(ert-deftest romacs-agent-kept-a-worker-s-fold-leaves-no-summary-behind ()
+  (romacs-agent-kept-tests--fold-summary
+   (lambda (_session future) (romacs-agent-kept-tests--work future))))
 
 (ert-deftest romacs-agent-kept-an-attach-to-a-folding-session-waits-for-its-fold ()
   ;; 2026-11-21: relays saying hello after a restart attached sessions a
@@ -957,5 +1038,31 @@ contents, so two equal states print the same."
           (should (= (romacs-agent-seq session) (length (romacs-agent-kept-tests--claude))))
           (should-not (gethash romacs-agent-kept-tests--id romacs-agent--folding))
           (should (= romacs-agent--fold-running 0)))))))
+
+(ert-deftest romacs-agent-kept-unload-idle ()
+  "Idle sessions a start would leave unloaded are let go; one with a chat,
+or one a start would load, stays loaded."
+  (let* ((romacs-agent--sessions (make-hash-table :test #'equal))
+         (romacs-agent--summaries (make-hash-table :test #'equal))
+         (romacs-agent--children (make-hash-table :test #'equal))
+         (romacs-agent--keeping nil)
+         (buffer (generate-new-buffer " unload"))
+         (make (lambda (id &rest slots)
+                 (let ((session (apply #'romacs-agent--make :id id :dir (concat "/r/" id) :state 'idle slots)))
+                   (puthash id session romacs-agent--sessions)
+                   (puthash id '(stamp nil . summary) romacs-agent--summaries)
+                   session))))
+    (unwind-protect
+        (progn
+          (funcall make "idle")
+          (funcall make "ended" :state 'ended)
+          (funcall make "chat" :buffer buffer)
+          (funcall make "marked")
+          (cl-letf (((symbol-function 'romacs-agent--to-load)
+                     (lambda (dirs) (seq-filter (lambda (dir) (string-suffix-p "marked" dir)) dirs))))
+            (should (= (romacs-agent-unload-idle) 2)))
+          (should (equal (sort (hash-table-keys romacs-agent--sessions) #'string<) '("chat" "marked")))
+          (should-not (gethash "idle" romacs-agent--summaries)))
+      (kill-buffer buffer))))
 
 ;;; romacs-agent-kept-tests.el ends here

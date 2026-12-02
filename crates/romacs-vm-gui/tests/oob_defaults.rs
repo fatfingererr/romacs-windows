@@ -281,6 +281,33 @@ fn programming_buffers_number_their_lines_relatively() {
     ]);
 }
 
+/// Long lines wrap at words in text, Org and code buffers, while a list
+/// keeps truncating (VM2-WRAP-DEFAULT); the switch and -Q give GNU's back.
+#[test]
+fn long_lines_wrap_at_words_and_lists_truncate() {
+    let wraps = "(mapcar (lambda (mode)
+        (with-current-buffer (get-buffer-create (format \"w-%s\" mode)) (funcall mode)
+          (list mode truncate-lines word-wrap (and visual-line-mode t))))
+        '(text-mode org-mode emacs-lisp-mode tabulated-list-mode))";
+    let report = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+        let (mut vm, _home) = session("wrap", false);
+        let mut report = vec![printed(&mut vm, "(list global-visual-line-mode truncate-partial-width-windows)")];
+        report.push(printed(&mut vm, wraps));
+        vm.eval_source("(mapc #'kill-buffer (match-buffers \"\\\\`w-\")) (romacs-defaults-mode -1)").unwrap();
+        report.push(printed(&mut vm, wraps));
+        let (mut quick, _home) = session("wrap-quick", true);
+        report.push(printed(&mut quick, wraps));
+        report
+    }).unwrap().join().unwrap();
+    let gnu = "((text-mode nil nil nil) (org-mode t nil nil) (emacs-lisp-mode nil nil nil) (tabulated-list-mode t nil nil))";
+    assert_eq!(report, [
+        "(t nil)",
+        "((text-mode nil t t) (org-mode nil t t) (emacs-lisp-mode nil t t) (tabulated-list-mode t t nil))",
+        gnu,
+        gnu,
+    ]);
+}
+
 /// `use-package' forms show in a Lisp buffer's imenu under "Packages"
 /// (`use-package-enable-imenu-support'); the switch takes the entry away.
 #[test]
@@ -300,14 +327,14 @@ fn use_package_forms_are_in_imenu() {
 
 /// Files of the languages whose grammars Romacs ships open in their
 /// tree-sitter modes (`treesit-enabled-modes'); the switch gives the regex
-/// modes back, except where GNU's own `*-ts-mode-maybe' picks the ts mode
-/// whenever its grammar is available (Rust).
+/// modes back, except where `*-ts-mode-maybe' picks the ts mode whenever
+/// its grammar is available (Rust and Kotlin).
 #[test]
 fn files_of_bundled_languages_open_in_their_ts_modes() {
     let report = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
         grammars::register();
         let (mut vm, home) = session("treesit", false);
-        let files: Vec<String> = ["x.rs", "x.py", "x.c", "x.json"].iter().map(|name| {
+        let files: Vec<String> = ["x.rs", "x.py", "x.c", "x.json", "x.java", "x.kt", "x.kts"].iter().map(|name| {
             let path = home.join(name);
             std::fs::write(&path, "\n").unwrap();
             quoted(&path.display().to_string())
@@ -323,9 +350,9 @@ fn files_of_bundled_languages_open_in_their_ts_modes() {
         report
     }).unwrap().join().unwrap();
     assert_eq!(report, [
-        r#"(("rs" rust-ts-mode (rust)) ("py" python-ts-mode (python)) ("c" c-ts-mode (c)) ("json" json-ts-mode (json)))"#,
+        r#"(("rs" rust-ts-mode (rust)) ("py" python-ts-mode (python)) ("c" c-ts-mode (c)) ("json" json-ts-mode (json)) ("java" java-ts-mode (java)) ("kt" kotlin-ts-mode (kotlin)) ("kts" kotlin-ts-mode (kotlin)))"#,
         "(nil nil)",
-        r#"(("rs" rust-ts-mode (rust)) ("py" python-mode nil) ("c" c-mode nil) ("json" js-json-mode nil))"#,
+        r#"(("rs" rust-ts-mode (rust)) ("py" python-mode nil) ("c" c-mode nil) ("json" js-json-mode nil) ("java" java-mode nil) ("kt" kotlin-ts-mode (kotlin)) ("kts" kotlin-ts-mode (kotlin)))"#,
     ]);
 }
 

@@ -274,7 +274,6 @@ fn scrolled_through_picture_equals_whole(scale: f32, extras: Extras) {
         eprintln!("SKIP: no GPU adapter");
         return;
     };
-    h.renderer.effects.cursor_color_cycle.enabled = false;
     h.renderer.set_scale_factor(scale);
     load_image(&mut h);
     let mut picture = RootPicture::new(&h.renderer, SnapshotSize::new(W, H).unwrap());
@@ -284,10 +283,10 @@ fn scrolled_through_picture_equals_whole(scale: f32, extras: Extras) {
         let mapping = mapping_for_scale(&frame, W, H, scale);
         h.atlas.set_current_frame_fonts(frame.font_bindings());
         let (whole_texture, whole_view) = make_tex(&h.renderer, "whole");
-        h.renderer.render_frame_glyphs(&whole_view, &frame, &mut h.atlas, mapping, true, None, None, None, None);
+        h.renderer.render_frame_glyphs(&whole_view, &frame, &mut h.atlas, mapping, true, None, None);
         let whole = read_tex(&h.renderer, &whole_texture);
         let (texture, view) = make_tex(&h.renderer, "through-picture");
-        let target = PaintTarget { view: &view, mapping, cursor_visible: true, animated_cursor: None };
+        let target = PaintTarget { view: &view, mapping, cursor_visible: true };
         let rows = call_count::of(romacs_renderer_wgpu::cost::ROWS_TESSELLATED);
         let painted = picture.paint(&mut h.renderer, &mut h.atlas, &frame, target);
         let rows = call_count::of(romacs_renderer_wgpu::cost::ROWS_TESSELLATED) - rows;
@@ -427,7 +426,7 @@ fn drawn_whole(h: &mut Harness, frame: &FrameGlyphBuffer) -> Vec<u8> {
     let mapping = mapping_for_scale(frame, W, H, 1.0);
     h.atlas.set_current_frame_fonts(frame.font_bindings());
     let (texture, view) = make_tex(&h.renderer, "whole");
-    h.renderer.render_frame_glyphs(&view, frame, &mut h.atlas, mapping, false, None, None, None, None);
+    h.renderer.render_frame_glyphs(&view, frame, &mut h.atlas, mapping, false, None, None);
     read_tex(&h.renderer, &texture)
 }
 
@@ -441,10 +440,10 @@ fn through_picture(h: &mut Harness, frames: &[FrameGlyphBuffer], scale: f32) -> 
         let mapping = mapping_for_scale(frame, W, H, scale);
         h.atlas.set_current_frame_fonts(frame.font_bindings());
         let (whole_texture, whole_view) = make_tex(&h.renderer, "whole");
-        h.renderer.render_frame_glyphs(&whole_view, frame, &mut h.atlas, mapping, false, None, None, None, None);
+        h.renderer.render_frame_glyphs(&whole_view, frame, &mut h.atlas, mapping, false, None, None);
         let whole = read_tex(&h.renderer, &whole_texture);
         let (texture, view) = make_tex(&h.renderer, "through-picture");
-        let target = PaintTarget { view: &view, mapping, cursor_visible: false, animated_cursor: None };
+        let target = PaintTarget { view: &view, mapping, cursor_visible: false };
         let painted = picture.paint(&mut h.renderer, &mut h.atlas, frame, target);
         let through = read_tex(&h.renderer, &texture);
         let differing: Vec<u32> = (0..W * H)

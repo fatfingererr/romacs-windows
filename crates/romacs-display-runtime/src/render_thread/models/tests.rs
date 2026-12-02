@@ -244,7 +244,6 @@ fn present_retained(
     window: u64,
     retained: &mut Option<crate::render_thread::render_pass::retained_static::RetainedModels>,
     scene: &[u32],
-    overlay: &[u32],
 ) -> bool {
     use crate::render_thread::render_pass::retained_static::{
         RetainedModels, retained_frame_picture, retained_scene_is_current,
@@ -267,16 +266,13 @@ fn present_retained(
             .collect();
         *retained = Some(RetainedModels::record(Some(drawn), referenced, &current));
     }
-    let picture = retained_frame_picture(
-        retained.as_ref().map(|r| &r.picture),
-        super::picture_of(Some(overlay.iter().copied().collect()), &current),
-    );
+    let picture = retained_frame_picture(retained.as_ref());
     app.note_models_presented(window, &picture);
     rebuild
 }
 
 /// A retained scene holding a child frame's model keeps showing it across
-/// a cursor-only frame whose filled-box overlay redraws no model.
+/// a cursor-only frame.
 #[test]
 fn a_cursor_overlay_keeps_an_unchanged_retained_child_model() {
     let (mut app, emacs) = app_with_channel();
@@ -284,9 +280,9 @@ fn a_cursor_overlay_keeps_an_unchanged_retained_child_model() {
     with_ready_model(&mut app, &mut host);
     let mut retained = None;
     // The child frame's model is composited into the retained raster.
-    assert!(present_retained(&mut app, A, &mut retained, &[MODEL], &[]));
+    assert!(present_retained(&mut app, A, &mut retained, &[MODEL]));
     assert_eq!(delivered(&emacs), ["ready", "R{true,1,0}"]);
-    assert!(!present_retained(&mut app, A, &mut retained, &[MODEL], &[]));
+    assert!(!present_retained(&mut app, A, &mut retained, &[MODEL]));
     assert!(
         delivered(&emacs).is_empty(),
         "the retained child model is still on screen"
@@ -304,7 +300,7 @@ fn two_windows_a_retained_child_member_still_counts_for_readiness() {
     let mut host = FakeHost::default();
     with_ready_model(&mut app, &mut host);
     let mut retained = None;
-    present_retained(&mut app, A, &mut retained, &[MODEL], &[]);
+    present_retained(&mut app, A, &mut retained, &[MODEL]);
     present(&mut app, B);
     assert_eq!(delivered(&emacs), ["ready", "R{true,1,0}"]);
     update(&mut app, &mut host, 1, yaw(30.0));
@@ -316,7 +312,7 @@ fn two_windows_a_retained_child_member_still_counts_for_readiness() {
         "A still pictures rev 1"
     );
     assert!(
-        present_retained(&mut app, A, &mut retained, &[MODEL], &[]),
+        present_retained(&mut app, A, &mut retained, &[MODEL]),
         "A's raster pictures the old camera"
     );
     assert_eq!(delivered(&emacs), ["R{true,2,1}"]);
@@ -324,7 +320,7 @@ fn two_windows_a_retained_child_member_still_counts_for_readiness() {
     app.models.render_dirty(&mut host);
     present(&mut app, B);
     assert_eq!(delivered(&emacs), ["R{false,3,2}"], "A still counts");
-    present_retained(&mut app, A, &mut retained, &[MODEL], &[]);
+    present_retained(&mut app, A, &mut retained, &[MODEL]);
     assert_eq!(delivered(&emacs), ["R{true,3,2}"]);
 }
 
@@ -354,7 +350,7 @@ fn a_cursor_frame_after_a_model_change_shows_and_picks_the_new_camera() {
     let mut host = FakeHost::default();
     with_ready_model(&mut app, &mut host);
     let mut retained = None;
-    assert!(present_retained(&mut app, A, &mut retained, &[MODEL], &[]));
+    assert!(present_retained(&mut app, A, &mut retained, &[MODEL]));
     assert_eq!(delivered(&emacs), ["ready", "R{true,1,0}"]);
     let before = app.models.rendered(MODEL).unwrap();
 
@@ -365,7 +361,7 @@ fn a_cursor_frame_after_a_model_change_shows_and_picks_the_new_camera() {
 
     // A cursor blink: compositor-only, same generation and size.
     assert!(
-        present_retained(&mut app, A, &mut retained, &[MODEL], &[]),
+        present_retained(&mut app, A, &mut retained, &[MODEL]),
         "the raster from before the change was blitted again"
     );
     assert!(delivered(&emacs).is_empty(), "A still shows rev 2");
@@ -601,7 +597,7 @@ fn a_raster_built_while_the_model_loads_is_rebuilt_once_the_model_is_drawable() 
     // Inserted while loading: the full frame and the first cursor blink
     // composite nothing of it, and the raster is built that way.
     present(&mut app, A);
-    assert!(present_retained(&mut app, A, &mut retained, &[MODEL], &[]));
+    assert!(present_retained(&mut app, A, &mut retained, &[MODEL]));
     finish_loading(&mut app, &mut host);
     assert_eq!(delivered(&emacs), ["ready"]);
     // The upload's full frame shows it.
@@ -609,7 +605,7 @@ fn a_raster_built_while_the_model_loads_is_rebuilt_once_the_model_is_drawable() 
     assert_eq!(delivered(&emacs), ["R{true,1,0}"]);
     // The next blink: same generation, same size, no redisplay.
     assert!(
-        present_retained(&mut app, A, &mut retained, &[MODEL], &[]),
+        present_retained(&mut app, A, &mut retained, &[MODEL]),
         "the raster from before the upload was blitted again"
     );
     assert!(
@@ -697,181 +693,6 @@ fn focus_loss_ends_only_the_capture_of_that_window() {
     app.handle_window_focus_models(A, false);
     assert_eq!(delivered(&emacs), ["View{3}"]);
     assert!(!app.models.motion(A, (50.0, 10.0)), "the capture ended");
-}
-
-// SOL-REVIEW-2 MUST 2: a frame whose composition also shows an older
-// picture (pane morph, frame/theme transition, child resize crossfade).
-
-/// A presentation through a composition that blends an older picture in,
-/// whose fresh glyph passes composited the models in `scene`.
-fn present_blended(app: &mut RenderApp, window: u64, scene: &[u32]) {
-    let picture = super::picture_of(Some(scene.iter().copied().collect()), &app.model_picture());
-    app.note_models_presented_blended(window, &picture);
-}
-
-/// A theme crossfade starting in the frame where the camera moves from X
-/// to Y shows X (and later a blend of both) while the fresh passes draw Y:
-/// neither the fence nor a pick may treat the window as showing Y until a
-/// frame without the older picture presents.
-#[test]
-fn a_transition_blending_an_older_camera_neither_raises_the_fence_nor_picks() {
-    let (mut app, emacs) = app_with_channel();
-    let mut host = FakeHost::default();
-    with_ready_model(&mut app, &mut host);
-    present(&mut app, A);
-    assert_eq!(delivered(&emacs), ["ready", "R{true,1,0}"]);
-    update(&mut app, &mut host, 1, yaw(30.0));
-    app.models.render_dirty(&mut host);
-    app.flush_model_events();
-    assert_eq!(delivered(&emacs), ["R{false,2,1}"]);
-
-    present_blended(&mut app, A, &[MODEL]);
-    assert!(
-        delivered(&emacs).is_empty(),
-        "the fence rose for Y while the crossfade shows X"
-    );
-    assert!(app.models.press(A, hit(), (10.0, 10.0)));
-    app.models
-        .release(A, Some(hit()), Instant::now(), &mut host);
-    assert!(host.picks.is_empty(), "a pick resolved against Y over X");
-
-    // The transition ends: the window shows Y alone.
-    present(&mut app, A);
-    assert_eq!(delivered(&emacs), ["R{true,2,1}"]);
-    assert!(app.models.press(A, hit(), (10.0, 10.0)));
-    app.models
-        .release(A, Some(hit()), Instant::now(), &mut host);
-    assert_eq!(host.picks.last().expect("picks again").view.yaw, 30.0);
-}
-
-/// Switching a window away from a model under a crossfade: the fresh
-/// passes no longer draw it but the outgoing picture still shows it, so
-/// the window stays a member (holding the fence down, since the blend is
-/// no one snapshot) until a frame without the older picture presents.
-#[test]
-fn an_outgoing_crossfade_keeps_the_window_a_member_until_it_ends() {
-    let (mut app, emacs) = app_with_channel();
-    let mut host = FakeHost::default();
-    with_ready_model(&mut app, &mut host);
-    present(&mut app, A);
-    present(&mut app, B);
-    assert_eq!(delivered(&emacs), ["ready", "R{true,1,0}"]);
-
-    present_blended(&mut app, A, &[]);
-    assert_eq!(
-        delivered(&emacs),
-        ["R{false,1,0}"],
-        "A left while its crossfade still shows the model"
-    );
-    assert!(app.models.press(A, hit(), (10.0, 10.0)));
-    app.models
-        .release(A, Some(hit()), Instant::now(), &mut host);
-    assert!(host.picks.is_empty(), "a pick resolved against a blend");
-
-    // The crossfade ends without the model: A leaves, B alone counts.
-    app.note_models_presented(A, &super::ModelPicture::new());
-    assert_eq!(delivered(&emacs), ["R{true,1,0}"]);
-}
-
-// ----------------------------------------------------------------------
-// SOL-REVIEW-3 MUST 1: the older pictures a window's composition can blend
-// in (its composition ring, pinned pane pictures, transition and child
-// crossfade sources) outlive its showing membership.
-
-/// SOL-REVIEW-3's trace. A and B show the model at X; A is occluded and
-/// leaves; the model moves to Y, which B presents, raising the fence. A is
-/// exposed and its first frame crossfades from its composition ring's
-/// picture, which still holds X, while its fresh passes draw no model (its
-/// buffer changed meanwhile). The fence must drop until A presents a frame
-/// without the older picture, through the branch `render_frame_window_impl`
-/// takes for a blended submission.
-#[test]
-fn a_window_exposed_into_a_crossfade_holds_the_fence_down_for_its_older_models() {
-    let (mut app, emacs) = app_with_channel();
-    let mut host = FakeHost::default();
-    with_ready_model(&mut app, &mut host);
-    present(&mut app, A);
-    present(&mut app, B);
-    assert_eq!(delivered(&emacs), ["ready", "R{true,1,0}"]);
-
-    app.handle_window_occluded(A, true);
-    assert!(delivered(&emacs).is_empty(), "B still shows rev 1");
-    update(&mut app, &mut host, 1, yaw(30.0));
-    app.models.render_dirty(&mut host);
-    present(&mut app, B);
-    assert_eq!(delivered(&emacs), ["R{false,2,1}", "R{true,2,1}"]);
-
-    app.handle_window_occluded(A, false);
-    assert!(
-        delivered(&emacs).is_empty(),
-        "exposure is not a presentation"
-    );
-    // A's theme crossfade: fresh passes without the model, blending the
-    // ring's earlier composition (the model at X) in.
-    app.note_models_frame_submitted(A, &super::ModelPicture::new(), true);
-    assert_eq!(
-        delivered(&emacs),
-        ["R{false,2,1}"],
-        "the fence stayed up while A blends the model's X pixels"
-    );
-    assert!(app.models.press(A, hit(), (10.0, 10.0)));
-    app.models
-        .release(A, Some(hit()), Instant::now(), &mut host);
-    assert!(host.picks.is_empty(), "a pick resolved against a blend");
-
-    // The crossfade ends: A shows no model, B alone counts again.
-    app.note_models_frame_submitted(A, &super::ModelPicture::new(), false);
-    assert_eq!(delivered(&emacs), ["R{true,2,1}"]);
-}
-
-/// A settled frame without the model does not prove the window's older
-/// pictures forgot it: the composition ring's previous slot can be older
-/// than the last presented frame (a retained-static frame does not rotate
-/// it). A later blend in that window still holds the fence down.
-#[test]
-fn a_settled_frame_without_the_model_does_not_forget_its_older_pictures() {
-    let (mut app, emacs) = app_with_channel();
-    let mut host = FakeHost::default();
-    with_ready_model(&mut app, &mut host);
-    present(&mut app, A);
-    present(&mut app, B);
-    assert_eq!(delivered(&emacs), ["ready", "R{true,1,0}"]);
-    app.note_models_frame_submitted(A, &super::ModelPicture::new(), false);
-    assert!(delivered(&emacs).is_empty(), "B shows rev 1");
-    app.note_models_frame_submitted(A, &super::ModelPicture::new(), true);
-    assert_eq!(delivered(&emacs), ["R{false,1,0}"]);
-    app.note_models_frame_submitted(A, &super::ModelPicture::new(), false);
-    assert_eq!(delivered(&emacs), ["R{true,1,0}"]);
-}
-
-/// Older pictures die with the device and with the window: a blend in a
-/// window whose older-picture owners were all discarded holds nothing down.
-#[test]
-fn older_pictures_are_forgotten_with_the_device_and_the_window() {
-    let (mut app, emacs) = app_with_channel();
-    let mut host = FakeHost::default();
-    with_ready_model(&mut app, &mut host);
-    present(&mut app, A);
-    present(&mut app, B);
-    assert_eq!(delivered(&emacs), ["ready", "R{true,1,0}"]);
-    // A is deleted; a blend in a window of that id pictures nothing old.
-    app.note_models_window_destroyed(A);
-    assert!(delivered(&emacs).is_empty(), "B shows rev 1");
-    app.note_models_frame_submitted(A, &super::ModelPicture::new(), true);
-    assert!(delivered(&emacs).is_empty(), "A's ring died with it");
-    // Device loss discards every window's ring and transition sources.
-    app.note_models_renderer_lost();
-    assert_eq!(delivered(&emacs), ["R{false,2,0}"]);
-    app.models.upload_pending(&mut host);
-    app.models.render_dirty(&mut host);
-    app.flush_model_events();
-    present(&mut app, A);
-    assert_eq!(delivered(&emacs), ["R{true,3,0}"]);
-    app.note_models_frame_submitted(B, &super::ModelPicture::new(), true);
-    assert!(
-        delivered(&emacs).is_empty(),
-        "B's older pictures died with the device"
-    );
 }
 
 // ----------------------------------------------------------------------

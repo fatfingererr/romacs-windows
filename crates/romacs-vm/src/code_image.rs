@@ -26,22 +26,58 @@ fn value(v: &Json) -> Result<Value> {
     Ok(Value(v.as_u64().ok_or("image value required")?))
 }
 
+fn image_function_header(id: usize, meta: &Json) -> Result<Function> {
+    let m = array(meta)?;
+    if m.len() != 6 {
+        return Err("invalid function metadata".into());
+    }
+    let key = match &m[5] {
+        Json::Null => None,
+        k => Some(k.as_str().and_then(|k| u128::from_str_radix(k, 16).ok()).ok_or("invalid function key")?),
+    };
+    let f = Function {
+        capture_mutations: Vec::new(),
+        mapped_code: Some(id + 1),
+        code: vec![],
+        sites: vec![],
+        regs: number(&m[0])?,
+        captures: number(&m[1])?,
+        arity: number(&m[2])?,
+        required: number(&m[3])?,
+        rest: m[4].as_bool().ok_or("invalid rest flag")?,
+        lazy: None,
+        pending: None,
+        dynamic: None,
+        environment: None,
+        params: None,
+        key,
+        macros: Box::default(),
+    };
+    if f.regs == 0
+        || f.required > f.arity
+        || f.captures
+            .checked_add(f.arity)
+            .and_then(|n| n.checked_add(usize::from(f.rest)))
+            .is_none_or(|n| n > f.regs)
+        || f.regs > 1_000_000
+    {
+        return Err("invalid register/argument metadata".into());
+    }
+    Ok(f)
+}
+
 impl Vm {
-    /// Save a quiescent compiled world. Mutable buffers, vectors, and captured
-    /// cells are deliberately unsupported rather than silently flattened.
-    /// `config_digest` is a digest of ordered configuration inputs, not a path.
-    pub fn publish_code_image(
-        &self,
-        store: &Path,
-        entry: usize,
-        config_digest: [u8; 32],
-    ) -> Result<String> {
+    /// Refuse a code image of anything but a private quiescent world whose
+    /// ENTRY is live. Every string in the table is published, so none kept
+    /// alive by an L1 image may remain: the heap is settled first.
+    fn ready_for_code_image(&mut self, entry: usize) -> Result<()> {
+        self.settle_l1_for_export()?;
         self.require_live_function(entry)?;
         if self.image.is_some()
             || !self.regions_empty()
             || !self.cells.is_empty()
-            || !self.dynamic.is_empty()
-            || !self.stack.is_empty()
+            || !self.mutator.dynamic.is_empty()
+            || !self.mutator.stack.is_empty()
         {
             return Err("code image requires a private quiescent world without cells".into());
         }
@@ -49,6 +85,18 @@ impl Vm {
         if !self.trapped.is_empty() {
             return Err("VM2 code image of a world with variable watchers is unsupported".into());
         }
+        Ok(())
+    }
+    /// Save a quiescent compiled world. Mutable buffers, vectors, and captured
+    /// cells are deliberately unsupported rather than silently flattened.
+    /// `config_digest` is a digest of ordered configuration inputs, not a path.
+    pub fn publish_code_image(
+        &mut self,
+        store: &Path,
+        entry: usize,
+        config_digest: [u8; 32],
+    ) -> Result<String> {
+        self.ready_for_code_image(entry)?;
         let mut builder = ImageBuilder::default();
         builder.string_raw(""); // directory is always string zero
         for _ in &self.functions {
@@ -94,7 +142,7 @@ impl Vm {
             let slot = &self.slots[i];
             let mut record = vec![
                 json!(name),
-                json!(relocate(slot.value)?.0),
+                json!(relocate(slot.raw_value())?.0),
                 json!(relocate(slot.function)?.0),
                 json!(slot.declared_special || (self.specials.contains(name) && !self.generated_slots.contains_key(&i))),
             ];
@@ -267,7 +315,7 @@ impl Vm {
             if i < names.len() && name != names[i] {
                 return Err("primitive symbol ABI mismatch".into());
             }
-            vm.slots.push(Slot { value: v, function: f, ..Slot::new() });
+            vm.slots.push(Slot::image_slot(v, f));
             if s[3].as_bool().ok_or("invalid special flag")? {
                 vm.slots[i].declared_special = true;
                 vm.special_changes += 1;
@@ -284,41 +332,7 @@ impl Vm {
             vm.macros.insert(slot);
         }
         for (id, meta) in array(field(&directory, "functions")?)?.iter().enumerate() {
-            let m = array(meta)?;
-            if m.len() != 6 {
-                return Err("invalid function metadata".into());
-            }
-            let key = match &m[5] {
-                Json::Null => None,
-                k => Some(k.as_str().and_then(|k| u128::from_str_radix(k, 16).ok()).ok_or("invalid function key")?),
-            };
-            let f = Function {
-                capture_mutations: Vec::new(),
-                mapped_code: Some(id + 1),
-                code: vec![],
-                sites: vec![],
-                regs: number(&m[0])?,
-                captures: number(&m[1])?,
-                arity: number(&m[2])?,
-                required: number(&m[3])?,
-                rest: m[4].as_bool().ok_or("invalid rest flag")?,
-                lazy: None,
-                pending: None,
-                dynamic: None,
-                params: None,
-                key,
-            };
-            if f.regs == 0
-                || f.required > f.arity
-                || f.captures
-                    .checked_add(f.arity)
-                    .and_then(|n| n.checked_add(usize::from(f.rest)))
-                    .is_none_or(|n| n > f.regs)
-                || f.regs > 1_000_000
-            {
-                return Err("invalid register/argument metadata".into());
-            }
-            vm.install_function(f);
+            vm.install_function(image_function_header(id, meta)?);
         }
         for closure in array(field(&directory, "closures")?)? {
             let c = array(closure)?;
@@ -377,7 +391,7 @@ impl Vm {
             vm.slots[slot].plist = value(&record[1])?;
         }
         for s in &vm.slots {
-            vm.validate_code_value(s.value)?;
+            vm.validate_code_value(s.raw_value())?;
             vm.validate_code_value(s.function)?;
             vm.validate_code_value(s.plist)?;
         }
@@ -399,13 +413,14 @@ impl Vm {
     }
     // Every reachable Lisp object is strand-owned; only encoded bytes stay
     // shared. One memo covers data roots and the generated cold-literal roots.
+    /// The restored image's private roots made.
     fn restore_private_image_roots(&mut self) -> Result<()> {
         let mut copies = HashMap::default();
         let mut pending = Vec::new();
         for slot in 0..self.slots.len() {
-            let value = self.private_image_root(self.slots[slot].value, &mut copies, &mut pending)?;
+            let value = self.private_image_root(self.var(slot), &mut copies, &mut pending)?;
             let function = self.private_image_root(self.slots[slot].function, &mut copies, &mut pending)?;
-            self.slots[slot].value = value;
+            self.set_var(slot, value);
             self.slots[slot].function = function;
             self.slots[slot].plist = self.private_image_root(self.slots[slot].plist, &mut copies, &mut pending)?;
         }
@@ -433,6 +448,7 @@ impl Vm {
             self.conses.set_car(destination, car);
             self.conses.set_cdr(destination, cdr);
         }
+        self.slots.clear_written_since_restore();
         Ok(())
     }
     fn private_image_root(
@@ -515,20 +531,10 @@ impl Vm {
             .map(words)
             .collect::<Result<Vec<_>>>()?;
         let f = Function {
-            capture_mutations: Vec::new(),
             mapped_code: None,
             code,
             sites,
-            regs: f.regs,
-            captures: f.captures,
-            arity: f.arity,
-            required: f.required,
-            rest: f.rest,
-            lazy: None,
-            pending: None,
-            dynamic: f.dynamic,
-            params: f.params.clone(),
-            key: f.key,
+            ..f.as_ref().clone()
         };
         self.validate_image_function(&f)?;
         let roots = field(&body, "roots")?.as_object().ok_or("invalid image literal roots")?;
@@ -539,7 +545,7 @@ impl Vm {
                 if Self::image_value(*v) {
                     let private = roots.get(&v.0.to_string()).ok_or("missing image literal root")
                         .and_then(|slot| number(slot).map_err(|_| "invalid image literal root"))
-                        .and_then(|slot| self.slots.get(slot).map(|s| s.value).ok_or("invalid image literal slot"));
+                        .and_then(|slot| self.slots.get(slot).map(|s| s.raw_value()).ok_or("invalid image literal slot"));
                     match private {
                         Ok(private) => *v = private,
                         Err(e) => error = Some(e),
@@ -553,22 +559,41 @@ impl Vm {
     /// Decode function ID's body if it is still mapped from a code image
     /// or pending in a compiled-Lisp artifact (`decode_pending`).
     pub(super) fn materialize_image_function(&mut self, id: usize) -> Result<()> {
-        if self.functions.get(id).ok_or("invalid function")?.pending.is_some() {
-            let decoded = Arc::new(self.decode_pending(id)?);
-            self.functions.set(id, decoded);
-            return Ok(());
-        }
-        if self
-            .functions
-            .get(id)
-            .ok_or("invalid function")?
-            .mapped_code
-            .is_some()
-        {
-            let decoded = Arc::new(self.decode_image_function(id)?);
+        let f = self.functions.get(id).ok_or("invalid function")?;
+        if f.pending.is_some() || f.mapped_code.is_some() {
+            let decoded = self.function_code(id)?;
             self.functions.set(id, decoded);
         }
         Ok(())
+    }
+    /// Function ID's eager code without installing it: its own, its
+    /// pending body decoded, or its image body decoded. The function table
+    /// is left as it was, so whoever reads the code (a seed's encoding, O7m
+    /// §2.1) leaves the function's representation as it found it. A lazy
+    /// body has no code yet.
+    /// The bytes function ID's body is held in until `function_code`
+    /// decodes it: a pending body's, or a mapped body's in the image; none
+    /// for a body held decoded.
+    pub(crate) fn function_held_bytes(&self, id: usize) -> usize {
+        let Some(f) = self.functions.get(id) else { return 0 };
+        match (f.pending.as_deref(), f.mapped_code) {
+            (Some(p), _) => p.body.len(),
+            (None, Some(index)) => self.image.as_ref().and_then(|image| image.string(index).ok()).map_or(0, str::len),
+            (None, None) => 0,
+        }
+    }
+
+    pub(crate) fn function_code(&self, id: usize) -> Result<Arc<Function>> {
+        let f = self.functions.get(id).ok_or("invalid function")?;
+        if f.pending.is_some() {
+            Ok(Arc::new(self.decode_pending(id)?))
+        } else if f.mapped_code.is_some() {
+            Ok(Arc::new(self.decode_image_function(id)?))
+        } else if f.lazy.is_some() {
+            Err("a lazily held function body".into())
+        } else {
+            Ok(Arc::clone(f))
+        }
     }
     fn validate_image_function(&self, f: &Function) -> Result<()> {
         let reg = |r| r < f.regs;
@@ -771,7 +796,7 @@ mod image_alias_tests {
         let mut source = Vm::new();
         source.eval_source("(setq image-condition-owner nil image-condition-value (list 'restored 7))").unwrap();
         let owner = conditions::SymbolId::new(Value::reference(source.names["image-condition-owner"] + 1, 7)).unwrap();
-        let message = source.slots[source.names["image-condition-value"]].value;
+        let message = source.var(source.names["image-condition-value"]);
         source.conditions.put(owner, Value::TRUE, message);
         // The registry alone names it.
         source.eval_source("(setq image-condition-value nil)").unwrap();
@@ -793,7 +818,7 @@ mod image_alias_tests {
         source.eval_source("(setq freeze-shared '(1 2)) (setplist 'freeze-owner freeze-shared)").unwrap();
         let root_slot = source.names["freeze-shared"];
         let plist_slot = source.names["freeze-owner"];
-        let root = source.slots[root_slot].value;
+        let root = source.var(root_slot);
         let owner = conditions::SymbolId::new(Value::reference(plist_slot + 1, 7)).unwrap();
         source.conditions.put(owner, Value::TRUE, root);
         let entry = source.compile(&Form::List(vec![Form::Sym("quote".into()), Form::Object(handle::FormObject::new(&source, root))])).unwrap();
@@ -804,7 +829,7 @@ mod image_alias_tests {
         let (mut loaded, entry) = Vm::from_code_image(image, [63; 32]).unwrap();
         loaded.collect_garbage();
         let cold = loaded.execute_raw(entry).unwrap();
-        let root = loaded.slots[root_slot].value;
+        let root = loaded.var(root_slot);
         let plist = loaded.slots[plist_slot].plist;
         assert_eq!(root, cold, "ROOT_TO_COLD_ALIAS_IDENTITY");
         assert_eq!(root, plist, "ROOT_TO_PLIST_ALIAS_IDENTITY");
@@ -812,8 +837,8 @@ mod image_alias_tests {
         assert_eq!(root, loaded.conditions.entries[&owner].properties[0].1, "ROOT_TO_CONDITION_PROPERTY_IDENTITY");
         loaded.eval_source("(put 'freeze-owner 1 9)").unwrap();
         loaded.collect_garbage();
-        assert_eq!(loaded.slots[root_slot].value, loaded.slots[plist_slot].plist, "PLIST_PUT_PRESERVES_ALIAS");
-        assert_eq!(loaded.display(loaded.slots[root_slot].value).unwrap(), "(1 9)", "PLIST_PUT_MUTATES_SHARED_ROOT");
+        assert_eq!(loaded.var(root_slot), loaded.slots[plist_slot].plist, "PLIST_PUT_PRESERVES_ALIAS");
+        assert_eq!(loaded.display(loaded.var(root_slot)).unwrap(), "(1 9)", "PLIST_PUT_MUTATES_SHARED_ROOT");
         std::fs::remove_dir_all(path).unwrap();
     }
 }

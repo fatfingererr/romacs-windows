@@ -57,7 +57,32 @@ fn a_workers_error_is_resignalled_with_its_ancestry() {
     // Unfreezable error data travels printed.
     assert_eq!(eval(&mut vm, "(condition-case e (isolate-await (isolate-spawn '(lambda () (signal 'error (list \"data\" (current-buffer)))))) (error (list (nth 1 e) (car (nth 2 e)))))"), "(\"data\" isolate-unfreezable)");
     assert_eq!(eval(&mut vm, "(isolate-await (isolate-spawn '+ 2 2))"), "4");
+    // The worker's backtrace comes with its error, from where it was signalled.
+    let backtrace = eval(&mut vm, "(let (seen) (condition-case nil
+                                     (handler-bind-1 (lambda () (isolate-await (isolate-spawn '(lambda () (defun failing-step (x) (car x)) (failing-step 1)))))
+                                                     '(error) (lambda (_) (setq seen isolate-error-backtrace)))
+                                   (error nil))
+                                 seen)");
+    assert!(backtrace.contains("(car 1)") && backtrace.contains("(failing-step 1)"), "{backtrace}");
     eval(&mut vm, "(isolate-kill-all)");
+}
+
+/// A retired zygote lingers while its owners live: it is not on its way out,
+/// so admission at the process limit waits for no end of it.
+#[test]
+fn a_retired_zygote_with_owners_is_not_ending() {
+    let mut vm = vm();
+    let out = eval(&mut vm, "(let* ((zygote (romacs--isolate-make 901 nil nil nil))
+                                    (record (record 'isolate-zygote zygote nil 'ready nil nil nil nil nil nil 0 nil nil 0 nil))
+                                    (owner (romacs--isolate-make 902 nil nil nil))
+                                    (romacs--isolates (list owner zygote)))
+                               (aset zygote 10 'zygote)
+                               (aset zygote 3 'retired)
+                               (aset owner 10 'owner)
+                               (aset owner 11 record)
+                               (list (romacs--isolate-owners zygote) (romacs--isolate-ending-p)
+                                     (progn (setq romacs--isolates (list zygote)) (romacs--isolate-ending-p))))");
+    assert_eq!(out, "(1 nil t)");
 }
 
 #[test]
@@ -66,6 +91,118 @@ fn messages_travel_both_ways() {
     assert_eq!(eval(&mut vm, "(let* ((iso (isolate-create)) (f (isolate-spawn '(lambda () (isolate-receive 5)) :isolate iso))) (isolate-send iso (list 'hello 1)) (isolate-await f))"), "(hello 1)");
     assert_eq!(eval(&mut vm, "(let ((got nil)) (push (lambda (sender message) (push (list (isolate-p sender) message) got)) isolate-message-functions) (isolate-await (isolate-spawn '(lambda () (isolate-send 'parent (list 'from-worker)) t))) (romacs--isolate-pump 0.5) got)"), "((t (from-worker)))");
     eval(&mut vm, "(isolate-kill-all)");
+}
+
+#[test]
+fn text_and_frozen_messages_travel_in_order_both_ways() {
+    let mut vm = vm();
+    let out = eval(&mut vm, r#"
+        (let* ((iso (isolate-create))
+               (received nil)
+               (isolate-message-functions
+                (list (lambda (sender message)
+                        (when (eq sender iso) (push message received)))))
+               (f (isolate-spawn
+                   '(lambda ()
+                      (let ((a (isolate-receive 5))
+                            (b (isolate-receive 5))
+                            (c (isolate-receive 5)))
+                        (romacs--isolate-post 0 'text 19 (nth 2 a))
+                        (isolate-send 'parent b)
+                        (isolate-send-text 'parent (nth 2 c))
+                        (list a b c (frozen-p (nth 2 a)) (frozen-p b))))
+                   :isolate iso)))
+          (romacs--isolate-post (romacs--isolate-id iso) 'text 7 "λ🌲")
+          (isolate-send iso '(text 7 "frozen"))
+          (isolate-send-text iso "")
+          (let ((result (isolate-await f 10)))
+            (isolate-kill iso)
+            (setq received (nreverse received))
+            (list result received (mapcar 'frozen-p received))))"#);
+    assert_eq!(out, r#"(((text 7 "λ🌲") (text 7 "frozen") (text 0 "") nil t) ((text 19 "λ🌲") (text 7 "frozen") (text 0 "")) (nil t nil))"#);
+}
+
+#[test]
+fn text_frames_enforce_the_inline_byte_limit_and_utf8() {
+    let mut vm = vm();
+    let out = eval(&mut vm, r"
+        (let* ((iso (isolate-create))
+               (f (isolate-spawn
+                   '(lambda ()
+                      (let ((text (nth 2 (isolate-receive 5))))
+                        (list (length text) (string-bytes text) (aref text 0))))
+                   :isolate iso)))
+          (unwind-protect
+              (list (condition-case e (isolate-send-text iso (make-string 2049 ?λ))
+                      (error (car (cdr e))))
+                    (condition-case e (isolate-send-text iso (make-string 4097 ?a))
+                      (error (car (cdr e))))
+                    (condition-case e (isolate-send-text iso (unibyte-string 255))
+                      (error (car (cdr e))))
+                    (progn (isolate-send-text iso (make-string 2048 ?λ))
+                           (isolate-await f 10)))
+            (isolate-kill iso)))");
+    let too_long = r#""Isolate text frame exceeds the 4096-byte inline limit""#;
+    assert_eq!(out, format!(r#"({too_long} {too_long} "Isolate text frame requires valid UTF-8" (2048 4096 955))"#));
+}
+
+fn isolate_script(name: &str, body: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let script = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("romacs-isolate-{name}-{}", std::process::id()));
+    std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+#[test]
+fn invalid_utf8_from_a_peer_is_a_protocol_error() {
+    let script = isolate_script("bad-text",
+        "exec /usr/bin/printf '\\017\\000\\000\\000\\000\\000\\000\\000\\000\\000\\377' >&0");
+    let mut vm = vm();
+    let out = eval(&mut vm, &format!(r"
+        (let ((id (romacs--isolate-start {script:?} nil)))
+          (let ((reason (condition-case e (romacs--isolate-wait 5)
+                          (error (car (cdr e))))))
+            (prog1 (list reason (romacs--isolate-take id))
+              (romacs--isolate-wait 5)
+              (romacs--isolate-close id))))"));
+    std::fs::remove_file(&script).unwrap();
+    assert_eq!(out, r#"("Isolate text frame requires valid UTF-8" nil)"#);
+}
+
+#[test]
+fn hello_names_the_build_and_boot() {
+    let mut vm = vm();
+    assert_eq!(eval(&mut vm, r#"
+        (let* ((text (romacs--isolate-hello 'bare))
+               (build (romacs--isolate-hello-build text)))
+          (list (equal text (concat "romacs-isolate\n" build "\nbare"))
+                (romacs--isolate-hello-check text)
+                (romacs--isolate-hello-refusal
+                 (concat (romacs--isolate-hello 'unavailable) "\nno world"))))
+        "#), r#"(t nil "no world")"#);
+}
+
+#[test]
+fn another_build_is_refused_at_hello() {
+    let script = isolate_script("foreign-build", concat!(
+        "/usr/bin/printf '\\001\\000\\000\\000\\000\\000\\000\\000\\000\\000romacs-isolate\\nforeign-build\\nbare' >&0\n",
+        "exec sleep 15",
+    ));
+    let mut vm = vm();
+    let out = eval(&mut vm, &format!(r"
+        (let ((isolate-worker-program {script:?}))
+          (condition-case e (isolate-await (isolate-spawn '+ 1 2) 5)
+            (isolate-refused
+             (let ((end (+ (float-time) 2.0)))
+               (while (and (isolate-list) (< (float-time) end))
+                 (romacs--isolate-pump (min 0.02 (max 0 (- end (float-time))))))
+               (list (car e) (car (nth 2 e)) (isolate-list))))))"));
+    eval(&mut vm, "(isolate-kill-all)");
+    std::fs::remove_file(&script).unwrap();
+    assert!(out.starts_with(r#"(isolate-refused "worker is another build: expected "#), "{out}");
+    assert!(out.ends_with(r#", got foreign-build" nil)"#), "{out}");
 }
 
 #[test]
@@ -299,6 +436,72 @@ fn a_termination_supersedes_a_pending_interrupt() {
     assert_eq!(out, "t", "{out}");
 }
 
+/// A worker cancelled during a long `call-process` whose child runs the
+/// shell SCRIPT with its paths as arguments: $1 for its pid, $2 for the
+/// ready file, written once it waits, and $3 for the pid of the helper it
+/// starts when HELPER. The milliseconds from the cancel to the quit, once
+/// the call quit, the worker served its next job, and, while the worker
+/// lives, the child was reaped (its /proc entry gone) and the helper is not
+/// live (gone, or a zombie its new parent has yet to reap).
+fn cancel_call_process(name: &str, script: &str, helper: bool) -> String {
+    let mut vm = vm();
+    let hs = Handshake::new(name);
+    let (pidfile, helperfile) = (hs.0.join("pid"), hs.0.join("helper"));
+    // call-process's own primitive, whose wait this is: the bare VM's Lisp
+    // call-process needs GNU's coding systems.
+    let argv = [String::from("sh"), "-c".into(), script.into(), "sh".into(), pidfile.display().to_string(),
+                hs.0.join("ready").display().to_string(), helperfile.display().to_string()];
+    let argv: Vec<String> = argv.iter().map(|a| serde_json::to_string(a).unwrap()).collect();
+    let job = format!("'(lambda () (romacs--call-process-run '({}) nil \"/\" \"/dev/null\" nil nil t (cons nil nil)) 'waited)", argv.join(" "));
+    let out = eval(&mut vm, &format!("(let* ((iso (isolate-create)) \
+        (f (progn (isolate-await (isolate-spawn 'list :isolate iso)) (isolate-spawn {job} :isolate iso)))) \
+        (condition-case nil {} \
+          (error (error \"the child never started: %S\" (condition-case e (isolate-await f 2) (error e))))) \
+        (let* ((start (float-time)) \
+               (result (progn (isolate-interrupt iso) (condition-case e (isolate-await f 10) (quit 'interrupted) (error (car e))))) \
+               (ms (round (* 1000 (- (float-time) start))))) \
+          (list result (condition-case e (isolate-await (isolate-spawn '+ 1 1 :isolate iso)) (error (car e))) ms)))", hs.await_ready()));
+    let (head, ms) = out.rsplit_once(' ').unwrap_or((&out, ""));
+    assert_eq!(head, "(interrupted 2", "{out}");
+    let pid_in = |file: &std::path::Path| -> i64 { std::fs::read_to_string(file).unwrap_or_else(|e| panic!("{}: {e}", file.display())).trim().parse().unwrap() };
+    let child = pid_in(&pidfile);
+    assert!(settles(|| !std::path::Path::new(&format!("/proc/{child}")).exists()), "child {child} was not reaped, the worker still live");
+    if helper {
+        let helper = pid_in(&helperfile);
+        assert!(settles(|| !process_exists(helper)), "helper {helper} outlived the cancel, the worker still live");
+    }
+    eval(&mut vm, "(isolate-kill-all)");
+    ms.trim_end_matches(')').to_string()
+}
+
+/// A worker's cancel during a long `call-process` stops the child, as a
+/// C-g's quit does (SIGINT to its group), and quits within the bound.
+#[test]
+fn an_interrupt_stops_a_workers_call_process() {
+    let ms = cancel_call_process("call-process", "echo $$ > \"$1\"; : > \"$2\"; exec sleep 30", false);
+    eprintln!("call-process interrupt to quit: {ms} ms");
+    assert!(ms.parse::<u64>().unwrap() < 500, "{ms} ms");
+}
+
+/// A child that ignores SIGINT gets no second C-g from a worker: the stop
+/// sends SIGKILL itself after its grace, and the cancel still returns
+/// within the grace and a margin.
+#[test]
+fn an_interrupt_kills_a_workers_child_that_ignores_sigint() {
+    let ms = cancel_call_process("call-process-trap", "trap '' INT HUP; echo $$ > \"$1\"; : > \"$2\"; exec sleep 30", false);
+    eprintln!("call-process interrupt to quit, SIGINT ignored: {ms} ms");
+    assert!(ms.parse::<u64>().unwrap() < 1000, "{ms} ms");
+}
+
+/// A shell's `&` job starts with SIGINT ignored, so the shell ends on the
+/// SIGINT and leaves it running: the worker's stop kills the whole group.
+#[test]
+fn an_interrupt_kills_a_workers_call_process_helper() {
+    let ms = cancel_call_process("call-process-helper", "sleep 30 & echo $! > \"$3\"; echo $$ > \"$1\"; : > \"$2\"; wait", true);
+    eprintln!("call-process interrupt to quit, with a helper: {ms} ms");
+    assert!(ms.parse::<u64>().unwrap() < 1000, "{ms} ms");
+}
+
 #[test]
 fn kill_leaves_no_zombie_and_settles_futures() {
     let mut vm = vm();
@@ -397,8 +600,31 @@ fn sends_to_a_full_queue_signal_instead_of_blocking() {
     // Sol r1 S2: the transport is nonblocking; a full socket buffer is
     // `isolate-queue-full', never a wait.
     let mut vm = vm();
-    let out = eval(&mut vm, "(let* ((iso (isolate-create)) (busy (progn (isolate-await (isolate-spawn 'list :isolate iso)) (isolate-spawn '(lambda () (while t)) :isolate iso))) (sent 0) (t0 (float-time)) (big (make-string 3000 ?x))) (condition-case e (while (< sent 100000) (isolate-send iso big) (setq sent (1+ sent))) (isolate-queue-full (setq sent (- sent)))) (isolate-kill iso) (list (< sent 0) (< (- (float-time) t0) 2.0)))");
-    assert_eq!(out, "(t t)");
+    for send in ["isolate-send", "isolate-send-text"] {
+        let out = eval(&mut vm, &format!("(let* ((iso (isolate-create)) (busy (progn (isolate-await (isolate-spawn 'list :isolate iso)) (isolate-spawn '(lambda () (while t)) :isolate iso))) (sent 0) (t0 (float-time)) (big (make-string 3000 ?x))) (condition-case e (while (< sent 100000) ({send} iso big) (setq sent (1+ sent))) (isolate-queue-full (setq sent (- sent)))) (isolate-kill iso) (list (< sent 0) (< (- (float-time) t0) 2.0)))"));
+        assert_eq!(out, "(t t)", "{send}");
+    }
+}
+
+#[test]
+fn a_text_send_to_a_closed_peer_signals_isolate_died() {
+    let mut vm = vm();
+    let out = eval(&mut vm, r#"
+        (let* ((iso (isolate-create))
+               (id (romacs--isolate-id iso))
+               (deadline (+ (float-time) 10)))
+          (unwind-protect
+              (progn
+                (isolate-await (isolate-spawn 'list :isolate iso) 5)
+                (romacs--isolate-signal id 9)
+                (while (and (null (romacs--isolate-reap id)) (< (float-time) deadline))
+                  (romacs--isolate-wait 0.01))
+                (unless (romacs--isolate-reap id) (error "worker did not exit"))
+                (condition-case e (isolate-send-text iso "hello")
+                  (isolate-died (car e))))
+            (romacs--isolate-pump 0)
+            (isolate-kill-all)))"#);
+    assert_eq!(out, "isolate-died");
 }
 
 #[test]
@@ -413,9 +639,31 @@ fn cancelling_a_finished_future_does_not_hit_the_next_job() {
 #[test]
 fn a_cancelled_queued_job_never_runs() {
     // Sol r1 S4: the worker classifies the cancel that arrived with the job
-    // before running it.
+    // before running it. A holds the worker without polling its socket
+    // until the parent has sent B's cancel.
     let mut vm = vm();
-    let out = eval(&mut vm, "(let* ((iso (isolate-create)) (a (progn (isolate-await (isolate-spawn 'list :isolate iso)) (isolate-spawn '(lambda () (romacs--isolate-wait 0.3) 'first) :isolate iso))) (b (isolate-spawn '(lambda () (setq journey-ran t)) :isolate iso))) (isolate-future-cancel b) (list (isolate-await a) (condition-case e (isolate-await b 5) (quit 'cancelled)) (isolate-await (isolate-spawn '(lambda () (boundp 'journey-ran)) :isolate iso))))");
+    let hs = Handshake::new("queued-cancel");
+    let (ready, await_ready, go) = (hs.ready(), hs.await_ready(), hs.file("go"));
+    let out = eval(&mut vm, &format!(r#"
+        (let* ((iso (isolate-create))
+               (a (progn
+                    (isolate-await (isolate-spawn 'list :isolate iso) 20)
+                    (isolate-spawn
+                     '(lambda ()
+                        (let ((inhibit-quit t) (deadline (+ (float-time) 20)))
+                          {ready}
+                          (while (and (not (file-exists-p {go})) (< (float-time) deadline)))
+                          (unless (file-exists-p {go})
+                            (error "Parent did not release the queued-job gate"))
+                          'first))
+                     :isolate iso))))
+          {await_ready}
+          (let ((b (isolate-spawn '(lambda () (setq journey-ran t)) :isolate iso)))
+            (isolate-future-cancel b)
+            (write-region "" nil {go} nil 'no-message)
+            (list (isolate-await a 25)
+                  (condition-case nil (isolate-await b 5) (quit 'cancelled))
+                  (isolate-await (isolate-spawn '(lambda () (boundp 'journey-ran)) :isolate iso) 5))))"#));
     assert_eq!(out, "(first cancelled nil)");
 }
 
@@ -589,25 +837,35 @@ fn a_retired_worker_ends_without_a_wait_or_a_death_report() {
     assert!(settles(|| !process_exists(pid)), "retired worker {pid} survived");
 }
 
-/// Every condition the isolates' Lisp (isolate.el, isolate-worker.el)
+/// Every condition the isolate, worker and lifecycle Lisp
 /// settles a dead worker's jobs with, or signals itself, is an
 /// `isolate-error`, so an awaiter's handler for it catches each: one used
 /// and never defined reaches the awaiter as a peculiar error.
 #[test]
 fn every_condition_isolate_el_raises_is_an_isolate_error() {
-    let source = tree_lisp::text("vm/isolate.el") + &tree_lisp::text("vm/isolate-worker.el");
+    let lifecycle = tree_lisp::text("vm/isolate-lifecycle.el");
+    let source = tree_lisp::text("vm/isolate.el") + &tree_lisp::text("vm/isolate-worker.el") + &lifecycle;
     // `(romacs--isolate-dead ISOLATE 'NAME ...)` and `(signal 'NAME ...)`.
     let quoted = |text: &str| text.strip_prefix('\'').map(|text| {
         text.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect::<String>()
     });
+    let lifecycle_source = lifecycle.as_str();
+    let lifecycle_names = ["(death ", "'death ", "(settle "].into_iter().flat_map(|form| {
+        lifecycle_source.match_indices(form).map(move |(at, _)| {
+            let rest = &lifecycle_source[at + form.len()..];
+            rest.trim_start_matches('\'').split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-')
+                .next().unwrap_or_default().to_owned()
+        })
+    });
     let mut names: Vec<String> = source.match_indices("romacs--isolate-dead ")
         .filter_map(|(at, marker)| source[at + marker.len()..].split_once(' ').and_then(|(_, rest)| quoted(rest)))
         .chain(source.match_indices("(signal ").filter_map(|(at, marker)| quoted(&source[at + marker.len()..])))
+        .chain(lifecycle_names)
         .filter(|name| name.starts_with("isolate-"))
         .collect();
     names.sort_unstable();
     names.dedup();
-    assert!(names.iter().any(|n| n == "isolate-world-unavailable") && names.iter().any(|n| n == "isolate-died"), "{names:?}");
+    assert!(names.iter().any(|n| n == "isolate-world-unavailable") && names.iter().any(|n| n == "isolate-died") && names.iter().any(|n| n == "isolate-killed"), "{names:?}");
     let mut vm = vm();
     for name in names {
         assert_eq!(eval(&mut vm, &format!("(and (memq 'isolate-error (get '{name} 'error-conditions)) t)")), "t",

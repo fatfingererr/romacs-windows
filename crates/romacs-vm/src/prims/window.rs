@@ -5,8 +5,7 @@
 //! and minibuf.c `active-minibuffer-window`.
 //!
 //! Tier: T1 leaves over `Leaf::windows`, which owns every read and write of
-//! the window tree, except `run-window-scroll-functions`, which is T2: it runs
-//! `window-scroll-functions` (Lisp) with one `Step::Call`. Nothing here
+//! the window tree. T2 bodies run Lisp through `Step::Call`. Nothing here
 //! collects; every Value a body returns is rooted in a window, a slot, or a
 //! fresh allocation.
 use super::*;
@@ -122,9 +121,48 @@ fn window_list_1(cx; optional window: Value, minibuf: Value, all_frames: Value) 
 }}
 
 defsubr! { name = "delete-other-windows-internal", gnu = "window.c:3467", effect = Global,
-fn delete_other_windows_internal(cx; optional window: Value, root: Value) {
-    cx.windows().delete_other_windows_internal(window, root)
+fn delete_other_windows_internal(cx; optional window: Value, root: Value) -> Step {
+    let (window, root) = cx.windows().delete_other_windows_target(window, root)?;
+    if window == root {
+        return Ok(Step::Done(Value::NIL));
+    }
+    let selected = cx.windows().select_in_subtree(window)?;
+    let resize = cx.intern("window--resize-root-window");
+    if window == selected || !cx.fboundp(resize) {
+        return cx.windows().keep_window_subtree(window, root, false).map(Step::Done);
+    }
+    expand_window_subtree(cx, window, root, selected, Value::NIL, Value::NIL, Value::NIL)
 }}
+
+fn expand_window_subtree(cx: &mut Leaf<'_>, window: Value, root: Value, selected: Value, axis: Value, ignore: Value, heights: Value) -> Next {
+    let delta = cx.windows().subtree_expansion(window, root, axis != Value::NIL)?;
+    Ok(Step::Call {
+        f: cx.intern("window--resize-root-window"),
+        args: vec![window, delta, axis, ignore, Value::TRUE],
+        then: apply_window_subtree_expansion,
+        saved: vec![window, root, selected, axis, ignore, heights],
+    })
+}
+
+fn apply_window_subtree_expansion(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
+    let &[window, root, selected, axis, ignore, heights] = saved else {
+        unreachable!("window resize continuation saves six values")
+    };
+    if cx.windows().subtree_expansion_prepared(window, root, axis != Value::NIL)? {
+        if axis == Value::NIL {
+            let sizes = cx.windows().subtree_prepared_sizes(window)?;
+            let heights = cx.vector_from(sizes);
+            return expand_window_subtree(cx, window, root, selected, Value::TRUE, Value::NIL, heights);
+        }
+        let heights = cx.vector_values(heights)?;
+        cx.windows().keep_resized_subtree(window, root, &heights).map(Step::Done)
+    } else if ignore == Value::NIL {
+        expand_window_subtree(cx, window, root, selected, axis, Value::TRUE, heights)
+    } else {
+        cx.windows().delete_other_windows_target(selected, root)?;
+        cx.windows().keep_window_subtree(selected, root, false).map(Step::Done)
+    }
+}
 
 defsubr! { name = "run-window-scroll-functions", gnu = "window.c:3852", effect = Global,
 fn run_window_scroll_functions(cx; optional window: Value) -> Step {
@@ -432,7 +470,7 @@ fn redisplay_settled(cx: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
 
 defsubr! { name = "pos-visible-in-window-p", gnu = "window.c:1998", effect = Reads,
 fn pos_visible_in_window_p(cx; optional pos: Value, window: Value, partially: Value) {
-    cx.quittable_motion(|cx| cx.pos_visible_in_window_p(pos, window, partially))
+    cx.quittable(|cx| cx.pos_visible_in_window_p(pos, window, partially))
 }}
 
 defsubr! { name = "window-pixel-left", gnu = "window.c:1001", effect = Reads,
@@ -454,17 +492,22 @@ fn romacs_layout_refusals(cx) { cx.take_layout_refusals() }}
 // layout once a host lays the frame out (ledger/divergences VM2-WTPS1).
 defsubr! { name = "window-text-pixel-size", gnu = "xdisp.c:12078", effect = Reads,
 fn window_text_pixel_size(cx; optional window: Value, from: Value, to: Value, x_limit: Value, y_limit: Value, mode_lines: Value, ignore_line_at_end: Value) {
-    cx.quittable_motion(|cx| cx.window_text_pixel_size(window, crate::prim::TextSizeArgs { from, to, x_limit, y_limit, mode_lines, ignore_line_at_end }))
+    cx.quittable(|cx| cx.window_text_pixel_size(window, crate::prim::TextSizeArgs { from, to, x_limit, y_limit, mode_lines, ignore_line_at_end }))
 }}
 
 defsubr! { name = "buffer-text-pixel-size", gnu = "xdisp.c:12158", effect = Reads,
 fn buffer_text_pixel_size(cx; optional buffer_or_name: Value, window: Value, x_limit: Value, y_limit: Value, from: Value, to: Value) {
-    cx.quittable_motion(|cx| cx.buffer_text_pixel_size(buffer_or_name, window, x_limit, y_limit, from, to))
+    cx.quittable(|cx| cx.buffer_text_pixel_size(buffer_or_name, window, x_limit, y_limit, from, to))
 }}
 
 defsubr! { name = "posn-at-point", gnu = "keyboard.c:13054", effect = Reads,
 fn posn_at_point(cx; optional pos: Value, window: Value) {
-    cx.quittable_motion(|cx| cx.posn_at_point(pos, window))
+    cx.quittable(|cx| cx.posn_at_point(pos, window))
+}}
+
+defsubr! { name = "posn-at-x-y", gnu = "keyboard.c:13012", effect = Reads,
+fn posn_at_x_y(cx, x: Value, y: Value; optional frame_or_window: Value, whole: Value) {
+    cx.quittable(|cx| cx.posn_at_x_y(x, y, frame_or_window, whole))
 }}
 
 defsubr! { name = "frame-native-width", gnu = "frame.c:4381", effect = Reads,
@@ -481,12 +524,12 @@ fn frame_native_height(cx; optional frame: Value) {
 // a host lays the frame out (ledger/divergences VM2-VMOTION1).
 defsubr! { name = "vertical-motion", gnu = "indent.c:2207", effect = Global,
 fn vertical_motion(cx, lines: Value; optional window: Value, cur_col: Value) {
-    cx.quittable_motion(|cx| cx.vertical_motion(lines, window, cur_col))
+    cx.quittable(|cx| cx.vertical_motion(lines, window, cur_col))
 }}
 
 defsubr! { name = "line-pixel-height", gnu = "xdisp.c:1545", effect = Reads,
 fn line_pixel_height(cx) {
-    cx.quittable_motion(|cx| cx.line_pixel_height())
+    cx.quittable(Leaf::line_pixel_height)
 }}
 
 defsubr! { name = "window-scroll-bars", gnu = "window.c:8898", effect = Reads,

@@ -14,7 +14,8 @@
 ;; The buffer is the comint model:
 ;;
 ;;   transcript   read-only text, appended to
-;;   separator    one line: what the session does now
+;;   activity     live delegated threads and harness subagents
+;;   divider      one line: what the session does now
 ;;   composer     editable, RET sends
 ;;
 ;; Every character is text: no field, no intangible or invisible text,
@@ -46,14 +47,18 @@
 
 (require 'romacs-working)
 (require 'romacs-agent-log-images)
+(require 'romacs-agent-log-activity)
 
 ;; The actions the chat's menu offers on its session are the chat's of
 ;; before (romacs-agent-ui.el), which read the session from here too.
 (defvar romacs-agent-ui--session)
 (defvar romacs-agent-ui-changed-hook)
+(defvar romacs-agent-log-tables--target)
+(declare-function romacs-agent-log-attach-place "romacs-agent-log-attach" ())
 (declare-function romacs-agent-log-faces-soon "romacs-agent-log-faces" ())
 (declare-function romacs-agent-log-rounds-you "romacs-agent-log-rounds" (text))
 (declare-function romacs-agent-log-rounds-incoming "romacs-agent-log-rounds" (event incoming))
+(declare-function romacs-agent-log-source-queue "romacs-agent-log-queue" (source session))
 (declare-function romacs-agent-log-rounds-end "romacs-agent-log-rounds" ())
 (declare-function romacs-agent-incoming-of "romacs-agent-tools" (text))
 (declare-function romacs-agent-log-faces-output "romacs-agent-log-faces" (text))
@@ -61,8 +66,10 @@
 (declare-function romacs-agent-log-faces-end "romacs-agent-log-faces" (start at))
 (declare-function romacs-agent-ask-open "romacs-agent-ask" (session id questions &optional place))
 (declare-function romacs-agent-ui--header-text "romacs-agent-ui" (inputs))
-(declare-function romacs-agent-ui--header-inputs "romacs-agent-ui" (session))
+(declare-function romacs-agent-ui--header-inputs "romacs-agent-ui" (session &optional summary))
 (declare-function romacs-agents "romacs-agent-board" ())
+(declare-function romacs-agent-board-open-threads "romacs-agent-board" (session))
+(declare-function romacs-agent-ui--summarize-children "romacs-agent-ui" (session))
 (declare-function romacs-agent-menu--session "romacs-agent-menu" ())
 (declare-function romacs-agent-events-p "romacs-agent-events" (session))
 (declare-function romacs-agent-events-end "romacs-agent-events" (session))
@@ -82,6 +89,12 @@ its call, a longer one cut with an ellipsis: a line a screen row in a
 window of ordinary width.  RET on it shows all of it."
   :type 'natnum :group 'romacs-agent)
 
+(defcustom romacs-agent-log-row-width 96
+  "How many columns a row under a chat's transcript takes at most, a
+thread at work or a message that waits, whichever window shows it: a
+narrower one wraps the row under its title, or truncates it."
+  :type 'natnum :group 'romacs-agent)
+
 (defcustom romacs-agent-log-records 4000
   "The most of a session's latest records its chat draws as it opens,
 whatever turns they are: a turn longer than that opens at its end."
@@ -96,13 +109,16 @@ line above them brings earlier ones."
 
 (defface romacs-agent-log-prompt '((t :inherit bold))
   "A message the user sent.")
+(defface romacs-agent-compose-sending '((t :inherit shadow))
+  "The composer's prompt while its draft is sent, until its session answers.")
 (defface romacs-agent-log-prompt-mark '((t :inherit (romacs-working-running bold)))
   "The mark before a message the user sent: the theme's colour for work.")
 (defface romacs-agent-log-thinking '((t :inherit (shadow italic)))
   "What the agent thinks.")
-(defface romacs-agent-log-tool '((t :inherit romacs-working-running))
-  "A tool call's mark and name: the theme's own colour for work, never a
-syntax face's, which a theme may draw as red as an error.")
+(defface romacs-agent-log-tool '((t :inherit shadow))
+  "A tool call's row within a turn.")
+(defface romacs-agent-log-tool-failed '((t :inherit error))
+  "A tool call whose harness reported failure.")
 (defface romacs-agent-log-output '((t :inherit shadow))
   "A tool's output, and its input's lines.")
 
@@ -120,7 +136,8 @@ user's own spec still wins."
     ;; A tool's output, every dim word of a chat's rows, its thinking and
     ;; a turn's end: read, 4.5:1.
     (pcase-dolist (`(,face . ,more) '((romacs-agent-log-output) (romacs-agent-dim) (romacs-agent-log-note)
-                                      (romacs-agent-log-rule) (romacs-agent-log-thinking :slant italic)))
+                                      (romacs-agent-log-rule) (romacs-agent-log-tool)
+                                      (romacs-agent-log-thinking :slant italic)))
       (when (facep face)
         (face-spec-set face (if colour `((t :foreground ,colour ,@more)) `((t :inherit shadow ,@more))) 'face-defface-spec))))
   (let* ((key (face-foreground 'help-key-binding nil t))
@@ -135,6 +152,10 @@ user's own spec still wins."
   "A status line: what the harness or Romacs says of the session.")
 (defface romacs-agent-log-rule '((t :inherit shadow))
   "A turn's end, and the separator above the composer.")
+(defface romacs-agent-log-rule-line '((t :inherit romacs-agent-log-rule :strike-through t :extend t))
+  "The separator's rule: a line through its line's newline, extended to
+each window's right edge.  What a window extends is drawn in the faces
+that extend alone: the rule's colour is inherited, not merged.")
 ;; Its faces derived once its dim faces are defined.
 (romacs-agent-log--derive)
 (defface romacs-agent-log-ask '((t :inherit romacs-working-waiting :extend t :weight bold))
@@ -147,13 +168,25 @@ user's own spec still wins."
 ;;; State
 
 (defvar-local romacs-agent-log--session nil "The session this chat shows.")
+(defvar-local romacs-agent-log--session-id nil
+  "The id of the session this chat shows: what its views read of it is
+its summary (`romacs-agent-log--summary').")
 (defvar-local romacs-agent-log--end nil
-  "Marker: the transcript's end, where events are drawn; the separator follows it.")
+  "Marker: the transcript's end, where the next event goes.")
+(defvar-local romacs-agent-log--divider nil
+  "Marker where the divider begins, after any live activity.")
 (defvar-local romacs-agent-log--text-map nil
   "The keys of this buffer's transcript text, when not a chat's
 \(`romacs-agent-log-transcript-map'): a view with no composer has its own.")
+(defvar-local romacs-agent-log--rows nil "The rows the separator was last drawn with.")
+(defvar-local romacs-agent-log-queue--editing nil
+  "The queued message the composer holds to edit, or nil
+\(romacs-agent-log-queue.el).")
 (defvar-local romacs-agent-log--input nil
   "Marker: the composer's start, after the separator.")
+(defvar-local romacs-agent-log--undo-shifts nil
+  "Deferred composer motions, newest first.
+Each entry holds an undo list cell, the old composer start and the delta.")
 (defvar-local romacs-agent-log--seq 0 "The seq of the last record drawn.")
 (defvar-local romacs-agent-log--from nil
   "Where the drawn records begin (a place, as `romacs-agent--journal-tail'
@@ -175,8 +208,8 @@ gives it), or nil when they begin at the session's start.")
   (task nil :documentation "The id of the work its harness runs under it.")
   (activity nil :documentation "What that work said it does, last.")
   (ended nil :documentation "Its output drawn while that work goes on.")
-  (mark nil :documentation "The mark its row was drawn with, its row rewritten after it.")
-  (indent 0 :documentation "The characters before that mark on its row: a subagent's bars.")
+  (mark nil :documentation "A leading mark on older rows, before their tool text.")
+  (indent 0 :documentation "The characters occupied by a subagent's bars.")
   (task-ended nil :documentation "That work over before the call ended."))
 
 (defvar-local romacs-agent-log--blocks nil
@@ -260,12 +293,16 @@ where its ask ended once the source lets the ask go
   "While a replay draws, the copy of the session its records are read
 into: what the session waited on then, not now.")
 (defvar-local romacs-agent-log--state nil "What the separator last said.")
-(defvar-local romacs-agent-log--width nil "The columns the separator was last made for.")
 (defvar-local romacs-agent-log--prompts nil
   "The user's prompts this chat has drawn, the newest first: what M-p recalls.")
 (defvar-local romacs-agent-log--recalled nil
   "The cells of `romacs-agent-log--prompts' M-p went through, the one the
 composer shows first; nil when it shows the draft.")
+(defvar-local romacs-agent-log--draft-id nil
+  "The id the composer's draft is submitted under (`romacs-agent-submit'):
+made on its first send, kept until it is accepted, so a retry is the same draft.")
+(defvar-local romacs-agent-log--sending nil
+  "The draft id of the draft being sent, until its answer comes; nil when none is.")
 (defvar-local romacs-agent-log--draft-kept nil
   "The composer's text as M-p first found it, given back past the newest.")
 (defvar-local romacs-agent-log--filled nil
@@ -286,8 +323,10 @@ when a window first shows it.")
   "The sessions this editor runs: their records replayed, their events
 drawn as they are raised, acted on here.")
 
-(defconst romacs-agent-log-local (romacs-agent-log--local-source)
-  "This editor's own sessions, as a chat's source.")
+(defvar romacs-agent-log-local (romacs-agent-log--local-source)
+  "This editor's own sessions, as a chat's source.  One object for the
+editor's life: a `defvar', so a reload of this file keeps the one every
+view already holds.")
 
 (defvar-local romacs-agent-log--source romacs-agent-log-local
   "Where this chat reads its session and acts on it (;;; The source).")
@@ -304,11 +343,10 @@ above them.")
   "What SESSION waits on now, as SOURCE says: a table of request id to
 request, as `romacs-agent-approvals' is.")
 
-(cl-defgeneric romacs-agent-log-source-send (source session text &optional when)
-  "Send SESSION the user's TEXT through SOURCE: now, into the turn under
-way when one runs; WHEN `later', once that turn ends; `interrupt', that
-turn interrupted, then first of the messages waiting (now when none runs).
-An empty TEXT is not sent.")
+(cl-defgeneric romacs-agent-log-source-submit (source session intent callback)
+  "Submit INTENT, the user's draft, to SESSION through SOURCE, and call
+CALLBACK with the answer, as `romacs-agent-submit' does: once, after
+this returns, refusals included.")
 
 (cl-defgeneric romacs-agent-log-source-interrupt (source session)
   "Interrupt SESSION's turn under way, through SOURCE.")
@@ -323,22 +361,41 @@ An empty TEXT is not sent.")
 (cl-defgeneric romacs-agent-log-source-seen (source session)
   "SESSION's chat has been shown to its end, through SOURCE.")
 
-(cl-defgeneric romacs-agent-log-source-request-event (source id request)
+(cl-defgeneric romacs-agent-log-source-request-event (source session id request)
   "The approval event that asks REQUEST, ID, of what SOURCE's session
 waits on (`romacs-agent-log-source-approvals').")
 
 (cl-defgeneric romacs-agent-log-source-chats (source)
   "SOURCE's chat buffers, a table by session id.")
 
+(cl-defgeneric romacs-agent-log-source-close (_source _id)
+  "Release SOURCE's resources for the chat of session ID."
+  nil)
+
 (cl-defgeneric romacs-agent-log-source-answers-p (_source _session _event)
   "Whether this editor answers SESSION's approval EVENT itself, by its
 policy, as SOURCE has it: no other source's requests."
   nil)
 
+(cl-defgeneric romacs-agent-log-source-directory (_source _session)
+  "The directory SESSION runs in, as this editor reaches it through
+SOURCE, or nil when it reaches none: the chat's `default-directory'."
+  nil)
+
+(cl-defmethod romacs-agent-log-source-directory ((_source romacs-agent-log-local-source) session)
+  (let ((cwd (romacs-agent-cwd session)))
+    (and cwd (file-directory-p cwd) (expand-file-name cwd))))
+
 (cl-defgeneric romacs-agent-log-source-commands-p (_source)
   "Whether this editor's session commands (its model, rename, fork, stop
 and the others of the chat's menu) act on SOURCE's sessions."
   nil)
+
+(defun romacs-agent-log--summary ()
+  "The summary of the session this chat shows (`romacs-agent-summary'), as
+its source says it, or nil."
+  (and romacs-agent-log--session-id
+       (romacs-agent-summary romacs-agent-log--session-id romacs-agent-log--source)))
 
 (cl-defgeneric romacs-agent-log-source-restorable-p (_source)
   "Whether a chat of SOURCE's is saved with the desktop and restored
@@ -349,10 +406,12 @@ and the others of the chat's menu) act on SOURCE's sessions."
   "Make SESSION the current chat's, named by its title; the session this
 editor's session commands act on (`romacs-agent-ui--session'), when they
 act on its source's."
-  (setq romacs-agent-log--session session)
+  (setq romacs-agent-log--session session romacs-agent-log--session-id (romacs-agent-id session))
   (setq-local romacs-agent-ui--session (and (romacs-agent-log--commands-p) session))
   (let ((name (romacs-agent-log--buffer-name session)))
     (unless (equal (buffer-name) name) (rename-buffer name t)))
+  (when-let* ((directory (romacs-agent-log-source-directory romacs-agent-log--source session)))
+    (setq default-directory (file-name-as-directory directory)))
   (romacs-agent-log--header-show))
 
 ;;; Drawing
@@ -369,12 +428,111 @@ passing nothing to what is typed after it."
           (setq position end))))
     text))
 
+(defun romacs-agent-log--shift-undo-entry (entry start delta)
+  "Shift composer positions in ENTRY at or after START by DELTA."
+  (pcase entry
+    ((and (pred integerp) (guard (>= entry start)))
+     (+ entry delta))
+    ((and `(,(and beg (pred integerp)) . ,end) (guard (>= beg start)))
+     (cons (+ beg delta) (+ end delta)))
+    ((and `(,(and text (pred stringp)) . ,pos) (guard (>= (abs pos) start)))
+     (cons text (if (< pos 0) (- pos delta) (+ pos delta))))
+    ((and `(nil ,prop ,val ,beg . ,end) (guard (>= beg start)))
+     `(nil ,prop ,val ,(+ beg delta) . ,(+ end delta)))
+    ((and `(apply ,(and change (pred integerp)) (,beg . ,end) ,fun . ,args)
+          (guard (>= beg start)))
+     `(apply ,change (,(+ beg delta) . ,(+ end delta)) ,fun . ,args))
+    ((and `(apply ,(and change (pred integerp)) ,(and beg (pred integerp))
+                  ,end ,fun . ,args)
+          (guard (>= beg start)))
+     `(apply ,change ,(+ beg delta) ,(+ end delta) ,fun . ,args))
+    (_ entry)))
+
+(defun romacs-agent-log--shift-undo (undo start delta)
+  "Shift composer positions in UNDO at or after START by DELTA.
+This is temporary until slice 8b moves the composer into its own buffer."
+  (if (or (not (consp undo)) (zerop delta))
+      undo
+    (mapcar (lambda (entry) (romacs-agent-log--shift-undo-entry entry start delta)) undo)))
+
+(defun romacs-agent-log--record-undo-shift (start delta)
+  "Defer shifting undo from START by DELTA, after ending its edit group."
+  (let ((cell (if (car buffer-undo-list) buffer-undo-list (cdr buffer-undo-list))))
+    (when cell
+      ;; A timer can write here while another buffer owns the saved undo point.
+      (when (car buffer-undo-list) (push nil buffer-undo-list))
+      (setq undo-auto--last-boundary-cause 'explicit)
+      (if (eq cell (caar romacs-agent-log--undo-shifts))
+          (cl-incf (cddar romacs-agent-log--undo-shifts) delta)
+        (push (cons cell (cons start delta)) romacs-agent-log--undo-shifts)))))
+
+(defun romacs-agent-log--undo-updates (undo shifts)
+  "Return replacements for cells of UNDO affected by deferred SHIFTS.
+At each cell, the oldest applicable motion supplies the composer start
+in the entry's own coordinates.  Subsequent motions move its positions
+and the composer start together, so test membership once."
+  (let (start (delta 0) updates)
+    (while (consp undo)
+      (when (eq undo (caar shifts))
+        (setq start (cadar shifts)
+              delta (+ delta (cddar shifts)))
+        (pop shifts))
+      (unless (zerop delta)
+        (let* ((entry (car undo))
+               (shifted (romacs-agent-log--shift-undo-entry entry start delta)))
+          (unless (eq entry shifted) (push (cons undo shifted) updates))))
+      (setq undo (cdr undo)))
+    updates))
+
+(defun romacs-agent-log--shift-selective-undo (undo shifts)
+  "Apply all SHIFTS to the selective UNDO list prepared before them."
+  (let (start (delta 0))
+    (dolist (shift shifts)
+      (setq start (cadr shift))
+      (cl-incf delta (cddr shift)))
+    (romacs-agent-log--shift-undo undo start delta)))
+
+(defun romacs-agent-log--apply-undo-shifts (undo &rest args)
+  "Call UNDO, `undo' or `undo-redo', with ARGS, this chat's undo positions
+brought up to date first; while its draft is sent, which it then leaves
+as it is (`romacs-agent-log--sending'), it only says so.  Remove the shift with
+slice 8b, when the composer gets its own buffer."
+  (if (and (derived-mode-p 'romacs-agent-log-mode) romacs-agent-log--sending)
+      (message "The draft is being sent: undo waits for its answer")
+    (romacs-agent-log--shift-pending-undo)
+    (apply undo args)))
+
+(defun romacs-agent-log--shift-pending-undo ()
+  "Bring this chat's undo positions up to date before undo or redo."
+  (when romacs-agent-log--undo-shifts
+    (let* ((shifts romacs-agent-log--undo-shifts)
+           (updates (romacs-agent-log--undo-updates buffer-undo-list shifts))
+           (selective (and undo-in-region (local-variable-p 'pending-undo-list)
+                           (consp pending-undo-list) pending-undo-list))
+           (pending (and selective (romacs-agent-log--shift-selective-undo selective shifts)))
+           (inhibit-quit t))
+      (dolist (update updates) (setcar (car update) (cdr update)))
+      (when selective (cl-mapl (lambda (old new) (setcar old (car new))) selective pending))
+      (setq romacs-agent-log--undo-shifts nil))))
+
+(advice-add 'undo :around #'romacs-agent-log--apply-undo-shifts)
+(advice-add 'undo-redo :around #'romacs-agent-log--apply-undo-shifts)
+
 (defmacro romacs-agent-log--writing (&rest body)
-  "Run BODY, which writes the transcript: read-only lifted, no undo kept,
-no hook told of it, and the buffer no more modified than it was (it is
-no edit of the user's: only a draft typed is)."
+  "Run BODY silently with read-only lifted, recording composer motion.
+The undo command applies the recorded position changes to draft undo."
   (declare (indent 0) (debug t))
-  `(with-silent-modifications ,@body))
+  (let ((start (make-symbol "start"))
+        (end (make-symbol "end")))
+    `(let ((,start (and (consp buffer-undo-list) romacs-agent-log--input
+                        (marker-position romacs-agent-log--input))))
+       (unwind-protect
+           (with-silent-modifications ,@body)
+         (when-let* ((,start)
+                     (,end (and romacs-agent-log--input
+                                (marker-position romacs-agent-log--input)))
+                     ((/= ,start ,end)))
+           (romacs-agent-log--record-undo-shift ,start (- ,end ,start)))))))
 
 (defun romacs-agent-log--put (text &optional block)
   "Insert TEXT, sealed, at the transcript's end, or at the end of BLOCK, an
@@ -609,6 +767,9 @@ left out."
                         (format " · %s shows all" (romacs-agent-log--key 'romacs-agent-log-open)))
                 'face 'romacs-agent-log-note)))
 
+(defconst romacs-agent-log--tool-indent "  "
+  "Indent of a tool row within its turn, after any subagent bars.")
+
 (defun romacs-agent-log--output (output face full)
   "OUTPUT under its call, its mark first, its first lines in FACE, then how
 many more there are.  FULL, (INPUT . OUTPUT), is what RET on it shows."
@@ -617,7 +778,7 @@ many more there are.  FULL, (INPUT . OUTPUT), is what RET on it shows."
     ;; reads, the answer's size, never the part's count.
     (unless (romacs-agent-rows-readable-p (cdr full)) (setq count nil))
     (let* ((more (romacs-agent-log--more count romacs-agent-log-output-lines (cdr full)))
-           (prefix (concat "  " (romacs-agent-glyph 'output) " "))
+           (prefix (concat romacs-agent-log--tool-indent "  " (romacs-agent-glyph 'output) " "))
            (hang (concat "\n" (romacs-agent-glyph-hang prefix)))
            (shown (propertize (replace-regexp-in-string "\n" hang (if (string-empty-p shown) "(no output)" shown) t t)
                               'face face))
@@ -637,14 +798,15 @@ many more there are.  FULL, (INPUT . OUTPUT), is what RET on it shows."
         (buffer-string))
     (error (format "%S" value))))
 
-(defun romacs-agent-log--call-row (name input)
+(defun romacs-agent-log--call-row (name input &optional failed)
   "The row of a call of tool NAME with INPUT, a table, as it starts: its
-renderer's, else its name and the brief of its input."
-  (let* ((renderer (romacs-agent-rows-get name))
+renderer's, else its name and a brief.  FAILED leaves the fallback mark off."
+  (let* ((input (if (hash-table-p input) input (make-hash-table :test #'equal)))
+         (renderer (romacs-agent-rows-get name))
          (row (and renderer
                    (condition-case err (funcall (plist-get renderer :row) input)
                      (error (message "The row of %s failed: %s" name (error-message-string err)) nil)))))
-    (or row (concat (propertize name 'face 'romacs-agent-log-tool)
+    (or row (concat (unless failed (concat (romacs-agent-glyph 'tool) " ")) name
                     ;; One line of it, its own description when it gives
                     ;; one: RET shows all of it.
                     (let* ((described (gethash "description" input))
@@ -659,51 +821,60 @@ renderer's, else its name and the brief of its input."
   "The most characters a call's row holds, whatever its renderer says:
 RET shows the rest.")
 
-(defun romacs-agent-log--one-line (text)
-  "TEXT, a row, on one line: its line breaks spaces, cut to
-`romacs-agent-log--row-chars' before anything reads further (RET shows
-it whole)."
+(defun romacs-agent-log--one-line (text limit)
+  "TEXT on one line, cut to LIMIT characters.
+Read only a bounded prefix.  RET shows the whole text."
   (and text
-       (let* ((read (min (length text) (* 2 romacs-agent-log--row-chars)))
+       (let* ((read (min (length text) (* 2 limit)))
               (row (replace-regexp-in-string "[ \t]*[\n\r]+[ \t]*" " " (substring text 0 read) t t))
               (ellipsis (truncate-string-ellipsis)))
-         (if (or (< read (length text)) (> (length row) romacs-agent-log--row-chars))
-             (concat (substring row 0 (min (length row) (- romacs-agent-log--row-chars (length ellipsis)))) ellipsis)
+         (if (or (< read (length text)) (> (length row) limit))
+             (concat (substring row 0 (min (length row) (- limit (length ellipsis)))) ellipsis)
            row))))
 
-(defun romacs-agent-log--call (event)
-  "The first line of tool call EVENT, its mark first."
-  (let ((input (plist-get event :input)))
-    (concat (propertize (concat (romacs-agent-glyph 'tool) " ") 'face 'romacs-agent-log-tool)
-            (romacs-agent-log--one-line
-             (romacs-agent-log--call-row (romacs-agent-rows-name (plist-get event :name))
-                                         (if (hash-table-p input) input (make-hash-table :test #'equal)))))))
+(defun romacs-agent-log--style-tool-row (row &optional failed)
+  "Dim ROW while keeping the renderer's outcome faces.
+Mark FAILED calls in the error face."
+  (let ((text (romacs-agent-log--one-line
+               (if failed (concat (romacs-agent-glyph 'denied) " " row) row)
+               (- romacs-agent-log--row-chars (length romacs-agent-log--tool-indent)))))
+    (add-face-text-property 0 (length text)
+                            (if failed 'romacs-agent-log-tool-failed 'romacs-agent-log-tool)
+                            (not failed) text)
+    text))
+
+(defun romacs-agent-log--call (name input)
+  "The first line of tool NAME with INPUT, indented within the turn."
+  (concat romacs-agent-log--tool-indent
+          (romacs-agent-log--style-tool-row (romacs-agent-log--call-row name input))))
+
+(defun romacs-agent-log--replace-tool-row (block row &optional failed)
+  "Replace BLOCK's row text with ROW, styling it for FAILED."
+  (save-excursion
+    (let* ((start (romacs-agent-log-call-start block))
+           (at (+ start (romacs-agent-log-call-indent block)))
+           (mark (romacs-agent-log-call-mark block))
+           (prefix (if mark (concat mark " ") romacs-agent-log--tool-indent))
+           (body (+ at (length prefix)))
+           (end (progn (goto-char at) (line-end-position))))
+      (when (and (<= body end) (equal (buffer-substring-no-properties at body) prefix))
+        (let ((text (romacs-agent-log--style-tool-row row failed))
+              (properties (list 'romacs-agent-log-seq (get-text-property at 'romacs-agent-log-seq)
+                                'romacs-agent-log-full (get-text-property at 'romacs-agent-log-full)
+                                'romacs-agent-log-tool (get-text-property at 'romacs-agent-log-tool))))
+          (romacs-agent-log--writing
+            (goto-char body)
+            (delete-region body end)
+            (insert (romacs-agent-log--sealed (apply #'propertize text properties)))))))))
 
 (defun romacs-agent-log--ended-row (block output)
   "BLOCK's row, its call ended well with OUTPUT, rewritten to say what came
 of it (`romacs-agent-rows-ended'), after its mark."
   (let* ((name (romacs-agent-log-call-name block))
          (input (let ((input (romacs-agent-log-call-input block))) (if (hash-table-p input) input (make-hash-table :test #'equal))))
-         (start (romacs-agent-log-call-start block))
-         (ended (condition-case err (romacs-agent-log--one-line
-                                     (romacs-agent-rows-ended name input (romacs-agent-log--call-row name input) output))
+         (ended (condition-case err (romacs-agent-rows-ended name input (romacs-agent-log--call-row name input) output)
                   (error (message "The row of %s failed: %s" name (error-message-string err)) nil))))
-    (when ended
-      (save-excursion
-        (goto-char start)
-        (let* ((end (line-end-position))
-               ;; The row's own, at its mark, after a subagent's bars.
-               (mark (+ start (romacs-agent-log-call-indent block)))
-               (prefix (concat (romacs-agent-log-call-mark block) " "))
-               (body (+ mark (length prefix))))
-          (when (and (<= body end) (equal (buffer-substring-no-properties mark body) prefix))
-            (goto-char body)
-            (let* ((properties (list 'romacs-agent-log-seq (get-text-property mark 'romacs-agent-log-seq)
-                                     'romacs-agent-log-full (get-text-property mark 'romacs-agent-log-full)
-                                     'romacs-agent-log-tool (get-text-property mark 'romacs-agent-log-tool))))
-              (romacs-agent-log--writing
-                (delete-region (point) end)
-                (insert (romacs-agent-log--sealed (apply #'propertize ended properties)))))))))))
+    (when ended (romacs-agent-log--replace-tool-row block ended))))
 
 (defun romacs-agent-log--failure (output)
   "A failed call's OUTPUT as its error says it: the harness's tags gone."
@@ -728,7 +899,7 @@ its call, in place of those shown before."
                         ;; The empty piece after a final newline is no line.
                         (if (string-suffix-p "\n" streamed) (butlast lines) lines))
                       romacs-agent-log-output-lines))
-         (prefix (concat "  " (romacs-agent-glyph 'running) " "))
+         (prefix (concat romacs-agent-log--tool-indent "  " (romacs-agent-glyph 'running) " "))
          (hang (romacs-agent-glyph-hang prefix))
          (under (romacs-agent-log-call-under block))
          (live (or (romacs-agent-log-call-live block) (copy-marker under))))
@@ -765,10 +936,9 @@ its call, in place of those shown before."
            (input (plist-get event :input))
            (name (romacs-agent-rows-name (plist-get event :name)))
            (place (lambda () (copy-marker (if parent (romacs-agent-log-call-under parent) romacs-agent-log--end))))
-           (mark (romacs-agent-glyph 'tool))
            (start (funcall place)))
       (romacs-agent-log--put (romacs-agent-log--indent
-                              (propertize (romacs-agent-log--entry (romacs-agent-log--call event) 'tool event)
+                              (propertize (romacs-agent-log--entry (romacs-agent-log--call name input) 'tool event)
                                           'romacs-agent-log-full (list input) 'romacs-agent-log-tool name)
                               depth)
                              parent)
@@ -779,7 +949,7 @@ its call, in place of those shown before."
       (unless romacs-agent-log--blocks (setq romacs-agent-log--blocks (make-hash-table :test #'equal)))
       (puthash id (romacs-agent-log-call--make :id id :name name :input input :depth depth
                                                :parent (and parent (romacs-agent-log-call-id parent))
-                                               :start start :under (funcall place) :mark mark
+                                               :start start :under (funcall place)
                                                :indent (1- (length (romacs-agent-log--indent "x" depth))))
                romacs-agent-log--blocks)
       (when-let* ((early (alist-get id romacs-agent-log--early nil nil #'equal)))
@@ -809,9 +979,12 @@ RET on it shows all."
       (romacs-agent-log--writing
         (put-text-property start (save-excursion (goto-char start) (line-end-position)) 'romacs-agent-log-full full))
       (if failed
-          (romacs-agent-log--put (romacs-agent-log--indent (romacs-agent-log--failed-text output full)
-                                                           (romacs-agent-log-call-depth block))
-                                 block)
+          (progn
+            (romacs-agent-log--replace-tool-row
+             block (romacs-agent-log--call-row (romacs-agent-log-call-name block) (car full) t) t)
+            (romacs-agent-log--put (romacs-agent-log--indent (romacs-agent-log--failed-text output full)
+                                                             (romacs-agent-log-call-depth block))
+                                   block))
         (romacs-agent-log--ended-row block output)))
     (if (romacs-agent-log--goes-on-p block)
         (setf (romacs-agent-log-call-ended block) t)
@@ -819,13 +992,11 @@ RET on it shows all."
 
 (defun romacs-agent-log--unseen-row (name output failed)
   "The row of a call of NAME never drawn, ended with OUTPUT, FAILED or not."
-  (romacs-agent-log--one-line
-   (concat (propertize (concat (romacs-agent-glyph 'tool) " ") 'face 'romacs-agent-log-tool)
-           ;; Its renderer's ended row where it has one (a subagent's
-           ;; report's first line).
-           (or (and (not failed) (plist-get (romacs-agent-rows-texts name nil output) :ended))
-               (concat (propertize (format "%s ended" name) 'face 'romacs-agent-log-note)
-                       (if failed "" (romacs-agent-rows-outcome output)))))))
+  (let ((row (if failed (format "%s failed" name)
+               (or (plist-get (romacs-agent-rows-texts name nil output) :ended)
+                   (concat (romacs-agent-glyph 'tool) " " name " ended" (romacs-agent-rows-outcome output))))))
+    (concat romacs-agent-log--tool-indent
+            (romacs-agent-log--style-tool-row row failed))))
 
 (defun romacs-agent-log--tool-unseen (event)
   "Draw EVENT's call, ended but never drawn (it ended after the turn, or
@@ -849,36 +1020,39 @@ before this chat's first record): at the end, with its output."
           (maphash (lambda (_ block) (when (equal (romacs-agent-log-call-task block) task) (throw 'found block))) blocks)
           nil))))
 
-(defun romacs-agent-log--task-text (event block)
-  "What task EVENT says under BLOCK, its call, or nil there, or nil: its
-start in the background, what it does when that changes, how it ended."
+(defun romacs-agent-log--task-text (event block subagent)
+  "What task EVENT says in the transcript under BLOCK, its call, if any.
+SUBAGENT progress belongs to the live view."
   (let ((state (plist-get event :state)))
     (pcase state
       ('backgrounded "moved to the background")
       ('progress (let ((activity (plist-get event :activity)))
-                   (and activity (not (and block (equal activity (romacs-agent-log-call-activity block))))
+                   (and activity (not subagent)
+                        (not (and block (equal activity (romacs-agent-log-call-activity block))))
                         (format "now: %s" activity))))
       ;; Its summary, but a subagent's: its call's output, drawn, is its report.
       ((or 'completed 'failed 'stopped)
-       (concat (symbol-name state)
-               (if-let* ((summary (and (not (and block (romacs-agent-log-call-ended block)
-                                                 (member (romacs-agent-log-call-name block) '("Agent" "Task"))))
-                                       (plist-get event :summary))))
-                   (concat ": " summary)
-                 ""))))))
+       (unless (and subagent (not block) (not (plist-get event :summary)))
+         (concat (symbol-name state)
+                 (when-let* ((summary (and (not (and subagent block (romacs-agent-log-call-ended block)))
+                                           (plist-get event :summary))))
+                   (concat ": " summary))))))))
 
-(defun romacs-agent-log--task (event)
-  "Draw task EVENT, what work under a call (a subagent, a command) says
+(defun romacs-agent-log--task (session event)
+  "Draw SESSION's task EVENT, what work under a call says
 of itself, under that call; with its call gone, at the end.  Its work
 over, a call already ended closes; one still running closes as it ends."
   (let* ((block (romacs-agent-log--task-block event))
          (state (plist-get event :state))
-         (text (romacs-agent-log--task-text event block)))
+         (subagent (or (plist-get event :subagent)
+                       (and block (member (romacs-agent-log-call-name block) '("Agent" "Task")))
+                       (plist-get (romacs-agent-ui-worker session (plist-get event :id)) :subagent)))
+         (text (romacs-agent-log--task-text event block subagent)))
     (when block
       (when (and text (eq state 'progress)) (setf (romacs-agent-log-call-activity block) (plist-get event :activity)))
       (when (and (eq state 'started) (plist-get event :task)) (setf (romacs-agent-log-call-task block) (plist-get event :task))))
     (cond ((not text))
-          ((not block) (romacs-agent-log--note event (concat "task " text)))
+          ((not block) (romacs-agent-log--note event (concat (if subagent "subagent " "task ") text)))
           (t (romacs-agent-log--flush block)
              (romacs-agent-log--put (romacs-agent-log--indent (propertize (concat "· " text "\n") 'face 'romacs-agent-log-note)
                                                               (1+ (romacs-agent-log-call-depth block)))
@@ -1131,40 +1305,43 @@ why it failed; what it cost RET on it shows, never the rule."
 (defun romacs-agent-log--note (event text)
   (romacs-agent-log--line event 'note (concat "· " text) 'romacs-agent-log-note))
 
-(defun romacs-agent-log--offers-proceed-p (session event)
-  "Whether plan EVENT of SESSION is offered to proceed with by leaving plan
-mode: its driver marks it :proceed (its plan is no request), SESSION is
-in plan mode, and the plan is live, not replayed."
-  (and (plist-get event :proceed) (plist-get (romacs-agent-options session) :plan)
-       (not romacs-agent-log--replaying)))
+(defvar-local romacs-agent-log--offered nil
+  "The seq of the plan whose row this chat drew taking y, or nil.")
 
-(defun romacs-agent-log--retire-proceed ()
-  "The plan offered to proceed with is no more: its text offers nothing."
+(defun romacs-agent-log--retire-offer ()
+  "The plan row drawn taking y offers nothing more: its keys are the
+transcript's again, as any other row's."
   (save-restriction
     (widen)
-    (when-let* ((at (text-property-any (point-min) romacs-agent-log--end 'romacs-agent-log-proceed t)))
-      (let ((end (or (next-single-property-change at 'romacs-agent-log-proceed nil romacs-agent-log--end)
-                     romacs-agent-log--end)))
-        (romacs-agent-log--writing
-          (remove-text-properties at end '(romacs-agent-log-proceed nil))
-          (put-text-property at end 'keymap (or romacs-agent-log--text-map romacs-agent-log-transcript-map)))))))
+    (let ((at (point-min)))
+      (while (setq at (text-property-not-all at (point-max) 'romacs-agent-log-proceed nil))
+        (let ((end (next-single-property-change at 'romacs-agent-log-proceed nil (point-max))))
+          (romacs-agent-log--writing
+            (remove-text-properties at end '(romacs-agent-log-proceed nil))
+            (put-text-property at end 'keymap (or romacs-agent-log--text-map romacs-agent-log-transcript-map)))
+          (setq at end)))))
+  (setq romacs-agent-log--offered nil))
+
+(defun romacs-agent-log--offer-moved ()
+  "Retire the plan row drawn taking y once its session no longer offers
+that plan: replaced, proceeded with or taken back."
+  (when (and romacs-agent-log--offered (not (eql romacs-agent-log--offered (romacs-agent-log--proceed-offered))))
+    (romacs-agent-log--retire-offer)))
 
 (defun romacs-agent-log--proceed-offered ()
-  "Where the chat offers to proceed with a plan by leaving plan mode, or
-nil; however the chat is narrowed."
-  (when romacs-agent-log--end
-    (save-restriction
-      (widen)
-      (text-property-any (point-min) romacs-agent-log--end 'romacs-agent-log-proceed t))))
+  "The plan the chat's session offers to proceed with by leaving plan
+mode, its event's seq, or nil: the session's own fact
+\=(`romacs-agent-proceed')."
+  (and romacs-agent-log--session (romacs-agent-plan-offered romacs-agent-log--session)))
 
-(defun romacs-agent-log-proceed ()
-  "Proceed with the plan the chat offers: its session leaves plan mode,
-back in the mode it had, and the next message carries it out."
-  (interactive nil romacs-agent-log-mode)
-  (unless (romacs-agent-log--proceed-offered) (user-error "No plan to proceed with"))
-  (romacs-agent-set-plan (romacs-agent-menu--session) nil)
-  ;; Switched: its row offers nothing more, nor the separator.
-  (romacs-agent-log--retire-proceed)
+(defun romacs-agent-log-proceed (&optional seq)
+  "Proceed with the plan the chat's session offers, the one of event SEQ:
+interactively the plan at point, else the one offered now.  Its session
+leaves plan mode, back in the mode it had, and the next message carries
+it out."
+  (interactive (list (get-text-property (point) 'romacs-agent-log-proceed)) romacs-agent-log-mode)
+  (romacs-agent-proceed (romacs-agent-id (romacs-agent-menu--session))
+                        (or seq (romacs-agent-log--proceed-offered) (user-error "No plan to proceed with")))
   (save-restriction (widen) (romacs-agent-log--separator))
   (romacs-agent-log--header-show))
 
@@ -1193,12 +1370,15 @@ answer is written."
                                                          (plist-get event :answers))))
 
 (defun romacs-agent-log--plan (session event)
-  "Draw EVENT, SESSION's plan; offered, its text takes y, the separator
-says so."
-  (let ((text (concat (propertize (concat (romacs-agent-glyph 'plan) " Plan\n") 'face 'romacs-agent-log-prompt) (plist-get event :text))))
-    (when (romacs-agent-log--offers-proceed-p session event)
-      (romacs-agent-log--retire-proceed)
-      (setq text (propertize text 'romacs-agent-log-proceed t 'keymap romacs-agent-log-plan-map)))
+  "Draw EVENT, SESSION's plan; the one it offers to proceed with, its text
+alone takes y, for that plan (`romacs-agent-proceed'), until it offers
+another or none (`romacs-agent-log--offer-moved')."
+  (let ((text (concat (propertize (concat (romacs-agent-glyph 'plan) " Plan\n") 'face 'romacs-agent-log-prompt) (plist-get event :text)))
+        (seq (plist-get event :seq)))
+    (when (and seq (eql seq (romacs-agent-plan-offered session)))
+      (when romacs-agent-log--offered (romacs-agent-log--retire-offer))
+      (setq text (propertize text 'romacs-agent-log-proceed seq 'keymap romacs-agent-log-plan-map)
+            romacs-agent-log--offered seq))
     (romacs-agent-log--line event 'plan text)))
 
 (defun romacs-agent-log--compacted (event)
@@ -1258,13 +1438,12 @@ on RET."
                       (romacs-agent-log--flush block)
                     (romacs-agent-log--close-stream)))
     ('tool (romacs-agent-log--tool event))
-    ('task (romacs-agent-log--task event))
+    ('task (romacs-agent-log--task session event))
     ('tool-output (romacs-agent-log--tool-output event))
     ('approval (romacs-agent-log--ask session event))
     ;; Who answered: said, the block settled once its answer is written.
     ('attributed (romacs-agent-log--attributed event))
     ('answered (romacs-agent-log--answered event))
-    ('plan-switch (unless (plist-get event :on) (romacs-agent-log--retire-proceed)))
     ('plan (romacs-agent-log--plan session event))
     ('done (setq romacs-agent-log--current nil romacs-agent-log--early nil)
            (romacs-agent-log--close-asks session event 'turn-end)
@@ -1279,12 +1458,13 @@ on RET."
                (romacs-agent-log--note event text)))
     ('compacted (romacs-agent-log--compacted event))
     ('exit (romacs-agent-log--exit session event))
-    ('renewed (romacs-agent-log--note event (format "renewed: a new conversation%s"
-                                                    (if-let* ((why (plist-get event :why))) (format " (%s)" why) ""))))
+    ('renewed (romacs-agent-log--note event (if-let* ((provider (plist-get event :provider)))
+                                                (format "switched to %s: a new conversation, briefed on this one" provider)
+                                              (if (equal (plist-get event :why) "clear") "cleared: a new conversation"
+                                              (format "renewed: a new conversation%s"
+                                                      (if-let* ((why (plist-get event :why))) (format " (%s)" why) ""))))))
     ('forked (romacs-agent-log--note event (format "forked from %s" (or (plist-get event :title) (plist-get event :from)))))
-    ;; A rollback takes the plan offered back with its turns.
-    ('rolled-back (romacs-agent-log--retire-proceed)
-                  (romacs-agent-log-turns-rolled-back event))
+    ('rolled-back (romacs-agent-log-turns-rolled-back event))
     ('replied (romacs-agent-log--note event (format "replied to %s" (plist-get event :message))))
     ('selection (romacs-agent-log--note event (format "%s → %s"
                                                       (romacs-agent-log--selection-label (plist-get event :from))
@@ -1297,28 +1477,28 @@ on RET."
 
 (defun romacs-agent-log--doing (session)
   "What SESSION does now, as the separator says it: (STATE . WORDS).
-WORDS is nil when the working thread says it alone: busy or idle."
-  (pcase (cond ((romacs-agent-log--pending) 'waiting-approval)
-               ;; A plan offered waits on the user as a request does.
-               ((and (eq (romacs-agent-state session) 'idle) (not (romacs-agent-failed session))
-                     (romacs-agent-log--proceed-offered))
-                'plan-offered)
-               (t (romacs-agent-state session)))
-    ('plan-offered
-     (cons 'waiting (substitute-command-keys
-                     (concat (romacs-agent-glyph 'asks) " plan ready: \\<romacs-agent-log-mode-map>\\[romacs-agent-log-allow] proceeds, leaving plan mode · type to keep planning"))))
-    ('waiting-approval
-     (let ((question (when-let* ((ask (car (romacs-agent-log--pending))))
-                       (get-text-property (romacs-agent-log-ask-start ask) 'romacs-agent-log-questions))))
+This chat's own facts come first: a request it shows still pending, or
+a plan it offers, waits on the user, though the session's state may not
+say so yet (a remote mirror's row comes after its requests).  Else STATE
+is the session's own (`romacs-agent-doing').  WORDS is nil when the
+working thread says it alone: busy or idle."
+  (let ((state (romacs-agent-state session)) (pending (romacs-agent-log--pending)))
+    (pcase (if pending 'waiting (romacs-agent-doing session))
+      ('waiting
+       (let ((question (when-let* ((ask (car pending)))
+                         (get-text-property (romacs-agent-log-ask-start ask) 'romacs-agent-log-questions))))
+         (cons 'waiting (substitute-command-keys
+                         (concat (romacs-agent-glyph 'asks) " waits on you: \\<romacs-agent-log-mode-map>\\[romacs-agent-log-allow] "
+                                 (if question "choose" "allow") " · \\[romacs-agent-log-deny] "
+                                 (if question "decline" "deny") " · \\[romacs-agent-log-next-ask] goes to it")))))
+      ((and 'idle (guard (eq state 'idle)) (guard (romacs-agent-plan-offer-waits session)))
        (cons 'waiting (substitute-command-keys
-                       (concat (romacs-agent-glyph 'asks) " waits on you: \\<romacs-agent-log-mode-map>\\[romacs-agent-log-allow] "
-                               (if question "choose" "allow") " · \\[romacs-agent-log-deny] "
-                               (if question "decline" "deny") " · \\[romacs-agent-log-next-ask] goes to it")))))
-    ;; Busy or idle, the thread's motion says; what runs, its row does.
-    ((or 'starting 'running) (cons 'working nil))
-    ;; A turn that failed and is not yet seen: said so, until the next.
-    ('idle (if (romacs-agent-failed session) (cons 'failed "failed") (cons 'idle nil)))
-    (state (cons 'idle (format "%s" state)))))
+                       (concat (romacs-agent-glyph 'asks) " plan ready: \\<romacs-agent-log-mode-map>\\[romacs-agent-log-allow] proceeds, leaving plan mode · type to keep planning"))))
+      ;; Busy or idle, the thread's motion says; what runs, its row does.
+      ('working (cons 'working nil))
+      ;; A turn that failed and is not yet seen: said so, until the next.
+      ('failed (cons 'failed "failed"))
+      (_ (cons 'idle (unless (eq state 'idle) (format "%s" state)))))))
 
 (defconst romacs-agent-log--thread-cols 8
   "Characters of the working thread that starts the separator.")
@@ -1327,50 +1507,78 @@ WORDS is nil when the working thread says it alone: busy or idle."
   "The working thread's work for DOING (`romacs-working')."
   (pcase (car doing) ('waiting 'waiting) ('working 'running) ('failed 'failed) (_ 'idle)))
 
-(defun romacs-agent-log--rule-width ()
-  "The columns the narrowest window showing the chat leaves its separator:
-its last width when none shows it."
-  (if-let* ((windows (get-buffer-window-list (current-buffer) nil t)))
-      (apply #'min (mapcar #'window-body-width windows))
-    (or romacs-agent-log--width 80)))
+(defvar romacs-agent-log-separator-rows-function nil
+  "A function of no arguments giving the rows the separator shows between
+its rule and the composer's prompt, each ending in a newline (what waits
+to be sent: romacs-agent-log-queue.el), or nil for none.")
 
-(defun romacs-agent-log--separator-text (doing width)
-  "The separator for DOING, (STATE . WORDS), in WIDTH columns: the working
-thread, what the session does when it needs words, then the composer's
-prompt."
+(defun romacs-agent-log--divider-text (doing)
+  "The divider line for DOING, (STATE . WORDS): its rule is its newline's
+face, which each window showing it extends to that window's edge."
   (let ((face (pcase (car doing) ('waiting 'romacs-agent-log-ask) ('working 'romacs-working-running)
                 ('failed 'romacs-agent-log-denied) (_ 'romacs-agent-log-rule))))
-    (let* ((label (if (cdr doing) (concat " " (propertize (cdr doing) 'face (list face 'bold)) " ") " "))
-           ;; A dim rule after it fences the composer off the transcript,
-           ;; never wrapping; none when that is short.
-           (rule (- width 1 romacs-agent-log--thread-cols (string-width label))))
-      (concat (romacs-working-still romacs-agent-log--thread-cols (romacs-agent-log--work doing))
-              label
-              (if (>= rule 8) (propertize (make-string rule ?─) 'face 'romacs-agent-log-rule) "")
-              "\n" (propertize (concat (romacs-agent-glyph 'composer) " ") 'face 'romacs-agent-log-prompt)))))
+    (concat (romacs-working-still romacs-agent-log--thread-cols (romacs-agent-log--work doing))
+            (if (cdr doing) (concat " " (propertize (cdr doing) 'face (list face 'bold)) " ") " ")
+            (propertize "\n" 'face 'romacs-agent-log-rule-line))))
+
+(defun romacs-agent-log--separator-field (text)
+  "TEXT as read-only chrome, including its boundary with the composer."
+  (propertize (romacs-agent-log--sealed text) 'field 'romacs-agent-log-separator))
+
+(defun romacs-agent-log--divider-marker ()
+  "The divider's marker, also in a chat predating the activity view."
+  (or romacs-agent-log--divider
+      (setq romacs-agent-log--divider (copy-marker romacs-agent-log--end t))))
+
+(defun romacs-agent-log--write-separator (divider rows)
+  "Write DIVIDER and ROWS below the live activity, preserving the composer."
+  (let* ((marker (romacs-agent-log--divider-marker))
+         (start (marker-position marker))
+         (end (marker-position romacs-agent-log--end))
+         (old (- romacs-agent-log--input start))
+         (prompt (concat rows (propertize (concat (romacs-agent-glyph 'composer) " ")
+                                          'face (if romacs-agent-log--sending 'romacs-agent-compose-sending
+                                                  'romacs-agent-log-prompt)))))
+    (goto-char start)
+    (insert (romacs-agent-log--separator-field (concat divider prompt)))
+    (delete-region (point) (+ (point) old))
+    (set-marker romacs-agent-log--input (point))
+    (set-marker marker start)
+    (when-let* ((bounds (romacs-agent-log-activity-bounds))) (set-marker (cdr bounds) start))
+    (set-marker romacs-agent-log--end end)))
+
+(defun romacs-agent-log--activity-refresh ()
+  "Show the session's unsettled threads and active subagents above the divider."
+  (when romacs-agent-log--input
+    (save-restriction
+      (widen)
+      (let ((text (romacs-agent-log-activity-lines (romacs-agent-children-rows romacs-agent-log--session)
+                                                   romacs-agent-log-row-width))
+            (end (marker-position romacs-agent-log--end)))
+        (romacs-agent-log--writing
+          (romacs-agent-log-activity-set (romacs-agent-log--separator-field text) end)
+          (set-marker romacs-agent-log--end end))))))
 
 (defun romacs-agent-log--separator (&optional force)
-  "Write the separator again when what the session does, or the room the
-windows showing it leave, changed."
+  "Write the separator again when what the session does, or what waits to
+be sent, changed; a plan row its session no longer offers takes y no
+more (`romacs-agent-log--offer-moved')."
+  (romacs-agent-log--offer-moved)
   (let ((doing (romacs-agent-log--doing romacs-agent-log--session))
-        (width (romacs-agent-log--rule-width)))
-    (when (or force (not (equal doing romacs-agent-log--state)) (not (eql width romacs-agent-log--width)))
-      (setq romacs-agent-log--state doing romacs-agent-log--width width)
-      (romacs-agent-log--writing
-        (save-excursion
-          ;; The new one put before the old one goes: a point in the
-          ;; composer stays there, one at the transcript's end stays there.
-          (let ((start (marker-position romacs-agent-log--end))
-                (old (- romacs-agent-log--input romacs-agent-log--end)))
-            (goto-char start)
-            ;; A field of its own: word motion and kills in the composer
-            ;; stop at its start, as in a comint buffer; line motion
-            ;; crosses it (a field binds it only within a line).
-            (insert (propertize (romacs-agent-log--sealed (romacs-agent-log--separator-text doing width))
-                                'field 'romacs-agent-log-separator))
-            (delete-region (point) (+ (point) old))
-            (set-marker romacs-agent-log--input (point))
-            (set-marker romacs-agent-log--end start))))
+        (rows (and romacs-agent-log-separator-rows-function (funcall romacs-agent-log-separator-rows-function))))
+    (when (or force (not (equal doing romacs-agent-log--state))
+              (not (equal-including-properties rows romacs-agent-log--rows)))
+      (setq romacs-agent-log--state doing romacs-agent-log--rows rows)
+      (let ((on (get-text-property (point) 'romacs-agent-log-queued)))
+        (romacs-agent-log--writing
+          (save-excursion
+            ;; The new one put before the old one goes: a point in the
+            ;; composer stays there, one at the transcript's end stays there.
+            (romacs-agent-log--write-separator (romacs-agent-log--divider-text doing) rows))
+          (romacs-agent-log-attach-place))
+      ;; Point on a queued row stays on it while it waits.
+      (when-let* ((on) (at (text-property-any romacs-agent-log--end romacs-agent-log--input 'romacs-agent-log-queued on)))
+        (goto-char at)))
       ;; The thread moves as the session does, drawn by the display.
       (romacs-working-set (current-buffer) (romacs-agent-log--work doing)))))
 
@@ -1379,57 +1587,58 @@ windows showing it leave, changed."
   "What the header was last made from: made again only when it differs.")
 
 (defun romacs-agent-log--header-inputs (session)
-  "What SESSION's header reads (`romacs-agent-ui--header-inputs'), as this
-chat shows it: a plan it offers waits on the user, as a request does."
-  (let ((inputs (romacs-agent-ui--header-inputs session)))
-    (if (and (romacs-agent-log--proceed-offered) (not (memq (plist-get inputs :state) '(approval question))))
-        (plist-put (copy-sequence inputs) :state 'approval)
-      inputs)))
+  "What SESSION's header reads (`romacs-agent-ui--header-inputs'), its
+state as its summary says it when that summary is SESSION's: another
+machine's mirror, or the session this editor has loaded.  A record no
+registry holds (a transcript's, a copy) says its own, never asking the
+store for a row on each tick."
+  (romacs-agent-ui--header-inputs
+   session (and (or (not (romacs-agent-log-source-commands-p romacs-agent-log--source))
+                    (eq (romacs-agent-loaded (romacs-agent-id session)) session))
+                (romacs-agent-log--summary))))
 
 (defun romacs-agent-log--waiting-count ()
   "How many things wait on the user here: its approvals, and a plan offered."
-  (+ (length romacs-agent-log--asks) (if (romacs-agent-log--proceed-offered) 1 0)))
+  (+ (length romacs-agent-log--asks)
+     (if (and romacs-agent-log--session (romacs-agent-plan-offer-waits romacs-agent-log--session)) 1 0)))
+
+(defun romacs-agent-log--header-snapshot (session)
+  "Read the values from SESSION and this chat that the header needs."
+  (let* ((state (romacs-agent-state session))
+         (pending (romacs-agent-log--waiting-count))
+         (start (romacs-agent-turn-start session))
+         (elapsed (and start (zerop pending) (memq state '(starting running))
+                       (round (- (float-time) start)))))
+    (list (romacs-agent-log--header-inputs session) pending elapsed (eq state 'history))))
 
 (defun romacs-agent-log--header-show ()
   "Make the header say what the session says now: a value, never a form,
 so a redisplay runs no Lisp for it; made only when what it reads changed."
-  (let* ((session romacs-agent-log--session)
-         (start (romacs-agent-turn-start session))
-         (running (and (null romacs-agent-log--asks) (memq (romacs-agent-state session) '(starting running))))
-         (inputs (list (romacs-agent-log--header-inputs session) (romacs-agent-log--waiting-count)
-                       (and start running (round (- (float-time) start))))))
-    (unless (equal inputs romacs-agent-log--header-made)
+  (let ((inputs (romacs-agent-log--header-snapshot romacs-agent-log--session)))
+    (unless (equal-including-properties inputs romacs-agent-log--header-made)
       (setq romacs-agent-log--header-made inputs)
-      (let ((header (string-replace "%" "%%" (romacs-agent-log--header))))
+      (let ((header (string-replace "%" "%%" (apply #'romacs-agent-log--header inputs))))
         (unless (equal-including-properties header header-line-format)
           (setq header-line-format header)
           (force-mode-line-update))))))
 
-(defun romacs-agent-log--header ()
-  "The header line: the session's own header, what waits on the user, and
-how long the turn has run."
-  (let* ((session romacs-agent-log--session)
-         (pending (romacs-agent-log--waiting-count))
-         (start (romacs-agent-turn-start session)))
-    (concat (romacs-agent-ui--header-text (romacs-agent-log--header-inputs session))
-            (if (> pending 0)
-                (propertize (format "  %s %d wait%s on you" (romacs-agent-glyph 'asks) pending (if (= pending 1) "s" ""))
-                            'face 'romacs-agent-log-ask)
-              "")
-            ;; A harness's transcript, shown: it is read, not typed at.
-            (if (eq (romacs-agent-state session) 'history)
-                ;; The header's own colour, read first: what this view is.
-                (concat " read-only · "
-                        (propertize (substitute-command-keys
-                                     "\\<romacs-agent-history-text-map>\\[romacs-agent-history-resume-this]")
-                                    'face 'romacs-agent-log-header-key)
-                        " resumes")
-              "")
-            (if (and start (zerop pending) (memq (romacs-agent-state session) '(starting running)))
-                (propertize (format "  %ds · %s stops" (round (- (float-time) start))
-                                    (substitute-command-keys "\\<romacs-agent-log-mode-map>\\[romacs-agent-log-interrupt]"))
-                            'face 'romacs-agent-log-note)
-              ""))))
+(defun romacs-agent-log--header (inputs pending elapsed history)
+  "Render the chat header from INPUTS, PENDING requests and ELAPSED seconds.
+HISTORY says the chat shows a read-only transcript."
+  (concat (romacs-agent-ui--header-text inputs)
+          (when (> pending 0)
+            (propertize (format "  %s %d wait%s on you" (romacs-agent-glyph 'asks) pending (if (= pending 1) "s" ""))
+                        'face 'romacs-agent-log-ask))
+          (when history
+            (concat " read-only · "
+                    (propertize (substitute-command-keys
+                                 "\\<romacs-agent-history-text-map>\\[romacs-agent-history-resume-this]")
+                                'face 'romacs-agent-log-header-key)
+                    " resumes"))
+          (when elapsed
+            (propertize (format "  %ds · %s stops" elapsed
+                                (substitute-command-keys "\\<romacs-agent-log-mode-map>\\[romacs-agent-log-interrupt]"))
+                        'face 'romacs-agent-log-note))))
 
 ;;; Events
 
@@ -1472,16 +1681,20 @@ or ended, a line of its output, a message ended."
 (defun romacs-agent-log--replay (session from end)
   "Draw SESSION's records from place FROM to place END at the transcript's
 end, replayed into a copy so the session is not touched."
-  (let ((scratch (romacs-agent-replay-copy session from)) (buffer (current-buffer))
-        ;; A replay writes nothing of the session (its manifest).
-        (romacs-agent--manifest-frozen t))
+  (let ((scratch (romacs-agent-replay-copy session from)) (buffer (current-buffer)))
+    ;; Its message is the live session's: a delta before the first message
+    ;; begun here is of none, and marks none as streamed, so that one is
+    ;; drawn whole whose own deltas are passed over.
+    (setf (romacs-agent-message scratch) nil)
     (let ((romacs-agent-event-functions
            (list (lambda (_ event)
                    (with-current-buffer buffer
                      (let ((romacs-agent-log--replaying scratch))
                        (romacs-agent-log-draw session event))
                      (when-let* ((seq (plist-get event :seq))) (setq romacs-agent-log--seq (max romacs-agent-log--seq seq))))))))
-      (romacs-agent--read-journal session (lambda (record) (romacs-agent-replay-record scratch record)) from end))
+      ;; What a whole record says again is drawn from that.
+      (romacs-agent--read-journal session (lambda (record) (romacs-agent-replay-record scratch record)) from end
+                                  (romacs-agent--harness-get session :streamed-skip)))
     (romacs-agent-log--close-stream)))
 
 (defun romacs-agent-log--earlier-line (from)
@@ -1497,7 +1710,7 @@ at the transcript's end: its end, from a prompt on
 \(`romacs-agent-history-events').  Return the events drawn."
   (require 'romacs-agent-history)
   (let* ((path (plist-get imported :path))
-         (read (romacs-agent-history-events (romacs-agent-harness session) imported)))
+         (read (romacs-agent-history-events (or (plist-get imported :harness) (romacs-agent-harness session)) imported)))
     (if (null read)
         (romacs-agent-log--line nil 'error (format "%s %s is gone" (romacs-agent-glyph 'denied) (abbreviate-file-name path)) 'romacs-agent-log-denied)
       (when (cdr read)
@@ -1510,7 +1723,11 @@ at the transcript's end: its end, from a prompt on
   "Draw SESSION's last `romacs-agent-log-turns' turns from its records."
   (let* ((from (romacs-agent-tail-start session romacs-agent-log-turns romacs-agent-log-records)))
     (setq romacs-agent-log--from from)
-    (when from (romacs-agent-log--writing (save-excursion (goto-char (point-min)) (insert (romacs-agent-log--earlier-line from)))))
+    (when from
+      (romacs-agent-log--writing
+        (save-excursion
+          (goto-char (point-min))
+          (insert (romacs-agent-log--earlier-line from)))))
     ;; From its start: an imported session's harness transcript first.
     (when-let* (((null from)) (imported (romacs-agent-imported session)))
       (romacs-agent-log-draw-imported session imported))
@@ -1530,7 +1747,7 @@ records drew: a block no longer waited on settled, one waited on drawn."
             (save-excursion (goto-char (cdr ended)) (insert (romacs-agent-log--sealed (car ended))))))))
     (maphash (lambda (id request)
                (unless (romacs-agent-log--ask-of id)
-                 (romacs-agent-log--ask-block (romacs-agent-log-source-request-event romacs-agent-log--source id request))))
+                 (romacs-agent-log--ask-block (romacs-agent-log-source-request-event romacs-agent-log--source session id request))))
              approvals)))
 
 (defun romacs-agent-log-earlier ()
@@ -1549,35 +1766,45 @@ records drew: a block no longer waited on settled, one waited on drawn."
   "Put above what the current chat shows the turns DRAW draws of SESSION,
 called in a chat of its own: the live end is untouched.  They begin at
 FROM, nil at the session's start."
-  (let ((text (with-temp-buffer
-                (romacs-agent-log-mode)
-                (setq romacs-agent-log--session session
-                      romacs-agent-log--end (point-max-marker)
-                      romacs-agent-log--input (point-max-marker))
-                (set-marker-insertion-type romacs-agent-log--end t)
-                (funcall draw)
-                (romacs-agent-log--close-stream)
-                ;; No approval here offers its keys: one settled later
-                ;; is settled, and one still waited on has its block at
-                ;; the chat's end (`romacs-agent-log--sync-asks').
-                (dolist (id (mapcar #'romacs-agent-log-ask-id romacs-agent-log--asks)) (romacs-agent-log--settle-ask id))
-                (buffer-substring (point-min) romacs-agent-log--end))))
-    (romacs-agent-log--writing
-      (save-excursion
-        (goto-char (point-min))
-        (let ((line-end (line-beginning-position 2)))
-          (when (get-text-property (point) 'romacs-agent-log-earlier) (delete-region (point) line-end)))
-        (insert (if from (romacs-agent-log--earlier-line from) "") text)
-        ;; A rollback either side of the new page's start reaches over it.
-        (romacs-agent-log-turns--dim-above (point))))
-    ;; Its tables were drawn at no window's width.
-    (romacs-agent-log-tables-refit))
+  (let* ((width (romacs-agent-log-tables--width))
+         (text (with-temp-buffer
+                 (romacs-agent-log-mode)
+                 (setq romacs-agent-log-tables--target width
+                       romacs-agent-log--session session
+                       romacs-agent-log--end (point-max-marker)
+                       romacs-agent-log--input (point-max-marker))
+                 (set-marker-insertion-type romacs-agent-log--end t)
+                 (funcall draw)
+                 (romacs-agent-log--close-stream)
+                 ;; No approval here offers its keys: one settled later
+                 ;; is settled, and one still waited on has its block at
+                 ;; the chat's end (`romacs-agent-log--sync-asks').
+                 (dolist (id (mapcar #'romacs-agent-log-ask-id romacs-agent-log--asks)) (romacs-agent-log--settle-ask id))
+                 (buffer-substring (point-min) romacs-agent-log--end))))
+    (save-restriction
+      (narrow-to-region (point-min) (point-max))
+      (romacs-agent-log--writing
+        (save-excursion
+          (goto-char (point-min))
+          (let ((line-end (line-beginning-position 2)))
+            (when (get-text-property (point) 'romacs-agent-log-earlier) (delete-region (point) line-end)))
+          (insert (if from (romacs-agent-log--earlier-line from) "") text)
+          ;; A rollback either side of the new page's start reaches over it.
+          (romacs-agent-log-turns--dim-above (point))))))
   (setq romacs-agent-log--from from))
 
 ;;; The chat
 
 (defun romacs-agent-log--buffer-name (session)
   (format "*agent: %s*" (or (romacs-agent-title session) (romacs-agent-id session))))
+
+(defun romacs-agent-log--unregister-chat ()
+  "Release this chat if it still owns its source's registration."
+  (let ((chats (romacs-agent-log-source-chats romacs-agent-log--source))
+        (id romacs-agent-log--session-id))
+    (when (eq (gethash id chats) (current-buffer))
+      (remhash id chats)
+      (romacs-agent-log-source-close romacs-agent-log--source id))))
 
 (defun romacs-agent-log-chat (session &optional later source)
   "SESSION's chat buffer, made when it has none, and drawn from its
@@ -1600,9 +1827,10 @@ where the chat reads and acts on SESSION, this editor by default
               romacs-agent-log--input (point-min-marker))
         (set-marker-insertion-type romacs-agent-log--end t)
         (romacs-agent-log--separator t)
-        (romacs-working-show buffer buffer romacs-agent-log--end romacs-agent-log--thread-cols
+        (romacs-working-show buffer buffer (romacs-agent-log--divider-marker) romacs-agent-log--thread-cols
                              (romacs-agent-log--work romacs-agent-log--state))
         (puthash (romacs-agent-id session) buffer chats)
+        (add-hook 'kill-buffer-hook #'romacs-agent-log--unregister-chat nil t)
         (add-hook 'window-buffer-change-functions #'romacs-agent-log--shown nil t)))
     (unless later (with-current-buffer buffer (romacs-agent-log--ensure-filled)))
     buffer))
@@ -1612,41 +1840,46 @@ where the chat reads and acts on SESSION, this editor by default
 drew forgotten, its markers let go, its composer kept."
   ;; What streams is dropped, not faced: its text goes too.
   (romacs-agent-log--close-stream 'discard)
+  (romacs-agent-log--writing (romacs-agent-log-activity-set ""))
   (when romacs-agent-log--blocks
     (mapc #'romacs-agent-log--close-block (hash-table-values romacs-agent-log--blocks)))
   (dolist (ask romacs-agent-log--asks)
     (set-marker (romacs-agent-log-ask-start ask) nil)
     (set-marker (romacs-agent-log-ask-end ask) nil))
   (dolist (owed romacs-agent-log--ended-asks) (set-marker (romacs-agent-log-owed-at owed) nil))
-  (romacs-agent-log--writing (delete-region (point-min) romacs-agent-log--end))
+  (romacs-agent-log--writing
+    (delete-region (point-min) romacs-agent-log--end))
   (setq romacs-agent-log--current nil romacs-agent-log--early nil romacs-agent-log--asks nil
         romacs-agent-log--attributed nil romacs-agent-log--ended-asks nil
         romacs-agent-log--prompts nil romacs-agent-log--seq 0
-        romacs-agent-log--from nil romacs-agent-log--root-kind nil))
+        romacs-agent-log--from nil romacs-agent-log--root-kind nil romacs-agent-log--offered nil))
+
+(defun romacs-agent-log--show-end (window)
+  "WINDOW at the chat's end, its composer, on its bottom line."
+  (with-selected-window window
+    (goto-char (point-max))
+    (recenter -1)))
 
 (defun romacs-agent-log--ensure-filled ()
+  "Draw the chat when it is not; non-nil when it drew it now."
   (unless romacs-agent-log--filled
     (setq romacs-agent-log--filled t)
     (romacs-agent-log-source-fill romacs-agent-log--source romacs-agent-log--session)
+    (when (romacs-agent-log--commands-p)
+      (romacs-agent-ui--summarize-children romacs-agent-log--session))
     (romacs-agent-log--separator t)
-    (romacs-agent-log--header-show)))
-
-(defun romacs-agent-log--refit (_frame)
-  "A window started or stopped showing a buffer, or it or its frame went:
-each chat still shown, whatever its source, fits its rule to the windows
-showing it.  One shown nowhere is fitted when it shows again."
-  (dolist (buffer (delete-dups (mapcar #'window-buffer (window-list-1 nil 'nomini t))))
-    (with-current-buffer buffer
-      (when (and (derived-mode-p 'romacs-agent-log-mode) romacs-agent-log--input)
-        (romacs-agent-log--separator)))))
-
-(add-hook 'window-buffer-change-functions #'romacs-agent-log--refit)
-(add-hook 'after-delete-frame-functions #'romacs-agent-log--refit)
+    (romacs-agent-log--activity-refresh)
+    (romacs-agent-log--header-show)
+    t))
 
 (defun romacs-agent-log--shown (_window)
-  "A window shows this chat: drawn now, when it was not, its header made
-again, and its clock going while its turn runs."
-  (romacs-agent-log--ensure-filled)
+  "A window shows this chat: drawn now, when it was not, each window
+showing it then at its end (a restored chat's windows are put back before
+it is drawn), its header made again, and its clock going while its turn
+runs."
+  (when (romacs-agent-log--ensure-filled)
+    (mapc #'romacs-agent-log--show-end (get-buffer-window-list nil nil t)))
+  (romacs-agent-log--activity-refresh)
   (romacs-agent-log--header-show)
   (when (memq (romacs-agent-state romacs-agent-log--session) '(starting running waiting-approval))
     (romacs-agent-log--tick-start)))
@@ -1656,31 +1889,50 @@ again, and its clock going while its turn runs."
 after a batch of events remade sessions' states (their workers')."
   (dolist (window (window-list-1 nil 'nomini 'visible))
     (with-current-buffer (window-buffer window)
-      (when (derived-mode-p 'romacs-agent-log-mode) (romacs-agent-log--header-show)))))
+      (when (derived-mode-p 'romacs-agent-log-mode)
+        (romacs-agent-log--activity-refresh)
+        (romacs-agent-log--header-show)))))
 
 (add-hook 'romacs-agent-ui-changed-hook #'romacs-agent-log--headers-refresh)
 
+(defcustom romacs-agent-display-function #'pop-to-buffer-same-window
+  "How an agent buffer is shown (a chat, a transcript, a call's output):
+a function called with the buffer, which selects a window showing it.
+The default takes the selected window, never another or a new one."
+  :type 'function :group 'romacs-agent)
+
+(defun romacs-agent-display (buffer &optional action)
+  "Show agent BUFFER: as `pop-to-buffer' does with ACTION when given, else
+by `romacs-agent-display-function'."
+  (if action (pop-to-buffer buffer action) (funcall romacs-agent-display-function buffer)))
+
 (defun romacs-agent-log-show (session &optional action source)
-  "Show SESSION's chat, as `pop-to-buffer' does with ACTION; SOURCE's
+  "Show SESSION's chat (`romacs-agent-display' with ACTION); SOURCE's
 session, this editor's by default."
   (let ((buffer (romacs-agent-log-chat session nil source)))
-    (pop-to-buffer buffer action)
-    (goto-char (point-max))
-    (recenter -1)
+    (romacs-agent-display buffer action)
+    (romacs-agent-log--show-end (selected-window))
     (romacs-agent-log-source-seen romacs-agent-log--source session)
     buffer))
 
 
 (defun romacs-agent-show (session &optional action source)
-  "Show SESSION's chat, as `pop-to-buffer' does with ACTION; SOURCE's
+  "Show SESSION's chat (`romacs-agent-display' with ACTION); SOURCE's
 session, this editor's by default."
   (romacs-agent-log-show session action source))
 ;; A session outlives the editor in its supervisor: a restored chat
 ;; (desktop.el, warm-restart.el) carries which session it shows and the
 ;; composer's unsent text; its transcript is drawn from the records.
 (defun romacs-agent-log--desktop-save (_dirname)
+  ;; A queued message in the composer to edit is no draft: it waits
+  ;; where it was, as it was, for the next session.  Gone from the queue
+  ;; meanwhile, the composer's text is all there is of it: a draft.
   (list :session (romacs-agent-id romacs-agent-log--session)
-        :draft (buffer-substring-no-properties romacs-agent-log--input (point-max))))
+        :draft (if (and romacs-agent-log-queue--editing
+                        (memq romacs-agent-log-queue--editing
+                              (romacs-agent-log-source-queue romacs-agent-log--source romacs-agent-log--session)))
+                   ""
+                 (buffer-substring-no-properties romacs-agent-log--input (point-max)))))
 
 (defun romacs-agent-log-desktop-restore (_file _name misc)
   "The chat of MISC's session with its draft, drawn when a window first
@@ -1689,7 +1941,9 @@ shows it; its session loaded only then, as its records are read."
               (session (or (romacs-agent-loaded id) (romacs-agent-store-row-session id) (romacs-agent-get id)))
               (buffer (romacs-agent-log-chat session t)))
     (with-current-buffer buffer
-      (save-excursion (goto-char (point-max)) (insert (or (plist-get misc :draft) ""))))
+      ;; A chat sending its draft has one already: the one it sends.
+      (unless romacs-agent-log--sending
+        (save-excursion (goto-char (point-max)) (insert (or (plist-get misc :draft) "")))))
     buffer))
 
 (defvar desktop-buffer-mode-handlers)
@@ -1712,16 +1966,8 @@ shows it; its session loaded only then, as its records are read."
 (cl-defmethod romacs-agent-log-source-approvals ((_source romacs-agent-log-local-source) session)
   (romacs-agent-approvals session))
 
-(cl-defmethod romacs-agent-log-source-send ((_source romacs-agent-log-local-source) session text &optional when)
-  (let ((session (romacs-agent-log--loaded session)))
-    (pcase when
-      ((guard (string-empty-p text)) (when (and (eq when 'interrupt) (romacs-agent-log--running-p session))
-                                       (romacs-agent-interrupt session)))
-      ('later (romacs-agent-send-later session text))
-      ((and 'interrupt (guard (romacs-agent-log--running-p session)))
-       (romacs-agent-interrupt session)
-       (romacs-agent-send-later session text t))
-      (_ (romacs-agent-send session text)))))
+(cl-defmethod romacs-agent-log-source-submit ((_source romacs-agent-log-local-source) session intent callback)
+  (romacs-agent-submit (romacs-agent-id (romacs-agent-log--loaded session)) intent callback))
 
 (cl-defmethod romacs-agent-log-source-interrupt ((_source romacs-agent-log-local-source) session)
   (romacs-agent-interrupt (romacs-agent-log--loaded session)))
@@ -1735,8 +1981,8 @@ shows it; its session loaded only then, as its records are read."
 (cl-defmethod romacs-agent-log-source-seen ((_source romacs-agent-log-local-source) session)
   (romacs-agent-mark-seen session))
 
-(cl-defmethod romacs-agent-log-source-request-event ((_source romacs-agent-log-local-source) id request)
-  (romacs-agent-request-event id request))
+(cl-defmethod romacs-agent-log-source-request-event ((_source romacs-agent-log-local-source) session id request)
+  (romacs-agent-request-event session id request))
 
 (cl-defmethod romacs-agent-log-source-chats ((_source romacs-agent-log-local-source))
   romacs-agent-log--chats)
@@ -1758,18 +2004,92 @@ shows it; its session loaded only then, as its records are read."
   "Call FUNCTION, a source's generic, with the chat's source, its session and ARGS."
   (apply function romacs-agent-log--source romacs-agent-log--session args))
 
-(defun romacs-agent-log--draft ()
-  (string-trim (buffer-substring-no-properties romacs-agent-log--input (point-max))))
+(defvar romacs-agent-log-draft-replaced-hook nil
+  "Run in a chat whose composer was emptied, sent or replaced by a
+recalled prompt: what was pending on its draft lands nowhere.")
 
-(defun romacs-agent-log--deliver (send)
-  "Call SEND with the composer's text, then empty it; it stays when SEND fails."
-  (let ((text (romacs-agent-log--draft)))
-    (unless (string-empty-p text)
-      (funcall send text)
-      (setq romacs-agent-log--recalled nil)
-      (delete-region romacs-agent-log--input (point-max))
-      ;; Sent: nothing typed is left.
-      (set-buffer-modified-p nil))))
+(defun romacs-agent-log--draft ()
+  "The composer's text, trimmed, all of it however the chat is narrowed."
+  (save-restriction
+    (widen)
+    (string-trim (buffer-substring-no-properties romacs-agent-log--input (point-max)))))
+
+(declare-function romacs-agent-log-queue-put-back "romacs-agent-log-queue" ())
+
+(defun romacs-agent-log--lock (on)
+  "Make the composer's draft read-only when ON, else writable again, all
+of it however the chat is narrowed: no undo kept, no edit of the user's."
+  (save-restriction
+    (widen)
+    (with-silent-modifications
+      (if on
+          (add-text-properties romacs-agent-log--input (point-max)
+                               '(read-only romacs-agent-log-sending front-sticky (read-only) rear-nonsticky nil))
+        (remove-text-properties romacs-agent-log--input (point-max)
+                                '(read-only nil front-sticky nil rear-nonsticky nil))))))
+
+(defun romacs-agent-log--sent ()
+  "Empty the composer of the draft its session accepted, all of it however
+the chat is narrowed, as an edit undo can take back, and forget its id
+and what M-p went through."
+  (setq romacs-agent-log--draft-id nil romacs-agent-log--recalled nil)
+  (save-restriction (widen) (delete-region romacs-agent-log--input (point-max)))
+  (run-hooks 'romacs-agent-log-draft-replaced-hook)
+  ;; Sent: nothing typed is left.
+  (set-buffer-modified-p nil))
+
+(defun romacs-agent-log--not-sent (answer)
+  "Say what ANSWER, not an acceptance, means for its draft: why a refusal
+did not send it, in the error face; or that it is unconfirmed (a remote
+send unanswered, `romacs-agent-remote--unconfirmed'), and how it goes."
+  (pcase (plist-get answer :status)
+    ('refused (message "%s" (propertize (plist-get answer :message) 'face 'error)))
+    ('unconfirmed (message "%s" (propertize (plist-get answer :message) 'face 'warning)))))
+
+(defun romacs-agent-log--sending-ended ()
+  "The composer sends no more: its draft writable, its prompt as before."
+  (setq romacs-agent-log--sending nil)
+  (romacs-agent-log--lock nil)
+  (romacs-agent-log--separator t))
+
+(defun romacs-agent-log--draft-answered (chat answer)
+  "CHAT's draft has ANSWER (`romacs-agent-submit'), when it is still the
+one CHAT sends: writable again, and emptied once accepted, else kept,
+the refusal or its being unconfirmed said (`romacs-agent-log--not-sent').
+It keeps its id, so a retry is the same draft, but
+for a `conflict': its id's earlier text was sent, so this text takes a
+new one."
+  (when (buffer-live-p chat)
+    (with-current-buffer chat
+      (when (and romacs-agent-log--sending (equal romacs-agent-log--sending (plist-get answer :draft-id)))
+        (romacs-agent-log--sending-ended)
+        (when (eq (plist-get answer :reason) 'conflict) (setq romacs-agent-log--draft-id nil))
+        (if (eq (plist-get answer :status) 'accepted)
+            (progn (romacs-agent-log--sent)
+                   ;; A slash command says what it did.
+                   (when-let* ((said (plist-get answer :message))) (message "%s" said)))
+          (romacs-agent-log--not-sent answer))))))
+
+(defun romacs-agent-log--submit (kind)
+  "Submit the composer's draft as KIND (`romacs-agent-submit'), under its
+draft id, read-only until its answer comes, or until its source signals
+instead of answering.  Nothing while one is sent, or when it is empty; a
+queued message the composer holds to edit goes back in its place instead
+\(`romacs-agent-log-queue-put-back')."
+  (let ((text (romacs-agent-log--draft)) (chat (current-buffer)) (asked nil))
+    (cond (romacs-agent-log-queue--editing (romacs-agent-log-queue-put-back))
+          ((or romacs-agent-log--sending (string-empty-p text)) nil)
+          (t (setq romacs-agent-log--draft-id (or romacs-agent-log--draft-id (romacs-agent--uuid))
+                   romacs-agent-log--sending romacs-agent-log--draft-id)
+             (romacs-agent-log--lock t)
+             (romacs-agent-log--separator t)
+             (unwind-protect
+                 (progn (romacs-agent-log--act #'romacs-agent-log-source-submit
+                                               (list :draft-id romacs-agent-log--draft-id :kind kind :text text
+                                                     :attachments nil)
+                                               (lambda (answer) (romacs-agent-log--draft-answered chat answer)))
+                        (setq asked t))
+               (unless asked (romacs-agent-log--sending-ended)))))))
 
 (defun romacs-agent-log--running-p (&optional session)
   "Whether SESSION, the chat's by default, runs a turn."
@@ -1787,12 +2107,12 @@ text (`romacs-agent-log-steer')."
   "Send the composer's text now, wherever point is: into the turn under
 way, when one runs."
   (interactive nil romacs-agent-log-mode)
-  (romacs-agent-log--deliver (lambda (text) (romacs-agent-log--act #'romacs-agent-log-source-send text))))
+  (romacs-agent-log--submit 'send))
 
 (defun romacs-agent-log-queue ()
   "Send the composer's text once the turn under way ends."
   (interactive nil romacs-agent-log-mode)
-  (romacs-agent-log--deliver (lambda (text) (romacs-agent-log--act #'romacs-agent-log-source-send text 'later))))
+  (romacs-agent-log--submit 'queue))
 
 (defun romacs-agent-log-interrupt ()
   "Interrupt the turn under way."
@@ -1800,11 +2120,12 @@ way, when one runs."
   (romacs-agent-log--act #'romacs-agent-log-source-interrupt))
 
 (defun romacs-agent-log-interrupt-and-send ()
-  "Interrupt the turn under way; the composer's text is sent once it ends."
+  "Interrupt the turn under way; the composer's text is sent once it ends.
+With no text, only the interrupt goes (`romacs-agent-log-interrupt')."
   (interactive nil romacs-agent-log-mode)
   (if (string-empty-p (romacs-agent-log--draft))
-      (romacs-agent-log--act #'romacs-agent-log-source-send "" 'interrupt)
-    (romacs-agent-log--deliver (lambda (text) (romacs-agent-log--act #'romacs-agent-log-source-send text 'interrupt)))))
+      (romacs-agent-log-interrupt)
+    (romacs-agent-log--submit 'interrupt)))
 
 (defun romacs-agent-log--pending ()
   "The approvals this chat shows that the live session still waits on,
@@ -1919,10 +2240,25 @@ REASON when given."
   (interactive "p" romacs-agent-log-mode)
   (romacs-agent-log--move-kind 'prompt (- n)))
 
-(defun romacs-agent-log-open ()
-  "Open what is at point: earlier turns, or a call's whole input and output."
+(defun romacs-agent-log--open-delegated-thread (id)
+  "Open the delegated thread with ID in this window."
+  (if-let* ((child (romacs-agent-get id)))
+      (romacs-agent-show child)
+    (user-error "That delegated thread is no longer available")))
+
+(defun romacs-agent-log-copy-job-unit ()
+  "Copy the full unit name from the watched job row at point."
   (interactive nil romacs-agent-log-mode)
-  (cond ((get-text-property (point) 'romacs-agent-log-earlier) (romacs-agent-log-earlier))
+  (if-let* ((unit (get-text-property (point) 'romacs-agent-log-job-unit)))
+      (progn (kill-new unit) (message "%s" unit))
+    (user-error "No watched job at point")))
+
+(defun romacs-agent-log-open ()
+  "Open the delegated thread, earlier turns, or tool call at point."
+  (interactive nil romacs-agent-log-mode)
+  (cond ((get-text-property (point) 'romacs-agent-log-delegated-thread)
+         (romacs-agent-log--open-delegated-thread (get-text-property (point) 'romacs-agent-log-delegated-thread)))
+        ((get-text-property (point) 'romacs-agent-log-earlier) (romacs-agent-log-earlier))
         ((get-text-property (point) 'romacs-agent-log-full)
          (let ((full (get-text-property (point) 'romacs-agent-log-full))
                (tool (get-text-property (point) 'romacs-agent-log-tool))
@@ -1937,7 +2273,7 @@ REASON when given."
                (when (cdr full) (insert "\nOutput:\n" (cdr full) "\n"))
                (goto-char (point-min)))
              (view-mode 1)
-             (pop-to-buffer (current-buffer)))))
+             (romacs-agent-display (current-buffer)))))
         (t (user-error "Nothing to open here"))))
 
 (defun romacs-agent-log-copy ()
@@ -1962,16 +2298,34 @@ transcript, it goes there."
   (goto-char (point-max))
   (self-insert-command n))
 
+(defvar romacs-agent-log--recalling nil
+  "Non-nil while M-p or M-n replaces the draft (`romacs-agent-log--recall'):
+the composer empties only on the way to its next text.")
+
+(defun romacs-agent-log--draft-emptied (_beg _end _length)
+  "A composer its user emptied holds another draft next: it takes a new id.
+Not as M-p or M-n replaces the draft; and undo, giving the text back,
+gives its id back (`romacs-agent-log--draft-id-again')."
+  (when (and romacs-agent-log--draft-id (not romacs-agent-log--sending) (not romacs-agent-log--recalling)
+             (markerp romacs-agent-log--input)
+             ;; All of it, however the chat is narrowed.
+             (= romacs-agent-log--input (save-restriction (widen) (point-max))))
+    (when (listp buffer-undo-list)
+      (push (list 'apply #'romacs-agent-log--draft-id-again romacs-agent-log--draft-id) buffer-undo-list))
+    (setq romacs-agent-log--draft-id nil)))
+
+(defun romacs-agent-log--draft-id-again (id)
+  "Make ID the composer's draft id again: undo gave back the text it named."
+  (setq romacs-agent-log--draft-id id))
+
 (defun romacs-agent-log--composer-plain (beg end _length)
   "Text typed or yanked into the composer is plain: nothing of the
 transcript's comes with it."
-  (when (and (markerp romacs-agent-log--input) (< beg end) (>= beg romacs-agent-log--input))
+  (when (and (markerp romacs-agent-log--input) (< beg end) (>= beg romacs-agent-log--input)
+             (or (text-properties-at beg)
+                 (and (< (1+ beg) end)
+                      (< (next-property-change beg nil end) end))))
     (let ((inhibit-modification-hooks t) (inhibit-read-only t)) (set-text-properties beg end nil))))
-
-(defun romacs-agent-log--composer-images (_beg end _length)
-  "Show the composer's image links once a change reaches it."
-  (when (and (markerp romacs-agent-log--input) (>= end romacs-agent-log--input))
-    (romacs-agent-log-images-composer romacs-agent-log--input)))
 
 (defun romacs-agent-log-composer ()
   "Go to the composer."
@@ -1979,13 +2333,17 @@ transcript's comes with it."
   (goto-char (point-max)))
 
 (defun romacs-agent-log--recall (cells)
-  "Show the prompt of the first of CELLS in the composer, or the draft."
-  (unless romacs-agent-log--recalled
-    (setq romacs-agent-log--draft-kept (buffer-substring-no-properties romacs-agent-log--input (point-max))))
-  (setq romacs-agent-log--recalled cells)
-  (delete-region romacs-agent-log--input (point-max))
-  (goto-char (point-max))
-  (insert (if cells (car (car cells)) (or romacs-agent-log--draft-kept ""))))
+  "Show the prompt of the first of CELLS in the composer, or the draft;
+nothing while the draft is sent (`romacs-agent-log--sending')."
+  (unless romacs-agent-log--sending
+    (unless romacs-agent-log--recalled
+      (setq romacs-agent-log--draft-kept (buffer-substring-no-properties romacs-agent-log--input (point-max))))
+    (setq romacs-agent-log--recalled cells)
+    (let ((romacs-agent-log--recalling t))
+      (delete-region romacs-agent-log--input (point-max))
+      (run-hooks 'romacs-agent-log-draft-replaced-hook)
+      (goto-char (point-max))
+      (insert (if cells (car (car cells)) (or romacs-agent-log--draft-kept ""))))))
 
 (defun romacs-agent-log-history-previous ()
   "Put the previous prompt in the composer."
@@ -2036,6 +2394,8 @@ A character typed on it goes to the composer."
   "M-n" #'romacs-agent-log-next-prompt
   "M-p" #'romacs-agent-log-previous-prompt
   "RET" #'romacs-agent-log-open
+  "TAB" #'forward-button
+  "C-c C-u" #'romacs-agent-log-copy-job-unit
   "w" #'romacs-agent-log-copy
   "e" #'romacs-agent-log-earlier
   "u" #'romacs-agent-chat-rollback
@@ -2059,6 +2419,8 @@ A character typed on it goes to the composer."
 The session's commands are the menu's (romacs-agent-menu.el), here
 under C-c as well."
   "RET" #'romacs-agent-log-send
+  "DEL" #'romacs-agent-log-attach-delete-backward
+  "<remap> <yank>" #'romacs-agent-log-attach-yank
   "C-j" #'newline
   "S-<return>" #'newline
   ;; The turn.
@@ -2129,13 +2491,17 @@ On the transcript's text:
   (setq-local scroll-conservatively 101)
   (setq-local header-line-format "")
   (setq-local desktop-save-buffer #'romacs-agent-log--desktop-save)
+  (setq-local pending-undo-list nil undo-in-region nil)
   ;; A quote's bar is decoration: never in what one copies.
   (add-function :filter-return (local 'filter-buffer-substring-function) #'romacs-agent-log--undecorated)
-  ;; The separator's rule fits the window it is shown in.
-  (add-hook 'window-size-change-functions (lambda (_) (when romacs-agent-log--input (romacs-agent-log--separator))) nil t)
   (add-hook 'window-size-change-functions #'romacs-agent-log-tables-refit nil t)
+  ;; A narrower pane can leave the chat without resizing any pane still in it.
+  (add-hook 'window-configuration-change-hook #'romacs-agent-log-tables-refit nil t)
+  (add-hook 'kill-buffer-hook #'romacs-agent-log-tables--cancel nil t)
+  (add-hook 'change-major-mode-hook #'romacs-agent-log-tables--cancel nil t)
+  (romacs-agent-log-attach-setup)
   (add-hook 'after-change-functions #'romacs-agent-log--composer-plain nil t)
-  (add-hook 'after-change-functions #'romacs-agent-log--composer-images nil t))
+  (add-hook 'after-change-functions #'romacs-agent-log--draft-emptied nil t))
 
 (provide 'romacs-agent-log)
 ;; Its turns' place in the transcript, which needs it loaded.
@@ -2143,6 +2509,8 @@ On the transcript's text:
 ;; Its replies' faces as they stream.
 (require 'romacs-agent-log-faces)
 (require 'romacs-agent-log-tables)
+(require 'romacs-agent-log-attach)
 ;; Its rounds, told at a glance.
 (require 'romacs-agent-log-rounds)
+(require 'romacs-agent-log-queue)
 ;;; romacs-agent-log.el ends here

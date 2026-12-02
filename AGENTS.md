@@ -69,6 +69,10 @@ possible; say so where you do.
 
 ## Development
 
+- Branches never edit shared counters, ledgers, baselines or bars. Add
+  fragments for Rust/Lisp contract changes as in `lisp/vm/AGENTS.md`.
+  Generate checks from source or read trunk-owned records.
+
 - Optimize for useful capabilities, easy modification, and a short feedback loop.
 - A build or fix request authorizes focused edits, checks, review, and a local
   commit. Questions, explanations, and reviews remain read-only unless changes
@@ -97,6 +101,13 @@ possible; say so where you do.
   interfaces should expose meaningful state, structured results, and clear errors.
 - Prefer small functions and existing owners. Reuse GNU Lisp when it supplies the
   behavior; implement missing runtime substrate in its existing Rust module.
+- Data Rust makes and Rust uses never becomes Lisp: process bytes, JSON, file
+  text, rows and matches stay in Rust until Lisp asks for one, and then it gets
+  that one. Lisp chooses, Rust carries out: what runs per key, edit, frame,
+  chunk or item is native and reads its options once, while commands, modes,
+  hooks and whatever a user changes live stay Lisp. Move a whole piece of work:
+  a native loop that calls Lisp for each item costs more than the Lisp loop.
+  What packages hold, mutate or compare with `eq` stays a Lisp object.
 - A function does one job, in about 30 lines, as the functional-programming
   guide says: pure helpers decide, effects stay at the edge, data is explicit.
   The smells ratchet holds Romacs's own Lisp and the workspace's non-test Rust to it
@@ -116,9 +127,24 @@ possible; say so where you do.
   `// CELL(Class)` in the comment lines directly above it: what the collector
   must know of it, `Plain` when it holds no Lisp value. The classes are `Behind`'s
   in `crates/romacs-vm/tests/no_remote_references.rs`, which checks each.
+- Every VM field and heap `Object` variant declares its collector class
+  directly above it with `// GC_CLASS(Class)`. A table entry type with a
+  public field carries `// GC_PUBLIC: reason` above the type. The ownership
+  check derives entry types from the tables and their payload enums.
+- A call that can collect or reenter Lisp without taking `brand::Gc` has
+  `// REENTRY(callee, class): reason` directly above its call line. The
+  reason says how any live values stay rooted, as checked by
+  `crates/romacs-vm/tests/reentry_sites.rs`.
 - A host query or effect (files, environment, clocks, processes) outside
-  `crates/romacs-vm/src/host.rs` carries `// HOST(API): reason` in the
-  comment lines directly above it; the `host_boundary_lint` test checks each.
+  `crates/romacs-vm/src/host.rs` carries `// HOST(API, CLASS): reason` in the
+  comment lines directly above it, with exactly one CLASS; a classless
+  `// HOST(API)` only fences the VM's own state or an import. Each function
+  host.rs gives the workspace, and each descriptor, standard-stream or process
+  operation outside it, carries `// HOST(CLASS): reason`. CLASS is one of
+  `block` (may wait on an outside peer), `escape` (seen outside, or any host
+  write with no logged inverse), `acquisition` (makes a resource), `take`
+  (consumes input without waiting), `logged-inverse` (a host write the VM can
+  undo) or `pure` (a query). The `host_boundary_lint` test checks each.
 - The render thread takes its time from the frame: a `FrameSample`, an
   `EventTime` or a `FutureDeadline`. A raw clock read there (`Instant::now()`,
   `.elapsed()`) carries `// CLOCK: reason` in the comment lines directly above
@@ -307,8 +333,9 @@ The other commands:
   `python3 tools/gate full` for final acceptance. Inspect `--help` and select
   resource bounds for the current machine. Defaults keep outer VM and display
   execution serial, with a 34G heavy-job cap. Supply the pinned GNU executable
-  with `--oracle` when the gate's isolated environment needs it. Slot tools come
-  from this repository and are frozen alongside the gate for each invocation.
+  with `--oracle` when the gate's isolated environment needs it. It runs as one
+  heavy `forge run` job, one gate of a lane group at a time (`ROMACS_FORGE`
+  names forge when it is not on PATH).
   Add `--staged` to verify the index snapshot while preserving unrelated
   unstaged and untracked work. The gate binds evidence to its frozen Git tree;
   a temporary commit or a clean checkout is not needed.

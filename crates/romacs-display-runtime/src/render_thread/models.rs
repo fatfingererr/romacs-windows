@@ -104,40 +104,6 @@ impl RenderApp {
         self.flush_model_events();
     }
 
-    /// Top-level window `emacs_frame_id` submitted a frame whose fresh
-    /// glyph passes composited `picture`; `blends_older` is whether its
-    /// composition also showed an older picture
-    /// ([`super::render_pass::model_provenance::blends_older_pictures`]).
-    /// The presentation branch of `render_frame_window_impl`.
-    pub(super) fn note_models_frame_submitted(
-        &mut self,
-        emacs_frame_id: u64,
-        picture: &ModelPicture,
-        blends_older: bool,
-    ) {
-        if blends_older {
-            self.note_models_presented_blended(emacs_frame_id, picture);
-        } else {
-            self.note_models_presented(emacs_frame_id, picture);
-        }
-    }
-
-    /// [`Self::note_models_presented`] for a frame whose composition also
-    /// shows pixels of an older picture than its fresh glyph passes
-    /// ([`super::render_pass::model_provenance::blends_older_pictures`]):
-    /// `picture` is what those passes composited.
-    pub(super) fn note_models_presented_blended(
-        &mut self,
-        emacs_frame_id: u64,
-        picture: &ModelPicture,
-    ) {
-        if self.models.is_empty() {
-            return;
-        }
-        self.models.presented_blended(emacs_frame_id, picture);
-        self.flush_model_events();
-    }
-
     /// Window `emacs_frame_id` is gone, or showed nothing in its last
     /// attempt: it shows no model. Runs on an empty store too, so a hidden
     /// mark set while no model existed does not outlive the window.
@@ -147,9 +113,9 @@ impl RenderApp {
     }
 
     /// Window `emacs_frame_id` was deleted: it shows no model, and its
-    /// older pictures (composition ring, transition sources) are gone.
+    /// wheel fraction is gone.
     pub(super) fn note_models_window_destroyed(&mut self, emacs_frame_id: u64) {
-        self.models.window_destroyed(emacs_frame_id);
+        self.models.window_gone(emacs_frame_id);
         self.model_wheel.reset();
         self.flush_model_events();
     }

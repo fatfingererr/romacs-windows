@@ -130,8 +130,9 @@ pub(crate) struct TerminalBinding {
     pub(crate) revision: Option<u64>,
     /// The windows showing the buffer that do not follow the terminal: a
     /// command moved their point off the cursor or their start off the
-    /// grid. The rest follow. Every window writer obeys it (publication,
-    /// geometry); the alternate screen clears it. Roots for collection.
+    /// grid, or its user freed it (`romacs-term-leave'), on either screen.
+    /// The rest follow. Every window writer obeys it (publication,
+    /// geometry); a switch of screens clears it. Roots for collection.
     pub(crate) away: Vec<Value>,
     pub(crate) columns: u16,
     pub(crate) rows: u16,
@@ -173,7 +174,8 @@ impl Vm {
         if host.is_some() {
             self.declare_terminal_errors()?;
         }
-        self.terminal_host = host.map(|host| Box::new(crate::host_calls::Counted(host)) as Box<dyn TerminalHost>);
+        let host = host.map(|host| Box::new(crate::host_calls::Counted(host)) as Box<dyn TerminalHost>);
+        self.ui_set(host, |ui| &mut ui.terminal_host);
         Ok(())
     }
 
@@ -181,29 +183,30 @@ impl Vm {
     /// which attaching the terminal service declares. A world builder, which
     /// attaches none, declares it where a live launch attaches one.
     pub fn declare_terminal_errors(&mut self) -> Result<(), String> {
+        // REENTRY(eval_source_raw, boundary): a world build or host setup declaring a constant error: no caller Values
         self.eval_source_raw("(put 'romacs-terminal-not-running 'error-conditions '(romacs-terminal-not-running error)) (put 'romacs-terminal-not-running 'error-message \"Terminal is not running\")")?;
         Ok(())
     }
 
     /// Snapshot without evaluating Lisp, selecting windows or sending PTY input.
     pub fn terminal_snapshot(&mut self, session: u64) -> Result<TerminalSnapshot, String> {
-        self.terminal_host.as_mut().ok_or("No terminal host attached")?.snapshot(session)
+        self.with_terminal_host(|host| host.snapshot(session))?
     }
 
     /// Query input flags without materializing terminal history.
     pub fn terminal_input_state(&mut self, session: u64) -> Result<TerminalInputState, String> {
-        self.terminal_host.as_mut().ok_or("No terminal host attached")?.input_state(session)
+        self.with_terminal_host(|host| host.input_state(session))?
     }
 
     /// Send explicit input to a live terminal session.
     pub fn terminal_send(&mut self, session: u64, bytes: &[u8]) -> Result<(), String> {
-        self.terminal_host.as_mut().ok_or("No terminal host attached")?.send(session, bytes)
+        self.with_terminal_host(|host| host.send(session, bytes))?
     }
 
     /// Resize the terminal grid and PTY as one native operation.
     pub fn terminal_resize(&mut self, session: u64, columns: u16, rows: u16) -> Result<(), String> {
         if columns == 0 || rows == 0 { return Err("Invalid terminal geometry".into()); }
-        self.terminal_host.as_mut().ok_or("No terminal host attached")?.resize(session, columns, rows)
+        self.with_terminal_host(|host| host.resize(session, columns, rows))?
     }
 
 
@@ -211,8 +214,7 @@ impl Vm {
     pub fn poll_terminal_output(&mut self) -> Result<bool, String> {
         use crate::coordinates::ByteOffset;
         use crate::data::Object;
-        let Some(host) = self.terminal_host.as_mut() else { return Ok(false); };
-        let ready = host.changed_sessions();
+        let Ok(ready) = self.with_terminal_host(|host| host.changed_sessions()) else { return Ok(false); };
         if self.terminal_bindings.is_empty() { return Ok(false); }
         self.ensure_windows()?;
         let mut changed = false;
@@ -223,7 +225,7 @@ impl Vm {
                 (binding.buffer, binding.session, binding.revision)
             };
             if !self.live_buffer_value(buffer) {
-                self.terminal_host.as_mut().ok_or("No terminal host attached")?.close(session)?;
+                self.with_terminal_host(|host| host.close(session))??;
                 self.terminal_bindings.remove(index);
                 self.terminal_ended(session, buffer);
                 changed |= self.buffer_is_displayed(buffer)?;
@@ -250,8 +252,9 @@ impl Vm {
                 index += 1;
                 continue;
             }
-            // The alternate screen has no away: its windows all follow.
-            if snapshot.alternate_screen { self.terminal_bindings[index].away.clear(); }
+            // A switch of screens returns free windows to input: the text
+            // they were freed over is gone. Within one screen they stay free.
+            if snapshot.alternate_screen != self.terminal_bindings[index].alternate { self.terminal_bindings[index].away.clear(); }
             self.prune_away(index)?;
             // Buffer point is the selected window's when it shows the buffer.
             let selected = self.selected_window_value()?;
@@ -265,10 +268,7 @@ impl Vm {
             };
             let old = text.as_str();
             let point = text.point.0;
-            let mut prefix = old.bytes().zip(snapshot.text.bytes()).take_while(|(a, b)| a == b).count();
-            while !old.is_char_boundary(prefix) || !snapshot.text.is_char_boundary(prefix) { prefix -= 1; }
-            let mut suffix = old[prefix..].bytes().rev().zip(snapshot.text[prefix..].bytes().rev()).take_while(|(a, b)| a == b).count();
-            while !old.is_char_boundary(old.len() - suffix) || !snapshot.text.is_char_boundary(snapshot.text.len() - suffix) { suffix -= 1; }
+            let (prefix, suffix) = shared_ends(old, &snapshot.text, text.raw_in(0..old.len()));
             let end = old.len() - suffix;
             let inserted_end = snapshot.text.len() - suffix;
             let next_point = if follow {
@@ -293,6 +293,7 @@ impl Vm {
             while !snapshot.text.is_char_boundary(next_point) { next_point -= 1; }
             let accessible = text.accessible();
             text.point = ByteOffset(next_point.clamp(accessible.start.0, accessible.end.0));
+            // HOST(pure): the buffer's modified flag, not a file's
             text.state.set_modified(false);
             if prefix != end || prefix != inserted_end {
                 self.evaporate_overlays_at(buffer, ByteOffset(prefix)..ByteOffset(inserted_end))?;
@@ -516,10 +517,7 @@ impl Vm {
         }
         // A translation of the key, or one it begins, is the reader's
         // (`input-decode-map', `key-translation-map').
-        if let Ok(key) = match event {
-            crate::CommandEvent::Character(code) => Value::integer(*code),
-            crate::CommandEvent::Named(name) => Ok(self.intern(name)),
-        } {
+        if let Some(Ok(key)) = event.key_value(self) {
             for name in ["input-decode-map", "key-translation-map"] {
                 let map = value(self, name)?;
                 let Some(map) = self.resolve_keymap(map) else { continue };
@@ -537,7 +535,7 @@ impl Vm {
         for hook in ["pre-command-hook", "post-command-hook"] {
             let slot = self.slot(hook);
             let local = value(self, hook)?;
-            if local == self.slots[slot].value { continue; }
+            if local == self.var(slot) { continue; }
             let mut tail = local;
             for _ in 0..64 {
                 let Ok((head, rest)) = self.cons_pair(tail) else { break };
@@ -549,10 +547,8 @@ impl Vm {
         let mode_map = value(self, "romacs-term-mode-map")?;
         let index_of = buffer.index(0)? - 1;
         if *self.local_keymap(index_of) != mode_map || mode_map == Value::NIL { return Ok(false); }
-        let event = match event {
-            crate::CommandEvent::Character(code) => Value::integer(*code)?,
-            crate::CommandEvent::Named(name) => self.intern(name),
-        };
+        let Some(event) = event.key_value(self) else { return Ok(false) };
+        let event = event?;
         let send = self.intern("romacs-term-send-key");
         // A keymap or local-map property at point comes first: the
         // character's (`get-char-property'), or the one an insertion there
@@ -574,11 +570,8 @@ impl Vm {
         // The route's map, then the global map, as the command loop's lookup:
         // `romacs-term-send-key' directly, or a global command the route
         // remaps to it (`self-insert-command' for non-ASCII characters).
-        // While the shell itself has the terminal (its prompt), the shell
-        // route keeps `romacs-term-shell-exceptions' for Emacs too.
-        let shell = !alternate && self.terminal_input_state(session).is_ok_and(|s| s.shell_foreground);
-        let route = value(self, if alternate { "romacs-term-alternate-map" } else if shell { "romacs-term--shell" } else { "romacs-term--passthrough" })?;
-        let global = self.slots[self.names["#:vm2-global-keymap"]].value;
+        let route = value(self, if alternate { "romacs-term--alternate" } else { "romacs-term--passthrough" })?;
+        let global = self.var(self.names["#:vm2-global-keymap"]);
         // Events with default bindings, as the reader's `key-binding'; remaps
         // without, as `command-remapping'.
         let lookup = |vm: &mut Self, map: Value, key: Value, remap: bool| vm.lookup_one_event(map, key, remap, !remap).ok();
@@ -673,4 +666,22 @@ mod tests {
         assert_eq!(style(TerminalColor::Ansi(2)), super::DEFAULT_ANSI[2]);
         assert_eq!(style(TerminalColor::Rgb([1, 2, 3])), [1, 2, 3], "a colour the session set stays literal");
     }
+}
+
+/// The bytes OLD, a terminal buffer's text, and NEW, the terminal's, share
+/// at their start and at their end, each a run of whole characters. A
+/// placeholder of OLD (PLACEHOLDERS, its offsets) is not the Unicode
+/// character it borrows, which NEW may hold: what lies from the first to
+/// past the last is never shared.
+fn shared_ends(old: &str, new: &str, placeholders: &[u32]) -> (usize, usize) {
+    let mut prefix = old.bytes().zip(new.bytes()).take_while(|(a, b)| a == b).count();
+    while !old.is_char_boundary(prefix) || !new.is_char_boundary(prefix) { prefix -= 1; }
+    if let Some(&first) = placeholders.first() { prefix = prefix.min(first as usize); }
+    let mut suffix = old[prefix..].bytes().rev().zip(new[prefix..].bytes().rev()).take_while(|(a, b)| a == b).count();
+    while !old.is_char_boundary(old.len() - suffix) || !new.is_char_boundary(new.len() - suffix) { suffix -= 1; }
+    if let Some(&last) = placeholders.last() {
+        let last_end = last as usize + crate::text::placeholder_len(old.as_bytes()[last as usize]);
+        suffix = suffix.min(old.len() - last_end.max(prefix));
+    }
+    (prefix, suffix)
 }

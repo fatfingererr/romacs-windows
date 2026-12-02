@@ -16,24 +16,20 @@ use winit::window::{
 };
 
 use super::cursor::{CursorState, CursorTarget};
-pub(crate) use super::frame_compositor::{FrameCompositor, RetainedCursorCell, RetainedStatic};
-use super::geometry_hints::apply_window_geometry_hints;
+pub(crate) use super::frame_compositor::{FrameCompositor, RetainedStatic};
+use super::{PixelPolicy, geometry_hints::apply_window_geometry_hints};
 use super::state::{
-    FpsCounter, GuiChromeInteractionState, IdleDimState, ImeCursorArea, PendingPointerDamage,
+    FpsCounter, GuiChromeInteractionState, ImeCursorArea, PendingPointerDamage,
     PointerAppearanceState, PresentedInteractionKey, PresentedPointerHit, PresentedPressCapture,
-    TypingSpeedState, WindowChrome, effective_window_scale_factor, window_size_from_emacs_pixels,
+    WindowChrome,
 };
-use super::transitions::clear_frame_transition_textures;
 use romacs_display_protocol::frame_glyphs::{FrameGlyph, FrameGlyphBuffer};
 use crate::host_types::GuiFrameGeometryHints;
-use romacs_display_protocol::effect_config::IdleDimConfig;
-use romacs_display_protocol::frame_time::EventTime;
 use romacs_display_protocol::{
     DeviceScale, FrameRect, GeometrySize, LogicalPixels, PresentMapping, PresentationExtent,
     PresentationFramePoint, PresentationId, PresentedHit, PresentedHitError, PresentedHitQuery,
     RetainedImageSet, SurfaceState,
 };
-use romacs_display_protocol::ContentTransitionHint;
 use romacs_renderer_wgpu::WgpuGlyphAtlas;
 
 
@@ -70,6 +66,12 @@ impl GuiFrameNativeWindowState {
     /// surface frame transparency would only darken the frame.
     pub(super) fn composites_alpha(&self) -> bool {
         self.surface_config.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied
+    }
+
+    /// Whether a present replaces an image still queued for the display
+    /// (`pacing::replaces_queued`), so a frame may draw ahead of the refresh.
+    pub(super) fn replaces_queued_images(&self) -> bool {
+        crate::presentation::pacing::replaces_queued(self.surface_config.present_mode)
     }
 
     pub(super) fn content_insets(&self) -> romacs_display_protocol::ContentInsets {
@@ -274,7 +276,7 @@ pub(crate) struct GuiFrameRenderState {
     /// while carrying an empty or stale string.  Each native preedit event
     /// atomically replaces this complete value.
     pub(super) input_method: InputMethodState,
-    /// Text cursor animation state for this frame window.
+    /// The active cursor and the frame's focus as it shows.
     pub(super) cursor: CursorState,
     /// Last known pointer position in native root-surface logical coordinates.
     pub mouse_pos: (f32, f32),
@@ -307,8 +309,6 @@ pub(crate) struct ChromeState {
 pub(crate) struct OverlayState {
     pub visual_bell_start: Option<romacs_display_protocol::frame_time::EventTime>,
     pub(super) fps: FpsCounter,
-    pub(super) typing_speed: TypingSpeedState,
-    pub(super) idle_dim: IdleDimState,
     /// The evaluator has been busy long enough to say so (busy_toast.rs).
     pub busy: bool,
 }
@@ -420,13 +420,11 @@ impl GuiFrameRenderState {
         device: &wgpu::Device,
         scale_factor: f64,
         fps_enabled: bool,
-        at: EventTime,
     ) -> Self {
         Self::with_glyph_atlas(
             emacs_frame_id,
             Some(WgpuGlyphAtlas::new_with_scale(device, scale_factor as f32)),
             fps_enabled,
-            at,
         )
     }
 
@@ -440,9 +438,8 @@ impl GuiFrameRenderState {
     pub(super) fn new_without_device(
         emacs_frame_id: u64,
         fps_enabled: bool,
-        at: EventTime,
     ) -> Self {
-        Self::with_glyph_atlas(emacs_frame_id, None, fps_enabled, at)
+        Self::with_glyph_atlas(emacs_frame_id, None, fps_enabled)
     }
 
     /// The one construction path shared by the device and device-less
@@ -451,7 +448,6 @@ impl GuiFrameRenderState {
         emacs_frame_id: u64,
         glyph_atlas: Option<WgpuGlyphAtlas>,
         fps_enabled: bool,
-        at: EventTime,
     ) -> Self {
         Self {
             emacs_frame_id,
@@ -472,8 +468,6 @@ impl GuiFrameRenderState {
                     enabled: fps_enabled,
                     ..FpsCounter::default()
                 },
-                typing_speed: TypingSpeedState::default(),
-                idle_dim: IdleDimState::new(at),
                 busy: false,
             },
             frame_post_src: None,
@@ -481,7 +475,7 @@ impl GuiFrameRenderState {
             child_opacity_src: None,
             applied_frame_alpha: 1.0,
             input_method: InputMethodState::default(),
-            cursor: CursorState::new(at),
+            cursor: CursorState::default(),
             mouse_pos: (0.0, 0.0),
             scroll_input: super::scroll_input::ScrollInput::default(),
             pointer_inside: false,
@@ -513,10 +507,6 @@ impl GuiFrameRenderState {
             let compatible = matches!(state, SurfaceState::Drawable(next)
                 if surface.content_surface() == next.content_surface());
             if !compatible {
-                // Historical pane UVs describe the old content geometry. Keep
-                // motion/interaction CPU state, but use the established missing-
-                // history fallback until an acquired frame publishes placement.
-                self.compositor.layout.discard_outgoing_picture();
                 self.mark_dirty();
             }
         }
@@ -613,37 +603,14 @@ impl GuiFrameRenderState {
         self.compositor.current_frame.as_deref().cloned()
     }
 
-    /// Whether the retained frame carries a theme-transition effect hint —
-    /// `None` when there is no retained frame at all, so a caller can use `?`.
-    ///
-    /// The offscreen-compositing decision needs this single bit, and cloning a
-    /// whole `FrameGlyphBuffer` (glyph vector, window info, cursors, hints,
-    /// per-window effects map) to read it cost a full copy on every present,
-    /// including cursor-only ones that never look at the glyphs.
-    ///
-    /// Must be consulted BEFORE [`Self::take_current_frame_for_render`], which
-    /// drains the hints out of the retained frame.
-    /// Whether this frame must render through the transition offscreen because
-    /// a theme change is waiting to be drawn.
-    ///
-    /// Read before the pending observations are drained. If it were read after,
-    /// it would always say no, `compose_offscreen` would be false, and
-    /// the crossfade would render down a branch that cannot show it — silently.
-    /// The `Option` distinguishes "no frame yet" from "no theme change".
-    pub(super) fn pending_theme_change(&self) -> Option<bool> {
-        self.compositor
-            .current_frame
-            .as_ref()
-            .map(|_| self.compositor.pending.theme.is_some())
+    /// Whether a presentation has been installed to draw from.
+    pub(super) fn has_current_frame(&self) -> bool {
+        self.compositor.current_frame.is_some()
     }
 
     /// Where a frame-local surface point lands in the presentation being shown.
     ///
     /// The only way to obtain the `PresentationFramePoint` a hit query needs.
-    /// While the frame is settled this is the identity and the answer equals
-    /// the input; while panes are morphing it undoes the transform the layout
-    /// pass drew with, so hit testing and rendering agree by construction
-    /// rather than by two call sites happening to compute the same thing.
     ///
     /// Returns `None` only when the point is outside representable geometry.
     fn inverse_map(
@@ -657,30 +624,7 @@ impl GuiFrameRenderState {
             romacs_display_protocol::LogicalPixels,
         >::from_px(x, y)
         .ok()?;
-        self.interaction_projection(frame).map(point)
-    }
-
-    /// The projection for `frame`.
-    ///
-    /// `sample_pane_layout` is the single writer of `compositor.interaction`,
-    /// and it writes only while a morph is in flight. Everything else — a
-    /// settled root frame, a child frame, a presentation installed but not yet
-    /// composed — takes the identity projection synthesised here. Writing a
-    /// settled projection at install as well would be redundant at best, and
-    /// wrong while a morph was running: it would claim the panes were at their
-    /// destination when the last frame drawn had them mid-flight.
-    fn interaction_projection(
-        &self,
-        frame: &FrameGlyphBuffer,
-    ) -> std::borrow::Cow<'_, romacs_display_protocol::InteractionProjection> {
-        match &self.compositor.interaction {
-            Some(projection) if projection.presentation() == frame.presentation_id => {
-                std::borrow::Cow::Borrowed(projection)
-            }
-            _ => std::borrow::Cow::Owned(romacs_display_protocol::InteractionProjection::settled(
-                frame.presentation_id,
-            )),
-        }
+        romacs_display_protocol::InteractionProjection::settled(frame.presentation_id).map(point)
     }
 
     /// The immutable buffer currently shown for `target_frame_id`.
@@ -704,14 +648,7 @@ impl GuiFrameRenderState {
     /// The scroll bar the pointer is over in `frame`, if any.
     ///
     /// Resolved here rather than while drawing, because it is a question about
-    /// the composition and the renderer is handed the answer. Asking it at the
-    /// draw site meant comparing the window's `mouse_pos` — a root-surface
-    /// position — against glyph rects that belong to the destination
-    /// presentation. Those are the same pixel only while the panes are
-    /// settled; for the length of a `split-window` morph a pane's content is
-    /// drawn translated away from where its destination rect says it is, so
-    /// the highlight would land on whichever bar happened to sit at the
-    /// pointer's unprojected coordinates, or on none.
+    /// the composition and the renderer is handed the answer.
     ///
     /// `frame` is the buffer being drawn rather than a frame id: a retained
     /// cursor cell renders a mini-frame of the same presentation, and the
@@ -1034,59 +971,12 @@ impl GuiFrameRenderState {
         self.compositor.dirty && self.compositor.current_frame.is_some()
     }
 
-    /// Whether only the cursor layer needs to reach the screen. Never true at
-    /// the same time as a content repaint is owed: the caller checks
-    /// [`Self::has_presentable_dirty_content`] first and that wins.
-    pub(super) fn has_presentable_cursor_change(&self) -> bool {
-        self.compositor.cursor_dirty && self.compositor.current_frame.is_some()
-    }
-
     pub(super) fn begin_presentable_render(&mut self) {
         self.compositor.dirty = false;
-        self.compositor.cursor_dirty = false;
-        // The measurement baseline advances here and nowhere else, because this
-        // is the first point at which the retained presentation is committed to
-        // reaching the screen. Advancing it at install instead would let a
-        // presentation that was superseded before any frame drew it become the
-        // thing the next commit is measured against — see the note on
-        // `FrameCompositor::baseline`.
-        let Some(frame) = self.compositor.current_frame.as_ref() else {
-            return;
-        };
-        let presentation = frame.presentation_id;
-        if self
-            .compositor
-            .baseline
-            .as_ref()
-            .is_some_and(|baseline| baseline.presentation == presentation)
-        {
-            // Already the baseline. Composing the same presentation again — a
-            // cursor blink, a pointer repaint — must not re-promote, or the
-            // staged anchors (now empty, or belonging to a later install) would
-            // replace the ones this presentation was measured with.
-            return;
-        }
-        let window_infos = frame.window_infos.clone();
-        let background = frame.background;
-        self.compositor.baseline = Some(super::frame_compositor::MeasurementBaseline {
-            presentation,
-            window_infos,
-            background,
-        });
-        self.compositor.scroll_anchors =
-            std::mem::take(&mut self.compositor.incoming_scroll_anchors);
-        self.compositor.reflow_imprints =
-            std::mem::take(&mut self.compositor.incoming_reflow_imprints);
     }
 
     pub(super) fn set_dirty(&mut self, dirty: bool) {
         self.compositor.dirty = dirty;
-        if dirty {
-            return;
-        }
-        // Starting a frame satisfies the cursor layer too: every render path
-        // draws the cursor.
-        self.compositor.cursor_dirty = false;
     }
 
     pub(super) fn clear_all_chrome_pressed(&mut self) {
@@ -1159,31 +1049,7 @@ impl GuiFrameRenderState {
     pub(super) fn set_current_frame(
         &mut self,
         frame: Option<romacs_display_protocol::frame_glyphs::FrameGlyphBuffer>,
-        scroll_anchors: super::frame_compositor::ScrollAnchorsByWindow,
-        reflow_imprints: super::frame_compositor::ReflowImprintsByWindow,
     ) -> Option<ActivePresentationTransition> {
-        // One observation for the whole install: every measurement below is
-        // about the same moment, so they must not each mint a slightly later
-        // time and disagree about when the presentation arrived.
-        let installed_at = romacs_display_protocol::frame_time::observe_platform_now();
-        // Selection and theme are observed unconditionally: neither is layout
-        // motion, and a theme changed mid-drag must still cross-fade.
-        self.observe_selection_change(frame.as_ref());
-        self.observe_theme_change(frame.as_ref());
-        // Viewport, reflow and pane motion are all measured against the
-        // presentation being replaced, while both sets of anchors are still in
-        // hand — but only when this presentation is something to travel to.
-        super::frame_compositor::layout_continuity::LayoutContinuity::of(
-            frame.as_ref(),
-            &scroll_anchors,
-            &reflow_imprints,
-            installed_at,
-        )
-        .apply(self);
-        // Staged, not installed: these describe the incoming presentation, and
-        // they become the baseline only if a frame is actually drawn from it.
-        self.compositor.incoming_reflow_imprints = reflow_imprints;
-        self.compositor.incoming_scroll_anchors = scroll_anchors;
         let before = self.active_pointer_damage();
         let previous_presentation = self
             .compositor
@@ -1227,35 +1093,20 @@ impl GuiFrameRenderState {
         transition
     }
 
-    /// Take the retained presentation to draw from.
+    /// The retained presentation to draw from, shared: a draw that does not
+    /// change the frame copies nothing.
     ///
-    /// Takes the acquisition proof because this drains the frame's one-shot
-    /// transition hints: doing it above a surface-loss return would consume
-    /// them for a frame that is then abandoned, and they would never be drawn.
+    /// Takes the acquisition proof so the frame is not taken, and painted,
+    /// for a surface that is then lost.
     pub(super) fn take_current_frame_for_render(
         &mut self,
         _acquired: &super::render_pass::surface::SurfaceAcquired,
-    ) -> Option<(Arc<FrameGlyphBuffer>, Vec<ContentTransitionHint>)> {
-        let current_frame = self.compositor.current_frame.as_mut()?;
-        let (mut frame, hints) = Self::take_frame_for_render(current_frame);
+    ) -> Option<Arc<FrameGlyphBuffer>> {
+        let mut frame = Arc::clone(self.compositor.current_frame.as_ref()?);
         if self.compositor.text_animations.is_running() {
             self.compositor.text_animations.paint(Arc::make_mut(&mut frame));
         }
-        Some((frame, hints))
-    }
-
-    /// The frame CURRENT_FRAME holds to draw, shared, and the one-shot
-    /// transition hints it carried, drained: a draw that does not change
-    /// the frame copies nothing.
-    pub(super) fn take_frame_for_render(
-        current_frame: &mut Arc<FrameGlyphBuffer>,
-    ) -> (Arc<FrameGlyphBuffer>, Vec<ContentTransitionHint>) {
-        let hints = if current_frame.transition_hints.is_empty() {
-            Vec::new()
-        } else {
-            Arc::make_mut(current_frame).take_transition_hints()
-        };
-        (Arc::clone(current_frame), hints)
+        Some(frame)
     }
 }
 
@@ -1456,13 +1307,11 @@ impl GuiFrameWindowState {
             // the new size; every other backend reconfigures in place, as
             // the same contract verifies for Vulkan.
             native.surface_configure_or_rebuild(device, instance);
-            clear_frame_transition_textures(&mut self.render.compositor.transitions);
             self.render.compositor.dirty = true;
         }
     }
 
-    fn set_scale_factor(&mut self, scale_factor: f64) {
-        let effective_scale = effective_window_scale_factor(scale_factor);
+    fn set_scale_factor(&mut self, effective_scale: f64) {
         match &mut self.lifecycle {
             FrameLifecycle::Active { native, .. } => {
                 native.scale_factor = effective_scale;
@@ -1491,11 +1340,11 @@ impl GuiFrameWindowState {
 
     /// Replay retained cosmetic state onto this frame's owner-held window.
     /// Never request a size: primary adoption must preserve native host geometry.
-    pub(super) fn replay_pending_native_state(&self, window: &dyn Window) {
+    pub(super) fn replay_pending_native_state(&self, pixels: PixelPolicy, window: &dyn Window) {
         if let FrameLifecycle::Pending { chrome, .. } = &self.lifecycle {
             window.set_title(&chrome.title);
             if let Some(hints) = self.lifecycle.geometry_hints() {
-                apply_window_geometry_hints(window, hints);
+                apply_window_geometry_hints(pixels, window, hints);
             }
         }
     }
@@ -1515,11 +1364,11 @@ impl GuiFrameWindowState {
         }
     }
 
-    pub(super) fn apply_geometry_hints(&mut self, geometry_hints: GuiFrameGeometryHints) {
+    pub(super) fn apply_geometry_hints(&mut self, pixels: PixelPolicy, geometry_hints: GuiFrameGeometryHints) {
         match &mut self.lifecycle {
             FrameLifecycle::Active { native, .. } => {
                 if native.applied_geometry_hints != Some(geometry_hints) {
-                    apply_window_geometry_hints(native.window.as_ref(), geometry_hints);
+                    apply_window_geometry_hints(pixels, native.window.as_ref(), geometry_hints);
                     native.applied_geometry_hints = Some(geometry_hints);
                 }
             }
@@ -1704,10 +1553,6 @@ impl GuiFrameWindowState {
         self.lifecycle.is_active() && self.render.has_presentable_dirty_content()
     }
 
-    pub(super) fn has_presentable_cursor_change(&self) -> bool {
-        self.lifecycle.is_active() && self.render.has_presentable_cursor_change()
-    }
-
     pub fn window(&self) -> Option<&Arc<dyn Window>> {
         self.lifecycle.window()
     }
@@ -1790,17 +1635,16 @@ impl GuiFrameWindowManager {
         frame: &FrameGlyphBuffer,
     ) -> Option<CursorTarget> {
         frame.active_cursor().map(|cursor| {
-            // Slide toward the exact rect the static cursor is drawn at -- the
-            // shared cursor_draw_rect -- not the grid-approximate cursor
-            // geometry. Under scaled fonts the two diverge and the animated box
-            // would strand itself as a second cursor.
+            // The exact rect the static cursor is drawn at -- the shared
+            // cursor_draw_rect -- not the grid-approximate cursor geometry,
+            // which under scaled fonts differs.
             let (x, y, width, height) = frame.cursor_draw_rect(
                 cursor.slot_id,
                 cursor.style,
                 cursor.ascent,
                 (cursor.x, cursor.y, cursor.width, cursor.height),
             );
-            CursorTarget::new(cursor.window_id.get(), (x, y, width, height), cursor.style, emacs_frame_id)
+            CursorTarget::new(cursor.window_id.get(), (x, y, width, height), emacs_frame_id)
         })
     }
 
@@ -1847,14 +1691,14 @@ impl GuiFrameWindowManager {
         self.sync_primary_mapping();
     }
 
-    pub(super) fn populate_primary_native(&mut self, mut native: GuiFrameNativeWindowState) {
+    pub(super) fn populate_primary_native(&mut self, pixels: PixelPolicy, mut native: GuiFrameNativeWindowState) {
         native.refresh_content_geometry();
         let key = self.primary_frame_key();
         if let Some(window_state) = self.windows.get_mut(&key) {
-            window_state.replay_pending_native_state(native.window.as_ref());
+            window_state.replay_pending_native_state(pixels, native.window.as_ref());
             let winit_id = native.window.id();
             let surface_state = native.surface_state();
-            window_state.render.cursor.seed_focus(native.window.has_focus());
+            window_state.render.cursor.set_focused(native.window.has_focus());
             self.primary_winit_id = Some(winit_id);
             window_state.lifecycle = FrameLifecycle::Active {
                 native,
@@ -1973,7 +1817,7 @@ impl GuiFrameWindowManager {
 
             let attrs = winit::window::WindowAttributes::default()
                 .with_title(&req.title)
-                .with_surface_size(window_size_from_emacs_pixels(req.width, req.height))
+                .with_surface_size(comms.pixel_policy.window_size(req.width, req.height))
                 .with_transparent(true)
                 .with_decorations(self.chrome_defaults.decorations_enabled);
             let attrs = crate::window_chrome::WindowChromeController::prepare(
@@ -1987,12 +1831,12 @@ impl GuiFrameWindowManager {
                     let window: Arc<dyn winit::window::Window> = Arc::from(window);
                     window_icon.apply(window.as_ref(), &event_loop.owned_display_handle());
                     let raw_scale_factor = window.scale_factor();
-                    let scale_factor = effective_window_scale_factor(raw_scale_factor);
+                    let scale_factor = comms.pixel_policy.effective_scale(raw_scale_factor);
                     let phys =
                         crate::window_chrome::WindowChromeController::request_initial_content_size(
                             window.as_ref(),
                             self.chrome_defaults.decorations_enabled,
-                            window_size_from_emacs_pixels(req.width, req.height)
+                            comms.pixel_policy.window_size(req.width, req.height)
                                 .to_physical(raw_scale_factor),
                         );
 
@@ -2038,7 +1882,7 @@ impl GuiFrameWindowManager {
                     );
 
                     NativeTextInputPolicy::for_gui_frame().apply_to_window(window.as_ref());
-                    apply_window_geometry_hints(window.as_ref(), req.geometry_hints);
+                    apply_window_geometry_hints(comms.pixel_policy, window.as_ref(), req.geometry_hints);
 
                     let winit_id = window.id();
                     tracing::info!(
@@ -2067,7 +1911,6 @@ impl GuiFrameWindowManager {
                         device,
                         scale_factor,
                         self.fps_enabled,
-                        romacs_display_protocol::frame_time::observe_platform_now(),
                     );
                     render.set_surface_state(
                         SurfaceState::from_device_size(
@@ -2078,7 +1921,7 @@ impl GuiFrameWindowManager {
                         )
                         .expect("native surface dimensions have finite logical extents"),
                     );
-                    render.cursor.seed_focus(window.has_focus());
+                    render.cursor.set_focused(window.has_focus());
                     self.windows.insert(
                         FrameKey::Adopted(req.emacs_frame_id),
                         GuiFrameWindowState {
@@ -2170,7 +2013,6 @@ impl GuiFrameWindowManager {
             render: GuiFrameRenderState::new_without_device(
                 frame,
                 false,
-                romacs_display_protocol::frame_time::observe_platform_now(),
             ),
         });
         self.adopt_primary_frame_id(frame);
@@ -2308,49 +2150,9 @@ impl GuiFrameWindowManager {
     pub(super) fn mark_active_top_level_visuals_dirty(&mut self) -> bool {
         let mut dirty = false;
         self.for_each_top_level_window_mut(|window_state| {
-            dirty |= window_state.render.mark_active_visuals_dirty();
+            dirty |= window_state.render.compositor.mark_active_visuals_dirty();
         });
         dirty
-    }
-
-    pub(super) fn tick_top_level_cursor_animations(
-        &mut self,
-        at: romacs_display_protocol::frame_time::EventTime,
-    ) -> bool {
-        let mut dirty = false;
-        self.for_each_top_level_window_mut(|window_state| {
-            dirty |= window_state.render.tick_cursor_animation(at);
-        });
-        dirty
-    }
-
-    pub(super) fn tick_top_level_cursor_size_animations(
-        &mut self,
-        at: romacs_display_protocol::frame_time::EventTime,
-    ) -> bool {
-        let mut dirty = false;
-        self.for_each_top_level_window_mut(|window_state| {
-            dirty |= window_state.render.tick_cursor_size_animation(at);
-        });
-        dirty
-    }
-
-    pub(super) fn tick_top_level_idle_dim(
-        &mut self,
-        config: &IdleDimConfig,
-        now: romacs_display_protocol::frame_time::EventTime,
-    ) -> bool {
-        let mut dirty = false;
-        self.for_each_top_level_window_mut(|window_state| {
-            dirty |= window_state.render.tick_idle_dim(config, now);
-        });
-        dirty
-    }
-
-    pub(super) fn clear_top_level_idle_dim(&mut self) {
-        self.for_each_top_level_window_mut(|window_state| {
-            window_state.render.clear_idle_dim();
-        });
     }
 
     pub(super) fn remove_child_frame_from_top_level_windows(&mut self, frame_id: u64) -> bool {
@@ -2369,12 +2171,6 @@ impl GuiFrameWindowManager {
         changed
     }
 
-    pub(super) fn sync_top_level_cursor_config(&mut self, defaults: &CursorState, dirty: bool) {
-        self.for_each_top_level_window_mut(|window_state| {
-            window_state.render.sync_cursor_config(defaults, dirty);
-        });
-    }
-
     /// Tick child frame counters. The primary removal path is
     /// `remove_child_frame` triggered by
     /// `set-frame-parameter 'visibility nil` → `set_frame_visibility`
@@ -2388,76 +2184,6 @@ impl GuiFrameWindowManager {
     pub(super) fn tick_top_level_child_frames(&mut self) {
         self.for_each_top_level_window_mut(|window_state| {
             window_state.render.compositor.child_frames.tick();
-        });
-    }
-
-    pub(super) fn apply_top_level_transition_policy(
-        &mut self,
-        policy: super::transitions::TransitionPolicy,
-    ) {
-        self.for_each_top_level_window_mut(|window_state| {
-            window_state
-                .render
-                .compositor
-                .transitions
-                .apply_policy(policy);
-        });
-    }
-
-    /// Publish how panes should travel under the current quality policy.
-    ///
-    /// Only affects morphs measured after this point: one already in flight
-    /// finishes on the spec it started with, because retargeting a motion
-    /// mid-flight is a separate question (step 11) and stopping it dead would
-    /// leave panes wherever the policy change happened to catch them.
-    pub(super) fn apply_top_level_pane_motion(
-        &mut self,
-        specs: crate::render_thread::render_quality::WindowAnimationSpecs,
-    ) {
-        self.for_each_top_level_window_mut(|window_state| {
-            window_state.render.compositor.pane_motion = specs;
-        });
-    }
-
-    /// Publish how child frames should live and die under the current policy.
-    ///
-    /// Like the pane-motion publication above, this only affects lifecycle
-    /// events measured after this point: a fade already in flight finishes on
-    /// the spec it started with.
-    pub(super) fn apply_top_level_child_frame_motion(
-        &mut self,
-        specs: crate::render_thread::render_quality::ChildFrameMotionSpecs,
-    ) {
-        self.for_each_top_level_window_mut(|window_state| {
-            window_state.render.compositor.child_frame_motion = specs;
-        });
-    }
-
-    /// End every running pane morph of every top-level window, so its panes
-    /// show where the presentation puts them; repaint the windows where one
-    /// ran.
-    pub(super) fn settle_top_level_pane_layouts(&mut self) {
-        self.for_each_top_level_window_mut(|window_state| {
-            if window_state.render.compositor.layout.wants_frames() {
-                window_state.render.compositor.layout =
-                    crate::render_thread::frame_compositor::layout_driver::LayoutDriver::Settled;
-                window_state.render.compositor.interaction_stale = true;
-                window_state.render.compositor.current_scene_generation =
-                    crate::render_thread::frame_state::next_scene_generation();
-                window_state.render.mark_dirty();
-            }
-        });
-    }
-
-    /// End every child-frame animation of every top-level window, so its
-    /// layers show where Lisp put them; repaint the windows where one ran.
-    pub(super) fn finish_top_level_child_frame_animations(&mut self) {
-        self.for_each_top_level_window_mut(|window_state| {
-            if window_state.render.compositor.child_frames.finish_animations() {
-                window_state.render.compositor.current_scene_generation =
-                    crate::render_thread::frame_state::next_scene_generation();
-                window_state.render.mark_dirty();
-            }
         });
     }
 
@@ -2487,10 +2213,6 @@ impl GuiFrameWindowManager {
             // Retained cursorless scene: texture + view + bind group.
             render.compositor.retained_static = None;
             render.compositor.root_picture = None;
-            // Composition ring plus every running transition's leased
-            // source picture.
-            clear_frame_transition_textures(&mut render.compositor.transitions);
-            render.compositor.layout.discard_outgoing_picture();
             // Full-frame post shader composition target.
             render.frame_post_src = None;
             render.native_content_src = None;
@@ -2575,12 +2297,6 @@ impl GuiFrameWindowManager {
             window_state.render.compositor.dirty = true;
         }
         complete
-    }
-
-    pub(super) fn apply_top_level_visual_cursor_animations(&mut self) {
-        self.for_each_top_level_window_mut(|window_state| {
-            window_state.render.apply_visual_cursor_animations();
-        });
     }
 
     pub fn count(&self) -> usize {

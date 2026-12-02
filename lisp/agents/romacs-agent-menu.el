@@ -5,7 +5,7 @@
 ;;; Commentary:
 ;; The actions of an agent chat (romacs-agent-log.el), as a keymap-popup
 ;; menu: what waits on the user, the turn, what the session runs on and
-;; the workers it delegated that are at work, the session, the view.  Its
+;; the unsettled workers it delegated, the session, the view.  Its
 ;; title names the session; each worker row says its state, then its
 ;; title, and its digit opens the worker the row showed.
 
@@ -18,33 +18,47 @@
 (require 'keymap-popup)
 (require 'romacs-working)
 (require 'romacs-agent-log)
+(require 'romacs-agent-summary)
 (require 'romacs-attach)
+
+(defvar romacs-complete-file-preview)
 
 (declare-function romacs-agents "romacs-agent-board" ())
 (declare-function romacs-agent-resume-time "romacs-agent-tools" (session))
 (declare-function romacs-agent-tools--cancel-resume "romacs-agent-tools" (session &optional why))
-(declare-function romacs-agent-ui--batch "romacs-agent-ui" ())
+(declare-function romacs-agent-ui--default-effort "romacs-agent-ui" (session selection))
 (declare-function romacs-agent-ui--selection-label "romacs-agent-ui" (selection))
 (declare-function romacs-agent-ui--instance "romacs-agent-ui" (provider harness model default))
+(declare-function romacs-agent-log-attach-paste "romacs-agent-log-attach" (type at &optional spaced))
 
 (defun romacs-agent-menu--title ()
   "The actions menu's title: whose chat it is, its name first to read."
-  (concat "Agent · " (propertize (or (and romacs-agent-log--session (romacs-agent-title romacs-agent-log--session)) "chat")
+  (concat "Agent · " (propertize (or (when-let* ((summary (romacs-agent-log--summary)))
+                                       (romacs-agent-summary-title summary))
+                                     "chat")
                                  'face 'bold)))
 
+(defun romacs-agent-menu--worker-rows ()
+  "The chat's live delegated rows, in panel order, each naming its worker
+by :id."
+  (when-let* ((summary (romacs-agent-log--summary)))
+    (car (romacs-agent-log-activity-delegated-rows (romacs-agent-summary-children-rows summary)))))
+
+(defun romacs-agent-menu--thread-rows ()
+  "Every thread the chat delegated, settled ones too, in its rows' order,
+each with the state it shows (a settled one's, as it was left)."
+  (when-let* ((summary (romacs-agent-log--summary)))
+    (mapcar (lambda (row) (if (eq (plist-get row :key) 'settled) (plist-put (copy-sequence row) :key (plist-get row :inactive)) row))
+            (seq-filter #'romacs-agent-log-activity--thread (romacs-agent-summary-children-rows summary)))))
+
 (defun romacs-agent-menu--workers ()
-  "The sessions this chat's delegated that are at work, those waiting on
-the user first: a finished one is the board's."
-  (when romacs-agent-log--session
-    (let ((live (seq-filter (lambda (child) (memq (romacs-agent-state child) '(starting running waiting-approval)))
-                            (romacs-agent-children romacs-agent-log--session))))
-      (append (seq-filter (lambda (child) (eq (romacs-agent-state child) 'waiting-approval)) live)
-              (seq-remove (lambda (child) (eq (romacs-agent-state child) 'waiting-approval)) live)))))
+  "The ids of the chat's live delegated sessions, in panel order."
+  (mapcar (lambda (row) (plist-get row :id)) (romacs-agent-menu--worker-rows)))
 
 (defvar-local romacs-agent-menu--shown nil
-  "The worker each digit's row last showed, however the menu was opened,
-a vector of nine, the chat's own: a digit opens that one, saying so when
-it finished since.")
+  "The id of the worker each digit's row last showed, however the menu
+was opened, a vector of nine, the chat's own: a digit opens that one,
+saying so when it settled since.")
 
 (defun romacs-agent-menu--slots ()
   (unless (and (local-variable-p 'romacs-agent-menu--shown)
@@ -52,26 +66,20 @@ it finished since.")
     (setq romacs-agent-menu--shown (make-vector 9 nil)))
   romacs-agent-menu--shown)
 
-(defun romacs-agent-menu--worker-state (child)
-  "CHILD's state in the menu: the board's mark and a word, in its face."
-  (if (eq (romacs-agent-state child) 'waiting-approval)
-      (cons (propertize (romacs-agent-glyph 'chip-you) 'face 'romacs-working-waiting) (propertize "asks you" 'face '(romacs-working-waiting bold)))
-    (cons (propertize (romacs-agent-glyph 'chip-working) 'face 'romacs-working-running) (propertize "running" 'face '(romacs-working-running bold)))))
-
 (defun romacs-agent-menu--worker-label (index)
-  "The menu's row of the worker at INDEX: a mark and a word for what it
-does, then its title, so a long title is what the menu cuts; nil, no
-row, when there is none.  The row's digit then opens what it showed."
-  (when-let* ((child (aset (romacs-agent-menu--slots) index (nth index (romacs-agent-menu--workers)))))
-    ;; Its state first: whatever cuts the row, at any width, cuts the title.
-    (let ((state (romacs-agent-menu--worker-state child)))
-      (concat (car state) " " (cdr state) " · " (romacs-agent-title child)))))
+  "Draw the panel row for the worker at INDEX and remember its digit."
+  (let* ((row (nth index (romacs-agent-menu--worker-rows)))
+         (child (aset (romacs-agent-menu--slots) index (plist-get row :id))))
+    (when child
+      (propertize (romacs-agent-log-activity-delegated-line row keymap-popup--max-description-width)
+                  'keymap-popup-preformatted t))))
 
-(defun romacs-agent-menu--open-worker (child)
-  "Open worker CHILD's chat, unless it finished since it was shown."
-  (unless (memq child (romacs-agent-menu--workers))
-    (user-error "%s is no longer at work: the board has it" (romacs-agent-title child)))
-  (romacs-agent-show child '(display-buffer-same-window)))
+(defun romacs-agent-menu--open-worker (id)
+  "Open the chat of worker ID if it is still among the unsettled workers."
+  (let ((child (and (member id (romacs-agent-menu--workers)) (romacs-agent-get id))))
+    (if (and child (not (romacs-agent-settled-p child)))
+        (romacs-agent-show child)
+      (user-error "%s is no longer in the Workers list" (if child (romacs-agent-title child) id)))))
 
 (defun romacs-agent-menu-open-worker ()
   "Open the chat of the worker the menu showed on the digit just pressed."
@@ -80,15 +88,25 @@ row, when there is none.  The row's digit then opens what it showed."
     (romacs-agent-menu--open-worker (or (and (< -1 index 9) (aref (romacs-agent-menu--slots) index))
                                        (user-error "No such worker")))))
 
-(defun romacs-agent-menu-workers ()
-  "Open the chat of one of the workers at work, chosen by its title."
+(defun romacs-agent-menu--thread-line (row)
+  "Thread ROW as a line to choose: its state's mark, its title, its state
+and its id, which makes the line its own whatever the titles."
+  (let ((state (assq (plist-get row :key) romacs-agent-log-activity--delegated-states))
+        (id (romacs-agent-log-activity--thread row)))
+    (concat (romacs-agent-glyph (nth 1 state)) " " (or (plist-get row :title) "Delegated thread") "  "
+            (propertize (or (romacs-agent-log-activity--delegated-label row) "Done") 'face 'shadow) "  "
+            (propertize (romacs-agent--short id) 'face 'shadow))))
+
+(defun romacs-agent-menu-threads ()
+  "Open the chat of a thread this chat delegated, live or not, chosen from
+all of them by its title and state."
   (interactive nil romacs-agent-log-mode)
-  (let* ((workers (or (romacs-agent-menu--workers) (user-error "No worker is at work")))
+  (let* ((rows (or (romacs-agent-menu--thread-rows) (user-error "This chat delegated no threads")))
          ;; Its id makes each line its own, whatever the titles.
-         (named (mapcar (lambda (child) (cons (format "%s  %s" (romacs-agent-title child) (romacs-agent-id child)) child))
-                        workers)))
-    (romacs-agent-menu--open-worker
-     (cdr (assoc (completing-read "Worker: " (romacs-agent--ordered-table (mapcar #'car named)) nil t) named)))))
+         (named (mapcar (lambda (row) (cons (romacs-agent-menu--thread-line row) (romacs-agent-log-activity--thread row)))
+                        rows))
+         (id (cdr (assoc (romacs-agent--read-ordered "Thread: " (mapcar #'car named) nil nil t) named))))
+    (romacs-agent-show (or (romacs-agent-get id) (user-error "Thread %s is gone" id)))))
 
 ;;; The session's commands, as the menu offers them
 
@@ -97,6 +115,23 @@ row, when there is none.  The row's digit then opens what it showed."
 source takes this editor's commands only (`romacs-agent-log--commands-p')."
   (unless (romacs-agent-log--commands-p) (user-error "This chat's session takes no commands from here"))
   (romacs-agent-log--loaded romacs-agent-log--session))
+
+(defvar romacs-agent-ui--live-keys)
+
+(defun romacs-agent-chat-settle ()
+  "Settle this chat's thread until it is brought back from the board, and
+kill the chat (`romacs-agent-settle-recorded').  Say when its delegated
+tasks are still at work: their results wait for it."
+  (interactive nil romacs-agent-log-mode)
+  (let* ((summary (or (romacs-agent-log--summary) (user-error "This chat has no thread")))
+         (working (cl-some (lambda (child) (and (plist-get child :id)
+                                                (memq (plist-get child :key) romacs-agent-ui--live-keys)))
+                           (romacs-agent-summary-children-rows summary))))
+    (unless (romacs-agent-settle-recorded (romacs-agent-summary-id summary))
+      (user-error "That thread is gone"))
+    (kill-buffer (current-buffer))
+    (message (if working "Settled.  Its delegated tasks are still at work: their results wait until you bring it back."
+               "Settled: the board brings it back"))))
 
 (defun romacs-agent-chat-stop ()
   "Stop the session."
@@ -125,17 +160,12 @@ the session stays."
                                                  (`(:error ,why) (message "Not renewed: %s" why)))))))))
 
 (defun romacs-agent-chat-rename (title)
-  "Name this session TITLE."
+  "Name this session TITLE (`romacs-agent-rename'), and its chat after it."
   (interactive (list (read-string "Title: " (romacs-agent-title (romacs-agent-menu--session))))
                romacs-agent-log-mode)
   (let ((session (romacs-agent-menu--session)))
-    (setf (romacs-agent-title session) title (romacs-agent-title-auto session) nil)
-    ;; Its views drawn again now, and once its row says it: those of a
-    ;; session not loaded read the row.
-    (romacs-agent--update-manifest session #'romacs-agent-ui--batch)
-    (rename-buffer (romacs-agent-log--buffer-name session) t)
-    (romacs-agent--changed session)
-    (romacs-agent-ui--batch)))
+    (romacs-agent-rename (romacs-agent-id session) title)
+    (rename-buffer (romacs-agent-log--buffer-name session) t)))
 
 (defun romacs-agent-chat-effort (effort)
   "Run this session at reasoning EFFORT from its next turn on, its model
@@ -144,8 +174,10 @@ kept; nil leaves it to the harness."
    (let* ((session (romacs-agent-menu--session))
           (_ (romacs-agent--want-models
               (list (romacs-agent--instance (romacs-agent-provider session) (romacs-agent-harness session)))))
-          (efforts (or (romacs-agent--efforts session) (user-error "This model offers no effort"))))
-     (list (romacs-agent--read-effort efforts (plist-get (romacs-agent--wanted session) :effort))))
+          (efforts (or (romacs-agent--efforts session) (user-error "This model offers no effort")))
+          (wanted (romacs-agent--wanted session)))
+     (list (romacs-agent--read-effort efforts (plist-get wanted :effort)
+                                     (romacs-agent-ui--default-effort session wanted))))
    romacs-agent-log-mode)
   (let ((session (romacs-agent-menu--session)))
     (unless (romacs-agent-select session (plist-get (romacs-agent--wanted session) :model) effort)
@@ -174,22 +206,35 @@ with a prefix argument, asked for."
 
 (defun romacs-agent-menu--model-label ()
   "The model entry: the model running, and the one to come if it differs."
-  (let* ((session romacs-agent-log--session)
-         (harness (and session (romacs-agent-harness session)))
+  (let* ((summary (romacs-agent-log--summary))
+         (harness (and summary (romacs-agent-summary-harness summary)))
          (shown (lambda (model)
                   (propertize (or (and model (romacs-agent-ui--instance nil harness model nil)) "default")
                               ;; A menu's value is never dim: dim is a command it cannot run.
                               'face 'bold)))
-         (now (and session (or (plist-get (romacs-agent--selection session) :model) (romacs-agent-model session))))
-         (next (and session (plist-get (romacs-agent--wanted session) :model))))
+         (now (and summary (romacs-agent-summary-selected-model summary)))
+         (switch (and summary (romacs-agent-summary-pending-selection summary)))
+         (next (plist-get switch :model)))
     (concat "Model: " (funcall shown now)
-            (if (or (null (romacs-agent-pending-selection session)) (equal now next)) ""
+            (if (or (null switch) (equal now next)) ""
               (concat " → " (funcall shown next))))))
 
 (defun romacs-agent-menu--handoff-rows ()
   "The named models available for handoff, grouped by account."
   (seq-filter (lambda (row) (plist-get (cdr row) :model))
               (romacs-agent--account-rows)))
+
+(defun romacs-agent-menu--handoff-default-effort (session fields same)
+  "The default effort for FIELDS, retaining SESSION when SAME."
+  (let ((provider (plist-get fields :provider)) (model (plist-get fields :model)))
+    (or (if same
+            (let ((running (romacs-agent--selection session)))
+              (when (and (equal provider (plist-get running :provider))
+                         (equal model (or (romacs-agent-model session) (plist-get running :model))))
+                (romacs-agent-ui--default-effort session running)))
+          (plist-get (romacs-agent--instance-options (romacs-agent--configured provider) (list :model model))
+                     :effort))
+        (plist-get fields :default-effort))))
 
 (defun romacs-agent-menu--handoff-arguments ()
   "Read the target model, reasoning effort and next task for handoff."
@@ -203,22 +248,18 @@ with a prefix argument, asked for."
          (current (and (equal provider (plist-get wanted :provider))
                        (equal model (plist-get wanted :model))
                        (plist-get wanted :effort)))
-         (configured (plist-get (romacs-agent--configured provider) :effort))
-         (default (cond ((member current efforts) current)
-                        ((member configured efforts) configured)
-                        (t (plist-get fields :default-effort))))
+         (default (romacs-agent-menu--handoff-default-effort session fields same))
          (effort (when efforts
-                   (or (romacs-agent--read-effort efforts default)
-                       (user-error "Choose a reasoning effort")))))
+                   (romacs-agent--read-effort efforts (if (member current efforts) current default) default))))
     (list provider model
           (unless same (read-string "Go on with: " nil nil "Go on from where this thread left off."))
           effort)))
 
-(defun romacs-agent-chat-handoff (provider model next &optional effort)
+(cl-defun romacs-agent-chat-handoff (provider model next &optional (effort nil effort-chosen))
   "Continue this thread on PROVIDER and MODEL at EFFORT.
 Within a harness, change this session after its running turn ends.
-Across harnesses, open a new chat with a brief of this thread and task
-NEXT.  Interactively, choose a named model and its reasoning effort."
+Across harnesses, go on in this session and chat, in a new conversation
+of that harness briefed on this one, told NEXT."
   (interactive (romacs-agent-menu--handoff-arguments) romacs-agent-log-mode)
   (let ((session (romacs-agent-menu--session)))
     (cond
@@ -233,7 +274,8 @@ NEXT.  Interactively, choose a named model and its reasoning effort."
              (previous (plist-get wanted :effort))
              (instance (romacs-agent--instance target (romacs-agent-harness session))))
         (romacs-agent-select session model
-                             (or effort (and previous (romacs-agent--effort-fits-p instance model previous) previous))
+                             (if effort-chosen effort
+                               (and previous (romacs-agent--effort-fits-p instance model previous) previous))
                              target))))))
 
 (defun romacs-agent-chat-next-account ()
@@ -251,22 +293,16 @@ an instance of its harness."
       (romacs-agent-harness session)))
 
 (defun romacs-agent-menu--hand-off (session provider model next effort)
-  "Start a session under PROVIDER on MODEL at EFFORT, briefed on SESSION.
-Tell it to do NEXT."
-  (let ((window (selected-window))
-        (source (current-buffer)))
-    (message "Gathering %s's thread..." (romacs-agent-title session))
-    (romacs-agent-events-async
-     session
-     (lambda (events)
-       (let ((target (romacs-agent-handoff session (romacs-agent-handoff-thread session events)
-                                          provider model next (and effort (list :effort effort)))))
-         (if (and (eq (selected-window) window) (eq (window-buffer window) source)
-                  (not (window-dedicated-p window)))
-             (let ((display-buffer-overriding-action
-                    '((display-buffer-same-window) (inhibit-same-window . nil))))
-               (romacs-agent-show target))
-           (message "Handoff ready in %s" (buffer-name (romacs-agent-log-chat target)))))))))
+  "Go on with SESSION under PROVIDER, another harness, on MODEL at EFFORT,
+in this chat: a new conversation briefed on this one, told NEXT
+\(`romacs-agent-switch-harness')."
+  (when romacs-agent-log-queue--editing
+    (user-error "Finish editing the queued message before switching harnesses"))
+  (romacs-agent-switch-harness session provider model effort next
+                               (lambda (outcome)
+                                 (when-let* ((message (plist-get outcome :error)))
+                                   (message "Switching %s failed: %s" (romacs-agent-title session) message))))
+  (message "Switching %s to %s..." (romacs-agent-title session) provider))
 
 (defun romacs-agent-chat-plan ()
   "Put this session in its harness's plan mode, or take it out: what plan
@@ -278,9 +314,26 @@ proceed."
 
 (defun romacs-agent-menu--plan-label ()
   "The plan mode entry: whether the chat's session plans now."
-  (if (and romacs-agent-log--session (plist-get (romacs-agent-options romacs-agent-log--session) :plan))
+  (if (when-let* ((summary (romacs-agent-log--summary))) (romacs-agent-summary-plan summary))
       (concat "Plan mode: " (propertize "on" 'face 'bold))
     (concat "Plan mode: " (propertize "off" 'face 'bold))))
+
+(defun romacs-agent-menu--waits-p ()
+  "Whether something waits on the user here: a request the chat shows
+still pending, ahead of its session's summary, or what the summary counts."
+  (and romacs-agent-log--session
+       (or (romacs-agent-log--pending)
+           (when-let* ((summary (romacs-agent-log--summary)))
+             (> (romacs-agent-summary-user-wait-count summary) 0)))))
+
+(defun romacs-agent-menu--asks-p ()
+  "Whether a request waits on the user here, not a plan offered alone:
+what only a request takes (allowing for the session, denying, going to
+it) is offered then."
+  (and romacs-agent-log--session
+       (or (romacs-agent-log--pending)
+           (when-let* ((summary (romacs-agent-log--summary)))
+             (memq (romacs-agent-summary-user-wait-kind summary) '(approval question))))))
 
 (defun romacs-agent-chat-new ()
   "Start a new session, in this one's directory."
@@ -289,13 +342,17 @@ proceed."
          (romacs-agent--start-arguments (file-name-as-directory (romacs-agent-cwd (romacs-agent-menu--session))))))
 
 (defun romacs-agent-menu--effort-label ()
-  "The effort entry: the effort running, and the one to come if it differs."
-  (let* ((session romacs-agent-log--session)
-         (now (and session (plist-get (romacs-agent--selection session) :effort)))
-         (next (and session (plist-get (romacs-agent--wanted session) :effort))))
-    ;; A menu's value is never dim: dim is a command it cannot run.
-    (cl-flet ((shown (effort) (propertize (or effort "default") 'face 'bold)))
-      (concat "Effort: " (shown now) (if (equal now next) "" (concat " → " (shown next)))))))
+  "The effort entry: the effort running, its level when it follows the
+model's default, and the effort to come if a switch under way changes it."
+  (let* ((summary (romacs-agent-log--summary))
+         (switch (and summary (romacs-agent-summary-pending-selection summary)))
+         (now (propertize (or (and summary (romacs-agent-summary-effort summary))
+                              (when-let* ((level (and summary (romacs-agent-summary-default-effort summary))))
+                                (format "%s (default)" level))
+                              "default")
+                          'face 'bold))
+         (next (and switch (propertize (or (plist-get switch :effort) "default") 'face 'bold))))
+    (concat "Effort: " now (when (and next (not (equal now next))) (concat " → " next)))))
 
 ;;; What the chat does with its turns and files
 
@@ -370,18 +427,17 @@ reads it where it is, and the chat shows it.  Interactively the
 clipboard's image: the file it was copied from (a screenshot), else the
 image saved once in `romacs-attach-save-directory'.  With a prefix
 argument ASK, when the clipboard holds no image, or in a chat whose
-session takes no commands from here, a file asked for."
+session takes no commands from here, read a file name with image previews."
   (interactive "P" romacs-agent-log-mode)
   (if-let* ((type (and (not ask) (romacs-agent-log--commands-p) (romacs-attach-clipboard-image-type))))
-      (let ((chat (current-buffer)))
-        (message "Attaching the clipboard's image…")
-        (romacs-attach-clipboard-file
-         type (lambda (file)
-                (cond ((not file) (message "Could not read the clipboard's image"))
-                      ((buffer-live-p chat)
-                       (with-current-buffer chat (romacs-agent-menu--link file))
-                       (message "Attached %s" (abbreviate-file-name file)))))))
-    (romacs-agent-menu--link (read-file-name "Attach: " nil nil t))))
+      ;; At the composer's end, unless the draft is sent meanwhile.
+      (when (romacs-agent-log-attach-paste type (point-max) t)
+        (message "Attaching the clipboard's image…"))
+    (let* ((romacs-complete-file-preview t)
+           (cwd (and (romacs-agent-log--commands-p) (romacs-agent-cwd romacs-agent-log--session)))
+           (dir (file-name-as-directory
+                 (if (and cwd (not (file-remote-p cwd)) (file-directory-p cwd)) cwd default-directory))))
+      (romacs-agent-menu--link (expand-file-name (read-file-name "Attach file: " dir nil t) dir)))))
 
 (keymap-popup-define romacs-agent-menu-map
   "Actions of an agent chat: what waits on you, the turn, what it runs on,
@@ -389,11 +445,11 @@ the session, the view."
   :popup-key "?"
   :exit-key "C-g"
   :description #'romacs-agent-menu--title
-  :group ("Waits on you" :if (lambda () (and romacs-agent-log--session (romacs-agent-log--pending))))
+  :group ("Waits on you" :if #'romacs-agent-menu--waits-p)
   "y" ("Allow" romacs-agent-log-allow)
-  "!" ("Allow for this session" romacs-agent-log-allow-always)
-  "d" ("Deny" romacs-agent-log-deny)
-  "j" ("Go to it" romacs-agent-log-next-ask)
+  "!" ("Allow for this session" romacs-agent-log-allow-always :if #'romacs-agent-menu--asks-p)
+  "d" ("Deny" romacs-agent-log-deny :if #'romacs-agent-menu--asks-p)
+  "j" ("Go to it" romacs-agent-log-next-ask :if #'romacs-agent-menu--asks-p)
   :group "Turn"
   "i" ("Interrupt" romacs-agent-log-interrupt :inapt-if (lambda () (not (romacs-agent-log--running-p))))
   "k" ("Interrupt, then send" romacs-agent-log-interrupt-and-send)
@@ -402,6 +458,12 @@ the session, the view."
   "u" ("Roll back this turn (C-u: last)" romacs-agent-chat-rollback
        :inapt-if (lambda () (not (romacs-agent--harness-free-p romacs-agent-log--session))))
   "D" ("Diff this turn (C-u: session)" romacs-agent-chat-diff)
+  :group ("Queued" :if (lambda () (and romacs-agent-log--session
+                                       (romacs-agent-log-source-queue romacs-agent-log--source romacs-agent-log--session))))
+  "Q" ("Edit the queued message here" romacs-agent-log-queue-edit :inapt-if #'romacs-agent-log-queue-cannot-edit-p)
+  "X" ("Drop the queued message here" romacs-agent-log-queue-drop :inapt-if #'romacs-agent-log-queue-cannot-drop-p)
+  "<" ("Send it sooner" romacs-agent-log-queue-sooner :inapt-if (lambda () (romacs-agent-log-queue-not-here-p -1)))
+  ">" ("Send it later" romacs-agent-log-queue-later :inapt-if (lambda () (romacs-agent-log-queue-not-here-p 1)))
   :group ("Runs on" :if #'romacs-agent-log--commands-p)
   "m" (#'romacs-agent-menu--model-label romacs-agent-chat-model)
   "E" (#'romacs-agent-menu--effort-label romacs-agent-chat-effort)
@@ -411,7 +473,7 @@ the session, the view."
   "z" ("Cancel the resume at its limit's reset" romacs-agent-chat-cancel-resume
        :if (lambda () (and romacs-agent-log--session (romacs-agent-resume-time romacs-agent-log--session))))
   ;; No :if: a group whose rows are all empty is not drawn, and a digit
-  ;; whose worker finished since says so rather than falling through.
+  ;; whose worker settled since says so rather than falling through.
   :group "Workers"
   "1" ((lambda () (romacs-agent-menu--worker-label 0)) romacs-agent-menu-open-worker)
   "2" ((lambda () (romacs-agent-menu--worker-label 1)) romacs-agent-menu-open-worker)
@@ -422,9 +484,9 @@ the session, the view."
   "7" ((lambda () (romacs-agent-menu--worker-label 6)) romacs-agent-menu-open-worker)
   "8" ((lambda () (romacs-agent-menu--worker-label 7)) romacs-agent-menu-open-worker)
   "9" ((lambda () (romacs-agent-menu--worker-label 8)) romacs-agent-menu-open-worker)
-  "o" ((lambda () (let ((n (length (romacs-agent-menu--workers))))
-                    (and (> n 9) (format "All %d at work" n))))
-       romacs-agent-menu-workers)
+  "t" ((lambda () (let ((n (length (romacs-agent-menu--thread-rows))))
+                    (and (> n 0) (format "All %d threads" n))))
+       romacs-agent-menu-threads)
   :row
   :group ("Session" :if #'romacs-agent-log--commands-p)
   "b" ("Agent board" romacs-agents)
@@ -434,6 +496,7 @@ the session, the view."
   "F" ("Fresh conversation, briefed" romacs-agent-chat-renew)
   "r" ("Resume" romacs-agent-chat-resume :inapt-if #'romacs-agent-log--running-p)
   "x" ("Stop" romacs-agent-chat-stop)
+  "s" ("Settle and close" romacs-agent-chat-settle)
   :group "View"
   "e" ("Earlier turns" romacs-agent-log-earlier)
   "w" ("Copy the entry at point" romacs-agent-log-copy))

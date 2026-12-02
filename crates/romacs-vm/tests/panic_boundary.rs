@@ -13,14 +13,20 @@ use std::path::{Path, PathBuf};
 
 /// PATH, how many, why each is safe.
 const SITES: &[(&str, usize, &str)] = &[
+    ("crates/romacs-display-runtime/src/presentation/pacing/tests.rs", 2,
+     "tests of the present-mode choice failing closed, with no VM"),
     ("crates/romacs-vm-gui/src/main.rs", 2,
      "`main` holds no VM; the evaluator thread's top: the unwinding drops the VM, and the session ends"),
+    ("crates/romacs-vm/src/boundary_tests.rs", 10,
+     "tests of the host-site checks, which panic before any host call and run no Lisp, inside a wait or issue at most"),
     ("crates/romacs-vm/src/gc.rs", 2,
      "`Vm::catching` itself, and a mark handing its host back before re-raising"),
     ("crates/romacs-vm/src/gc_mark.rs", 4, "tests of a panic inside the collector, which nests no engine"),
     ("crates/romacs-vm/src/handle.rs", 1, "a test of a host panicking in an idle mark, which nests no engine"),
     ("crates/romacs-vm/src/prim.rs", 2, "tests of the declaration parser, with no VM"),
+    ("crates/romacs-vm/src/table_storage_tests.rs", 1, "a test of a table's storage refusing a repeated pair, with no VM"),
     ("crates/romacs-vm/src/table_tests.rs", 1, "a test of a table left by a panicking filler, with no VM"),
+    ("crates/romacs-vm/src/tls.rs", 1, "a test of the TLS transport's runtime check, which panics before any host call, with no VM"),
     ("crates/romacs-vm/src/twin.rs", 1,
      "a mark twin's forked child: its VM is a copy no other process uses, and it sends the panic as its report and ends (`exit_at_once`)"),
     ("crates/romacs-vm/tests/buffer_lifecycle.rs", 1, "a VM made in the closure, which the unwinding drops"),
@@ -28,6 +34,8 @@ const SITES: &[(&str, usize, &str)] = &[
     ("crates/romacs-vm/tests/gnu_reader.rs", 1, "a test that asserts no panic came"),
     ("crates/romacs-vm/tests/gnutls.rs", 1, "the VM is on the thread the bound gave up on"),
     ("crates/romacs-vm/tests/support/bulk.rs", 1, "a VM made in the closure, which the unwinding drops"),
+    ("crates/romacs-vm/tests/support/owner_lifecycle_table.rs", 2,
+     "its import, and a table walk's scene, whose VM is made in the closure, which the unwinding drops"),
     ("crates/romacs-gnu-tests/src/main.rs", 7,
      "its import, and six that each report the panic and exit (`panic_exit`); what goes on after one uses `catching`"),
 ];

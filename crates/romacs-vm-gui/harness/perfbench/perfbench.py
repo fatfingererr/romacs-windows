@@ -4,16 +4,16 @@
 Each row runs one workload in pinned GNU Emacs ($ROMACS_GNU_ORACLE, or --gnu)
 and in one Romacs build, each engine in private HOME/XDG/TMPDIR trees, on the
 same pinned inputs.  Its main figure is user-space instructions (`perf stat -e
-instructions:u', every thread of the process), with wall time beside it, the
-median of --runs runs, and for each the Romacs/GNU ratio and the change of
-Romacs's figure since the previous saved run.  Results go to OUT/<commit>/<UTC
-time>/ as results.json and table.md; the table is printed.  The whole suite
-takes under 15 minutes on a quiet machine, once the build is staged.
+instructions:u', every thread of the process; in GUI rows every thread but
+llvmpipe's), with wall time beside it, the median of --runs runs, and for each
+the Romacs/GNU ratio and the change of Romacs's figure since the previous saved
+run.  Results go to OUT/<commit>/<UTC time>/ as results.json and table.md; the
+table is printed.  The whole suite runs serially once the build is staged.
 
 Rows are picked by area or name: `--only syntax,typing' or `--only "key
 self-insert text"'; a name may be a glob (`--only "*c-ts-mode"').  `--list'
-prints every row and its areas.  Without --only, every row but the whole
-elisp-benchmarks suite runs.
+prints every row and its areas.  Without --only, perfbench omits the headline
+area and runs only the default members of elisp-benchmarks.
 
 Areas:
   startup     -Q --batch to exit; GUI launch to first paint (Romacs only) and
@@ -41,6 +41,12 @@ Areas:
   vc          vc-print-root-log over upstream master's whole history.
   theme       a theme switch, cycled and on first visit.
   commands    describe-function, 20 shell-command-to-string.
+  headline    by name only: bulk filters and undo on 23.4 MB with and without 20K Occur
+              markers, cold syntax at the end of 8.13 MB of Elisp, visit/edit/
+              save on 100 MB and 1 GB, typing during an owned keep-lines,
+              streaming 100-byte chunks into visible chats, and typing during
+              two simultaneous streams.
+              These are release claims only when measured on a release build.
   elb         by name only: every member of elisp-benchmarks.
 
 How rows count:
@@ -55,6 +61,14 @@ How rows count:
               into its interpreter, per whole iteration less a run that only
               loads the file.  elisp-benchmarks
               members: GNU .elc and natively compiled, Romacs from its store.
+  launch      a GUI launch on headless labwc per engine, from spawn to the
+              first idle moment after startup, where it exits: instructions
+              of every thread but llvmpipe's, as per key.  GNU runs under
+              `perf stat' alone and is counted exactly.  An engine that
+              renders through GL (GL_ENGINES) runs under it within `perf
+              record -c', and llvmpipe's samples come off the whole count;
+              samples can only fall short, and the recorder adds wall time,
+              so its figures err high, never low.
   per key     a GUI session on headless labwc per engine: instructions over
               the keys less the idle rate, every thread but llvmpipe's (Mesa's
               software GL stands in for the GPU there); wall from
@@ -66,6 +80,19 @@ How rows count:
               ticks of a 5 ms timer, which cannot run while the main VM is
               busy.  Read by wall and block: a worker VM's path does more work
               in total to keep the main VM free.
+  headline    batch rows alternate engines per round and subtract each
+              round's setup instructions. Peak RSS includes editor startup.
+              The GUI row injects native keys during keep-lines on a separate
+              buffer; the counter includes the Romacs owner's process. Chat
+              rows deliver identical synthetic model output to the normal
+              Romacs delta handler and the pinned gptel insertion callback in
+              markdown-mode. They use no provider or network during measurement.
+              The 100 MB chat has ten minutes per engine for untimed setup.
+              Streaming counts task-clock and instructions together from the
+              first key through settling, with the armed idle rate measured
+              separately. Stream-only rows omit the stall timer and show
+              only costs that resolve above idle. They show chunk handler
+              latency and job elapsed time less scheduled gaps separately.
 
 Romacs runs as an installation runs it.  Before anything is measured its
 binary is staged beside its Lisp trees and those are compiled ahead of use
@@ -80,6 +107,15 @@ Wall times are refused (instructions still reported) for a row during which
 the 1-minute load average exceeded --max-load.  Inputs are pinned: the Emacs
 tree is a --shared clone of $ROMACS_GNU_SOURCE at PIN, its files checked
 against SHA-256s; the 5,000 files are generated and checked by manifest.
+Headline's ASCII corpus is checked by SHA-256. Its prefix supplies the typing
+row; the two save files repeat it to the exact byte count. The cold Elisp
+rows use 24 copies of the pinned subr.el, with a nonempty final line.
+Before running the chat rows, provision clean checkouts of pinned gptel and
+markdown-mode under perfbench-packages/ beside ROMACS_GNU_SOURCE. Alternatively,
+the variables ROMACS_PERFBENCH_GPTEL_SOURCE and ROMACS_PERFBENCH_MARKDOWN_MODE_SOURCE
+can point to local Git mirrors, defaulting to ~/Projects/emacs-lisp copies
+when no adjacent checkout exists. The harness verifies the pins and uses no
+network to prepare the chat rows.
 
 usage: perfbench.py --romacs BIN [--runtime DIR] [--commit SHA] [--only AREA|ROW ...] [--list]
                     [--runs 3] [--max-load 8] [--out ~/.cache/romacs/perf-bench (ROMACS_PERFBENCH_OUT)]
@@ -88,6 +124,7 @@ A binary installed beside its runtime (share/romacs beside its
 bin/, or lisp/ beside it) uses that runtime; otherwise give --runtime.
 """
 import argparse
+from contextlib import ExitStack
 import fnmatch
 import hashlib
 import json
@@ -107,8 +144,11 @@ import urllib.request
 
 HERE = Path(__file__).resolve().parent
 HARNESS = HERE.parent
+sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HARNESS))
 sys.path.insert(0, str(HARNESS / 'bench'))
+import headline  # noqa: E402
+import headline_counters  # noqa: E402
 import parity_live  # noqa: E402
 import readme  # noqa: E402
 import real_init  # noqa: E402
@@ -126,6 +166,13 @@ DIR_FILES, DIR_MTIME = 5000, 1767225600  # 2026-01-01T00:00:00Z
 DRIVER = HERE / 'perfbench.el'
 LOADED_LISP = HERE / 'perfbench-loaded.el'
 GUI_LISP = HERE / 'perfbench-gui.el'
+HEADLINE_LISP = HERE / 'perfbench-headline.el'
+HEADLINE_GUI = HERE / 'perfbench-headline-gui.el'
+HEADLINE_STREAM = HERE / 'perfbench-headline-stream.el'
+PEAK_RSS = HERE / 'peak-rss.py'
+HEADLINE_TIMEOUT = 90
+HEADLINE_BATCH_TIMEOUT = 45
+HEADLINE_LARGE_STREAM_SETUP_TIMEOUT = 600
 
 # (row, batch workload, areas)
 BATCH = [('startup -Q --batch', 'startup', ('startup',)),
@@ -208,6 +255,21 @@ ELB_COLUMNS = (('gnu', 'gnu', 'elc'), ('gnu_native', 'gnu', 'eln'), ('romacs', '
 ELB_ERROR = re.compile(r'(?:^|: )(Error(?: loading| running)?: .*)', re.M)
 SESSION_LISP = HERE / 'perfbench-session.el'
 SESSION_METRICS = ('wall', 'block', 'instructions', 'first', 'key', 'keys', 'cores')
+# A launch samples instructions:u once in this many to tell llvmpipe's share:
+# a thread's samples fall short of its count by under a period on each CPU it
+# ran on, so the launch figure errs high, never low; and no thread nears the
+# kernel's throttle (perf_event_max_sample_rate, a CPU's samples a second,
+# 25,000 on the development machine).  Summing every thread's samples instead
+# would fall short by more the more threads a launch makes: GNU's makes some
+# 900 in glycin's image loaders, and its sum came out 5-8% short.
+LAUNCH_PERIOD = 1_000_000
+# The engines that render through GL, which the headless compositor gives
+# Mesa's llvmpipe: their launches are recorded so llvmpipe's threads come off
+# the count.  Any other launches under `perf stat' alone, counted exactly: it
+# has no llvmpipe thread, and the recorder would add wall time, the more the
+# more threads a launch makes.  So each launch figure is exact or errs against
+# a GL engine, never for it.
+GL_ENGINES = frozenset({'romacs', 'neomacs'})
 # The comparison session's per-key rows: (row, areas).  Text rows type into a
 # 200-line text; code rows visit their file afresh each round, C in c-ts-mode,
 # and type at its middle, scroll from its top, or jump far: F6 and F7 are
@@ -276,15 +338,16 @@ def catalogue():
     rows += [(name, areas) for name, *_, areas in CODE_KEYS]
     rows += [(name, areas) for name, *_, areas in COMPLETIONS]
     rows += [(name, areas) for name, *_, areas in SESSION_SHIPPED]
+    rows += [(case.name, ('headline',)) for case in headline.ROWS]
     return rows
 
 
 def selection(only, rows):
     """The rows ONLY (a list of comma-separated areas, row names and globs)
     selects from ROWS, catalogue()'s, and whether it asks for every elb
-    member.  None selects every row.  A word that matches nothing stops the run."""
+    member.  None omits the headline area.  An unknown word stops the run."""
     if not only:
-        return [name for name, _ in rows], False
+        return [name for name, areas in rows if 'headline' not in areas], False
     words = [word.strip() for item in only for word in item.split(',') if word.strip()]
     areas = {area for _, row_areas in rows for area in row_areas}
     unknown = [w for w in words if w not in areas and not any(fnmatch.fnmatchcase(name, w) for name, _ in rows)
@@ -340,11 +403,15 @@ def perfbench_line(text):
     return None
 
 
-def thread_instructions(text):
+def thread_instructions(text, required=()):
     """instructions:u of `perf stat --per-thread -x,' TEXT, less llvmpipe's
-    threads; a thread that never ran (<not counted>) counts 0."""
-    counts = [count(f) for f in (line.split(',') for line in text.splitlines())
+    threads; a thread that never ran (<not counted>) counts 0. REQUIRED
+    process leaders must appear in the report."""
+    fields = [f for f in (line.split(',') for line in text.splitlines())
               if len(f) > 5 and f[3].startswith('instructions') and not f[0].startswith('llvmpipe-')]
+    if not set(map(str, required)) <= {f[0].rpartition('-')[-1] for f in fields}:
+        return None
+    counts = [count(f) for f in fields]
     return sum(counts) if counts and None not in counts else None
 
 
@@ -357,6 +424,19 @@ def count(fields):
     if value.isdigit():
         return int(value)
     return 0 if value == '<not counted>' and running == '0' else None
+
+
+def less_llvmpipe(total, script, stats):
+    """TOTAL, a run's instructions:u, less llvmpipe's threads' share: the
+    periods of their samples in SCRIPT, the `perf script -F comm,period' of
+    a `perf record -c' around the run.  None without TOTAL, without a sample,
+    or when STATS, the recording's `perf report --stats', shows a sample
+    throttled or lost."""
+    if total is None or re.search(r'^\s*(THROTTLE|LOST\w*) events:\s*[1-9]', stats, re.M):
+        return None
+    samples = [line.rsplit(None, 1) for line in script.splitlines() if line.strip()]
+    llvmpipe = sum(int(period) for comm, period in samples if comm.lstrip().startswith('llvmpipe-'))
+    return total - llvmpipe if samples else None
 
 
 def first_paint(log):
@@ -570,7 +650,7 @@ class LoadWatch:
             self.peak = max(self.peak, load())
 
 
-def run(argv, env, cwd, timeout, perf_out=None, memory=None):
+def run(argv, env, cwd, timeout, perf_out=None, memory=None, *, check=False):
     """ARGV in its own process group (killed whole on timeout), under perf
     stat when PERF_OUT is a path, with at most MEMORY bytes of address space
     when given: (stdout+stderr text, wall, instructions)."""
@@ -587,6 +667,12 @@ def run(argv, env, cwd, timeout, perf_out=None, memory=None):
         os.killpg(process.pid, signal.SIGKILL)
         process.communicate()
         raise Refused(f'timed out after {timeout}s: {" ".join(Path(str(a)).name for a in argv[-4:])}')
+    if check and process.returncode:
+        lines = output.strip().splitlines()
+        detail = next((line for line in lines if line.startswith(('Error:', 'Debugger entered'))), None)
+        if detail is None:
+            detail = '\n'.join(lines[-5:])
+        raise Refused(f'editor exited {process.returncode}: {detail}')
     wall = time.time() - started
     instructions = stat_instructions(Path(perf_out).read_text()) if perf_out is not None else None
     return output, wall, instructions
@@ -605,9 +691,9 @@ def private_env(base, name, extra):
 
 # --- fixtures -----------------------------------------------------------------
 
-def git(*args, cwd=None):
+def git(*args, cwd=None, timeout=300):
     return subprocess.run(['git', *args], cwd=cwd, check=True, capture_output=True, text=True,
-                          timeout=300).stdout
+                          timeout=timeout).stdout
 
 
 def fixtures(cache, gnu_source):
@@ -641,6 +727,52 @@ def fixtures(cache, gnu_source):
     if digest != EXPECTED_D5000:
         raise SystemExit(f'{files} is not the 5,000-file fixture (manifest {digest})')
     return root, {'tree': str(tree), 'commit': PIN, 'pinned': PINNED, 'd5000_manifest': digest}
+
+
+def headline_package(work, name, upstream, commit):
+    """Use a provisioned checkout or check out the pin from a local mirror."""
+    override = os.environ.get(f'ROMACS_PERFBENCH_{name.upper().replace("-", "_")}_SOURCE')
+    cached = Path(os.environ['ROMACS_GNU_SOURCE']).expanduser().absolute().parent / 'perfbench-packages' / name
+    if not override and cached.exists():
+        return verify_headline_package(cached, commit)
+    source = Path(override).expanduser() if override else Path.home() / 'Projects/emacs-lisp' / name
+    if not source.is_dir():
+        raise Refused(f'provision {upstream} at {commit} in {cached}, or supply a local Git mirror (missing {source})')
+    path = work / name
+    git('clone', '-q', '--shared', '--no-checkout', str(source.absolute()), str(path), timeout=45)
+    git('checkout', '--detach', '-q', commit, cwd=path)
+    return verify_headline_package(path, commit)
+
+
+def verify_headline_package(path, commit):
+    if (git('rev-parse', 'HEAD', cwd=path).strip() != commit
+            or git('--no-optional-locks', 'status', '--porcelain', '--ignored=matching', cwd=path).strip()):
+        raise Refused(f'{path} does not match its pinned checkout at {commit}')
+    return path
+
+
+def prepare_headline(ctx, pins, wanted):
+    ctx.headline, details = headline.fixtures(ctx.fixtures / TREE, ctx.work)
+    pins['headline'] = details
+    if not any(case.name in wanted and case.operation.startswith('stream') for case in headline.ROWS):
+        return
+    packages, errors, identities = [], [], {}
+    for name, (upstream, commit) in headline.PACKAGES.items():
+        identity = identities[name] = {'commit': commit, 'upstream': upstream}
+        try:
+            packages.append(headline_package(ctx.work, name, upstream, commit))
+            identity['verified'] = True
+        except SESSION_FAILURES as error:
+            stderr = getattr(error, 'stderr', '') or ''
+            if isinstance(stderr, bytes):
+                stderr = stderr.decode(errors='replace')
+            ctx.log(f'headline {name} pin', traceback.format_exc() + stderr)
+            identity['verified'] = False
+            errors.append(f'{name}: could not check out pin {commit}: {error}')
+    if errors:
+        ctx.headline['packages_error'] = '; '.join(errors)
+    ctx.headline['packages'] = packages
+    details['agent_packages'] = identities
 
 
 # --- the installation ---------------------------------------------------------
@@ -761,19 +893,25 @@ class Batch:
             wait_for_world(self.ctx, self.env['romacs'], self.world_ceiling)
             raise Refused('romacs: the run left its batch world stale')
 
-    def once(self, engine, workload, skip=False, extra=None):
+    def once(self, engine, workload, skip=False, extra=None, *, timeout=900, headline_run=False, rss=False):
         env = {**self.env[engine], 'PERFBENCH_WORKLOAD': workload, 'PERFBENCH_FIXTURES': str(self.ctx.fixtures),
                **(extra or {})}
         if skip:
             env['PERFBENCH_SKIP'] = '1'
         stat = self.ctx.scratch('.stat')
         argv = [self.ctx.engines[engine], '-Q', '--batch', '-l', str(DRIVER)]
+        if rss:
+            argv = [sys.executable, '-I', str(PEAK_RSS), *argv]
         marks = self.ctx.store_marks()
-        output, wall, instructions = run(argv, env, self.ctx.fixtures, 900, stat, self.ctx.memory.get(engine))
-        stat.unlink()
+        try:
+            options = {'check': True} if headline_run else {}
+            output, wall, instructions = run(argv, env, self.ctx.fixtures, timeout, stat,
+                                             self.ctx.memory.get(engine), **options)
+        finally:
+            stat.unlink(missing_ok=True)
         self.check_world(engine)
         result = perfbench_line(output)
-        if result is None or instructions is None:
+        if result is None or (instructions is None and not headline_run):
             self.ctx.log(f'{engine} {workload}', output)
             last = next((line for line in reversed(output.splitlines()) if line.strip()), '')
             raise Refused(f'{engine}: no result from {workload}: {last[:160]!r} (see logs)')
@@ -823,6 +961,90 @@ def syntax_row(batch, name, path, mode, op, what):
     extra = {'PERFBENCH_FILE': f'{TREE}/{path}', 'PERFBENCH_MODE': mode, 'PERFBENCH_OP': op}
     setup = f'syntax {path} {mode} {"plain" if op == "font-lock-ensure" else "warm"}'
     return batch.workload(name, 'syntax', extra, setup, 'syntax', what)
+
+
+def headline_batch_sample(batch, engine, case, path):
+    """One fresh batch process and its matched setup-only run."""
+    env = {'PERFBENCH_HEADLINE_LISP': str(HEADLINE_LISP), 'PERFBENCH_OP': case.operation,
+           'PERFBENCH_FILE': str(path), 'PERFBENCH_MARKERS': str(case.markers)}
+    options = {'extra': env, 'timeout': HEADLINE_BATCH_TIMEOUT, 'headline_run': True, 'rss': bool(case.size)}
+    setup = batch.once(engine, 'headline', skip=True, **options)
+    full = batch.once(engine, 'headline', **options)
+    start, end = setup['instructions'], full['instructions']
+    instructions = end - start if None not in (start, end) and end > start else None
+    peak = re.search(r'^PERFBENCH_RSS (\d+)$', full['output'], re.M)
+    return {'wall': full['seconds'], 'instructions': instructions, 'setup_instructions': start,
+            'process_instructions': end, 'peak_rss_kib': int(peak[1]) if peak else None, 'check': full['check']}
+
+
+def headline_rounds(ctx, case, sample, failures=None):
+    """Take one sample from each engine before moving to the next round."""
+    samples = {'gnu': [], 'romacs': []}
+    failures = dict(failures or {})
+    for _ in range(ctx.runs):
+        for engine, values in samples.items():
+            if engine in failures:
+                continue
+            try:
+                values.append(sample(engine))
+            except SESSION_FAILURES as error:
+                ctx.log(f'headline {case.name} {engine}', traceback.format_exc())
+                failures[engine] = str(error).splitlines()[-1][:240] if str(error) else type(error).__name__
+    for engine, values in samples.items():
+        if len(set(str(sample['check']) for sample in values)) > 1:
+            failures.setdefault(engine, 'rounds produced different results')
+    return {engine: headline.figures(values, failures.get(engine)) for engine, values in samples.items()}
+
+
+def headline_batch(ctx, batch, case):
+    if not case.size:
+        key = 'lisp' if case.operation in ('end-of-buffer', 'key') else 'corpus'
+        operation = case.operation.removeprefix('undo ')
+        prior = ctx.headline_edits.get((operation, case.markers), {}) if operation != case.operation else {}
+        failures = {engine: f'undo needs the preceding edit, which failed: {figures["failed"]}'
+                    for engine, figures in prior.items() if figures.get('failed', '').startswith('timed out')}
+        figures = headline_rounds(ctx, case, lambda engine: headline_batch_sample(
+            batch, engine, case, ctx.headline[key]), failures)
+        if operation in ('keep-lines', 'flush-lines') and operation == case.operation:
+            ctx.headline_edits[operation, case.markers] = figures
+        return figures
+    with tempfile.TemporaryDirectory(prefix='headline-save-', dir=ctx.work) as directory:
+        path = Path(directory) / 'large.txt'
+        first = headline.write_large(path, ctx.headline['corpus'], case.size)
+
+        def sample(engine):
+            try:
+                got = headline_batch_sample(batch, engine, case, path)
+                headline.restore_large(path, case.size, first)
+                return got
+            except SESSION_FAILURES as error:
+                # The other engine needs the original contents after a partial write.
+                headline.write_large(path, ctx.headline['corpus'], case.size)
+                raise Refused(f'{path}: {error}') from error
+
+        return headline_rounds(ctx, case, sample)
+
+
+def headline_row(case, runs, engines):
+    operation = case.operation.removeprefix('undo ')
+    notes = [('one undo after ' if case.operation != operation else '') + headline.NOTES[operation]]
+    if operation == 'stream':
+        _, chunks = headline.stream_steps(case)
+        notes.append(f'{chunks} chunks, {headline.STREAM_GAP * 1000:g} ms scheduled gaps')
+    for engine, figures in engines.items():
+        label = ENGINE_NAMES[engine]
+        if figures.get('failed'):
+            notes.append(f'{label}: {figures["failed"]} (see logs if attempted)')
+        elif figures.get('instructions') is None and 'instructions' not in figures.get('unresolved', {}):
+            notes.append(f'{label}: instructions unavailable or not above setup/idle')
+        if not figures.get('failed') and operation == 'save' and figures.get('peak_rss_kib') is None:
+            notes.append(f'{label}: peak RSS unavailable')
+    gnu, romacs = engines['gnu'], engines['romacs']
+    note = check_note(engines, '; '.join(notes)) if not (gnu.get('failed') or romacs.get('failed')) else '; '.join(notes)
+    streaming = operation in ('stream', 'stream-typing')
+    return row(case.name, 'headline', 'chunk' if streaming else 'run', gnu, romacs, runs, note) | {
+        'timing': 'task-clock-net' if operation == 'stream' else 'task-clock' if streaming else None,
+        'comparable': not (gnu.get('failed') or romacs.get('failed')) and gnu.get('check') == romacs.get('check')}
 
 
 def with_neomacs(made, engines):
@@ -1107,7 +1329,10 @@ def launch_rows(ctx, wanted):
                         + ctx.romacs_note(launches['romacs'])))
     if 'launch to idle' in wanted:
         rows.append(with_neomacs(row('launch to idle', 'gui', 'run', figures['gnu'], figures['romacs'], ctx.runs,
-                                     'spawn to the first idle after emacs-startup-hook; instructions to exit there; '
+                                     'spawn to the first idle after emacs-startup-hook; instructions to exit there, '
+                                     "every thread but llvmpipe's: GNU's exact under perf stat alone, a GL "
+                                     "engine's that less llvmpipe's samples under perf record, erring high as its "
+                                     'wall does; '
                                      + ctx.romacs_note(launches['romacs'])), figures))
     return rows
 
@@ -1264,6 +1489,31 @@ def session_rows(ctx, wanted, inputs):
     return rows
 
 
+def recorded(argv, stat, data=None):
+    """ARGV under `perf stat', which counts its instructions:u whole into
+    STAT but cannot tell apart the threads it makes; with DATA, within `perf
+    record', which samples them once a LAUNCH_PERIOD by thread into DATA,
+    copying no binary into a build-id cache."""
+    counted = ['perf', 'stat', '-x,', '-e', 'instructions:u', '-o', str(stat), '--', *argv]
+    if data is None:
+        return counted
+    return ['perf', 'record', '-q', '-N', '-B', '-e', 'instructions:u', '-c', str(LAUNCH_PERIOD), '-o', str(data),
+            '--', *counted]
+
+
+def recorded_instructions(stat, data=None):
+    """A `recorded' run's instructions:u: with DATA, every thread but
+    llvmpipe's; without, every thread."""
+    if data is None:
+        return stat_instructions(stat.read_text())
+
+    def perf(*args):
+        return subprocess.run(['perf', *args, '-i', str(data)], check=True, capture_output=True, text=True,
+                              errors='replace', timeout=120).stdout
+    return less_llvmpipe(stat_instructions(stat.read_text()), perf('script', '-F', 'comm,period'),
+                         perf('report', '--stats'))
+
+
 def launch_samples(ctx, engine):
     """ENGINE's warm launches, --runs of them after one that warms the page cache."""
     root, home, env = parity_live.private_tree(engine, ctx.work, ctx.tools)
@@ -1285,9 +1535,9 @@ def launch_samples(ctx, engine):
         if idle_file.exists():
             idle_file.unlink()
         stat = root / f'launch-{n}.stat'
+        data = root / f'launch-{n}.data' if engine in GL_ENGINES else None
         marks = ctx.store_marks()
-        launcher = parity_live.Engine(engine, ['perf', 'stat', '-x,', '-e', 'instructions:u', '-o', str(stat),
-                                               '--', *argv], root, None, dict(env), 120)
+        launcher = parity_live.Engine(engine, recorded(argv, stat, data), root, None, dict(env), 120)
         try:
             launcher.start(ctx.tools)
             # Engine.start times from the editor's spawn, after its compositor.
@@ -1299,7 +1549,7 @@ def launch_samples(ctx, engine):
         paint = first_paint((root / 'engine.log').read_text(errors='replace'))
         samples.append({'idle': float(idle_file.read_text()) - spawned,
                         'paint': paint,
-                        'instructions': stat_instructions(stat.read_text()),
+                        'instructions': recorded_instructions(stat, data),
                         'loaded': parity_live.read_sexp(Path(f'{idle_file}-loaded').read_text()),
                         **ctx.store_since(marks)})
     return samples[1:]
@@ -1326,14 +1576,15 @@ class Session:
     def ask(self, form, timeout=60):
         return self.engine.ask(form, timeout)
 
-    def counted(self, act, seconds):
+    def counted(self, act, seconds, *, extra_pids=()):
         """Instructions and seconds over ACT, which takes about SECONDS, the
         probe paused: every thread but llvmpipe's, the software GL that
         stands in for the GPU on the headless compositor."""
         self.ask(f'(perfbench-gui-pause {seconds + 1.5})')
         started = time.time()
+        pids = ','.join(map(str, (self.engine.process.pid, *extra_pids)))
         counter = subprocess.Popen(['perf', 'stat', '--per-thread', '-x,', '-e', 'instructions:u',
-                                    '-p', str(self.engine.process.pid)],
+                                    '-p', pids],
                                    # A thread's name is cut at 15 bytes, perhaps mid-character.
                                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors='replace')
         try:
@@ -1344,10 +1595,10 @@ class Session:
             counter.send_signal(signal.SIGINT)
             elapsed = time.time() - started
             _, err = counter.communicate(timeout=10)
-        return thread_instructions(err), elapsed
+        return thread_instructions(err, extra_pids), elapsed
 
-    def idle_rate(self, seconds=3):
-        instructions, elapsed = self.counted(lambda: time.sleep(seconds), seconds)
+    def idle_rate(self, seconds=3, *, extra_pids=()):
+        instructions, elapsed = self.counted(lambda: time.sleep(seconds), seconds, extra_pids=extra_pids)
         if instructions is None:
             raise Refused('idle counter not scheduled the whole time')
         return instructions / elapsed
@@ -1368,6 +1619,167 @@ class Session:
     def stop(self):
         self.engine.stop()
         shutil.rmtree(self.root, ignore_errors=True)
+
+
+def headline_stop(session):
+    """A timed-out transcript must release its private GUI promptly."""
+    editor = session.engine.process
+    if editor.poll() is None:
+        editor.terminate()
+        try:
+            editor.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            editor.kill()
+    session.stop()
+
+
+def headline_gui_setup(ctx, engine, case, stack):
+    """A private GUI and, on Romacs, the resident owner to count with it."""
+    streaming = case.operation.startswith('stream')
+    if streaming and engine == 'gnu' and ctx.headline.get('packages_error'):
+        raise Refused(ctx.headline['packages_error'])
+    session = Session(ctx, engine, shipped=True)
+    stack.callback(headline_stop, session)
+    files = (HEADLINE_LISP, HEADLINE_GUI)
+    if case.operation != 'stream':
+        files = (SESSION_LISP, *files)
+    romacs = 't' if engine == 'romacs' else 'nil'
+    if streaming:
+        files += (HEADLINE_STREAM,)
+        paths = ' '.join(parity_live.lisp_string(str(path)) for path in ctx.headline['packages'])
+        init = f"(perfbench-headline-stream-init {romacs} '({paths}))"
+    else:
+        init = f'(perfbench-headline-gui-start {romacs} {parity_live.lisp_string(str(HEADLINE_LISP))})'
+    loads = ' '.join(f'(load {parity_live.lisp_string(str(path))} nil t t)' for path in files)
+    answer = session.ask(f'(progn {loads} {QUIET} {init})', HEADLINE_TIMEOUT)
+    pid = None if streaming else answer
+    rate = None if streaming else session.idle_rate(extra_pids=(pid,) if pid else ())
+    return session, pid, rate
+
+
+def headline_type_keys(session, done, fence_timeout=10):
+    """Queue real keys until the job completes, then wait for the input fence."""
+    process = session.engine.process
+    sent, deadline = [], time.monotonic() + HEADLINE_TIMEOUT
+    session.engine.keys(['-k', 'F5'])
+    while not done.exists():
+        if time.monotonic() >= deadline or process.poll() is not None:
+            raise Refused('headline GUI job did not finish within the deadline')
+        sent.append(time.time())
+        session.engine.keys(['x'])
+        time.sleep(.01)
+    session.engine.keys(['-k', 'F8'])
+    fence = done.with_name(done.name + '-keys')
+    parity_live.wait(fence.exists, fence_timeout, 'headline input fence', process, .01)
+    return sent
+
+
+def headline_arm(ctx, session, case, done):
+    done_name = parity_live.lisp_string(str(done))
+    if case.operation == 'typing':
+        path = parity_live.lisp_string(str(ctx.headline['typing']))
+        session.ask(f'(perfbench-headline-gui-arm {path} {done_name})', HEADLINE_TIMEOUT)
+        return '(perfbench-headline-gui-result)'
+    chats, steps = headline.stream_steps(case)
+    timeout = HEADLINE_LARGE_STREAM_SETUP_TIMEOUT if case.size >= 100_000_000 else HEADLINE_TIMEOUT
+    pause = 2 * HEADLINE_TIMEOUT + 2 * headline_counters.SETTLE_TIMEOUT + headline_counters.IDLE_SECONDS + 30
+    session.ask(f'(progn (perfbench-headline-stream-arm {case.size} {chats} {steps} {headline.STREAM_GAP} {done_name})'
+                f' (setq perfbench-headline-gui-external-resume t) (perfbench-gui-pause {pause}))', timeout)
+    return '(perfbench-headline-stream-result)'
+
+
+def headline_gui_figures(case, report, sent, counters):
+    (start, end, stall, check, failure), received, *extra = report
+    if failure:
+        raise Refused(f'{case.operation} failed: {failure}')
+    if case.operation in ('stream', 'stream-typing') and len(extra) != 3:
+        raise Refused('missing streamed chunk and transcript measurements')
+    result = {'wall': end - start, 'check': check} | counters
+    if extra:
+        times, sizes, _ = extra
+        chats, steps = headline.stream_steps(case)
+        if check != chats * steps or len(times) != check:
+            raise Refused(f'expected {chats * steps} measured chunks, got {check}')
+        if len(sizes) != chats or any(size < case.size for size in sizes):
+            raise Refused(f'chat fixture is too small: {sizes}')
+        result.update(sync_wall=statistics.mean(times), chunk_wall=times, transcript_bytes=sizes,
+                      frame_pixels=extra[2], job_wall=end - start)
+    if case.operation == 'stream':
+        result['job_chunk_wall'] = (end - start - (check - 1) * headline.STREAM_GAP) / check
+        return result
+    received = received or []
+    if len(received) != len(sent) or any(after < before for before, after in zip(sent, received)):
+        raise Refused(f'could not pair keys: {len(sent)} sent, {len(received)} received')
+    latencies = [after - before for before, after in zip(sent, received) if start <= before < end]
+    return result | {'block': stall, 'key_latencies': latencies} | headline.key_metrics(latencies)
+
+
+def headline_stream_counts(session, case, act):
+    pid = session.engine.process.pid
+
+    def cpu():
+        return headline_counters.cpu_seconds(pid)
+
+    resting = headline_counters.settle(cpu, minimum=headline_counters.ARM_SETTLE_MIN)
+    idle = headline_counters.counted(pid, lambda: time.sleep(headline_counters.IDLE_SECONDS), allow_idle=True)
+
+    def through_settle():
+        act()
+        headline_counters.settle(cpu, max(resting, idle.task_clock / idle.elapsed))
+
+    work = headline_counters.counted(pid, through_settle)
+    session.engine.keys(['-k', 'F9'])
+    chats, steps = headline.stream_steps(case)
+    return headline_counters.cost(work, idle, chats * steps, net=case.operation == 'stream')
+
+
+def headline_gui_sample(ctx, case, prepared):
+    session, pid, rate = prepared
+    done = session.root / 'work' / ctx.scratch('.done').name
+    form = headline_arm(ctx, session, case, done)
+    sent = []
+
+    def act():
+        if case.operation == 'stream':
+            session.engine.keys(['-k', 'F5'])
+            parity_live.wait(done.exists, HEADLINE_TIMEOUT, 'headline stream result', session.engine.process, .01)
+        else:
+            fence_timeout = HEADLINE_TIMEOUT if case.operation == 'stream-typing' else 10
+            sent.extend(headline_type_keys(session, done, fence_timeout))
+
+    if case.operation == 'typing':
+        instructions, elapsed = session.counted(act, HEADLINE_TIMEOUT + 10, extra_pids=(pid,) if pid else ())
+        idle = rate * elapsed
+        net = instructions - idle if instructions is not None else None
+        counters = {'instructions': net if net and net > 0 else None, 'process_instructions': instructions,
+                    'idle_instructions': idle}
+    else:
+        counters = headline_stream_counts(session, case, act)
+    return headline_gui_figures(case, session.ask(form), sent, counters)
+
+
+def headline_gui(ctx, case):
+    with ExitStack() as stack:
+        prepared, failures = {}, {}
+        for engine in ('gnu', 'romacs'):
+            try:
+                prepared[engine] = headline_gui_setup(ctx, engine, case, stack)
+            except SESSION_FAILURES as error:
+                ctx.log(f'headline {case.name} {engine}', traceback.format_exc())
+                failures[engine] = str(error).splitlines()[-1][:240]
+        return headline_rounds(ctx, case, lambda engine: headline_gui_sample(ctx, case, prepared[engine]), failures)
+
+
+def run_headline(ctx, batch, case):
+    try:
+        if ctx.gnu_build['commit'] != PIN:
+            raise Refused(f'headline needs GNU at {PIN}, found {ctx.gnu_build["commit"]}')
+        engines = headline_gui(ctx, case) if case.operation in headline.GUI else headline_batch(ctx, batch(), case)
+    except SESSION_FAILURES as error:
+        ctx.log(f'headline {case.name}', traceback.format_exc())
+        # A shared setup failure leaves a row with an explanation in both columns.
+        engines = {name: headline.figures([], str(error)) for name in ('gnu', 'romacs')}
+    return headline_row(case, ctx.runs, engines)
 
 
 # The two completions the comparison session's prompts run under: GNU's
@@ -1499,13 +1911,17 @@ def gate_walls(rows, max_load):
     """Clear the wall times of rows measured above MAX_LOAD."""
     for r in rows:
         if r.get('load', 0) > max_load:
+            cpu_time = r.get('timing') in ('task-clock', 'task-clock-net')
             for engine in ENGINE_NAMES:
-                if r.get(engine) and r[engine].get('wall') is not None:
-                    r[engine]['wall_refused'] = r[engine].pop('wall')
-                for metric in ('block', 'first', 'key'):
+                for metric in ('wall', 'block', 'first', 'key', 'key_p99', 'key_max', 'sync_wall', 'job_chunk_wall'):
+                    if metric == 'wall' and cpu_time:
+                        continue
                     if r.get(engine) and r[engine].get(metric) is not None:
                         r[engine][f'{metric}_refused'] = r[engine].pop(metric)
-            r['note'] = f'wall refused: load {r["load"]:.1f} > {max_load}; {r["note"]}'
+                        if r['group'] == 'headline':
+                            r[engine][metric] = None
+            time_kind = 'elapsed latency' if cpu_time else 'wall'
+            r['note'] = f'{time_kind} refused: load {r["load"]:.1f} > {max_load}; {r["note"]}'
     return rows
 
 
@@ -1518,12 +1934,15 @@ def with_ratios(rows, previous):
         for r in results['rows']:
             for metric, value in (r.get('romacs') or {}).items():
                 if value is not None:
-                    before.setdefault((r['row'], metric), value)
+                    before.setdefault((r['row'], r.get('timing'), metric), value)
     for r in rows:
-        for metric in ('instructions', 'wall', 'block'):
+        metrics = ('instructions', 'wall', 'block')
+        if r['group'] == 'headline':
+            metrics += ('key_p99', 'peak_rss_kib', 'sync_wall', 'job_chunk_wall')
+        for metric in metrics:
             value = (r['romacs'] or {}).get(metric)
-            r[f'{metric}_ratio'] = ratio(value, (r['gnu'] or {}).get(metric))
-            r[f'{metric}_change'] = change(value, before.get((r['row'], metric)))
+            r[f'{metric}_ratio'] = ratio(value, (r['gnu'] or {}).get(metric)) if r.get('comparable', True) else None
+            r[f'{metric}_change'] = change(value, before.get((r['row'], r.get('timing'), metric)))
             if 'gnu_native' in r:
                 r[f'native_{metric}_ratio'] = ratio(value, (r['gnu_native'] or {}).get(metric))
             if 'neomacs' in r:
@@ -1565,7 +1984,7 @@ def table(results):
              '| workload | per | GNU instr | Romacs instr | R/G | Δ instr | GNU wall | Romacs wall | R/G | Δ wall | note |',
              '|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|']
     for r in results['rows']:
-        if r['group'] in ('elb', 'session'):
+        if r['group'] in ('elb', 'session', 'headline'):
             continue
         gnu, romacs = r['gnu'] or {}, r['romacs'] or {}
         lines.append(f'| {r["row"]} | {r["unit"]} | {scaled(gnu.get("instructions"), "instructions")} | '
@@ -1573,7 +1992,7 @@ def table(results):
                      f'{percent(r["instructions_change"])} | {scaled(gnu.get("wall"), "s")} | '
                      f'{scaled(romacs.get("wall"), "s")} | {times(r["wall_ratio"])} | {percent(r["wall_change"])} | '
                      f'{r["note"]} |')
-    lines += session_table(results) + elb_table(results) + neomacs_table(results)
+    lines += session_table(results) + headline_table(results) + elb_table(results) + neomacs_table(results)
     for line in results['skipped']:
         lines.append(f'\nNot run: {line}')
     if results['meta'].get('timings'):
@@ -1595,6 +2014,88 @@ def session_table(results):
                      f'{times(r["wall_ratio"])} | {scaled(gnu.get("block"), "s")} | {scaled(romacs.get("block"), "s")} | '
                      f'{times(r["block_ratio"])} | {times(r["instructions_ratio"])} | '
                      f'{"; ".join(filter(None, [readme.session_extras(r), r["note"]]))} |')
+    return lines
+
+
+HEADLINE_COLUMNS = [('wall', 'wall/CPU (s)'), ('instructions', 'instr'), ('sync_wall', 'sync (s)'),
+                    ('job_chunk_wall', 'job less gaps (s)'),
+                    ('peak_rss_kib', 'RSS (KiB)'), ('key_p99', 'key p99 or max (s)'), ('block', 'stall (s)')]
+
+
+def headline_key_cell(figures):
+    count = figures.get('key_count')
+    if count is None:
+        return '-'
+    if count < headline.MIN_KEYS_FOR_P99:
+        value = figures.get('key_max')
+        if value is not None:
+            maximum = f'max {value:.4g}'
+        elif figures.get('key_max_refused') is not None:
+            maximum = f'max {figures["key_max_refused"]:.4g} raw'
+        else:
+            maximum = '-'
+        return f'{maximum} (n={count}, need {headline.MIN_KEYS_FOR_P99} for p99)'
+    value = figures.get('key_p99')
+    return f'{value if value is not None else "-"} (n={count})'
+
+
+def headline_cell(figures, metric):
+    if metric == 'key_p99':
+        return headline_key_cell(figures)
+    share = figures.get('unresolved', {}).get(metric)
+    if share is not None:
+        return f'unresolved (idle {share:.1%} of gross)'.replace('.0%', '%')
+    value = figures.get(metric)
+    if value is not None:
+        return str(value)
+    if metric in ('sync_wall', 'job_chunk_wall') and (raw := figures.get(f'{metric}_refused')) is not None:
+        return f'{raw:.4g} raw'
+    return '-'
+
+
+def headline_cells(figures):
+    medians = [headline_cell(figures, key) for key, _ in HEADLINE_COLUMNS]
+    fields = [key for key, _ in HEADLINE_COLUMNS] + [
+        'key_count', 'key_max', 'counted_seconds', 'process_task_clock', 'process_instructions',
+        'setup_instructions', 'armed_idle', 'idle_task_clock', 'idle_instructions']
+    raw = [[sample.get(key) for key in fields] for sample in figures['samples']]
+    return medians + [json.dumps(raw, separators=(',', ':')) if raw else '-']
+
+
+def headline_table(results):
+    rows = [r for r in results['rows'] if r['group'] == 'headline']
+    if not rows:
+        return []
+    profile = results['meta'].get('romacs_profile') or 'unknown'
+    labels = ['workload', 'per', *(f'{engine} {label}' for engine in ('GNU', 'Romacs')
+                            for label in [*(label for _, label in HEADLINE_COLUMNS), 'raw']),
+              *(f'R/G {label if key != "key_p99" else "key p99"}' for key, label in HEADLINE_COLUMNS), 'note']
+    lines = ['', f'Headline (Romacs profile: {profile}). Release claims require a release build.', '',
+             'For streaming, CPU task-clock and instructions cover the same editor threads from the first key '
+             'through settling. Stream-only rows omit the stall timer and subtract the armed idle rate per metric. '
+             'A result is unresolved if idle exceeds 25% of gross or the estimate is nonpositive in any round. '
+             'The two-chat typing row shows gross counters. The raw JSON retains the gross counts and every chunk.', '',
+             'Sync measures the delta handler and its direct redisplay. Job less gaps reports elapsed job time '
+             'per chunk after subtracting the scheduled 20 ms between chunks, so timer delays can still count.', '',
+             'The private editor is paused briefly to attach perf with a stable thread list. '
+             'It resumes before either counter is enabled.', '',
+             'Settling allows 30 seconds per phase and requires four half-second CPU samples in a common idle band '
+             '(30% or 0.06 cores, whichever is larger). The armed check observes at least six seconds before the baseline. '
+             'The post-stream check uses the armed rate as its ceiling with that margin.', '',
+             'Times and instructions are medians. RSS and stall are maxima. Key p99 needs 200 overlapping keys, '
+             'otherwise the cell gives the maximum.', '',
+             'Raw rounds list wall/CPU seconds, instructions, sync seconds, job seconds less gaps per chunk, '
+             'peak RSS KiB, key p99 seconds, stall seconds, '
+             'key count, key max seconds, counted seconds, process task-clock seconds, process instructions, '
+             'setup instructions, the armed idle control, and idle task-clock and instructions over the counted window. '
+             'Process and idle counts are round totals.', '',
+             '| ' + ' | '.join(labels) + ' |', '| ' + ' | '.join(['---'] * len(labels)) + ' |']
+    for r in rows:
+        values = [r.get(f'{key}_ratio') for key, _ in HEADLINE_COLUMNS]
+        ratios = [f'{value:.3g}x' if value is not None and value < .1 else times(value) for value in values]
+        note = ' '.join(r['note'].splitlines()).replace('|', r'\|')
+        cells = [r['row'], r['unit'], *headline_cells(r['gnu']), *headline_cells(r['romacs']), *ratios, note]
+        lines.append('| ' + ' | '.join(cells) + ' |')
     return lines
 
 
@@ -1673,6 +2174,7 @@ class Context:
         self.elb_native = None
         self.header_bytes = None
         self.history_commits = None
+        self.headline_edits = {}
 
     def attempt(self, engine, function):
         """FUNCTION's result; neomacs, which a row need not have, says why it
@@ -1741,6 +2243,20 @@ def commit_of(args):
     raise SystemExit('no build.json in the binary\'s installation: give --commit SHA')
 
 
+def profile_of(binary, sha, explicit):
+    if explicit:
+        return explicit
+    binary = Path(binary)
+    for build in (binary.parent / 'build.json', binary.parent.parent / 'build.json'):
+        if build.is_file():
+            data = json.loads(build.read_text())
+            if data.get('binary_sha256') == sha and data.get('profile'):
+                return data['profile']
+    if (binary.parent / '.fingerprint').is_dir():
+        return {'debug': 'dev'}.get(binary.parent.name, binary.parent.name)
+    return None
+
+
 def plan(ctx, wanted, every_member):
     """(rows of one runner, the runner) for every runner with a row WANTED: a
     runner makes the rows wanted of its own, sharing its sessions and setups
@@ -1765,6 +2281,7 @@ def plan(ctx, wanted, every_member):
               ([n for n, _ in catalogue() if n in TEXT_KEYS or n in {c[0] for c in CODE_KEYS + COMPLETIONS}],
                lambda: key_rows(ctx, wanted, inputs())),
               ([n for n, *_ in SESSION_SHIPPED], lambda: session_rows(ctx, wanted, inputs()))]
+    steps += [([case.name], lambda case=case: [run_headline(ctx, batch_, case)]) for case in headline.ROWS]
     return [(names, function) for names, function in steps if any(n in wanted for n in names)]
 
 
@@ -1775,6 +2292,7 @@ def main():
                         help='the GNU engine (default: $ROMACS_GNU_ORACLE, the pinned oracle)')
     parser.add_argument('--runtime')
     parser.add_argument('--commit')
+    parser.add_argument('--romacs-profile', help='build profile when the binary does not carry it')
     parser.add_argument('--runs', type=int, default=3)
     parser.add_argument('--only', nargs='+', help='areas, row names or globs, comma or space separated')
     parser.add_argument('--list', action='store_true', help='print every row and its areas, and exit')
@@ -1824,9 +2342,15 @@ def main():
             'romacs_sha256': hashlib.sha256(Path(args.romacs).read_bytes()).hexdigest(), 'runtime': str(runtime),
             'gnu': args.gnu, 'gnu_build': ctx.gnu_build, 'runs': args.runs, 'only': args.only, 'max_load': args.max_load,
             'load_start': load(), 'fixtures': pins, 'cpus': os.cpu_count()}
+    meta['romacs_profile'] = profile_of(args.romacs, meta['romacs_sha256'], args.romacs_profile)
     print(f'perfbench {commit[:12]} -> {run_dir}; load {meta["load_start"]:.1f}', flush=True)
     rows, timings, began = [], [], time.time()
     try:
+        if any(case.name in wanted for case in headline.ROWS):
+            try:
+                prepare_headline(ctx, pins, wanted)
+            except ValueError as error:
+                raise SystemExit(str(error)) from error
         for names, function in plan(ctx, set(wanted), every_member):
             mine = [n for n in names if n in wanted]
             label = mine[0] if len(mine) == 1 else f'{mine[0]} and {len(mine) - 1} more'

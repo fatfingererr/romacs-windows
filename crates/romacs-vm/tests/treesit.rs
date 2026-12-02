@@ -11,6 +11,8 @@ mod gnu_lisp;
 #[path = "support/own_test.rs"]
 mod own_test;
 use gnu_lisp::gnu_lisp;
+#[path = "treesit/twin_ranges.rs"]
+mod twin_ranges;
 
 /// One expression per line, on the system C grammar both editors find by
 /// GNU's default search (a bare library name), with `user-emacs-directory'
@@ -106,6 +108,26 @@ fn treesit_matches_pinned_gnu() {
         failures.extend(differences(&mut vm, &format!("(setq treesit-extra-load-path '({grammars:?}))"), CASES));
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A node taken before an edit reads the tree as it was when it was made
+/// until the parser reparses (VM2-TREESIT-GENERATION): its children and a
+/// search from it see the old text's structure, the root asked for after the
+/// edit sees the new, and the old node is outdated once that reparse ran.
+#[test]
+fn a_node_taken_before_an_edit_reads_its_tree_as_it_was() {
+    let mut vm = gnu_lisp(&[]);
+    vm.eval_source("(require 'treesit)").unwrap();
+    let source = format!("(progn {SYSTEM_SETUP} \
+        (with-temp-buffer (insert \"int a; int b;\") \
+          (let* ((p (treesit-parser-create 'c)) (old (treesit-parser-root-node p))) \
+            (goto-char 1) (insert \"int z; \") \
+            (let ((before (list (treesit-node-child-count old) (treesit-node-end (treesit-node-child old 1)) \
+                                (treesit-node-type (treesit-search-subtree old \"identifier\" t))))) \
+              (list before (treesit-node-child-count (treesit-parser-root-node p)) \
+                    (condition-case e (treesit-node-child-count old) (treesit-node-outdated (car e))))))))");
+    let value = vm.eval_source(&source).and_then(|v| v.display());
+    assert_eq!(value.as_deref(), Ok("((2 14 \"identifier\") 3 treesit-node-outdated)"));
 }
 
 /// An early parse gives the first parser of a buffer what a parse would,
@@ -209,8 +231,10 @@ fn a_small_edit_is_parsed_off_the_evaluator() {
 }
 
 /// A frame `defer_parse' starts shows a small edit without its parse, and
-/// so without `pre-redisplay-functions' or fontification; the next frame
-/// runs them, however small its own edit. A larger edit never waits.
+/// so without `pre-redisplay-functions' or fontification. A key that comes
+/// before the next frame is shown so too, until the edits since the last
+/// parse pass the limit; a frame with no edit since runs them. A larger
+/// edit never waits.
 #[test]
 fn a_small_edit_shows_for_one_frame_before_its_parse() {
     let mut vm = gnu_lisp(&[]);
@@ -238,12 +262,30 @@ fn a_small_edit_shows_for_one_frame_before_its_parse() {
     vm.eval_source("(insert \"y\")").unwrap();
     vm.defer_parse().unwrap();
     vm.frame_snapshot(800, 600).unwrap();
-    assert_eq!(counts(&mut vm), "(2 2 t)", "the next frame parses, a new edit or not");
+    assert_eq!(counts(&mut vm), "(1 1 nil)", "a key that came first waits too");
+    assert!(vm.deferred_parse_done());
+    vm.defer_parse().unwrap();
+    vm.frame_snapshot(800, 600).unwrap();
+    assert_eq!(counts(&mut vm), "(2 2 t)", "a frame with no edit since parses");
+    assert!(!vm.deferred_parse_done());
+    // Keys that keep coming first wait until their edits pass the limit.
+    vm.eval_source("(progn (setq fontified 0) (insert \"abcd\"))").unwrap();
+    vm.defer_parse().unwrap();
+    vm.frame_snapshot(800, 600).unwrap();
+    assert!(vm.deferred_parse_done());
+    vm.eval_source("(insert \"efgh\")").unwrap();
+    vm.defer_parse().unwrap();
+    vm.frame_snapshot(800, 600).unwrap();
+    assert!(vm.deferred_parse_done(), "eight bytes since the parse: at the limit");
+    vm.eval_source("(insert \"i\")").unwrap();
+    vm.defer_parse().unwrap();
+    vm.frame_snapshot(800, 600).unwrap();
+    assert_eq!(counts(&mut vm), "(3 3 t)", "past the limit the frame parses");
     assert!(!vm.deferred_parse_done());
     vm.eval_source("(progn (setq fontified 0) (insert (make-string 100 ?z)))").unwrap();
     vm.defer_parse().unwrap();
     vm.frame_snapshot(800, 600).unwrap();
-    assert_eq!(counts(&mut vm), "(3 3 t)", "a large edit waits for its parse");
+    assert_eq!(counts(&mut vm), "(4 4 t)", "a large edit waits for its parse");
     assert!(!vm.deferred_parse_done());
     // A parser nothing asks, as an embedded one out of view, holds no one up.
     vm.eval_source("(setq treesit-test-idle (treesit-parser-create 'c nil nil 'idle))").unwrap();
@@ -342,48 +384,6 @@ impl romacs_vm::LayoutHost for Cells {
     }
 }
 
-/// Parsers of one buffer that see the same text with the same grammar parse
-/// an edit once: one due a reparse takes the tree of another that has parsed
-/// the text since (VM2-TREESIT-TWIN), in whichever order they are asked,
-/// edits between them included. Each still runs its own notifiers, with what
-/// changed since its own last tree, and a parser of other ranges parses for
-/// itself.
-#[test]
-fn twin_parsers_parse_an_edit_once() {
-    let mut vm = gnu_lisp(&[]);
-    vm.eval_source("(require 'treesit)").unwrap();
-    let setup = format!("(progn {SYSTEM_SETUP} \
-        (set-buffer (get-buffer-create \"twin\")) (insert \"int a;\\nint b = ;\\nint c;\\n\") \
-        (setq twin-a (treesit-parser-create 'c) twin-b (treesit-parser-create 'c nil nil 'twin) seen-a nil seen-b nil) \
-        (defalias 'twin-seen-a (lambda (ranges _) (push ranges seen-a))) \
-        (defalias 'twin-seen-b (lambda (ranges _) (push ranges seen-b))) \
-        (treesit-parser-add-notifier twin-a 'twin-seen-a) (treesit-parser-add-notifier twin-b 'twin-seen-b) \
-        (defalias 'twin-string (lambda (p) (treesit-node-string (treesit-parser-root-node p)))) \
-        (defalias 'twin-fresh (lambda (&optional ranges) \
-          (let ((p (treesit-parser-create 'c nil t 'fresh))) \
-            (when ranges (treesit-parser-set-included-ranges p ranges)) \
-            (prog1 (twin-string p) (treesit-parser-delete p))))) \
-        (twin-string twin-a) (twin-string twin-b) (setq seen-a nil seen-b nil))");
-    vm.eval_source(&setup).unwrap();
-    let check = |vm: &mut Vm, form: &str| vm.eval_source(form).and_then(|v| v.display()).unwrap();
-    // One edit, the parsers asked in turn: both trees are the text's parse,
-    // and each parser is told the same change once.
-    assert_eq!(check(&mut vm, "(progn (goto-char 1) (insert \"long \") (twin-string twin-a) \
-        (list (equal (twin-string twin-b) (twin-string twin-a)) (equal (twin-string twin-b) (twin-fresh)) \
-              (length seen-a) (length seen-b) (equal seen-a seen-b)))"), "(t t 1 1 t)");
-    // An edit between them: the first asked parses for itself, the other then
-    // takes its tree, and is told what changed since its own last one.
-    assert_eq!(check(&mut vm, "(progn (setq seen-a nil seen-b nil) (goto-char 14) (insert \"1\") (twin-string twin-a) \
-        (goto-char (point-max)) (insert \"int d;\\n\") (twin-string twin-b) \
-        (list (equal (twin-string twin-a) (twin-string twin-b)) (equal (twin-string twin-a) (twin-fresh)) \
-              (length seen-a) (length seen-b) \
-              (and (<= (caar (car seen-b)) 14) (>= (cdar (last (car seen-b))) (- (point-max) 7)) t)))"), "(t t 2 1 t)");
-    // A parser of other ranges is no twin.
-    assert_eq!(check(&mut vm, "(progn (treesit-parser-set-included-ranges twin-b '((1 . 12))) (twin-string twin-b) \
-        (goto-char (point-max)) (insert \"int e;\") (twin-string twin-a) \
-        (list (equal (twin-string twin-b) (twin-string twin-a)) (equal (twin-string twin-b) (twin-fresh '((1 . 12))))))"), "(nil t)");
-}
-
 /// While a visit's first parse runs on its thread (lisp/romacs-treesit.el),
 /// a frame leaves the tree alone: `treesit--pre-redisplay' would wait for the
 /// parse, and the window shows its text plain meanwhile. The first frame after
@@ -457,6 +457,39 @@ fn fontify_applies_captures_as_gnus_loop() {
     let gnus = run(&mut vm);
     assert_eq!(ours, gnus);
     assert!(ours.contains("(call \"init_declarator\" nil 5 40)") && ours.contains("(bold font-lock-type-face)"), "the run exercised what it names: {ours}");
+}
+
+#[test]
+fn four_capture_names_reach_lisp_and_font_lock_in_query_order() {
+    let mut vm = gnu_lisp(&[]);
+    let source = r#"
+      (progn
+        (require 'treesit)
+        (with-temp-buffer
+          (insert "int n = 1;")
+          (let* ((parser (treesit-parser-create 'c))
+                 (raw "(number_literal) @a @b @c @d")
+                 (eager (treesit-query-compile 'c raw t))
+                 (lazy (treesit-query-compile 'c '((number_literal) @a @b @c @d)))
+                 (names (lambda (query) (mapcar #'car (treesit-query-capture parser query)))))
+            (defvar ts-four-capture-order nil)
+            (dolist (name '(ts-capture-a ts-capture-b ts-capture-c ts-capture-d))
+              (fset name `(lambda (&rest _) (push ',name ts-four-capture-order))))
+            (setq-local treesit-primary-parser parser)
+            (setq-local treesit-font-lock-settings
+                        (treesit-font-lock-rules
+                         :language 'c :feature 'query
+                         '((number_literal) @ts-capture-a @ts-capture-b
+                           @ts-capture-c @ts-capture-d)))
+            (treesit-font-lock-fontify-region (point-min) (point-max))
+            (list (funcall names raw) (funcall names eager) (funcall names lazy)
+                  (reverse ts-four-capture-order)))))
+    "#;
+    let value = vm.eval_source(source).and_then(romacs_vm::Local::display);
+    assert_eq!(
+        value.as_deref(),
+        Ok("((a b c d) (a b c d) (a b c d) (ts-capture-a ts-capture-b ts-capture-c ts-capture-d))")
+    );
 }
 
 /// romacs-treesit-code.el: a code block takes its language's faces in front
@@ -991,15 +1024,159 @@ fn a_small_edit_starts_no_first_parse_for_a_twin_never_asked() {
     vm.eval_source("(progn (defvar romacs-treesit-show-before-parse 8) (setq romacs-treesit-show-before-parse 8) \
         (with-current-buffer \"ts-edit-twin\" (goto-char 9) (insert \"x\")))").unwrap();
     let small = vm.eval_source("(with-current-buffer \"ts-edit-twin\" (romacs--treesit-parsing-p))").unwrap().display().unwrap();
+    assert_eq!(small, "nil", "the edit starts no parse before its frame");
+    assert_eq!(romacs_vm::treesit_parses_in_process(), before + 1);
+    let evaluator = romacs_vm::treesit_parses_on_this_thread();
     deferred_frame(&mut vm);
     let started = vm.eval_source("(with-current-buffer \"ts-edit-twin\" (romacs--treesit-parsing-p))").unwrap().display().unwrap();
-    assert_eq!((small.as_str(), started.as_str()), ("nil", "t"), "the edit's frame started its reparse on a thread");
+    // A quick reparse may finish before Lisp asks whether it is pending.
+    assert!(started == "t" || romacs_vm::treesit_parses_in_process() == before + 2,
+            "the edit's frame started its reparse on a thread");
+    assert_eq!(romacs_vm::treesit_parses_on_this_thread(), evaluator, "the evaluator did not parse");
     for _ in 0..3 {
         deferred_frame(&mut vm);
         wait_landed(&mut vm, "ts-edit-twin");
     }
     vm.eval_source("(with-current-buffer \"ts-edit-twin\" (treesit-parser-root-node treesit-test-parser))").unwrap();
     assert_eq!(romacs_vm::treesit_parses_in_process(), before + 2, "the early parse, and the asked parser's reparse alone");
+    let compared = romacs_vm::treesit_comparisons_on_this_thread();
+    vm.eval_source("(with-current-buffer \"ts-edit-twin\" (treesit-parser-root-node treesit-test-twin))").unwrap();
+    assert_eq!(romacs_vm::treesit_parses_on_this_thread(), evaluator + 1, "FIRST cannot take the incremental twin");
+    assert_eq!(romacs_vm::treesit_comparisons_on_this_thread(), compared, "FIRST has no old tree");
+}
+
+#[test]
+fn twins_take_one_background_reparse_and_each_notify() {
+    const CHILD: &str = "ROMACS_TREESIT_REPARSE_TWINS_CHILD";
+    const NAME: &str = "twins_take_one_background_reparse_and_each_notify";
+    if std::env::var_os(CHILD).is_none() {
+        let own = own_test::name(module_path!(), NAME);
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &own, "--nocapture", "--test-threads", "1"]).env(CHILD, "1").output().unwrap();
+        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+            "child: {}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+    let mut vm = fresh_twins_vm("ts-reparse-twins", 4000);
+    vm.eval_source("(with-current-buffer \"ts-reparse-twins\" \
+        (treesit-parser-root-node treesit-test-twin) \
+        (setq treesit-test-notifications nil romacs-treesit-show-before-parse 8) \
+        (defalias 'treesit-test-notify (lambda (ranges parser) \
+          (push (cons (treesit-parser-tag parser) ranges) treesit-test-notifications))) \
+        (treesit-parser-add-notifier treesit-test-parser 'treesit-test-notify) \
+        (treesit-parser-add-notifier treesit-test-twin 'treesit-test-notify))").unwrap();
+    let before = romacs_vm::treesit_parses_in_process();
+    let evaluator = romacs_vm::treesit_parses_on_this_thread();
+    let compared = romacs_vm::treesit_comparisons_on_this_thread;
+    let comparisons = compared();
+    vm.eval_source("(with-current-buffer \"ts-reparse-twins\" (goto-char (point-min)) (insert \"static \"))").unwrap();
+    deferred_frame(&mut vm);
+    wait_landed(&mut vm, "ts-reparse-twins");
+    let notified = vm.eval_source("(with-current-buffer \"ts-reparse-twins\" \
+        (let ((first (treesit-parser-root-node treesit-test-parser)) \
+              (second (treesit-parser-root-node treesit-test-twin))) \
+          (and (equal (treesit-node-string first) (treesit-node-string second)) \
+               (reverse treesit-test-notifications))))").unwrap().display().unwrap();
+    assert_eq!(notified, "((nil (1 . 8)) (twin (1 . 8)))");
+    assert_eq!(romacs_vm::treesit_parses_in_process(), before + 1, "both trees came from one native parse");
+    assert_eq!(romacs_vm::treesit_parses_on_this_thread(), evaluator);
+    assert_eq!(compared(), comparisons, "both notifiers take the worker comparison");
+    deferred_frame(&mut vm);
+
+    let before = romacs_vm::treesit_parses_in_process();
+    vm.eval_source("(with-current-buffer \"ts-reparse-twins\" \
+        (setq romacs-treesit-show-before-parse 32) (goto-char (point-min)) (delete-char 7))").unwrap();
+    deferred_frame(&mut vm);
+    // No frame restarted the now-behind worker before Lisp asked both parsers.
+    let caught_up = vm.eval_source("(with-current-buffer \"ts-reparse-twins\" \
+        (goto-char (point-min)) (insert \"extern \") \
+        (let ((first (treesit-parser-root-node treesit-test-parser)) \
+              (second (treesit-parser-root-node treesit-test-twin))) \
+          (and (equal (treesit-node-string first) (treesit-node-string second)) \
+               (string-prefix-p \"extern \" (treesit-node-text first)))))").unwrap().display().unwrap();
+    assert_eq!(caught_up, "t");
+    assert_eq!(romacs_vm::treesit_parses_in_process(), before + 2, "one worker and one catch-up parse");
+    assert_eq!(romacs_vm::treesit_parses_on_this_thread(), evaluator + 1);
+    assert_eq!(compared() - comparisons, 1, "the behind receipt needs a new comparison");
+    twin_ranges::check_restarted_background_twins(&mut vm);
+    check_background_twin_notifier_histories(&mut vm);
+}
+
+/// Twins ride one parse on a thread, and each holds its own copy of the
+/// result: the parser that started the parse, leaving it (new ranges) and
+/// then deleted before its twin asks, leaves the twin its tree. The
+/// evaluator parses nothing for it.
+#[test]
+fn a_twin_keeps_the_shared_parse_its_starter_left() {
+    const CHILD: &str = "ROMACS_TREESIT_TWIN_LEFT_CHILD";
+    const NAME: &str = "a_twin_keeps_the_shared_parse_its_starter_left";
+    if std::env::var_os(CHILD).is_none() {
+        let own = own_test::name(module_path!(), NAME);
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &own, "--nocapture", "--test-threads", "1"]).env(CHILD, "1").output().unwrap();
+        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+            "child: {}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+    let mut vm = fresh_twins_vm("ts-twin-left", 4000);
+    vm.eval_source("(with-current-buffer \"ts-twin-left\" \
+        (treesit-parser-root-node treesit-test-twin) (setq romacs-treesit-show-before-parse 8))").unwrap();
+    let before = romacs_vm::treesit_parses_in_process();
+    let evaluator = romacs_vm::treesit_parses_on_this_thread();
+    vm.eval_source("(with-current-buffer \"ts-twin-left\" (goto-char (point-min)) (insert \"static \"))").unwrap();
+    deferred_frame(&mut vm);
+    // The registry visits the newest parser first: the twin started the
+    // parse, and the parser rode it.
+    vm.eval_source("(with-current-buffer \"ts-twin-left\" \
+        (treesit-parser-set-included-ranges treesit-test-twin '((1 . 2))) (treesit-parser-delete treesit-test-twin))").unwrap();
+    wait_landed(&mut vm, "ts-twin-left");
+    let rider = vm.eval_source("(with-current-buffer \"ts-twin-left\" \
+        (string-prefix-p \"static int f0\" (treesit-node-text (treesit-parser-root-node treesit-test-parser))))")
+        .unwrap().display().unwrap();
+    assert_eq!(rider, "t");
+    assert_eq!(romacs_vm::treesit_parses_in_process(), before + 1, "the rider's tree is the shared parse");
+    assert_eq!(romacs_vm::treesit_parses_on_this_thread(), evaluator, "the evaluator parsed nothing");
+}
+
+fn check_background_twin_notifier_histories(vm: &mut Vm) {
+    vm.eval_source("(with-current-buffer \"ts-reparse-twins\" \
+        (setq romacs-treesit-show-before-parse 128) \
+        (goto-char (point-min)) \
+        (setq treesit-test-cut (line-end-position)) \
+        (treesit-parser-set-included-ranges treesit-test-parser (list (cons (point) treesit-test-cut))) \
+        (treesit-parser-root-node treesit-test-parser) \
+        (treesit-parser-set-included-ranges treesit-test-parser nil) \
+        (setq treesit-test-notifications nil))").unwrap();
+    let before = romacs_vm::treesit_parses_in_process();
+    let evaluator = romacs_vm::treesit_parses_on_this_thread();
+    let comparisons = romacs_vm::treesit_comparisons_on_this_thread();
+    vm.eval_source("(with-current-buffer \"ts-reparse-twins\" (insert \"/*x*/\"))").unwrap();
+    deferred_frame(vm);
+    let notified = vm.eval_source("(with-current-buffer \"ts-reparse-twins\" \
+        (treesit-parser-root-node treesit-test-twin) \
+        (treesit-parser-root-node treesit-test-parser) \
+        (let ((part (cdr (assq nil treesit-test-notifications))) \
+              (whole (cdr (assq 'twin treesit-test-notifications)))) \
+          (list (length treesit-test-notifications) \
+                (> (cdar (last part)) treesit-test-cut) whole)))").unwrap().display().unwrap();
+    assert_eq!(notified, "(2 t ((1 . 6)))");
+    assert_eq!(romacs_vm::treesit_parses_in_process(), before + 1, "both parsers now see the whole text");
+    assert_eq!(romacs_vm::treesit_parses_on_this_thread(), evaluator, "the worker reparsed");
+    assert_eq!(romacs_vm::treesit_comparisons_on_this_thread() - comparisons, 1,
+               "only the parser with a different old tree compares on the evaluator");
+
+    let parses = romacs_vm::treesit_parses_in_process();
+    vm.eval_source("(with-current-buffer \"ts-reparse-twins\" (insert \"/*y*/\"))").unwrap();
+    deferred_frame(vm);
+    wait_landed(vm, "ts-reparse-twins");
+    assert_eq!(romacs_vm::treesit_parses_in_process() - parses, 1, "a worker result is ready before kill");
+    let comparisons = romacs_vm::treesit_comparisons_on_this_thread();
+    let result = vm.eval_source("(progn (kill-buffer \"ts-reparse-twins\") \
+        (condition-case e (treesit-node-string (treesit-parser-root-node treesit-test-twin)) (error (car e))))")
+        .unwrap().display().unwrap();
+    assert_eq!(result, "treesit-node-buffer-killed");
+    assert_eq!(romacs_vm::treesit_comparisons_on_this_thread() - comparisons, 1,
+               "a killed buffer compares against its own parse, discarding the worker receipt");
 }
 
 /// A twin asked after its buffer was narrowed is judged against the region
@@ -1021,8 +1198,9 @@ fn a_twin_narrowed_after_it_was_made_takes_its_first_parse_on_a_thread() {
 
 /// A parser of an indirect buffer shares its base's text, but a frame that
 /// shows the base starts no first parse for it: it parses when its own
-/// buffer is shown, on a thread. The parses are counted in a process of
-/// its own.
+/// buffer is shown and asks, on the evaluator, as a buffer with an indirect
+/// relative takes no first parse on a thread (romacs#392). The parses are
+/// counted in a process of its own.
 #[test]
 fn a_frame_of_the_base_buffer_starts_no_first_parse_for_an_indirect_one() {
     const CHILD: &str = "ROMACS_TREESIT_INDIRECT_CHILD";
@@ -1053,7 +1231,7 @@ fn a_frame_of_the_base_buffer_starts_no_first_parse_for_an_indirect_one() {
     while deferred_frame(&mut vm) {}
     vm.eval_source("(with-current-buffer \"ts-indirect\" (treesit-parser-root-node treesit-test-parser))").unwrap();
     assert_eq!(romacs_vm::treesit_parses_in_process(), before + 1, "showing it parsed it once");
-    assert_eq!(romacs_vm::treesit_parses_on_this_thread(), evaluator, "and not on the evaluator");
+    assert_eq!(romacs_vm::treesit_parses_on_this_thread(), evaluator + 1, "on the evaluator, its text being shared");
 }
 
 /// A twin waiting for a free thread stops waiting once the parser that got
@@ -1100,8 +1278,10 @@ fn a_twin_waiting_for_a_thread_stops_when_it_can_copy() {
 fn a_query_waiting_on_a_thread_parse_quits_on_c_g() {
     // About xdisp.c's size: 1.3 MB of C.
     let mut vm = first_parse_vm("ts-quit", 32_000, true);
+    vm.leave_busy();
     vm.defer_parse().unwrap();
     vm.frame_snapshot(800, 600).unwrap();
+    vm.enter_busy();
     let parsing = vm.eval_source("(with-current-buffer \"ts-quit\" (romacs--treesit-parsing-p))").unwrap().display().unwrap();
     assert_eq!(parsing, "t", "the first parse is on its thread");
     let signal = vm.quit_signal();
@@ -1115,6 +1295,9 @@ fn a_query_waiting_on_a_thread_parse_quits_on_c_g() {
     assert!(presser.join().unwrap(), "the press was taken");
     assert_eq!(asked, "quit");
     wait_landed(&mut vm, "ts-quit");
+    let before = romacs_vm::treesit_parses_on_this_thread();
+    vm.eval_source("(treesit-parser-root-node treesit-test-parser)").unwrap();
+    assert_eq!(romacs_vm::treesit_parses_on_this_thread(), before, "the next query reused the worker's tree");
     assert_eq!(tree_is_a_parse(&mut vm, "ts-quit"), "t", "the parse ran on, and the next query has the tree");
 }
 
@@ -1217,4 +1400,241 @@ fn a_killed_indirect_parser_waits_for_nothing_of_a_unibyte_base() {
         .unwrap().display().unwrap();
     assert_eq!(answer, "answered", "the query answered");
     assert_eq!(romacs_vm::treesit_parses_on_this_thread(), before + 1, "it parsed once on the evaluator, as a killed buffer's does");
+}
+
+/// A base buffer and its indirect buffer NAME-ind over LINES functions, the
+/// indirect buffer with a C parser; the base fontified by a plain fontifier
+/// that counts its runs and puts `bold' on what it fontifies, the indirect
+/// buffer by one that asks its parser for the tree. With HOLD, four early
+/// parses of large texts hold every thread.
+fn relatives_vm(name: &str, lines: usize, hold: bool) -> Vm {
+    let mut vm = gnu_lisp(&[]);
+    vm.set_gc_stress(0);
+    vm.eval_source("(require 'treesit)").unwrap();
+    vm.eval_source(&format!("(progn {SYSTEM_SETUP} \
+        (with-current-buffer (get-buffer-create \"{name}\") \
+          (dotimes (i {lines}) (insert (format \"int f%d (int a) {{ return a + %d; }}\\n\" i i))) \
+          (setq-local ts-fontified 0) \
+          (setq-local fontification-functions (list (lambda (pos) (setq ts-fontified (1+ ts-fontified)) \
+            (let ((end (min (point-max) (+ pos 2000)))) \
+              (put-text-property pos end 'face 'bold) (put-text-property pos end 'fontified t)))))) \
+        (with-current-buffer (make-indirect-buffer \"{name}\" \"{name}-ind\") \
+          (setq treesit-test-parser (treesit-parser-create 'c)) \
+          (setq-local fontification-functions (list (lambda (pos) (treesit-parser-root-node treesit-test-parser) \
+            (let ((end (min (point-max) (+ pos 2000)))) \
+              (put-text-property pos end 'face 'italic) (put-text-property pos end 'fontified t)))))))")).unwrap();
+    vm.set_background_wake(std::sync::Arc::new(|| {}));
+    if hold {
+        vm.eval_source("(let ((text (apply #'concat (make-list 64000 \"int g (int a) { return a - 1; }\\n\")))) \
+            (dotimes (n 4) (with-current-buffer (get-buffer-create (format \"ts-hold-%d\" n)) (insert text))) \
+            (dotimes (n 4) (with-current-buffer (format \"ts-hold-%d\" n) (romacs--treesit-parse-early 'c))))").unwrap();
+    }
+    vm
+}
+
+/// The face at the start of BUFFER, and whether it reads as parsing.
+fn face_and_parsing(vm: &mut Vm, buffer: &str) -> String {
+    vm.eval_source(&format!("(with-current-buffer \"{buffer}\" (list (get-text-property (point-min) 'face) (romacs--treesit-parsing-p)))"))
+        .unwrap().display().unwrap()
+}
+
+/// With every thread busy, a shown indirect buffer takes no first parse on a
+/// thread and waits for none: its fontifier's query parses it, its window
+/// takes its faces, and its base, shown after, fontifies with its own (S25,
+/// the waiting case).
+#[test]
+fn a_shown_indirect_buffer_parses_when_asked_and_leaves_its_base_alone() {
+    const CHILD: &str = "ROMACS_TREESIT_A_SHOWN_INDIRECT_BUFFER_PARSES_WHEN_ASKE";
+    const NAME: &str = "a_shown_indirect_buffer_parses_when_asked_and_leaves_its_base_alone";
+    if std::env::var_os(CHILD).is_none() {
+        let own = own_test::name(module_path!(), NAME);
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &own, "--nocapture", "--test-threads", "1"]).env(CHILD, "1").output().unwrap();
+        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+            "child: {}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+    let mut vm = relatives_vm("ts-rel-wait", 400, true);
+    vm.eval_source("(set-window-buffer nil (get-buffer \"ts-rel-wait-ind\"))").unwrap();
+    deferred_frame(&mut vm);
+    assert_eq!(face_and_parsing(&mut vm, "ts-rel-wait-ind"), "(italic nil)", "the indirect window took its faces");
+    vm.eval_source("(progn (with-current-buffer \"ts-rel-wait\" (put-text-property (point-min) (point-max) 'fontified nil)) \
+        (set-window-buffer nil (get-buffer \"ts-rel-wait\")))").unwrap();
+    deferred_frame(&mut vm);
+    assert_eq!(face_and_parsing(&mut vm, "ts-rel-wait"), "(bold nil)", "the base took its own faces");
+    assert_eq!(tree_is_a_parse(&mut vm, "ts-rel-wait-ind"), "t");
+}
+
+/// A buffer whose first parse is on its thread when an indirect buffer of it
+/// is cloned (`clone-indirect-buffer') stops deferring: its next frame runs its hooks and fontifies, its
+/// query taking the thread's tree, so nothing parses on the evaluator (S25,
+/// the running case).
+#[test]
+fn a_first_parse_running_when_its_buffer_gains_a_relative_defers_nothing() {
+    const CHILD: &str = "ROMACS_TREESIT_A_FIRST_PARSE_RUNNING_WHEN_ITS_BUFFER_GA";
+    const NAME: &str = "a_first_parse_running_when_its_buffer_gains_a_relative_defers_nothing";
+    if std::env::var_os(CHILD).is_none() {
+        let own = own_test::name(module_path!(), NAME);
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &own, "--nocapture", "--test-threads", "1"]).env(CHILD, "1").output().unwrap();
+        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+            "child: {}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+    let mut vm = first_parse_vm("ts-rel-run", 64000, true);
+    vm.eval_source("(with-current-buffer \"ts-rel-run\" (setq-local ts-fontified 0) \
+        (setq-local fontification-functions (list (lambda (pos) (setq ts-fontified (1+ ts-fontified)) \
+          (treesit-parser-root-node treesit-test-parser) (put-text-property pos (min (point-max) (+ pos 2000)) 'fontified t)))))").unwrap();
+    deferred_frame(&mut vm);
+    let started = vm.eval_source("(with-current-buffer \"ts-rel-run\" (romacs--treesit-parsing-p))").unwrap().display().unwrap();
+    assert_eq!(started, "t", "the first parse runs on its thread");
+    vm.eval_source("(progn (with-current-buffer \"ts-rel-run\" (clone-indirect-buffer \"ts-rel-run-ind\" nil)) (setq ts-hooked 0) \
+        (add-hook 'pre-redisplay-functions (lambda (_) (setq ts-hooked (1+ ts-hooked)))))").unwrap();
+    vm.eval_source("(with-current-buffer \"ts-rel-run\" (put-text-property (point-min) (point-max) 'fontified nil))").unwrap();
+    let before = romacs_vm::treesit_parses_on_this_thread();
+    deferred_frame(&mut vm);
+    let got = vm.eval_source("(list (with-current-buffer \"ts-rel-run\" (> ts-fontified 0)) (> ts-hooked 0) \
+        (with-current-buffer \"ts-rel-run\" (romacs--treesit-parsing-p)))").unwrap().display().unwrap();
+    assert_eq!(got, "(t t nil)", "the frame fontified, ran its hooks, and nothing reads as parsing");
+    assert_eq!(romacs_vm::treesit_parses_on_this_thread(), before, "the query took the thread's tree");
+    assert_eq!(tree_is_a_parse(&mut vm, "ts-rel-run"), "t");
+}
+
+/// With every thread busy, a `pre-redisplay-functions' hook that turns the
+/// window from the base to its indirect buffer in the same frame leaves no
+/// stopgap: the indirect window takes its faces in that frame, with or
+/// without a tree of the text (S33, and S36 with the base's tree).
+#[test]
+fn an_indirect_buffer_a_hook_shows_takes_its_faces_in_that_frame() {
+    const CHILD: &str = "ROMACS_TREESIT_AN_INDIRECT_BUFFER_A_HOOK_SHOWS_TAKES_IT";
+    const NAME: &str = "an_indirect_buffer_a_hook_shows_takes_its_faces_in_that_frame";
+    if std::env::var_os(CHILD).is_none() {
+        let own = own_test::name(module_path!(), NAME);
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &own, "--nocapture", "--test-threads", "1"]).env(CHILD, "1").output().unwrap();
+        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+            "child: {}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+    for treed in [false, true] {
+        let name = if treed { "ts-rel-hook-treed" } else { "ts-rel-hook" };
+        let mut vm = relatives_vm(name, 400, true);
+        if treed {
+            vm.eval_source(&format!("(with-current-buffer \"{name}\" (treesit-parser-root-node (treesit-parser-create 'c)))")).unwrap();
+        }
+        vm.eval_source(&format!("(progn (set-window-buffer nil (get-buffer \"{name}\")) \
+            (with-current-buffer \"{name}\" (put-text-property (point-min) (point-max) 'fontified nil)) \
+            (setq ts-turned 0) \
+            (add-hook 'pre-redisplay-functions (lambda (_) (when (= ts-turned 0) (setq ts-turned 1) \
+              (set-window-buffer nil (get-buffer \"{name}-ind\"))))))")).unwrap();
+        deferred_frame(&mut vm);
+        assert_eq!(vm.eval_source("ts-turned").unwrap().display().unwrap(), "1", "the hook turned the window");
+        assert_eq!(face_and_parsing(&mut vm, &format!("{name}-ind")), "(italic nil)", "the indirect window took its faces ({name})");
+    }
+}
+
+/// With every thread busy, a base laid out beside its indirect buffer keeps
+/// the faces its fontifier gave the shared text: the indirect pane takes no
+/// stopgap over them, and once that pane is gone the base still shows them,
+/// nothing reading as parsing (S37).
+#[test]
+fn a_base_beside_its_indirect_keeps_its_faces_once_the_indirect_pane_goes() {
+    const CHILD: &str = "ROMACS_TREESIT_A_BASE_BESIDE_ITS_INDIRECT_KEEPS_ITS_FAC";
+    const NAME: &str = "a_base_beside_its_indirect_keeps_its_faces_once_the_indirect_pane_goes";
+    if std::env::var_os(CHILD).is_none() {
+        let own = own_test::name(module_path!(), NAME);
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &own, "--nocapture", "--test-threads", "1"]).env(CHILD, "1").output().unwrap();
+        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+            "child: {}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+    let mut vm = relatives_vm("ts-rel-split", 400, true);
+    vm.eval_source("(progn (delete-other-windows) (set-window-buffer nil (get-buffer \"ts-rel-split\")) \
+        (set-window-buffer (split-window-right) (get-buffer \"ts-rel-split-ind\")))").unwrap();
+    deferred_frame(&mut vm);
+    vm.eval_source("(delete-other-windows (get-buffer-window \"ts-rel-split\"))").unwrap();
+    deferred_frame(&mut vm);
+    let face = vm.eval_source("(with-current-buffer \"ts-rel-split\" (list (memq (get-text-property (point-min) 'face) '(bold italic)) (get-text-property (point-min) 'fontified)))")
+        .unwrap().display().unwrap();
+    assert!(face.starts_with("((") && face.ends_with(" t)"), "the shared text keeps a fontifier's face and is fontified: {face}");
+    assert_eq!(vm.eval_source("(with-current-buffer \"ts-rel-split\" (romacs--treesit-parsing-p))").unwrap().display().unwrap(), "nil");
+}
+
+#[test]
+fn a_visit_starts_no_early_parse_for_shared_text() {
+    const CHILD: &str = "ROMACS_TREESIT_EARLY_SHARED_CHILD";
+    const NAME: &str = "a_visit_starts_no_early_parse_for_shared_text";
+    if std::env::var_os(CHILD).is_none() {
+        let own = own_test::name(module_path!(), NAME);
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &own, "--nocapture", "--test-threads", "1"]).env(CHILD, "1").output().unwrap();
+        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+            "child: {}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+    let mut vm = gnu_lisp(&[]);
+    vm.eval_source("(require 'treesit)").unwrap();
+    vm.set_background_wake(std::sync::Arc::new(|| {}));
+    let started = vm.eval_source(&format!("(progn {SYSTEM_SETUP}
+        (with-current-buffer (get-buffer-create \"ts-early-shared\")
+          (insert \"int x;\")
+          (make-indirect-buffer (current-buffer) \"ts-early-shared-ind\")
+          (let ((shared (romacs--treesit-parse-early 'c)))
+            (romacs--treesit-parse-early nil)
+            (kill-buffer \"ts-early-shared-ind\")
+            (list shared (romacs--treesit-parse-early 'c)))))"))
+        .unwrap().display().unwrap();
+    assert_eq!(started, "(nil t)", "only the unshared buffer starts an early parse");
+}
+
+#[test]
+fn a_small_edit_does_not_defer_the_first_parse_of_shared_text() {
+    let mut vm = relatives_vm("ts-rel-edit", 40, false);
+    vm.eval_source("(progn
+        (setq romacs-treesit-show-before-parse 8)
+        (with-current-buffer \"ts-rel-edit-ind\"
+          (goto-char (point-max))
+          (insert \" \"))
+        (set-window-buffer nil (get-buffer \"ts-rel-edit-ind\")))").unwrap();
+    assert!(!deferred_frame(&mut vm), "a first parse of shared text leaves no deferred frame");
+    assert_eq!(face_and_parsing(&mut vm, "ts-rel-edit-ind"), "(italic nil)");
+}
+
+/// A window kept for a reparse no thread takes is owed the next frame at
+/// once, but not while another buffer's parse runs on a thread: that
+/// frame is deferred too, and the landing wakes the one that parses, so
+/// the loop does not rebuild deferred frames until it lands.
+#[test]
+fn a_window_waiting_on_a_running_parse_owes_no_frame_at_once() {
+    let mut vm = gnu_lisp(&[]);
+    vm.set_gc_stress(0);
+    vm.eval_source("(progn (require 'treesit) (load \"romacs-treesit\" nil t))").unwrap();
+    let setup = format!("(progn {SYSTEM_SETUP} \
+        (with-current-buffer (get-buffer-create \"big\") \
+          (dotimes (i 60000) (insert (format \"int f%d (int a) {{ return a + %d; }}\\n\" i i)))) \
+        (with-current-buffer (get-buffer-create \"lc\") (insert \"int a;\\n\") \
+          (let ((treesit-languages-require-line-column-tracking '(c))) (setq treesit-test-lc (treesit-parser-create 'c))) \
+          (treesit-parser-root-node treesit-test-lc) \
+          (setq-local fontification-functions (list (lambda (pos) (put-text-property pos (point-max) 'fontified t))))) \
+        (set-window-buffer nil (get-buffer \"lc\")) (set-window-buffer (split-window) (get-buffer \"big\")))");
+    vm.eval_source(&setup).unwrap();
+    vm.set_background_wake(std::sync::Arc::new(|| {}));
+    vm.frame_snapshot(800, 600).unwrap();
+    let parsing = |vm: &mut Vm| vm.eval_source("(with-current-buffer \"big\" (romacs--treesit-parsing-p))").unwrap().display().unwrap();
+    // The big buffer's first parse goes to a thread; the small edit's
+    // reparse, which tracks lines and columns, goes to none.
+    vm.eval_source("(progn (with-current-buffer \"big\" (treesit-parser-create 'c)) \
+        (with-current-buffer \"lc\" (goto-char (point-max)) (insert \"x\")))").unwrap();
+    let kept = deferred_frame(&mut vm);
+    let owed = deferred_frame(&mut vm);
+    let running = parsing(&mut vm);
+    assert!(kept, "the small edit's frame is kept");
+    assert_eq!(running, "t", "the big buffer's parse still runs");
+    assert!(!owed, "the frame after it, deferred by the running parse, owes none at once");
+    wait_landed(&mut vm, "big");
+    while deferred_frame(&mut vm) {}
+    vm.eval_source("(with-current-buffer \"lc\" (insert \"y\"))").unwrap();
+    assert!(deferred_frame(&mut vm), "with no parse running, the kept frame owes the next at once");
+    assert!(!deferred_frame(&mut vm), "which parses");
 }

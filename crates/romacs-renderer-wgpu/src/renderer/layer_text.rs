@@ -189,12 +189,7 @@ struct TextTessellator<'r, 'p> {
 impl TextTessellator<'_, '_> {
     fn tessellate(&mut self, out: &mut TextStreams) {
         let frame_glyphs = self.params.frame_glyphs;
-        let faces = self.params.faces;
-        let face_debug_call_id = self.params.face_debug_call_id;
-        let cursor_visible = self.params.cursor_visible;
-        let has_line_anims = self.params.has_line_anims;
         let want_overlay = self.want_overlay;
-        let enable_subpixel = self.enable_subpixel;
 
         for (glyph_index, glyph) in frame_glyphs.glyphs.iter().enumerate() {
             if let FrameGlyph::Char {
@@ -241,7 +236,7 @@ impl TextTessellator<'_, '_> {
                     let font_size = rf.font_size;
                     let overstrike = rf.overstrike;
 
-                    let face = faces.get(&face_id);
+                    let face = self.params.faces.get(&face_id);
 
                     // Snap glyph origins to whole physical pixels via the SAME
                     // shared helper the child-frame path uses (see
@@ -251,19 +246,12 @@ impl TextTessellator<'_, '_> {
                     // local `SubpixelBin::new`) is what makes content.rs's
                     // "full parity with the main frame" claim structurally true.
                     let sf = self.renderer.scale_factor;
-                    let y_offset = if has_line_anims {
-                        self.renderer.line_y_offset(*x, *y)
-                    } else {
-                        0.0
-                    };
                     let phys_x = (*x) * sf;
-                    let baseline_y = *baseline + y_offset;
-                    let phys_y = baseline_y * sf;
+                    let phys_y = *baseline * sf;
                     let (x_int, y_int, x_bin, y_bin) =
                         super::content::snap_glyph_origin(phys_x, phys_y);
-                    let font_identity = self.atlas.glyph_font_identity_for_char(face, *char);
 
-                    let subpixel_request = if enable_subpixel {
+                    let subpixel_request = if self.enable_subpixel {
                         SubpixelRequest::Enabled
                     } else {
                         SubpixelRequest::Disabled
@@ -280,7 +268,7 @@ impl TextTessellator<'_, '_> {
                             text: text.clone(),
                             face_id,
                             font_size_bits: font_size.to_bits(),
-                            font_identity,
+                            font_identity: self.atlas.glyph_font_identity_for_char(face, *char),
                             glyph_stream_identity: self
                                 .atlas
                                 .glyph_stream_identity_for_composed(face, text),
@@ -305,7 +293,6 @@ impl TextTessellator<'_, '_> {
                             charcode: *char as u32,
                             face_id,
                             font_size_bits: font_size.to_bits(),
-                            font_identity,
                             x_bin,
                             y_bin,
                         };
@@ -313,7 +300,7 @@ impl TextTessellator<'_, '_> {
                         if trace_face_debug_enabled() && !want_overlay && !color_is_grayscale(*fg) {
                             tracing::info!(
                                 "face-debug call={} milestone=before_get_or_create char={:?} face={} pos=({:.1},{:.1}) fg=({:.3},{:.3},{:.3},{:.3})",
-                                face_debug_call_id,
+                                self.params.face_debug_call_id,
                                 char,
                                 face_id,
                                 x,
@@ -358,11 +345,17 @@ impl TextTessellator<'_, '_> {
                         let raster_bounds = Rect::new(glyph_x, glyph_y, glyph_w, glyph_h);
                         // An overstruck glyph is drawn a device pixel right again.
                         let struck = if overstrike { 1.0 / sf } else { 0.0 };
+                        let ink = Rect::new(glyph_x, glyph_y, glyph_w + struck, glyph_h);
                         super::root_picture::reach::note(
                             slot_id.window_id.get(),
                             Rect::new(*x, *y, *width, *height),
-                            Rect::new(glyph_x, glyph_y, glyph_w + struck, glyph_h),
+                            ink,
                         );
+                        if !self.geometry_diagnostics
+                            && self.params.glyph_cull_bounds.is_some_and(|clip| !clip.intersects(&ink))
+                        {
+                            continue;
+                        }
 
                         let tex_u_min = uv.min()[0];
                         let tex_u_max = uv.max()[0];
@@ -462,7 +455,7 @@ impl TextTessellator<'_, '_> {
                         let mut effective_bg =
                             WgpuRenderer::sample_face_paint_background(face, bg, paint)
                                 .unwrap_or(Color::rgb(1.0, 1.0, 1.0));
-                        if cursor_visible
+                        if self.params.cursor_visible
                             && let Some(inverse) = self.params.cursor_inverse_video
                             && glyph.slot_id().is_some_and(|slot| slot == inverse.slot_id)
                         {
@@ -472,21 +465,13 @@ impl TextTessellator<'_, '_> {
 
                         // Color glyphs use white vertex color (no tinting),
                         // mask glyphs use foreground color for tinting
-                        let fade_alpha = self.renderer.text_fade_alpha(*x, *y)
-                            * self.renderer.mode_line_fade_alpha(*x, *y);
                         let is_color = matches!(entry, AnyAtlasEntry::Color(_));
                         let color = if is_color {
-                            [1.0, 1.0, 1.0, fade_alpha]
+                            [1.0, 1.0, 1.0, 1.0]
                         } else {
-                            [
-                                effective_fg.r,
-                                effective_fg.g,
-                                effective_fg.b,
-                                effective_fg.a * fade_alpha,
-                            ]
+                            [effective_fg.r, effective_fg.g, effective_fg.b, effective_fg.a]
                         };
-                        let subpixel_fg =
-                            coverage_foreground_color(effective_fg, effective_fg.a * fade_alpha);
+                        let subpixel_fg = coverage_foreground_color(effective_fg, effective_fg.a);
                         let subpixel_bg = coverage_background_color(effective_bg);
 
                         // Debug: log glyphs near y≈27 (where gray line appears in screenshot)
@@ -923,7 +908,6 @@ impl WgpuRenderer {
     fn draw_text_decorations(&mut self, ctx: &mut FramePassCtx<'_, '_>, want_overlay: bool) {
         let render_pass = &mut ctx.pass;
         let frame_glyphs = ctx.params.frame_glyphs;
-        let has_line_anims = ctx.params.has_line_anims;
         // === Draw text decorations (underline, overline, strike-through) ===
         // Rendered after text so decorations appear on top of glyphs.
         // Box borders are handled separately via merged box_spans below.
@@ -977,13 +961,8 @@ impl WgpuRenderer {
                         let overline = &rf.overline;
                         let overline_color = &rf.overline_color;
 
-                        let y_offset = if has_line_anims {
-                            self.line_y_offset(*x, *y)
-                        } else {
-                            0.0
-                        };
-                        let ya = *y + y_offset;
-                        let baseline_y = *baseline + y_offset;
+                        let ya = *y;
+                        let baseline_y = *baseline;
 
                         // Get per-face font metrics for proper decoration positioning
                         let (ul_position, ul_thick) = frame_glyphs
@@ -1182,12 +1161,7 @@ impl WgpuRenderer {
                             continue;
                         }
 
-                        let y_offset = if has_line_anims {
-                            self.line_y_offset(*x, *y)
-                        } else {
-                            0.0
-                        };
-                        let ya = *y + y_offset;
+                        let ya = *y;
                         let font_ascent = face.font_ascent as f32;
                         let baseline_y = ya + font_ascent;
                         let ul_thick = face.underline_thickness as f32;
@@ -1380,7 +1354,7 @@ impl WgpuRenderer {
                         0.0,
                     )
                 {
-                    self.fx.has_animated_borders = true;
+                    self.frame_effects.animated_borders = true;
                 }
                 super::root_picture::reach::note_points(
                     span.window,

@@ -10,7 +10,7 @@ use crate::engine::class::{
     CHARSET_CLASS_BIT_SPACE, CHARSET_CLASS_BIT_WORD, parse_posix_char_class, posix_class_bit,
     regex_char_to_unibyte, regex_unibyte_to_char,
 };
-use crate::engine::compile::{RegexCompileError, decode_pattern_char, emacs_char_to_rust_char};
+use crate::engine::compile::{RegexCompileError, decode_pattern_char};
 use crate::engine::opcode::RegexOp;
 use crate::engine::pattern::CompiledPattern;
 use crate::engine::translate::CaseTranslation;
@@ -58,7 +58,7 @@ pub(crate) fn compile_charset(
     buf.buffer.extend_from_slice(&[0u8; 32]);
 
     // Collect multibyte (non-ASCII) ranges for this charset.
-    let mut mb_ranges: Vec<(char, char)> = Vec::new();
+    let mut mb_ranges: Vec<(u32, u32)> = Vec::new();
 
     // Bitmask of class flags for `[[:word:]]` / `[[:space:]]`. The
     // matcher checks these against the buffer syntax table at run
@@ -252,7 +252,7 @@ fn add_charset_char(
     buffer: &mut [u8],
     bitmap_start: usize,
     c: u32,
-    mb_ranges: &mut Vec<(char, char)>,
+    mb_ranges: &mut Vec<(u32, u32)>,
     pattern_multibyte: bool,
     translate: Option<&CaseTranslation>,
 ) {
@@ -271,15 +271,14 @@ fn add_charset_char(
             translate,
         );
     } else {
-        let ch = emacs_char_to_rust_char(c);
-        add_multibyte_range(buffer, bitmap_start, mb_ranges, ch, ch, translate);
+        add_multibyte_range(buffer, bitmap_start, mb_ranges, c, c, translate);
     }
 }
 
 fn add_charset_range(
     buffer: &mut [u8],
     bitmap_start: usize,
-    mb_ranges: &mut Vec<(char, char)>,
+    mb_ranges: &mut Vec<(u32, u32)>,
     mut start: u32,
     end: u32,
     pattern_multibyte: bool,
@@ -315,9 +314,7 @@ fn add_charset_range(
             set_bitmap_raw_bit(buffer, bitmap_start, byte);
         }
     } else if pattern_multibyte {
-        let start_ch = emacs_char_to_rust_char(start);
-        let end_ch = emacs_char_to_rust_char(end);
-        add_multibyte_range(buffer, bitmap_start, mb_ranges, start_ch, end_ch, translate);
+        add_multibyte_range(buffer, bitmap_start, mb_ranges, start, end, translate);
     } else {
         if start > 0xFF || end > 0xFF {
             return;
@@ -335,29 +332,24 @@ fn add_charset_range(
                 } else {
                     set_bitmap_raw_bit(buffer, bitmap_start, byte);
                 }
-                if let Some(ch) = char::from_u32(translated) {
-                    push_or_merge_multibyte_range(mb_ranges, ch);
-                }
+                push_or_merge_multibyte_range(mb_ranges, translated);
             }
         }
     }
 }
 
-fn push_or_merge_multibyte_range(ranges: &mut Vec<(char, char)>, ch: char) {
+fn push_or_merge_multibyte_range(ranges: &mut Vec<(u32, u32)>, code: u32) {
     for (lo, hi) in ranges.iter_mut().rev() {
-        let ch_u = ch as u32;
-        let lo_u = *lo as u32;
-        let hi_u = *hi as u32;
-        if ch_u >= lo_u.saturating_sub(1) && ch_u <= hi_u.saturating_add(1) {
-            if ch_u < lo_u {
-                *lo = ch;
-            } else if ch_u > hi_u {
-                *hi = ch;
+        if code >= lo.saturating_sub(1) && code <= hi.saturating_add(1) {
+            if code < *lo {
+                *lo = code;
+            } else if code > *hi {
+                *hi = code;
             }
             return;
         }
     }
-    ranges.push((ch, ch));
+    ranges.push((code, code));
 }
 
 /// Add a multibyte character range and its case-canonical image.
@@ -367,21 +359,20 @@ fn push_or_merge_multibyte_range(ranges: &mut Vec<(char, char)>, ch: char) {
 /// case table.  Translated multibyte characters outside the original range are
 /// merged into the range table; translated unibyte characters are reflected in
 /// the bitmap.
+/// Codes, not raw bytes (the bitmap holds those): beyond Unicode too.
 fn add_multibyte_range(
     buffer: &mut [u8],
     bitmap_start: usize,
-    ranges: &mut Vec<(char, char)>,
-    start: char,
-    end: char,
+    ranges: &mut Vec<(u32, u32)>,
+    start_u: u32,
+    end_u: u32,
     translate: Option<&CaseTranslation>,
 ) {
-    ranges.push((start, end));
+    ranges.push((start_u, end_u));
     let Some(translate) = translate else {
         return;
     };
 
-    let start_u = start as u32;
-    let end_u = end as u32;
     for code in start_u..=end_u {
         let translated = translate.translate(code);
         if let Some(byte) = regex_char_to_unibyte(translated) {
@@ -390,9 +381,7 @@ fn add_multibyte_range(
         if translated >= start_u && translated <= end_u {
             continue;
         }
-        if let Some(ch) = char::from_u32(translated) {
-            push_or_merge_multibyte_range(ranges, ch);
-        }
+        push_or_merge_multibyte_range(ranges, translated);
     }
 }
 
@@ -477,7 +466,7 @@ fn apply_posix_class(
     name: &str,
     buffer: &mut [u8],
     bitmap_start: usize,
-    mb_ranges: &mut Vec<(char, char)>,
+    mb_ranges: &mut Vec<(u32, u32)>,
     class_bits: &mut u32,
     translate: Option<&CaseTranslation>,
 ) -> Result<(), RegexCompileError> {
@@ -595,9 +584,9 @@ fn apply_posix_class(
     // These explicit ranges remain only for the two classes that are pure
     // broad range tests and were represented this way historically.
     match name {
-        // Non-ASCII entirely: 0x80..=max Unicode scalar.
+        // Non-ASCII entirely: every code from 0x80 on, beyond Unicode too.
         "nonascii" | "multibyte" => {
-            mb_ranges.push(('\u{80}', '\u{10FFFF}'));
+            mb_ranges.push((0x80, emacs_char::MAX_CHAR));
         }
         _ => {}
     }

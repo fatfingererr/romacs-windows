@@ -97,6 +97,7 @@ fn undertaker() -> &'static rayon::ThreadPool {
 /// Where a collection has no threads, here.
 pub(super) fn trim_after_graves(asked: usize) {
     if threads(asked) == 1 { return crate::world::arena::trim(); }
+    // HOST(pure): schedules work on the graves' Rayon pool of this process, no outside resource (rule 5)
     undertaker().spawn(|| {
         crate::world::arena::trim();
         #[cfg(test)]
@@ -121,8 +122,8 @@ enum Seen<'a> {
     Text { bytes: usize, properties: bool },
     /// A bignum, bytes, a bool vector: memory, and no Values, its payload.
     Memory(usize),
-    /// A syntax table, an SQLite handle, the thread: no Values, and side
-    /// effects when dropped.
+    /// A syntax table, an SQLite handle, the thread, a frozen backing: no
+    /// Values, and side effects when dropped.
     Inert,
     Finalizer(Value),
     Buffer,
@@ -155,10 +156,12 @@ impl<'a> Seen<'a> {
             Vector(values) | Record(values) => Seen::Values(values, values.capacity() - values.len()),
             String(s) | RawString(s) => Seen::Text { bytes: s.bytes().len(), properties: !s.properties.is_empty() },
             Bignum(_) | Bytes(..) | BoolVector(_) => Seen::Memory(data::payload_bytes(object)),
-            SyntaxTable(_) | Sqlite(_) | Thread => Seen::Inert,
+            SyntaxTable(_) | Sqlite(_) | Thread | Backing(_) => Seen::Inert,
             Finalizer(function) => Seen::Finalizer(*function),
             Buffer(_) | ByteBuffer(_) => Seen::Buffer,
-            _ => Seen::Other,
+            // Each kind is named, so a new one is classified before it compiles.
+            Window(_) | Frame(_) | Terminal(_) | WindowConfiguration(_) | Treesit(_) | Process(_) | CharTable(_)
+            | SubCharTable(_) | MapKeymapCursor(_) | Marker(_) | Overlay(_) | HashTable(_) | Obarray(_) => Seen::Other,
         }
     }
 }
@@ -262,7 +265,7 @@ impl Vm {
             written_slots,
             slots: &self.slots, variable_redirects: &self.variable_redirects, functions: &self.functions,
             generated_symbols: &self.generated_symbols, cell_pairs: &self.cell_pairs,
-            execution: &self.execution, spare_programs: &self.spare_programs,
+            execution: &self.mutator_rest.execution, spare_programs: &self.mutator_rest.spare_programs,
             stacks: self.register_roots(),
             in_obarray, code_marks,
         }
@@ -307,9 +310,6 @@ pub(super) struct Marking {
     pub(super) closures: RawTable<Closure>,
     pub(super) cells: RawTable<Value>,
     pub(super) objects: RawTable<data::Object>,
-    /// A minor's: its sweep passes the cards no entry was handed out or
-    /// stored into in (`Table::touched`), all old.
-    minor: bool,
     verify: bool,
     n: usize,
     /// Whether this process may hold threads (`threads`): then what the
@@ -394,7 +394,7 @@ impl Marking {
         // SAFETY: the caller's.
         let (conses, closures, cells, objects) = unsafe { (vm.conses.raw(minor), vm.closures.raw(minor), vm.cells.raw(minor), vm.objects.raw(minor)) };
         Self {
-            conses, closures, cells, objects, minor,
+            conses, closures, cells, objects,
             verify: vm.gc_stress.verify, n, graves: threads(vm.gc_stress.threads) > 1, batch: Mutex::default(),
             queue: Injector::new(), outstanding: AtomicUsize::new(0),
             stop: AtomicBool::new(false), parked: AtomicUsize::new(0), park: Mutex::new(()), wake: Condvar::new(),
@@ -413,6 +413,7 @@ impl Marking {
     pub(super) fn crew<R>(&self, view: &MarkView<'_>, work: impl FnOnce() -> R) -> R {
         if self.n == 1 { return work(); }
         pool(self.n - 1).in_place_scope(|scope| {
+            // HOST(pure): schedules work in a Rayon scope of this process, no outside resource (rule 5)
             for _ in 1..self.n { scope.spawn(|_| self.serve(view)); }
             let _leaving = Leaving(self);
             work()
@@ -432,6 +433,7 @@ impl Marking {
         if self.n == 1 { return run(own); }
         pool(self.n - 1).in_place_scope(|scope| {
             for _ in 1..self.n {
+                // HOST(pure): schedules work in a Rayon scope of this process, no outside resource (rule 5)
                 scope.spawn(|_| {
                     let mut w = Worker::default();
                     run(&mut w);
@@ -473,6 +475,7 @@ impl Marking {
         if DROPPING.swap(true, Ordering::AcqRel) { return drop(batch); }
         #[cfg(test)]
         self.buried.fetch_add(batch.iter().map(Vec::len).sum(), Ordering::AcqRel);
+        // HOST(pure): schedules work on the graves' Rayon pool of this process, no outside resource (rule 5)
         undertaker().spawn(move || {
             #[cfg(test)]
             test::slow_drop();
@@ -580,7 +583,7 @@ impl Marking {
                     // symbols are never reclaimed (DIVERGENCES VM2-BOOT4), so a
                     // plist is a root for every slot, interned or not.
                     if keep(&s.plist) { w.stack.push(s.plist); }
-                    if keep(&s.value) { w.stack.push(s.value); }
+                    if keep(&s.raw_value()) { w.stack.push(s.raw_value()); }
                 }
                 units
             }
@@ -614,6 +617,7 @@ impl Marking {
         let mut waits = 0;
         while !self.stop.load(Ordering::Acquire) {
             let Some(work) = self.take() else {
+                // HOST(pure): waits on a thread of this process, no outside peer (rule 5)
                 self.wait(&mut waits, || !self.queue.is_empty());
                 continue;
             };
@@ -662,6 +666,7 @@ impl Marking {
                 // A key press is looked for while the other threads work too.
                 if self.n > 1 && key() { return false; }
                 // What it waits for: a chunk, a hand-over, or the last chunk's end.
+                // HOST(pure): waits on a thread of this process, no outside peer (rule 5)
                 self.wait(&mut waits, || !self.queue.is_empty() || !self.serial.lock().unwrap().is_empty() || self.drained());
                 continue;
             };
@@ -691,19 +696,14 @@ impl Marking {
         assert!(self.holds(vm), "a table changed between its mark and its sweep");
         vm.objects.unreached(|object| !Grave::takes(object))
     }
-    /// Sweep VM's tables: their freed counts and ends, and the dead with
-    /// side effects.
-    pub(super) fn sweep(&self, vm: &Vm, own: &mut Worker) -> Swept {
+    /// Sweep RANGES of VM's tables, a full's each whole, a minor's set
+    /// cards (`Table::touched`): their freed counts and ends, and the dead
+    /// with side effects.
+    pub(super) fn sweep(&self, vm: &Vm, own: &mut Worker, ranges: &[Vec<Range<usize>>; 4]) -> Swept {
         assert!(self.holds(vm), "a table changed between its mark and its sweep");
         // One batch waits at a time (`DROPPING'); a process with no threads
         // has none.
         let defer = self.graves && !DROPPING.load(Ordering::Acquire);
-        // A full's ranges are its tables, a minor's their set cards.
-        let ranges: [Vec<Range<usize>>; 4] = if self.minor {
-            [vm.conses.touched(), vm.closures.touched(), vm.cells.touched(), vm.objects.touched()]
-        } else {
-            [self.conses.len(), self.closures.len(), self.cells.len(), self.objects.len()].map(|len| std::iter::once(0..len).collect())
-        };
         let chunks: Vec<(usize, Range<usize>)> = ranges.iter().enumerate()
             .flat_map(|(table, runs)| runs.iter().flat_map(move |run| run.clone().step_by(RANGE).map(move |from| (table, from..(from + RANGE).min(run.end)))))
             .collect();
@@ -881,65 +881,76 @@ impl Marking {
         }
     }
     /// What function ID holds: its literals, the symbols and functions it
-    /// names, and its lowered code in every program. The work it took.
+    /// names (`function_edges`), and its lowered code in every program. The
+    /// work it took.
     fn trace_code(&self, view: &MarkView<'_>, id: usize, w: &mut Worker) -> usize {
-        let in_obarray = view.in_obarray;
-        let keep = |v: &Value| traced(*v, in_obarray);
         let function = &view.functions[id];
-        // R215: a lazily held body is reachable exactly when its function is,
-        // which may be through a closure alone.
-        if let Some(lazy) = &function.lazy {
-            w.stack.push(lazy.body);
-            for name in &lazy.names {
-                if let Name::Generated(id) = name && let Some(&slot) = view.generated_symbols.get(id) {
-                    w.stack.push(Value::reference(slot + 1, 7));
-                }
-            }
-        }
-        // A pending compiled-Lisp body: what its code will name.
-        if let Some(body) = &function.pending {
-            w.stack.extend(body.values.iter().copied());
-            w.code.extend(body.children.iter().copied());
-        }
-        // The lambda list, which slot 0 answers, outlives the lazy body.
-        let mut nested = Vec::new();
-        for form in function.lazy.iter().flat_map(|lazy| &lazy.args).chain(function.params.iter().flatten()) {
-            let mut next = Some(form);
-            while let Some(form) = next.take().or_else(|| nested.pop()) {
-                match form {
-                    Form::Generated(id) => if let Some(&slot) = view.generated_symbols.get(id) { w.stack.push(Value::reference(slot + 1, 7)); },
-                    Form::List(items) | Form::Vector(items) => nested.extend(items),
-                    Form::Dotted(items, tail) => { nested.extend(items); nested.push(tail); }
-                    _ => {}
-                }
-            }
-        }
-        for op in &function.code {
-            let mut op = *op;
-            op.visit_values(&mut |v| if keep(v) { w.stack.push(*v) });
-            // Only a symbol interned in an obarray of its own can die.
-            let symbol = |slot: usize| in_obarray[slot].then(|| Value::reference(slot + 1, 7));
-            // A direct call's cache is not followed: its target is read only
-            // under its slot's version, and then the slot's cell holds it. A
-            // site's lowered entry still names the function it last entered
-            // (`Program::trace_function'), so that function's code, though
-            // not what a closure of it captured, lives until the site runs
-            // again.
-            match op {
-                Op::Global(_, slot) | Op::SetGlobal(slot, _) | Op::Bind(slot, _)
-                | Op::BindLate(slot, _) | Op::ReadLate(_, _, slot) | Op::WriteLate(_, _, slot)
-                | Op::Define(slot, _) | Op::DefineMacro(slot, _)
-                | Op::Sealed(_, slot, _, _)
-                | Op::Direct(_, slot, _, _, _) => w.stack.extend(symbol(slot)),
-                Op::Closure(_, child, _) => w.code.push(child),
-                _ => {}
-            }
-        }
+        function_edges(function, view.in_obarray, view.generated_symbols, &mut w.stack, &mut w.code);
         for program in std::iter::once(view.execution).chain(view.spare_programs) {
             program.trace_function(id, &mut w.stack, &mut w.code);
         }
         // A lazily held body has no ops yet, but a queue of them is still work.
         function.code.len() + 1
+    }
+}
+
+/// What FUNCTION's own body holds, to mark: its literals and lazy body, the
+/// symbols it names that can die (generated ones, and those of an obarray of
+/// their own: IN_OBARRAY), onto STACK, and the functions its closure sites
+/// and pending body name onto CODE. A table function's (`trace_code`, which
+/// adds its lowered code) and a heap part's (`Vm::part_function_roots`).
+pub(crate) fn function_edges(function: &crate::Function, in_obarray: &[bool], generated_symbols: &HashMap<GeneratedName, usize>, stack: &mut Vec<Value>, code: &mut Vec<usize>) {
+    let keep = |v: &Value| traced(*v, in_obarray);
+    // R215: a lazily held body is reachable exactly when its function is,
+    // which may be through a closure alone.
+    if let Some(lazy) = &function.lazy {
+        stack.push(lazy.body);
+    }
+    let capture_names = function.environment.iter()
+        .flat_map(|layout| &layout.slots).filter_map(|slot| slot.name.as_ref());
+    for name in capture_names.chain(function.lazy.iter().flat_map(|lazy| &lazy.names)) {
+        if let Name::Generated(id) = name && let Some(&slot) = generated_symbols.get(id) {
+            stack.push(Value::reference(slot + 1, 7));
+        }
+    }
+    // A pending compiled-Lisp body: what its code will name.
+    if let Some(body) = &function.pending {
+        stack.extend(body.values.iter().copied());
+        code.extend(body.children.iter().copied());
+    }
+    // The lambda list, which slot 0 answers, outlives the lazy body.
+    let mut nested = Vec::new();
+    for form in function.lazy.iter().flat_map(|lazy| &lazy.args).chain(function.params.iter().flatten()) {
+        let mut next = Some(form);
+        while let Some(form) = next.take().or_else(|| nested.pop()) {
+            match form {
+                Form::Generated(id) => if let Some(&slot) = generated_symbols.get(id) { stack.push(Value::reference(slot + 1, 7)); },
+                Form::List(items) | Form::Vector(items) => nested.extend(items),
+                Form::Dotted(items, tail) => { nested.extend(items); nested.push(tail); }
+                _ => {}
+            }
+        }
+    }
+    for op in &function.code {
+        let mut op = *op;
+        op.visit_values(&mut |v| if keep(v) { stack.push(*v) });
+        // Only a symbol interned in an obarray of its own can die.
+        let symbol = |slot: usize| in_obarray[slot].then(|| Value::reference(slot + 1, 7));
+        // A direct call's cache is not followed: its target is read only
+        // under its slot's version, and then the slot's cell holds it. A
+        // site's lowered entry still names the function it last entered
+        // (`Program::trace_function'), so that function's code, though
+        // not what a closure of it captured, lives until the site runs
+        // again.
+        match op {
+            Op::Global(_, slot) | Op::SetGlobal(slot, _) | Op::Bind(slot, _)
+            | Op::BindLate(slot, _) | Op::ReadLate(_, _, slot) | Op::WriteLate(_, _, slot)
+            | Op::Define(slot, _) | Op::DefineMacro(slot, _)
+            | Op::Sealed(_, slot, _, _)
+            | Op::Direct(_, slot, _, _, _) => stack.extend(symbol(slot)),
+            Op::Closure(_, child, _) => code.push(child),
+            _ => {}
+        }
     }
 }
 
@@ -1276,11 +1287,11 @@ mod tests {
         let stale = vm.alloc_cons(Value::NIL, Value::NIL);
         vm.collect_garbage();
         let collections = vm.heap_stats().collections;
-        vm.external_roots.push(stale);
+        vm.mutator.external_roots.push(stale);
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vm.collect_garbage()));
         assert!(unwound.is_err(), "verify refuses a stale reference");
         assert_eq!(vm.heap_stats().collections, collections, "nothing was collected");
-        vm.external_roots.pop();
+        vm.mutator.external_roots.pop();
         vm.collect_garbage();
         assert_eq!(vm.heap_stats().collections, collections + 1);
     }

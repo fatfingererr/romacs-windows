@@ -353,6 +353,10 @@ impl Leaf<'_> {
     pub(crate) fn process_ticks_acknowledge(&mut self) {
         self.vm.subprocesses.update_tick = self.vm.subprocesses.tick;
     }
+    /// Make the global tick pending again, no process's own tick moved.
+    pub(crate) fn process_ticks_raise(&mut self) {
+        self.vm.subprocesses.tick += 1;
+    }
     /// status_notify after the drain: update the status, deactivate or
     /// remove a finished process, and return the sentinel's message.
     pub(crate) fn process_status_finish(&mut self, proc: Value) -> Out {
@@ -373,14 +377,34 @@ impl Leaf<'_> {
         Ok(message)
     }
 
+    /// GNU maybe_quit: a quit `quit-flag' holds, raised.
+    pub(crate) fn maybe_quit(&mut self) -> Result<()> {
+        self.vm.quit_fault()
+    }
+
     /// handle_child_signal, polled: record every live child's status change.
     pub(crate) fn reap_children(&mut self) {
-        self.vm.subprocesses.reap_deleted();
+        // With no deleted child and no process, there is nothing to reap, and
+        // nothing issued: every wait for input comes here.
+        if !self.vm.subprocesses.has_deleted() && self.hidden_value(ALIST) == Value::NIL { return }
+        // Children reaped, deleted ones' files unlinked and each one's report
+        // to an isolate's spawner retired: an issuance whose progress is
+        // each of those.
+        let _ = self.issue_marked_with(crate::host::Class::Escape, |cx| {
+            cx.vm.subprocesses.reap_deleted();
+            cx.reap_live_children();
+            Ok::<(), ()>(())
+        });
+    }
+
+    /// `reap_children`'s live children: each status change recorded.
+    fn reap_live_children(&mut self) {
         for proc in self.process_values() {
             let Some(p) = self.process_if(proc) else { continue };
             if !p.alive || p.pid <= 0 {
                 continue;
             }
+            // TODO(#436): a live child's status change consumed, a take, unsettled at its record point, until the process slice
             let Some(status) = sp::wait_status(p.pid as i32, rustix::process::WaitOptions::UNTRACED | rustix::process::WaitOptions::CONTINUED) else { continue };
             self.process_tick(proc);
             let p = self.process_mut(proc);
@@ -398,12 +422,14 @@ impl Leaf<'_> {
     /// One pass of wait_reading_process_output's select: reap, poll for at
     /// most SECONDS (nil: forever), flush queued writes, and return the
     /// process whose channel is readable (round robin), (connect PROC ERRNO
-    /// REMOTE LOCAL) for a finished :nowait connection, t when something
-    /// else woke the wait or a status changed, or nil on timeout.
+    /// REMOTE LOCAL) for a finished :nowait connection, `writable' when
+    /// SEND_PROC, the process the waiting send writes, can take more, t
+    /// when something else woke the wait or a status changed, or nil on
+    /// timeout.
     /// With READ_KBD, as wait_reading_process_output's READ_KBD, the
     /// keyboard's other sources wake it too: queued file notification
     /// events end it with `input', unread, for read_char to handle.
-    pub(crate) fn process_select(&mut self, wait_proc: Value, just_this: bool, seconds: Option<f64>, read_kbd: bool) -> Out {
+    pub(crate) fn process_select(&mut self, wait_proc: Value, just_this: bool, seconds: Option<f64>, read_kbd: bool, send_proc: Value) -> Out {
         // Reaping closes a child's pidfd and stops reading it, so nothing
         // would wake the poll for its status change: hand that change to
         // status_notify before blocking, as GNU's SIGCHLD wakeup does.
@@ -413,7 +439,7 @@ impl Leaf<'_> {
             self.vm.subprocesses.activity += 1;
             return Ok(Value::TRUE);
         }
-        let (mut fds, owners) = self.select_set(wait_proc, just_this);
+        let (mut fds, owners) = self.select_set(wait_proc, just_this, send_proc);
         let keyboard = read_kbd.then(|| self.vm.file_notify_fd()).flatten();
         fds.extend(keyboard.map(|fd| (fd, libc::POLLIN)));
         if wait_proc != Value::NIL && just_this && !self.process_infd(wait_proc) {
@@ -428,7 +454,13 @@ impl Leaf<'_> {
             self.vm.subprocesses.activity += 1;
             return self.process_select_ready(decrypted, Vec::new());
         }
-        let timeout = seconds.map(|s| std::time::Duration::from_secs_f64(s.clamp(0.0, 1e7)));
+        // A C-g this round's timers took into `quit-flag' quits at the
+        // next round's top (`romacs--maybe-quit'), after what is ready now
+        // is read, as GNU's does; the poll wakes only for a press still
+        // counted, so it does not wait for it. A reader's wait (GNU's
+        // READ_KBD -1) leaves it to read_char.
+        let held = !read_kbd && self.vm.quit_held();
+        let timeout = if held { Some(0.0) } else { seconds }.map(|s| std::time::Duration::from_secs_f64(s.clamp(0.0, 1e7)));
         // A worker's interrupt or termination is its quit before the wait
         // blocks (one an `inhibit-quit' since unbound held) and once it ended
         // the wait; one still held leaves the events to dispatch.
@@ -447,15 +479,27 @@ impl Leaf<'_> {
         }
         self.vm.subprocesses.activity += 1;
         self.reap_children();
+        self.process_select_woken(&revents, &owners)
+    }
+    /// What the poll's REVENTS woke for OWNERS: queued writes flushed, and
+    /// process_select's answer.  Output ready is read before the send's
+    /// process is answered `writable', as GNU's wait reads it while a send
+    /// waits: the send's last bytes are not written yet.  A :nowait
+    /// connection finished in the same poll is answered before both, and
+    /// its output can then come after the send returns (a known limit: no
+    /// caller relies on that order).
+    fn process_select_woken(&mut self, revents: &[i16], owners: &[(Value, Wake)]) -> Out {
+        let mut writable = false;
         let mut readable = Vec::new();
         let mut connected = Vec::new();
-        for (&r, &(proc, wake)) in revents.iter().zip(&owners) {
+        for (&r, &(proc, wake)) in revents.iter().zip(owners) {
             if r == 0 {
                 continue;
             }
             match wake {
                 Wake::Read => readable.push(proc),
-                Wake::Write => self.process_flush(proc)?,
+                Wake::Write => self.process_flush_waited(proc),
+                Wake::Writable => writable = true,
                 Wake::Connect => connected.push(proc),
                 Wake::Handshake => match self.gnutls_handshake_poll(proc) {
                     super::gnutls::Handshake::Pending => {}
@@ -468,6 +512,9 @@ impl Leaf<'_> {
                 Wake::Child => {}
             }
         }
+        if writable && readable.is_empty() {
+            return Ok(self.sym("writable"));
+        }
         self.process_select_ready(readable, connected)
     }
     /// (tls PROC RESULT): PROC's handshake ended, with gnutls_make_error's
@@ -478,11 +525,18 @@ impl Leaf<'_> {
     }
     /// The descriptors the wait selects on, with what each readiness means:
     /// WAIT_PROC's alone when JUST_THIS, else every process's.
-    fn select_set(&mut self, wait_proc: Value, just_this: bool) -> (Vec<(RawFd, i16)>, Vec<(Value, Wake)>) {
+    /// A process a synchronous send is writing (`romacs--sending-processes')
+    /// is left to that send: its queue is not the wait's to write, and only
+    /// the send's own wait, given it as SEND_PROC, polls it, to end once it
+    /// can take more.
+    fn select_set(&mut self, wait_proc: Value, just_this: bool, send_proc: Value) -> (Vec<(RawFd, i16)>, Vec<(Value, Wake)>) {
         let mut fds: Vec<(RawFd, i16)> = Vec::new();
         let mut owners: Vec<(Value, Wake)> = Vec::new();
         let candidates = if wait_proc != Value::NIL && just_this { vec![wait_proc] } else { self.process_values() };
+        let sending = self.intern("romacs--sending-processes");
+        let sending = self.variable_value(sending).ok().flatten().unwrap_or(Value::NIL);
         for proc in candidates {
+            let synchronous = self.list_has(sending, proc);
             let Some(channel) = self.channel(proc) else { continue };
             let connecting = channel.connecting.is_some();
             if connecting && let Some(fd) = &channel.infd {
@@ -499,9 +553,10 @@ impl Leaf<'_> {
                 owners.push((proc, Wake::Read));
             }
             let records = channel.tls.as_deref().is_some_and(|s| s.active && s.stage == crate::tls::stage::READY && s.wants_write());
-            if (!channel.pending.is_empty() || records) && let Some(fd) = &channel.outfd {
+            let wake = if !synchronous { Some(Wake::Write) } else { (proc == send_proc).then_some(Wake::Writable) };
+            if let Some(wake) = wake && (!channel.pending.is_empty() || records) && let Some(fd) = &channel.outfd {
                 fds.push((fd.as_raw_fd(), libc::POLLOUT));
-                owners.push((proc, Wake::Write));
+                owners.push((proc, wake));
             }
             if let Some(fd) = &channel.pidfd {
                 fds.push((fd.as_raw_fd(), libc::POLLIN));
@@ -509,6 +564,16 @@ impl Leaf<'_> {
             }
         }
         (fds, owners)
+    }
+    /// Whether LIST holds ITEM (`memq').
+    fn list_has(&self, mut list: Value, item: Value) -> bool {
+        while let Some((car, rest)) = self.pair(list) {
+            if car == item {
+                return true;
+            }
+            list = rest;
+        }
+        false
     }
     /// What the wait selected: a finished connection, else the readable
     /// process to read, chosen as wait_reading_process_output chooses.
@@ -541,9 +606,10 @@ impl Leaf<'_> {
         let channel = self.channel_mut(proc)?;
         let fd = channel.infd.as_ref()?.as_fd();
         let mut errno = sp::socket_error(fd);
-        while errno != 0 && let Some(next) = channel.connecting.as_mut().filter(|rest| !rest.is_empty()).map(|rest| rest.remove(0)) {
-            match crate::host::connect_nonblocking(next).and_then(|fd| Ok((sp::dup(&fd)?, fd))) {
+        while errno != 0 && let Some(next) = self.channel_mut(proc)?.connecting.as_mut().filter(|rest| !rest.is_empty()).map(|rest| rest.remove(0)) {
+            match self.vm.issue(crate::host::Class::Acquisition, || crate::host::connect_nonblocking(next)).and_then(|fd| Ok((sp::dup(&fd)?, fd))) {
                 Ok((outfd, infd)) => {
+                    let channel = self.channel_mut(proc)?;
                     channel.infd = Some(infd);
                     channel.outfd = Some(outfd);
                     return None;
@@ -551,6 +617,7 @@ impl Leaf<'_> {
                 Err(error) => errno = error.raw_os_error().unwrap_or(libc::ECONNREFUSED),
             }
         }
+        let channel = self.channel_mut(proc)?;
         channel.connecting = None;
         let fd = channel.infd.as_ref()?.as_fd();
         let address = |local| (errno == 0).then(|| sp::socket_address(fd, local).ok().flatten()).flatten();
@@ -569,20 +636,35 @@ impl Leaf<'_> {
         let fds: Vec<(RawFd, i16)> = self.process_values().into_iter()
             .filter_map(|p| self.channel(p).filter(|c| c.reading).and_then(|c| c.infd.as_ref()).map(|fd| (fd.as_raw_fd(), libc::POLLIN)))
             .collect();
-        let revents = sp::poll(&fds, Some(std::time::Duration::ZERO)).map_err(|e| self.file_errno("Failed select", &e))?;
+        let revents = sp::poll_now(&fds).map_err(|e| self.file_errno("Failed select", &e))?;
         Ok(revents.iter().any(|&r| r != 0))
     }
 
     /// read_process_output's read and decode: (NBYTES . TEXT), NBYTES < 0
     /// with TEXT the errno when the read failed, NBYTES = 0 at end of file.
     pub(crate) fn process_read(&mut self, proc: Value) -> Out {
+        let mut buf = std::mem::take(&mut self.vm.subprocesses.read_buffer);
+        let out = self.process_read_into(proc, &mut buf);
+        self.vm.subprocesses.read_buffer = buf;
+        out
+    }
+
+    /// process_read through BUF, whose contents and length mean nothing
+    /// before or after: the carryover, then at most READMAX bytes read.
+    fn process_read_into(&mut self, proc: Value, buf: &mut Vec<u8>) -> Out {
         let readmax = self.process(proc)?.readmax;
         let Some(channel) = self.channel_mut(proc) else { return Ok(self.cons(fixnum(-1), fixnum(libc::EBADF.into()))) };
         let Some(fd) = channel.infd.as_ref().map(|f| f.as_fd()) else { return Ok(self.cons(fixnum(-1), fixnum(libc::EBADF.into()))) };
-        let mut buf = vec![0; readmax];
+        let carried = channel.carryover.len();
+        if buf.len() < carried + readmax {
+            buf.resize(carried + readmax, 0);
+        }
+        buf[..carried].copy_from_slice(&channel.carryover);
+        let space = &mut buf[carried..carried + readmax];
         let read = match channel.tls.as_deref_mut().filter(|s| s.active) {
-            Some(session) => session.read(fd, &mut buf),
-            None => sp::read(fd, &mut buf),
+            // TODO(#436): a TLS read may answer its peer (an alert, a key update), writes outside an issuance
+            Some(session) => crate::host::gap(|| session.read(fd, space)),
+            None => sp::read(fd, space),
         };
         let nbytes = match read {
             Ok(n) => n,
@@ -591,39 +673,50 @@ impl Leaf<'_> {
                 return Ok(self.cons(fixnum(-1), fixnum(errno.into())));
             }
         };
-        buf.truncate(nbytes);
+        if self.channel(proc).is_some_and(|c| c.framer.is_some()) {
+            return self.process_read_framed(proc, &buf[carried..carried + nbytes]);
+        }
         let channel = self.channel_mut(proc).expect("read channel");
-        let mut bytes = std::mem::take(&mut channel.carryover);
-        let carried = bytes.len();
+        channel.carryover.clear();
         if nbytes == 0 {
             if channel.last_block {
                 return Ok(self.cons(fixnum(0), Value::NIL));
             }
+            // TODO(#436): the first end of file consumed (and the carryover it releases), a take, unsettled, until the process slice
             channel.last_block = true;
         }
         let last = channel.last_block;
-        bytes.extend_from_slice(&buf);
         self.process_mut(proc).nbytes_read += nbytes as u64;
-        let text = self.process_decode(proc, bytes, last)?;
+        // The bytes are taken: they commit at the read's completion, before
+        // any filter's dispatch (L1b §3.3).
+        if nbytes > 0 {
+            self.vm.take_settled();
+        }
+        let text = self.process_decode(proc, &buf[..carried + nbytes], last)?;
         Ok(self.cons(fixnum((nbytes + carried) as i64), text))
     }
     /// decode_coding_c_string into a string with PROC's decoding coding
     /// system, holding as carryover unless LAST an incomplete UTF-8 tail or
     /// the CR a DOS end of line may continue; then
     /// read_process_output_set_last_coding_system.
-    fn process_decode(&mut self, proc: Value, mut bytes: Vec<u8>, last: bool) -> Out {
-        let coding = self.process(proc)?.get(Slot::Decode);
+    fn process_decode(&mut self, proc: Value, mut bytes: &[u8], last: bool) -> Out {
+        let process = self.process(proc)?;
+        let decoder = process.get(Slot::Decoder);
+        let coding = if decoder == Value::NIL { process.get(Slot::Decode) } else { decoder };
         if !last {
-            let mut keep = if self.coding_utf8_family(coding)? { incomplete_utf8_tail(&bytes) } else { 0 };
+            let mut keep = if self.coding_utf8_family(coding)? { incomplete_utf8_tail(bytes) } else { 0 };
             if keep == 0 && bytes.last() == Some(&b'\r') && self.coding_eol_dos(coding)? {
                 keep = 1;
             }
-            let tail = bytes.split_off(bytes.len() - keep);
-            self.channel_mut(proc).expect("decoding channel").carryover = tail;
+            let (whole, tail) = bytes.split_at(bytes.len() - keep);
+            self.channel_mut(proc).expect("decoding channel").carryover.extend_from_slice(tail);
+            bytes = whole;
         }
         let text = self.decode_output(bytes, coding)?;
         let last_used = self.intern("last-coding-system-used");
         let used = self.variable_value(last_used)?.unwrap_or(Value::NIL);
+        // What detection found decodes the next read too.
+        self.process_mut(proc).set(Slot::Decoder, used);
         if self.process(proc)?.get(Slot::Decode) != used {
             self.process_mut(proc).set(Slot::Decode, used);
             if self.process(proc)?.get(Slot::Encode) == Value::NIL && self.channel(proc).is_some_and(|c| c.outfd.is_some()) {
@@ -632,7 +725,40 @@ impl Leaf<'_> {
         }
         Ok(text)
     }
-    fn coding_spec_checked(&mut self, coding: Value) -> Result<Value> {
+    /// The error, without the coding system, that inserting TEXT at
+    /// position AT of a multibyte buffer would signal (a five-byte
+    /// character, text.rs `Unheld'), or None: the default filter's check
+    /// before it changes the buffer. A string flagged UTF-8 is held without
+    /// a scan.
+    pub(crate) fn unheld_text(&self, text: Value, at: usize) -> Result<Option<String>> {
+        if self.vm.string_flagged_utf8(text) {
+            return Ok(None);
+        }
+        let view = self.vm.str_view(text).ok_or_else(|| Fault::Wrong("stringp", text))?;
+        Ok(crate::text::check_held(view.bytes(), at).err())
+    }
+
+    /// setup_process_coding_systems: decode PROC's output with its decoding
+    /// coding system, made raw-text (keeping its EOL) when the default filter
+    /// inserts into a unibyte buffer, which takes the output as bytes. GNU
+    /// skips a process without descriptors, whose decoder they index;
+    /// PROC's own slot needs no descriptor, so a process is set up before
+    /// it is spawned.
+    pub(crate) fn setup_process_decoder(&mut self, proc: Value) -> Result<()> {
+        let process = self.process(proc)?;
+        let (coding, filter, buffer) = (process.get(Slot::Decode), process.get(Slot::Filter), process.get(Slot::Buffer));
+        let unibyte = filter == self.intern("internal-default-process-filter")
+            && self.buffer_state(buffer).is_some_and(|b| b.live)
+            && { let multibyte = self.intern("enable-multibyte-characters"); self.buffer_local_read(multibyte, buffer)? == Value::NIL };
+        let decoder = if unibyte {
+            crate::prim::prims::write_coding::raw_text_coding_system(self, coding)?.map_err(|lazy| Fault::Wrong("coding-system-p", lazy))?
+        } else {
+            coding
+        };
+        self.process_mut(proc).set(Slot::Decoder, decoder);
+        Ok(())
+    }
+    pub(super) fn coding_spec_checked(&mut self, coding: Value) -> Result<Value> {
         let coding = if coding == Value::NIL { self.sym("no-conversion") } else { coding };
         let spec = self.coding_spec(coding)?;
         if spec == Value::NIL {
@@ -657,7 +783,7 @@ impl Leaf<'_> {
     /// decode_coding_c_string of BYTES with CODING (nil: no-conversion),
     /// setting `last-coding-system-used'. `undecided' runs the coding
     /// owner's detection (detect_coding), as insert-file-contents does.
-    pub(crate) fn decode_output(&mut self, bytes: Vec<u8>, coding: Value) -> Out {
+    pub(crate) fn decode_output(&mut self, bytes: &[u8], coding: Value) -> Out {
         let coding = if coding == Value::NIL { self.sym("no-conversion") } else { coding };
         let spec = self.coding_spec_checked(coding)?;
         let attrs = self.vector_get(spec, fixnum(0))?;
@@ -667,11 +793,11 @@ impl Leaf<'_> {
         let name = if kind == self.intern("undecided") {
             if bytes.is_ascii() && !bytes.contains(&b'\r') {
                 // Nothing to detect: the text, and the coding system stays.
-                let text = self.make_string(bytes, true);
+                let text = self.make_string(bytes.to_vec(), true);
                 self.store_variable(last_used, coding)?;
                 return Ok(text);
             }
-            match self.coding_detected_system(spec, attrs, &bytes)? {
+            match self.coding_detected_system(spec, attrs, bytes)? {
                 Some(found) => found,
                 None => {
                     let suffix = if eol == self.intern("unix") { "-unix" } else if eol == self.intern("dos") { "-dos" } else if eol == self.intern("mac") { "-mac" } else { "" };
@@ -681,8 +807,7 @@ impl Leaf<'_> {
         } else {
             coding
         };
-        let raw = self.make_string(bytes, false);
-        self.coding_convert_string(raw, name, Value::NIL, Value::NIL, false)
+        self.coding_decode_bytes(bytes, name)
     }
     /// wait_reading_process_output's handling of a read of NREAD bytes
     /// (ERRNO when negative) from PROC's channel.
@@ -739,19 +864,27 @@ impl Leaf<'_> {
             return Err(Fault::Error(format!("Output file descriptor of {name} is closed")));
         };
         if let Some(bytes) = bytes {
-            channel.pending.extend_from_slice(&bytes);
+            channel.pending.extend(&bytes);
         }
         self.process_flush(proc)?;
         Ok(if self.channel(proc).is_some_and(|c| c.pending.is_empty()) { Value::TRUE } else { Value::NIL })
     }
-    fn process_flush(&mut self, proc: Value) -> Result<()> {
+    /// PROC's pending output written, an issued escape.
+    pub(super) fn process_flush(&mut self, proc: Value) -> Result<()> {
+        // Nothing to write issues nothing.
+        if self.channel(proc).is_none_or(|c| c.pending.is_empty() && c.tls.is_none()) { return Ok(()) }
+        // A nonblocking send can succeed having sent nothing: only its marks
+        // (`send_or_write`, a mark per positive write) prove progress.
+        self.issue_marked_with(crate::host::Class::Escape, |cx| cx.process_flush_channel(proc))
+    }
+    fn process_flush_channel(&mut self, proc: Value) -> Result<()> {
         let Some(channel) = self.channel_mut(proc) else { return Ok(()) };
         let Some(fd) = channel.outfd.as_ref().map(|f| f.as_fd()) else { return Ok(()) };
         if let Some(session) = channel.tls.as_deref_mut().filter(|s| s.active) {
             // emacs_gnutls_write: the session takes the bytes into records
             // and holds what the socket does not take yet; before READY it
             // takes nothing, and the bytes wait for the handshake.
-            let written = session.flush(fd).and_then(|()| if channel.pending.is_empty() { Ok(0) } else { session.write(fd, &channel.pending) });
+            let written = session.flush(fd).and_then(|()| if channel.pending.is_empty() { Ok(0) } else { session.write(fd, channel.pending.make_contiguous()) });
             return match written {
                 Ok(n) => { channel.pending.drain(..n); Ok(()) }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(()),
@@ -762,7 +895,7 @@ impl Leaf<'_> {
             };
         }
         while !channel.pending.is_empty() {
-            match sp::write(fd, &channel.pending) {
+            match sp::write(fd, channel.pending.as_slices().0) {
                 Ok(0) => break,
                 Ok(n) => { channel.pending.drain(..n); }
                 Err(error) if error.raw_os_error() == Some(libc::EPIPE) => {
@@ -787,18 +920,23 @@ impl Leaf<'_> {
             return Ok(());
         }
         let network = self.process_type_is(proc, "network");
-        let null = crate::host::open_output("/dev/null", crate::host::OpenOptions::new().write(true))
+        let null = self.vm.issue(crate::host::Class::Acquisition, || crate::host::open_output("/dev/null", crate::host::OpenOptions::new().write(true)))
             .map_err(|e| self.file_errno("Opening null device", &e))?;
-        if let Some(channel) = self.channel_mut(proc) {
-            if let Some(fd) = &channel.outfd
-                && network
-            {
-                let _ = rustix::net::shutdown(fd, rustix::net::Shutdown::Write);
+        // The peer sees the end of input: a shutdown for a network peer,
+        // the old output end closed for any other. One issued escape.
+        self.issue_with(crate::host::Class::Escape, |cx| {
+            if let Some(channel) = cx.channel_mut(proc) {
+                if let Some(fd) = &channel.outfd
+                    && network
+                {
+                    // HOST(escape): the peer sees the end of input (`process-send-eof`)
+                    let _ = rustix::net::shutdown(fd, rustix::net::Shutdown::Write);
+                }
+                channel.pending.clear();
+                channel.outfd = Some(OwnedFd::from(null));
             }
-            channel.pending.clear();
-            channel.outfd = Some(OwnedFd::from(null));
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// report_file_errno: (file-error STRING STRERROR) or file-missing.
@@ -832,13 +970,10 @@ impl Leaf<'_> {
         let (pty_in, pty_out) = { let p = self.process(proc)?; (p.pty_in, p.pty_out) };
         let mut pty = None;
         if pty_in || pty_out {
-            match crate::host::allocate_pty() {
-                Ok((master, name)) => {
-                    let tty = crate::host::open_tty(&name).map_err(|e| self.file_errno("Opening pty", &e))?;
-                    pty = Some((master, tty, name));
-                }
-                // allocate_pty failing leaves pipes for both directions.
-                Err(_) => {}
+            // allocate_pty failing leaves pipes for both directions.
+            if let Ok((master, name)) = self.vm.issue(crate::host::Class::Acquisition, crate::host::allocate_pty) {
+                let tty = self.vm.issue(crate::host::Class::Acquisition, || crate::host::open_tty(&name)).map_err(|e| self.file_errno("Opening pty", &e))?;
+                pty = Some((master, tty, name));
             }
         }
         let (pty_in, pty_out) = if pty.is_some() { (pty_in, pty_out) } else { (false, false) };
@@ -849,7 +984,7 @@ impl Leaf<'_> {
             channel.outfd = Some(sp::dup(master).map_err(|e| self.file_errno("Creating pipe", &e))?);
             sp::dup(tty).map_err(|e| self.file_errno("Creating pipe", &e))?
         } else {
-            let (read, write) = crate::host::pipe().map_err(|e| self.file_errno("Creating pipe", &e))?;
+            let (read, write) = self.vm.issue(crate::host::Class::Acquisition, crate::host::pipe).map_err(|e| self.file_errno("Creating pipe", &e))?;
             channel.outfd = Some(write);
             read
         };
@@ -857,7 +992,7 @@ impl Leaf<'_> {
             channel.infd = Some(sp::dup(master).map_err(|e| self.file_errno("Creating pipe", &e))?);
             sp::dup(tty).map_err(|e| self.file_errno("Creating pipe", &e))?
         } else {
-            let (read, write) = crate::host::pipe().map_err(|e| self.file_errno("Creating pipe", &e))?;
+            let (read, write) = self.vm.issue(crate::host::Class::Acquisition, crate::host::pipe).map_err(|e| self.file_errno("Creating pipe", &e))?;
             channel.infd = Some(read);
             write
         };
@@ -881,9 +1016,9 @@ impl Leaf<'_> {
             argv, env, dir, stdin: child_in.as_fd(), stdout: child_out.as_fd(),
             stderr: child_err.as_ref().map_or(child_out.as_fd(), |f| f.as_fd()), controlling_tty: pty_in,
         };
-        let pid = sp::spawn(&spawn).map_err(|e| self.file_errno("Doing vfork", &e))?;
+        let pid = self.vm.issue(crate::host::Class::Acquisition, || sp::spawn(&spawn)).map_err(|e| self.file_errno("Doing vfork", &e))?;
         drop((child_in, child_out, child_err));
-        channel.pidfd = crate::host::pidfd_open(pid);
+        channel.pidfd = self.vm.issue(crate::host::Class::Acquisition, || crate::host::pidfd_open(pid).ok_or(())).ok();
         channel.pid = pid;
         let filter = self.process(proc)?.get(Slot::Filter);
         let command = self.process(proc)?.get(Slot::Command);
@@ -906,8 +1041,8 @@ impl Leaf<'_> {
     /// create_pty: a pty-only process (make-process without :command).
     pub(crate) fn process_pty_only(&mut self, proc: Value) -> Out {
         let (pty_in, pty_out) = { let p = self.process(proc)?; (p.pty_in, p.pty_out) };
-        if (pty_in || pty_out) && let Ok((master, name)) = crate::host::allocate_pty() {
-            let tty = crate::host::open_tty(&name).map_err(|e| self.file_errno("Opening pty", &e))?;
+        if (pty_in || pty_out) && let Ok((master, name)) = self.vm.issue(crate::host::Class::Acquisition, crate::host::allocate_pty) {
+            let tty = self.vm.issue(crate::host::Class::Acquisition, || crate::host::open_tty(&name)).map_err(|e| self.file_errno("Opening pty", &e))?;
             sp::set_nonblocking(master.as_fd()).map_err(|e| self.file_errno("Opening pty", &e))?;
             let mut channel = Channel::default();
             channel.outfd = Some(sp::dup(&master).map_err(|e| self.file_errno("Opening pty", &e))?);
@@ -928,8 +1063,8 @@ impl Leaf<'_> {
     }
     /// make-pipe-process's two pipes.
     pub(crate) fn process_pipe(&mut self, proc: Value) -> Out {
-        let (stdin_read, outfd) = crate::host::pipe().map_err(|e| self.file_errno("Creating pipe", &e))?;
-        let (infd, stdout_write) = crate::host::pipe().map_err(|e| self.file_errno("Creating pipe", &e))?;
+        let (stdin_read, outfd) = self.vm.issue(crate::host::Class::Acquisition, crate::host::pipe).map_err(|e| self.file_errno("Creating pipe", &e))?;
+        let (infd, stdout_write) = self.vm.issue(crate::host::Class::Acquisition, crate::host::pipe).map_err(|e| self.file_errno("Creating pipe", &e))?;
         for fd in [&infd, &outfd] {
             sp::set_nonblocking(fd.as_fd()).map_err(|e| self.file_errno("Creating pipe", &e))?;
         }
@@ -988,7 +1123,7 @@ impl Leaf<'_> {
             continued = Value::TRUE;
         }
         if self.process(proc)?.alive {
-            let _ = crate::host::kill(-gid, signo);
+            let _ = self.vm.issue(crate::host::Class::Escape, || crate::host::kill(-gid, signo));
         }
         Ok(continued)
     }
@@ -1007,7 +1142,7 @@ impl Leaf<'_> {
         if alive {
             let p = self.process_mut(proc);
             p.alive = false;
-            let _ = crate::host::kill(-pid, libc::SIGKILL);
+            let _ = self.vm.issue(crate::host::Class::Escape, || crate::host::kill(-pid, libc::SIGKILL));
             self.vm.subprocesses.deleted.push((pid, None));
         }
         if !self.process_infd(proc) {
@@ -1030,8 +1165,12 @@ impl Leaf<'_> {
             return Ok(Value::NIL);
         }
         let size = rustix::termios::Winsize { ws_row: height, ws_col: width, ws_xpixel: 0, ws_ypixel: 0 };
-        let set = self.channel(proc).and_then(|c| c.infd.as_ref()).map(|fd| rustix::termios::tcsetwinsize(fd, size));
-        Ok(if set.is_some_and(|set| set.is_ok()) { Value::TRUE } else { Value::NIL })
+        let set = self.issue_with(crate::host::Class::Escape, |cx| match cx.channel(proc).and_then(|c| c.infd.as_ref()) {
+            // HOST(escape): a pty's window size, which the child sees (`set-process-window-size`)
+            Some(fd) => rustix::termios::tcsetwinsize(fd, size),
+            None => Err(rustix::io::Errno::BADF),
+        });
+        Ok(if set.is_ok() { Value::TRUE } else { Value::NIL })
     }
 
     /// The network half of make-network-process for a stream socket:
@@ -1076,15 +1215,21 @@ impl Leaf<'_> {
     /// A local (Unix domain) socket at PATH: the socket, the remote address
     /// a client connects to, and no further addresses.
     fn local_socket(&mut self, server: bool, nowait: bool, path: &[u8], contact: Value) -> Result<Made> {
+        use crate::host::LOCAL_SOCKET_PATH_MAX;
         use std::os::unix::ffi::OsStrExt;
         let file = std::path::Path::new(std::ffi::OsStr::from_bytes(path));
+        if server && path.len() > LOCAL_SOCKET_PATH_MAX {
+            return Err(Fault::Error(format!("Service name too long: {} ({} bytes, maximum {LOCAL_SOCKET_PATH_MAX})",
+                                            file.display(), path.len())));
+        }
         let remote = sp::Address::Local(path.to_vec());
         let result = if server {
-            crate::host::listen_local(file).map(|l| (OwnedFd::from(l), None))
+            self.vm.issue(crate::host::Class::Acquisition, || crate::host::listen_local(file)).map(|l| (OwnedFd::from(l), None))
         } else if nowait {
-            crate::host::connect_local_nonblocking(file).map(|fd| (fd, Some(remote)))
+            self.vm.issue(crate::host::Class::Acquisition, || crate::host::connect_local_nonblocking(file)).map(|fd| (fd, Some(remote)))
         } else {
-            crate::host::connect_local(file).map(|s| (OwnedFd::from(s), Some(remote)))
+            // TODO(#436): a synchronous connect blocks inside its issuance, unpaired, until the connect slice
+            self.vm.issue(crate::host::Class::Acquisition, || crate::host::connect_local(file)).map(|s| (OwnedFd::from(s), Some(remote)))
         };
         match result {
             Ok((fd, remote)) => Ok(Made::Socket(fd, remote, Vec::new())),
@@ -1096,7 +1241,7 @@ impl Leaf<'_> {
     /// (None: either): the socket, the address connected (or, for :nowait,
     /// tried) and the addresses left to try.
     fn inet_socket(&mut self, server: bool, nowait: bool, host: &str, port: u16, family: Option<bool>, contact: Value) -> Result<Made> {
-        let addrs: Vec<std::net::SocketAddr> = match crate::host::resolve(host, port) {
+        let addrs: Vec<std::net::SocketAddr> = match self.vm.wait("resolve", || crate::host::resolve(host, port)) {
             Ok(addrs) => addrs.into_iter().filter(|a| family.is_none_or(|v6| a.is_ipv6() == v6)).collect(),
             Err(_) => Vec::new(),
         };
@@ -1111,12 +1256,14 @@ impl Leaf<'_> {
         let mut addrs = addrs.into_iter();
         for addr in addrs.by_ref() {
             let result = if server {
-                crate::host::listen(addr).map(|l| (OwnedFd::from(l), None))
+                self.vm.issue(crate::host::Class::Acquisition, || crate::host::listen(addr)).map(|l| (OwnedFd::from(l), None))
             } else if nowait {
                 // GNU's remote is the address tried; the peer is not known yet.
-                crate::host::connect_nonblocking(addr).map(|fd| (fd, Some(inet_address(addr))))
+                self.vm.issue(crate::host::Class::Acquisition, || crate::host::connect_nonblocking(addr)).map(|fd| (fd, Some(inet_address(addr))))
             } else {
-                crate::host::connect(addr).and_then(|s| { let peer = s.peer_addr()?; Ok((OwnedFd::from(s), Some(inet_address(peer)))) })
+                // TODO(#436): a synchronous connect blocks inside its issuance, unpaired, until the connect slice
+                self.vm.issue(crate::host::Class::Acquisition, || crate::host::connect(addr))
+                    .and_then(|s| { let peer = s.peer_addr()?; Ok((OwnedFd::from(s), Some(inet_address(peer)))) })
             };
             match result {
                 Ok((fd, remote)) => return Ok(Made::Socket(fd, remote, addrs.collect())),
@@ -1152,7 +1299,11 @@ impl Leaf<'_> {
     /// HOST and SERVICE the peer's (t and nil for a local socket) and
     /// SUFFIX what the server's name gains for the connection's.
     pub(crate) fn process_accept(&mut self, server: Value) -> Out {
-        let Some(accepted) = self.channel(server).and_then(|c| c.infd.as_ref()).map(|f| sp::accept(f.as_fd())) else { return Ok(Value::NIL) };
+        if self.channel(server).and_then(|c| c.infd.as_ref()).is_none() { return Ok(Value::NIL) }
+        let accepted = self.issue_with(crate::host::Class::Acquisition, |cx| {
+            let listener = cx.channel(server).and_then(|c| c.infd.as_ref()).ok_or_else(|| std::io::Error::from_raw_os_error(libc::EBADF))?;
+            sp::accept(listener.as_fd())
+        });
         let (fd, remote) = match accepted {
             Ok(accepted) => accepted,
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(Value::NIL),
@@ -1202,20 +1353,23 @@ impl Leaf<'_> {
     /// OUTPUT is `pipe' (collect), `discard', or a file; ERROR is t (as
     /// output), nil (discard) or a file. With WAIT nil, record the child
     /// for reaping and return nil; else (STATUS . BYTES), STATUS a wait
-    /// status.
+    /// status, or ((quit . TOKEN) . BYTES) for a quit in the wait with
+    /// BYTES read before it, TOKEN, the caller's, then outstanding.
     pub(crate) fn call_process_run(&mut self, argv: &[Vec<u8>], env: &[Vec<u8>], dir: &[u8], infile: &[u8],
-                                   output: CallOutput, error: CallOutput, wait: bool) -> Out {
+                                   output: CallOutput, error: CallOutput, wait: bool, token: Value) -> Out {
         use std::os::unix::ffi::OsStrExt;
         let path = |b: &[u8]| std::path::PathBuf::from(std::ffi::OsStr::from_bytes(b));
-        let input = crate::host::open_child_input(path(infile)).map_err(|e| {
+        // TODO(#436): a FIFO's open waits for its writer inside its issuance, unpaired, until the rendezvous slice
+        let input = self.vm.issue(crate::host::Class::Acquisition, || crate::host::open_child_input(path(infile))).map_err(|e| {
             let name = self.make_string(infile.to_vec(), false);
             self.file_errno_value("Opening process input file", &e, name)
         })?;
         let open_out = |cx: &mut Self, spec: &CallOutput, what: &str| -> Result<Option<OwnedFd>> {
             Ok(match spec {
-                CallOutput::Discard => Some(crate::host::open_output("/dev/null", crate::host::OpenOptions::new().write(true))
+                CallOutput::Discard => Some(cx.vm.issue(crate::host::Class::Acquisition, || crate::host::open_output("/dev/null", crate::host::OpenOptions::new().write(true)))
                     .map_err(|e| cx.file_errno("Opening null device", &e))?.into()),
-                CallOutput::File(name) => Some(crate::host::open_output(path(name), crate::host::OpenOptions::new().write(true).create(true).truncate(true))
+                // TODO(#436): a FIFO's open waits for its reader inside its issuance, unpaired, until the rendezvous slice
+                CallOutput::File(name) => Some(cx.vm.issue(crate::host::Class::Acquisition, || crate::host::open_output(path(name), crate::host::OpenOptions::new().write(true).create(true).truncate(true)))
                     .map_err(|e| { let file = cx.make_string(name.clone(), false); cx.file_errno_value(what, &e, file) })?.into()),
                 CallOutput::Pipe | CallOutput::Same => None,
             })
@@ -1224,7 +1378,7 @@ impl Leaf<'_> {
         let out_fd = match open_out(self, &output, "Opening process output file")? {
             Some(fd) => fd,
             None => {
-                let (read, write) = crate::host::pipe().map_err(|e| self.file_errno("Creating process pipe", &e))?;
+                let (read, write) = self.vm.issue(crate::host::Class::Acquisition, crate::host::pipe).map_err(|e| self.file_errno("Creating process pipe", &e))?;
                 reader = Some(read);
                 write
             }
@@ -1237,36 +1391,70 @@ impl Leaf<'_> {
             argv, env, dir, stdin: input.as_fd(), stdout: out_fd.as_fd(),
             stderr: err_fd.as_ref().map_or(out_fd.as_fd(), |f| f.as_fd()), controlling_tty: false,
         };
-        let pid = sp::spawn(&spawn).map_err(|e| self.file_errno("Doing vfork", &e))?;
+        let pid = self.vm.issue(crate::host::Class::Acquisition, || sp::spawn(&spawn)).map_err(|e| self.file_errno("Doing vfork", &e))?;
         drop((input, out_fd, err_fd));
         if !wait {
             self.vm.subprocesses.deleted.push((pid, None));
             return Ok(Value::NIL);
         }
-        let mut bytes = Vec::new();
-        if let Some(read) = reader {
-            let mut buf = vec![0; 64 * 1024];
-            loop {
-                match sp::read(read.as_fd(), &mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => bytes.extend_from_slice(&buf[..n]),
-                    Err(_) => break,
-                }
-            }
+        let (bytes, quit) = self.call_process_wait(pid, reader)?;
+        if let Some(quit) = quit {
+            return self.call_process_quit_result(bytes, quit, token);
         }
-        let status = sp::wait_blocking(pid).map_err(|e| self.file_errno("Waiting for process", &e))?;
+        let status = self.vm.wait("call-process", || sp::wait_blocking(pid)).map_err(|e| self.file_errno("Waiting for process", &e))?;
         let text = self.make_string(bytes, false);
         Ok(self.cons(fixnum(status.into()), text))
+    }
+
+    fn call_process_quit_result(&mut self, bytes: Vec<u8>, quit: Fault, token: Value) -> Out {
+        // What the child wrote before the quit is the caller's to insert,
+        // all of it, where GNU's call_process can drop a partly filled
+        // block (VM2-CALLPROC-QUIT-OUTPUT): ((quit . TOKEN) . BYTES), after
+        // which the caller raises the quit again with its TOKEN
+        // (`romacs--call-process-quit`). Until then it is no quit
+        // unwinding: the Lisp that inserts the output runs as any other,
+        // a catch in it takes nothing, and a call-process it runs has
+        // tokens of its own.
+        let quit_symbol = self.sym("quit");
+        match quit {
+            Fault::Signal(condition, _) if condition == quit_symbol && !bytes.is_empty() => {
+                self.vm.mutator.quit_unwinding = false;
+                self.issue_requit(token);
+                let quit = self.cons(quit_symbol, token);
+                let text = self.make_string(bytes, false);
+                Ok(self.cons(quit, text))
+            }
+            quit => Err(quit),
+        }
     }
 }
 
 impl Vm {
+    /// buffer.c Fset_buffer_multibyte's last step: setup_process_coding_systems
+    /// for BUFFER's process, if it has one.
+    pub(crate) fn setup_buffer_process_decoder(&mut self, buffer: Value) -> std::result::Result<(), String> {
+        let mut cx = Leaf::new(self);
+        let process = cx.buffer_process(buffer);
+        if process == Value::NIL { return Ok(()); }
+        cx.setup_process_decoder(process).map_err(|fault| match fault {
+            Fault::Error(text) => text,
+            _ => "set-buffer-multibyte cannot set up its process's decoding".into(),
+        })
+    }
+
+    /// The descriptors of every process the wait selects on, each with the
+    /// poll events it waits for: what an owner's loop waits on beside its
+    /// spawner (`romacs--isolate-wait`).
+    pub(crate) fn process_fds(&mut self) -> Vec<(RawFd, i16)> {
+        Leaf::new(self).select_set(Value::NIL, false, Value::NIL).0
+    }
+
     /// The descriptors the command loop's idle wait watches with the
     /// keyboard, as wait_reading_process_output selects on every process's
     /// (process.c:5358), each with the poll events it waits for.  They stay
     /// open while the VM runs no Lisp.
     pub fn process_wait_fds(&mut self) -> Vec<(RawFd, i16)> {
-        let mut fds = Leaf::new(self).select_set(Value::NIL, false).0;
+        let mut fds = self.process_fds();
         // The isolates' sockets and workers' pidfds wake the same wait,
         // and so do file notification events, the keyboard's.
         fds.extend(self.isolate_fds());
@@ -1303,6 +1491,9 @@ fn inet_address(addr: std::net::SocketAddr) -> sp::Address {
 enum Wake {
     Read,
     Write,
+    /// A synchronous send's process can take more: its wait ends, for
+    /// the send to write (`romacs--sending-processes').
+    Writable,
     Connect,
     /// A non-blocking client's TLS handshake can go on.
     Handshake,

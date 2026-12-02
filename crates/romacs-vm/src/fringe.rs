@@ -4,7 +4,7 @@
 //! `indicate-buffer-boundaries', and the bitmaps those symbols name.
 //! Bitmap symbols carry GNU's `fringe' property, their number; a bitmap
 //! `define-fringe-bitmap' defined keeps its definition beside it.
-use crate::{display::FaceTable, *};
+use crate::{display::TableRef, *};
 use romacs_layout_input::{BitmapAlign, FaceHandle, FringeBitmap, Indicators};
 
 /// The property holding a defined bitmap's (BITS WIDTH ALIGN PERIOD),
@@ -60,21 +60,21 @@ impl Vm {
     /// lisp/ui/romacs-chrome.el) the fringes are part of the pane: their
     /// background is the window's default face's, whatever the theme gives
     /// `fringe' (VM2-PANE-CHROME); else the `fringe' face's, as GNU's.
-    pub(crate) fn window_chrome(&mut self, window: Value, table: &FaceTable, indicators: bool) -> Result<romacs_layout_input::WindowChrome> {
+    pub(crate) fn window_chrome(&mut self, window: Value, table: &TableRef, indicators: bool) -> Result<romacs_layout_input::WindowChrome> {
         let [left_fringe, right_fringe] = self.window_fringe_widths(window)?;
         let column = self.window_state.column;
         let w = self.window(window)?;
         let (left_margin, right_margin, outside_margins) = (w.left_margin * column, w.right_margin * column, w.fringes_outside_margins);
         let (x, frame, buffer, mini) = (w.x, w.frame, w.buffer, w.mini);
         let root_x = self.frame(frame).ok().and_then(|f| self.window(f.root).ok()).map_or(0, |r| r.x);
-        let fringe_face = self.named(&table, "fringe").unwrap_or_default();
+        let fringe_face = self.named(self.face_table(table), "fringe").unwrap_or_default();
         let top = self.top_frame(frame);
         let pane = self.frame_parameter_of(top, "romacs-pane-chrome")?.is_some_and(|v| v != Value::NIL);
-        let fringe_background = if pane { self.named(&table, "default").unwrap_or_default() } else { fringe_face };
+        let fringe_background = if pane { self.named(self.face_table(table), "default").unwrap_or_default() } else { fringe_face };
         let [right_divider, bottom_divider] = self.window_dividers(window)?;
         // A frame with right dividers draws them instead (gui_draw_vertical_border).
         let dividers = self.frame(frame).map_or(0, |f| f.dividers[0]);
-        let border = if x > root_x && dividers == 0 { self.named(&table, "vertical-border") } else { None };
+        let border = if x > root_x && dividers == 0 { self.named(self.face_table(table), "vertical-border") } else { None };
         let indicators = if left_fringe + right_fringe == 0 || !indicators {
             Indicators::default()
         } else {
@@ -115,7 +115,7 @@ impl Vm {
     /// update_window_fringes's choices for BUFFER's rows: each logical
     /// indicator's bitmap on the side its setting puts it, and none where
     /// FRINGES has no width.
-    fn fringe_indicators(&mut self, buffer: Value, mini: bool, fringes: [u32; 2], face: FaceHandle, table: &FaceTable) -> Result<Indicators> {
+    fn fringe_indicators(&mut self, buffer: Value, mini: bool, fringes: [u32; 2], face: FaceHandle, table: &TableRef) -> Result<Indicators> {
         let mut out = Indicators::default();
         for (name, slot) in [("truncation", &mut out.truncation), ("continuation", &mut out.continuation)] {
             for side in [Side::Left, Side::Right] {
@@ -166,7 +166,7 @@ impl Vm {
     /// get_logical_fringe_bitmap (fringe.c:738) for the whole-row bitmap:
     /// INDICATOR's entry in BUFFER's `fringe-indicator-alist', else in its
     /// default value; an entry of nil shows none, t defers to the default.
-    fn logical_bitmap(&mut self, buffer: Value, indicator: &str, side: Side, face: FaceHandle, table: &FaceTable) -> Result<Option<FringeBitmap>> {
+    fn logical_bitmap(&mut self, buffer: Value, indicator: &str, side: Side, face: FaceHandle, table: &TableRef) -> Result<Option<FringeBitmap>> {
         let key = self.intern(indicator);
         let slot = self.slot("fringe-indicator-alist");
         let local = self.value_in_buffer(slot, buffer)?;
@@ -188,10 +188,10 @@ impl Vm {
 
     /// The bitmap SYMBOL names (its `fringe' property), standard or
     /// defined, in the face `set-fringe-bitmap-face' gave it or FACE.
-    pub(crate) fn fringe_bitmap(&mut self, symbol: Value, face: FaceHandle, table: &FaceTable) -> Result<Option<FringeBitmap>> {
+    pub(crate) fn fringe_bitmap(&mut self, symbol: Value, face: FaceHandle, table: &TableRef) -> Result<Option<FringeBitmap>> {
         let Some(number) = self.property(symbol, "fringe")?.integer_value() else { return Ok(None) };
         let name = self.property(symbol, FACE)?;
-        let face = if name == Value::NIL { face } else { self.display(name).ok().and_then(|n| self.named(&table, &n)).unwrap_or(face) };
+        let face = if name == Value::NIL { face } else { self.display(name).ok().and_then(|n| self.named(self.face_table(table), &n)).unwrap_or(face) };
         let number16 = u16::try_from(number).map_err(|e| e.to_string())?;
         let definition = self.property(symbol, DEFINITION)?;
         if definition == Value::NIL && (1..FIRST_USER_BITMAP).contains(&number) {

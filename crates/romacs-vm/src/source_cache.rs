@@ -112,7 +112,8 @@ impl Vm {
                             .to_str()
                             .is_some_and(|s| s.starts_with("source-") && s.len() == 71)
                         {
-                            crate::host::remove_file(file.path()).map_err(|e| e.to_string())?;
+                            let removed = crate::host::kept(crate::host::Class::Cache, || crate::host::remove_file(file.path()));
+                            removed.map_err(|e| e.to_string())?;
                         }
                     }
                 }
@@ -165,7 +166,7 @@ impl Vm {
         roots.extend(self.source_cache.prepared.iter().map(|p| p.function));
     }
     pub fn set_source_cache_store(&mut self, path: PathBuf) -> Result<()> {
-        crate::host::create_dir_all(&path).map_err(|e| e.to_string())?;
+        crate::host::kept(crate::host::Class::Cache, || crate::host::create_dir_all(&path)).map_err(|e| e.to_string())?;
         self.source_cache.store = Some(path);
         Ok(())
     }
@@ -199,13 +200,14 @@ impl Vm {
     /// copy of it is stale: the macros it expanded, the special-ness of the
     /// symbols it names, and which of its calls are macro calls.
     fn compile_guarded(&mut self, form: &Form) -> Result<(usize, Vec<usize>, Entry)> {
-        self.expanded_macros.clear();
-        self.expanded_symbols.clear();
+        self.macro_record.expansions = 0;
+        self.mutator.expanded_symbols.clear();
+        // REENTRY(compile_request, held): an open compiler builder holds collection
         let (function, compiled) = self.compile_request(form)?;
         self.source_cache.stats.compilations += 1;
         let mut names = NameSet::default();
         collect_symbols(form, &mut names);
-        names.extend(self.expanded_symbols.iter().cloned());
+        names.extend(self.mutator.expanded_symbols.iter().cloned());
         for f in compiled.iter().map(|&id| &self.functions[id]) {
             for op in &f.code {
                 if let Op::Global(_, s) | Op::Bind(s, _) | Op::SetGlobal(s, _)
@@ -244,13 +246,8 @@ impl Vm {
         );
         calls.sort_unstable();
         calls.dedup();
-        let mut macros = self.expanded_macros.clone();
-        macros.sort_unstable();
-        macros.dedup();
-        let macros = macros
-            .into_iter()
-            .map(|(s, v)| (s, v, self.macro_stamp(s).unwrap_or_default()))
-            .collect();
+        let record = std::mem::take(&mut self.macro_record.request);
+        let macros = self.macro_guard(record);
         let e = Entry {
             function,
             macros,
@@ -279,6 +276,7 @@ impl Vm {
         // Compiling runs macro expanders, which may collect: LIST is the key
         // and the snapshot's source after it.
         let frame = self.root_frame(&[list]);
+        // REENTRY(eval_primitive, rooted): LIST is in a RootFrame across the compile and read back; the closure is its result
         let result = self.eval_primitive(&[list, Value::NIL]);
         let [list] = self.release_frame(frame);
         let closure = result?;
@@ -382,6 +380,7 @@ impl Vm {
         if let Some(f) = self.cached_submission(&source) {
             return Ok(Some(f));
         }
+        // REENTRY(compile_guarded, held): an open compiler builder holds collection
         let (function, _, e) = self.compile_guarded(form)?;
         self.trim_source_cache();
         self.source_cache.entries.insert(key(&source), e);
@@ -391,7 +390,7 @@ impl Vm {
         // A loading file's form declares its value-less defvars for the
         // file's rest (`Builder::file_level'); the same text evaluated
         // elsewhere does not: they compile apart, under keys apart.
-        let file_level = self.file_level_request;
+        let file_level = self.mutator.file_level_request;
         let namespaced;
         let source = if file_level {
             namespaced = format!("\0file\0{source}");
@@ -400,13 +399,14 @@ impl Vm {
             source
         };
         if let Some(f) = self.cached_submission(source) {
-            self.file_level_request = false;
+            self.mutator.file_level_request = false;
             return Ok(f);
         }
         let k = key(source);
         if let Some(f) = self.load_source_ir(&k, form)? {
             return Ok(f);
         }
+        // REENTRY(compile_guarded, held): an open compiler builder holds collection
         let (function, compiled, e) = self.compile_guarded(form)?;
         self.source_cache.last_guard = Some(e.clone());
         // Arbitrary macro code can read mutable state: only constant expansions
@@ -438,13 +438,14 @@ impl Vm {
                     match kind {
                         SpecialKind::Global => portable.declare_special_raw(name, Value::NIL),
                         SpecialKind::FileLocal => {
-                            portable.file_specials.insert(name.clone());
+                            portable.mutator.file_specials.insert(name.clone());
                         }
                         SpecialKind::Lexical => {}
                     }
                 }
-                portable.seed_file_specials = true;
-                portable.file_level_request = file_level;
+                portable.mutator.seed_file_specials = true;
+                portable.mutator.file_level_request = file_level;
+                // REENTRY(compile, held): an open compiler builder holds collection
                 let function = portable.compile(form)?;
                 portable.source_cache.store = self.source_cache.store.clone();
                 let disk_entry = Entry {
@@ -459,6 +460,17 @@ impl Vm {
             self.source_cache.entries.insert(k, e);
         }
         Ok(function)
+    }
+    /// The cache's guard over a request's record (`MacroRecord::request`):
+    /// the cells its root function and the eager lambdas in it expanded
+    /// through, a nested request's apart, each with its version and the
+    /// stamp of the constant macro it held. `cache_valid` holds every cell to
+    /// both, so a cell with no stamp (an alias link, a compiler-macro
+    /// handler, a macro whose expander computes) leaves the entry never
+    /// valid: such a request compiles again each time, as one through an
+    /// alias always has.
+    fn macro_guard(&self, record: Vec<crate::macro_record::MacroUse>) -> Vec<(usize, u64, String)> {
+        record.into_iter().map(|(s, v)| (s, v, self.macro_stamp(s).unwrap_or_default())).collect()
     }
     fn macro_stamp(&self, slot: usize) -> Option<String> {
         if !self.constant_macro(slot) {
@@ -514,12 +526,13 @@ impl Vm {
             let fundef = self.slots[slot].function;
             let symbol = Value::reference(slot + 1, 7);
             let macro_only = self.intern("macro");
+            // REENTRY(autoload_do_load, clean): ITEMS are forms; the macro is looked up again after the load
             let loaded = self.autoload_do_load(fundef, symbol, macro_only);
             if let Err(error) = loaded {
                 // Compilation fails here with the load's condition as text;
                 // its structured escape belongs to no engine and must not
                 // outlive this request (it would replace a later signal).
-                return Err(match self.propagated_escape.take() {
+                return Err(match self.mutator.propagated_escape.take() {
                     Some(threaded::Escape::Signal(condition, data)) => {
                         let name = self.display(condition).unwrap_or_default();
                         let data = self.display(data).unwrap_or_default();
@@ -535,13 +548,13 @@ impl Vm {
         if !self.macros.contains(&slot) {
             return Ok(None);
         }
-        if slot != head {
-            self.expanded_macros.push((head, self.slots[head].version));
-        }
-        if self.expanding.len() >= 128 || self.expanded_macros.len() >= 4096 {
+        // An alias head counts as an expansion of its own (VM2's former
+        // limit counted it before testing, then the macro).
+        self.macro_record.expansions += 1 + usize::from(slot != head);
+        if self.mutator.expanding.len() >= 128 || self.macro_record.expansions > 4096 {
             return Err("macro expansion limit exceeded".into());
         }
-        self.expanded_macros.push((slot, self.slots[slot].version));
+        self.record_alias_chain(head, slot);
         let function = self.slots[slot].function;
         // The standard backquote needs no call: a malformed template goes
         // on to signal from it (VM2-BACKQUOTE). Only by its reader spelling,
@@ -552,10 +565,10 @@ impl Vm {
             && self.standard_backquote(function)
             && let Ok(part) = expand::Walk::standard().template(template, 0)
         {
-            collect_symbols(&part.form, &mut self.expanded_symbols);
+            collect_symbols(&part.form, &mut self.mutator.expanded_symbols);
             return Ok(Some(part.form));
         }
-        self.expanding.push(slot);
+        self.mutator.expanding.push(slot);
         // Inside a compilation, the open builder holds collection while it
         // keeps unrooted constants. At a load's top level nothing does: ITEMS
         // are forms, whose objects are rooted, and the expander roots
@@ -567,11 +580,12 @@ impl Vm {
             // sees. Keep it structured instead of flattening it to text.
             // Eager expansion can also run inside `eval`: its Lisp condition
             // must cross back to the calling engine, not become plain text.
-            self.propagate_next = true;
+            self.mutator.propagate_next = true;
+            // REENTRY(call_macro_expander, clean): FUNCTION and the literal arguments are the call's own, rooted by it
             let value = self.call_macro_expander(function, &arguments);
-            self.propagate_next = false;
+            self.mutator.propagate_next = false;
             let value = match value {
-                Err(error) => Err(match &self.propagated_escape {
+                Err(error) => Err(match &self.mutator.propagated_escape {
                     Some(threaded::Escape::Signal(condition, data)) => {
                         let (condition, data) = (*condition, *data);
                         let name = self.display(condition).unwrap_or_default();
@@ -585,9 +599,9 @@ impl Vm {
             // Converting the expansion runs no Lisp; its objects are rooted.
             self.expansion_form(value, 0)
         })();
-        self.expanding.pop();
+        self.mutator.expanding.pop();
         if let Ok(form) = &result {
-            collect_symbols(form, &mut self.expanded_symbols);
+            collect_symbols(form, &mut self.mutator.expanded_symbols);
         }
         result.map(Some)
     }
@@ -600,7 +614,7 @@ impl Vm {
         let cell = |name: &str| self.names.get(name).map(|&slot| self.slots[slot].function);
         let symbol = |name: &str| self.names.get(name).map(|&slot| Value::reference(slot + 1, 7));
         let marks = |variable: &str, mark: &str| {
-            self.names.get(variable).map(|&slot| self.slots[slot].value) == symbol(mark)
+            self.names.get(variable).map(|&slot| self.var(slot)) == symbol(mark)
         };
         let (Some(process), Some(native)) = (cell("backquote-process"), cell("romacs--backquote-process")) else { return false };
         let (Some(backquote), Some(property)) = (symbol("backquote"), symbol("romacs--standard-macro")) else { return false };
@@ -622,13 +636,39 @@ impl Vm {
     pub(super) fn macro_alias_end(&self, slot: usize) -> usize {
         let mut slot = slot;
         for _ in 0..self.slots.len() {
-            let f = self.slots[slot].function;
-            if f.tag() != 7 || f == Value::NIL || f == Value::UNBOUND || self.macros.contains(&slot) {
-                break;
-            }
-            slot = f.payload() as usize - 1;
+            let Some(next) = self.alias_step(slot) else { break };
+            slot = next;
         }
         slot
+    }
+    /// The symbol SLOT's cell aliases, None where its chain ends: at a
+    /// macro, or a cell that holds no symbol.
+    fn alias_step(&self, slot: usize) -> Option<usize> {
+        let f = self.slots[slot].function;
+        let ends = f.tag() != 7 || f == Value::NIL || f == Value::UNBOUND || self.macros.contains(&slot);
+        (!ends).then(|| f.payload() as usize - 1)
+    }
+    /// Record an expansion through HEAD's cell, just resolved to END: every
+    /// link of its alias chain and the macro at its end, as they are now.
+    pub(super) fn record_alias_chain(&mut self, head: usize, end: usize) {
+        if head == end {
+            self.record_macro_use(head);
+        } else {
+            let cells = self.alias_cells(head);
+            self.record_macro_uses(&cells);
+        }
+    }
+    /// SLOT's cell and each alias link after it to the end of its chain, as
+    /// `macro_alias_end` walks it, with their versions now.
+    pub(super) fn alias_cells(&self, slot: usize) -> Vec<crate::macro_record::MacroUse> {
+        let mut cells = vec![(slot, self.slots[slot].version)];
+        let mut at = slot;
+        for _ in 0..self.slots.len() {
+            let Some(next) = self.alias_step(at) else { break };
+            at = next;
+            cells.push((at, self.slots[at].version));
+        }
+        cells
     }
 }
 /// Whether FORM names something by identity rather than by spelling: an

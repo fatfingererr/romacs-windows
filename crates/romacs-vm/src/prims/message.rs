@@ -1,9 +1,9 @@
 //! GNU editfns.c Fmessage through xdisp.c message3: log the text to the
 //! `messages-buffer-name' buffer, then show it unless `inhibit-message'.
 //!
-//! The log is message_dolog's Lisp half (lisp/vm/message.el), installed by
-//! one `Step::Call' of `eval' the first time a message is logged, as
-//! insdel.rs installs its own.
+//! The log is message_dolog's Lisp half (lisp/vm/message.el), installed
+//! with the VM's prelude, or in a VM that skipped it by one `Step::Call' of
+//! `eval' the first time a message is logged, as insdel.rs installs its own.
 use super::*;
 use std::io::Write;
 
@@ -28,6 +28,8 @@ fn message(cx, format_string: Value; rest args) -> Step {
         if !inhibited(cx)? {
             show(cx, Value::NIL)?;
             let noninteractive = cx.intern("noninteractive");
+            // HOST(escape): `message` on stderr in batch: a send
+            // TODO(#436): a standard stream write, outside an issuance until the writer slice settles its buffering
             if cx.variable_value(noninteractive)?.unwrap_or(Value::NIL) != Value::NIL { eprintln!(); }
         }
         // message3 first ends a part line printing left in the log; only
@@ -94,7 +96,11 @@ fn logged(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
         show(cx, text)?;
         let noninteractive = cx.intern("noninteractive");
         if crate::host::messages_to_stderr() || cx.variable_value(noninteractive)?.unwrap_or(Value::NIL) != Value::NIL {
+            // HOST(escape): `message` on stderr in batch: a send
+            // TODO(#436): a standard stream write, outside an issuance until the writer slice settles its buffering
             let mut err = std::io::stderr().lock();
+            // HOST(escape): `message` on stderr in batch: a send
+            // TODO(#436): a standard stream write, outside an issuance until the writer slice settles its buffering
             let _ = err.write_all(&cx.string_bytes(text)?).and_then(|()| err.write_all(b"\n"));
         }
     }

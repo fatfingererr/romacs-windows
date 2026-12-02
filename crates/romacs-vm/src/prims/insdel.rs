@@ -5,10 +5,11 @@
 //! (`romacs--before-change'), the edit with its undo records, then the after
 //! hooks when any can run (`romacs--after-change').
 //!
-//! The hooks' Lisp half (lisp/vm/insdel.el) is installed by one
-//! `Step::Call' of `eval' the first time a change has Lisp to run, as
-//! minibuf.rs installs its own: a bare `Vm::new()' stays bare.
+//! The hooks' Lisp half (lisp/vm/insdel.el) is installed with the VM's
+//! prelude; a bare `Vm::new()' that skipped it installs it by one
+//! `Step::Call' of `eval' the first time a change has Lisp to run.
 use super::*;
+use crate::insdel::Typing;
 
 /// Whether the Lisp half must be installed before a change runs Lisp.
 pub(crate) fn half_missing(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
@@ -43,7 +44,7 @@ pub(crate) fn found_overlays(cx: &Leaf<'_>, before: Value) -> Value {
     cx.pair(before).map_or(Value::NIL, |(_, overlays)| overlays)
 }
 fn flag(b: bool) -> Value { if b { Value::TRUE } else { Value::NIL } }
-fn fixnum(n: i64) -> Value { Value::integer(n).expect("buffer position") }
+pub(super) fn fixnum(n: i64) -> Value { Value::integer(n).expect("buffer position") }
 
 fn insert_family(cx: &mut Leaf<'_>, kind: i64, args: &[Value]) -> Next {
     let mut saved = vec![fixnum(kind), fixnum(0), Value::NIL, Value::NIL, Value::NIL, Value::NIL, Value::NIL];
@@ -55,7 +56,9 @@ fn insert_family(cx: &mut Leaf<'_>, kind: i64, args: &[Value]) -> Next {
 fn insert_from(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
     loop {
         let next = saved[1].integer_value().expect("argument index") as usize;
-        let Some(&arg) = saved.get(ARGS + next) else { return Ok(Step::Done(Value::NIL)) };
+        let Some(&arg) = saved.get(ARGS + next) else {
+            return insert_finished(cx, saved[0].integer_value().unwrap_or(0));
+        };
         let character = arg.integer_value().is_some_and(|c| (0..=crate::lstring::MAX_CHAR as i64).contains(&c));
         if !character {
             match cx.string_chars(arg) {
@@ -228,9 +231,8 @@ fn combine_after_change_execute(cx) -> Step {
 defsubr! { name = "delete-char", gnu = "cmds.c:221", effect = Global,
 fn delete_char(cx, n: Value; optional killflag: Value) -> Step {
     let count = n.integer_value().ok_or_else(|| Fault::Wrong("fixnump", n))?;
-    let amalgamate = cx.intern("undo-auto-amalgamate");
-    if count.abs() < 2 && cx.symbol_function(amalgamate)? != Value::NIL {
-        return Ok(Step::Call { f: amalgamate, args: vec![], then: delete_chars, saved: vec![n, killflag] });
+    if count.abs() < 2 && !amalgamate(cx)? {
+        return Ok(Step::Call { f: cx.typing_symbol(Typing::UndoAutoAmalgamate), args: vec![], then: delete_chars, saved: vec![n, killflag] });
     }
     delete_chars(cx, Value::NIL, &[n, killflag])
 }}
@@ -257,20 +259,162 @@ fn delete_backward_char(cx, n: Value; optional killflag: Value) -> Step {
     Ok(Step::Call { f: cx.intern("delete-char"), args: vec![n, killflag], then: done, saved: vec![] })
 }}
 
-// Fself_insert_command's argument checks; the rest is the Lisp half's
-// `romacs--self-insert', since internal_self_insert calls Lisp throughout.
+/// insert_family's KIND bit for self-insert-command: once inserted, run
+/// `post-self-insert-hook' when it is non-nil.
+const SELF_INSERT: i64 = 8;
+
+// Fself_insert_command (cmds.c:263). One character, untranslated, is
+// inserted here: `undo-auto-amalgamate', then internal_self_insert's
+// insertion with inheritance and `post-self-insert-hook', when nothing in
+// between is a choice Lisp makes (`plain_self_insert'). Repetition counts
+// other than 1, a translation table and non-characters take the Lisp
+// half's `romacs--self-insert'.
 defsubr! { name = "self-insert-command", gnu = "cmds.c:263", effect = Global,
 fn self_insert_command(cx, n: Value; optional c: Value) -> Step {
     let count = n.integer_value().ok_or_else(|| Fault::Wrong("fixnump", n))?;
-    let event = cx.intern("last-command-event");
+    let event = cx.typing_symbol(Typing::LastCommandEvent);
     let c = if c == Value::NIL { cx.variable_value(event)?.unwrap_or(Value::NIL) } else { cx.store_variable(event, c)?; c };
     if count < 0 { return Err(Fault::Error(format!("Negative repetition argument {count}"))); }
+    let character = c.integer_value().is_some_and(|c| (0..=crate::lstring::MAX_CHAR as i64).contains(&c));
+    let table = cx.typing_symbol(Typing::TranslationTableForInput);
+    if count == 1 && character && cx.variable_value(table)?.unwrap_or(Value::NIL) == Value::NIL {
+        if !amalgamate(cx)? {
+            return Ok(Step::Call { f: cx.typing_symbol(Typing::UndoAutoAmalgamate), args: vec![], then: self_insert_char, saved: vec![c] });
+        }
+        return self_insert_char(cx, Value::NIL, &[c]);
+    }
     if half_missing(cx)? { return install_half(cx, self_insert, vec![n, c]); }
     self_insert(cx, Value::NIL, &[n, c])
 }}
 
+/// cmds.c's call of `undo-auto-amalgamate', done here while it and its
+/// helper are simple.el's own (`romacs--written-p'): true when done or
+/// unbound, false for the Lisp call. It decides before it writes, so a
+/// case it leaves to Lisp has changed nothing.
+fn amalgamate(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
+    let function = cx.typing_symbol(Typing::UndoAutoAmalgamate);
+    if cx.symbol_function(function)? == Value::NIL { return Ok(true); }
+    for name in [Typing::UndoAutoAmalgamate, Typing::UndoAutoLastBoundaryAmalgamatingNumber] {
+        if !cx.typing_function_own(name) { return Ok(false); }
+    }
+    let cause_symbol = cx.typing_symbol(Typing::UndoAutoLastBoundaryCause);
+    let Some(cause) = cx.variable_value(cause_symbol)? else { return Ok(false) };
+    let (count, buffers) = cx.pair(cause).unwrap_or((Value::NIL, Value::NIL));
+    let Some(plan) = amalgamation_plan(cx, count, buffers)? else { return Ok(false) };
+    // A watched variable among those written is left to the Lisp, whose
+    // setqs its watchers hear in order: decided before anything is written.
+    if !cx.typing_variable_plain(Typing::UndoAutoThisCommandAmalgamating)
+        || (plan == Amalgamation::Pop && !cx.typing_variable_plain(Typing::BufferUndoList))
+        || (plan == Amalgamation::Reset && !cx.typing_variable_plain(Typing::UndoAutoLastBoundaryCause)) {
+        return Ok(false);
+    }
+    let flag = cx.typing_symbol(Typing::UndoAutoThisCommandAmalgamating);
+    cx.variable_set(flag, Value::TRUE)?;
+    match plan {
+        Amalgamation::Pop => {
+            let mut tail = buffers;
+            while let Some((buffer, rest)) = cx.pair(tail) {
+                if let Some(list) = cx.buffer_undo_list(buffer)
+                    && let Some((head, after)) = cx.pair(list)
+                    && head == Value::NIL {
+                    cx.set_buffer_undo_list(buffer, after);
+                }
+                tail = rest;
+            }
+        }
+        Amalgamation::Reset => cx.variable_set(cause_symbol, fixnum(0))?,
+        Amalgamation::Flag => {}
+    }
+    Ok(true)
+}
+
+/// What `undo-auto-amalgamate' does after setting its flag.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Amalgamation { Flag, Pop, Reset }
+
+/// The amalgamation for a cause of COUNT amalgamating commands and the
+/// changed BUFFERS: pop each one's leading boundary while under the limit
+/// and the command repeats, else reset the cause; None for the Lisp.
+fn amalgamation_plan(cx: &mut Leaf<'_>, count: Value, buffers: Value) -> std::result::Result<Option<Amalgamation>, Fault> {
+    if count == Value::NIL { return Ok(Some(Amalgamation::Flag)); }
+    let value = |cx: &mut Leaf<'_>, name: Typing| -> std::result::Result<Option<Value>, Fault> {
+        let symbol = cx.typing_symbol(name);
+        cx.variable_value(symbol)
+    };
+    let limit = value(cx, Typing::AmalgamatingUndoLimit)?.and_then(|v| v.integer_value());
+    let (Some(count), Some(limit)) = (count.integer_value(), limit) else { return Ok(None) };
+    let (Some(this), Some(last)) = (value(cx, Typing::ThisCommand)?, value(cx, Typing::LastCommand)?) else {
+        return Ok(None);
+    };
+    if !(count < limit && this == last) { return Ok(Some(Amalgamation::Reset)); }
+    let mut tail = buffers;
+    for _ in 0..4096 {
+        let Some((_, rest)) = cx.pair(tail) else { break };
+        tail = rest;
+    }
+    Ok((tail == Value::NIL).then_some(Amalgamation::Pop))
+}
+
 fn self_insert(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     Ok(Step::Call { f: cx.intern("romacs--self-insert"), args: saved.to_vec(), then: done, saved: vec![] })
+}
+
+/// internal_self_insert of character SAVED[0] once: natively when
+/// `plain_self_insert', else the Lisp half's `romacs--internal-self-insert'.
+fn self_insert_char(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
+    let c = saved[0];
+    if plain_self_insert(cx, c)? {
+        // With no intervals around, inheriting is a plain insertion.
+        let code = c.integer_value().and_then(|n| u32::try_from(n).ok()).and_then(char::from_u32);
+        if let Some(ch) = code && cx.quiet_insert_str(ch.encode_utf8(&mut [0; 4]))? {
+            return insert_finished(cx, SELF_INSERT);
+        }
+        return insert_family(cx, 1 | SELF_INSERT, &[c]);
+    }
+    if half_missing(cx)? { return install_half(cx, self_insert_char, saved.to_vec()); }
+    Ok(Step::Call { f: cx.intern("romacs--internal-self-insert"), args: vec![c, fixnum(1)], then: self_inserted, saved: vec![] })
+}
+
+/// Fself_insert_command after internal_self_insert's value: 2 ends the
+/// command's undo amalgamation.
+fn self_inserted(cx: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
+    if value.integer_value() == Some(2) {
+        let amalgamating = cx.typing_symbol(Typing::UndoAutoThisCommandAmalgamating);
+        cx.variable_set(amalgamating, Value::NIL)?;
+    }
+    Ok(Step::Done(Value::NIL))
+}
+
+/// Whether internal_self_insert of C once calls no Lisp but its hooks: no
+/// overwriting, no abbrev to expand and no auto-fill after C.
+fn plain_self_insert(cx: &mut Leaf<'_>, c: Value) -> std::result::Result<bool, Fault> {
+    let value = |cx: &mut Leaf<'_>, name: Typing| -> std::result::Result<Value, Fault> {
+        let symbol = cx.typing_symbol(name);
+        Ok(cx.variable_value(symbol)?.unwrap_or(Value::NIL))
+    };
+    if value(cx, Typing::OverwriteMode)? != Value::NIL {
+        let (point, _, zv) = cx.point_extent()?;
+        if point < zv { return Ok(false); }
+    }
+    if value(cx, Typing::AbbrevMode)? != Value::NIL { return Ok(false); }
+    if value(cx, Typing::AutoFillFunction)? == Value::NIL { return Ok(true); }
+    let chars = value(cx, Typing::AutoFillChars)?;
+    let Some(code) = c.integer_value() else { return Ok(false) };
+    let fills = if cx.kind(chars) == Kind::CharTable {
+        cx.char_table_element(chars, code as usize)? != Value::NIL
+    } else {
+        code == ' ' as i64 || code == '\n' as i64
+    };
+    Ok(!fills)
+}
+
+/// The end of an insertion: self-insert-command's `post-self-insert-hook'.
+fn insert_finished(cx: &mut Leaf<'_>, kind: i64) -> Next {
+    if kind & SELF_INSERT != 0 {
+        let hook = cx.typing_symbol(Typing::PostSelfInsertHook);
+        return super::hook_walk::run_hook(cx, hook);
+    }
+    Ok(Step::Done(Value::NIL))
 }
 
 // report_overlay_modification's scan for `romacs--before-change', which

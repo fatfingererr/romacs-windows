@@ -2,7 +2,8 @@
 //! is parsed as the blocks that hold it and an edit reparses the blocks it
 //! touched. Positions are character offsets into the document. The text is
 //! read through a READ function: the index holds none of it.
-use super::spans::spans;
+use super::spans::{spans, spans_with};
+use super::FrontMatter;
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -23,6 +24,8 @@ pub(crate) struct Index {
     /// The document's length, in characters, as its edits leave it.
     len: usize,
     built: bool,
+    /// First Markdown character (zero without metadata), unknown until a leading YAML fence closes.
+    body_start: Option<usize>,
 }
 
 impl Index {
@@ -34,7 +37,9 @@ impl Index {
         let new_end = start + inserted;
         let shift = |p: usize| if p >= end { p - end + new_end } else if p > start { new_end } else { p };
         self.starts.retain(|&s| s <= start || s > end);
-        for s in &mut self.starts {
+        // A block at the edit may still start where the inserted text begins.
+        let after_start = self.starts.partition_point(|&s| s <= start);
+        for s in &mut self.starts[after_start..] {
             *s = shift(*s);
         }
         for (at, _) in &mut self.defs {
@@ -53,6 +58,11 @@ impl Index {
         self.built
     }
 
+    /// The body excludes only a closed front matter block.
+    pub(crate) fn body_start(&self) -> usize {
+        self.body_start.unwrap_or(0)
+    }
+
     /// Whether a reference to LABEL (a `label_key`) resolves in the document.
     pub(crate) fn defines(&self, label: &str) -> bool {
         self.labels.get(label).is_some_and(|&n| n > 0)
@@ -60,17 +70,11 @@ impl Index {
 
     /// Make the starts right for a document of LEN characters, reading it
     /// through READ: the whole once, then what changed and the blocks
-    /// around it until an old start is found again. Returns the span read
-    /// again, whose faces may have changed; None when nothing had.
+    /// around it until an old start is found again. Returns the span whose
+    /// faces may have changed; None when nothing had.
     pub(crate) fn sync(&mut self, len: usize, read: &mut Read<'_>) -> Option<Range<usize>> {
         if !self.built || self.len != len {
-            let text = read(0..len);
-            let parsed = spans(&text);
-            self.starts = char_starts(&text, &parsed.tops, 0);
-            self.defs = defs(&text, parsed.labels, 0);
-            self.labels = counts(&self.defs);
-            (self.len, self.built, self.dirty) = (len, true, None);
-            return Some(0..len);
+            return Some(self.rebuild(len, read));
         }
         let dirty = self.dirty.take()?;
         // From the block before the one the change starts in: what arrives
@@ -85,10 +89,27 @@ impl Index {
             let cut = self.starts.get(k).copied();
             let end = self.starts.get(k + 1).copied().unwrap_or(len);
             let text = read(from..end);
-            let parsed = spans(&text);
+            let parsed = spans_with(&text, from == 0, &|_| false);
+            // An opening delimiter may now match beyond this slice, or a
+            // new closer here may match an earlier, still unmatched opener.
+            if (parsed.body_start.is_none() && end < len)
+                || (from > 0 && self.body_start.is_none() && text.lines().any(FrontMatter::closes))
+            {
+                return Some(self.rebuild(len, read));
+            }
+            if from == 0 {
+                self.body_start = parsed.body_start.map(|end| text[..end].chars().count());
+            }
             let found = char_starts(&text, &parsed.tops, from);
             if cut.is_none_or(|c| found.contains(&c)) {
                 let cut_at = cut.unwrap_or(len);
+                // The preceding block was read to detect a join. If the
+                // edited block still starts where it did, the preceding
+                // block ends there as before and its text has not changed.
+                let damage_from = self.starts[..held].last().copied()
+                    .filter(|start| found.contains(start))
+                    .unwrap_or(from);
+                let damage_to = self.next_block_intact(after, k, &found, cut_at).unwrap_or(cut_at);
                 let mut starts = self.starts[..keep].to_vec();
                 starts.extend(found.into_iter().filter(|&s| s < cut_at));
                 starts.extend_from_slice(&self.starts[k.min(self.starts.len())..]);
@@ -104,16 +125,37 @@ impl Index {
                 if lost {
                     // A parse keeps only a label's first definition, so one
                     // gone may hide another outside the span: read it all.
-                    self.built = false;
-                    return self.sync(len, read);
+                    return Some(self.rebuild(len, read));
                 }
                 let gained = labels.keys().any(|label| !self.labels.contains_key(label));
                 self.labels = labels;
-                return Some(if gained { 0..len } else { from..cut_at });
+                return Some(if gained { 0..len } else { damage_from..damage_to });
             }
             // Not found again: look twice as far.
             k = (k + (k - after).max(1)).min(self.starts.len());
         }
+    }
+
+    /// The start of the block after the change, when that block was read
+    /// only to find its end again: the first look (K one past AFTER) found
+    /// both its start and its end (CUT_AT) where they were, and no start
+    /// between them, so its text and extent are as before and it needs no
+    /// new faces.
+    fn next_block_intact(&self, after: usize, k: usize, found: &[usize], cut_at: usize) -> Option<usize> {
+        let start = *self.starts.get(after)?;
+        let alone = found.iter().all(|&s| s <= start || s >= cut_at);
+        (k == after + 1 && found.contains(&start) && alone).then_some(start)
+    }
+
+    fn rebuild(&mut self, len: usize, read: &mut Read<'_>) -> Range<usize> {
+        let text = read(0..len);
+        let parsed = spans(&text);
+        self.body_start = parsed.body_start.map(|end| text[..end].chars().count());
+        self.starts = char_starts(&text, &parsed.tops, 0);
+        self.defs = defs(&text, parsed.labels, 0);
+        self.labels = counts(&self.defs);
+        (self.len, self.built, self.dirty) = (len, true, None);
+        0..len
     }
 
     /// The blocks holding BEG..END: from the start of the block BEG is in

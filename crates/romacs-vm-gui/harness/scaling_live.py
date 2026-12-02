@@ -27,7 +27,10 @@ N is refused: its exponent would measure the probe's own overhead.  A
 keeps a native frame per form fails it long before it exhausts the stack.
 
 Batch probes run as `BINARY -Q --batch -l probes.el --eval (scaling-run ...)'
-sessions restored from a batch world prepared once, in a store every job
+sessions restored from a batch world prepared once, three a size, each with
+another number of conses kept live before the setup (HEAP_OFFSETS): the
+work counted is their median, so a size's count does not depend on where
+the heap happened to put the probe's objects.  The sessions share a store every job
 shares (OUTPUT/worlds); each job's sessions run in a private
 HOME of its own.  GUI probes (:gui) run as `BINARY -Q --loadup' windows,
 restored from the GUI world prepared in their HOME's own store (a GUI world
@@ -81,6 +84,9 @@ HERE = Path(__file__).resolve().parent
 PROBES = HERE / 'scaling' / 'probes.el'
 MIN_WORK = 1_000_000
 STACK_SLACK = 64 * 1024
+# Conses kept live before a batch probe's setup, one session each: a count
+# is their median (`run_batch_probe').
+HEAP_OFFSETS = (0, 1000, 5000)
 DEFAULT_BUDGET = 1.25
 # The share of an :idle GUI probe's steps a stray paint may set aside.
 IDLE_ODD = 0.1
@@ -274,7 +280,7 @@ def stored(store):
 
 
 def batch(binary, home, form, timeout, prefix=(), env=None, world=False, loads=(), store=None):
-    """Run FORM after loading the probes and LOADS in a batch session; its
+    """Run FORM after loading the scaling helpers and LOADS in a batch session; its
     SCALING lines. WORLD: the session must run from its batch world (STORE's,
     else HOME's), as every measured one does: one from source is another
     regime, not a measure."""
@@ -303,7 +309,7 @@ def prepare(binary, home, timeout, store=None, gui=True):
     """Make HOME, then build the worlds in STORE (else HOME's own): the GUI
     world and the batch world beside it, or with GUI nil the batch world
     alone. --world-build returns once they are built, or waits for a build
-    another run of the same STORE started. The probes."""
+    another run of the same STORE started."""
     make_home(home)
     if store:
         # Made here, private as every store is.
@@ -312,14 +318,24 @@ def prepare(binary, home, timeout, store=None, gui=True):
     built = bounded('--world-build', [str(binary), *stored(store), *build], timeout, env=private_env(home), cwd=home)
     if built.returncode != 0:
         raise Refused(f'--world-build: exit {built.returncode}: {built.stderr.strip()[-600:]}')
-    return [probe_entry(raw) for raw in batch(binary, home, '(scaling-list)', timeout, store=store)]
+
+
+def median_run(results):
+    """The result of RESULTS whose instruction count is the median (the
+    lower of the middle two of an even number); a result with no count
+    sorts first."""
+    ordered = sorted(results, key=lambda r: r.get('instructions') if r.get('instructions') is not None else -1)
+    return ordered[(len(ordered) - 1) // 2]
 
 
 def run_batch_probe(binary, home, store, probe, timeout):
-    """PROBE's row from batch sessions in HOME at N and K*N, both from STORE's world."""
-    small, large = (batch(binary, home, f"(scaling-run '{probe['name']} {n})", timeout, world=True, store=store)[-1]
-                    for n in (probe['n'], probe['n'] * probe['k']))
-    return verdict(probe, small, large)
+    """PROBE's row from batch sessions in HOME at N and K*N, both from STORE's
+    world: at each size the median of one session per HEAP_OFFSETS, so that
+    where the heap put the probe's objects moves no count."""
+    def at(n):
+        return median_run([batch(binary, home, f"(scaling-run '{probe['name']} {n} {offset})", timeout,
+                                 world=True, store=store)[-1] for offset in HEAP_OFFSETS])
+    return verdict(probe, at(probe['n']), at(probe['n'] * probe['k']))
 
 
 def compositor_env():
@@ -357,7 +373,7 @@ class Gui:
                        env=self.env, check=True, timeout=15, stdout=subprocess.DEVNULL)
 
     def session(self, tag, form, loads=(), env=None, prefix=(), wait=None):
-        """A fresh --loadup session named TAG that loads the probes and LOADS
+        """A fresh --loadup session named TAG that loads the scaling helpers and LOADS
         and evaluates FORM of a file name, which writes that file and ends
         the session: what it wrote, as JSON, and the session's stderr.
         Refused unless it exits 0 having written the file within WAIT
@@ -483,8 +499,11 @@ def main():
     report = {'binary': str(binary), 'probes_file': str(PROBES), 'status': 'FAIL', 'rows': []}
     started = time.monotonic()
     try:
-        probes = prepare(binary, home, args.timeout, store, gui=False)
-        for h in homes[1:]:
+        discovery = args.output / 'discovery'
+        prepare(binary, discovery, args.timeout, store, gui=False)
+        probes = [probe_entry(raw) for raw in
+                  batch(binary, discovery, '(scaling-list)', args.timeout, store=store)]
+        for h in homes:
             make_home(h)
         if args.mode != 'batch':
             with concurrent.futures.ThreadPoolExecutor(max_workers=len(homes)) as pool:

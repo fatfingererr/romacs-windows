@@ -38,11 +38,12 @@
 ;;   :stack  also report how much native stack the body keeps
 ;;           (`romacs-native-stack-room' at `scaling-stack-mark' calls).
 ;;
-;; Each probe lives in probes/NAME.el, loaded at the end of this file; this
-;; file is the harness: the macro, the helpers probes call, and the runner.
+;; This file provides the probe macro, shared helpers, and runner.
+;; Each probe lives in probes/NAME.el.
 ;;
 ;; Batch: romacs -Q --batch -l probes.el --eval '(scaling-run (quote NAME) N)'
-;; prints one line, SCALING <json>.  `scaling-list' prints the probes.
+;; prints one line, SCALING <json>.  Run `scaling-list' separately to discover
+;; the probes.
 
 ;;; Code:
 
@@ -225,7 +226,7 @@ comment and string syntax, its summaries made by one parse to the end."
 
 ;;;; Processes and timers
 
-;;;; Input methods (lisp/vm/keyboard.el `romacs--read-char')
+;;;; Input methods (read_char, crates/romacs-vm/src/command_loop/read_char.rs)
 
 ;;;; Mode line (lisp/ui/romacs-mode-line.el)
 
@@ -566,18 +567,34 @@ closures over a mutable variable (each a closure and a cell)."
       (scaling--bt-dead-inner))))
 ;;;; Running
 
+(defconst scaling--probe-directory
+  (expand-file-name "probes" (file-name-directory (or load-file-name buffer-file-name))))
+
+(defun scaling--load-probe (file)
+  "Load FILE and return its one probe, or nil for a file that defines none."
+  (let ((scaling-probes nil))
+    (load file nil t)
+    (when scaling-probes
+      (unless (and (null (cdr scaling-probes))
+                   (string= (symbol-name (caar scaling-probes)) (file-name-base file)))
+        (error "%s must define one probe named %s" file (file-name-base file)))
+      (car scaling-probes))))
+
 (defun scaling--probe (name)
-  (or (alist-get name scaling-probes) (error "No scaling probe %s" name)))
+  (or (cdr (scaling--load-probe
+            (expand-file-name (concat (symbol-name name) ".el") scaling--probe-directory)))
+      (error "No scaling probe %s" name)))
 
 (defun scaling--print (plist)
   "Print PLIST as one SCALING line of JSON."
   (princ (format "SCALING %s\n" (json-encode plist))))
 
 (defun scaling-list ()
-  "Print each probe's parameters, one SCALING line each."
+  "Discover probes and print their parameters, one SCALING line each."
   (require 'json)
-  (dolist (probe (reverse scaling-probes))
-    (let ((plist (cdr probe)))
+  (dolist (file (directory-files scaling--probe-directory t "\\.el\\'"))
+    (when-let* ((probe (scaling--load-probe file))
+                (plist (cdr probe)))
       (scaling--print (list :name (symbol-name (car probe)) :n (plist-get plist :n)
                             :k (or (plist-get plist :k) 4) :budget (or (plist-get plist :budget) 1.25)
                             :slope (plist-get plist :slope)
@@ -593,9 +610,18 @@ scaling_live.py --record profiles a probe's body alone this way."
       (call-process "sh" nil nil nil "-c" (format "printf '%s\\n' > %s" command (shell-quote-argument fifo)))
       (sleep-for 0.1))))
 
-(defun scaling-run (name n)
-  "Run batch probe NAME at size N: print its counted instructions."
+(defvar scaling--offset nil
+  "Conses kept live before a batch probe's setup (`scaling-run').")
+
+(defun scaling-run (name n &optional offset)
+  "Run batch probe NAME at size N: print its counted instructions.
+With OFFSET, first keep that many conses live: the heap a probe sets up
+in then lies elsewhere, which the runner varies to count work, not where
+objects landed."
   (require 'json)
+  (setq scaling--offset (make-list (or offset 0) nil))
+  (let ((tail scaling--offset) (i 0))
+    (while tail (setcar tail (cons i i)) (setq tail (cdr tail) i (1+ i))))
   (let* ((plist (scaling--probe name))
          (it (funcall (plist-get plist :setup) n))
          (body (plist-get plist :body))
@@ -682,12 +708,6 @@ step, before the next step or the count's end."
                                           ,@(and idle (list :steps (scaling--differences (nreverse readings))))))))
                              (kill-emacs 0)))))
             (funcall step))))))))
-
-;; Every probe lives in probes/NAME.el beside this file.
-(dolist (file (directory-files
-               (expand-file-name "probes" (file-name-directory (or load-file-name buffer-file-name)))
-               t "\\.el\\'"))
-  (load file nil t))
 
 (provide 'scaling-probes)
 ;;; probes.el ends here

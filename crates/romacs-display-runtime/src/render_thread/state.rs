@@ -13,19 +13,17 @@ pub(crate) use crate::thread_comm::MonitorInfo;
 use crate::thread_comm::RenderComms;
 pub(super) use romacs_display_protocol::PointerAppearancePhase;
 use romacs_display_protocol::{
-    EffectsConfig, FrameGlyphBuffer, FrameRect, ImageCacheUsage, ImageId, ImageLoadToken,
+    FrameGlyphBuffer, FrameRect, ImageCacheUsage, ImageId, ImageLoadToken,
     InteractionId, PointerAppearanceId, PointerAppearanceSelection, PresentationId,
     PresentedResizeAxis, VisualConfig,
 };
 use romacs_renderer_wgpu::{RowRange, WgpuRenderer};
 
-use super::cursor::CursorState;
 use super::frame_windows::{
     FrameLifecycle, GuiFrameRenderState, GuiFrameWindowManager, GuiFrameWindowState,
 };
 use super::render_quality::{RenderBackendProfile, RenderQualityPolicy};
 pub(super) use super::toolbar::ToolbarResources;
-use super::transitions::TransitionPolicy;
 
 /// Decoded image facts shared from the render thread to the evaluator.
 ///
@@ -233,48 +231,24 @@ pub(crate) type SharedImageRenderState = Arc<ImageRenderState>;
 /// The Condvar is notified once monitors have been populated.
 pub(crate) type SharedMonitorInfo = Arc<(Mutex<Vec<MonitorInfo>>, std::sync::Condvar)>;
 
-pub(super) fn backend_uses_winit_logical_pixels() -> bool {
-    std::env::var_os("WAYLAND_DISPLAY").is_some()
-}
-
-pub(super) fn effective_window_scale_factor(raw_scale_factor: f64) -> f64 {
-    // On X11 fontconfig already handles DPI — the font metrics returned are
-    // already scaled for the display.  Only Wayland needs us to apply the
-    // compositor scale factor to rendering.
-    if backend_uses_winit_logical_pixels() {
-        raw_scale_factor
-    } else {
-        1.0
-    }
-}
-
-pub(super) fn window_size_from_emacs_pixels(width: u32, height: u32) -> Size {
-    if backend_uses_winit_logical_pixels() {
-        Size::Logical(LogicalSize::new(width as f64, height as f64))
-    } else {
-        // X11: physical pixels as-is, matching GNU Emacs.  fontconfig DPI
-        // already scales font sizes, so window dimensions are already at
-        // the correct physical size.
-        Size::Physical(PhysicalSize::new(width, height))
+impl super::PixelPolicy {
+    pub(super) fn window_size(self, width: u32, height: u32) -> Size {
+        match self {
+            Self::Logical => Size::Logical(LogicalSize::new(f64::from(width), f64::from(height))),
+            Self::Physical => Size::Physical(PhysicalSize::new(width, height)),
+        }
     }
 }
 
 pub(super) fn emacs_pixels_from_window_size(
     width: u32,
     height: u32,
-    scale_factor: f64,
+    effective_scale: f64,
 ) -> (u32, u32) {
-    if backend_uses_winit_logical_pixels() {
-        (
-            (width as f64 / scale_factor).round() as u32,
-            (height as f64 / scale_factor).round() as u32,
-        )
-    } else {
-        // X11: fontconfig handles DPI.  Return physical pixels as-is
-        // so Emacs computes the correct character grid with the already-
-        // scaled font metrics.
-        (width, height)
-    }
+    (
+        (f64::from(width) / effective_scale).round() as u32,
+        (f64::from(height) / effective_scale).round() as u32,
+    )
 }
 
 /// FPS counter and frame time tracking state.
@@ -288,38 +262,6 @@ pub(super) struct FpsCounter {
     /// Wall-clock start of this frame's CPU render span. Not frame time:
     /// this measures work, and a frame-domain clock would read zero.
     pub(super) cpu_span_start: Instant,
-}
-
-/// Typing-speed overlay state for one native GUI frame window.
-#[derive(Default)]
-pub(super) struct TypingSpeedState {
-    /// Key press timestamps for WPM calculation.
-    pub(super) key_press_times: Vec<EventTime>,
-    /// Smoothed WPM value for display.
-    pub(super) displayed_wpm: f32,
-}
-
-/// Idle dim overlay state for one native GUI frame window.
-pub(super) struct IdleDimState {
-    pub(super) last_activity_time: EventTime,
-    pub(super) current_alpha: f32,
-    pub(super) active: bool,
-}
-
-impl IdleDimState {
-    /// Idle state for a window that has just been created.
-    ///
-    /// There is no `Default`: "no activity recorded" has no honest zero value.
-    /// Seeding with `None` and treating it as "idle forever" would dim a
-    /// freshly-opened window immediately, so creation counts as activity and
-    /// the caller must say when it happened.
-    pub(super) fn new(at: EventTime) -> Self {
-        Self {
-            last_activity_time: at,
-            current_alpha: 0.0,
-            active: false,
-        }
-    }
 }
 
 impl Default for FpsCounter {
@@ -821,14 +763,22 @@ pub(super) struct RenderGpuContext {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SceneDraw {
     Drawn,
-    /// Just ingested: it draws this event-loop pass if it can.
-    Arrived,
+    /// Just ingested: it draws this event-loop pass if it can, INPUT when a
+    /// scene ingested since the last draw carries a key's effect.
+    Arrived { input: bool },
     /// It takes the platform's pace, like any redraw.
     Waiting,
 }
 
 pub(super) struct RenderApp {
     pub(super) comms: RenderComms,
+    /// Owners' pane pictures, taken each round before the command channel
+    /// (`pane_layers.rs`): not the evaluator's seam, the ownership receiver's.
+    pub(super) panes: std::sync::Arc<crate::pane_mailbox::PaneMailbox>,
+    /// Owners' states, the app's: they outlive the windows that show them.
+    pub(super) pane_states: super::pane_layers::PaneStates,
+    /// The over-pane hook, installed once for the app's life.
+    pub(super) over_pane: super::pane_layers::SharedOverPane,
     pub(super) menu_bar: crate::menu_bar::MenuBar,
 
     /// Display-lifetime owner for decoded application icon data and native
@@ -901,12 +851,7 @@ pub(super) struct RenderApp {
 
     pub(super) image_metadata: SharedImageRenderState,
 
-    pub(super) cursor_defaults: CursorState,
-
     pub(super) requested_visual_config: VisualConfig,
-    pub(super) effects: EffectsConfig,
-
-    pub(super) transition_policy: TransitionPolicy,
 
     pub(super) frame_windows: GuiFrameWindowManager,
     /// The child frames the last paint scene showed (core-free hosts).
@@ -931,6 +876,10 @@ pub(super) struct RenderApp {
     pub(super) frame_coordinator: super::frame_sched::FrameCoordinator,
     /// Native models (design §4.1): survives renderer loss.
     pub(super) models: romacs_renderer_wgpu::model::ModelStore,
+    /// Document views (`render_thread/documents.rs`).
+    pub(super) documents: romacs_renderer_wgpu::document::DocumentStore,
+    /// The document view a left press landed on, until its release.
+    pub(super) document_press: Option<u32>,
     /// Fractional wheel input over a model (design §5.1).
     pub(super) model_wheel: super::pointer_events::ModelWheel,
 }
@@ -1007,45 +956,22 @@ impl RenderApp {
             self.frame_windows.discard_top_level_renderer_effects();
         }
         let effective = next_policy.effective_visual_config();
-        self.cursor_defaults.apply_visual_config(effective);
-        self.transition_policy = next_policy.transition_policy();
-        self.frame_windows
-            .apply_top_level_transition_policy(self.transition_policy);
-        self.frame_windows
-            .apply_top_level_pane_motion(next_policy.pane_motion());
-        self.frame_windows
-            .apply_top_level_child_frame_motion(next_policy.child_frame_motion());
-        self.effects = effective.effects.clone();
         if let Some(renderer) = self.renderer.as_mut() {
-            renderer.effects = self.effects.clone();
             renderer.cursor_look = effective.cursor_look.clone();
         }
-        // Motion turned off ends what runs, not only what starts, however
-        // it was turned off: reduced motion, the user, or the adapter.
-        if effective.child_frame_animations.off {
-            self.frame_windows.finish_top_level_child_frame_animations();
-        }
-        if effective.window_animations.off {
-            self.frame_windows.settle_top_level_pane_layouts();
-        }
-        self.frame_windows
-            .sync_top_level_cursor_config(&self.cursor_defaults, true);
         self.render_policy = next_policy;
     }
 
-    pub(super) fn new(
-        comms: RenderComms,
+    fn initial_frame_windows(
+        keep_alive_without_frames: bool,
         width: u32,
         height: u32,
         title: String,
-        image_metadata: SharedImageRenderState,
-        shared_monitors: SharedMonitorInfo,
-        poll_when_idle: bool,
-    ) -> Self {
+    ) -> GuiFrameWindowManager {
         let mut frame_windows = GuiFrameWindowManager::new();
         // A deferred connection is not a frame transaction. Only a consumed
         // RealizeFrame may publish its primary identity.
-        if !comms.keep_alive_without_frames {
+        if !keep_alive_without_frames {
             frame_windows.set_primary_pending(GuiFrameWindowState {
                 pending_scale_factor: None,
                 lifecycle: FrameLifecycle::Pending {
@@ -1064,10 +990,23 @@ impl RenderApp {
                 render: GuiFrameRenderState::new_without_device(
                     0,
                     false,
-                    romacs_display_protocol::frame_time::observe_platform_now(),
                 ),
             });
         }
+        frame_windows
+    }
+
+    pub(super) fn new(
+        comms: RenderComms,
+        width: u32,
+        height: u32,
+        title: String,
+        image_metadata: SharedImageRenderState,
+        shared_monitors: SharedMonitorInfo,
+        poll_when_idle: bool,
+    ) -> Self {
+        let frame_windows =
+            Self::initial_frame_windows(comms.keep_alive_without_frames, width, height, title);
 
         let requested_visual_config = VisualConfig::default();
         let backend_profile = RenderBackendProfile::pending();
@@ -1076,6 +1015,9 @@ impl RenderApp {
 
         Self {
             comms,
+            panes: std::sync::Arc::default(),
+            pane_states: Default::default(),
+            over_pane: super::pane_layers::over_pane(),
             window_icon: crate::window_icon::WindowIconService::new(),
             presentation_observer: crate::presentation_feedback::PresentationObserver::new(),
             clipboard: Err("clipboard is unavailable before display initialization".to_owned()),
@@ -1104,12 +1046,7 @@ impl RenderApp {
             scene: SceneDraw::Drawn,
             pending_file_drops: Default::default(),
             image_metadata,
-            cursor_defaults: CursorState::new(
-                romacs_display_protocol::frame_time::observe_platform_now(),
-            ),
             requested_visual_config,
-            effects: EffectsConfig::default(),
-            transition_policy: TransitionPolicy::default(),
             frame_windows,
             scene_children: Vec::new(),
             child_frame_style: ChildFrameStyle::default(),
@@ -1124,20 +1061,12 @@ impl RenderApp {
                 "ROMACS_DEBUG_FIRST_FRAME_READBACK",
             )
             .is_some(),
-            debug_surface_readback_frames_remaining: std::env::var("ROMACS_DEBUG_SURFACE_READBACK")
-                .ok()
-                .and_then(|value| value.parse::<u32>().ok())
-                .filter(|count| *count > 0)
-                .unwrap_or_else(|| {
-                    if std::env::var_os("ROMACS_DEBUG_SURFACE_READBACK").is_some() {
-                        32
-                    } else {
-                        0
-                    }
-                }),
+            debug_surface_readback_frames_remaining: debug_surface_readback_frames(),
             lifecycle_flags: RenderLifecycle::new(poll_when_idle),
             frame_coordinator: super::frame_sched::FrameCoordinator::new(),
             models: romacs_renderer_wgpu::model::ModelStore::new(),
+            documents: romacs_renderer_wgpu::document::DocumentStore::default(),
+            document_press: None,
             model_wheel: Default::default(),
         }
     }
@@ -1145,3 +1074,19 @@ impl RenderApp {
 
 #[cfg(test)]
 mod tests;
+
+/// Frames to read the surface back from under `ROMACS_DEBUG_SURFACE_READBACK`:
+/// its count, 32 when it is set to anything else, none when it is unset.
+fn debug_surface_readback_frames() -> u32 {
+    std::env::var("ROMACS_DEBUG_SURFACE_READBACK")
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|count| *count > 0)
+        .unwrap_or_else(|| {
+            if std::env::var_os("ROMACS_DEBUG_SURFACE_READBACK").is_some() {
+                32
+            } else {
+                0
+            }
+        })
+}

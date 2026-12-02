@@ -151,9 +151,12 @@ are not part of it; CLOSE ends it."
       ;; one seq are never split from each other by a page's end.
       (cons (lambda (from)
               (let* ((seq (if (consp from) (car from) -1)) (rowid (if (consp from) (cdr from) -1))
+                     ;; seq >= ? bounds the index seek: the OR alone reads
+                     ;; the session's records from its first on every page.
                      (rows (sqlite-select db (concat "select seq, record, rowid from events where session = ?"
-                                                     " and (seq > ? or (seq = ? and rowid > ?)) order by seq, rowid limit ?")
-                                          (list id seq seq rowid romacs-agent-events--page))))
+                                                     " and seq >= ? and (seq > ? or (seq = ? and rowid > ?))"
+                                                     " order by seq, rowid limit ?")
+                                          (list id seq seq seq rowid romacs-agent-events--page))))
                 (and rows (cons (mapcar #'cadr rows)
                                 (and (= (length rows) romacs-agent-events--page)
                                      (let ((last (car (last rows)))) (cons (nth 0 last) (nth 2 last))))))))
@@ -161,18 +164,23 @@ are not part of it; CLOSE ends it."
 
 ;;; Reading
 
-(defun romacs-agent-events-read (session function &optional from end)
+(defun romacs-agent-events-read (session function &optional from end skip)
   "Call FUNCTION with each of SESSION's records, in order, from seq FROM
-\(inclusive) to seq END (exclusive) when given."
+\(inclusive) to seq END (exclusive) when given, but for those SKIP passes
+over (`romacs-agent--read-journal'): with it they are all held at once."
   (when-let* ((db (romacs-agent-events--db)))
     (romacs-agent-events--reading db
       (let ((rows (sqlite-select db "select record from events where session = ? and seq >= ? and seq < ? order by seq, rowid"
                                  (list (romacs-agent-id session) (or from 0) (or end most-positive-fixnum)) 'set)))
         (unwind-protect
             (let (row)
-              (while (setq row (sqlite-next rows))
-                (when-let* ((record (romacs-agent-events--parse (car row))))
-                  (when (hash-table-p record) (funcall function record)))))
+              (if skip
+                  (with-temp-buffer
+                    (while (setq row (sqlite-next rows)) (insert (car row) "\n"))
+                    (romacs-agent--read-lines function skip))
+                (while (setq row (sqlite-next rows))
+                  (when-let* ((record (romacs-agent-events--parse (car row))))
+                    (when (hash-table-p record) (funcall function record))))))
           (sqlite-finalize rows))))))
 
 (defun romacs-agent-events-after (session seq)
@@ -203,6 +211,19 @@ are not part of it; CLOSE ends it."
     (caar (sqlite-select db (concat "select max(seq) from events where session = ? and kind = 'note' and seq < ?"
                                     " and json_extract(record, '$.note.type') = ?")
                          (list (romacs-agent-id session) end type)))))
+
+(defun romacs-agent-events-run-harness (session end)
+  "The harness SESSION's last run note up to seq END names, a symbol, or
+nil when none names one."
+  (when-let* ((db (romacs-agent-events--db))
+              (name (caar (sqlite-select
+                           db (concat "select json_extract(record, '$.note.harness') from events"
+                                      " where session = ? and kind = 'note' and seq <= ?"
+                                      " and json_extract(record, '$.note.type') = 'run'"
+                                      " and json_extract(record, '$.note.harness') is not null"
+                                      " order by seq desc limit 1")
+                           (list (romacs-agent-id session) end)))))
+    (intern name)))
 
 (defun romacs-agent-events-tail (session turns &optional end begin)
   "As `romacs-agent--journal-tail', in places that are seqs: (FROM .

@@ -2,12 +2,15 @@
 //! `FrameGlyphBuffer` owns both font tables; no evaluator or font handle crosses
 //! the native-thread boundary. Construct and run on the process main thread.
 
-use crate::render_thread::{self, InitialWindowReply, InitialWindowSize};
+use crate::render_thread::{self, DisplaySelection, InitialWindowReply, InitialWindowSize};
 use crate::thread_comm::{
     ClipboardCommand, ClipboardSelection, EmacsComms, FrameRef, LifecycleCommand, RenderCommand,
     RenderComms, ThreadComms, WindowCommand,
 };
 use romacs_display_protocol::FrameGlyphBuffer;
+use romacs_display_protocol::pane_picture::PanePicture;
+use romacs_display_protocol::pane_revisions::PaneRevisions;
+use romacs_display_protocol::pane_sink::{PaneSettled, PaneSink, PaneState};
 
 /// The id of the evaluator's initial frame, `F1`: the frame a session's
 /// first window shows. Every other frame has the id the evaluator gave it.
@@ -18,6 +21,8 @@ pub use crate::input_bridge::PaintDiagnostic;
 pub struct PaintHost {
     event_loop: render_thread::RenderEventLoop,
     render: RenderComms,
+    /// The pane mailbox the render thread takes from (`PaintSender::pane_sink`).
+    panes: std::sync::Arc<crate::pane_mailbox::PaneMailbox>,
     initial: render_thread::InitialWindowReceiver,
     _lifetime: render_thread::InitialWindowLifetime,
     title: String,
@@ -32,6 +37,27 @@ pub struct PaintSender {
     facts: std::sync::Arc<crate::input_bridge::Facts>,
     /// The last request id issued (`InputEvent::Reply`).
     requests: std::sync::atomic::AtomicU64,
+    /// The render thread's pane mailbox.
+    panes: std::sync::Arc<crate::pane_mailbox::PaneMailbox>,
+}
+
+/// The pane mailbox as the ownership side posts to it: each post wakes the
+/// render thread.
+struct WakingPaneSink {
+    mailbox: std::sync::Arc<crate::pane_mailbox::PaneMailbox>,
+    proxy: render_thread::RenderEventLoopProxy,
+}
+
+impl PaneSink for WakingPaneSink {
+    fn post(&self, owner: u64, picture: PanePicture, revisions: std::sync::Arc<PaneRevisions>) {
+        self.mailbox.post(owner, picture, revisions);
+        self.proxy.wake_up();
+    }
+
+    fn state(&self, owner: u64, state: PaneState) {
+        self.mailbox.state(owner, state);
+        self.proxy.wake_up();
+    }
 }
 
 impl PaintHost {
@@ -43,25 +69,16 @@ impl PaintHost {
         height: u32,
         title: String,
     ) -> Result<(Self, PaintSender), String> {
-        Self::wayland_with(socket, width, height, title, false)
+        let display = DisplaySelection::from_env(Some(socket.as_os_str()))?;
+        Self::new(&display, width, height, title, false)
     }
 
     /// A server's host: no window until [`PaintSender::realize`] asks
     /// for one, and the session outlives each window it shows. The GPU
     /// starts with the first window and stays for the next.
     #[cfg(target_os = "linux")]
-    pub fn wayland_server(
-        socket: &std::path::Path,
-        width: u32,
-        height: u32,
-        title: String,
-    ) -> Result<(Self, PaintSender), String> {
-        Self::wayland_with(socket, width, height, title, true)
-    }
-
-    #[cfg(target_os = "linux")]
-    fn wayland_with(
-        socket: &std::path::Path,
+    pub fn new(
+        display: &DisplaySelection,
         width: u32,
         height: u32,
         title: String,
@@ -70,7 +87,7 @@ impl PaintHost {
         if width == 0 || height == 0 {
             return Err("paint host size must be nonzero".into());
         }
-        let event_loop = render_thread::build_render_event_loop_wayland(socket)?;
+        let event_loop = render_thread::build_render_event_loop(display)?;
         let proxy = event_loop.create_proxy();
         let (reply, initial) = InitialWindowReply::channel(proxy.clone());
         let lifetime = reply
@@ -81,6 +98,7 @@ impl PaintHost {
         let (facts, input_rx) = crate::input_bridge::spawn(input_rx, facts_rx, crate::thread_comm::INPUT_CHANNEL_CAPACITY)
             .map_err(|error| format!("input bridge: {error}"))?;
         render.keep_alive_without_frames = server;
+        render.pixel_policy = display.pixel_policy();
         if !server {
             cmd_tx
                 .try_send(RenderCommand::Window(WindowCommand::AdoptPrimaryFrame {
@@ -88,10 +106,12 @@ impl PaintHost {
                 }))
                 .map_err(|error| error.to_string())?;
         }
+        let panes = std::sync::Arc::<crate::pane_mailbox::PaneMailbox>::default();
         Ok((
             Self {
                 event_loop,
                 render,
+                panes: panes.clone(),
                 initial,
                 _lifetime: lifetime,
                 title,
@@ -102,6 +122,7 @@ impl PaintHost {
                 proxy,
                 facts,
                 requests: std::sync::atomic::AtomicU64::new(0),
+                panes,
             },
         ))
     }
@@ -112,6 +133,12 @@ impl PaintHost {
         self.render.input_interrupt = Some(hook);
     }
 
+    /// Open the first window maximized: for a default size the screen may
+    /// not hold (an X11 window manager shows it from its title bar down).
+    pub fn maximize_primary(&mut self) {
+        self.render.maximize_primary = true;
+    }
+
     pub fn run(self) -> Result<render_thread::RenderLoopExit, render_thread::RenderLoopError> {
         render_thread::run_render_loop_current_thread(
             self.event_loop,
@@ -120,68 +147,39 @@ impl PaintHost {
             self.title,
             std::sync::Arc::default(),
             std::sync::Arc::default(),
+            self.panes,
         )
     }
 }
 
-// Enabled only by the standalone paint-host latency probe.
-// Pair by the actual read receipt, never by FIFO position: native admission
-// may discard events before delivery, so a positional side queue can invent lag.
-static TRACE_KEYS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static KEY_TIMES: std::sync::Mutex<Vec<(romacs_display_protocol::input_progress::InputReceipt, std::time::Instant)>> =
-    std::sync::Mutex::new(Vec::new());
-
 pub fn enable_key_latency_trace() {
     let _ = TRACE_START.set(std::time::Instant::now());
-    TRACE_KEYS.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 static TRACE_START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// When the latency trace began, which its records' times count from.
+pub fn trace_origin() -> Option<std::time::Instant> {
+    TRACE_START.get().copied()
+}
+
+/// Under the latency trace, one line as FRAME's PRESENTATION draws:
+/// `{"diagnostic":"drawn","frame":F,"presentation":P,"drawn_ns":N}`, N the
+/// nanoseconds from the trace's start to DRAWN, when the render thread's
+/// present call returned (not when the compositor showed it). A reader
+/// joins a key's `latency-key` record to the first drawn presentation at
+/// or after the key's.
+pub(crate) fn trace_drawn(frame: u64, presentation: u64, drawn: romacs_display_protocol::frame_time::EventTime) {
+    if let Some(start) = TRACE_START.get() {
+        let since = drawn.saturating_since(romacs_display_protocol::frame_time::EventTime::from_observed_instant(*start));
+        eprintln!("{{\"diagnostic\":\"drawn\",\"frame\":{frame},\"presentation\":{presentation},\"drawn_ns\":{}}}", since.as_nanos());
+    }
+}
 /// Under the latency trace, one line as a GPU startup PHASE ends:
 /// `romacs-gpu: {"phase": PHASE, "ms": since the trace was enabled}`.
 pub(crate) fn trace_gpu(phase: &str) {
-    if let Some(start) = TRACE_START.get().filter(|_| TRACE_KEYS.load(std::sync::atomic::Ordering::Relaxed)) {
+    if let Some(start) = TRACE_START.get() {
         eprintln!("romacs-gpu: {{\"phase\":\"{phase}\",\"ms\":{:.1}}}", start.elapsed().as_secs_f64() * 1000.0);
     }
-}
-pub(crate) fn trace_key_enqueue(event: &crate::thread_comm::InputEvent, delivery: Option<&romacs_display_protocol::input_progress::InputDelivery>) {
-    if TRACE_KEYS.load(std::sync::atomic::Ordering::Relaxed)
-        && matches!(event, crate::thread_comm::InputEvent::Key { pressed: true, .. })
-        && let Some(delivery) = delivery {
-        let mut times = KEY_TIMES.lock().unwrap();
-        times.retain(|(receipt, _)| !receipt.taken());
-        times.push((delivery.receipt(), std::time::Instant::now()));
-    }
-}
-pub fn take_key_enqueue_time(event: &crate::thread_comm::InputEvent) -> Option<std::time::Instant> {
-    match event {
-        crate::thread_comm::InputEvent::Tracked { delivery, .. } => {
-            let actual = delivery.receipt();
-            let mut times = KEY_TIMES.lock().unwrap();
-            let index = times.iter().position(|(queued, _)| queued.same_input(&actual))?;
-            Some(times.remove(index).1)
-        }
-        _ => None,
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn latency_receipt_does_not_pair_a_discarded_native_event() {
-    use crate::thread_comm::InputEvent;
-    use romacs_display_protocol::input_progress::InputDelivery;
-    let discarded = InputDelivery::new();
-    let delivered = InputDelivery::new();
-    let first = std::time::Instant::now();
-    let second = first + std::time::Duration::from_millis(1);
-    KEY_TIMES.lock().unwrap().extend([(discarded.receipt(), first), (delivered.receipt(), second)]);
-    drop(discarded);
-    let event = InputEvent::Tracked { delivery: delivered, event: Box::new(InputEvent::Key {
-        key: crate::host_types::FrontendKey::Character('k'), modifiers: 0,
-        pressed: true, emacs_frame_id: 1,
-    }) };
-    assert_eq!(take_key_enqueue_time(&event), Some(second));
-    assert_eq!(take_key_enqueue_time(&event), None, "one event has one timestamp");
-    KEY_TIMES.lock().unwrap().retain(|(receipt, _)| !receipt.taken());
 }
 
 impl PaintSender {
@@ -201,6 +199,23 @@ impl PaintSender {
         romacs_display_protocol::call_count::count("sender.on_render");
         let registered = self.facts.on_render(wake);
         assert!(registered, "one render waiter per paint sender");
+    }
+
+    /// The render thread's pane sink (`romacs_display_protocol::pane_sink`):
+    /// SETTLED is called on the render thread, once per posted picture,
+    /// when the pane path is done with it. After the render thread closed
+    /// the sink (at exit), a post settles synchronously on the posting
+    /// thread, and may overlap the callbacks of the exit's final drain.
+    /// One sink per sender.
+    ///
+    /// # Panics
+    ///
+    /// When one is already installed.
+    pub fn pane_sink(&self, settled: PaneSettled) -> std::sync::Arc<dyn PaneSink> {
+        romacs_display_protocol::call_count::count("sender.pane_sink");
+        let installed = self.panes.install(settled) && self.panes.connect(self.commands.clone());
+        assert!(installed, "one pane sink per paint sender");
+        std::sync::Arc::new(WakingPaneSink { mailbox: self.panes.clone(), proxy: self.proxy.clone() })
     }
 
     /// FRAME's window size in logical pixels, as its last resize said: None
@@ -292,24 +307,27 @@ impl PaintSender {
     /// repaint. The producer must use a fresh nonzero presentation ID for
     /// every revision.
     pub fn submit(&self, frame: FrameGlyphBuffer) -> Result<(), String> {
-        self.submit_scene(frame, Vec::new(), Vec::new())
+        self.submit_scene(frame, Vec::new(), Vec::new(), false)
     }
 
     /// Queue a top-level frame, the child frames shown over it, lowest
     /// first, and the text animations drawn over it, as one paint: each
     /// child's parent is the frame or a child before it, and each carries
     /// the frame's presentation. A child or an animation the frame's last
-    /// scene showed and this one does not is removed.
+    /// scene showed and this one does not is removed. INPUT when the scene
+    /// is the first to show a native key's effect: the renderer draws it
+    /// as it arrives rather than at the display's next refresh.
     pub fn submit_scene(
         &self,
         frame: FrameGlyphBuffer,
         children: Vec<FrameGlyphBuffer>,
         text_animations: Vec<(u64, romacs_display_protocol::text_animation::TextAnimation)>,
+        input: bool,
     ) -> Result<(), String> {
         romacs_display_protocol::call_count::count("sender.submit_scene");
         validate_frame(&frame)?;
         validate_children(&frame, &children)?;
-        let scene = crate::thread_comm::PaintScene { root: frame, children, text_animations };
+        let scene = crate::thread_comm::PaintScene { root: frame, children, text_animations, input };
         let result = self.commands
             .try_send(RenderCommand::Paint(Box::new(scene)))
             .map_err(|error| error.to_string());
@@ -397,6 +415,26 @@ impl PaintSender {
     ) -> Result<bool, String> {
         romacs_display_protocol::call_count::count("sender.update_model");
         self.send_model_request(crate::thread_comm::AssetCommand::ModelUpdate { id, req, change })
+    }
+
+    /// Show the document in PATH, opened with PASSWORD, in a new view ID of
+    /// LOGICAL pixels.  False while the channel is full.
+    ///
+    /// # Errors
+    /// The render thread is gone.
+    pub fn create_document(&self, id: u32, path: std::path::PathBuf, password: Option<String>, logical: (u32, u32)) -> Result<bool, String> {
+        let (width, height) = logical;
+        romacs_display_protocol::call_count::count("sender.create_document");
+        self.send_model_request(crate::thread_comm::AssetCommand::DocumentCreate { id, path, password, width, height })
+    }
+
+    /// Lisp's request CHANGE for document view ID.  False while the channel is full.
+    ///
+    /// # Errors
+    /// The render thread is gone.
+    pub fn update_document(&self, id: u32, change: romacs_display_protocol::document::DocumentChange) -> Result<bool, String> {
+        romacs_display_protocol::call_count::count("sender.update_document");
+        self.send_model_request(crate::thread_comm::AssetCommand::DocumentUpdate { id, change })
     }
 
     /// Free surface ID once no presented frame draws it: native models

@@ -34,23 +34,38 @@ pub fn render_stall() -> Duration {
 
 pub struct Presentation {
     dirty: bool,
+    /// How many times a frame was asked for (`changed`).
+    changes: u64,
     /// The paint submitted and not yet drawn, and when the oldest undrawn
     /// paint it stands for was submitted.
     in_flight: Option<(u64, Instant)>,
-    /// The presentations retired and when each rendered, in order, until
-    /// taken: a prompt's settled paint and the loop's next may both retire
-    /// before the loop takes them, and the trace needs each.
-    retired: Vec<(u64, Instant)>,
     /// The current stall has been reported.
     warned: bool,
 }
 
 impl Presentation {
-    pub fn new() -> Self { Self { dirty: false, in_flight: None, retired: Vec::new(), warned: false } }
+    pub fn new() -> Self { Self { dirty: false, changes: 0, in_flight: None, warned: false } }
 
-    pub fn changed(&mut self) { self.dirty = true; }
+    pub fn changed(&mut self) { self.dirty = true; self.changes += 1; }
+
+    /// How many times a frame was asked for: a frame built after only one
+    /// request shows that request's changes alone.
+    pub fn changes(&self) -> u64 { self.changes }
 
     pub fn ready(&self) -> bool { self.dirty && self.in_flight.is_none() }
+
+    /// A frame is due, drawn now or once the one in flight is.
+    pub fn pending(&self) -> bool { self.dirty }
+
+    /// A frame left work for the next (`Vm::deferred_parse_done`): ask for
+    /// it, and whether it can be built at once, none being in flight, as
+    /// when the frame that left it matched the one on screen. The loop then
+    /// builds it rather than wait for input that may never come; a paint in
+    /// flight wakes the loop when it retires.
+    pub fn owe(&mut self) -> bool {
+        self.changed();
+        self.ready()
+    }
 
     pub fn after_batch<T>(&self, submit: impl FnOnce() -> T) -> Option<T> {
         self.ready().then(submit)
@@ -68,12 +83,12 @@ impl Presentation {
         self.around(vm, in_prefix, Some(&first), crate::echo::clear, |vm| commands.dispatch(vm, event))
     }
 
-    /// One command whose keys the Lisp command loop reads (`command::run'),
+    /// One command whose keys the Lisp command loop reads (`Vm::host_command`),
     /// FIRST being the host key that starts it, if one does.
     pub fn host_command(&mut self, vm: &mut romacs_vm::Vm, first: Option<&romacs_vm::CommandEvent>) -> Result<Option<romacs_vm::CommandOutcome>, String> {
         // read_char ends the message when it reads the key, once an input
-        // method can still refer to it.
-        self.around(vm, false, first, crate::echo::hide, |vm| crate::command::run(vm).map(Some))
+        // method can still refer to it; the display follows after the command.
+        self.around(vm, false, first, |_| Ok(()), |vm| vm.host_command().map(Some))
     }
 
     fn around(
@@ -96,12 +111,16 @@ impl Presentation {
         } else {
             "(and (fboundp 'romacs-gui--cancel-pending-unless) (romacs-gui--cancel-pending-unless nil))"
         })?;
+        // What the display shows now is what the command's end replaces.
+        crate::echo::begin(vm)?;
         // GNU's command loop clears the previous message when a new command
         // starts, not on each key of a prefix sequence.
         if !in_prefix { clear(vm)?; }
         // A command's signal reached `command-error-function' in the
         // command loop, whose default left its message like any other.
         let outcome = run(vm);
+        // The display clears only now, so the message a command leaves
+        // again keeps it (a toast stays up, unbuilt).
         crate::echo::show_current_message(vm)?;
         crate::eval_last_sexp::after_command(vm)?;
         outcome
@@ -145,20 +164,15 @@ impl Presentation {
         Some((presentation, since.elapsed()))
     }
 
-    /// PRESENTATION rendered AT, whether the loop saw it or a prompt
-    /// settled it first (main.rs `Lent'): it settles the paint in flight,
-    /// or an earlier one it superseded.
-    pub fn completed(&mut self, presentation: u64, at: Instant) {
-        if let Some((actual, _)) = self.in_flight.filter(|(actual, _)| *actual <= presentation) {
+    /// PRESENTATION rendered, whether the loop saw it or a prompt settled
+    /// it first (main.rs `Lent'): it settles the paint in flight, or an
+    /// earlier one it superseded.
+    pub fn completed(&mut self, presentation: u64) {
+        if self.in_flight.is_some_and(|(actual, _)| actual <= presentation) {
             self.in_flight = None;
-            self.retired.push((actual, at));
             self.warned = false;
         }
     }
-
-    /// The presentations retired since the last call, and when each rendered:
-    /// the latency trace's keys for it are complete.
-    pub fn take_retired(&mut self) -> Vec<(u64, Instant)> { std::mem::take(&mut self.retired) }
 
     /// How long to block for input while a paint is in flight: until it
     /// would count as stalled, so the stall is told when it begins. The
@@ -182,6 +196,21 @@ mod tests {
         crate::eval_last_sexp::install(&mut vm).unwrap();
         vm.eval_source("(erase-buffer)").unwrap();
         vm
+    }
+
+    /// A frame that left work for the next and matched the one on screen
+    /// has nothing in flight to wake the loop: the owed frame is built at
+    /// once. One that was submitted is owed once its paint retires.
+    #[test]
+    fn an_owed_frame_is_built_at_once_unless_a_paint_is_in_flight() {
+        let mut live = Presentation::new();
+        live.changed();
+        live.unchanged();
+        assert!(live.owe(), "an unchanged kept frame owes the next at once");
+        let mut live = Presentation::new();
+        live.changed();
+        live.submitted(1, Instant::now());
+        assert!(!live.owe() && live.pending(), "a submitted one owes it once its paint retires");
     }
 
     struct PromptKeys(std::collections::VecDeque<i64>);
@@ -300,7 +329,7 @@ mod tests {
         let value = vm.eval_source("(list (buffer-string) (point))").unwrap();
         assert_eq!(value.display().unwrap(), "(\"aλΔ\" 3)");
         assert!(vm.heap_stats().collections > collections);
-        presentation.completed(1, Instant::now());
+        presentation.completed(1);
         assert!(presentation.ready());
         let snapshot = vm.frame_snapshot(1200, 800).unwrap();
         assert_eq!(snapshot.windows[0].snapshot.text.utf8, "aλΔ");
@@ -330,7 +359,7 @@ mod tests {
         assert_eq!(next.windows[0].snapshot.text.utf8, "aλ!Δ");
         assert_eq!(next.windows[0].snapshot.point_byte, 4);
         assert_ne!(snapshot, next);
-        presentation.completed(2, Instant::now());
+        presentation.completed(2);
         assert!(presentation.ready());
     }
 
@@ -364,7 +393,7 @@ mod tests {
         assert_eq!(presentation.stall_warning(stall).map(|(p, _)| p), Some(7));
         assert_eq!(presentation.stall_warning(stall), None, "one warning per stall");
         assert_eq!(presentation.wait(stall), None, "nothing polls while hidden: the render wakes the wait");
-        presentation.completed(7, Instant::now());
+        presentation.completed(7);
         assert!(presentation.ready(), "the frame drawn on showing releases the newest");
         presentation.submitted(8, Instant::now());
         std::thread::sleep(stall);
@@ -379,12 +408,12 @@ mod tests {
         presentation.changed();
         presentation.changed();
         assert!(!presentation.ready(), "input must not trigger per-command layout while rendering");
-        presentation.completed(0, Instant::now());
+        presentation.completed(0);
         assert!(!presentation.ready(), "stale completion cannot release a frame");
-        presentation.completed(1, Instant::now());
+        presentation.completed(1);
         assert!(presentation.ready(), "dirty commands must survive renderer completion");
         presentation.submitted(2, now);
-        presentation.completed(2, Instant::now());
+        presentation.completed(2);
         assert!(!presentation.ready());
     }
 }

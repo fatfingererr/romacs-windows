@@ -141,7 +141,7 @@ pub(super) struct Record {
     pub unified: bool,
     /// The encoder/deunifier and decoder load_charset builds from the map
     /// (MAP) or unify map (OFFSET) on first use; unify-charset clears it.
-    pub tables: Option<std::rc::Rc<Tables>>,
+    pub tables: Option<std::sync::Arc<Tables>>,
 }
 
 /// GNU's per-charset mapping tables, holding code indexes, never Lisp values.
@@ -152,6 +152,9 @@ pub(crate) struct Tables {
     /// load_charset (charset, 1): index to character, the last entry wins.
     pub decoder: std::collections::BTreeMap<u32, u32>,
 }
+
+/// `Send`, as a `Vm` moving to another thread needs its charset registry to be.
+const _: fn() = || { fn send<T: Send>() {} send::<Registry>(); };
 
 impl Registry {
     pub fn native_record(&self, name: Value) -> Option<&Record> {
@@ -198,6 +201,11 @@ impl Vm {
         let value = self.alloc_cons(car, cdr);
         value
     }
+    #[inline(always)]
+    pub(super) fn prepend_charset_name(&mut self, list_slot: usize, name: Value) {
+        let names = self.alloc_cons(name, self.var(list_slot));
+        self.set_var(list_slot, names);
+    }
     pub(super) fn ensure_charsets(&mut self) {
         if self.charsets.initialized {
             return;
@@ -205,7 +213,7 @@ impl Vm {
         self.charsets.initialized = true;
         let list_slot = self.slot("charset-list");
         self.specials.insert("charset-list".into());
-        self.slots[list_slot].value = Value::NIL;
+        self.set_var(list_slot, Value::NIL);
         // GNU charset.c:2436, the five pre-Lisp OFFSET definitions. No maps.
         for (id, name, dimension, space, final_char, mule_id, compatible, offset) in [
             (
@@ -343,7 +351,7 @@ impl Vm {
             self.charsets.ordered_tick += 1;
             self.charsets.ids.push(id as usize);
             self.charsets.bindings.push((name, id as usize));
-            self.slots[list_slot].value = self.charset_cons(name, self.slots[list_slot].value);
+            self.prepend_charset_name(list_slot, name);
         }
     }
 }

@@ -10,7 +10,7 @@ include!(concat!(env!("OUT_DIR"), "/prims_mods.rs"));
 
 /// The VM's own Lisp, which `Vm::install_lisp_prelude` evaluates from the
 /// runtime tree's lisp/, in this order:
-pub(crate) const PRELUDES: [&str; 8] = [
+pub(crate) const PRELUDES: [&str; 20] = [
     // `safe_run_hooks`, for the prelude and the keyboard half alike.
     "vm/hooks.el",
     // T3 tier: Lisp loops that call Lisp per element, over leaf cursors.
@@ -21,21 +21,41 @@ pub(crate) const PRELUDES: [&str; 8] = [
     "vm/inotify.el",
     // T3 tier: isolates' spawning, futures and delivery over prims/isolate.rs.
     "vm/isolate.el",
+    // An isolate's lifecycle: one pure transition, its effects at one edge.
+    "vm/isolate-lifecycle.el",
     // T3 tier: a worker isolate's loop, and a zygote's forking.
     "vm/isolate-worker.el",
+    // Owners: zygote children that serve for the session, their calls and
+    // liveness, over prims/isolate.rs.
+    "vm/owner.el",
+    // An owner's logical windows: the master's requests, healing, and the
+    // pictures, over prims/owner_window.rs.
+    "vm/owner-window.el",
     // Buffer snapshots, the frozen buffers worker isolates compute from.
     "vm/buffer-snapshot.el",
     // T3 tier: window.c's change functions and its old-state accessors
     // (`run-window-configuration-change-hook`, `window-old-buffer`, ...),
     // which redisplay runs (host_input.rs) and any session may call.
     "vm/window-change.el",
+    // The Lisp halves of native primitives. Installing them here also
+    // captures their definitions in prepared worlds.
+    "vm/insdel.el",
+    "vm/message.el",
+    "vm/auto-save.el",
+    "vm/dired.el",
+    "vm/window-scroll.el",
+    "vm/treesit.el",
+    "vm/buffer_lifecycle.el",
+    "vm/keyboard.el",
+    "vm/minibuf.el",
 ];
 
 /// The form of the runtime tree's lisp/PATH, a Lisp half's `(progn ...)`,
-/// which its primitive evaluates on first use: the file as the tree holds
-/// it now, never a copy compiled into the executable.
+/// which its primitive evaluates on first use in a bare VM that skipped
+/// prelude installation.
 pub(crate) fn lisp_half(cx: &mut Leaf<'_>, path: &str) -> std::result::Result<Value, Fault> {
-    let file = crate::host::runtime_lisp(path).map_err(Fault::Error)?;
+    let file = cx.wait("runtime lisp", || crate::host::runtime_lisp(path)).map_err(Fault::Error)?;
+    // TODO(#436): a runtime Lisp half read by path, unpaired, until the shared-read slice
     let text = crate::host::read_to_string(&file).map_err(|e| Fault::Error(format!("{}: {e}", file.display())))?;
     let source = cx.string(&text);
     let form = cx.read_from_string(source, Value::NIL, Value::NIL)?;

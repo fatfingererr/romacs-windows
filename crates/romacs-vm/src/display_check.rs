@@ -78,9 +78,9 @@ fn differences(reused: &WindowSnapshot, rebuilt: &ShownText, faces: &[Face]) -> 
 
 impl Vm {
     /// Whether `romacs-display-check` is on: its value outside any buffer.
-    fn display_check(&mut self) -> bool {
+    pub(super) fn display_check(&mut self) -> bool {
         let slot = self.slot("romacs-display-check");
-        !matches!(self.slots[slot].value, Value::NIL | Value::UNBOUND)
+        !matches!(self.var(slot), Value::NIL | Value::UNBOUND)
     }
     /// Under `romacs-display-check`, compare REUSED, the snapshot reuse
     /// answered for WINDOW at HEIGHT, with the window's text built in full
@@ -91,7 +91,7 @@ impl Vm {
     pub(super) fn check_reuse(&mut self, window: Value, height: u32, reused: &WindowSnapshot) {
         if !self.display_check() { return; }
         let found = match self.full_text(window, height) {
-            Ok(rebuilt) => differences(reused, &rebuilt, &rebuilt.faces.published()),
+            Ok(rebuilt) => differences(reused, &rebuilt, &rebuilt.faces.published(self.face_table(&rebuilt.table))),
             Err(error) => vec![(NO_BUILD, error)],
         };
         if found.is_empty() { return; }
@@ -105,12 +105,12 @@ impl Vm {
             self.display_diagnostic(format!("display-check: window {} {place}: {}: {detail}", reused.id, CAUSES[cause]));
         }
     }
-    /// WINDOW's text as a full snapshot publishes it: the mini-window's
-    /// with its overlay strings.
+    /// WINDOW's text as a full snapshot publishes it, converted afresh:
+    /// the mini-window's with its overlay strings.
     fn full_text(&mut self, window: Value, height: u32) -> Result<ShownText> {
         let w = self.window(window)?;
         let (buffer, mini) = (w.buffer, w.mini);
-        let mut shown = self.window_text(window, height, None)?;
+        let mut shown = self.window_text_kept(window, height, None, false)?;
         if mini { self.splice_mini_window(window, buffer, &mut shown)?; }
         Ok(shown)
     }

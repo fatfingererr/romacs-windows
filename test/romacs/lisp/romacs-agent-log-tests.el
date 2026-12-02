@@ -19,7 +19,10 @@
   `(let ((session (romacs-agent--make :id "L" :harness 'claude :state 'running
                                       :tools (make-hash-table :test #'equal)
                                       :streamed (make-hash-table :test #'equal)))
-         (romacs-agent-approval-policy 'ask))
+         (romacs-agent-approval-policy 'ask)
+         ;; A hold of its own: another test's, its release yet to run,
+         ;; would hold this one's observers.
+         (romacs-agent--held nil) (romacs-agent--admitting 0))
      (with-temp-buffer
        (romacs-agent-log-mode)
        (setq romacs-agent-log--session session
@@ -82,6 +85,41 @@ them inherits."
     (should (equal (romacs-agent-log-tests--transcript)
                    "🤔 I think.\n\nPara one.\n\nPara two.\n\n\n▌ ❯ next\n\n"))))
 
+(ert-deftest romacs-agent-log-tool-rows-indent-and-mark-failures ()
+  (romacs-agent-log-tests--with
+    (draw :type 'input :text "Check the build")
+    (draw :type 'tool :state 'started :id "b" :seq 2 :name "Bash"
+          :input (romacs-agent-log-tests--input "command" "make"))
+    (draw :type 'tool :state 'started :id "w" :name "Wait for subagents")
+    (draw :type 'tool :state 'completed :id "w")
+    (should (string-match-p "^  \\$ make\n  · Wait for subagents\n"
+                            (romacs-agent-log-tests--transcript)))
+    (goto-char (point-min))
+    (search-forward "$ make")
+    (should (memq 'romacs-agent-log-tool (ensure-list (get-text-property (match-beginning 0) 'face))))
+    (draw :type 'tool :state 'failed :id "b" :output "Build failed")
+    (should (string-match-p "^  ✘ \\$ make\n    ⎿ Build failed\n  · Wait for subagents\n"
+                            (romacs-agent-log-tests--transcript)))
+    (goto-char (point-min))
+    (search-forward "✘ $ make")
+    (should (memq 'romacs-agent-log-tool-failed (ensure-list (get-text-property (match-beginning 0) 'face))))
+    (should (= (get-text-property (match-beginning 0) 'romacs-agent-log-seq) 2))
+    (should (equal (cdr (get-text-property (match-beginning 0) 'romacs-agent-log-full)) "Build failed"))))
+
+(ert-deftest romacs-agent-log-a-tool-row-keeps-outcome-emphasis ()
+  (romacs-agent-log-tests--with
+    (draw :type 'tool :state 'started :id "m" :name "mcp__build__check")
+    (draw :type 'tool :state 'completed :id "m" :output "{\"error\":\"Build rejected\"}")
+    (goto-char (point-min))
+    (search-forward "Build rejected")
+    (should (eq (car (ensure-list (get-text-property (match-beginning 0) 'face))) 'romacs-agent-error))))
+
+(ert-deftest romacs-agent-log-a-failed-generic-tool-shows-its-final-input ()
+  (romacs-agent-log-tests--with
+    (draw :type 'tool :state 'started :id "w" :name "Wait for subagents")
+    (draw :type 'tool :state 'failed :id "w" :input (romacs-agent-log-tests--input "description" "two workers"))
+    (should (string-prefix-p "  ✘ Wait for subagents two workers\n" (romacs-agent-log-tests--transcript)))))
+
 (ert-deftest romacs-agent-log-long-output-says-how-much-more ()
   (romacs-agent-log-tests--with
     (let ((romacs-agent-log-output-lines 2))
@@ -89,7 +127,7 @@ them inherits."
       (draw :type 'tool :state 'completed :id "t" :output "1\n2\n3\n4\n5")
       (let ((text (romacs-agent-log-tests--transcript)))
         ;; A command that ended well is its row: how many lines it gave.
-        (should (equal text "● $ seq 5 · 5 lines\n"))
+        (should (equal text "  $ seq 5 · 5 lines\n"))
         ;; RET on it shows all of it.
         (goto-char (point-min))
         (search-forward "seq 5")
@@ -107,7 +145,7 @@ them inherits."
       (draw :type 'tool-output :id "c" :text "one\ntwo\n")
       (draw :type 'tool-output :id "c" :text "three\n")
       (let ((text (romacs-agent-log-tests--transcript)))
-        (should (string-match-p "make[^\n]*\n  ⋮ running: 3 lines so far, the last 2\n    two\n    three\n\nafter" text)))
+        (should (string-match-p "make[^\n]*\n    ⋮ running: 3 lines so far, the last 2\n      two\n      three\n\nafter" text)))
       (draw :type 'tool :state 'completed :id "c" :output "one\ntwo\nthree")
       (let ((text (romacs-agent-log-tests--transcript)))
         (should-not (string-match-p "so far" text))
@@ -124,7 +162,7 @@ them inherits."
     (draw :type 'tool :state 'completed :id "a" :output "2 words")
     (let ((text (romacs-agent-log-tests--transcript)))
       ;; A read says how much it read, its text RET away; a report, under its call.
-      (should (string-match-p "⑂ count · 2 words\n│ ● [^\n]*n.txt[^\n]*· 1 line\n\nMain goes on." text)))))
+      (should (string-match-p "⑂ count · 2 words\n│   ◧ [^\n]*n.txt[^\n]*· 1 line\n\nMain goes on." text)))))
 
 (ert-deftest romacs-agent-log-an-approval-waits-in-plain-sight ()
   (romacs-agent-log-tests--with
@@ -136,7 +174,8 @@ them inherits."
       (should (string-match-p "y allow" text))
       (should (string-match-p "d deny" text)))
     (should (string-match-p "waits on you" (buffer-substring-no-properties romacs-agent-log--end romacs-agent-log--input)))
-    (should (string-match-p "1 waits on you" (romacs-agent-log--header)))
+    (romacs-agent-log--header-show)
+    (should (string-match-p "1 waits on you" header-line-format))
     ;; Answered by the user: who and how, and the block no longer waits.
     (remhash "b1" (romacs-agent-approvals session))
     (draw :type 'attributed :request-id "b1" :actor '(:kind "user" :client "editor") :decision "deny" :scope "once" :reason "not now")
@@ -144,6 +183,167 @@ them inherits."
     (should (string-match-p "✘ denied by you: not now" (romacs-agent-log-tests--transcript)))
     (should-not (string-match-p "not recorded" (romacs-agent-log-tests--transcript)))
     (should-not romacs-agent-log--asks)))
+
+(ert-deftest romacs-agent-log-live-subagents-stay-with-the-composer ()
+  (romacs-agent-log-tests--with
+    (let ((romacs-agent-ui--children-changed (make-hash-table :test #'eq))
+          (romacs-agent-ui--children-timer 'coalesced)
+          (romacs-agent-ui-changed-hook '(romacs-agent-log--headers-refresh))
+          (romacs-agent-log-separator-rows-function (lambda () "A queued message\n")))
+      (save-window-excursion
+        (switch-to-buffer (current-buffer))
+        (cl-flet ((deliver (event)
+                    (romacs-agent-ui-track-workers session event)
+                    (apply #'draw event)
+                    (romacs-agent-ui--children-flush)
+                    (setq romacs-agent-ui--children-timer 'coalesced))
+                  (chrome () (buffer-substring-no-properties romacs-agent-log--end romacs-agent-log--input)))
+          (goto-char (point-max))
+          (insert "draft")
+          (backward-char 2)
+          (deliver (list :type 'tool :state 'started :id "a" :name "Agent"
+                         :input (romacs-agent-log-tests--input "description" "Read the docs")))
+          (deliver '(:type task :id "a" :task "worker" :state started :background t :subagent t))
+          (deliver '(:type tool :id "r" :parent "a" :state started :name "Read"))
+          (deliver '(:type task :id "a" :state progress :activity "Reading guide.org"))
+          (should (string-match-p "Read the docs  ·  Reading guide.org" (chrome)))
+          (should (equal (cdr (romacs-agent-log-activity-bounds)) romacs-agent-log--divider))
+          (should (< (car (romacs-agent-log-activity-bounds)) romacs-agent-log--divider))
+          (should (= (length romacs-agent-log-activity--threads) 1))
+          (pcase-let ((`(,id . ,mark) (car romacs-agent-log-activity--threads)))
+            (should (eq (get-text-property mark 'face) 'romacs-agent-log-subagent))
+            (should (eq (nth 3 (plist-get (romacs-working--element id) :kind))
+                        'romacs-agent-log-subagent))
+            (save-excursion
+              (goto-char mark)
+              (search-forward "Read the docs" (line-end-position))
+              (should (eq (get-text-property (1- (point)) 'face) 'romacs-agent-log-subagent))))
+          (should (string-suffix-p "A queued message\n❯ " (chrome)))
+          (save-excursion
+            (goto-char (1+ (car (romacs-agent-log-activity-bounds))))
+            (should-error (insert "x") :type 'text-read-only))
+          (should-not (string-match-p "Reading guide.org" (romacs-agent-log-tests--transcript)))
+          (deliver '(:type tool :id "a" :state completed :output "Worker started"))
+          (draw :type 'delta :text "Parent output")
+          (setf (romacs-agent-state session) 'idle)
+          (deliver '(:type done :duration 1))
+          (should (string-match-p "Read the docs  ·  Reading guide.org" (chrome)))
+          (should (string-match-p "Parent output" (romacs-agent-log-tests--transcript)))
+          (let ((romacs-agent-log-separator-rows-function (lambda () "A different queue\n")))
+            (romacs-agent-log--separator t)
+            (deliver '(:type task :id "a" :state progress :activity "Checking the result"))
+            (should (string-match-p "Read the docs  ·  Checking the result" (chrome)))
+            (should (string-suffix-p "A different queue\n❯ " (chrome))))
+          (deliver '(:type task :id "a" :state completed :summary "Finished reading"))
+          (should-not (romacs-agent-log-activity-bounds))
+          (should-not romacs-agent-log-activity--threads)
+          (deliver '(:type task :id "a" :state progress :activity "Stale update"))
+          (should-not (string-match-p "Stale update\\|Read the docs" (chrome)))
+          (should (equal (buffer-substring-no-properties romacs-agent-log--input (point-max)) "draft"))
+          (should (= (- (point) romacs-agent-log--input) 3)))))))
+
+(ert-deftest romacs-agent-log-opens-an-inline-delegated-thread ()
+  (romacs-agent-log-tests--with
+    (let* ((romacs-agent--sessions (make-hash-table :test #'equal))
+           (romacs-agent--children (make-hash-table :test #'equal))
+           (child (romacs-agent--make :id "worker" :title "Review the patch"
+                                      :state 'running :options '(:parent "L")))
+           (parent-buffer (current-buffer))
+           (opened nil))
+      (puthash "worker" child romacs-agent--sessions)
+      (romacs-agent--index child)
+      (save-window-excursion
+        (switch-to-buffer parent-buffer)
+        (goto-char (point-max))
+        (insert "parent draft")
+        (romacs-agent-ui--summarize-children session)
+        (romacs-agent-log--activity-refresh)
+        (let* ((bounds (romacs-agent-log-activity-bounds))
+               (start (text-property-not-all (car bounds) (cdr bounds) 'romacs-agent-log-delegated-thread nil))
+               (mark (or (romacs-icon 'romacs) (romacs-agent-glyph 'romacs))))
+          (should (= (cdr bounds) romacs-agent-log--divider))
+          (should (equal (get-text-property start 'romacs-agent-log-delegated-thread) "worker"))
+          (should (string-search mark (buffer-substring-no-properties start (cdr bounds))))
+          (should (= (length romacs-agent-log-activity--threads) 1))
+          (let ((id (caar romacs-agent-log-activity--threads)))
+            (should (eq (nth 3 (plist-get (romacs-working--element id) :kind))
+                        'romacs-agent-log-delegated-work)))
+          (save-excursion
+            (goto-char start)
+            (search-forward "Review the patch" (line-end-position))
+            (should (eq (get-text-property (1- (point)) 'face) 'romacs-agent-log-delegated-title))
+            (should (eq (face-attribute 'romacs-agent-log-delegated-title :weight) 'bold)))
+          (goto-char start)
+          (should (eq (key-binding (kbd "RET")) 'romacs-agent-log-open))
+          (cl-letf (((symbol-function 'romacs-agent-show)
+                     (lambda (shown &optional action) (setq opened (list shown action)))))
+            (call-interactively (key-binding (kbd "RET"))))
+          ;; Shown as `romacs-agent-display-function' says.
+          (should (equal opened (list child nil))))
+        (setf (romacs-agent-state child) 'waiting-approval)
+        (romacs-agent-ui--summarize-children session)
+        (romacs-agent-log--activity-refresh)
+        (pcase-let ((`(,start . ,end) (romacs-agent-log-activity-bounds)))
+          (should (string-search "Needs approval" (buffer-substring-no-properties start end))))
+        (should-not romacs-agent-log-activity--threads)
+        (setf (romacs-agent-state child) 'idle
+              (romacs-agent-settled-seq child) romacs-agent--inactive-settlement)
+        (romacs-agent-ui--summarize-children session)
+        (romacs-agent-log--activity-refresh)
+        (should-not (romacs-agent-log-activity-bounds))
+        (should-not romacs-agent-log-activity--threads)
+        (should (equal (buffer-substring-no-properties romacs-agent-log--input (point-max)) "parent draft"))))))
+
+(ert-deftest romacs-agent-log-remote-history-leaves-live-workers-alone ()
+  (require 'romacs-agent-remote)
+  (romacs-agent-log-tests--with
+    (ignore #'draw)
+    (let ((romacs-agent-ui--children-changed (make-hash-table :test #'eq))
+          (romacs-agent-ui--children-timer 'coalesced))
+      (cl-flet ((unit (state seq)
+                  (romacs-mcp--object "seq" seq "events"
+                                      (vector (romacs-agent-wire-event
+                                               (list :type 'task :id "a" :task "a" :state state
+                                                     :subagent t :title "Audit" :seq seq))))))
+        (romacs-agent-remote--drawn session (list (unit 'started 5)) 5)
+        (romacs-agent-log--draw-above
+         session nil (lambda () (romacs-agent-remote--draw-unit session (unit 'completed 4))))
+        (should (equal (plist-get (gethash "a" (romacs-agent-subagents session)) :state) "running"))
+        (romacs-agent-remote--draw-unit session (unit 'completed 6) 'live)
+        (romacs-agent-remote--draw-unit session (unit 'started 5) 'live)
+        (should (equal (plist-get (gethash "a" (romacs-agent-subagents session)) :state) "completed"))))))
+
+(ert-deftest romacs-agent-log-a-remote-question-waits-before-its-row ()
+  ;; The service sends a session's pending requests at once and its row
+  ;; after: a question drawn in a remote chat waits on the user while its
+  ;; mirror still says running.
+  (require 'romacs-agent-remote)
+  (let* ((source (romacs-agent-remote--make :client 'far))
+         (romacs-agent-remote--source source)
+         (romacs-agent-approval-policy 'allow)
+         (session (romacs-agent-remote--mirror
+                   source (romacs-mcp--object "id" "S-far" "state" "running" "harness" "claude" "title" "far")))
+         (request (romacs-agent-wire-request
+                   '(:type approval :request-id "toolu_q" :run 3 :tool "AskUserQuestion" :time 10.0
+                     :questions (("Which one?" :header "Pick" :options ("A" "B")))))))
+    (with-temp-buffer
+      (romacs-agent-log-mode)
+      (setq romacs-agent-log--source source romacs-agent-log--session session
+            romacs-agent-log--end (point-min-marker) romacs-agent-log--filled t
+            romacs-agent-log--input (point-min-marker))
+      (set-marker-insertion-type romacs-agent-log--end t)
+      (puthash "S-far" (current-buffer) (romacs-agent-remote-chats source))
+      (romacs-agent-log--separator t)
+      (let ((requests (make-hash-table :test #'equal)))
+        (puthash (gethash "id" (gethash "handle" request)) request requests)
+        (romacs-agent-remote--followed 'far "S-far" (list 'pending requests)))
+      (should (eq (romacs-agent-state session) 'running))
+      (should (romacs-agent-log--pending))
+      (let ((doing (romacs-agent-log--doing session)))
+        (should (eq (car doing) 'waiting))
+        (should (string-match-p "choose" (cdr doing)))
+        (should (string-match-p "decline" (cdr doing))))
+      (should (string-match-p "waits on you" (buffer-substring-no-properties romacs-agent-log--end romacs-agent-log--input))))))
 
 (ert-deftest romacs-agent-log-an-answer-says-who-gave-it ()
   (romacs-agent-log-tests--with
@@ -246,7 +446,7 @@ them inherits."
     (draw :type 'tool :state 'started :id "r" :name "Read" :parent "a")
     (draw :type 'tool :state 'completed :id "a" :output "done")
     (let ((text (romacs-agent-log-tests--transcript)))
-      (should (string-match-p "│ hello world\n│ next\n│ ● " text))
+      (should (string-match-p "│ hello world\n│ next\n│   ◧ " text))
       ;; Ended well: its row says its report's first line.
       (should (string-match-p "⑂ d · done\n" text)))
     ;; A background subagent's later word goes under its call still.
@@ -254,60 +454,175 @@ them inherits."
     (draw :type 'delta :text "root text")
     (should (string-match-p "│ · completed\n[^│]*root text" (romacs-agent-log-tests--transcript)))))
 
-(ert-deftest romacs-agent-log-rule-fits-the-windows-showing-the-chat ()
+(ert-deftest romacs-agent-log-rule-is-drawn-by-each-window-showing-the-chat ()
   (romacs-agent-log-tests--with
     (ignore #'draw)
-    (let ((rule (lambda () (save-excursion (goto-char romacs-agent-log--end)
-                                           (how-many "─" (point) (line-end-position)))))
-          (chat (current-buffer)))
+    (let ((chat (current-buffer)))
       (puthash "L" chat romacs-agent-log--chats)
       (unwind-protect
           (save-window-excursion
             (delete-other-windows)
             (switch-to-buffer chat)
-            ;; The hooks run as the host delivers window changes before a
-            ;; redisplay.
             (romacs--run-window-change-functions)
-            (let ((narrow (split-window-right (- (window-total-width) 30))))
+            ;; The divider's newline, its face extended to the right edge
+            ;; of whichever window shows it, a line drawn through it; no
+            ;; display property in the chat's text below the transcript.
+            (let ((rule (save-excursion (goto-char romacs-agent-log--divider) (line-end-position))))
+              (should (memq 'romacs-agent-log-rule-line (ensure-list (get-text-property rule 'face))))
+              (should (face-attribute 'romacs-agent-log-rule-line :strike-through))
+              (should (face-attribute 'romacs-agent-log-rule-line :extend))
+              (should-not (text-property-not-all romacs-agent-log--end (point-max) 'display nil)))
+            (let ((tick (buffer-modified-tick))
+                  (narrow (split-window-right (- (window-total-width) 30))))
+              ;; A narrower window showing it, or none, rewrites nothing.
               (set-window-buffer narrow chat)
               (romacs--run-window-change-functions)
-              (let ((short (funcall rule)))
-                ;; The narrower window leaves no room for the rule to wrap in.
-                (should (< (+ romacs-agent-log--thread-cols short) (window-body-width narrow)))
-                ;; It shows another buffer: the rule fits the wider one again.
-                (set-window-buffer narrow (get-buffer-create "*romacs-agent-log-tests other*"))
-                (romacs--run-window-change-functions)
-                (should (> (funcall rule) short)))))
+              (set-window-buffer narrow (get-buffer-create "*romacs-agent-log-tests other*"))
+              (romacs--run-window-change-functions)
+              (delete-window narrow)
+              (romacs--run-window-change-functions)
+              (should (= (buffer-modified-tick) tick))))
         (remhash "L" romacs-agent-log--chats)))))
 
-(ert-deftest romacs-agent-log-menu-lists-the-workers-at-work ()
+(ert-deftest romacs-agent-log-the-chat-s-end-stays-on-its-last-line ()
+  (romacs-agent-log-tests--with
+    (ignore #'draw)
+    (let* ((rows "  a queued row\n")
+           (romacs-agent-log-separator-rows-function (lambda () rows)))
+      (romacs-agent-log--separator t)
+      (goto-char (point-max))
+      ;; The queue empties: a point in the composer stays there.
+      (setq rows nil)
+      (romacs-agent-log--separator)
+      (should (= (point) (point-max) romacs-agent-log--input))
+      (setf (romacs-agent-state session) 'idle)
+      (romacs-agent-log--separator)
+      (should (= (point) (point-max) romacs-agent-log--input)))))
+
+(ert-deftest romacs-agent-log-a-restored-chat-opens-on-its-last-line ()
+  ;; A restored chat holds its separator alone until a window first shows
+  ;; it; desktop puts its point back before then, at that text's end.
+  (let* ((source (romacs-agent-log-tests--source))
+         (session (romacs-agent--make :id "S-restored" :harness 'claude :state 'idle :title "restored"))
+         (buffer (romacs-agent-log-chat session t source)))
+    (unwind-protect
+        (save-window-excursion
+          (with-current-buffer buffer (goto-char (point-max)))
+          (let ((window (split-window-right)))
+            (set-window-buffer window buffer)
+            (romacs--run-window-change-functions)
+            (with-current-buffer buffer
+              (should (string-match-p "from the source" (buffer-string)))
+              (should (= (window-point window) (point-max))))))
+      (kill-buffer buffer))))
+
+(ert-deftest romacs-agent-log-a-chat-is-in-its-session-s-directory ()
+  ;; Not in the directory of whatever buffer was current when it was made.
+  (let* ((project (make-temp-file "romacs-agent-log-project" t))
+         (session (romacs-agent--make :id "S-cwd" :harness 'claude :state 'idle :title "cwd" :cwd project))
+         (other (romacs-agent--make :id "S-cwd-other" :harness 'claude :state 'idle :title "other"
+                                    :cwd project))
+         (chat nil) (other-chat nil))
+    (unwind-protect
+        (let ((default-directory temporary-file-directory))
+          (setq chat (romacs-agent-log-chat session t))
+          (should (equal (buffer-local-value 'default-directory chat) (file-name-as-directory project)))
+          ;; Another source's session runs where this editor has no path.
+          (setq other-chat (romacs-agent-log-chat other t (romacs-agent-log-tests--source)))
+          (should (equal (buffer-local-value 'default-directory other-chat) temporary-file-directory)))
+      (when chat (kill-buffer chat))
+      (when other-chat (kill-buffer other-chat))
+      (delete-directory project t))))
+
+(defvar desktop-buffer-ok-count)
+(defvar desktop-buffer-fail-count)
+(defvar desktop-first-buffer)
+
+(ert-deftest romacs-agent-log-a-restored-chat-s-windows-open-at-its-end ()
+  ;; Two windows saved on the divider of a long chat, restored as desktop
+  ;; and a window state do: each opens on the chat's last line, the
+  ;; transcript above it, once the chat is drawn.
+  (require 'desktop)
+  (let* ((id "S-desk")
+         (session (romacs-agent--make :id id :harness 'claude :state 'idle :title "desk"))
+         (romacs-agent--sessions (make-hash-table :test #'equal))
+         (romacs-agent-log--chats (make-hash-table :test #'equal))
+         (other (get-buffer-create "*romacs-agent-log-tests other*")))
+    (puthash id session romacs-agent--sessions)
+    (cl-letf (((symbol-function 'romacs-agent-log-source-fill)
+               (lambda (_source session)
+                 (dotimes (i 80) (romacs-agent-log-draw session (list :type 'input :text (format "prompt %d" i)))))))
+      (save-window-excursion
+        (delete-other-windows)
+        (let* ((chat (romacs-agent-log-chat session))
+               (name (buffer-name chat))
+               (divider (with-current-buffer chat (marker-position romacs-agent-log--divider)))
+               (misc (with-current-buffer chat (romacs-agent-log--desktop-save nil)))
+               (windows (list (selected-window) (split-window-right))))
+          (dolist (window windows)
+            (set-window-buffer window chat)
+            (set-window-start window divider)
+            (set-window-point window divider))
+          (let ((state (window-state-get nil t)))
+            (delete-other-windows)
+            (set-window-buffer nil other)
+            (kill-buffer chat)
+            ;; As `desktop-read' binds them around its buffers.
+            (let ((desktop-buffer-ok-count 0) (desktop-buffer-fail-count 0) (desktop-first-buffer nil))
+              (desktop-create-buffer 208 nil name 'romacs-agent-log-mode nil divider nil nil misc))
+            (window-state-put state nil 'safe)
+            (romacs--run-window-change-functions)
+            (let ((chat (get-buffer name)))
+              (with-current-buffer chat
+                (should (string-match-p "prompt 79" (buffer-string)))
+                (dolist (window (get-buffer-window-list chat nil t))
+                  (let ((lines (count-lines (window-start window) (window-point window))))
+                    (should (= (window-point window) (point-max)))
+                    ;; The last line at the window's bottom, the transcript
+                    ;; filling the rows above it.
+                    (should (> lines (/ (window-body-height window) 2)))
+                    (should (<= lines (window-total-height window))))))
+              (should (= (length (get-buffer-window-list chat nil t)) 2))
+              (kill-buffer chat))))))))
+
+(ert-deftest romacs-agent-log-menu-keys-keep-the-worker-they-showed ()
   (romacs-agent-log-tests--with
     (ignore #'draw)
     (setf (romacs-agent-title session) "lane chat")
     (let ((children (list (romacs-agent--make :id "c1" :state 'running :title "builds")
-                          (romacs-agent--make :id "c2" :state 'idle :title "finished")
-                          (romacs-agent--make :id "c3" :state 'waiting-approval :title "asks"))))
+                          (romacs-agent--make :id "c2" :state 'idle :title "settled"
+                                              :settled-seq romacs-agent--inactive-settlement)
+                          (romacs-agent--make :id "c3" :state 'waiting-approval :title "asks")))
+          (romacs-agent--sessions (make-hash-table :test #'equal)))
+      (dolist (known (cons session children)) (puthash (romacs-agent-id known) known romacs-agent--sessions))
+      (setq romacs-agent-log--session-id (romacs-agent-id session))
       (cl-letf (((symbol-function 'romacs-agent-children) (lambda (_) children)))
+        (romacs-agent-ui--summarize-children session)
         (should (equal (substring-no-properties (romacs-agent-menu--title)) "Agent · lane chat"))
-        ;; A finished one is the board's; one waiting on the user first.
-        (should (equal (mapcar #'romacs-agent-title (romacs-agent-menu--workers)) '("asks" "builds")))
-        (should (equal (substring-no-properties (romacs-agent-menu--worker-label 0)) "◆ asks you · asks"))
-        (should (equal (substring-no-properties (romacs-agent-menu--worker-label 1)) "● running · builds"))
+        ;; A settled one is hidden; one waiting on the user comes first.
+        (should (equal (romacs-agent-menu--workers) '("c3" "c1")))
+        (should (string-suffix-p "asks  ·  Needs approval" (romacs-agent-menu--worker-label 0)))
+        (should (string-suffix-p "builds  ·  Working" (romacs-agent-menu--worker-label 1)))
         (should-not (romacs-agent-menu--worker-label 2))
         ;; A long title is what a cut row loses, its state never.
         (setf (romacs-agent-title (nth 0 children)) (make-string 60 ?x))
-        (should (string-prefix-p "● running · " (substring-no-properties (romacs-agent-menu--worker-label 1))))
+        (romacs-agent-ui--summarize-children session)
+        (should (string-suffix-p "  ·  Working" (romacs-agent-menu--worker-label 1)))
         (setf (romacs-agent-title (nth 0 children)) "builds")
-        ;; A digit opens the worker it showed; one finished since is the board's.
+        ;; A digit opens the worker it showed, even if the rows have shifted.
         (let (shown)
           (cl-letf (((symbol-function 'romacs-agent-show) (lambda (child &rest _) (setq shown child))))
-            (setf (romacs-agent-state (nth 2 children)) 'idle)
+            (setf (romacs-agent-state (nth 2 children)) 'idle
+                  (romacs-agent-settled-seq (nth 2 children)) romacs-agent--inactive-settlement)
+            (romacs-agent-ui--summarize-children session)
             (let ((last-command-event ?2)) (romacs-agent-menu-open-worker))
             (should (equal (romacs-agent-title shown) "builds"))
             (let ((last-command-event ?1)) (should-error (romacs-agent-menu-open-worker) :type 'user-error))
-            ;; All finished while it is open: its keys still dispatch (the
+            ;; All settled while it is open: its keys still dispatch (the
             ;; group has no :if), each saying so.
-            (setf (romacs-agent-state (car children)) 'idle)
+            (setf (romacs-agent-state (car children)) 'idle
+                  (romacs-agent-settled-seq (car children)) romacs-agent--inactive-settlement)
+            (romacs-agent-ui--summarize-children session)
             (should-not (romacs-agent-menu--workers))
             (let ((group (seq-find (lambda (group) (equal (plist-get group :name) "Workers"))
                                    (apply #'append (keymap-popup--meta romacs-agent-menu-map 'descriptions)))))
@@ -315,9 +630,7 @@ them inherits."
               (should-not (plist-get group :if)))
             (let ((last-command-event ?2)) (should-error (romacs-agent-menu-open-worker) :type 'user-error))
             ;; Each chat its own rows.
-            (should-not (eq romacs-agent-menu--shown (default-value 'romacs-agent-menu--shown)))
-            (setf (romacs-agent-state (car children)) 'running)
-            (setf (romacs-agent-state (nth 2 children)) 'waiting-approval)))
+            (should-not (eq romacs-agent-menu--shown (default-value 'romacs-agent-menu--shown)))))
         ;; Its values read as values, never dim as a command it cannot run.
         (let ((romacs-agent-log--session session))
           (dolist (label (list (romacs-agent-menu--effort-label) (romacs-agent-menu--model-label)))
@@ -871,23 +1184,28 @@ them inherits."
     (draw :type 'tool-output :id "x" :text "line 1\n")
     (draw :type 'tool :state 'started :id "x" :name "Bash" :input (romacs-agent-log-tests--input "command" "seq 2"))
     (draw :type 'tool-output :id "x" :text "line 2\n")
-    (should (string-match-p "⋮ running: 2 lines so far\n    line 1\n    line 2" (romacs-agent-log-tests--transcript)))))
+    (should (string-match-p "⋮ running: 2 lines so far\n      line 1\n      line 2" (romacs-agent-log-tests--transcript)))))
 
 (ert-deftest romacs-agent-log-interrupt-and-send-asks-the-live-session ()
   ;; A restored chat shows its row, idle; its session, loaded, runs a
-  ;; turn: that turn is interrupted, the text sent first once it ends.
+  ;; turn: the text waits first, then that turn is interrupted, last.
   (romacs-agent-log-tests--with
     (let ((live (romacs-agent--make :id "L" :harness 'claude :state 'running)) (calls nil))
       (setf (romacs-agent-state session) 'idle)
       (cl-letf (((symbol-function 'romacs-agent-loaded) (lambda (_) nil))
                 ((symbol-function 'romacs-agent-get) (lambda (_) live))
                 ((symbol-function 'romacs-agent-interrupt) (lambda (s) (push (list 'interrupt s) calls)))
-                ((symbol-function 'romacs-agent-send-later) (lambda (s text &optional first) (push (list 'later s text first) calls)))
-                ((symbol-function 'romacs-agent-send) (lambda (s text &rest _) (push (list 'send s text) calls))))
+                ((symbol-function 'romacs-agent--ended-p) #'ignore)
+                ((symbol-function 'romacs-agent--admit)
+                 (lambda (s item &optional first &rest _)
+                   (push (list 'admit s (romacs-agent-item-text item) (romacs-agent-item-kind item) first) calls)
+                   ;; It waits, as its admission would leave it.
+                   (let ((romacs-agent--queue-quiet t)) (romacs-agent--enqueue s item))
+                   item)))
         (goto-char (point-max))
         (insert "stop that")
         (romacs-agent-log-interrupt-and-send))
-      (should (equal (reverse calls) (list (list 'interrupt live) (list 'later live "stop that" t)))))))
+      (should (equal (reverse calls) (list (list 'admit live "stop that" 'next t) (list 'interrupt live)))))))
 
 ;; A chat's source.
 
@@ -900,8 +1218,16 @@ them inherits."
 (cl-defmethod romacs-agent-log-source-fill ((source romacs-agent-log-tests--source) session)
   (romacs-agent-log-tests--called source 'fill)
   (romacs-agent-log-draw session '(:type input :text "from the source" :seq 1 :last t)))
-(cl-defmethod romacs-agent-log-source-send ((source romacs-agent-log-tests--source) _session text &optional when)
-  (romacs-agent-log-tests--called source 'send text when))
+(cl-defmethod romacs-agent-log-source-submit ((source romacs-agent-log-tests--source) _session intent callback)
+  (romacs-agent-log-tests--called source 'submit (plist-get intent :text) (plist-get intent :kind))
+  (romacs-agent-submit-answer callback (list :draft-id (plist-get intent :draft-id) :status 'accepted)))
+
+(defun romacs-agent-log-tests--answered ()
+  "Wait for the current chat's draft to be answered."
+  (let ((deadline (+ (float-time) 3)))
+    (while (and romacs-agent-log--sending (< (float-time) deadline))
+      (accept-process-output nil 0.01))
+    (should-not romacs-agent-log--sending)))
 (cl-defmethod romacs-agent-log-source-interrupt ((source romacs-agent-log-tests--source) _session)
   (romacs-agent-log-tests--called source 'interrupt))
 (cl-defmethod romacs-agent-log-source-respond ((source romacs-agent-log-tests--source) _session id allow reason)
@@ -913,6 +1239,20 @@ them inherits."
 (cl-defmethod romacs-agent-log-source-approvals ((source romacs-agent-log-tests--source) _session)
   (romacs-agent-log-tests--source-approvals source))
 
+(ert-deftest romacs-agent-log-a-send-that-signals-leaves-the-draft-writable ()
+  ;; A source that signals instead of answering ends the sending: the
+  ;; draft stays, writable, and RET sends it again.
+  (romacs-agent-log-tests--with
+    (draw :type 'input :text "first" :request 1)
+    (goto-char (point-max))
+    (insert "keep me")
+    (cl-letf (((symbol-function 'romacs-agent-log--loaded) (lambda (_) (error "Lookup failed"))))
+      (should-error (romacs-agent-log-steer)))
+    (should-not romacs-agent-log--sending)
+    (should (equal (romacs-agent-log--draft) "keep me"))
+    (insert " too")
+    (should (equal (romacs-agent-log--draft) "keep me too"))))
+
 (ert-deftest romacs-agent-log-reads-and-acts-through-its-source ()
   ;; A chat of another source draws what it gives and acts through it
   ;; alone: none of this editor's sessions is touched, its policy answers
@@ -922,8 +1262,7 @@ them inherits."
          (romacs-agent-approval-policy 'allow)
          (buffer (romacs-agent-log-chat session nil source)))
     (unwind-protect
-        (cl-letf (((symbol-function 'romacs-agent-send) (lambda (&rest _) (error "Sent here")))
-                  ((symbol-function 'romacs-agent-send-later) (lambda (&rest _) (error "Queued here")))
+        (cl-letf (((symbol-function 'romacs-agent--admit) (lambda (&rest _) (error "Sent here")))
                   ((symbol-function 'romacs-agent-interrupt) (lambda (&rest _) (error "Interrupted here")))
                   ((symbol-function 'romacs-agent-respond) (lambda (&rest _) (error "Answered here")))
                   ((symbol-function 'romacs-agent-mark-seen) (lambda (&rest _) (error "Seen here"))))
@@ -939,10 +1278,13 @@ them inherits."
               (type "now")
               (should (buffer-modified-p))
               (romacs-agent-log-send)
+              (romacs-agent-log-tests--answered)
               (should-not (buffer-modified-p))
               (type "later") (romacs-agent-log-queue)
+              (romacs-agent-log-tests--answered)
               (romacs-agent-log-interrupt)
-              (type "after") (romacs-agent-log-interrupt-and-send))
+              (type "after") (romacs-agent-log-interrupt-and-send)
+              (romacs-agent-log-tests--answered))
             (puthash "r1" t (romacs-agent-log-tests--source-approvals source))
             (romacs-agent-log-draw session '(:type approval :request-id "r1" :tool "Bash"))
             (goto-char (point-max))
@@ -950,7 +1292,7 @@ them inherits."
             (romacs-agent-log-deny "no")
             (romacs-agent-log-show session nil source)
             (should (equal (reverse (romacs-agent-log-tests--source-calls source))
-                           '((fill) (send "now" nil) (send "later" later) (interrupt) (send "after" interrupt)
+                           '((fill) (submit "now" send) (submit "later" queue) (interrupt) (submit "after" interrupt)
                              (respond "r1" t nil) (respond "r1" nil "no") (seen)))))
           ;; This editor's own session of the same id has a chat of its own.
           (let ((local (romacs-agent-log-chat (romacs-agent--make :id "S-remote" :harness 'claude :state 'idle) t)))
@@ -1016,7 +1358,7 @@ them inherits."
       (should-not (string-match-p "a long report\\|{" text))
       (should (string-match-p "◧ n\\.txt  /a · 2 lines\n" text))
       (should-not (string-match-p "⎿ one" text))
-      (should (string-match-p "\\$ make\n  ⎿ make: no rule\n" text))
+      (should (string-match-p "  ✘ \\$ make\n    ⎿ make: no rule\n" text))
       (goto-char (point-min))
       (search-forward "make: no rule")
       (should (memq 'romacs-agent-log-denied (ensure-list (get-text-property (match-beginning 0) 'face))))
@@ -1084,6 +1426,9 @@ them inherits."
 
 (ert-deftest romacs-agent-log-rounds-tell-the-user-from-elsewhere ()
   (should (equal (romacs-agent-incoming-of "<romacs-message id=\"m-1\" kind=\"parent\" from=\"lead\">\nGo on\n</romacs-message>\nReply to this message with romacs_task_reply(messageId=\"m-1\", text=...).")
+                 '((:from "lead" :state "parent" :text "Go on"))))
+  ;; A parent's message since it is answered by the turn's reply alone.
+  (should (equal (romacs-agent-incoming-of "<romacs-message id=\"m-1\" kind=\"parent\" from=\"lead\">\nGo on\n</romacs-message>\nYour turn's reply answers this message from your parent.")
                  '((:from "lead" :state "parent" :text "Go on"))))
   (should-not (romacs-agent-incoming-of "my own words"))
   (romacs-agent-log-tests--with
@@ -1261,12 +1606,20 @@ none when dropped.")
                 ((symbol-function 'romacs-agent--changed) #'ignore)
                 ((symbol-function 'romacs-agent-ui--batch) #'ignore)
                 ((symbol-function 'romacs-agent-log--loaded) #'identity)
-                ((symbol-function 'romacs-agent-send) (lambda (_s text &rest _) (setq sent text))))
+                ((symbol-function 'romacs-agent-get) (lambda (_) session))
+                ((symbol-function 'romacs-agent--ended-p) #'ignore)
+                ((symbol-function 'romacs-agent--admit)
+                 (lambda (_s item &rest _)
+                   (setq sent (romacs-agent-item-text item))
+                   ;; As its write would say.
+                   (romacs-agent--draft-written (romacs-agent-item-id item))
+                   item)))
         (call-interactively (keymap-lookup romacs-agent-log-mode-map "C-c C-a"))
         (should (equal (buffer-substring-no-properties romacs-agent-log--input (point-max)) "[file](/tmp/notes.org)"))
         (goto-char (point-min))
         (call-interactively (keymap-lookup romacs-agent-log-mode-map "C-c C-s"))
         (should (equal sent "[file](/tmp/notes.org)"))
+        (romacs-agent-log-tests--answered)
         (should (= romacs-agent-log--input (point-max)))
         (call-interactively (keymap-lookup romacs-agent-log-mode-map "C-c C-r"))
         (should (equal (romacs-agent-title session) "named"))))))
@@ -1391,7 +1744,7 @@ none when dropped.")
     (draw :type 'thinking :text "\n\n")
     (draw :type 'tool :state 'started :id "t1" :name "Bash" :input (romacs-agent-log-tests--input "command" "ls"))
     (draw :type 'delta :text "Done.")
-    (should (string-match-p "\\`▌ ❯ one\n\n\n▌ ❯ two\n\n● [^\n]*\n\nDone\\.\n\\'" (romacs-agent-log-tests--transcript)))))
+    (should (string-match-p "\\`▌ ❯ one\n\n\n▌ ❯ two\n\n  \\$ ls\n\nDone\\.\n\\'" (romacs-agent-log-tests--transcript)))))
 
 (ert-deftest romacs-agent-log-rounds-arrival-without-its-call-is-top-level ()
   ;; Its parent call never drawn: a round of its own at the top level.
@@ -1480,6 +1833,41 @@ none when dropped.")
     (search-forward "[id]")
     (should (get-text-property (1+ (match-beginning 0)) 'face))))
 
-(provide 'romacs-agent-log-tests)
-;;; romacs-agent-log-tests.el ends here
+(ert-deftest romacs-agent-log-killed-chat-releases-its-registration ()
+  (require 'romacs-agent-remote)
+  (let ((romacs-agent-log--chats (make-hash-table :test #'equal)))
+    (dolist (source (list romacs-agent-log-local (romacs-agent-remote--make)))
+      (let* ((session (romacs-agent--make :id "cleanup" :harness 'claude :state 'idle))
+             (chats (romacs-agent-log-source-chats source))
+             (chat (romacs-agent-log-chat session t source)))
+        (unwind-protect
+            (progn
+              (kill-buffer chat)
+              (should-not (gethash "cleanup" chats))
+              (setq chat (romacs-agent-log-chat session t source))
+              (with-temp-buffer
+                (puthash "cleanup" (current-buffer) chats)
+                (kill-buffer chat)
+                (should (eq (gethash "cleanup" chats) (current-buffer)))))
+          (when (buffer-live-p chat) (kill-buffer chat)))))))
 
+(provide 'romacs-agent-log-tests)
+(ert-deftest romacs-agent-log-display-takes-the-selected-window ()
+  ;; An agent buffer takes the selected window by default, never a new
+  ;; one; the function is the user's to choose, and an explicit action wins.
+  (let ((buffer (generate-new-buffer " agent-display")) (called nil))
+    (unwind-protect
+        (save-window-excursion
+          (delete-other-windows)
+          (romacs-agent-display buffer)
+          (should (eq (window-buffer (selected-window)) buffer))
+          (should (= (length (window-list)) 1))
+          (let ((romacs-agent-display-function (lambda (b) (setq called b))))
+            (romacs-agent-display buffer)
+            (should (eq called buffer))
+            (setq called nil)
+            (romacs-agent-display buffer '(display-buffer-same-window))
+            (should-not called)))
+      (kill-buffer buffer))))
+
+;;; romacs-agent-log-tests.el ends here

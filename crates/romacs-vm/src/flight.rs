@@ -115,6 +115,7 @@ fn install(flight: Option<Flight>) -> Option<Flight> {
 /// one starts records too. A report of the run is written beside the log
 /// when it ends (`finish`).
 pub fn start_from_environment() -> Result<(), String> {
+    crate::host::assert_off_mutator();
     let Some(spec) = crate::host::take_marker("ROMACS_FLIGHT") else { return Ok(()) };
     let spec = spec.to_string_lossy().into_owned();
     let (role, path) = spec.split_once(':').ok_or_else(|| format!("ROMACS_FLIGHT={spec}: want record:PATH or replay:PATH"))?;
@@ -122,11 +123,13 @@ pub fn start_from_environment() -> Result<(), String> {
     let report = path.with_extension(format!("{role}.json"));
     let flight = match role {
         "record" => Flight::Record(Recorder {
+            // HOST(thread): the evaluator thread's startup, before any VM boots
             out: std::io::BufWriter::new(crate::host::open_output(&path, crate::host::OpenOptions::new().write(true).create(true).truncate(true))
                 .map_err(|e| format!("flight log {}: {e}", path.display()))?),
             report, base: crate::host::flight_base(), calls: 0, steps: 0,
         }),
         "replay" => Flight::Replay(Player {
+            // HOST(thread): the evaluator thread's startup, before any VM boots
             log: crate::host::read_to_string(&path).map_err(|e| format!("flight log {}: {e}", path.display()))?
                 .lines().map(str::to_owned).collect(),
             at: 0, report, base: crate::host::flight_base(), calls: 0, steps: 0, step: "start".into(), divergence: None, live: false,
@@ -174,6 +177,7 @@ pub fn finish() {
                     "expected": d.expected, "found": d.found}))}))
         }
     };
+    // TODO(#436): the flight report, written by its embedder's exit callback, in no issuance
     let _ = crate::host::write(&report, format!("{json}\n"));
 }
 
@@ -529,11 +533,20 @@ pub(crate) fn outcome<T>(result: &std::io::Result<T>, witness: impl FnOnce(&T) -
     }
 }
 
-thread_local! {
-    /// Each buffer's text digest, by its object (`Value` bits) and the
-    /// box holding its text, with the `chars_modiff` it was taken at: only
-    /// a buffer whose text changed since the last step is hashed again.
-    static TEXTS: RefCell<std::collections::HashMap<(u64, usize), (u64, u64)>> = RefCell::new(Default::default());
+/// Each buffer's text digest, by its object (`Value` bits) and the box
+/// holding its text, with the `chars_modiff` it was taken at: only a buffer
+/// whose text changed since the last step is hashed again. The VM's own:
+/// another VM's buffers have the same bits and may reuse a freed box.
+#[derive(Default, romacs_snapshot::Snapshot)]
+pub(crate) struct TextDigests(
+    // CELL(Plain): digests and addresses, no Lisp value; filled by a fingerprint, which reads the VM.
+    RefCell<std::collections::HashMap<(u64, usize), (u64, u64)>>,
+);
+impl TextDigests {
+    /// Forget every digest (a capture: compaction may move the objects whose bits key them).
+    pub(crate) fn clear(&mut self) {
+        self.0.get_mut().clear();
+    }
 }
 
 /// The digest of the text in CHUNKS, read where they lie.
@@ -549,14 +562,14 @@ impl crate::Vm {
     /// collector's counts, and the live buffers' texts in buffer-list order
     /// with the current buffer. One field per part, so a difference names
     /// its part. A step costs a look at each buffer's tick, and a hash of
-    /// only the texts that changed (`TEXTS`). An entry of the buffer order
+    /// only the texts that changed (`TextDigests`). An entry of the buffer order
     /// that is no buffer is an error, not a skipped entry.
     pub(crate) fn flight_fingerprint(&self) -> crate::Result<String> {
         let mut text = 0u64;
         let mut buffers = 0usize;
-        TEXTS.with(|texts| -> crate::Result<()> {
-            let mut texts = texts.borrow_mut();
-            for buffer in self.buffer_order_snapshot() {
+        {
+            let mut texts = self.flight_texts.0.borrow_mut();
+            for buffer in self.buffer_order() {
                 let state = self.buffer_state(buffer)?;
                 if !state.live { continue; }
                 let tick = state.modification.chars_modiff;
@@ -583,17 +596,16 @@ impl crate::Vm {
             }
             // Killed buffers' entries go once they are half the cache.
             if texts.len() > 2 * buffers {
-                let order: std::collections::HashSet<u64> = self.buffer_order_snapshot().iter().map(|b| b.0).collect();
+                let order: std::collections::HashSet<u64> = self.buffer_order().iter().map(|b| b.0).collect();
                 texts.retain(|(object, _), _| order.contains(object));
             }
-            Ok(())
-        })?;
+        }
         let gc = &self.gc_stats;
         Ok(format!("conses={}/{} objects={}/{} closures={}/{} cells={}/{} symbols={} gc={}/{}/{}/{}/{} buffers={buffers} text={text:016x} current={:x}",
                 self.conses.len(), self.conses.live(), self.objects.len(), self.objects.live(),
                 self.closures.len(), self.closures.live(), self.cells.len(), self.cells.live(), self.slots.len(),
                 gc.collections, gc.allocations, gc.reclaimed, gc.live_objects, gc.live_bytes,
-                self.slots[self.buffer_slot].value.0))
+                self.buffer_cell().0))
     }
 
     /// The fingerprint a flight step logs: an error's text in its place.
@@ -622,6 +634,26 @@ mod tests {
         let loaded = std::io::Result::<u32>::load(&error.save(base), base).unwrap();
         assert_eq!(loaded.unwrap_err().raw_os_error(), Some(libc::ENOENT));
         assert_eq!(<[u64; 4]>::load(&[1u64, 2, 3, 4].save(base), base), Some([1, 2, 3, 4]));
+    }
+
+    /// Two VMs on one thread keep their own digests: one VM's cache holding
+    /// a wrong digest under the other's every key changes nothing of the
+    /// other's fingerprint.
+    #[test]
+    fn two_vms_on_one_thread_keep_their_own_text_digests() {
+        let vm = |text: &str| {
+            let mut vm = crate::Vm::new();
+            vm.eval_source(&format!("(progn (set-buffer (get-buffer-create \"flight-digest\")) (insert \"{text}\"))")).unwrap();
+            vm
+        };
+        let (a, b) = (vm("aaa"), vm("bbb"));
+        let cold = b.flight_fingerprint().unwrap();
+        // B's own entries, at B's ticks, each digest one bit off: what a
+        // cache shared with A would hand B's next fingerprint.
+        let entries: Vec<((u64, usize), (u64, u64))> = b.flight_texts.0.borrow().iter().map(|(&key, &(tick, hash))| (key, (tick, hash ^ 1))).collect();
+        assert!(!entries.is_empty(), "B's fingerprint keeps its digests");
+        a.flight_texts.0.borrow_mut().extend(entries);
+        assert_eq!(b.flight_fingerprint().unwrap(), cold);
     }
 
     /// A text's digest does not depend on where its chunks break.

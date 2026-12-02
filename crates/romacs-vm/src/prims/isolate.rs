@@ -15,32 +15,39 @@ fn isolate_start(cx, program: Value, args: Value) {
     cx.isolate_start(program, args)
 }}
 
-// (romacs--isolate-post ID KIND GENERATION VALUE): VALUE, frozen, as a
-// frame of KIND (`job', `result', `error', `message', `hello', `bye').
+// (romacs--isolate-post ID KIND GENERATION VALUE): send a frame of KIND.
+// A `text' frame sends VALUE as inline UTF-8. A `job', `result',
+// `error' or `message' frame sends VALUE frozen.
 defsubr! { name = "romacs--isolate-post", gnu = "romacs:isolate", effect = Global,
 fn isolate_post(cx, isolate: Value, kind: Value, generation: Value, value: Value) {
     cx.isolate_post(id(cx, isolate)?, kind, generation, value)?;
     Ok(Value::NIL)
 }}
 
-// (romacs--isolate-wait TIMEOUT): wait up to TIMEOUT seconds (nil: as
-// long as it takes, 0: look) for a frame or a worker's death; t if any.
+// (romacs--isolate-wait TIMEOUT &optional PROCESSES): wait up to TIMEOUT
+// seconds (nil: as long as it takes, 0: look) for a frame or a worker's
+// death, or with PROCESSES for any process's output or status too; t if
+// any. In a worker a ping is answered here and is no news.
 defsubr! { name = "romacs--isolate-wait", gnu = "romacs:isolate", effect = Global,
-fn isolate_wait(cx, timeout: Value) {
+fn isolate_wait(cx, timeout: Value; optional processes: Value) {
     let timeout = if timeout == Value::NIL { None } else {
         Some(cx.float_value(timeout).or_else(|_| timeout.integer_value().map(|n| n as f64).ok_or_else(|| Fault::Wrong("numberp", timeout)))?)
     };
-    cx.isolate_wait(timeout.map(|s| std::time::Duration::from_secs_f64(s.max(0.0))))
+    cx.isolate_wait(timeout.map(|s| std::time::Duration::from_secs_f64(s.max(0.0))), processes != Value::NIL)
 }}
 
 // (romacs--isolate-take ID): the next frame from peer ID as (KIND
-// GENERATION VALUE), VALUE frozen; nil when none waits.
+// GENERATION VALUE), with an ordinary string for `text' and `hello'
+// and, for `job', `result', `error' and `message', frozen data, or private
+// copies of a code graph (a seed's).  A frame whose value cannot be read is
+// spent and taken as (frame-error GENERATION (KIND REASON)).  Nil when none waits.
 defsubr! { name = "romacs--isolate-take", gnu = "romacs:isolate", effect = Global,
 fn isolate_take(cx, isolate: Value) {
     cx.isolate_take(id(cx, isolate)?)
 }}
 
-// (romacs--isolate-signal ID SIGNAL): SIGNAL (a number) to worker ID.
+// (romacs--isolate-signal ID SIGNAL): SIGNAL (a number) to worker ID; one
+// its zygote has not reported yet gets the last asked once it is.
 defsubr! { name = "romacs--isolate-signal", gnu = "romacs:isolate", effect = Global,
 fn isolate_signal(cx, isolate: Value, signal: Integer) {
     cx.isolate_signal(id(cx, isolate)?, signal.0)
@@ -107,22 +114,26 @@ fn isolate_claim(cx, generation: Value) {
 
 // (romacs--isolate-interrupted-p): take the pending interrupt, if any.
 defsubr! { name = "romacs--isolate-interrupted-p", gnu = "romacs:isolate", effect = Global,
-fn isolate_interrupted_p(_cx) {
-    Ok(if crate::host::take_interrupt() { Value::TRUE } else { Value::NIL })
+fn isolate_interrupted_p(cx) {
+    let taken = cx.process_signals() && crate::host::take_interrupt();
+    // A take whose record is the value returned, which the worker acts on at once.
+    if taken { cx.take_settled(); }
+    Ok(if taken { Value::TRUE } else { Value::NIL })
 }}
 
 // (romacs--isolate-terminated-p): a termination signal was noted, or the
 // spawner's socket has closed.
 defsubr! { name = "romacs--isolate-terminated-p", gnu = "romacs:isolate", effect = Reads,
 fn isolate_terminated_p(cx) {
-    Ok(if crate::host::terminate_pending() || cx.isolate_parent_closed() { Value::TRUE } else { Value::NIL })
+    Ok(if (cx.process_signals() && crate::host::terminate_pending()) || cx.isolate_parent_closed() { Value::TRUE } else { Value::NIL })
 }}
 
-// (romacs--isolate-hello-ok-p TEXT PROGRAM): whether a worker's hello
-// TEXT names this protocol and the executable PROGRAM it was started as.
-defsubr! { name = "romacs--isolate-hello-ok-p", gnu = "romacs:isolate", effect = Reads,
-fn isolate_hello_ok_p(cx, text: Value, program: Value) {
-    Ok(if cx.isolate_hello_ok(text, program)? { Value::TRUE } else { Value::NIL })
+// (romacs--isolate-hello-check TEXT): why a worker's hello TEXT failed
+// validation, or nil if its build (its binary identity) is
+// this process's own: a fork's is its zygote's, wherever its executable lies.
+defsubr! { name = "romacs--isolate-hello-check", gnu = "romacs:isolate", effect = Reads,
+fn isolate_hello_check(cx, text: Value) {
+    cx.isolate_hello_check(text)
 }}
 
 // (romacs--isolate-hello-refusal TEXT): the reason a worker's hello TEXT
@@ -170,13 +181,6 @@ fn isolate_release(cx, generation: Value) {
 defsubr! { name = "romacs--isolate-fork-refusal", gnu = "romacs:isolate", effect = Reads,
 fn isolate_fork_refusal(cx) {
     cx.isolate_fork_refusal()
-}}
-
-// (romacs--isolate-compact-next): the next collection compacts the heap.
-defsubr! { name = "romacs--isolate-compact-next", gnu = "romacs:isolate", effect = Global,
-fn isolate_compact_next(cx) {
-    cx.isolate_compact_next();
-    Ok(Value::NIL)
 }}
 
 // (romacs--isolate-reserve N): room in the heap's tables for N more entries.
@@ -241,4 +245,30 @@ fn isolate_pss(cx; optional isolate: Value) {
 defsubr! { name = "romacs--isolate-pool-memory", gnu = "romacs:isolate", effect = Global,
 fn isolate_pool_memory(cx) {
     Value::integer(cx.isolate_pool_memory() as i64).map_err(Fault::Error)
+}}
+
+// (romacs--owner-become): in a child forked to be an owner (lisp/vm/owner.el),
+// it serves for the session: its job budget goes, and every wait it makes
+// answers its spawner's pings. An error in a VM that is no worker.
+defsubr! { name = "romacs--owner-become", gnu = "romacs:owner", effect = Global,
+fn owner_become(cx) {
+    cx.owner_become()?;
+    Ok(Value::NIL)
+}}
+
+// (romacs--owner-ping ID DELAY BUSY): owner ID's liveness, judged now at
+// DELAY seconds (`owner-wedge-delay'), its next ping sent if one is due,
+// BUSY saying a call to it is outstanding: (WEDGED NEXT SENT ANSWERED),
+// NEXT the seconds until it needs another look, or nil. A DELAY that is
+// no number of seconds from 0.01 to under a million is `args-out-of-range'.
+defsubr! { name = "romacs--owner-ping", gnu = "romacs:owner", effect = Global,
+fn owner_ping(cx, isolate: Value, delay: Value, busy: Value) {
+    let seconds = match delay.integer_value() {
+        Some(seconds) => i32::try_from(seconds).map_or(f64::INFINITY, f64::from),
+        None => cx.float_value(delay).map_err(|_| Fault::Wrong("numberp", delay))?,
+    };
+    if !(0.01..1e6).contains(&seconds) {
+        return Err(Fault::Range3(delay, cx.float(0.01), cx.float(1e6)));
+    }
+    cx.owner_ping(id(cx, isolate)?, std::time::Duration::from_secs_f64(seconds), busy != Value::NIL)
 }}

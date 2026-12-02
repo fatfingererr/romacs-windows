@@ -159,7 +159,7 @@ fn locale_decoded(cx: &mut Leaf<'_>, bytes: Vec<u8>) -> Out {
     if coding == Value::NIL { return Ok(cx.make_string(bytes, false)); }
     let last = cx.intern("last-coding-system-used");
     let saved = cx.variable_value(last)?.unwrap_or(Value::NIL);
-    let text = cx.decode_output(bytes, coding);
+    let text = cx.decode_output(&bytes, coding);
     cx.store_variable(last, saved)?;
     text
 }
@@ -177,14 +177,16 @@ fn attributes(cx: &mut Leaf<'_>, pid: i64) -> Out {
     let dir = format!("/proc/{pid}");
     let Ok(meta) = crate::host::metadata(&dir) else { return Ok(Value::NIL) };
     // The process may exit while it is read: read its files together first.
+    // TODO(#436): procfs reads by path, unpaired, until the shared-read slice
     let stat_bytes = crate::host::read_file(format!("{dir}/stat"));
+    // TODO(#436): procfs reads by path, unpaired, until the shared-read slice
     let cmdline = crate::host::read_file(format!("{dir}/cmdline"));
     let mut attrs: Vec<(&str, Value)> = Vec::new();
     let int = |n: i128| -> std::result::Result<Value, Fault> { Value::integer(n as i64).map_err(Fault::Error) };
     attrs.push(("euid", int(meta.uid().into())?));
-    if let Some(name) = crate::host::user_by_uid(meta.uid(), 16384).ok().and_then(|p| p.name) { attrs.push(("user", account_name(cx, name))); }
+    if let Some(name) = cx.user_entry(meta.uid(), 16384).ok().and_then(|p| p.name) { attrs.push(("user", account_name(cx, name))); }
     attrs.push(("egid", int(meta.gid().into())?));
-    if let Ok(name) = crate::host::group_by_gid(meta.gid(), 16384) { attrs.push(("group", account_name(cx, name))); }
+    if let Ok(name) = cx.group_name_of(meta.gid(), 16384) { attrs.push(("group", account_name(cx, name))); }
     let (comm, stat) = match stat_bytes {
         Ok(bytes) if !bytes.is_empty() => {
             let (comm, stat) = parse_stat(&bytes);
@@ -215,6 +217,7 @@ fn stat_attributes(cx: &mut Leaf<'_>, stat: &Stat, attrs: &mut Vec<(&'static str
     attrs.push(("ppid", int(stat.ppid.into())?));
     attrs.push(("pgrp", int(stat.pgrp.into())?));
     attrs.push(("sess", int(stat.sess.into())?));
+    // TODO(#436): procfs reads by path, unpaired, until the shared-read slice
     let tty = tty_name(&crate::host::read_file("/proc/tty/drivers").unwrap_or_default(), stat.tty);
     attrs.push(("ttname", cx.make_string(tty, false)));
     attrs.push(("tpgid", int(stat.tpgid.into())?));
@@ -258,6 +261,7 @@ fn stat_attributes(cx: &mut Leaf<'_>, stat: &Stat, attrs: &mut Vec<(&'static str
     attrs.push(("vsize", int((stat.vsize / 1024).into())?));
     let rss = (stat.rss as u64).wrapping_mul(crate::host::page_size() >> 10);
     attrs.push(("rss", int(rss.into())?));
+    // TODO(#436): procfs reads by path, unpaired, until the shared-read slice
     let total = total_memory(&crate::host::read_file("/proc/meminfo").unwrap_or_default());
     attrs.push(("pmem", cx.float((100.0 * rss as f64 / total as f64).min(100.0))));
     Ok(())

@@ -116,7 +116,7 @@ dependencies = [
  "enumflags2",
  "flate2",
  "glyph-names",
- "itertools",
+ "itertools 0.14.0",
  "lazy_static",
  "libc",
  "log",
@@ -297,7 +297,7 @@ dependencies = [
  "anyhow",
  "arrayvec",
  "log",
- "nom",
+ "nom 8.0.0",
  "num-rational",
  "v_frame",
 ]
@@ -316,6 +316,24 @@ name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
+
+[[package]]
+name = "bindgen"
+version = "0.72.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "993776b509cfb49c750f11b8f07a46fa23e0a1386ffc01fb1e7d343efc387895"
+dependencies = [
+ "bitflags",
+ "cexpr",
+ "clang-sys",
+ "itertools 0.13.0",
+ "proc-macro2",
+ "quote",
+ "regex",
+ "rustc-hash 2.1.3",
+ "shlex 1.3.0",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "bit-set"
@@ -519,7 +537,16 @@ dependencies = [
  "find-msvc-tools",
  "jobserver",
  "libc",
- "shlex",
+ "shlex 2.0.1",
+]
+
+[[package]]
+name = "cexpr"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6fac387a98bb7c37292057cffc56d62ecb629900026402633ae9160df93a8766"
+dependencies = [
+ "nom 7.1.3",
 ]
 
 [[package]]
@@ -546,12 +573,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "clang-sys"
+version = "1.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "157a8ba7b480713b56f4c09fd13fc3e0a22a5dfab8097ba61cbc5feef950788a"
+dependencies = [
+ "glob",
+ "libc",
+ "libloading",
+]
+
+[[package]]
 name = "clipboard-win"
 version = "5.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bde03770d3df201d4fb868f2c9c59e66a3e4e2bd06692a0fe701e7103c7e84d4"
 dependencies = [
  "error-code",
+]
+
+[[package]]
+name = "cobs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
+dependencies = [
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -844,6 +891,18 @@ name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
+
+[[package]]
+name = "embedded-io"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef1a6892d9eef45c8fa6b9e0086428a2cca8491aca8f787c534a3d6d0bcb3ced"
+
+[[package]]
+name = "embedded-io"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
 name = "encoding_rs"
@@ -1152,7 +1211,7 @@ version = "6.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b8a99ea3dec9af37c9ed3835463ff6820a578a0026a8e370b4c1c0db48dfab3f"
 dependencies = [
- "itertools",
+ "itertools 0.14.0",
  "log",
  "ndarray",
  "priority-queue",
@@ -1632,6 +1691,15 @@ dependencies = [
 
 [[package]]
 name = "itertools"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "413ee7dfc52ee1a4949ceeb7dbc8a33f2d6c088194d9f922fb8318faf1f01186"
+dependencies = [
+ "either",
+]
+
+[[package]]
+name = "itertools"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2b192c782037fadd9cfa75548310488aabdbf3d2da73885b31bd0abd03351285"
@@ -1807,6 +1875,25 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+
+[[package]]
+name = "libffi"
+version = "5.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "35c640a983039b35eb10c3123f10c3747f644118421102bb7eedf7366e941034"
+dependencies = [
+ "libc",
+ "libffi-sys",
+]
+
+[[package]]
+name = "libffi-sys"
+version = "4.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6906ae04d409085baa0ef67a72c79f3cb6d8f35762aeb2bd020df9b378b6b60c"
+dependencies = [
+ "cc",
+]
 
 [[package]]
 name = "libfuzzer-sys"
@@ -2024,6 +2111,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "minimal-lexical"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
+
+[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2060,6 +2153,32 @@ checksum = "bb85c154ba489f01b25c0d36ae69a87e4a1c73a72631fc6c0eb6dde34a73e44b"
 dependencies = [
  "num-traits",
  "pxfm",
+]
+
+[[package]]
+name = "mupdf"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "185fb74927a40c569b7152c01c73f4c0206059b8b3d37c7eb007cc3f63453b64"
+dependencies = [
+ "bitflags",
+ "mupdf-sys",
+ "once_cell",
+ "percent-encoding",
+ "zerocopy",
+]
+
+[[package]]
+name = "mupdf-sys"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c20755e9694e43da4ce8ee2e0211d63883cccd68d314ea4d518c031efee7d8e"
+dependencies = [
+ "bindgen",
+ "cc",
+ "pkg-config",
+ "regex",
+ "zerocopy",
 ]
 
 [[package]]
@@ -2159,6 +2278,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "418abd1b6d34fbf6cae440dc874771b0525a604428704c76e48b29a5e67b8003"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "nom"
+version = "7.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d273983c5a657a70a3e8f2a01329822f3b8c8172b73826411a55751e404a0a4a"
+dependencies = [
+ "memchr",
+ "minimal-lexical",
 ]
 
 [[package]]
@@ -2656,6 +2785,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "postcard"
+version = "1.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6764c3b5dd454e283a30e6dfe78e9b31096d9e32036b5d1eaac7a6119ccb9a24"
+dependencies = [
+ "cobs",
+ "embedded-io 0.4.0",
+ "embedded-io 0.6.1",
+ "serde",
+]
+
+[[package]]
 name = "potential_utf"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2932,7 +3073,7 @@ dependencies = [
  "built",
  "cfg-if",
  "interpolate_name",
- "itertools",
+ "itertools 0.14.0",
  "libc",
  "libfuzzer-sys",
  "log",
@@ -3137,7 +3278,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-allocator"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "libc",
  "rustix",
@@ -3147,7 +3288,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-attach"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "base64",
  "image",
@@ -3161,23 +3302,25 @@ dependencies = [
 
 [[package]]
 name = "romacs-brand"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "trybuild",
 ]
 
 [[package]]
 name = "romacs-display-protocol"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "bitflags",
  "crossbeam-channel",
  "libc",
  "num_enum",
  "nutype",
+ "postcard",
  "proptest",
  "romacs-infra",
  "romacs-logo",
+ "romacs-snapshot",
  "rustc-hash 2.1.3",
  "serde",
  "serde_json",
@@ -3187,7 +3330,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-display-runtime"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "arboard",
  "bitflags",
@@ -3207,7 +3350,10 @@ dependencies = [
  "raw-window-handle",
  "resvg",
  "romacs-display-protocol",
+ "romacs-documents",
  "romacs-infra",
+ "romacs-layout",
+ "romacs-layout-input",
  "romacs-logo",
  "romacs-renderer-wgpu",
  "romacs-scene",
@@ -3230,8 +3376,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "romacs-documents"
+version = "0.0.21"
+dependencies = [
+ "mupdf",
+]
+
+[[package]]
 name = "romacs-face"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "romacs-snapshot",
  "rustc-hash 2.1.3",
@@ -3241,7 +3394,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-font"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "cosmic-text",
  "fontconfig",
@@ -3262,7 +3415,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-font-materializer"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "allsorts",
  "cosmic-text",
@@ -3289,7 +3442,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-grammars"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "tree-sitter-bash",
  "tree-sitter-c",
@@ -3297,9 +3450,11 @@ dependencies = [
  "tree-sitter-css",
  "tree-sitter-go",
  "tree-sitter-html",
+ "tree-sitter-java",
  "tree-sitter-javascript",
  "tree-sitter-jsdoc",
  "tree-sitter-json",
+ "tree-sitter-kotlin-ng",
  "tree-sitter-language",
  "tree-sitter-python",
  "tree-sitter-rust",
@@ -3310,7 +3465,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-gui-oracle"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "freetype-rs",
  "png",
@@ -3320,7 +3475,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-gui-tests"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "core-foundation",
  "image",
@@ -3332,15 +3487,17 @@ dependencies = [
  "serde",
  "serde_json",
  "strum",
+ "tempfile",
  "wayland-client",
  "wayland-protocols-wlr",
  "wgpu",
  "winit",
+ "x11rb",
 ]
 
 [[package]]
 name = "romacs-icon-font"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "allsorts",
  "kurbo",
@@ -3349,7 +3506,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-imaging"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "enum_dispatch",
  "flate2",
@@ -3369,15 +3526,22 @@ dependencies = [
 
 [[package]]
 name = "romacs-infra"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "getrandom 0.4.3",
  "tempfile",
 ]
 
 [[package]]
+name = "romacs-json"
+version = "0.0.21"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "romacs-keeper"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "libc",
  "romacs-record",
@@ -3386,7 +3550,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-layout"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "romacs-display-protocol",
  "romacs-font",
@@ -3398,7 +3562,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-layout-input"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "romacs-snapshot",
 ]
@@ -3406,18 +3570,22 @@ dependencies = [
 [[package]]
 name = "romacs-logo"
 version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "romacs-mcp"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
+ "romacs-json",
  "rusqlite",
  "serde_json",
 ]
 
 [[package]]
 name = "romacs-record"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "memmap2",
  "rustix",
@@ -3425,7 +3593,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-regex"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "libc",
  "memchr",
@@ -3443,7 +3611,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-relay"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "httparse",
  "rustls",
@@ -3454,7 +3622,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-renderer-wgpu"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "bytemuck",
  "cosmic-text",
@@ -3498,7 +3666,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-scene"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "kurbo",
  "proptest",
@@ -3508,7 +3676,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-snapshot"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "foldhash",
  "num-bigint",
@@ -3520,7 +3688,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-snapshot-derive"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3529,7 +3697,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-test-fonts"
-version = "0.0.20"
+version = "0.0.21"
 
 [[package]]
 name = "romacs-vm"
@@ -3544,6 +3712,7 @@ dependencies = [
  "icu_casemap",
  "icu_locale_core",
  "libc",
+ "libffi",
  "libloading",
  "libsqlite3-sys",
  "md-5",
@@ -3557,6 +3726,8 @@ dependencies = [
  "romacs-brand",
  "romacs-display-protocol",
  "romacs-face",
+ "romacs-grammars",
+ "romacs-json",
  "romacs-keeper",
  "romacs-layout",
  "romacs-layout-input",
@@ -3582,18 +3753,21 @@ dependencies = [
  "twox-hash",
  "unicode-bidi",
  "unicode-segmentation",
+ "writeable",
  "zeroize",
 ]
 
 [[package]]
 name = "romacs-vm-gui"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "alacritty_terminal",
  "crossbeam-channel",
  "libc",
+ "png",
  "romacs-display-protocol",
  "romacs-display-runtime",
+ "romacs-documents",
  "romacs-face",
  "romacs-font",
  "romacs-grammars",
@@ -3619,11 +3793,11 @@ dependencies = [
 
 [[package]]
 name = "romacs-vm-gui-test-build"
-version = "0.0.20"
+version = "0.0.21"
 
 [[package]]
 name = "romacs-vm-test-build"
-version = "0.0.20"
+version = "0.0.21"
 
 [[package]]
 name = "ropey"
@@ -3923,6 +4097,12 @@ dependencies = [
 
 [[package]]
 name = "shlex"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
+
+[[package]]
+name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
@@ -4179,12 +4359,6 @@ name = "str_indices"
 version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d08889ec5408683408db66ad89e0e1f93dff55c73a4ccc71c427d5b277ee47e6"
-
-[[package]]
-name = "streaming-iterator"
-version = "0.1.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b2231b7c3057d5e4ad0156fb3dc807d900806020c5ffa3ee6ff2c8c76fb8520"
 
 [[package]]
 name = "strict-num"
@@ -4589,9 +4763,7 @@ name = "tree-sitter"
 version = "0.27.0"
 dependencies = [
  "cc",
- "regex",
  "serde_json",
- "streaming-iterator",
  "tree-sitter-language",
 ]
 
@@ -4654,6 +4826,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-java"
+version = "0.23.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0aa6cbcdc8c679b214e616fd3300da67da0e492e066df01bcf5a5921a71e90d6"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-javascript"
 version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4678,6 +4860,16 @@ name = "tree-sitter-json"
 version = "0.24.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4d727acca406c0020cffc6cf35516764f36c8e3dc4408e5ebe2cb35a947ec471"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-kotlin-ng"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e800ebbda938acfbf224f4d2c34947a31994b1295ee6e819b65226c7b51b4450"
 dependencies = [
  "cc",
  "tree-sitter-language",

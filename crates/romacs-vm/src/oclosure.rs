@@ -18,10 +18,10 @@ impl Vm {
     pub(super) fn lambda_with_metadata(
         &mut self, b: &mut Builder, args: &[Form], body: &[Form], exposed: bool,
     ) -> Result<usize> {
-        let saved = self.keep_captures;
-        self.keep_captures |= exposed;
+        let saved = self.mutator.keep_captures;
+        self.mutator.keep_captures |= exposed;
         let result = self.lambda(b, args, body);
-        self.keep_captures = saved;
+        self.mutator.keep_captures = saved;
         let result = result?;
         if exposed { self.expose_closure(b, args, body, result) } else { Ok(result) }
     }
@@ -42,7 +42,6 @@ impl Vm {
             };
             Form::Dotted(vec![symbol], Box::new(Form::Int(index as i64)))
         }).collect();
-        let body = if body.len() > 1 && self.form_is_string(&body[0]) { &body[1..] } else { body };
         let mut registers = vec![result];
         for form in [Form::List(args.to_vec()), Form::List(body.to_vec()), Form::List(descriptors), Form::Sym("nil".into()), Form::Sym("t".into())] {
             let value = self.literal(&form)?;

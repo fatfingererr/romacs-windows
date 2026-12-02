@@ -233,10 +233,48 @@ mod leaf {
         Process,
         Finalizer,
         Thread,
+        Backing,
         TreesitParser,
         TreesitNode,
         TreesitQuery,
         Invalid,
+    }
+    impl Kind {
+        /// What `type-of` names a value of this kind: None for a record,
+        /// whose type is its own slot, and for what is no Lisp object.
+        pub(crate) fn type_name(self) -> Option<&'static str> {
+            Some(match self {
+                Kind::Integer | Kind::Bignum => "integer",
+                Kind::Symbol => "symbol",
+                Kind::Float => "float",
+                Kind::Cons => "cons",
+                Kind::String | Kind::Bytes => "string",
+                Kind::Vector => "vector",
+                Kind::BoolVector => "bool-vector",
+                Kind::Buffer | Kind::ByteBuffer => "buffer",
+                Kind::Marker => "marker",
+                Kind::Overlay => "overlay",
+                Kind::HashTable => "hash-table",
+                Kind::Obarray => "obarray",
+                Kind::SyntaxTable | Kind::CharTable => "char-table",
+                Kind::SubCharTable => "sub-char-table",
+                Kind::Window => "window",
+                Kind::Frame => "frame",
+                Kind::Terminal => "terminal",
+                Kind::WindowConfiguration => "window-configuration",
+                Kind::Sqlite => "sqlite",
+                Kind::Process => "process",
+                Kind::Finalizer => "finalizer",
+                Kind::Thread => "thread",
+                Kind::Backing => "frozen-backing",
+                Kind::TreesitParser => "treesit-parser",
+                Kind::TreesitNode => "treesit-node",
+                Kind::TreesitQuery => "treesit-compiled-query",
+                Kind::Subr => "subr",
+                Kind::Closure => "interpreted-function",
+                Kind::Record | Kind::Cell | Kind::Unbound | Kind::Invalid => return None,
+            })
+        }
     }
 
     pub(crate) struct Leaf<'a> {
@@ -244,8 +282,62 @@ mod leaf {
     }
     #[allow(dead_code)]
     impl<'a> Leaf<'a> {
-        pub(in crate::prim) fn new(vm: &'a mut Vm) -> Self {
+        pub(crate) fn new(vm: &'a mut Vm) -> Self {
             Leaf { vm }
+        }
+        /// The input stream's command keys (`command_loop::Streams`).
+        pub(crate) fn command_keys(&self) -> &[Value] {
+            self.vm.streams().keys(self.vm.stream())
+        }
+        /// Where the stream's single command's keys start.
+        pub(crate) fn single_command_key_start(&self) -> usize {
+            self.vm.streams().single_key_start(self.vm.stream())
+        }
+        /// The raw keys of the stream's last key sequence.
+        pub(crate) fn raw_command_keys(&self) -> &[Value] {
+            self.vm.streams().raw_keys(self.vm.stream())
+        }
+        /// keyboard.c `command_loop_1`'s top, after a host's command
+        /// (`command_loop::reset`).
+        pub(crate) fn command_loop_top(&mut self) -> std::result::Result<(), Fault> {
+            crate::command_loop::reset(self.vm).map_err(Fault::Error)
+        }
+        /// `call-interactively`'s command variables and `current-prefix-arg`
+        /// from the current stream, and that stream's number, a fixnum
+        /// (`Vm::command_context`).
+        pub(crate) fn command_context(&mut self) -> ([Value; 5], Value) {
+            let (values, stream) = self.vm.command_context();
+            (values, Value::integer(i64::try_from(stream.number()).unwrap_or(i64::MAX)).unwrap_or(Value::NIL))
+        }
+        /// The command variables restored into the stream numbered STREAM
+        /// (`Vm::restore_command_context`).
+        pub(crate) fn restore_command_context(&mut self, stream: Value, values: [Value; 4]) -> std::result::Result<(), Fault> {
+            let stream = stream.integer_value().and_then(|n| usize::try_from(n).ok()).and_then(|n| self.vm.streams().id(n))
+                .ok_or_else(|| Fault::Error("call-interactively's saved stream is gone".into()))?;
+            self.vm.restore_command_context(stream, values).map_err(Fault::Error)
+        }
+        /// The current input stream's number (`Vm::input_stream_current`).
+        pub(crate) fn input_stream_current(&self) -> usize {
+            self.vm.input_stream_current()
+        }
+        /// A new input stream: its number (`Vm::input_stream_open`).
+        pub(crate) fn input_stream_open(&mut self) -> std::result::Result<usize, Fault> {
+            self.vm.input_stream_open().map_err(Fault::Error)
+        }
+        /// Make input stream N current: the previous one's number
+        /// (`Vm::input_stream_select`).
+        pub(crate) fn input_stream_select(&mut self, n: usize) -> std::result::Result<usize, Fault> {
+            self.vm.input_stream_select(n).map_err(Fault::Error)
+        }
+        /// Write the stream's command keys (`Streams::store`).
+        pub(crate) fn store_command_keys(&mut self, store: crate::command_loop::Store<'_>) {
+            self.vm.store_stream(store);
+        }
+        pub(crate) fn current_message(&mut self) -> super::Out {
+            self.vm.current_message().map_err(Fault::Error)
+        }
+        pub(crate) fn echo_current(&mut self) -> bool {
+            self.vm.echo_current()
         }
         /// The automatic collection's trigger (`Vm::collection_budget').
         pub(crate) fn collection_budget(&self) -> (f64, f64) {
@@ -263,16 +355,17 @@ mod leaf {
         }
         pub(crate) fn set_font_alternative_families(&mut self, raw: Value, names: Vec<Vec<String>>) {
             let slot = self.vm.slot(super::FONT_ALTERNATIVE_FAMILIES);
-            self.vm.slots[slot].value = raw;
+            self.vm.set_var(slot, raw);
             self.vm.display_state.set_font_alternative_families(names);
         }
         pub(crate) fn set_font_alternative_registries(&mut self, raw: Value) {
             let slot = self.vm.slot(super::FONT_ALTERNATIVE_REGISTRIES);
-            self.vm.slots[slot].value = raw;
+            self.vm.set_var(slot, raw);
             self.vm.display_state.free_realized_faces();
         }
         /// xdisp.c safe_calln (see `Vm::safe_call').
         pub(crate) fn safe_call(&mut self, function: Value, args: &[Value]) -> Value {
+            // REENTRY(safe_call, held): a leaf: its engine is not suspended
             self.vm.safe_call(function, args)
         }
         /// What a function `:height' of the face NAME came to, None for none.
@@ -288,6 +381,7 @@ mod leaf {
             if let Some((cached, at, file)) = &self.vm.doc_file && cached == path && *at == modified {
                 return Some(file.clone());
             }
+            // TODO(#436): the DOC file read by path, unpaired, until the shared-read slice
             let file = std::sync::Arc::new(crate::prim::prims::doc::DocFile::new(crate::host::read_file(path).ok()?));
             self.vm.doc_file = Some((path.to_path_buf(), modified, file.clone()));
             Some(file)
@@ -315,16 +409,17 @@ mod leaf {
         /// leaf, a watcher's signal stays pending as itself and a `throw',
         /// which the leaf cannot carry out, is refused by name.
         pub(crate) fn write(&mut self, write: crate::watchers::NativeWrite) -> std::result::Result<(), Fault> {
+            // REENTRY(write_from_native, held): a native writer: queued for its engine's completion, or, with no engine to complete it, its watchers hold collection (rooted_write unset)
             self.vm.write_from_native(write).map_err(|fault| match fault {
                 Fault::Error(text) => self.watcher_fault(text),
                 fault => fault,
             })
         }
         fn watcher_fault(&mut self, text: String) -> Fault {
-            match self.vm.propagated_escape {
+            match self.vm.mutator.propagated_escape {
                 Some(crate::threaded::Escape::Signal(..) | crate::threaded::Escape::Error { .. }) => Fault::Escape,
                 Some(crate::threaded::Escape::Throw(..)) => {
-                    self.vm.propagated_escape = None;
+                    self.vm.mutator.propagated_escape = None;
                     Fault::Error("VM2 throw out of a variable watcher of a native write is unsupported".into())
                 }
                 _ => Fault::Error(text),
@@ -334,11 +429,11 @@ mod leaf {
         /// cell ("#:vm2-..."), rooted like every symbol value; None unset.
         pub(crate) fn internal_value(&mut self, name: &str) -> Option<Value> {
             let slot = self.vm.slot(name);
-            Some(self.vm.slots[slot].value).filter(|&v| v != Value::UNBOUND)
+            Some(self.vm.var(slot)).filter(|&v| v != Value::UNBOUND)
         }
         pub(crate) fn set_internal_value(&mut self, name: &str, value: Value) {
             let slot = self.vm.slot(name);
-            self.vm.slots[slot].value = value;
+            self.vm.set_var(slot, value);
         }
         /// Fget: SYMBOL's KEY property, read as `symbol-plist' reads it.
         pub(crate) fn symbol_property(&mut self, symbol: Value, key: Value) -> std::result::Result<Value, Fault> {
@@ -439,22 +534,13 @@ mod leaf {
         /// entry holds the slot's value as GNU makes it: SPEC, or
         /// `[SPEC MODES]' for a command with modes.
         pub(crate) fn interactive_spec(&mut self, closure: Value) -> Option<(Value, Value)> {
-            let (form, thunk) = self.interactive_entry(closure)?;
+            let (form, thunk) = self.vm.interactive_entry(closure)?;
             Some((self.vector_get(form, Value::integer(0).unwrap()).unwrap_or(form), thunk))
         }
         /// The MODES of a closure's `(interactive SPEC . MODES)', or nil.
         pub(crate) fn interactive_modes(&mut self, closure: Value) -> Value {
-            let Some((form, _)) = self.interactive_entry(closure) else { return Value::NIL };
+            let Some((form, _)) = self.vm.interactive_entry(closure) else { return Value::NIL };
             self.vector_get(form, Value::integer(1).unwrap()).unwrap_or(Value::NIL)
-        }
-        fn interactive_entry(&mut self, closure: Value) -> Option<(Value, Value)> {
-            let slot = *self.vm.names.get(super::INTERACTIVE_TABLE)?;
-            let table = self.vm.slots[slot].value;
-            if table == Value::UNBOUND {
-                return None;
-            }
-            let entry = self.vm.declaration_hash_get(table, closure).ok()??;
-            self.pair(entry)
         }
         pub(crate) fn closure_document(&self, closure: Value) -> Value {
             closure.index_if(4).and_then(|i| self.vm.closures.get(i))
@@ -467,18 +553,7 @@ mod leaf {
             Some((f.required, f.arity, f.rest))
         }
         pub(crate) fn set_interactive_spec(&mut self, closure: Value, spec: Value, thunk: Value) -> std::result::Result<(), Fault> {
-            let slot = self.vm.slot(super::INTERACTIVE_TABLE);
-            if self.vm.slots[slot].value == Value::UNBOUND {
-                // A private key-weak `eq' table that also sheds dead slots and
-                // capacity after each collection (`compact_local_bindings'):
-                // an ordinary GNU table keeps its slot array, which would hold
-                // the high-water mark of every interactive closure ever made.
-                let table = hash::HashTable::new_local_bindings();
-                self.vm.slots[slot].value = self.vm.allocate_object(data::Object::HashTable(Box::new(table)));
-            }
-            let table = self.vm.slots[slot].value;
-            let entry = self.cons(spec, thunk);
-            self.vm.declaration_hash_put(table, closure, entry).map_err(Fault::Error)
+            self.vm.register_interactive_spec(closure, spec, thunk).map_err(Fault::Error)
         }
         pub(crate) fn lifecycle_buffer(&mut self, arg: Value, create: bool, inhibit: bool) -> std::result::Result<(Value, bool), Fault> {
             if matches!(self.kind(arg), Kind::Buffer | Kind::ByteBuffer) { return Ok((arg, false)); }
@@ -486,14 +561,14 @@ mod leaf {
             if let Some(buffer) = self.vm.named_buffer(&name) { return Ok((buffer, false)); }
             if !create { return Err(Fault::Error(format!("No buffer named {name}"))); }
             let buffer = self.vm.create_named_buffer(&name, false).map_err(|error| {
-                match self.vm.propagated_escape.take() {
+                match self.vm.mutator.propagated_escape.take() {
                     Some(crate::threaded::Escape::Signal(condition, data)) => Fault::Signal(condition, data),
                     Some(crate::threaded::Escape::Error { condition, object, .. }) => {
                         let (_, data) = self.vm.cons_pair(object).expect("normalized signal object");
                         Fault::Signal(condition, data)
                     }
                     escape => {
-                        self.vm.propagated_escape = escape;
+                        self.vm.mutator.propagated_escape = escape;
                         Fault::Error(error)
                     }
                 }
@@ -510,17 +585,17 @@ mod leaf {
             let marker = self.vm.save_excursion_data().map_err(Fault::Error)?;
             // The excursion is its caller's: not this primitive's own
             // activation, when the call recorded one.
-            let frames = &self.vm.backtrace.frames;
+            let frames = &self.vm.mutator.backtrace.frames;
             let own = frames.last().is_some_and(|frame| crate::prim::name(frame.function) == Some("romacs--save-excursion"));
             let frames = frames.len() - usize::from(own);
-            let dynamic = self.vm.dynamic.len();
+            let dynamic = self.vm.mutator.dynamic.len();
             // Only `backtrace-eval` reads it: a frame without windows records none.
             let window = self.vm.excursion_window().unwrap_or(Value::NIL);
-            self.vm.backtrace.excursion_begin(marker, window, frames, dynamic);
+            self.vm.mutator.backtrace.excursion_begin(marker, window, frames, dynamic);
             Ok(marker)
         }
         pub(crate) fn restore_excursion_data(&mut self, data: Value) -> std::result::Result<Value, Fault> {
-            self.vm.backtrace.excursion_end(data);
+            self.vm.mutator.backtrace.excursion_end(data);
             self.vm.restore_excursion_data(data).map_err(Fault::Error)
         }
         pub(crate) fn save_restriction_data(&mut self) -> std::result::Result<Value, Fault> {
@@ -560,7 +635,7 @@ mod leaf {
         pub fn buffer_name_exists(&self, name: &str) -> bool {
             (name == "*scratch*" && self.vm.scratch_unmade()) || self.vm.names.get(&format!("#:vm2-buffer:{name}"))
                 .is_some_and(|&slot| {
-                    self.vm.buffer_state(self.vm.slots[slot].value).ok()
+                    self.vm.buffer_state(self.vm.var(slot)).ok()
                         .is_some_and(|state| state.live && state.name.as_deref() == Some(name))
                 })
         }
@@ -717,7 +792,7 @@ mod leaf {
         /// table once it is made, each ready to read flat: a reader of
         /// what is no table gives no entry.
         fn syntax_tables(&mut self, table: Value) -> [Value; 2] {
-            let standard = self.vm.names.get("#:vm2-standard-syntax").map_or(Value::NIL, |&slot| self.vm.slots[slot].value);
+            let standard = self.vm.names.get("#:vm2-standard-syntax").map_or(Value::NIL, |&slot| self.vm.var(slot));
             self.vm.flatten_table(table);
             self.vm.flatten_table(standard);
             [table, standard]
@@ -767,66 +842,134 @@ mod leaf {
             let whole = bytes.get(..width)?;
             whole[1..].iter().all(|b| b & 0xc0 == 0x80).then(|| crate::lstring::string_char(whole))
         }
-        pub fn concat_result(&mut self, bytes: Vec<u8>, multibyte: bool, parts: &[(Value, usize)]) -> Value {
+        pub fn concat_result(&mut self, bytes: Vec<u8>, multibyte: bool, parts: &[(Value, usize)]) -> super::Out {
+            let properties = match self.concat_properties::<true>(parts, multibyte) {
+                Ok(properties) => properties,
+                Err(crate::quit::Stopped) => {
+                    self.quittable(Self::native_poll)?;
+                    self.concat_properties::<false>(parts, multibyte).unwrap_or_else(|_| unreachable!())
+                }
+            };
+            let mut string = if bytes.len() <= crate::quit::KERNEL_CHUNK {
+                data::LispString::from_bytes(bytes, multibyte)
+            } else {
+                data::LispString::from_bytes_polled(bytes, multibyte, || self.quittable(Self::native_poll))?
+            };
+            string.properties = properties;
+            Ok(self.vm.allocate_object(string.into_concat_object()))
+        }
+
+        pub(super) fn concat_properties<const POLL: bool>(&self, parts: &[(Value, usize)], multibyte: bool)
+            -> std::result::Result<crate::properties::Properties, crate::quit::Stopped> {
             let mut properties = crate::properties::Properties::new();
+            let mut width = crate::buffer::widened_widths(|| POLL && self.vm.own_stop_due());
             for &(value, offset) in parts {
                 if let Some(data::Object::String(s) | data::Object::RawString(s)) = self.vm.object_if(value) {
                     if s.properties.is_empty() { continue; }
                     if multibyte && !s.is_multibyte() {
-                        // A unibyte part widened: its runs stretch with it.
-                        crate::buffer::widened_properties(&s.properties, s.bytes(), offset, &mut properties);
+                        crate::buffer::widened_properties_polled(
+                            &s.properties, s.bytes(), offset, &mut properties, &mut width,
+                        )?;
                     } else {
                         properties.copy_into(crate::coordinates::ByteOffset(offset), &s.properties);
                     }
                 }
             }
-            if properties.is_empty() { return self.vm.make_lisp_string(bytes, multibyte); }
-            let mut string = data::LispString::from_bytes(bytes, multibyte);
-            string.properties = properties;
-            let object = if string.is_utf8() { data::Object::String(Box::new(string)) }
-                else { data::Object::RawString(Box::new(string)) };
-            self.vm.allocate_object(object)
+            Ok(properties)
         }
         pub fn concat_ascii(&mut self, args: &[Value]) -> Option<Value> {
-            self.concat_ascii_joined(args, None)
+            self.concat_ascii_joined::<false>(args, None).unwrap_or_else(|_| unreachable!())
         }
-        /// `concat_ascii` of ARGS with SEPARATOR between each two, or `None`
-        /// when one is not an ASCII string. Each part is looked up once.
-        pub fn concat_ascii_joined(&mut self, args: &[Value], separator: Option<Value>) -> Option<Value> {
+        /// Join ASCII parts, or return None to use concat's general path.
+        /// The result-list caller can stop while assembling its long output.
+        pub fn concat_ascii_joined<const POLL: bool>(&mut self, args: &[Value], separator: Option<Value>)
+            -> std::result::Result<Option<Value>, Fault> {
+            use crate::quit::{KERNEL_CHUNK, POLL_STEPS};
+            // ASCII validation scans a whole part or separator before the
+            // copy polls. Whole-call costs reached 0.803 s/GB for concat-list
+            // and 2.63 s/GB for concat's unpolled ASCII path.
             let ascii = |view: &crate::lstring::StrView<'_>| (view.is_multibyte() && view.len() == view.bytes().len()) || view.bytes().is_ascii();
+            let append = |bytes: &mut Vec<u8>, text: &[u8]| {
+                if POLL && text.len() > KERNEL_CHUNK {
+                    for (index, chunk) in text.chunks(KERNEL_CHUNK).enumerate() {
+                        if index != 0 && self.vm.own_stop_due() { return false; }
+                        bytes.extend_from_slice(chunk);
+                    }
+                } else {
+                    bytes.extend_from_slice(text);
+                }
+                true
+            };
             let mut parts = Vec::with_capacity(2 * args.len());
             let mut bytes = Vec::new();
-            {
+            let copied = 'join: {
                 let separator = match separator {
-                    Some(value) => Some((value, self.vm.str_view(value).filter(|view| ascii(view))?.bytes())),
+                    Some(value) => {
+                        let Some(view) = self.vm.str_view(value).filter(|view| ascii(view)) else { return Ok(None) };
+                        Some((value, view.bytes()))
+                    }
                     None => None,
                 };
                 for (index, &arg) in args.iter().enumerate() {
+                    if POLL && index != 0 && index.is_multiple_of(POLL_STEPS as usize) && self.vm.own_stop_due() {
+                        break 'join false;
+                    }
                     if let (Some((value, text)), true) = (separator, index > 0) {
                         parts.push((value, bytes.len()));
-                        bytes.extend_from_slice(text);
+                        if !append(&mut bytes, text) { break 'join false; }
                     }
-                    let view = self.vm.str_view(arg).filter(|view| ascii(view))?;
+                    let Some(view) = self.vm.str_view(arg).filter(|view| ascii(view)) else { return Ok(None) };
                     parts.push((arg, bytes.len()));
-                    bytes.extend_from_slice(view.bytes());
+                    if !append(&mut bytes, view.bytes()) { break 'join false; }
                 }
+                true
+            };
+            if !copied {
+                self.quittable(Self::native_poll)?;
+                return Ok(None);
             }
-            Some(self.concat_result(bytes, false, &parts))
+            let mut string = data::LispString::from_ascii(bytes, false);
+            string.properties = self.concat_properties::<false>(&parts, false).unwrap_or_else(|_| unreachable!());
+            Ok(Some(self.vm.allocate_object(data::string_object(string))))
         }
         pub fn clear_string(&mut self, value: Value) -> std::result::Result<Value, Fault> {
             if Vm::image_value(value) { return Err(self.read_only(value)); }
+            self.vm.display_state.string_writes += 1;
             let bytes=self.string_view(value)?.bytes.len();
-            // The old text is wiped where it lies, not only replaced.
-            match self.object_mut(value)? {
-                data::Object::String(string) | data::Object::RawString(string) => string.wipe(),
-                data::Object::Bytes(old) => zeroize::Zeroize::zeroize(old),
-                _ => {}
-            }
-            *self.object_mut(value)? = data::Object::Bytes(vec![0;bytes]);
-            Ok(Value::NIL)
+            // The old text is wiped where it lies, not only replaced, and
+            // past L1's hooks, which would keep a copy of it (P0A-8): an
+            // in-process escape no abort may undo, so it is issued and its
+            // segment commits at the step's exit (L1b §3.2).
+            self.issue_with(crate::host::Class::Escape, |cx| {
+                let i = cx.writable_object(value)?;
+                let entry = cx.vm.objects.unlogged_entry_mut(i);
+                match entry {
+                    data::Object::String(string) | data::Object::RawString(string) => string.wipe(),
+                    data::Object::Bytes(old) => zeroize::Zeroize::zeroize(old),
+                    _ => {}
+                }
+                *entry = data::Object::Bytes(vec![0;bytes]);
+                Ok(Value::NIL)
+            })
         }
         pub fn sxhash(&self, value: Value) -> Value {
-            Value::integer((self.vm.public_sxhash(value) & ((1u64 << 60)-1)) as i64).unwrap()
+            let hash = self.vm.public_sxhash::<false>(value).unwrap_or_else(|| unreachable!());
+            Self::sxhash_fixnum(hash)
+        }
+        pub fn sxhash_quittable(&mut self, value: Value) -> super::Out {
+            match self.vm.public_sxhash::<true>(value) {
+                Some(hash) => Ok(Self::sxhash_fixnum(hash)),
+                None => self.finish_sxhash_stop(value),
+            }
+        }
+        #[cold]
+        #[inline(never)]
+        fn finish_sxhash_stop(&mut self, value: Value) -> super::Out {
+            self.quittable(Self::native_poll)?;
+            Ok(self.sxhash(value))
+        }
+        fn sxhash_fixnum(hash: u64) -> Value {
+            Value::fixnum((hash & ((1u64 << 60) - 1)) as i64).unwrap_or_else(|| unreachable!())
         }
         pub fn string_to_syntax(&mut self, string: Value) -> super::Out {
             let description = self.string_view(string)?;
@@ -842,23 +985,25 @@ mod leaf {
                 return Ok(Value::integer((value.0 & MASK) as i64).unwrap());
             }
             let slot = self.vm.slot("#:vm2-sxhash-eq");
-            if self.vm.slots[slot].value == Value::UNBOUND {
+            if self.vm.var(slot) == Value::UNBOUND {
                 let table = hash::HashTable::new_local_bindings();
-                self.vm.slots[slot].value = self.vm.allocate_object(data::Object::HashTable(Box::new(table)));
+                let cell_value = self.vm.allocate_object(data::Object::HashTable(Box::new(table)));
+                self.vm.set_var(slot, cell_value);
             }
-            let table = self.vm.slots[slot].value;
+            let table = self.vm.var(slot);
             if let Some(hash) = self.vm.declaration_hash_get(table, value).map_err(Fault::Error)? {
                 return Ok(hash);
             }
             let counter = self.vm.slot("#:vm2-next-eq-hash");
-            let hash = self.vm.slots[counter].value.integer_value().unwrap_or(0);
+            let hash = self.vm.var(counter).integer_value().unwrap_or(0);
             let value_hash = Value::integer(hash).map_err(Fault::Error)?;
-            self.vm.slots[counter].value = Value::integer(((hash as u64 + 1) & MASK) as i64).unwrap();
+            self.vm.set_var(counter, Value::integer(((hash as u64 + 1) & MASK) as i64).unwrap());
             self.vm.declaration_hash_put(table, value, value_hash).map_err(Fault::Error)?;
             Ok(value_hash)
         }
         pub fn fill_string(&mut self, value: Value, code: u32) -> std::result::Result<Value, Fault> {
             if Vm::image_value(value) { return Err(self.read_only(value)); }
+            self.vm.display_state.string_writes += 1;
             let view = self.string_view(value)?;
             let mut bytes = Vec::new();
             if view.multibyte {
@@ -992,7 +1137,7 @@ mod leaf {
             }
             let object = self.writable_object(v)?;
             let slot = usize::try_from(n).map_err(|_| Fault::Range(v, index))?;
-            self.vm.objects.update_element(object, slot, value).map_err(|_| Fault::Range(v, index))?;
+            self.vm.update_element(object, slot, value).map_err(|_| Fault::Range(v, index))?;
             Ok(value)
         }
         pub fn setcar(&mut self, v: Value, value: Value) -> std::result::Result<Value, Fault> {
@@ -1095,7 +1240,7 @@ mod leaf {
         }
         /// The registers of match group N, if it matched.
         pub(crate) fn match_group(&self, n: usize) -> Option<(usize, usize)> {
-            self.vm.regexp.groups.get(n).copied().flatten()
+            self.vm.mutator.regexp.groups.get(n).copied().flatten()
         }
         pub fn translate_match_data(&mut self, delta: i64) {
             self.vm.regexp_translate_match_data(delta);
@@ -1159,14 +1304,20 @@ mod leaf {
         fn symbol_slot(&self, v: Value) -> std::result::Result<usize, Fault> {
             self.symbol_index(v).ok_or_else(|| Fault::Wrong("symbolp", v))
         }
+        pub(crate) fn symbol_name_ref(&self, v: Value) -> std::result::Result<&str, Fault> {
+            if v == Value::NIL { return Ok("nil"); }
+            if v == Value::TRUE { return Ok("t"); }
+            Ok(&self.vm.symbol_names[self.symbol_slot(v)?])
+        }
         pub fn symbol_name(&self, v: Value) -> std::result::Result<String, Fault> {
-            if v == Value::NIL {
-                return Ok("nil".into());
+            self.symbol_name_ref(v).map(str::to_owned)
+        }
+        /// Like GNU's JSON reader, every empty JSON array uses one vector.
+        pub(crate) fn json_empty_vector(&mut self) -> Value {
+            if self.vm.json_empty_vector == Value::NIL {
+                self.vm.json_empty_vector = self.vector_from(Vec::new());
             }
-            if v == Value::TRUE {
-                return Ok("t".into());
-            }
-            Ok(self.vm.symbol_names[self.symbol_slot(v)?].clone())
+            self.vm.json_empty_vector
         }
         /// Outermost saved default, before alias resolution (GNU eval.c:747).
         /// `None` means no saved binding; a saved void value is a condition.
@@ -1176,7 +1327,7 @@ mod leaf {
             let Some(binding) = self.vm.default_toplevel_binding(slot) else { return Ok(None) };
             self.vm.tracked_saved(slot, binding, crate::world::Access::SavedRead);
             // HOST(dynamic:saved): saved-binding accessor: checks the tracking on the entry first (F2)
-            let value = self.vm.dynamic[binding].1;
+            let value = self.vm.mutator.dynamic[binding].1;
             if value == Value::UNBOUND { Err(Fault::VoidVariable(v)) } else { Ok(Some(value)) }
         }
         /// Update only the oldest saved default, leaving all active cells intact.
@@ -1187,7 +1338,7 @@ mod leaf {
             self.vm.tracked_saved(slot, binding, crate::world::Access::SavedWrite);
             self.vm.check_boolean_default(slot, value).map_err(Fault::Error)?;
             // HOST(dynamic:saved): saved-binding accessor: checks the tracking on the entry first (F2)
-            self.vm.dynamic[binding].1 = value;
+            self.vm.mutator.dynamic[binding].1 = value;
             Ok(true)
         }
         pub fn provide_feature(&mut self, feature: Value, subfeatures: Value) -> std::result::Result<(), Fault> {
@@ -1200,7 +1351,7 @@ mod leaf {
             let Some(binding) = self.vm.local_toplevel_binding(slot, buffer) else { return Ok(None) };
             self.vm.tracked_saved(slot, binding, crate::world::Access::SavedRead);
             // HOST(dynamic:saved): saved-binding accessor: checks the tracking on the entry first (F2)
-            let value = self.vm.dynamic[binding].1;
+            let value = self.vm.mutator.dynamic[binding].1;
             if value == Value::UNBOUND { Err(Fault::VoidVariable(v)) } else { Ok(Some(value)) }
         }
         /// Replace that saved value; false when there is no such let.
@@ -1210,7 +1361,7 @@ mod leaf {
             let Some(binding) = self.vm.local_toplevel_binding(slot, buffer) else { return Ok(false) };
             self.vm.tracked_saved(slot, binding, crate::world::Access::SavedWrite);
             // HOST(dynamic:saved): saved-binding accessor: checks the tracking on the entry first (F2)
-            self.vm.dynamic[binding].1 = value;
+            self.vm.mutator.dynamic[binding].1 = value;
             Ok(true)
         }
         /// Resolve the current buffer's binding, including dynamic/local redirects.
@@ -1296,7 +1447,7 @@ mod leaf {
             }
             let slot = self.vm.indirect_variable(self.symbol_slot(v)?);
             // HOST(dynamic:saved): reads the bound variable, owner or flag, not the saved value
-            Ok(self.vm.dynamic.iter().any(|(bound, ..)| *bound == slot))
+            Ok(self.vm.mutator.dynamic.iter().any(|(bound, ..)| *bound == slot))
         }
         /// GNU `find_symbol_value`: the current binding through aliases,
         /// `None` when void. nil and t are their own values.
@@ -1338,15 +1489,15 @@ mod leaf {
         pub(in crate::prim) fn alias_now(&mut self, new: usize, base: Value) -> std::result::Result<(), Fault> {
             let base = if base == Value::NIL || base == Value::TRUE {
                 let slot = self.vm.slot(if base == Value::NIL { "nil" } else { "t" });
-                self.vm.slots[slot].value = base;
+                self.vm.set_var(slot, base);
                 slot
             } else {
                 let slot = self.symbol_slot(base)?;
                 // GNU binds an interned keyword to itself (lread.c intern);
                 // VM2 self-evaluates keywords without a value cell, so give
                 // the cell its GNU value before an alias can read it.
-                if self.vm.interned_keyword_slot(slot) && self.vm.slots[slot].value == Value::UNBOUND {
-                    self.vm.slots[slot].value = base;
+                if self.vm.interned_keyword_slot(slot) && self.vm.var(slot) == Value::UNBOUND {
+                    self.vm.set_var(slot, base);
                 }
                 slot
             };
@@ -1449,6 +1600,8 @@ mod leaf {
         }
         /// GNU calls `display-warning`, which writes to stderr in batch.
         pub fn batch_warning(&self, kind: &str, text: &str) {
+            // HOST(escape): stdout and stderr are sends another process reads
+            // TODO(#436): a standard stream write, outside an issuance until the writer slice settles its buffering
             eprintln!("Warning ({kind}): {text}");
         }
         /// The slot whose function cell symbol V names: `nil` and `t`, which
@@ -1529,6 +1682,10 @@ mod leaf {
                 self.vm.autoload_note_defalias(slot);
             }
             self.set_symbol_function(v, value)
+        }
+        pub fn symbol_written_p(&self, symbol: Value) -> crate::prim::Out {
+            let slot = self.vm.plist_owner(symbol).map_err(|_| Fault::Wrong("symbolp", symbol))?;
+            Ok(if slot.is_some_and(|i| self.vm.slots[i].written_since_restore) { Value::TRUE } else { Value::NIL })
         }
         /// GNU `XSYMBOL (SYMBOL)->u.s.plist` (data.c:818): the plist owned by
         /// the symbol object itself; uninterned twins never share it.
@@ -1646,7 +1803,7 @@ mod leaf {
             self.vm.ensure_keymaps();
             let map = self.vm.resolve_keymap(map).ok_or_else(|| Fault::Wrong("keymapp", map))?;
             let slot = self.vm.names["#:vm2-global-keymap"];
-            self.vm.slots[slot].value = map;
+            self.vm.set_var(slot, map);
             Ok(Value::NIL)
         }
         pub fn current_local_map(&mut self) -> std::result::Result<Value, Fault> {
@@ -1703,43 +1860,50 @@ mod leaf {
                 7 if self.symbol_index(v).is_some() => Kind::Symbol,
                 // A private object first: an executable-image string is past
                 // the private table, so `object_if' answers None for it.
-                0 => match self.vm.object_if(v) {
-                    Some(data::Object::Float(_)) => Kind::Float,
-                    Some(data::Object::Bignum(_)) => Kind::Bignum,
-                    Some(data::Object::String(_) | data::Object::RawString(_)) => Kind::String,
-                    Some(data::Object::Bytes(_)) => Kind::Bytes,
-                    Some(data::Object::Vector(_)) => Kind::Vector,
-                    Some(data::Object::BoolVector(_)) => Kind::BoolVector,
-                    Some(data::Object::Record(_)) => Kind::Record,
-                    Some(data::Object::Buffer(_)) => Kind::Buffer,
-                    Some(data::Object::Marker(_)) => Kind::Marker,
-                    Some(data::Object::Overlay(_)) => Kind::Overlay,
-                    Some(data::Object::ByteBuffer(_)) => Kind::ByteBuffer,
-                    Some(data::Object::HashTable(_)) => Kind::HashTable,
-                    Some(data::Object::Obarray(_)) => Kind::Obarray,
-                    Some(data::Object::Free) => Kind::Invalid,
-                    Some(data::Object::SyntaxTable(_)) => Kind::SyntaxTable,
-                    Some(data::Object::CharTable(_)) => Kind::CharTable,
-                    Some(data::Object::SubCharTable(_)) => Kind::SubCharTable,
-                    Some(data::Object::MapKeymapCursor(_)) => Kind::Invalid,
-                    Some(data::Object::Window(_)) => Kind::Window,
-                    Some(data::Object::Frame(_)) => Kind::Frame,
-                    Some(data::Object::Terminal(_)) => Kind::Terminal,
-                    Some(data::Object::WindowConfiguration(_)) => Kind::WindowConfiguration,
-                    Some(data::Object::Sqlite(_)) => Kind::Sqlite,
-                    Some(data::Object::Process(_)) => Kind::Process,
-                    Some(data::Object::Finalizer(_)) => Kind::Finalizer,
-                    Some(data::Object::Thread) => Kind::Thread,
-                    Some(data::Object::Treesit(t)) => match &**t {
-                        crate::treesit::Object::Parser(_) => Kind::TreesitParser,
-                        crate::treesit::Object::Node(_) => Kind::TreesitNode,
-                        crate::treesit::Object::Query(_) => Kind::TreesitQuery,
-                        crate::treesit::Object::Task(_) => Kind::Invalid,
-                    },
-                    None if Vm::image_string(v) => Kind::String,
-                    None => Kind::Invalid,
-                },
+                0 => self.object_kind(v),
                 _ => Kind::Invalid,
+            }
+        }
+        /// The kind of the object V names, a private one or an
+        /// executable-image string.
+        #[inline]
+        fn object_kind(&self, v: Value) -> Kind {
+            match self.vm.object_if(v) {
+                Some(data::Object::Float(_)) => Kind::Float,
+                Some(data::Object::Bignum(_)) => Kind::Bignum,
+                Some(data::Object::String(_) | data::Object::RawString(_)) => Kind::String,
+                Some(data::Object::Bytes(_)) => Kind::Bytes,
+                Some(data::Object::Vector(_)) => Kind::Vector,
+                Some(data::Object::BoolVector(_)) => Kind::BoolVector,
+                Some(data::Object::Record(_)) => Kind::Record,
+                Some(data::Object::Buffer(_)) => Kind::Buffer,
+                Some(data::Object::Marker(_)) => Kind::Marker,
+                Some(data::Object::Overlay(_)) => Kind::Overlay,
+                Some(data::Object::ByteBuffer(_)) => Kind::ByteBuffer,
+                Some(data::Object::HashTable(_)) => Kind::HashTable,
+                Some(data::Object::Obarray(_)) => Kind::Obarray,
+                Some(data::Object::Free) => Kind::Invalid,
+                Some(data::Object::SyntaxTable(_)) => Kind::SyntaxTable,
+                Some(data::Object::CharTable(_)) => Kind::CharTable,
+                Some(data::Object::SubCharTable(_)) => Kind::SubCharTable,
+                Some(data::Object::MapKeymapCursor(_)) => Kind::Invalid,
+                Some(data::Object::Window(_)) => Kind::Window,
+                Some(data::Object::Frame(_)) => Kind::Frame,
+                Some(data::Object::Terminal(_)) => Kind::Terminal,
+                Some(data::Object::WindowConfiguration(_)) => Kind::WindowConfiguration,
+                Some(data::Object::Sqlite(_)) => Kind::Sqlite,
+                Some(data::Object::Process(_)) => Kind::Process,
+                Some(data::Object::Finalizer(_)) => Kind::Finalizer,
+                Some(data::Object::Thread) => Kind::Thread,
+                Some(data::Object::Backing(_)) => Kind::Backing,
+                Some(data::Object::Treesit(t)) => match &**t {
+                    crate::treesit::Object::Parser(_) => Kind::TreesitParser,
+                    crate::treesit::Object::Node(_) => Kind::TreesitNode,
+                    crate::treesit::Object::Query(_) => Kind::TreesitQuery,
+                    crate::treesit::Object::Task(_) => Kind::Invalid,
+                },
+                None if Vm::image_string(v) => Kind::String,
+                None => Kind::Invalid,
             }
         }
         pub fn dense_keymap(&mut self, prompt: Value) -> Value {
@@ -1851,11 +2015,11 @@ mod leaf {
         }
         pub fn hidden_value(&mut self, name: &str) -> Value {
             let slot = self.vm.slot(name);
-            match self.vm.slots[slot].value { Value::UNBOUND => Value::NIL, value => value }
+            match self.vm.var(slot) { Value::UNBOUND => Value::NIL, value => value }
         }
         pub fn set_hidden_value(&mut self, name: &str, value: Value) {
             let slot = self.vm.slot(name);
-            self.vm.slots[slot].value = value;
+            self.vm.set_var(slot, value);
         }
         /// TABLE's own value at INDEX or its default, ignoring the parent.
         pub fn char_table_own_element(&self, table: Value, index: usize) -> super::Out {
@@ -2004,11 +2168,13 @@ mod leaf {
     mod fileio;
     mod filelock;
     mod file_attributes;
+    mod accounts;
     mod terminal;
     mod process_jobs;
     mod animate;
     mod load_progress;
     mod model;
+    mod document;
     mod effects;
     mod clipboard;
     mod keyboard;
@@ -2027,16 +2193,20 @@ mod leaf {
     mod records;
     pub(crate) use records::Source;
     mod isolate;
+    mod owner_window;
     mod keeper;
     mod flight;
     mod host_calls;
     mod display_stats;
+    mod l1_barrier;
+    mod boundary;
     mod fontify_stops;
+    mod line_events;
     mod markdown;
     mod compiled_lisp;
     mod casetab;
     mod casing;
-    pub(crate) use casing::RegionCase;
+    pub(crate) use casing::{CaseMapping, RegionCase};
     mod string_compare;
     pub(crate) use string_compare::Span;
     mod modification;
@@ -2056,6 +2226,7 @@ mod leaf {
     mod value_order;
     mod completion;
     pub(crate) use completion::{OrderlessPass, OrderlessSpec};
+    pub(crate) use insert_rows::PrintedRows;
     mod backtrace;
     mod profiler;
     mod text_properties;
@@ -2063,14 +2234,21 @@ mod leaf {
     mod undo;
     mod insdel;
     mod sqlite;
+    mod foreign;
     pub(crate) mod treesit;
     pub(crate) mod inotify;
     mod process;
+    mod process_framing;
+    mod call_process_wait;
     mod gnutls;
     pub(crate) use process::{CallOutput, Target, strerror};
+    #[cfg(test)]
+    pub(crate) use call_process_wait::ChildEnd;
     mod random;
     mod labeled_restrictions;
     mod hash_walk;
+    mod insert_rows;
+    mod match_rows;
     mod width;
     pub(crate) mod graphics;
     mod coding_safe;
@@ -2079,11 +2257,17 @@ mod leaf {
     mod display_elements;
     mod display_hosted;
     pub(crate) use display_hosted::{FaceKey, Shown, ShownKind};
+    #[cfg(test)]
+    pub(crate) use display_hosted::{NO_RUNS, RUN_CHARS};
+    #[cfg(test)]
+    pub(crate) use display_elements::{NO_TAILS, TAILS_PASSED};
     mod text_pixel_size;
+    mod quit_poll;
     mod bidi;
     pub(crate) use text_pixel_size::{TextSizeArgs, LineLabels};
     mod session;
     mod world;
+    mod macro_record;
     mod finalizer;
 }
 #[cfg(test)]
@@ -2097,6 +2281,8 @@ pub(crate) fn name_lookups() -> usize {
     NAME_LOOKUPS.with(std::cell::Cell::get)
 }
 pub(crate) use leaf::{Leaf, Kind, SyntaxOp, SyntaxOutcome, CallOutput, Target, strerror, TextSizeArgs, FaceKey, FaceKeys, FaceProps, Shown, ShownKind, LineLabels};
+#[cfg(test)]
+pub(crate) use leaf::{NO_RUNS, NO_TAILS, RUN_CHARS, TAILS_PASSED};
 
 /// Redisplay's window start over the host's layout (Leaf::hosted_window_start).
 pub(crate) fn hosted_window_start(vm: &mut Vm, window: Value, start: i64, point: i64, minimal: bool, back: i64) -> std::result::Result<Option<i64>, String> {
@@ -2116,6 +2302,13 @@ pub(crate) fn band_stretches(vm: &mut Vm, window: Value, specs: Value) -> std::r
 /// start, to TO, as a host paints them (Leaf::window_shown_elements).
 pub(crate) fn window_shown_elements(vm: &mut Vm, window: Value, from: i64, to: i64) -> std::result::Result<(Vec<Shown>, Vec<romacs_layout_input::InlineImage>), Fault> {
     Leaf::new(vm).window_shown_elements(window, from, to)
+}
+
+/// What `type-of` names V, for Rust with no leaf of its own (a seed's
+/// refusals, `frozen/seed.rs`); a record by its kind alone.
+pub(crate) fn type_name(vm: &mut Vm, v: Value) -> &'static str {
+    let kind = Leaf::new(vm).kind(v);
+    kind.type_name().unwrap_or(if kind == Kind::Record { "record" } else { "object" })
 }
 
 pub(crate) fn window_text_shows_glyphs(vm: &mut Vm, window: Value, from: usize, to: usize) -> std::result::Result<bool, Fault> {
@@ -2164,6 +2357,9 @@ pub(crate) fn initialize_coding_slot(vm: &mut Vm, name: &str) {
 #[cfg(test)]
 #[path = "leaf_tests.rs"]
 mod leaf_tests;
+#[cfg(test)]
+#[path = "quit_reach_tests.rs"]
+mod quit_reach_tests;
 
 /// GNU's CHECK_* macros as types: the parameter type IS the check, so arity,
 /// coercion and the signalled predicate are declared, never re-implemented.
@@ -2206,7 +2402,7 @@ impl Arg for List {
 macro_rules! defsubr {
     (name = $name:literal, gnu = $gnu:literal, effect = $eff:ident,
      fn $id:ident ($($params:tt)*) -> Step $body:block) => {
-        $crate::prim::defsubr!(@emit $name, $gnu, $eff, Call, Next, $id, ($($params)*), $body);
+        $crate::prim::defsubr!(@emit $name, $gnu, $eff, Call, Next, [], $id, ($($params)*), $body);
     };
     // A reading primitive: the header gives its arity, and its arguments
     // stay in the engine's registers (`ReadCall`), for its leaves to read.
@@ -2229,13 +2425,20 @@ macro_rules! defsubr {
     };
     (name = $name:literal, gnu = $gnu:literal, effect = $eff:ident,
      fn $id:ident ($($params:tt)*) $body:block) => {
-        $crate::prim::defsubr!(@emit $name, $gnu, $eff, Leaf, Out, $id, ($($params)*), $body);
+        $crate::prim::defsubr!(@emit $name, $gnu, $eff, Leaf, Out, [], $id, ($($params)*), $body);
+    };
+    // A primitive whose body declares an expected lint, `#[expect(LINT,
+    // reason = "...")]`: one that cannot fail, say.
+    (name = $name:literal, gnu = $gnu:literal, effect = $eff:ident,
+     #[$meta:meta] fn $id:ident ($($params:tt)*) $body:block) => {
+        $crate::prim::defsubr!(@emit $name, $gnu, $eff, Leaf, Out, [$meta], $id, ($($params)*), $body);
     };
     (@max $count:expr) => { Some($count) };
     (@max $count:expr, $rest:ident) => { None };
-    (@emit $name:literal, $gnu:literal, $eff:ident, $tier:ident, $out:ident, $id:ident,
+    (@emit $name:literal, $gnu:literal, $eff:ident, $tier:ident, $out:ident, [$($meta:meta)?], $id:ident,
      ($cx:ident $(, $arg:ident : $ty:ty)*
       $(; optional $($opt:ident : $oty:ty),+)? $(; rest $rest:ident)? $(,)?), $body:block) => {
+        $(#[$meta])?
         #[allow(unused_variables, unused_mut)]
         pub(crate) fn $id($cx: &mut $crate::prim::Leaf<'_> $(, $arg: $ty)*
             $($(, $opt: $oty)+)? $(, $rest: &[Value])?) -> $crate::prim::$out $body
@@ -2322,9 +2525,23 @@ pub(crate) fn arity(value: Value) -> Option<(usize, Option<usize>)> {
     })
 }
 
-/// The generated subr declared as NAME.
+/// The subr, legacy or generated, named NAME (no two share a name, which
+/// the index checks as it is built): how
+/// Rust names a subr it calls, and how a code graph's subrs cross to
+/// another VM (`frozen/code.rs`).
 pub(crate) fn subr_named(name: &str) -> Option<Value> {
-    GENERATED.iter().position(|d| d.name == name).map(|i| Value::reference(PRIMITIVES.len() + i, 6))
+    // Built once from the static descriptors and never written again, so
+    // every mutator can read it.
+    static BY_NAME: std::sync::OnceLock<rustc_hash::FxHashMap<&'static str, usize>> = std::sync::OnceLock::new();
+    let by_name = BY_NAME.get_or_init(|| {
+        let mut by_name = rustc_hash::FxHashMap::default();
+        for (i, d) in (0..count()).filter_map(|i| Some((i, descriptor(i)?))) {
+            let earlier = by_name.insert(d.name(), i);
+            assert!(earlier.is_none(), "two subrs are named {}", d.name());
+        }
+        by_name
+    });
+    by_name.get(name).map(|&i| Value::reference(i, 6))
 }
 
 pub(crate) fn name(v: Value) -> Option<&'static str> {
@@ -2364,14 +2581,14 @@ pub(crate) fn call_native_watcher(vm: &mut Vm, watcher: Value, args: &[Value]) -
         let n = Value::integer(args.len() as i64).unwrap();
         vm.condition("wrong-number-of-arguments", &[watcher, n])
     } else {
-        match no_collection(vm, |vm| f(&mut Leaf::new(vm), args)) {
+        match vm.outside_quit_scope(|vm| no_collection(vm, |vm| f(&mut Leaf::new(vm), args))) {
             Ok(_) => return Ok(()),
             Err(Fault::Escape) => return Err(format!("variable watcher {} signalled", d.name)),
             Err(fault) => vm.fault(fault),
         }
     };
     // funcall_subr passes the watcher's own signal through the write.
-    vm.propagated_escape = Some(crate::threaded::Escape::Signal(condition, data));
+    vm.mutator.propagated_escape = Some(crate::threaded::Escape::Signal(condition, data));
     Err(format!("variable watcher {} signalled", d.name))
 }
 /// Tag-6 payloads at or above `PRIMITIVES.len()` name generated primitives.
@@ -2424,7 +2641,7 @@ impl Vm {
             Ok(home) => home,
             Err(fault) => {
                 let (condition, data) = self.fault(fault);
-                self.propagated_escape = Some(crate::threaded::Escape::Signal(condition, data));
+                self.mutator.propagated_escape = Some(crate::threaded::Escape::Signal(condition, data));
                 return Err("expand-file-name signalled".into());
             }
         };
@@ -2444,7 +2661,7 @@ impl Vm {
             Ok(None) => Err("VM2 expand-file-name matching file name handler is unsupported".into()),
             Err(fault) => {
                 let (condition, data) = self.fault(fault);
-                self.propagated_escape = Some(crate::threaded::Escape::Signal(condition, data));
+                self.mutator.propagated_escape = Some(crate::threaded::Escape::Signal(condition, data));
                 Err("expand-file-name signalled".into())
             }
         }
@@ -2481,7 +2698,7 @@ impl Vm {
         decoded.map_err(|fault| {
             let (condition, data) = self.fault(fault);
             let text = format!("source coding detection signalled {}", self.display(condition).unwrap_or_default());
-            self.propagated_escape = Some(crate::threaded::Escape::Signal(condition, data));
+            self.mutator.propagated_escape = Some(crate::threaded::Escape::Signal(condition, data));
             text
         })
     }
@@ -2511,26 +2728,27 @@ impl Vm {
         argc: usize,
     ) -> std::result::Result<Step, Option<(Value, Value)>> {
         let d = generated(target).expect("generated primitive");
+        debug_assert!(!self.mutator.native_quit, "{} entered inside a caller's quit scope", d.name);
         self.arity_check(d, target, argc)?;
         // Copied off the register stack, which the body may widen; on the
         // native stack for the common argument counts.
         let mut small = [Value::NIL; 8];
         let heap;
         let args: &[Value] = if argc <= small.len() {
-            small[..argc].copy_from_slice(&self.stack[start..start + argc]);
+            small[..argc].copy_from_slice(&self.mutator.stack[start..start + argc]);
             &small[..argc]
         } else {
-            heap = self.stack[start..start + argc].to_vec();
+            heap = self.mutator.stack[start..start + argc].to_vec();
             &heap
         };
-        let step = no_collection(self, |vm| {
+        let step = crate::gap_probe::within(self, move || d.name, |vm| no_collection(vm, |vm| {
             let mut cx = Leaf::new(vm);
             match d.body {
                 Body::Leaf(f) => f(&mut cx, args).map(Step::Done),
                 Body::Call(f) => f(&mut cx, args),
                 Body::Reader(_) => unreachable!("a reading primitive is lent from its engine (`read_body`)"),
             }
-        });
+        }));
         step.map_err(|fault| self.step_fault(fault))
     }
     /// The arity error D, the generated primitive TARGET, raises for ARGC
@@ -2558,15 +2776,24 @@ impl Vm {
     /// ARGS must point at ARGC live values.
     #[inline(never)]
     pub(crate) unsafe fn leaf_value(&mut self, f: LeafBody, args: *const Value, argc: usize, fault: &mut Option<Fault>) -> Value {
+        debug_assert!(!self.mutator.native_quit, "a site leaf entered inside a caller's quit scope");
         let mut small = [Value::NIL; LEAF_ARGUMENTS];
         unsafe { std::ptr::copy_nonoverlapping(args, small.as_mut_ptr(), argc) };
-        match no_collection(self, |vm| f(&mut Leaf::new(vm), &small[..argc])) {
+        // A site leaf is `Pure` or `Reads`: it issues nothing, so it leaves no
+        // escape for the drain `leaf_call` skips (SPEC §3.2; the bypass census
+        // is L1b-3's). One already pending is counted late (`left_an_escape`).
+        #[cfg(any(debug_assertions, feature = "test-hooks"))]
+        let before = self.attention & crate::ATTEND_ESCAPE;
+        let value = match no_collection(self, |vm| f(&mut Leaf::new(vm), &small[..argc])) {
             Ok(value) => value,
             Err(failed) => {
                 *fault = Some(failed);
                 Value::UNBOUND
             }
-        }
+        };
+        #[cfg(any(debug_assertions, feature = "test-hooks"))]
+        if self.left_an_escape(before) { leaf_issued_an_escape() }
+        value
     }
     /// A leaf's fault, as `call_generated' reports one.
     pub(crate) fn leaf_step(&mut self, fault: Fault) -> std::result::Result<Step, Option<(Value, Value)>> {
@@ -2579,7 +2806,7 @@ impl Vm {
         result: Value,
         saved: &[Value],
     ) -> std::result::Result<Step, Option<(Value, Value)>> {
-        no_collection(self, |vm| then(&mut Leaf::new(vm), result, saved))
+        crate::gap_probe::within(self, move || "(continuation)", |vm| no_collection(vm, |vm| then(&mut Leaf::new(vm), result, saved)))
             .map_err(|fault| self.step_fault(fault))
     }
     fn step_fault(&mut self, fault: Fault) -> Option<(Value, Value)> {
@@ -2589,7 +2816,7 @@ impl Vm {
     /// signalled afresh, by callers that cannot resume it.
     pub(super) fn fault(&mut self, fault: Fault) -> (Value, Value) {
         match fault {
-            Fault::Escape => match self.propagated_escape.take() {
+            Fault::Escape => match self.mutator.propagated_escape.take() {
                 Some(crate::threaded::Escape::Signal(condition, data)) => (condition, data),
                 Some(crate::threaded::Escape::Error { condition, object, .. }) => {
                     (condition, self.cons_pair(object).expect("normalized signal object").1)
@@ -2647,12 +2874,23 @@ impl Vm {
     pub(crate) fn install_lisp_prelude_raw(&mut self) -> Result<Value> {
         let mut value = Value::NIL;
         for path in prims::PRELUDES {
-            let file = crate::host::runtime_lisp(path)?;
+            let file = self.wait("prelude", || crate::host::runtime_lisp(path))?;
+            // TODO(#436): a prelude read by path, unpaired, until the shared-read slice
             let source = crate::host::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+            // REENTRY(eval_source_raw, boundary): VM setup: no caller Values
             value = self.eval_source_raw(&source).map_err(|e| format!("{}: {e}", file.display()))?;
         }
         Ok(value)
     }
+}
+
+/// `Vm::leaf_value`'s check, cold and out of the dispatch's frame
+/// (`every_dispatch_is_a_jump`): a site leaf issued an escape.
+#[cfg(any(debug_assertions, feature = "test-hooks"))]
+#[cold]
+#[inline(never)]
+fn leaf_issued_an_escape() -> ! {
+    panic!("a site leaf issued an escape")
 }
 
 #[cfg(test)]

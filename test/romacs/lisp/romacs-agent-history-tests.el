@@ -8,6 +8,7 @@
       (romacs-mcp-tools (copy-alist romacs-mcp-tools)))
   (require 'romacs-agent)
   (require 'romacs-agent-claude)
+  (require 'romacs-agent-codex)
   (require 'romacs-agent-history))
 
 (defvar romacs-agent-t3-settings)
@@ -23,6 +24,14 @@
                                                   "message" (romacs-mcp--object "role" "user" "content" prompt)))
               "\n"))
     (expand-file-name (concat id ".jsonl") project)))
+
+(ert-deftest romacs-agent-history-claude-assistant-contains-only-chat-events ()
+  (let ((message (romacs-mcp--object "id" "m" "content"
+                                     (vector (romacs-mcp--object "type" "text" "text" "Hello")))))
+    (should (equal (romacs-agent-claude-history--events
+                    (list (romacs-mcp--object "type" "assistant" "uuid" "cursor" "message" message)))
+                   '((:type delta :text "Hello" :parent nil :message "m")
+                     (:type message-end :message "m" :parent nil))))))
 
 (ert-deftest romacs-agent-history-listed-from-rows-the-scan-aside ()
   ;; The scan writes a row a transcript; a listing reads the rows, as the
@@ -93,6 +102,30 @@
                 (romacs-agent-history--settings))))
     (should-not (string-search "romacs-agent-t3-settings" form))))
 
+(ert-deftest romacs-agent-history-scans-each-harness-at-a-shared-root ()
+  (let* ((root (make-temp-file "romacs-history-" t))
+         (romacs-agent-providers
+          (list (list "claude" :harness 'claude :config-dir root)
+                (list "also-claude" :harness 'claude :config-dir root)
+                (list "codex" :harness 'codex :config-dir root)))
+         (romacs-agent-history--descriptions (make-hash-table :test #'equal))
+         (day (expand-file-name "sessions/2026/01/01" root))
+         (path (expand-file-name "rollout-codex.jsonl" day)))
+    (unwind-protect
+        (progn
+          (romacs-agent-history-tests--transcript root romacs-agent-history-tests--id "Claude prompt")
+          (make-directory day t)
+          (with-temp-file path
+            (insert "{\"type\":\"session_meta\",\"payload\":{\"id\":\"01234567-89ab-4cde-8012-3456789abcde\",\"cwd\":\"/p/one\"}}\n"
+                    "{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"Codex prompt\"}}\n"))
+          (should (equal (mapcar (lambda (item)
+                                   (list (plist-get item :harness)
+                                         (plist-get item :provider)
+                                         (plist-get item :title)))
+                                 (romacs-agent-history--scan))
+                         '((claude "claude" "Claude prompt") (codex "codex" "Codex prompt")))))
+      (delete-directory root t))))
+
 (ert-deftest romacs-agent-history-view-is-a-read-only-chat ()
   ;; A transcript is drawn as a chat's; its text's keys read it, and r
   ;; goes on with it: nothing typed goes to a composer it has not.
@@ -143,23 +176,23 @@
             (insert "{\"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"role\": \"user\"}}\n"
                     "{\"type\": \"event_msg\", \"payload\": {\"type\": \"item_completed\", \"item\": {\"type\": \"UserMessage\"}}}\n"
                     "{\"type\": \"event_msg\", \"payload\": {\"type\": \"agent_reasoning\"}}\n"))
-          (should (= (length (romacs-agent-history--read file 0 (file-attribute-size (file-attributes file))
-                                                         #'romacs-agent-history--codex-keep))
+          (should (= (length (romacs-agent-transcript-read file 0 (file-attribute-size (file-attributes file))
+                                                         (romacs-agent-history--get 'codex :keep)))
                      2))
           ;; Its keys in any order, and the last line without its newline.
           (with-temp-file file
             (insert "{\"payload\": {\"item\": {\"content\": [], \"type\": \"UserMessage\"}, \"type\": \"item_completed\"}, \"type\": \"event_msg\"}\n"
                     "{\"payload\": {\"type\": \"message\"}, \"type\": \"response_item\"}"))
-          (should (= (length (romacs-agent-history--read file 0 (file-attribute-size (file-attributes file))
-                                                         #'romacs-agent-history--codex-keep))
+          (should (= (length (romacs-agent-transcript-read file 0 (file-attribute-size (file-attributes file))
+                                                         (romacs-agent-history--get 'codex :keep)))
                      2))
           ;; A read ending after a whole object, before its newline and the
           ;; file's end, leaves it out: the line may go on.
           (with-temp-file file
             (insert "{\"payload\": {\"type\": \"message\"}, \"type\": \"response_item\"}\n"
                     "{\"payload\": {\"type\": \"message\"}, \"type\": \"response_item\"}\n"))
-          (should (= (length (romacs-agent-history--read file 0 (1- (file-attribute-size (file-attributes file)))
-                                                         #'romacs-agent-history--codex-keep))
+          (should (= (length (romacs-agent-transcript-read file 0 (1- (file-attribute-size (file-attributes file)))
+                                                         (romacs-agent-history--get 'codex :keep)))
                      1)))
       (when (buffer-live-p buffer) (kill-buffer buffer))
       (delete-file file))))
@@ -194,7 +227,28 @@
         (progn
           (load file nil t)
           (should (equal (plist-get (romacs-agent--driver-of 'romacs-history-test-driver) :file) file))
-          (should (member file (romacs-agent-history--driver-files))))
+          (should (member file (romacs-agent--driver-files))))
+      (delete-file file))))
+
+(ert-deftest romacs-agent-history-reads-a-registered-format ()
+  (let ((file (make-temp-file "romacs-history-" nil ".jsonl"
+                             "{\"message\":\"custom prompt\"}\n{\"skip\":true}\n"))
+        (romacs-agent--drivers romacs-agent--drivers)
+        (romacs-agent--driver-table (copy-hash-table romacs-agent--driver-table))
+        (romacs-agent--driver-generation romacs-agent--driver-generation)
+        (romacs-agent-history--descriptions (make-hash-table :test #'equal)))
+    (unwind-protect
+        (let ((find-file (lambda (_dir id) (and (equal id "custom") file)))
+              (read-events (lambda (rows)
+                             (mapcar (lambda (row) (list :type 'input :text (gethash "message" row))) rows))))
+          (romacs-agent-define-harness 'history-test :config-default "/tmp"
+                                       :history (list :find find-file :keep (lambda (row) (gethash "message" row))
+                                                      :describe (lambda (rows _path) (list :title (gethash "message" (car rows))))
+                                                      :events read-events))
+          (let ((item (romacs-agent-history-find 'history-test nil "custom")))
+            (should (equal (plist-get item :title) "custom prompt"))
+            (should (equal (romacs-agent-history-events 'history-test item)
+                           '(((:type input :text "custom prompt")))))))
       (delete-file file))))
 
 (ert-deftest romacs-agent-history-a-scan-loads-harnesses-with-what-they-require ()
@@ -215,7 +269,8 @@
           (write-region "(error \"Broken driver\")\n" nil bad)
           (with-temp-buffer
             (call-process (expand-file-name invocation-name invocation-directory) nil t nil "--batch"
-                          "--eval" (romacs-agent-history--drivers-form)
+                          "-l" "romacs-agent-history"
+                          "--eval" (romacs-agent--driver-batch-form)
                           "--eval" "(princ (list (featurep 'romacs-history-test-helper) (featurep 'romacs-history-test-good)))")
             (should (string-search "(t t)" (buffer-string)))))
       (delete-directory root t))))

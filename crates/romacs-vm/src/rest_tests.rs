@@ -37,12 +37,12 @@ fn opaque_rest_allocation_observation_and_compaction() {
     let mut counts = Vec::new();
     let mut capacities = Vec::new();
     for n in [100, 1000, 10000] {
-        vm.slots[slot].value = Value::integer(n).unwrap();
+        vm.set_var(slot, Value::integer(n).unwrap());
         let before = vm.heap_stats().allocations;
         let answer = vm.eval_source_raw("(rest1-run)").unwrap();
         assert_eq!(answer, Value::integer(n).unwrap());
         let count = vm.heap_stats().allocations - before;
-        let capacity = vm.execution.rest_stack_capacity();
+        let capacity = vm.mutator_rest.execution.rest_stack_capacity();
         eprintln!("rest1 N={n} allocations={count} stack_capacity={capacity:?}");
         capacities.push(capacity);
         counts.push(count);

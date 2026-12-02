@@ -4,6 +4,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'romacs-mcp)
+(require 'romacs-test-socket)
 (let ((romacs-mcp-call-function romacs-mcp-call-function)
       (romacs-mcp-tools (copy-alist romacs-mcp-tools)))
   (require 'romacs-agent)
@@ -38,7 +39,7 @@ call and result, an answer and a result a turn."
   ;; begin comes from them, the place the scan of its journal finds; its
   ;; replies are searched.
   (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
-  (let* ((root (make-temp-file "romacs-turns-" t))
+  (let* ((root (romacs-test-socket-directory "romacs-turns-"))
          (process-environment (append (list (concat "XDG_STATE_HOME=" root "/state") (concat "XDG_RUNTIME_DIR=" root "/run"))
                                       process-environment))
          (romacs-agent-store--db nil) (romacs-agent-turns--made nil)
@@ -140,7 +141,7 @@ call and result, an answer and a result a turn."
 ;; a redraw draws what has no form of this version.
 (ert-deftest romacs-agent-turns-a-fill-writes-its-rows-off-the-editor ()
   (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
-  (let* ((root (make-temp-file "romacs-turns-" t))
+  (let* ((root (romacs-test-socket-directory "romacs-turns-"))
          (process-environment (append (list (concat "XDG_STATE_HOME=" root "/state") (concat "XDG_RUNTIME_DIR=" root "/run"))
                                       process-environment))
          (romacs-agent-store--db nil) (romacs-agent-turns--made nil)
@@ -271,18 +272,18 @@ call and result, an answer and a result a turn."
       (should (equal (gethash "Which?" answers) "A, B"))
       (should-not (gethash "Unanswered?" answers)))
     (should-not (romacs-agent--codex-given-answers params (romacs-mcp--object "decision" "accept"))))
-  (let ((session (romacs-agent--make :id "c" :harness 'codex :tools (make-hash-table :test #'equal)
-                                     :streamed (make-hash-table :test #'equal))))
-    (should (equal (romacs-agent-turns--status (romacs-agent--codex-done session (romacs-mcp--object "status" "interrupted")))
-                   "interrupted"))
-    (should (equal (romacs-agent-turns--status (romacs-agent--codex-done session (romacs-mcp--object "status" "failed")))
-                   "failed"))))
+  (should (equal (romacs-agent-turns--status
+                  (romacs-agent--codex-done (romacs-mcp--object "status" "interrupted") nil nil))
+                 "interrupted"))
+  (should (equal (romacs-agent-turns--status
+                  (romacs-agent--codex-done (romacs-mcp--object "status" "failed") nil nil))
+                 "failed")))
 
 (ert-deftest romacs-agent-turns-a-long-output-is-read-when-asked ()
   ;; A tool's output over the inline size is not in its row: read from
   ;; its records, by its id.
   (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
-  (let* ((root (make-temp-file "romacs-turns-" t))
+  (let* ((root (romacs-test-socket-directory "romacs-turns-"))
          (process-environment (append (list (concat "XDG_STATE_HOME=" root "/state") (concat "XDG_RUNTIME_DIR=" root "/run"))
                                       process-environment))
          (romacs-agent-store--db nil) (romacs-agent-turns--made nil)
@@ -329,7 +330,7 @@ call and result, an answer and a result a turn."
   ;; prompt: one row, its reply the end's, written once it ended; its
   ;; search text there once.
   (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
-  (let* ((root (make-temp-file "romacs-turns-" t))
+  (let* ((root (romacs-test-socket-directory "romacs-turns-"))
          (process-environment (append (list (concat "XDG_STATE_HOME=" root "/state") (concat "XDG_RUNTIME_DIR=" root "/run"))
                                       process-environment))
          (romacs-agent-store--db nil) (romacs-agent-turns--made nil)

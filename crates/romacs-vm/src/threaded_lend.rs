@@ -86,6 +86,8 @@ impl Engine<'_> {
     /// collect. Its registers stay where they are. The caller must reach the
     /// Vm through `self.vm` alone until `resume_code`.
     fn suspend_code(&mut self) {
+        // Its first register as a slot of its file: the record holds no address.
+        let regs = (self.regs as usize).wrapping_sub(self.vm.mutator.stack.as_ptr() as usize) / std::mem::size_of::<Value>();
         let record = Suspended {
             code: std::mem::take(&mut self.code),
             entries: std::mem::take(&mut self.entries),
@@ -93,25 +95,23 @@ impl Engine<'_> {
             apply_function: self.apply_function.take(),
             controls: std::mem::take(&mut self.controls),
             escape: self.escape.take(),
-            frames: std::mem::take(&mut self.frames),
-            file: self.vm.stack.depth(),
+            file: self.vm.mutator.stack.depth(),
             function: self.function,
-            regs: self.regs,
+            regs,
             stack_used: std::mem::take(&mut self.stack_used),
             spread_end: std::mem::take(&mut self.spread_end),
         };
-        self.vm.suspended.push(record);
+        self.vm.mutator_rest.suspended.push(record);
     }
     /// Take this engine's state back, as the collector left it.
     fn resume_code(&mut self) {
-        let record = self.vm.suspended.pop().expect("this engine's suspended state");
+        let record = self.vm.mutator_rest.suspended.pop().expect("this engine's suspended state");
         self.code = record.code;
         self.entries = record.entries;
         self.rest = record.rest;
         self.apply_function = record.apply_function;
         self.controls = record.controls;
         self.escape = record.escape;
-        self.frames = record.frames;
         // Down to its top, if a collection cleared above it meanwhile.
         self.stack_used = record.stack_used;
         self.spread_end = record.spread_end;
@@ -119,19 +119,19 @@ impl Engine<'_> {
     /// The current frame's offset in the register stack.
     #[inline(always)]
     fn frame_base(&self) -> usize {
-        (self.regs as usize - self.vm.stack.as_ptr() as usize) / std::mem::size_of::<Value>()
+        (self.regs as usize - self.vm.mutator.stack.as_ptr() as usize) / std::mem::size_of::<Value>()
     }
     /// Register I of the current frame, bounds-checked: for orchestration's
     /// leaves, off the hot path.
     #[inline(always)]
     pub(super) fn reg(&self, i: usize) -> Value {
-        self.vm.stack[self.frame_base() + i]
+        self.vm.mutator.stack[self.frame_base() + i]
     }
     /// Set register I of the current frame, bounds-checked.
     #[inline(always)]
     pub(super) fn set_reg(&mut self, i: usize, value: Value) {
         let at = self.frame_base() + i;
-        self.vm.stack[at] = value;
+        self.vm.mutator.stack[at] = value;
     }
     /// RUN with only this engine's state and code suspended: the registers
     /// stay in place (a watcher, a reader body, a handler callback, a
@@ -167,37 +167,61 @@ pub(crate) fn toplevel<A: Plain, N: Plain + 'static>(vm: &mut Vm, a: A, body: fo
 fn over_vm<'g, A: Plain, N: Plain + 'static>(vm: &'g mut Vm, gc: Gc<'g, '_>, a: A, body: for<'m, 'b, 'p> fn(Mx<'m, 'b, Vm>, Gc<'p, 'b>, A) -> N) -> N {
     crate::brand::orchestrate(crate::brand::Eng::lend(vm, gc), a, body, |_, next| next)
 }
-/// Evaluate FORM as a request, THEN consuming its value at once.
-pub(crate) fn eval_form<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, form: &Form, b: B,
-    then: impl FnOnce(&mut Vm, B, Result<Value>) -> R + Copy + 'static) -> R {
-    m.request(&EngineKey, gc, |vm| vm.eval_form_raw(form), b, then)
-}
 /// Evaluate the text SOURCE as a request, THEN consuming its value at once.
 pub(crate) fn eval_text<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, source: &str, b: B,
     then: impl FnOnce(&mut Vm, B, Result<Value>) -> R + Copy + 'static) -> R {
+    // REENTRY(eval_source_raw, clean): the source is text; the requester holds no Value and THEN consumes the value at once
     m.request(&EngineKey, gc, |vm| vm.eval_source_raw(source), b, then)
 }
 /// Run the code of FUNCTION as a request, THEN consuming its value at once.
 pub(crate) fn run_function<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, function: usize, b: B,
     then: impl FnOnce(&mut Vm, B, Result<Value>) -> R + Copy + 'static) -> R {
+    // REENTRY(execute_raw, clean): the function is an index; the requester holds no Value and THEN consumes the value at once
     m.request(&EngineKey, gc, |vm| vm.execute_raw(function), b, then)
 }
 /// Compile FORM as a request: the function that runs it.
 pub(crate) fn compile_form<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, form: &Form) -> Result<usize> {
+    // REENTRY(compile_request, held): an open compiler builder holds collection; FORM's objects are rooted
     m.request(&EngineKey, gc, |vm| vm.compile_request(form).map(|(function, _)| function), (), |_, (), compiled| compiled)
 }
 /// FORM's macro expansion, a macro's autoload loaded first; None when it has none.
 pub(crate) fn expand_form<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, form: &Form) -> Result<Option<Form>> {
+    // REENTRY(expand_macro, clean): FORM's objects are rooted; the requester holds no Value and the expansion is a new form
     m.request(&EngineKey, gc, |vm| vm.expand_macro(form), (), |_, (), expanded| expanded)
 }
 /// The function rooted first in FRAME, called on the rest, THEN consuming its
 /// value at once.
 pub(crate) fn call_frame<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, frame: &RootFrame, b: B,
     then: impl FnOnce(&mut Vm, B, Result<Value>) -> R + Copy + 'static) -> R {
-    m.request(&EngineKey, gc, |vm| {
-        let values = vm.rooted_values(frame).to_vec();
-        vm.reader_call(values[0], &values[1..])
-    }, b, then)
+    m.request(&EngineKey, gc, |vm| with_frame_values(vm, frame, |vm, f, args| {
+        // REENTRY(reader_call, rooted): the function and arguments are the frame's, copied just before; the requester holds no Value
+        vm.reader_call(f, args)
+    }), b, then)
+}
+/// RUN on the function rooted first in FRAME and the arguments after it,
+/// copied out for a call that roots them again (`Vm::reader_call`): on the
+/// stack, as far as the call's registers go.
+fn with_frame_values<T>(vm: &mut Vm, frame: &RootFrame, run: impl FnOnce(&mut Vm, Value, &[Value]) -> T) -> T {
+    let values = vm.rooted_values(frame);
+    let n = values.len();
+    if n <= TRAMPOLINE_ARITY + 1 {
+        let mut copy = [Value::NIL; TRAMPOLINE_ARITY + 1];
+        copy[..n].copy_from_slice(values);
+        run(vm, copy[0], &copy[1..n])
+    } else {
+        let copy = values.to_vec();
+        run(vm, copy[0], &copy[1..])
+    }
+}
+/// `call_frame` while an escape is pending, as an exit's cleanup runs: the
+/// escape is kept across the call, rooted, and pending after it unless the
+/// call made its own, which replaces it (`Vm::call_lisp_at_write`).
+pub(crate) fn call_frame_keeping_escape<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, frame: &RootFrame, b: B,
+    then: impl FnOnce(&mut Vm, B, Result<Value>) -> R + Copy + 'static) -> R {
+    m.request(&EngineKey, gc, |vm| with_frame_values(vm, frame, |vm, f, args| {
+        // REENTRY(call_lisp_at_write, rooted): the function and arguments are the frame's, copied just before; the pending escape is rooted across the call by call_lisp_at_write; the requester holds no Value
+        vm.call_lisp_at_write(f, args).map(|()| Value::NIL)
+    }), b, then)
 }
 /// The prepared Lisp SOURCE (`Vm::call_prepared_source_propagating`) on the
 /// arguments rooted in FRAME, as a request, THEN consuming its value at once.
@@ -205,6 +229,7 @@ pub(crate) fn call_source<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Gc
     then: impl FnOnce(&mut Vm, B, Result<Value>) -> R + Copy + 'static) -> R {
     m.request(&EngineKey, gc, |vm| {
         let args = frame.map_or_else(Vec::new, |frame| vm.rooted_values(frame).to_vec());
+        // REENTRY(call_prepared_source_propagating, rooted): the arguments are the frame's, read just before; the requester holds no Value
         vm.call_prepared_source_propagating(source, &args)
     }, b, then)
 }
@@ -218,6 +243,7 @@ pub(crate) fn redisplay<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'
         let (width, height) = native.map_or((0, 0), |native| (native.width, native.height));
         let started = crate::host::monotonic();
         vm.redisplay_begin();
+        // REENTRY(frame_snapshot, clean): the size is plain, read before; the requester holds no Value and takes the frame, plain data, at once
         (started, vm.frame_snapshot(width, height))
     }, b, then)
 }
@@ -232,6 +258,7 @@ pub(crate) fn resize<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, (frame, width, 
             Some(id) => Ok(id),
             None => Ok(vm.frame(vm.selected_top_frame())?.id),
         });
+        // REENTRY(resize_root_window, clean): the size, line and column are plain, read before; the requester holds no Value
         (cell, frame.and_then(|frame| vm.resize_root_window(frame, width, height).map(|()| frame)))
     }, (width, height), |vm, (width, height), ((line, column), resized)| {
         let Ok(root) = vm.frame_of_id(resized?) else { return Ok(()) };
@@ -240,15 +267,16 @@ pub(crate) fn resize<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, (frame, width, 
 }
 /// A writer whose Values are rooted: its watchers are free to collect.
 fn rooted_writer<T>(vm: &mut Vm, run: impl FnOnce(&mut Vm) -> T) -> T {
-    let rooted = std::mem::replace(&mut vm.rooted_write, true);
+    let rooted = std::mem::replace(&mut vm.mutator.rooted_write, true);
     let out = run(vm);
-    vm.rooted_write = rooted;
+    vm.mutator.rooted_write = rooted;
     out
 }
 /// Bind SLOT's variable to the value rooted in FRAME at I, as `let` does.
 pub(crate) fn bind_from<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, slot: usize, frame: &RootFrame, i: usize) -> Result<()> {
     m.request(&EngineKey, gc, |vm| rooted_writer(vm, |vm| {
         let value = vm.rooted(frame, i);
+        // REENTRY(bind_variable, rooted): the value is the frame's, read just before; the requester holds no Value
         vm.bind_variable(slot, value)
     }), (), |_, (), bound| bound)
 }
@@ -256,16 +284,24 @@ pub(crate) fn bind_from<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, slot: usize,
 pub(crate) fn write_from<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, slot: usize, frame: &RootFrame, i: usize) -> Result<()> {
     m.request(&EngineKey, gc, |vm| rooted_writer(vm, |vm| {
         let value = vm.rooted(frame, i);
+        // REENTRY(set_variable_value, rooted): the value is the frame's, read just before; the requester holds no Value
         vm.set_variable_value(slot, value)
     }), (), |_, (), written| written)
 }
 /// GNU `unbind_to` on normal completion, down to MARK (`Vm::unbind`).
 pub(crate) fn unbind_to<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, mark: usize) -> Result<()> {
-    m.request(&EngineKey, gc, |vm| rooted_writer(vm, |vm| vm.unbind(vm.dynamic.len() - mark)), (), |_, (), unbound| unbound)
+    // REENTRY(unbind, clean): the binding stack is traced; the requester holds no Value
+    m.request(&EngineKey, gc, |vm| rooted_writer(vm, |vm| vm.unbind(vm.mutator.dynamic.len() - mark)), (), |_, (), unbound| unbound)
 }
 /// Unwinding under an escape, down to MARK (`Vm::unwind`).
 pub(crate) fn unwind_to<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, mark: usize) {
-    m.request(&EngineKey, gc, |vm| rooted_writer(vm, |vm| vm.unwind(vm.dynamic.len() - mark)), (), |_, (), ()| ());
+    // REENTRY(unwind, clean): the binding stack is traced; the requester holds no Value
+    m.request(&EngineKey, gc, |vm| rooted_writer(vm, |vm| vm.unwind(vm.mutator.dynamic.len() - mark)), (), |_, (), ()| ());
+}
+/// `unwind_to`, an escape a restore makes replacing the one in flight, as a
+/// `let`'s restore does when an engine unwinds it (`Vm::unwind_with`).
+pub(crate) fn unwind_replacing_to<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, mark: usize) {
+    m.request(&EngineKey, gc, |vm| rooted_writer(vm, |vm| vm.unwind_with(vm.mutator.dynamic.len() - mark, true)), (), |_, (), ()| ());
 }
 
 /// Lisp a suspended engine runs nested.
@@ -290,10 +326,12 @@ impl Nested<'_> {
                 // Request code, as `eval_form_raw' compiles: the next
                 // collection retires it and the objects it quotes (a
                 // signal's data), where code compiled outright would stay.
+                // REENTRY(compile_request, suspended): FORM is Rust data whose objects are rooted
                 let (function, _) = vm.compile_request(form)?;
-                vm.propagate_next = true;
+                vm.mutator.propagate_next = true;
+                // REENTRY(execute_raw, suspended): the function is an index; its value is the caller's to consume
                 let result = vm.execute_raw(function);
-                vm.propagate_next = false;
+                vm.mutator.propagate_next = false;
                 vm.release_request_entry(function);
                 result
             }
@@ -301,12 +339,18 @@ impl Nested<'_> {
                 let (function, fundef) = (vm.rooted(frame, 0), vm.rooted(frame, 1));
                 let args = vm.autoload_args(fundef, function, Value::NIL);
                 let outcome = over_vm(vm, gc, &args, |mut m, gc, args| crate::autoload::do_load(&mut m, gc, args));
-                vm.autoload_result(args, outcome)
+                let result = vm.autoload_result(args, outcome);
+                if result.is_ok() {
+                    vm.refresh_macro_captures(vm.rooted(frame, 0));
+                }
+                result
             }
             Nested::LambdaList(frame) => {
                 let list = vm.rooted(frame, 0);
+                // REENTRY(lambda_list_closure, suspended): the list stays in the caller's frame
                 vm.lambda_list_closure(list)
             }
+            // REENTRY(run_aftermath, suspended): the runner is an `Imm`, which no collection frees
             Nested::Aftermath(runner) => vm.run_aftermath(runner.get(), true),
             Nested::Loader(Primitive::ReadHostEvent, frame) => {
                 let out = vm.root_frame(&[Value::NIL]);
@@ -322,6 +366,7 @@ impl Nested<'_> {
             }
             Nested::Loader(p, frame) => {
                 let args = vm.rooted_values(frame).to_vec();
+                // REENTRY(loader_primitive, suspended): the arguments stay in the caller's frame
                 vm.loader_primitive(p, &args)
             }
         })
@@ -341,15 +386,17 @@ pub(super) fn nested<'a, 'b, B: Plain, R: Plain>(m: &mut Orch<'_, 'b, 'a>, gc: G
 /// may keep Values in Rust locals across it (under its builder's hold too).
 /// Named and counted: a deferred collection is latency debt.
 pub(super) fn deferred(e: &mut Engine<'_>, function: usize) -> Result<()> {
-    e.vm.gc_holds += 1;
+    e.vm.mutator.gc_holds += 1;
+    // REENTRY(force_lazy, held): the hold is open, so the funnel refuses what it reaches: the raw caller may keep Values
     let out = e.suspended(|vm| stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || vm.force_lazy(function)));
-    e.vm.gc_holds -= 1;
+    e.vm.mutator.gc_holds -= 1;
     out
 }
 
 /// Collect at this engine's poll: whether it collected (false when refused,
 /// a hold open or another engine running unsuspended).
 pub(super) fn collect<'b>(m: &mut Orch<'_, 'b, '_>, _gc: Gc<'_, 'b>, until_key: bool) -> bool {
+    // REENTRY(collect_until_key, collector): the facade's collection: the code is suspended, its roots traced
     m.raw(&EngineKey).code_suspended(|vm| vm.collect_until_key(&mut [], until_key))
 }
 
@@ -371,9 +418,11 @@ pub(super) fn watched<'a, 'b, B: Plain, R: Plain>(m: &mut Orch<'_, 'b, 'a>, _gc:
         Write::Bind(..) => Value::NIL,
     };
     let outcome = e.code_suspended(|vm| rooted_writer(vm, |vm| match write {
+        // REENTRY(set_variable_value, suspended): it roots the value it was given; the caller's stay in registers
         Write::Set(slot, _) => vm.set_variable_value(slot, set),
         Write::Bind(slot, frame, i) => {
             let value = vm.rooted(frame, i);
+            // REENTRY(bind_variable, suspended): the value is read from the frame just before; the caller's stay in registers
             vm.bind_variable(slot, value)
         }
     }));
@@ -385,6 +434,7 @@ pub(super) fn deferred_write<'a, 'b, B: Plain, R: Plain>(m: &mut Orch<'_, 'b, 'a
     (frame, i): (&RootFrame, usize), b: B,
     then: impl FnOnce(&mut Engine<'a>, B, std::result::Result<(), prim::Fault>) -> R + Copy + 'static) -> R {
     let e = m.raw(&EngineKey);
+    // REENTRY(perform_deferred, suspended): the write is in the queue's frame, read back
     let outcome = e.code_suspended(|vm| rooted_writer(vm, |vm| vm.perform_deferred(frame, i)));
     then(e, b, outcome)
 }
@@ -396,8 +446,9 @@ pub(super) fn unbind<'a, 'b, B: Plain, R: Plain>(m: &mut Orch<'_, 'b, 'a>, _gc: 
     let e = m.raw(&EngineKey);
     let escape = e.code_suspended(|vm| rooted_writer(vm, |vm| {
         for _ in 0..n {
+            // REENTRY(unbind_one, suspended): the binding stack is traced and the caller's Values are in its frame
             if vm.unbind_one().is_err() {
-                return vm.propagated_escape.take();
+                return vm.mutator.propagated_escape.take();
             }
         }
         None
@@ -409,6 +460,7 @@ pub(super) fn unbind<'a, 'b, B: Plain, R: Plain>(m: &mut Orch<'_, 'b, 'a>, _gc: 
 /// signals keeps its value and the escape in flight stays; the unlet watchers
 /// are free to collect.
 pub(super) fn unwind<'b>(m: &mut Orch<'_, 'b, '_>, _gc: Gc<'_, 'b>, n: usize) {
+    // REENTRY(unwind, suspended): the binding stack is traced and the caller's Values are in its frame
     m.raw(&EngineKey).code_suspended(|vm| rooted_writer(vm, |vm| vm.unwind(n)));
 }
 
@@ -421,11 +473,13 @@ pub(super) fn read<'a, 'b, B: Plain, R: Plain>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<
     let e = m.raw(&EngineKey);
     let step = e.code_suspended(|vm| {
         let index = vm.reading_primitive(target.get(), argc)?;
+        crate::gap_probe::enter(vm, move || prim::generated(target.get()).map_or("(reader)", |d| d.name));
         let out = vm.root_frame(&[Value::NIL; 3]);
         let signalled = over_vm(vm, gc, (index, start, argc, &out), |mut m, gc, (index, start, argc, out)| {
             prim::reader_body(index)(prim::ReadCall { m: &mut m, gc, start, argc, out })
         });
         let [value, condition, data] = vm.release_frame(out);
+        crate::gap_probe::exit(vm);
         if !signalled {
             Ok(prim::Step::Done(value))
         } else if condition == Value::NIL {
@@ -446,6 +500,7 @@ pub(super) fn callback<'a, 'b, B: Plain, R: Plain>(m: &mut Orch<'_, 'b, 'a>, _gc
     let e = m.raw(&EngineKey);
     let result = e.code_suspended(|vm| {
         let (function, object) = (vm.rooted(frame, 0), vm.rooted(frame, 1));
+        // REENTRY(reader_call, suspended): FUNCTION and OBJECT stay in the caller's frame; the reader boundary forwards the registers
         vm.reader_call(function, &[object])
     });
     then(e, b, result)

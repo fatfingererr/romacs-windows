@@ -351,6 +351,9 @@ impl IntervalIndex {
             f(&mut self.nodes[i].value);
         }
     }
+    pub fn values(&self) -> impl Iterator<Item = Value> + '_ {
+        self.slots.values().map(|&i| self.nodes[i].value)
+    }
     pub fn is_empty(&self) -> bool {
         self.slots.is_empty()
     }

@@ -29,6 +29,36 @@
     (should (memq 'romacs-markdown-code (romacs-markdown-mode-tests--faces-at "code`")))
     (should (memq 'romacs-markdown-list-marker (romacs-markdown-mode-tests--faces-at "- item")))))
 
+(ert-deftest romacs-markdown-mode-yaml-front-matter ()
+  (romacs-markdown-mode-tests--with
+      "---\nname: public-release\ndescription: **release**\n# note\n---\n\n# Public release\n\nSection\n---\n"
+    (font-lock-ensure)
+    (should-not (memq 'romacs-markdown-heading-2 (romacs-markdown-mode-tests--faces-at "description:")))
+    (should-not (memq 'romacs-markdown-strong (romacs-markdown-mode-tests--faces-at "release**")))
+    (should (equal (mapcar #'car (romacs-markdown--imenu)) '("Public release" "Section")))
+    (outline-next-heading)
+    (should (looking-at "# Public release"))))
+
+(ert-deftest romacs-markdown-mode-closer-invalidates-before-outline-reads ()
+  (romacs-markdown-mode-tests--with "---\nname: skill\n\n# Note\n\nMore.\n\nStill more.\n\nLast.\n"
+    (font-lock-ensure)
+    (let ((note (progn (search-forward "# Note") (1- (point)))))
+      (put-text-property (point-min) (point-max) 'fontified t)
+      (goto-char (point-max))
+      (insert "---\n\n# Real\n")
+      (set-buffer-modified-p nil)
+      (let ((tick (buffer-modified-tick))
+            (chars (buffer-chars-modified-tick))
+            (undo buffer-undo-list))
+        (should (= (car (romacs-markdown--block-at note)) (point-min)))
+        (should (> (buffer-modified-tick) tick))
+        (should (= (buffer-chars-modified-tick) chars))
+        (should (eq buffer-undo-list undo)))
+      (should-not (get-text-property note 'fontified))
+      (should-not (buffer-modified-p))
+      (font-lock-ensure note (1+ note))
+      (should-not (memq 'romacs-markdown-heading-1 (romacs-markdown-mode-tests--faces-at "Note"))))))
+
 (ert-deftest romacs-markdown-mode-faces-only-the-blocks-asked-for ()
   (romacs-markdown-mode-tests--with (concat (mapconcat (lambda (i) (format "Para *%d*." i)) (number-sequence 1 200) "\n\n") "\n")
     (let* ((beg (progn (goto-char (point-min)) (search-forward "Para *100*") (match-beginning 0)))
@@ -39,6 +69,29 @@
       (should (< (- (cddr bounds) (cadr bounds)) 20))
       (should (memq 'romacs-markdown-emphasis (romacs-markdown-mode-tests--faces-at "100*")))
       (should-not (romacs-markdown-mode-tests--faces-at "1*.")))))
+
+(ert-deftest romacs-markdown-mode-heading-edit-keeps-preceding-block-fontified ()
+  (romacs-markdown-mode-tests--with "Plain *word*.\n\n## Heading\n\nLast.\n"
+    (font-lock-ensure)
+    (put-text-property (point-min) (point-max) 'fontified t)
+    (search-forward "Heading")
+    (insert "s")
+    (romacs-markdown--font-lock-region (1- (point)) (point))
+    (should (get-text-property (point-min) 'fontified))
+    (should (memq 'romacs-markdown-emphasis (romacs-markdown-mode-tests--faces-at "word")))
+    (should (memq 'romacs-markdown-heading-2 (romacs-markdown-mode-tests--faces-at "Headings")))))
+
+(ert-deftest romacs-markdown-mode-heading-demotion-keeps-preceding-block-fontified ()
+  (romacs-markdown-mode-tests--with "Plain *word*.\n\n## Heading\n\nLast.\n"
+    (font-lock-ensure)
+    (put-text-property (point-min) (point-max) 'fontified t)
+    (search-forward "##")
+    (beginning-of-line)
+    (insert "x")
+    (romacs-markdown--font-lock-region (1- (point)) (point))
+    (should-not (romacs-markdown-mode-tests--faces-at "Heading"))
+    (should (get-text-property (point-min) 'fontified))
+    (should (memq 'romacs-markdown-emphasis (romacs-markdown-mode-tests--faces-at "word")))))
 
 (ert-deftest romacs-markdown-mode-refaces-what-an-edit-reshapes ()
   "An edit that reshapes blocks outside the region asked for leaves them
@@ -54,6 +107,18 @@ unfontified, so redisplay asks for them again."
     (should-not (get-text-property (save-excursion (goto-char (point-min)) (search-forward "two") (point)) 'fontified))
     (font-lock-ensure)
     (should (memq 'romacs-markdown-heading-1 (romacs-markdown-mode-tests--faces-at "Para two")))))
+
+(ert-deftest romacs-markdown-mode-rechecks-the-previous-block-when-a-list-joins ()
+  (romacs-markdown-mode-tests--with "1. one\n\n2\n\nLast.\n"
+    (font-lock-ensure)
+    (put-text-property (point-min) (point-max) 'fontified t)
+    (search-forward "2")
+    (insert ". two")
+    (let ((last (save-excursion (search-forward "Last") (match-beginning 0))))
+      (romacs-markdown--font-lock-region last (1+ last)))
+    (should-not (get-text-property (point-min) 'fontified))
+    (font-lock-ensure)
+    (should (memq 'romacs-markdown-list-marker (romacs-markdown-mode-tests--faces-at "2. two")))))
 
 (ert-deftest romacs-markdown-mode-opened-fence-makes-code ()
   (romacs-markdown-mode-tests--with "Intro.\n\n# Below\n\nMore *text*.\n"
@@ -156,6 +221,102 @@ block before left open does not run into it."
     (should buffer-read-only)
     (font-lock-ensure)
     (should (memq 'romacs-markdown-heading-1 (romacs-markdown-mode-tests--faces-at "Shown")))))
+
+;;; A key through JIT Lock, as redisplay drives it
+
+(defconst romacs-markdown-mode-tests--document
+  "# Title\n\nFirst line of a paragraph\nsecond line with *em*\nthird line.\n\nNext *block* here.\n\n- item one\n- item two\n\nSee [ref].\n\nLast paragraph.\n"
+  "Blocks around a paragraph of several lines.")
+
+(defun romacs-markdown-mode-tests--redisplay ()
+  "Face the unfontified text as redisplay does, `jit-lock-function' at the
+start of each unfontified run, in cycles until none is left.  Return the
+calls of the region function."
+  (let* ((calls 0)
+         (count (lambda (&rest _) (setq calls (1+ calls)))))
+    (advice-add 'romacs-markdown--font-lock-region :before count)
+    (unwind-protect
+        (let (pos (cycles 0))
+          ;; A later cycle faces what an earlier one left unfontified
+          ;; behind it.
+          (while (and (< cycles 10) (text-property-any (point-min) (point-max) 'fontified nil))
+            (setq pos (point-min) cycles (1+ cycles))
+            (while (setq pos (text-property-any pos (point-max) 'fontified nil))
+              (jit-lock-function pos)
+              (setq pos (or (next-single-property-change pos 'fontified) (point-max))))))
+      (advice-remove 'romacs-markdown--font-lock-region count))
+    calls))
+
+(defun romacs-markdown-mode-tests--faces ()
+  "The buffer's face runs: (BEG END FACE) for each."
+  (let ((pos (point-min)) runs)
+    (while (< pos (point-max))
+      (let ((next (next-single-property-change pos 'face nil (point-max))))
+        (push (list pos next (get-text-property pos 'face)) runs)
+        (setq pos next)))
+    (nreverse runs)))
+
+(defmacro romacs-markdown-mode-tests--with-jit (text &rest body)
+  "BODY in a `romacs-markdown-mode' buffer holding TEXT, faced through JIT
+Lock as a session faces it."
+  (declare (indent 1))
+  `(romacs-markdown-mode-tests--with ,text
+     (let ((noninteractive nil)) (font-lock-mode 1))
+     (setq-local jit-lock-defer-time nil jit-lock-stealth-time nil jit-lock-context-time 1000)
+     (romacs-markdown-mode-tests--redisplay)
+     ,@body))
+
+(defun romacs-markdown-mode-tests--fresh-faces (text)
+  "TEXT's face runs, faced whole in a buffer of its own."
+  (romacs-markdown-mode-tests--with-jit text
+    (romacs-markdown-mode-tests--faces)))
+
+(defun romacs-markdown-mode-tests--forced ()
+  "The timers set to force another redisplay."
+  (seq-filter (lambda (timer) (eq (timer--function timer) #'jit-lock-force-redisplay)) timer-list))
+
+(defun romacs-markdown-mode-tests--edit (needle edit)
+  "After NEEDLE in the document, EDIT (a function of no arguments); then
+face the text as redisplay does.  Return (CALLS FACES FRESH-FACES FORCED):
+FORCED counts the further redisplays it asked for."
+  (romacs-markdown-mode-tests--with-jit romacs-markdown-mode-tests--document
+    (mapc #'cancel-timer (romacs-markdown-mode-tests--forced))
+    (search-forward needle)
+    (funcall edit)
+    (let ((calls (romacs-markdown-mode-tests--redisplay))
+          (forced (length (romacs-markdown-mode-tests--forced))))
+      (mapc #'cancel-timer (romacs-markdown-mode-tests--forced))
+      (list calls (romacs-markdown-mode-tests--faces)
+            (romacs-markdown-mode-tests--fresh-faces (buffer-string)) forced))))
+
+(ert-deftest romacs-markdown-mode-a-letter-faces-its-block-once ()
+  "A letter typed in a block faces that block in one region call, asks for
+no further redisplay, and leaves the faces a fresh fontify gives."
+  (dolist (needle '("second" "third" "First" "Title" "Last" "item one" "Next"))
+    (pcase-let ((`(,calls ,faces ,fresh ,forced)
+                 (romacs-markdown-mode-tests--edit needle (lambda () (insert "a")))))
+      (should (equal (list needle calls forced) (list needle 1 0)))
+      (should (equal faces fresh)))))
+
+(ert-deftest romacs-markdown-mode-refacing-earlier-lines-forces-redisplay ()
+  "An edit that changes the faces of its block's lines above the text asked
+for has redisplay draw them again."
+  (pcase-let ((`(,_ ,faces ,fresh ,forced)
+               (romacs-markdown-mode-tests--edit "third line." (lambda () (insert "\n===")))))
+    (should (> forced 0))
+    (should (equal faces fresh))))
+
+(ert-deftest romacs-markdown-mode-reshaping-edits-face-as-fresh ()
+  "Edits that reshape blocks around them leave a fresh fontify's faces."
+  (dolist (case `(("paragraph" . ,(lambda () (delete-char -1) (insert "x")))
+                  ("third line." . ,(lambda () (delete-char 1)))
+                  ("third line." . ,(lambda () (insert "\n===")))
+                  ("here." . ,(lambda () (insert "\n```")))
+                  ("item two" . ,(lambda () (insert "\n- item three")))
+                  ("paragraph." . ,(lambda () (insert "\n\n[ref]: https://example.org")))
+                  ("Title" . ,(lambda () (delete-region (line-beginning-position) (point))))))
+    (pcase-let ((`(,_ ,faces ,fresh . ,_) (romacs-markdown-mode-tests--edit (car case) (cdr case))))
+      (should (equal (list (car case) faces) (list (car case) fresh))))))
 
 (provide 'romacs-markdown-mode-tests)
 ;;; romacs-markdown-mode-tests.el ends here

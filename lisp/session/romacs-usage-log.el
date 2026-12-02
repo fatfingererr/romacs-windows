@@ -48,12 +48,19 @@
 ;;       until its release is seen, so a release seen late shows as repeats
 ;;       the user never held the key for.  Written with the counts, when a
 ;;       key was pressed and released or repeated.
-;;   {"kind":"stall","ms":MS,"during":D,"buffer":B,"samples":[[F...]...]}
+;;   {"kind":"stall","ms":MS,"t":T,"met_ms":W,"met":M,"during":D,"buffer":B,"samples":[[F...]...]}
 ;;       a span of the main VM's work (a command, a timer, process output,
 ;;       a request, or startup when D is "startup") that ran MS ms, past
 ;;       ROMACS_STALL_MS (one second), with the call stacks the watchdog took
-;;       once a second, innermost function first (romacs-vm-gui watchdog.rs);
-;;       written with the counts, and on stderr as it ends;
+;;       once a second, innermost function first (romacs-vm-gui watchdog.rs).
+;;       T is when it ended, as `float-time' reads. W is the longest wait
+;;       in milliseconds from a native press to the end of the span. M is
+;;       "key" for a press in the span or "command" for one pressed before
+;;       and read in it. W is 0 when there was none, and M is left out.
+;;       An ongoing stall has none of T, W or M. Ended stalls are written
+;;       with the counts, and on stderr at the first watchdog look at
+;;       least 500 ms after the end (normally 500 to 600 ms), or at the
+;;       last take or orderly exit.
 ;;   {"kind":"collection","collection":K,"pause_ms":MS,"t":T,"live_objects":O,"live_bytes_est":B,"late_objects":L,"met":M,"command":C}
 ;;       a garbage collection MS long, a float read to the microsecond, K
 ;;       `idle' (the idle pass's or a

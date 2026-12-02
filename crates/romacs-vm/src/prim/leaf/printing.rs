@@ -59,7 +59,12 @@ impl Leaf<'_> {
     /// taking the next of ANSWERS (see `Vm::print_render_answered').
     pub(crate) fn print_text(&mut self, object: Value, quoted: bool, overrides: Value, stream: Value, answers: Value) -> std::result::Result<Value, Fault> {
         let answers = self.vm.list_values(answers).map_err(Fault::Error)?;
-        let text = self.printing(overrides, stream, |vm, overrides, buffer| vm.print_render_answered(object, quoted, overrides, buffer, answers))?;
+        // The text is made before any of it is output: a print stops anywhere.
+        let render = |cx: &mut Self| cx.printing(overrides, stream, |vm, overrides, buffer| vm.print_render_answered(object, quoted, overrides, buffer, answers.clone()));
+        let text = self.quittable(|cx| match render(cx) {
+            Err(Fault::Error(stopped)) if stopped == crate::eval_data::PRINT_STOPPED => { cx.native_poll()?; render(cx) }
+            text => text,
+        })?;
         Ok(self.vm.printed_value(&text))
     }
 
@@ -72,7 +77,11 @@ impl Leaf<'_> {
     /// ` prin1' buffer is, each unreadable object taking the next of ANSWERS.
     pub(crate) fn print_string(&mut self, object: Value, quoted: bool, overrides: Value, answers: Value) -> std::result::Result<Value, Fault> {
         let answers = self.vm.list_values(answers).map_err(Fault::Error)?;
-        let text = self.vm.print_render_answered(object, quoted, overrides, true, answers).map_err(Fault::Error)?;
+        let render = |cx: &mut Self| cx.vm.print_render_answered(object, quoted, overrides, true, answers.clone()).map_err(Fault::Error);
+        let text = self.quittable(|cx| match render(cx) {
+            Err(Fault::Error(stopped)) if stopped == crate::eval_data::PRINT_STOPPED => { cx.native_poll()?; render(cx) }
+            text => text,
+        })?;
         Ok(self.vm.printed_value(&text))
     }
 
@@ -97,10 +106,10 @@ impl Leaf<'_> {
             }
         }
         let current = if buffer.is_some() { Some(self.current_buffer()?) } else { None };
-        if let Some(buffer) = buffer { self.vm.slots[self.vm.buffer_slot].value = buffer; }
+        if let Some(buffer) = buffer { self.vm.set_buffer_cell(buffer); }
         let multibyte = buffer.is_some_and(|buffer| self.kind(buffer) == Kind::Buffer);
         let result = print(self.vm, overrides, multibyte);
-        if let Some(current) = current { self.vm.slots[self.vm.buffer_slot].value = current; }
+        if let Some(current) = current { self.vm.set_buffer_cell(current); }
         result.map_err(Fault::Error)
     }
 
@@ -140,9 +149,9 @@ impl Leaf<'_> {
     pub(crate) fn print_runs_lisp(&mut self, text: Value, stream: Value) -> std::result::Result<bool, Fault> {
         let buffer = self.print_buffer(stream)?.unwrap();
         let current = self.current_buffer()?;
-        self.vm.slots[self.vm.buffer_slot].value = buffer;
+        self.vm.set_buffer_cell(buffer);
         let runs = self.insertion_runs_lisp(text, stream);
-        self.vm.slots[self.vm.buffer_slot].value = current;
+        self.vm.set_buffer_cell(current);
         runs
     }
 
@@ -168,7 +177,7 @@ impl Leaf<'_> {
         let current = self.current_buffer()?;
         let marker = self.kind(stream) == Kind::Marker;
         let point = if marker { Some(self.print_marker_point(stream, buffer)?) } else { None };
-        self.vm.slots[self.vm.buffer_slot].value = buffer;
+        self.vm.set_buffer_cell(buffer);
         let result = self.insert_printed_text(text);
         let result = result.and_then(|()| {
             if let Some((old, at)) = point {
@@ -179,7 +188,7 @@ impl Leaf<'_> {
             }
             Ok(())
         });
-        self.vm.slots[self.vm.buffer_slot].value = current;
+        self.vm.set_buffer_cell(current);
         result
     }
 

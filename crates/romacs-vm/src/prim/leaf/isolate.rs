@@ -25,12 +25,24 @@ impl Leaf<'_> {
         self.vm.isolate_post(id, kind, generation, value).map_err(|e| self.freeze_error(e))
     }
 
-    pub(crate) fn isolate_wait(&mut self, timeout: Option<std::time::Duration>) -> Out {
-        Ok(if self.vm.isolate_wait(timeout).map_err(Fault::Error)? { Value::TRUE } else { Value::NIL })
+    /// With PROCESSES, a process's descriptor ready ends the wait too (an
+    /// owner's loop: `romacs--isolate-serve`).
+    pub(crate) fn isolate_wait(&mut self, timeout: Option<std::time::Duration>, processes: bool) -> Out {
+        // A C-g the last round's timers held under `inhibit-quit' quits
+        // now, as at the top of a process wait's round (`process_select').
+        self.vm.quit_fault()?;
+        let extra = if processes { self.vm.process_fds() } else { Vec::new() };
+        Ok(if self.vm.isolate_wait(timeout, &extra).map_err(Fault::Error)? { Value::TRUE } else { Value::NIL })
     }
 
+    /// Worker ID's next frame, or nil. A frame is a take (L1b §3.3), which
+    /// its record point settles (`romacs--settle-take`).
     pub(crate) fn isolate_take(&mut self, id: u64) -> Out {
-        self.vm.isolate_take(id).map_err(Fault::Error)
+        let frame = self.vm.isolate_take(id).map_err(Fault::Error)?;
+        if frame != Value::NIL {
+            self.vm.note_take();
+        }
+        Ok(frame)
     }
 
     pub(crate) fn isolate_signal(&mut self, id: u64, signal: i64) -> Out {
@@ -85,14 +97,17 @@ impl Leaf<'_> {
         self.vm.isolate_claim_job(generation)
     }
 
-    pub(crate) fn isolate_hello_ok(&mut self, text: Value, program: Value) -> std::result::Result<bool, Fault> {
-        let theirs = String::from_utf8_lossy(self.string_view(text)?.bytes()).into_owned();
-        let program = String::from_utf8_lossy(self.string_view(program)?.bytes()).into_owned();
-        let program = crate::host::canonicalize(&program).map(|p| p.display().to_string()).unwrap_or(program);
-        let mut lines = theirs.splitn(4, '\n');
-        Ok(lines.next() == Some("romacs-isolate")
-            && lines.next() == Some(&crate::isolate::PROTOCOL.to_string())
-            && lines.next() == Some(program.as_str()))
+    pub(crate) fn isolate_hello_check(&mut self, text: Value) -> Out {
+        let view = self.string_view(text)?;
+        let theirs = String::from_utf8_lossy(view.bytes());
+        let mut lines = theirs.splitn(3, '\n');
+        let ours = crate::isolate::build_id();
+        let reason = match (lines.next(), lines.next(), lines.next()) {
+            (Some("romacs-isolate"), Some(build), Some(_)) if build == ours => return Ok(Value::NIL),
+            (Some("romacs-isolate"), Some(build), Some(_)) => format!("worker is another build: expected {ours}, got {build}"),
+            _ => "worker is not a Romacs isolate".into(),
+        };
+        Ok(self.vm.make_lisp_string(reason.into_bytes(), true))
     }
 
     pub(crate) fn isolate_hello_refusal(&mut self, text: Value) -> Out {
@@ -138,10 +153,6 @@ impl Leaf<'_> {
         })
     }
 
-    pub(crate) fn isolate_compact_next(&mut self) {
-        self.vm.isolate_compact_next();
-    }
-
     pub(crate) fn isolate_reserve(&mut self, needed: usize) {
         self.vm.isolate_reserve(needed);
     }
@@ -161,7 +172,7 @@ impl Leaf<'_> {
 
     pub(crate) fn isolate_name_process(&mut self, name: Value) -> Out {
         let name = String::from_utf8_lossy(self.string_view(name)?.bytes()).into_owned();
-        crate::host::set_process_name(&name).map_err(|e| Fault::Error(e.to_string()))?;
+        self.issue(crate::host::Class::Escape, || crate::host::set_process_name(&name)).map_err(|e| Fault::Error(e.to_string()))?;
         Ok(Value::NIL)
     }
 
@@ -188,5 +199,20 @@ impl Leaf<'_> {
 
     pub(crate) fn isolate_pool_memory(&mut self) -> u64 {
         self.vm.isolate_pool_memory()
+    }
+
+    pub(crate) fn owner_become(&mut self) -> std::result::Result<(), Fault> {
+        self.vm.owner_become().map_err(Fault::Error)
+    }
+
+    /// `(WEDGED NEXT SENT ANSWERED)` of owner ID (`Vm::owner_ping`): NEXT the
+    /// seconds until it needs another look, or nil.
+    pub(crate) fn owner_ping(&mut self, id: u64, delay: std::time::Duration, busy: bool) -> Out {
+        let state = self.vm.owner_ping(id, delay, busy).map_err(Fault::Error)?;
+        let wedged = if state.wedged { Value::TRUE } else { Value::NIL };
+        let look = state.next.map_or(Value::NIL, |next| self.float(next.as_secs_f64()));
+        let pinged = Value::integer(i64::try_from(state.sent).unwrap_or(i64::MAX)).map_err(Fault::Error)?;
+        let answered = Value::integer(i64::try_from(state.answered).unwrap_or(i64::MAX)).map_err(Fault::Error)?;
+        Ok(self.vm.list_value(&[wedged, look, pinged, answered]))
     }
 }

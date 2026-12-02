@@ -3,29 +3,21 @@
 //! The compositor holds the immutable editor scene the render thread is
 //! currently presenting, plus every piece of renderer-owned visual state
 //! layered over it: retained scene textures, cursor visuals, child-frame
-//! presentations, transitions, and media surfaces.
+//! presentations, and media surfaces.
 //!
 //! GNU-compatible editor state stays authoritative and changes atomically;
 //! nothing here mutates window geometry or re-runs Lisp. See
 //! `tmp/romacs-temporal-presentation-architecture.md` for the target
 //! ownership model this module is being grown into.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use super::child_frames::ChildFrameManager;
-use super::cursor::CursorState;
-use super::transitions::TransitionState;
 use romacs_display_protocol::frame_glyphs::FrameGlyphBuffer;
 use romacs_renderer_wgpu::{FullFrameTexture, RendererFrameEffects, WgpuGlyphAtlas};
 
 mod child_frames;
-pub(in crate::render_thread) mod continuity;
-mod cursor;
-pub(in crate::render_thread) mod layout_continuity;
-pub(in crate::render_thread) mod layout_driver;
 mod media;
-pub(in crate::render_thread) mod motion;
-mod overlays;
 
 /// Glyph composition and rendering state for a frame window.
 pub(crate) struct FrameCompositor {
@@ -34,6 +26,8 @@ pub(crate) struct FrameCompositor {
     pub current_frame: Option<std::sync::Arc<FrameGlyphBuffer>>,
     /// Text animations drawn over the current frame at every draw.
     pub(in crate::render_thread) text_animations: super::text_animations::TextAnimations,
+    /// Owners' pane pictures drawn over the current frame.
+    pub(in crate::render_thread) pane_layers: super::pane_layers::PaneLayers,
     /// Video identities present in the root or any accepted child
     /// presentation. Rebuilt only when editor presentation data changes, so
     /// decoder wakeups do not rescan every glyph at video frame rate.
@@ -47,14 +41,7 @@ pub(crate) struct FrameCompositor {
     pub glyph_atlas: Option<WgpuGlyphAtlas>,
     /// Content of the scene changed: the next frame must repaint layers.
     pub dirty: bool,
-    /// Only the cursor layer changed (a motion step). The composite fast
-    /// path reproduces such a frame from the retained scene, so this asks for
-    /// a cursor-only frame rather than a repaint. Kept separate from `dirty`
-    /// because anything that sets `dirty` outranks it in the demand model.
-    pub(super) cursor_dirty: bool,
-    pub(super) visual_cursors: HashMap<i64, CursorState>,
     pub renderer_effects: RendererFrameEffects,
-    pub transitions: TransitionState,
     /// Retained cursorless static scene for the compositor-only fast path
     /// (frame scheduling plan, Stage 4). Built lazily from the current frame
     /// and reused across cursor-only frames; invalidated on any full render.
@@ -63,120 +50,32 @@ pub(crate) struct FrameCompositor {
     /// rows each frame changes (`romacs_renderer_wgpu::RootPicture`; the
     /// pass decides when a frame is drawn through it, `render_pass::scene`).
     pub(in crate::render_thread) root_picture: Option<romacs_renderer_wgpu::RootPicture>,
-    /// Anchors and imprints of the presentation most recently *installed*,
-    /// waiting to become the baseline if and when it is composed. Separate from
-    /// the baseline pair below for the same reason `baseline` is separate from
-    /// `current_frame`: an install that no frame draws must not displace what
-    /// the next measurement compares against.
-    pub(super) incoming_scroll_anchors: ScrollAnchorsByWindow,
-    pub(super) incoming_reflow_imprints: ReflowImprintsByWindow,
-    /// Scroll anchors of the presentation currently displayed.
-    ///
-    /// Retained instead of its glyph rows: a materialized frame carries no
-    /// rows, and this is the whole of what measuring a scroll against the next
-    /// presentation needs.
-    pub(super) scroll_anchors: ScrollAnchorsByWindow,
-    /// Row imprints of the presentation currently displayed, for measuring a
-    /// reflow against the next one.
-    pub(super) reflow_imprints: ReflowImprintsByWindow,
-    /// Facts measured at the most recent install, consumed exactly once.
-    pub(super) pending: PendingContinuity,
-    /// What the continuity measurements compare the next presentation against.
-    ///
-    /// Deliberately NOT `current_frame`. Presentations are installed one at a
-    /// time but composed in batches: the render loop ingests every pending paint
-    /// command before it draws, so when two commits arrive between ticks the first is installed, measured,
-    /// and retired without a frame ever being drawn from it. Measuring against
-    /// `current_frame` would then compare the second commit against the first,
-    /// and the motion the user actually sees — from the last frame on screen to
-    /// the next one — would be measured against a presentation nobody saw. Worse,
-    /// the first commit's own observations are cleared by the second's
-    /// measurement pass, so a scroll, a text replacement or a reflow that
-    /// happened simply never animates.
-    ///
-    /// This advances only when a frame is composed, so it always names the
-    /// pixels that were last on screen. `observe_theme_change` was already
-    /// sticky for exactly this reason; this makes the other four correct too,
-    /// rather than each carrying its own workaround.
-    pub(super) baseline: Option<MeasurementBaseline>,
-    /// How a surface point maps into the presentation currently displayed.
-    ///
-    /// Built alongside the composition it describes, so hit testing asks about
-    /// the pixels that were actually drawn. `None` before the first install;
-    /// while nothing is in motion it is the settled projection, which maps by
-    /// identity — the ordinary case, not a fallback.
-    pub(super) interaction: Option<romacs_display_protocol::InteractionProjection>,
-    /// A morph ended by force (`settle_top_level_pane_layouts`) left
-    /// `interaction` mid-flight: the next submitted frame, settled, maps by
-    /// identity again.
-    pub(super) interaction_stale: bool,
-    /// How panes should travel, from the current quality policy.
-    pub(super) pane_motion: crate::render_thread::render_quality::WindowAnimationSpecs,
-    /// How child frames live and die, from the current quality policy.
-    pub(super) child_frame_motion: crate::render_thread::render_quality::ChildFrameMotionSpecs,
-    /// What the compositor is doing about the layout: settled, or carrying the
-    /// panes between two of them. A state machine rather than an `Option`,
-    /// because every question about it is then a `match` the compiler requires
-    /// — see [`layout_driver`].
-    pub(super) layout: layout_driver::LayoutDriver,
 }
-
-/// What the compositor measured when the current presentation was installed.
-///
-/// Taken by value when a frame consumes it, not borrowed. `detect_frame_transitions`
-/// runs on *every* render pass, not once per install, so an observation left in
-/// place would be seen again by the next pass over the same retained presentation.
-/// That would re-arm every effect (each trigger drops its old entry and pushes a
-/// fresh start time), and each re-arm reports `needs_redraw`, which marks the frame
-/// dirty and schedules another pass — a loop that sustains itself with no editor
-/// activity at all. Draining at the point of consumption is what makes this path
-/// safe to derive effects from.
-#[derive(Default)]
-pub(in crate::render_thread) struct PendingContinuity {
-    pub(in crate::render_thread) scrolls: Vec<continuity::ScrollObservation>,
-    /// Windows showing text they were not showing before.
-    pub(in crate::render_thread) shown_text_replaced: Vec<continuity::ShownTextReplaced>,
-    /// Windows whose rows were displaced by an edit.
-    pub(in crate::render_thread) reflows: Vec<continuity::ReflowObservation>,
-    /// Whether the frame's selection moved to another window.
-    pub(in crate::render_thread) selection: Option<continuity::selection::SelectionObservation>,
-    /// Whether the frame's theme changed.
-    ///
-    /// Sticky until consumed: a theme change detected on a presentation that is
-    /// then superseded before any frame draws must not be lost, or the user
-    /// changes theme and sees no transition.
-    pub(in crate::render_thread) theme: Option<continuity::theme::ThemeChange>,
-    /// Whether this frame's quality plan admits compositor-derived effects. A
-    /// reduced-quality plan measures the same facts but animates none of them.
-    pub(in crate::render_thread) accept_derived_effects: bool,
-}
-
-/// The last *composed* presentation, reduced to what the measurements read.
-///
-/// A whole `FrameGlyphBuffer` would carry every glyph; these two fields are the
-/// entirety of what diffing two presentations needs.
-pub(in crate::render_thread) struct MeasurementBaseline {
-    /// Which presentation this describes, so a repeated composition of the same
-    /// one does not re-promote and lose the anchors it is supposed to hold.
-    pub(in crate::render_thread) presentation: romacs_display_protocol::PresentationId,
-    pub(in crate::render_thread) window_infos:
-        Vec<romacs_display_protocol::frame_glyphs::WindowInfo>,
-    pub(in crate::render_thread) background: romacs_display_protocol::types::Color,
-}
-
-/// Row imprints keyed by the window that offered them.
-pub(in crate::render_thread) type ReflowImprintsByWindow = std::collections::HashMap<
-    romacs_display_protocol::types::DisplayWindowId,
-    Vec<continuity::reflow::RowImprint>,
->;
-
-/// Scroll anchors keyed by the window that offered them.
-pub(in crate::render_thread) type ScrollAnchorsByWindow = std::collections::HashMap<
-    romacs_display_protocol::types::DisplayWindowId,
-    Vec<continuity::scroll::RowAnchor>,
->;
 
 impl FrameCompositor {
+    /// Mark the scene dirty while a renderer effect still draws; whether one
+    /// does.
+    pub(in crate::render_thread) fn mark_active_visuals_dirty(&mut self) -> bool {
+        if !self.renderer_effects.needs_redraw() {
+            return false;
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// Halt or resume the motion of the text animations, the panes' too,
+    /// as the window loses or regains focus.
+    pub(in crate::render_thread) fn focus_animations(&mut self, focused: bool) {
+        self.text_animations.focus(focused);
+        self.pane_layers.focus(focused);
+    }
+
+    /// The same, as the window is occluded or exposed.
+    pub(in crate::render_thread) fn occlude_animations(&mut self, occluded: bool) {
+        self.text_animations.occlude(occluded);
+        self.pane_layers.occlude(occluded);
+    }
+
     /// A compositor holding no scene yet.
     ///
     /// `glyph_atlas` is `None` before the wgpu device exists (and again after
@@ -186,30 +85,16 @@ impl FrameCompositor {
         Self {
             current_frame: None,
             text_animations: Default::default(),
+            pane_layers: Default::default(),
             current_scene_generation: 0,
             child_frames: ChildFrameManager::new(),
             hidden_child_frames: HashSet::new(),
             pending_child_frame_removals_to_present: Vec::new(),
             glyph_atlas,
             dirty: false,
-            cursor_dirty: false,
-            visual_cursors: HashMap::new(),
             renderer_effects: RendererFrameEffects::default(),
-            transitions: TransitionState::default(),
             retained_static: None,
             root_picture: None,
-            incoming_scroll_anchors: ScrollAnchorsByWindow::default(),
-            incoming_reflow_imprints: ReflowImprintsByWindow::default(),
-            scroll_anchors: ScrollAnchorsByWindow::default(),
-            reflow_imprints: ReflowImprintsByWindow::default(),
-            baseline: None,
-            interaction: None,
-            interaction_stale: false,
-            pane_motion: crate::render_thread::render_quality::WindowAnimationSpecs::INSTANT,
-            child_frame_motion:
-                crate::render_thread::render_quality::ChildFrameMotionSpecs::INSTANT,
-            layout: layout_driver::LayoutDriver::default(),
-            pending: PendingContinuity::default(),
         }
     }
 }
@@ -231,23 +116,10 @@ pub(crate) struct RetainedStatic {
     /// `current_scene_generation` this was built from; a new scene commit
     /// bumps that stamp and invalidates this.
     pub(super) generation: u64,
-    /// Per-filled-box-cursor single-glyph mini-frames, built once per
-    /// generation so the composite path re-renders each cursor cell (box plus
-    /// inverse-video character) without cloning the frame's font tables every
-    /// frame. The box color still cycles: it is recomputed from the frame
-    /// sample time inside `emit_cursor_visual`, not baked here.
-    pub(super) cursor_cells: Vec<RetainedCursorCell>,
     /// The raster's model provenance (every model it composited, root and
     /// child, at the snapshot drawn) and dependencies (every model its
     /// glyphs referenced, drawable or not, as the store had it then).
     pub(super) models: crate::render_thread::render_pass::retained_static::RetainedModels,
-}
-
-/// A retained single-glyph mini-frame for one filled-box cursor cell, plus the
-/// physical-pixel scissor rect it is drawn within.
-pub(crate) struct RetainedCursorCell {
-    pub(super) mini: romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
-    pub(super) scissor: (u32, u32, u32, u32),
 }
 
 impl RetainedStatic {
@@ -258,7 +130,6 @@ impl RetainedStatic {
             // Sentinel: no valid scene captured yet, forcing a build on the
             // first fast-path frame.
             generation: u64::MAX,
-            cursor_cells: Vec::new(),
             models: Default::default(),
         }
     }

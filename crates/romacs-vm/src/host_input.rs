@@ -27,13 +27,22 @@ pub const QUIT_CHAR: i64 = 7;
 
 /// One redisplay request: the frozen frame, the selected window's id, and
 /// how long freezing the frame took (for latency traces).
-pub struct HostFrame {
+pub struct HostFrame<'a> {
     pub frame: romacs_layout_input::FrameSnapshot,
     pub selected: u64,
     /// The minibuffer window's id: its snapshot is the frame's last
     /// window, or a child frame's when one hosts it.
     pub minibuffer: u64,
     pub snapshot: std::time::Duration,
+    /// The pending command step's window in this frame (`Vm::typing_picture`),
+    /// for the host to say what it painted of it.
+    pub typing: Option<crate::TypingPicture>,
+    /// The frame is the first to show a native key's effect
+    /// (`Vm::typing_awaits_frame`): the host submits it as such.
+    pub input: bool,
+    /// The host's receipt for the scene it submitted, left None when it
+    /// submitted none: either settles the pending step (typing.rs).
+    pub submission: &'a mut Option<romacs_display_protocol::submission::SubmissionReceipt>,
     /// The text animations drawn over this frame (`Vm::text_animations').
     pub text_animations: Vec<(u64, romacs_display_protocol::text_animation::TextAnimation)>,
 }
@@ -43,6 +52,9 @@ pub struct HostFrame {
 pub enum HostEvent {
     /// A complete input event, GNU's encoding (an integer or a symbol name).
     Key(CommandEvent),
+    /// A key from the platform, with the instant it was delivered
+    /// (`InputDelivery::ingress`): the command step reading it claims it.
+    NativeKey(CommandEvent, romacs_display_protocol::frame_time::EventTime),
     /// The frame was resized; the read redisplays and keeps waiting.
     Resize { width: u32, height: u32 },
     /// The frame is gone: the read signals `quit' so every level unwinds.
@@ -60,6 +72,9 @@ pub enum HostEvent {
     /// The renderer's event about native model ID, read as the special
     /// event `(romacs-model ID TYPE PLIST)` (`display_host/models.rs`).
     Model { id: u32, event: romacs_display_protocol::model::ModelEvent },
+    /// The renderer's event about document view ID, read as the special
+    /// event `(romacs-document ID TYPE PLIST)` (`display_host/documents.rs`).
+    Document { id: u32, event: romacs_display_protocol::document::DocumentEvent },
 }
 
 /// The embedder's keyboard, screen, and optional native clipboard.
@@ -75,9 +90,16 @@ pub trait HostInput {
     }
     /// Paint `frame`; return the layout's window ends to commit
     /// (`Vm::display_apply_layout').
-    fn redisplay(&mut self, frame: HostFrame) -> std::result::Result<Vec<crate::WindowEnd>, String>;
+    fn redisplay(&mut self, frame: HostFrame<'_>) -> std::result::Result<Vec<crate::WindowEnd>, String>;
     /// Block until the next event, or until TIMEOUT passes (`Timeout').
     fn next_event(&mut self, timeout: Option<std::time::Duration>) -> std::result::Result<HostEvent, String>;
+    /// The native keys the evaluator settled (typing.rs), handed over as a
+    /// read settles them, so a host records a prompt's keys while it runs.
+    /// Value: those the host did not take, which `Vm::take_typing_outcomes`
+    /// gives later; by default, all.
+    fn typing_settled(&mut self, outcomes: Vec<crate::KeyOutcome>) -> Vec<crate::KeyOutcome> {
+        outcomes
+    }
 
     /// The process descriptors the next `next_event' also waits on, as
     /// wait_reading_process_output selects on them with the keyboard:
@@ -158,7 +180,7 @@ impl Vm {
     /// `read-from-minibuffer' outside a keyboard macro reads its keys here.
     pub fn set_host_input(&mut self, host: Option<Box<dyn HostInput>>) {
         let attached = if host.is_some() { Value::TRUE } else { Value::NIL };
-        self.host_input = host.map(|host| Box::new(crate::host_calls::Counted(host)) as Box<dyn HostInput>);
+        self.ui_set(host.map(|host| Box::new(crate::host_calls::Counted(host)) as Box<dyn HostInput>), |ui| &mut ui.host_input);
         self.declare_special_raw(HOST_INPUT_VARIABLE, attached);
     }
 
@@ -172,6 +194,7 @@ impl Vm {
         let run = "(lambda () (and (fboundp 'romacs--run-window-change-functions)
                      (condition-case err (romacs--run-window-change-functions)
                        (error (message \"Error in window change functions: %S\" err)))))";
+        // REENTRY(call_prepared_source_propagating, clean): no arguments; its value is discarded
         self.call_prepared_source_propagating(run, &[])?;
         self.window_change_seen = self.window_change_signature()?;
         Ok(())
@@ -179,11 +202,12 @@ impl Vm {
     /// prepare_menu_bars's call of `pre-redisplay-function', with the windows
     /// to redisplay. Lisp runs only when it would do something: never for
     /// nil or `ignore', nor for `simple.el''s default while no window's
-    /// buffer has work on `pre-redisplay-functions'.
-    pub(crate) fn run_pre_redisplay(&mut self) -> Result<()> {
-        let Some(windows) = self.pre_redisplay_call()? else { return Ok(()) };
+    /// buffer has work on `pre-redisplay-functions'. Whether Lisp ran.
+    pub(crate) fn run_pre_redisplay(&mut self) -> Result<bool> {
+        let Some(windows) = self.pre_redisplay_call()? else { return Ok(false) };
+        // REENTRY(call_prepared_source_propagating, clean): WINDOWS is only the call's argument; its value is discarded, and frame_snapshot holds no Value across it
         self.call_prepared_source_propagating("(lambda (windows) (and (fboundp 'romacs--pre-redisplay) (romacs--pre-redisplay windows)))", &[windows])?;
-        Ok(())
+        Ok(true)
     }
     /// The windows argument `romacs--pre-redisplay' takes now, when it has
     /// anything to do.
@@ -205,14 +229,14 @@ impl Vm {
         let highlight = self.slot("redisplay-highlight-region-function");
         let native = self.variable_value(highlight)? == self.display_symbol("romacs--native-region");
         let (overlay, token) = (self.display_symbol("internal-region-overlay"), self.display_symbol("romacs-native-region"));
-        let saved = self.slots[self.buffer_slot].value;
+        let saved = self.buffer_cell();
         let mut work = false;
         for window in self.displayed_windows() {
             let w = self.window(window)?;
             let (buffer, shown) = (w.buffer, w.parameters.iter().any(|&(k, v)| k == overlay && v != Value::NIL && v != token));
-            self.slots[self.buffer_slot].value = buffer;
+            self.set_buffer_cell(buffer);
             let (value, marked) = (self.variable_value(hook), self.variable_value(mark));
-            self.slots[self.buffer_slot].value = saved;
+            self.set_buffer_cell(saved);
             let (value, marked) = (value?, marked? != Value::NIL);
             let functions = |vm: &Self, list: Value| vm.list_values(list).unwrap_or_else(|_| vec![list]);
             let mut members = functions(self, value);
@@ -282,6 +306,16 @@ impl Vm {
     pub fn redisplay_done(&mut self, took: std::time::Duration) {
         let conses = self.allocation.consed.conses;
         self.display_state.stats.end(conses);
+        self.redisplay_settled(took);
+    }
+    /// The redisplay trigger found the frame on screen current
+    /// (`Vm::display_stale`) in TOOK: a redisplay that had nothing to do,
+    /// as GNU's leaves early when nothing changed. It settles a
+    /// `romacs--redisplay-since-mark' mark as a cycle does.
+    pub fn redisplay_found_current(&mut self, took: std::time::Duration) {
+        self.redisplay_settled(took);
+    }
+    fn redisplay_settled(&mut self, took: std::time::Duration) {
         if self.redisplay_since_mark == Some(None) {
             self.redisplay_since_mark = Some(Some(u64::try_from(took.as_micros()).unwrap_or(u64::MAX)));
         }
@@ -296,6 +330,62 @@ impl Vm {
     pub(crate) fn redisplay_inhibited(&mut self) -> Result<bool> {
         let slot = self.slot("inhibit-redisplay");
         Ok(self.variable_value(slot)? != Value::NIL)
+    }
+
+    pub(crate) fn current_message(&mut self) -> Result<Value> {
+        // In batch, message writes to stderr and the echo area stays empty.
+        let noninteractive = self.slot("noninteractive");
+        if !matches!(self.variable_value(noninteractive)?, Value::NIL | Value::UNBOUND) {
+            return Ok(Value::NIL);
+        }
+        let message = self.slot(crate::prim::ECHO_AREA_MESSAGE);
+        Ok(match self.variable_value(message)? {
+            Value::UNBOUND => Value::NIL,
+            value => value,
+        })
+    }
+
+    /// Whether the stock echo sync has nothing to show.
+    ///
+    /// Rule: advice on public functions must still dispatch. The answer is
+    /// "current" only while the `current-message' and `minibuffer-depth'
+    /// symbols the echo Lisp calls hold their own primitives and are still
+    /// the ones their names read as; otherwise the wait takes its full path,
+    /// which calls them. That covers changes made after the built-in echo
+    /// Lisp is installed (advice, `fset', `unintern', aliasing); altering the
+    /// reader (including `read-symbol-shorthands'), the evaluator or core
+    /// macros before that install is outside this contract, as GC timing is.
+    /// A pending read may skip the private
+    /// `romacs--echo-sync' and `romacs--wait-state', advice included, and a
+    /// collection or `post-gc-hook' those calls would have caused may move.
+    pub(crate) fn echo_current(&mut self) -> bool {
+        if !self.echo_functions_original() {
+            return false;
+        }
+        if self.names.get("romacs--echo-sync").is_none_or(|&slot| self.function_void(slot)) {
+            return true;
+        }
+        let shown = self.slot("romacs--echo-shown");
+        let Ok(shown) = self.variable_value(shown) else { return false };
+        if shown == Value::UNBOUND {
+            return false;
+        }
+        let Ok(message) = self.current_message() else { return false };
+        let level = self.slot("romacs--minibuf-level");
+        message == shown || self.variable_value(level).ok()
+            .and_then(Value::integer_value).is_some_and(|depth| depth > 0)
+    }
+
+    fn echo_functions_original(&self) -> bool {
+        // Compiled Lisp calls the symbol it was read with, so the check reads
+        // the symbols captured at startup, not whatever the names read as now:
+        // an uninterned original may be advised while a namesake holds the
+        // primitive. A name that no longer reads as its captured symbol means
+        // Lisp read since may call another one, so that answers no as well.
+        // A subr Value indexes its unique descriptor, whichever symbol holds it.
+        ["current-message", "minibuffer-depth"].into_iter().zip(self.echo_function_slots).all(|(name, slot)| {
+            self.names.get(name) == Some(&slot) && crate::prim::name(self.slots[slot].function) == Some(name)
+        })
     }
 
     /// The event a keyboard read returns at once for a quit already
@@ -320,9 +410,9 @@ pub(crate) struct HostWait {
     event: Option<(HostEvent, Option<u64>)>,
 }
 
-/// The waiting host (`HostWait`).
-fn host(vm: &mut Vm) -> &mut dyn HostInput {
-    vm.host_wait.as_mut().expect("a host wait in progress").host.as_mut()
+/// F on the waiting host (`HostWait`).
+fn with_waiting<R>(vm: &mut Vm, f: impl FnOnce(&mut HostWait) -> R) -> R {
+    vm.ui(|ui| ui.host_wait.as_mut().map(f)).flatten().expect("a host wait in progress")
 }
 
 /// What a host wait's deadline depends on besides the clock, as
@@ -368,9 +458,12 @@ fn take_host(vm: &mut Vm, args: &RootFrame) -> Result<Option<bool>> {
             Some(crate::host::monotonic() + wait)
         }
     };
-    let Some(host) = vm.host_input.take() else { return Ok(None) };
-    vm.host_wait = Some(HostWait { host, deadline, event: None });
-    Ok(Some(display))
+    let waiting = vm.ui(|ui| {
+        let host = ui.host_input.take()?;
+        ui.host_wait = Some(HostWait { host, deadline, event: None });
+        Some(())
+    }).flatten();
+    Ok(waiting.map(|()| display))
 }
 
 /// The wait (GNU `read_char`'s redisplay, then `wait_reading_process_output`),
@@ -394,27 +487,22 @@ fn wait<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, display: bool) -> Result
         // echo area at once, input pending or not (xdisp.c
         // message3_nolog, echo_area_display): a message left during
         // this wait (a timer's) is shown, and painted, before the input
-        // that may clear it is read.
-        if redraw && !m.leaf((), |vm, ()| vm.redisplay_inhibited())? {
-            // The deadline was computed from the timers and the unread
-            // queues; the echo area's functions (a toast's expiry) or
-            // a redisplay's Lisp (a mode-line :eval) may change them,
-            // and then the wait ends for Lisp to compute it again.
-            let before = wait_state(m, gc.by_ref())?;
-            let echoed = threaded::call_source(m, gc.by_ref(), ECHO_SYNC, None, (), |_, (), echoed| echoed.map(|v| v != Value::NIL))?;
-            if echoed || !m.leaf((), |vm, ()| host(vm).input_pending()) {
-                threaded::redisplay(m, gc.by_ref(), (), |vm, (), (started, frame)| paint(vm, started, frame))?;
-                redraw = false;
-            }
-            if wait_state(m, gc.by_ref())? != before {
-                m.leaf((), |vm, ()| ended(vm, HostEvent::Timeout));
-                return Ok(());
+        // that may clear it is read. With input pending and the echo
+        // current there is nothing to show, so the block is skipped, as
+        // read_char skips redisplay (`Vm::echo_current').
+        if redraw && m.leaf((), |vm, ()| {
+            Ok::<_, String>(!vm.redisplay_inhibited()? && !(vm.echo_current() && with_waiting(vm, |wait| wait.host.input_pending())))
+        })? {
+            match show_before_read(m, gc.by_ref())? {
+                BeforeRead::Painted => redraw = false,
+                BeforeRead::NotPainted => (),
+                BeforeRead::Ended => return Ok(()),
             }
         }
         // The paint sent a bounded share of new images: paint the rest
         // before waiting, while no input waits and redisplay may run.
         if m.leaf((), |vm, ()| {
-            let behind = { let host = host(vm); host.images_behind() && !host.input_pending() };
+            let behind = with_waiting(vm, |wait| wait.host.images_behind() && !wait.host.input_pending());
             Ok::<_, String>(behind && !vm.redisplay_inhibited()?)
         })? {
             redraw = true;
@@ -433,6 +521,24 @@ fn wait<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, display: bool) -> Result
             return Ok(());
         }
     }
+}
+
+enum BeforeRead { Painted, NotPainted, Ended }
+
+fn show_before_read<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>) -> Result<BeforeRead> {
+    // Echo and redisplay hooks can change the timers or unread queues the
+    // deadline depends on. Let Lisp compute the deadline again when they do.
+    let before = wait_state(m, gc.by_ref())?;
+    let echoed = threaded::call_source(m, gc.by_ref(), ECHO_SYNC, None, (), |_, (), echoed| echoed.map(|v| v != Value::NIL))?;
+    let paint_needed = echoed || !m.leaf((), |vm, ()| with_waiting(vm, |wait| wait.host.input_pending()));
+    if paint_needed {
+        threaded::redisplay(m, gc.by_ref(), (), |vm, (), (started, frame)| paint(vm, started, frame))?;
+    }
+    if wait_state(m, gc.by_ref())? != before {
+        m.leaf((), |vm, ()| ended(vm, HostEvent::Timeout));
+        return Ok(BeforeRead::Ended);
+    }
+    Ok(if paint_needed { BeforeRead::Painted } else { BeforeRead::NotPainted })
 }
 
 /// The wait-state probe's printed value (`WAIT_STATE`).
@@ -466,10 +572,32 @@ fn paint(vm: &mut Vm, started: std::time::Instant, frame: Result<romacs_layout_i
     let selected = vm.window(selected)?.id;
     let minibuffer = vm.window(vm.mini_window())?.id;
     let text_animations = vm.text_animations()?;
-    let ends = host(vm).redisplay(HostFrame { frame, selected, minibuffer, snapshot, text_animations })?;
+    let typing = vm.typing_picture(&frame);
+    let input = vm.typing_awaits_frame();
+    let mut submission = None;
+    let painted = HostFrame { frame, selected, minibuffer, snapshot, text_animations, typing, input, submission: &mut submission };
+    let ends = with_waiting(vm, |wait| wait.host.redisplay(painted))?;
+    match &submission { Some(receipt) => vm.typing_submitted(receipt), None => vm.typing_unchanged() }
+    hand_typing(vm);
     vm.display_apply_layout(&ends)?;
     vm.redisplay_done(crate::host::monotonic().saturating_duration_since(started));
     Ok(())
+}
+
+/// The keys settled so far, to the host (`HostInput::typing_settled`).
+fn hand_typing(vm: &mut Vm) {
+    let mut outcomes = vm.take_typing_outcomes();
+    if outcomes.is_empty() {
+        return;
+    }
+    // In the wait, or given back by `finish'.
+    vm.ui(|ui| {
+        let host = match ui.host_wait.as_mut() { Some(wait) => Some(wait.host.as_mut()), None => ui.host_input.as_deref_mut() };
+        if let Some(host) = host {
+            outcomes = host.typing_settled(std::mem::take(&mut outcomes));
+        }
+    });
+    vm.keep_typing_outcomes(outcomes);
 }
 
 /// The host's next event, waited for with the evaluator idle: a C-g typed now
@@ -477,21 +605,22 @@ fn paint(vm: &mut Vm, started: std::time::Instant, frame: Result<romacs_layout_i
 /// (the redisplay's) stays quittable, as GNU's is. A resize to apply, and
 /// whether the wait is over, its event in `HostWait::event`.
 fn next_event(vm: &mut Vm, (): ()) -> Result<(Option<(Option<u64>, u32, u32)>, bool)> {
-    let deadline = vm.host_wait.as_ref().expect("a host wait in progress").deadline;
+    let deadline = with_waiting(vm, |wait| wait.deadline);
     let timeout = deadline.map(|end| end.saturating_duration_since(crate::host::monotonic()));
     let fds = vm.process_wait_fds();
-    host(vm).watch_processes(&fds);
-    let busy = vm.quit.busy();
-    for _ in 0..vm.quit.set_busy(false) {
+    with_waiting(vm, |wait| wait.host.watch_processes(&fds));
+    let busy = vm.mutator.quit.busy();
+    for _ in 0..vm.mutator.quit.set_busy(false) {
         vm.handle_interrupt();
     }
     // A key a `switch-frame' event went before is read next.
     let (event, frame) = match (vm.read_quit_event(), vm.deferred_event.take()) {
         (Some(event), deferred) => { vm.deferred_event = deferred; (Ok(event), None) }
         (None, Some((event, frame))) => (Ok(event), frame),
-        (None, None) => { let event = host(vm).next_event(timeout); (event, host(vm).event_frame()) }
+        // TODO(#436): the GUI host's blocking event read on the main mutator, unpaired: a wait pair here must keep its wake and quit, the input slice's
+        (None, None) => with_waiting(vm, |wait| { let event = wait.host.next_event(timeout); (event, wait.host.event_frame()) }),
     };
-    vm.quit.set_busy(busy);
+    vm.mutator.quit.set_busy(busy);
     Ok(match event? {
         HostEvent::Resize { width, height } => (Some((frame, width, height)), false),
         // A completed background command ends the wait as a timeout does:
@@ -525,26 +654,48 @@ fn ended(vm: &mut Vm, event: HostEvent) -> bool {
 
 /// EVENT, from the top-level frame whose id is FRAME, ends the wait.
 fn ended_from(vm: &mut Vm, event: HostEvent, frame: Option<u64>) -> bool {
-    vm.host_wait.as_mut().expect("a host wait in progress").event = Some((event, frame));
+    with_waiting(vm, |wait| wait.event = Some((event, frame)));
     true
+}
+
+/// EVENT as a key read now, and a pointer's age: from its native arrival
+/// to now, for its click count. A native key is its command step's from
+/// here (typing.rs).
+fn from_native(vm: &mut Vm, event: HostEvent) -> (HostEvent, std::time::Duration) {
+    match event {
+        HostEvent::NativeKey(key @ CommandEvent::Pointer(_), ingress) => {
+            let age = romacs_display_protocol::frame_time::observe_platform_now().saturating_since(ingress);
+            (HostEvent::Key(key), age)
+        }
+        HostEvent::NativeKey(key, ingress) => {
+            vm.typing_read(ingress);
+            hand_typing(vm);
+            (HostEvent::Key(key), std::time::Duration::ZERO)
+        }
+        event => (event, std::time::Duration::ZERO),
+    }
 }
 
 /// The wait's end, whatever ended it: the host back in `host_input`, then
 /// the event as the read's value in OUT.
 fn finish(vm: &mut Vm, (waited, out): (Result<()>, Out<'_>)) -> Result<()> {
-    let HostWait { host, event, .. } = vm.host_wait.take().expect("a host wait in progress");
-    vm.host_input = Some(host);
+    let event = vm.ui(|ui| {
+        let HostWait { host, event, .. } = ui.host_wait.take()?;
+        ui.host_input = Some(host);
+        Some(event)
+    }).flatten().expect("a host wait in progress");
     waited?;
     let (event, frame) = event.expect("a wait ends with its event");
     // kbd_buffer_get_event: a key from a frame neither the last event's
     // nor selected is read after the `switch-frame' event it brings.
-    if let (HostEvent::Key(_), Some(id)) = (&event, frame)
+    if let (HostEvent::Key(_) | HostEvent::NativeKey(..), Some(id)) = (&event, frame)
         && let Some(switch) = vm.note_event_frame(id)
     {
         vm.deferred_event = Some((event, frame));
         vm.set_rooted(out.0, out.1, switch);
         return Ok(());
     }
+    let (event, age) = from_native(vm, event);
     // kbd_buffer_store_event: input inside `while-no-input' sets
     // `quit-flag' to `throw-on-input', for the next safepoint to throw.
     if let HostEvent::Key(_) = event {
@@ -553,7 +704,9 @@ fn finish(vm: &mut Vm, (waited, out): (Result<()>, Out<'_>)) -> Result<()> {
     let value = match event {
         HostEvent::Key(CommandEvent::Character(c)) => Value::integer(c)?,
         HostEvent::Key(CommandEvent::Named(name)) => vm.intern(&name),
+        HostEvent::Key(CommandEvent::Pointer(event)) => event.value(vm, age)?,
         HostEvent::Timeout => Value::NIL,
+        HostEvent::NativeKey(..) => unreachable!("a native key is a key above"),
         // make_lispy_focus_in / make_lispy_focus_out: (focus-in FRAME),
         // the frame whose window it is, else the selected one.
         HostEvent::Focus(focused) => {
@@ -563,6 +716,7 @@ fn finish(vm: &mut Vm, (waited, out): (Result<()>, Out<'_>)) -> Result<()> {
         }
         // A native model's event: the special event `(romacs-model ID TYPE PLIST)`.
         HostEvent::Model { id, event } => vm.model_event_value(id, &event),
+        HostEvent::Document { id, event } => vm.document_event_value(id, &event),
         HostEvent::Resize { .. } | HostEvent::Background | HostEvent::Process => unreachable!("background events are consumed by the wait"),
         // A window of one of several visible top-level frames closed:
         // GNU's `(delete-frame (FRAME))' special event, which
@@ -576,7 +730,7 @@ fn finish(vm: &mut Vm, (waited, out): (Result<()>, Out<'_>)) -> Result<()> {
         HostEvent::Closed => {
             // Its data tells it from a C-g's (`romacs--host-event').
             let (quit, closed) = (vm.intern("quit"), vm.intern("frame-closed"));
-            vm.propagated_escape = Some(threaded::Escape::Signal(quit, closed));
+            vm.mutator.propagated_escape = Some(threaded::Escape::Signal(quit, closed));
             return Err("quit: frame closed while reading input".into());
         }
     };
@@ -697,6 +851,51 @@ mod tests {
         vm.eval_source(source).map_or_else(|e| format!("VM-ERROR {e}"), |v| v.display().unwrap())
     }
 
+    #[test]
+    fn pending_input_with_current_echo_skips_the_display_calls() {
+        let mut vm = Vm::new();
+        vm.set_host_input(Some(Box::new(Keys(vec![120]))));
+        assert_eq!(shown(&mut vm, "(progn
+            (setq romacs--echo-shown (current-message) echo-calls 0 state-calls 0)
+            (defun romacs--wait-state () (setq state-calls (1+ state-calls)) nil)
+            (defun romacs--echo-sync () (setq echo-calls (1+ echo-calls)) nil)
+            (list (romacs--read-host-event) echo-calls state-calls))"), "(120 0 0)");
+    }
+
+    /// The stand-in exposes only the quit. The native events in HELD stay
+    /// outside both the readiness and event operations.
+    struct HeldKeys(
+        Vec<HostEvent>,
+        // CELL(Plain)
+        std::rc::Rc<std::cell::Cell<usize>>,
+    );
+
+    impl HostInput for HeldKeys {
+        fn input_pending(&mut self) -> bool { false }
+        fn redisplay(&mut self, _: HostFrame<'_>) -> std::result::Result<Vec<crate::WindowEnd>, String> {
+            self.1.set(self.1.get() + 1);
+            Ok(Vec::new())
+        }
+        fn next_event(&mut self, _: Option<std::time::Duration>) -> std::result::Result<HostEvent, String> {
+            assert_eq!(self.0.len(), 2);
+            assert_eq!(self.1.get(), 1, "paint before taking C-g");
+            Ok(HostEvent::Key(CommandEvent::Character(QUIT_CHAR)))
+        }
+    }
+
+    #[test]
+    fn hidden_keys_do_not_prevent_a_paint_before_quit() {
+        use romacs_display_protocol::frame_time::observe_platform_now;
+        let mut vm = Vm::new();
+        vm.set_frame_geometry(800, 600, 20, 10).unwrap();
+        let keys = [97, 98].map(|key| HostEvent::NativeKey(CommandEvent::Character(key), observe_platform_now()));
+        let paints = std::rc::Rc::new(std::cell::Cell::new(0));
+        vm.set_host_input(Some(Box::new(HeldKeys(keys.into(), paints.clone()))));
+        assert_eq!(shown(&mut vm, "(romacs--read-host-event)"), "7");
+        assert_eq!(paints.get(), 1);
+        assert!(vm.take_typing_outcomes().is_empty());
+    }
+
     /// The wait's own Lisp (the wait-state probe, echo-sync) and a
     /// redisplay's run as requests and may collect: the read still answers.
     #[test]
@@ -709,7 +908,7 @@ mod tests {
         let before = vm.heap_stats().collections;
         assert_eq!(shown(&mut vm, "(list (romacs--read-host-event) (make-string 2 ?k))"), "(120 \"kk\")");
         assert!(vm.heap_stats().collections > before, "the wait's Lisp collected");
-        assert!(vm.host_input.is_some(), "the host is back after the read");
+        assert!(vm.has_host_input(), "the host is back after the read");
     }
 
     /// A resize while waiting resizes the root window (Lisp, a request) and
@@ -729,7 +928,7 @@ mod tests {
     fn a_closed_frame_quits_the_wait() {
         let mut vm = waiting(vec![HostEvent::Closed]);
         assert_eq!(shown(&mut vm, "(condition-case e (romacs--read-host-event) (quit e))"), "(quit . frame-closed)");
-        assert!(vm.host_input.is_some(), "the host is back after the quit");
+        assert!(vm.has_host_input(), "the host is back after the quit");
     }
 
     /// A read from a redisplay's Lisp, inside a wait, sees no host and reads
@@ -739,6 +938,23 @@ mod tests {
         let mut vm = waiting(vec![HostEvent::Key(CommandEvent::Character(120))]);
         shown(&mut vm, "(setq nested 'unread mode-line-format '(:eval (progn (setq nested (list (romacs--read-host-event))) \"m\")))");
         assert_eq!(shown(&mut vm, "(list (romacs--read-host-event) nested)"), "(120 (nil))");
-        assert!(vm.host_input.is_some(), "the host is back after the read");
+        assert!(vm.has_host_input(), "the host is back after the read");
+    }
+
+    /// A wait holds the UI's last host: a detach of the keyboard then keeps
+    /// the key, and dropping the wait (as a panic in it does) is the detach
+    /// that removes it.
+    #[test]
+    fn a_wait_keeps_the_ui_through_a_detach() {
+        let mut vm = Vm::new();
+        vm.set_host_input(Some(Box::new(Keys(vec![]))));
+        vm.ui(|ui| {
+            let host = ui.host_input.take().expect("attached");
+            ui.host_wait = Some(HostWait { host, deadline: None, event: None });
+        });
+        vm.set_host_input(None);
+        assert!(vm.ui_key.is_some() && !vm.has_host_input(), "the waiting host keeps the UI");
+        vm.ui_set(None, |ui| &mut ui.host_wait);
+        assert!(vm.ui_key.is_none(), "the wait held the last host");
     }
 }

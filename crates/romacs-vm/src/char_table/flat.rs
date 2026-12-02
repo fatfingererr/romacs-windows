@@ -473,7 +473,7 @@ mod tests {
     fn a_write_or_a_collection_drops_the_views() {
         let mut vm = Vm::new();
         vm.eval_source_raw("(setq flat-a (make-char-table nil 1) flat-b (make-char-table nil 2))").unwrap();
-        let table = |vm: &Vm, name: &str| vm.slots[vm.names[name]].value;
+        let table = |vm: &Vm, name: &str| vm.var(vm.names[name]);
         let (a, b) = (table(&vm, "flat-a"), table(&vm, "flat-b"));
         assert_eq!(flattened(&mut vm, &[a, b]), [true, true]);
         vm.eval_source_raw("(aset flat-b 65 3)").unwrap();

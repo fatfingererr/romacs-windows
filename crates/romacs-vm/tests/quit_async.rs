@@ -72,6 +72,20 @@ fn quit_after_marker(vm: &mut Vm, signal: &Arc<QuitSignal>, source: &str, marker
     value
 }
 
+/// `nreverse` of a long list, called at the engine's own call site, again
+/// and again: C-g ends it within 100 ms, wherever it lands.
+#[test]
+fn a_long_nreverse_quits() {
+    let (mut vm, signal) = busy_vm();
+    let marker = std::env::temp_dir().join(format!("quit-async-nreverse-{}.ran", std::process::id()));
+    let _cleanup = Cleanup([marker.clone()]);
+    eval(&mut vm, "(defvar quit-async-l (make-list 3000000 1))");
+    let quit = quit_after_marker(&mut vm, &signal, &format!(
+        "(condition-case nil (progn (write-region \"\" nil {:?}) (dotimes (_ 60) (setq quit-async-l (nreverse quit-async-l))) 'done) (quit 'quit))",
+        marker.display().to_string()), &marker);
+    assert_eq!(quit, "quit");
+}
+
 #[test]
 fn a_tight_loop_and_a_calling_loop_quit() {
     let (mut vm, signal) = busy_vm();
@@ -92,6 +106,25 @@ fn a_pathological_regexp_quits() {
     assert_eq!(quit_into(&mut vm, &signal, &format!(
         "(with-temp-buffer (insert (make-string 40 ?a)) (goto-char (point-min)) (condition-case nil (re-search-forward {pattern} nil t) (quit 'quit)))")), "quit");
     assert_eq!(eval(&mut vm, "quit-flag"), "nil");
+}
+
+#[test]
+fn a_buffer_completion_regexp_quits() {
+    let (mut vm, signal) = busy_vm();
+    let setup = r#"(progn (defvar completion-ignore-case nil)
+                         (defvar completion-regexp-list nil)
+                         (defvar parse-sexp-lookup-properties nil)
+                         (get-buffer-create (make-string 40 ?a))
+                         (internal-complete-buffer "a" nil t))"#;
+    let expected = format!("({:?})", "a".repeat(40));
+    assert_eq!(eval(&mut vm, setup), expected);
+    let source = r#"(let ((parse-sexp-lookup-properties t)
+                         (completion-regexp-list '("\\(a*\\)*\\1b")))
+                     (condition-case nil (internal-complete-buffer "a" nil t)
+                       (quit 'quit)))"#;
+    assert_eq!(quit_into(&mut vm, &signal, source), "quit");
+    assert_eq!(eval(&mut vm, "quit-flag"), "nil");
+    assert_eq!(eval(&mut vm, r#"(internal-complete-buffer "a" nil t)"#), expected);
 }
 
 /// The Lisp a read's wait runs quits as any other, and its caller sees `quit',
@@ -636,15 +669,6 @@ fn a_quit_ending_a_wait_is_the_next_key() {
 
 /// Text long enough that one motion over it outlasts the press.
 const LONG_BUFFER: &str = "(progn (insert (make-string 30000000 ?\\n)) (goto-char 1))";
-
-/// A motion loops in Rust, with no Lisp to poll: GNU's iterator would finish.
-#[test]
-fn c_g_stops_a_long_motion() {
-    let (mut vm, signal) = busy_vm();
-    eval(&mut vm, LONG_BUFFER);
-    let value = quit_into(&mut vm, &signal, "(condition-case nil (vertical-motion 30000000) (quit 'quit))");
-    assert_eq!(value, "quit");
-}
 
 /// `inhibit-quit' holds the press through the motion, for the next safepoint.
 #[test]

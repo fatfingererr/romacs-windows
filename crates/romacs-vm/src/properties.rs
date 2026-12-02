@@ -726,15 +726,19 @@ impl Tree {
     /// The first position after `at` whose value differs from `at`'s, or
     /// `limit` when that is nearer.
     fn change_after(&self, at: ByteOffset, limit: ByteOffset) -> ByteOffset {
-        let Some(after) = at.0.checked_add(1) else {
-            return limit;
+        self.value_through(at, limit).1
+    }
+    /// The value at AT and the first observable change before LIMIT.
+    /// Adjacent writes of that value may carry different ordering stamps.
+    fn value_through(&self, at: ByteOffset, limit: ByteOffset) -> (Option<Value>, ByteOffset) {
+        let Some((start, run)) = self.run_at(at.0) else { return (None, limit) };
+        let value = run.observed();
+        let after = start + run.len as usize;
+        let next = if after >= limit.0 { limit.0 } else {
+            self.next_different(0, after, value, limit.0)
+                .unwrap_or_else(|| if value.is_some() { self.len().min(limit.0) } else { limit.0 })
         };
-        let before = self.at(at.0).filter(|r| r.stamp != 0).map(|r| r.value);
-        match self.next_different(0, after, before, limit.0) {
-            Some(p) => ByteOffset(p.min(limit.0)),
-            None if before.is_some() && self.len() >= after => ByteOffset(self.len().min(limit.0)),
-            None => limit,
-        }
+        (value, ByteOffset(next.min(limit.0)))
     }
     /// The first position from `at`, before `limit`, whose run does not
     /// read `value`. A uniform subtree that reads it is passed whole, so a
@@ -888,11 +892,33 @@ impl Plist for At<'_> {
     }
 }
 
+/// A property lookup and the first boundary of any key it actually read.
+pub(crate) struct RunAt<'a> {
+    store: &'a Properties,
+    byte: ByteOffset,
+    // CELL(Plain): The byte limit of this borrowed lookup holds no Lisp value.
+    end: std::cell::Cell<usize>,
+}
+impl<'a> RunAt<'a> {
+    pub fn new(store: &'a Properties, at: ByteOffset, end: usize) -> Self {
+        Self { store, byte: at, end: std::cell::Cell::new(end) }
+    }
+    pub fn end(&self) -> usize { self.end.get() }
+}
+impl Plist for RunAt<'_> {
+    fn property(&self, key: Key) -> Option<Value> {
+        let (value, next) = self.store.tree(key)?.value_through(self.byte, ByteOffset(self.end.get()));
+        self.end.set(next.0);
+        value
+    }
+}
+
 /// One key's values for many reads: [`Properties::get_property`] without
 /// the key's lookup, remembering the run it read last.
 pub(crate) struct KeyReader<'a> {
     root: Option<&'a Tree>,
-    /// The last run read: its start, end and value.
+    /// The last run read: its start, end and value.  The stretch past the
+    /// last run is one without a value, its end `usize::MAX`.
     // CELL(Passing): A reader borrowing its tree, so no collection runs while it holds the run it
     // read.
     run: std::cell::Cell<(usize, usize, Option<Value>)>,
@@ -903,10 +929,13 @@ impl KeyReader<'_> {
         if start <= at.0 && at.0 < end {
             return value;
         }
-        let (start, run) = self.root?.run_at(at.0)?;
-        let value = (run.stamp != 0).then_some(run.value);
-        self.run.set((start, start + run.len as usize, value));
-        value
+        let root = self.root?;
+        let read = match root.run_at(at.0) {
+            Some((start, run)) => (start, start + run.len as usize, run.observed()),
+            None => (root.len(), usize::MAX, None),
+        };
+        self.run.set(read);
+        read.2
     }
     /// The end of a stretch from AT over which the key has no value: AT
     /// itself when it has one there, `usize::MAX` when none follows the
@@ -954,6 +983,79 @@ pub(crate) fn visit_keys<V>(map: &mut BTreeMap<Key, V>, visit: &mut impl FnMut(&
     for (old, new) in moved {
         let value = map.remove(&old).expect("a key just read");
         map.insert(new, value);
+    }
+}
+
+/// One key's values over a text being built, in order, each with its rank:
+/// what `Properties::graft` makes the key's runs over the text once it is
+/// inserted. Ranks order a graft's writes across its keys, as stamps do: at
+/// each position a higher rank is the newer property.
+#[derive(Default)]
+pub(crate) struct Runs {
+    /// Present runs hold their rank plus one for a stamp.
+    runs: Vec<Run>,
+    len: usize,
+}
+impl Runs {
+    /// None yet, with room for RUNS.
+    pub(crate) fn with_capacity(runs: usize) -> Self {
+        Self { runs: Vec::with_capacity(runs), len: 0 }
+    }
+    /// RANGE, which starts at or past the end of every range put before,
+    /// has VALUE, written at RANK.
+    pub(crate) fn put(&mut self, range: Range<usize>, value: Value, rank: u32) {
+        debug_assert!(self.len <= range.start);
+        if range.is_empty() {
+            return;
+        }
+        self.push(range.start - self.len, 0, Value::NIL);
+        self.push(range.end - range.start, rank + 1, value);
+        self.len = range.end;
+    }
+    fn push(&mut self, mut len: usize, stamp: u32, value: Value) {
+        while len > 0 {
+            let run = Run { len: u32::try_from(len).unwrap_or(u32::MAX), stamp, value };
+            len -= run.len as usize;
+            let last = self.runs.last_mut().filter(|last| last.same(run));
+            match last.and_then(|last| Some((last.len.checked_add(run.len)?, last))) {
+                Some((len, last)) => last.len = len,
+                None => self.runs.push(run),
+            }
+        }
+    }
+    /// The values put, one a run.
+    pub(crate) fn values(&self) -> impl Iterator<Item = Value> + '_ {
+        self.runs.iter().filter_map(|run| run.observed())
+    }
+    /// The ranges put, equal neighbours joined.
+    fn ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        let mut at = 0;
+        self.runs.iter().filter_map(move |run| {
+            let range = at..at + run.len as usize;
+            at = range.end;
+            (run.stamp != 0).then_some(range)
+        })
+    }
+    /// One more than the highest rank.
+    fn ranks(&self) -> u32 {
+        self.runs.iter().map(|run| run.stamp).max().unwrap_or(0)
+    }
+    /// The runs as a balanced tree, rank 0 at stamp FIRST; None for no run.
+    fn tree(mut self, first: u32) -> Link {
+        fn build(leaves: &[&[Run]]) -> Box<Tree> {
+            match leaves {
+                [leaf] => Box::new(Tree::leaf(leaf.to_vec())),
+                _ => {
+                    let (left, right) = leaves.split_at(leaves.len() / 2);
+                    Tree::branch(build(left), build(right))
+                }
+            }
+        }
+        for run in self.runs.iter_mut().filter(|run| run.stamp != 0) {
+            run.stamp += first - 1;
+        }
+        let leaves: Vec<_> = self.runs.chunks(LEAF).collect();
+        (!leaves.is_empty()).then(|| build(&leaves))
     }
 }
 
@@ -1127,7 +1229,11 @@ impl Properties {
     }
     /// The stamp of a new write.
     fn next_stamp(&mut self) -> u32 {
-        if self.stamp == u32::MAX {
+        self.next_stamps(1)
+    }
+    /// The first of COUNT new stamps, one after another: none is 0.
+    fn next_stamps(&mut self, count: u32) -> u32 {
+        if self.stamp.checked_add(count).is_none() {
             // Dense rank compression preserves all ordering and merge decisions;
             // dead stamps must not impose a lifetime limit on an editor buffer.
             let mut stamps = BTreeMap::new();
@@ -1146,11 +1252,12 @@ impl Properties {
                 root.renumber(&stamps);
             }
         }
+        let first = self.stamp + 1;
         self.stamp = self
             .stamp
-            .checked_add(1)
+            .checked_add(count)
             .expect("too many live annotation stamps");
-        self.stamp
+        first
     }
     /// Replacement preserves the insertion stamp at already-present positions.
     /// A `syntax-table' put is a change where a run had another value (as
@@ -1179,6 +1286,44 @@ impl Properties {
             let before = Tree::uniform(start, 0, Value::NIL, &mut work);
             let root = Tree::concat(before, Tree::uniform(end - start, stamp, value, &mut work), &mut work);
             self.layers.insert(key, root.expect("a range that is not empty"));
+        }
+    }
+    /// Give the LEN bytes at AT, just inserted and so without any of LAYERS'
+    /// keys, each key's runs, whole: what a `put' of each run would leave,
+    /// the runs in the order of their ranks. LAYERS names a key once.
+    pub(crate) fn graft(&mut self, at: ByteOffset, len: usize, layers: Vec<(Key, Runs)>) {
+        let ranks = layers.iter().map(|(_, runs)| runs.ranks()).max().unwrap_or(0);
+        if ranks == 0 {
+            return;
+        }
+        let first = self.next_stamps(ranks);
+        for (key, runs) in layers {
+            debug_assert!(runs.len <= len && self.first_unlike(at..ByteOffset(at.0 + len), key, None).is_none());
+            if key == Key::SYNTAX_TABLE {
+                for range in runs.ranges() {
+                    SyntaxChanges::note(&mut self.syntax_changes, at.0 + range.start..at.0 + range.end);
+                }
+            }
+            let grafted = runs.len;
+            let Some(tree) = runs.tree(first) else { continue };
+            let mut work = 0;
+            let (before, after) = match self.layers.remove(&key) {
+                Some(root) => {
+                    let end = root.len();
+                    let (before, rest) = Tree::split(Some(root), at.0.min(end), &mut work);
+                    let (_, after) = Tree::split(rest, len.min(end.saturating_sub(at.0)), &mut work);
+                    (Tree::concat(before, Tree::uniform(at.0.saturating_sub(end), 0, Value::NIL, &mut work), &mut work), after)
+                }
+                None => (Tree::uniform(at.0, 0, Value::NIL, &mut work), None),
+            };
+            let mut root = Tree::concat(before, Some(tree), &mut work);
+            if after.is_some() {
+                root = Tree::concat(root, Tree::uniform(len - grafted, 0, Value::NIL, &mut work), &mut work);
+                root = Tree::concat(root, after, &mut work);
+            }
+            if let Some(root) = root {
+                self.layers.insert(key, root);
+            }
         }
     }
     /// A `syntax-table' remove is a change where a run held a value.

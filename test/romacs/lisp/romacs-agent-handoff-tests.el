@@ -61,33 +61,28 @@
                    '((:role user :text "fix it") (:role tool :text "Bash make test -j4")
                      (:role assistant :text "Fixed."))))))
 
-(ert-deftest romacs-agent-handoff-starts-a-session-on-a-brief ()
-  (require 'romacs-agent)
-  (let ((source (romacs-agent--make :id "s" :harness 'claude :provider "claude" :model "claude-opus-5-5"
-                                    :cwd "/work/" :title "Plan"))
-        (started nil))
-    (cl-letf (((symbol-function 'romacs-agent-start)
-               (lambda (&rest args) (setq started args) 'new)))
-      (should (eq (romacs-agent-handoff source '((:type input :text "build it") (:type done :text "Built."))
-                                        "codex" "gpt-6.1-sol" "Review it.")
-                  'new)))
-    (pcase-let ((`(,cwd ,prompt ,title ,provider ,options) started))
-      (should (equal cwd "/work/"))
-      (should (string-prefix-p "Context handoff (claude · claude-opus-5-5):" prompt))
-      (should (string-match-p "User: build it\n\nAssistant: Built." prompt))
-      (should (string-suffix-p "Review it." prompt))
-      (should (equal title "Plan (→ codex)"))
-      (should (equal provider "codex"))
-      (should (equal options '(:model "gpt-6.1-sol"))))))
-
 (ert-deftest romacs-agent-handoff-a-wake-is-context ()
   (require 'romacs-agent-tools)
-  (let* ((child (romacs-agent--make :id "11111111-0000-4000-8000-000000000000" :title "t"))
+  (let* ((child (romacs-agent-summary--make :id "11111111-0000-4000-8000-000000000000" :title "t"))
          (wake (romacs-agent-tools--wake-text child '(1 "done" nil)))
          (items (romacs-agent-handoff-items (list '(:type input :text "do it") (list :type 'input :text wake)))))
     (should (equal (mapcar (lambda (i) (plist-get i :role)) items) '(user tool)))
     ;; The last request is the user's, not the wake.
     (should (string-match-p "User: do it" (romacs-agent-handoff-brief items "x" "Go." 40)))))
+
+(ert-deftest romacs-agent-handoff-messages-in-one-turn-keep-their-senders ()
+  ;; romacs#405: a turn may take several sessions' messages; each is its
+  ;; sender's in the brief, saying its own text.  Texts kept bounded (a
+  ;; turn's row) no longer make up the turn's: one item of the whole text
+  ;; names every sender, never the first alone.
+  (let ((messages (list (list :kind "parent" :from '(:name "lead") :text "a")
+                        (list :kind "sibling" :from '(:name "peer") :text "b")
+                        (list :kind "parent" :from '(:name "lead") :text "c")))
+        (texts (lambda (events) (mapcar (lambda (i) (plist-get i :text)) (romacs-agent-handoff-items events)))))
+    (should (equal (funcall texts (list (list :type 'input :text "a\n\nb\n\nc" :messages messages)))
+                   '("Message from lead (parent): a" "Message from peer (sibling): b" "Message from lead (parent): c")))
+    (should (equal (funcall texts (list (list :type 'input :text "a\n\nb\n\ncc" :messages messages)))
+                   '("Message from lead (parent), peer (sibling): a\n\nb\n\ncc")))))
 
 (ert-deftest romacs-agent-handoff-the-thread-starts-with-what-was-imported ()
   (require 'romacs-agent)

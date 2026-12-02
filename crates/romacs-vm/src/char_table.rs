@@ -243,12 +243,12 @@ mod tests {
         vm.set_gc_moving(true);
         run(&mut vm, "(make-vector 100 nil)");
         run(&mut vm, "(setq ct-leaf (make-char-table nil)) (aset ct-leaf 65537 (list (copy-sequence \"leaf-payload\")))");
-        let table_value = vm.slots[vm.names["ct-leaf"]].value;
+        let table_value = vm.var(vm.names["ct-leaf"]);
         let data::Object::CharTable(table) = vm.object(table_value).unwrap() else { panic!() };
         let leaf = child(&child(&child(&table.root, 1), 0), 0);
         let before = CharTableNode::get(&leaf, 65537);
         vm.collect(&mut []);
-        let table_value = vm.slots[vm.names["ct-leaf"]].value;
+        let table_value = vm.var(vm.names["ct-leaf"]);
         let data::Object::CharTable(table) = vm.object(table_value).unwrap() else { panic!() };
         let after_leaf = child(&child(&child(&table.root, 1), 0), 0);
         assert!(Arc::ptr_eq(&leaf, &after_leaf), "native identity survives moving GC");
@@ -303,9 +303,9 @@ mod tests {
         assert_eq!(vm.heap_stats().live_objects, 0, "character tables must not allocate at startup");
         run(&mut vm, "(make-vector 100 nil)");
         run(&mut vm, "(setq ct-chain (make-char-table nil)) (set-char-table-parent ct-chain (make-char-table nil)) (set-char-table-range (char-table-parent ct-chain) '(128 . 4194303) (list (copy-sequence \"range-payload\")))");
-        let before = vm.slots[vm.names["ct-chain"]].value;
+        let before = vm.var(vm.names["ct-chain"]);
         vm.collect(&mut []);
-        let after = vm.slots[vm.names["ct-chain"]].value;
+        let after = vm.var(vm.names["ct-chain"]);
         assert_ne!(before, after, "fixture must move the rooted child");
         let value = run(&mut vm, "(aref ct-chain 128512)");
         assert_eq!(vm.display(value).unwrap(), "(\"range-payload\")");
@@ -330,7 +330,7 @@ mod tests {
         let mut vm = Vm::new();
         let result = vm.eval_source_raw("(setq ct-wide (make-char-table nil 'init)) (set-char-table-range ct-wide '(128 . 4194303) 'wide)");
         assert!(result.is_ok(), "set-char-table-range must be callable: {result:?}");
-        let data::Object::CharTable(table) = vm.object(vm.slots[vm.names["ct-wide"]].value).unwrap() else { panic!() };
+        let data::Object::CharTable(table) = vm.object(vm.var(vm.names["ct-wide"])).unwrap() else { panic!() };
         assert!(table.storage_bytes(true) < 4096, "a broad range must remain compressed");
         eprintln!("compressed 128..4194303: {} bytes", table.storage_bytes(true));
         let value = run(&mut vm, "(list (aref ct-wide 127) (aref ct-wide 128) (aref ct-wide 128512) (aref ct-wide 4194303))");
@@ -354,13 +354,13 @@ mod tests {
         // Dead prefix ensures both the table and its sole-owned referent move.
         run(&mut vm, "(make-vector 100 nil)");
         run(&mut vm, "(setq ct-root (make-char-table 'ct-purpose)) (set-char-table-extra-slot ct-root 1 (list (copy-sequence \"payload\") 42))");
-        let table_before = vm.slots[vm.names["ct-root"]].value;
+        let table_before = vm.var(vm.names["ct-root"]);
         let data::Object::CharTable(table) = vm.object(table_before).unwrap() else { panic!() };
         let payload_before = table.extras[1];
         let collections = vm.heap_stats().collections;
         vm.collect(&mut []);
         assert!(vm.heap_stats().collections > collections);
-        let table_after = vm.slots[vm.names["ct-root"]].value;
+        let table_after = vm.var(vm.names["ct-root"]);
         let data::Object::CharTable(table) = vm.object(table_after).unwrap() else { panic!() };
         let payload_after = table.extras[1];
         assert_ne!(table_before, table_after, "fixture must move table");
@@ -973,7 +973,8 @@ pub(super) struct CharTable {
     default: Value,
     parent: Value,
     extras: Vec<Value>,
-    /// Counts the writes to its characters, for what is derived from them.
+    /// Counts the writes to its characters, default, parent and extra slots,
+    /// for what is derived from them.
     edits: u64,
     /// This table among all others, made, copied or read (`fresh_serial`):
     /// what derived data keys on, since an address may be reused or moved.
@@ -1042,6 +1043,10 @@ impl CharTable {
     pub(super) fn parent(&self) -> Value {
         self.parent
     }
+    /// This table among all others, and how often it was written.
+    pub(super) fn edits(&self) -> (u64, u64) {
+        (self.serial, self.edits)
+    }
     pub(super) fn purpose(&self) -> Value {
         self.purpose
     }
@@ -1051,11 +1056,13 @@ impl CharTable {
     /// Extra slot I, which must exist, as VALUE.
     pub(super) fn set_extra(&mut self, i: usize, value: Value) {
         wrote(&CharTableSlot::Value(value));
+        self.edits += 1;
         self.extras[i] = value;
     }
     /// Every extra slot, as VALUES, one each.
     pub(super) fn set_extras(&mut self, values: &[Value]) {
         for &value in values { wrote(&CharTableSlot::Value(value)); }
+        self.edits += 1;
         self.extras.copy_from_slice(values);
     }
     pub fn new(purpose: Value) -> Self {
@@ -1177,6 +1184,7 @@ impl CharTable {
     }
     pub(super) fn set_default(&mut self, value: Value) {
         wrote(&CharTableSlot::Value(value));
+        self.edits += 1;
         self.default = value;
     }
     pub(super) fn set_purpose(&mut self, value: Value) {
@@ -1185,6 +1193,7 @@ impl CharTable {
     }
     pub(super) fn set_parent(&mut self, value: Value) {
         wrote(&CharTableSlot::Value(value));
+        self.edits += 1;
         self.parent = value;
     }
     /// The ASCII slot read again from the root, after a write below it

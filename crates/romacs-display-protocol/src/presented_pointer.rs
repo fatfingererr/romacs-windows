@@ -422,9 +422,8 @@ impl PresentedHitQuery {
     ///
     /// There is deliberately no constructor taking raw coordinates. A
     /// `PresentationFramePoint` can only come from mapping a surface point
-    /// through the transform the frame was drawn with, so a hit test cannot
-    /// silently ask about the wrong pixel while panes are in motion — the case
-    /// that would otherwise select the wrong window mid-`split-window`.
+    /// through a witness of the presentation it was drawn for, so a hit test
+    /// always names the presentation it asks about.
     #[must_use]
     pub const fn new(point: crate::interaction_projection::PresentationFramePoint) -> Self {
         Self { point }

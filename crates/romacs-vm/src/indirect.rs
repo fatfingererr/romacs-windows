@@ -316,8 +316,9 @@ mod tests {
     /// the collector's explicit roots keep it.
     fn unlist(vm: &mut Vm, name: &str) {
         let slot = vm.slot(&format!("#:vm2-buffer:{name}"));
-        vm.slots[slot].value = Value::UNBOUND;
-        vm.set_buffer_order(&[]);
+        let buffer = vm.var(slot);
+        vm.set_var(slot, Value::UNBOUND);
+        vm.unlist_buffer(buffer);
     }
 
     #[test]

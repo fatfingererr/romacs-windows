@@ -6,6 +6,7 @@
 //! (PRIMITIVE-DOCTRINE section 3): every Value needed after a callback is a
 //! saved register of the continuation activation, never a Rust local.
 use super::*;
+use crate::insdel::Typing;
 use crate::prim::leaf::Kind;
 
 fn symbolp(cx: &Leaf<'_>, v: Value) -> bool {
@@ -273,35 +274,74 @@ const ARGS: usize = 11; // reversed argument list
 const HISTORY: usize = 12; // reversed command-history items
 const FLAGS: usize = 13; // RECORD_THEN_FAIL | ARG_FROM_TTY
 const POSITION_ARGS: usize = 14;
-const WIDTH: usize = 15;
+const STREAM: usize = 15; // the input stream the command variables were saved from
+const WIDTH: usize = 16;
 const RECORD_THEN_FAIL: i64 = 1;
 const ARG_FROM_TTY: i64 = 2;
-const COMMAND_VARS: [&str; 4] = ["this-command", "this-original-command", "real-this-command", "last-command"];
 
 defsubr! { name = "call-interactively", gnu = "callint.c:256", effect = Global,
 fn call_interactively(cx, function: Value; optional record_flag: Value, keys: Value) -> Step {
     // callint.c:282-299, in GNU's order: save the command variables, check
     // KEYS (CHECK_VECTOR), take the prefix, then ask `interactive-form'
     // through its symbol (so advice on it applies).
+    // The command variables and the prefix are the current input stream's
+    // cells; they are restored into that stream (`run_command`).
     let mut saved = vec![Value::NIL; WIDTH];
-    for (i, name) in COMMAND_VARS.iter().enumerate() {
-        let symbol = cx.intern(name);
-        saved[SAVED_VARS + i] = cx.variable_value(symbol)?.unwrap_or(Value::NIL);
-    }
+    let (context, stream) = cx.command_context();
+    saved[SAVED_VARS..SAVED_VARS + 4].copy_from_slice(&context[..4]);
+    saved[STREAM] = stream;
     if keys != Value::NIL && cx.kind(keys) != Kind::Vector {
         return Err(Fault::Wrong("vectorp", keys));
     }
-    let prefix = cx.intern("current-prefix-arg");
     saved[FUNCTION] = function;
     saved[RECORD] = record_flag;
     saved[KEYS] = keys;
-    saved[PREFIX] = cx.variable_value(prefix)?.unwrap_or(Value::NIL);
+    saved[PREFIX] = context[4];
     saved[POS] = fixnum(0);
     saved[NEXT_EVENT] = fixnum(0);
     saved[FLAGS] = fixnum(0);
-    let f = cx.intern("interactive-form");
+    let f = cx.typing_symbol(Typing::InteractiveForm);
+    if crate::prim::name(cx.symbol_function(f)?) == Some("interactive-form")
+        && self_insert_spec(cx, function, f)?
+    {
+        let prefix = spec_variable(cx, Typing::CurrentPrefixArg)?;
+        let count = prefix_numeric(cx, prefix);
+        let event = spec_variable(cx, Typing::LastCommandEvent)?;
+        let values = list(cx, &[count, event]);
+        return got_values(cx, values, &saved);
+    }
     Ok(Step::Call { f, args: vec![function], then: got_form, saved })
 }}
+
+fn self_insert_spec(cx: &mut Leaf<'_>, mut function: Value, property: Value) -> std::result::Result<bool, Fault> {
+    for _ in 0..=cx.symbol_limit() {
+        if function == Value::NIL {
+            return Ok(false);
+        }
+        if !symbolp(cx, function) {
+            if crate::prim::name(function) != Some("self-insert-command") {
+                return Ok(false);
+            }
+            for (name, symbol) in [("eval", Typing::Eval), ("list", Typing::List), ("prefix-numeric-value", Typing::PrefixNumericValue)] {
+                let symbol = cx.typing_symbol(symbol);
+                if crate::prim::name(cx.symbol_function(symbol)?) != Some(name) {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
+        if get(cx, function, property)? != Value::NIL {
+            return Ok(false);
+        }
+        function = cx.symbol_function(function)?;
+    }
+    Ok(false)
+}
+
+fn spec_variable(cx: &mut Leaf<'_>, name: Typing) -> std::result::Result<Value, Fault> {
+    let symbol = cx.typing_symbol(name);
+    cx.variable_value(symbol)?.ok_or_else(|| Fault::VoidVariable(symbol))
+}
 
 fn got_form(cx: &mut Leaf<'_>, form: Value, saved: &[Value]) -> Next {
     let function = saved[FUNCTION];
@@ -438,13 +478,11 @@ fn recorded(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     run_command(cx, saved)
 }
 
-/// Restore the command variables (callint.c:792-795) and call
-/// `funcall-interactively' through its symbol with the arguments.
+/// Restore the command variables (callint.c:792-795) into the stream they
+/// were saved from, which an interactive spec may have switched away from,
+/// and call `funcall-interactively` through its symbol with the arguments.
 fn run_command(cx: &mut Leaf<'_>, saved: &[Value]) -> Next {
-    for (i, name) in COMMAND_VARS.iter().enumerate() {
-        let symbol = cx.intern(name);
-        cx.store_variable(symbol, saved[SAVED_VARS + i])?;
-    }
+    cx.restore_command_context(saved[STREAM], [saved[SAVED_VARS], saved[SAVED_VARS + 1], saved[SAVED_VARS + 2], saved[SAVED_VARS + 3]])?;
     let mut args = vec![saved[FUNCTION]];
     let mut tail = saved[ARGS];
     let mut reversed = Vec::new();
@@ -474,12 +512,8 @@ fn spec_bytes(cx: &Leaf<'_>, saved: &[Value]) -> std::result::Result<Vec<u8>, Fa
 
 /// The KEYS vector (callint.c:286-292): the argument, else this-command-keys.
 fn keys(cx: &mut Leaf<'_>, saved: &[Value]) -> std::result::Result<Vec<Value>, Fault> {
-    let keys = if saved[KEYS] != Value::NIL {
-        saved[KEYS]
-    } else {
-        let symbol = cx.intern(super::keyboard::COMMAND_KEYS);
-        cx.variable_value(symbol)?.unwrap_or(Value::NIL)
-    };
+    let keys = saved[KEYS];
+    if keys == Value::NIL { return Ok(cx.command_keys().to_vec()); }
     Ok(if cx.kind(keys) == Kind::Vector { cx.vector_values(keys)? } else { vec![] })
 }
 

@@ -4,7 +4,7 @@
 //! Every key here is made by the host's own translation (`native.rs').
 use romacs_display_runtime::{backend::wgpu::*, host_types::FrontendKey, thread_comm::InputEvent};
 use romacs_vm::{CommandEvent, Vm};
-use romacs_vm_gui::{command, native, startup};
+use romacs_vm_gui::{native, startup};
 #[path = "support/home.rs"]
 mod home;
 
@@ -33,7 +33,7 @@ const TAB: FrontendKey = FrontendKey::Keysym(0xff09);
 fn type_keys(vm: &mut Vm, keys: Vec<CommandEvent>, commands: usize) -> Vec<String> {
     vm.set_host_input(Some(Box::new(Keyboard(keys.into()))));
     let out = (0..commands).map(|_| {
-        let outcome = command::run(vm).unwrap();
+        let outcome = vm.host_command().unwrap();
         match outcome.signal {
             Some(s) => format!("{:?} signalled {} {}", outcome.command, s.condition, s.data),
             None => outcome.command.unwrap_or_default(),

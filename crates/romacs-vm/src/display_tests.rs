@@ -75,10 +75,38 @@ fn a_band_shows_control_characters_as_gnu_display_does() {
     assert_eq!(stretches, vec![romacs_layout_input::Stretch { byte: 2, width: align }]);
 }
 
+/// A lone surrogate and a code above U+10FFFF are not printable, so a
+/// window row shows each as GNU's octal escape in `escape-glyph'
+/// (get_next_display_element), not the Unicode character its placeholder
+/// borrows; those characters themselves show as themselves.
+#[test]
+fn a_row_shows_codes_unicode_lacks_as_octal_escapes_and_their_twins_as_themselves() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    vm.eval_source(
+        r##"(progn
+      (internal-make-lisp-face 'escape-glyph)
+      (internal-set-lisp-face-attribute 'escape-glyph :foreground "#123456" (selected-frame))
+      (set-buffer (get-buffer-create "placeholders"))
+      (insert (string ?a #xd800 #x11f600 #x1f600 #xe800 #xe9 ?b) "\n")
+      (set-window-buffer nil (current-buffer)))"##,
+    )
+    .unwrap();
+    let snapshot = vm.display_snapshot(640, 480).unwrap();
+    let text = &snapshot.text;
+    let row = "a\\154000\\4373000\u{1f600}\u{e800}\u{e9}b";
+    let start = text.utf8.find(row).unwrap_or_else(|| panic!("{:?}", text.utf8));
+    let escaped = |at: usize| text.face_runs.iter().find(|run| run.bytes.contains(&(start + at)))
+        .is_some_and(|run| snapshot.faces[run.face.0 as usize].foreground == [0x12, 0x34, 0x56]);
+    let escapes = 1..1 + "\\154000\\4373000".len();
+    assert!(escapes.clone().all(escaped), "{:?}", text.face_runs);
+    assert!(!escaped(0) && !(escapes.end..row.len()).any(escaped), "{:?}", text.face_runs);
+}
+
 /// The value of `romacs-mode-line-format`.
 fn segment(vm: &mut Vm) -> Value {
     let slot = vm.slot("romacs-mode-line-format");
-    vm.slots[slot].value
+    vm.var(slot)
 }
 
 /// The form's propertized string for `romacs-mode-line-format` as it is

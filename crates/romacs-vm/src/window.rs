@@ -2,7 +2,7 @@
 use crate::{data::Object, *};
 #[path = "redisplay.rs"]
 mod redisplay;
-pub(crate) use redisplay::{shown_bytes, Recentred};
+pub(crate) use redisplay::{line_start, newlines, shown_bytes, Recentred};
 #[path = "window_config.rs"]
 mod config;
 pub(crate) use config::WindowConfiguration;
@@ -10,6 +10,7 @@ pub(crate) const ROOT: &str = "#:vm2-root-window";
 const MINI: &str = "#:vm2-minibuffer-window";
 const SELECTED: &str = "#:vm2-selected-window";
 #[derive(Clone, romacs_snapshot::Snapshot)]
+// GC_PUBLIC: window accessors
 pub(super) struct Window {
     pub id: u64,
     pub frame: Value,
@@ -89,6 +90,13 @@ pub(super) struct Window {
     /// How many times the window's buffer changed: what a record of its
     /// display compares, as a collection moves the buffer's Value.
     pub(crate) shows: u64,
+    /// For a window showing a stand-in, its view's picture revisions,
+    /// shared with the ownership receiver and the render thread
+    /// (`PaneRevisions`): one per window id, owner incarnation and view
+    /// generation, which ownership's view slot makes, a fresh one for a
+    /// new view or incarnation. None for any other window. The redisplay
+    /// trigger reads it (`Vm::display_stale').
+    pub(crate) pane_revisions: Option<std::sync::Arc<romacs_display_protocol::pane_revisions::PaneRevisions>>,
     pub force_start: bool,
 }
 impl Window {
@@ -143,6 +151,7 @@ impl Window {
             end_distance: 0,
             end_valid: false,
             shows: 0,
+            pane_revisions: None,
             force_start: false,
         }
     }
@@ -197,10 +206,13 @@ pub(super) struct WindowState {
     /// The display's device pixels per logical pixel (a HiDPI output's
     /// scale): images are decoded at it and laid out in logical pixels.
     pub device_scale: f32,
+    /// An owner's: its frames are laid out for its master's display, so
+    /// they show fringes with no display open here (owner/display.rs).
+    pub laid_for_display: bool,
 }
 impl Default for WindowState {
     fn default() -> Self {
-        Self { next: 1, select_count: 0, line: 20, column: 10, next_frame: 1, device_scale: 1.0 }
+        Self { next: 1, select_count: 0, line: 20, column: 10, next_frame: 1, device_scale: 1.0, laid_for_display: false }
     }
 }
 impl Vm {
@@ -547,11 +559,11 @@ impl Vm {
             // Selecting a window selects its frame (window.c select_window).
             let frame = self.window(v)?.frame;
             let slot = self.slot(crate::frame::SELECTED_FRAME);
-            self.slots[slot].value = frame;
+            self.set_var(slot, frame);
             self.frame_mut(frame)?.selected = v;
         }
         let buffer = self.window(v)?.buffer;
-        self.slots[self.buffer_slot].value = buffer;
+        self.set_buffer_cell(buffer);
         // window.c select_window's record_and_return: record_buffer moves
         // the buffer to the front of `buffer-list' (buffer.c:2120).
         if record { self.record_buffer_model(buffer); }
@@ -610,6 +622,16 @@ impl Vm {
             }
         }
         Ok(())
+    }
+    fn apply_prepared_size(&mut self, root: Value, horizontal: bool, size: u32, edge: u32) -> Result<bool> {
+        if !self.prepared_size_valid(root, horizontal, size)? {
+            return Ok(false);
+        }
+        self.apply_prepared(root, horizontal, edge)?;
+        Ok(true)
+    }
+    fn prepared_size_valid(&self, root: Value, horizontal: bool, size: u32) -> Result<bool> {
+        Ok(self.window(root)?.new_pixel == size && self.prepared_check(root, horizontal, Value::NIL)?)
     }
     fn replace_tree_node(&mut self, old: Value, new: Value) -> Result<()> {
         let parent = self.window(old)?.parent;
@@ -729,7 +751,7 @@ impl Vm {
             let next = self.first_leaf(self.frame(frame)?.root)?;
             self.frame_mut(frame)?.selected = next;
             if self.window(selected)?.dead {
-                self.slots[self.buffer_slot].value = self.window(next)?.buffer;
+                self.set_buffer_cell(self.window(next)?.buffer);
                 let point = self.marker_position_value(self.window(next)?.point)?;
                 self.set_buffer_point_for_window(next, point)?;
             }
@@ -987,17 +1009,13 @@ impl Vm {
         width: u32,
         height: u32,
     ) -> Result<Vec<(u32, u32, romacs_layout_input::WindowSnapshot)>> {
+        // REENTRY(resize_root_window, clean): its size is plain; the root window is read again from the frame after it
         self.resize_root_window(frame, width, height)?;
         let root = self.frame_of_id(frame)?;
         self.set_top_frame_geometry(root, width, height, self.window_state.line, self.window_state.column)?;
-        let mut ids = vec![];
-        self.window_leaf_ids(self.frame(root)?.root, &mut ids)?;
+        let ids = self.frame_window_ids(root)?;
         let mini = self.frame(root)?.minibuffer;
-        // A hosted mini-window is shown with its host's windows, and a
-        // borrowed one with its own frame's.
-        let host = self.minibuffer_host(root);
         let own = self.owns_minibuffer(root)?;
-        if host.is_none() && own { ids.push(self.window(mini)?.id); }
         // Redisplay sizes the mini-window to its display before laying out.
         if own && self.resize_mini_window(root, mini)? { self.refit_mini_window(root, width, height)?; }
         self.reconcile_terminal_geometry()?;
@@ -1010,10 +1028,10 @@ impl Vm {
     }
     /// GNU WINDOW_LEFT_FRINGE_WIDTH and WINDOW_RIGHT_FRINGE_WIDTH
     /// (window.h): V's own widths, else its frame's; none on a frame
-    /// without a window system.
+    /// without a window system (`fringes_shown`).
     /// The minibuffer window a child frame hosts has that frame's.
     pub(crate) fn window_fringe_widths(&self, v: Value) -> Result<[u32; 2]> {
-        if !self.window_system_open() { return Ok([0, 0]); }
+        if !self.fringes_shown() { return Ok([0, 0]); }
         let w = self.window(v)?;
         let shown_in = match self.minibuffer_host(self.top_frame(w.frame)) { Some(host) if w.mini => host, _ => w.frame };
         let frame = self.frame(shown_in).map_or([0, 0], |f| f.fringes);
@@ -1025,7 +1043,7 @@ impl Vm {
     /// PERSISTENT, when given, unless the widths failed. True when V
     /// changed. Nothing on a frame without a window system.
     pub(crate) fn set_window_fringes(&mut self, v: Value, widths: [Value; 2], outside: bool, persistent: Option<bool>) -> Result<bool> {
-        if !self.window_system_open() { return Ok(false); }
+        if !self.fringes_shown() { return Ok(false); }
         let new = widths.map(|width| width.integer_value().and_then(|n| u32::try_from(n).ok()));
         let frame = { let w = self.window(v)?; self.frame(w.frame).map_or([0, 0], |f| f.fringes) };
         let column = self.window_state.column;
@@ -1086,25 +1104,44 @@ impl Vm {
     /// The live windows IDS name, frozen and placed in their frame. Lisp
     /// run by one window's redisplay may delete a later one, or its own.
     pub(super) fn snapshot_leaves(&mut self, ids: Vec<u64>) -> Result<Vec<(u32, u32, romacs_layout_input::WindowSnapshot)>> {
-        // The kept window list, not a heap walk (live_window_index).
-        let live = |vm: &mut Self, id| vm.live_window_index(id).map(|i| Value::reference(i + 1, 0));
         let mut snapshots = vec![];
         for id in ids {
-            let Some(v) = live(self, id) else { continue };
-            let w = self.window(v)?;
-            // A hosting child frame's root window may have no lines.
-            if w.height == 0 { continue; }
-            let [left, right] = self.window_text_insets(v)?;
-            let [_, below] = self.window_dividers(v)?;
-            let w = self.window(v)?;
-            let (x, y, width, height) = (w.x + left, w.y, w.width.saturating_sub(left + right), w.height.saturating_sub(below));
+            let Some((v, (x, y, width, height))) = self.shown_leaf(id)? else { continue };
             match self.snapshot_window(v, width, height) {
                 Ok(snapshot) => snapshots.push((x, y, snapshot)),
-                Err(_) if live(self, id).is_none() => {}
+                Err(_) if self.live_window(id).is_none() => {}
                 Err(error) => return Err(error),
             }
         }
         Ok(snapshots)
+    }
+    /// The live window whose id is ID: the kept window list, not a heap
+    /// walk (`live_window_index').
+    pub(super) fn live_window(&mut self, id: u64) -> Option<Value> {
+        self.live_window_index(id).map(|i| Value::reference(i + 1, 0))
+    }
+    /// The live window ID as a frame snapshot shows it, with its text
+    /// area's box (x, y, width, height); None when it is gone or has no
+    /// lines (a hosting child frame's root window may have none).
+    pub(super) fn shown_leaf(&mut self, id: u64) -> Result<Option<(Value, (u32, u32, u32, u32))>> {
+        let Some(v) = self.live_window(id) else { return Ok(None) };
+        if self.window(v)?.height == 0 { return Ok(None); }
+        let [left, right] = self.window_text_insets(v)?;
+        let [_, below] = self.window_dividers(v)?;
+        let w = self.window(v)?;
+        Ok(Some((v, (w.x + left, w.y, w.width.saturating_sub(left + right), w.height.saturating_sub(below)))))
+    }
+    /// The ids of the windows top-level frame ROOT's snapshot shows of its
+    /// own, in its order: its leaves, then its mini-window unless a child
+    /// frame hosts it (shown with its host's windows) or another frame's
+    /// is borrowed.
+    pub(super) fn frame_window_ids(&mut self, root: Value) -> Result<Vec<u64>> {
+        let mut ids = vec![];
+        self.window_leaf_ids(self.frame(root)?.root, &mut ids)?;
+        if self.minibuffer_host(root).is_none() && self.owns_minibuffer(root)? {
+            ids.push(self.window(self.frame(root)?.minibuffer)?.id);
+        }
+        Ok(ids)
     }
     /// The leaf ids of window V's subtree, in tree order.
     pub(super) fn leaf_ids(&self, v: Value) -> Result<Vec<u64>> {
@@ -1401,13 +1438,14 @@ impl Vm {
         let axis = if horizontal { Value::TRUE } else { Value::NIL };
         for ignore in [Value::NIL, Value::TRUE] {
             let root = self.root_window_of_id(frame)?;
+            // REENTRY(call_prepared_source_raw, clean): its arguments are rooted by the call; the root window is read again from the host frame after it
             match self.call_prepared_source_raw(RESIZE, &[root, Value::integer(delta)?, axis, ignore]) {
                 Ok(called) if called != Value::NIL => {}
                 _ => return Ok(()),
             }
             let root = self.root_window_of_id(frame)?;
-            if self.window(root)?.new_pixel == size && self.prepared_check(root, horizontal, Value::NIL)? {
-                return self.apply_prepared(root, horizontal, edge);
+            if self.apply_prepared_size(root, horizontal, size, edge)? {
+                break;
             }
         }
         Ok(())
@@ -1534,7 +1572,7 @@ impl Vm {
         }
         let arg = |i: usize| {
             if i < n {
-                self.stack[start + i]
+                self.mutator.stack[start + i]
             } else {
                 Value::NIL
             }
@@ -1610,7 +1648,7 @@ impl Vm {
                 if v == self.window_root(SELECTED) {
                     // CHECK_FIXNUM_COERCE_MARKER replaces POS when the
                     // window's buffer is not current, so that POS is returned.
-                    let coerced = self.window(v)?.buffer != self.slots[self.buffer_slot].value;
+                    let coerced = self.window(v)?.buffer != self.buffer_cell();
                     let pos = if coerced && matches!(self.object_if(b), Some(Object::Marker(_))) { self.marker_position_value(b)? } else { b };
                     self.set_buffer_point_for_window(v, pos)?;
                     if coerced { pos } else { b }
@@ -1804,6 +1842,50 @@ pub(crate) struct TextArea {
     pub body_height: i64,
     pub vscroll: i64,
 }
+/// A part of a window, as `coordinates_in_window' names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Part { Text, ModeLine, HeaderLine, LeftFringe, RightFringe, LeftMargin, RightMargin, RightDivider, BottomDivider }
+impl Part {
+    /// The symbol that names it in a mouse position, none for the text area.
+    pub(crate) fn name(self) -> Option<&'static str> {
+        Some(match self {
+            Part::Text => return None,
+            Part::ModeLine => "mode-line",
+            Part::HeaderLine => "header-line",
+            Part::LeftFringe => "left-fringe",
+            Part::RightFringe => "right-fringe",
+            Part::LeftMargin => "left-margin",
+            Part::RightMargin => "right-margin",
+            Part::RightDivider => "right-divider",
+            Part::BottomDivider => "bottom-divider",
+        })
+    }
+}
+/// AREA's part at X, Y pixels from the window's top left (window.c
+/// coordinates_in_window), with the window's WIDTH by HEIGHT and its left
+/// fringe, its margins and dividers in pixels.
+pub(crate) fn part_at(area: &TextArea, fringes: [i64; 2], outside: bool, [width, height]: [i64; 2], dividers: [i64; 2], x: i64, y: i64) -> Part {
+    if y >= height - dividers[1] { return Part::BottomDivider; }
+    if x >= width - dividers[0] { return Part::RightDivider; }
+    if y >= height - dividers[1] - area.mode_line { return Part::ModeLine; }
+    if y < area.header_line { return Part::HeaderLine; }
+    let margins = [area.left_margin * area.column, area.right_margin * area.column];
+    let text = fringes[0] + margins[0];
+    if x < text {
+        // The fringe is beside the text, or outside the margin.
+        let fringe = if outside { x < fringes[0] } else { x >= margins[0] };
+        return if fringe { Part::LeftFringe } else { Part::LeftMargin };
+    }
+    let end = text + area.body_width;
+    if x < end { return Part::Text; }
+    let right = x - end;
+    let fringe = if outside { right >= margins[1] } else { right < fringes[1] };
+    if fringe { Part::RightFringe } else { Part::RightMargin }
+}
+/// A pixel of a frame in one of its windows: the window, the part there,
+/// and X, Y from its top left.
+pub(crate) struct Place { pub window: Value, pub part: Part, pub x: i64, pub y: i64 }
+
 /// The window surface `prims/window.rs` declares as primitives (GNU
 /// window.c, frame.c and minibuf.c's `active-minibuffer-window`). Reached only
 /// through `Leaf::windows`, so a body never holds `&mut Vm`; nothing here
@@ -2358,7 +2440,7 @@ impl<'a> Windows<'a> {
         let (width, height) = self.frame_text_pixels(frame)?;
         let height = if self.is_child_frame(frame)? { height } else { height.saturating_sub(self.vm.tab_bar_lines(frame) * self.vm.window_state.line) };
         let ([left, right], _) = self.frame_chrome(frame)?;
-        Ok((if self.vm.window_system_open() { width.saturating_sub(left + right) } else { width }, height))
+        Ok((if self.vm.fringes_shown() { width.saturating_sub(left + right) } else { width }, height))
     }
     /// FRAME_COLS and FRAME_LINES of FRAME's text area.
     pub(crate) fn frame_text_size(&mut self, frame: Value) -> std::result::Result<(i64, i64), Fault> {
@@ -2371,6 +2453,7 @@ impl<'a> Windows<'a> {
     pub(crate) fn store_frame_parameter(&mut self, frame: Value, key: Value, value: Value) -> std::result::Result<(), Fault> {
         self.live_frame(frame)?;
         let frame = if frame == Value::NIL { self.frame() } else { frame };
+        self.vm.display_state.frame_revision += 1;
         let parameters = &mut self.vm.frame_mut(frame).map_err(internal)?.parameters;
         match parameters.iter_mut().find(|(k, _)| *k == key) {
             Some((_, v)) => *v = value,
@@ -2448,7 +2531,7 @@ impl<'a> Windows<'a> {
         self.live_frame(frame)?;
         let frame = if frame == Value::NIL { self.frame() } else { frame };
         let id = self.vm.frame(frame).map_err(internal)?.id;
-        if let Some(host) = self.vm.window_system_host() { host.set_frame_alpha(id, alpha, limit); }
+        self.vm.with_window_system_host(|host| host.set_frame_alpha(id, alpha, limit));
         Ok(())
     }
     /// frame.c:286: the frame's type, t on the initial terminal and the
@@ -2472,7 +2555,7 @@ impl<'a> Windows<'a> {
     pub(crate) fn last_nonminibuffer_frame(&mut self) -> Out {
         self.vm.ensure_windows().map_err(internal)?;
         let i = self.vm.slot("#:vm2-last-nonminibuffer-frame");
-        Ok(self.vm.slots[i].value)
+        Ok(self.vm.var(i))
     }
     pub(crate) fn frame_terminal(&mut self, frame: Value) -> Out {
         self.live_frame(frame)?;
@@ -2541,7 +2624,7 @@ impl<'a> Windows<'a> {
         let frame = if frame == Value::NIL { self.frame() } else { frame };
         let host = self.vm.slot(crate::prim::ECHO_AREA_HOST);
         let initial = self.vm.frame_type() == Value::TRUE
-            && matches!(self.vm.slots[host].value, Value::NIL | Value::UNBOUND);
+            && matches!(self.vm.var(host), Value::NIL | Value::UNBOUND);
         if let Some(Object::Frame(f)) = self.vm.object_if(frame) {
             return Ok(if f.live && initial { Value::TRUE } else { Value::NIL });
         }
@@ -2555,10 +2638,7 @@ impl<'a> Windows<'a> {
     pub(crate) fn terminal_name(&mut self, object: Value) -> std::result::Result<(String, bool), Fault> {
         self.vm.ensure_windows().map_err(internal)?;
         self.terminal(object).ok_or_else(|| Fault::Wrong("terminal-live-p", object))?;
-        Ok(match self.vm.window_system_host() {
-            Some(host) => (host.display_name(), false),
-            None => ("initial_terminal".into(), true),
-        })
+        Ok(self.vm.with_window_system_host(|host| (host.display_name(), false)).unwrap_or_else(|| ("initial_terminal".into(), true)))
     }
     /// terminal.c:443: a live terminal's type, as framep's.
     pub(crate) fn terminal_live_p(&mut self, object: Value) -> Value {
@@ -2745,7 +2825,7 @@ impl<'a> Windows<'a> {
     /// Whether a minibuffer is active, its window then counting as showing
     /// its buffer.
     fn minibuffer_active(&self) -> bool {
-        self.vm.names.get("romacs--minibuf-level").is_some_and(|&i| self.vm.slots[i].value.integer_value().is_some_and(|depth| depth > 0))
+        self.vm.names.get("romacs--minibuf-level").is_some_and(|&i| self.vm.var(i).integer_value().is_some_and(|depth| depth > 0))
     }
     /// The buffer window W counts as showing for `get-buffer-window': a
     /// live window's, the mini-window's only while a minibuffer is ACTIVE.
@@ -2869,10 +2949,25 @@ impl<'a> Windows<'a> {
         self.vm.display_state.version += 1;
         Ok(Value::TRUE)
     }
-    /// minibuf.c:215: the minibuffer window while a minibuffer is active.
+    /// minibuf.c:215: find the window showing the innermost prompt's buffer.
     pub(crate) fn active_minibuffer_window(&mut self) -> Out {
         self.vm.ensure_windows().map_err(internal)?;
-        Ok(if self.minibuf_level() > 0 { self.vm.window_root(MINI) } else { Value::NIL })
+        let depth = self.minibuf_level();
+        if depth <= 0 {
+            return Ok(Value::NIL);
+        }
+        let slot = self.vm.slot("romacs--minibuffer-list");
+        let list = self.vm.variable_value(slot).unwrap_or(Value::NIL);
+        let Ok((buffer, _)) = (0..depth)
+            .try_fold(list, |tail, _| self.vm.cons_pair(tail).map(|(_, rest)| rest))
+            .and_then(|entry| self.vm.cons_pair(entry))
+        else {
+            return Ok(Value::NIL);
+        };
+        Ok(self.vm.frames().into_iter()
+            .filter_map(|frame| self.vm.frame(frame).ok().map(|frame| frame.minibuffer))
+            .find(|&mini| self.vm.window(mini).is_ok_and(|w| w.live() && w.buffer == buffer))
+            .unwrap_or(Value::NIL))
     }
     /// GNU `window_list`: every frame's windows, frames in `frame-list'
     /// order, each frame's leaves in tree order, then the minibuffer window
@@ -2881,6 +2976,64 @@ impl<'a> Windows<'a> {
         let mut out = vec![];
         for frame in self.vm.frames() { self.frame_windows(frame, &mut out)?; }
         Ok(out)
+    }
+    /// Window W's start, as a buffer position.
+    pub(crate) fn start_position(&mut self, w: Value) -> std::result::Result<i64, Fault> {
+        let start = self.get(w)?.start;
+        self.vm.marker_position_value(start).map_err(internal)?.as_integer().map_err(internal)
+    }
+    /// The frame of FRAME-OR-WINDOW (nil the selected window) and pixel X,
+    /// Y there, which for a window count from its top and, with TEXT, its
+    /// text area's left (Fposn_at_x_y).
+    pub(crate) fn pixel_of(&mut self, frame_or_window: Value, x: i64, y: i64, text: bool) -> std::result::Result<(Value, i64, i64), Fault> {
+        if frame_or_window != Value::NIL && !matches!(self.vm.object_if(frame_or_window), Some(Object::Window(_))) {
+            self.live_frame(frame_or_window)?;
+            return Ok((frame_or_window, x, y));
+        }
+        let window = self.live(frame_or_window)?;
+        let [left_fringe, _] = self.vm.window_fringe_widths(window).map_err(internal)?.map(i64::from);
+        let column = i64::from(self.vm.window_state.column);
+        let w = self.get(window)?;
+        let left = if text { left_fringe + i64::from(w.left_margin) * column } else { 0 };
+        let (frame, at) = (w.frame, (x + i64::from(w.x) + left, y + i64::from(w.y)));
+        let border = self.frame_border(frame)?;
+        Ok((frame, at.0 + border, at.1 + border))
+    }
+    /// Where WINDOW's fringe, then its margin, start on its left and on its
+    /// right, in pixels from its left edge: the fringe beside the text area,
+    /// or outside the margin.
+    pub(crate) fn side_edges(&mut self, window: Value, area: &TextArea) -> std::result::Result<[[i64; 2]; 2], Fault> {
+        let [left, fringe] = self.vm.window_fringe_widths(window).map_err(internal)?.map(i64::from);
+        let outside = self.get(window)?.fringes_outside_margins;
+        let margins = [area.left_margin * area.column, area.right_margin * area.column];
+        let right = left + margins[0] + area.body_width;
+        Ok(if outside { [[0, left], [right + margins[1], right]] } else { [[margins[0], 0], [right, right + fringe]] })
+    }
+    /// The pixels from FRAME's edge to where its windows' pixels count from:
+    /// its internal border.
+    fn frame_border(&mut self, frame: Value) -> std::result::Result<i64, Fault> {
+        Ok(self.frame_internal_border_width(frame)?.integer_value().unwrap_or(0))
+    }
+    /// window_from_coordinates (window.c): the window of live FRAME holding
+    /// pixel X, Y, and the part of it there; none between or past them.
+    pub(crate) fn at_pixel(&mut self, frame: Value, x: i64, y: i64, caller: &str) -> std::result::Result<Option<Place>, Fault> {
+        let border = self.frame_border(frame)?;
+        let (x, y) = (x - border, y - border);
+        let mut leaves = vec![];
+        self.frame_windows(frame, &mut leaves)?;
+        for window in leaves {
+            let w = self.get(window)?;
+            let (left, top, width, height) = (i64::from(w.x), i64::from(w.y), i64::from(w.width), i64::from(w.height));
+            let outside = w.fringes_outside_margins;
+            if !(left..left + width).contains(&x) || !(top..top + height).contains(&y) { continue; }
+            let area = self.text_area(window, caller)?;
+            let fringes = self.vm.window_fringe_widths(window).map_err(internal)?.map(i64::from);
+            let dividers = self.vm.window_dividers(window).map_err(internal)?.map(i64::from);
+            let (x, y) = (x - left, y - top);
+            let part = part_at(&area, fringes, outside, [width, height], dividers, x, y);
+            return Ok(Some(Place { window, part, x, y }));
+        }
+        Ok(None)
     }
     /// FRAME's leaf windows, then its own mini-window, onto OUT.
     fn frame_windows(&self, frame: Value, out: &mut Vec<Value>) -> std::result::Result<(), Fault> {
@@ -3031,8 +3184,8 @@ impl<'a> Windows<'a> {
         self.vm.display_state.version += 1;
         Ok(w)
     }
-    /// window.c:3467 `Fdelete_other_windows_internal`, for VM2's one frame.
-    pub(crate) fn delete_other_windows_internal(&mut self, window: Value, root: Value) -> Out {
+    /// Decode the surviving subtree and the ancestor it will replace.
+    pub(crate) fn delete_other_windows_target(&mut self, window: Value, root: Value) -> std::result::Result<(Value, Value), Fault> {
         let w = self.valid(window)?;
         let frame_root = self.vm.root_of(w).map_err(internal)?;
         let root = if root == Value::NIL {
@@ -3048,44 +3201,91 @@ impl<'a> Windows<'a> {
             }
             r
         };
-        if w == root {
-            return Ok(Value::NIL);
-        }
-        if self.get(w)?.mini {
+        if w != root && self.get(w)?.mini {
             return Err(Fault::Error("Can’t expand minibuffer to full frame".into()));
         }
+        Ok((w, root))
+    }
+    /// Keep the selection in the surviving subtree before the expansion.
+    pub(crate) fn select_in_subtree(&mut self, w: Value) -> Out {
         let selected = self.vm.window_root(SELECTED);
         if self.get(w)?.live() {
             if w != selected {
                 self.vm.select_window_value(w, true).map_err(internal)?;
             }
-        } else {
-            // The selected window, or the nearest previous window inside
-            // WINDOW's subtree, stays selected.
-            let mut s = selected;
-            loop {
-                let mut p = s;
-                while p != Value::NIL && p != w {
-                    p = self.get(p)?.parent;
-                }
-                if p == w {
-                    break;
-                }
-                let lambda = self.vm.intern("lambda");
-                s = self.next_window(s, lambda, Value::NIL, false)?;
-            }
-            if s != selected {
-                self.vm.select_window_value(s, true).map_err(internal)?;
-            }
+            return Ok(w);
         }
-        // WINDOW takes ROOT's place and geometry; everything else in ROOT's
-        // subtree is deleted. An internal WINDOW's children are resized
-        // proportionally (GNU asks `window--resize-root-window`; VM2 uses its
-        // frame-resize plan, ledger/divergences VM2-WIN2).
-        let (x, y, width, height) = {
-            let r = self.get(root)?;
-            (r.x, r.y, r.width, r.height)
-        };
+        let lambda = self.vm.intern("lambda");
+        let mut s = selected;
+        loop {
+            let mut p = s;
+            while p != Value::NIL && p != w {
+                p = self.get(p)?.parent;
+            }
+            if p == w {
+                break;
+            }
+            s = self.next_window(s, lambda, Value::NIL, false)?;
+        }
+        if s != selected {
+            self.vm.select_window_value(s, true).map_err(internal)?;
+        }
+        Ok(s)
+    }
+    pub(crate) fn subtree_expansion(&self, w: Value, root: Value, horizontal: bool) -> Out {
+        let size = |v| self.get(v).map(|w| if horizontal { w.width } else { w.height });
+        Self::int(i64::from(size(root)?) - i64::from(size(w)?))
+    }
+    pub(crate) fn subtree_expansion_prepared(&mut self, w: Value, root: Value, horizontal: bool) -> std::result::Result<bool, Fault> {
+        self.delete_other_windows_target(w, root)?;
+        let r = self.get(root)?;
+        let size = if horizontal { r.width } else { r.height };
+        self.vm.prepared_size_valid(w, horizontal, size).map_err(internal)
+    }
+    /// Pack the prepared sizes as (window, pixels, normal size) triples so
+    /// both axes can be prepared before changing the live window geometry.
+    pub(crate) fn subtree_prepared_sizes(&self, root: Value) -> std::result::Result<Vec<Value>, Fault> {
+        let mut sizes = Vec::new();
+        let mut pending = vec![root];
+        while let Some(v) = pending.pop() {
+            let w = self.get(v)?;
+            sizes.extend([v, Self::int(i64::from(w.new_pixel))?, w.new_normal]);
+            pending.extend(w.children.iter().rev());
+        }
+        Ok(sizes)
+    }
+    fn restore_subtree_prepared_sizes(&mut self, sizes: &[Value]) -> std::result::Result<(), Fault> {
+        for size in sizes.chunks_exact(3) {
+            let w = self.get_mut(size[0])?;
+            w.new_pixel = size[1].integer_value().and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| Fault::Wrong("natnump", size[1]))?;
+            w.new_normal = size[2];
+        }
+        Ok(())
+    }
+    pub(crate) fn keep_resized_subtree(&mut self, w: Value, root: Value, heights: &[Value]) -> Out {
+        let widths = self.subtree_prepared_sizes(w)?;
+        if !heights.iter().step_by(3).eq(widths.iter().step_by(3)) {
+            return Err(Fault::Error("Window subtree changed during resize".into()));
+        }
+        let r = self.get(root)?;
+        let (x, y, height) = (r.x, r.y, r.height);
+        self.restore_subtree_prepared_sizes(heights)?;
+        if !self.vm.prepared_size_valid(w, false, height).map_err(internal)? {
+            self.restore_subtree_prepared_sizes(&widths)?;
+            return Err(Fault::Error("Prepared window heights no longer fit".into()));
+        }
+        self.vm.apply_prepared(w, false, y).map_err(internal)?;
+        self.restore_subtree_prepared_sizes(&widths)?;
+        self.vm.apply_prepared(w, true, x).map_err(internal)?;
+        self.keep_window_subtree(w, root, true)
+    }
+    /// Replace ROOT with W. A leaf, or a bare VM without window.el, still
+    /// needs its geometry assigned. A prepared subtree already tiles ROOT.
+    pub(crate) fn keep_window_subtree(&mut self, w: Value, root: Value, prepared: bool) -> Out {
+        if !prepared {
+            self.fit_window_subtree(w, root)?;
+        }
         let parent = self.get(w)?.parent;
         self.get_mut(parent)?.children.retain(|c| *c != w);
         // replace_window (root, window, true) (window.c:3667, 2571-2574):
@@ -3101,6 +3301,12 @@ impl<'a> Windows<'a> {
         }
         self.vm.replace_tree_node(root, w).map_err(internal)?;
         self.vm.retire_window(root).map_err(internal)?;
+        self.vm.display_state.version += 1;
+        Ok(Value::NIL)
+    }
+    fn fit_window_subtree(&mut self, w: Value, root: Value) -> std::result::Result<(), Fault> {
+        let r = self.get(root)?;
+        let (x, y, width, height) = (r.x, r.y, r.width, r.height);
         let (line, column) = (self.vm.window_state.line, self.vm.window_state.column);
         let mut geometry = vec![];
         self.vm
@@ -3116,8 +3322,7 @@ impl<'a> Windows<'a> {
             window.height = ht;
             window.end_valid = false;
         }
-        self.vm.display_state.version += 1;
-        Ok(Value::NIL)
+        Ok(())
     }
     /// window.c:3852: the window's buffer, its start, and the hook value,
     /// for the T2 body that runs `window-scroll-functions`.

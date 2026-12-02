@@ -27,6 +27,12 @@ pub(crate) struct BufferShape {
 }
 
 impl Leaf<'_> {
+    /// Whether the regexp cache already establishes a file name pattern's validity.
+    #[inline]
+    pub fn file_name_pattern_cached(&self, pattern: Value) -> bool {
+        self.vm.file_name_pattern_cached(pattern)
+    }
+
     /// A non-evaluating regexp search: GNU file-name handler selection must
     /// neither fold case nor overwrite the caller's match data.
     pub fn file_name_match(&mut self, pattern: Value, string: Value) -> std::result::Result<Option<usize>, Fault> {
@@ -46,10 +52,10 @@ impl Leaf<'_> {
             _ => unreachable!(),
         };
         // T1 leaf: no callbacks or collection. Restore even on variable errors.
-        self.vm.slots[self.vm.buffer_slot].value = target;
+        self.vm.set_buffer_cell(target);
         let symbol = self.intern("buffer-file-name");
         let filename = self.variable_value(symbol).map(|v| v.filter(|&v| matches!(self.kind(v), Kind::String | Kind::Bytes)));
-        self.vm.slots[self.vm.buffer_slot].value = current;
+        self.vm.set_buffer_cell(current);
         Ok((state, filename?))
     }
 
@@ -73,22 +79,32 @@ impl Leaf<'_> {
         self.vm.visit_with_truename(truename)
     }
 
-    pub fn fileio_sync_output(&self, file: &std::fs::File) -> std::io::Result<()> {
-        file.sync_all()
+    /// FILE's writes forced to disk, an issued escape.
+    pub fn fileio_sync_output(&mut self, file: &std::fs::File) -> std::io::Result<()> {
+        // HOST(escape): forces a file's writes to disk: no inverse
+        self.vm.issue(crate::host::Class::Escape, || file.sync_all())
     }
 
-    pub fn fileio_close_output(&self, file: std::fs::File) -> std::io::Result<()> {
-        crate::host::close_file(file)
+    /// FILE closed, an issued escape.
+    pub fn fileio_close_output(&mut self, file: std::fs::File) -> std::io::Result<()> {
+        self.vm.issue(crate::host::Class::Escape, || crate::host::close_file(file))
     }
 
-    pub fn fileio_write_output(&self, file: &mut std::fs::File, mut bytes: &[u8]) -> std::io::Result<()> {
+    /// BYTES written to FILE, each write an issued escape whose progress is
+    /// the bytes it wrote; a full descriptor waited on in a wait.
+    pub fn fileio_write_output(&mut self, file: &mut std::fs::File, mut bytes: &[u8]) -> std::io::Result<()> {
         use std::io::Write as _;
         let deadline = crate::host::monotonic() + std::time::Duration::from_secs(1);
         while !bytes.is_empty() {
             if crate::host::monotonic() >= deadline {
                 return Err(std::io::Error::from_raw_os_error(libc::ETIMEDOUT));
             }
-            match file.write(bytes) {
+            let written = self.vm.issue_marked(crate::host::Class::Escape, || {
+                let written = file.write(bytes);
+                if written.as_ref().is_ok_and(|&n| n > 0) { crate::host::crossing(crate::host::Class::Escape); }
+                written
+            });
+            match written {
                 Ok(0) => return Err(std::io::Error::from(std::io::ErrorKind::WriteZero)),
                 Ok(n) => bytes = &bytes[n..],
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -97,7 +113,8 @@ impl Leaf<'_> {
                     let timeout = remaining.as_millis().clamp(1, 100) as i32;
                     let mut fds = [rustix::event::PollFd::new(&*file, rustix::event::PollFlags::OUT)];
                     let timeout = rustix::event::Timespec { tv_sec: 0, tv_nsec: i64::from(timeout) * 1_000_000 };
-                    match rustix::event::poll(&mut fds, Some(&timeout)) {
+                    // HOST(block): waits on a descriptor
+                    match self.vm.wait("write-region", || rustix::event::poll(&mut fds, Some(&timeout))) {
                         Ok(_) | Err(rustix::io::Errno::INTR) => {}
                         Err(error) => return Err(error.into()),
                     }
@@ -112,7 +129,7 @@ impl Leaf<'_> {
     /// buffer primitive does.
     pub fn current_buffer(&mut self) -> std::result::Result<Value, Fault> {
         self.vm.buffer_index().map_err(Fault::Error)?;
-        Ok(self.vm.slots[self.vm.buffer_slot].value)
+        Ok(self.vm.buffer_cell())
     }
 
     pub fn buffer_shape(&mut self) -> std::result::Result<BufferShape, Fault> {

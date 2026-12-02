@@ -51,6 +51,7 @@ libc.workspace = true
 romacs-display-protocol.workspace = true
 romacs-logo.workspace = true
 romacs-renderer-wgpu.workspace = true
+romacs-documents = { path = "../romacs-documents" }
 romacs-scene.workspace = true
 kurbo.workspace = true
 
@@ -58,6 +59,9 @@ kurbo.workspace = true
 romacs-renderer-wgpu = { workspace = true, features = ["test-gpu"] }
 romacs-infra.workspace = true
 png.workspace = true
+# Pane pictures laid out as an owner lays them out (render_pass/tests/panes_test.rs).
+romacs-layout = { path = "../romacs-layout" }
+romacs-layout-input = { path = "../romacs-layout-input" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 smithay-clipboard.workspace = true

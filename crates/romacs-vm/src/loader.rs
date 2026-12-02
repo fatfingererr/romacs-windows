@@ -10,7 +10,8 @@ struct SourceRegime {
     lazy: bool,
     defer: bool,
     interpreting: bool,
-    expanded_macros: Vec<(usize, u64)>,
+    /// The outer compile's runaway count.
+    expansions: usize,
     expanded_symbols: NameSet<String>,
 }
 #[derive(Default, romacs_snapshot::Snapshot)]
@@ -132,7 +133,7 @@ impl Vm {
             .collect::<Result<Vec<_>>>()?;
         let value = self.list_value(&values);
         let slot = self.slot("load-path");
-        self.slots[slot].value = value;
+        self.set_var(slot, value);
         Ok(())
     }
     /// The loader's record as JSON: the counters and every step, with a
@@ -170,8 +171,9 @@ impl Vm {
         self.autoload_note_provide();
         if !present {
             let slot = self.slot("features");
-            let old = self.slots[slot].value;
-            self.slots[slot].value = self.alloc_cons(feature, old);
+            let old = self.var(slot);
+            let cell_value = self.alloc_cons(feature, old);
+            self.set_var(slot, cell_value);
         }
         if subfeature != Value::NIL {
             let key = self.intern("subfeatures");
@@ -188,7 +190,7 @@ impl Vm {
         // Fmemq: stop at the first match, without copying the list; the
         // copy, bounds-checked per element, made each featurep linear in
         // `features' at ~80 instructions an element.
-        let (limit, mut tail) = (self.list_limit(), self.slots[self.names["features"]].value);
+        let (limit, mut tail) = (self.list_limit(), self.var(self.names["features"]));
         for _ in 0..=limit {
             if tail == Value::NIL {
                 return Ok(false);
@@ -251,7 +253,7 @@ impl Vm {
     /// artifact's library resolutions are checked against the same names.
     pub(crate) fn load_path_roots(&mut self) -> Result<Vec<String>> {
         let slot = self.names["load-path"];
-        let entries = self.list_values(self.slots[slot].value)?;
+        let entries = self.list_values(self.var(slot))?;
         let mut roots = Vec::with_capacity(entries.len());
         let mut directory = None;
         for entry in entries {
@@ -273,7 +275,7 @@ impl Vm {
             let name = if entry == Value::NIL { directory } else { entry };
             // A name only a file name handler expands is kept as written.
             let expanded = self.expand_file_name_legacy(name, directory).unwrap_or_else(|_| {
-                self.propagated_escape = None;
+                self.mutator.propagated_escape = None;
                 name
             });
             roots.push(self.source_string(expanded)?.to_owned());
@@ -317,8 +319,9 @@ impl Vm {
         self.autoload_note_provide();
         if !present {
             let slot = self.slot("features");
-            let old = self.slots[slot].value;
-            self.slots[slot].value = self.alloc_cons(args[0], old);
+            let old = self.var(slot);
+            let cell_value = self.alloc_cons(args[0], old);
+            self.set_var(slot, cell_value);
         }
         if subfeature != Value::NIL {
             let key = self.intern("subfeatures");
@@ -343,7 +346,9 @@ impl Vm {
             Primitive::MakeInterpretedClosure => {
                 self.interpreted_closure_values(Primitive::MakeInterpretedClosure, args.to_vec())
             }
+            // REENTRY(eval_primitive, clean): ARGS are not used after the evaluation
             Primitive::Eval => self.eval_primitive(args),
+            // REENTRY(macroexpand_primitive, clean): ARGS are not used after the expansion
             Primitive::Macroexpand => self.macroexpand_primitive(args),
             Primitive::FormatModeLine => self.format_mode_line(args),
             _ => unreachable!(),
@@ -420,14 +425,14 @@ impl Vm {
     /// the expansion signals, which `eager_expansion_failure` wraps. The mark
     /// for `Self::leave_load_expansion`.
     fn enter_load_expansion(&mut self) -> usize {
-        let mark = self.signal_handlers.len();
+        let mark = self.mutator.signal_handlers.len();
         let (debug, error) = (self.intern("debug"), self.intern("error"));
         let clause = self.list_value(&[debug, error]);
-        self.signal_handlers.push(threaded::SignalHandler::Condition(clause));
+        self.mutator.signal_handlers.push(threaded::SignalHandler::Condition(clause));
         mark
     }
     fn leave_load_expansion(&mut self, mark: usize) {
-        self.signal_handlers.truncate(mark);
+        self.mutator.signal_handlers.truncate(mark);
     }
     /// A `(defvar NAME)` a top-level form has just declared:
     /// `macroexpand--all-toplevel` records it in the file's `macroexp--dynvars`
@@ -436,7 +441,7 @@ impl Vm {
     /// The variable's slot and its new value, rooted, for the watchers' write;
     /// None when this file had declared it.
     fn declared_file_special(&mut self, name: &str) -> Result<Option<(usize, RootFrame)>> {
-        if !self.file_specials.insert(name.to_owned()) {
+        if !self.mutator.file_specials.insert(name.to_owned()) {
             return Ok(None);
         }
         let symbol = self.intern(name);
@@ -464,7 +469,7 @@ impl Vm {
     /// or another signal that is no error passes as it is, as does a throw
     /// to a catch outside the load.
     fn eager_expansion_failure(&mut self, error: String) -> String {
-        let (condition, object) = match self.propagated_escape {
+        let (condition, object) = match self.mutator.propagated_escape {
             Some(threaded::Escape::Signal(condition, data)) => {
                 let cons = self.alloc_cons(condition, data);
                 (condition, cons)
@@ -480,7 +485,7 @@ impl Vm {
         let message = format!("Eager macro-expansion failure: {printed}");
         let Ok(text) = self.literal(&Form::String(message.clone())) else { return error };
         let data = self.list_value(&[text]);
-        self.propagated_escape = Some(threaded::Escape::Signal(error_symbol, data));
+        self.mutator.propagated_escape = Some(threaded::Escape::Signal(error_symbol, data));
         message
     }
     pub(super) fn source_load_active(&self) -> bool {
@@ -518,7 +523,7 @@ impl Vm {
             }
             let condition = self.intern("error");
             let data = self.list_value(&data);
-            self.propagated_escape = Some(threaded::Escape::Signal(condition, data));
+            self.mutator.propagated_escape = Some(threaded::Escape::Signal(condition, data));
             return Err(format!("Recursive load: {}", path.display()));
         }
         Ok((named, path))
@@ -552,6 +557,7 @@ impl Vm {
     }
     /// PATH's text as GNU internal multibyte bytes.
     fn source_for_load(&mut self, path: &Path) -> Result<Vec<u8>> {
+        // TODO(#436): a source file read by path, unpaired, until the shared-read slice
         let bytes = crate::host::read_file(path).map_err(|e| format!("file error: {}: {e}", path.display()))?;
         if crate::host::mode() == crate::host::Mode::Record {
             self.note_loaded(path);
@@ -591,39 +597,39 @@ impl Vm {
         // the first regime and lazily in the second.
         let expander = self.slot("internal-macroexpand-for-load");
         let lazy = matches!(self.slots[expander].function, f if f == Value::UNBOUND || f == Value::NIL);
-        let saved_lazy = std::mem::replace(&mut self.lazy_regime, lazy);
-        let defer = std::mem::replace(&mut self.defer_expansion_errors, lazy);
+        let saved_lazy = std::mem::replace(&mut self.mutator.lazy_regime, lazy);
+        let defer = std::mem::replace(&mut self.mutator.defer_expansion_errors, lazy);
         // GNU's readevalloop interprets a file it reads as source: its
         // `let's decide as they bind (VM2-LATE-SPECIAL1).
         let interpreting = self.gnu_interprets(path, explicit);
-        let interpreting = std::mem::replace(&mut self.interpreting_source, interpreting);
+        let interpreting = std::mem::replace(&mut self.mutator.interpreting_source, interpreting);
         // readevalloop binds `internal-interpreter-environment' once for the
         // file, so a top-level `(defvar NAME)' reaches every LATER form of
         // this file and no other file (VM2-FILESPECIAL1 in ledger/divergences).
         self.enter_file_specials();
         // A macro can load a file while an outer compilation is suspended.
         // Child compilations must not erase its nonconstant-macro guards.
-        let expanded_macros = std::mem::take(&mut self.expanded_macros);
-        let expanded_symbols = std::mem::take(&mut self.expanded_symbols);
-        self.loader.regimes.push(SourceRegime { lazy: saved_lazy, defer, interpreting, expanded_macros, expanded_symbols });
+        let expansions = std::mem::take(&mut self.macro_record.expansions);
+        let expanded_symbols = std::mem::take(&mut self.mutator.expanded_symbols);
+        self.loader.regimes.push(SourceRegime { lazy: saved_lazy, defer, interpreting, expansions, expanded_symbols });
     }
     /// A load's own set of `(defvar X)`s, empty; `Self::leave_file_specials` puts
     /// the outer file's back.
     fn enter_file_specials(&mut self) {
-        let outer = std::mem::take(&mut self.file_specials);
+        let outer = std::mem::take(&mut self.mutator.file_specials);
         self.loader.file_specials.push(outer);
     }
     fn leave_file_specials(&mut self) {
-        self.file_specials = self.loader.file_specials.pop().expect("a load's saved specials");
+        self.mutator.file_specials = self.loader.file_specials.pop().expect("a load's saved specials");
     }
     fn leave_source_regime(&mut self) {
         let saved = self.loader.regimes.pop().expect("a source load's regime");
-        self.lazy_regime = saved.lazy;
-        self.defer_expansion_errors = saved.defer;
-        self.interpreting_source = saved.interpreting;
+        self.mutator.lazy_regime = saved.lazy;
+        self.mutator.defer_expansion_errors = saved.defer;
+        self.mutator.interpreting_source = saved.interpreting;
         self.leave_file_specials();
-        self.expanded_macros = saved.expanded_macros;
-        self.expanded_symbols = saved.expanded_symbols;
+        self.macro_record.expansions = saved.expansions;
+        self.mutator.expanded_symbols = saved.expanded_symbols;
     }
     /// In a compile process, record that it loaded PATH, with its digest
     /// (`compiled_lisp`): a change to it changes what the compile saw.
@@ -651,7 +657,7 @@ impl Vm {
     /// `require' run by a macro's expansion, as `eval-when-compile' runs it,
     /// is no dependency of the file: GNU's `.elc' does not make that call.
     fn attach_require(&mut self, feature: Value) -> Result<()> {
-        if !self.expanding.is_empty() { return Ok(()); }
+        if !self.mutator.expanding.is_empty() { return Ok(()); }
         let require = self.intern("require");
         let (progress, history) = (self.slot("load-in-progress"), self.slot("current-load-list"));
         let mut from_file = self.variable_value(progress)? != Value::NIL;
@@ -762,16 +768,21 @@ pub(crate) fn load_discarding<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, path: 
 }
 /// Load PATH, the last form's value going to OUT. COMPILED when the file's
 /// compiled form may run; EXPLICIT when a Lisp `load` named its `.el`
-/// (`Vm::gnu_interprets`).
+/// (`Vm::gnu_interprets`). The load, its after-load forms included, is a
+/// detached scope of the macro record: what it expands is no part of a
+/// compile that triggered it.
 fn load_file<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Path, compiled: bool, explicit: bool, out: Out<'_>) -> Result<()> {
     let (named, path) = m.leaf(path, Vm::admitted_load)?;
     let (artifact, source) = m.leaf((path.as_path(), compiled), Vm::load_input)?;
-    let values = m.leaf(named.as_str(), Vm::load_values)?;
+    let (values, scope) = m.leaf(named.as_str(), |vm, named| Ok::<_, String>((vm.load_values(named)?, vm.open_detached_scope())))?;
     let result = match &artifact {
         Some(artifact) => load_compiled(m, gc.by_ref(), &named, &path, artifact, &values, out),
         None => load_source(m, gc.by_ref(), (&named, &path), (&source, explicit), &values, out),
     };
-    m.leaf(values, Vm::drop_frame);
+    m.leaf((values, scope), |vm, (values, scope)| {
+        vm.close_scope(scope);
+        vm.drop_frame(values);
+    });
     result
 }
 /// Each public variable binds as a `let` does, in pinned GNU's order: Fload's
@@ -784,7 +795,7 @@ fn load_file<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Path, compil
 /// `eval-buffer-list`) have no counterpart: VM2 reads the file's bytes.
 fn load_source<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, (named, path): (&str, &Path), (source, explicit): (&[u8], bool), values: &RootFrame, out: Out<'_>) -> Result<()> {
     file_shorthands(m, gc.by_ref(), source, (values, LOAD_SHORTHANDS))?;
-    let (outer, history_slot) = m.leaf((), |vm, ()| (vm.dynamic.len(), vm.slot("current-load-list")));
+    let (outer, history_slot) = m.leaf((), |vm, ()| (vm.mutator.dynamic.len(), vm.slot("current-load-list")));
     let inner = match bind_source_load(m, gc.by_ref(), values) {
         Ok(inner) => inner,
         Err(error) => {
@@ -808,7 +819,7 @@ fn bind_source_load<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, values: &Roo
         bind_named(m, gc.by_ref(), values, &[("lexical-binding", LOAD_T)])?;
     }
     bind_named(m, gc.by_ref(), values, &[("lread--unescaped-character-literals", LOAD_NIL), ("load-in-progress", LOAD_T)])?;
-    let inner = m.leaf((), |vm, ()| vm.dynamic.len());
+    let inner = m.leaf((), |vm, ()| vm.mutator.dynamic.len());
     m.leaf(values, Vm::load_history_values)?;
     bind_named(m, gc, values, &[("inhibit-file-name-operation", LOAD_NIL), ("load-file-name", LOAD_FILE), ("load-true-file-name", LOAD_FILE),
         ("read-symbol-shorthands", LOAD_SHORTHANDS), ("macroexp--dynvars", LOAD_DYNVARS), ("current-load-list", LOAD_HISTORY)])?;
@@ -830,14 +841,7 @@ fn eval_file_forms<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Path, 
         let read = crate::reader::read_next(m, gc.by_ref(), &source[at..], (), |vm, (), read| {
             read.map(|read| read.map(|(value, begin, used)| (vm.source_form(value, 0), begin, used)))
         });
-        let Some((form, begin, used)) = read.map_err(|e| {
-            format!(
-                "{}: line {} form {}: reader: {e}",
-                path.display(),
-                source[..at].iter().filter(|b| **b == b'\n').count() + 1,
-                ordinal + 1
-            )
-        })?
+        let Some((form, begin, used)) = read.map_err(|(e, begin)| read_failed(m, step_file, path, source, at + begin, ordinal + 1, e))?
         else {
             break;
         };
@@ -874,6 +878,17 @@ fn eval_file_forms<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Path, 
         vm.build_load_history(history_slot)
     })
 }
+/// The ORDINAL-th form of PATH, at byte AT of SOURCE, that the reader could
+/// not read (ERROR): a step that failed, where a report finds its file,
+/// line and form as it finds an evaluated form's; and the load's error.
+fn read_failed(m: &mut Mx<'_, '_, Vm>, file: usize, path: &Path, source: &[u8], at: usize, ordinal: usize, error: impl std::fmt::Display) -> String {
+    let line = source[..at].iter().filter(|b| **b == b'\n').count() + 1;
+    m.leaf(((file, ordinal), at, line, format!("reader: {error}")), |vm, ((file, ordinal), byte, line, error)| {
+        let step = vm.loader.enter_step(file, ordinal, byte, line);
+        vm.loader.step_failed(step, error, String::new());
+    });
+    format!("{}: line {line} form {ordinal}: reader: {error}", path.display())
+}
 /// GNU's load of a compiled file (lread.c Fload with `compiled`), running
 /// COMPILED's units in order. NAMED is the file's name as openp found it, PATH
 /// its resolved one. Its bindings are Fload's, in its order: the loads in
@@ -885,7 +900,7 @@ fn eval_file_forms<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Path, 
 fn load_compiled<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, named: &str, path: &Path, compiled: &crate::compiled_lisp::Compiled, values: &RootFrame, out: Out<'_>) -> Result<()> {
     let (outer, history_slot) = m.leaf(path, |vm, path| {
         vm.loader.active.push(path.to_owned());
-        (vm.dynamic.len(), vm.slot("current-load-list"))
+        (vm.mutator.dynamic.len(), vm.slot("current-load-list"))
     });
     if let Err(error) = bind_compiled_load(m, gc.by_ref(), values) {
         crate::threaded::unwind_to(m, gc, outer);
@@ -924,7 +939,7 @@ fn run_compiled_units<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Pat
         let step = m.leaf((step_file, ordinal, byte, line), |vm, (file, ordinal, byte, line)| vm.loader.enter_step(file, ordinal, byte, line));
         let entry = m.leaf((compiled, &slots, index), |vm, (compiled, slots, index)| {
             let entry = vm.install_compiled_unit(compiled, slots, index);
-            vm.propagate_next |= entry.is_ok() && vm.loader.propagate != 0;
+            vm.mutator.propagate_next |= entry.is_ok() && vm.loader.propagate != 0;
             entry
         });
         let evaluated = entry.and_then(|entry| crate::threaded::run_function(m, gc.by_ref(), entry, (entry, out), finished_form));
@@ -932,6 +947,7 @@ fn run_compiled_units<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Pat
             Ok(()) => m.leaf((step, path, line), Vm::form_done),
             Err(e) => {
                 // The form's text, for the report, from the source.
+                // TODO(#436): a failing form's source read by path, unpaired, until the shared-read slice
                 let text = crate::host::read_file(path).ok()
                     .and_then(|bytes| decode_source(&bytes).ok().flatten())
                     .and_then(|source| source.get(byte..end).map(|b| String::from_utf8_lossy(b).into_owned()))
@@ -970,20 +986,32 @@ fn after_load<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, named: &str, scratch: 
 /// GNU lread.c `readevalloop_eager_expand_eval`: expand the head only, then recurse
 /// into a resulting progn before expanding its next child. A prog2 macro can
 /// produce a progn too; prog1 itself is not split. The last value goes to OUT.
-fn eval_toplevel<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, form: &Form, depth: usize, out: Out<'_>) -> Result<()> {
+/// Each form, and each piece its expansion splits into, is one scope of the
+/// macro record (`Vm::open_toplevel_scope`), open while it is expanded and run.
+fn eval_toplevel<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, form: &Form, depth: usize, out: Out<'_>) -> Result<()> {
+    let scope = m.leaf((), |vm, ()| vm.open_toplevel_scope());
+    let result = eval_toplevel_form(m, gc, form, depth, out);
+    m.leaf(scope, Vm::close_scope);
+    result
+}
+fn eval_toplevel_form<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, form: &Form, depth: usize, out: Out<'_>) -> Result<()> {
     if depth >= 128 || !eval_depth::native_stack_room() {
         return Err("top-level macro expansion limit exceeded".into());
     }
     // These are per-compilation dependency collectors, not a lifetime expansion
     // budget across sibling top-level forms.
     let mark = m.leaf((), |vm, ()| {
-        vm.expanded_macros.clear();
-        vm.expanded_symbols.clear();
-        vm.propagated_escape = None;
+        vm.macro_record.expansions = 0;
+        vm.mutator.expanded_symbols.clear();
+        vm.mutator.propagated_escape = None;
+        vm.set_heading(true);
         vm.enter_load_expansion()
     });
     let expanded = crate::threaded::expand_form(m, gc.by_ref(), form);
-    m.leaf(mark, Vm::leave_load_expansion);
+    m.leaf(mark, |vm, mark| {
+        vm.set_heading(false);
+        vm.leave_load_expansion(mark);
+    });
     let expanded = match expanded {
         Ok(expanded) => expanded,
         Err(error) => return Err(m.leaf(error, Vm::eager_expansion_failure)),
@@ -1027,21 +1055,21 @@ fn eval_one_form<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, form: &Form, ou
         return done;
     }
     let mark = m.leaf((), |vm, ()| {
-        vm.seed_file_specials = true;
-        vm.file_level_request = true;
+        vm.mutator.seed_file_specials = true;
+        vm.mutator.file_level_request = true;
         vm.enter_load_expansion()
     });
     let compiled = crate::threaded::compile_form(m, gc.by_ref(), form);
     m.leaf(mark, |vm, mark| {
         vm.leave_load_expansion(mark);
-        vm.seed_file_specials = false;
-        vm.file_level_request = false;
+        vm.mutator.seed_file_specials = false;
+        vm.mutator.file_level_request = false;
     });
     let function = match compiled {
         Ok(function) => function,
         Err(error) => return Err(m.leaf(error, Vm::eager_expansion_failure)),
     };
-    m.leaf((), |vm, ()| vm.propagate_next |= vm.loader.propagate != 0);
+    m.leaf((), |vm, ()| vm.mutator.propagate_next |= vm.loader.propagate != 0);
     crate::threaded::run_function(m, gc, function, (function, out), finished_form)
 }
 /// `load-with-code-conversion`'s `read-symbol-shorthands` for SOURCE (mule.el),

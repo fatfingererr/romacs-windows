@@ -8,6 +8,7 @@
 pub(crate) mod ahead;
 pub(crate) mod native;
 pub(crate) mod query_memo;
+mod query;
 
 use crate::text::{FrozenText, TextBody};
 use std::sync::OnceLock;
@@ -57,11 +58,8 @@ pub(crate) const EMPTY_LINECOL: Linecol = Linecol { line: 0, col: 0, bytepos: 0 
 /// and its text's registry, so every text mutation edits the tree at once
 /// as GNU's insdel calls do.
 pub(crate) struct Core {
-    pub tree: Option<Rc<Tree>>,
+    pub tree: Option<Tree>,
     pub need_reparse: bool,
-    /// Whether TREE came from no earlier tree. An incremental parse need
-    /// not build what a parse from nothing would: error recovery differs.
-    pub fresh: bool,
     /// `visible_beg/end`: the text the tree sees, 1-based bytes.
     pub visible: (i64, i64),
     /// `visi_beg/end_linecol`; None unless the parser tracks linecols.
@@ -92,12 +90,6 @@ pub(crate) struct Registry {
     pub parsers: Vec<(Value, Rc<RefCell<Core>>)>,
     /// A first parse started before a parser asks for it.
     pub early: Option<Early>,
-    /// Bytes inserted and deleted, or an overwrite's that differ, since a
-    /// frame last fontified a window of the text (`Vm::defer_parse'). The text's, not a parser's: an embedded
-    /// parser out of view may never catch up, and one a query runs is not
-    /// the frame.
-    // CELL(Plain)
-    pub edited: std::cell::Cell<i64>,
 }
 /// A copy of a text (a snapshot or a cloned buffer) has no parsers.
 impl Clone for Registry {
@@ -176,6 +168,7 @@ impl Early {
                         wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>) -> Option<Self> {
         let (sender, result) = mpsc::channel();
         let grammar = language.clone();
+        // HOST(pure): starts a thread of this process, no outside resource (rule 5)
         std::thread::Builder::new().name("treesit-parse".into()).spawn(move || {
             let text = text;
             let mut parser = native::Parser::new();
@@ -193,6 +186,7 @@ impl Early {
     }
     /// Whether the thread has sent its result.
     pub(crate) fn ready(&mut self) -> bool {
+        // HOST(pure): waits on a thread of this process, no outside peer (rule 5)
         self.wait(std::time::Duration::ZERO)
     }
     /// Whether the thread has sent its result (or ended without one),
@@ -232,11 +226,11 @@ impl Early {
         let changes = self.changes.take()?;
         let tree = self.landed.take().or_else(|| self.result.recv().ok()).flatten()?.tree();
         let mut core = Core::new(self.visible, None);
-        core.tree = Some(Rc::new(tree));
+        core.tree = Some(tree);
         for change in &changes {
             core.record(Change { linecols: None, ..*change }, text);
         }
-        Rc::into_inner(core.tree.take()?).map(|tree| (tree, core.visible, !changes.is_empty()))
+        core.tree.take().map(|tree| (tree, core.visible, !changes.is_empty()))
     }
 }
 
@@ -249,15 +243,16 @@ impl Registry {
             visit(parser);
         }
     }
-    /// Whether a parse is due for an edit of LIMIT bytes at most.
-    pub(crate) fn small_edit_due(&self, limit: i64) -> bool {
-        (1..=limit).contains(&self.edited.get())
-            && self.parsers.iter().any(|(_, core)| core.borrow().need_reparse)
+    /// Whether a parse is due: a parser still to reparse, its reparse not
+    /// landed (`Vm::defer_parse').
+    pub(crate) fn reparse_due(&self, shared: bool) -> bool {
+        self.parsers.iter().any(|(_, core)| {
+            let mut core = core.borrow_mut();
+            core.need_reparse && core.can_parse_ahead(shared) && !core.ahead.as_mut().is_some_and(ahead::Ahead::current)
+        })
     }
-    /// treesit_record_change_1 for every parser of TEXT, edited already,
-    /// the change's CHARGE bytes added to `edited`.
-    pub(crate) fn record(&self, change: Change, text: &TextBody, charge: usize) {
-        self.edited.set(self.edited.get() + charge as i64);
+    /// treesit_record_change_1 for every parser of TEXT, edited already.
+    pub(crate) fn record(&self, change: Change, text: &TextBody) {
         for (_, core) in &self.parsers {
             core.borrow_mut().record(change, text);
         }
@@ -279,8 +274,12 @@ fn edit(start: i64, old_end: i64, new_end: i64, points: [TSPoint; 3]) -> TSInput
 }
 
 impl Core {
+    pub(crate) fn can_parse_ahead(&self, shared: bool) -> bool {
+        !shared || self.tree.is_some()
+    }
+
     pub(crate) fn new(visible: (i64, i64), linecols: Option<(Linecol, Linecol)>) -> Self {
-        Self { tree: None, need_reparse: true, fresh: false, visible, linecols, ahead: None, waiting_slot: false }
+        Self { tree: None, need_reparse: true, visible, linecols, ahead: None, waiting_slot: false }
     }
     /// treesit_record_change_1 for this parser: the change clipped to the
     /// visible region, the region moved, and the tree edited.
@@ -288,7 +287,7 @@ impl Core {
         if self.ahead.as_mut().is_some_and(|ahead| !ahead.record(c)) {
             self.ahead = None;
         }
-        let Some(tree) = &self.tree else { return };
+        let Some(tree) = &mut self.tree else { return };
         let (visible_beg, visible_end) = self.visible;
         let start_offset = visible_end.min(visible_beg.max(c.start)) - visible_beg;
         let old_end_offset = visible_end.min(visible_beg.max(c.old_end)) - visible_beg;
@@ -316,13 +315,14 @@ impl Core {
     /// accessible region BEGV..ZV (1-based bytes), the parse forced when it
     /// moved. LINECOLS are the buffer's for BEGV and ZV, when tracking.
     pub(crate) fn sync_visible(&mut self, begv: i64, zv: i64, linecols: Option<(Linecol, Linecol)>) {
-        let Some(tree) = &self.tree else {
+        let Some(tree) = &mut self.tree else {
             self.visible = (begv, zv);
             return;
         };
         let (mut beg, mut end) = self.visible;
         if beg != begv || end != zv {
             self.need_reparse = true;
+            tree.forget_revision();
         }
         let track = linecols.zip(self.linecols);
         let (mut beg_lc, mut end_lc) = self.linecols.unwrap_or((EMPTY_LINECOL, EMPTY_LINECOL));
@@ -455,7 +455,13 @@ impl<T: Chunks> native::Source for Reader<'_, T> {
         let chunk = text.chunk_from(at);
         let chunk = &chunk[..chunk.len().min(self.visible.1 - at)];
         match text.raw_in(at..at + chunk.len()).first() {
-            Some(&p) if p as usize == at => native::Chunk::Raw([chunk[0] - crate::text::RAW_LEAD_SHIFT, chunk[1]]),
+            Some(&p) if p as usize == at => {
+                let len = crate::text::placeholder_len(chunk[0]);
+                let mut bytes = [0; 4];
+                bytes[..len].copy_from_slice(&chunk[..len]);
+                bytes[0] = crate::text::internal_lead(bytes[0]);
+                native::Chunk::Raw { bytes, len }
+            }
             Some(&p) => native::Chunk::Text(&chunk[..p as usize - at]),
             None => native::Chunk::Text(chunk),
         }
@@ -476,6 +482,7 @@ pub(crate) enum Object {
 /// GNU's `Lisp_TS_Parser`. A copy shares the parser (no Lisp operation
 /// copies one).
 #[derive(Clone)]
+// GC_PUBLIC: tree-sitter accessors
 pub(crate) struct Parser {
     pub buffer: Value,
     pub language: Value,
@@ -495,38 +502,46 @@ pub(crate) struct Parser {
 /// GNU's `Lisp_TS_Node`: a node of the tree generation TREE, made when its
 /// parser's timestamp was TIMESTAMP.
 #[derive(Clone)]
+// GC_PUBLIC: tree-sitter accessors
 pub(crate) struct Node {
     pub parser: Value,
     pub node: native::Node,
-    pub tree: Rc<Tree>,
+    /// The frozen tree NODE points into, which keeps it alive.
+    pub tree: std::sync::Arc<native::Generation>,
     pub timestamp: u64,
 }
 
 /// GNU's `Lisp_TS_Query`: compiled on first use unless eager.
 #[derive(Clone)]
+// GC_PUBLIC: tree-sitter accessors
 pub(crate) struct Query {
     pub language: Value,
     pub source: Value,
-    pub compiled: Option<Rc<Compiled>>,
+    pub compiled: Option<std::sync::Arc<Compiled>>,
 }
 
 /// A compiled query and each pattern's predicates
 /// (`treesit_predicates_for_pattern`). Immutable once made, and shared by
 /// every query object compiled from the same text for the same grammar
 /// (`query_memo`).
+#[derive(PartialEq)]
 pub(crate) struct Compiled {
     pub query: native::Query,
     /// The text compiled: a sexp's expansion, or the string.
     pub text: Box<[u8]>,
     pub predicates: Vec<Vec<Predicate>>,
+    /// The grammar it was compiled for.
+    pub grammar: query_memo::Grammar,
 }
 
 /// One predicate: its name, as the query spells it after `#`, and its
 /// arguments.
+#[derive(PartialEq)]
 pub(crate) struct Predicate {
     pub name: Vec<u8>,
     pub args: Vec<Arg>,
 }
+#[derive(PartialEq)]
 pub(crate) enum Arg {
     /// A capture, by its index in the query.
     Capture(u32),
@@ -534,7 +549,7 @@ pub(crate) enum Arg {
 }
 
 impl Compiled {
-    pub(crate) fn new(query: native::Query, text: &[u8]) -> Self {
+    pub(crate) fn new(grammar: query_memo::Grammar, query: native::Query, text: &[u8]) -> Self {
         let predicates = (0..query.pattern_count()).map(|p| {
             let mut out = Vec::new();
             let mut current: Vec<Arg> = Vec::new();
@@ -556,19 +571,35 @@ impl Compiled {
             }
             out
         }).collect();
-        Self { query, text: text.into(), predicates }
+        Self { query, text: text.into(), predicates, grammar }
+    }
+
+    /// What compiling TEXT for GRAMMAR gives, made from PARTS, each
+    /// compiled for GRAMMAR: TEXT is their texts in order, each followed by
+    /// a newline.
+    pub(crate) fn join(grammar: query_memo::Grammar, parts: &[std::sync::Arc<Self>], text: &[u8]) -> Self {
+        debug_assert!(parts.iter().all(|part| part.grammar == grammar));
+        debug_assert_eq!(text.len(), parts.iter().map(|part| part.text.len() + 1).sum::<usize>());
+        let parts: Vec<_> = parts.iter().map(|part| (&part.query, part.text.len())).collect();
+        Self::new(grammar, native::Query::join(text, &parts), text)
     }
 }
 
 /// A primitive suspended in a Lisp call; its values are traced.
 #[derive(Clone)]
+// GC_PUBLIC: tree-sitter accessors
 pub(crate) struct Task {
     pub values: Vec<Value>,
+    /// The task's own, behind a cell so that a step of the walk or capture
+    /// writes it without the arena's write barrier: it holds no Lisp value,
+    /// and `values` keeps the barrier for those. A copy of the task (the
+    /// compiled-Lisp encoder's, which then refuses it) copies it.
     // CELL(Plain)
-    pub state: Rc<RefCell<TaskState>>,
+    pub state: Box<RefCell<TaskState>>,
 }
 
 /// The native part of a suspended primitive (`prim/leaf/treesit.rs`).
+#[derive(Clone)]
 pub(crate) enum TaskState {
     /// treesit-query-capture between `#pred?` calls.
     Capture(crate::treesit::Capture),
@@ -579,8 +610,9 @@ pub(crate) enum TaskState {
 /// treesit-query-capture's matches and progress. `values` of the task
 /// holds, from index 0: the parser, then per match its capture names and
 /// nodes in pairs, as MATCHES's ranges index them.
+#[derive(Clone)]
 pub(crate) struct Capture {
-    pub compiled: Rc<Compiled>,
+    pub compiled: std::sync::Arc<Compiled>,
     /// (pattern, start in `values`, capture count) per match.
     pub matches: Vec<(u32, usize, usize)>,
     pub at: usize,
@@ -595,6 +627,7 @@ pub(crate) struct Capture {
 }
 
 /// The faces part of a capture task (`romacs--treesit-fontify`).
+#[derive(Clone)]
 pub(crate) struct Fontify {
     pub start: i64,
     pub end: i64,
@@ -620,9 +653,13 @@ impl Fontify {
 /// A walk of a tree (search, sparse tree, match) between predicate calls:
 /// the cursor, the predicate results of the current node so far, and the
 /// walk's own state.
+#[derive(Clone)]
 pub(crate) struct Walk {
     pub cursor: native::Cursor,
-    pub tree: Rc<Tree>,
+    pub tree: std::sync::Arc<native::Generation>,
+    /// The parser timestamp of the node the walk started from: the nodes it
+    /// gives are of TREE, and outdated once that is (a predicate may reparse).
+    pub timestamp: u64,
     pub results: Vec<bool>,
     /// The pending call: whether it is guarded, and the parser's timestamp
     /// when it was made.
@@ -630,6 +667,7 @@ pub(crate) struct Walk {
     pub kind: WalkKind,
 }
 
+#[derive(Clone)]
 pub(crate) enum WalkKind {
     /// treesit-node-match-p.
     Match,
