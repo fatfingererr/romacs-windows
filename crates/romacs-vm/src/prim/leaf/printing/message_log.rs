@@ -65,7 +65,7 @@ impl Leaf<'_> {
         let symbol = self.intern("message-log-max");
         let limit = self
             .variable_value(symbol)?
-            .ok_or(Fault::VoidVariable(symbol))?;
+            .ok_or_else(|| Fault::VoidVariable(symbol))?;
         let max = limit.integer_value().and_then(|n| usize::try_from(n).ok());
         self.append_message_log(text, false, max)
     }
