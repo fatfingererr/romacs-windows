@@ -287,22 +287,6 @@ INHERIT is INHERIT-INPUT-METHOD."
   "minibuf.c Fminibuffer_prompt."
   (copy-sequence (car romacs--minibuf-prompts)))
 
-(defun romacs--minibuffer-prompt-end ()
-  "minibuf.c Fminibuffer_prompt_end: in a minibuffer, the end of the
-prompt's field; elsewhere `point-min'."
-  (if (not (minibufferp (current-buffer)))
-      (point-min)
-    (let ((end (field-end (point-min))))
-      (if (and (= end (point-max)) (null (get-char-property (point-min) 'field)))
-          (point-min)
-        end))))
-
-(defun romacs--minibuffer-contents (properties)
-  "minibuf.c Fminibuffer_contents, or without PROPERTIES its -no-properties."
-  (if properties
-      (buffer-substring (romacs--minibuffer-prompt-end) (point-max))
-    (buffer-substring-no-properties (romacs--minibuffer-prompt-end) (point-max))))
-
 (defun romacs--read-buffer (prompt def require-match predicate)
   "minibuf.c Fread_buffer: complete a buffer name, or call `read-buffer-function'."
   (when (bufferp def) (setq def (buffer-name def)))
