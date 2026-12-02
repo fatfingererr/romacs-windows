@@ -4410,9 +4410,6 @@ pub(crate) fn primitive_target(p: Primitive) -> PrimitiveCall {
     use Primitive::*;
     match p {
         ClosureMetadata | ClosureDocument | MakeInterpretedClosure => Vm::interpreted_closure_primitive,
-        ForwardChar | BackwardChar | BeginningOfLine | EndOfLine => {
-            Vm::command_primitive
-        }
         // Their own entry, which raises a poll's escape (`primitive_value`).
         DeepEqual => |vm, p, start, n| vm.inside_quit_scope(|vm| vm.eval_data_primitive(p, start, n)),
         // Granting their quit scope at their first chunk boundary
@@ -4420,7 +4417,7 @@ pub(crate) fn primitive_target(p: Primitive) -> PrimitiveCall {
         Append => |vm, _, start, n| vm.append_values::<true>(start, n),
         Min => |vm, _, start, n| vm.min_max::<true>(start, n, std::cmp::Ordering::Less),
         Max => |vm, _, start, n| vm.min_max::<true>(start, n, std::cmp::Ordering::Greater),
-        TempBuffer | GetBuffer | ForwardLine | SwitchToBuffer | EmacsLispMode | MenuBarMode
+        TempBuffer | GetBuffer | SwitchToBuffer | EmacsLispMode | MenuBarMode
         | ForceModeLineUpdate | LocateLibrary | Daemonp | DaemonInitialized => {
             Vm::eval_buffer_primitive
         }
@@ -4505,20 +4502,6 @@ fn primitive_value(
     // allocations below: `list_value` only pushes, and collection is request
     // driven, which is the same sequencing `condition_call` and `hash_call` rely
     // on.
-    if desc.adapter == Adapter::Command {
-        let mut signal = None;
-        let result = e.vm.command_call(p, start, argc, &mut signal);
-        if let Some((condition, data)) = signal {
-            e.escape = Some(Escape::Signal(condition, data));
-        }
-        return match result {
-            Ok(value) => Some(value),
-            Err(error) => {
-                e.error = Some(error);
-                None
-            }
-        };
-    }
     if desc.adapter == Adapter::DisplayError {
         if argc < 1 {
             e.error = Some("wrong primitive arity".into());
@@ -5554,7 +5537,7 @@ fn quiet_append(vm: &mut Vm, a: usize, b: usize) -> Option<usize> {
         return None;
     }
     let length = chars.len();
-    if !chars.is_utf8() || !chars.properties.is_empty() || !text.quiet_insert_utf8(chars.as_str()) {
+    if !chars.is_utf8() || !chars.properties.is_empty() || !text.quiet_insert_utf8(chars.as_str(), false) {
         return None;
     }
     Some(length)

@@ -475,6 +475,23 @@ fn dropped_vm_children_share_one_reaper() {
 /// timer (or a stream's filter) spends most of the time in file primitives,
 /// and the wait must end in a quit within 250 ms of the press. The main
 /// VM's `isolate-await' must, with no timer, wake for the press itself.
+/// Not in GNU: output the default filter puts in with no Lisp run spends one
+/// of `romacs--process-dispatches', the bound an owner's loop sets, as the
+/// Lisp filter call does (`fast-read-process-output' nil).
+#[test]
+fn default_filter_output_spends_a_dispatch() {
+    let mut vm = gnu_lisp(&[]);
+    let mut spent = |fast: &str| vm.eval_source(&format!(r#"(let* ((fast-read-process-output {fast}) (buf (generate-new-buffer "spent"))
+             (p (make-process :name "spent" :buffer buf :command '("sh" "-c" "printf abc; sleep 30") :connection-type 'pipe :noquery t))
+             (left (let ((romacs--process-dispatches 5))
+                     (while (= romacs--process-dispatches 5) (accept-process-output p 5))
+                     romacs--process-dispatches)))
+        (prog1 (list left (with-current-buffer buf (buffer-string))) (delete-process p) (kill-buffer buf)))"#))
+        .and_then(|v| v.display()).unwrap();
+    assert_eq!(spent("t"), r#"(4 "abc")"#);
+    assert_eq!(spent("nil"), r#"(4 "abc")"#);
+}
+
 #[test]
 fn a_quit_held_by_a_timer_ends_the_wait() {
     use std::time::{Duration, Instant};

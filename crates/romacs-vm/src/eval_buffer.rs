@@ -1,27 +1,6 @@
 //! Ordinary buffer/startup data-model operations; no window or redisplay ownership.
-use crate::{coordinates::ByteOffset, data::Object, *};
-use crate::text::Newlines;
+use crate::{data::Object, *};
 use std::path::{Path, PathBuf};
-
-/// GNU forward-line's motion of COUNT lines from byte POINT of TEXT
-/// within the bytes R: the new point and the lines short.
-fn line_motion(text: &(impl Newlines + ?Sized), r: std::ops::Range<usize>, point: usize, count: i64) -> (usize, i64) {
-    if count > 0 {
-        let wanted = crate::text::newline_count(count);
-        let found = text.newlines_after(point, r.end, wanted);
-        if let Some(last) = found.last.filter(|_| found.count == wanted) { return (last + 1, 0); }
-        // Short of lines: a last line without its newline counts as one moved.
-        let partial = found.last.map_or(point, |i| i + 1) < r.end;
-        return (r.end, count - found.lines() - i64::from(partial));
-    }
-    // The start of point's line, then -COUNT lines back.
-    let wanted = crate::text::newline_count(count).saturating_add(1);
-    let found = text.newlines_before(point, r.start, wanted);
-    match found.last.filter(|_| found.count == wanted) {
-        Some(last) => (last + 1, 0),
-        None => (r.start, count + found.lines()),
-    }
-}
 
 impl Vm {
     /// GNU's update_mode_lines with ALL, else the current buffer's
@@ -47,7 +26,7 @@ impl Vm {
             GetBuffer => n == 1,
             TempBuffer => n <= 1,
             SwitchToBuffer => (1..=3).contains(&n),
-            ForwardLine | MenuBarMode | ForceModeLineUpdate => n <= 1,
+            MenuBarMode | ForceModeLineUpdate => n <= 1,
             LocateLibrary => (1..=4).contains(&n),
             EmacsLispMode | Daemonp | DaemonInitialized => n == 0,
             _ => false,
@@ -89,30 +68,6 @@ impl Vm {
                     self.set_buffer_cell(value);
                 }
                 Ok(value)
-            }
-            ForwardLine => {
-                let count = if n == 0 || self.mutator.stack[start] == Value::NIL {
-                    1
-                } else {
-                    self.mutator.stack[start].as_integer()?
-                };
-                let index = self.buffer_index()?;
-                let shortage = match self.objects.entry_mut(index) {
-                    Object::Buffer(b) => {
-                        let range = b.accessible();
-                        let (pos, shortage) = line_motion(b.body(), range.start.0..range.end.0, b.point.0, count);
-                        b.point = ByteOffset(pos);
-                        shortage
-                    }
-                    Object::ByteBuffer(b) => {
-                        let range = b.restriction.start.0..b.restriction.end.0;
-                        let (pos, shortage) = line_motion(b.bytes.as_slice(), range, b.point.0, count);
-                        b.point = ByteOffset(pos);
-                        shortage
-                    }
-                    _ => unreachable!(),
-                };
-                Value::integer(shortage)
             }
             EmacsLispMode => {
                 self.buffer_index()?;
@@ -213,10 +168,9 @@ impl Vm {
 
 #[cfg(test)]
 mod tests {
-    use super::line_motion;
-    use crate::prim::{line_beginning, line_end_after};
+    use crate::prim::{line_beginning, line_end_after, line_motion};
     use crate::text::Newlines;
-
+    
     /// Text of LINES lines of 0-40 bytes, some with a two-byte character,
     /// the last without its newline when OPEN.
     fn lines(count: usize, open: bool) -> String {

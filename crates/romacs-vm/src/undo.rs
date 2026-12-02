@@ -531,12 +531,9 @@ impl Vm {
         self.record_point(buffer, beg, unmodified)?;
         let position = if point == beg + length { -beg } else { beg };
         if record_markers {
-            for (marker, at, advances) in self.markers_between(buffer, beg, beg + length)? {
-                let adjustment = if advances { beg + length } else { beg } - at;
-                if adjustment != 0 {
-                    let entry = self.alloc_cons(marker, Value::integer(adjustment)?);
-                    self.push_undo(buffer, entry);
-                }
+            for (marker, adjustment) in self.marker_adjustments(buffer, beg, beg + length)? {
+                let entry = self.alloc_cons(marker, Value::integer(adjustment)?);
+                self.push_undo(buffer, entry);
             }
         }
         let entry = self.alloc_cons(text, Value::integer(position)?);

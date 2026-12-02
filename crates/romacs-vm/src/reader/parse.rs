@@ -75,6 +75,11 @@ struct Reader<'a, 'r, 'm, 'b, 'g> {
     gc: Option<Gc<'g, 'b>>,
     input: Input<'a>,
     unibyte: bool,
+    /// Whether symbols may take a shorthand (`build::shorthands`): read at
+    /// the start and again whenever Lisp has run.
+    shorthands: bool,
+    /// The symbol token being read, its buffer kept from one to the next.
+    token: String,
     at: usize,
     lookahead: Option<u32>,
     error: Option<String>,
@@ -144,15 +149,6 @@ impl Chunk {
         self.taken = 0;
         self.want = 0;
     }
-    /// N characters taken past the chunk's reader, as a string literal's run
-    /// takes them: the chunk keeps its place when it holds them all.
-    fn skip(&mut self, n: usize) {
-        if self.taken + n <= self.chars.len() {
-            self.taken += n;
-        } else {
-            self.drop_ahead();
-        }
-    }
 }
 /// The character at the start of BYTES of a Lisp string read as a stream,
 /// and its width: a unibyte string's bytes above 127 are raw bytes.
@@ -186,21 +182,70 @@ impl Reader<'_, '_, '_, '_, '_> {
             None => Err("this read calls no Lisp: no function stream, and no `\\N{NAME}' by name".into()),
         };
         self.m.leaf(frame, Vm::drop_frame);
+        self.shorthands = self.m.leaf((), build::shorthands);
         called
     }
-    /// Inside a string literal read from a Lisp string, the characters up
-    /// to the next quote or backslash, taken in one pass over the string's bytes
-    /// instead of one stream read each: pushed onto S.  Whether any is a
-    /// non-ASCII character.  Stops early, leaving the rest to `next', at
-    /// anything unusual (a lookahead, an error, a malformed character).
-    fn string_literal_run(&mut self, s: &mut Vec<u32>) -> bool {
-        let (None, None, &Input::String { root, byte, character, end }) = (self.lookahead, &self.error, &self.input) else { return false };
-        let (run, unicode, byte, after) = self.m.leaf((std::mem::take(s), (root, byte, character, end)), build::string_run);
-        *s = run;
-        self.chunk.skip(after - character);
-        self.at += after - character;
-        self.input = Input::String { root, byte, character: after, end };
-        unicode
+    /// The characters while KEEP holds, each given to TAKE: what
+    /// `while peek().is_some_and(keep) { take(next()) }` does, but taken
+    /// straight from host text or the chunk read ahead (`run_held`), with
+    /// `next` only at the chunk's edge. Leaves the first character KEEP
+    /// refuses as the lookahead.
+    fn run(&mut self, keep: impl Fn(u32) -> bool, mut take: impl FnMut(u32)) {
+        loop {
+            self.run_held(&keep, &mut take);
+            match self.peek() {
+                Some(c) if keep(c) && self.next().is_ok() => take(c),
+                _ => return,
+            }
+        }
+    }
+    /// `run`'s characters held in hand: decoded in place from host text, or
+    /// taken from the chunk. Each moves the position as `get` and `next`
+    /// would. Nothing while a lookahead or an error is pending, or from a
+    /// function stream.
+    fn run_held(&mut self, keep: &impl Fn(u32) -> bool, take: &mut impl FnMut(u32)) {
+        if self.lookahead.is_some() || self.error.is_some() || self.eof {
+            return;
+        }
+        let Self { input, chunk, at, .. } = self;
+        match input {
+            Input::Host { text, byte } => {
+                while let Some((c, width)) = text.get(*byte..).and_then(crate::lstring::decode_char) {
+                    if !keep(c) {
+                        break;
+                    }
+                    *byte += width;
+                    *at += if c < 128 { 1 } else { host_width(c) };
+                    take(c);
+                }
+            }
+            Input::String { byte, character, end, .. } => {
+                while *character < *end && let Some(&(c, width)) = chunk.chars.get(chunk.taken) {
+                    if !keep(c) {
+                        break;
+                    }
+                    chunk.taken += 1;
+                    *character += 1;
+                    *byte += usize::from(width);
+                    *at += 1;
+                    take(c);
+                }
+            }
+            Input::Buffer { .. } => {
+                let Some(mut byte) = chunk.at else { return };
+                while let Some(&(c, width)) = chunk.chars.get(chunk.taken) {
+                    if !keep(c) {
+                        break;
+                    }
+                    chunk.taken += 1;
+                    byte += usize::from(width);
+                    *at += 1;
+                    take(c);
+                }
+                chunk.at = Some(byte);
+            }
+            Input::Function { .. } => {}
+        }
     }
     fn get(&mut self) -> Result<Option<u32>> {
         match &mut self.input {
@@ -351,22 +396,16 @@ impl Reader<'_, '_, '_, '_, '_> {
             Ok(())
         }
     }
+    /// Whitespace and comments, each comment through its newline.
     fn space(&mut self) {
         loop {
-            match self.peek() {
-                Some(c) if c.is_ascii_whitespace() => {
-                    if self.next().is_err() {
-                        break;
-                    }
-                }
-                Some(59) => {
-                    while let Some(c) = self.peek() {
-                        if self.next().is_err() || c == 10 {
-                            break;
-                        }
-                    }
-                }
-                _ => break,
+            self.run(|c| c.is_ascii_whitespace(), |_| {});
+            if self.peek() != Some(59) {
+                break;
+            }
+            self.run(|c| c != 10, |_| {});
+            if self.peek().is_none() || self.next().is_err() {
+                break;
             }
         }
     }
@@ -378,17 +417,18 @@ impl Reader<'_, '_, '_, '_, '_> {
     /// taken literally; true when any character was escaped.
     fn symbol_token(&mut self, first: u32) -> Result<(String, bool)> {
         // Raw-byte and non-Unicode characters keep their codes (symkey.rs).
-        let mut token = String::new();
+        let mut token = std::mem::take(&mut self.token);
+        token.clear();
         let mut escaped = first == 92;
         crate::symkey::push_char(&mut token, if escaped { self.next()? } else { first });
-        while self.peek().is_some_and(|c| !Self::delimiter(c)) {
-            let c = self.next()?;
-            if c == 92 {
-                escaped = true;
-                crate::symkey::push_char(&mut token, self.next()?);
-            } else {
-                crate::symkey::push_char(&mut token, c);
+        loop {
+            self.run(|c| c != 92 && !Self::delimiter(c), |c| crate::symkey::push_char(&mut token, c));
+            if self.peek() != Some(92) {
+                break;
             }
+            self.next()?;
+            escaped = true;
+            crate::symkey::push_char(&mut token, self.next()?);
         }
         self.unread_lookahead()?;
         if self.unibyte && !token.is_ascii() {
@@ -872,7 +912,10 @@ impl Reader<'_, '_, '_, '_, '_> {
 
                 let mut unicode = false;
                 loop {
-                    unicode |= self.string_literal_run(&mut s);
+                    self.run(|c| c != 34 && c != 92, |c| {
+                        unicode |= (128..0x3fff80).contains(&c);
+                        s.push(c);
+                    });
                     match self.next()? {
                         34 => break,
                         92 if matches!(self.peek(), Some(10 | 32)) => {
@@ -936,7 +979,9 @@ impl Reader<'_, '_, '_, '_, '_> {
             }
             first => {
                 let (token, escaped) = self.symbol_token(first)?;
-                self.m.leaf((token.as_str(), escaped), build::atom)
+                let atom = self.m.leaf((token.as_str(), escaped, self.shorthands), build::atom);
+                self.token = token;
+                atom
             }
         }
     }
@@ -989,12 +1034,15 @@ impl Reader<'_, '_, '_, '_, '_> {
 pub(super) fn read_input<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Option<Gc<'_, 'b>>, input: Input<'_>, b: B,
     then: impl FnOnce(&mut Vm, B, super::Read, usize) -> R + Copy + 'static) -> R {
     let (mark, unibyte) = input.start(m);
+    let shorthands = m.leaf((), build::shorthands);
     let initial_byte = match &input { Input::String { byte, .. } => *byte, _ => 0 };
     let mut reader = Reader {
         m,
         gc,
         input,
         unibyte,
+        shorthands,
+        token: String::new(),
         at: 0,
         lookahead: None,
         error: None,
@@ -1062,6 +1110,8 @@ mod tests {
                 gc: Some(gc),
                 input: Input::Host { text: source.as_bytes(), byte: 0 },
                 unibyte: false,
+                shorthands: false,
+                token: String::new(),
                 at: 0,
                 lookahead: None,
                 error: None,

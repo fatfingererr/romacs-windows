@@ -127,12 +127,12 @@ pub(super) fn arity(primitive: Primitive) -> (usize, Option<usize>) {
         ReadHostEvent | CopyMarker => (0, Some(2)),
         BufferSize => (0, Some(1)),
         FormatModeLine => (1, Some(4)),
-        CharAfter | ForwardChar | BackwardChar | BeginningOfLine | EndOfLine | CopySyntaxTable
+        CharAfter | CopySyntaxTable
         | WindowBuffer | WindowStart | WindowPoint | FramePixelWidth | FramePixelHeight
         | FrameSelectedWindow | MinibufferWindow | WindowNewPixel | WindowParent
         | WindowNextSibling | WindowPrevSibling | WindowChild | FrameRootWindow
         | WindowParameters | WindowMargins | WindowPixelWidth | WindowPixelHeight
-        | MakeSparseKeymap | ForwardLine | MenuBarMode | ForceModeLineUpdate | TempBuffer => {
+        | MakeSparseKeymap | MenuBarMode | ForceModeLineUpdate | TempBuffer => {
             (0, Some(1))
         }
         Eval | Provide | Featurep | OverlaysAt
