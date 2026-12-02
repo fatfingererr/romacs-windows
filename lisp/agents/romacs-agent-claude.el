@@ -11,9 +11,20 @@
 ;;; Code:
 
 (require 'romacs-agent)
+(require 'romacs-agent-driver)
 (require 'romacs-agent-claude-history)
 (require 'romacs-agent-gate)
 (require 'parse-time)
+
+(defcustom romacs-agent-claude-program "claude"
+  "The Claude Code executable."
+  :type 'string :group 'romacs-agent)
+
+(defcustom romacs-agent-claude-arguments nil
+  "Further arguments for Claude Code, passed through untouched.
+Romacs passes no permission mode of its own: the user's configuration
+decides, and these arguments may say otherwise."
+  :type '(repeat string) :group 'romacs-agent)
 
 (defun romacs-agent--claude-forking (session)
   "Whether SESSION, a fork, still has to be made: Claude Code writes the
@@ -157,13 +168,8 @@ RESUME is non-nil."
    "type" "image"
    "source" (romacs-mcp--object
              "type" "base64"
-             "media_type" (pcase (downcase (file-name-extension file))
-                            ((or "jpg" "jpeg") "image/jpeg") ("gif" "image/gif") ("webp" "image/webp") (_ "image/png"))
-             "data" (with-temp-buffer
-                      (set-buffer-multibyte nil)
-                      (insert-file-contents-literally file)
-                      (base64-encode-region (point-min) (point-max) t)
-                      (buffer-string)))))
+             "media_type" (romacs-agent-driver-image-mime file)
+             "data" (romacs-agent-driver-image-base64 file))))
 
 (defun romacs-agent--claude-user (_session text _id)
   "The harness's message of TEXT, with the images attached to it as content,
@@ -301,17 +307,29 @@ runs is that subagent's: no event."
                                            (or asked "that") (or (romacs-agent--value (gethash "error" response)) "")))
           (cond ((equal asked "plan") (list (list :type 'plan-refused)))
                 ((not (member asked '(nil "default")))
-                 (list (list :type 'handshake
+                 (list (list :type 'mode-refused :mode asked)
+                       (list :type 'handshake
                              :state (list :owed (append (plist-get state :owed)
                                                         (list (list :line (format "romacs-mode-default-%s" id) "default")))))))))))
+
+(defconst romacs-agent--claude-modes
+  '(("bypassPermissions" :kind bypass :label "Bypass" :description "Run tools without asking")
+    ("auto" :kind auto :label "Auto" :description "Approve safe actions automatically")
+    ("acceptEdits" :kind edits :label "Accept edits" :description "Approve file edits without asking")
+    ("default" :kind ask :label "Ask" :description "Ask before edits and commands")
+    ("plan" :kind plan :label "Plan" :description "Research and plan before making changes"))
+  "Permission modes Claude Code offers.")
+
+(defun romacs-agent--claude-set-mode (session mode)
+  "The control request putting SESSION's Claude Code in permission MODE."
+  (romacs-mcp--object "type" "control_request"
+                      "request_id" (format "romacs-mode-%d" (romacs-agent-request-id session))
+                      "request" (romacs-mcp--object "subtype" "set_permission_mode" "mode" mode)))
 
 (defun romacs-agent--claude-plan (session on from)
   "The line putting SESSION's Claude Code in plan mode when ON, else back
 in mode FROM (the default when it had none)."
-  (romacs-mcp--object "type" "control_request"
-                      "request_id" (format "romacs-mode-%d" (romacs-agent-request-id session))
-                      "request" (romacs-mcp--object "subtype" "set_permission_mode"
-                                                    "mode" (if on "plan" (or from "default")))))
+  (romacs-agent--claude-set-mode session (if on "plan" (or from "default"))))
 
 (defun romacs-agent--claude-presented-plan-p (session id)
   "Whether SESSION's request ID is the plan Claude Code presents: its
@@ -948,22 +966,23 @@ EFFORT.  Neither can be cleared in a live harness: `restart' then."
   "The hooks Romacs takes on each run: Claude Code tells it of every
 edit before writing it (`romacs-agent-gate-check').")
 
-(defun romacs-agent--claude-startup-action (state plan mode)
-  "Return Claude's next action from STATE, the requested PLAN and current MODE."
+(defun romacs-agent--claude-startup-action (state want-mode mode)
+  "Return Claude's next action from STATE, requested WANT-MODE and current MODE."
   (cond ((plist-get state :owed) :reply)
-        ((and (plist-get state :initialized) plan (not (equal mode "plan"))
-              (not (equal (plist-get state :mode-asked) "plan")))
-         :plan)
+        ((and (plist-get state :initialized) want-mode (not (equal mode want-mode))
+              (not (equal (plist-get state :mode-asked) want-mode)))
+         :mode)
         ((or (plist-get state :initialized) (plist-get state :spoken)) :ready)
         ((not (plist-get state :initialize)) :initialize)))
 
 (defun romacs-agent--claude-next (session)
   "Return SESSION's next line owed to Claude Code, or its startup step."
-  (let ((state (romacs-agent-driver-state session)))
-    (pcase (romacs-agent--claude-startup-action state (plist-get (romacs-agent-options session) :plan)
-                                                (romacs-agent-permission-mode session))
+  (let* ((state (romacs-agent-driver-state session))
+         (options (romacs-agent-options session))
+         (want-mode (or (and (plist-get options :plan) "plan") (plist-get options :mode))))
+    (pcase (romacs-agent--claude-startup-action state want-mode (romacs-agent-permission-mode session))
       (:reply (romacs-agent--claude-reply session (car (plist-get state :owed))))
-      (:plan (romacs-agent--claude-plan session t nil))
+      (:mode (romacs-agent--claude-set-mode session want-mode))
       (:ready :ready)
       (:initialize
        (romacs-mcp--object
@@ -1179,8 +1198,7 @@ name is longer than Claude Code keeps."
 
 (defun romacs-agent--claude-mode-kind (mode)
   "Claude Code's permission MODE among every harness's (`romacs-agent-mode-kind')."
-  (pcase mode
-    ("bypassPermissions" 'bypass) ("auto" 'auto) ("default" 'ask) ("acceptEdits" 'edits) ("plan" 'plan)))
+  (romacs-agent-driver-mode-kind romacs-agent--claude-modes mode))
 
 (romacs-agent-define-harness 'claude
   :display "Claude Code" :icon 'claude :t3-driver "claudeAgent"
@@ -1188,6 +1206,8 @@ name is longer than Claude Code keeps."
   :program-option 'romacs-agent-claude-program :arguments-option 'romacs-agent-claude-arguments
   :idle-compact-prompt "/compact"
   :mode-kind #'romacs-agent--claude-mode-kind
+  :modes romacs-agent--claude-modes
+  :set-mode #'romacs-agent--claude-set-mode
   ;; What Claude Code sets for the commands it runs (a parent session's).
   :scrub '("CLAUDECODE" "CLAUDE_AGENT_SDK_VERSION" "CLAUDE_CODE_CHILD_SESSION" "CLAUDE_CODE_ENTRYPOINT"
            "CLAUDE_CODE_EXECPATH" "CLAUDE_CODE_MESSAGING_SOCKET" "CLAUDE_CODE_MESSAGING_TOKEN"

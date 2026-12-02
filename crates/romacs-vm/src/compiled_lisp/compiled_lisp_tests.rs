@@ -504,6 +504,31 @@ fn a_compile_that_does_not_start_leaves_no_record() {
     assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0, "a record file was left in {}", scratch.display());
 }
 
+/// A compile process whose file failed to compile exits with
+/// `COMPILE_FAILED_EXIT`, its record written: the process that started it
+/// takes that record as a published artifact's (the file loads as source),
+/// and any other failing exit as no record (romacs#406).
+#[test]
+fn a_compile_that_failed_still_gives_its_record() {
+    let store = test_store("failed-exit");
+    let scratch = store.join("scratch");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let configured = Configured {
+        config: Config { compiler: vec![], environment: vec![], inherited: &[], defer_misses: false, store: store.clone(),
+                         identity: Box::new(|| None), runtime: vec![], root: None },
+        chain: String::new(), trace: false, no_prune: false, record: None, nested: false, scratch,
+        identity: std::sync::OnceLock::new(),
+    };
+    let exits = |code: i32| {
+        let script = format!("printf '{{\"artifact\":\"a.rlc\",\"held\":false,\"load_path\":[]}}' > \"$ROMACS_COMPILE_RECORD\"; exit {code}");
+        run_compile(&configured, "/bin/sh".into(), vec!["-c".into(), script.into()], vec![])
+    };
+    let failed = exits(COMPILE_FAILED_EXIT).expect("a failed compile's record");
+    assert_eq!((failed.artifact, failed.held), (store.join("a.rlc"), false));
+    assert!(exits(0).is_some());
+    assert_eq!(exits(1), None);
+}
+
 /// The temporary directory a compile's record is made in is absolute, as
 /// the compile process works in another directory; /tmp without one.
 #[test]
