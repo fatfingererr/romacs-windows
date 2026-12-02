@@ -246,6 +246,12 @@ known! {
     ChangeLock = "romacs--change-lock",
     SignalBeforeChange = "romacs--signal-before-change",
     SignalAfterChange = "romacs--signal-after-change",
+    // What `call-interactively' reads (prims/callint.rs).
+    HandleShiftSelection = "handle-shift-selection",
+    ShiftSelectMode = "shift-select-mode",
+    FuncallInteractively = "funcall-interactively",
+    InhibitMouseEventCheck = "inhibit-mouse-event-check",
+    BufferReadOnly = "buffer-read-only",
     // What the timer pass reads (prims/timer.rs).
     TimerList = "timer-list",
     TimerIdleList = "timer-idle-list",

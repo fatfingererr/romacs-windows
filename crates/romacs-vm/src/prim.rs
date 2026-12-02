@@ -2267,6 +2267,7 @@ mod leaf {
     pub(crate) mod inotify;
     mod process;
     mod process_output;
+    mod process_wait;
     mod process_framing;
     mod call_process_wait;
     mod gnutls;

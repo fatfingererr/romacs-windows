@@ -1015,7 +1015,7 @@ pub fn finish_loadup(vm: &mut Vm, started: &Started) -> Result<(), String> {
     Ok(())
 }
 
-/// startup.el `display-startup-screen' (startup.el:2708): once, a
+/// GNU startup.el's `display-startup-screen' (startup.el:2708): once, a
 /// read-only [`STARTUP_SCREEN`] with the launch's status, shown as GNU
 /// shows its screen, beside the visited buffers when CONCISE.  The screen
 /// is `romacs-gui-loadup-startup-buffer's, which `romacs-landing-show'
@@ -2214,14 +2214,14 @@ mod tests {
         // `noninteractive', stands in for the screen's directory and
         // keymap, and always shows the full startup screen.
         std::fs::write(root.join("lisp/session/romacs-gui-loadup.el"), "(setq noninteractive nil)
-(setq command-line-default-directory default-directory splash-screen-keymap (make-sparse-keymap))
+(setq command-line-default-directory default-directory romacs-startup-screen-map (make-sparse-keymap))
 (defun romacs-gui-loadup-after-init () nil)
 (defun romacs-gui-loadup-command-line-1 () 'full)
 (defun romacs-gui-loadup-startup-buffer (name)
   (or (get-buffer name)
       (with-current-buffer (get-buffer-create name)
         (setq default-directory command-line-default-directory)
-        (use-local-map splash-screen-keymap)
+        (use-local-map romacs-startup-screen-map)
         (insert \"Romacs\\n\")
         (setq buffer-read-only t)
         (set-buffer-modified-p nil)
@@ -2827,9 +2827,11 @@ mod tests {
             let record = printed(&mut vm, &format!("(let ((print-escape-newlines t)) (prin1-to-string {record}))"));
             let record: String = serde_json::from_str(&record).unwrap();
             // *Romacs* is GNU's screen under another name, whose SPC
-            // pauses the logo where GNU's scrolls (GUI-STARTUP1).
+            // pauses the logo where GNU's scrolls and whose q is Romacs's
+            // own command (GUI-STARTUP1).
             let expected = expected.replace("\"*GNU Emacs*\"", &lisp_string(STARTUP_SCREEN))
-                .replace("(undefined scroll-up-command ", "(undefined romacs-landing-pause ");
+                .replace("(undefined scroll-up-command ", "(undefined romacs-landing-pause ")
+                .replace(" exit-splash-screen)", " romacs-startup-screen-close)");
             let _ = std::fs::remove_dir_all(&home);
             assert!(record == expected, "{name}:\n  romacs {record}\n  gnu    {expected}");
         });
