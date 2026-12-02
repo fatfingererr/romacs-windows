@@ -136,6 +136,12 @@ pub(crate) enum Step {
         protect: &'static Protect,
         saved: Vec<Value>,
     },
+    /// From a continuation only: call `f` with the arguments its activation
+    /// was called with, as they stand, after writing `value` to its saved
+    /// register `register`, and run the same continuation after. Nothing is
+    /// copied: a walk calling each member with the same arguments (a hook)
+    /// changes one register a member.
+    Again { f: Value, register: usize, value: Value },
 }
 /// A protected call's continuations and what it catches, a primitive's
 /// const (`&CONST` is `'static`): `Step::Protected` stays the size of
@@ -3054,7 +3060,7 @@ mod tests {
             Body::Reader(_) => unreachable!("the arity fixtures declare no reading primitive"),
             Body::Call(f) => match f(&mut cx, args)? {
                 Step::Done(v) => Ok(v),
-                Step::Call { .. } | Step::Protected { .. } | Step::Handle { .. } | Step::Collect | Step::CollectIdle | Step::Safepoint => panic!("expected immediate test result"),
+                Step::Call { .. } | Step::Protected { .. } | Step::Again { .. } | Step::Handle { .. } | Step::Collect | Step::CollectIdle | Step::Safepoint => panic!("expected immediate test result"),
             },
         }
     }

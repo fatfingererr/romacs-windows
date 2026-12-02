@@ -213,6 +213,18 @@ fn romacs_read_key_sequence(call, dont_downcase_last: Value; optional command: V
     crate::command_loop::read_key_sequence(call)
 }}
 
+// The GUI's idle pass, keyboard.c read_char's checks before it blocks for a
+// command key with no time limit: special events, process output, worker
+// messages, the timers, with AUTO-SAVE the idle auto-save, then whether to
+// collect. Each enters Lisp only for the work it finds. Value: (RAN MESSAGE
+// MICROS COLLECT): whether anything ran, whether a message waits to be
+// shown, the microseconds until the next thing is due (or nil), and whether
+// the host should collect now.
+defsubr! { name = "romacs--idle-round", gnu = "keyboard.c:2830", effect = Global,
+fn romacs_idle_round(call; optional auto_save: Value) -> Reader {
+    crate::command_loop::idle_round(call)
+}}
+
 // keyboard.c read_filtered_event (NO-SWITCH-FRAME, ASCII-REQUIRED, ERROR-NONASCII).
 defsubr! { name = "read-event", gnu = "keyboard.c:10749", effect = Global,
 fn read_event(call; optional prompt: Value, inherit_input_method: Value, seconds: Value) -> Reader {
@@ -323,13 +335,18 @@ fn cancel_kbd_macro_events(cx) -> Step { enter(cx, "romacs--cancel-kbd-macro-eve
 // `debug-on-quit', so the read returns the quit into the debugger.
 defsubr! { name = "romacs--take-user-signal", gnu = "keyboard.c:8561", effect = Global,
 fn take_user_signal(cx) {
-    if !cx.process_signals() { return Ok(Value::NIL); }
-    match crate::host::take_user_signal() {
-        Some(event) if cx.debugs_on_event(event) => { cx.debug_event(); Ok(Value::NIL) }
-        Some(event) => Ok(cx.intern(event)),
-        None => Ok(Value::NIL),
-    }
+    Ok(user_signal(cx))
 }}
+
+/// `romacs--take-user-signal`'s answer, for the host wait's rounds too.
+pub(crate) fn user_signal(cx: &mut Leaf<'_>) -> Value {
+    if !cx.process_signals() { return Value::NIL; }
+    match crate::host::take_user_signal() {
+        Some(event) if cx.debugs_on_event(event) => { cx.debug_event(); Value::NIL }
+        Some(event) => cx.intern(event),
+        None => Value::NIL,
+    }
+}
 
 defsubr! { name = "input-pending-p", gnu = "keyboard.c:12076", effect = Global,
 fn input_pending_p(cx; optional check_timers: Value) -> Step {

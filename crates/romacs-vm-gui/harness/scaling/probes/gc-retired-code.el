@@ -6,7 +6,9 @@
   ;; within a fixed gap.
   :ready (> gcs-done scaling--retire-collections)
   :setup (progn
-           (defalias 'romacs--idle-collect (lambda (&optional _in-lisp) t))
+           ;; The idle pass collects at once: no delay, and any allocation
+           ;; enough (command_loop/idle.rs `collect_due').
+           (setq romacs-gc-idle-delay 0 romacs-gc-idle-factor most-positive-fixnum)
            (setq scaling--retire-collections gcs-done)
            (switch-to-buffer (get-buffer-create "*scaling-retire*")))
   :body (progn

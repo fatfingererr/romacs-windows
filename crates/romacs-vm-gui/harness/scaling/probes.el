@@ -501,9 +501,9 @@ closures over a mutable variable (each a closure and a cell)."
 ;; on a primitive and one on a leaf; the host's idle
 ;; pass between steps collects at the top level, the only place request
 ;; code retires, and the next step takes their sites and cache slots back.
-;; A session no key has reached has no `romacs--idle-collect' (the lazy
-;; lisp/vm/keyboard.el) and shows a startup message, so the probe supplies
-;; the one and clears the other.  Each step waits (:ready) for a collection
+;; The probe sets the idle collection's delay and factor so the idle pass
+;; collects at once, and a session no key has reached shows a startup
+;; message, which it clears.  Each step waits (:ready) for a collection
 ;; after the last, however long a loaded host takes to reach one.  Retirement that scanned its free lists, or
 ;; rebuilt tables per function, would grow faster than N.
 (defvar scaling--retire-collections 0

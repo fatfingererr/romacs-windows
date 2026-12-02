@@ -15,7 +15,7 @@ impl Leaf<'_> {
     }
 
     /// POSITION's PROPERTY as Fget_char_property sees it in the current buffer.
-    fn char_property_here(&mut self, position: i64, property: Value) -> super::super::Out {
+    pub(crate) fn char_property_here(&mut self, position: i64, property: Value) -> super::super::Out {
         self.vm.char_property_accessible(position, property)
     }
 

@@ -21,6 +21,8 @@ use crate::prim::{Fault, ReadCall, land};
 use crate::{Value, Vm, threaded};
 
 pub(crate) mod stream;
+mod dispatch;
+mod idle;
 mod keyremap;
 mod keyseq;
 mod read_char;
@@ -30,6 +32,7 @@ mod turn;
 mod reader_tests;
 
 pub(crate) use keyseq::{read_key_sequence, read_key_sequence_vs};
+pub(crate) use idle::idle_round;
 pub(crate) use read_char::read_filtered_event;
 pub(crate) use step::{command_loop_step, reset};
 pub(crate) use turn::command_loop_prologue;
@@ -189,6 +192,21 @@ names! {
     Undefined = "undefined",
     UndoAutoAddBoundary = "undo-auto--add-boundary",
     RomacsCommandExecute = "romacs--command-execute",
+    CommandExecute = "command-execute",
+    CallInteractively = "call-interactively",
+    RomacsDeleteSelectionBeforeCommand = "romacs-delete-selection-before-command",
+    DeleteSelection = "delete-selection",
+    Disabled = "disabled",
+    ByteObsoleteInfo = "byte-obsolete-info",
+    Autoload = "autoload",
+    DebugOnNextCall = "debug-on-next-call",
+    UndoAutoBoundaries = "undo-auto--boundaries",
+    UndoAutoEnsureBoundary = "undo-auto--ensure-boundary",
+    UndoAutoNeedsBoundaryP = "undo-auto--needs-boundary-p",
+    AddToList = "add-to-list",
+    UndoAutoThisCommandAmalgamating = "undo-auto--this-command-amalgamating",
+    UndoAutoUndoablyChangedBuffers = "undo-auto--undoably-changed-buffers",
+    BufferUndoList = "buffer-undo-list",
     RomacsFinalizeKbdMacroChars = "romacs--finalize-kbd-macro-chars",
     RunHooks = "run-hooks",
     ActivateMarkHook = "activate-mark-hook",
@@ -241,6 +259,40 @@ names! {
     EmulationModeMapAlists = "emulation-mode-map-alists",
     OverridingTerminalLocalMap = "overriding-terminal-local-map",
     OverridingLocalMap = "overriding-local-map",
+    // The idle round's (idle.rs).
+    NoRecord = "no-record",
+    InhibitQuit = "inhibit-quit",
+    AutoSaveInterval = "auto-save-interval",
+    AutoSaveTimeout = "auto-save-timeout",
+    NumNonmacroInputEvents = "num-nonmacro-input-events",
+    SpecialEventMap = "special-event-map",
+    RomacsMinibufLevel = "romacs--minibuf-level",
+    RomacsLastAutoSave = "romacs--last-auto-save",
+    RomacsLastNonMinibufferSize = "romacs--last-non-minibuffer-size",
+    RomacsGcIdleDelay = "romacs-gc-idle-delay",
+    RomacsGcIdleFactor = "romacs-gc-idle-factor",
+    RomacsEchoShown = "romacs--echo-shown",
+    RomacsTimersRun = "romacs--timers-run",
+    RomacsTimerRun = "romacs--timer-run",
+    RomacsTimerCheck = "romacs--timer-check",
+    RomacsProcessDispatchReady = "romacs-process-dispatch-ready",
+    RomacsFileNotifyDispatch = "romacs--file-notify-dispatch",
+    RomacsFileNotifyIdle = "romacs--file-notify-idle",
+    RomacsSpecialEvents = "romacs--special-events",
+    RomacsInotifyWatchList = "romacs--inotify-watch-list",
+    RomacsProcessIdle = "romacs--process-idle",
+    RomacsIsolateIdle = "romacs--isolate-idle",
+    RomacsIsolates = "romacs--isolates",
+    RomacsIsolateWaiting = "romacs--isolate-waiting",
+    RomacsAutoSave = "romacs--auto-save",
+    RomacsCollectIdle = "romacs--collect-idle",
+    RomacsSafepoint = "romacs--safepoint",
+    InternalTimerStartIdle = "internal-timer-start-idle",
+    RomacsHostEvent = "romacs--host-event",
+    RomacsSpecialEvent = "romacs--special-event",
+    RomacsPointer = "romacs-pointer",
+    RomacsPointerEvent = "romacs--pointer-event",
+    RomacsPointerLast = "romacs--pointer-last",
 }
 
 /// NAME's symbol slot, every name's captured on first use.
