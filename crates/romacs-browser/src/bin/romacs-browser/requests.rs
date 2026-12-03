@@ -65,6 +65,9 @@ fn carry(request: Request) {
             }
         }
         Request::Shutdown => end(),
+        // A display arrives only before CEF starts, from a session that
+        // gave a frame socket; once pages run it changes nothing.
+        Request::Display { .. } => {}
     }
 }
 

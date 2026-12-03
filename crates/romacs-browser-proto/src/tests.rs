@@ -14,6 +14,7 @@ fn every_request_reads_back() {
         Request::Call { page: 7, request: 9, method: "Runtime.evaluate".into(), params: r#"{"expression":"1"}"#.into() },
         Request::Close { page: 8 },
         Request::Shutdown,
+        Request::Display { render_node: 0xe280, formats: vec![(0x3432_5241, 0), (0x3432_5258, 0x0200_0000_1876_7b03)] },
     ];
     for request in requests {
         let (kind, payload) = request.encode();

@@ -105,6 +105,12 @@ pub enum Request {
     Close { page: u64 },
     /// Close every page and end the helper.
     Shutdown,
+    /// The display a helper with a frame socket renders for: the DRM render
+    /// node (its `dev_t`) of the GPU that imports the frames, and the
+    /// DMA-BUF formats that GPU can sample, as (fourcc, modifier). Such a
+    /// helper reads this before anything else and before it starts CEF: its
+    /// private Wayland endpoint advertises exactly these.
+    Display { render_node: u64, formats: Vec<(u32, u64)> },
 }
 
 /// Request kinds. Each line: the body.
@@ -127,6 +133,8 @@ pub mod kind {
     pub const CLOSE: u16 = 8;
     /// No body.
     pub const SHUTDOWN: u16 = 9;
+    /// render node u64, count u32, then count × (fourcc u32, modifier u64).
+    pub const DISPLAY: u16 = 10;
 
     /// Helper: cef version str, chromium version str, api version u32.
     /// Sent once, after libcef initialised.
@@ -155,6 +163,11 @@ impl Request {
             Request::Call { page, request, method, params } => (kind::CALL, w.u64(*page).u64(*request).str(method).str(params)),
             Request::Close { page } => (kind::CLOSE, w.u64(*page)),
             Request::Shutdown => (kind::SHUTDOWN, w),
+            Request::Display { render_node, formats } => {
+                let count = u32::try_from(formats.len()).unwrap_or(u32::MAX);
+                let w = formats.iter().take(count as usize).fold(w.u64(*render_node).u32(count), |w, (fourcc, modifier)| w.u32(*fourcc).u64(*modifier));
+                (kind::DISPLAY, w)
+            }
         };
         (kind, w.finish())
     }
@@ -176,6 +189,15 @@ impl Request {
             kind::CALL => Request::Call { page: r.u64()?, request: r.u64()?, method: r.str()?.to_owned(), params: r.str()?.to_owned() },
             kind::CLOSE => Request::Close { page: r.u64()? },
             kind::SHUTDOWN => Request::Shutdown,
+            kind::DISPLAY => {
+                let (render_node, count) = (r.u64()?, r.u32()?);
+                // Each entry is 12 bytes: a count the payload cannot hold is short.
+                if (count as usize).saturating_mul(12) > r.0.len() {
+                    return Err(Error::Truncated);
+                }
+                let formats = (0..count).map(|_| Ok((r.u32()?, r.u64()?))).collect::<Result<_, Error>>()?;
+                Request::Display { render_node, formats }
+            }
             _ => return Ok(None),
         }))
     }
