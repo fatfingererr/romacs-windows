@@ -1,8 +1,8 @@
 //! A line of Claude Code's project transcript (`CONFIG/projects/SLUG/ID.jsonl`),
-//! read for what places it: its message kind, its place in the tree of
-//! `uuid`/`parentUuid` links, the tool calls it makes or answers, and
-//! whether it begins a turn.  What it says is the Lisp adapter's to read
-//! (`romacs-agent-claude-history--events`).
+//! read for what a page needs of it: whether the chat shows it, the tool
+//! calls it makes or answers, whether it begins a turn, and its
+//! `uuid`/`parentUuid` link, which tells a rewind.  What it says is the Lisp
+//! adapter's to read (`romacs-agent-claude-history--events`).
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -11,12 +11,15 @@ use serde_json::Value;
 pub(crate) enum Kind {
     User,
     Assistant,
-    /// Anything else with a place in the tree: system lines (a compaction's
-    /// boundary, a command's output), attachments, progress.
+    /// A tool's or hook's progress: never a link in the conversation (the
+    /// installed CLI's `isChainParticipant` is `type !== "progress"`).
+    Progress,
+    /// Anything else: system lines (a compaction's boundary, a command's
+    /// output), attachments, snapshots.
     Other,
 }
 
-/// What places one transcript line.
+/// What a page needs of one transcript line.
 #[derive(Debug)]
 pub(crate) struct Record {
     pub kind: Kind,
@@ -26,9 +29,6 @@ pub(crate) struct Record {
     pub parent: Option<String>,
     pub sidechain: bool,
     pub meta: bool,
-    /// The assistant message the line is a block of: one message is
-    /// written a line per content block.
-    pub message: Option<String>,
     /// The ids of the tool calls an assistant line makes.
     pub calls: Vec<String>,
     /// The ids of the calls a user line returns the results of.
@@ -54,7 +54,6 @@ struct Raw {
 
 #[derive(Deserialize)]
 struct RawMessage {
-    id: Option<String>,
     content: Option<Value>,
 }
 
@@ -66,9 +65,10 @@ impl Record {
         let kind = match raw.kind.as_deref() {
             Some("user") => Kind::User,
             Some("assistant") => Kind::Assistant,
+            Some("progress") => Kind::Progress,
             _ => Kind::Other,
         };
-        let (message, content) = raw.message.map_or((None, None), |m| (m.id, m.content));
+        let content = raw.message.and_then(|m| m.content);
         let blocks = content.as_ref().and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
         let ids = |kind: &str, key: &str| -> Vec<String> {
             blocks
@@ -92,7 +92,6 @@ impl Record {
             parent: raw.parent_uuid.or(raw.logical_parent_uuid),
             sidechain,
             meta,
-            message: if kind == Kind::Assistant { message } else { None },
             calls,
             results,
             prompt,
@@ -103,6 +102,12 @@ impl Record {
     /// own conversation.
     pub fn shown(&self) -> bool {
         matches!(self.kind, Kind::User | Kind::Assistant) && !self.meta && !self.sidechain
+    }
+
+    /// The line's uuid when it is a link of the session's own conversation:
+    /// what the next line's `parentUuid` names when nothing was rewound.
+    pub fn link(&self) -> Option<&str> {
+        self.uuid.as_deref().filter(|_| !self.sidechain && self.kind != Kind::Progress)
     }
 }
 
@@ -173,13 +178,18 @@ mod tests {
             .as_bytes(),
         )
         .unwrap();
-        assert_eq!((reply.kind, reply.calls.as_slice(), reply.message.as_deref()), (Kind::Assistant, &["t1".to_owned()][..], Some("msg_1")));
-        assert_eq!(reply.parent.as_deref(), Some("p"));
+        assert_eq!((reply.kind, reply.calls.as_slice()), (Kind::Assistant, &["t1".to_owned()][..]));
+        assert_eq!((reply.parent.as_deref(), reply.link()), (Some("p"), Some("a")));
+        let progress = Record::parse(br#"{"type":"progress","uuid":"g","parentUuid":"a"}"#).unwrap();
+        assert_eq!((progress.kind, progress.link(), progress.shown()), (Kind::Progress, None, false));
+        let side = Record::parse(br#"{"type":"user","uuid":"s","isSidechain":true,"message":{"content":"x"}}"#).unwrap();
+        assert_eq!(side.link(), None);
         let boundary = Record::parse(
             br#"{"type":"system","subtype":"compact_boundary","uuid":"b","parentUuid":null,"logicalParentUuid":"old"}"#,
         )
         .unwrap();
         assert_eq!((boundary.kind, boundary.parent.as_deref(), boundary.shown()), (Kind::Other, Some("old"), false));
+        assert_eq!(boundary.link(), Some("b"));
         assert!(Record::parse(b"not json").is_none());
         assert!(Record::parse(b"[1]").is_none());
     }

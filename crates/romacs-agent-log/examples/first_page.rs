@@ -25,12 +25,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let first = shown.first().map_or(size, |l| l.offset);
     let text: usize = shown.iter().map(|l| l.text.len()).sum();
     println!(
-        "{{\"size\":{size},\"micros\":{micros},\"scanned\":{},\"lines\":{},\"first\":{first},\"span\":{},\"text\":{text},\"unpaired\":{},\"off_chain\":{}}}",
+        "{{\"size\":{size},\"micros\":{micros},\"scanned\":{},\"lines\":{},\"first\":{first},\"span\":{},\"text\":{text},\"unpaired\":{},\"rewound\":{},\"writing\":{}}}",
         page.scanned,
         shown.len(),
         size - first,
         page.unpaired,
-        page.off_chain
+        page.items.iter().filter(|i| matches!(i, Item::Rewound)).count(),
+        page.writing
     );
     Ok(())
 }

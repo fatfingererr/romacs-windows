@@ -6,55 +6,54 @@ reads files. Claude Code's project transcript is the one harness so far.
 
 ## Boundary
 
-- It selects which lines a page shows and in what order. What a line says
-  stays the harness's Lisp adapter's to read
+- It selects which lines a page shows, in the file's order, and marks
+  rewinds. What a line says stays the harness's Lisp adapter's to read
   (`lisp/agents/romacs-agent-claude-history.el`).
-- It never writes, and never reads a whole log at once: a page reads about
-  its byte budget, from a hole's end or its start.
+- It never writes, and never reads a whole log at once: every read is
+  counted where it happens (`lines.rs`) and bounded by the page's budget.
 
 ## Contracts
 
-- `Transcript::open` gives one hole over all of a session's logs, each read
-  to its end given or its file's, a line still being written left out.
-- `fill` spends its token and returns the page's lines, in the transcript's
+- `Transcript::open` reads one byte of each log, the one before its end
+  (given, or its file's), and gives one hole over them all.
+- `fill` spends its token and returns the page's items in the file's
   order, with at most one new hole: before them reading up, after them
-  reading down. Every fill reads a line, so a hole always shrinks, but a
-  page may show none (a long abandoned branch).
-- A page ends only before a line: never between a call and its result,
-  never between two lines of one message. It ends at a turn's start once it
-  shows `Budget::lines`, else at twice as many, or past `Budget::bytes`
-  shown (the chat's main-thread draw) or `Budget::scan` read (off main).
-  Four times `bytes` past a limit it ends anyway, and `Page::unpaired`
-  counts the pairs it cut.
-- Reading up shows the conversation: the walk back through every line with
-  a uuid (`parentUuid`, a compaction's `logicalParentUuid`), shown or not.
-  Reading down shows the file's order and sets `Page::forked` at a rewind.
+  reading down. Every fill takes a line or passes over part of one being
+  written, so a hole always shrinks, though a page may show nothing.
+- A page shows the lines the chat draws: user and assistant lines, not
+  meta, not sidechain. It ends at a turn's start once it shows
+  `Budget::lines`, else past twice as many, `Budget::bytes` shown or
+  `Budget::scan` read, never between a call and its result in one turn.
+  No page reads past `scan` and four times `bytes`, but for its first line;
+  `Page::unpaired` counts the pairs that cut.
+- `Item::Rewound` comes before a turn's start whose `parentUuid` is not the
+  uuid of the conversation line before it. A hole keeps one uuid for each
+  edge, so both directions mark the same places. No rewind is told across
+  logs.
+- A log's last line with no newline is passed over: `Page::writing` for the
+  session's last log, `Page::torn` for an earlier one.
 
 ## Tests
 
-- `cargo test -p romacs-agent-log` covers lines, records, the walk and
-  pages; every log in it is made by the test.
+- `cargo test -p romacs-agent-log` covers lines, records and pages, the
+  read bounds by the thread's `rchar`, and 200 random orders of fills
+  against one pass down; every log in it is made by the test.
 - `crates/romacs-agent-log/examples/first_page.rs` times a log's first
   page and says what it read.
 
 ## Traps
 
-- A parallel call's result names the line that made its call, not the line
-  before it (the installed CLI's own writer), so it is off the walk. Claude
-  Code's resume puts such lines back by message and call id
-  (`tengu_chain_parallel_tr_recovered`); `chain.rs` does the same, and a
-  page keeps a result with its call so the claim lands in order, unless
-  the hard limit cut them (`Page::unpaired`).
-- A line naming itself as its parent ends the walk there, and the walk goes
-  on from the nearest line before it; Claude Code falls back by time.
-- A uuid the walk wants that no line has is only known at the first log's
-  start: everything passed over until then is not shown, and the page says
-  `lost`. Claude Code instead takes the nearest line by time.
+- A parallel call's result names the line that made its call, not the
+  line before it, and `progress` lines are never links (the installed
+  CLI's `isChainParticipant`): only a turn's start is checked for a
+  rewind, against the last linked line before it.
+- Reading up cannot see the line before the page's first turn: the hole
+  keeps that turn's parent, and the fill that reaches it marks it.
 
 ## Decisions
 
-- Pages carry raw JSON lines, not chat events: today's Lisp renderer reads
-  them, and one mapper per harness is enough until a Rust renderer needs
-  typed rows.
-- A hole's token names an entry in the transcript's table: its byte range
-  across logs and the walk's state, which a bare offset cannot carry.
+- File order, not Claude Code's resume walk: the chat shows what the user
+  saw stream, an abandoned turn stays with a mark, and one paging model
+  fits every harness whose log is in its own order.
+- Pages carry raw JSON lines, not chat events: the Lisp renderer draws
+  each line on its own, so a message's blocks may fall on two pages.
