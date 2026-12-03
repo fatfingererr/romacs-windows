@@ -16,7 +16,7 @@ use std::path::Path;
 const ENTRIES: &[&str] = &[
     "execute_raw", "execute_rooted", "execute_args", "execute_args_once", "execute", "reader_call", "eval_form_raw",
     "eval_source_raw", "load_file_raw", "autoload_do_load", "invoke_prepared_raw",
-    "call_macro_expander", "expand_macro", "notify_watchers", "notify_watchers_at",
+    "call_macro_expander", "expand_macro", "call_macro", "run_expander", "expand_rooted", "notify_watchers", "notify_watchers_at",
     "call_lisp_at_write", "safe_call", "set_variable_value", "bind_variable", "unbind_one",
     "unwind", "unbind", "unbind_forwarded", "checked_unbind", "loader_primitive",
     "eval_primitive", "macroexpand_primitive", "macroexpand_value", "force_lazy",

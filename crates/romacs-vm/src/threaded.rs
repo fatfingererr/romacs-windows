@@ -16,7 +16,7 @@ pub(crate) use signal_handlers::Guarded;
 use signal_handlers::{prepare_signal, release_control, speculative, DEBUGGER_HELPER};
 #[path = "threaded_lend.rs"]
 mod lend;
-pub(crate) use lend::{bind_from, block, call_frame, call_frame_guarded, call_frame_keeping_escape, call_source, compile_form, eval_text, expand_form, redisplay, resize, run_function, toplevel, unbind_to, unwind_replacing_to, unwind_to, write_from};
+pub(crate) use lend::{bind_from, block, call_frame, call_frame_guarded, call_frame_keeping_escape, call_source, compile_form, eval_text, expand_toplevel, redisplay, resize, run_function, toplevel, unbind_to, unwind_replacing_to, unwind_to, write_from};
 #[cfg(test)]
 pub(crate) use lend::test_requests::collect_now;
 use crate::brand::{orchestrate, Gc, Plain};
@@ -2486,7 +2486,7 @@ unsafe fn read_late(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
 unsafe fn late_forwarded(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
-        *r.add((*pc).a) = if late_get(&e, r, (*pc).b) == Value::UNBOUND { Value::TRUE } else { Value::NIL };
+        *r.add((*pc).a) = if late_get(&e, *r.add((*pc).b)) == Value::UNBOUND { Value::TRUE } else { Value::NIL };
         advance(e, r, pc)
     }
 }
@@ -2497,8 +2497,9 @@ unsafe fn late_forwarded(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Valu
 unsafe fn write_late(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
-        if late_get(&e, r, (*pc).a) == Value::UNBOUND { return cold(e, r, pc); }
-        late_set(&mut e, r, (*pc).a, *r.add((*pc).b));
+        if late_get(&e, *r.add((*pc).a)) == Value::UNBOUND { return cold(e, r, pc); }
+        let value = *r.add((*pc).b);
+        if !late_set_cell(&mut e, *r.add((*pc).a), value) { *r.add((*pc).a) = value; }
         advance(e, r, pc)
     }
 }
@@ -2710,26 +2711,6 @@ fn leave_call(e: &mut Engine<'_>, mark: usize) {
 fn leave_return(e: &mut Engine<'_>, mark: usize) {
     if mark != NO_MARK { e.vm.mutator.backtrace.leave(mark); }
 }
-/// The callee a call at PC names in its backtrace entry: the symbol of a
-/// named call, the value a `funcall` was given, else TARGET.
-///
-/// # Safety
-/// As `trace_call`'s.
-#[inline(always)]
-// UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
-unsafe fn called_function(r: *mut Value, pc: *const Inst, target: Value) -> Value {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
-    unsafe {
-        if std::ptr::eq(pc, &K_CODE[0]) { *r.add(K_F) } else {
-            match (*pc).op {
-                Op::Direct(_, slot, ..) | Op::Sealed(_, slot, ..) => Value::reference(slot + 1, 7),
-                Op::Call(_, function, ..) => *r.add(function),
-                _ => target,
-            }
-        }
-    }
-}
 /// A call's backtrace entry, the common case: its arguments in the caller's
 /// registers, no hook armed, room in the activations. It makes no call, so
 /// it saves no registers; any other case jumps to `trace_call_slow`.
@@ -2744,12 +2725,21 @@ unsafe fn trace_call<const LISP: bool>(e: &mut Engine<'_>, r: *mut Value, pc: *c
     // SAFETY: R and PC as the function's contract (`# Safety`).
     // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
     unsafe {
+        // The callee the entry names: the symbol of a named call, the value
+        // a `funcall` was given, else TARGET.
+        let function = if std::ptr::eq(pc, &K_CODE[0]) { *r.add(K_F) } else {
+            match (*pc).op {
+                Op::Direct(_, slot, ..) | Op::Sealed(_, slot, ..) => Value::reference(slot + 1, 7),
+                Op::Call(_, function, ..) => *r.add(function),
+                _ => target,
+            }
+        };
         if e.apply_function.is_some() || e.vm.profiler.active || !e.vm.mutator.backtrace.has_room() {
-            return trace_call_slow::<LISP>(e, r, pc, target, start, argc);
+            return trace_call_slow::<LISP>(e, r, function, start, argc);
         }
         let offset = r.add(start).offset_from(e.vm.mutator.stack.as_ptr()) as usize;
         let args = backtrace::Arguments::Registers { stack: e.vm.mutator.stack.depth(), offset, count: argc };
-        e.vm.mutator.backtrace.enter_within(called_function(r, pc, target), args, e.vm.mutator.dynamic.len())
+        e.vm.mutator.backtrace.enter_within(function, args, e.vm.mutator.dynamic.len())
     }
 }
 #[inline(never)]
@@ -2757,11 +2747,10 @@ unsafe fn trace_call<const LISP: bool>(e: &mut Engine<'_>, r: *mut Value, pc: *c
 /// R is the running engine's current frame (`Engine::regs`) and PC an
 /// instruction of the function running in it: the registers and constants
 /// its operands name lie in that frame and code, as lowering checked.
-unsafe fn trace_call_slow<const LISP: bool>(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst,
-    target: Value, start: usize, argc: usize) -> usize {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
+unsafe fn trace_call_slow<const LISP: bool>(e: &mut Engine<'_>, r: *mut Value,
+    function: Value, start: usize, argc: usize) -> usize {
+    // SAFETY: R as the function's contract (`# Safety`).
     unsafe {
-        let function = called_function(r, pc, target);
         // The spreader carries the final original function through nested
         // apply calls. Reading the outer call's first argument loses aliases
         // and can mislabel a real failing callee as apply itself.
@@ -3584,7 +3573,7 @@ fn raise_uncallable(e: &mut Engine<'_>, function: Value, target: Value) -> Value
 /// The apply adapter, a direct site's own (`direct`) or a resolved call's.
 /// The spread goes at this caller's end, where the callee's window starts,
 /// so the callee takes it as its arguments; nothing keeps a pointer into it
-/// past the call.
+/// past the call. A leaf's apply runs with no activation (`apply_leaf`).
 /// # Safety
 /// R is the running engine's current frame (`Engine::regs`) and PC an
 /// instruction of the function running in it: the registers and constants
@@ -3598,6 +3587,21 @@ unsafe fn apply(
 ) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
+        // The cheap tests first: most applied functions are not primitives.
+        if argc > 1 {
+            let target = *r.add(start);
+            let function = if target.tag_is(7) && target != Value::UNBOUND {
+                (target.payload() as usize).checked_sub(1).and_then(|slot| e.vm.slots.get(slot)).map_or(Value::NIL, |cell| cell.function)
+            } else {
+                target
+            };
+            if let Some(d) = prim::generated(function)
+                && !watched(&e)
+                && let Some(leaf) = applied_leaf(&e, target, d, *r.add(start + argc - 1), argc - 2)
+            {
+                return apply_leaf(e, r, pc, start, argc, leaf);
+            }
+        }
         enter_native::<true>(&mut e, r, pc, Value::reference(Primitive::Apply as usize, 6), start, argc);
         let base = r.offset_from(e.vm.mutator.stack.as_ptr()) as usize;
         let at = base + e.vm.functions.get_unchecked(e.function).regs.max(1);
@@ -3608,6 +3612,103 @@ unsafe fn apply(
         }
         let (target, count) = (e.apply_function.expect("the spread's function"), e.spread_end - offset);
         invoke_full(e, r, pc, target, offset - base, count)
+    }
+}
+/// The leaf `apply` runs with no activation (`apply_leaf`): TARGET's
+/// generated primitive D, a site leaf for FIXED arguments and those of LIST,
+/// a proper list short enough that its spread neither polls nor grows the
+/// file, so nothing sees the frame missing; TARGET's cell unadvised and the
+/// call not stepped into (`remember_leaf`'s conditions). Out of line:
+/// inlined, its lookups' `&slot` escapes and `apply` could no longer
+/// tail-call.
+#[inline(never)]
+fn applied_leaf(e: &Engine<'_>, target: Value, d: &'static prim::PrimDesc, list: Value, fixed: usize) -> Option<prim::LeafBody> {
+    let mut count = fixed;
+    let mut rest = list;
+    while rest != Value::NIL {
+        rest = e.vm.cons_pair_if(rest)?.1;
+        count += 1;
+        if count > prim::LEAF_ARGUMENTS {
+            return None;
+        }
+    }
+    let leaf = prim::site_leaf(d, count)?;
+    if e.vm.profiler.next_call {
+        return None;
+    }
+    if target.tag_is(7) && let Some(slot) = (target.payload() as usize).checked_sub(1) {
+        if e.vm.macros.contains(&slot) || e.vm.own_symbol_names.contains_key(&slot) {
+            return None;
+        }
+    }
+    Some(leaf)
+}
+/// `apply`'s activation, made late (`apply_leaf`): its arguments where the
+/// call at PC left them in the current frame, START..START+ARGC, the
+/// spread's function set aside meanwhile, since it names the callee's.
+#[cold]
+#[inline(never)]
+fn record_apply(e: &mut Engine<'_>, pc: *const Inst, start: usize, argc: usize) {
+    let spread = e.apply_function.take();
+    let regs = e.regs;
+    // SAFETY: PC is the running `apply` call's instruction and `regs` the
+    // current frame, which holds its arguments; nothing has widened them.
+    // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
+    unsafe { enter_native::<true>(e, regs, pc, Value::reference(Primitive::Apply as usize, 6), start, argc) };
+    e.apply_function = spread;
+}
+/// An applied leaf's fault, before the leaf's own activation is recorded
+/// (`leaf_failed`): `apply`'s activation, the call at PC, its arguments
+/// START..START+ARGC, and the spread's function TARGET, which names the
+/// leaf's.
+#[cold]
+#[inline(never)]
+fn apply_leaf_fault(e: &mut Engine<'_>, pc: *const Inst, start: usize, argc: usize, target: Value) {
+    record_apply(e, pc, start, argc);
+    e.apply_function = Some(target);
+}
+/// `apply` of a leaf LEAF (`applied_leaf`), its arguments START..START+ARGC:
+/// the spread, then the leaf, with no activation, `apply`'s or the leaf's,
+/// unless it faults, when both are recorded before its fault is reported,
+/// as `leaf_failed` records one.
+/// # Safety
+/// As `apply`'s.
+#[inline(never)]
+// UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
+unsafe fn apply_leaf(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst, start: usize, argc: usize, leaf: prim::LeafBody) -> Value {
+    // SAFETY: R and PC as the function's contract (`# Safety`).
+    // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
+    unsafe {
+        let en: &mut Engine<'_> = &mut e;
+        let base = r.offset_from(en.vm.mutator.stack.as_ptr()) as usize;
+        let at = base + en.vm.functions.get_unchecked(en.function).regs.max(1);
+        let (r, offset) = t2_prepare_apply(en, r, base + start, argc, at);
+        if r.is_null() {
+            // Only the file's growth can fail here: raised once this returns.
+            record_apply(en, pc, start, argc);
+            return Value::UNBOUND;
+        }
+        let (target, count) = (en.apply_function.take().expect("the spread's function"), en.spread_end - offset);
+        en.spread_end = 0;
+        // The spread lies above this frame's registers: the leaf reads it in
+        // place, and nothing writes it while the leaf runs (`Vm::leaf_value`).
+        let args = std::slice::from_raw_parts(r.add(offset - base), count);
+        // Lisp the leaf reaches sees `apply`'s activation (`record_site_leaf`).
+        en.vm.mutator_rest.site_leaf = (pc as usize, r as usize);
+        let value = en.vm.leaf_value(leaf, args, &mut en.leaf_fault);
+        en.vm.mutator_rest.site_leaf = (0, 0);
+        if value == Value::UNBOUND && en.leaf_fault.is_some() {
+            let (Op::Direct(_, _, _, apply_start, apply_argc) | Op::Sealed(_, _, apply_start, apply_argc) | Op::Call(_, _, apply_start, apply_argc)) = (*pc).op else {
+                unreachable!("apply at a call site")
+            };
+            apply_leaf_fault(en, pc, apply_start, apply_argc, target);
+            return leaf_failed(e, r, pc, target, offset - base, count);
+        }
+        if en.vm.attention & crate::ATTEND_REGION_COLLECT != 0 || (en.vm.poll_requested() && en.vm.may_collect(1)) {
+            en.budget = 0;
+        }
+        *r.add((*pc).a) = value;
+        if e.vm.mutator.deferred_writes.is_empty() { advance(e, r, pc) } else { drain_at(e, Pc::new(pc.add(1))) }
     }
 }
 #[inline(always)]
@@ -5186,18 +5287,11 @@ fn write_failed(e: &mut Engine<'_>, outcome: Result<()>, value: Value) -> Result
     })
 }
 
-/// A late binding's value: its cell's, or its register's where the
-/// binding was unboxed (no closure shares it).
-///
-/// # Safety
-/// R must point at a live frame holding REG.
+/// A late binding's value, V its register's: its cell's, or V itself where
+/// the binding was unboxed (no closure shares it).
 #[inline(always)]
-unsafe fn late_get(e: &Engine<'_>, r: *mut Value, reg: usize) -> Value {
-    // SAFETY: R as the function's contract (`# Safety`).
-    unsafe {
-        let v = *r.add(reg);
-        if v.tag_is(5) { e.vm.read_capture_cell(v.payload() as usize) } else { v }
-    }
+fn late_get(e: &Engine<'_>, v: Value) -> Value {
+    if v.tag_is(5) { e.vm.read_capture_cell(v.payload() as usize) } else { v }
 }
 /// `late_get` of the value V a late binding's register holds, without a
 /// call: V itself, or an unpaired cell's value; None for a paired cell,
@@ -5217,17 +5311,11 @@ fn late_store(e: &mut Engine<'_>, reg: usize, value: Value) {
     let v = e.reg(reg);
     if v.tag_is(5) { e.vm.write_capture_cell(v.payload() as usize, value) } else { e.set_reg(reg, value) }
 }
-/// Set a late binding's cell, or its register where it was unboxed.
-///
-/// # Safety
-/// R must point at a live frame holding REG.
+/// Set a late binding to VALUE, V its register's: its cell, or else the
+/// register itself, which the caller writes when this answers false.
 #[inline(always)]
-unsafe fn late_set(e: &mut Engine<'_>, r: *mut Value, reg: usize, value: Value) {
-    // SAFETY: R as the function's contract (`# Safety`).
-    unsafe {
-        let v = *r.add(reg);
-        if v.tag_is(5) { e.vm.write_capture_cell(v.payload() as usize, value) } else { *r.add(reg) = value }
-    }
+fn late_set_cell(e: &mut Engine<'_>, v: Value, value: Value) -> bool {
+    if v.tag_is(5) { e.vm.write_capture_cell(v.payload() as usize, value); true } else { false }
 }
 
 /// specbind of SLOT to VALUE from compiled code or a call site when no
@@ -5802,6 +5890,10 @@ unsafe fn sequence_read(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value
                     .char_code(coordinates::CharOffset(at))
                     .and_then(|c| Value::fixnum(c as i64)),
                 data::Object::Vector(s) | data::Object::Record(s) => s.get(at).copied(),
+                // A char table's own value when it is an immediate: nil
+                // reads the parent, and a uniprop table's compressed block
+                // is a string (`Vm::char_table_get` takes both).
+                data::Object::CharTable(t) => t.get(at).ok().filter(|v| *v != Value::NIL && !v.tag_is(0)),
                 _ => None,
             }
         };
@@ -6060,31 +6152,22 @@ fn stepped(e: &mut Engine<'_>, outcome: Result<()>) -> bool {
         }
     }
 }
+/// A `bind` of SLOT to VALUE when no watcher hears it (`bind_special_now`).
 #[inline(never)]
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn bind_step(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst) -> Option<bool> {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe { bind_special_now(e, (*pc).a, *r.add((*pc).b)).map(|outcome| stepped(e, outcome)) }
+fn bind_step(e: &mut Engine<'_>, slot: usize, value: Value) -> Option<bool> {
+    bind_special_now(e, slot, value).map(|outcome| stepped(e, outcome))
 }
+/// An `unbind` of N bindings when no watcher hears it (`unbind_now`).
 #[inline(never)]
-/// # Safety
-/// PC is an instruction of the function running in the current frame.
-unsafe fn unbind_step(e: &mut Engine<'_>, pc: *const Inst) -> Option<bool> {
-    // SAFETY: PC as the function's contract.
-    unsafe {
-        let n = (*pc).a;
-        if n > e.vm.mutator.dynamic.len() - e.dynamic {
-            return Some(stepped(e, Err("invalid image dynamic binding depth".into())));
-        }
-        let signal = unbind_now(e, n)?;
-        if let Some(signal) = signal {
-            e.escape = Some(signal);
-        }
-        Some(e.escape.is_none())
+fn unbind_step(e: &mut Engine<'_>, n: usize) -> Option<bool> {
+    if n > e.vm.mutator.dynamic.len() - e.dynamic {
+        return Some(stepped(e, Err("invalid image dynamic binding depth".into())));
     }
+    let signal = unbind_now(e, n)?;
+    if let Some(signal) = signal {
+        e.escape = Some(signal);
+    }
+    Some(e.escape.is_none())
 }
 /// Keep the checked write's `Result` return slot off the dispatcher's stack.
 #[cold]
@@ -6127,7 +6210,7 @@ fn assign_lent<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc: Pc<'
 unsafe fn bind(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
-        match bind_step(&mut e, r, pc) {
+        match bind_step(&mut e, (*pc).a, *r.add((*pc).b)) {
             Some(true) => advance(e, r, pc),
             Some(false) => Value::UNBOUND,
             None => orchestrate(e, Pc::new(pc), bind_lent, continue_at),
@@ -6150,7 +6233,7 @@ fn bind_lent<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc: Pc<'x>
 unsafe fn unbind(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
-        match unbind_step(&mut e, pc) {
+        match unbind_step(&mut e, (*pc).a) {
             Some(true) => advance(e, r, pc),
             Some(false) => Value::UNBOUND,
             None => orchestrate(e, Pc::new(pc), unbind_lent_at, continue_at),
@@ -6183,16 +6266,16 @@ unsafe fn cold_step(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst) -> Optio
                 // special now, its cell then forwarding to the dynamic value.
                 Op::BindLate(slot, cell) => {
                     if e.vm.slot_is_special_now(slot) {
-                        let Some(outcome) = bind_special_now(e, slot, late_get(e, r, cell)) else {
+                        let Some(outcome) = bind_special_now(e, slot, late_get(e, *r.add(cell))) else {
                             lent = true;
                             return Ok(());
                         };
                         outcome?;
-                        late_set(e, r, cell, Value::UNBOUND);
+                        if !late_set_cell(e, *r.add(cell), Value::UNBOUND) { *r.add(cell) = Value::UNBOUND; }
                     }
                 }
                 Op::UnbindLate(cell) => {
-                    if late_get(e, r, cell) == Value::UNBOUND {
+                    if late_get(e, *r.add(cell)) == Value::UNBOUND {
                         if e.vm.mutator.dynamic.len() <= e.dynamic {
                             return Err("invalid late dynamic binding depth".into());
                         }
@@ -6207,11 +6290,11 @@ unsafe fn cold_step(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst) -> Optio
                     }
                 }
                 Op::ReadLate(reg, cell, slot) => {
-                    let v = late_get(e, r, cell);
+                    let v = late_get(e, *r.add(cell));
                     *r.add(reg) = if v == Value::UNBOUND { global_value(e, slot)? } else { v };
                 }
                 Op::WriteLate(cell, reg, slot) => {
-                    if late_get(e, r, cell) == Value::UNBOUND {
+                    if late_get(e, *r.add(cell)) == Value::UNBOUND {
                         if !set_global_now(e, slot, *r.add(reg)) {
                             let Some(outcome) = set_global_checked(e, slot, reg) else {
                                 lent = true;
@@ -6220,7 +6303,8 @@ unsafe fn cold_step(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst) -> Optio
                             outcome?;
                         }
                     } else {
-                        late_set(e, r, cell, *r.add(reg));
+                        let value = *r.add(reg);
+                        if !late_set_cell(e, *r.add(cell), value) { *r.add(cell) = value; }
                     }
                 }
                 Op::Catch(dest, tag, target) => {

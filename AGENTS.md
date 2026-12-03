@@ -399,8 +399,11 @@ standalone Cargo execution without it.
 - Never commit to `beta`, and never move `master` outside a release. A local
   reference-transaction hook allows only forward moves of `beta`
   (`tools/hooks/`, installed by `tools/git-setup`).
-- Work on your own branch in its own worktree, started from `beta`, and merge
-  `beta` in as it moves.
+- The main checkout is parked at `beta`'s commit (detached) and never edited;
+  the hook moves it along with `beta`. Work on your own branch in its own
+  worktree, started from `beta`, and merge `beta` in as it moves. When your
+  work has landed, `tools/worktree-prune --apply DIR` removes your worktrees
+  under DIR and their branches.
 - Before landing, run `python3 tools/dev-check` (the MCP tool `romacs_dev_check`
   in a Romacs session): the merge forecast with `beta`, tracked generated files,
   the lint of the Lisp the branch touches, and the Rust tests the change can reach

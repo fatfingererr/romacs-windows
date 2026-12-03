@@ -118,33 +118,39 @@ STATE AGE &rest FIELDS), and `rows' the board's rows for a VIEW plist."
     (should-not (rows :words '("nothing")))))
 
 (ert-deftest romacs-agent-board-lists-transcripts-per-project ()
+  ;; Transcripts count as settled: the Settled section lists them, the
+  ;; board counts them on its project's line.
   (romacs-agent-board-tests--with
     (mk "a" "a" 'idle 10)
+    (mk "s" "s" 'idle 20 :done-seq 3 :settled-seq 3)
     (let ((history (cons (list :path "/h/x" :title "x" :cwd "/p/three" :mtime now)
                          (cl-loop for i below 3
                                   collect (list :path (format "/h/%d" i) :title (format "t%d" i)
                                                 :cwd "/p/one" :mtime (- now i))))))
-      (should (equal (romacs-agent-board-tests--ids (rows :project "/p/one" :history history))
-                     '("/p/one" "a" "/h/0" "/h/1" (more . "/p/one"))))
-      (should (equal (romacs-agent-board-tests--ids (rows :project "/p/one" :history history :all-history t))
-                     '("/p/one" "a" "/h/0" "/h/1" "/h/2")))
-      (should (equal (romacs-agent-board-tests--ids (rows :project "/p/three" :history history))
+      (should (equal (romacs-agent-board-tests--ids (rows :project "/p/one" :history history :settled t))
+                     '("/p/one" "s" "/h/0" "/h/1" (more . "/p/one"))))
+      (should (equal (romacs-agent-board-tests--ids (rows :project "/p/one" :history history :settled t :all-history t))
+                     '("/p/one" "s" "/h/0" "/h/1" "/h/2")))
+      (should (equal (romacs-agent-board-tests--ids (rows :project "/p/three" :history history :settled t))
                      '("/p/three" "/h/x")))
-      (should-not (cl-find 'history (rows :project "/p/one" :history history :settled t)
-                           :key (lambda (row) (plist-get row :kind)))))))
+      (let ((active (rows :project "/p/one" :history history)))
+        (should (equal (romacs-agent-board-tests--ids active) '("/p/one" "a")))
+        (should (equal (plist-get (car active) :settled-count) 4)))
+      (should-not (rows :project "/p/three" :history history)))))
 
 (ert-deftest romacs-agent-board-says-the-transcripts-are-being-read ()
-  ;; Their first scan under way, none listed: one line says so, never an
-  ;; empty section; once listed, or settled, none.
+  ;; Their first scan under way, none listed: one line in the Settled
+  ;; section says so, never an empty section; once listed, or off it, none.
   (romacs-agent-board-tests--with
     (mk "a" "a" 'idle 10)
-    (let ((last (car (last (rows :reading t)))))
+    (let ((last (car (last (rows :reading t :settled t)))))
       (should (eq (plist-get last :kind) 'reading))
       (should (string-match-p "Reading harness transcripts" (substring-no-properties (romacs-agent-board--line last 80)))))
-    (should-not (cl-find 'reading (rows :reading t :history (list (list :path "/h/x" :title "x" :cwd "/p/one" :mtime now)))
+    (should-not (cl-find 'reading (rows :reading t :settled t
+                                        :history (list (list :path "/h/x" :title "x" :cwd "/p/one" :mtime now)))
                          :key (lambda (row) (plist-get row :kind))))
-    (should-not (cl-find 'reading (rows :reading t :settled t) :key (lambda (row) (plist-get row :kind))))
-    (should-not (cl-find 'reading (rows) :key (lambda (row) (plist-get row :kind))))))
+    (should-not (cl-find 'reading (rows :reading t) :key (lambda (row) (plist-get row :kind))))
+    (should-not (cl-find 'reading (rows :settled t) :key (lambda (row) (plist-get row :kind))))))
 
 (ert-deftest romacs-agent-board-a-line-says-provider-and-model ()
   (romacs-agent-board-tests--with
@@ -189,9 +195,10 @@ STATE AGE &rest FIELDS), and `rows' the board's rows for a VIEW plist."
   (romacs-agent-board-tests--with
     (mk "a" "parser" 'idle 10)
     (let ((history (list (list :path "/h/x" :title "theme notes" :cwd "/p/three" :mtime now))))
-      (should (equal (romacs-agent-board-tests--ids (rows :history history :words '("theme")))
+      (should (equal (romacs-agent-board-tests--ids (rows :history history :words '("theme") :settled t))
                      '("/p/three" "/h/x")))
-      (should-not (rows :history history :words '("nothing"))))))
+      (should-not (rows :history history :words '("theme")))
+      (should-not (rows :history history :words '("nothing") :settled t)))))
 
 (ert-deftest romacs-agent-board-a-narrow-board-names-provider-and-model ()
   (romacs-agent-board-tests--with
@@ -572,15 +579,17 @@ Record each chat shown in `shown' as (SESSION ACTION)."
            (folder (romacs-icon 'dired 'romacs-agent-section))
            (history (list (list :path "/h/x" :title "x" :cwd "/p/three" :mtime now)))
            (projects (rows :history history))
+           (settled (rows :history history :settled t))
            (line (romacs-agent-board--line (car projects) 100)))
       (should (equal (mapcar (lambda (row)
                                (list (plist-get row :kind) (plist-get row :id)
                                      (plist-get row :keys) (plist-get row :folded)))
                              projects)
                      '((project "/p/one" (idle working) 2)
-                       (project "/p/two" (idle) 1)
-                       (project "/p/three" nil 0))))
-      (should (string-search "◇ 1 transcript" (romacs-agent-board--line (nth 2 projects) 100)))
+                       (project "/p/two" (idle) 1))))
+      ;; A project with transcripts alone shows in the Settled section.
+      (should (equal (romacs-agent-board-tests--ids settled) '("/p/three")))
+      (should (string-search "◇ 1 transcript" (romacs-agent-board--line (car settled) 100)))
       (should folder)
       (should (string-prefix-p (concat "▌ " folder " one") line))
       (should (eq (get-text-property 0 'face line) 'romacs-agent-running))

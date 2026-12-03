@@ -141,7 +141,8 @@ fn t2_primitive_origin_and_callback_are_real_frames() {
 
 /// A leaf runs with no activation, and has one the moment it fails: what a
 /// signal hook sees is GNU's frame, through a compiled call, `funcall' and
-/// `apply'.
+/// `apply', whose own frame is recorded then too. Its spread has two
+/// elements: GNU writes a one-element spread over `apply''s own arguments.
 #[test]
 fn a_failing_leaf_shows_its_frame() {
     compare(
@@ -151,20 +152,21 @@ fn a_failing_leaf_shows_its_frame() {
       (fset 'bt-record (bt-compile (lambda (&rest _)
         (let (found)
           (mapbacktrace (lambda (evaluated function arguments flags)
-            (if (memq function '(symbol-name bt-leaf bt-through bt-spread))
+            (if (memq function '(symbol-name logand apply bt-leaf bt-through bt-spread))
                 (setq found (cons (list evaluated function arguments flags) found)))))
           (setq bt-seen (cons (nreverse found) bt-seen))))))
       (fset 'bt-leaf (bt-compile (lambda (x) (symbol-name x))))
       (fset 'bt-through (bt-compile (lambda (x) (funcall 'symbol-name x))))
-      (fset 'bt-spread (bt-compile (lambda (x) (apply 'symbol-name x))))
+      (fset 'bt-spread (bt-compile (lambda (x) (apply 'logand x))))
       (fset 'bt-drive (bt-compile (lambda (f x)
         (condition-case nil
             (let ((signal-hook-function 'bt-record)) (funcall f x))
           (error nil)))))
       (bt-drive 'bt-leaf 1)
       (bt-drive 'bt-through 1)
-      (bt-drive 'bt-spread '(1))
-      (list bt-seen (length (bt-leaf 'ok)) (length (bt-through 'ok)) (length (bt-spread '(ok)))))"#,
+      (bt-drive 'bt-spread '(1 a))
+      (bt-drive 'bt-spread '(1 . 2))
+      (list bt-seen (length (bt-leaf 'ok)) (length (bt-through 'ok)) (bt-spread '(3 1))))"#,
     );
 }
 
