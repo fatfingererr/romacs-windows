@@ -36,7 +36,7 @@ fn vm_with(source: &str) -> Vm {
 }
 
 /// A regression guard on R1 (`command-loop` lane): a call from Rust costs at
-/// most 5.5 direct calls from Lisp of the same function, each entering its
+/// most 6 direct calls from Lisp of the same function, each entering its
 /// frame (inlining is off). It cost 6.4 before R1 (2,885 instructions
 /// against 452) and 4.39 after (1,986 against 452), both counted on
 /// non-incremental gate builds, where this test runs
@@ -47,7 +47,9 @@ fn vm_with(source: &str) -> Vm {
 /// The call-cost cuts (eager `&rest`, no backtrace resolution) made both
 /// cheaper, the direct call more: 2,072 against 473 (4.38) before, 1,812
 /// against 351 (5.16) after. The bar moved to 5.5 with the denominator; a
-/// call from Rust cost fewer instructions than before.
+/// call from Rust cost fewer instructions than before. The backtrace
+/// entry's fast path (`trace_call`) did so again: 1,871 against 341 (5.49)
+/// before, 1,846 against 320 (5.77) after; the bar moved to 6.
 ///
 /// The gate runs it with glibc's defaults. This test binary's engine takes
 /// its 768-byte frames buffer from glibc at every entry, so with
@@ -56,7 +58,7 @@ fn vm_with(source: &str) -> Vm {
 /// request either way).
 #[test]
 #[cfg_attr(debug_assertions, ignore = "counts instructions of an optimized, non-incremental build")]
-fn a_call_from_rust_costs_at_most_5_5_direct_calls() {
+fn a_call_from_rust_costs_at_most_6_direct_calls() {
     let mut vm = vm_with("(defun rq-f0 () nil)");
     let direct = per_iteration(&mut vm, "", "(rq-f0)") - per_iteration(&mut vm, "", "nil");
     let f = vm.intern("rq-f0");
@@ -69,18 +71,22 @@ fn a_call_from_rust_costs_at_most_5_5_direct_calls() {
         }
     });
     eprintln!("a call from Rust: {request:.0} instructions, {:.2} direct calls ({direct:.0})", request / direct);
-    assert!(request <= 5.5 * direct, "a call from Rust costs {request:.0} instructions, {:.1} direct calls ({direct:.0})", request / direct);
+    assert!(request <= 6.0 * direct, "a call from Rust costs {request:.0} instructions, {:.1} direct calls ({direct:.0})", request / direct);
 }
 
 /// A `funcall` of a symbol resolves it once per definition, not per call: it
-/// costs about what a `funcall` of the function itself does.
+/// costs what a `funcall` of the function itself does, and the remembered
+/// entry's check, its cell read and `world_version` compared, about 40
+/// instructions. Bounded by that difference, not a ratio: a ratio of 1.1
+/// broke when the call itself got cheaper (460 against 420 before the
+/// backtrace entry's fast path, 435 against 395 after).
 #[test]
 #[cfg_attr(debug_assertions, ignore = "counts instructions of an optimized build")]
 fn a_funcall_of_a_symbol_costs_what_one_of_its_function_does() {
     let mut vm = vm_with("(defun rq-f0 () nil)");
     let symbol = per_iteration(&mut vm, "(f 'rq-f0)", "(funcall f)");
     let function = per_iteration(&mut vm, "(f (symbol-function 'rq-f0))", "(funcall f)");
-    assert!(symbol <= 1.1 * function, "a funcall of a symbol costs {symbol:.0}, of its function {function:.0}");
+    assert!(symbol <= function + 60.0, "a funcall of a symbol costs {symbol:.0}, of its function {function:.0}");
 }
 
 /// One call site, warmed on a closure the symbol's cell holds (three calls:

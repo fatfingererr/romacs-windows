@@ -2673,22 +2673,58 @@ fn leave_call(e: &mut Engine<'_>, mark: usize) {
 fn leave_return(e: &mut Engine<'_>, mark: usize) {
     if mark != NO_MARK { e.vm.mutator.backtrace.leave(mark); }
 }
-#[inline(never)]
+/// The callee a call at PC names in its backtrace entry: the symbol of a
+/// named call, the value a `funcall` was given, else TARGET.
+///
 /// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn trace_call<const LISP: bool>(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst,
-    target: Value, start: usize, argc: usize) -> usize {
+/// As `trace_call`'s.
+#[inline(always)]
+// UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
+unsafe fn called_function(r: *mut Value, pc: *const Inst, target: Value) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
+    // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
     unsafe {
-        let function = if std::ptr::eq(pc, &K_CODE[0]) { *r.add(K_F) } else {
+        if std::ptr::eq(pc, &K_CODE[0]) { *r.add(K_F) } else {
             match (*pc).op {
                 Op::Direct(_, slot, ..) | Op::Sealed(_, slot, ..) => Value::reference(slot + 1, 7),
                 Op::Call(_, function, ..) => *r.add(function),
                 _ => target,
             }
-        };
+        }
+    }
+}
+/// A call's backtrace entry, the common case: its arguments in the caller's
+/// registers, no hook armed, room in the activations. It makes no call, so
+/// it saves no registers; any other case jumps to `trace_call_slow`.
+#[inline(never)]
+/// # Safety
+/// R is the running engine's current frame (`Engine::regs`) and PC an
+/// instruction of the function running in it: the registers and constants
+/// its operands name lie in that frame and code, as lowering checked.
+// UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
+unsafe fn trace_call<const LISP: bool>(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst,
+    target: Value, start: usize, argc: usize) -> usize {
+    // SAFETY: R and PC as the function's contract (`# Safety`).
+    // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
+    unsafe {
+        if e.apply_function.is_some() || e.vm.profiler.active || !e.vm.mutator.backtrace.has_room() {
+            return trace_call_slow::<LISP>(e, r, pc, target, start, argc);
+        }
+        let offset = r.add(start).offset_from(e.vm.mutator.stack.as_ptr()) as usize;
+        let args = backtrace::Arguments::Registers { stack: e.vm.mutator.stack.depth(), offset, count: argc };
+        e.vm.mutator.backtrace.enter_within(called_function(r, pc, target), args, e.vm.mutator.dynamic.len())
+    }
+}
+#[inline(never)]
+/// # Safety
+/// R is the running engine's current frame (`Engine::regs`) and PC an
+/// instruction of the function running in it: the registers and constants
+/// its operands name lie in that frame and code, as lowering checked.
+unsafe fn trace_call_slow<const LISP: bool>(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst,
+    target: Value, start: usize, argc: usize) -> usize {
+    // SAFETY: R and PC as the function's contract (`# Safety`).
+    unsafe {
+        let function = called_function(r, pc, target);
         // The spreader carries the final original function through nested
         // apply calls. Reading the outer call's first argument loses aliases
         // and can mislabel a real failing callee as apply itself.
