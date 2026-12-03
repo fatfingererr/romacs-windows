@@ -71,6 +71,11 @@ impl<T> Shared<T> {
     pub(crate) fn new(value: T) -> Self {
         Self(Rc::new(UnsafeCell::new(value)))
     }
+    /// Whether this handle is the value's only one: no indirect relative
+    /// shares it.
+    pub(crate) fn is_unique(&self) -> bool {
+        Rc::strong_count(&self.0) == 1
+    }
     /// Another handle to this same value, for a new indirect buffer.
     pub(crate) fn share(&self) -> Self {
         Self(Rc::clone(&self.0))
@@ -184,7 +189,8 @@ impl Vm {
         let mut buffer = b.share_text();
         buffer.base = base;
         buffer.state.inhibit_buffer_hooks = inhibit_hooks;
-        let value = self.register_buffer(buffer, name)?;
+        let slot = self.buffer_name_slot_made(name);
+        let value = self.register_buffer(buffer, name.to_owned(), slot)?;
         let Object::Buffer(b) = self.objects.entry_mut(arena(base)?) else { unreachable!("base buffer") };
         b.indirect.push(value);
         Ok(value)
@@ -214,7 +220,7 @@ impl Vm {
         per_buffer.reset_visit();
         // Its list is its base's (`per_buffer_owner'): a copy of the head
         // would hold the history as it stands now, past any cut.
-        per_buffer.clear_local(self.undo_list_index());
+        per_buffer.clear_local(crate::forwarded::UNDO_LIST_PLACE);
         // Its base's labeled restrictions are its base's (editfns.c keys them by buffer).
         per_buffer.set_labeled_restrictions(Value::NIL);
         let mark = per_buffer.editor_mark();

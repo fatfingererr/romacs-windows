@@ -8,48 +8,6 @@ mod config;
 #[path = "window_change.rs"]
 mod change;
 pub(crate) use config::WindowConfiguration;
-/// The names window queries and the window change diff read, each
-/// resolved once per VM (`Vm::window_slot`), so a size query or a diff
-/// looks no name up.
-macro_rules! window_names {
-    ($($id:ident = $name:literal,)*) => {
-        #[derive(Clone, Copy)]
-        pub(crate) enum WindowName { $($id,)* }
-        pub(crate) const WINDOW_NAME_COUNT: usize = [$($name,)*].len();
-        const WINDOW_NAMES: [&str; WINDOW_NAME_COUNT] = [$($name,)*];
-    };
-}
-window_names! {
-    ModeLineFormat = "mode-line-format",
-    HeaderLineFormat = "header-line-format",
-    None = "none",
-    Tooltip = "tooltip",
-    ChangeRecord = "romacs--window-change-record",
-    OldSelectedWindow = "romacs--old-selected-window",
-    OldSelectedFrame = "romacs--old-selected-frame",
-    Local = "local",
-    Frame = "frame",
-    BufferChangeFunctions = "window-buffer-change-functions",
-    SizeChangeFunctions = "window-size-change-functions",
-    SelectionChangeFunctions = "window-selection-change-functions",
-    StateChangeFunctions = "window-state-change-functions",
-    ChangeSeen = "#:vm2-window-change-seen",
-}
-impl Vm {
-    /// NAME's slot, resolved on first use.
-    pub(crate) fn window_slot(&mut self, name: WindowName) -> usize {
-        let mut slot = self.window_slots[name as usize];
-        if slot == usize::MAX {
-            slot = self.slot(WINDOW_NAMES[name as usize]);
-            self.window_slots[name as usize] = slot;
-        }
-        slot
-    }
-    /// NAME's symbol, as `intern` makes it from its slot.
-    pub(crate) fn window_symbol(&mut self, name: WindowName) -> Value {
-        Value::reference(self.window_slot(name) + 1, 7)
-    }
-}
 pub(crate) const ROOT: &str = "#:vm2-root-window";
 const MINI: &str = "#:vm2-minibuffer-window";
 const SELECTED: &str = "#:vm2-selected-window";
@@ -334,7 +292,7 @@ impl Vm {
     /// How text inserted at a window's point moves its old point:
     /// `window-point-insertion-type' in the window's BUFFER.
     pub(crate) fn window_point_bias(&mut self, buffer: Value) -> Result<anchors::Bias> {
-        let slot = self.slot("window-point-insertion-type");
+        let slot = self.known_slot(Known::WindowPointInsertionType);
         Ok(if self.value_in_buffer(slot, buffer)? == Value::NIL { anchors::Bias::Left } else { anchors::Bias::Right })
     }
     fn window_marker(&mut self, buffer: Value, position: Value) -> Result<Value> {
@@ -568,21 +526,21 @@ impl Vm {
         // Without KEEP-MARGINS the window takes the buffer's margin widths
         // (src/window.c:4397), independently of the guard above.
         if !keep {
-            let width = |vm: &mut Self, name: &str| -> Result<u32> {
-                let slot = vm.slot(name);
+            let width = |vm: &mut Self, name: Known| -> Result<u32> {
+                let slot = vm.known_slot(name);
                 let value = vm.value_in_buffer(slot, buffer)?;
                 Ok(value.integer_value().and_then(|n| u32::try_from(n).ok()).unwrap_or(0))
             };
-            let (left, right) = (width(self, "left-margin-width")?, width(self, "right-margin-width")?);
+            let (left, right) = (width(self, Known::LeftMarginWidth)?, width(self, Known::RightMarginWidth)?);
             let w = self.window_mut(v)?;
             w.left_margin = left;
             w.right_margin = right;
             // ... and, unless its fringes are persistent, the buffer's
             // fringe widths (window.c:4401).
             if !self.window(v)?.fringes_persistent {
-                let value = |vm: &mut Self, name: &str| -> Result<Value> { let slot = vm.slot(name); vm.value_in_buffer(slot, buffer) };
-                let widths = [value(self, "left-fringe-width")?, value(self, "right-fringe-width")?];
-                let outside = value(self, "fringes-outside-margins")?;
+                let value = |vm: &mut Self, name: Known| -> Result<Value> { let slot = vm.known_slot(name); vm.value_in_buffer(slot, buffer) };
+                let widths = [value(self, Known::LeftFringeWidth)?, value(self, Known::RightFringeWidth)?];
+                let outside = value(self, Known::FringesOutsideMargins)?;
                 self.set_window_fringes(v, widths, outside != Value::NIL && outside != Value::UNBOUND, None)?;
             }
         }
@@ -605,7 +563,7 @@ impl Vm {
             self.set_buffer_point_for_window(v, new_point)?;
             // Selecting a window selects its frame (window.c select_window).
             let frame = self.window(v)?.frame;
-            let slot = self.slot(crate::frame::SELECTED_FRAME);
+            let slot = self.known_slot(crate::known::Known::SelectedFrame);
             self.set_var(slot, frame);
             self.frame_mut(frame)?.selected = v;
         }
@@ -1338,8 +1296,8 @@ impl Vm {
     /// `mode-line-format' parameter when non-nil, else its buffer's; none
     /// for a mini-window, a parameter `none', or a nil format.
     pub(crate) fn window_mode_line_format(&mut self, window: Value) -> Result<Option<Value>> {
-        let slot = self.window_slot(WindowName::ModeLineFormat);
-        let (key, none) = (Value::reference(slot + 1, 7), self.window_symbol(WindowName::None));
+        let slot = self.known_slot(Known::ModeLineFormat);
+        let (key, none) = (Value::reference(slot + 1, 7), self.known_symbol(Known::None));
         let w = self.window(window)?;
         if w.mini || !w.live() { return Ok(None); }
         let parameter = w.parameters.iter().find(|(k, _)| *k == key).map_or(Value::NIL, |(_, v)| *v);
@@ -2155,8 +2113,8 @@ impl<'a> Windows<'a> {
     }
     /// `header_line_format' for W, whose mode line MODE_LINE says it wants.
     pub(crate) fn header_line_format_beside(&mut self, w: Value, mode_line: bool) -> std::result::Result<Value, Fault> {
-        let slot = self.vm.window_slot(WindowName::HeaderLineFormat);
-        let (key, none) = (Value::reference(slot + 1, 7), self.vm.window_symbol(WindowName::None));
+        let slot = self.vm.known_slot(Known::HeaderLineFormat);
+        let (key, none) = (Value::reference(slot + 1, 7), self.vm.known_symbol(Known::None));
         let line = self.vm.window_state.line;
         let x = self.get(w)?;
         let (mini, height, buffer) = (x.mini, x.height, x.buffer);

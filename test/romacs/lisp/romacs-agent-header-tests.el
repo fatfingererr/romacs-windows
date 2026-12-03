@@ -115,21 +115,115 @@ string, an overlay."
           (setq buffer (romacs-agent-history-open
                         (list :path file :title "h" :harness 'claude :provider "claude" :id "h1" :cwd "/")))
           (with-current-buffer buffer
-            (should (string-search "  History" (romacs-agent-header-tests--header)))
+            (should (string-search "History  " (romacs-agent-header-tests--header)))
             (cl-letf (((symbol-function 'char-displayable-p) (lambda (_) t)))
               (unwind-protect
                   (progn (customize-set-variable 'romacs-agent-glyphs t)
-                         (should (string-search "  📜" (romacs-agent-header-tests--header))))
+                         (should (string-search "📜  " (romacs-agent-header-tests--header))))
                 (customize-set-variable 'romacs-agent-glyphs nil)))
-            (should (string-search "  History" (romacs-agent-header-tests--header)))))
+            (should (string-search "History  " (romacs-agent-header-tests--header)))))
       (when (buffer-live-p buffer) (kill-buffer buffer))
       (delete-file file))))
+
+;;; The chip: what a chat runs on
+
+(defun romacs-agent-header-tests--chip (&rest arguments)
+  "The chip `romacs-agent-ui--chip-text' makes of ARGUMENTS, as text."
+  (substring-no-properties (apply #'romacs-agent-ui--chip-text arguments)))
+
+(ert-deftest romacs-agent-header-chip-says-harness-model-and-effort ()
+  (let* ((icon (romacs-agent-ui--harness-icon 'claude))
+         (chip (romacs-agent-ui--chip-text 'claude "claude2" "claude-opus-5-5" "high" nil)))
+    (should (equal (substring-no-properties chip) (concat icon " opus-5-5 · high")))
+    ;; In full on hover, a click switches.
+    (should (string-prefix-p "Claude Code (claude2): claude-opus-5-5, effort high\n"
+                             (get-text-property 0 'help-echo chip)))
+    (should (eq (get-text-property 0 'keymap chip) romacs-agent-ui-chip-map))
+    (should (eq (lookup-key romacs-agent-ui-chip-map [header-line mouse-1]) #'romacs-agent-ui-chip-click))
+    (should (eq (get-text-property (string-search "high" chip) 'face chip) 'romacs-agent-effort-high))
+    ;; Its glyph the band's own: a face run fewer on the hot header line.
+    (should-not (get-text-property 0 'face chip))
+    (should (eq (get-text-property (string-search "opus" chip) 'face chip) 'romacs-agent-model))
+    ;; No effort named: the model alone.
+    (should (equal (romacs-agent-header-tests--chip 'claude nil "claude-opus-5-5" nil nil) (concat icon " opus-5-5")))))
+
+(ert-deftest romacs-agent-header-chip-says-a-model-not-known-yet ()
+  (let ((icon (romacs-agent-ui--harness-icon 'codex)))
+    (should (equal (romacs-agent-header-tests--chip 'codex nil nil "low" nil) (concat icon " … · low")))
+    (should (equal (romacs-agent-header-tests--chip 'codex nil nil nil nil) (concat icon " …")))
+    (should (string-prefix-p "Codex: not reported yet, effort the harness's own"
+                             (get-text-property 0 'help-echo (romacs-agent-ui--chip-text 'codex nil nil nil nil))))
+    ;; No harness yet, as a chat made before its session starts.
+    (should (string-prefix-p "Agent: not reported yet"
+                             (get-text-property 0 'help-echo (romacs-agent-ui--chip-text nil nil nil nil nil))))))
+
+(ert-deftest romacs-agent-header-chip-says-a-switch-waiting ()
+  (let ((claude (romacs-agent-ui--harness-icon 'claude)) (codex (romacs-agent-ui--harness-icon 'codex)))
+    ;; Another model of its own account.
+    (should (equal (romacs-agent-header-tests--chip
+                    'claude "claude" "claude-opus-5-5" "high"
+                    '(:harness claude :provider "claude" :model "claude-sonnet-5-5" :effort "low"))
+                   (concat claude " opus-5-5 · high → sonnet-5-5 · low")))
+    ;; Another account of its harness: named.
+    (should (equal (romacs-agent-header-tests--chip
+                    'claude "claude" "claude-opus-5-5" "high" '(:harness claude :provider "claude2" :model "claude-opus-5-5"))
+                   (concat claude " opus-5-5 · high → claude2 · opus-5-5 · default")))
+    ;; Its harness's default.
+    (should (equal (romacs-agent-header-tests--chip 'claude "claude" "claude-opus-5-5" nil '(:harness claude :provider "claude"))
+                   (concat claude " opus-5-5 → default")))
+    ;; Another harness: its glyph.
+    (let ((chip (romacs-agent-ui--chip-text 'claude "claude" "claude-opus-5-5" "high"
+                                            '(:harness codex :provider "codex" :model "gpt-6-sol" :effort "high"))))
+      ;; Another harness's effort is its own: said.
+      (should (equal (substring-no-properties chip) (concat claude " opus-5-5 · high → " codex " gpt-6-sol · high")))
+      ;; What it leaves dims, its glyph too; where it goes reads first, whole.
+      (dolist (at (list 0 (string-search "opus" chip) (string-search "high" chip)))
+        (should (eq (get-text-property at 'face chip) 'romacs-agent-model-was)))
+      (dolist (at (list (string-search codex chip) (string-search "gpt" chip) (string-search "high" chip 20)))
+        (should (eq (get-text-property at 'face chip) 'romacs-agent-model-next)))
+      (should (string-search "\nNext, once it can: Codex (codex): gpt-6-sol, effort high"
+                             (get-text-property 0 'help-echo chip))))
+    ;; Its own harness keeping its effort: said once.
+    (should (equal (romacs-agent-header-tests--chip
+                    'claude "claude" "claude-opus-5-5" "high" '(:harness claude :provider "claude" :model "claude-sonnet-5-5" :effort "high"))
+                   (concat claude " opus-5-5 · high → sonnet-5-5")))
+    ;; Its effort left to its harness again: said.
+    (should (equal (romacs-agent-header-tests--chip
+                    'claude "claude" "claude-opus-5-5" "high" '(:harness claude :provider "claude" :model "claude-opus-5-5"))
+                   (concat claude " opus-5-5 · high → opus-5-5 · default")))
+    ;; Another harness's pool: no account of this one named.
+    (should (string-search "\nNext, once it can: Codex: gpt-6-sol"
+                           (get-text-property 0 'help-echo (romacs-agent-ui--chip-text
+                                                            'claude "claude" "claude-opus-5-5" "high"
+                                                            '(:harness codex :model "gpt-6-sol")))))))
+
+(ert-deftest romacs-agent-header-chip-is-made-when-what-it-says-changes ()
+  (with-temp-buffer
+    (let* ((inputs (list :harness 'claude :provider "claude" :model "claude-opus-5-5" :effort "high" :state 'running))
+           (chip (romacs-agent-ui--chip inputs)))
+      ;; Another state, the same chip: not made again.
+      (should (eq (romacs-agent-ui--chip (plist-put (copy-sequence inputs) :state 'idle)) chip))
+      (should (eq (romacs-agent-ui-chip-of (current-buffer)) chip))
+      (should-not (eq (romacs-agent-ui--chip (plist-put (copy-sequence inputs) :effort "low")) chip)))))
+
+(ert-deftest romacs-agent-header-chip-shows-a-harness-switch-waiting ()
+  (let ((session (romacs-agent--make :id "chip" :harness 'claude :provider "claude" :state 'running)))
+    (should-not (romacs-agent-ui--switch-of session))
+    (unwind-protect
+        (progn
+          (puthash session (list :switch 'codex "gpt-6-sol" "high" nil nil) romacs-agent-renew--wanted)
+          (should (equal (romacs-agent-ui--switch-of session)
+                         '(:provider nil :harness codex :model "gpt-6-sol" :effort "high"))))
+      (remhash session romacs-agent-renew--wanted))
+    ;; A selection in effect, its harness coming back, waits for nothing.
+    (setf (romacs-agent-pending-selection session) (list :state 'resuming))
+    (should-not (romacs-agent-ui--switch-of session))))
 
 (ert-deftest romacs-agent-header-is-a-string ()
   ;; No form: showing the header runs no Lisp, and its `%' is said literally.
   (romacs-agent-header-tests--with
     (should (equal (romacs-agent-header-tests--header)
-                   (concat (romacs-agent-ui--harness-icon 'claude) "  opus-5-5 high  bypass  44%%")))
+                   (concat (romacs-agent-ui--harness-icon 'claude) " opus-5-5 · high  bypass  44%%")))
     ;; Its faces are its own text properties.
     (should (eq (get-text-property (string-search "44" header-line-format) 'face header-line-format)
                 'romacs-agent-context))
@@ -144,8 +238,8 @@ string, an overlay."
               (shows (text) (string-search text (romacs-agent-header-tests--header))))
       ;; Its model, and that it runs.
       (raise :type 'session :model "claude-fable-5-2")
-      (should (shows "  fable-5-2 high  "))
-      (should (shows "  Working"))
+      (should (shows " fable-5-2 · high  "))
+      (should (shows "Working  "))
       ;; How full its context is.
       (raise :type 'usage :context-used 500000)
       (should (shows "  50%%"))
@@ -155,30 +249,30 @@ string, an overlay."
       ;; Its state, in the board's words: waiting for the user, then a
       ;; turn's end, failed, while no one has seen it.
       (raise :type 'approval :request-id "r1" :tool "Bash" :user t)
-      (should (shows "  Needs approval"))
+      (should (shows "Needs approval  "))
       (raise :type 'answered :request-id "r1" :behavior "allow")
-      (should (shows "  Working"))
+      (should (shows "Working  "))
       (raise :type 'done :text "over" :error t :seq 5)
-      (should (shows "  Failed"))
+      (should (shows "Failed  "))
       ;; An unseen failure outranks the next turn's work.
       (raise :type 'input :text "again" :time 10.0 :seq 6)
-      (should (shows "  Failed"))
+      (should (shows "Failed  "))
       (raise :type 'done :text "over" :seq 7)
-      (should (shows "  Completed"))
+      (should (shows "Completed  "))
       ;; Seen, it says nothing more: no event of its harness says so.
       (romacs-agent-mark-seen session)
       (should-not (shows "Completed"))
       (should (string-suffix-p "50%%" (romacs-agent-header-tests--header)))
       ;; The model a selection put in effect.
       (raise :type 'selection :from '(:model "claude-fable-5-2") :to '(:model "claude-sonnet-5-5"))
-      (should (shows "  sonnet-5-5 high")))))
+      (should (shows " sonnet-5-5 · high")))))
 
 (ert-deftest romacs-agent-header-follows-what-no-event-says ()
   (romacs-agent-header-tests--with
     (cl-flet ((shows (text) (string-search text (romacs-agent-header-tests--header))))
       ;; Its options: an effort, plan mode and back.
       (romacs-agent--set-options session '(:effort "max"))
-      (should (shows "  opus-5-5 max  "))
+      (should (shows " opus-5-5 · max  "))
       (romacs-agent-set-plan session t)
       (should (shows "  plan  "))
       (romacs-agent-set-plan session nil)
@@ -187,11 +281,11 @@ string, an overlay."
       ;; A selection waiting for its turn's end, then in effect.
       (romacs-agent--raise session (list :type 'input :text "go" :time 1.0))
       (romacs-agent-select session "claude-sonnet-5-5" "low")
-      (should (shows "  → claude-sonnet-5-5 · low  "))
+      (should (shows " opus-5-5 · max → sonnet-5-5 · low  "))
       (romacs-agent--raise session (list :type 'done :text "over"))
       (romacs-agent--settle session)
       (should-not (shows "→"))
-      (should (shows " low  "))
+      (should (shows " · low  "))
       ;; A transcript's facts, where the session has none of its own.
       (setf (romacs-agent-context-used session) nil)
       (require 'romacs-agent-history)
@@ -222,14 +316,14 @@ string, an overlay."
               (should-not (shows "Working"))
               (cl-letf (((symbol-function 'romacs-agent--attach) #'ignore))
                 (romacs-agent--turn session "go"))
-              (should (shows "  Working"))
+              (should (shows "Working  "))
               ;; No supervisor to attach to: detached.
               (romacs-agent--attach session 0)
-              (should (shows "  Detached"))
+              (should (shows "Detached  "))
               ;; Resumed: starting.
               (cl-letf (((symbol-function 'romacs-agent--attach) #'ignore))
                 (romacs-agent-resume session))
-              (should (shows "  Working"))
+              (should (shows "Working  "))
               ;; Its startup over with no turn to take up: idle.
               (setq live t)
               (setf (romacs-agent-caught-up session) t)
@@ -244,26 +338,28 @@ string, an overlay."
                 (process-put process 'romacs-agent session)
                 (setf (romacs-agent-connection session) process)
                 (romacs-agent--sentinel process "finished\n"))
-              (should (shows "  Detached"))
+              (should (shows "Detached  "))
               ;; Stopped here, its supervisor not answering: ended, which
               ;; no event says.
               (write-region "" nil (expand-file-name "stopped" dir) nil 'silent)
               (romacs-agent--attach session 0)
-              (should (shows "  Ended"))
+              (should (shows "Ended  "))
               (delete-file (expand-file-name "stopped" dir))
               ;; No journal: its supervisor never started, a failure no one
               ;; has seen yet, which outranks saying it never started.
               (delete-file (expand-file-name "journal.jsonl" dir))
               (romacs-agent--attach session 0)
-              (should (shows "  Failed"))
+              (should (shows "Failed  "))
               (should (eq (romacs-agent-state session) 'unstarted))
-              ;; A selection its harness is restarted for: waiting, then in
-              ;; effect and the harness resuming, then nothing waiting.
+              ;; A selection its harness is restarted for: in effect, the
+              ;; harness resuming, nothing waits.
               (setf (romacs-agent-pending-selection session)
                     (list :state 'armed :model "claude-sonnet-5-5" :effort "low"))
               (cl-letf (((symbol-function 'romacs-agent-resume) #'ignore))
                 (romacs-agent--restart session))
-              (should (shows " low  bypass  → harness's own"))
+              (should (shows " · low  "))
+              (should (shows "  bypass"))
+              (should-not (shows "→"))
               (romacs-agent--settle session)
               (should-not (shows "→"))))
         (delete-directory dir t)))))
@@ -280,7 +376,7 @@ string, an overlay."
       (cancel-timer romacs-agent-ui--children-timer)
       (romacs-agent-ui--children-flush)
       ;; Idle while a worker works: it waits on its workers.
-      (should (string-search "  Waiting on its workers  " (romacs-agent-header-tests--header)))
+      (should (string-search "Waiting on its workers  " (romacs-agent-header-tests--header)))
       (should (string-search "  1 threads live  " (romacs-agent-header-tests--header)))
       ;; Glyphs turned on: the line and the state are said by them.
       (setf (romacs-agent-state session) 'running)
@@ -288,14 +384,14 @@ string, an overlay."
                 ((symbol-function 'romacs-agent-sessions) (lambda () (list session))))
         (unwind-protect
             (progn (customize-set-variable 'romacs-agent-glyphs t)
-                   (should (string-suffix-p "  🛠️  opus-5-5 high  bypass  🧵1  44%%" (romacs-agent-header-tests--header))))
+                   (should (string-suffix-p "✳ opus-5-5 · high  🛠️  bypass  🧵1  44%%" (romacs-agent-header-tests--header))))
           (customize-set-variable 'romacs-agent-glyphs nil))
-        (should (string-suffix-p "  Working  opus-5-5 high  bypass  1 threads live  44%%" (romacs-agent-header-tests--header))))
+        (should (string-suffix-p "✳ opus-5-5 · high  Working  bypass  1 threads live  44%%" (romacs-agent-header-tests--header))))
       ;; A font set that cannot draw the harness's icon: its name.
       (cl-letf (((symbol-function 'char-displayable-p) #'ignore)
                 ((symbol-function 'romacs-agent-sessions) (lambda () (list session))))
         (run-hooks 'after-setting-font-hook)
-        (should (string-prefix-p "claude  " (romacs-agent-header-tests--header)))))))
+        (should (string-prefix-p "claude opus-5-5 · high  Working" (romacs-agent-header-tests--header)))))))
 
 (ert-deftest romacs-agent-changed-moves-views-only-with-the-state ()
   ;; A write no harness event says is a `changed' event: the chat's header
@@ -307,7 +403,7 @@ string, an overlay."
                           (romacs-agent-ui--children-flush))))
       (romacs-agent--raise session (list :type 'done :text "over" :seq 3))
       (flush)
-      (should (string-search "  Completed  " (romacs-agent-header-tests--header)))
+      (should (string-search "Completed  " (romacs-agent-header-tests--header)))
       ;; An option changes no state: the header follows, the views do not.
       (romacs-agent--set-options session '(:effort "max"))
       (should (string-search " max  " (romacs-agent-header-tests--header)))
@@ -362,12 +458,13 @@ string, an overlay."
 (ert-deftest romacs-agent-header-is-one-line-for-every-window ()
   ;; Nothing of the header is a window's: two windows of one chat, one too
   ;; narrow for it, are handed the same string, which display clips where
-  ;; each ends.  So what matters most comes first: the state, then the model.
+  ;; each ends.  So what matters most comes first: what it runs on, the
+  ;; chip the composer shows too, then its state.
   (romacs-agent-header-tests--with
     (romacs-agent--raise session (list :type 'input :text "go" :time (float-time)))
     (romacs-agent--raise session (list :type 'mode :permission-mode "acceptEdits"))
     ;; Then the chat's own: how long the turn has run, and how to stop it.
-    (should (string-prefix-p (concat (romacs-agent-ui--harness-icon 'claude) "  Working  opus-5-5 high  edits  44%%  ")
+    (should (string-prefix-p (concat (romacs-agent-ui--harness-icon 'claude) " opus-5-5 · high  Working  edits  44%%  ")
                              (romacs-agent-header-tests--header)))
     (save-window-excursion
       (delete-other-windows)

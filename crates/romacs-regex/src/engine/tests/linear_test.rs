@@ -431,3 +431,42 @@ fn a_parity_run_that_would_freeze_gnu_is_abandoned() {
     assert_eq!(found, None);
     assert!(overflow, "GNU signals the fail-stack overflow");
 }
+
+/// The epsilon-cycle check `classify` makes in one walk answers as its
+/// definition does: some op outside AVOID reaches itself over epsilon edges
+/// that enter no op in AVOID.  Over random patterns, with no ops avoided and
+/// with the pattern's own cyclic loop ops avoided.
+#[test]
+fn the_epsilon_cycle_walk_agrees_with_the_per_op_search() {
+    let per_op = |bytecode: &[u8], avoid: &[u32]| {
+        let mut pc = 0;
+        while pc < bytecode.len() {
+            if avoid.binary_search(&(pc as u32)).is_err() && linear::on_epsilon_cycle(bytecode, pc, Some(avoid)) {
+                return true;
+            }
+            match crate::engine::opcode::opcode_len(bytecode, pc) {
+                Some(len) => pc += len,
+                None => return true,
+            }
+        }
+        false
+    };
+    let mut rng = Rng(0x0e95_2026_1202);
+    let (mut compared, mut cyclic) = (0usize, 0usize);
+    for _ in 0..4000 {
+        let source = gen_pattern(&mut rng, 3);
+        let Ok(compiled) = regex_compile(&source, false, false) else { continue };
+        let Some(rewind) = compiled.rewind_bytecode() else { continue };
+        let loops: Vec<u32> = match &compiled.linear {
+            linear::Linear::PathSensitive(loops) => loops.to_vec(),
+            _ => Vec::new(),
+        };
+        for avoid in [&[][..], &loops[..]] {
+            let expected = per_op(rewind, avoid);
+            assert_eq!(linear::any_epsilon_cycle(rewind, avoid), expected, "{source:?} avoiding {avoid:?}");
+            compared += 1;
+            cyclic += usize::from(expected);
+        }
+    }
+    assert!(compared > 4000 && cyclic > 100, "{compared} compared, {cyclic} cyclic");
+}

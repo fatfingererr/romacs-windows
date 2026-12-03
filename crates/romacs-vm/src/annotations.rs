@@ -191,7 +191,7 @@ impl Vm {
                 items[0].list().unwrap(),
                 &items[1..],
                 &NameMap::default(),
-                &NameSet::default(),
+                &crate::LocalSpecials::default(),
             );
             self.macros = macros;
             let (function, _) = compiled.expect("valid built-in annotation function");
@@ -290,7 +290,7 @@ impl Vm {
                 let properties = if let Some(Object::String(s) | Object::RawString(s)) =
                     self.object_if(source)
                 {
-                    s.properties.clone()
+                    (*s.properties).clone()
                 } else {
                     properties::Properties::new()
                 };
@@ -323,7 +323,7 @@ impl Vm {
                         text.bytes()[..at].to_vec(),
                         text.is_multibyte(),
                     );
-                    segment.properties = properties.slice(ByteOffset(0)..ByteOffset(at));
+                    segment.properties.set(properties.slice(ByteOffset(0)..ByteOffset(at)));
                     let object = if segment.is_utf8() {
                         Object::String(Box::new(segment))
                     } else {
@@ -1315,6 +1315,25 @@ impl DerefMut for AnnotatedBuffer {
     }
 }
 impl AnnotatedBuffer {
+    /// Fkill_buffer's remains: the text and all that is on it dropped
+    /// (`Text::clear`), the state killed, PER_BUFFER the locals it keeps.
+    /// A killed indirect buffer still names its base, as GNU's keeps
+    /// `base_buffer`, and leaves the text and markers it shared to it.
+    pub(crate) fn kill(&mut self, per_buffer: crate::forwarded::PerBuffer) {
+        self.text.clear();
+        // HOST(pure): the buffer's own state, not a process
+        self.text.state.kill();
+        if self.anchors.is_unique() { *self.anchors = AnchorTree::new(0); } else { self.anchors = Shared::new(AnchorTree::new(0)); }
+        if self.reversed_pairs.is_unique() { self.reversed_pairs.clear(); } else { self.reversed_pairs = Default::default(); }
+        self.intervals = Default::default();
+        self.evaporating = Default::default();
+        self.local_keymap = Value::NIL;
+        self.case_tables = [Value::NIL; 4];
+        self.per_buffer = per_buffer;
+        self.indirect = Vec::new();
+        self.overlay_insertions = 0;
+        self.overlay_revision = 0;
+    }
     /// A new buffer sharing this one's text, markers and modification
     /// counts (Fmake_indirect_buffer), at its point and narrowing; all else
     /// is a new buffer's.
@@ -1398,25 +1417,30 @@ impl AnnotatedBuffer {
     /// empty range at point, markers following by their insertion types.
     /// False only for a dead buffer or a failed replacement: the protocol's
     /// twins have run by then, and must not run again.
-    pub fn quiet_insert_utf8(&mut self, s: &str) -> bool {
+    pub fn quiet_insert_utf8(&mut self, s: &str, before: bool) -> bool {
         #[cfg(test)]
         if self.state.live && self.text.point.0 != self.text.len_bytes() {
             QUIET_INTERIOR.with(|n| n.set(n.get() + 1));
         }
-        self.insert_utf8_at_point(s)
+        self.insert_utf8_at_point(s, before)
     }
     /// `quiet_insert_utf8`'s storage, for the general call's plain text
     /// (`Vm::insert_plain`), which the quiet path's count leaves out.
-    pub fn insert_utf8_at_point(&mut self, s: &str) -> bool {
+    /// BEFORE moves every marker at point past the text, as
+    /// `insert-before-markers' does.
+    pub fn insert_utf8_at_point(&mut self, s: &str, before: bool) -> bool {
         if !self.state.live { return false; }
         // An append too long for the tail's fast path takes the kernel's.
-        if self.text.point.0 == self.text.len_bytes() && self.append_utf8(s) {
+        if self.text.point.0 == self.text.len_bytes() && self.append_utf8_biased(s, before) {
             return true;
         }
         let at = self.text.point;
-        self.replace(at..at, s.as_bytes()).is_ok()
+        self.replace_with_bias(at..at, s.as_bytes(), before).is_ok()
     }
     pub fn append_utf8(&mut self, s: &str) -> bool {
+        self.append_utf8_biased(s, false)
+    }
+    fn append_utf8_biased(&mut self, s: &str, before: bool) -> bool {
         if !self.state.live { return false; }
         let pos = self.anchors.extent();
         let Ok(len) = u32::try_from(s.len()) else {
@@ -1431,7 +1455,7 @@ impl AnnotatedBuffer {
         if self.anchors.is_empty() {
             self.anchors.extend_empty(extent);
         } else {
-            self.insert_anchors(self.anchors.extent(), len, false);
+            self.insert_anchors(self.anchors.extent(), len, before);
         }
         true
     }

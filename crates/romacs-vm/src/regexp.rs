@@ -844,6 +844,16 @@ impl Vm {
             _ => byte + 1,
         })
     }
+    /// REGISTERS, bytes of WINDOW of the buffer at INDEX, as character
+    /// positions: the first by the text's conversion, the others by
+    /// counting the characters from it, since a match's registers lie
+    /// close together.
+    fn place_buffer_registers(&self, index: usize, window: &Range<usize>, multibyte: bool, registers: &mut MatchRegisters) -> SearchResult<()> {
+        let Some(first) = registers.start.iter().chain(&registers.end).filter_map(|&offset| register(offset)).min() else { return Ok(()) };
+        let base = self.regexp_buffer_char(index, window.start + first)?;
+        let bytes = self.regexp_buffer_input(index, window.clone()).bytes;
+        place_registers(registers, |byte| Ok(base + if multibyte { characters_in(&bytes[first..byte]) } else { byte - first }))
+    }
     /// The byte a search of BUFFER going FORWARD (or back) stops at for
     /// BOUND, a position or a marker: an error when it lies on the wrong
     /// side of point, else clipped to the accessible text.
@@ -1076,6 +1086,19 @@ impl Vm {
         let compiled = self.regexp_compiled(&Input::new(&quoted[..], chars, pattern_multibyte), multibyte, posix, folded, source);
         self.mutator_rest.regexp_cache.quoted = quoted;
         compiled
+    }
+    /// `match-beginning' (or with END `match-end') of N on the threaded
+    /// path: a fixnum N >= 0 after a successful search reads its register;
+    /// anything else is UNBOUND, for the primitive and its errors.
+    pub(crate) fn match_limit_kernel(&self, n: Value, end: bool) -> Value {
+        let Some(n) = n.integer_value().and_then(|n| usize::try_from(n).ok()) else { return Value::UNBOUND };
+        if !self.mutator.regexp.succeeded {
+            return Value::UNBOUND;
+        }
+        match self.mutator.regexp.groups.get(n).copied().flatten() {
+            Some((start, stop)) => Value::fixnum((if end { stop } else { start }) as i64).unwrap_or(Value::UNBOUND),
+            None => Value::NIL,
+        }
     }
     fn regexp_group(&self, v: Value) -> SearchResult<Option<(usize, usize)>> {
         let n = self.regexp_int(v)?;
@@ -1388,11 +1411,22 @@ impl Vm {
             return Ok(Value::integer(i64::try_from(point).map_err(|e| Fault::Internal(e.to_string()))?)?);
         }
         let folded = self.regexp_case_fold()?;
-        let source = self.regexp_syntax_of(index, None)?;
-        let id = if matches!(p, SearchForward | SearchBackward) {
-            self.regexp_compiled_literal(pattern, multibyte, posix, folded, &source)?
-        } else {
-            self.regexp_compiled_string(pattern, multibyte, posix, folded, &source)?
+        let literal = matches!(p, SearchForward | SearchBackward);
+        // A cached pattern that reads no syntax or category table needs
+        // no syntax prepared (regexp_plain.rs), as string-match's.
+        let key = if folded { Translation::Standard } else { Translation::None };
+        let plain = if literal { None } else { self.regexp_plain_hit(pattern, posix, key, multibyte) };
+        let (id, source) = match plain {
+            Some(id) => (id, None),
+            None => {
+                let source = self.regexp_syntax_of(index, None)?;
+                let id = if literal {
+                    self.regexp_compiled_literal(pattern, multibyte, posix, folded, &source)?
+                } else {
+                    self.regexp_compiled_string(pattern, multibyte, posix, folded, &source)?
+                };
+                (id, Some(source))
+            }
         };
         let save = (!looking || bound == Value::NIL) && !self.regexp_preserve();
         // What the engine can read: the candidates and the matches, which
@@ -1415,12 +1449,13 @@ impl Vm {
         {
             let compiled = self.regexp_cached(id)?;
             let text = self.regexp_buffer_input(index, window.clone());
-            let syntax = syntax::VmSyntax::new(self, source.rebased(window.start));
+            let prepared = source.map(|source| syntax::VmSyntax::new(self, source.rebased(window.start)));
+            let syntax: &dyn regex::SyntaxLookup = match &prepared { Some(prepared) => prepared, None => &regex::DefaultSyntaxLookup };
             for _ in 0..count.unsigned_abs() {
                 let found = if looking {
-                    regex::re_match(compiled, text.bytes, point, text.bytes.len(), &syntax, text.point)
+                    regex::re_match(compiled, text.bytes, point, text.bytes.len(), syntax, text.point)
                 } else {
-                    regex::re_search(compiled, text.bytes, point, limit.cast_signed() - point.cast_signed(), &syntax, text.point)
+                    regex::re_search(compiled, text.bytes, point, limit.cast_signed() - point.cast_signed(), syntax, text.point)
                 };
                 // An overflow still keeps an earlier iteration's match data.
                 overflow = regex::take_matcher_overflow();
@@ -1434,7 +1469,7 @@ impl Vm {
         }
         let character = |vm: &Self, byte: usize| vm.regexp_buffer_char(index, window.start + byte);
         if save && let Some(registers) = &mut matched {
-            place_registers(registers, |byte| character(self, byte))?;
+            self.place_buffer_registers(index, &window, multibyte, registers)?;
         }
         // A search's value is where it left point: the end of its last
         // match, which the match data has as a character already.
@@ -1553,8 +1588,10 @@ thread_local! {
 fn regexp_quit_probe() -> bool {
     let armed = ARMED.with(std::cell::Cell::get);
     if !armed.quit.is_null() { crate::gap_probe::safepoint(None); }
-    // An inspection leaves the match alone: only a real quit stops it.
-    if crate::host::inspect_pending() && let Some((backtrace, symbols)) = armed.frames {
+    // An inspection leaves the match alone: only a real quit stops it. Each
+    // check runs only where the search armed it, as GNU's maybe_quit tests
+    // one flag: a backtracking match polls at every failure.
+    if let Some((backtrace, symbols)) = armed.frames && crate::host::inspect_pending() {
         let generation = crate::host::inspect_generation();
         // SAFETY: set for the extent of one search by the VM that owns them
         // (`ArmedQuit`); nothing changes them while it matches.
@@ -1563,7 +1600,8 @@ fn regexp_quit_probe() -> bool {
     }
     // SAFETY: set only for the extent of one search by the VM that owns the
     // signal (`ArmedQuit`), which outlives the search.
-    (!armed.quit.is_null() && unsafe { (*armed.quit).due() }) || crate::host::user_signal_waiting(armed.debug_events)
+    (!armed.quit.is_null() && unsafe { (*armed.quit).due() })
+        || (armed.debug_events != 0 && crate::host::user_signal_waiting(armed.debug_events))
 }
 
 /// A search's armed quit probe, disarmed when dropped.
@@ -1584,7 +1622,7 @@ impl Vm {
     /// whatever it is, since handle_user_signal clears it.
     fn arm_regexp_quit(&self) -> ArmedQuit {
         let reached = self.native_quit_reached();
-        let inhibit = self.var(self.quit_slots[1]);
+        let inhibit = self.var(self.known_captured(crate::Known::InhibitQuit));
         let presses = reached && std::sync::Arc::strong_count(&self.mutator.quit) > 1 && (inhibit == Value::NIL || inhibit == Value::UNBOUND);
         let debug_events = if reached { self.debug_event_mask() } else { 0 };
         let inspected = self.mutator.process_signals && crate::host::inspect_enabled();

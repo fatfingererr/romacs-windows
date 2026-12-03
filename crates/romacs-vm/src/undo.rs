@@ -486,7 +486,7 @@ impl Vm {
         // undo-inhibit-record-point stops both records; read it only when
         // one would be made.
         if !unmodified && !records_point { return Ok(()); }
-        let inhibit = self.change_slots().inhibit_record_point;
+        let inhibit = self.known_slot(Known::UndoInhibitRecordPoint);
         if !matches!(self.variable_value(inhibit)?, Value::NIL | Value::UNBOUND) { return Ok(()); }
         if unmodified { self.record_first_change_in(buffer)?; }
         if records_point {
@@ -531,12 +531,9 @@ impl Vm {
         self.record_point(buffer, beg, unmodified)?;
         let position = if point == beg + length { -beg } else { beg };
         if record_markers {
-            for (marker, at, advances) in self.markers_between(buffer, beg, beg + length)? {
-                let adjustment = if advances { beg + length } else { beg } - at;
-                if adjustment != 0 {
-                    let entry = self.alloc_cons(marker, Value::integer(adjustment)?);
-                    self.push_undo(buffer, entry);
-                }
+            for (marker, adjustment) in self.marker_adjustments(buffer, beg, beg + length)? {
+                let entry = self.alloc_cons(marker, Value::integer(adjustment)?);
+                self.push_undo(buffer, entry);
             }
         }
         let entry = self.alloc_cons(text, Value::integer(position)?);

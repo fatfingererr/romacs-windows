@@ -379,8 +379,7 @@ impl CodeWalk<'_> {
         for shadow in &lazy.shadows {
             match shadow { None => out.byte(0xff), Some(id) => self.write_generated(out, *id) }
         }
-        for specials in [&lazy.local_specials, &lazy.pending_specials] {
-            let mut sorted: Vec<&String> = specials.iter().collect();
+        for mut sorted in [lazy.local_specials.iter().collect::<Vec<&String>>(), lazy.pending_specials.iter().collect()] {
             sorted.sort();
             out.n(sorted.len());
             for name in sorted { let d = self.name(name); out.n(d); }
@@ -634,7 +633,7 @@ impl Vm {
         let subrs = graph.subrs.iter().map(|name| prim::subr_named(name).ok_or_else(|| format!("unknown-subr {name}")))
             .collect::<Result<Vec<_>>>()?;
         let slots = Arc::new(slots);
-        let table = Symbols { names: &slots, uninterned: &slots };
+        let table = Symbols { names: &slots, uninterned: &slots, specials: None };
         let (functions, refs, lazies) = self.code_functions(&graph, bytes, table, &anonymous)?;
         validate(&graph, &functions, &refs, &lazies)?;
         let (_, resolve) = function_codec::install(self, functions, refs, graph.caches, bytes, &slots, |vm, ids| {
@@ -793,7 +792,7 @@ impl Vm {
         let flag = |i: u8| lazy.flags & (1 << i) != 0;
         let body = LazyBody {
             body: placed.resolve(lazy.body)?, args, names: lazy.names, cells: lazy.cells, lates: lazy.lates, shadows: lazy.shadows,
-            local_specials: lazy.local_specials, pending_specials: lazy.pending_specials, dynamic_scope: flag(0), deferred: flag(1),
+            local_specials: lazy.local_specials.into(), pending_specials: lazy.pending_specials, dynamic_scope: flag(0), deferred: flag(1),
             evaluated: flag(2), file_level: flag(3), interpreting: flag(4),
         };
         let f = Arc::get_mut(self.functions.change(id)).ok_or("a placed function is shared")?;

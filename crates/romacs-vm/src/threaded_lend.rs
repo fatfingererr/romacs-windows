@@ -98,7 +98,6 @@ impl Engine<'_> {
         let record = Suspended {
             code: std::mem::take(&mut self.code),
             entries: std::mem::take(&mut self.entries),
-            rest: std::mem::take(&mut self.rest),
             apply_function: self.apply_function.take(),
             controls: std::mem::take(&mut self.controls),
             escape: self.escape.take(),
@@ -115,7 +114,6 @@ impl Engine<'_> {
         let record = self.vm.mutator_rest.suspended.pop().expect("this engine's suspended state");
         self.code = record.code;
         self.entries = record.entries;
-        self.rest = record.rest;
         self.apply_function = record.apply_function;
         self.controls = record.controls;
         self.escape = record.escape;
@@ -191,10 +189,12 @@ pub(crate) fn compile_form<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, form: &Fo
     // REENTRY(compile_request, held): an open compiler builder holds collection; FORM's objects are rooted
     m.request(&EngineKey, gc, |vm| vm.compile_request(form).map(|(function, _)| function), (), |_, (), compiled| compiled)
 }
-/// FORM's macro expansion, a macro's autoload loaded first; None when it has none.
-pub(crate) fn expand_form<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, form: &Form) -> Result<Option<Form>> {
-    // REENTRY(expand_macro, clean): FORM's objects are rooted; the requester holds no Value and the expansion is a new form
-    m.request(&EngineKey, gc, |vm| vm.expand_macro(form), (), |_, (), expanded| expanded)
+/// Replace the top-level form rooted at FRAME's slot I by its macro
+/// expansion, a macro's autoload loaded first: false when it has none
+/// (`Vm::expand_rooted`).
+pub(crate) fn expand_toplevel<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, (frame, i): (&RootFrame, usize), source: bool) -> Result<bool> {
+    // REENTRY(expand_rooted, rooted): the form and its expansion are FRAME's; the requester holds no Value
+    m.request(&EngineKey, gc, |vm| vm.expand_rooted(frame, i, source), (), |_, (), expanded| expanded)
 }
 /// The function rooted first in FRAME, called on the rest, THEN consuming its
 /// value at once.
@@ -219,6 +219,13 @@ fn with_frame_values<T>(vm: &mut Vm, frame: &RootFrame, run: impl FnOnce(&mut Vm
         let copy = values.to_vec();
         run(vm, copy[0], &copy[1..])
     }
+}
+/// `call_frame` under GUARD (`Vm::guarded_call`).
+pub(crate) fn call_frame_guarded<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, frame: &RootFrame, guard: crate::prim::Guard, b: B,
+    then: impl FnOnce(&mut Vm, B, Result<super::Guarded>) -> R + Copy + 'static) -> R {
+    m.request(&EngineKey, gc, |vm| with_frame_values(vm, frame, |vm, f, args| {
+        vm.guarded_call(f, args, guard)
+    }), b, then)
 }
 /// `call_frame` while an escape is pending, as an exit's cleanup runs: the
 /// escape is kept across the call, rooted, and pending after it unless the

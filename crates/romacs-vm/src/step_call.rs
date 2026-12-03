@@ -3,26 +3,29 @@
 //! continuations a register names by index, with an O(1) lookup, and the
 //! emptied request Vecs the engine hands back (`threaded::take_step`).
 
-use crate::prim::Then;
+use crate::prim::{Protect, Then};
 use crate::Value;
 
 /// Slots in the lookup cache: more than the continuations a hot path uses.
 const CACHE: usize = 64;
-/// Emptied Vecs kept: a request's `args` and `saved`.
-const POOL: usize = 2;
+/// Emptied Vecs kept: a request's `args` and `saved`, for the few requests
+/// a nested bracket (insert, then its after-change hooks) has in flight.
+const POOL: usize = 8;
 /// The largest emptied Vec kept, in Values: a wider one is a rare request's.
 const KEPT_CAPACITY: usize = 64;
 
 /// The T2 continuations a `K_THEN` register names by index, append-only, and
-/// a direct-mapped cache of their indexes by code address. Holds no Value.
+/// a direct-mapped cache of their indexes by code address; and the protected
+/// calls' `Protect`s, which a primitive's consts are, a few. Holds no Value.
 pub(crate) struct Continuations {
     known: Vec<Then>,
     cache: [(usize, u32); CACHE],
+    protects: Vec<&'static Protect>,
 }
 
 impl Default for Continuations {
     fn default() -> Self {
-        Continuations { known: Vec::new(), cache: [(0, 0); CACHE] }
+        Continuations { known: Vec::new(), cache: [(0, 0); CACHE], protects: Vec::new() }
     }
 }
 
@@ -45,6 +48,18 @@ impl Continuations {
     #[inline]
     pub(crate) fn get(&self, index: usize) -> Then {
         self.known[index]
+    }
+    /// PROTECT's index, added if new.
+    #[inline]
+    pub(crate) fn protect_index(&mut self, protect: &'static Protect) -> usize {
+        if let Some(index) = self.protects.iter().position(|&known| std::ptr::eq(known, protect)) { return index; }
+        self.protects.push(protect);
+        self.protects.len() - 1
+    }
+    /// The `Protect` at INDEX, which `protect_index` gave.
+    #[inline]
+    pub(crate) fn protect(&self, index: usize) -> &'static Protect {
+        self.protects[index]
     }
 }
 

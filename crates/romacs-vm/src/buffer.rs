@@ -342,7 +342,8 @@ mod model_tests {
             "(with-temp-buffer (insert \"x\") (eobp) (eobp)) (eobp) (eobp)");
         assert!(resolved <= 4, "one resolution per buffer made current, not per call: {resolved}");
         vm.collect(&mut []);
-        let (resolved, _) = resolutions_and_conversions(&mut vm, "(eobp) (eobp)");
+        // The point reads read the buffer cell in place (`crate::point_reads`).
+        let (resolved, _) = resolutions_and_conversions(&mut vm, "(line-end-position) (line-end-position)");
         assert_eq!(resolved, 1, "a collection may move the buffer: resolved again, once");
         let killed = vm.eval_source("(let ((k (current-buffer))) (kill-buffer k) (list (buffer-live-p (current-buffer)) (eq (current-buffer) k) (eobp)))")
             .and_then(crate::Local::display);
@@ -388,6 +389,20 @@ mod model_tests {
 /// `buffer_name_value` convert at the Lisp boundary; `buffer_name_shown`
 /// gives the text GNU shows for it (`\NNN`).
 const RAW_NAME_BASE: u32 = 0x10ff00;
+
+/// F of the key text of the slot registering the buffer named NAME,
+/// `#:vm2-buffer:NAME`, built in one string the thread reuses (F may build
+/// another).
+fn with_buffer_key<R>(name: &str, f: impl FnOnce(&str) -> R) -> R {
+    thread_local! { static KEY: std::cell::Cell<String> = const { std::cell::Cell::new(String::new()) }; }
+    let mut key = KEY.take();
+    key.clear();
+    key.push_str("#:vm2-buffer:");
+    key.push_str(name);
+    let result = f(&key);
+    KEY.set(key);
+    result
+}
 
 pub(crate) fn buffer_name_from_view(view: &lstring::StrView<'_>) -> String {
     if let Some(text) = view.as_str() {
@@ -579,6 +594,26 @@ impl Vm {
     pub(crate) fn buffer_name_value(&mut self, name: &str) -> Value {
         self.allocate_object(buffer_name_object(name))
     }
+    /// buffer-name: the one string BUFFER keeps as its name, as GNU's
+    /// BVAR (name) is, or nil once killed. It is made when the buffer holds
+    /// none, or holds one that no longer spells the name: another buffer's,
+    /// copied with its store (an indirect buffer's), or one since changed.
+    pub(crate) fn buffer_name_of(&mut self, buffer: Value) -> Result<Value> {
+        let index = buffer.index(0)? - 1;
+        let (name, kept) = match self.object(buffer)? {
+            Object::Buffer(b) => (b.state.name.as_deref(), b.per_buffer.name_string()),
+            Object::ByteBuffer(b) => (b.state.name.as_deref(), b.per_buffer.name_string()),
+            _ => return Err("buffer required".into()),
+        };
+        let Some(name) = name else { return Ok(Value::NIL) };
+        if let Some(kept) = kept && self.str_view(kept).is_some_and(|view| view.bytes == &*buffer_name_bytes(name)) {
+            return Ok(kept);
+        }
+        let name = name.to_owned();
+        let made = self.buffer_name_value(&name);
+        if let Some(store) = self.per_buffer_mut(index) { store.set_name_string(made); }
+        Ok(made)
+    }
     /// The model's name for the Lisp string VALUE, or None for another
     /// object.
     pub(crate) fn buffer_name_text(&self, value: Value) -> Option<String> {
@@ -610,15 +645,40 @@ impl Vm {
         if self.buffer_state(value)?.live { Ok(()) }
         else { Err("Selecting deleted buffer".into()) }
     }
+    /// The slot registering the buffer named NAME (`#:vm2-buffer:NAME`),
+    /// None when no buffer was ever named so: a lookup makes nothing.
+    pub(crate) fn buffer_name_slot(&self, name: &str) -> Option<usize> {
+        with_buffer_key(name, |key| self.names.get(key).copied())
+    }
+    /// The slot registering the buffer named NAME, made if need be.
+    pub(crate) fn buffer_name_slot_made(&mut self, name: &str) -> usize {
+        with_buffer_key(name, |key| self.slot(key))
+    }
     /// The live buffer named NAME. A lookup makes nothing, as GNU's: a name
     /// no buffer ever had has no slot, and answers None.
     pub(crate) fn named_buffer(&mut self, name: &str) -> Option<Value> {
-        let slot = *self.names.get(&format!("#:vm2-buffer:{name}"))?;
+        let slot = self.buffer_name_slot(name)?;
+        self.buffer_at(slot)
+    }
+    /// The live buffer SLOT registers under its name.
+    fn buffer_at(&self, slot: usize) -> Option<Value> {
         let value = self.var(slot);
-        self.buffer_state(value).ok().filter(|b| b.live && b.name.as_deref() == Some(name)).map(|_| value)
+        let state = match self.object_if(value)? {
+            Object::Buffer(b) => &b.state,
+            Object::ByteBuffer(b) => &b.state,
+            _ => return None,
+        };
+        (state.live && state.name_slot == Some(slot)).then_some(value)
+    }
+    /// Fget_buffer_create: the live buffer named NAME, else a new empty
+    /// one so named, and whether it is new; the name is looked up once.
+    pub(crate) fn get_or_make_buffer(&mut self, name: String) -> Result<(Value, bool)> {
+        if name.is_empty() { return Err("empty buffer name".into()); }
+        let slot = self.buffer_name_slot_made(&name);
+        if let Some(value) = self.buffer_at(slot) { return Ok((value, false)); }
+        Ok((self.register_buffer(Text::empty().into(), name, slot)?, true))
     }
     pub(crate) fn create_named_buffer(&mut self, name: &str, unique: bool) -> Result<Value> {
-        if name.is_empty() { return Err("empty buffer name".into()); }
         let mut actual = name.to_owned();
         let mut suffix = 2;
         while let Some(value) = self.named_buffer(&actual) {
@@ -626,25 +686,32 @@ impl Vm {
             actual = format!("{name}<{suffix}>");
             suffix += 1;
         }
-        let buffer: crate::annotations::AnnotatedBuffer = Text::new(b"")?.into();
-        self.register_buffer(buffer, &actual)
+        self.make_buffer(actual)
+    }
+    /// A new empty buffer named NAME, which no live buffer has.
+    fn make_buffer(&mut self, name: String) -> Result<Value> {
+        if name.is_empty() { return Err("empty buffer name".into()); }
+        let slot = self.buffer_name_slot_made(&name);
+        self.register_buffer(Text::empty().into(), name, slot)
     }
     /// A new live buffer of BUFFER's storage named NAME, which no live
-    /// buffer has: standard case tables, the current buffer's directory, at
-    /// the end of the buffer list.
-    pub(crate) fn register_buffer(&mut self, mut buffer: crate::annotations::AnnotatedBuffer, name: &str) -> Result<Value> {
-        buffer.state.name = Some(name.to_owned());
+    /// buffer has, registered at SLOT (`buffer_name_slot_made`): standard
+    /// case tables, the current buffer's directory, at the end of the
+    /// buffer list.
+    pub(crate) fn register_buffer(&mut self, mut buffer: crate::annotations::AnnotatedBuffer, name: String, slot: usize) -> Result<Value> {
+        let space = name.starts_with(' ');
+        buffer.state.name = Some(name);
+        buffer.state.name_slot = Some(slot);
         buffer.case_tables = self.buffer_standard_case_roots()?;
         let indirect = buffer.base != Value::NIL;
         let directory = self.inherited_directory();
         let value = self.allocate_object(Object::Buffer(Box::new(buffer)));
         self.set_directory_of(value.index(0)? - 1, directory);
-        let slot = self.slot(&format!("#:vm2-buffer:{name}"));
         self.set_var(slot, value);
         // Fget_buffer_create: no undo for buffers whose names start with a
         // space. An indirect buffer shares its base's (Bug#18180).
         if !indirect {
-            let undo = if name.starts_with(' ') { Value::TRUE } else { Value::NIL };
+            let undo = if space { Value::TRUE } else { Value::NIL };
             self.set_undo_list_of(value.index(0)? - 1, undo);
         }
         let node = self.buffer_order.push_back(value);
@@ -663,13 +730,20 @@ impl Vm {
     }
     /// Frename_buffer's renaming: BUFFER (live) is now NAME, keeping its
     /// place in the buffer list.
-    pub(crate) fn rename_buffer_model(&mut self, buffer: Value, name: &str) -> Result<()> {
+    /// BUFFER takes NAME; STRING, unless nil, is the string `buffer-name`
+    /// then gives (`buffer_name_of`), as Frename_buffer keeps its own.
+    pub(crate) fn rename_buffer_model(&mut self, buffer: Value, name: &str, string: Value) -> Result<()> {
         let old = self.buffer_state(buffer)?.name.clone().ok_or("buffer has no name")?;
-        let old_slot = self.slot(&format!("#:vm2-buffer:{old}"));
+        let old_slot = self.buffer_name_slot_made(&old);
         if self.var(old_slot) == buffer { self.set_var(old_slot, Value::UNBOUND); }
-        let slot = self.slot(&format!("#:vm2-buffer:{name}"));
+        let slot = self.buffer_name_slot_made(name);
         self.set_var(slot, buffer);
-        self.buffer_state_mut(buffer)?.name = Some(name.to_owned());
+        let state = self.buffer_state_mut(buffer)?;
+        state.name = Some(name.to_owned());
+        state.name_slot = Some(slot);
+        if string != Value::NIL && let Some(store) = self.per_buffer_mut(buffer.index(0)? - 1) {
+            store.set_name_string(string);
+        }
         self.display_state.version += 1;
         Ok(())
     }
@@ -724,6 +798,11 @@ impl Vm {
             for (i, object) in objects.iter().enumerate() { referrers.list(i, object); }
             referrers
         })
+    }
+    /// The chain of the buffer at object INDEX as it stands, members that
+    /// left it and repeats included, once `referrers` has made the chains.
+    pub(crate) fn referrer_chain(&self, index: usize) -> &[usize] {
+        self.referrers.as_ref().and_then(|r| r.chains.get(&index)).map_or(&[], |c| &c.members)
     }
     /// The markers and overlays the buffer at object INDEX may hold, each
     /// once, in heap order.
@@ -787,8 +866,7 @@ impl Vm {
         if !self.buffer_state(value)?.live || self.minibuffer_window_buffer() == Some(value) { return Ok(()); }
         self.kill_indirect_buffers(value)?;
         // A live buffer is registered under its name alone (rename_buffer_model).
-        if let Some(name) = self.buffer_state(value)?.name.clone()
-            && let Some(&slot) = self.names.get(&format!("#:vm2-buffer:{name}"))
+        if let Some(slot) = self.buffer_state(value)?.name_slot
             && self.var(slot) == value
         {
             self.set_var(slot, Value::UNBOUND);
@@ -858,30 +936,21 @@ impl Vm {
             Object::ByteBuffer(b) => &b.per_buffer,
             _ => unreachable!(),
         };
-        let kept: Vec<u16> = ["buffer-file-name", "buffer-file-truename"].into_iter().filter_map(|name| match crate::forwarded::Forwarded::lookup(name) {
-            Some(crate::forwarded::Fwd::Buffer(i)) => Some(i),
-            _ => None,
-        }).collect();
+        let kept = &crate::forwarded::LIFECYCLE_PLACES[1..];
         let has_filename = kept.iter().any(|&i| fields.get(i).is_some_and(|v| v != Value::NIL));
         let mut retained = if has_filename { fields.clone() } else { Default::default() };
-        retained.retain_locals(&kept);
-        let mut state = self.buffer_state(value)?.clone();
-        // HOST(pure): the buffer's own state, not a process
-        state.kill();
+        retained.retain_locals(kept);
         self.mutator.resolved_buffer = None;
-        *self.objects.entry_mut(index) = match &self.objects[index] {
-            Object::ByteBuffer(_) => Object::ByteBuffer(Box::new(bytes::ByteBuffer::empty(state, retained))),
-            Object::Buffer(b) => {
-                let mut empty: crate::annotations::AnnotatedBuffer = Text::new(b"")?.into();
-                empty.state = state;
-                empty.per_buffer = retained;
-                // A killed indirect buffer still names its base, as GNU's
-                // keeps `base_buffer`; its own text is this empty one.
-                empty.base = b.base;
-                Object::Buffer(Box::new(empty))
+        match self.objects.entry_mut(index) {
+            Object::ByteBuffer(b) => {
+                let mut state = b.state.clone();
+                // HOST(pure): the buffer's own state, not a process
+                state.kill();
+                **b = bytes::ByteBuffer::empty(state, retained);
             }
+            Object::Buffer(b) => b.kill(retained),
             _ => unreachable!("buffer"),
-        };
+        }
         self.display_state.version += 1;
         Ok(())
     }
@@ -988,7 +1057,6 @@ impl Vm {
                 p,
                 Primitive::Insert
                     | Primitive::DeleteRegion
-                    | Primitive::GotoChar
                     | Primitive::Narrow
                     | Primitive::Widen
             )
@@ -1005,39 +1073,17 @@ impl Vm {
         if (p as usize) >= SetMultibyte as usize {
             return self.edge_primitive(p, start, n);
         }
-        // editfns.c Fbuffer_size: a given BUFFER's whole text.
-        if p == BufferSize && n == 1 && self.mutator.stack[start] != Value::NIL {
-            return match self.object_if(self.mutator.stack[start]) {
-                Some(Object::Buffer(t)) => Value::integer(t.len_chars() as i64),
-                Some(Object::ByteBuffer(b)) => Value::integer(b.bytes.len() as i64),
-                _ => Err("buffer required".into()),
-            };
-        }
         let args = self.buffer_primitive_args(p, start, n)?;
         let valid = match p {
             DeleteRegion | Substring | Narrow => n == 2,
-            SetBuffer | GotoChar | CharToByte | ByteToChar => n == 1,
-            CurrentBuffer | Point | PointMin | PointMax | Widen => {
-                n == 0
-            }
-            BufferSize => n <= 1,
-            CharAfter => n <= 1,
+            CharToByte | ByteToChar => n == 1,
+            Widen => n == 0,
             Insert => true,
             GetProperty => (2..=3).contains(&n),
             _ => false,
         };
         if !valid {
             return Err("wrong primitive arity".into());
-        }
-        if p == SetBuffer {
-            let mut v = args[0];
-            if let Some(name) = self.buffer_name_text(v) {
-                v = if name == "*scratch*" { self.create_named_buffer(&name, false)? }
-                    else { self.named_buffer(&name).ok_or_else(|| format!("no buffer named {name}"))? };
-            }
-            self.require_live_buffer(v)?;
-            self.set_buffer_cell(v);
-            return Ok(v);
         }
         let object = if p == GetProperty && n == 3 {
             args[n - 1]
@@ -1060,9 +1106,6 @@ impl Vm {
         } else {
             self.buffer_index()?
         };
-        if p == CurrentBuffer {
-            return Ok(self.buffer_cell());
-        }
         // A labeled restriction bounds narrowing and widening
         // (prim/leaf/labeled_restrictions.rs).
         let (p, n, args) = if matches!(p, Narrow | Widen) {
@@ -1084,21 +1127,6 @@ impl Vm {
             vec![]
         };
         let key = if p == GetProperty { Some(Key::of(args[1]).ok_or("symbol required")?) } else { None };
-        // Fchar_after: a marker's byte position, from the marker's own
-        // buffer, is read against this buffer's accessible region.
-        let char_after_marker = if p == CharAfter && n > 0 {
-            match self.object_if(args[0]) {
-                Some(Object::Marker(marker)) => {
-                    let anchor = marker.anchor.ok_or("Marker does not point anywhere")?;
-                    let owner = self.marker_anchors(marker.buffer).map_err(|_| "Marker does not point anywhere")?;
-                    Some(ByteOffset(owner.resolve(anchor).ok_or("Marker does not point anywhere")? as usize))
-                }
-                Some(Object::Bignum(_)) => return Ok(Value::NIL),
-                _ => None,
-            }
-        } else {
-            None
-        };
         let marks = if matches!(p, Insert | DeleteRegion) { self.family_record(index) } else { None };
         let Object::Buffer(t) = self.objects.entry_mut(index) else {
             unreachable!()
@@ -1114,39 +1142,6 @@ impl Vm {
             Ok(r)
         };
         match p {
-            Point => Value::integer((t.char_of_byte(t.point)?.0 + 1) as i64),
-            PointMin => Value::integer((t.char_of_byte(accessible.start)?.0 + 1) as i64),
-            PointMax => Value::integer((t.char_of_byte(accessible.end)?.0 + 1) as i64),
-            BufferSize => Value::integer(t.len_chars() as i64),
-            GotoChar => {
-                let c = args[0].as_integer()?.saturating_sub(1).max(0) as usize;
-                t.point = t
-                    .byte_of_char(CharOffset(c.min(t.len_chars())))?
-                    .clamp(accessible.start, accessible.end);
-                Ok(self.mutator.stack[start])
-            }
-            CharAfter => {
-                let b = if let Some(b) = char_after_marker {
-                    b
-                } else if n == 0 || args[0] == Value::NIL {
-                    t.point
-                } else {
-                    let c = args[0].as_integer()?;
-                    if c < 1 {
-                        return Ok(Value::NIL);
-                    }
-                    let Ok(b) = t.byte_of_char(CharOffset((c - 1) as usize)) else {
-                        return Ok(Value::NIL);
-                    };
-                    b
-                };
-                if !accessible.contains(&b) {
-                    return Ok(Value::NIL);
-                }
-                t.character_at(b)?
-                    .map(Value::integer)
-                    .unwrap_or(Ok(Value::NIL))
-            }
             Insert => {
                 let at = t.point;
                 let edited = t.replace(at..at, &inserted);
@@ -1223,7 +1218,7 @@ impl Vm {
     fn buffer_primitive_args(&self, p: Primitive, start: usize, n: usize) -> Result<Vec<Value>> {
         use Primitive::*;
         let positions: &[usize] = match p {
-            GotoChar | CharToByte | GetProperty => &[0],
+            CharToByte | GetProperty => &[0],
             DeleteRegion | Substring | Narrow => &[0, 1],
             _ => &[],
         };
@@ -1552,31 +1547,6 @@ impl Vm {
             Ok(range)
         };
         match p {
-            Point => Value::integer((b.point.0 + 1) as i64),
-            PointMin => Value::integer((r.start.0 + 1) as i64),
-            PointMax => Value::integer((r.end.0 + 1) as i64),
-            BufferSize => Value::integer(b.bytes.len() as i64),
-            GotoChar => {
-                b.point = ByteOffset(args[0].as_integer()?.saturating_sub(1).max(0) as usize)
-                    .clamp(r.start, r.end);
-                Ok(self.mutator.stack[start])
-            }
-            CharAfter => {
-                let at = if n == 0 || args[0] == Value::NIL {
-                    b.point
-                } else {
-                    let i = args[0].as_integer()?;
-                    if i < 1 {
-                        return Ok(Value::NIL);
-                    }
-                    ByteOffset((i - 1) as usize)
-                };
-                if r.contains(&at) {
-                    Value::integer(b.bytes[at.0] as i64)
-                } else {
-                    Ok(Value::NIL)
-                }
-            }
             Insert | InsertFileBytes => {
                 let at = b.point;
                 b.replace(at..at, &inserted)?;
@@ -2639,7 +2609,7 @@ impl Vm {
         property: Value,
     ) -> std::result::Result<Value, crate::prim::Fault> {
         use crate::prim::Fault;
-        let slot = self.change_slots().environment;
+        let slot = self.known_slot(Known::OverridingPlistEnvironment);
         let environment = self.change_value(slot)?;
         if let Some(entry) = self.text_property_find(environment, |entry| {
             self.cons_pair(entry).is_ok_and(|(key, _)| key == category)
@@ -2789,7 +2759,7 @@ impl Vm {
         object: Value,
         range: std::ops::Range<ByteOffset>,
     ) -> std::result::Result<(), crate::prim::Fault> {
-        let slot = self.change_slots().read_only;
+        let slot = self.known_slot(Known::BufferReadOnly);
         let read_only = self.change_value(slot)?;
         self.check_text_edit(object, range, read_only)
     }
@@ -2805,7 +2775,7 @@ impl Vm {
         // No character reads either property: the buffer's own state decides.
         let nowhere = self.textget_nowhere(object, &[Key::READ_ONLY, Key::INHIBIT_READ_ONLY]);
         if nowhere && read_only == Value::NIL { return Ok(()); }
-        let slot = self.change_slots().inhibit_read_only;
+        let slot = self.known_slot(Known::InhibitReadOnly);
         let inhibit = self.change_value(slot)?;
         let read_only = read_only != Value::NIL && inhibit == Value::NIL;
         if nowhere {

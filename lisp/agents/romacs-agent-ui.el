@@ -33,6 +33,7 @@
   (let ((map (make-sparse-keymap)))
     (define-key map "n" #'romacs-agent-start)
     (define-key map "s" #'romacs-agent-switch)
+    (define-key map "S" #'romacs-agent-switch-all)
     (define-key map "a" #'romacs-agents)
     map)
   "Global prefix map for starting and finding agent sessions.
@@ -47,7 +48,8 @@
 ;;;###autoload (with-eval-after-load 'gud (unless (keymap-parent gud-global-map) (set-keymap-parent gud-global-map romacs-agents-map)))
 
 (declare-function romacs-agents "romacs-agent-board" ())
-(declare-function romacs-agent-switch "romacs-agent-switch" ())
+(declare-function romacs-agent-switch "romacs-agent-switch" (&optional all))
+(declare-function romacs-agent-switch-all "romacs-agent-switch" ())
 (declare-function romacs-agent-resume-time "romacs-agent-tools" (session))
 (declare-function romacs-agent-tools--cancel-resume "romacs-agent-tools" (session &optional why))
 (declare-function romacs-agent-watch-unit "romacs-agent-watch" (session))
@@ -81,6 +83,10 @@ colour, which no theme's syntax faces can make read as an error.")
   "A failed tool call or turn.")
 (defface romacs-agent-model '((t :inherit font-lock-type-face))
   "The model in a chat's header.")
+(defface romacs-agent-model-next '((t :inherit romacs-agent-model :slant italic))
+  "The model a session switches to once its turn ends.")
+(defface romacs-agent-model-was '((t :inherit shadow))
+  "The model a session runs on while a switch away from it waits.")
 (defface romacs-agent-effort '((t :weight bold))
   "A reasoning effort; each level's face inherits it.")
 (defface romacs-agent-effort-default '((t :inherit shadow))
@@ -854,12 +860,11 @@ nothing more."
 are on: the header is made from it (`romacs-agent-ui--header-text'), and
 made again when it differs.  Its state is as every view of it says it,
 its SUMMARY's (`romacs-agent-summary'), when given."
-  (let* ((switch (romacs-agent-pending-selection session))
-         (key (if summary (romacs-agent-summary-state-key summary) (romacs-agent-ui--state-key session))))
+  (let* ((key (if summary (romacs-agent-summary-state-key summary) (romacs-agent-ui--state-key session))))
     (list :harness (romacs-agent-harness session) :provider (romacs-agent-provider session)
           :mode (romacs-agent-mode-kind session) :mode-said (romacs-agent-permission-mode session)
           :model (romacs-agent-model session) :effort (romacs-agent-ui--current-effort session)
-          :switch (and switch (romacs-agent-ui--selection-label switch))
+          :switch (romacs-agent-ui--switch-of session)
           :workers (romacs-agent-children-summary session)
           :share (romacs-agent-ui--context-share (romacs-agent-context-used session)
                                                  (romacs-agent-context-window session))
@@ -878,26 +883,135 @@ own name for it, on hover."
                       ('plan 'romacs-agent-mode-plan) (_ 'romacs-agent-mode-unknown))
               'help-echo (if said (format "Permission mode: %s" said) "Permission mode not known yet")))
 
+(defun romacs-agent-ui--switch-of (session)
+  "What SESSION switches to once it can, a plist (:harness :provider
+:model :effort), or nil: a selection armed (`romacs-agent-select'), or
+another harness at its turn's end (`romacs-agent-renew-pending-switch')."
+  (or (when-let* ((switch (romacs-agent-pending-selection session))
+                  ;; In effect already, its harness coming back.
+                  ((not (eq (plist-get switch :state) 'resuming))))
+        (list :harness (romacs-agent-harness session) :provider (plist-get switch :provider)
+              :model (plist-get switch :model) :effort (plist-get switch :effort)))
+      (romacs-agent-renew-pending-switch session)))
+
+;;; The chip: what a chat runs on
+;;
+;; The harness's glyph, the model and the effort, and what a switch waiting
+;; goes to: the chat's header and its composer both show it, and a click
+;; on it switches (`romacs-agent-chat-switch').  Made when what it says
+;; changes, never as it is drawn.
+
+(defvar-keymap romacs-agent-ui-chip-map
+  :doc "Keys of a chat's chip: what it runs on."
+  "<header-line> <mouse-1>" #'romacs-agent-ui-chip-click)
+
+(defun romacs-agent-ui-chip-click (event)
+  "Switch the model or harness of the chat whose chip EVENT clicked:
+`romacs-agent-chat-switch', or what the clicked window's keys remap it to."
+  (interactive "e")
+  (with-selected-window (posn-window (event-start event))
+    (call-interactively (or (command-remapping #'romacs-agent-chat-switch) #'romacs-agent-chat-switch))))
+
+;; A mouse event's command: never one for M-x.
+(put 'romacs-agent-ui-chip-click 'completion-predicate #'ignore)
+
+(defvar-local romacs-agent-ui--chip nil
+  "The chat's chip, (INPUTS . TEXT): the inputs it was last made from.")
+
+(defun romacs-agent-ui--chip-model (harness model)
+  "MODEL short (`romacs-agent-ui--instance'), \"…\" when not known yet."
+  (let ((short (and model (romacs-agent-ui--instance nil harness model nil))))
+    (if (or (null short) (string-empty-p short)) "…" short)))
+
+(defun romacs-agent-ui--chip-side (glyph harness provider model effort face &optional whole)
+  "One side of a chip: GLYPH, MODEL of HARNESS under PROVIDER when given,
+and EFFORT: MODEL in FACE, EFFORT in its level's face; all of it in FACE
+when WHOLE.  A glyph not whole is the band's: one face run fewer
+\(`romacs-agent-ui--harness-icon')."
+  (concat (and glyph (concat (if whole (propertize glyph 'face face) glyph) " "))
+          (propertize (concat (and provider (concat provider " · "))
+                              (romacs-agent-ui--chip-model harness model)
+                              (and effort " · "))
+                      'face face)
+          (and effort (if whole (propertize effort 'face face) (romacs-agent-ui--effort effort)))))
+
+(defun romacs-agent-ui--chip-help (harness provider model effort switch)
+  "The chip's help: in full what it shows in short."
+  (let ((said (lambda (harness provider model effort)
+                (format "%s%s: %s, effort %s"
+                        ;; A session not started yet may have none.
+                        (cond ((gethash harness romacs-agent--driver-table) (romacs-agent--harness-display harness))
+                              (harness (symbol-name harness))
+                              (t "Agent"))
+                        (if provider (format " (%s)" provider) "")
+                        (or model "not reported yet") (or effort "the harness's own")))))
+    (concat (funcall said harness provider model effort)
+            (and switch (concat "\nNext, once it can: "
+                                (funcall said (plist-get switch :harness)
+                                         (or (plist-get switch :provider)
+                                             (and (eq (plist-get switch :harness) harness) provider))
+                                         (or (plist-get switch :model) "its default")
+                                         (plist-get switch :effort))))
+            (substitute-command-keys
+             "\n\\<romacs-agent-log-mode-map>mouse-1 or \\[romacs-agent-chat-switch]: switch model or harness"))))
+
+(defun romacs-agent-ui--chip-text (harness provider model effort switch)
+  "The chip for a session of HARNESS under PROVIDER on MODEL at EFFORT,
+and SWITCH waiting (`romacs-agent-ui--switch-of'): \"✳ opus-5-5 · high\",
+\"→ ◎ gpt-6-sol · high\" after it while a switch waits."
+  (let* ((next-harness (plist-get switch :harness))
+         (other (and switch (not (eq next-harness harness))))
+         (next-provider (plist-get switch :provider))
+         (next-effort (plist-get switch :effort))
+         ;; While a switch waits, what it leaves dims and where it goes reads first.
+         (text (concat (romacs-agent-ui--chip-side (romacs-agent-ui--harness-icon harness) harness nil model effort
+                                                   (if switch 'romacs-agent-model-was 'romacs-agent-model) switch)
+                       (and switch
+                            (concat (propertize " → " 'face 'romacs-agent-model-was)
+                                    (romacs-agent-ui--chip-side
+                                     (and other (romacs-agent-ui--harness-icon next-harness)) next-harness
+                                     (and next-provider (not other) (not (equal next-provider provider)) next-provider)
+                                     (or (plist-get switch :model) "default")
+                                     ;; The effort its harness keeps is said once.
+                                     (and (or other (not (equal next-effort effort)))
+                                          ;; Left to the harness again, within it.
+                                          (or next-effort (and (not other) "default")))
+                                     'romacs-agent-model-next t))))))
+    (add-text-properties 0 (length text)
+                         (list 'help-echo (romacs-agent-ui--chip-help harness provider model effort switch)
+                               'mouse-face 'highlight 'keymap romacs-agent-ui-chip-map)
+                         text)
+    text))
+
+(defun romacs-agent-ui--chip (inputs)
+  "The chip of INPUTS (`romacs-agent-ui--header-inputs'), made again only
+when what it reads of them changed (`romacs-agent-ui--chip')."
+  (let ((key (list (plist-get inputs :harness) (plist-get inputs :provider) (plist-get inputs :model)
+                   (plist-get inputs :effort) (plist-get inputs :switch) (plist-get inputs :glyphs))))
+    (unless (equal key (car romacs-agent-ui--chip))
+      (setq romacs-agent-ui--chip (cons key (apply #'romacs-agent-ui--chip-text (butlast key)))))
+    (cdr romacs-agent-ui--chip)))
+
+(defun romacs-agent-ui-chip-of (chat)
+  "The chip CHAT's header last showed, or nil."
+  (cdr (buffer-local-value 'romacs-agent-ui--chip chat)))
+
 (defun romacs-agent-ui--header-text (inputs)
   "A chat's header for INPUTS (`romacs-agent-ui--header-inputs'), only what
-is worth a glance, what matters most first: harness, its state, model and
-effort, the instance when not the harness's own, its permission mode, a
-selection waiting, its workers, and how full its context is.  The whole
-line: a window too narrow for it shows its start, display clipping the
-band where the window ends."
-  (cl-destructuring-bind (&key harness provider mode mode-said model effort switch workers share state unit resume
-                               &allow-other-keys)
+is worth a glance, what matters most first: what it runs on (its chip:
+harness, model, effort and a switch waiting, where the composer shows it
+too, never moved by what follows), its state, its permission mode, its
+workers, and how full its context is.  The whole line: a window
+too narrow for it shows its start, display clipping the band where the
+window ends."
+  (cl-destructuring-bind (&key mode mode-said workers share state unit resume &allow-other-keys)
       inputs
     (mapconcat
      #'identity
      (delq nil
-           (list (romacs-agent-ui--harness-icon harness)
+           (list (romacs-agent-ui--chip inputs)
                  (romacs-agent-ui--label (romacs-agent-ui--state-of state unit))
-                 (concat (propertize (or (romacs-agent-ui--instance nil harness model nil) "...")
-                                     'face 'romacs-agent-model 'help-echo (and provider (format "account %s" provider)))
-                         (if effort (concat " " (romacs-agent-ui--effort effort)) ""))
                  (romacs-agent-ui--mode mode mode-said)
-                 (and switch (propertize (format "→ %s" switch) 'face 'warning))
                  (and resume (propertize (concat (romacs-agent-glyph 'resume) (format-time-string "%H:%M" resume)) 'face 'warning
                                          'help-echo "Resumes by itself when its limit resets; z in the actions menu cancels"))
                  workers
@@ -919,7 +1033,8 @@ session is no recorded one."
   (dolist (buffer (buffer-list))
     (when (buffer-local-value 'romacs-agent-log--session buffer)
       (with-current-buffer buffer
-        (setq romacs-agent-log--header-made nil)
+        ;; What draws a glyph may have changed: the chip too is made anew.
+        (setq romacs-agent-log--header-made nil romacs-agent-ui--chip nil)
         (romacs-agent-log--header-show)))))
 
 (defun romacs-agent-ui--models-reported (instance)

@@ -572,12 +572,11 @@ impl Vm {
     /// deletion empties the overlays of every buffer sharing the text
     /// (adjust_overlays_for_delete, buffer.c:3621).
     pub(super) fn evaporate_overlays_at(&mut self, buffer: Value, bytes: std::ops::Range<ByteOffset>) -> Result<()> {
-        let family = self.text_family(buffer.object_index()?);
-        let buffers: Vec<Value> = if family.is_empty() { vec![buffer] }
-            else { family.into_iter().map(|i| Value::reference(i + 1, 0)).collect() };
+        let (one, shared) = ([buffer.object_index()?], self.text_family(buffer.object_index()?));
+        let family: &[usize] = if shared.is_empty() { &one } else { &shared };
         let mut expired = Vec::new();
-        for member in buffers {
-            let b = self.annotated(member)?;
+        for &member in family {
+            let b = self.annotated(Value::reference(member + 1, 0))?;
             if b.evaporating.is_empty() { continue; }
             let (a, z) = (bytes.start.0 as u32, bytes.end.0 as u32);
             let (found, _) = b.intervals.query_with_end(a, z, false, true, &b.anchors);
@@ -1358,7 +1357,7 @@ impl Vm {
         mut f: impl FnMut(std::ops::Range<ByteOffset>, Value) -> Option<T>,
     ) -> std::result::Result<RunWalk<T>, crate::prim::Fault> {
         let properties = match self.object_if(object) {
-            Some(Object::String(s) | Object::RawString(s)) => &s.properties,
+            Some(Object::String(s) | Object::RawString(s)) => &*s.properties,
             Some(Object::Buffer(b)) => &b.properties,
             _ => return Ok(RunWalk::ByPosition),
         };

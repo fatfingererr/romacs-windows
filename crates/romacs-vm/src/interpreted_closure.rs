@@ -291,7 +291,7 @@ mod tests {
                 CaptureSlot { name: None, binding: CaptureBinding::Late { shadow: Some(2) } },
                 CaptureSlot { name: None, binding: CaptureBinding::Lexical },
             ],
-            specials: vec![],
+            specials: std::sync::Arc::from([]),
             bare_context: false,
         };
         let forwarded = Value::reference(vm.alloc_cell(Value::UNBOUND), 5);
@@ -347,7 +347,10 @@ pub(super) enum CaptureBinding {
 #[derive(Clone, Debug, romacs_snapshot::Snapshot)]
 pub(super) struct CaptureLayout {
     pub(super) slots: Vec<CaptureSlot>,
-    pub(super) specials: Vec<String>,
+    /// The local special declarations in view, as their symbols' slots in
+    /// spelling order: shared, as GNU shares the environment's tail, since a
+    /// bare context keeps every one the file declared so far.
+    pub(super) specials: std::sync::Arc<[usize]>,
     /// GNU keeps untrimmed declarations and the lexical sentinel when
     /// no lexical variable was in view.
     pub(super) bare_context: bool,
@@ -362,6 +365,13 @@ fn ordinary_slot_count(document: Value, interactive: bool) -> usize {
 }
 
 impl Vm {
+    /// Cell INDEX's value when it has no lexical pair: no call and no map,
+    /// for the engine's hot reads; None leaves a paired one to
+    /// `read_capture_cell`.
+    #[inline(always)]
+    pub(super) fn unpaired_cell(&self, index: usize) -> Option<Value> {
+        (!self.cell_pairs.is_paired(index)).then(|| self.cells[index])
+    }
     pub(super) fn read_capture_cell(&self, index: usize) -> Value {
         self.cell_pairs
             .get(index)
@@ -396,7 +406,7 @@ impl Vm {
     }
 
     pub(super) fn capture_layout(
-        &self, names: &[Name], outer: &NameMap<Name, Binding>, specials: &NameSet<String>,
+        &mut self, names: &[Name], outer: &NameMap<Name, Binding>, specials: &LocalSpecials,
         code: Option<&[Op]>,
     ) -> CaptureLayout {
         let slots = names.iter().map(|name| {
@@ -415,30 +425,27 @@ impl Vm {
         CaptureLayout { slots, specials, bare_context }
     }
 
-    fn closure_specials(&self, in_scope: &NameSet<String>, code: Option<&[Op]>) -> Vec<String> {
-        if in_scope.is_empty() {
-            return Vec::new();
+    /// IN_SCOPE's declarations a closure keeps (`Vm::kept_specials`): with
+    /// CODE, only those it binds or a closure it makes keeps.
+    fn closure_specials(&mut self, in_scope: &LocalSpecials, code: Option<&[Op]>) -> std::sync::Arc<[usize]> {
+        let kept = self.kept_specials(in_scope);
+        let Some(code) = code else { return kept };
+        if kept.is_empty() {
+            return kept;
         }
-        let mut used: NameSet<&str> = NameSet::default();
-        if let Some(code) = code {
-            for op in code {
-                match *op {
-                    Op::Bind(slot, _) => { used.insert(&self.symbol_names[slot]); }
-                    Op::Closure(_, id, _) => {
-                        if let Some(layout) = &self.functions[id].environment {
-                            used.extend(layout.specials.iter().map(String::as_str));
-                        }
+        let mut used: std::collections::HashSet<usize> = std::collections::HashSet::new();
+        for op in code {
+            match *op {
+                Op::Bind(slot, _) => { used.insert(slot); }
+                Op::Closure(_, id, _) => {
+                    if let Some(layout) = &self.functions[id].environment {
+                        used.extend(layout.specials.iter().copied());
                     }
-                    _ => {}
                 }
+                _ => {}
             }
         }
-        let mut specials: Vec<_> = in_scope.iter().filter(|name| {
-            (code.is_none() || used.contains(name.as_str()))
-                && self.names.get(name).is_none_or(|&slot| !self.slot_is_special(slot))
-        }).cloned().collect();
-        specials.sort_unstable();
-        specials
+        kept.iter().copied().filter(|slot| used.contains(slot)).collect()
     }
 
     pub(super) fn closure_length(&mut self, value: Value) -> Result<usize> {
@@ -512,7 +519,7 @@ impl Vm {
         let entries = layout.slots.iter().enumerate().filter_map(|(index, slot)| {
             Some((slot.name.clone()?, self.lexical_capture(layout, &closure.captures, index)?))
         }).collect();
-        Some((entries, layout.specials.clone()))
+        Some((entries, layout.specials.iter().map(|&slot| self.symbol_names[slot].clone()).collect()))
     }
 
     fn lexical_capture(&self, layout: &CaptureLayout, captures: &[Value], mut index: usize) -> Option<Value> {
@@ -565,7 +572,7 @@ impl Vm {
     /// unexpanded (R215): BODY as a lazy body over OUTER's captures, with
     /// SPECIALS, compiled at its first call.
     fn install_interpreted_lazy(
-        &mut self, body: Value, args: Vec<Form>, outer: &NameMap<Name, Binding>, specials: &NameSet<String>, dynamic: bool,
+        &mut self, body: Value, args: Vec<Form>, outer: &NameMap<Name, Binding>, specials: &LocalSpecials, dynamic: bool,
     ) -> Result<(usize, Vec<Name>)> {
         let (arity, required, rest) = lambda_arity(&args)?;
         let mut names: Vec<_> = outer.keys().cloned().collect();
@@ -586,6 +593,7 @@ impl Vm {
             evaluated: true,
             interpreting: false,
         };
+        let environment = self.capture_layout(&names, outer, specials, None);
         let function = self.install_function(Function {
             capture_mutations: vec![true; names.len()],
             mapped_code: None,
@@ -602,7 +610,7 @@ impl Vm {
             lazy: Some(Arc::new(lazy)),
             pending: None,
             dynamic: Some(dynamic),
-            environment: Some(self.capture_layout(&names, outer, specials, None)),
+            environment: Some(environment),
         });
         Ok((function, names))
     }
@@ -685,7 +693,7 @@ impl Vm {
                 self.list_values(a[1])?;
                 let mut outer = NameMap::default();
                 let mut values = NameMap::default();
-                let mut specials = NameSet::default();
+                let mut specials = LocalSpecials::default();
                 for pair in self.list_values(a[2])? {
                     if pair.tag() != 3 {
                         if pair != Value::TRUE {
@@ -737,7 +745,8 @@ impl Vm {
                 // spec too, a slot of its own here: the key takes it beside
                 // the body, whichever way it compiled (`equal' compares the
                 // docstring, its other slot, apart).
-                let key = crate::closure_key::of_lazy(self, &crate::closure_key::Context { dynamic: a[2] == Value::NIL, names: &names, specials: &specials }, &key_args, a[1], a[4]);
+                let kept = self.kept_specials(&specials);
+                let key = crate::closure_key::of_lazy(self, &crate::closure_key::Context { dynamic: a[2] == Value::NIL, names: &names, specials: &kept }, &key_args, a[1], a[4]);
                 Arc::make_mut(self.functions.change(function)).key = key;
                 let captures = names.iter().map(|name| values[name]).collect();
                 let mut metadata = vec![a[0], a[1], a[2]];

@@ -93,8 +93,8 @@ impl Leaf<'_> {
         if inhibited { Ok(()) } else { self.vm.mark_deactivated() }
     }
     /// `Vm::insert_plain`: ARG in by the quiet kernel, or false.
-    pub(crate) fn insert_plain(&mut self, arg: Value, before_markers: bool) -> std::result::Result<bool, Fault> {
-        self.vm.insert_plain(arg, before_markers)
+    pub(crate) fn insert_plain(&mut self, arg: Value, inherit: bool, before_markers: bool) -> std::result::Result<bool, Fault> {
+        self.vm.insert_plain(arg, inherit, before_markers)
     }
     pub(crate) fn insert_change(&mut self, arg: Value, inherit: bool, before_markers: bool) -> std::result::Result<i64, Fault> {
         self.vm.insert_change(arg, inherit, before_markers)
@@ -116,16 +116,15 @@ impl Leaf<'_> {
         true
     }
     #[inline]
-    pub(crate) fn typing_symbol(&mut self, s: crate::insdel::Typing) -> Value {
-        self.vm.typing_symbol(s)
-    }
-    #[inline]
-    pub(crate) fn typing_function_own(&mut self, s: crate::insdel::Typing) -> bool {
+    pub(crate) fn typing_function_own(&mut self, s: crate::known::Known) -> bool {
         self.vm.typing_function_own(s)
     }
     #[inline]
-    pub(crate) fn typing_variable_plain(&mut self, s: crate::insdel::Typing) -> bool {
+    pub(crate) fn typing_variable_plain(&mut self, s: crate::known::Known) -> bool {
         self.vm.typing_variable_plain(s)
+    }
+    pub(crate) fn quiet_insert_value(&mut self, arg: Value, before: bool) -> std::result::Result<bool, Fault> {
+        self.vm.quiet_insert_value(arg, before)
     }
     pub(crate) fn quiet_insert_str(&mut self, s: &str) -> std::result::Result<bool, Fault> {
         self.vm.quiet_insert_str(s)

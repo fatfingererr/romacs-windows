@@ -21,7 +21,6 @@ pub(super) enum Arguments {
 pub(super) struct Activation {
     pub token: usize,
     pub function: Value,
-    resolved: Value,
     args: Arguments,
     pub dynamic: usize,
 }
@@ -63,10 +62,23 @@ pub(super) struct Backtrace {
     only: Vec<usize>,
 }
 impl Backtrace {
+    /// Whether `enter_within` can take a call: a token to give and room
+    /// for the activation without growing.
+    #[inline(always)]
+    pub fn has_room(&self) -> bool {
+        self.next_token != usize::MAX && self.frames.len() < self.frames.capacity()
+    }
+    /// `enter` when `has_room`: no call on its path.
+    #[inline(always)]
+    pub fn enter_within(&mut self, function: Value, args: Arguments, dynamic: usize) -> usize {
+        let mark = self.frames.len();
+        self.next_token += 1;
+        self.frames.push(Activation { token: self.next_token, function, args, dynamic });
+        mark
+    }
     pub fn enter(
         &mut self,
         function: Value,
-        resolved: Value,
         args: Arguments,
         dynamic: usize,
     ) -> usize {
@@ -81,7 +93,6 @@ impl Backtrace {
         self.frames.push(Activation {
             token,
             function,
-            resolved,
             args,
             dynamic,
         });
@@ -130,13 +141,12 @@ impl Backtrace {
         self.only.clear();
         calls
     }
-    pub fn resolve_pending(&mut self, resolved: Value) {
-        self.frames
-            .last_mut()
-            .expect("pending call activation")
-            .resolved = resolved;
-    }
     pub fn leave(&mut self, mark: usize) {
+        // Only an `apply` call copies its arguments (`copied`).
+        if self.arguments.is_empty() {
+            self.frames.truncate(mark);
+            return;
+        }
         let copied = self.frames.get(mark..).into_iter().flatten().find_map(|frame| match &frame.args {
             Arguments::Copied(range) => Some(range.start),
             Arguments::Registers { .. } => None,
@@ -157,7 +167,6 @@ impl Backtrace {
     pub fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
         for frame in &mut self.frames {
             visit(&mut frame.function);
-            visit(&mut frame.resolved);
         }
         for value in &mut self.arguments {
             visit(value);

@@ -5,29 +5,27 @@
 //! (simple.el) up to `call-interactively'. Each twin decides with nothing
 //! written and declines whenever the Lisp would do anything more, which
 //! then runs in its place. Lisp chooses, Rust carries out.
-use super::{Done, Name, fboundp_at, get, put, slot_of, symbol};
+use super::{Done, Known, fboundp_at, get, put};
 use crate::prim::{Fault, Kind, Leaf};
 use crate::{Value, Vm};
 
 /// Whether the function NAME is still its world's own: defined, and not
 /// written since the world was restored (redefined or advised).
-fn own(vm: &Vm, name: Name) -> bool {
-    let Some(slots) = vm.reads.slots.as_ref() else { return false };
-    let cell = &vm.slots[slots[name as usize]];
+fn own(vm: &mut Vm, name: Known) -> bool {
+    let slot = vm.known_slot(name);
+    let cell = &vm.slots[slot];
     !cell.written_since_restore && cell.function != Value::UNBOUND && cell.function != Value::NIL
 }
 
 /// Whether the loop's write of the variable NAME is the plain store a
 /// Lisp `setq' would make: no watcher hears it, none waits before it.
-fn plain(vm: &mut Vm, name: Name) -> bool {
-    let slot = slot_of(vm, name);
+fn plain(vm: &mut Vm, name: Known) -> bool {
+    let slot = vm.known_slot(name);
     vm.mutator.deferred_writes.is_empty() && !vm.variable_trapped(vm.indirect_variable(slot))
 }
 
 /// Whether FUNCTIONS are all the world's own and VARIABLES all plain.
-fn ready(vm: &mut Vm, functions: &[Name], variables: &[Name]) -> bool {
-    // Every name's slot captured, which `own` reads.
-    slot_of(vm, Name::ThisCommand);
+fn ready(vm: &mut Vm, functions: &[Known], variables: &[Known]) -> bool {
     functions.iter().all(|&name| own(vm, name)) && variables.iter().all(|&name| plain(vm, name))
 }
 
@@ -49,13 +47,13 @@ fn property(cx: &Leaf<'_>, symbol: Value, property: Value) -> Result<Value, Faul
 /// a change (`undo-auto--needs-boundary-p'). Then only its two writes are
 /// left, made here; true when it answered.
 pub(super) fn undo_boundary(vm: &mut Vm) -> Done<bool> {
-    const FUNCTIONS: [Name; 5] = [Name::UndoAutoAddBoundary, Name::UndoAutoBoundaries, Name::UndoAutoEnsureBoundary,
-        Name::UndoAutoNeedsBoundaryP, Name::AddToList];
-    const VARIABLES: [Name; 2] = [Name::UndoAutoThisCommandAmalgamating, Name::UndoAutoUndoablyChangedBuffers];
+    const FUNCTIONS: [Known; 5] = [Known::UndoAutoAddBoundary, Known::UndoAutoBoundaries, Known::UndoAutoEnsureBoundary,
+        Known::UndoAutoNeedsBoundaryP, Known::AddToList];
+    const VARIABLES: [Known; 2] = [Known::UndoAutoThisCommandAmalgamating, Known::UndoAutoUndoablyChangedBuffers];
     if !ready(vm, &FUNCTIONS, &VARIABLES) { return Ok(false); }
-    let amalgamating = get(vm, Name::UndoAutoThisCommandAmalgamating);
-    let changed = get(vm, Name::UndoAutoUndoablyChangedBuffers);
-    let undo_list = symbol(vm, Name::BufferUndoList);
+    let amalgamating = get(vm, Known::UndoAutoThisCommandAmalgamating);
+    let changed = get(vm, Known::UndoAutoUndoablyChangedBuffers);
+    let undo_list = vm.known_symbol(Known::BufferUndoList);
     let quiet = {
         let mut cx = Leaf::new(vm);
         quiet(&mut cx, changed, amalgamating == Value::NIL, undo_list)
@@ -63,8 +61,8 @@ pub(super) fn undo_boundary(vm: &mut Vm) -> Done<bool> {
     match quiet {
         Ok(false) => Ok(false),
         Ok(true) => {
-            put(vm, Name::UndoAutoThisCommandAmalgamating, Value::NIL)?;
-            put(vm, Name::UndoAutoUndoablyChangedBuffers, Value::NIL)?;
+            put(vm, Known::UndoAutoThisCommandAmalgamating, Value::NIL)?;
+            put(vm, Known::UndoAutoUndoablyChangedBuffers, Value::NIL)?;
             Ok(true)
         }
         Err(fault) => {
@@ -101,16 +99,20 @@ fn quiet(cx: &mut Leaf<'_>, changed: Value, command: bool, undo_list: Value) -> 
 /// no keyboard macro or autoload behind it. The writes made here; true
 /// when the caller is to call `call-interactively' on `this-command'.
 pub(super) fn execute(vm: &mut Vm) -> Done<bool> {
-    const FUNCTIONS: [Name; 2] = [Name::RomacsCommandExecute, Name::CommandExecute];
-    const VARIABLES: [Name; 3] = [Name::DebugOnNextCall, Name::CurrentPrefixArg, Name::PrefixArg];
-    if !ready(vm, &FUNCTIONS, &VARIABLES) || get(vm, Name::PrefixArg) != Value::NIL { return Ok(false); }
+    const FUNCTIONS: [Known; 2] = [Known::RomacsCommandExecute, Known::CommandExecute];
+    const VARIABLES: [Known; 3] = [Known::DebugOnNextCall, Known::CurrentPrefixArg, Known::PrefixArg];
+    if !ready(vm, &FUNCTIONS, &VARIABLES) || get(vm, Known::PrefixArg) != Value::NIL { return Ok(false); }
     // keyboard.el's delete-selection request answers nil, and does nothing,
     // for a command with no such action.
-    let selection = fboundp_at(vm, Name::RomacsDeleteSelectionBeforeCommand);
-    if selection && !own(vm, Name::RomacsDeleteSelectionBeforeCommand) { return Ok(false); }
-    let command = get(vm, Name::ThisCommand);
-    let properties = [Name::DeleteSelection, Name::Disabled, Name::ByteObsoleteInfo].map(|name| symbol(vm, name));
-    let autoload = symbol(vm, Name::Autoload);
+    let selection = fboundp_at(vm, Known::RomacsDeleteSelectionBeforeCommand);
+    if selection && !own(vm, Known::RomacsDeleteSelectionBeforeCommand) { return Ok(false); }
+    // Its policy acts only on a region `use-region-p' finds active, which
+    // none is while `mark-active' is nil (romacs-editing.el).
+    let selection = selection && !(own(vm, Known::UseRegionP) && own(vm, Known::RegionActiveP)
+        && get(vm, Known::MarkActive) == Value::NIL);
+    let command = get(vm, Known::ThisCommand);
+    let properties = [Known::DeleteSelection, Known::Disabled, Known::ByteObsoleteInfo].map(|name| vm.known_symbol(name));
+    let autoload = vm.known_symbol(Known::Autoload);
     let plain = {
         let cx = Leaf::new(vm);
         plain_command(&cx, command, properties, selection, autoload)
@@ -118,9 +120,9 @@ pub(super) fn execute(vm: &mut Vm) -> Done<bool> {
     match plain {
         Ok(false) => Ok(false),
         Ok(true) => {
-            put(vm, Name::DebugOnNextCall, Value::NIL)?;
-            put(vm, Name::CurrentPrefixArg, Value::NIL)?;
-            put(vm, Name::PrefixArg, Value::NIL)?;
+            put(vm, Known::DebugOnNextCall, Value::NIL)?;
+            put(vm, Known::CurrentPrefixArg, Value::NIL)?;
+            put(vm, Known::PrefixArg, Value::NIL)?;
             Ok(true)
         }
         Err(fault) => {
@@ -153,11 +155,9 @@ fn plain_command(cx: &Leaf<'_>, command: Value, [selection_key, disabled, obsole
 /// `call-interactively`. The mark to leave it at; an exit past the step
 /// leaves it with the step's own.
 pub(super) fn enter_command_execute(vm: &mut Vm) -> usize {
-    let function = symbol(vm, Name::CommandExecute);
-    let slot = slot_of(vm, Name::CommandExecute);
-    let resolved = vm.slots[slot].function;
-    let command = get(vm, Name::ThisCommand);
+    let function = vm.known_symbol(Known::CommandExecute);
+    let command = get(vm, Known::ThisCommand);
     let args = vm.mutator.backtrace.copied(&[command]);
     let dynamic = vm.mutator.dynamic.len();
-    vm.mutator.backtrace.enter(function, resolved, args, dynamic)
+    vm.mutator.backtrace.enter(function, args, dynamic)
 }

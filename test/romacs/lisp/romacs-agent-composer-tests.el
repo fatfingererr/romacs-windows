@@ -50,6 +50,20 @@
       (should (string-match-p "editing queued" h-edit))
       (should (string-match-p "sending" h-send)))))
 
+(ert-deftest romacs-agent-composer-header-shows-the-chats-chip ()
+  ;; What the chat runs on, after the mark and before its state: the chip
+  ;; its header made, its click and help with it.
+  (let* ((session (romacs-agent--make :id "c4" :harness 'agy :state 'running :options '(:mode "default")))
+         (chip (propertize "✦ gemini-4-neon · high" 'help-echo "full"))
+         (header (romacs-agent-composer--header session 90 t nil nil nil nil chip)))
+    (should (string-match-p "  ✦ gemini-4-neon · high  .*steer" header))
+    (should (< (string-search "gemini" header) (string-search "steer" header)))
+    (should (equal (get-text-property (string-search "gemini" header) 'help-echo header) "full"))
+    ;; Its glyph quiet, not in the bright title; the chat's own chip untouched.
+    (should (eq (get-text-property (string-search "✦" header) 'face header) 'shadow))
+    (should-not (get-text-property 0 'face chip))
+    (should (<= (string-width header) 89))))
+
 (ert-deftest romacs-agent-composer-inline-mode-keeps-self-insert ()
   (let ((chat (generate-new-buffer " *test-inline-chat*")))
     (unwind-protect

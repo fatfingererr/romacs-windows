@@ -128,7 +128,7 @@ fn a_buffer_completion_regexp_quits() {
 }
 
 /// The Lisp a read's wait runs quits as any other, and its caller sees `quit',
-/// which `romacs--host-event' takes for the read's key, rather than an error
+/// which the read's wait (`command_loop::idle`) takes for the read's key, rather than an error
 /// named after one. A press stops a loop at a safepoint and a regexp in its
 /// matcher: two routes out.
 #[test]
@@ -734,4 +734,22 @@ fn a_quit_pending_at_a_cleanups_entry_lets_its_first_instruction_run() {
                (let ((i 0)) (while (< i 2) (setq i (1+ i)))) 'not-quit) \
       (quit (list 'quit rq-marker)))";
     assert_eq!(eval(&mut vm, form), "(quit t)");
+}
+
+/// A quit polled inside a long `apply` spread to a leaf sees `apply`'s
+/// frame: only a short spread runs its leaf with no activation, and a short
+/// spread never polls. `quit-flag` is set just before, so the spread's own
+/// poll, at its first chunk, is the one that takes it.
+#[test]
+fn a_quit_in_a_long_spread_sees_apply() {
+    let (mut vm, _signal) = busy_vm();
+    eval(&mut vm, "(progn (defvar quit-async-big (make-list 40000 1)) (defvar quit-async-seen nil))");
+    let source = "(condition-case nil
+                    (handler-bind-1
+                     (lambda () (setq quit-flag t) (apply 'logand quit-async-big))
+                     'quit (lambda (_)
+                             (mapbacktrace (lambda (_e f _a _fl)
+                                             (if (eq f 'apply) (setq quit-async-seen t))))))
+                  (quit (list 'quit quit-async-seen)))";
+    assert_eq!(eval(&mut vm, source), "(quit t)");
 }

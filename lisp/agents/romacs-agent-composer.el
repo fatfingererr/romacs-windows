@@ -61,6 +61,8 @@
 (declare-function romacs-agent-log--composer-plain "romacs-agent-log" (beg end length))
 (declare-function romacs-agent-chat-attach "romacs-agent-menu" (&optional files))
 (declare-function romacs-agent-menu-map-popup "romacs-agent-menu" ())
+(declare-function romacs-agent-chat-switch "romacs-agent-menu" (provider model effort))
+(declare-function romacs-agent-ui-chip-of "romacs-agent-ui" (chat))
 
 (defcustom romacs-agent-composer-floating t
   "Whether agent chats use a floating glass composer on graphic displays.
@@ -319,10 +321,22 @@ Replaces `<escape>' with `key-description''s short Escape label."
   "The Romacs R mark in FACE."
   (propertize (or (romacs-icon 'romacs) (romacs-agent-glyph 'romacs)) 'face face))
 
-(defun romacs-agent-composer--header (session width running editing sending &optional slash fx)
-  "Build the 1-line Romacs HUD header for SESSION at WIDTH columns."
+(defun romacs-agent-composer--chip (chip)
+  "CHIP as the composer draws it: a glyph the band's own (unstyled, as the
+chat's header line keeps it) quiet, not in the composer's bright title."
+  (let ((end (string-search " " chip)))
+    (if (or (null end) (get-text-property 0 'face chip)) chip
+      (let ((chip (copy-sequence chip)))
+        (put-text-property 0 end 'face 'shadow chip)
+        chip))))
+
+(defun romacs-agent-composer--header (session width running editing sending &optional slash fx chip)
+  "Build the 1-line Romacs HUD header for SESSION at WIDTH columns: the
+mark, CHIP (what the chat runs on, `romacs-agent-ui-chip-of'), its state,
+and the keys that fit."
   (let* ((inner (max 1 (- width 3)))
          (mark (romacs-agent-composer--mark 'romacs-agent-composer-mark))
+         (mark (if chip (concat mark "  " (romacs-agent-composer--chip chip)) mark))
          (slash-badge (and (not editing) (romacs-agent-composer--slash-badge slash)))
          (badge (romacs-agent-composer--mode-badge session))
          (status (unless slash-badge
@@ -331,9 +345,14 @@ Replaces `<escape>' with `key-description''s short Escape label."
                             (propertize " · " 'face 'romacs-agent-composer-hint)))
          (left (if (string-empty-p meta) mark (concat mark "  " meta)))
          (room (max 0 (- inner (string-width left) 2)))
-         (right (romacs-agent-composer--hints room editing slash))
-         (gap (max 1 (- inner (string-width left) (string-width right)))))
-    (concat " " (romacs-truncate (concat left (make-string gap ?\s) right) inner) " ")))
+         (right (romacs-agent-composer--hints room editing slash)))
+    (if (string-empty-p right)
+        (concat " " (romacs-truncate left inner) " ")
+      ;; The keys end at the band's right edge in pixels: a glyph drawn
+      ;; wider than its column on the left moves nothing.
+      (concat " " (romacs-truncate left (max 1 (- inner (string-width right) 2)))
+              (propertize " " 'display `(space :align-to (- right ,(1+ (string-width right)))))
+              right " "))))
 
 (defun romacs-agent-composer--wrapped-lines (text columns &optional limit)
   "Number of visual lines TEXT occupies when wrapped to COLUMNS, capped at LIMIT."
@@ -701,6 +720,11 @@ their bottom pill reappears when the chat comes back into a window.")
     (romacs-agent-composer-hide chat t)
     (with-current-buffer chat (romacs-agent-menu-map-popup))))
 
+(defun romacs-agent-composer-switch ()
+  "Switch the chat's model or harness (`romacs-agent-chat-switch')."
+  (interactive nil romacs-agent-composer-mode)
+  (romacs-agent-composer--with-chat #'call-interactively #'romacs-agent-chat-switch))
+
 (defun romacs-agent-composer-dismiss ()
   "Hide the floating composer, preserving its draft, and return to the chat."
   (interactive nil romacs-agent-composer-mode)
@@ -740,6 +764,9 @@ Separate command from `romacs-agent-composer-dismiss' so key hints show
   "C-c C-s" #'romacs-agent-composer-send
   "C-c C-a" #'romacs-agent-composer-attach
   "C-c C-o" #'romacs-agent-composer-menu
+  "C-c C-m" #'romacs-agent-composer-switch
+  ;; A click on the chip in the composer's header (`romacs-agent-ui-chip-map').
+  "<remap> <romacs-agent-chat-switch>" #'romacs-agent-composer-switch
   "M-p" #'romacs-agent-composer-history-previous
   "M-n" #'romacs-agent-composer-history-next)
 
@@ -1040,7 +1067,8 @@ Active/settling slash commands take precedence over saved drafts."
           (modify-frame-parameters frame `((romacs-layer-outline-face . ,rim)
                                            (romacs-layer-glow-face . ,rim))))
         (setq-local header-line-format
-                    (romacs-agent-composer--header session cols running editing sending slash fx))))))
+                    (romacs-agent-composer--header session cols running editing sending slash fx
+                                                   (romacs-agent-ui-chip-of chat)))))))
 
 (defun romacs-agent-composer-fit (comp &optional window force)
   "Position and size COMP's glass layer at the bottom of WINDOW.

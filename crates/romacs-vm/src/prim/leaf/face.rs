@@ -1,9 +1,10 @@
 //! Live Lisp face registry storage. Allocation does not collect inside a leaf.
 use super::*;
+use crate::Known;
 
-/// The symbols the face primitives compare against, interned once: a
-/// recalculation runs through thousands of these per theme switch, and
-/// interning by name hashes a string each time. Symbols never move.
+/// The symbols the face primitives compare against, as `Known` resolves
+/// them, copied out once as the VM starts: a recalculation runs through
+/// thousands of these per theme switch. Symbols never move.
 #[derive(Clone, Copy, romacs_snapshot::Snapshot)]
 pub(crate) struct FaceKeys {
     pub unspecified: Value,
@@ -38,17 +39,34 @@ pub(crate) struct FaceKeys {
     pub graphic: Value,
     /// The lface vector's attribute keywords, by slot less one.
     pub keywords: [Value; LFACE_VECTOR_SLOTS],
-    /// The symbol slots of the registries and the display record; DEFAULTS
-    /// is 0 until first used.
-    pub frame_tables: usize,
-    pub defaults: usize,
-    pub display_record: usize,
-    pub memos: usize,
     /// What a memo holds for a slot the replay did not write.
     pub unwritten: Value,
 }
 
 pub(crate) const LFACE_VECTOR_SLOTS: usize = romacs_face::registry::LFACE_VECTOR_SIZE - 1;
+
+/// `LFACE_ATTRIBUTES`' keywords as `Known` names them, in its order.
+const FACE_ATTRIBUTE_KEYS: [Known; LFACE_VECTOR_SLOTS] = [
+    Known::KeyFamily,
+    Known::KeyFoundry,
+    Known::KeyWidth,
+    Known::KeyHeight,
+    Known::KeyWeight,
+    Known::KeySlant,
+    Known::KeyUnderline,
+    Known::KeyInverseVideo,
+    Known::KeyForeground,
+    Known::KeyBackground,
+    Known::KeyStipple,
+    Known::KeyOverline,
+    Known::KeyStrikeThrough,
+    Known::KeyBox,
+    Known::KeyFont,
+    Known::KeyInherit,
+    Known::KeyFontset,
+    Known::KeyDistantForeground,
+    Known::KeyExtend,
+];
 
 /// What `face-spec-recalc' reads of a face's symbol, in one walk of its plist.
 #[derive(Clone, Copy)]
@@ -72,27 +90,48 @@ impl FaceKeys {
         background_mode: Value::NIL, display_type: Value::NIL, reverse: Value::NIL, face_x_resources: Value::NIL,
         type_condition: Value::NIL, min_colors: Value::NIL, class: Value::NIL, background: Value::NIL,
         supports: Value::NIL, graphic: Value::NIL, keywords: [Value::NIL; LFACE_VECTOR_SLOTS],
-        frame_tables: 0, defaults: 0, display_record: 0, memos: 0, unwritten: Value::NIL,
+        unwritten: Value::NIL,
     };
 
+    /// The keys from `Known`, and the registries' and display record's
+    /// slots resolved for `known_captured` (the defaults' symbol makes its
+    /// table when first named, so not here).
     pub(crate) fn new(vm: &mut Vm) -> FaceKeys {
-        let frame_tables = vm.slot("#:vm2-frame-face-tables");
-        let display_record = vm.slot("romacs-display");
-        let memos = vm.slot("#:vm2-frame-face-memos");
-        let mut key = |name: &str| vm.property_key_symbol(name);
+        for k in [Known::Vm2FrameFaceTables, Known::RomacsDisplay, Known::Vm2FrameFaceMemos] { vm.known_slot(k); }
+        let mut key = |k: Known| vm.known_symbol(k);
         FaceKeys {
-            frame_tables, defaults: 0, display_record, memos, unwritten: key("#:vm2-face-unwritten"),
-            unspecified: key("unspecified"), ignore_defface: key(":ignore-defface"), reset: key("reset"),
-            normal: key("normal"), bold: key("bold"), italic: key("italic"), default: key("default"),
-            scroll_bar: key("scroll-bar"), border: key("border"), cursor: key("cursor"), mouse: key("mouse"),
-            face_alias: key("face-alias"), face_no_inherit: key("face-no-inherit"), theme_face: key("theme-face"),
-            defface_spec: key("face-defface-spec"), override_spec: key("face-override-spec"),
-            customized_face: key("customized-face"), saved_face: key("saved-face"),
-            bold_key: key(":bold"), italic_key: key(":italic"), background_mode: key("background-mode"),
-            display_type: key("display-type"), reverse: key("reverse"), face_x_resources: key("face-x-resources"),
-            type_condition: key("type"), min_colors: key("min-colors"), class: key("class"),
-            background: key("background"), supports: key("supports"), graphic: key("graphic"),
-            keywords: romacs_face::registry::LFACE_ATTRIBUTES.map(|name| key(name)),
+            unspecified: key(Known::Unspecified),
+            ignore_defface: key(Known::KeyIgnoreDefface),
+            reset: key(Known::Reset),
+            normal: key(Known::Normal),
+            bold: key(Known::Bold),
+            italic: key(Known::Italic),
+            default: key(Known::Default),
+            scroll_bar: key(Known::ScrollBar),
+            border: key(Known::Border),
+            cursor: key(Known::Cursor),
+            mouse: key(Known::Mouse),
+            face_alias: key(Known::FaceAlias),
+            face_no_inherit: key(Known::FaceNoInherit),
+            theme_face: key(Known::ThemeFace),
+            defface_spec: key(Known::FaceDeffaceSpec),
+            override_spec: key(Known::FaceOverrideSpec),
+            customized_face: key(Known::CustomizedFace),
+            saved_face: key(Known::SavedFace),
+            bold_key: key(Known::KeyBold),
+            italic_key: key(Known::KeyItalic),
+            background_mode: key(Known::BackgroundMode),
+            display_type: key(Known::DisplayType),
+            reverse: key(Known::Reverse),
+            face_x_resources: key(Known::FaceXResources),
+            type_condition: key(Known::Type),
+            min_colors: key(Known::MinColors),
+            class: key(Known::Class),
+            background: key(Known::Background),
+            supports: key(Known::Supports),
+            graphic: key(Known::Graphic),
+            unwritten: key(Known::Vm2FaceUnwritten),
+            keywords: FACE_ATTRIBUTE_KEYS.map(key),
         }
     }
 
@@ -162,12 +201,12 @@ impl Leaf<'_> {
     /// Whether romacs-frame.el's display record is missing: GNU's Lisp is
     /// not in this VM.
     pub(crate) fn display_record_missing(&self) -> bool {
-        self.vm.var(self.vm.face_keys.display_record) == Value::UNBOUND
+        self.vm.var(self.vm.known_captured(Known::RomacsDisplay)) == Value::UNBOUND
     }
 
     /// FRAME's memo table, made if CREATE (see `face_spec::recalc').
     pub(crate) fn face_memos(&mut self, frame: Value, create: bool) -> super::super::Out {
-        let root = self.vm.face_keys.memos;
+        let root = self.vm.known_captured(Known::Vm2FrameFaceMemos);
         let mut table = self.vm.var(root);
         if table == Value::UNBOUND || table == Value::NIL {
             if !create { return Ok(Value::NIL); }
@@ -265,8 +304,7 @@ impl Leaf<'_> {
     /// a dead frame cannot be kept alive by its own face attributes.
     pub(crate) fn face_table(&mut self, frame: Value, create: bool) -> super::super::Out {
         // The defaults' symbol makes its table when first named, so not at startup.
-        if frame == Value::NIL && self.vm.face_keys.defaults == 0 { self.vm.face_keys.defaults = self.vm.slot("face--new-frame-defaults"); }
-        let root = if frame == Value::NIL { self.vm.face_keys.defaults } else { self.vm.face_keys.frame_tables };
+        let root = if frame == Value::NIL { self.vm.known_slot(Known::FaceNewFrameDefaults) } else { self.vm.known_captured(Known::Vm2FrameFaceTables) };
         if frame == Value::NIL {
             let table = self.vm.variable_value(root).map_err(Fault::Error)?;
             return if self.kind(table) == Kind::HashTable { Ok(table) }

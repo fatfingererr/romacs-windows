@@ -224,10 +224,17 @@ impl Tree {
     /// A branch after an edit below it: whether its runs read the same
     /// throughout, and, where a child GREW taller, its height and balance.
     /// The edit's own descent has kept its length and present length.
-    /// Whether the branch grew taller itself.
-    fn settle(&mut self, grew: bool) -> bool {
+    /// Whether the branch grew taller itself.  EDGES_KEPT says the edit left
+    /// what the runs either side of the boundary read, as an append does:
+    /// a branch that read the same throughout then still does where both
+    /// children do, without descending to their edges.
+    fn settle(&mut self, grew: bool, edges_kept: bool) -> bool {
         let Self::Branch { left, right, height, uniform, .. } = self else { return false };
-        *uniform = Self::joined_uniform(left, right);
+        *uniform = if edges_kept && *uniform {
+            left.is_uniform() && right.is_uniform()
+        } else {
+            Self::joined_uniform(left, right)
+        };
         let before = *height & !COMPACT_SUBTREE;
         if !grew {
             *height = Self::packed_height(before, left, right);
@@ -307,7 +314,7 @@ impl Tree {
                     return None;
                 };
                 *present = present.wrapping_add_signed(more);
-                Some((more, self.settle(grew)))
+                Some((more, self.settle(grew, false)))
             }
         }
     }
@@ -361,7 +368,7 @@ impl Tree {
                 let grew = right.append_local(gap, run);
                 *len += longer;
                 *present += more;
-                self.settle(grew)
+                self.settle(grew, true)
             }
         }
     }
@@ -1254,8 +1261,8 @@ impl Properties {
     pub fn mark_intervals(&mut self) {
         self.stamp = self.stamp.max(1);
     }
-    pub fn new() -> Self {
-        Self::default()
+    pub const fn new() -> Self {
+        Self { layers: BTreeMap::new(), stamp: 0, syntax_changes: None }
     }
     pub fn same_run_state(&self, a: ByteOffset, b: ByteOffset) -> bool {
         self.trees().all(|root| {

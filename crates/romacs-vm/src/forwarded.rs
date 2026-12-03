@@ -1009,6 +1009,46 @@ static MODE_PLACES: std::sync::LazyLock<[u16; 2]> = std::sync::LazyLock::new(|| 
     ["major-mode", "mode-name"].map(|name| match Forwarded::lookup(name) { Some(Fwd::Buffer(i)) => i, _ => unreachable!("per-buffer") })
 });
 
+/// How many per-buffer built-ins there are: the length of a buffer's
+/// slots once it holds one, made at once rather than grown.
+static PER_BUFFER_COUNT: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+    C_VARIABLES.iter().filter(|var| matches!(var.kind, Kind::PerBuffer { .. })).count()
+});
+
+/// The per-buffer places making and killing a buffer write or keep:
+/// `default-directory', `buffer-file-name' and `buffer-file-truename'.
+pub(crate) static LIFECYCLE_PLACES: std::sync::LazyLock<[u16; 3]> = std::sync::LazyLock::new(|| {
+    ["default-directory", "buffer-file-name", "buffer-file-truename"]
+        .map(|name| match Forwarded::lookup(name) { Some(Fwd::Buffer(i)) => i, _ => unreachable!("per-buffer") })
+});
+
+/// The forwarded place of `buffer-undo-list', which every edit reads.
+pub(crate) const UNDO_LIST_PLACE: u16 = buffer_place("buffer-undo-list");
+
+/// The forwarded place of the per-buffer built-in NAME: its rank among
+/// `C_VARIABLES`' per-buffer entries, as `Forwarded::lookup` gives it.
+const fn buffer_place(name: &str) -> u16 {
+    let (mut i, mut place) = (0, 0);
+    while i < C_VARIABLES.len() {
+        if let Kind::PerBuffer { .. } = C_VARIABLES[i].kind {
+            if bytes_eq(C_VARIABLES[i].name.as_bytes(), name.as_bytes()) { return place; }
+            place += 1;
+        }
+        i += 1;
+    }
+    panic!("not a per-buffer built-in")
+}
+
+const fn bytes_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() { return false; }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] { return false; }
+        i += 1;
+    }
+    true
+}
+
 /// The names of the per-buffer built-ins local in every buffer.
 pub(crate) fn always_local_names() -> &'static [&'static str] {
     ALWAYS_LOCAL_NAMES
@@ -1132,10 +1172,11 @@ impl Forwarded {
 /// and a `local_flags` bit each). `None`, or an index past the end, is "not
 /// local here": the buffer sees the default. Beside them, the visited
 /// file's modification time, identity and truename bytes, the mark marker,
-/// the labeled restrictions (`prim/leaf/labeled_restrictions.rs`), and the
-/// buffer's Lisp locals (`local_vars.rs`).
+/// the labeled restrictions (`prim/leaf/labeled_restrictions.rs`), the
+/// buffer's Lisp locals (`local_vars.rs`), and the string `buffer-name`
+/// gives (`Vm::buffer_name_of`).
 #[derive(Clone, Default, romacs_snapshot::Snapshot)]
-pub(crate) struct PerBuffer(Vec<Option<Value>>, pub(crate) VisitedModtime, Option<(u64, u64)>, Option<Vec<u8>>, Option<Value>, Option<Value>, LocalVars);
+pub(crate) struct PerBuffer(Vec<Option<Value>>, pub(crate) VisitedModtime, Option<(u64, u64)>, Option<Vec<u8>>, Option<Value>, Option<Value>, LocalVars, Option<Value>);
 impl PerBuffer {
     /// How many per-buffer variables it has a slot for, each at its
     /// forwarded place (`Fwd::Buffer`).
@@ -1178,6 +1219,8 @@ impl PerBuffer {
     /// Its labeled restrictions, nil when it has none.
     pub(crate) fn labeled_restrictions(&self) -> Value { self.5.unwrap_or(Value::NIL) }
     pub(crate) fn set_labeled_restrictions(&mut self, list: Value) { self.5 = (list != Value::NIL).then_some(list); }
+    pub(crate) fn name_string(&self) -> Option<Value> { self.7 }
+    pub(crate) fn set_name_string(&mut self, name: Value) { self.7 = Some(name); }
     /// buffer-swap-text: exchange the bindings at SLOTS and the mark
     /// marker with OTHER's, as GNU swaps them with the text.
     pub(crate) fn swap_text_slots(&mut self, other: &mut Self, slots: &[u16]) {
@@ -1202,17 +1245,18 @@ impl PerBuffer {
     fn set(&mut self, i: u16, value: Value) {
         let i = i as usize;
         if self.0.len() <= i {
-            self.0.resize(i + 1, None);
+            self.0.resize((i + 1).max(*PER_BUFFER_COUNT), None);
         }
         self.0[i] = Some(value);
     }
-    /// Forget every binding but those at KEPT, and every Lisp local,
-    /// keeping the visit metadata.
+    /// Forget every binding but those at KEPT, every Lisp local and the
+    /// name's string, keeping the visit metadata.
     pub(crate) fn retain_locals(&mut self, kept: &[u16]) {
         for (i, value) in self.0.iter_mut().enumerate() {
             if !kept.contains(&(i as u16)) { *value = None; }
         }
         self.6.clear();
+        self.7 = None;
     }
     /// Forget one binding without disturbing the other values or visit metadata.
     /// Absence is the local flag: removing the value also removes that flag.
@@ -1225,6 +1269,7 @@ impl PerBuffer {
     pub(crate) fn visit_values_but(&mut self, skip: Option<u16>, visit: &mut impl FnMut(&mut Value)) {
         if let Some(marker) = &mut self.4 { visit(marker); }
         if let Some(list) = &mut self.5 { visit(list); }
+        if let Some(name) = &mut self.7 { visit(name); }
         self.6.visit_values(visit);
         let skip = skip.map(usize::from);
         for (_, v) in self.0.iter_mut().enumerate().filter(|&(i, _)| Some(i) != skip) {
@@ -1545,7 +1590,30 @@ impl Vm {
             self.per_buffer_mut(buffer).expect("buffer").clear_local(i);
         }
     }
+    /// BVAR (BUFFER, I): BUFFER's own slot when it holds one there, as
+    /// GNU's one load; else `forwarded_buffer_value_placed`.
+    #[inline]
     pub(super) fn forwarded_buffer_value(&mut self, buffer: usize, i: u16) -> Value {
+        let own = match self.objects.get(buffer) {
+            Some(data::Object::Buffer(b)) if i != UNDO_LIST_PLACE || b.base == Value::NIL => b.per_buffer.get(i),
+            Some(data::Object::ByteBuffer(b)) => b.per_buffer.get(i),
+            _ => None,
+        };
+        match own {
+            Some(value) => value,
+            None => self.forwarded_buffer_value_placed(buffer, i),
+        }
+    }
+    /// The read of slot I that BUFFER does not hold itself: an indirect
+    /// buffer's undo list (its base's), a slot not yet filled that is local
+    /// in every buffer, or the default.
+    #[inline(never)]
+    fn forwarded_buffer_value_placed(&mut self, buffer: usize, i: u16) -> Value {
+        // Not local in BUFFER, which is the one to read, and never filled in
+        // place: the default, without finding the buffer again.
+        if i != UNDO_LIST_PLACE && !self.per_buffer_always_local(i) && self.per_buffer(buffer).is_some() {
+            return self.per_buffer_default(i);
+        }
         let buffer = self.per_buffer_owner(buffer, i);
         if let Some(value) = self.per_buffer(buffer).and_then(|p| p.get(i)) { return value; }
         if self.per_buffer_always_local(i) {
@@ -1572,18 +1640,17 @@ impl Vm {
     }
     /// BVAR (BUFFER, undo_list), and bset_undo_list.
     pub(crate) fn undo_list_of(&mut self, buffer: usize) -> Value {
-        let i = self.undo_list_index();
-        self.forwarded_buffer_value(buffer, i)
+        self.forwarded_buffer_value(buffer, UNDO_LIST_PLACE)
     }
     pub(crate) fn set_undo_list_of(&mut self, buffer: usize, value: Value) {
-        let i = self.undo_list_index();
+        let i = UNDO_LIST_PLACE;
         let buffer = self.per_buffer_owner(buffer, i);
         if let Some(locals) = self.per_buffer_mut(buffer) { locals.set(i, value); }
     }
     /// As `set_undo_list_of`, for the collector (`apply_undo_edits`): the
     /// buffer's card and `DIRTY` alone.
     pub(crate) fn collector_set_undo_list_of(&mut self, buffer: usize, value: Value) {
-        let i = self.undo_list_index();
+        let i = UNDO_LIST_PLACE;
         let buffer = self.per_buffer_owner(buffer, i);
         if buffer >= self.objects.len() { return; }
         match self.objects.collector_entry_mut(buffer) {
@@ -1595,26 +1662,19 @@ impl Vm {
     /// BUFFER's own undo slot, for a collection, which neither fills a slot
     /// nor follows an indirect buffer's to its base (`Vm::undo_round`).
     pub(crate) fn own_undo_list(&self, buffer: usize) -> Value {
-        self.per_buffer(buffer).and_then(|locals| locals.get(self.undo_list_slot)).unwrap_or(Value::NIL)
+        self.per_buffer(buffer).and_then(|locals| locals.get(UNDO_LIST_PLACE)).unwrap_or(Value::NIL)
     }
     /// The buffer whose slot I buffer BUFFER reads and writes: its own,
     /// but an indirect buffer's undo list is its base's, as GNU's
     /// set_buffer_internal_2 hands the one list between them (Bug#18180).
-    fn per_buffer_owner(&mut self, buffer: usize, i: u16) -> usize {
-        if i != self.undo_list_index() {
+    fn per_buffer_owner(&self, buffer: usize, i: u16) -> usize {
+        if i != UNDO_LIST_PLACE {
             return buffer;
         }
         match self.objects.get(buffer) {
             Some(data::Object::Buffer(b)) if b.base != Value::NIL && b.state.live => b.base.index(0).expect("base buffer") - 1,
             _ => buffer,
         }
-    }
-    pub(crate) fn undo_list_index(&mut self) -> u16 {
-        if self.undo_list_slot == u16::MAX {
-            let Some(Fwd::Buffer(i)) = Forwarded::lookup("buffer-undo-list") else { unreachable!("declared") };
-            self.undo_list_slot = i;
-        }
-        self.undo_list_slot
     }
     /// The directory a new buffer starts with: the current buffer's
     /// (reset_buffer), or before any buffer exists (nil current, the
@@ -1649,7 +1709,7 @@ impl Vm {
     }
     /// bset_directory (BUFFER, DIRECTORY).
     pub(crate) fn set_directory_of(&mut self, buffer: usize, directory: Value) {
-        let Some(Fwd::Buffer(i)) = Forwarded::lookup("default-directory") else { unreachable!("declared") };
+        let i = LIFECYCLE_PLACES[0];
         if let Some(locals) = self.per_buffer_mut(buffer) { locals.set(i, directory); }
     }
     pub(super) fn per_buffer_local_p(&self, buffer: usize, i: u16) -> bool {

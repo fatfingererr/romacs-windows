@@ -3,6 +3,9 @@
 //! (`local_vars.rs`); never its Lisp-visible plist.
 
 #[cfg(test)]
+#[path = "variable_read_tests.rs"]
+mod variable_read_tests;
+#[cfg(test)]
 mod uninitialized_image_tests {
     use crate::*;
 
@@ -431,6 +434,12 @@ impl Vm {
         self.store_local(buffer, slot, Err(at), LocalStore::Make(value));
         Ok(Binding::Local(LocalEntry { buffer, at }))
     }
+    /// The local value of the variable at SLOT in the buffer at object
+    /// INDEX, if it has one there.
+    #[inline]
+    fn local_here(&self, index: usize, slot: usize) -> Option<Value> {
+        self.per_buffer(index)?.locals().get(Value::reference(slot + 1, 7))
+    }
     /// Where the variable at SLOT's local is, Ok, or would go, Err, in the
     /// store of the buffer at object INDEX; None when INDEX is no buffer.
     pub(super) fn local_at(&self, index: usize, slot: usize) -> Option<std::result::Result<usize, usize>> {
@@ -522,9 +531,49 @@ impl Vm {
         if value == Value::UNBOUND { Err("unbound variable".into()) } else { Ok(value) }
     }
 
+    #[inline]
     pub(super) fn variable_value(&mut self, slot: usize) -> Result<Value> {
         #[cfg(test)]
         VARIABLE_READS.with(|reads| reads.set(reads.get() + 1));
+        // A plain global: no alias, no buffer's local, no native storage,
+        // and no tracking (whose redirect is its own), so its slot holds
+        // its value, a `let''s included.
+        if let Some(Some(VariableRedirect::Plain | VariableRedirect::PlainWritable)) = self.variable_redirects.get(slot)
+            && slot != self.multibyte_slot
+            && !self.lazy_automatic_slot(slot)
+        {
+            return Ok(self.var(slot));
+        }
+        self.variable_value_placed(slot)
+    }
+    /// Where a resolved, untracked variable's value is follows from its
+    /// redirect alone (a tracked one's redirect is not its own): what
+    /// `binding' and `native_forwarding' would find, without asking each in
+    /// turn. An alias, a tracked or unresolved one, and the built-ins whose
+    /// value is computed or made local at their first lookup go the general
+    /// way.
+    #[inline(never)]
+    fn variable_value_placed(&mut self, slot: usize) -> Result<Value> {
+        if slot != self.multibyte_slot && !self.lazy_automatic_slot(slot) {
+            match self.variable_redirects.get(slot).copied().flatten() {
+                Some(VariableRedirect::Forwarded(fwd)) if !matches!(fwd, forwarded::Fwd::Tracked(_)) => return self.forwarded_value(fwd),
+                Some(VariableRedirect::Localized) => {
+                    let buffer = self.buffer_index()?;
+                    return Ok(self.local_here(buffer, slot).unwrap_or_else(|| self.var(slot)));
+                }
+                Some(VariableRedirect::LocalizedForwarded(fwd @ (forwarded::Fwd::Bool(_) | forwarded::Fwd::Int(_) | forwarded::Fwd::Obj(_)))) => {
+                    let buffer = self.buffer_index()?;
+                    return match self.local_here(buffer, slot) {
+                        Some(value) => Ok(value),
+                        None => self.forwarded_value(fwd),
+                    };
+                }
+                _ => {}
+            }
+        }
+        self.variable_value_general(slot)
+    }
+    fn variable_value_general(&mut self, slot: usize) -> Result<Value> {
         let base = self.indirect_variable(slot);
         if base == self.multibyte_slot {
             return Ok(if self.buffer_text_p() { Value::TRUE } else { Value::NIL });
@@ -766,7 +815,7 @@ impl Vm {
     }
     /// What `special_cache' answers hold under: a specials change since
     /// moves it (an insertion that matters grows `specials').
-    fn special_key(&self) -> u64 {
+    pub(crate) fn special_key(&self) -> u64 {
         ((self.specials.len() as u64) << 24 ^ self.special_changes) + 1
     }
     /// `slot_is_special', remembered per slot until specials change: the

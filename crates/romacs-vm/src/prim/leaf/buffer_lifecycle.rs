@@ -2,17 +2,30 @@ use super::*;
 use crate::prim::Out;
 use crate::data::Object;
 
-/// The `replace-buffer-in-windows` window.el defined (`note_window_replacer`).
-const WINDOW_REPLACER: &str = "#:vm2-window-replacer";
-
 impl Vm {
     pub(crate) fn live_buffer_value(&self, value: Value) -> bool {
-        matches!(self.object_if(value), Some(Object::Buffer(b)) if b.state.live)
-            || matches!(self.object_if(value), Some(Object::ByteBuffer(b)) if b.state.live)
+        match self.object_if(value) {
+            Some(Object::Buffer(b)) => b.state.live,
+            Some(Object::ByteBuffer(b)) => b.state.live,
+            _ => false,
+        }
     }
 }
 
 impl Leaf<'_> {
+    /// Fset_buffer: BUFFER-OR-NAME, a live buffer or the name of one, made
+    /// current. `*scratch*' is made when it is named and missing, as every
+    /// buffer primitive makes it.
+    pub fn select_buffer(&mut self, buffer_or_name: Value) -> Out {
+        let buffer = match self.vm.buffer_name_text(buffer_or_name) {
+            Some(name) if name == "*scratch*" => self.vm.create_named_buffer(&name, false).map_err(Fault::Error)?,
+            Some(name) => self.vm.named_buffer(&name).ok_or_else(|| Fault::Error(format!("no buffer named {name}")))?,
+            None => buffer_or_name,
+        };
+        self.vm.require_live_buffer(buffer).map_err(Fault::Error)?;
+        self.vm.set_buffer_cell(buffer);
+        Ok(buffer)
+    }
     pub fn minibuffer_predicate(&mut self, buffer: Value, live: Value) -> Out {
         let buffer = if buffer == Value::NIL { self.current_buffer()? }
             else if self.lifecycle_buffer_p(buffer) { buffer }
@@ -75,9 +88,8 @@ impl Leaf<'_> {
         let name = self.buffer_name_text(value)?;
         Ok(self
             .vm
-            .names
-            .get(&format!("#:vm2-buffer:{name}"))
-            .map(|slot| self.vm.var(*slot))
+            .buffer_name_slot(&name)
+            .map(|slot| self.vm.var(slot))
             .filter(|v| *v != Value::UNBOUND)
             .unwrap_or(Value::NIL))
     }
@@ -88,10 +100,10 @@ impl Leaf<'_> {
     /// GNU calls it at each; window.el's own does nothing for a buffer no
     /// window names but walk the windows.
     pub fn windows_may_name(&mut self, buffer: Value) -> bool {
-        let symbol = self.intern("replace-buffer-in-windows");
+        let symbol = self.known_symbol(Known::ReplaceBufferInWindows);
         let function = self.symbol_function(symbol).unwrap_or(Value::NIL);
         if function == Value::NIL { return false; }
-        let slot = self.vm.slot(WINDOW_REPLACER);
+        let slot = self.vm.known_slot(crate::known::Known::WindowReplacer);
         function != self.vm.var(slot)
             || self.vm.buffer_state(buffer).is_ok_and(|s| s.window_named)
     }
@@ -99,7 +111,7 @@ impl Leaf<'_> {
     /// window.el makes it: the function a kill may skip while the cell holds
     /// exactly it, not advice around it.
     pub fn note_window_replacer(&mut self, definition: Value) {
-        let slot = self.vm.slot(WINDOW_REPLACER);
+        let slot = self.vm.known_slot(crate::known::Known::WindowReplacer);
         self.vm.set_var(slot, definition);
     }
     /// buffer.c candidate_buffer: B can be `other-buffer''s choice against
@@ -152,7 +164,7 @@ impl Leaf<'_> {
         }
         if buffer != current { return Ok(Some(current)); }
         let frame = self.windows().decode_live_frame(Value::NIL)?;
-        let key = self.intern("buffer-predicate");
+        let key = self.known_symbol(Known::BufferPredicate);
         if self.windows().stored_frame_parameter(frame, key)? != Value::NIL { return Ok(None); }
         self.other_buffer_unpredicated(buffer, false)
     }
@@ -179,7 +191,7 @@ impl Leaf<'_> {
     /// modified and has one.
     pub(crate) fn kill_unlocks(&mut self, buffer: Value) -> std::result::Result<Option<Value>, Fault> {
         if !self.vm.buffer_state(buffer).is_ok_and(|s| s.modified()) { return Ok(None); }
-        let symbol = self.intern("buffer-file-truename");
+        let symbol = self.known_symbol(Known::BufferFileTruename);
         let truename = self.buffer_local_read(symbol, buffer)?;
         Ok(self.is_readable_string(truename).then_some(truename))
     }
@@ -215,8 +227,12 @@ impl Leaf<'_> {
         (name.chars().count() == view.chars && crate::buffer::buffer_name_bytes(&name).as_ref() == view.bytes)
             .then_some(name)
     }
-    pub(crate) fn rename_buffer_model(&mut self, buffer: Value, name: &str) -> std::result::Result<(), Fault> {
-        self.vm.rename_buffer_model(buffer, name).map_err(Fault::Error)
+    pub(crate) fn rename_buffer_model(&mut self, buffer: Value, name: &str, string: Value) -> std::result::Result<(), Fault> {
+        self.vm.rename_buffer_model(buffer, name, string).map_err(Fault::Error)
+    }
+    /// `buffer-name` of BUFFER (`Vm::buffer_name_of`).
+    pub(crate) fn buffer_name_of(&mut self, buffer: Value) -> Out {
+        self.vm.buffer_name_of(buffer).map_err(Fault::Error)
     }
     pub(crate) fn bury_buffer_model(&mut self, buffer: Value) { self.vm.bury_buffer_model(buffer); }
     /// The buffer list with LEAD first, in that order, then every other

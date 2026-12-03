@@ -701,7 +701,15 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
         let unit = &compiled.artifact_data.units[index];
         let bytes = &compiled.artifact_data.bytes;
         let mut reader = codec::Reader::new(&bytes[unit.range.clone()]);
-        let entry = unit::Install { bytes, slots }.unit(self, &mut reader)?;
+        // The load's units share their local specials lists (`SpecialsMemo`).
+        let memo = match self.loader.specials.take() {
+            Some((owner, memo)) if Arc::ptr_eq(&owner, slots) => memo,
+            _ => crate::function_codec::SpecialsMemo::default(),
+        };
+        let memo = std::cell::RefCell::new(memo);
+        let entry = unit::Install { bytes, slots, specials: &memo }.unit(self, &mut reader);
+        self.loader.specials = Some((slots.clone(), memo.into_inner()));
+        let entry = entry?;
         if !reader.done() {
             return Err("compiled Lisp artifact: unit has trailing data".into());
         }
@@ -855,7 +863,7 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
     /// FORM compiled into one unit's bytes, with SPECIALS the names the
     /// file declared special so far.
     fn compile_unit(&mut self, form: &Form, specials: NameSet<String>, names: &mut unit::Names) -> Result<Vec<u8>> {
-        let saved = (std::mem::replace(&mut self.mutator.file_specials, specials),
+        let saved = (std::mem::replace(&mut self.mutator.file_specials, specials.into()),
                      std::mem::replace(&mut self.mutator.lazy_regime, false),
                      std::mem::replace(&mut self.mutator.defer_expansion_errors, false));
         self.mutator.seed_file_specials = true;

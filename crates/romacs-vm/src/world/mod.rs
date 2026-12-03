@@ -179,7 +179,7 @@ impl Vm {
     /// A top-level form of a loaded file ends: a re-seed form's variable is
     /// tracked from here (root 4); the build host's form leaves `system-name`
     /// to be read again.
-    pub(crate) fn world_form_done(&mut self, _form: &crate::Form) {
+    pub(crate) fn world_form_done(&mut self) {
         if self.tracking.is_none() {
             return;
         }

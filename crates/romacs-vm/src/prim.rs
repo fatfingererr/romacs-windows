@@ -126,10 +126,12 @@ pub(crate) enum Step {
         then: Then,
         saved: Vec<Value>,
     },
-    /// As `Call`, under a condition case (GNU's internal_condition_case): a
-    /// signal from `f` that PROTECT catches unwinds to here and runs its
-    /// `caught` with `(condition . data)` and `saved`. Its `then`, after a
-    /// normal return, runs unprotected.
+    /// As `Call`, under PROTECT's guard (GNU's `internal_condition_case`, with
+    /// a catch and a `handler-bind` as the Lisp forms would put them): a
+    /// signal from `f` the guard catches unwinds to here and runs its
+    /// `caught` with `(condition . data)` and `saved`, a throw to its tag its
+    /// `thrown` with the value thrown. Every continuation, `then` after a
+    /// normal return too, runs outside the guard.
     Protected {
         f: Value,
         args: Vec<Value>,
@@ -143,21 +145,42 @@ pub(crate) enum Step {
     /// changes one register a member.
     Again { f: Value, register: usize, value: Value },
 }
-/// A protected call's continuations and what it catches, a primitive's
-/// const (`&CONST` is `'static`): `Step::Protected` stays the size of
-/// `Call`, which every step moves.
+/// A protected call's continuations and its guard, a primitive's const
+/// (`&CONST` is `'static`): `Step::Protected` stays the size of `Call`,
+/// which every step moves.
 pub(crate) struct Protect {
+    pub(crate) guard: Guard,
     pub(crate) then: Then,
     pub(crate) caught: Then,
-    pub(crate) catches: Catches,
+    pub(crate) thrown: Then,
 }
-/// The conditions a protected call catches.
+/// What a protected call establishes around its call, outermost first, as
+/// `(catch TAG (condition-case nil (handler-bind-1 F '(t) BIND) CATCHES))`
+/// would: a native call (`Step::Protected`) and an orchestration's
+/// (`command_loop::call_to`) push it alike (`Vm::push_guard`).
 #[derive(Clone, Copy)]
+pub(crate) struct Guard {
+    pub(crate) catches: Catches,
+    /// A catch for this tag, outermost.
+    pub(crate) tag: Option<crate::known::Known>,
+    /// A `handler-bind` handler for every condition, innermost: called with
+    /// the error object before anything unwinds.
+    pub(crate) bind: Option<crate::known::Known>,
+}
+/// The conditions a guard's condition case catches.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Catches {
+    /// None: no condition case.
+    Nothing,
     /// t: every signal, quit included (keyboard.c safe_run_hooks).
     Everything,
     /// `error' and its children.
     Errors,
+    /// `(debug t)`: every signal, the debugger considered first
+    /// (keyboard.c's C handler `error` of `command_loop`).
+    DebugAll,
+    /// `(debug quit)`.
+    DebugQuit,
 }
 pub(crate) type Next = std::result::Result<Step, Fault>;
 
@@ -274,8 +297,8 @@ mod leaf {
     impl Kind {
         /// What `type-of` names a value of this kind: None for a record,
         /// whose type is its own slot, and for what is no Lisp object.
-        pub(crate) fn type_name(self) -> Option<crate::type_names::TypeName> {
-            use crate::type_names::TypeName as T;
+        pub(crate) fn type_name(self) -> Option<crate::known::Known> {
+            use crate::known::Known as T;
             Some(match self {
                 Kind::Integer | Kind::Bignum => T::Integer,
                 Kind::Symbol => T::Symbol,
@@ -335,6 +358,10 @@ mod leaf {
         pub(crate) fn step_vec(&mut self, values: &[Value]) -> Vec<Value> {
             self.vm.mutator_rest.step_vecs.take(values)
         }
+        /// Hand back a `step_vec` no step took, for the next to reuse.
+        pub(crate) fn give_step_vec(&mut self, used: Vec<Value>) {
+            self.vm.mutator_rest.step_vecs.give(used);
+        }
         /// The input stream's command keys (`command_loop::Streams`).
         pub(crate) fn command_keys(&self) -> &[Value] {
             self.vm.streams().keys(self.vm.stream())
@@ -351,6 +378,11 @@ mod leaf {
         /// (`command_loop::reset`).
         pub(crate) fn command_loop_top(&mut self) -> std::result::Result<(), Fault> {
             crate::command_loop::reset(self.vm).map_err(Fault::Error)
+        }
+        /// `command_loop_top` after reading `this-command`, which it
+        /// clears: the command that ran.
+        pub(crate) fn command_loop_finish(&mut self) -> std::result::Result<Value, Fault> {
+            crate::command_loop::finish(self.vm).map_err(Fault::Error)
         }
         /// `call-interactively`'s command variables and `current-prefix-arg`
         /// from the current stream, and that stream's number, a fixnum
@@ -520,14 +552,14 @@ mod leaf {
             self.vm.display_state.set_font_selection_order(order);
         }
         pub(crate) fn decode_buffer(&mut self, value: Value) -> std::result::Result<Value, Fault> {
-            let buffer = if value == Value::NIL {
+            if value == Value::NIL {
                 let index = self.vm.buffer_index().map_err(|e| Fault::Error(e.to_string()))?;
-                Value::reference(index + 1, 0)
-            } else { value };
-            if !matches!(self.kind(buffer), Kind::Buffer | Kind::ByteBuffer) {
-                return Err(Fault::Wrong("bufferp", buffer));
+                return Ok(Value::reference(index + 1, 0));
             }
-            Ok(buffer)
+            if !matches!(self.kind(value), Kind::Buffer | Kind::ByteBuffer) {
+                return Err(Fault::Wrong("bufferp", value));
+            }
+            Ok(value)
         }
         /// A line boundary without moving point (GNU editfns.c).
         pub fn line_boundary_position(&mut self, count: Value, end: bool) -> super::Out {
@@ -607,9 +639,11 @@ mod leaf {
         pub(crate) fn lifecycle_buffer(&mut self, arg: Value, create: bool, inhibit: bool) -> std::result::Result<(Value, bool), Fault> {
             if matches!(self.kind(arg), Kind::Buffer | Kind::ByteBuffer) { return Ok((arg, false)); }
             let name = self.vm.buffer_name_text(arg).ok_or_else(|| Fault::Wrong("stringp", arg))?;
-            if let Some(buffer) = self.vm.named_buffer(&name) { return Ok((buffer, false)); }
-            if !create { return Err(Fault::Error(format!("No buffer named {name}"))); }
-            let buffer = self.vm.create_named_buffer(&name, false).map_err(|error| {
+            if !create {
+                return self.vm.named_buffer(&name).map(|buffer| (buffer, false))
+                    .ok_or_else(|| Fault::Error(format!("No buffer named {name}")));
+            }
+            let (buffer, created) = self.vm.get_or_make_buffer(name).map_err(|error| {
                 match self.vm.mutator.propagated_escape.take() {
                     Some(crate::threaded::Escape::Signal(condition, data)) => Fault::Signal(condition, data),
                     Some(crate::threaded::Escape::Error { condition, object, .. }) => {
@@ -622,6 +656,7 @@ mod leaf {
                     }
                 }
             })?;
+            if !created { return Ok((buffer, false)); }
             self.vm.buffer_state_mut(buffer).map_err(Fault::Error)?.inhibit_buffer_hooks = inhibit;
             Ok((buffer, true))
         }
@@ -653,8 +688,13 @@ mod leaf {
         pub(crate) fn restore_restriction_data(&mut self, data: Value) -> std::result::Result<(), Fault> {
             self.vm.restore_restriction_data(data).map_err(Fault::Error)
         }
+        /// BUFFER's state, None for any other object: no error is made.
         pub(crate) fn buffer_state(&self, buffer: Value) -> Option<&crate::bytes::BufferState> {
-            self.vm.buffer_state(buffer).ok()
+            match self.vm.object_if(buffer)? {
+                data::Object::Buffer(b) => Some(&b.state),
+                data::Object::ByteBuffer(b) => Some(&b.state),
+                _ => None,
+            }
         }
         #[inline(always)]
         pub fn pair(&self, v: Value) -> Option<(Value, Value)> {
@@ -682,8 +722,8 @@ mod leaf {
             self.vm.buffer_name_value(name)
         }
         pub fn buffer_name_exists(&self, name: &str) -> bool {
-            (name == "*scratch*" && self.vm.scratch_unmade()) || self.vm.names.get(&format!("#:vm2-buffer:{name}"))
-                .is_some_and(|&slot| {
+            (name == "*scratch*" && self.vm.scratch_unmade()) || self.vm.buffer_name_slot(name)
+                .is_some_and(|slot| {
                     self.vm.buffer_state(self.vm.var(slot)).ok()
                         .is_some_and(|state| state.live && state.name.as_deref() == Some(name))
                 })
@@ -805,7 +845,8 @@ mod leaf {
         /// syntax properties as GNU's string case conversion does.
         pub(crate) fn casing_word_flags(&mut self, codes: &[u32], defaults: &[u8]) -> std::result::Result<Vec<bool>, Fault> {
             use romacs_regex::SyntaxClass;
-            let symbols = if let Some(&slot) = self.vm.names.get("case-symbols-as-words") {
+            let slot = self.vm.case_symbols_slot;
+            let symbols = if slot != usize::MAX {
                 let value = self.vm.variable_value(slot).map_err(Fault::Error)?;
                 value != Value::NIL && value != Value::UNBOUND
             } else { false };
@@ -850,7 +891,7 @@ mod leaf {
             self.vm.flatten_table(standard);
             [table, standard]
         }
-        pub fn make_string(&mut self, bytes: Vec<u8>, multibyte: bool) -> Value {
+        pub fn make_string(&mut self, bytes: impl Into<data::StrBytes>, multibyte: bool) -> Value {
             self.vm.make_lisp_string(bytes, multibyte)
         }
         pub fn byte_string(&mut self, bytes: &[u8]) -> Value {
@@ -946,10 +987,10 @@ mod leaf {
                 let Some((text, _)) = part(arg) else { return Ok(None); };
                 size = size.saturating_add(text.len());
             }
-            let mut bytes = Vec::with_capacity(size);
+            let mut bytes = data::StrBytes::with_capacity(size);
             let mut properties = Properties::new();
             let mut append = |(text, props): (&[u8], Option<&Properties>)| {
-                if let Some(props) = props { properties.append_string(ByteOffset(bytes.len()), props); }
+                if let Some(props) = props.filter(|props| !props.is_empty()) { properties.append_string(ByteOffset(bytes.len()), props); }
                 if POLL && text.len() > KERNEL_CHUNK {
                     for (index, chunk) in text.chunks(KERNEL_CHUNK).enumerate() {
                         if index != 0 && self.vm.own_stop_due() { return false; }
@@ -970,7 +1011,7 @@ mod leaf {
                 }
             }
             let mut string = data::LispString::from_ascii(bytes, false);
-            string.properties = properties;
+            string.properties.set(properties);
             Ok(Some(self.concat_result(string)))
         }
         pub fn clear_string(&mut self, value: Value) -> std::result::Result<Value, Fault> {
@@ -1104,8 +1145,8 @@ mod leaf {
             string: Value,
             properties: &[(crate::properties::Key, Value)],
         ) -> std::result::Result<Value, Fault> {
-            let view = self.string_view(string)?;
-            let mut copy = data::LispString::from_bytes(view.bytes, view.multibyte);
+            let view = self.string_ref(string).ok_or(Fault::Wrong("stringp", string))?;
+            let mut copy = data::LispString::from_bytes(data::StrBytes::from_slice(view.bytes), view.multibyte);
             if let Some(data::Object::String(s) | data::Object::RawString(s)) = self.vm.object_if(string) {
                 copy.properties = s.properties.clone();
             }
@@ -1798,10 +1839,8 @@ mod leaf {
         pub fn form_value(&mut self, form: &Form) -> std::result::Result<Value, Fault> {
             self.vm.literal(form).map_err(Fault::Error)
         }
-        /// The symbol `type-of` answers for T, interned once per VM.
-        pub(crate) fn type_symbol(&mut self, t: crate::type_names::TypeName) -> Value { self.vm.type_symbol(t) }
-        /// The list head H's symbol, interned once per VM.
-        pub(crate) fn head_symbol(&mut self, h: crate::head_symbols::Head) -> Value { self.vm.head_symbol(h) }
+        /// The symbol K names, interned once per VM.
+        pub(crate) fn known_symbol(&mut self, k: crate::known::Known) -> Value { self.vm.known_symbol(k) }
         pub fn intern(&mut self, name: &str) -> Value {
             #[cfg(test)]
             super::NAME_LOOKUPS.with(|lookups| lookups.set(lookups.get() + 1));
@@ -2212,6 +2251,8 @@ mod leaf {
     mod charset;
     mod coding;
     mod point_predicates;
+    mod point_motion;
+    mod point_position;
     mod subst_char;
     mod translate_region;
     mod transpose_regions;
@@ -2269,6 +2310,7 @@ mod leaf {
     pub(crate) mod inotify;
     mod process;
     mod process_output;
+    mod process_wait;
     mod process_framing;
     mod call_process_wait;
     mod gnutls;
@@ -2332,7 +2374,7 @@ pub(crate) fn window_shown_elements(vm: &mut Vm, window: Value, from: i64, to: i
 /// refusals, `frozen/seed.rs`); a record by its kind alone.
 pub(crate) fn type_name(vm: &mut Vm, v: Value) -> &'static str {
     let kind = Leaf::new(vm).kind(v);
-    kind.type_name().map_or(if kind == Kind::Record { "record" } else { "object" }, crate::type_names::TypeName::name)
+    kind.type_name().map_or(if kind == Kind::Record { "record" } else { "object" }, crate::known::Known::name)
 }
 
 pub(crate) fn window_text_shows_glyphs(vm: &mut Vm, window: Value, from: usize, to: usize) -> std::result::Result<bool, Fault> {
@@ -2342,13 +2384,6 @@ pub(crate) fn window_text_shows_glyphs(vm: &mut Vm, window: Value, from: usize, 
 /// The line numbers WINDOW shows from position FIRST (`Leaf::window_line_numbers`).
 pub(crate) fn window_line_numbers(vm: &mut Vm, window: Value, first: i64) -> std::result::Result<Option<LineLabels>, Fault> {
     Leaf::new(vm).window_line_numbers(window, first)
-}
-
-/// cmds.c beginning-of-line and end-of-line's target: the line boundary
-/// N lines on, constrained to point's field (Leaf::line_field_position).
-pub(crate) fn line_field_position(vm: &mut Vm, n: Value, end: bool) -> std::result::Result<i64, Fault> {
-    let position = Leaf::new(vm).line_field_position(n, end)?;
-    Ok(position.integer_value().expect("constrain-to-field yields a position"))
 }
 
 /// The first position from POS before END where redisplay calls
@@ -2628,8 +2663,11 @@ pub(crate) const LEAF_ARGUMENTS: usize = 8;
 
 /// Leaves that write and still run with no activation, audited: they run no
 /// Lisp, read no frame and do not collect. `intern' may make a symbol;
-/// `romacs--timer-stop-idle' ends idleness, once or twice a key.
-pub(crate) const SITE_WRITERS: &[&str] = &["intern", "intern-soft", "romacs--timer-stop-idle"];
+/// `romacs--timer-stop-idle' ends idleness, once or twice a key; the point
+/// motions (prims/point_motion.rs) and `goto-char' write only point, and `set-buffer' only
+/// the current buffer's cell (or makes `*scratch*').
+pub(crate) const SITE_WRITERS: &[&str] = &["intern", "intern-soft", "romacs--timer-stop-idle",
+    "forward-char", "backward-char", "forward-line", "beginning-of-line", "end-of-line", "set-buffer", "goto-char"];
 
 /// Whether a call site may run D with ARGC arguments and no activation:
 /// nothing can see the missing frame. Stack readers are `Step' primitives
@@ -3209,6 +3247,26 @@ mod tests {
         let mut vm = Vm::new();
         let v = no_collection(&mut vm, |vm| Leaf::new(vm).cons(Value::NIL, Value::NIL));
         assert_eq!(vm.display(v).unwrap(), "(nil)");
+    }
+}
+
+/// GNU forward-line's motion of COUNT lines from byte POINT of TEXT
+/// within the bytes R: the new point and the lines short.
+pub(crate) fn line_motion(text: &(impl crate::text::Newlines + ?Sized), r: std::ops::Range<usize>, point: usize, count: i64) -> (usize, i64) {
+    if count > 0 {
+        let wanted = crate::text::newline_count(count);
+        let found = text.newlines_after(point, r.end, wanted);
+        if let Some(last) = found.last.filter(|_| found.count == wanted) { return (last + 1, 0); }
+        // Short of lines: a last line without its newline counts as one moved.
+        let partial = found.last.map_or(point, |i| i + 1) < r.end;
+        return (r.end, count - found.lines() - i64::from(partial));
+    }
+    // The start of point's line, then -COUNT lines back.
+    let wanted = crate::text::newline_count(count).saturating_add(1);
+    let found = text.newlines_before(point, r.start, wanted);
+    match found.last.filter(|_| found.count == wanted) {
+        Some(last) => (last + 1, 0),
+        None => (r.start, count + found.lines()),
     }
 }
 

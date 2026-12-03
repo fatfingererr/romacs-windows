@@ -80,6 +80,7 @@ mod watchers;
 mod user_db;
 mod locale_info;
 pub use command::{CommandEvent, CommandOutcome, CommandSignal, PointerAction, PointerEvent};
+pub use command_loop::IdleRound;
 pub use host_input::{HostEvent, HostFrame, HostInput, NativeWindow, QUIT_CHAR};
 pub use subprocess::{ProcessWatch, ready_now};
 pub use layout_host::LayoutHost;
@@ -165,8 +166,8 @@ mod posix_tz;
 mod tzfile;
 mod undo;
 mod insdel;
-mod type_names;
-mod head_symbols;
+mod known;
+pub(crate) use known::Known;
 mod fontify;
 mod change_hold;
 mod change_due;
@@ -256,6 +257,8 @@ pub use source_cache::{DIRECT_NODE_LIMIT, PreparedHandle, SourceCacheStats};
 mod bootstrap;
 mod capture;
 mod loader;
+mod local_specials;
+use local_specials::LocalSpecials;
 pub use loader::{Step as LoadStep, StepStatus as LoadStepStatus};
 mod autoload;
 mod eval_form;
@@ -271,6 +274,7 @@ mod syntax_summary;
 mod surface;
 mod tails;
 mod prim;
+mod point_reads;
 
 /// Where escapes deferred to a reach wait (`Vm::defer_escape`), and the
 /// primitive a reach takes its own with.
@@ -529,20 +533,8 @@ enum Primitive {
     Assq,
     Setcar,
     Setcdr,
-    CurrentBuffer,
-    SetBuffer,
     Insert,
-    Point,
-    PointMin,
-    PointMax,
-    BufferSize,
-    GotoChar,
-    CharAfter,
     DeleteRegion,
-    ForwardChar,
-    BackwardChar,
-    BeginningOfLine,
-    EndOfLine,
     Substring,
     SearchForward,
     Narrow,
@@ -722,7 +714,6 @@ enum Primitive {
     Min,
     Append,
     GetBuffer,
-    ForwardLine,
     SwitchToBuffer,
     EmacsLispMode,
     MenuBarMode,
@@ -746,6 +737,8 @@ enum Primitive {
     ClosureDocument,
     MakeInterpretedClosure,
     SearchBackward,
+    // Engine control like `load': one top-level form of `eval-buffer' (loader.rs).
+    EvalToplevel,
 }
 /// The file declaring [`PRIMITIVES`], relative to the source tree.
 pub(crate) const PRIMITIVES_FILE: &str = file!();
@@ -787,22 +780,10 @@ const PRIMITIVES: &[(&str, Primitive)] = &[
     ("assq", Primitive::Assq),
     ("setcar", Primitive::Setcar),
     ("setcdr", Primitive::Setcdr),
-    ("current-buffer", Primitive::CurrentBuffer),
-    ("set-buffer", Primitive::SetBuffer),
     // The storage kernel under `insert' (prims/insdel.rs), which runs no hooks.
     ("#:vm2-insert", Primitive::Insert),
-    ("point", Primitive::Point),
-    ("point-min", Primitive::PointMin),
-    ("point-max", Primitive::PointMax),
-    ("buffer-size", Primitive::BufferSize),
-    ("goto-char", Primitive::GotoChar),
-    ("char-after", Primitive::CharAfter),
     // The storage kernel under `delete-region' (prims/insdel.rs), which runs no hooks.
     ("#:vm2-delete-region", Primitive::DeleteRegion),
-    ("forward-char", Primitive::ForwardChar),
-    ("backward-char", Primitive::BackwardChar),
-    ("beginning-of-line", Primitive::BeginningOfLine),
-    ("end-of-line", Primitive::EndOfLine),
     ("buffer-substring-no-properties", Primitive::Substring),
     ("search-forward", Primitive::SearchForward),
     ("narrow-to-region", Primitive::Narrow),
@@ -999,7 +980,6 @@ const PRIMITIVES: &[(&str, Primitive)] = &[
     ("min", Primitive::Min),
     ("append", Primitive::Append),
     ("get-buffer", Primitive::GetBuffer),
-    ("forward-line", Primitive::ForwardLine),
     ("switch-to-buffer", Primitive::SwitchToBuffer),
     ("emacs-lisp-mode", Primitive::EmacsLispMode),
     ("menu-bar-mode", Primitive::MenuBarMode),
@@ -1021,6 +1001,7 @@ const PRIMITIVES: &[(&str, Primitive)] = &[
     ("#:vm2-closure-document", Primitive::ClosureDocument),
     ("make-interpreted-closure", Primitive::MakeInterpretedClosure),
     ("search-backward", Primitive::SearchBackward),
+    ("romacs--eval-toplevel", Primitive::EvalToplevel),
 ];
 #[cfg(test)]
 mod rest_tests;
@@ -1219,7 +1200,7 @@ struct LazyBody {
     /// binding each hides (`Binding::shadow').
     lates: Vec<bool>,
     shadows: Vec<Option<GeneratedName>>,
-    local_specials: NameSet<String>,
+    local_specials: LocalSpecials,
     pending_specials: NameSet<String>,
     dynamic_scope: bool,
     /// A form whose expansion failed and was deferred to its reach (GNU
@@ -1277,7 +1258,7 @@ struct Builder {
     next: usize,
     env: NameMap<Name, Binding>,
     sites: Vec<Vec<usize>>,
-    local_specials: NameSet<String>,
+    local_specials: LocalSpecials,
     /// GNU's loader order for an unbound head (its loader is its
     /// interpreter): a top-level request (`compile`) or a form deferred to
     /// its reach, never a lambda body nested in one.
@@ -1445,33 +1426,15 @@ pub struct Vm {
     /// undo.c's point_before_last_command_or_undo and its buffer.
     // GC_CLASS(Root)
     command_point: (i64, Value),
-    /// The slots insdel's bracket reads on every change, once resolved.
-    // GC_CLASS(Free)
-    change_slots: Option<insdel::ChangeSlots>,
-    /// The symbols the native typing path names on every key, each resolved
-    /// on first use (usize::MAX until then).
-    // GC_CLASS(Free)
-    typing_slots: [usize; insdel::TYPING_COUNT],
-    /// The symbols `type-of` names, each resolved on first use
-    /// (usize::MAX until then).
-    // GC_CLASS(Free)
-    type_slots: [usize; type_names::TYPE_NAME_COUNT],
-    /// The names window queries read (`window::WindowName`), each
+    /// The slots of the symbols the VM's Rust names (`known::Known`), each
     /// resolved on first use (usize::MAX until then).
     // GC_CLASS(Free)
-    window_slots: [usize; window::WINDOW_NAME_COUNT],
-    /// The list heads `functionp` and the hook walk test for, each resolved
-    /// on first use (usize::MAX until then).
-    // GC_CLASS(Free)
-    head_slots: [usize; head_symbols::HEAD_COUNT],
+    known_slots: [usize; known::KNOWN_COUNT],
     // GC_CLASS(Free)
     case_symbols_slot: usize,
     /// print.c's print_number_index: the last print-circle label assigned.
     // GC_CLASS(Free)
     print_number_index: usize,
-    /// buffer-undo-list's per-buffer index, once looked up.
-    // GC_CLASS(Free)
-    undo_list_slot: u16,
     // `Shown`'s Values are compared only while `collections` still matches, and
     // `previous` and the bar's caches go the same way; faces are hidden slots.
     // GC_CLASS(Cache)
@@ -1494,6 +1457,18 @@ pub struct Vm {
     #[cfg(test)]
     // GC_CLASS(Free)
     general_hits: usize,
+    /// Calls a site made of a generated primitive it remembered (`GENERATED_ENTRY`).
+    #[cfg(test)]
+    // GC_CLASS(Free)
+    generated_hits: usize,
+    /// Member calls a continuation made of the closure it remembered (`KEntry`).
+    #[cfg(test)]
+    // GC_CLASS(Free)
+    k_entry_hits: usize,
+    /// Calls that found their symbol's resolution remembered (`SymbolEntry`).
+    #[cfg(test)]
+    // GC_CLASS(Free)
+    symbol_entry_hits: usize,
     /// Applies a direct site made without the generic path.
     #[cfg(test)]
     // GC_CLASS(Free)
@@ -1639,26 +1614,10 @@ pub struct Vm {
     /// Blocking waits reached where no other turn could run (`Vm::block`).
     // GC_CLASS(Free)
     unswitchable_waits: u64,
-    /// `quit-flag', `inhibit-quit' and `throw-on-input''s symbol slots, for
-    /// the evaluator's quit polls (quit.rs).
-    // GC_CLASS(Free)
-    quit_slots: [usize; 3],
     /// The symbols face primitives compare against.
     // Interned symbols, which no collection frees, and indices.
     // GC_CLASS(Free)
     pub(crate) face_keys: crate::prim::FaceKeys,
-    /// The slots of `debug-on-event' and of the user signal events, in
-    /// host::USER_SIGNAL_NAMES's order (`Vm::debug_event_mask').
-    // GC_CLASS(Free)
-    debug_event_slots: [usize; 3],
-    /// `current-message' and `minibuffer-depth''s symbol slots, the symbols
-    /// Lisp read since startup calls (`Vm::echo_current').
-    // GC_CLASS(Free)
-    echo_function_slots: [usize; 2],
-    /// The symbol slots the timer primitives read (prims/timer.rs
-    /// `TIMER_SLOT_NAMES').
-    // GC_CLASS(Free)
-    pub(crate) timer_slots: [usize; 6],
     /// Counts keymap stores and parent changes, GNU's two flushes of the
     /// reverse-map cache `where-is-internal' keeps (keymap.c where_is_cache).
     // GC_CLASS(Free)
@@ -1902,6 +1861,9 @@ pub struct Vm {
     /// (`Vm::special_key'), for the late bindings' check at each `let'.
     // GC_CLASS(Free)
     special_cache: Vec<u64>,
+    /// `Vm::kept_specials`'s last answer (local_specials.rs).
+    // GC_CLASS(Free)
+    kept_memo: local_specials::KeptMemo,
     // Each function's ops hold constants, traced from the code that is live.
     // GC_CLASS(Root)
     functions: functions::Functions,
@@ -2040,14 +2002,9 @@ impl Vm {
             json_empty_vector: Value::NIL,
             json_defaults: [Value::NIL; 2],
             command_point: (0, Value::NIL),
-            change_slots: None,
-            typing_slots: [usize::MAX; insdel::TYPING_COUNT],
-            type_slots: [usize::MAX; type_names::TYPE_NAME_COUNT],
-            window_slots: [usize::MAX; window::WINDOW_NAME_COUNT],
-            head_slots: [usize::MAX; head_symbols::HEAD_COUNT],
+            known_slots: [usize::MAX; known::KNOWN_COUNT],
             case_symbols_slot: usize::MAX,
             print_number_index: 0,
-            undo_list_slot: u16::MAX,
             display_state: display::DisplayState::new(),
             window_state: window::WindowState::default(),
             world_version: 1,
@@ -2059,6 +2016,12 @@ impl Vm {
             inline_hits: 0,
             #[cfg(test)]
             general_hits: 0,
+            #[cfg(test)]
+            generated_hits: 0,
+            #[cfg(test)]
+            k_entry_hits: 0,
+            #[cfg(test)]
+            symbol_entry_hits: 0,
             #[cfg(test)]
             apply_hits: 0,
             #[cfg(test)]
@@ -2096,11 +2059,7 @@ impl Vm {
             force_quit_count: 0,
             deferred_escapes: 0,
             unswitchable_waits: 0,
-            quit_slots: [0; 3],
             face_keys: crate::prim::FaceKeys::EMPTY,
-            debug_event_slots: [0; 3],
-            echo_function_slots: [0; 2],
-            timer_slots: [0; 6],
             keymap_generation: 0,
             process_jobs: process_jobs::Jobs::default(),
             subprocesses: subprocess::Table::default(),
@@ -2164,6 +2123,7 @@ impl Vm {
             specials: NameSet::default(),
             special_changes: 0,
             special_cache: Vec::new(),
+            kept_memo: Default::default(),
             functions: functions::Functions::default(),
             request_code: request_code::RequestCode::default(),
             reader_trampolines: Vec::new(),
@@ -2327,12 +2287,14 @@ impl Vm {
     /// this order: the quit polls', the face primitives', `debug-on-event''s
     /// and the user signals', and the echo guard's public functions.
     fn capture_symbol_slots(&mut self) {
-        self.quit_slots = ["quit-flag", "inhibit-quit", "throw-on-input"].map(|name| self.slot(name));
+        for k in crate::quit::QUIT_NAMES { self.known_slot(k); }
         self.face_keys = crate::prim::FaceKeys::new(self);
-        let [usr2, usr1] = crate::host::USER_SIGNAL_NAMES;
-        self.debug_event_slots = ["debug-on-event", usr2, usr1].map(|name| self.slot(name));
-        self.echo_function_slots = ["current-message", "minibuffer-depth"].map(|name| self.slot(name));
-        self.timer_slots = crate::prim::prims::timer::TIMER_SLOT_NAMES.map(|name| self.slot(name));
+        use known::Known as K;
+        for k in [K::DebugOnEvent, K::Sigusr2, K::Sigusr1, K::CurrentMessage, K::MinibufferDepth, K::TimerList,
+                  K::TimerIdleList, K::RomacsTimerPassBudget, K::UnreadCommandEvents, K::InternalTimerStartIdle, K::RomacsTimerRun] {
+            self.known_slot(k);
+        }
+        for k in crate::prim::prims::process_wait::WAIT_NAMES { self.known_slot(k); }
     }
     /// Publish a semantic function-cell write atomically with both invalidators.
     /// Slot stamps retain precise source-macro dependencies; the world epoch
@@ -2446,19 +2408,21 @@ impl Vm {
         self.set_var(i, value);
     }
     pub fn compile(&mut self, form: &Form) -> Result<usize> {
-        self.compile_entry(form, &NameMap::default(), NameSet::default()).map(|(id, _)| id)
+        self.compile_entry(form, &NameMap::default(), LocalSpecials::default()).map(|(id, _)| id)
     }
     fn compile_entry(
-        &mut self, form: &Form, outer: &NameMap<Name, Binding>, mut specials: NameSet<String>,
+        &mut self, form: &Form, outer: &NameMap<Name, Binding>, mut specials: LocalSpecials,
     ) -> Result<(usize, Vec<Name>)> {
         if self.mutator.compile_depth == 0 {
             self.mutator.pending_specials.clear();
             self.macro_record.expansions = 0;
-            self.mutator.expanded_symbols.clear();
+            if let Some(names) = &mut self.mutator.expanded_symbols {
+                names.clear();
+            }
         }
         self.mutator.compile_depth += 1;
         if std::mem::take(&mut self.mutator.seed_file_specials) {
-            specials.extend(self.mutator.file_specials.iter().cloned());
+            specials.union(&self.mutator.file_specials);
         }
         self.mutator.loader_order_request = true;
         let scope = self.open_request_scope();
@@ -2480,7 +2444,7 @@ impl Vm {
         args: &[Form],
         body: &[Form],
         outer: &NameMap<Name, Binding>,
-        local_specials: &NameSet<String>,
+        local_specials: &LocalSpecials,
     ) -> Result<(usize, Vec<Name>)> {
         self.mutator.gc_holds += 1;
         let scope = self.open_function_scope();
@@ -2494,7 +2458,7 @@ impl Vm {
         args: &[Form],
         body: &[Form],
         outer: &NameMap<Name, Binding>,
-        local_specials: &NameSet<String>,
+        local_specials: &LocalSpecials,
     ) -> Result<(usize, Vec<Name>)> {
         let keep_captures = std::mem::take(&mut self.mutator.keep_captures);
         let key_extra = std::mem::take(&mut self.mutator.closure_key_extra);
@@ -2636,10 +2600,13 @@ impl Vm {
                 .collect();
         }
         let macros = self.function_record();
+        let environment = self.capture_layout(&names, outer, local_specials, Some(&b.code));
+        let kept = self.kept_specials(local_specials);
+        let key = closure_key::of_forms(self, &closure_key::Context { dynamic: self.mutator.dynamic_scope, names: &names, specials: &kept }, args, body, &key_extra);
         let id = self.install_function(Function {
             capture_mutations,
             mapped_code: None,
-            environment: Some(self.capture_layout(&names, outer, local_specials, Some(&b.code))),
+            environment: Some(environment),
             code: optimize(b.code, &b.sites, b.next),
             regs: b.next,
             captures: names.len(),
@@ -2651,7 +2618,7 @@ impl Vm {
             pending: None,
             dynamic: Some(self.mutator.dynamic_scope),
             params: Some(args.to_vec()),
-            key: closure_key::of_forms(self, &closure_key::Context { dynamic: self.mutator.dynamic_scope, names: &names, specials: local_specials }, args, body, &key_extra),
+            key,
             macros,
         });
         Ok((id, names))
@@ -2739,6 +2706,9 @@ impl Vm {
             interpreting: self.mutator.interpreting_source,
         };
         let macros = self.lazy_record();
+        let environment = self.capture_layout(&names, &b.env, &b.local_specials, None);
+        let kept = self.kept_specials(&b.local_specials);
+        let key = closure_key::of_forms(self, &closure_key::Context { dynamic: self.mutator.dynamic_scope, names: &names, specials: &kept }, args, body, &key_extra);
         let id = self.install_function(Function {
             capture_mutations: vec![true; names.len()],
             mapped_code: None,
@@ -2750,11 +2720,11 @@ impl Vm {
             rest,
             sites: vec![],
             dynamic: Some(self.mutator.dynamic_scope),
-            environment: Some(self.capture_layout(&names, &b.env, &b.local_specials, None)),
+            environment: Some(environment),
             lazy: Some(Arc::new(lazy)),
             pending: None,
             params: Some(args.to_vec()),
-            key: closure_key::of_forms(self, &closure_key::Context { dynamic: self.mutator.dynamic_scope, names: &names, specials: &b.local_specials }, args, body, &key_extra),
+            key,
             macros,
         });
         let regs = names.iter().map(|n| b.env[n].reg).collect();
@@ -2791,7 +2761,9 @@ impl Vm {
         let saved_interpreting = std::mem::replace(&mut self.mutator.interpreting_source, lazy.interpreting);
         if self.mutator.compile_depth == 0 {
             self.macro_record.expansions = 0;
-            self.mutator.expanded_symbols.clear();
+            if let Some(names) = &mut self.mutator.expanded_symbols {
+                names.clear();
+            }
         }
         self.mutator.compile_depth += 1;
         self.mutator.keep_captures = true;
@@ -4018,7 +3990,7 @@ impl Vm {
         if matches!(p, ClosureMetadata | ClosureDocument | MakeInterpretedClosure) { return self.interpreted_closure_primitive(p, start, n); }
         if p == TempBuffer { return self.eval_buffer_primitive(p, start, n); }
         if matches!(p, DeepEqual | Min | Append) { return self.eval_data_primitive(p, start, n); }
-        if matches!(p, GetBuffer | ForwardLine | SwitchToBuffer | EmacsLispMode | MenuBarMode | ForceModeLineUpdate | LocateLibrary | Daemonp | DaemonInitialized) { return self.eval_buffer_primitive(p, start, n); }
+        if matches!(p, GetBuffer | SwitchToBuffer | EmacsLispMode | MenuBarMode | ForceModeLineUpdate | LocateLibrary | Daemonp | DaemonInitialized) { return self.eval_buffer_primitive(p, start, n); }
         if (p as usize) >= SymbolValue as usize {
             return self.variable_primitive(p, start, n);
         }
@@ -4073,7 +4045,7 @@ impl Vm {
             let args = self.mutator.stack[start..start + n].to_vec();
             return self.feature_primitive(p, &args);
         }
-        if matches!(p, Load | Require | Eval | Macroexpand | AutoloadDoLoad | ReadHostEvent | FormatModeLine) {
+        if matches!(p, Load | Require | Eval | Macroexpand | AutoloadDoLoad | ReadHostEvent | FormatModeLine | EvalToplevel) {
             return Err("a loader primitive is lent from its engine (`loader_body`), never called here".into());
         }
         if p == Message {
@@ -4122,7 +4094,7 @@ impl Vm {
         if (p as usize) >= Primitive::DisplayDefineFace as usize {
             return self.display_primitive(p, start, n);
         }
-        if (p as usize) >= Primitive::CurrentBuffer as usize {
+        if (p as usize) >= Primitive::Insert as usize {
             return self.buffer_primitive(p, start, n);
         }
         let a = &self.mutator.stack[start..start + n];

@@ -11,7 +11,7 @@ fn through_unit(vm: &mut Vm, form: &str) -> String {
     let slots = Arc::new(names.names.iter().map(|n| vm.slot(n)).collect::<Vec<usize>>());
     let bytes = Arc::new(bytes);
     let mut reader = codec::Reader::new(&bytes);
-    let entry = unit::Install { bytes: &bytes, slots: &slots }.unit(vm, &mut reader).unwrap();
+    let entry = unit::Install { bytes: &bytes, slots: &slots, specials: &Default::default() }.unit(vm, &mut reader).unwrap();
     assert!(reader.done());
     let value = vm.execute_raw(entry).unwrap();
     vm.release_request_entry(entry);
@@ -29,7 +29,7 @@ fn install_charge(vm: &mut Vm, form: &str) -> u64 {
     let bytes = Arc::new(bytes);
     let mut reader = codec::Reader::new(&bytes);
     let before = vm.allocation.allocated;
-    let entry = unit::Install { bytes: &bytes, slots: &slots }.unit(vm, &mut reader).unwrap();
+    let entry = unit::Install { bytes: &bytes, slots: &slots, specials: &Default::default() }.unit(vm, &mut reader).unwrap();
     let charged = vm.allocation.allocated - before;
     vm.release_request_entry(entry);
     charged
@@ -184,7 +184,7 @@ fn pending_bodies_survive_a_moving_collection() {
     let slots = Arc::new(names.names.iter().map(|n| vm.slot(n)).collect::<Vec<usize>>());
     // Garbage below what the unit allocates, so the collection moves it.
     vm.eval_source("(dotimes (i 2000) (list i (vector i)))").unwrap();
-    let entry = unit::Install { bytes: &bytes, slots: &slots }.unit(&mut vm, &mut codec::Reader::new(&bytes)).unwrap();
+    let entry = unit::Install { bytes: &bytes, slots: &slots, specials: &Default::default() }.unit(&mut vm, &mut codec::Reader::new(&bytes)).unwrap();
     let closure = vm.execute_raw(entry).unwrap();
     let child = vm.closures[closure.index(4).unwrap()].function;
     assert!(vm.functions[child].pending.is_some(), "the closure's body is still pending");
@@ -206,7 +206,7 @@ fn installed(vm: &mut Vm, form: &str) -> usize {
     let mut names = unit::Names::default();
     let bytes = Arc::new(vm.compile_unit(&form, NameSet::default(), &mut names).unwrap());
     let slots = Arc::new(names.names.iter().map(|n| vm.slot(n)).collect::<Vec<usize>>());
-    unit::Install { bytes: &bytes, slots: &slots }.unit(vm, &mut codec::Reader::new(&bytes)).unwrap()
+    unit::Install { bytes: &bytes, slots: &slots, specials: &Default::default() }.unit(vm, &mut codec::Reader::new(&bytes)).unwrap()
 }
 
 /// An entry released before its first call (its run failed first) drops

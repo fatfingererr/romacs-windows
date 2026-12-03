@@ -1,7 +1,7 @@
 """Synthetic frame evidence for the key-to-pixels endpoint."""
 import unittest
 
-from score import Frame, cursor, frame_slots, held_summary, ink, key_record, latency_summary, refresh_summary
+from score import Frame, cursor, dominant, frame_slots, held_summary, ink, key_record, latency_summary, refresh_summary
 
 PAPER = bytes((24, 24, 24, 255))
 CARET = bytes((255, 0, 255, 255))
@@ -46,6 +46,33 @@ class InkEndpoint(unittest.TestCase):
         glow = bytes((105, 15, 105, 255))
         faint = bytes((0x35, 0x15, 0x35, 255))
         self.assertEqual(ink(glow + faint + WHITE + GREEN), bytes((0, 0, 1, 1)))
+
+    def test_a_fringe_beside_a_glowing_caret_is_measured_from_its_lit_paper(self):
+        # An open-sided glyph's fringe beside a soft bar caret (a "c" before
+        # it): the glow tints it past the threshold from bare paper, so it
+        # flickered as ink while the caret stood beside it.
+        lit, fringe = bytes((0x36, 0x15, 0x36, 255)), bytes((0x36, 0x1e, 0x49, 255))
+        cell = PAPER + lit + WHITE + fringe + PAPER + lit
+        self.assertEqual(ink(cell)[3], 1)
+        self.assertEqual(ink(cell, 2), bytes((0, 0, 1, 0, 0, 0)))
+
+    def test_a_faint_fringe_beside_the_caret_keeps_its_unlit_verdict(self):
+        # A quote's fringe just past the threshold (18494d, 49 from the
+        # paper) under the caret's glow (364255): the glow is taken off by
+        # its blend, not by subtraction, so it stays ink.
+        lit, fringe = bytes((0x36, 0x15, 0x36, 255)), bytes((0x36, 0x42, 0x55, 255))
+        self.assertEqual(ink(lit + fringe + lit + lit, 1), bytes((0, 1, 0, 0)))
+
+    def test_a_caret_glow_on_a_glass_layer_is_not_ink(self):
+        # A floating composer's glass is lighter than the fixture's paper,
+        # and the caret's glow over it lies on the glass-to-caret line,
+        # not the background's: ink, unless the glass is the paper.
+        glass, glow = bytes((0x38, 0x38, 0x38, 255)), bytes((0x5c, 0x2f, 0x5c, 255))
+        cell = CARET + glow + glass + glass
+        self.assertEqual(dominant(cell), (0x38, 0x38, 0x38))
+        self.assertEqual(ink(cell)[1], 1)
+        self.assertEqual(ink(cell, paper=dominant(cell)), bytes(4))
+        self.assertEqual(ink(cell[:4] + WHITE + cell[8:], paper=dominant(cell)), bytes((0, 1, 0, 0)))
 
     def test_caret_detection_stays_on_pixel_boundaries(self):
         green_then_caret = bytes((24, 255, 0, 255)) + CARET

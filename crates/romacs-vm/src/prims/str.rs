@@ -19,8 +19,9 @@ fn character(value: Value) -> Result<u32, Fault> {
     char_code(value).ok_or_else(|| Fault::Wrong("characterp", value))
 }
 
-fn encode_chars(chars: impl IntoIterator<Item = u32>, multibyte: bool) -> Vec<u8> {
-    let mut bytes = Vec::new();
+fn encode_chars(chars: impl IntoIterator<Item = u32>, multibyte: bool) -> crate::data::StrBytes {
+    let chars = chars.into_iter();
+    let mut bytes = crate::data::StrBytes::with_capacity(chars.size_hint().0);
     for code in chars {
         if multibyte {
             let mut encoded = [0; 5];
@@ -41,7 +42,7 @@ fn widen_string(cx: &mut Leaf<'_>, value: Value) -> Out {
     let bytes = cx.quittable(|cx| {
         let mut bytes = Vec::with_capacity(string.bytes.len());
         for part in string.view().char_parts(1 << 14) {
-            bytes.extend(encode_chars(part.map(|c| if c >= 128 { c + BYTE8_OFFSET } else { c }), true));
+            bytes.extend_from_slice(&encode_chars(part.map(|c| if c >= 128 { c + BYTE8_OFFSET } else { c }), true));
             cx.native_poll()?;
         }
         Ok(bytes)
@@ -110,9 +111,9 @@ fn multibyte_char_to_unibyte(_cx, char: Value) {
 
 defsubr! { name = "string", gnu = "alloc.c:string", effect = Pure,
 fn string(cx; rest args) {
-    let chars = args.iter().map(|&value| character(value)).collect::<Result<Vec<_>, _>>()?;
-    let multibyte = chars.iter().any(|&c|c>=128);
-    let bytes = encode_chars(chars, multibyte);
+    let mut multibyte = false;
+    for &value in args { multibyte |= character(value)? >= 128; }
+    let bytes = encode_chars(args.iter().map(|&value| character(value).unwrap_or_else(|_| unreachable!("checked above"))), multibyte);
     Ok(cx.make_string(bytes, multibyte))
 }}
 
@@ -127,9 +128,15 @@ fn make_string(cx, length: Value, initial: Value; optional multibyte: Value) {
     let unit = encode_chars([code], multibyte);
     let size = count.checked_mul(unit.len())
         .ok_or_else(|| Fault::Error("String overflow".into()))?;
-    let mut bytes = Vec::new();
-    bytes.try_reserve_exact(size).map_err(|_| Fault::Error("String overflow".into()))?;
-    let fill = |bytes: &mut Vec<u8>, n: usize| for _ in 0..n { bytes.extend_from_slice(&unit); };
+    let mut bytes = if size <= crate::data::INLINE_BYTES { crate::data::StrBytes::new() } else {
+        let mut heap = Vec::new();
+        heap.try_reserve_exact(size).map_err(|_| Fault::Error("String overflow".into()))?;
+        crate::data::StrBytes::Heap(heap)
+    };
+    let fill = |bytes: &mut crate::data::StrBytes, n: usize| match unit[..] {
+        [byte] => bytes.resize(bytes.len() + n, byte),
+        _ => for _ in 0..n { bytes.extend_from_slice(&unit); },
+    };
     if count <= PART {
         fill(&mut bytes, count);
     } else {
