@@ -19,6 +19,7 @@ One line each; no code handles them (motion design, owner 2026-12-03).
 - A continued line is as wide as its widest painted row (GNU: the last visible x, under `word-wrap` too).
 - A truncated line is as wide as GNU's last visible x whatever the truncation glyph's width.
 - `posn-at-point` and `posn-at-x-y` carry `display` image/surface specs and single-row unescaped `display` strings (`(STRING . POS)`), not overlay `before-string`/`after-string` objects or wrapped/multi-line/escaped display strings; `posn-object-x-y` inside a display string counts from the string's first glyph rather than the clicked glyph.
+- A posn's object inside a compound, vector, `when` or margin display spec is nil.
 - `posn-at-point`'s width and height are the painted cursor's (GNU: the glyph's, so a stretch's whole width or a short glyph on a tall row differ).
 - `posn-at-point`'s COL counts characters from the row's start (GNU counts glyphs, so horizontal scrolling and line numbers differ).
 - Batch `posn-at-x-y` with no layout answers the window's start.

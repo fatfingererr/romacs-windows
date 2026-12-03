@@ -1791,9 +1791,9 @@ mod tests {
     }
 
     /// `posn-at-point' and `posn-at-x-y' carry a `display' image spec (text
-    /// property, overlay, or sliced) in slot 7 with glyph-relative object
-    /// x/y in slot 8, and a single-row `display' string as `(STRING . POS)'
-    /// in slot 4; clicks beside or below the glyph leave both nil.
+    /// property or overlay) in slot 7 with glyph-relative object x/y in
+    /// slot 8, and a single-row `display' string as `(STRING . POS)' in
+    /// slot 4; clicks beside or below the glyph leave both nil.
     #[test]
     fn posn_carries_display_image_and_string_objects() {
         let mut h = hosted();
@@ -1803,7 +1803,6 @@ mod tests {
         h.eval(&format!(r#"(progn (erase-buffer) (kill-all-local-variables)
           (insert "a" (propertize "pic" 'display '{svg}) "b\n"
                   "x" "ov" "y\n"
-                  "p" (propertize "s" 'display '((slice 0 0 0.5 0.5) {svg})) "q\n"
                   "m" (propertize "d" 'display "DISP") "n")
           (overlay-put (make-overlay 8 10) 'display '{svg})
           (goto-char 1) (set-window-start nil 1))"#));
@@ -1822,16 +1821,11 @@ mod tests {
         let ov_top: i64 = h.eval("(cdr (nth 2 (posn-at-point 8)))").parse().unwrap();
         assert_eq!(h.eval(&format!("(let ((p (posn-at-x-y {} {}))) (list (car (nth 7 p)) (nth 8 p)))", ov_left + 7, ov_top + 11)),
                    "(image (7 . 11))", "posn-at-x-y inside overlay image");
-        // Sliced image at pos 13 ("s"): 20x35 slice, object is the inner (image ...) spec.
-        let sl_left: i64 = h.eval("(car (nth 2 (posn-at-point 13)))").parse().unwrap();
-        let sl_top: i64 = h.eval("(cdr (nth 2 (posn-at-point 13)))").parse().unwrap();
-        assert_eq!(h.eval(&format!("(let ((p (posn-at-x-y {} {}))) (list (car (nth 7 p)) (nth 8 p) (nth 9 p)))", sl_left + 5, sl_top + 9)),
-                   "(image (5 . 9) (20 . 35))", "posn-at-x-y inside sliced image");
-        // Display string "DISP" at pos 17 ("d"): posn-at-point and posn-at-x-y.
-        let ds_left: i64 = h.eval("(car (nth 2 (posn-at-point 17)))").parse().unwrap();
-        let ds_top: i64 = h.eval("(cdr (nth 2 (posn-at-point 17)))").parse().unwrap();
+        // Display string "DISP" at pos 13 ("d"): posn-at-point and posn-at-x-y.
+        let ds_left: i64 = h.eval("(car (nth 2 (posn-at-point 13)))").parse().unwrap();
+        let ds_top: i64 = h.eval("(cdr (nth 2 (posn-at-point 13)))").parse().unwrap();
         let col_w: i64 = h.eval("(frame-char-width)").parse().unwrap();
-        assert_eq!(h.eval("(nth 4 (posn-at-point 17))"), "(\"DISP\" . 0)", "posn-at-point on display string");
+        assert_eq!(h.eval("(nth 4 (posn-at-point 13))"), "(\"DISP\" . 0)", "posn-at-point on display string");
         assert_eq!(h.eval(&format!("(nth 4 (posn-at-x-y {} {}))", ds_left + 2 * col_w + 1, ds_top + 2)),
                    "(\"DISP\" . 2)", "posn-at-x-y inside display string");
         assert_eq!(h.eval(&format!("(nth 4 (posn-at-x-y {} {}))", ds_left - 2, ds_top + 2)),

@@ -642,62 +642,24 @@ impl Leaf<'_> {
         }
     }
 
-    /// The image, surface, or non-empty display string at buffer position
-    /// POS in window W, via one `get-char-property'-style lookup of
-    /// `display' on BUFFER.
+    /// The `display' image, surface, or non-empty string at buffer position
+    /// POS in window W, via one `get-char-property'-style lookup on BUFFER.
     fn display_object(&mut self, w: Value, buffer: Value, pos: i64) -> std::result::Result<Option<DisplayObject>, Fault> {
         let Ok(text) = self.vm.shown_text(buffer) else { return Ok(None) };
         let range = text.accessible();
         let Ok(byte) = self.byte_of(buffer, pos) else { return Ok(None) };
         if byte < range.start.0 || byte >= range.end.0 { return Ok(None); }
         let display = self.vm.known_symbol(crate::known::Known::Display);
-        let mut spec = self.with_buffer(buffer, |leaf| leaf.vm.char_property_at_byte(buffer, byte, display, Some(w)).map_err(Fault::Error))?.0;
-        if spec == Value::NIL { return Ok(None); }
-        let symbol_is = |leaf: &Self, name: &str, v: Value| leaf.vm.names.get(name).is_some_and(|&slot| v == Value::reference(slot + 1, 7));
-        let mut eval = true;
-        if let Some((head, tail)) = self.pair(spec) && symbol_is(self, "disable-eval", head) {
-            eval = false;
-            spec = self.pair(tail).map_or(Value::NIL, |(first, _)| first);
+        let spec = self.with_buffer(buffer, |leaf| leaf.vm.char_property_at_byte(buffer, byte, display, Some(w)).map_err(Fault::Error))?.0;
+        if self.vm.str_view(spec).is_some_and(|view| view.chars > 0) {
+            return Ok(Some(DisplayObject::String(spec)));
         }
-        if let Ok(items) = self.vector_values(spec) {
-            for item in items { if let Some(found) = self.single_display_object(item, eval)? { return Ok(Some(found)); } }
-            return Ok(None);
-        }
-        let is_compound = self.pair(spec).is_some_and(|(head, _)| {
-            head != Value::NIL
-                && !self.pair(head).is_some_and(|(h, _)| symbol_is(self, "margin", h))
-                && !["image", "surface", "space", "when", "slice", "space-width", "height", "raise", "left-fringe", "right-fringe", "min-width"]
-                    .iter().any(|name| symbol_is(self, name, head))
-        });
-        if is_compound {
-            for item in self.vm.list_values(spec).unwrap_or_default() {
-                if let Some(found) = self.single_display_object(item, eval)? { return Ok(Some(found)); }
-            }
-            return Ok(None);
-        }
-        self.single_display_object(spec, eval)
-    }
-
-    /// What one `display' item shows in the text area: a valid image or
-    /// surface spec on a window-system frame, or a non-empty string.
-    fn single_display_object(&mut self, mut item: Value, eval: bool) -> std::result::Result<Option<DisplayObject>, Fault> {
-        let symbol_is = |leaf: &Self, name: &str, sym: Value| leaf.vm.names.get(name).is_some_and(|&slot| sym == Value::reference(slot + 1, 7));
-        if let Some((head, rest)) = self.pair(item) && symbol_is(self, "when", head) {
-            let Some((form, value)) = self.pair(rest) else { return Ok(None) };
-            if !eval || form != Value::TRUE { return Ok(None); }
-            item = value;
-        }
-        if let Some((head, rest)) = self.pair(item) && let Some((tag, tail)) = self.pair(head) && symbol_is(self, "margin", tag) {
-            let loc = self.pair(tail).map_or(Value::NIL, |(first, _)| first);
-            if symbol_is(self, "left-margin", loc) || symbol_is(self, "right-margin", loc) { return Ok(None); }
-            if loc == Value::NIL { item = self.pair(rest).map_or(rest, |(first, _)| first); }
-        }
-        if self.vm.str_view(item).is_some_and(|view| view.chars > 0) { return Ok(Some(DisplayObject::String(item))); }
         if !self.vm.window_system_open() { return Ok(None); }
-        let Some((head, _)) = self.pair(item) else { return Ok(None) };
-        let ok = (symbol_is(self, "image", head) && self.image_spec(item)?.is_some())
-            || (symbol_is(self, "surface", head) && self.surface_glyph(item).is_some());
-        Ok(ok.then_some(DisplayObject::Image(item)))
+        let Some((head, _)) = self.pair(spec) else { return Ok(None) };
+        let (image, surface) = (self.intern("image"), self.intern("surface"));
+        let ok = (head == image && self.image_spec(spec)?.is_some())
+            || (head == surface && self.surface_glyph(spec).is_some());
+        Ok(ok.then_some(DisplayObject::Image(spec)))
     }
 
 
