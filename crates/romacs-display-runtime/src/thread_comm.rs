@@ -324,10 +324,96 @@ impl From<FrameRef> for u64 {
 /// Whether EVENT may be dropped when its queue is full: pointer motion,
 /// whose next motion replaces it.  Every other input event is lossless.
 pub(crate) fn is_lossy_input_event(event: &InputEvent) -> bool {
-    matches!(
-        event,
-        InputEvent::PositionedPointer(PositionedPointerInput { action: PointerAction::Move { .. }, .. })
-    )
+    match event {
+        InputEvent::Tracked { event, .. } => is_lossy_input_event(event),
+        InputEvent::PositionedPointer(PositionedPointerInput { action: PointerAction::Move { .. }, .. }) => true,
+        _ => false,
+    }
+}
+
+/// Whether `discard-input` drops EVENT: user key, pointer, menu and file-drop
+/// events are discardable; window, focus, resize, monitor, image, surface,
+/// model, document and presentation notifications stay queued.
+#[must_use]
+pub fn is_discardable_user_input(event: &InputEvent) -> bool {
+    match event {
+        InputEvent::Tracked { event, .. } => is_discardable_user_input(event),
+        InputEvent::Key { .. }
+        | InputEvent::PositionedPointer(_)
+        | InputEvent::PresentedPointer { .. }
+        | InputEvent::ToolBarClick { .. }
+        | InputEvent::MenuBarClick { .. }
+        | InputEvent::MenuSelection { .. }
+        | InputEvent::FileDrop { .. } => true,
+        InputEvent::WindowResize { .. }
+        | InputEvent::WindowClose { .. }
+        | InputEvent::WindowFocus { .. }
+        | InputEvent::MonitorsChanged { .. }
+        | InputEvent::ImageStateChanged { .. }
+        | InputEvent::SurfaceCreateFailed { .. }
+        | InputEvent::Document { .. }
+        | InputEvent::Model { .. }
+        | InputEvent::FrameShaderFailed { .. }
+        | InputEvent::PresentationActivated { .. }
+        | InputEvent::PresentationDiscarded { .. }
+        | InputEvent::PresentationRetired { .. } => false,
+    }
+}
+
+/// The ingress sequence carried by EVENT, or 0 when untagged.
+#[must_use]
+pub fn input_sequence(event: &InputEvent) -> u64 {
+    match event {
+        InputEvent::Tracked { delivery, .. } => delivery.sequence(),
+        _ => 0,
+    }
+}
+
+/// Shared ingress counter and `discard-input` cutoff across the render thread,
+/// input bridge and evaluator: user input stamped at or before the cutoff is
+/// dropped wherever it sits in the pipeline, while system events and later
+/// input pass through.
+#[derive(Debug, Default)]
+pub struct InputCutoff {
+    next: std::sync::atomic::AtomicU64,
+    cutoff: std::sync::atomic::AtomicU64,
+}
+
+impl InputCutoff {
+    /// Assign a strictly increasing ingress sequence to a discardable user input event.
+    #[must_use]
+    pub fn stamp(&self) -> u64 {
+        self.next.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1
+    }
+
+    /// Advance the discard cutoff to cover every user input stamped so far.
+    pub fn discard_now(&self) -> u64 {
+        let now = self.next.load(std::sync::atomic::Ordering::Acquire);
+        self.cutoff.fetch_max(now, std::sync::atomic::Ordering::AcqRel).max(now)
+    }
+
+    /// Current discard cutoff (0 before any discard).
+    #[must_use]
+    pub fn cutoff(&self) -> u64 {
+        self.cutoff.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Whether EVENT was stamped at or before the current discard cutoff.
+    #[must_use]
+    pub fn is_discarded(&self, event: &InputEvent) -> bool {
+        let seq = input_sequence(event);
+        seq != 0 && is_discardable_user_input(event) && seq <= self.cutoff()
+    }
+
+    /// Whether EVENT already queued at `discard-input` time drops at CUTOFF:
+    /// untagged synthetic user input (`seq == 0`) drops too, while post-cutoff
+    /// input (`seq > cutoff`) and system events stay.
+    #[must_use]
+    pub fn is_discarded_at(event: &InputEvent, cutoff: u64) -> bool {
+        if !is_discardable_user_input(event) { return false; }
+        let seq = input_sequence(event);
+        seq == 0 || seq <= cutoff
+    }
 }
 
 /// Whether EVENT is a pointer's button or wheel, whose click count reads
@@ -620,6 +706,8 @@ pub trait InputInterrupt: Send + Sync {
     fn interrupt(&self, event: &InputEvent) -> bool;
     /// A physical key was published to the evaluator's input queue.
     fn key_queued(&self) {}
+    /// Assign an ingress sequence for a discardable user input event (0 when unused).
+    fn stamp_input(&self) -> u64 { 0 }
     /// The last native window requested a close.
     fn window_closed(&self) {}
     /// How long the evaluator has been busy, while it is: since it last
@@ -766,6 +854,17 @@ impl RenderComms {
         receipt
     }
 
+    fn stamp_delivery(
+        &self,
+        event: &InputEvent,
+        delivery: Option<romacs_display_protocol::input_progress::InputDelivery>,
+    ) -> Option<romacs_display_protocol::input_progress::InputDelivery> {
+        if !is_discardable_user_input(event) || is_lossy_input_event(event) { return delivery; }
+        let seq = self.input_interrupt.as_ref().map_or(0, |hook| hook.stamp_input());
+        if seq == 0 { return delivery; }
+        Some(delivery.unwrap_or_else(romacs_display_protocol::input_progress::InputDelivery::new).with_sequence(seq))
+    }
+
     fn queue_input(
         &self,
         event: InputEvent,
@@ -777,7 +876,7 @@ impl RenderComms {
             self.tell(Fact::FrameClosed(emacs_frame_id));
         }
         Self::trace_input_received(&event);
-        let event = match delivery {
+        let event = match self.stamp_delivery(&event, delivery) {
             Some(delivery) => InputEvent::Tracked { delivery, event: Box::new(event) },
             None => event,
         };

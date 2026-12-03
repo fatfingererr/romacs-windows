@@ -4,18 +4,20 @@
 //! handle_interrupt).
 use romacs_display_runtime::backend::wgpu::ROMACS_CTRL_MASK;
 use romacs_display_runtime::host_types::FrontendKey;
-use romacs_display_runtime::thread_comm::{InputEvent, InputInterrupt};
+use romacs_display_runtime::thread_comm::{InputCutoff, InputEvent, InputInterrupt};
 use romacs_vm::{CommandEvent, QUIT_CHAR, QuitSignal};
 use std::sync::Arc;
 
-/// Takes the quit character out of band while the evaluator is busy.
-pub struct QuitHook(pub Arc<QuitSignal>);
+/// Takes the quit character out of band while the evaluator is busy, and
+/// stamps queued user input against the shared `discard-input` cutoff.
+pub struct QuitHook(pub Arc<QuitSignal>, pub Arc<InputCutoff>);
 
 impl InputInterrupt for QuitHook {
     fn interrupt(&self, event: &InputEvent) -> bool {
         is_quit_char(event) && self.0.interrupt_from_host()
     }
     fn key_queued(&self) { self.0.note_busy_input(); }
+    fn stamp_input(&self) -> u64 { self.1.stamp() }
     fn window_closed(&self) { self.0.close_terminal(); }
     fn busy_for_at(&self, now: romacs_display_protocol::frame_time::EventTime) -> Option<std::time::Duration> {
         self.0.busy_for_at(now)
@@ -60,7 +62,7 @@ mod tests {
     #[test]
     fn the_hook_takes_it_only_from_a_busy_evaluator() {
         let signal = Arc::new(QuitSignal::new());
-        let hook = QuitHook(signal.clone());
+        let hook = QuitHook(signal.clone(), Arc::new(InputCutoff::default()));
         signal.set_busy(false);
         assert!(!hook.interrupt(&quit_key(1)), "waiting: queued as a key");
         signal.set_busy(true);

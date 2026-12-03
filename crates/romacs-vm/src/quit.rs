@@ -145,22 +145,42 @@ pub(super) const TURN_ATTENTION: u32 = INPUT_PENDING | TURN_EXIT | TURN_CLOSED;
 const PRESSES: u32 = 0xffff;
 
 /// Whether the evaluator is waiting for input, running a command (quits on
-/// the first `C-g'), or running non-command work such as timers or filters
-/// (first `C-g' queues as a key; a second while still running force-quits).
+/// the first `C-g'), or running non-command work such as timers or hooks
+/// (`defer_first: true` queues the first `C-g` as key 7; `false` arms the
+/// next `C-g` to force-quit).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum BusyMode {
+pub(crate) enum BusyState {
     Idle,
     Command,
-    NonCommand,
+    NonCommand { defer_first: bool },
 }
 
-impl BusyMode {
+impl BusyState {
     pub(crate) const fn as_u8(self) -> u8 {
-        match self { Self::Idle => 0, Self::Command => 1, Self::NonCommand => 2 }
+        match self {
+            Self::Idle => 0,
+            Self::Command => 1,
+            Self::NonCommand { defer_first: true } => 2,
+            Self::NonCommand { defer_first: false } => 3,
+        }
     }
 
     pub(crate) const fn from_u8(raw: u8) -> Self {
-        match raw { 1 => Self::Command, 2 => Self::NonCommand, _ => Self::Idle }
+        match raw {
+            1 => Self::Command,
+            2 => Self::NonCommand { defer_first: true },
+            3 => Self::NonCommand { defer_first: false },
+            _ => Self::Idle,
+        }
+    }
+
+    const fn to_bits(self) -> u32 {
+        match self {
+            Self::Idle => 0,
+            Self::Command => BUSY,
+            Self::NonCommand { defer_first: true } => BUSY | NON_COMMAND | DEFER_FIRST_QUIT,
+            Self::NonCommand { defer_first: false } => BUSY | NON_COMMAND,
+        }
     }
 }
 
@@ -312,46 +332,55 @@ impl QuitSignal {
     /// them as keys. Returns them. Only the evaluator calls this, so the
     /// busy bit does not change between the look and the update.
     pub fn set_busy(&self, busy: bool) -> u32 {
-        self.set_busy_mode(if busy { BusyMode::Command } else { BusyMode::Idle })
+        self.set_busy_state_inner(if busy { BusyState::Command } else { BusyState::Idle }, false)
     }
 
-    pub(crate) fn set_busy_mode(&self, mode: BusyMode) -> u32 {
-        self.set_busy_mode_inner(mode, false)
+    pub(crate) fn set_busy_state(&self, state: BusyState) -> u32 {
+        self.set_busy_state_inner(state, false)
     }
 
-    /// Temporarily mark the evaluator idle during a key-sequence read while
-    /// preserving `INPUT_PENDING` for any owner-turn input still queued.
+    /// Temporarily mark the evaluator idle while preserving `INPUT_PENDING`
+    /// for any owner-turn input still queued.
     pub(crate) fn pause_busy(&self) -> u32 {
-        self.set_busy_mode_inner(BusyMode::Idle, true)
+        self.set_busy_state_inner(BusyState::Idle, true)
     }
 
-    fn set_busy_mode_inner(&self, mode: BusyMode, keep_input: bool) -> u32 {
-        let busy = mode != BusyMode::Idle;
-        if busy && !self.busy() {
-            self.since.store(clock(), Ordering::Relaxed);
+    fn set_busy_state_inner(&self, state: BusyState, keep_input: bool) -> u32 {
+        let current = self.word.load(Ordering::Relaxed);
+        let busy = state != BusyState::Idle;
+        if !busy {
+            let clear = if keep_input { BUSY_BITS | PRESSES } else { BUSY_BITS | PRESSES | INPUT_PENDING };
+            if current & clear == 0 {
+                return 0;
+            }
+        } else {
+            let bits = state.to_bits();
+            if current & BUSY_BITS == bits {
+                return 0;
+            }
+            if current & BUSY == 0 {
+                self.since.store(clock(), Ordering::Relaxed);
+            }
         }
         // Pair the idle publication with the host's completion-watch load.
         let order = if busy { Ordering::AcqRel } else { Ordering::SeqCst };
         let idle_keep = DEADLINE | TURN_EXIT | TURN_PARKED | TURN_CLOSED | if keep_input { INPUT_PENDING } else { 0 };
+        let bits = state.to_bits();
         let previous = self.word.fetch_update(order, Ordering::Acquire, |word| {
-            Some(match mode {
-                BusyMode::Idle => word & idle_keep,
-                BusyMode::Command => (word & !BUSY_BITS) | BUSY,
-                BusyMode::NonCommand => (word & !BUSY_BITS) | BUSY | NON_COMMAND | DEFER_FIRST_QUIT,
-            })
+            Some(if busy { (word & !BUSY_BITS) | bits } else { word & idle_keep })
         }).expect("the update always answers");
         if busy { 0 } else { previous & PRESSES }
     }
 
     #[inline(always)]
-    pub(crate) fn busy_mode(&self) -> BusyMode {
+    pub(crate) fn busy_state(&self) -> BusyState {
         let word = self.word.load(Ordering::Relaxed);
         if word & BUSY == 0 {
-            BusyMode::Idle
+            BusyState::Idle
         } else if word & NON_COMMAND != 0 {
-            BusyMode::NonCommand
+            BusyState::NonCommand { defer_first: word & DEFER_FIRST_QUIT != 0 }
         } else {
-            BusyMode::Command
+            BusyState::Command
         }
     }
 
@@ -846,11 +875,26 @@ impl Vm {
     /// callbacks): the first C-g queues as a key, and a second while the same
     /// work is still running force-quits it.
     pub fn enter_non_command_busy(&mut self) {
-        self.mutator.quit.set_busy_mode(BusyMode::NonCommand);
+        self.mutator.quit.set_busy_state(BusyState::NonCommand { defer_first: true });
     }
 
-    pub(crate) fn restore_busy_mode(&mut self, mode: BusyMode) {
-        for _ in 0..self.mutator.quit.set_busy_mode(mode) {
+    /// Enter a fresh non-command callback scope, returning the outer
+    /// [`BusyState`] (including its `defer_first` flag) to restore on exit.
+    pub(crate) fn enter_non_command_scope(&mut self) -> BusyState {
+        let prev = self.mutator.quit.busy_state();
+        self.mutator.quit.set_busy_state(BusyState::NonCommand { defer_first: true });
+        prev
+    }
+
+    /// Restore a saved [`BusyState`] from an inner scope or read, keeping
+    /// `INPUT_PENDING` intact when restoring to `Idle`.
+    pub(crate) fn restore_busy_state(&mut self, state: BusyState) {
+        let presses = if state == BusyState::Idle {
+            self.mutator.quit.pause_busy()
+        } else {
+            self.mutator.quit.set_busy_state(state)
+        };
+        for _ in 0..presses {
             self.handle_interrupt();
         }
     }
@@ -865,7 +909,9 @@ impl Vm {
     /// The host's command ended: a C-g it did not take sets `quit-flag', as
     /// GNU's handle_interrupt does, for the next read (`take_quit_key').
     pub fn leave_busy(&mut self) {
-        self.restore_busy_mode(BusyMode::Idle);
+        for _ in 0..self.mutator.quit.set_busy(false) {
+            self.handle_interrupt();
+        }
     }
 
     /// Evaluate SOURCE as Lisp a host runs while it waits for a key (GNU's
@@ -1222,16 +1268,23 @@ mod tests {
     #[test]
     fn non_command_defers_first_quit_and_forces_second() {
         let signal = QuitSignal::new();
-        signal.set_busy_mode(BusyMode::NonCommand);
-        assert_eq!(signal.busy_mode(), BusyMode::NonCommand);
+        signal.set_busy_state(BusyState::NonCommand { defer_first: true });
+        assert_eq!(signal.busy_state(), BusyState::NonCommand { defer_first: true });
         assert!(!signal.interrupt(), "first C-g queues during non-command work");
+        assert_eq!(signal.busy_state(), BusyState::NonCommand { defer_first: false });
         assert!(!signal.pressed() && !signal.forced());
+        // Saving and restoring across a nested read preserves `defer_first: false`.
+        let saved = signal.busy_state();
+        assert_eq!(signal.pause_busy(), 0);
+        assert_eq!(signal.busy_state(), BusyState::Idle);
+        signal.set_busy_state(saved);
+        assert_eq!(signal.busy_state(), BusyState::NonCommand { defer_first: false });
         assert!(signal.interrupt(), "second C-g while still running takes and force-quits");
         assert!(signal.pressed() && signal.forced());
-        assert_eq!(signal.set_busy_mode(BusyMode::Idle), 1);
+        assert_eq!(signal.set_busy(false), 1);
         assert!(!signal.busy() && !signal.forced());
 
-        signal.set_busy_mode(BusyMode::NonCommand);
+        signal.set_busy_state(BusyState::NonCommand { defer_first: true });
         assert!(!signal.interrupt_from_host(), "fresh non-command span defers first C-g again");
         assert!(signal.interrupt_from_host(), "second C-g force-quits");
     }

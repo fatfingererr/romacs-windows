@@ -591,7 +591,7 @@ fn wait<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, display: bool) -> Result
         if redraw && m.leaf((), |vm, ()| {
             Ok::<_, String>(!vm.redisplay_inhibited()? && !(vm.echo_current() && with_waiting(vm, |wait| wait.host.input_pending())))
         })? {
-            match show_before_read(m, gc.by_ref())? {
+            match crate::command_loop::non_command_scope(m, gc.by_ref(), show_before_read)? {
                 BeforeRead::Painted => redraw = false,
                 BeforeRead::NotPainted => (),
                 BeforeRead::Ended => return Ok(()),
@@ -612,7 +612,7 @@ fn wait<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, display: bool) -> Result
         m.leaf((), |vm, ()| if vm.take_debug_event() { vm.poll_quit() } else { Ok(()) })?;
         let (resize, done) = m.leaf((), next_event)?;
         if let Some((frame, width, height)) = resize {
-            threaded::resize(m, gc.by_ref(), (frame, width, height))?;
+            crate::command_loop::non_command_scope(m, gc.by_ref(), |m, gc| threaded::resize(m, gc, (frame, width, height)))?;
             redraw = true;
         }
         if done {
@@ -651,16 +651,21 @@ fn wait_state<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>) -> Result<String> {
 /// `Vm::land_images` within the wait: the decodes that finished landed, and
 /// each loader's error logged to *Messages* unshown, its Lisp a request.
 /// Whether any decode finished.
-fn land_images<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>) -> Result<bool> {
+fn land_images<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>) -> Result<bool> {
     let (messages, landed) = m.leaf((), |vm, ()| vm.image_completions());
-    for message in messages {
-        let frame = m.leaf(message.as_str(), |vm, message| {
-            let text = vm.allocate_object(crate::data::Object::String(Box::new(crate::data::LispString::new(message))));
-            vm.root_frame(&[text])
-        });
-        let logged = threaded::call_source(m, gc.by_ref(), crate::prim::IMAGE_ERROR_LOG, Some(&frame), (), |_, (), logged| logged.map(|_| ()));
-        m.leaf(frame, Vm::drop_frame);
-        logged?;
+    if !messages.is_empty() {
+        crate::command_loop::non_command_scope(m, gc, |m, mut gc| {
+            for message in messages {
+                let frame = m.leaf(message.as_str(), |vm, message| {
+                    let text = vm.allocate_object(crate::data::Object::String(Box::new(crate::data::LispString::new(message))));
+                    vm.root_frame(&[text])
+                });
+                let logged = threaded::call_source(m, gc.by_ref(), crate::prim::IMAGE_ERROR_LOG, Some(&frame), (), |_, (), logged| logged.map(|_| ()));
+                m.leaf(frame, Vm::drop_frame);
+                logged?;
+            }
+            Ok::<_, String>(())
+        })?;
     }
     Ok(landed)
 }
@@ -723,9 +728,9 @@ fn next_event(vm: &mut Vm, (): ()) -> Result<(Option<(Option<u64>, u32, u32)>, b
         timeout = Some(timeout.map_or(left, |timeout| timeout.min(left)));
     }
     with_waiting(vm, |wait| wait.host.watch_processes(&fds));
-    let busy = vm.mutator.quit.busy_mode();
-    for _ in 0..vm.mutator.quit.set_busy(false) {
-        vm.handle_interrupt();
+    let busy = vm.mutator.quit.busy_state();
+    if busy != crate::quit::BusyState::Idle {
+        vm.pause_busy();
     }
     // A key a `switch-frame' event went before is read next.
     let (event, frame) = match (vm.read_quit_event(), vm.deferred_event.take()) {
@@ -733,7 +738,9 @@ fn next_event(vm: &mut Vm, (): ()) -> Result<(Option<(Option<u64>, u32, u32)>, b
         (None, Some((event, frame))) => (Ok(event), frame),
         (None, None) => with_waiting(vm, |wait| { let event = wait.host.next_event(timeout); (event, wait.host.event_frame()) }),
     };
-    vm.mutator.quit.set_busy_mode(busy);
+    if busy != crate::quit::BusyState::Idle {
+        vm.mutator.quit.set_busy_state(busy);
+    }
     let event = event?;
     if matches!(event, HostEvent::Key(_) | HostEvent::NativeKey(..) | HostEvent::Focus(_) | HostEvent::Model { .. } | HostEvent::Document { .. }) {
         vm.take_admitted_owner_key();

@@ -207,13 +207,16 @@ fn modified_tick(vm: &mut Vm) -> Done<i64> {
 /// not during key-sequence reads or hooks between keys.
 fn run<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, state: &RootFrame, tick: i64) -> Done<()> {
     let prev = m.leaf((), |vm, ()| {
-        let prev = vm.mutator.quit.busy_mode();
-        if prev != crate::quit::BusyMode::Command { vm.enter_busy(); }
+        let prev = vm.mutator.quit.busy_state();
+        if prev != crate::quit::BusyState::Command { vm.enter_busy(); }
         prev.as_u8()
     });
     let outcome = run_body(m, gc, state, tick);
-    if prev != crate::quit::BusyMode::Command.as_u8() {
-        m.leaf(prev, |vm, prev| vm.restore_busy_mode(crate::quit::BusyMode::from_u8(prev)));
+    if prev != crate::quit::BusyState::Command.as_u8() {
+        m.leaf(prev, |vm, prev| {
+            let state = crate::quit::BusyState::from_u8(prev);
+            if state == crate::quit::BusyState::Idle { vm.leave_busy(); } else { vm.restore_busy_state(state); }
+        });
     }
     outcome
 }

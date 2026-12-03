@@ -290,8 +290,8 @@ fn vs<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, place: (usize, usize
 pub(super) fn read<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, flags: (bool, bool, bool), out: &RootFrame) -> Done<()> {
     let prev = m.leaf((at, flags), |vm, (at, flags)| {
         vm.reads.act(at).keyseq = Some(KeyseqFrame::new(flags));
-        let prev = vm.mutator.quit.busy_mode();
-        if prev != crate::quit::BusyMode::Idle { vm.pause_busy(); }
+        let prev = vm.mutator.quit.busy_state();
+        if prev != crate::quit::BusyState::Idle { vm.pause_busy(); }
         prev.as_u8()
     });
     let outcome = body(m, gc.by_ref(), at, out);
@@ -303,8 +303,8 @@ pub(super) fn read<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, flags: 
         act.keyseq.take().is_some_and(|frame| frame.started)
     });
     let ended = if started { end_hooks(m, gc, outcome.is_err()) } else { Ok(()) };
-    if prev != crate::quit::BusyMode::Idle.as_u8() {
-        m.leaf(prev, |vm, prev| vm.restore_busy_mode(crate::quit::BusyMode::from_u8(prev)));
+    if prev != crate::quit::BusyState::Idle.as_u8() {
+        m.leaf(prev, |vm, prev| vm.restore_busy_state(crate::quit::BusyState::from_u8(prev)));
     }
     outcome.and(ended)
 }
@@ -313,21 +313,23 @@ pub(super) fn read<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, flags: 
 /// kept across them.
 fn end_hooks<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, escaping: bool) -> Done<()> {
     if !m.leaf((), |vm, ()| var(vm, Known::RomacsSequenceEndFunctions) != Value::NIL) { return Ok(()); }
-    let frame = m.leaf((), |vm, ()| {
-        let hooks = [vm.known_symbol(Known::RunHooks), vm.known_symbol(Known::RomacsSequenceEndFunctions)];
-        vm.root_frame(&hooks)
-    });
-    let then = |vm: &mut Vm, (): (), value: crate::Result<Value>| value.map(|_| ()).map_err(|error| escape(vm, error));
-    let ended = if escaping {
-        threaded::call_frame_keeping_escape(m, gc, &frame, (), then)
-    } else {
-        threaded::call_frame(m, gc, &frame, (), then)
-    };
-    m.leaf(frame, |vm, frame| {
-        vm.drop_frame(frame);
-        vm.reads.callouts += 1;
-    });
-    ended
+    super::non_command_scope(m, gc, |m, gc| {
+        let frame = m.leaf((), |vm, ()| {
+            let hooks = [vm.known_symbol(Known::RunHooks), vm.known_symbol(Known::RomacsSequenceEndFunctions)];
+            vm.root_frame(&hooks)
+        });
+        let then = |vm: &mut Vm, (): (), value: crate::Result<Value>| value.map(|_| ()).map_err(|error| escape(vm, error));
+        let ended = if escaping {
+            threaded::call_frame_keeping_escape(m, gc, &frame, (), then)
+        } else {
+            threaded::call_frame(m, gc, &frame, (), then)
+        };
+        m.leaf(frame, |vm, frame| {
+            vm.drop_frame(frame);
+            vm.reads.callouts += 1;
+        });
+        ended
+    })
 }
 
 /// The read itself: replays until a sequence is complete.
@@ -600,18 +602,7 @@ fn new_event<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize, before: Ro
     read?;
     cleared?;
     if !kept { return Ok(false); }
-    if m.leaf((), |vm, ()| var(vm, Known::RomacsKeyReadFunctions) != Value::NIL) {
-        call(m, gc.by_ref(), depth, depth, |vm, depth| {
-            let key = frame(vm, depth).key;
-            Ok(vec![vm.known_symbol(Known::RunHookWithArgs), vm.known_symbol(Known::RomacsKeyReadFunctions), key])
-        })?;
-    }
-    // Once per sequence, after its first event and before it is looked up:
-    // a choice of keymaps made here holds for the whole sequence.
-    if !m.leaf(depth, |vm, depth| std::mem::replace(&mut frame(vm, depth).started, true))
-        && m.leaf((), |vm, ()| var(vm, Known::RomacsSequenceStartFunctions) != Value::NIL) {
-        call(m, gc.by_ref(), depth, (), |vm, ()| Ok(vec![vm.known_symbol(Known::RunHooks), vm.known_symbol(Known::RomacsSequenceStartFunctions)]))?;
-    }
+    run_read_hooks(m, gc.by_ref(), depth)?;
     m.leaf((depth, changed), |vm, (depth, changed)| {
         let f = frame(vm, depth);
         if !f.first_taken {
@@ -627,12 +618,38 @@ fn new_event<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize, before: Ro
     Ok(true)
 }
 
-/// Clear `quit-flag` after `read_char` only when a quit event was read (or
-/// when it is already nil so a watcher still runs before classification):
-/// reading an ordinary key like `C-c` must not wipe a legitimately set flag.
+/// Run `romacs--key-read-functions` and (once per sequence)
+/// `romacs--sequence-start-functions`, each in its own `NonCommand` scope
+/// only when the hook is non-nil.
+fn run_read_hooks<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize) -> Done<()> {
+    if m.leaf((), |vm, ()| var(vm, Known::RomacsKeyReadFunctions) != Value::NIL) {
+        super::non_command_scope(m, gc.by_ref(), |m, gc| {
+            call(m, gc, depth, depth, |vm, depth| {
+                let key = frame(vm, depth).key;
+                Ok(vec![vm.known_symbol(Known::RunHookWithArgs), vm.known_symbol(Known::RomacsKeyReadFunctions), key])
+            })
+        })?;
+    }
+    if !m.leaf(depth, |vm, depth| std::mem::replace(&mut frame(vm, depth).started, true))
+        && m.leaf((), |vm, ()| var(vm, Known::RomacsSequenceStartFunctions) != Value::NIL) {
+        super::non_command_scope(m, gc, |m, gc| {
+            call(m, gc, depth, (), |vm, ()| {
+                Ok(vec![vm.known_symbol(Known::RunHooks), vm.known_symbol(Known::RomacsSequenceStartFunctions)])
+            })
+        })?;
+    }
+    Ok(())
+}
+
+/// Clear `quit-flag` after `read_char` only when a host quit event was read,
+/// or when a watcher is installed on a nil `quit-flag` so it still runs
+/// before classification: ordinary unwatched keys skip the lookup entirely.
 fn clear_read_quit<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, depth: usize, read: Done<bool>) -> Done<()> {
     let Ok(quit) = read else { return Ok(()) };
-    if quit || m.leaf((), |vm, ()| var(vm, Known::QuitFlag) == Value::NIL) {
+    if quit || m.leaf((), |vm, ()| {
+        let slot = vm.known_slot(Known::QuitFlag);
+        vm.variable_trapped(vm.indirect_variable(slot)) && var(vm, Known::QuitFlag) == Value::NIL
+    }) {
         step(m, gc, depth, depth, |vm, depth| store(vm, depth, Known::QuitFlag, Value::NIL))
     } else {
         Ok(())
@@ -897,11 +914,13 @@ fn prefix_help<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize) -> Done<
         f.clean && f.checkpoint.as_ref().is_some_and(|c| c.n + 1 == n) && f.mock <= n && f.scans.iter().all(|scan| scan.start >= n)
     });
     let taken = clean && {
-        call(m, gc.by_ref(), depth, depth, |vm, depth| {
-            let f = frame(vm, depth);
-            let (prefix, key) = (f.keybuf[..f.n - 1].to_vec(), f.key);
-            let (run, hook) = (vm.known_symbol(Known::RunHookWithArgsUntilSuccess), vm.known_symbol(Known::RomacsPrefixHelpFunctions));
-            Ok(vec![run, hook, Leaf::new(vm).vector(&prefix), key])
+        super::non_command_scope(m, gc.by_ref(), |m, gc| {
+            call(m, gc, depth, depth, |vm, depth| {
+                let f = frame(vm, depth);
+                let (prefix, key) = (f.keybuf[..f.n - 1].to_vec(), f.key);
+                let (run, hook) = (vm.known_symbol(Known::RunHookWithArgsUntilSuccess), vm.known_symbol(Known::RomacsPrefixHelpFunctions));
+                Ok(vec![run, hook, Leaf::new(vm).vector(&prefix), key])
+            })
         })?;
         m.leaf(depth, |vm, depth| vm.reads.act(depth).result != Value::NIL)
     };

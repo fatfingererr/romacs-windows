@@ -957,7 +957,7 @@ fn run() -> Result<Option<exit::Exit>, String> {
     if live && geometry.is_none() && display.wayland_socket().is_none() { host.maximize_primary(); }
     // A live session's C-g quits a busy evaluator out of band (quit.rs).
     let quit = live.then(|| std::sync::Arc::new(romacs_vm::QuitSignal::new()));
-    if let Some(quit) = &quit { host.set_input_interrupt(std::sync::Arc::new(quit::QuitHook(quit.clone()))); }
+    if let Some(quit) = &quit { host.set_input_interrupt(std::sync::Arc::new(quit::QuitHook(quit.clone(), sender.input_cutoff().clone()))); }
     if let Some(phases) = &mut phases { phases.mark("window"); }
     let (result_tx, result_rx) = std::sync::mpsc::channel();
     let start = phases.as_ref().map(startup::Phases::start);
@@ -1811,7 +1811,7 @@ fn evaluate(
         // inside it took from the channel; later input waits for the next.
         let available = sender.input().len();
         romacs_vm_gui::watchdog::input_taken();
-        presentation::admit(&mut queue(&host), sender.input().try_iter(), available);
+        presentation::admit(&mut queue(&host), sender.input().try_iter().take(available).filter(|event| !sender.input_discarded(event)), available);
         loop {
             // read_char returns the quit character for a quit still pending
             // (keyboard.c:4102), ahead of the keys typed meanwhile.
@@ -2089,7 +2089,7 @@ fn evaluate(
                 if vm.take_quit_key() { queue(&host).push_back(quit::quit_key(romacs_display_runtime::paint_host::INITIAL_FRAME)); continue; }
                 // A live image's pass steps here first, while nothing else is due.
                 match live_image::wait(&mut vm, sender.input(), &terminal_ready, timers::sooner(live_presentation.wait(presentation::render_stall()), idle.delay), &processes) {
-                    terminal_wait::Wake::Input(event) => queue(&host).push_back(event),
+                    terminal_wait::Wake::Input(event) => if !sender.input_discarded(&event) { queue(&host).push_back(event); },
                     terminal_wait::Wake::Closed => return Ok(exit::Exit::new("host-input-closed", "", 1)),
                     terminal_wait::Wake::Terminal | terminal_wait::Wake::Process | terminal_wait::Wake::Timeout => {},
                 }

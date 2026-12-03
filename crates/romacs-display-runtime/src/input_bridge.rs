@@ -9,7 +9,7 @@
 //! The render thread shares no memory with the evaluator for these: it only
 //! sends, so the thread here is where a transport from another process
 //! would deliver them instead.
-use crate::thread_comm::{Fact, InputEvent};
+use crate::thread_comm::{Fact, InputCutoff, InputEvent};
 use crossbeam_channel::{Receiver, Sender};
 use romacs_display_protocol::key_repeat_log::{KeyRepeatCounts, KeyRepeatLog};
 use std::collections::HashMap;
@@ -201,12 +201,18 @@ impl Facts {
 /// keeps and the channel input goes on, in the order it came.  It ends when
 /// the render thread's input ends and what it held has gone on, and so does
 /// that channel.
-pub(crate) fn spawn(input: Receiver<InputEvent>, facts: Receiver<Fact>, capacity: usize)
-    -> std::io::Result<(Arc<Facts>, Receiver<InputEvent>)> {
+pub(crate) fn spawn(
+    input: Receiver<InputEvent>,
+    facts: Receiver<Fact>,
+    capacity: usize,
+    cutoff: Arc<InputCutoff>,
+) -> std::io::Result<(Arc<Facts>, Receiver<InputEvent>)> {
     let kept = Arc::new(Facts::default());
     let (tx, rx) = crossbeam_channel::bounded(capacity);
     let bridge = kept.clone();
-    std::thread::Builder::new().name("romacs-input".into()).spawn(move || run(&bridge, &input, &facts, &tx))?;
+    std::thread::Builder::new()
+        .name("romacs-input".into())
+        .spawn(move || run(&bridge, &input, &facts, &tx, &cutoff))?;
     Ok((kept, rx))
 }
 
@@ -215,13 +221,48 @@ pub(crate) fn spawn(input: Receiver<InputEvent>, facts: Receiver<Fact>, capacity
 /// fills and holds it back; facts and replies are read throughout.
 const HELD: usize = 4096;
 
+fn purge_discarded(held: &mut std::collections::VecDeque<InputEvent>, cutoff: &InputCutoff, last_cut: &mut u64) {
+    let cut = cutoff.cutoff();
+    if cut != *last_cut {
+        *last_cut = cut;
+        held.retain(|event| !cutoff.is_discarded(event));
+    }
+}
+
+fn accept_input(
+    held: &mut std::collections::VecDeque<InputEvent>,
+    out: &Sender<InputEvent>,
+    cutoff: &InputCutoff,
+    event: InputEvent,
+) -> bool {
+    if cutoff.is_discarded(&event) {
+        return true;
+    }
+    if !crate::thread_comm::is_lossy_input_event(&event) {
+        held.push_back(event);
+    } else if held.is_empty() && let Err(crossbeam_channel::TrySendError::Disconnected(_)) = out.try_send(event) {
+        return false;
+    }
+    true
+}
+
 /// Pass input on in order, as the render thread would have queued it:
-/// pointer motion dropped while the evaluator is behind, every other event
-/// held for it.  Facts and replies are taken whatever the evaluator holds.
-fn run(kept: &Facts, input: &Receiver<InputEvent>, facts: &Receiver<Fact>, out: &Sender<InputEvent>) {
+/// pointer motion dropped while the evaluator is behind, user input at or
+/// before `cutoff` dropped as soon as seen, every other event held for it.
+/// Facts and replies are taken whatever the evaluator holds.
+fn run(
+    kept: &Facts,
+    input: &Receiver<InputEvent>,
+    facts: &Receiver<Fact>,
+    out: &Sender<InputEvent>,
+    cutoff: &InputCutoff,
+) {
     let mut held: std::collections::VecDeque<InputEvent> = std::collections::VecDeque::new();
     let (mut input_open, mut facts_open) = (true, true);
+    let mut last_cut = 0u64;
     while input_open || !held.is_empty() {
+        purge_discarded(&mut held, cutoff, &mut last_cut);
+        if !input_open && held.is_empty() { break; }
         let mut select = crossbeam_channel::Select::new();
         let tell = facts_open.then(|| select.recv(facts));
         let read = (input_open && held.len() < HELD).then(|| select.recv(input));
@@ -231,27 +272,12 @@ fn run(kept: &Facts, input: &Receiver<InputEvent>, facts: &Receiver<Fact>, out: 
         if index == tell {
             match ready.recv(facts) {
                 Ok(fact) => kept.take(fact),
-                Err(_) => {
-                    // The render side is gone, though input may still wait.
-                    facts_open = false;
-                    kept.abandon();
-                }
+                Err(_) => { facts_open = false; kept.abandon(); }
             }
         } else if index == read {
             match ready.recv(input) {
-                Ok(event) => {
-                    if !crate::thread_comm::is_lossy_input_event(&event) {
-                        held.push_back(event);
-                    } else if held.is_empty() && let Err(crossbeam_channel::TrySendError::Disconnected(_)) = out.try_send(event) {
-                        return kept.abandon();
-                    }
-                }
-                Err(_) => {
-                    // The render side is gone: no reply will come, though
-                    // what it sent still reaches the evaluator.
-                    input_open = false;
-                    kept.abandon();
-                }
+                Ok(event) => if !accept_input(&mut held, out, cutoff, event) { return kept.abandon(); },
+                Err(_) => { input_open = false; kept.abandon(); }
             }
         } else if index == room {
             let Some(event) = held.pop_front() else { continue };
@@ -277,10 +303,18 @@ mod tests {
     }
 
     fn bridge(capacity: usize) -> (Sender<InputEvent>, Sender<Fact>, Arc<Facts>, Receiver<InputEvent>) {
+        let (input, facts, kept, out, _cutoff) = bridge_with_cutoff(capacity);
+        (input, facts, kept, out)
+    }
+
+    fn bridge_with_cutoff(capacity: usize)
+        -> (Sender<InputEvent>, Sender<Fact>, Arc<Facts>, Receiver<InputEvent>, Arc<InputCutoff>)
+    {
         let (input, input_rx) = crossbeam_channel::unbounded();
         let (facts, facts_rx) = crossbeam_channel::unbounded();
-        let (kept, out) = spawn(input_rx, facts_rx, capacity).unwrap();
-        (input, facts, kept, out)
+        let cutoff = Arc::new(InputCutoff::default());
+        let (kept, out) = spawn(input_rx, facts_rx, capacity, cutoff.clone()).unwrap();
+        (input, facts, kept, out, cutoff)
     }
 
     /// Facts stay with the bridge; input goes on, in order.
@@ -405,5 +439,52 @@ mod tests {
         drop(facts);
         assert!(matches!(answer.recv_timeout(Duration::from_secs(5)), Err(crossbeam_channel::RecvTimeoutError::Disconnected)));
         drop(input);
+    }
+
+    /// A `C-c` queued in the input bridge before `discard-input` is dropped
+    /// by the bridge once the cutoff advances, while system events and keys
+    /// stamped after the cutoff pass through in order.
+    #[test]
+    fn discard_cutoff_drops_held_keys_and_keeps_system_and_later_input() {
+        use romacs_display_protocol::input_progress::InputDelivery;
+        let (input, _facts, _kept, out, cutoff) = bridge_with_cutoff(1);
+        let stamped = |ch: char| {
+            let delivery = InputDelivery::new().with_sequence(cutoff.stamp());
+            let receipt = delivery.receipt();
+            let event = InputEvent::Tracked {
+                delivery,
+                event: Box::new(InputEvent::Key { key: crate::host_types::FrontendKey::Character(ch), modifiers: 0, pressed: true, emacs_frame_id: 1 }),
+            };
+            (event, receipt)
+        };
+        // Fill `out` (capacity 1) with a blocker, then queue pre-cutoff C-c + resize in `held`.
+        let (blocker, _) = stamped('b');
+        let (pre_cc, pre_receipt) = stamped('c');
+        let resize = InputEvent::WindowResize { width: 800, height: 600, scale_factor: 1.0, emacs_frame_id: 1 };
+        input.send(blocker).unwrap();
+        input.send(pre_cc).unwrap();
+        input.send(resize).unwrap();
+        // Wait until `blocker` fills `out` so `pre_cc` and `resize` sit behind it.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while out.is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Advance the discard cutoff before draining `out`, then send a post-cutoff key.
+        let cut = cutoff.discard_now();
+        assert_eq!(cut, 2);
+        let (post_x, _) = stamped('x');
+        input.send(post_x).unwrap();
+        drop(input);
+        let received: Vec<_> = out.iter().filter(|e| !cutoff.is_discarded(e)).map(|e| match e {
+            InputEvent::WindowResize { .. } => "resize",
+            InputEvent::Tracked { event, .. } => match &*event {
+                InputEvent::Key { key: crate::host_types::FrontendKey::Character('x'), .. } => "x",
+                InputEvent::Key { key: crate::host_types::FrontendKey::Character('c'), .. } => "c",
+                _ => "other-key",
+            },
+            _ => "other",
+        }).collect();
+        assert_eq!(received, ["resize", "x"]);
+        assert!(pre_receipt.taken(), "discarded pre-cutoff key released its delivery receipt");
     }
 }

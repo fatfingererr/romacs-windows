@@ -38,9 +38,11 @@ fn frame(vm: &mut Vm) -> RootFrame {
 /// (a C-g typed meanwhile is the read's key, keyboard.c
 /// `quit_throw_to_read_char`, not a `quit` through the read's caller).
 fn call_quiet<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, own: &RootFrame, name: Known, quiet: bool) -> Done<()> {
-    if !quiet { return call_into(m, gc, own, name, (), |_, ()| Args::none()); }
-    let values = m.leaf((), |vm, ()| vm.root_frame(&[Value::TRUE]));
-    bound(m, gc, &["inhibit-quit"], values, |m, gc| call_into(m, gc, own, name, (), |_, ()| Args::none()))
+    super::non_command_scope(m, gc, |m, gc| {
+        if !quiet { return call_into(m, gc, own, name, (), |_, ()| Args::none()); }
+        let values = m.leaf((), |vm, ()| vm.root_frame(&[Value::TRUE]));
+        bound(m, gc, &["inhibit-quit"], values, |m, gc| call_into(m, gc, own, name, (), |_, ()| Args::none()))
+    })
 }
 
 /// NAME called on what ARGS gives, its value in OWN's `VALUE`.
@@ -429,23 +431,6 @@ fn timers_pass<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, own: &RootFrame) -> Done<(
     timers(m, gc, own, false, true).map(|_| ())
 }
 
-/// One round of non-command work (process filters, background callbacks,
-/// timers) inside `wait`: first `C-g` queues as a key, a second while still
-/// running force-quits it.
-fn wait_work<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, timers: bool) -> Done<Output> {
-    let was_idle = m.leaf((), |vm, ()| {
-        let idle = vm.mutator.quit.busy_mode() == crate::quit::BusyMode::Idle;
-        if idle { vm.enter_non_command_busy(); }
-        idle
-    });
-    let outcome = dispatch(m, gc.by_ref(), own, true, timers).and_then(|output| {
-        if timers { timers_pass(m, gc, own)?; }
-        Ok(output)
-    });
-    if was_idle { m.leaf((), |vm, ()| vm.leave_busy()); }
-    outcome
-}
-
 /// The rounds of `host_char`, `inhibit-quit` bound to t.
 fn wait<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds: Option<f64>, auto_save: Option<f64>, timers: bool) -> Done<()> {
     let start = crate::host::monotonic();
@@ -459,7 +444,8 @@ fn wait<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds: Opt
         // commands' callbacks, special events, the processes' ready output,
         // the workers' messages, then one timer_check pass, which runs each
         // ripe timer at most once.
-        let output = wait_work(m, gc.by_ref(), own, timers)?;
+        let output = dispatch(m, gc.by_ref(), own, true, timers)?;
+        if timers { timers_pass(m, gc.by_ref(), own)?; }
         if let Some(at) = save_at
             && crate::host::monotonic() >= at
             && !m.leaf((), |vm, ()| input_waits(vm)) {
@@ -590,7 +576,9 @@ pub(crate) fn special(vm: &mut Vm, event: Value) -> bool {
 
 fn dispatch_host_special<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, own: &RootFrame) -> Done<bool> {
     if !m.leaf(own, |vm, own| special(vm, vm.rooted(own, EVENT))) { return Ok(false); }
-    call_into(m, gc, own, Known::RomacsSpecialEvent, own, |vm, own| Args::one(vm.rooted(own, EVENT)))?;
+    super::non_command_scope(m, gc, |m, gc| {
+        call_into(m, gc, own, Known::RomacsSpecialEvent, own, |vm, own| Args::one(vm.rooted(own, EVENT)))
+    })?;
     m.leaf(own, |vm, own| vm.set_rooted(own, EVENT, Value::NIL));
     Ok(true)
 }
