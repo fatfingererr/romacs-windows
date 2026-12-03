@@ -60,6 +60,12 @@ fn comment_style(flags: i32, other: i32) -> i32 {
     ((flags >> 21) & 1) | ((flags >> 22) & 2) | ((other >> 22) & 2)
 }
 
+/// syntax_multibyte: the class of C, whose syntax is SYNTAX.
+#[inline]
+fn class_of(c: u32, syntax: i32, multibyte_symbol: bool) -> i32 {
+    if c < 128 || !multibyte_symbol { syntax & 0xff } else { SSYMBOL }
+}
+
 /// Whether `forw_comment` only steps over a character of syntax S: no
 /// comment delimiter, no first half of a two-character one, no escape.
 /// After such a character the next is read with nothing pending.
@@ -86,6 +92,11 @@ pub(crate) trait Text {
     /// SYNTAX_WITH_FLAGS of the character at AT, honoring its
     /// `syntax-table' property when `parse-sexp-lookup-properties' is set.
     fn syntax(&self, at: Pos) -> i32;
+    /// The character at AT and its syntax, as `char_at` and `syntax` give
+    /// them: a text that decodes a character once overrides it.
+    fn read(&self, at: Pos) -> (u32, i32) {
+        (self.char_at(at), self.syntax(at))
+    }
     /// SYNTAX_WITH_FLAGS of character C in the buffer's own syntax table.
     fn table_syntax(&self, c: u32) -> i32;
     /// Pass the ASCII characters from AT, before character position LIMIT,
@@ -424,8 +435,8 @@ impl<T: Text> Scanner<'_, T> {
         }
     }
     fn class(&self, at: Pos, multibyte_symbol: bool) -> i32 {
-        // syntax_multibyte
-        if self.text.char_at(at) < 128 || !multibyte_symbol { self.text.syntax(at) & 0xff } else { SSYMBOL }
+        let (c, syntax) = self.text.read(at);
+        class_of(c, syntax, multibyte_symbol)
     }
     fn char_quoted(&self, at: Pos) -> R<bool> {
         let mut pos = at;
