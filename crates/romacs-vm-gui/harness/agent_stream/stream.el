@@ -51,6 +51,8 @@ its last record, the result in PROGRESS.profile (`agent-stream--profile').")
 (defvar agent-stream-faces-instructions 0)
 (defvar agent-stream-go-instructions nil)
 (defvar agent-stream-end-instructions nil)
+(defvar agent-stream--log-timer nil
+  "The timer of `agent-stream--log', cancelled after its line at the stream's end.")
 
 (defun agent-stream--instructions ()
   (if (fboundp 'romacs-instructions) (romacs-instructions) 0))
@@ -61,9 +63,20 @@ its last record, the result in PROGRESS.profile (`agent-stream--profile').")
       (cl-incf agent-stream-faces-instructions (- (agent-stream--instructions) i)))))
 (advice-add 'romacs-agent-log-faces--before-redisplay :around #'agent-stream--timed-faces)
 
+(defvar agent-stream--draining nil
+  "Set, not bound, while a drain slice runs: a nested command (a key run
+inside the slice's turn) may see the turn's bindings swapped out.")
+(defvar agent-stream-nested nil "Commands run inside a drain slice, newest first.")
+
+(defun agent-stream--note-nested ()
+  (when agent-stream--draining (push this-command agent-stream-nested)))
+(add-hook 'post-command-hook #'agent-stream--note-nested)
+
 (defun agent-stream--timed-drain (drain process)
-  (let ((seq (romacs-agent-seq agent-stream-session)) (start (float-time)) (i (agent-stream--instructions)))
-    (prog1 (funcall drain process)
+  (let ((seq (romacs-agent-seq agent-stream-session)) (start (float-time)) (i (agent-stream--instructions))
+        (outer agent-stream--draining))
+    (prog1 (unwind-protect (progn (setq agent-stream--draining t) (funcall drain process))
+             (setq agent-stream--draining outer))
       (cl-incf agent-stream-drain-instructions (- (agent-stream--instructions) i))
       (when (and agent-stream-go-instructions (not agent-stream-end-instructions)
                  (>= (romacs-agent-seq agent-stream-session) agent-stream-records))
@@ -243,7 +256,8 @@ first)."
 selected, at its end so it follows its stream; with HIDDEN, in no window.
 At the first key, feed it JOURNAL at PACE, LOOPS times (nil PACE: the
 chat shown, its session idle, no stream).  PROGRESS: where the feed says
-how far it got; PROGRESS.log gets the chat's state every 5 s."
+how far it got; PROGRESS.log gets the chat's state every 5 s until the
+stream ends."
   (agent-stream-setup (make-temp-file "agent-stream-" t) 'idle journal)
   (unless hidden
     (save-selected-window
@@ -254,7 +268,7 @@ how far it got; PROGRESS.log gets the chat's state every 5 s."
     (setq agent-stream-progress progress agent-stream-wait-go t)
     (agent-stream-start journal pace nil loops)
     (add-hook 'pre-command-hook #'agent-stream--go)
-    (run-at-time 5 5 #'agent-stream--log (concat progress ".log"))))
+    (setq agent-stream--log-timer (run-at-time 5 5 #'agent-stream--log (concat progress ".log")))))
 
 (defun agent-stream--log (file)
   "Append the chat's state to FILE: how far it got, the evaluating
@@ -266,11 +280,15 @@ thread's instructions since the stream began, in its drain and faces."
                                    (- (or agent-stream-end-instructions (agent-stream--instructions))
                                       agent-stream-go-instructions))
                         :drain agent-stream-drain-instructions :faces agent-stream-faces-instructions
+                        :nested (reverse agent-stream-nested)
                         :chat (buffer-size agent-stream-chat)
                         :end-visible (let ((w (get-buffer-window agent-stream-chat t)))
                                        (and w (pos-visible-in-window-p
                                                (with-current-buffer agent-stream-chat (point-max)) w)))))
-   nil file t 'silent))
+   nil file t 'silent)
+  ;; A line costs about 7M instructions, 1.4M/s at its period: past the
+  ;; stream's end it would be all the chat at rest is measured to cost.
+  (when agent-stream-end-instructions (cancel-timer agent-stream--log-timer)))
 
 (provide 'agent-stream)
 ;;; stream.el ends here

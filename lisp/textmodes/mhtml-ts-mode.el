@@ -586,7 +586,11 @@ Powered by tree-sitter."
     (add-hook 'flymake-diagnostic-functions #'mhtml-ts-mode-flymake-mhtml nil 'local)))
 
 ;; Add some extra parents.
-(derived-mode-add-parents 'mhtml-ts-mode '(css-mode js-mode))
+(derived-mode-add-parents 'mhtml-ts-mode '(css-mode js-mode mhtml-mode))
+
+;; Romacs deleted the regex HTML+CSS+JS mode: its name is this mode's.
+;;;###autoload
+(defalias 'mhtml-mode #'mhtml-ts-mode)
 
 ;;;###autoload
 (when (boundp 'treesit-major-mode-remap-alist)

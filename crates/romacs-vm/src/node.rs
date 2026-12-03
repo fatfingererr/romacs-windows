@@ -378,18 +378,11 @@ impl Vm {
                         return Err("cannot set a constant".into());
                     }
                     r = self.expr_node(b, pair[1])?;
-                    if let Some(&v) = b.env.get(&name) {
-                        self.write_binding(b, &name, v, r);
-                    } else {
-                        let slot = match name {
-                            Name::Source(ref source) => self.slot(source),
-                            Name::Generated(id) => self.generated_symbol(id).index(7)? - 1,
-                        };
-                        b.emit(Op::SetGlobal(slot, r));
-                    }
+                    self.set_variable(b, &name, r)?;
                 }
                 Ok(r)
             }
+            "romacs--map-list" if rest.len() >= 4 => self.map_list(b, rest),
             "let" | "let*" if !rest.is_empty() => {
                 match tree {
                     Some(tree) => if let Some(form) = let_forms::malformed_let(head == "let*", &tree[0]) {
@@ -411,6 +404,20 @@ impl Vm {
                 None => self.expr_plain_call(b, head, rest),
             },
         }
+    }
+    /// Set the variable NAME to register VALUE, as `setq' does: its lexical
+    /// binding, else its global value.
+    pub(crate) fn set_variable(&mut self, b: &mut Builder, name: &Name, value: usize) -> Result<()> {
+        if let Some(&v) = b.env.get(name) {
+            self.write_binding(b, name, v, value);
+        } else {
+            let slot = match *name {
+                Name::Source(ref source) => self.slot(source),
+                Name::Generated(id) => self.generated_symbol(id).index(7)? - 1,
+            };
+            b.emit(Op::SetGlobal(slot, value));
+        }
+        Ok(())
     }
     /// Heads whose forms only the tree compiler handles: definitions, which
     /// lower to built trees, and `condition-case'.

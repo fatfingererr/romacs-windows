@@ -78,8 +78,9 @@ times), and runs through the key phases: from then on a phase's
 collection does not wait for a quiet evaluator, which never comes while
 a stream runs, and the last idle waits for its end (within --timeout).
 Its phases are net of the first idle only, so they hold the stream's
-work over them; the second idle (`stream_idle', instructions and
-seconds) is the stream's own, keys aside.
+work over them; the second idle, after the stream has ended
+(`after_stream_idle', instructions and seconds), is its finished chat at
+rest.
 The session keeps stream.progress and stream.progress.log: how far the
 feed and the chat got; with --setup "(setq agent-stream-profile t)",
 stream.progress.profile, a Lisp CPU profile from its start to its end.
@@ -140,6 +141,17 @@ class Invalid(Exception):
 
 
 # Pure parts: text, expectations, validation and summaries.
+
+def typing_failure(status, stderr):
+    """Why a wtype run typed nothing, or None.  A compositor that refuses
+    wtype's keymap (`wl_display#1: error 2: no memory', when the /tmp wtype
+    writes it to is full) leaves wtype exiting 0, so its stderr counts too:
+    a key it never typed is a typing failure, not a key Romacs lost."""
+    stderr = stderr.strip()
+    if status or stderr:
+        return f'wtype exited {status}: {stderr}' if stderr else f'wtype exited {status}'
+    return None
+
 
 def text_of(lines):
     return ''.join(f'line {i} of some ordinary prose text, about sixty bytes long\n' for i in range(lines))
@@ -621,7 +633,12 @@ class Session:
         raise Invalid(f'timed out waiting for {what}')
 
     def type(self, parts):
-        subprocess.run(['wtype', *parts], env=self.environ, check=True, timeout=30)
+        try:
+            done = subprocess.run(['wtype', *parts], env=self.environ, capture_output=True, text=True, timeout=30)
+        except subprocess.TimeoutExpired as error:
+            raise Invalid(f'typing failed: wtype {parts} timed out') from error
+        if why := typing_failure(done.returncode, done.stderr):
+            raise Invalid(f'typing failed: {why}')
 
     def run_keys(self, parts, count):
         """Type COUNT keys; return their replies once a later presentation has
@@ -717,10 +734,11 @@ class Session:
         if self.latency:
             pass
         elif self.streaming:
-            # The stream's work is in the second idle: the keys' phases are
-            # net of the quiet first only, the stream's share theirs.
+            # The second idle comes once the stream has ended (quiesce), its
+            # finished chat still there: the keys' phases are net of the
+            # quiet first only, the stream's work over them theirs.
             result['idle'] = [(first[0], first[1])]
-            result['stream_idle'] = (second[0], second[1])
+            result['after_stream_idle'] = (second[0], second[1])
         else:
             result['idle'] = [(first[0], first[1]), (second[0], second[1])]
         counting = getattr(self.args, 'host_calls', False)
@@ -912,8 +930,9 @@ def main():
                                  for kind, rs in (('counted', counted), ('latency', timed))
                                  for i, r in enumerate(rs) if r['valid']},
               'latency_ms': latencies([r for r in timed if not invalid(r)]),
-              'stream_instructions_per_s': spread([r['stream_idle'][0] / r['stream_idle'][1] for r in good
-                                                   if 'stream_idle' in r]) if any('stream_idle' in r for r in good) else None,
+              'after_stream_instructions_per_s': spread([r['after_stream_idle'][0] / r['after_stream_idle'][1] for r in good
+                                                         if 'after_stream_idle' in r])
+              if any('after_stream_idle' in r for r in good) else None,
               'host_calls_per_command': host_calls_per_command(
                   [tuple(s) for r in counted + timed if not invalid(r) for s in r.get('host_calls', [])]) or None,
               'major_mode': sorted({r['major_mode'] for r in counted + timed if 'major_mode' in r}),
@@ -925,7 +944,7 @@ def main():
                                    for name, p in r['phases'].items() if p['coalesced']}),
               'valid_sessions': len(good), 'rejected': rejected, 'sessions': counted, 'latency_sessions': timed}
     (args.output / 'report.json').write_text(json.dumps(report, indent=1) + '\n')
-    print(json.dumps({k: report[k] for k in ('regime', 'lines', 'instructions_per_key', 'latency_ms', 'stream_instructions_per_s', 'major_mode', 'host_calls_per_command', 'host_calls_per_prompt_key',
+    print(json.dumps({k: report[k] for k in ('regime', 'lines', 'instructions_per_key', 'latency_ms', 'after_stream_instructions_per_s', 'major_mode', 'host_calls_per_command', 'host_calls_per_prompt_key',
                                              'renderer', 'coalesced', 'valid_sessions', 'rejected')}, indent=1))
     refused = any(report['refused_phases'].values())
     return 0 if len(good) == args.sessions and not rejected and not refused else 1

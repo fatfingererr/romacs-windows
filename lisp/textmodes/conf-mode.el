@@ -166,17 +166,6 @@ not align (only setting space according to `conf-assignment-space')."
     table)
   "Syntax table in use in Xdefaults style `conf-mode' buffers.")
 
-(defvar conf-toml-mode-syntax-table
-  (let ((table (make-syntax-table conf-mode-syntax-table)))
-    (modify-syntax-entry ?\" "\"" table)
-    (modify-syntax-entry ?' "\"" table)
-    (modify-syntax-entry ?\\ "\\" table)
-    (modify-syntax-entry ?#  "<" table)
-    ;; override
-    (modify-syntax-entry ?\; "." table)
-    table)
-  "Syntax table in use in TOML style `conf-mode' buffers.")
-
 (defvar conf-font-lock-keywords
   '(;; [section] (do this first because it may look like a parameter)
     ("^[ \t]*\\[\\(.+\\)\\]" 1 'font-lock-type-face)
@@ -242,17 +231,6 @@ This variable is best set in the file local variables, or through
     ;; section { ... } (do this last because some assign ...{...)
     ("^[ \t]*\\([^:\n]+\\)[ \t\n]*{[^{}]*?$" 1 'font-lock-type-face prepend))
   "Keywords to highlight in Conf Colon mode.")
-
-(defvar conf-toml-font-lock-keywords
-  '(;; [section] (do this first because it may look like a parameter)
-    (conf-toml-recognize-section 0 'font-lock-type-face prepend)
-    ;; var=val or var[index]=val
-    ("^\\s-*\\(.+?\\)\\(?:\\[\\(.*?\\)\\]\\)?\\s-*="
-     (1 'font-lock-variable-name-face)
-     (2 'font-lock-constant-face nil t))
-    ;; Must be lower-case according to the TOML spec.
-    ("\\_<false\\|true\\_>" 0 'font-lock-keyword-face))
-  "Keywords to highlight in Conf TOML mode.")
 
 (defvar conf-desktop-font-lock-keywords
   `(,@conf-font-lock-keywords
@@ -613,48 +591,6 @@ For details see `conf-mode'.  Example:
 *background:			gray99
 *foreground:			black"
   (conf-mode-initialize "!"))
-
-(defun conf-toml-recognize-section (limit)
-  "Font-lock helper function for `conf-toml-mode'.
-Handles recognizing TOML section names, like [section],
-\[[section]], or [something.\"else\".section]."
-  ;; Skip any number of "[" to handle things like [[section]].
-  (when (re-search-forward "^\\s-*\\[+" limit t)
-    (let ((start (point)))
-      (backward-char)
-      (let ((end (min limit
-                      (condition-case nil
-                          (progn
-                            (forward-list)
-                            (1- (point)))
-                        (scan-error
-                         (end-of-line)
-                         (point))))))
-        ;; If there is a comma in the text, then we assume this is
-        ;; an array and not a section.  (This could be refined to
-        ;; look only for unquoted commas if necessary.)
-        (save-excursion
-          (goto-char start)
-          (unless (search-forward "," end t)
-            (set-match-data (list start end))
-            t))))))
-
-;;;###autoload
-(define-derived-mode conf-toml-mode conf-mode "Conf[TOML]"
-  "Conf Mode starter for TOML files.
-Comments start with `#' and \"assignments\" are with `='.
-For details see `conf-mode'.  Example:
-
-# Conf mode font-locks this right with \\[conf-toml-mode]
-
-\[entry]
-value = \"some string\""
-  (conf-mode-initialize "#")
-  ;; Booleans are "always lowercase", so we must *not* use case
-  ;; folding.  Therefore, we can't set it using `conf-mode-initialize´.
-  (setq-local font-lock-defaults `(,conf-toml-font-lock-keywords nil nil nil nil))
-  (setq-local conf-assignment-column 0)
-  (setq-local conf-assignment-sign ?=))
 
 ;;;###autoload
 (define-derived-mode conf-desktop-mode conf-unix-mode "Conf[Desktop]"

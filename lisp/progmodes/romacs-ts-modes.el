@@ -30,9 +30,11 @@ tree-sitter modes are in `auto-mode-alist' already.")
 (defun romacs-ts-modes-run-legacy-hooks ()
   "Run the hooks of the regex modes the current major mode replaces."
   (pcase-dolist (`(,legacy . ,mode) romacs-ts-modes)
-    ;; An alias (`javascript-mode') has its mode's hook.
-    (when (and (eq mode major-mode) (not (symbolp (symbol-function legacy))))
-      (run-hooks (intern (format "%s-hook" legacy))))))
+    ;; An alias of another regex mode (`javascript-mode') has that
+    ;; mode's hook; a deleted mode is an alias of its ts mode.
+    (let ((def (symbol-function legacy)))
+      (when (and (eq mode major-mode) (or (eq def mode) (not (and def (symbolp def)))))
+        (run-hooks (intern (format "%s-hook" legacy)))))))
 
 ;;;###autoload
 (pcase-dolist (`(,legacy . ,mode) romacs-ts-modes)

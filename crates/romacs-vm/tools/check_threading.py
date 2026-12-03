@@ -21,6 +21,7 @@ REQUIRED = {"add", "sub", "mul", "inc", "dec", "less", "equal", "ret", "call", "
             "primitive", "cold", "resolve_entry", "enter_large", "grow_cons", "apply",
             "audited::legacy", "audited::t_mov", "audited::t_mov_wide", "audited::t_constant",
             "audited::t_constant_wide", "audited::t_unless", "audited::t_unless_wide", "audited::t_jump",
+            "audited::t_map_call", "audited::t_map_next",
             "audited::t_car", "audited::t_cdr", "audited::t_add", "audited::t_sub", "audited::t_inc",
             "audited::t_dec", "audited::t_less", "audited::t_greater", "audited::t_equal",
             "audited::t_null", "audited::t_consp", "audited::t_eq"}

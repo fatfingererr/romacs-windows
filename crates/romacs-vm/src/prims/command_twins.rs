@@ -35,23 +35,44 @@ fn native_command(cx, command: Value) {
 
 // simple.el `keyboard-quit': with no active mark, no keyboard macro being
 // defined, no completion in a region and `debug-on-quit' nil, its Lisp
-// clears `saved-region-selection' and signals `quit', and so does this;
-// else it is the Lisp.
+// clears `saved-region-selection', calls `deactivate-mark' and, when
+// fbound, `kmacro-keyboard-quit' (which then do nothing unless redefined
+// or advised) and signals `quit', and so does this, calling those two by
+// name; else it is the Lisp.
 defsubr! { name = "keyboard-quit", gnu = "simple.el:9826", effect = Global,
 fn keyboard_quit(cx) -> Step {
-    let kmacro = cx.known_symbol(Known::KmacroKeyboardQuit);
-    // Loaded, it does nothing while no macro is defined; an autoload would
-    // load kmacro.el first.
-    let function = if cx.fboundp(kmacro) { Some(cx.symbol_function(kmacro)?) } else { None };
-    let autoload = cx.known_symbol(Known::Autoload);
-    let kmacro_quiet = match function {
-        None => true,
-        Some(f) => cx.function_own(Known::KmacroKeyboardQuit) && cx.pair(f).is_none_or(|(head, _)| head != autoload),
-    };
-    let quiet = kmacro_quiet && nil(cx, Known::MarkActive)? && nil(cx, Known::DefiningKbdMacro)?
+    let quiet = nil(cx, Known::MarkActive)? && nil(cx, Known::DefiningKbdMacro)?
         && nil(cx, Known::CompletionInRegionMode)? && nil(cx, Known::DebugOnQuit)?
         && cx.known_unwatched(Known::SavedRegionSelection);
     if !quiet { return lisp_body(cx, Known::KeyboardQuit, vec![]); }
     cx.assign_unwatched(Known::SavedRegionSelection, Value::NIL)?;
-    Err(Fault::Signal(cx.known_symbol(Known::Quit), Value::NIL))
+    Ok(Step::Call { f: cx.known_symbol(Known::DeactivateMark), args: vec![], then: deactivated, saved: vec![] })
 }}
+
+fn deactivated(cx: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
+    let kmacro = cx.known_symbol(Known::KmacroKeyboardQuit);
+    if !cx.fboundp(kmacro) { return quit(cx, Value::NIL, &[]); }
+    Ok(Step::Call { f: kmacro, args: vec![], then: quit, saved: vec![] })
+}
+
+fn quit(cx: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
+    Err(Fault::Signal(cx.known_symbol(Known::Quit), Value::NIL))
+}
+
+/// window.el `scroll-up-command' and `scroll-down-command' in DIRECTION:
+/// with `scroll-error-top-bottom' and `goal-column' nil they are
+/// `scroll-up' and `scroll-down', and so is this; else COMMAND's Lisp.
+fn scroll_command(cx: &mut Leaf<'_>, command: Known, arg: Value, direction: i64) -> Next {
+    if !(nil(cx, Known::ScrollErrorTopBottom)? && nil(cx, Known::GoalColumn)?) {
+        return lisp_body(cx, command, vec![arg]);
+    }
+    super::window_scroll::scroll(cx, arg, direction)
+}
+
+// window.el `scroll-up-command': see `scroll_command'.
+defsubr! { name = "scroll-up-command", gnu = "window.el:10999", effect = Global,
+fn scroll_up_command(cx; optional arg: Value) -> Step { scroll_command(cx, Known::ScrollUpCommand, arg, 1) }}
+
+// window.el `scroll-down-command': see `scroll_command'.
+defsubr! { name = "scroll-down-command", gnu = "window.el:11053", effect = Global,
+fn scroll_down_command(cx; optional arg: Value) -> Step { scroll_command(cx, Known::ScrollDownCommand, arg, -1) }}
