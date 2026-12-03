@@ -709,11 +709,12 @@ const SESSION_DEFINITIONS: [(Option<&str>, &[&str]); 7] = [
     // (romacs-gui-loadup.el), and the chrome colours layers use; the
     // renderer's options (cursor appearance); a bar where
     // text goes in, a block where it does not; Romacs's menus over layers
-    // (one look, motion and keyboard model); its icons and its mode line,
-    // off until `romacs-mode-line-mode' is enabled.
+    // (one look, motion and keyboard model); its icons, in dired and
+    // ibuffer too, and its mode line, off until `romacs-mode-line-mode' is
+    // enabled.
     (Some("(fboundp 'make-frame)"), &["ui/romacs-chrome.el", "ui/romacs-effects.el", "ui/romacs-cursor.el",
                                       "ui/romacs-layer.el", "ui/romacs-popup.el", "ui/romacs-icons.el",
-                                      "ui/romacs-mode-line.el"]),
+                                      "ui/romacs-icons-surfaces.el", "ui/romacs-mode-line.el"]),
     // Vertical completion with the minibuffer in a layer, off until
     // `romacs-complete-mode' is enabled; evaluation results in a chip after
     // the sexp, off until `romacs-eval-chip-mode' is enabled.

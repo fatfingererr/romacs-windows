@@ -215,16 +215,53 @@ not of that shape, is left out: Romacs's own server is never replaced."
                                                              (:env (alist :key-type string :value-type string))))))
   :group 'romacs-agent)
 
-(defun romacs-agent--extra-mcp-servers ()
-  "`romacs-agent-extra-mcp-servers' as (NAME COMMAND ARGS ENV), each part
-checked: the ones not of its shape, and one named romacs, left out."
+(defvar romacs-agent-directory-functions nil
+  "Functions giving an agent session what its directory calls for, each
+called with the directory, local and absolute, as the session's harness
+launches, and returning a plist or nil: :mcp-servers, entries shaped as
+`romacs-agent-extra-mcp-servers'' that the session gets after those, and
+:note, a line its harness is told after `romacs-agent--runtime-note'.
+A function that signals is said, and given nothing.")
+
+(defun romacs-agent--directory-call (function dir)
+  "FUNCTION's plist for DIR (`romacs-agent-directory-functions'), or nil
+when it gives none or signals, which is said."
+  (let ((plist (condition-case err (funcall function dir)
+                 (error (message "romacs-agent: %s: %s" function (error-message-string err))
+                        nil))))
+    (and (proper-list-p plist) plist)))
+
+(defun romacs-agent--directory-extras (session key)
+  "The KEY values that `romacs-agent-directory-functions' give SESSION's
+directory, each function's in order, nil ones left out; none for a
+remote directory."
+  (let ((dir (and (romacs-agent-p session) (romacs-agent-cwd session))) values)
+    (when (and (stringp dir) (not (file-remote-p dir)))
+      (run-hook-wrapped 'romacs-agent-directory-functions
+                        (lambda (function)
+                          (when-let* ((value (plist-get (romacs-agent--directory-call
+                                                         function (expand-file-name dir))
+                                                        key)))
+                            (push value values))
+                          nil)))
+    (nreverse values)))
+
+(defun romacs-agent--extra-mcp-servers (session)
+  "`romacs-agent-extra-mcp-servers', then the servers SESSION's directory
+calls for (`romacs-agent-directory-functions'), as (NAME COMMAND ARGS ENV),
+each part checked: the ones not of its shape, one named romacs, and a
+second of one name left out."
   (let (servers)
-    (dolist (entry romacs-agent-extra-mcp-servers (nreverse servers))
+    (dolist (entry (append romacs-agent-extra-mcp-servers
+                           (apply #'append (seq-filter #'proper-list-p
+                                                       (romacs-agent--directory-extras session :mcp-servers))))
+                   (nreverse servers))
       (let* ((name (car-safe entry)) (spec (cdr-safe entry))
              (command (and (proper-list-p spec) (plist-get spec :command)))
              (args (and (proper-list-p spec) (plist-get spec :args)))
              (env (and (proper-list-p spec) (plist-get spec :env))))
         (when (and (stringp name) (string-match-p "\\`[A-Za-z0-9_-]+\\'" name) (not (equal name "romacs"))
+                   (not (assoc name servers))
                    (stringp command) (proper-list-p args) (cl-every #'stringp args)
                    (proper-list-p env)
                    (cl-every (lambda (pair)
@@ -1891,12 +1928,17 @@ says how to answer it, its id or address filled in, or that your turn's reply do
   "What every session's harness is told of where it runs, beside its own
 instructions.")
 
-(defun romacs-agent--instructions (_session)
-  "What a session's harness is told of Romacs, for its system prompt: the
-same for every session, so a delegated one on the same model can reuse its
-parent's cached prompt.  What a delegated one is told besides is in its
-brief."
-  romacs-agent--runtime-note)
+(defun romacs-agent--instructions (session)
+  "What SESSION's harness is told of Romacs, for its system prompt:
+`romacs-agent--runtime-note', then the notes its directory calls for
+\(`romacs-agent-directory-functions').  The same for every session whose
+directory calls for none, so a delegated one on the same model can reuse
+its parent's cached prompt.  What a delegated one is told besides is in
+its brief."
+  (mapconcat #'identity
+             (cons romacs-agent--runtime-note
+                   (seq-filter #'stringp (romacs-agent--directory-extras session :note)))
+             "\n\n"))
 
 ;;; Writing to a harness
 

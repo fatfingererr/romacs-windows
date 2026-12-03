@@ -100,19 +100,12 @@ impl Vm {
     }
 
     fn keymap_extent(&self, buffer: Value) -> Faulty<Extent> {
-        let extent = match self.object(buffer).map_err(Fault::Error)? {
-            Object::Buffer(b) => {
-                let at = |byte: ByteOffset| b.char_of_byte(byte).map(|c| position(c.0));
-                let range = b.accessible();
-                at(range.start).and_then(|begv| Ok(Extent { begv, point: at(b.point)?, zv: at(range.end)?, z: position(b.len_chars()) }))
-            }
-            Object::ByteBuffer(b) => Ok(Extent {
-                begv: position(b.restriction.start.0), point: position(b.point.0),
-                zv: position(b.restriction.end.0), z: position(b.bytes.len()),
-            }),
-            _ => Err("buffer required".into()),
+        let extent = |vm: &Vm| -> crate::Result<Extent> {
+            let text = vm.text(buffer)?;
+            let (begv, zv) = text.bounds()?;
+            Ok(Extent { begv, point: text.pt()?, zv, z: position(text.len_chars()) })
         };
-        extent.map_err(Fault::Error)
+        extent(self).map_err(Fault::Error)
     }
 
     /// The `local-map` and `keymap` maps POSITION gives in BUFFER: those at
@@ -224,17 +217,12 @@ impl Vm {
         let index = buffer.index(0).map_err(Fault::Error)? - 1;
         // An unrestricted buffer is only read: the entry is taken `&mut'
         // only to lift a narrowing.
-        let narrowed = match &self.objects[index] {
-            Object::Buffer(b) => { let view = b.accessible(); (view != (ByteOffset(0)..ByteOffset(b.len_bytes()))).then_some(view) }
-            Object::ByteBuffer(b) => { let view = b.restriction.clone(); (view != (ByteOffset(0)..ByteOffset(b.bytes.len()))).then_some(view) }
-            _ => None,
-        };
-        if narrowed.is_some() {
-            match self.objects.entry_mut(index) {
-                Object::Buffer(b) => b.widen(),
-                Object::ByteBuffer(b) => b.restriction = ByteOffset(0)..ByteOffset(b.bytes.len()),
-                _ => {}
-            }
+        let narrowed = self.text_at(index).ok().and_then(|text| {
+            let view = text.accessible();
+            (view != (ByteOffset(0)..ByteOffset(text.len_bytes()))).then_some(view)
+        });
+        if narrowed.is_some() && let Ok(mut text) = self.text_at_mut(index) {
+            text.widen();
         }
         let value = read(self);
         let Some(view) = narrowed else { return Ok(value) };

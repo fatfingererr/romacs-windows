@@ -22,6 +22,8 @@
 # tools/treesit-fuzz resolves its own lock at each build.
 /tools/lib/treesit-fuzz/Cargo.lock
 **/__pycache__/
+# Lake's builds and packages: a symlink to a shared disk, or a directory.
+/lean/.lake
 *.py[cod]
 *.elc
 *.eln

@@ -50,7 +50,9 @@
 
 (require 'ol)
 (require 'cl-lib)
-(require 'eww)
+(declare-function eww-current-url "eww" ())
+(defvar eww-data)
+(defvar eww-mode-map)
 
 
 ;; Store Org link in Eww mode buffer

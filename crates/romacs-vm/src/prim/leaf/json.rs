@@ -307,11 +307,8 @@ impl Leaf<'_> {
     /// point moves past the value only on success.
     pub fn json_parse_buffer(&mut self, args: &[Value]) -> super::super::Out {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        let (point, end, multibyte) = match &self.vm.objects[index] {
-            data::Object::Buffer(b) => (b.point.0, b.accessible().end.0, true),
-            data::Object::ByteBuffer(b) => (b.point.0, b.restriction.end.0, false),
-            _ => unreachable!("buffer_index validates"),
-        };
+        let text = self.vm.text_at(index).map_err(Fault::Error)?;
+        let (point, end, multibyte) = (text.point().0, text.accessible().end.0, text.multibyte());
         let (value, used) = self.json_parse(Input::Buffer(index, point..end), multibyte, args, false)?;
         self.set_point_byte(point + used)?;
         Ok(value)

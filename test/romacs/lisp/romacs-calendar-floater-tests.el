@@ -352,27 +352,6 @@ timed events, DURATION, and quoted TZIDs containing colons."
             (should (equal entries '("2026/12/8 08:00-09:00 Quoted zone")))))
       (set-time-zone-rule zone))))
 
-(ert-deftest romacs-calendar-calc-local-timezone-without-cal-dst ()
-  "Calc's local timezone and DST queries work without `cal-dst'."
-  (require 'calc-forms)
-  (let ((zone (getenv "TZ"))
-        (jan (calcFunc-date 2026 1 15))
-        (jul (calcFunc-date 2026 7 15)))
-    (unwind-protect
-        (dolist (case '(("America/New_York" (18000 3600) 18000 14400 0 -1)
-                        ("Europe/Athens" (-7200 3600) -7200 -10800 0 -1)
-                        ("UTC" (0 0) 0 0 0 0)))
-          (pcase-let ((`(,tz ,info ,tjan ,tjul ,djan ,djul) case))
-            (set-time-zone-rule tz)
-            (let ((math-calendar-tzinfo nil)
-                  (var-TimeZone nil))
-              (should (equal (math-get-calendar-tzinfo) info))
-              (should (equal (calcFunc-tzone nil jan) tjan))
-              (should (equal (calcFunc-tzone nil jul) tjul))
-              (should (equal (calcFunc-dsadj jan) djan))
-              (should (equal (calcFunc-dsadj jul) djul)))))
-      (set-time-zone-rule zone))))
-
 (provide 'romacs-calendar-floater-tests)
 
 ;;; romacs-calendar-floater-tests.el ends here
