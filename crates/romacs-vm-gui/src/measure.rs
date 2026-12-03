@@ -1526,4 +1526,90 @@ mod tests {
             }
         }
     }
+
+    /// Goal overshoot on a continued or word-wrapped row lands on that row's
+    /// last character, never on the next row's first.
+    #[test]
+    fn goal_past_continued_or_word_wrapped_row_stays_on_that_row() {
+        let mut h = hosted();
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables)
+          (setq truncate-lines nil truncate-partial-width-windows nil word-wrap t)
+          (insert "the quick brown fox jumps over the lazy dog\n") (goto-char 1) (set-window-start nil 1))"#);
+        h.paint();
+        // Row 0 is "the quick brown fox jumps " (word-wrapped before "over").
+        let row1 = h.eval("(save-excursion (goto-char 1) (vertical-motion 1) (point))").parse::<i64>().unwrap();
+        assert!(row1 > 1 && row1 < 44, "word-wrapped into two rows: row1={row1}");
+        // C-e / end-of-visual-line on Row 0 stays at Row 0's last char, not Row 1's first.
+        assert_eq!(h.eval("(progn (goto-char 1) (vertical-motion (cons (window-body-width) 0)) (point))"), format!("{}", row1 - 1));
+        // C-p from past Row 0's end on Row 1 moves up onto Row 0's last char.
+        assert_eq!(h.eval(&format!("(progn (goto-char {row1}) (vertical-motion '(28.0 . -1)) (point))")), format!("{}", row1 - 1));
+        // Clicking in the empty space right of Row 0 lands on Row 0's last char.
+        let click_x = h.eval("(- (window-body-width nil t) 1)");
+        assert_eq!(h.eval(&format!("(nth 1 (posn-at-x-y {click_x} 0))")), format!("{}", row1 - 1));
+        // Plain character-wrapped row (including a multibyte last char) also stays on Row 0.
+        let cols = h.eval("(window-body-width)").parse::<usize>().unwrap();
+        h.eval(&format!(r#"(progn (erase-buffer) (setq truncate-lines nil truncate-partial-width-windows nil word-wrap nil)
+          (insert (make-string {} ?a) "λ" (make-string 20 ?b) "\nshort\n") (goto-char 1) (set-window-start nil 1))"#, cols - 1));
+        h.paint();
+        let char_row1 = h.eval("(save-excursion (goto-char 1) (vertical-motion 1) (point))").parse::<i64>().unwrap();
+        assert_eq!(h.eval("(progn (goto-char 1) (vertical-motion '(200 . 0)) (point))"), format!("{}", char_row1 - 1));
+        // A non-continued row still lands on its newline.
+        assert_eq!(h.eval("(progn (goto-char (- (point-max) 6)) (vertical-motion '(200 . 0)) (point))"),
+                   h.eval("(- (point-max) 1)"));
+    }
+
+    /// Goal past a truncated row's right edge stops at the first truncated
+    /// character, never jumping to the end of the line.
+    #[test]
+    fn goal_past_truncated_row_stops_at_first_truncated_char() {
+        let mut h = hosted();
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables)
+          (setq truncate-lines t auto-hscroll-mode nil)
+          (insert (make-string 200 ?a) "\n") (goto-char 1) (set-window-start nil 1))"#);
+        h.paint();
+        // `window-body-width' counts usable text columns (leaving one column for '$'),
+        // so positions 1..=cols fit and pos (cols + 1) is the first truncated char.
+        let edge = h.eval("(window-body-width)").parse::<i64>().unwrap() + 1;
+        assert_eq!(h.eval("(progn (goto-char 1) (vertical-motion '(200 . 0)) (point))"), format!("{edge}"));
+        // With a right fringe, clicking on the right fringe stops at the first truncated char
+        // (and returns a valid posn with positive cursor dimensions, not EOL with 0x0).
+        h.eval("(set-window-fringes nil 10 10)");
+        h.paint();
+        let fringe_edge = h.eval("(window-body-width)").parse::<i64>().unwrap() + 1;
+        let fringe_x = h.eval("(window-body-width nil t)");
+        assert_eq!(h.eval("(progn (goto-char 1) (vertical-motion '(200 . 0)) (point))"), format!("{fringe_edge}"));
+        let fringe_posn = h.eval(&format!("(let ((p (posn-at-x-y {fringe_x} 0))) (list (nth 5 p) (> (car (nth 9 p)) 0) (> (cdr (nth 9 p)) 0)))"));
+        assert_eq!(fringe_posn, format!("({fringe_edge} t t)"));
+    }
+
+    /// `display-line-numbers' never makes `vertical-motion' or
+    /// `line-number-display-width' error, and never shifts a column across a
+    /// digit-count boundary.
+    #[test]
+    fn display_line_numbers_motion_never_errors_or_shifts_across_digits() {
+        let mut h = hosted();
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables) (setq truncate-lines t)
+          (dotimes (_ 120) (insert "0123456789\n")) (goto-char 1) (set-window-start nil 1))"#);
+        h.paint();
+        // Unsupported line-number settings must not error in line-number-display-width or vertical-motion.
+        for setup in [
+            "(setq display-line-numbers 'visual)",
+            "(setq display-line-numbers t display-line-numbers-offset 5)",
+            "(setq display-line-numbers t display-line-numbers-widen t)",
+            "(setq display-line-numbers t) (internal-set-lisp-face-attribute 'line-number :height 200 nil)",
+        ] {
+            h.eval(&format!("(progn (kill-all-local-variables) (setq truncate-lines t) (internal-set-lisp-face-attribute 'line-number :height 'unspecified nil) {setup})"));
+            h.paint();
+            assert_eq!(h.eval("(progn (goto-char 1) (list (line-number-display-width t) (vertical-motion '(5 . 1)) (- (point) (line-beginning-position))))"),
+                       "(0 1 5)", "{setup}");
+        }
+        // Across the 2-digit / 3-digit boundary: window-start at line 70 (2 digits in a 20-line window),
+        // target at line 85 (where Span::Lines from line 85 sizes 3 digits).
+        h.eval(r#"(progn (kill-all-local-variables) (setq truncate-lines t display-line-numbers t)
+          (internal-set-lisp-face-attribute 'line-number :height 'unspecified nil)
+          (goto-char (+ 1 (* 69 11))) (set-window-start nil (point)))"#);
+        h.paint();
+        assert_eq!(h.eval("(progn (goto-char (+ 1 (* 69 11) 5)) (vertical-motion '(5.0 . 15)) (- (point) (line-beginning-position)))"), "5");
+        assert_eq!(h.eval("(progn (vertical-motion '(5.0 . -15)) (- (point) (line-beginning-position)))"), "5");
+    }
 }

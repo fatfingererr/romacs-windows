@@ -337,9 +337,10 @@ impl Leaf<'_> {
 
     /// The x `vertical-motion` aims for in AREA's rows given COLS, its
     /// canonical columns and the value they came from: GNU's
-    /// `window_column_x`, COLS in pixels rounded, counted from after the line
-    /// number and, in a horizontally scrolled window, added to the scrolled
-    /// columns (`first_x + to_x`). None without COLS.
+    /// `window_column_x`, COLS in pixels rounded, counted from the text's
+    /// left edge (after any line-number gutter) and, in a horizontally
+    /// scrolled window, added to the scrolled columns (`first_x + to_x`).
+    /// None without COLS.
     fn motion_goal(&mut self, area: &TextArea, cols: Option<(f64, Value)>) -> std::result::Result<Option<i64>, Fault> {
         let Some((cols, value)) = cols else { return Ok(None) };
         let x = cols * area.column as f64 + 0.5;
@@ -347,8 +348,7 @@ impl Leaf<'_> {
             let condition = self.intern("args-out-of-range");
             return Err(Fault::Signal(condition, self.vm.list_value(&[area.window, value])));
         }
-        let lnum = self.line_number_widths(area)?.1;
-        Ok(Some(x as i64 + lnum + area.first_visible * area.column))
+        Ok(Some(x as i64 + area.first_visible * area.column))
     }
 
     /// A quittable row question's ERROR as this primitive's fault: the quit
@@ -608,7 +608,7 @@ impl Leaf<'_> {
         };
         // The rows' x is unscrolled.
         let shift = self.vm.window_hscroll_px(w, buffer).map_err(Fault::Error)?.rows;
-        let ask = Ask { goal_x: Some(x as f32 + shift as f32), ..Ask::default() };
+        let ask = Ask { goal: Some(romacs_layout_input::Goal::Window(x as f32 + shift as f32)), ..Ask::default() };
         let laid = self.vm.lay_out_asking(w, span.unwrap_or(Span::Lines(row, row)), ask).map_err(|error| self.rows_fault(error))?;
         let goal = laid.and_then(|(_, answer, shown)| answer.goal.map(|goal| shown.buffer_byte(goal))).unwrap_or(row);
         let pos = self.position_of(buffer, goal)?;
@@ -691,10 +691,10 @@ impl Leaf<'_> {
         let mode = var(self, "display-line-numbers")?;
         if mode == Value::NIL || self.vm.window(area.window).map_err(Fault::Error)?.mini { return Ok(None); }
         let (relative, visual) = (self.intern("relative"), self.intern("visual"));
-        if mode == visual { return Err(unsupported("with visual line numbers")); }
+        if mode == visual { return Ok(None); }
         if var(self, "display-line-numbers-offset")?.integer_value().is_some_and(|n| n != 0)
             || var(self, "display-line-numbers-widen")? != Value::NIL {
-            return Err(unsupported("with widened or offset line numbers"));
+            return Ok(None);
         }
         // The first row's line, past text its start hides (handle_stop).
         let this_line = self.shown_line(area, first)?;
@@ -728,7 +728,7 @@ impl Leaf<'_> {
         for (face, c) in [("line-number", '0'), ("line-number", ' '), ("line-number-current-line", '0'), ("line-number-current-line", ' ')] {
             let (advance, height) = self.vm.host_face_advance_in(window, face, c).or_else(|_| self.vm.host_face_advance_in(window, "default", c)).map_err(Fault::Error)?;
             if *digit.get_or_insert(advance) != advance || height > line_height {
-                return Err(unsupported("with a line-number face of its own widths or height"));
+                return Ok(None);
             }
         }
         let digit = i64::from(digit.unwrap_or(0));

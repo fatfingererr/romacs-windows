@@ -445,7 +445,7 @@ pub(crate) enum Span {
 /// (`romacs_layout_input::Question`); the rows WIDTH wide, and no more of
 /// them than fit in HEIGHT.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Ask { pub at: Option<usize>, pub goal_x: Option<f32>, pub width: Option<u32>, pub height: Option<u32> }
+pub(crate) struct Ask { pub at: Option<usize>, pub goal: Option<romacs_layout_input::Goal>, pub width: Option<u32>, pub height: Option<u32> }
 
 impl DisplayState {
     /// A face changed: what faces realize may differ.
@@ -2295,7 +2295,7 @@ impl Vm {
         let mut snapshot = self.alone_snapshot(window, Some(&mut shown), height)?;
         if let Some(width) = ask.width { snapshot.width = width; }
         if let Some(height) = ask.height { snapshot.height = height; }
-        let (end, mut answer, snapshot) = self.lay_out_alone(snapshot, buffer, Question { goal_x: ask.goal_x })?;
+        let (end, mut answer, snapshot) = self.lay_out_alone(snapshot, buffer, Question { goal: ask.goal })?;
         if unshown { answer.cursor = None; }
         shown.take_back(snapshot);
         Ok(Some((end, answer, shown)))

@@ -321,7 +321,7 @@ fn lay_out_window(snapshot: &WindowSnapshot, mut frame: Option<&mut FrameGlyphBu
         Some(numbers) => window_metrics(&mut pass, numbers.face.0 as usize, published.as_ref().map(|p| &p.0[..]), kept)?.2,
         None => 0.0,
     };
-    let mut view = rows(snapshot, &window_frame, &mut pass, numbers_cell, metrics0, paint == Paint::Whole, question.goal_x, kept)?;
+    let mut view = rows(snapshot, &window_frame, &mut pass, numbers_cell, metrics0, paint == Paint::Whole, question.goal, kept)?;
     view.end.origin_y = oy;
     let Some(frame) = frame else { return Ok((view.end, view.answer)) };
     if paint == Paint::Cursor {
@@ -603,12 +603,14 @@ impl Shown {
         })
     }
 
-    /// The byte of the line at X on ROW: where the glyph that reaches past
-    /// X starts, else the row's end (GNU's iterator stops there too: at
-    /// the glyph that no longer fits, or the newline).
-    fn goal(&self, kept: &mut Kept, row: &Wrapped, x: f32) -> usize {
-        self.walk(kept, |walk| match walk.row(&walk.standing(&row.restart, false), &row.restart, Ask { goal_x: Some(x), ..Ask::default() }) {
+    /// The byte of the line at GOAL on ROW: where the glyph that reaches past
+    /// GOAL starts, else the last character on ROW when continued, or ROW's
+    /// end (the newline or text end).
+    fn goal(&self, kept: &mut Kept, row: &Wrapped, goal: romacs_layout_input::Goal) -> usize {
+        self.walk(kept, |walk| match walk.row(&walk.standing(&row.restart, false), &row.restart, Ask { goal: Some(goal), ..Ask::default() }) {
             Walked::At(standing) => standing.at,
+            Walked::Row { .. } if row.continued && row.end > row.restart.at =>
+                walk.line.text[..row.end].char_indices().next_back().map_or(row.restart.at, |(at, _)| at),
             Walked::Row { .. } => row.end,
         })
     }
@@ -717,7 +719,7 @@ fn row_is_above(held: &Wrapped, at: usize) -> bool { held.end == at && held.cont
 /// inputs FRAME; with their glyphs when PAINT.
 // SMELL(long-function): the frame-at-once loop's view of the rows, kept in its order; it notes a question's widest row and goal as it goes.
 #[allow(clippy::too_many_lines, reason = "the frame-at-once loop's view of the rows, kept in its order")]
-fn rows(snapshot: &WindowSnapshot, frame: &Frame, pass: &mut Pass, numbers_cell: f32, default: Metrics, paint: bool, goal_x: Option<f32>, kept: &mut Kept) -> Result<View, String> {
+fn rows(snapshot: &WindowSnapshot, frame: &Frame, pass: &mut Pass, numbers_cell: f32, default: Metrics, paint: bool, goal_ask: Option<romacs_layout_input::Goal>, kept: &mut Kept) -> Result<View, String> {
     let text_len = snapshot.text.utf8.len();
     let body = frame.body_height;
     let top = -px::of(snapshot.vscroll_px);
@@ -778,7 +780,7 @@ fn rows(snapshot: &WindowSnapshot, frame: &Frame, pass: &mut Pass, numbers_cell:
             let Got { row, pointed, next: after } = got;
             next = after;
             widest = widest.max(row.pen);
-            if let Some(x) = goal_x && goal.is_none() { goal = Some(seen.start + shown.goal(kept, &row, x)); }
+            if let Some(ask) = goal_ask && goal.is_none() { goal = Some(seen.start + shown.goal(kept, &row, ask)); }
             let last = !row.continued;
             let ends_text = last && !seen.newline;
             let row_end = if !last { seen.start + row.end } else if seen.newline { seen.end + 1 } else { text_len };

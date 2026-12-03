@@ -44,7 +44,7 @@ impl Vm {
             let Some(goal_x) = goal_x else { return Ok(Some((at, moved))) };
             // The row laid out from the first byte it shows: text hidden
             // before it may run past the end of AT's line.
-            let asked = vm.lay_out_asking(window, Span::Lines(shows, shows), Ask { goal_x: Some(goal_x), ..Ask::default() })?;
+            let asked = vm.lay_out_asking(window, Span::Lines(shows, shows), Ask { goal: Some(romacs_layout_input::Goal::Text(goal_x)), ..Ask::default() })?;
             Ok(Some((asked.and_then(|(_, answer, shown)| answer.goal.map(|goal| shown.buffer_byte(goal))).unwrap_or(shows), moved)))
         })
     }

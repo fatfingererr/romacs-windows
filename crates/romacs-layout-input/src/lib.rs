@@ -833,11 +833,19 @@ pub struct WindowEnd {
     pub point: Option<PointPlace>,
 }
 
+/// Where a `Question`'s goal x counts from: the text area's left edge
+/// (line numbers included, as a pointer coordinate) or the text's left
+/// edge (after any line-number gutter, as `vertical-motion`'s COLS).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Goal {
+    Window(f32),
+    Text(f32),
+}
+
 /// What a Lisp question asks a window's layout beside its rows: the byte
-/// at GOAL_X, an x from the text area's left edge unscrolled, on the
-/// window's first row.
+/// at GOAL, unscrolled, on the window's first row.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Question { pub goal_x: Option<f32> }
+pub struct Question { pub goal: Option<Goal> }
 
 /// What the layout answers a `Question`: point's glyph as (x, y, width,
 /// height) from the text area's top left, the widest row's width from
