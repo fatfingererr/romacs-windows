@@ -1,7 +1,7 @@
 """Synthetic frame evidence for the key-to-pixels endpoint."""
 import unittest
 
-from score import Frame, cursor, frame_slots, held_summary, ink, key_record, latency_summary, refresh_summary
+from score import Frame, cursor, dominant, frame_slots, held_summary, ink, key_record, latency_summary, refresh_summary
 
 PAPER = bytes((24, 24, 24, 255))
 CARET = bytes((255, 0, 255, 255))
@@ -55,6 +55,17 @@ class InkEndpoint(unittest.TestCase):
         cell = PAPER + lit + WHITE + fringe + PAPER + lit
         self.assertEqual(ink(cell)[3], 1)
         self.assertEqual(ink(cell, 2), bytes((0, 0, 1, 0, 0, 0)))
+
+    def test_a_caret_glow_on_a_glass_layer_is_not_ink(self):
+        # A floating composer's glass is lighter than the fixture's paper,
+        # and the caret's glow over it lies on the glass-to-caret line,
+        # not the background's: ink, unless the glass is the paper.
+        glass, glow = bytes((0x38, 0x38, 0x38, 255)), bytes((0x5c, 0x2f, 0x5c, 255))
+        cell = CARET + glow + glass + glass
+        self.assertEqual(dominant(cell), (0x38, 0x38, 0x38))
+        self.assertEqual(ink(cell)[1], 1)
+        self.assertEqual(ink(cell, paper=dominant(cell)), bytes(4))
+        self.assertEqual(ink(cell[:4] + WHITE + cell[8:], paper=dominant(cell)), bytes((0, 1, 0, 0)))
 
     def test_caret_detection_stays_on_pixel_boundaries(self):
         green_then_caret = bytes((24, 255, 0, 255)) + CARET

@@ -34,7 +34,7 @@ DIFFERENCES = {
         "Harness `--load` file: no startup screen; it visits the fixture and indents the insertion line.",
         "Harness `--load` file: F8 is the warm barrier.",
         EXPLICIT_ROWS,
-        "Chat fixture: the composer, against a local fake Codex, shows no mode line.",
+        "Chat fixture: the floating composer, against a local fake Codex.",
     ),
     "gnu": (
         "No -Q: the pinned build has no site-start or default library.",

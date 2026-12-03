@@ -802,6 +802,10 @@ both Emacsen if their normal lookup cannot find them. Active parsers are
 checked before tree-sitter workloads. The chat fixture uses a local fake
 Codex app-server and needs the Romacs agent host and MCP companions on
 PATH. Use `--agent-bin-dir DIR` to prepend their directory for chat.
+Chat keys go to the floating composer, as typing in a chat sends them.
+Calibration takes the row's paper from the band around the caret, since
+the composer's glass is not the fixture's background, and the scorer
+measures ink and caret light against it.
 The other app binary flags default to PATH lookups.
 
 ```sh
