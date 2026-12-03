@@ -4164,11 +4164,12 @@ pub fn note_stall(line: String) {
 /// What brings the stall records up to date at once (the watchdog's look),
 /// for a take while the session ends, and what the evaluator's meters
 /// counted since the last take (the watchdog's `main' record).
-static STALL_LOOK: std::sync::OnceLock<(fn(), fn() -> String)> = std::sync::OnceLock::new();
+struct StallHooks { look: fn(), totals: fn() -> String }
+static STALL_LOOK: std::sync::OnceLock<StallHooks> = std::sync::OnceLock::new();
 /// Let LOOK bring the stall records up to date before the session's last
 /// take, and TOTALS make each take's `main' record (`take_stalls').
 // HOST(pure): keeps the watchdog's functions: no host access
-pub fn on_stall_take(look: fn(), totals: fn() -> String) { let _ = STALL_LOOK.set((look, totals)); }
+pub fn on_stall_take(look: fn(), totals: fn() -> String) { let _ = STALL_LOOK.set(StallHooks { look, totals }); }
 
 /// The stalls kept since the last call, oldest first, and, when the
 /// session is ENDING, the records brought up to date first and the stall
@@ -4178,10 +4179,10 @@ pub fn on_stall_take(look: fn(), totals: fn() -> String) { let _ = STALL_LOOK.se
 // HOST(escape): drains stall records kept between threads; when ENDING, the watchdog's look may
 // print a stall to stderr
 pub fn take_stalls(ending: bool) -> (Vec<String>, u64) {
-    if ending && let Some((look, _)) = STALL_LOOK.get() { look(); }
+    if ending && let Some(hooks) = STALL_LOOK.get() { (hooks.look)(); }
     let (mut lines, dropped) = std::mem::take(&mut *inspect_lock(&STALLS));
     if ending { lines.extend(inspect_lock(&ONGOING_STALL).take()); }
-    if blocking::evaluator_here() && let Some((_, totals)) = STALL_LOOK.get() { lines.push(totals()); }
+    if blocking::evaluator_here() && let Some(hooks) = STALL_LOOK.get() { lines.push((hooks.totals)()); }
     (lines, dropped)
 }
 
