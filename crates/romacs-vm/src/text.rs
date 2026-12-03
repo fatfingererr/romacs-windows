@@ -92,9 +92,11 @@ pub struct TextBody {
     /// The open edit entry: the revision and the unchanged bounds of the
     /// writes since a command step last took it (typing.rs).
     edits: crate::typing::EditEntry,
-    /// Cached `(char_offset, byte_offset)` pair for repeated point queries.
+    /// Reusable store cursor caching one bounded chunk (`<= 32 KiB`) and a
+    /// char/byte/raw position for O(1) sequential scans and bounded random misses.
+    #[snapshot(fresh)]
     // CELL(Plain)
-    coordinate: std::cell::Cell<(usize, usize)>,
+    cursor: std::cell::RefCell<romacs_store::ReadCursor>,
     pub(crate) properties: crate::properties::BodyProperties,
     #[cfg(test)]
     property_edit_visits: usize,
@@ -118,7 +120,7 @@ impl TextBody {
             store,
             search: Default::default(),
             edits: Default::default(),
-            coordinate: std::cell::Cell::new((0, 0)),
+            cursor: std::cell::RefCell::new(romacs_store::ReadCursor::default()),
             properties: crate::properties::BodyProperties::new(Properties::new()),
             #[cfg(test)]
             property_edit_visits: 0,
@@ -135,6 +137,11 @@ impl TextBody {
     #[inline]
     pub(crate) fn store_text(&self) -> &romacs_store::Text {
         self.store.text()
+    }
+    /// Borrow the reusable store cursor (for tight sequential scans like skip-chars).
+    #[inline]
+    pub(crate) fn cursor_mut(&self) -> std::cell::RefMut<'_, romacs_store::ReadCursor> {
+        self.cursor.borrow_mut()
     }
     fn apply_store_replace(&mut self, r: Range<usize>, piece: Piece) -> Result<()> {
         let len = self.store.text().len_bytes();
@@ -1057,7 +1064,7 @@ impl TextBody {
         let piece = Piece::plain(s);
         self.apply_store_replace(end..end, piece)?;
         self.search.replace(end..end, || Cow::Borrowed(s.as_bytes()));
-        self.coordinate.set((0, 0));
+        self.cursor.get_mut().reset();
         self.edit_derived(end_chars, end_chars, chars);
         Ok(())
     }
@@ -1076,7 +1083,7 @@ impl TextBody {
         }
         #[cfg(not(test))]
         let _ = property_work;
-        self.coordinate.set((0, 0));
+        self.cursor.get_mut().reset();
         self.edit_derived(start, end, inserted);
         Ok(end - start + inserted)
     }
@@ -1089,7 +1096,7 @@ impl TextBody {
         self.search.replace(r.start.0..r.end.0, || piece.to_internal());
         self.apply_store_replace(r.start.0..r.end.0, piece)?;
         self.properties.resize_character(r, ins_bytes);
-        self.coordinate.set((0, 0));
+        self.cursor.get_mut().reset();
         self.edit_derived(start, end, inserted);
         Ok(())
     }
@@ -1150,19 +1157,23 @@ impl TextBody {
         }
         let text = self.store.text();
         let at = at.min(text.len_bytes());
-        if !text.is_boundary(at) {
+        let mut cursor = self.cursor.borrow_mut();
+        if !cursor.is_boundary(text, at) {
             let mut b = at - 1;
-            while b > 0 && !text.is_boundary(b) {
+            while b > 0 && !cursor.is_boundary(text, b) {
                 b -= 1;
             }
             return b;
         }
-        text.cursor().char_before(at).map_or(0, |(_, w)| at - w)
+        cursor.char_before_byte(text, at).map_or(0, |(_, w)| at - w)
     }
     /// GNU byte width of the character starting at AT; 0 at/past EOF.
     #[inline]
     pub(crate) fn char_width_at(&self, at: usize) -> usize {
-        self.store.text().cursor().char_at(at).map_or(0, |(_, w)| w)
+        self.cursor
+            .borrow_mut()
+            .char_at_byte(self.store.text(), at)
+            .map_or(0, |(_, w)| w)
     }
     /// End byte of the character at AT (AT itself at/past EOF).
     #[inline]
@@ -1352,13 +1363,7 @@ impl TextBody {
         if c.0 == chars_len {
             return Ok(ByteOffset(self.len_bytes()));
         }
-        let (prior_char, prior_byte) = self.coordinate.get();
-        if c.0 == prior_char {
-            return Ok(ByteOffset(prior_byte));
-        }
-        let byte = self.store.text().byte_of_char(c.0);
-        self.coordinate.set((c.0, byte));
-        Ok(ByteOffset(byte))
+        Ok(ByteOffset(self.cursor.borrow_mut().byte_of_char(self.store.text(), c.0)))
     }
     /// The byte N characters from byte FROM when `|N|` is small; None falls
     /// back to `char_of_byte`/`byte_of_char`.
@@ -1366,24 +1371,10 @@ impl TextBody {
         if self.is_ascii() || n.unsigned_abs() > 16 || from.0 > self.len_bytes() {
             return None;
         }
-        let mut cursor = self.store.text().cursor();
-        let mut at = from.0;
-        if n >= 0 {
-            for _ in 0..n {
-                let (_, w) = cursor.char_at(at)?;
-                at += w;
-            }
-        } else {
-            for _ in 0..n.unsigned_abs() {
-                let (_, w) = cursor.char_before(at)?;
-                at -= w;
-            }
-        }
-        let (prior_char, prior_byte) = self.coordinate.get();
-        if prior_byte == from.0 {
-            self.coordinate.set(((prior_char as i64 + n) as usize, at));
-        }
-        Some(ByteOffset(at))
+        self.cursor
+            .borrow_mut()
+            .step_chars(self.store.text(), from.0, n)
+            .map(ByteOffset)
     }
     pub fn char_of_byte(&self, b: ByteOffset) -> Result<CharOffset> {
         #[cfg(test)]
@@ -1398,17 +1389,14 @@ impl TextBody {
         if b.0 == bytes_len {
             return Ok(CharOffset(self.len_chars()));
         }
-        let (prior_char, prior_byte) = self.coordinate.get();
-        if b.0 == prior_byte {
-            return Ok(CharOffset(prior_char));
-        }
-        self.boundary(b)?;
-        let ch = self.store.text().char_of_byte(b.0);
-        self.coordinate.set((ch, b.0));
-        Ok(CharOffset(ch))
+        self.cursor
+            .borrow_mut()
+            .char_of_byte(self.store.text(), b.0)
+            .map(CharOffset)
+            .ok_or_else(|| "index out of range".into())
     }
     pub(crate) fn boundary(&self, b: ByteOffset) -> Result<()> {
-        if self.store.text().is_boundary(b.0) {
+        if self.cursor.borrow_mut().is_boundary(self.store.text(), b.0) {
             Ok(())
         } else {
             Err("index out of range".into())
@@ -1433,16 +1421,11 @@ impl TextBody {
         if b.0 == self.len_bytes() {
             return Ok(None);
         }
-        let (code, width) = self
-            .store
-            .text()
-            .cursor()
-            .char_at(b.0)
+        let (code, _) = self
+            .cursor
+            .borrow_mut()
+            .char_at_byte(self.store.text(), b.0)
             .ok_or_else(|| "index out of range".to_owned())?;
-        let (scalar, byte) = self.coordinate.get();
-        if byte == b.0 {
-            self.coordinate.set((scalar + 1, byte + width));
-        }
         Ok(Some(i64::from(code)))
     }
     /// The character code at 0-based character offset C.
@@ -1455,14 +1438,11 @@ impl TextBody {
         if c.0 == chars_len {
             return Ok(None);
         }
-        let byte = self.byte_of_char(c)?;
-        let (code, width) = self
-            .store
-            .text()
-            .cursor()
-            .char_at(byte.0)
+        let code = self
+            .cursor
+            .borrow_mut()
+            .char_at_char(self.store.text(), c.0)
             .ok_or_else(|| "index out of range".to_owned())?;
-        self.coordinate.set((c.0 + 1, byte.0 + width));
         Ok(Some(code))
     }
     fn validate_range(&self, r: &Range<ByteOffset>) -> Result<()> {
@@ -1498,7 +1478,7 @@ impl TextBody {
         let inserted = piece.len_chars();
         self.search.overwrite(r.start.0..r.end.0, || piece.to_internal());
         self.apply_store_replace(r.start.0..r.end.0, piece)?;
-        self.coordinate.set((0, 0));
+        self.cursor.get_mut().reset();
         self.edit_derived(start, end, inserted);
         Ok(())
     }
@@ -1751,7 +1731,11 @@ mod tests {
     }
     impl MeasuredCoordinates for Text {
         fn coordinate_work(&self) -> CoordinateWork {
-            CoordinateWork::default()
+            let w = self.body.cursor.borrow().work();
+            CoordinateWork {
+                scanned_bytes: w.scanned_bytes,
+                tree_steps: w.tree_steps,
+            }
         }
     }
     fn make(b: &[u8], _m: Mode) -> Text {
@@ -1759,19 +1743,66 @@ mod tests {
     }
 
     #[test]
-    fn store_copy_is_independent_across_edits() {
+    fn bounded_chunk_cursor_is_invalidated_by_mutation_and_copy_is_independent() {
         let source = "aλЖ🙂z\n".repeat(4096);
         let mut text = crate::text::Text::new(source.as_bytes()).unwrap();
         for (c, (b, ch)) in source.char_indices().enumerate() {
             assert_eq!(text.byte_of_char(CharOffset(c)), Ok(ByteOffset(b)));
             assert_eq!(text.character_at(ByteOffset(b)), Ok(Some(ch as i64)));
         }
+        assert!(
+            text.body.cursor.borrow().chunk_len() <= romacs_store::CHUNK_BYTES,
+            "read cursor grew beyond one store chunk"
+        );
         let copy = text.clone();
         text.replace(ByteOffset(0)..ByteOffset(1), "🙂".as_bytes()).unwrap();
+        assert!(text.body.cursor.borrow().is_empty());
         assert_eq!(str_of(&copy), source);
         assert_eq!(text.character_at(ByteOffset(0)), Ok(Some('🙂' as i64)));
         assert_eq!(text.byte_of_char(CharOffset(1)), Ok(ByteOffset(4)));
         assert_eq!(copy.byte_of_char(CharOffset(1)), Ok(ByteOffset(1)));
+    }
+
+    #[test]
+    fn bounded_raw_conversion_and_motion_work() {
+        let mut raw = Vec::with_capacity(romacs_store::CHUNK_BYTES * 4);
+        let mut s = 0x5eed_1234u32;
+        for _ in 0..romacs_store::CHUNK_BYTES * 4 {
+            s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let b = (s >> 24) as u8;
+            raw.push(if b == b'\n' { 0x0b } else { b });
+        }
+        let mut text = crate::text::Text::new(&[]).unwrap();
+        text.replace_piece(ByteOffset(0)..ByteOffset(0), Piece::from_raw(raw.clone(), true))
+            .unwrap();
+        let before = text.body.cursor.borrow().work();
+        for (i, &b) in raw.iter().enumerate() {
+            let want = if b < 0x80 { u32::from(b) } else { 0x3FFF00 + u32::from(b) };
+            assert_eq!(text.character_of_char(CharOffset(i)), Ok(Some(want)));
+        }
+        let after_scan = text.body.cursor.borrow().work();
+        assert_eq!(after_scan.scanned_bytes - before.scanned_bytes, 0);
+        assert!(after_scan.tree_steps - before.tree_steps <= 64);
+
+        let before = text.body.cursor.borrow().work();
+        let mut at = ByteOffset(0);
+        for _ in 0..32_768 {
+            at = text.step_chars(at, 1).expect("step forward");
+        }
+        assert_eq!(text.char_of_byte(at), Ok(CharOffset(32_768)));
+        let after_step = text.body.cursor.borrow().work();
+        assert_eq!(after_step.scanned_bytes - before.scanned_bytes, 0);
+
+        for k in 1..65 {
+            let c = (k * 1_997) % raw.len();
+            let before = text.body.cursor.borrow().work();
+            let byte = text.byte_of_char(CharOffset(c)).unwrap();
+            assert!(
+                text.body.cursor.borrow().work().scanned_bytes - before.scanned_bytes <= 512,
+                "random raw byte_of_char exceeded 512 B"
+            );
+            assert_eq!(text.char_of_byte(byte), Ok(CharOffset(c)));
+        }
     }
 
     #[test]

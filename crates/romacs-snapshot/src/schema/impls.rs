@@ -209,6 +209,17 @@ impl Schema for romacs_store::Buffer<()> {
     }
 }
 
+impl Schema for romacs_store::ReadCursor {
+    fn walk(&self, _: &mut Walk<'_>) {}
+    fn any(&self) -> Option<&dyn Any> {
+        Some(self)
+    }
+    fn settle(&mut self, _: &mut Settle) {}
+    fn copy(&self, _: &mut Copier) -> Self {
+        Self::default()
+    }
+}
+
 impl Schema for num_bigint::BigUint {
     fn walk(&self, w: &mut Walk<'_>) {
         w.own(self.iter_u64_digits().len() * size_of::<u64>());

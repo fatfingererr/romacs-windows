@@ -189,9 +189,11 @@ impl Leaf<'_> {
                                 if run < whole || whole == 0 { break; }
                             }
                         }
+                        let store = buffer.store_text();
+                        let mut cursor = buffer.body().cursor_mut();
                         while at != limit {
                             let character = if forward { at } else { at - 1 };
-                            let Some(code) = buffer.character_of_char(CharOffset(character)).map_err(Fault::Error)? else { ended = true; break; };
+                            let Some(code) = cursor.char_at_char(store, character) else { ended = true; break; };
                             if !set.contains(code, true, syntax, tables.as_ref())? { ended = true; break; }
                             if forward { at += 1; } else { at -= 1; }
                         }

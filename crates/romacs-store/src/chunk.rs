@@ -13,7 +13,11 @@ use std::sync::Arc;
 
 /// Target raw-byte size (and allocation ceiling) per chunk: L1D-sized knee
 /// from 4–64 KiB measurements on 150 MiB fixtures.
-pub(crate) const CHUNK_BYTES: usize = 32 * 1024;
+pub const CHUNK_BYTES: usize = 32 * 1024;
+
+/// Sub-chunk summary stride in raw bytes: every random char↔byte lookup inside
+/// a chunk scans at most `BLOCK_BYTES / 2` (256) bytes from the nearer edge.
+const BLOCK_BYTES: usize = 512;
 
 /// Immutable shared byte backing, always at most [`CHUNK_BYTES`] bytes.
 pub(crate) type SharedBuf = Arc<Vec<u8>>;
@@ -92,7 +96,9 @@ impl Summary for TextSummary {
     }
 }
 
-/// One non-empty slice of a bounded shared byte allocation, with cached metrics.
+/// One non-empty slice of a bounded shared byte allocation, with cached metrics
+/// and an optional 512-byte cumulative block table (lead bytes for non-ASCII
+/// `Internal`, high bytes for multibyte `Raw`) shared across splits.
 #[derive(Clone)]
 pub(crate) struct Chunk {
     pub(crate) buf: SharedBuf,
@@ -102,6 +108,9 @@ pub(crate) struct Chunk {
     pub(crate) chars: usize,
     pub(crate) newlines: usize,
     pub(crate) high_bytes: usize,
+    pub(crate) blocks: Option<Arc<[u16]>>,
+    pub(crate) block_origin: usize,
+    pub(crate) block_base: u16,
 }
 
 #[inline]
@@ -117,34 +126,75 @@ fn sum_u8_64(lanes: [u8; 64]) -> usize {
 }
 
 #[inline]
-fn count_with_nl(bytes: &[u8], pred: impl Fn(u8) -> bool) -> (usize, usize) {
-    let (mut hit, mut nl) = (0usize, 0usize);
-    let (chunks, rem) = bytes.as_chunks::<64>();
-    for group in chunks.chunks(252) {
-        let (mut h, mut n) = ([0u8; 64], [0u8; 64]);
-        let (quads, tail) = group.as_chunks::<4>();
-        for quad in quads {
-            for lane in quad {
-                for i in 0..64 {
-                    h[i] += u8::from(pred(lane[i]));
-                    n[i] += u8::from(lane[i] == b'\n');
-                }
-            }
-        }
-        for lane in tail {
+fn count_lanes_64(lanes: &[[u8; 64]], pred: &impl Fn(u8) -> bool) -> (usize, usize) {
+    let (mut h, mut n) = ([0u8; 64], [0u8; 64]);
+    let (quads, tail) = lanes.as_chunks::<4>();
+    for quad in quads {
+        for lane in quad {
             for i in 0..64 {
                 h[i] += u8::from(pred(lane[i]));
                 n[i] += u8::from(lane[i] == b'\n');
             }
         }
-        hit += sum_u8_64(h);
-        nl += sum_u8_64(n);
+    }
+    for lane in tail {
+        for i in 0..64 {
+            h[i] += u8::from(pred(lane[i]));
+            n[i] += u8::from(lane[i] == b'\n');
+        }
+    }
+    (sum_u8_64(h), sum_u8_64(n))
+}
+
+#[inline]
+fn count_with_nl(bytes: &[u8], pred: impl Fn(u8) -> bool) -> (usize, usize) {
+    let (mut hit, mut nl) = (0usize, 0usize);
+    let (chunks, rem) = bytes.as_chunks::<64>();
+    for group in chunks.chunks(252) {
+        let (h, n) = count_lanes_64(group, &pred);
+        hit += h;
+        nl += n;
     }
     for &b in rem {
         hit += usize::from(pred(b));
         nl += usize::from(b == b'\n');
     }
     (hit, nl)
+}
+
+#[inline]
+fn count_with_nl_blocks(
+    bytes: &[u8],
+    want_blocks: bool,
+    invert: bool,
+    pred: impl Fn(u8) -> bool,
+) -> (usize, usize, Option<Arc<[u16]>>) {
+    if !want_blocks || bytes.len() <= BLOCK_BYTES {
+        let (hit, nl) = count_with_nl(bytes, pred);
+        let metric = if invert { bytes.len() - hit } else { hit };
+        return (metric, nl, None);
+    }
+    let (mut metric, mut nl) = (0usize, 0usize);
+    let mut blocks = Vec::with_capacity(bytes.len() / BLOCK_BYTES + 1);
+    blocks.push(0u16);
+    let (full, rem) = bytes.as_chunks::<BLOCK_BYTES>();
+    for block in full {
+        let (lanes, _) = block.as_chunks::<64>();
+        let (h, n) = count_lanes_64(lanes, &pred);
+        metric += if invert { BLOCK_BYTES - h } else { h };
+        nl += n;
+        blocks.push(metric as u16);
+    }
+    let (rh, rn) = count_with_nl(rem, pred);
+    metric += if invert { rem.len() - rh } else { rh };
+    nl += rn;
+    let trivial = if invert { metric == bytes.len() } else { metric == 0 };
+    (metric, nl, (!trivial).then(|| Arc::from(blocks)))
+}
+
+#[inline]
+fn count_pred(bytes: &[u8], pred: impl Fn(u8) -> bool) -> usize {
+    bytes.iter().filter(|&&b| pred(b)).count()
 }
 
 pub(crate) fn count_raw_metrics(bytes: &[u8]) -> (usize, usize) {
@@ -166,7 +216,8 @@ pub(crate) fn decode_raw_multibyte(b: u8) -> (u32, usize) {
 
 impl Chunk {
     pub(crate) fn new_internal(buf: SharedBuf, start: usize, end: usize, utf8: bool) -> Self {
-        let (chars, newlines) = count_internal_metrics(&buf[start..end]);
+        let (chars, newlines, blocks) =
+            count_with_nl_blocks(&buf[start..end], true, true, |b| b.cast_signed() < -64);
         Self {
             buf,
             start,
@@ -175,11 +226,15 @@ impl Chunk {
             chars,
             newlines,
             high_bytes: 0,
+            blocks,
+            block_origin: start,
+            block_base: 0,
         }
     }
 
     pub(crate) fn new_raw(buf: SharedBuf, start: usize, end: usize, multibyte: bool) -> Self {
-        let (high_bytes, newlines) = count_raw_metrics(&buf[start..end]);
+        let (high_bytes, newlines, blocks) =
+            count_with_nl_blocks(&buf[start..end], multibyte, false, |b| b.cast_signed() < 0);
         let enc = if high_bytes == 0 {
             Encoding::Internal { utf8: true }
         } else {
@@ -193,6 +248,9 @@ impl Chunk {
             chars: end - start,
             newlines,
             high_bytes,
+            blocks,
+            block_origin: start,
+            block_base: 0,
         }
     }
 
@@ -219,11 +277,87 @@ impl Chunk {
         self.enc == Encoding::Raw { multibyte: true }
     }
 
+    fn total_metric(&self) -> usize {
+        if self.is_expanded_raw() {
+            self.high_bytes
+        } else {
+            self.chars
+        }
+    }
+
+    /// Strictly interior block-table entries for `self.start..self.end`, plus
+    /// the chunk-local raw byte offset of `slice[0]`.
+    fn interior_blocks(&self) -> (&[u16], usize) {
+        let Some(blocks) = self.blocks.as_deref() else {
+            return (&[], 0);
+        };
+        let rel_start = self.start - self.block_origin;
+        let k0 = rel_start / BLOCK_BYTES + 1;
+        let k1 = ((self.end - self.block_origin).saturating_sub(1) / BLOCK_BYTES + 1)
+            .min(blocks.len());
+        if k0 >= k1 {
+            (&[], 0)
+        } else {
+            (&blocks[k0..k1], k0 * BLOCK_BYTES - rel_start)
+        }
+    }
+
+    /// Bracketing `(lo_raw, lo_metric, hi_raw, hi_metric)` around raw offset `r`.
+    fn bracket_raw(&self, r: usize) -> (usize, usize, usize, usize) {
+        let (slice, first) = self.interior_blocks();
+        let base = usize::from(self.block_base);
+        let len = self.raw_len();
+        let total = self.total_metric();
+        if slice.is_empty() || r < first {
+            let (hi_r, hi_m) = slice.first().map_or((len, total), |&v| (first, usize::from(v) - base));
+            return (0, 0, hi_r, hi_m);
+        }
+        let i = (r - first) / BLOCK_BYTES;
+        if i >= slice.len() {
+            let last = slice.len() - 1;
+            let lo_r = first + last * BLOCK_BYTES;
+            return (lo_r, usize::from(slice[last]) - base, len, total);
+        }
+        let lo_r = first + i * BLOCK_BYTES;
+        let lo_m = usize::from(slice[i]) - base;
+        let (hi_r, hi_m) = slice.get(i + 1).map_or((len, total), |&v| (lo_r + BLOCK_BYTES, usize::from(v) - base));
+        (lo_r, lo_m, hi_r, hi_m)
+    }
+
+    /// Cumulative chunk metric (lead bytes for `Internal`, high bytes for
+    /// expanded `Raw`) before raw offset `r`, scanning at most `BLOCK_BYTES / 2`.
+    pub(crate) fn metric_at_raw(&self, r: usize) -> (usize, usize) {
+        let r = r.min(self.raw_len());
+        if r == 0 {
+            return (0, 0);
+        }
+        if r == self.raw_len() {
+            return (self.total_metric(), 0);
+        }
+        let (lo_r, lo_m, hi_r, hi_m) = self.bracket_raw(r);
+        let bytes = self.raw_slice();
+        let expanded = self.is_expanded_raw();
+        let pred = |b: u8| if expanded { b >= 0x80 } else { (b & 0xC0) != 0x80 };
+        if r - lo_r <= hi_r - r {
+            let d = r - lo_r;
+            (lo_m + count_pred(&bytes[lo_r..r], pred), d)
+        } else {
+            let d = hi_r - r;
+            (hi_m - count_pred(&bytes[r..hi_r], pred), d)
+        }
+    }
+
     pub(crate) fn with_raw_multibyte(&self, multibyte: bool) -> Self {
         let enc = match self.enc {
             Encoding::Raw { .. } => Encoding::Raw { multibyte },
             other @ Encoding::Internal { .. } => other,
         };
+        if enc == (Encoding::Raw { multibyte: true })
+            && self.blocks.is_none()
+            && self.raw_len() > BLOCK_BYTES
+        {
+            return Self::new_raw(self.buf.clone(), self.start, self.end, true);
+        }
         Self {
             enc,
             ..self.clone()
@@ -235,6 +369,9 @@ impl Chunk {
             Encoding::Internal { .. } if self.is_ascii() => self.clone(),
             Encoding::Raw { .. } => Self {
                 enc: Encoding::Raw { multibyte: false },
+                blocks: None,
+                block_origin: self.start,
+                block_base: 0,
                 ..self.clone()
             },
             Encoding::Internal { .. } => Self {
@@ -245,6 +382,9 @@ impl Chunk {
                 chars: self.raw_len(),
                 newlines: self.newlines,
                 high_bytes: count_raw_metrics(self.raw_slice()).0,
+                blocks: None,
+                block_origin: self.start,
+                block_base: 0,
             },
         }
     }
@@ -279,25 +419,64 @@ impl Chunk {
         }
     }
 
+    /// Binary-search strictly interior block anchors by monotonic `val(raw, metric)`,
+    /// returning `(lo_raw, lo_val, hi_raw, hi_val)` bracketing `target`.
+    fn bracket_by(
+        &self,
+        target: usize,
+        total_val: usize,
+        val: impl Fn(usize, usize) -> usize,
+    ) -> (usize, usize, usize, usize) {
+        let (slice, first) = self.interior_blocks();
+        let base = usize::from(self.block_base);
+        let at = |i: usize| {
+            let r = first + i * BLOCK_BYTES;
+            (r, val(r, usize::from(slice[i]) - base))
+        };
+        let (mut lo, mut hi) = (0usize, slice.len());
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if at(mid).1 <= target { lo = mid + 1; } else { hi = mid; }
+        }
+        let (lo_r, lo_v) = if lo == 0 { (0, 0) } else { at(lo - 1) };
+        let (hi_r, hi_v) = if lo >= slice.len() { (self.raw_len(), total_val) } else { at(lo) };
+        (lo_r, lo_v, hi_r, hi_v)
+    }
+
     pub(crate) fn raw_multibyte_pos(&self, local: usize) -> (usize, bool) {
+        let (idx, ok, _) = self.raw_multibyte_pos_work(local);
+        (idx, ok)
+    }
+
+    /// Locate GNU offset `local` inside an expanded raw chunk, scanning from
+    /// the nearer block boundary.
+    pub(crate) fn raw_multibyte_pos_work(&self, local: usize) -> (usize, bool, usize) {
         if local == 0 {
-            return (0, true);
+            return (0, true, 0);
         }
         if local >= self.gnu_len() {
-            return (self.raw_len(), local == self.gnu_len());
+            return (self.raw_len(), local == self.gnu_len(), 0);
         }
-        let mut gnu = 0usize;
-        for (i, &b) in self.raw_slice().iter().enumerate() {
-            if gnu == local {
-                return (i, true);
+        let (lo_r, lo_g, hi_r, hi_g) = self.bracket_by(local, self.gnu_len(), |r, h| r + h);
+        let bytes = self.raw_slice();
+        if local - lo_g <= hi_g - local {
+            let (mut gnu, mut i) = (lo_g, lo_r);
+            while gnu < local && i < hi_r {
+                let w = 1 + usize::from(bytes[i] >= 0x80);
+                if gnu + w > local { return (i, false, i - lo_r + 1); }
+                gnu += w;
+                i += 1;
             }
-            let w = 1 + usize::from(b >= 0x80);
-            if gnu + w > local {
-                return (i, false);
+            (i, gnu == local, i - lo_r)
+        } else {
+            let (mut gnu, mut i) = (hi_g, hi_r);
+            while gnu > local && i > lo_r {
+                i -= 1;
+                gnu -= 1 + usize::from(bytes[i] >= 0x80);
+                if gnu < local { return (i, false, hi_r - i); }
             }
-            gnu += w;
+            (i, gnu == local, hi_r - i)
         }
-        (self.raw_len(), gnu == local)
     }
 
     pub(crate) fn is_boundary(&self, local: usize) -> bool {
@@ -326,48 +505,73 @@ impl Chunk {
         }
     }
 
-    pub(crate) fn char_of_byte(&self, local: usize) -> usize {
+    pub(crate) fn char_of_byte_work(&self, local: usize) -> (usize, usize) {
         let local = local.min(self.gnu_len());
         if local == self.gnu_len() {
-            return self.chars;
+            return (self.chars, 0);
         }
         match self.enc {
+            Encoding::Internal { .. } if self.is_ascii() => (local, 0),
             Encoding::Internal { .. } => {
                 let mut idx = local;
                 while idx > 0 && (self.raw_slice()[idx] & 0xC0) == 0x80 {
                     idx -= 1;
                 }
-                count_internal_metrics(&self.raw_slice()[..idx]).0
+                self.metric_at_raw(idx)
             }
-            Encoding::Raw { multibyte: false } => local,
-            Encoding::Raw { multibyte: true } => self.raw_multibyte_pos(local).0,
+            Encoding::Raw { multibyte: false } => (local, 0),
+            Encoding::Raw { multibyte: true } => {
+                let (idx, _, scanned) = self.raw_multibyte_pos_work(local);
+                (idx, scanned)
+            }
         }
     }
 
-    pub(crate) fn byte_of_char(&self, c: usize) -> usize {
+    pub(crate) fn byte_of_char_work(&self, c: usize) -> (usize, usize) {
         if c == 0 {
-            return 0;
+            return (0, 0);
         }
         if c >= self.chars {
-            return self.gnu_len();
+            return (self.gnu_len(), 0);
         }
-        let bytes = self.raw_slice();
         match self.enc {
-            Encoding::Raw { multibyte: false } => c,
-            Encoding::Raw { multibyte: true } => c + count_raw_metrics(&bytes[..c]).0,
-            Encoding::Internal { .. } if self.is_ascii() => c,
-            Encoding::Internal { .. } => {
-                let mut seen = 0usize;
-                for (i, &b) in bytes.iter().enumerate() {
-                    if (b & 0xC0) != 0x80 {
-                        if seen == c {
-                            return i;
-                        }
-                        seen += 1;
+            Encoding::Raw { multibyte: false } => (c, 0),
+            Encoding::Raw { multibyte: true } => {
+                let (high, scanned) = self.metric_at_raw(c);
+                (c + high, scanned)
+            }
+            Encoding::Internal { .. } if self.is_ascii() => (c, 0),
+            Encoding::Internal { .. } => self.internal_byte_of_char_work(c),
+        }
+    }
+
+    fn internal_byte_of_char_work(&self, c: usize) -> (usize, usize) {
+        let (lo_r, lo_c, hi_r, hi_c) = self.bracket_by(c, self.chars, |_, m| m);
+        let bytes = self.raw_slice();
+        if c - lo_c <= hi_c - c {
+            let mut seen = lo_c;
+            for (offset, &b) in bytes[lo_r..hi_r].iter().enumerate() {
+                if (b & 0xC0) != 0x80 {
+                    if seen == c {
+                        return (lo_r + offset, offset + 1);
+                    }
+                    seen += 1;
+                }
+            }
+            (hi_r, hi_r - lo_r)
+        } else {
+            let mut rem = hi_c - c;
+            let mut i = hi_r;
+            while i > lo_r {
+                i -= 1;
+                if (bytes[i] & 0xC0) != 0x80 {
+                    rem -= 1;
+                    if rem == 0 {
+                        return (i, hi_r - i);
                     }
                 }
-                bytes.len()
             }
+            (lo_r, hi_r - lo_r)
         }
     }
 
@@ -395,7 +599,7 @@ impl Chunk {
             return self.gnu_len();
         };
         if self.is_expanded_raw() {
-            raw_nl + 1 + count_raw_metrics(&bytes[..raw_nl]).0
+            raw_nl + 1 + self.metric_at_raw(raw_nl).0
         } else {
             raw_nl + 1
         }
@@ -433,33 +637,6 @@ impl Chunk {
                     return None;
                 };
                 Some(decode_raw_multibyte(*bytes.get(idx)?))
-            }
-        }
-    }
-
-    pub(crate) fn char_before(&self, local: usize) -> Option<(u32, usize)> {
-        if local == 0 || local > self.gnu_len() {
-            return None;
-        }
-        let bytes = self.raw_slice();
-        match self.enc {
-            Encoding::Internal { .. } => {
-                if local < bytes.len() && (bytes[local] & 0xC0) == 0x80 {
-                    return None;
-                }
-                let mut pos = local - 1;
-                while pos > 0 && (bytes[pos] & 0xC0) == 0x80 {
-                    pos -= 1;
-                }
-                let (code, w) = internal::decode(&bytes[pos..local])?;
-                (pos + w == local).then_some((code, w))
-            }
-            Encoding::Raw { multibyte: false } => Some((u32::from(bytes[local - 1]), 1)),
-            Encoding::Raw { multibyte: true } => {
-                let (idx, true) = self.raw_multibyte_pos(local) else {
-                    return None;
-                };
-                (idx > 0).then(|| decode_raw_multibyte(bytes[idx - 1]))
             }
         }
     }
@@ -535,27 +712,38 @@ impl Chunk {
                 if small_left { (c, n, 0) } else { (self.chars - c, self.newlines - n, 0) }
             }
         };
-        let part = |start, end, chars, newlines, high_bytes| Self {
-            buf: self.buf.clone(),
-            start,
-            end,
-            enc: match self.enc {
+        let part = |start: usize, end: usize, chars: usize, newlines: usize, high_bytes: usize, base: u16| {
+            let enc = match self.enc {
                 Encoding::Raw { .. } if high_bytes == 0 => Encoding::Internal { utf8: true },
                 other => other,
-            },
-            chars,
-            newlines,
-            high_bytes,
+            };
+            let keep = end - start > BLOCK_BYTES
+                && !matches!(enc, Encoding::Raw { multibyte: false })
+                && !(matches!(enc, Encoding::Internal { utf8: true }) && chars == end - start);
+            Self {
+                buf: self.buf.clone(),
+                start,
+                end,
+                enc,
+                chars,
+                newlines,
+                high_bytes,
+                blocks: if keep { self.blocks.clone() } else { None },
+                block_origin: if keep { self.block_origin } else { start },
+                block_base: if keep { base } else { 0 },
+            }
         };
         let abs_mid = self.start + mid;
+        let left_metric = if self.is_expanded_raw() { l_high } else { l_chars };
         (
-            part(self.start, abs_mid, l_chars, l_nl, l_high),
+            part(self.start, abs_mid, l_chars, l_nl, l_high, self.block_base),
             part(
                 abs_mid,
                 self.end,
                 self.chars - l_chars,
                 self.newlines - l_nl,
                 self.high_bytes - l_high,
+                self.block_base.saturating_add(left_metric as u16),
             ),
         )
     }
@@ -965,7 +1153,12 @@ mod tests {
         assert!(c.is_boundary(4) && !c.is_boundary(5) && c.is_boundary(6) && c.is_boundary(7));
         assert_eq!(c.char_at(1), Some((0x3F_FF80, 2)));
         assert_eq!(c.char_at(2), None);
-        assert_eq!(c.char_before(3), Some((0x3F_FF80, 2)));
+        assert_eq!(
+            crate::Text::new(&crate::Piece::raw_multibyte(b"a\x80\n\xffz"), true)
+                .cursor()
+                .char_before(3),
+            Some((0x3F_FF80, 2))
+        );
         assert_eq!(c.byte_after_newline(0), 4);
 
         let (left, right) = c.split(4);
