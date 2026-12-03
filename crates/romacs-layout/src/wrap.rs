@@ -599,7 +599,7 @@ impl Walk<'_> {
                 advance_px = self.shown_advance(&shown, slot, space, (x0, x0 + s.continued, x0)) + lead + trail;
             }
             if drawing && ask.goal.is_some_and(|goal| match goal {
-                romacs_layout_input::Goal::Window(x) => s.x + advance_px > x,
+                romacs_layout_input::Goal::Window(x) => s.x + advance_px > x.max(x0 + shift),
                 romacs_layout_input::Goal::Text(x) => s.x + advance_px > x0 + x,
             }) { (s.at, s.x0) = (byte, x0); return Walked::At(s); }
             s.row_height = s.row_height.max(height);

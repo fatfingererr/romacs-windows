@@ -392,6 +392,9 @@ impl Leaf<'_> {
         let caller = "pos-visible-in-window-p";
         let Some((w, charpos, _)) = self.windows().pos_visible(pos, window, caller)? else { return Ok(Value::NIL) };
         let Some(p) = self.placed(w, charpos)? else { return Ok(Value::NIL) };
+        if p.left_hidden && charpos != self.vm.window_point_value(w).map_err(Fault::Error)?.as_integer().map_err(Fault::Error)? {
+            return Ok(Value::NIL);
+        }
         let header = self.windows().text_area(w, caller)?.header_line;
         let (top, bottom) = (p.row.0, p.row.0 + p.row.1);
         let (rtop, rbot) = ((-top).max(0), (bottom - p.body).max(0));
@@ -457,9 +460,9 @@ impl Leaf<'_> {
 
     /// Where window W shows CHARPOS as painting lays it out (pos_visible_p),
     /// or for -1 the start of the last row the text area holds any of.
-    /// None where it does not show (scrolled off the left edge, or past a
-    /// truncated row's right edge except for point, which shows on the edge),
-    /// or no host lays W out.
+    /// None where it does not show (past a truncated row's right edge except
+    /// for point, which shows on the edge), or no host lays W out; a
+    /// left-scrolled position returns Some with `left_hidden` set.
     fn placed(&mut self, w: Value, charpos: i64) -> std::result::Result<Option<Placed>, Fault> {
         let buffer = self.vm.window(w).map_err(Fault::Error)?.buffer;
         self.vm.mirror_shown(buffer).map_err(Fault::Error)?;
@@ -472,7 +475,7 @@ impl Leaf<'_> {
         if let (Some(_), Some(place)) = (at, end.point) {
             let shift = f64::from(self.vm.window_hscroll_px(w, buffer).map_err(Fault::Error)?.point_row);
             left_hidden = crate::motion::place_truncated_left(place, shift);
-            if charpos != point && (left_hidden || crate::motion::place_truncated_right(place, shift)) {
+            if charpos != point && crate::motion::place_truncated_right(place, shift) {
                 return Ok(None);
             }
             if left_hidden && let Some(rect) = cursor.as_mut() { rect[0] = (f64::from(place.line_x) - shift) as f32; }
@@ -488,7 +491,7 @@ impl Leaf<'_> {
     /// as far as their rows show (`Vm::cut_rows`): COL counts the buffer's
     /// characters from the row's start.
     fn placed_on(&mut self, buffer: Value, charpos: i64, at: Option<usize>, point: i64, cut: &crate::motion::CutRows) -> std::result::Result<Option<Placed>, Fault> {
-        if (cut.past || cut.left) && charpos != point { return Ok(None); }
+        if cut.past && charpos != point { return Ok(None); }
         let Some(sel) = select_row(&cut.rows, cut.body, at, cut.cursor, |r| (r.start, r.y, r.height)) else { return Ok(None) };
         let pos = if charpos < 0 { self.position_of(buffer, sel.start)? } else { charpos };
         let col = self.position_of(buffer, sel.byte.max(sel.start))? - self.position_of(buffer, sel.start)?;
@@ -598,7 +601,7 @@ impl Leaf<'_> {
         let goal = laid.and_then(|(_, answer, shown)| answer.goal.map(|goal| shown.buffer_byte(goal))).unwrap_or(row);
         let pos = self.position_of(buffer, goal)?;
         Ok(match self.placed(w, pos)? {
-            Some(p) => Posn { pos, col: p.col, row: p.vpos, dx: x - p.rect[0], dy: y - p.rect[1], width: p.rect[2], height: p.rect[3] },
+            Some(p) => Posn { pos, col: p.col, row: p.vpos, dx: if p.left_hidden { x } else { x - p.rect[0] }, dy: y - p.rect[1], width: p.rect[2], height: p.rect[3] },
             None => Posn { pos, col: 0, row: 0, dx: 0, dy: 0, width: 0, height: 0 },
         })
     }

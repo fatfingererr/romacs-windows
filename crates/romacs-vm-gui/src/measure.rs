@@ -1631,6 +1631,52 @@ mod tests {
         }
     }
 
+    /// Clicking a short or empty line in a horizontally scrolled window while
+    /// point is on another line still reports that row's real row, col, dy and
+    /// glyph dimensions, while `posn-at-point' and `pos-visible-in-window-p'
+    /// stay nil for left-hidden non-point positions.
+    #[test]
+    fn posn_at_x_y_on_short_line_under_hscroll_keeps_row_and_size() {
+        let mut h = hosted();
+        for len in [200, 2000] {
+            h.eval(&format!(r#"(progn (erase-buffer) (kill-all-local-variables)
+              (setq truncate-lines t auto-hscroll-mode nil)
+              (insert (make-string {len} ?x) "\na\n\nc\nd\n")
+              (goto-char 150) (set-window-start nil 1) (set-window-hscroll nil 50))"#));
+            h.paint();
+            let short_nl = len + 6;
+            let empty_nl = len + 4;
+            let short_click = h.eval("(let ((p (posn-at-x-y 100 (+ 2 (* 3 (frame-char-height)))))) (list (nth 1 p) (nth 6 p) (nth 8 p) (> (car (nth 9 p)) 0) (> (cdr (nth 9 p)) 0)))");
+            assert_eq!(short_click, format!("({short_nl} (1 . 3) (100 . 2) t t)"), "len={len} short line");
+            let empty_click = h.eval("(let ((p (posn-at-x-y 100 (+ 3 (* 2 (frame-char-height)))))) (list (nth 1 p) (nth 6 p) (nth 8 p) (> (car (nth 9 p)) 0) (> (cdr (nth 9 p)) 0)))");
+            assert_eq!(empty_click, format!("({empty_nl} (0 . 2) (100 . 3) t t)"), "len={len} empty line");
+            assert_eq!(h.eval(&format!("(list (posn-at-point {short_nl}) (pos-visible-in-window-p {short_nl} nil t))")), "(nil nil)", "len={len} non-point left-hidden");
+            assert_eq!(h.eval(&format!("(progn (goto-char {short_nl}) (list (posn-at-point) (pos-visible-in-window-p {short_nl}) (< (car (pos-visible-in-window-p {short_nl} nil t)) 0)))")), "(nil t t)", "len={len} point left-hidden");
+        }
+    }
+
+    /// Clicking the line-number gutter or left fringe of a horizontally
+    /// scrolled window lands on the row's first visible character with real
+    /// row, col and dimensions, never off-screen to the left.
+    #[test]
+    fn posn_at_x_y_on_gutter_or_left_fringe_under_hscroll_lands_on_first_visible_char() {
+        let mut h = hosted();
+        h.vm.set_display_host(Some(Box::new(crate::fonts::Display::new().unwrap())));
+        assert!(h.vm.open_display());
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables)
+          (setq truncate-lines t auto-hscroll-mode nil display-line-numbers t)
+          (dotimes (_ 10) (insert (make-string 200 ?a) "\n"))
+          (set-window-fringes nil 10 10)
+          (goto-char 60) (set-window-start nil 1) (set-window-hscroll nil 50))"#);
+        h.paint();
+        // Row 5 (line 6) starts at 1 + 5 * 201 = 1006; hscroll 50 puts col 50 at 1056.
+        let expected = 1 + 5 * 201 + 50;
+        let gutter = h.eval("(let ((p (posn-at-x-y 10 (+ 2 (* 5 (frame-char-height)))))) (list (nth 1 p) (nth 6 p) (> (car (nth 9 p)) 0) (> (cdr (nth 9 p)) 0)))");
+        assert_eq!(gutter, format!("({expected} (50 . 5) t t)"), "line-number gutter click");
+        let fringe = h.eval("(let ((p (posn-at-x-y 2 (+ 2 (* 5 (frame-char-height))) nil t))) (list (nth 1 p) (nth 5 p) (cdr (nth 6 p)) (> (car (nth 9 p)) 0) (> (cdr (nth 9 p)) 0)))");
+        assert_eq!(fringe, format!("(left-fringe {expected} 5 t t)"), "left-fringe click");
+    }
+
     /// A window starting on invisible text (folded Org heading) still shows
     /// `(window-start)' as visible at `(0 . 0)`.
     #[test]
