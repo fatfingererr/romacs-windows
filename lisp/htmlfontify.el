@@ -580,20 +580,6 @@ If a window system is unavailable, calls `hfy-fallback-color-values'."
       (hfy-fallback-color-values color))))
 (define-obsolete-function-alias 'hfy-colour-vals #'hfy-color-vals "27.1")
 
-(defvar hfy-cperl-mode-kludged-p nil)
-
-(defun hfy-kludge-cperl-mode ()
-  ;; FIXME: Still?
-  "CPerl mode does its damnedest not to do some of its fontification when not
-in a windowing system - try to trick it..."
-  (declare (obsolete nil "28.1"))
-  (if (not hfy-cperl-mode-kludged-p)
-      (progn (if (not window-system)
-                 (let ((window-system 'htmlfontify))
-                   (eval-and-compile (require 'cperl-mode))
-                   (setq cperl-syntaxify-by-font-lock t)))
-             (setq hfy-cperl-mode-kludged-p t))) )
-
 (defun hfy-opt (symbol)
   "Is option SYMBOL set."
   (memq symbol hfy-optimizations))

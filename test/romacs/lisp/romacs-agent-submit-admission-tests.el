@@ -1402,6 +1402,8 @@ newest first."
     romacs-agent-client-rows-functions romacs-agent-client-session-functions romacs-agent-client-ended-functions
     romacs-mcp-peer-close-functions
     romacs-agent-ask-sent-functions romacs-agent-glyph-alist-changed-hook
+    ;; Asked for its values as a harness launches.
+    romacs-agent-directory-functions
     ;; A composer's own buffer-local hook, run with its own edit.
     romacs-agent-log-draft-replaced-hook)
   "The hooks of lisp/agents/ run directly, not through `romacs-agent--run-hook'.")
