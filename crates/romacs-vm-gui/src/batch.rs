@@ -94,7 +94,6 @@ fn run_emacs(args: Vec<String>, quick: bool, store: Option<PathBuf>) -> Result<(
         // A flight recording or replay (ROMACS_FLIGHT) covers the boot too.
         romacs_vm::flight::start_from_environment()?;
         let mut vm = boot(store, false)?;
-        attach_cells(&mut vm);
         vm.set_session_host(Some(Box::new(|code| {
             use std::io::Write;
             romacs_vm::flight::finish();
@@ -365,8 +364,9 @@ fn diagnose(what: &serde_json::Value) {
     }
 }
 
-/// A restored VM made this process's: its startup steps taken
-/// (`romacs-world-restart`), and the errors of Romacs's Lisp its world's
+/// A restored VM made this process's: laid out in its frame's cells
+/// ([`attach_cells`]), its startup steps taken (`romacs-world-restart`),
+/// and the errors of Romacs's Lisp its world's
 /// build noted said on stderr, as a boot from source says them: unless
 /// that is the compile log, which its build's said them in.
 fn restarted(mut vm: Vm) -> Result<Vm, String> {
@@ -374,6 +374,7 @@ fn restarted(mut vm: Vm) -> Result<Vm, String> {
     if !romacs_vm::compiled_lisp::nested() {
         super::startup::say_noted_lisp_errors(&mut vm)?;
     }
+    attach_cells(&mut vm);
     vm.eval_source("(romacs-world-restart)")?;
     Ok(vm)
 }
@@ -425,7 +426,7 @@ fn boot(store: Option<PathBuf>, wait: bool) -> Result<Vm, String> {
     // The store's checks, locks and use stamps are the launcher's, outside
     // a flight recording (romacs_vm::flight::without).
     let launched = romacs_vm::flight::without(|| world(store, &dir).map(|world| (world.launch::<()>(|| builder_args(&world), wait, |_| {}), world)));
-    let Some((launched, world)) = launched else { return chain(&dir) };
+    let Some((launched, world)) = launched else { return chained(&dir) };
     match launched {
         Launch::Restored { vm, manifest, .. } => {
             diagnose(&serde_json::json!({"mode": "restored", "store": world.store, "guard": format!("{:?}", romacs_vm::world::arena::executable_guard())}));
@@ -450,7 +451,7 @@ fn boot(store: Option<PathBuf>, wait: bool) -> Result<Vm, String> {
         }
         Launch::Chain { reason } => {
             diagnose(&serde_json::json!({"mode": "source", "reason": reason}));
-            chain(&dir)
+            chained(&dir)
         }
     }
 }
@@ -551,6 +552,15 @@ fn chain(dir: &Path) -> Result<Vm, String> {
     vm.world_begin();
     vm.set_frame_geometry(80, 25, 1, 1)?;
     super::startup::drive_loadup(&mut vm, dir)?;
+    Ok(vm)
+}
+
+/// The chain from source as a batch session runs on: laid out in its
+/// frame's cells ([`attach_cells`]) once it ends, as a restored world is
+/// ([`restarted`]); a world's build stays without them.
+fn chained(dir: &Path) -> Result<Vm, String> {
+    let mut vm = chain(dir)?;
+    attach_cells(&mut vm);
     Ok(vm)
 }
 
