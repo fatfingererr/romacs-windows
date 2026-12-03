@@ -8,7 +8,9 @@
 use super::*;
 use super::display_elements::{Source, View};
 use crate::data::Object;
+use crate::coordinates::ByteOffset;
 use crate::display::{Ask, Span};
+use crate::motion::Cut;
 use crate::window::TextArea;
 
 const INT_MAX: i64 = i32::MAX as i64;
@@ -136,16 +138,27 @@ impl Leaf<'_> {
         // column for the continuation glyph, and X-LIMIT is all text.
         let glyph = if area.right_fringe == 0 { area.column } else { 0 };
         let ask = Ask { width: max_x.map(|x| u32::try_from(x + glyph).unwrap_or(u32::MAX).max(1)), height: u32::try_from(max_y).ok().filter(|&y| y < 1 << 24).map(|y| y.max(1)), ..Ask::default() };
-        let laid = self.vm.showing(area.window, buffer, |vm| vm.lay_out_asking(area.window, Span::Upto(from, to), ask)).map_err(|error| self.rows_fault(error))?;
-        let Some((end, answer, shown)) = laid else { return self.line_text_size(area, buffer, args) };
+        // Rows as (start, top, height), and the widest: a long truncated
+        // line read only as far as its row shows (`Vm::cut_span`).
+        let lines = { let b = self.vm.shown_text(buffer).map_err(Fault::Error)?; b.line_of_byte(ByteOffset(to)).map_err(Fault::Error)? - b.line_of_byte(ByteOffset(from)).map_err(Fault::Error)? + 1 };
+        let cut = Cut { from, to: Some(to), lines, top: 0.0, limit: max_y as f32, at: None, width: ask.width };
+        let laid = self.vm.showing(area.window, buffer, |vm| vm.cut_span(area.window, buffer, cut)).map_err(|error| self.rows_fault(error))?;
+        let (rows, widest): (Vec<(usize, f32, f32)>, f32) = match laid {
+            Some((cut, widest)) => (cut.rows.iter().map(|row| (row.start, row.y, row.height)).collect(), widest),
+            None => {
+                let laid = self.vm.showing(area.window, buffer, |vm| vm.lay_out_asking(area.window, Span::Upto(from, to), ask)).map_err(|error| self.rows_fault(error))?;
+                let Some((end, answer, shown)) = laid else { return self.line_text_size(area, buffer, args) };
+                (end.rows.iter().map(|row| (shown.buffer_byte(row.start), row.y, row.height)).collect(), answer.widest)
+            }
+        };
         // TO's row counts once it shows a glyph before TO, from its start:
         // GNU's walk starts at FROM's line start.
         let mid_line = from > begv_byte && !self.vm.shown_text(buffer).map_err(Fault::Error)?.newline_at(from - 1);
-        let counts = |row: &romacs_layout_input::Row| shown.buffer_byte(row.start) < to || mid_line && row.y == end.rows[0].y;
-        let last = end.rows.last().filter(|row| args.ignore_line_at_end == Value::NIL && counts(row)).map_or(0.0, |row| row.height);
-        let height = end.rows.first().zip(end.rows.last()).map_or(0.0, |(first, row)| row.y - first.y + last);
+        let counts = |row: &(usize, f32, f32)| row.0 < to || mid_line && row.1 == rows[0].1;
+        let last = rows.last().filter(|row| args.ignore_line_at_end == Value::NIL && counts(row)).map_or(0.0, |row| row.2);
+        let height = rows.first().zip(rows.last()).map_or(0.0, |(first, row)| row.1 - first.1 + last);
         // Nothing fits in no height.
-        let x = if max_y == 0 { 0 } else { (answer.widest.ceil() as i64).min(max_x.unwrap_or(area.body_width - glyph)) };
+        let x = if max_y == 0 { 0 } else { (widest.ceil() as i64).min(max_x.unwrap_or(area.body_width - glyph)) };
         let y = (height.ceil() as i64).min(max_y) + self.mode_line_heights(area, args.mode_lines)?;
         let (x, y) = (Value::integer(x).map_err(Fault::Error)?, Value::integer(y).map_err(Fault::Error)?);
         if vertical_offset == 0 { return Ok(self.cons(x, y)); }

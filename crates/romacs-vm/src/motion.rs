@@ -414,6 +414,13 @@ pub(crate) struct CutRow { pub start: usize, pub y: f32, pub height: f32, pub en
 /// on the row's edge); and the text area's height.
 pub(crate) struct CutRows { pub rows: Vec<CutRow>, pub cursor: Option<[f32; 4]>, pub past: bool, pub body: f32 }
 
+/// What `Vm::cut_span` lays out: from byte FROM, a line's start or the
+/// window's, to byte TO (else ZV), LINES lines at most, the first row at
+/// TOP, until a row starts at LIMIT or below; AT placed, and WIDTH the
+/// text area's width when given (X-LIMIT).
+#[derive(Clone, Copy)]
+pub(crate) struct Cut { pub from: usize, pub to: Option<usize>, pub lines: usize, pub top: f32, pub limit: f32, pub at: Option<usize>, pub width: Option<u32> }
+
 impl Vm {
     /// WINDOW's rows from its start as paint lays them out, where it
     /// truncates its lines, nothing there shows other text (`rows_are_lines`),
@@ -432,87 +439,97 @@ impl Vm {
             if vm.marker(start)?.buffer != buffer { return Ok(None); }
             let start = usize::try_from(vm.marker_position_value(start)?.integer_value().unwrap_or(1)).unwrap_or(1).max(1);
             let Some(body) = vm.window_text_area_height(window)? else { return Ok(None) };
-            let budget = vm.row_bytes(window)?;
+            let start = vm.shown_text(buffer)?.byte_of_char(crate::coordinates::CharOffset(start - 1))?.0;
             // The lines the text area can show, a frame line each at least.
             let lines = ((body + vscroll as f32) / vm.window_state.line.max(1) as f32).ceil() as usize;
-            let zv = vm.shown_text(buffer)?.accessible().end.0;
-            // ZV is in the last line read, on the row after a newline there.
-            let holds = |at: usize, from: usize, to: usize| (from..to).contains(&at) || at == to && to == zv;
-            let bounds: Vec<(usize, usize)> = {
-                let b = vm.shown_text(buffer)?;
-                let zv = b.accessible().end.0;
-                let mut from = b.byte_of_char(crate::coordinates::CharOffset(start - 1))?.0.min(zv);
-                let line = b.line_of_byte(ByteOffset(from))?;
-                let mut bounds = vec![];
-                for n in 1..=lines {
-                    if from >= zv && !bounds.is_empty() { break; }
-                    let to = b.byte_of_line(line + n).map_or(zv, |end| end.0.min(zv));
-                    bounds.push((from, to));
-                    from = to;
-                }
-                bounds
-            };
-            let long = |&(from, to): &(usize, usize)| to - from > budget;
-            let Some(&(_, last)) = bounds.last() else { return Ok(None) };
-            if !bounds.iter().any(long) || !vm.rows_are_lines(window, buffer, bounds[0].0..last)? { return Ok(None); }
-            let mut y = -(vscroll as f32);
-            let (mut rows, mut cursor, mut past) = (vec![], None, false);
-            let mut k = 0;
-            while k < bounds.len() && y < body {
-                let (from, line_end) = bounds[k];
-                let (to, asked) = if long(&bounds[k]) {
-                    k += 1;
-                    // Read twice the row's columns, more where its glyphs
-                    // are narrow, until the row is truncated.
-                    let mut read = budget;
-                    let (to, asked) = loop {
-                        let to = boundary(vm.shown_text(buffer)?, from.saturating_add(read), line_end);
-                        // Unasked, the cursor stands at the end read: its
-                        // row says whether that was truncated.
-                        let Some(asked) = vm.lay_out_asking(window, Span::Upto(from, to), Ask::default())? else { return Ok(None) };
-                        if to >= line_end || asked.0.point.is_some_and(|place| place.truncated_right) { break (to, asked); }
-                        vm.native_poll_text()?;
-                        read = read.saturating_mul(2);
-                    };
-                    match at.filter(|&at| holds(at, from, line_end)) {
-                        Some(at) => {
-                            past |= at > to;
-                            let Some(asked) = vm.lay_out_asking(window, Span::Upto(from, to), Ask { at: Some(at.min(to)), ..Ask::default() })? else { return Ok(None) };
-                            (to, (asked, true))
-                        }
-                        None => (to, (asked, false)),
-                    }
-                } else {
-                    let mut j = k;
-                    while j < bounds.len() && !long(&bounds[j]) { j += 1; }
-                    let to = bounds[j - 1].1;
-                    k = j;
-                    let ask = Ask { at: at.filter(|&at| holds(at, from, to)), ..Ask::default() };
-                    let Some(asked) = vm.lay_out_asking(window, Span::Upto(from, to), ask)? else { return Ok(None) };
-                    (to, (asked, ask.at.is_some()))
-                };
-                let ((end, answer, shown), mine) = asked;
-                if mine && let Some([x, top, width, height]) = answer.cursor {
-                    cursor = Some([x, y + top, width, height]);
-                    // Past a truncated row's edge the cursor stands on the
-                    // edge, left of where the byte is.
-                    let shift = vm.window_hscroll_px(window, buffer)?.point_row as f32;
-                    past |= end.point.is_some_and(|place| place.truncated_right && place.line_x - shift > place.x + 0.5);
-                }
-                // A long line's row, or the lines' rows but the one after
-                // their last newline, which the next lines start (at ZV, it
-                // holds ZV).
-                let laid: Vec<_> = end.rows.iter().filter(|row| row.start < shown.text.utf8.len() || to >= zv)
-                    .take(if to < line_end { 1 } else { usize::MAX }).copied().collect();
-                for (n, row) in laid.iter().enumerate() {
-                    let start = shown.buffer_byte(row.start);
-                    let end = laid.get(n + 1).map_or(to, |next| shown.buffer_byte(next.start));
-                    rows.push(CutRow { start, y: y + row.y, height: row.height, end });
-                }
-                y += laid.last().map_or(0.0, |row| row.y + row.height);
-            }
-            Ok(Some(CutRows { rows, cursor, past, body }))
+            let cut = vm.cut_span(window, buffer, Cut { from: start, to: None, lines, top: -(vscroll as f32), limit: body, at, width: None })?;
+            Ok(cut.map(|(rows, _)| CutRows { body, ..rows }))
         })
+    }
+
+    /// `cut_rows` over WINDOW's BUFFER as CUT asks, the window's buffer
+    /// current: the rows and the widest row's width.
+    pub(crate) fn cut_span(&mut self, window: Value, buffer: Value, cut: Cut) -> Result<Option<(CutRows, f32)>> {
+        let Cut { from: start, to: end, lines, top, limit, at, width } = cut;
+        let budget = self.row_bytes(window)?.max(width.map_or(0, |w| 2 * w as usize / self.window_state.column.max(1) as usize));
+        let zv = self.shown_text(buffer)?.accessible().end.0;
+        let end = end.map_or(zv, |end| end.min(zv));
+        // ZV is in the last line read, on the row after a newline there.
+        let holds = |at: usize, from: usize, to: usize| (from..to).contains(&at) || at == to && to == zv;
+        let bounds: Vec<(usize, usize)> = {
+            let b = self.shown_text(buffer)?;
+            let mut from = start.min(end);
+            let line = b.line_of_byte(ByteOffset(from))?;
+            let mut bounds = vec![];
+            for n in 1..=lines {
+                if from >= end && !bounds.is_empty() { break; }
+                let to = b.byte_of_line(line + n).map_or(end, |next| next.0.min(end));
+                bounds.push((from, to));
+                from = to;
+            }
+            bounds
+        };
+        let long = |&(from, to): &(usize, usize)| to - from > budget;
+        let Some(&(_, last)) = bounds.last() else { return Ok(None) };
+        if !bounds.iter().any(long) || !self.rows_are_lines(window, buffer, bounds[0].0..last)? { return Ok(None); }
+        let mut y = top;
+        let (mut rows, mut cursor, mut past, mut widest) = (vec![], None, false, 0.0f32);
+        let mut k = 0;
+        while k < bounds.len() && y < limit {
+            let (from, line_end) = bounds[k];
+            let (to, asked) = if long(&bounds[k]) {
+                k += 1;
+                // Read twice the row's columns, more where its glyphs
+                // are narrow, until the row is truncated.
+                let mut read = budget;
+                let (to, asked) = loop {
+                    let to = boundary(self.shown_text(buffer)?, from.saturating_add(read), line_end);
+                    // Unasked, the cursor stands at the end read: its
+                    // row says whether that was truncated.
+                    let Some(asked) = self.lay_out_asking(window, Span::Upto(from, to), Ask { width, ..Ask::default() })? else { return Ok(None) };
+                    if to >= line_end || asked.0.point.is_some_and(|place| place.truncated_right) { break (to, asked); }
+                    self.native_poll_text()?;
+                    read = read.saturating_mul(2);
+                };
+                match at.filter(|&at| holds(at, from, line_end)) {
+                    Some(at) => {
+                        past |= at > to;
+                        let Some(asked) = self.lay_out_asking(window, Span::Upto(from, to), Ask { at: Some(at.min(to)), width, ..Ask::default() })? else { return Ok(None) };
+                        (to, (asked, true))
+                    }
+                    None => (to, (asked, false)),
+                }
+            } else {
+                let mut j = k;
+                while j < bounds.len() && !long(&bounds[j]) { j += 1; }
+                let to = bounds[j - 1].1;
+                k = j;
+                let ask = Ask { at: at.filter(|&at| holds(at, from, to)), width, ..Ask::default() };
+                let Some(asked) = self.lay_out_asking(window, Span::Upto(from, to), ask)? else { return Ok(None) };
+                (to, (asked, ask.at.is_some()))
+            };
+            let ((laid_end, answer, shown), mine) = asked;
+            widest = widest.max(answer.widest);
+            if mine && let Some([x, row_top, w, h]) = answer.cursor {
+                cursor = Some([x, y + row_top, w, h]);
+                // Past a truncated row's edge the cursor stands on the
+                // edge, left of where the byte is.
+                let shift = self.window_hscroll_px(window, buffer)?.point_row as f32;
+                past |= laid_end.point.is_some_and(|place| place.truncated_right && place.line_x - shift > place.x + 0.5);
+            }
+            // A long line's row, or the lines' rows but the one after
+            // their last newline, which the next lines start (at ZV, it
+            // holds ZV).
+            let laid: Vec<_> = laid_end.rows.iter().filter(|row| row.start < shown.text.utf8.len() || to >= zv)
+                .take(if to < line_end { 1 } else { usize::MAX }).copied().collect();
+            for (n, row) in laid.iter().enumerate() {
+                let start = shown.buffer_byte(row.start);
+                let end = laid.get(n + 1).map_or(to, |next| shown.buffer_byte(next.start));
+                rows.push(CutRow { start, y: y + row.y, height: row.height, end });
+            }
+            y += laid.last().map_or(0.0, |row| row.y + row.height);
+        }
+        Ok(Some((CutRows { rows, cursor, past, body: limit }, widest)))
     }
 }
 

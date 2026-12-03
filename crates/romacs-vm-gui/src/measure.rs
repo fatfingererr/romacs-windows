@@ -507,6 +507,23 @@ mod tests {
         }
     }
 
+    /// Measuring text over a long truncated line reads what its row shows.
+    #[test]
+    fn truncated_tail_size_cost() {
+        let mut h = hosted();
+        let measured = count_layout(&mut h.vm, h.engine.clone());
+        let costs: Vec<_> = [100 << 10, 10 << 20].into_iter().map(|size| {
+            h.eval(&format!(r#"(progn (erase-buffer) (setq truncate-lines t romacs-display-check nil)
+              (insert "above\n" (make-string {size} ?x) "\nbelow\n") (goto-char 1) (set-window-start nil 1))"#));
+            let mut answer = String::new();
+            let cost = tail_cost(&measured, || answer = h.eval("(window-text-pixel-size nil 1 (point-max))"));
+            (answer, cost)
+        }).collect();
+        assert_eq!(costs[0].0, costs[1].0, "the same size whatever the tail");
+        check_tail_scaling("window-text-pixel-size", costs[0].1, costs[1].1);
+        assert!(costs[1].1.0 <= 16_384, "{costs:?}");
+    }
+
     fn tail_command_costs(sizes: &[usize]) -> Vec<(usize, Option<u64>)> {
         let sizes = sizes.to_vec();
         std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
