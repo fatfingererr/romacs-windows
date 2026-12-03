@@ -1009,32 +1009,53 @@ impl Vm {
         if fixed <= room {
             self.mutator.stack.copy_within(start + 1..start + 1 + fixed, at);
         }
-        let count = fixed + self.spread_list(list, at + fixed, room.saturating_sub(fixed))?;
+        // A spread that fails (a quit in its poll, a list ending in a
+        // non-list) or does not fit leaves NIL where it wrote: the slots lie
+        // above the run's extent, which only a spread that succeeds raises
+        // (`stack_used`), and a run may end at any failure.
+        let count = match self.spread_list(list, at + fixed, room.saturating_sub(fixed)) {
+            Ok(spread) => fixed + spread,
+            Err(error) => {
+                self.mutator.stack[at..at + fixed.min(room)].fill(Value::NIL);
+                return Err(error);
+            }
+        };
         if count > room {
+            // Written again once the file has grown; until then, NIL.
+            self.mutator.stack[at..at + room].fill(Value::NIL);
             return Ok(Err(at + count + crate::threaded::WINDOW));
         }
         Ok(Ok((target, at, count)))
     }
     /// LIST's elements written from register AT while ROOM lasts, and
-    /// counted past it: their count. Polled as `list_values_polled`.
-    fn spread_list(&mut self, mut list: Value, at: usize, room: usize) -> Result<usize> {
+    /// counted past it: their count. Polled as `list_values_polled`. On a
+    /// failure, NIL again where it wrote.
+    fn spread_list(&mut self, list: Value, at: usize, room: usize) -> Result<usize> {
+        let mut count = 0;
+        let spread = self.spread_values(list, at, room, &mut count);
+        if spread.is_err() {
+            self.mutator.stack[at..at + count.min(room)].fill(Value::NIL);
+        }
+        spread.map(|()| count)
+    }
+    /// `spread_list`'s walk, COUNT the elements reached.
+    fn spread_values(&mut self, mut list: Value, at: usize, room: usize, count: &mut usize) -> Result<()> {
         let limit = self.list_limit();
         let mut check = crate::quit::KERNEL_CHUNK.min(limit + 1);
-        let mut count = 0;
         while list != Value::NIL {
             let (car, cdr) = self.cons_pair(list)?;
-            if count < room {
-                self.mutator.stack[at + count] = car;
+            if *count < room {
+                self.mutator.stack[at + *count] = car;
             }
-            count += 1;
+            *count += 1;
             list = cdr;
-            if count >= check {
-                if count > limit { return Err("circular list".into()); }
+            if *count >= check {
+                if *count > limit { return Err("circular list".into()); }
                 self.kernel_poll::<true>()?;
                 check = (check + crate::quit::KERNEL_CHUNK).min(limit + 1);
             }
         }
-        Ok(count)
+        Ok(())
     }
     #[inline(never)]
     pub(super) fn primitive_condition(

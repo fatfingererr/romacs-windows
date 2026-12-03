@@ -1456,6 +1456,18 @@ pub struct Vm {
     #[cfg(test)]
     // GC_CLASS(Free)
     general_hits: usize,
+    /// Calls a site made of a generated primitive it remembered (`GENERATED_ENTRY`).
+    #[cfg(test)]
+    // GC_CLASS(Free)
+    generated_hits: usize,
+    /// Member calls a continuation made of the closure it remembered (`KEntry`).
+    #[cfg(test)]
+    // GC_CLASS(Free)
+    k_entry_hits: usize,
+    /// Calls that found their symbol's resolution remembered (`SymbolEntry`).
+    #[cfg(test)]
+    // GC_CLASS(Free)
+    symbol_entry_hits: usize,
     /// Applies a direct site made without the generic path.
     #[cfg(test)]
     // GC_CLASS(Free)
@@ -2003,6 +2015,12 @@ impl Vm {
             inline_hits: 0,
             #[cfg(test)]
             general_hits: 0,
+            #[cfg(test)]
+            generated_hits: 0,
+            #[cfg(test)]
+            k_entry_hits: 0,
+            #[cfg(test)]
+            symbol_entry_hits: 0,
             #[cfg(test)]
             apply_hits: 0,
             #[cfg(test)]

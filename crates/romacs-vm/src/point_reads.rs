@@ -229,6 +229,22 @@ fn move_chars(vm: &mut Vm, n: i64) -> Option<Value> {
         t.point = ByteOffset(target as usize);
         return Some(Value::NIL);
     }
+    move_multibyte(t, n)
+}
+
+/// `move_chars` in a text not all ASCII, out of line so the ASCII case
+/// stays as short as it was.
+#[inline(never)]
+fn move_multibyte(t: &mut AnnotatedBuffer, n: i64) -> Option<Value> {
+    let accessible = t.accessible();
+    // A short move steps from point's byte, as GNU's does, converting nothing.
+    if let Some(at) = t.step_chars(t.point, n) {
+        if at < accessible.start || at > accessible.end {
+            return None;
+        }
+        t.point = at;
+        return Some(Value::NIL);
+    }
     let point = t.char_of_byte(t.point).ok()?.0 as i64;
     let target = point.checked_add(n)?;
     let low = t.char_of_byte(accessible.start).ok()?.0 as i64;
