@@ -5,7 +5,7 @@ use super::*;
 /// A motion command's count: nil is 1, else a fixnum (CHECK_FIXNUM).
 fn count(n: Value) -> std::result::Result<i64, Fault> {
     if n == Value::NIL { return Ok(1); }
-    n.integer_value().ok_or(Fault::Wrong("fixnump", n))
+    n.integer_value().ok_or_else(|| Fault::Wrong("fixnump", n))
 }
 
 defsubr! { name = "forward-char", gnu = "cmds.c:69", effect = Global,
@@ -30,7 +30,7 @@ fn forward_line(cx; optional n: Value) {
         _ if n == Value::NIL => (1, None),
         Some(count) => (count, None),
         None => {
-            let n = cx.bigint_value(n).ok_or(Fault::Wrong("integerp", n))?;
+            let n = cx.bigint_value(n).ok_or_else(|| Fault::Wrong("integerp", n))?;
             (if n.sign() == num_bigint::Sign::Minus { -i64::MAX } else { i64::MAX }, Some(n))
         }
     };
@@ -56,7 +56,7 @@ fn end_of_line(cx; optional n: Value) {
 fn to_line_edge(cx: &mut Leaf<'_>, n: Value, end: bool) -> Out {
     let n = Value::integer(count(n)?).map_err(Fault::Error)?;
     let position = cx.line_field_position(n, end)?;
-    let position = position.integer_value().ok_or(Fault::Wrong("integer-or-marker-p", position))?;
+    let position = position.integer_value().ok_or_else(|| Fault::Wrong("integer-or-marker-p", position))?;
     cx.goto_char_position(position)?;
     Ok(Value::NIL)
 }
