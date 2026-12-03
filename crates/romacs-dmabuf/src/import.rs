@@ -148,12 +148,18 @@ struct Vk<'a> {
 
 /// BUFFER as a Vulkan image bound to its memory.
 fn image(hal: &wgpu_hal::vulkan::Device, buffer: &Dmabuf<'_>, format: &Format) -> Result<Arc<Resources>, String> {
+    if buffer.modifier == formats::MOD_INVALID {
+        return Err("a buffer without an explicit modifier (DRM_FORMAT_MOD_INVALID)".to_owned());
+    }
     let (device, instance) = (hal.raw_device(), hal.shared_instance().raw_instance());
     let vk = Vk { device, physical: hal.raw_physical_device(), fd: ash::khr::external_memory_fd::Device::new(instance, device) };
     let entry = formats::modifiers(instance, vk.physical, format.vk)
         .into_iter()
         .find(|entry| entry.drm_format_modifier == buffer.modifier)
         .ok_or_else(|| format!("the device cannot import modifier {:#x} for {:?}", buffer.modifier, format.vk))?;
+    if !entry.drm_format_modifier_tiling_features.contains(formats::NEEDED) {
+        return Err(format!("the device cannot sample and copy from modifier {:#x} for {:?}", buffer.modifier, format.vk));
+    }
     let planes = entry.drm_format_modifier_plane_count as usize;
     if planes == 0 || planes > buffer.planes.len() {
         return Err(format!("modifier {:#x} has {planes} planes; the buffer gave {}", buffer.modifier, buffer.planes.len()));

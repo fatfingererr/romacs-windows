@@ -31,15 +31,26 @@ pub fn adapter_has_interop(adapter: &wgpu::Adapter) -> bool {
 /// [`INTEROP_EXTENSIONS`] enabled besides what wgpu enables.
 ///
 /// # Errors
-/// ADAPTER is not Vulkan, lacks an extension, or refuses the device.
+/// ADAPTER is not Vulkan, lacks an extension, lacks a feature DESCRIPTOR
+/// requires, allows less than a limit it requires, or refuses the device.
 pub fn open_interop_device(adapter: &wgpu::Adapter, descriptor: &wgpu::DeviceDescriptor<'_>) -> Result<(wgpu::Device, wgpu::Queue), String> {
     if !adapter_has_interop(adapter) {
         return Err("the adapter lacks a Vulkan DMA-BUF extension".to_owned());
     }
+    // What `create_device_from_hal` requires of its caller, and wgpu checks
+    // only on its own `request_device`.
+    let missing = descriptor.required_features - adapter.features();
+    if !missing.is_empty() {
+        return Err(format!("the adapter lacks the features {missing:?}"));
+    }
+    if !descriptor.required_limits.check_limits(&adapter.limits()) {
+        return Err("the device's limits exceed the adapter's".to_owned());
+    }
     // SAFETY: UNSAFE(wgpu opens a device with extra extensions only through its HAL; no crate in Cargo.lock does it safely).
-    // The guard comes from ADAPTER, the callback only adds extensions the adapter supports
-    // (checked above) and removes nothing, and the device is handed straight back to the same
-    // adapter, which owns it from then on.
+    // The guard comes from ADAPTER, the features and limits are within the adapter's (checked
+    // above), the callback only adds extensions the adapter supports (checked above) and removes
+    // nothing, and the device is handed straight back to the same adapter, which owns it from
+    // then on.
     let hal_device = unsafe {
         let hal = adapter.as_hal::<Vulkan>().ok_or("the adapter is not Vulkan")?;
         hal.open_with_callback(

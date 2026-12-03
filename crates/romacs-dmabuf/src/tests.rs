@@ -178,3 +178,54 @@ fn tempfile(dir: &std::path::Path, name: &str) -> std::fs::File {
     let _ = std::fs::remove_file(&path);
     file
 }
+
+/// S2: the interop device refuses a feature the adapter lacks and a limit
+/// above the adapter's, as `create_device_from_hal` requires of its caller.
+#[test]
+fn the_interop_device_refuses_what_the_adapter_lacks() {
+    let Some(adapter) = adapter() else {
+        println!("skipped: no Vulkan adapter with the DMA-BUF extensions");
+        return;
+    };
+    let missing = wgpu::Features::all() - adapter.features();
+    if let Some(feature) = missing.iter().next() {
+        let error = crate::open_interop_device(adapter, &wgpu::DeviceDescriptor { required_features: feature, ..Default::default() }).expect_err("refused");
+        assert!(error.contains("lacks the features"), "{error}");
+    }
+    let mut limits = adapter.limits();
+    limits.max_texture_dimension_2d += 1;
+    let error = crate::open_interop_device(adapter, &wgpu::DeviceDescriptor { required_limits: limits, ..Default::default() }).expect_err("refused");
+    assert!(error.contains("limits"), "{error}");
+}
+
+/// S2: a buffer claiming `DRM_FORMAT_MOD_INVALID` is refused before Vulkan
+/// sees it.
+#[test]
+fn a_buffer_without_an_explicit_modifier_is_refused() {
+    let Some((device, queue)) = device() else { return };
+    let exported = export(&device, &queue, (16, 16), AR24, Tiling::Linear, [0; 4]).expect("exported");
+    let planes = exported.planes();
+    let buffer = crate::Dmabuf { modifier: crate::formats::MOD_INVALID, ..exported.dmabuf(&planes) };
+    let texture = target(&device, (16, 16), wgpu::TextureFormat::Bgra8UnormSrgb);
+    let error = crate::copy_into(&device, &queue, &buffer, &texture).expect_err("refused");
+    assert!(error.contains("MOD_INVALID"), "{error}");
+}
+
+/// S2: a modifier the device lists without sampling and copying from it
+/// is refused before Vulkan sees it.
+#[test]
+fn a_modifier_the_device_cannot_sample_is_refused() {
+    let Some((device, queue)) = device() else { return };
+    let format = crate::formats::find(AR24).expect("AR24");
+    let listed = crate::device::with_hal(&device, |hal| crate::formats::modifiers(hal.shared_instance().raw_instance(), hal.raw_physical_device(), format.vk)).expect("Vulkan");
+    let Some(unusable) = listed.iter().find(|entry| !entry.drm_format_modifier_tiling_features.contains(crate::formats::NEEDED)) else {
+        let _ = std::io::Write::write_all(&mut std::io::stderr(), b"skipped: every AR24 modifier here can be sampled and copied\n");
+        return;
+    };
+    let exported = export(&device, &queue, (16, 16), AR24, Tiling::Linear, [0; 4]).expect("exported");
+    let planes = exported.planes();
+    let buffer = crate::Dmabuf { modifier: unusable.drm_format_modifier, ..exported.dmabuf(&planes) };
+    let texture = target(&device, (16, 16), wgpu::TextureFormat::Bgra8UnormSrgb);
+    let error = crate::copy_into(&device, &queue, &buffer, &texture).expect_err("refused");
+    assert!(error.contains("sample and copy"), "{error}");
+}

@@ -44,7 +44,7 @@ pub struct Display {
 
 /// What an image needs of a modifier for the import: it is sampled and
 /// copied out.
-const NEEDED: vk::FormatFeatureFlags = vk::FormatFeatureFlags::from_raw(
+pub(crate) const NEEDED: vk::FormatFeatureFlags = vk::FormatFeatureFlags::from_raw(
     vk::FormatFeatureFlags::SAMPLED_IMAGE.as_raw() | vk::FormatFeatureFlags::TRANSFER_SRC.as_raw(),
 );
 
