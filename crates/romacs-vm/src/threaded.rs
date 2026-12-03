@@ -3246,7 +3246,10 @@ unsafe fn resolve_entry(
                 simple_arity: if leaf.is_some() { LEAF_ENTRY + argc } else { GENERATED_ENTRY },
                 primitive: None,
             };
-            return if leaf.is_some() { leaf_call(e, r, pc, target, start, argc) } else { enter_generated(e, r, pc, target, start, argc) };
+            if leaf.is_some() {
+                return leaf_call(e, r, pc, target, start, argc);
+            }
+            return enter_generated(e, r, pc, target, start, argc);
         }
         if target.tag_is(6) {
             let Some(p) = prim::legacy(target) else {
