@@ -39,6 +39,13 @@ impl Leaf<'_> {
         self.vm.file_name_match(pattern, string)
     }
 
+    /// Case-sensitive regexp search without touching match data, on the
+    /// ordinary regexp cache (for `directory-files` filters, so they do not
+    /// evict `file-name-handler-alist` patterns from `FileNamePatterns`).
+    pub fn string_match_case_sensitive_no_data(&mut self, pattern: Value, string: Value) -> std::result::Result<Option<usize>, Fault> {
+        self.vm.string_match_no_data(pattern, string, crate::regexp::Translation::None, None)
+    }
+
     /// BUFFER's visited modtime state and its `buffer-file-name' string.
     pub fn fileio_modtime(&mut self, buffer: Value) -> std::result::Result<(crate::forwarded::VisitedModtime, Option<Value>), Fault> {
         let current = self.current_buffer()?;

@@ -888,6 +888,9 @@ mod leaf {
         pub fn make_string(&mut self, bytes: impl Into<data::StrBytes>, multibyte: bool) -> Value {
             self.vm.make_lisp_string(bytes, multibyte)
         }
+        pub fn make_multibyte_string(&mut self, bytes: impl Into<data::StrBytes>, chars: usize, utf8: bool) -> Value {
+            self.vm.make_multibyte_lisp_string(bytes, chars, utf8)
+        }
         pub fn byte_string(&mut self, bytes: &[u8]) -> Value {
             self.vm.byte_string(bytes)
         }
