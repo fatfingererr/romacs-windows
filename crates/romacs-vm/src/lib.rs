@@ -1428,6 +1428,11 @@ pub(crate) const ATTEND_REGION_COLLECT: u8 = 1;
 // The image's root (`#[snapshot(root)]`), not itself SnapshotSafe: a VM
 // enters an image only as the primary, which `world::image::capture`
 // validates, never inside a carry, where nothing would.
+/// `Vm::call_flags` bit: profiler, debug-on-next-call, or debug-on-exit is active.
+pub(crate) const CALL_PROFILER: u8 = 1 << 0;
+/// `Vm::call_flags` bit: startup call observation is active (`Backtrace::observe`).
+pub(crate) const CALL_OBSERVING: u8 = 1 << 1;
+
 #[derive(romacs_snapshot::Snapshot)]
 #[snapshot(root)]
 pub struct Vm {
@@ -1461,6 +1466,10 @@ pub struct Vm {
     window_state: window::WindowState,
     // GC_CLASS(Free)
     world_version: u64,
+    /// Nonzero while a rare VM-wide call hook is active (`CALL_PROFILER`,
+    /// `CALL_OBSERVING`), tested once with `Engine::call_flags` on frame entry.
+    // GC_CLASS(Free)
+    call_flags: u8,
     // CELL(Plain)
     #[cfg(test)]
     // GC_CLASS(Free)
@@ -2032,6 +2041,7 @@ impl Vm {
             display_state: display::DisplayState::new(),
             window_state: window::WindowState::default(),
             world_version: 1,
+            call_flags: 0,
             #[cfg(test)]
             variable_read_probes: std::cell::Cell::new(0),
             #[cfg(test)]
@@ -2321,6 +2331,11 @@ impl Vm {
             self.known_slot(k);
         }
         for k in crate::prim::prims::process_wait::WAIT_NAMES { self.known_slot(k); }
+    }
+    /// Update one bit of `Vm::call_flags`, keeping the call fast-path summary in sync.
+    #[inline]
+    pub(crate) fn set_call_flag(&mut self, bit: u8, on: bool) {
+        if on { self.call_flags |= bit; } else { self.call_flags &= !bit; }
     }
     /// Publish a semantic function-cell write atomically with both invalidators.
     /// Slot stamps retain precise source-macro dependencies; the world epoch

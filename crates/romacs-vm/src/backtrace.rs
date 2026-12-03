@@ -154,6 +154,13 @@ impl Backtrace {
     pub fn has_room(&self) -> bool {
         self.next_token != usize::MAX && self.frames.len() < self.frames.capacity()
     }
+    /// Advance the call counter for a derived Lisp call while startup is not
+    /// observed (`Vm::call_flags` has `CALL_OBSERVING` clear).
+    #[inline(always)]
+    pub fn bump_derived_token(&mut self) {
+        debug_assert_ne!(self.next_token, usize::MAX);
+        self.next_token += 1;
+    }
     /// A Lisp call that records no activation, its frame being its entry
     /// (`threaded::Frame::derived`): its token, and the count of native
     /// activations below it. None while startup is observed, whose calls
