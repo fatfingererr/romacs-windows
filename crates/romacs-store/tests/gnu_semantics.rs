@@ -639,9 +639,10 @@ fn an_empty_overlay_at_the_end_counts_only_at_the_texts_end() {
 }
 
 /// Flag `to` (archive-mode's) keeps every byte, so runs, point, markers
-/// and overlays stay; so does any flag on an all-ASCII text. GNU, from
-/// unibyte `abcd` with `middle` on 2..3, point 2, a marker at 3 and an
-/// overlay on 2..3: `(2 3 2 3 middle)`.
+/// and overlays stay; so does any flag on an all-ASCII text. The pinned
+/// GNU, from unibyte `abcd` or `a\xe3cd` with `middle` on 2..3, point 2, a
+/// marker at 3 and an overlay on 2..3, under `to` or t: point, marker,
+/// overlay and properties `(2 3 2 3 middle)`, nil at 1 and 3.
 #[test]
 fn a_recode_that_keeps_every_byte_keeps_every_position() {
     for (octets, how) in [

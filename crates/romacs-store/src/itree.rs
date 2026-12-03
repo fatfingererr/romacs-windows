@@ -2,8 +2,9 @@
 //! are ordered by start and carry their end and the largest end below them
 //! (`limit`), all three shifted by one pending offset (`lazy`, applied to
 //! descendants, not the node). An edit visits only the subtrees whose limit
-//! reaches it and shifts the rest in one tag, so it costs O(log o + k) for
-//! the k overlays spanning it; queries prune by start and limit alike.
+//! reaches it (as itree.c's `pos > node->limit`) and shifts the rest in one
+//! tag, so it costs O((1 + k) log o) for the k overlays reaching it, and
+//! writes only the nodes that move; queries prune by start and limit alike.
 //! Nodes live in a chunked arena and ids in a hash trie (`persist`), so a
 //! snapshot shares them. Positions are below 4 GiB, as the anchors'.
 
@@ -446,7 +447,7 @@ impl Itree {
     /// REACH and starting in BEGINS meets: each one in range, and the
     /// nodes on the paths to them, which `f` filters. A subtree ending
     /// before REACH is skipped, and so is a side whose starts lie outside
-    /// BEGINS, so a query costs O(log o) besides its overlays.
+    /// BEGINS, so a query costs O(log o) for each overlay it finds.
     pub(crate) fn walk<'a>(
         &'a self,
         reach: usize,
