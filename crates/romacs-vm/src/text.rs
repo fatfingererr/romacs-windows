@@ -11,6 +11,7 @@ use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 #[path = "text_gap.rs"]
 mod gap;
+pub(crate) use gap::{GapText, SearchView};
 
 #[cfg(any(test, feature = "test-hooks"))]
 thread_local! {
@@ -765,35 +766,34 @@ impl Text {
         let (bytes, raw_bytes) = collect_unibyte_bytes(self.store.text());
         let map = |at: ByteOffset| ByteOffset(at.0 - raw_bytes.partition_point(|&p| p < at.0));
         let anchor_extent = u32::try_from(len).unwrap_or(u32::MAX);
-        crate::bytes::ByteBuffer {
-            state: self.state.clone(),
-            bytes,
-            syntax_table: self.syntax_table,
-            category_table: self.category_table,
-            case_tables: [Value::NIL; 4],
-            local_keymap: Value::NIL,
-            point: map(self.point),
-            restriction: map(self.restriction.start)..map(self.restriction.end),
-            anchors: crate::anchors::AnchorTree::new(anchor_extent),
-            properties: self
-                .properties
-                .to_map()
-                .into_iter()
-                .filter(|(at, _)| self.boundary(*at).is_ok())
-                .map(|(at, values)| (map(at), values))
-                .collect(),
-            had_intervals: self.properties.has_intervals(),
-            per_buffer: Default::default(),
-            held: None,
-            mirror: None,
-        }
+        let properties = self
+            .properties
+            .to_map()
+            .into_iter()
+            .filter(|(at, _)| self.boundary(*at).is_ok())
+            .map(|(at, values)| (map(at), values))
+            .collect();
+        let mut out = crate::bytes::ByteBuffer::from_bytes(
+            self.state.clone(),
+            Default::default(),
+            &bytes,
+        );
+        out.syntax_table = self.syntax_table;
+        out.category_table = self.category_table;
+        out.point = map(self.point);
+        out.restriction = map(self.restriction.start)..map(self.restriction.end);
+        out.anchors = crate::anchors::AnchorTree::new(anchor_extent);
+        out.properties = properties;
+        out.had_intervals = self.properties.has_intervals();
+        out
     }
     /// The multibyte text of unibyte B (set-buffer-multibyte t): valid
     /// UTF-8 stays, other bytes become raw-byte characters, two bytes
     /// each, so positions after one move forward. Returns the text and
     /// the octet indices that grew, for the caller's anchors.
     pub(crate) fn decode_binary(b: &crate::bytes::ByteBuffer) -> Result<(Self, Vec<usize>)> {
-        let (internal, grown) = internal_as_multibyte(&b.bytes);
+        let octets = b.all_bytes();
+        let (internal, grown) = internal_as_multibyte(&octets);
         let map = |at: ByteOffset| ByteOffset(at.0 + grown.partition_point(|&g| g < at.0));
         let mut text = Self::new(&internal)?;
         let len = text.len_bytes();
@@ -1932,7 +1932,7 @@ mod tests {
         t.narrow(ByteOffset(1)..ByteOffset(4)).unwrap();
         t.put_property(ByteOffset(3)..ByteOffset(4), "p", Value::TRUE).unwrap();
         let binary = t.binary();
-        assert_eq!(binary.bytes, [b'A', 0xe9, b'B']);
+        assert_eq!(binary.all_bytes().as_ref(), [b'A', 0xe9, b'B']);
         assert_eq!(binary.point, ByteOffset(2));
         assert_eq!(binary.restriction, ByteOffset(1)..ByteOffset(3));
         assert_eq!(binary.properties.keys().copied().collect::<Vec<_>>(), [ByteOffset(2)]);
@@ -1962,7 +1962,7 @@ mod tests {
         assert_eq!(t.slice_standing_in(whole.clone(), &LETTER_STAND_INS).unwrap(), "a\u{aa}\u{3042}\u{10000}é\u{e800}\u{1f600}");
         assert_eq!(t.slice_standing_in(whole, &COLUMN_STAND_INS).unwrap(), "a\u{80}\u{20ac}\u{10000}é\u{e800}\u{1f600}");
         assert_eq!(
-            t.binary().bytes,
+            t.binary().all_bytes().as_ref(),
             internal
                 .iter()
                 .copied()

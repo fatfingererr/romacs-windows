@@ -682,7 +682,7 @@ impl Vm {
     fn unibyte_insert_inherit(&mut self, index: usize, start: usize, n: usize, before: bool) -> Result<Value> {
         let Object::ByteBuffer(b) = &self.objects[index] else { unreachable!("unibyte buffer") };
         // The neighbours are the whole text's, a narrowing's edges included.
-        let (at, end) = (b.point, b.bytes.len());
+        let (at, end) = (b.point, b.len_bytes());
         let same_run = at.0 > 0 && at.0 < end && b.properties.get(&ByteOffset(at.0 - 1)) == b.properties.get(&at);
         let pairs = |p: usize| b.properties.get(&ByteOffset(p)).map(|m| m.iter().map(|(&k, &v)| (k, v)).collect()).unwrap_or_default();
         let left: Vec<(Key, Value)> = if at.0 > 0 { pairs(at.0 - 1) } else { vec![] };
@@ -909,10 +909,10 @@ impl Vm {
             Object::Bytes(_) => Ok(None),
             Object::Buffer(t) => runs(&t.properties, t.len_bytes(), |b| Ok(t.char_of_byte(ByteOffset(b))?.0)),
             Object::ByteBuffer(t) => {
-                if t.had_intervals && t.properties.is_empty() && !t.bytes.is_empty() {
-                    return Ok(Some(vec![(0, t.bytes.len(), Vec::new())]));
+                if t.had_intervals && t.properties.is_empty() && !t.is_empty() {
+                    return Ok(Some(vec![(0, t.len_bytes(), Vec::new())]));
                 }
-                runs(&crate::properties::Properties::from_map(&t.properties), t.bytes.len(), Ok)
+                runs(&crate::properties::Properties::from_map(&t.properties), t.len_bytes(), Ok)
             }
             _ => Err("buffer-or-string-p".into()),
         }

@@ -319,7 +319,7 @@ impl Vm {
         self.require_live_buffer(buffer)?;
         let n = self.scalar_position(v)?;
         if let Object::ByteBuffer(b) = self.object(buffer)? {
-            let max = b.bytes.len() as i64 + 1;
+            let max = b.len_bytes() as i64 + 1;
             if !clip && (n < 1 || n > max) {
                 return Err("index out of range".into());
             }
@@ -1551,7 +1551,7 @@ impl Vm {
             if at > low { positions.push(at.0 as i64 + 1); }
         }
         if let Some(text) = b.shown() {
-            let byte = |n: i64| text.byte_of_char(CharOffset((n - 1).clamp(0, b.bytes.len() as i64) as usize)).map(|at| at.0 as u32).map_err(Fault::Error);
+            let byte = |n: i64| text.byte_of_char(CharOffset((n - 1).clamp(0, b.len_bytes() as i64) as usize)).map(|at| at.0 as u32).map_err(Fault::Error);
             let (from, to) = (byte(low.0 as i64 + 1)?, byte(position)?);
             let mut ends = Vec::new();
             text.intervals.visit(from, to, false, &text.anchors, |_, start, end| {

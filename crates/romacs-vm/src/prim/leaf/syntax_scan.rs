@@ -151,11 +151,22 @@ impl<'a> View<'a> {
         }
         crate::text::char_start_in(bytes, base, end)
     }
+    /// The bytes from BYTE to the end of its chunk in a unibyte buffer.
+    #[inline]
+    fn ahead_unibyte(&self, b: &'a crate::bytes::ByteBuffer, byte: usize) -> &'a [u8] {
+        let (base, bytes) = self.window.get();
+        if byte >= base && byte < base + bytes.len() {
+            return &bytes[byte - base..];
+        }
+        let bytes = b.chunk_from(byte);
+        self.window.set((byte, bytes));
+        bytes
+    }
     #[inline]
     fn len(&self) -> usize {
         match self.body {
             Body::Multibyte(t, _) => t.len_bytes(),
-            Body::Unibyte(b) => b.bytes.len(),
+            Body::Unibyte(b) => b.len_bytes(),
         }
     }
     /// SYNTAX_WITH_FLAGS of C, the character at AT: its `syntax-table'
@@ -209,7 +220,7 @@ impl scan::Text for View<'_> {
                 self.last.set((at.byte, code));
                 code
             }
-            Body::Unibyte(b) => b.bytes.get(at.byte).map_or(0, |&byte| {
+            Body::Unibyte(b) => self.ahead_unibyte(b, at.byte).first().map_or(0, |&byte| {
                 if byte < 128 { u32::from(byte) } else { u32::from(byte) + crate::lstring::BYTE8_OFFSET }
             }),
         }
@@ -247,7 +258,7 @@ impl scan::Text for View<'_> {
                 Pos { char: c, byte }
             }
             Body::Unibyte(b) => {
-                let c = charpos.clamp(1, b.bytes.len() as i64 + 1);
+                let c = charpos.clamp(1, b.len_bytes() as i64 + 1);
                 Pos { char: c, byte: c as usize - 1 }
             }
         }

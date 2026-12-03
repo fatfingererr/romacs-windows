@@ -878,20 +878,31 @@ impl Vm {
     /// multibyte buffer, the window its text gives (`search_window`), read
     /// through `&` while the flat text serves it.
     fn regexp_buffer_window(&mut self, index: usize, need: Range<usize>) -> Range<usize> {
-        let (t, bounds) = match &self.objects[index] {
-            Object::Buffer(t) => { let r = t.accessible(); (t, r.start.0..r.end.0) }
-            Object::ByteBuffer(t) => return t.restriction.start.0..t.restriction.end.0,
+        let bounds = match &self.objects[index] {
+            Object::Buffer(t) => {
+                let r = t.accessible();
+                let bounds = r.start.0..r.end.0;
+                if let Some(window) = t.clean_search_window(need.clone(), bounds.clone()) { return window; }
+                bounds
+            }
+            Object::ByteBuffer(t) => {
+                let bounds = t.restriction.start.0..t.restriction.end.0;
+                if let Some(window) = t.clean_search_window(need.clone(), bounds.clone()) { return window; }
+                bounds
+            }
             _ => unreachable!("buffer_index validates"),
         };
-        if let Some(window) = t.clean_search_window(need.clone(), bounds.clone()) { return window; }
-        let Object::Buffer(t) = self.objects.entry_mut(index) else { unreachable!("buffer_index validates") };
-        t.search_window(need, bounds)
+        match self.objects.entry_mut(index) {
+            Object::Buffer(t) => t.search_window(need, bounds),
+            Object::ByteBuffer(t) => t.search_window(need, bounds),
+            _ => unreachable!("buffer_index validates"),
+        }
     }
     /// WINDOW of the buffer at object INDEX, for one search.
     fn regexp_buffer_input(&self, index: usize, window: Range<usize>) -> BufferInput<'_> {
         match &self.objects[index] {
             Object::Buffer(t) => BufferInput { bytes: t.search_bytes(window.clone()), point: t.point.0 - window.start },
-            Object::ByteBuffer(t) => BufferInput { bytes: &t.bytes[window.clone()], point: t.point.0 - window.start },
+            Object::ByteBuffer(t) => BufferInput { bytes: t.search_bytes(window.clone()), point: t.point.0 - window.start },
             _ => unreachable!("buffer_index validates"),
         }
     }
@@ -921,7 +932,7 @@ impl Vm {
         // in its window, and a scan's window need not hold point.
         let bytes = match &self.objects[index] {
             Object::Buffer(t) => t.search_bytes(window.clone()),
-            Object::ByteBuffer(t) => &t.bytes[window.clone()],
+            Object::ByteBuffer(t) => t.search_bytes(window.clone()),
             _ => unreachable!("buffer_index validates"),
         };
         Ok(Some(scan(&bytes[from - window.start..to - window.start], multibyte)))

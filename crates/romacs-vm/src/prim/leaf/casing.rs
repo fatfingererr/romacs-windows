@@ -348,7 +348,7 @@ impl Leaf<'_> {
         let (multibyte, codes) = match &self.vm.objects[index] {
             data::Object::Buffer(b) => (true, range.map(|at| b.character_of_char(crate::coordinates::CharOffset(at))
                 .map(|c| c.unwrap_or(0))).collect::<crate::Result<Vec<_>>>().map_err(Fault::Error)?),
-            data::Object::ByteBuffer(b) => (false, b.bytes[range].iter().map(|&b| u32::from(b)).collect()),
+            data::Object::ByteBuffer(b) => (false, b.slice_bytes(range).map_err(Fault::Error)?.iter().map(|&b| u32::from(b)).collect()),
             _ => return Err(Fault::Error("buffer required".into())),
         };
         let cased = match case {

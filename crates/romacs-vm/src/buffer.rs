@@ -1377,7 +1377,7 @@ impl Vm {
         let len = a.len_bytes();
         let map = |i: usize| i + grown.partition_point(|&g| g < i);
         let mut anchors = b.anchors.clone();
-        markers_past_characters(&mut anchors, b.bytes.len(), |i| {
+        markers_past_characters(&mut anchors, b.len_bytes(), |i| {
             let at = map(i);
             at < len && a.boundary(ByteOffset(at)).is_err()
         });
@@ -1688,22 +1688,8 @@ mod tests {
         let leaf = vm.allocate_object(Object::String(Box::new(data::LispString::new(
             "retained",
         ))));
-        let mut b = bytes::ByteBuffer {
-            state: Default::default(),
-            syntax_table: Value::NIL,
-            category_table: Value::NIL,
-            case_tables: [Value::NIL; 4],
-            local_keymap: Value::NIL,
-            bytes: vec![0xce, 0xbb],
-            point: ByteOffset(1),
-            restriction: ByteOffset(0)..ByteOffset(2),
-            anchors: crate::anchors::AnchorTree::new(2),
-            properties: Default::default(),
-            had_intervals: false,
-            per_buffer: Default::default(),
-            held: None,
-            mirror: None,
-        };
+        let mut b = bytes::ByteBuffer::from_bytes(Default::default(), Default::default(), &[0xce, 0xbb]);
+        b.point = ByteOffset(1);
         b.properties
             .entry(ByteOffset(1))
             .or_default()
@@ -1722,7 +1708,7 @@ mod tests {
         let Object::ByteBuffer(b) = vm.object(roots[0]).unwrap() else {
             panic!()
         };
-        assert_eq!(b.bytes, [0xce, 0xbb]);
+        assert_eq!(b.all_bytes().as_ref(), [0xce, 0xbb]);
         assert_eq!(b.point, ByteOffset(1));
         let leaf = *b.properties[&ByteOffset(1)].get(vm.property_key("x").unwrap()).unwrap();
         assert_eq!(vm.display(leaf).unwrap(), "\"retained\"");

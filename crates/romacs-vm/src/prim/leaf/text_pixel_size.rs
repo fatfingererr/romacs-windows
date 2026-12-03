@@ -138,7 +138,7 @@ impl Leaf<'_> {
         let out = match text {
             crate::text_access::TextRef::Multibyte(buf) => buf.slice(range).map_err(Fault::Error)?.into_owned(),
             crate::text_access::TextRef::Unibyte(buf) => {
-                buf.bytes[range.start.0..range.end.0].iter().map(|&byte| char::from(byte)).collect()
+                buf.slice_bytes(range.start.0..range.end.0).map_err(Fault::Error)?.iter().map(|&byte| char::from(byte)).collect()
             }
         };
         Ok((begv, zv, out))

@@ -28,10 +28,12 @@ impl Leaf<'_> {
             }
             crate::data::Object::ByteBuffer(b) => {
                 let (r, point) = (b.restriction.start.0..b.restriction.end.0, b.point.0);
-                let start = b.bytes.previous_newline(point, r.start).map_or(r.start, |at| at + 1);
-                let end = b.bytes.next_newline(point, r.end).unwrap_or(r.end);
+                let text = b.store_text();
+                let start = text.previous_newline(point, r.start).map_or(r.start, |at| at + 1);
+                let end = text.next_newline(point, r.end).unwrap_or(r.end);
                 // Each byte a character; above 127, as a raw byte shows.
-                let line: String = b.bytes[start..end].iter().map(|&byte| if byte < 128 { char::from(byte) } else { '\u{80}' }).collect();
+                let slice = b.slice_bytes(start..end).map_err(Fault::Error)?;
+                let line: String = slice.iter().map(|&byte| if byte < 128 { char::from(byte) } else { '\u{80}' }).collect();
                 let at = line.char_indices().nth(point - start).map_or(line.len(), |(at, _)| at);
                 return Ok((line, at, start, |_| 1));
             }
@@ -128,8 +130,13 @@ impl Leaf<'_> {
             }
             crate::data::Object::ByteBuffer(b) => {
                 let (r, point) = (b.restriction.start.0, b.point.0);
-                let start = b.bytes.previous_newline(point, r).map_or(r, |at| at + 1);
-                for part in b.bytes[start..point].chunks(1 << 14) {
+                let text = b.store_text();
+                let start = text.previous_newline(point, r).map_or(r, |at| at + 1);
+                for (slice, _) in text.chunks(start..point).map_err(|_| Fault::Error("index out of range".into()))? {
+                    let part = match slice {
+                        romacs_store::Slice::Utf8(s) => s.as_bytes(),
+                        romacs_store::Slice::Raw(raw) | romacs_store::Slice::Verbatim(raw) => raw,
+                    };
                     for &byte in part {
                         column += rule.columns(if byte < 128 { u32::from(byte) } else { 0x80 }, column);
                     }

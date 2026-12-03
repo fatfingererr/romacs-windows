@@ -63,7 +63,7 @@ impl Leaf<'_> {
                     let code = buffer.character_at(ByteOffset(at)).ok().flatten().map_or(0, |code| code as u32);
                     (code, offset + crate::lstring::char_string(code, &mut [0; 5]))
                 }
-                data::Object::ByteBuffer(buffer) => (u32::from(buffer.bytes[low + offset]), offset + 1),
+                data::Object::ByteBuffer(buffer) => (u32::from(buffer.byte_at(low + offset).unwrap_or(0)), offset + 1),
                 _ => unreachable!("buffer_index validates"),
             }
         };

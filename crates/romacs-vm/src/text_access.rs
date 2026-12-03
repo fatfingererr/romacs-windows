@@ -59,14 +59,14 @@ impl<'a> TextRef<'a> {
     pub(crate) fn len_bytes(self) -> usize {
         match self {
             Self::Multibyte(b) => b.len_bytes(),
-            Self::Unibyte(b) => b.bytes.len(),
+            Self::Unibyte(b) => b.len_bytes(),
         }
     }
     /// The text's length in characters (Z - 1).
     pub(crate) fn len_chars(self) -> usize {
         match self {
             Self::Multibyte(b) => b.len_chars(),
-            Self::Unibyte(b) => b.bytes.len(),
+            Self::Unibyte(b) => b.len_bytes(),
         }
     }
     /// The character offset of byte offset AT.
@@ -117,7 +117,7 @@ impl<'a> TextRef<'a> {
     pub(crate) fn is_boundary(self, at: ByteOffset) -> bool {
         match self {
             Self::Multibyte(b) => b.boundary(at).is_ok(),
-            Self::Unibyte(b) => at.0 <= b.bytes.len(),
+            Self::Unibyte(b) => at.0 <= b.len_bytes(),
         }
     }
 
@@ -125,7 +125,7 @@ impl<'a> TextRef<'a> {
     pub(crate) fn char_at(self, at: ByteOffset) -> Result<Option<i64>> {
         match self {
             Self::Multibyte(b) => b.character_at(at),
-            Self::Unibyte(b) => Ok(b.bytes.get(at.0).map(|&c| i64::from(c))),
+            Self::Unibyte(b) => Ok(b.byte_at(at.0).map(i64::from)),
         }
     }
 
@@ -133,7 +133,7 @@ impl<'a> TextRef<'a> {
     pub(crate) fn char_of_char(self, at: CharOffset) -> Result<Option<u32>> {
         match self {
             Self::Multibyte(b) => b.character_of_char(at),
-            Self::Unibyte(b) => Ok(b.bytes.get(at.0).map(|&c| u32::from(c))),
+            Self::Unibyte(b) => Ok(b.byte_at(at.0).map(u32::from)),
         }
     }
 
@@ -157,7 +157,7 @@ impl<'a> TextRef<'a> {
     pub(crate) fn newline_at(self, at: usize) -> bool {
         match self {
             Self::Multibyte(b) => b.newline_at(at),
-            Self::Unibyte(b) => b.bytes.get(at) == Some(&b'\n'),
+            Self::Unibyte(b) => b.byte_at(at) == Some(b'\n'),
         }
     }
 
@@ -166,10 +166,10 @@ impl<'a> TextRef<'a> {
         match self {
             Self::Multibyte(b) => b.line_of_byte(at),
             Self::Unibyte(b) => {
-                if at.0 > b.bytes.len() {
+                if at.0 > b.len_bytes() {
                     return Err("index out of range".into());
                 }
-                Ok(memchr::memchr_iter(b'\n', &b.bytes[..at.0]).count())
+                Ok(b.store_text().line_of_byte(at.0))
             }
         }
     }
@@ -178,18 +178,7 @@ impl<'a> TextRef<'a> {
     pub(crate) fn byte_of_line(self, line: usize) -> Result<ByteOffset> {
         match self {
             Self::Multibyte(b) => b.byte_of_line(line),
-            Self::Unibyte(b) => {
-                if line == 0 {
-                    return Ok(ByteOffset(0));
-                }
-                let found = b.bytes.as_slice().newlines_after(0, b.bytes.len(), line);
-                Ok(ByteOffset(
-                    found
-                        .last
-                        .filter(|_| found.count == line)
-                        .map_or(b.bytes.len(), |at| at + 1),
-                ))
-            }
+            Self::Unibyte(b) => Ok(ByteOffset(b.store_text().byte_of_line(line))),
         }
     }
 
@@ -197,11 +186,7 @@ impl<'a> TextRef<'a> {
     pub(crate) fn internal_bytes(self, r: Range<ByteOffset>) -> Result<Cow<'a, [u8]>> {
         match self {
             Self::Multibyte(b) => b.internal(r),
-            Self::Unibyte(b) => b
-                .bytes
-                .get(r.start.0..r.end.0)
-                .map(Cow::Borrowed)
-                .ok_or_else(|| "index out of range".into()),
+            Self::Unibyte(b) => b.slice_bytes(r.start.0..r.end.0),
         }
     }
 
@@ -246,12 +231,19 @@ impl<'a> TextRef<'a> {
                 }
             }
             Self::Unibyte(b) => {
-                let mut at = start;
-                for chunk in b.bytes[start..end].chunks(1 << 14) {
-                    if !visit(chunk, at)? {
+                let text = b.store_text();
+                let Ok(chunks) = text.chunks(start..end) else {
+                    let bytes = text.bytes(start..end);
+                    return visit(&bytes, start);
+                };
+                for (slice, at) in chunks {
+                    let bytes = match slice {
+                        romacs_store::Slice::Utf8(s) => s.as_bytes(),
+                        romacs_store::Slice::Verbatim(raw) | romacs_store::Slice::Raw(raw) => raw,
+                    };
+                    if !visit(bytes, at)? {
                         return Ok(false);
                     }
-                    at += chunk.len();
                 }
             }
         }
@@ -274,10 +266,7 @@ impl<'a> TextRef<'a> {
                 .collect())
             }
             Self::Unibyte(b) => {
-                let slice = b
-                    .bytes
-                    .get(r.start.0..r.end.0)
-                    .ok_or("index out of range")?;
+                let slice = b.slice_bytes(r.start.0..r.end.0)?;
                 Ok(slice
                     .iter()
                     .map(|&c| {
@@ -297,7 +286,7 @@ impl<'a> TextRef<'a> {
     pub(crate) fn chunk_from(self, at: usize) -> &'a [u8] {
         match self {
             Self::Multibyte(b) => b.chunk_from(at),
-            Self::Unibyte(b) => b.bytes.get(at..).unwrap_or(&[]),
+            Self::Unibyte(b) => b.chunk_from(at),
         }
     }
 }
@@ -306,28 +295,28 @@ impl Newlines for TextRef<'_> {
     fn next_newline(&self, from: usize, to: usize) -> Option<usize> {
         match self {
             Self::Multibyte(b) => b.body().next_newline(from, to),
-            Self::Unibyte(b) => b.bytes.as_slice().next_newline(from, to),
+            Self::Unibyte(b) => b.store_text().next_newline(from, to),
         }
     }
 
     fn previous_newline(&self, from: usize, to: usize) -> Option<usize> {
         match self {
             Self::Multibyte(b) => b.body().previous_newline(from, to),
-            Self::Unibyte(b) => b.bytes.as_slice().previous_newline(from, to),
+            Self::Unibyte(b) => b.store_text().previous_newline(from, to),
         }
     }
 
     fn newlines_after(&self, from: usize, to: usize, count: usize) -> Found {
         match self {
             Self::Multibyte(b) => b.body().newlines_after(from, to, count),
-            Self::Unibyte(b) => b.bytes.as_slice().newlines_after(from, to, count),
+            Self::Unibyte(b) => b.store_text().newlines_after(from, to, count),
         }
     }
 
     fn newlines_before(&self, from: usize, to: usize, count: usize) -> Found {
         match self {
             Self::Multibyte(b) => b.body().newlines_before(from, to, count),
-            Self::Unibyte(b) => b.bytes.as_slice().newlines_before(from, to, count),
+            Self::Unibyte(b) => b.store_text().newlines_before(from, to, count),
         }
     }
 }
@@ -364,7 +353,7 @@ impl<'a> TextMut<'a> {
     pub(crate) fn narrow(&mut self, r: Range<ByteOffset>) -> Result<()> {
         match self {
             Self::Multibyte(b) => b.narrow(r),
-            Self::Unibyte(b) if r.start > r.end || r.end.0 > b.bytes.len() => Err("index out of range".into()),
+            Self::Unibyte(b) if r.start > r.end || r.end.0 > b.len_bytes() => Err("index out of range".into()),
             Self::Unibyte(b) => {
                 b.point = b.point.clamp(r.start, r.end);
                 b.restriction = r;
@@ -376,7 +365,7 @@ impl<'a> TextMut<'a> {
     pub(crate) fn widen(&mut self) {
         match self {
             Self::Multibyte(b) => b.widen(),
-            Self::Unibyte(b) => b.restriction = ByteOffset(0)..ByteOffset(b.bytes.len()),
+            Self::Unibyte(b) => b.restriction = ByteOffset(0)..ByteOffset(b.len_bytes()),
         }
     }
     /// The buffer's mutable identity and modification counts.
@@ -463,7 +452,7 @@ impl<'a> TextMut<'a> {
     pub(crate) fn take_raw(&mut self) -> Result<Vec<u8>> {
         match self {
             Self::Unibyte(b) => {
-                let (state, bytes) = (b.state.clone(), b.bytes.clone());
+                let (state, bytes) = (b.state.clone(), b.all_bytes().into_owned());
                 b.restriction = ByteOffset(0)..ByteOffset(bytes.len());
                 b.replace(ByteOffset(0)..ByteOffset(bytes.len()), &[])?;
                 b.state = state;
@@ -528,13 +517,13 @@ impl Vm {
                 true,
             )),
             TextRef::Unibyte(b) => {
-                if b.bytes.get(r.start.0..r.end.0).is_none() {
+                if r.start > r.end || r.end.0 > b.len_bytes() {
                     return Err("index out of range".into());
                 }
                 if with_properties {
                     Made::Direct(b.text_object(r))
                 } else {
-                    Made::Direct(data::unibyte_object(b.bytes[r.start.0..r.end.0].to_vec()))
+                    Made::Direct(data::unibyte_object(b.slice_bytes(r.start.0..r.end.0)?.into_owned()))
                 }
             }
         };

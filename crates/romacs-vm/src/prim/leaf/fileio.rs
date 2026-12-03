@@ -341,7 +341,7 @@ impl Leaf<'_> {
                 data::Object::ByteBuffer(Box::new(b))
             }
             data::Object::ByteBuffer(b) if multibyte => {
-                if !b.bytes.is_empty() {
+                if !b.is_empty() {
                     return Err(fileio_refusal("insert-file-contents multibyte toggle of a buffer with text"));
                 }
                 let mut a: crate::annotations::AnnotatedBuffer = match &b.held {

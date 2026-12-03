@@ -388,7 +388,7 @@ impl Vm {
         // original bounds; GNU still selects with those bounds.
         let z = match self.object_if(buffer) {
             Some(Object::Buffer(b)) => b.len_chars() as i64 + 1,
-            Some(Object::ByteBuffer(b)) => b.bytes.len() as i64 + 1,
+            Some(Object::ByteBuffer(b)) => b.len_bytes() as i64 + 1,
             _ => return Ok(Vec::new()),
         };
         if start > z || end > z {

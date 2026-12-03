@@ -559,6 +559,13 @@ fn chunks_digest<'a>(chunks: impl Iterator<Item = &'a [u8]>) -> u64 {
     })
 }
 
+fn store_text_digest(text: &romacs_store::Text) -> u64 {
+    chunks_digest(text.chunks(0..text.len_bytes()).into_iter().flatten().map(|(slice, _)| match slice {
+        romacs_store::Slice::Utf8(s) => s.as_bytes(),
+        romacs_store::Slice::Verbatim(b) | romacs_store::Slice::Raw(b) => b,
+    }))
+}
+
 impl crate::Vm {
     /// The state a step leaves: the heap tables' lengths and live counts
     /// (fresh objects' identities are their slots), the symbols, the
@@ -586,14 +593,8 @@ impl crate::Vm {
                     Some(&(at, hash)) if at == tick => hash,
                     _ => {
                         let hash = match object {
-                            Some(crate::data::Object::Buffer(contents)) => {
-                                let text = contents.store_text();
-                                chunks_digest(text.chunks(0..text.len_bytes()).into_iter().flatten().map(|(slice, _)| match slice {
-                                    romacs_store::Slice::Utf8(s) => s.as_bytes(),
-                                    romacs_store::Slice::Verbatim(b) | romacs_store::Slice::Raw(b) => b,
-                                }))
-                            }
-                            Some(crate::data::Object::ByteBuffer(contents)) => digest(&contents.bytes),
+                            Some(crate::data::Object::Buffer(contents)) => store_text_digest(contents.store_text()),
+                            Some(crate::data::Object::ByteBuffer(contents)) => store_text_digest(contents.store_text()),
                             _ => 0,
                         };
                         texts.insert(key, (tick, hash));

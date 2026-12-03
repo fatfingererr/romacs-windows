@@ -18,6 +18,8 @@ pub(crate) struct GapText {
     /// Bytes edits moved since the last window: past the text's length,
     /// keeping the view up to date costs more than building it again.
     moved: usize,
+    /// Whether the underlying text is multibyte (align gap moves to char starts).
+    multibyte: bool,
 }
 
 /// A body's search view, while it pays: absent until a search after an
@@ -81,7 +83,7 @@ impl GapText {
         }
         debug_assert_eq!(buf.len(), len);
         buf.resize(len + GAP_SLACK, 0);
-        GapText { buf, gap: len, gap_len: GAP_SLACK, moved: 0 }
+        GapText { buf, gap: len, gap_len: GAP_SLACK, moved: 0, multibyte }
     }
 
     /// The text CHUNKS hold, LEN bytes in all, its gap at the end; RAW
@@ -96,7 +98,7 @@ impl GapText {
             buf[p as usize] = super::internal_lead(buf[p as usize]);
         }
         buf.resize(len + GAP_SLACK, 0);
-        GapText { buf, gap: len, gap_len: GAP_SLACK, moved: 0 }
+        GapText { buf, gap: len, gap_len: GAP_SLACK, moved: 0, multibyte: true }
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -185,11 +187,15 @@ impl GapText {
         if self.gap > need.start && self.gap < need.end {
             let to = if self.gap - need.start <= need.end - self.gap {
                 let mut at = need.start;
-                while at > 0 && continues_character(self.byte(at)) { at -= 1; }
+                if self.multibyte {
+                    while at > 0 && continues_character(self.byte(at)) { at -= 1; }
+                }
                 at
             } else {
                 let mut at = need.end;
-                while at < self.len() && continues_character(self.byte(at)) { at += 1; }
+                if self.multibyte {
+                    while at < self.len() && continues_character(self.byte(at)) { at += 1; }
+                }
                 at
             };
             self.move_gap(to);
