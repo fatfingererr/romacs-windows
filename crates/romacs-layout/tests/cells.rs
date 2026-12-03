@@ -13,7 +13,7 @@ impl Columns for Rule {
 }
 
 /// TEXT in a window ten cells wide, its rows' starts.
-fn rows(engine: &mut romacs_layout::LayoutEngine, text: &str, rule: &Rule) -> Vec<(usize, f32, f32)> {
+fn rows(engine: &mut romacs_layout::LayoutEngine, text: &str, rule: &dyn Columns) -> Vec<(usize, f32, f32)> {
     let face = Face { decor: Decor::default(), foreground: [255; 3], background: [0; 3], family: "no such family".into(), pixel_size: 16.0, weight: 400, italic: false, width: 5 };
     let snapshot = WindowSnapshot { underline_rules: UnderlineRules::default(), band_stretches: BandStretches::default(),
         id: 1, width: 10, height: 100, start_byte: 0, point_byte: 0, buffer_version: 1,
@@ -53,3 +53,38 @@ fn cells_measure_each_character_by_the_rule() {
     assert_eq!(measured.glyphs, vec![(10, 20), (20, 20), (0, 20)]);
     assert_eq!(measured.face_heights, vec![20]);
 }
+
+/// ASCII control characters FOUR columns (`ctl-arrow' nil's \001) and
+/// icons (U+FE000..U+FE0FF) TWO, the rest one.
+struct Odd;
+impl Columns for Odd {
+    fn key(&self) -> u64 { 3 }
+    fn columns(&self, ch: char) -> u32 {
+        match ch {
+            '\u{1}' => 4,
+            '\u{fe000}'..='\u{fe0ff}' => 2,
+            _ => 1,
+        }
+    }
+}
+
+/// A control character and an icon take the columns the rule gives them,
+/// measured and laid out, not the two and one columns a window-system
+/// frame's escape and icon take.
+#[test]
+fn cells_count_control_characters_and_icons_by_the_rule() {
+    let mut engine = romacs_layout::LayoutEngine::cells(20, 10);
+    let face = Face { decor: Decor::default(), foreground: [255; 3], background: [0; 3], family: String::new(), pixel_size: 16.0, weight: 400, italic: false, width: 5 };
+    let input = MeasureInput { font_selection: FontSelectionState::default(), font_alternatives: FontAlternativeState::default(),
+        fontsets: std::sync::Arc::new(FontsetState::default()), no_font: NoFont::default(), faces: vec![face], text: TextSlice { extends: vec![], utf8: "\u{1}\u{fe000}".into(), face_runs: vec![], raw: vec![] } };
+    assert_eq!(engine.measure(&input, &Odd).unwrap().glyphs, vec![(40, 20), (20, 20)]);
+    // Four icons fill eight of the nine columns before the continuation
+    // glyph's; the fifth starts the next row.
+    let mut engine = romacs_layout::LayoutEngine::cells(1, 1);
+    let icons = "\u{fe000}".repeat(5);
+    assert_eq!(rows(&mut engine, &icons, &Rule { wide: 2, key: 1 }).len(), 1, "one column each under a rule that gives icons one");
+    let mut engine = romacs_layout::LayoutEngine::cells(1, 1);
+    let shown: Vec<usize> = rows(&mut engine, &icons, &Odd).into_iter().map(|row| row.0).collect();
+    assert_eq!(shown, vec![0, 16]);
+}
+

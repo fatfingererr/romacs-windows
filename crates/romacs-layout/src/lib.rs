@@ -368,7 +368,7 @@ fn measure_cells(input: &MeasureInput, (line, col): (f32, f32), columns: &dyn Co
     let glyphs: Vec<(u32, u32)> = input.text.utf8.chars().map(|ch| (match ch {
         '\n' => 0,
         '\t' => col,
-        _ if ch.is_ascii() => col * if ch.is_ascii_control() { 2 } else { 1 },
+        _ if ch.is_ascii() && !ch.is_ascii_control() => col,
         _ => col * columns.columns(ch),
     }, line)).collect();
     let n = glyphs.len();

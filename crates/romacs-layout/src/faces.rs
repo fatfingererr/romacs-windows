@@ -314,11 +314,12 @@ impl Realized {
 
     /// The advance CH takes in this face: its glyph's, else the face's
     /// nominal one; an icon is one column in any family and size. In
-    /// cells, the columns the width rule gives it.
+    /// cells, the columns the width rule gives it, an icon's too.
     pub(crate) fn advance(&self, ch: char, faces: &mut Faces, fonts: &mut dyn Fonts) -> f32 {
         let cell = self.metrics.2;
-        if ch.is_ascii() && !self.per_glyph || is_icon(ch) { return cell; }
+        if ch.is_ascii() && !self.per_glyph { return cell; }
         if fonts.cells().is_some() { return px::of(fonts.columns(ch)) * cell; }
+        if is_icon(ch) { return cell; }
         match self.bound(ch, faces, fonts) {
             Bound::Cell => cell,
             Bound::Font(glyph, _) | Bound::Glyphless(glyph, ..) => glyph.advance_px,

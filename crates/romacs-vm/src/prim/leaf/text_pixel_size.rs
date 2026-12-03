@@ -548,7 +548,8 @@ impl Leaf<'_> {
         let area = self.windows().text_area(w, "window-end")?;
         let b = self.vm.shown_text(area.buffer).map_err(Fault::Error)?;
         let (zv, top_byte) = (b.accessible().end.0, b.byte_of_char(crate::coordinates::CharOffset(usize::try_from(top - 1).unwrap_or(0))).map_err(Fault::Error)?.0);
-        let body = u32::try_from(area.body_height.max(0)).unwrap_or(u32::MAX);
+        // The rows a vscroll hides above the window show below it.
+        let body = u32::try_from(area.body_height.saturating_add(area.vscroll).max(0)).unwrap_or(u32::MAX);
         if let Some(byte) = self.vm.rows_window_end(w, top_byte.min(zv), body).map_err(|error| self.rows_fault(error))? {
             let end = self.vm.shown_text(area.buffer).map_err(Fault::Error)?.char_of_byte(crate::coordinates::ByteOffset(byte)).map_err(Fault::Error)?.0;
             return Value::integer(i64::try_from(end).unwrap_or(i64::MAX).saturating_add(1)).map_err(Fault::Error);

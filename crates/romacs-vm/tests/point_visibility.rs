@@ -445,3 +445,17 @@ fn line_pixel_height_reads_the_rows_its_window_shows() {
                        (list (= before (line-pixel-height)) (> before (default-line-height)))))))").and_then(|v| v.display());
     assert_eq!(found.as_deref(), Ok("(t t (t t))"));
 }
+
+/// `window-end` with UPDATE counts the rows a vscroll hides above the
+/// window: with three rows' pixels scrolled away, three more lines show.
+#[test]
+fn window_end_counts_the_rows_a_vscroll_hides() {
+    let mut s = session();
+    eval(&mut s, "(progn (switch-to-buffer (get-buffer-create \"vscrolled\")) (dotimes (i 100) (insert (format \"line %d\\n\" i))) (goto-char 1) (set-window-start nil 1))");
+    s.paint();
+    let found = eval(&mut s, "(let ((plain (window-end nil t)))
+        (set-window-vscroll nil (* 3 (default-line-height)) t)
+        (list (window-vscroll nil t) (- (line-number-at-pos (window-end nil t)) (line-number-at-pos plain))))");
+    let expected = eval(&mut s, "(list (* 3 (default-line-height)) 3)");
+    assert_eq!(found, expected);
+}
