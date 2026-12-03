@@ -58,6 +58,9 @@ pub(crate) struct Shared {
     gpu: Mutex<Option<Gpu>>,
     bindings: Mutex<HashMap<u64, u32>>,
     mail: Mutex<Mail>,
+    /// How long each copy took, for the tests' measurements.
+    #[cfg(test)]
+    copies: Mutex<Vec<Duration>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> { mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }
@@ -138,7 +141,11 @@ impl<W: Fn()> Importer<W> {
             Some(page) => (page.texture.clone(), false),
             None => (romacs_renderer_wgpu::renderer::external_surfaces::texture(&gpu.device, (paint.width, paint.height), format), true),
         };
+        #[cfg(test)]
+        let start = std::time::Instant::now();
         copy(&gpu, paint, fds, &texture)?;
+        #[cfg(test)]
+        lock(&self.shared.copies).push(start.elapsed());
         let mut mail = lock(&self.shared.mail);
         if fresh {
             mail.installs.push(Install { surface, texture: texture.clone(), generation: gpu.generation });
@@ -168,3 +175,5 @@ fn copy(gpu: &Gpu, paint: &Paint, fds: &[OwnedFd], texture: &wgpu::Texture) -> R
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod helper_tests;
