@@ -1772,14 +1772,19 @@ does not know, or of none named."
   (if model (assoc model models)
     (seq-find (lambda (row) (plist-get (cdr row) :default-model)) models)))
 
-(defun romacs-agent--model-default-effort (session selection)
-  "The reported default effort for SELECTION's model in SESSION."
-  (when-let* ((provider (plist-get selection :provider))
-              (harness (romacs-agent-harness session))
+(defun romacs-agent--instance-default-effort (harness provider model)
+  "The reported default effort for MODEL on HARNESS's PROVIDER instance,
+or the instance's own model when MODEL is nil."
+  (when-let* ((provider provider)
               ((gethash harness romacs-agent--driver-table))
               (instance (romacs-agent--instance provider harness)))
-    (let ((model (or (plist-get selection :model) (plist-get instance :model))))
+    (let ((model (or model (plist-get instance :model))))
       (plist-get (cdr (romacs-agent--model-row (romacs-agent--models instance) model)) :default-effort))))
+
+(defun romacs-agent--model-default-effort (session selection)
+  "The reported default effort for SELECTION's model in SESSION."
+  (romacs-agent--instance-default-effort
+   (romacs-agent-harness session) (plist-get selection :provider) (plist-get selection :model)))
 
 (defun romacs-agent--efforts-of (instance model)
   "The efforts INSTANCE offers MODEL, its own model when nil; those of

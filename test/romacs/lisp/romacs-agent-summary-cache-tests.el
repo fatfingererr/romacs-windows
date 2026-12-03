@@ -15,6 +15,7 @@
   (require 'romacs-agent-test-stored))
 (require 'romacs-agent-summary)
 (require 'romacs-agent-board)
+(require 'romacs-agent-menu)
 (require 'romacs-agent-watch)
 (require 'romacs-agent-codex)
 
@@ -150,27 +151,54 @@ of all, equal those made anew; each is kept again for the next change."
         (should (= made 1)))
       (romacs-agent-summary-cache-tests--same))))
 
-(ert-deftest romacs-agent-summary-cache-reads-the-default-effort-once ()
-  ;; Its default effort is read again only when what it is read from
-  ;; changes: the models and the providers, seen at once.
+(ert-deftest romacs-agent-summary-cache-default-effort-follows-program-switch ()
+  ;; `romacs-agent-summary-default-effort' is computed on demand: switching
+  ;; the harness's inherited program (invalidating its saved models stamp)
+  ;; or mutating a provider row in place is seen after a delta and after
+  ;; `done', both on the summary and in the chat's Effort menu label.
   (romacs-agent-summary-cache-tests--with
-    (let ((id (romacs-agent-id other)) (reads 0) (read (symbol-function 'romacs-agent-ui--default-effort))
-          (romacs-agent-models '((codex ("m" :default-effort "low" :efforts ("low" "high"))))))
-      (cl-letf (((symbol-function 'romacs-agent-ui--default-effort)
-                 (lambda (&rest args) (cl-incf reads) (apply read args))))
-        (setf (romacs-agent-model other) "m")
-        (romacs-agent--changed other)
-        (should (equal (romacs-agent-summary-default-effort (romacs-agent-summary id)) "low"))
-        (romacs-agent--changed other)
-        (should (equal (romacs-agent-summary-default-effort (romacs-agent-summary id)) "low"))
-        (should (= reads 1))
-        (setq romacs-agent-models '((codex ("m" :default-effort "high" :efforts ("low" "high")))))
-        (should (equal (romacs-agent-summary-default-effort (romacs-agent-summary id)) "high"))
-        (let ((romacs-agent-providers
-               (cons '("codex" :harness codex :models (("m" :default-effort "low" :efforts ("low"))))
-                     romacs-agent-providers)))
-          (should (equal (romacs-agent-summary-default-effort (romacs-agent-summary id)) "low")))
-        (should (= reads 3))))))
+    (let* ((id (romacs-agent-id lead))
+           (dir (make-temp-file "romacs-effort-prog-" t))
+           (prog-a (expand-file-name "codex-a" dir))
+           (prog-b (expand-file-name "codex-b" dir))
+           (provider-row (list "codex" :harness 'codex))
+           (romacs-agent-machines nil)
+           (romacs-agent-providers (list provider-row))
+           (romacs-agent-models '((codex ("m" :default-effort "high" :efforts ("low" "high")))))
+           (romacs-agent-codex-program prog-a)
+           (romacs-agent--models-probes (make-hash-table :test #'equal))
+           (made 0))
+      (unwind-protect
+          (progn
+            (dolist (p (list prog-a prog-b))
+              (write-region "#!/bin/sh\n" nil p nil 'silent)
+              (set-file-modes p #o755))
+            (setf (romacs-agent-model lead) "m" (romacs-agent-options lead) nil)
+            (romacs-agent--keep-models (romacs-agent--instance "codex" 'codex)
+                                       '(("m" :default-effort "low" :efforts ("low" "high"))))
+            (with-temp-buffer
+              (romacs-agent-log-mode)
+              (romacs-agent-log--set-session lead)
+              (romacs-agent--raise lead '(:type input :seq 11 :request "p11" :text "Go" :time 100.0))
+              (should (equal (romacs-agent-summary-default-effort (romacs-agent-summary id)) "low"))
+              (should (equal (substring-no-properties (romacs-agent-menu--effort-label)) "Effort: low (default)"))
+              (setq romacs-agent-codex-program prog-b)
+              (romacs-agent-summary-cache-tests--counting made
+                (romacs-agent--record
+                 lead (json-parse-string
+                       "{\"seq\":12,\"t\":101.0,\"out\":{\"method\":\"item/agentMessage/delta\",\"params\":{\"itemId\":\"i1\",\"delta\":\"Hi\"}}}"))
+                (should (= made 0))
+                (should (equal (romacs-agent-summary-default-effort (romacs-agent-summary id)) "high"))
+                (should (equal (substring-no-properties (romacs-agent-menu--effort-label)) "Effort: high (default)"))
+                (romacs-agent--raise lead '(:type done :seq 13 :time 102.0))
+                (should (equal (romacs-agent-summary-default-effort (romacs-agent-summary id)) "high"))
+                (should (equal (substring-no-properties (romacs-agent-menu--effort-label)) "Effort: high (default)"))
+                (should (= made 1)))
+              ;; In-place mutation of the configured provider row is seen at once too.
+              (setcdr (last provider-row) (list :models '(("m" :default-effort "low" :efforts ("low" "high")))))
+              (should (equal (romacs-agent-summary-default-effort (romacs-agent-summary id)) "low"))
+              (should (equal (substring-no-properties (romacs-agent-menu--effort-label)) "Effort: low (default)"))))
+        (delete-directory dir t)))))
 
 (ert-deftest romacs-agent-summary-cache-follows-the-plan-offer ()
   (romacs-agent-summary-cache-tests--with
