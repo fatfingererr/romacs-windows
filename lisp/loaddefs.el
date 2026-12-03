@@ -25878,50 +25878,6 @@ This means the number of non-shy regexp grouping constructs
 (register-definition-prefixes "registry" '("registry-"))
 
 
-;;; Generated autoloads from textmodes/remember.el
-
-(autoload 'remember "remember"
-"Remember an arbitrary piece of data.
-INITIAL is the text to initially place in the `remember-buffer',
-or nil to bring up a blank `remember-buffer'.
-
-With a prefix or a visible region, use the region as INITIAL.
-
-(fn &optional INITIAL)" t)
-(autoload 'remember-other-frame "remember"
-"Call `remember' in another frame.
-
-(fn &optional INITIAL)" t)
-(autoload 'remember-clipboard "remember"
-"Remember the contents of the current clipboard.
-Most useful for remembering things from other applications." t)
-(autoload 'remember-diary-extract-entries "remember"
-"Extract diary entries from the region based on `remember-diary-regexp'.")
-(autoload 'remember-notes "remember"
-"Return the notes buffer, creating it if needed, and maybe switch to it.
-This buffer is for notes that you want to preserve across Emacs sessions.
-The notes are saved in `remember-data-file'.
-
-If a buffer is already visiting that file, just return it.
-
-Otherwise, create the buffer, and rename it to `remember-notes-buffer-name',
-unless a buffer of that name already exists.  Set the major mode according
-to `remember-notes-initial-major-mode', and enable `remember-notes-mode'
-minor mode.
-
-Use \\<remember-notes-mode-map>\\[remember-notes-save-and-bury-buffer] to save and bury the notes buffer.
-
-Interactively, or if SWITCH-TO is non-nil, switch to the buffer.
-Return the buffer.
-
-Set `initial-buffer-choice' to `remember-notes' to visit your notes buffer
-when Emacs starts.  Set `remember-notes-buffer-name' to \"*scratch*\"
-to turn the *scratch* buffer into your notes buffer.
-
-(fn &optional SWITCH-TO)" t)
-(register-definition-prefixes "remember" '("remember-"))
-
-
 ;;; Generated autoloads from repeat.el
 
 (autoload 'repeat "repeat"
@@ -31895,73 +31851,6 @@ is used to go back through those sub-menus.
 
 (fn MENU &optional IN-POPUP DEFAULT-ITEM NO-EXECUTE PATH)")
 (register-definition-prefixes "tmm" '("tmm-"))
-
-
-;;; Generated autoloads from calendar/todo-mode.el
-
-(autoload 'todo-show "todo-mode"
-"Visit a todo file and display one of its categories.
-
-When invoked in Todo mode, Todo Archive mode or Todo Filtered
-Items mode, or when invoked anywhere else with a prefix argument,
-prompt for which todo file to visit.  When invoked outside of a
-Todo mode buffer without a prefix argument, visit
-`todo-default-todo-file'.  Subsequent invocations from outside of
-Todo mode revisit this file or, with option
-`todo-show-current-file' non-nil (the default), whichever todo
-file was last visited.
-
-If you call this command before you have created any todo file in
-the current format, and you have a todo file in old format, it
-will ask you whether to convert that file and show it.
-Otherwise, calling this command before any todo file exists
-prompts for a file name and an initial category (defaulting to
-`todo-initial-file' and `todo-initial-category'), creates both of
-these, visits the file and displays the category, and if option
-`todo-add-item-if-new-category' is non-nil (the default), prompts
-for the first item.
-
-The first invocation of this command on an existing todo file
-interacts with the option `todo-show-first': if its value is
-`first' (the default), show the first category in the file; if
-its value is `table', show the table of categories in the file;
-if its value is one of `top', `diary' or `regexp', show the
-corresponding saved top priorities, diary items, or regexp items
-file, if any.  Subsequent invocations always show the file's
-current (i.e., last displayed) category.
-
-In Todo mode just the category's unfinished todo items are shown
-by default.  The done items are hidden, but typing
-\\[todo-toggle-view-done-items] displays them below the todo
-items.  With non-nil user option `todo-show-with-done' both todo
-and done items are always shown on visiting a category.
-
-(fn &optional SOLICIT-FILE INTERACTIVE)" t)
-(autoload 'todo-mode "todo-mode"
-"Major mode for displaying, navigating and editing todo lists.
-
-In addition to any hooks its parent mode `special-mode' might have
-run, this mode runs the hook `todo-mode-hook', as the final or
-penultimate step during initialization.
-
-\\{todo-mode-map}" t)
-(autoload 'todo-archive-mode "todo-mode"
-"Major mode for archived todo categories.
-
-In addition to any hooks its parent mode `special-mode' might have
-run, this mode runs the hook `todo-archive-mode-hook', as the final or
-penultimate step during initialization.
-
-\\{todo-archive-mode-map}" t)
-(autoload 'todo-filtered-items-mode "todo-mode"
-"Mode for displaying and reprioritizing top priority Todo.
-
-In addition to any hooks its parent mode `special-mode' might have
-run, this mode runs the hook `todo-filtered-items-mode-hook', as the
-final or penultimate step during initialization.
-
-\\{todo-filtered-items-mode-map}" t)
-(register-definition-prefixes "todo-mode" '("todo-"))
 
 
 ;;; Generated autoloads from textmodes/toml-ts-mode.el

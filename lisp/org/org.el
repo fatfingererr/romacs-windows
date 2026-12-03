@@ -4018,7 +4018,6 @@ This is needed for font-lock setup.")
 (defvar calc-embedded-open-formula)
 (defvar calc-embedded-open-mode)
 (defvar org-agenda-tags-todo-honor-ignore-options)
-(defvar remember-data-file)
 (defvar texmathp-why)
 
 (declare-function org-clock-save-markers-for-cut-and-paste "org-clock" (beg end))
@@ -9142,7 +9141,7 @@ or to another Org file, automatically push the old position onto the ring."
 
 (defun org-get-org-file ()
   "Read a filename, with default directory `org-directory'."
-  (let ((default (or org-default-notes-file remember-data-file)))
+  (let ((default org-default-notes-file))
     (read-file-name (format "File name [%s]: " default)
 		    (file-name-as-directory org-directory)
 		    default)))
