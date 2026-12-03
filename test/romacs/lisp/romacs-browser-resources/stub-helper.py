@@ -4,7 +4,8 @@
 It speaks the control records of crates/romacs-browser-proto/src/lib.rs on
 the socket --control-fd names, with no CEF: a page's load reads a file://
 URL's <title>, `Runtime.evaluate' answers "1+1" with 2 and never answers a
-promise it is told to await, `Stub.exit' ends it at once, as a crash would,
+promise it is told to await, a reload loads the page's URL again, a move
+to a new fragment ends at once with no load, `Stub.exit' ends it at once, as a crash would,
 and `Stub.hang-up' closes its socket and lingers three seconds before it
 exits, as a helper slow to die does.  Its hello is the session's own, echoed, so it
 needs no copy of the framing hash.
@@ -25,6 +26,7 @@ CLASS = 3
 OPEN, NAVIGATE, GO, RESIZE, HIDDEN, FOCUS, CALL, CLOSE, SHUTDOWN = range(1, 10)
 READY, STATE, EVENT, REPLY, CLOSED = range(20, 25)
 LOAD_FINISHED, LOAD_FAILED = 0, 1
+RELOAD = 2
 
 
 def u8(v): return struct.pack('<B', v)
@@ -73,7 +75,7 @@ def records(sock):
 def title_of(url):
     if url.startswith('file://'):
         try:
-            with open(urllib.parse.unquote(url[7:]), encoding='utf-8') as f:
+            with open(urllib.parse.unquote(document(url)[7:]), encoding='utf-8') as f:
                 found = re.search(r'<title>(.*?)</title>', f.read(), re.S)
             return found.group(1) if found else ''
         except OSError:
@@ -98,9 +100,18 @@ def failure(url):
     return None
 
 
-def load(sock, page, url, serial):
+def document(url):
+    return url.split('#', 1)[0]
+
+
+def load(sock, page, url, serial, before=None):
     """Load URL in PAGE as the helper does: its states, the final one,
-    then the end event echoing the load's SERIAL."""
+    then the end event echoing the load's SERIAL.  A move within the
+    document BEFORE was at (a new fragment) loads nothing: it ends at once."""
+    if before is not None and '#' in url and document(url) == document(before):
+        state(sock, page, url, title_of(document(url)), False)
+        record(sock, CLASS, EVENT, u64(page) + u8(LOAD_FINISHED) + i64(0) + u32(serial))
+        return
     code = failure(url)
     if code is not None:
         state(sock, page, url, '', True)
@@ -139,8 +150,12 @@ def serve(sock):
             load(sock, page, url, r.u32())
         elif kind == NAVIGATE:
             page, url = r.u64(), r.str()
-            pages[page] = url
-            load(sock, page, url, r.u32())
+            before, pages[page] = pages.get(page), url
+            load(sock, page, url, r.u32(), before)
+        elif kind == GO:
+            page, how, serial = r.u64(), r.u8(), r.u32()
+            if how == RELOAD and page in pages:
+                load(sock, page, pages[page], serial)
         elif kind == CALL:
             page, request, method, params = r.u64(), r.u64(), r.str(), r.str()
             call(sock, request, method, params)

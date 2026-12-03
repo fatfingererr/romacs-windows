@@ -61,7 +61,8 @@ wrap_display_handler! {
         fn on_address_change(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, url: Option<&CefString>) {
             if is_main(frame) {
                 let url = text(url);
-                update(self.page, |state| state.url = url);
+                state::with(|helper| helper.address_changed(self.page, &url));
+                update(self.page, |_| ());
             }
         }
         fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
