@@ -143,7 +143,7 @@ impl Leaf<'_> {
         // line read only as far as its row shows (`Vm::cut_span`).
         let lines = { let b = self.vm.shown_text(buffer).map_err(Fault::Error)?; b.line_of_byte(ByteOffset(to)).map_err(Fault::Error)? - b.line_of_byte(ByteOffset(from)).map_err(Fault::Error)? + 1 };
         let lines = ask.height.map_or(lines, |h| {
-            let floor = self.vm.display_faces_for(area.window, buffer).map(|t| self.vm.row_floor_of(&t)).unwrap_or(1).max(1);
+            let floor = self.vm.display_faces_for(area.window, buffer).map_or(1, |t| self.vm.row_floor_of(&t)).max(1);
             lines.min((h.div_ceil(floor) as usize).saturating_add(1))
         });
         let cut = Cut { from, to: Some(to), lines, top: 0.0, limit: max_y as f32, at: None, width: ask.width };
@@ -478,10 +478,10 @@ impl Leaf<'_> {
             if left_hidden && let Some(rect) = cursor.as_mut() { rect[0] = (f64::from(place.line_x) - shift) as f32; }
         }
         let target = at.map(|_| shown.point_byte);
-        let Some((vpos, row, rect, byte)) = select_row(&end.rows, end.body_height, target, cursor, |r| (r.start, r.y, r.height)) else { return Ok(None) };
-        let pos = if charpos < 0 { self.position_of(buffer, shown.buffer_byte(row.0))? } else { charpos };
-        let col = shown.text.utf8.get(row.0..byte).map_or(0, |s| s.chars().count() as i64);
-        Ok(Some(Placed::from_px(pos, rect, (row.1, row.2), vpos as i64, col, end.body_height, left_hidden)))
+        let Some(sel) = select_row(&end.rows, end.body_height, target, cursor, |r| (r.start, r.y, r.height)) else { return Ok(None) };
+        let pos = if charpos < 0 { self.position_of(buffer, shown.buffer_byte(sel.start))? } else { charpos };
+        let col = shown.text.utf8.get(sel.start..sel.byte).map_or(0, |s| s.chars().count() as i64);
+        Ok(Some(Placed::from_px(pos, sel.rect, (sel.y, sel.height), sel.vpos as i64, col, end.body_height, left_hidden)))
     }
 
     /// `placed` over CUT, a window's rows where long lines were read only
@@ -489,10 +489,10 @@ impl Leaf<'_> {
     /// characters from the row's start.
     fn placed_on(&mut self, buffer: Value, charpos: i64, at: Option<usize>, point: i64, cut: &crate::motion::CutRows) -> std::result::Result<Option<Placed>, Fault> {
         if (cut.past || cut.left) && charpos != point { return Ok(None); }
-        let Some((vpos, row, rect, byte)) = select_row(&cut.rows, cut.body, at, cut.cursor, |r| (r.start, r.y, r.height)) else { return Ok(None) };
-        let pos = if charpos < 0 { self.position_of(buffer, row.0)? } else { charpos };
-        let col = self.position_of(buffer, byte.max(row.0))? - self.position_of(buffer, row.0)?;
-        Ok(Some(Placed::from_px(pos, rect, (row.1, row.2), vpos as i64, col, cut.body, cut.left)))
+        let Some(sel) = select_row(&cut.rows, cut.body, at, cut.cursor, |r| (r.start, r.y, r.height)) else { return Ok(None) };
+        let pos = if charpos < 0 { self.position_of(buffer, sel.start)? } else { charpos };
+        let col = self.position_of(buffer, sel.byte.max(sel.start))? - self.position_of(buffer, sel.start)?;
+        Ok(Some(Placed::from_px(pos, sel.rect, (sel.y, sel.height), sel.vpos as i64, col, cut.body, cut.left)))
     }
 
 
@@ -825,10 +825,12 @@ impl Placed {
     }
 }
 
+struct SelectedRow { vpos: usize, start: usize, y: f32, height: f32, rect: [f32; 4], byte: usize }
+
 /// Select the row and cursor rect for AT (or the last visible row when AT is
 /// None) from ROWS in a text area BODY pixels tall.
 fn select_row<R>(rows: &[R], body: f32, at: Option<usize>, cursor: Option<[f32; 4]>,
-                 row_of: impl Fn(&R) -> (usize, f32, f32)) -> Option<(usize, (usize, f32, f32), [f32; 4], usize)> {
+                 row_of: impl Fn(&R) -> (usize, f32, f32)) -> Option<SelectedRow> {
     let (rect, byte) = match (at, cursor) {
         (Some(at), Some(rect)) => (rect, at),
         (Some(_), None) => return None,
@@ -838,8 +840,8 @@ fn select_row<R>(rows: &[R], body: f32, at: Option<usize>, cursor: Option<[f32; 
         }
     };
     let vpos = rows.iter().rposition(|row| row_of(row).1 <= rect[1])?;
-    let row = row_of(&rows[vpos]);
-    (row.1 < body).then_some((vpos, row, rect, byte))
+    let (start, y, height) = row_of(&rows[vpos]);
+    (y < body).then_some(SelectedRow { vpos, start, y, height, rect, byte })
 }
 
 /// buffer_posn_from_coords's answer.

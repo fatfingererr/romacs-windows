@@ -15,6 +15,9 @@ type MotionStep = ((usize, usize), i64, bool);
 /// A span laid out as a question asked (`Vm::lay_out_asking`).
 type Laid = (romacs_layout_input::WindowEnd, romacs_layout_input::Answer, crate::display::ShownText);
 
+/// One cut long truncated line (`Vm::cut_long_line`).
+struct LongCut { to: usize, laid: Laid, mine: bool, past: bool }
+
 /// The rows a motion goes between polls, at least.
 const MOTION_STEP: usize = 1024;
 
@@ -50,16 +53,16 @@ impl Vm {
     }
 
     /// The byte at text-relative GOAL_X on the row of WINDOW's BUFFER
-    /// starting at SHOWS, reading only as far as that row shows (doubling
+    /// starting at FROM, reading only as far as that row shows (doubling
     /// from `row_bytes` with a quit poll).
-    fn row_goal(&mut self, window: Value, buffer: Value, shows: usize, goal_x: f32) -> Result<Option<usize>> {
+    fn row_goal(&mut self, window: Value, buffer: Value, from: usize, goal_x: f32) -> Result<Option<usize>> {
         let mut budget = self.row_bytes(window)?;
         let ask = Ask { goal: Some(romacs_layout_input::Goal::Text(goal_x)), ..Ask::default() };
         loop {
-            let (to, whole) = self.line_end(window, buffer, shows, budget)?;
-            let Some((end, answer, shown)) = self.lay_out_asking(window, Span::Upto(shows, to), ask)? else { return Ok(None) };
+            let (to, whole) = self.line_end(window, buffer, from, budget)?;
+            let Some((end, answer, shown)) = self.lay_out_asking(window, Span::Upto(from, to), ask)? else { return Ok(None) };
             if whole || end.rows.len() > 1 || end.point.is_some_and(|place| place.truncated_right) {
-                return Ok(Some(answer.goal.map_or(shows, |goal| shown.buffer_byte(goal))));
+                return Ok(Some(answer.goal.map_or(from, |goal| shown.buffer_byte(goal))));
             }
             self.native_poll_text()?;
             budget = budget.saturating_mul(2);
@@ -495,15 +498,10 @@ impl Vm {
             let height = (rem < (1 << 24) as f32).then(|| rem.max(1.0) as u32);
             let (to, asked) = if long(&bounds[k]) {
                 k += 1;
-                let Some((to, asked)) = self.read_truncated(window, buffer, (from, line_end), budget, width)? else { return Ok(None) };
-                match at.filter(|&at| holds(at, from, line_end)) {
-                    Some(at) => {
-                        past |= at > to;
-                        let Some(asked) = self.lay_out_asking(window, Span::Upto(from, to), Ask { at: Some(at.min(to)), width, ..Ask::default() })? else { return Ok(None) };
-                        (to, (asked, true))
-                    }
-                    None => (to, (asked, false)),
-                }
+                let target = at.filter(|&at| holds(at, from, line_end));
+                let Some(done) = self.cut_long_line(window, buffer, (from, line_end), (budget, width), target)? else { return Ok(None) };
+                past |= done.past;
+                (done.to, (done.laid, done.mine))
             } else {
                 let mut j = k;
                 while j < bounds.len() && !long(&bounds[j]) { j += 1; }
@@ -531,6 +529,16 @@ impl Vm {
             }
         }
         Ok(Some((CutRows { rows, cursor, past, left, body: limit }, widest)))
+    }
+
+    /// Lay out one long truncated line FROM..LINE_END as far as its row
+    /// shows, placing AT when given.
+    fn cut_long_line(&mut self, window: Value, buffer: Value, span: (usize, usize), (budget, width): (usize, Option<u32>),
+                     at: Option<usize>) -> Result<Option<LongCut>> {
+        let Some((to, laid)) = self.read_truncated(window, buffer, span, budget, width)? else { return Ok(None) };
+        let Some(at) = at else { return Ok(Some(LongCut { to, laid, mine: false, past: false })); };
+        let Some(laid) = self.lay_out_asking(window, Span::Upto(span.0, to), Ask { at: Some(at.min(to)), width, ..Ask::default() })? else { return Ok(None) };
+        Ok(Some(LongCut { to, laid, mine: true, past: at > to }))
     }
 
     /// The long line FROM..LINE_END of WINDOW's BUFFER laid out from FROM
