@@ -523,16 +523,20 @@ mod tests {
             all.extend(batch.iter().copied());
             steps = fold_steps(&steps, batch);
             assert!(steps.len() <= 65);
-            for since in (0..v).step_by(97) {
-                let truth = all
+            let mut truth = vec![usize::MAX; all.len() + 1];
+            for i in (0..all.len()).rev() {
+                truth[i] = truth[i + 1].min(all[i].1);
+            }
+            for since in 0..v {
+                let first = all.partition_point(|&(u, _)| u <= since);
+                let bound = steps
                     .iter()
-                    .filter(|(u, _)| *u > since)
-                    .map(|(_, at)| *at)
-                    .min();
-                let bound = steps.iter().find(|(u, _)| *u > since).map(|(_, low)| *low);
+                    .find(|(u, _)| *u > since)
+                    .map_or(usize::MAX, |&(_, low)| low);
                 assert!(
-                    bound <= truth || truth.is_none(),
-                    "since {since}: {bound:?} > {truth:?}"
+                    bound <= truth[first],
+                    "since {since}: {bound} > {}",
+                    truth[first]
                 );
             }
         }
