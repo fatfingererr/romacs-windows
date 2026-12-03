@@ -86,8 +86,8 @@ impl Entry {
 }
 
 /// What summaries depend on besides the text: the syntax table, by its
-/// serial (`Vm::char_table_serial`) and the char-table writes so far (`crate::char_table::writes`:
-/// any write to any table, its parents' included, renews it),
+/// serial (`Vm::char_table_serial`) and its and its parents' versions
+/// (`Vm::char_table_versions`: a write to any of them renews it),
 /// `comment-end-can-be-escaped', and whether `syntax-table' properties are
 /// honoured. All but the writes name it; the writes say whether what was
 /// kept under it still holds.
