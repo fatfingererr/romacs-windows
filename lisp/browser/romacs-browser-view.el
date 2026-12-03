@@ -119,9 +119,18 @@ call it; it tells a page only what changed."
                    (romacs-browser--tell-view page (romacs-browser--want-view buffer))))))
            romacs-browser--buffers))
 
+(defun romacs-browser--free-surface ()
+  "Unbind and free the surface of this buffer's page, if it has one."
+  (when (and romacs-browser-page romacs-browser--surface)
+    (ignore-errors (romacs-browser--unbind-surface romacs-browser-page romacs-browser--surface)))
+  (setq romacs-browser--surface nil))
+
 (defun romacs-browser-view-open (url)
   "Open URL as this buffer's page, sized to the window that will show it
-\(the selected one), bind its surface and draw it.  Returns the page."
+\(the selected one), bind its surface and draw it, after freeing the
+surface of the page it showed (a dead one whose death has not been
+handled yet).  Returns the page."
+  (romacs-browser--free-surface)
   (let* ((window (selected-window))
          (size (romacs-browser--window-size window))
          (pixels (romacs-browser--pixels window))
@@ -138,9 +147,8 @@ call it; it tells a page only what changed."
   "This buffer's page is gone: free its surface, stop following the
 windows, and make LINE, in `romacs-browser-gone' under its own faces,
 the buffer's text."
-  (when (and romacs-browser-page romacs-browser--surface)
-    (ignore-errors (romacs-browser--unbind-surface romacs-browser-page romacs-browser--surface)))
-  (setq romacs-browser--surface nil romacs-browser--view nil)
+  (romacs-browser--free-surface)
+  (setq romacs-browser--view nil)
   (let ((line (copy-sequence line)) (inhibit-read-only t))
     (add-face-text-property 0 (length line) 'romacs-browser-gone t line)
     (with-silent-modifications
@@ -150,9 +158,7 @@ the buffer's text."
 
 (defun romacs-browser-view-close ()
   "Free this buffer's surface and close its page."
-  (when (and romacs-browser-page romacs-browser--surface)
-    (romacs-browser--unbind-surface romacs-browser-page romacs-browser--surface))
-  (setq romacs-browser--surface nil)
+  (romacs-browser--free-surface)
   (when romacs-browser-page (romacs-browser-close-page romacs-browser-page)))
 
 (provide 'romacs-browser-view)

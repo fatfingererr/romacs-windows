@@ -328,6 +328,31 @@ tries again."
             (kill-buffer buffer)
             (should (= (length freed) 4))))))))
 
+(ert-deftest romacs-browser-reopen-before-the-death-is-handled-frees-the-surface ()
+  "`g' on a page that died before its death event reached Lisp frees the
+dead page's surface before the new page binds its own."
+  (romacs-browser-tests--with-stub
+    (let* ((freed nil) (surfaces 6)
+           (url (romacs-browser-tests--file dir "a.html" "<title>A</title>")))
+      (cl-letf (((symbol-function 'romacs-browser--bind-surface) (lambda (_page) (setq surfaces (1+ surfaces))))
+                ((symbol-function 'romacs-browser--unbind-surface) (lambda (page surface) (push (cons page surface) freed))))
+        (save-window-excursion
+          (let* ((buffer (romacs-browser-make-buffer url))
+                 (page (buffer-local-value 'romacs-browser-page buffer)))
+            (switch-to-buffer buffer)
+            (romacs-browser-wait-load page 30)
+            (cl-letf (((symbol-function 'romacs-browser--gone) #'ignore))
+              (ignore-errors (romacs-browser-call page "Stub.crash" nil 30))
+              (should (romacs-browser-tests--until
+                       (lambda () (plist-get (romacs-browser-page-state page) :dead)))))
+            (should (equal romacs-browser--surface 7))
+            (romacs-browser-reload)
+            (should (equal freed (list (cons page 7))))
+            (should (equal romacs-browser--surface 8))
+            (let ((next romacs-browser-page))
+              (kill-buffer buffer)
+              (should (equal (car freed) (cons next 8))))))))))
+
 (ert-deftest romacs-browser-pointer-goes-to-the-page-under-it ()
   "A wheel turn, press or drag over a window goes to the page that window
 shows, whichever window is selected, at the CSS pixel under the pointer;

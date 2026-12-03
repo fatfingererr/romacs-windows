@@ -8,8 +8,8 @@
 //! The channel is the frame's too: a publication sends at most
 //! `ASSETS_PER_PUBLICATION` loads and retirements, none while the channel
 //! is full, and the frame goes again with the rest.  Native surfaces (a
-//! model) that Lisp freed retire after the frame that no longer draws
-//! them, as many at a time, so a full channel never loses one.
+//! model, a browser page's) that Lisp freed retire after the frame that no
+//! longer draws them, as many at a time, so a full channel never loses one.
 use romacs_display_protocol::{FrameGlyph, FrameGlyphBuffer};
 use romacs_display_runtime::paint_host::PaintSender;
 use romacs_imaging::decode::SemanticImageDecoded;
@@ -31,6 +31,12 @@ pub trait Sink {
     /// # Errors
     /// The render thread is gone.
     fn free_surface(&self, id: u32) -> Result<bool, String>;
+    /// Drop browser PAGE's paints and free its surface: false while the
+    /// channel is full.
+    ///
+    /// # Errors
+    /// The render thread is gone.
+    fn unbind_browser(&self, page: u64) -> Result<bool, String>;
     /// The images it lost since the last call, and whether it lost them all.
     fn lost(&self) -> (Vec<u32>, bool);
     /// Whether it lost them all since the last call, without taking that.
@@ -43,8 +49,18 @@ impl Sink for PaintSender {
     }
     fn retire(&self, id: u32) -> Result<bool, String> { self.retire_image(id) }
     fn free_surface(&self, id: u32) -> Result<bool, String> { PaintSender::free_surface(self, id) }
+    fn unbind_browser(&self, page: u64) -> Result<bool, String> { self.unbind_browser_surface(page) }
     fn lost(&self) -> (Vec<u32>, bool) { self.take_lost_images() }
     fn reset_pending(&self) -> bool { self.images_reset_pending() }
+}
+
+/// A native surface to retire after the frame that no longer draws it.
+#[derive(Clone, Copy, Debug)]
+enum Retired {
+    /// A surface Lisp freed, by its id.
+    Surface(u32),
+    /// The surface bound to a browser page, by the page.
+    Browser(u64),
 }
 
 #[derive(Default)]
@@ -56,7 +72,7 @@ pub struct Images {
     attempts: HashMap<u32, u64>,
     released: Vec<u32>,
     /// Native surfaces Lisp freed, still to retire in the renderer.
-    surfaces: VecDeque<u32>,
+    surfaces: VecDeque<Retired>,
     /// Pixels decoded off the VM landed since the last publication, or a
     /// publication left loads or retirements unsent: the frame goes again.
     landed: bool,
@@ -86,7 +102,14 @@ impl Images {
     /// Retire native surface ID at the next publication: the loop paints
     /// again to send it.
     pub fn free_surface(&mut self, id: u32) {
-        self.surfaces.push_back(id);
+        self.surfaces.push_back(Retired::Surface(id));
+        self.landed = true;
+    }
+
+    /// Unbind browser PAGE's surface at the next publication, as
+    /// `free_surface` frees one.
+    pub fn unbind_browser(&mut self, page: u64) {
+        self.surfaces.push_back(Retired::Browser(page));
         self.landed = true;
     }
 
@@ -148,8 +171,12 @@ impl Images {
     /// The render thread is gone.
     pub fn retire_surfaces(&mut self, sink: &impl Sink) -> Result<(), String> {
         for _ in 0..ASSETS_PER_PUBLICATION {
-            let Some(&id) = self.surfaces.front() else { break };
-            if !sink.free_surface(id)? { break; }
+            let Some(&retired) = self.surfaces.front() else { break };
+            let sent = match retired {
+                Retired::Surface(id) => sink.free_surface(id)?,
+                Retired::Browser(page) => sink.unbind_browser(page)?,
+            };
+            if !sent { break; }
             self.surfaces.pop_front();
         }
         if !self.surfaces.is_empty() { self.landed = true; }
@@ -191,6 +218,11 @@ mod tests {
         fn free_surface(&self, id: u32) -> Result<bool, String> {
             if !self.take() { return Ok(false) }
             self.sent.borrow_mut().push(format!("free {id}"));
+            Ok(true)
+        }
+        fn unbind_browser(&self, page: u64) -> Result<bool, String> {
+            if !self.take() { return Ok(false) }
+            self.sent.borrow_mut().push(format!("unbind {page}"));
             Ok(true)
         }
         fn lost(&self) -> (Vec<u32>, bool) { std::mem::take(&mut *self.lost.borrow_mut()) }
@@ -328,5 +360,26 @@ mod tests {
         }
         let expected: Vec<_> = (0..40).map(|id| format!("free {id}")).collect();
         assert_eq!((frames, renderer.sent.borrow().clone()), (3, expected));
+    }
+
+    /// A browser page's unbind waits for the frame that no longer draws
+    /// its surface, survives a full channel, and keeps its order with
+    /// freed surfaces.
+    #[test]
+    fn a_browser_unbind_goes_after_the_frame_and_survives_a_full_channel() {
+        let renderer = Renderer::default();
+        let mut images = Images::default();
+        images.unbind_browser(9);
+        images.free_surface(3);
+        assert!(renderer.sent.borrow().is_empty(), "nothing goes before the frame");
+        renderer.room.set(Some(0));
+        images.publish(&renderer, std::iter::empty()).unwrap();
+        images.retire_surfaces(&renderer).unwrap();
+        assert!(images.must_repaint(&renderer), "refused: it goes again");
+        renderer.room.set(None);
+        images.publish(&renderer, std::iter::empty()).unwrap();
+        images.retire_surfaces(&renderer).unwrap();
+        assert_eq!(*renderer.sent.borrow(), ["unbind 9", "free 3"]);
+        assert!(!images.must_repaint(&renderer));
     }
 }
