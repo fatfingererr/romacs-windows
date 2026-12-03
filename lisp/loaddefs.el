@@ -19941,21 +19941,6 @@ penultimate step during initialization.
 
 \\{js-ts-mode-map}" t)
 (when (boundp 'treesit-major-mode-remap-alist) (add-to-list 'treesit-major-mode-remap-alist '(javascript-mode . js-ts-mode)))
-(autoload 'js-json-mode "js"
-"Major mode derived from `prog-mode' by `define-derived-mode'.
-It inherits all of the parent's attributes, but has its own keymap,
-abbrev table and syntax table:
-
-  `js-json-mode-map', `js-json-mode-abbrev-table' and
-`js-mode-syntax-table'
-
-which more-or-less shadow prog-mode's corresponding tables.
-
-In addition to any hooks its parent mode might have run, this mode
-runs the hook `js-json-mode-hook', as the final or penultimate step
-during initialization.
-
-\\{js-json-mode-map}" t)
 (autoload 'js-jsx-mode "js"
 "Major mode for editing JavaScript+JSX.
 
@@ -19995,6 +19980,7 @@ this mode runs the hook `json-ts-mode-hook', as the final or
 penultimate step during initialization.
 
 \\{json-ts-mode-map}" t)
+(defalias 'js-json-mode #'json-ts-mode)
 (when (boundp 'treesit-major-mode-remap-alist) (add-to-list 'treesit-major-mode-remap-alist '(js-json-mode . json-ts-mode)))
 (register-definition-prefixes "json-ts-mode" '("json-ts-"))
 
