@@ -4,7 +4,8 @@
 It speaks the control records of crates/romacs-browser-proto/src/lib.rs on
 the socket --control-fd names, with no CEF: a page's load reads a file://
 URL's <title>, `Runtime.evaluate' answers "1+1" with 2 and never answers a
-promise it is told to await, and `Stub.exit' ends it at once, as a crash would.  Its hello is the session's own, echoed, so it
+promise it is told to await, `Stub.crash' says the page's renderer
+crashed, and `Stub.exit' ends it at once, as a crash would.  Its hello is the session's own, echoed, so it
 needs no copy of the framing hash.
 
 What it finds in the directory it runs from (the staged runtime, whose files
@@ -13,9 +14,10 @@ mismatched libcef does, STUB-LOCKED as a locked profile does unless the
 profile is temporary.
 
 With STUB-LOG there, holding a file's name, it appends to that file a
-line for each open, resize, hidden and focus request: `open PAGE WIDTH
-HEIGHT SCALE', `resize PAGE WIDTH HEIGHT SCALE', `hidden PAGE 0|1',
-`focus PAGE 0|1'.
+line for each open, resize, hidden, focus and mouse request: `open PAGE
+WIDTH HEIGHT SCALE', `resize PAGE WIDTH HEIGHT SCALE', `hidden PAGE 0|1',
+`focus PAGE 0|1', `mouse PAGE ACTION X Y' (ACTION move, down, up, wheel
+or leave).
 """
 import os
 import re
@@ -25,8 +27,10 @@ import urllib.parse
 
 CLASS = 3
 OPEN, NAVIGATE, GO, RESIZE, HIDDEN, FOCUS, CALL, CLOSE, SHUTDOWN = range(1, 10)
+MOUSE = 13
 READY, STATE, EVENT, REPLY, CLOSED = range(20, 25)
-LOAD_FINISHED = 0
+LOAD_FINISHED, CRASHED = 0, 2
+MOUSE_ACTIONS = {0: 'move', 1: 'down', 2: 'up', 3: 'wheel', 4: 'leave'}
 
 
 def u8(v): return struct.pack('<B', v)
@@ -46,6 +50,7 @@ class Reader:
         return chunk
     def u8(self): return self.take(1)[0]
     def u32(self): return struct.unpack('<I', self.take(4))[0]
+    def i32(self): return struct.unpack('<i', self.take(4))[0]
     def u64(self): return struct.unpack('<Q', self.take(8))[0]
     def f32(self): return struct.unpack('<f', self.take(4))[0]
     def str(self):
@@ -96,9 +101,13 @@ def load(sock, page, url):
     state(sock, page, url, title_of(url), False)
 
 
-def call(sock, request, method, params):
+def call(sock, page, request, method, params):
     if method == 'Stub.exit':
         os._exit(1)
+    if method == 'Stub.crash':
+        record(sock, CLASS, EVENT, u64(page) + u8(CRASHED) + i64(9))
+        record(sock, CLASS, REPLY, u64(request) + u8(1) + text('{}'))
+        return
     if method == 'Runtime.evaluate' and 'new Promise' in params:
         return
     if method == 'Runtime.evaluate' and '1+1' in params.replace(' ', ''):
@@ -129,13 +138,20 @@ def serve(sock):
             load(sock, page, url)
         elif kind == CALL:
             page, request, method, params = r.u64(), r.u64(), r.str(), r.str()
-            call(sock, request, method, params)
+            call(sock, page, request, method, params)
         elif kind == RESIZE:
             log(f'resize {r.u64()} {r.u32()} {r.u32()} {r.f32():g}')
         elif kind == HIDDEN:
             log(f'hidden {r.u64()} {r.u8()}')
         elif kind == FOCUS:
             log(f'focus {r.u64()} {r.u8()}')
+        elif kind == MOUSE:
+            page, action = r.u64(), MOUSE_ACTIONS.get(r.u8(), '?')
+            if action in ('down', 'up'):
+                r.take(2)
+            elif action == 'wheel':
+                r.take(8)
+            log(f'mouse {page} {action} {r.i32()} {r.i32()}')
         elif kind == CLOSE:
             page = r.u64()
             pages.pop(page, None)

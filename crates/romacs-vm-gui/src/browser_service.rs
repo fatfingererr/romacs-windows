@@ -25,10 +25,7 @@ use std::time::Duration;
 
 use romacs_browser_proto::{self as proto, Request, Viewport};
 use romacs_record::{Decoder, channel, record};
-use romacs_vm::{
-    BrowserButton, BrowserEvent, BrowserGo, BrowserHost, BrowserKey, BrowserMouse, BrowserOpen, BrowserPageState, BrowserPointer, BrowserStatus,
-    BrowserTicket,
-};
+use romacs_vm::{BrowserEvent, BrowserGo, BrowserHost, BrowserKey, BrowserOpen, BrowserPageState, BrowserStatus, BrowserTicket};
 
 use crate::browser_mirror::Mirror;
 use crate::browser_start::{self, Helper, Start};
@@ -234,27 +231,6 @@ fn listen(stream: UnixStream, mut decoder: Decoder, shared: Arc<Shared>, generat
 
 fn viewport(width: u32, height: u32, scale: f32) -> Viewport { Viewport { width, height, scale } }
 
-/// A key's or the pointer's modifiers as the helper's bits.
-fn modifiers(shift: bool, control: bool, alt: bool) -> u8 {
-    [(shift, proto::modifier::SHIFT), (control, proto::modifier::CONTROL), (alt, proto::modifier::ALT)]
-        .into_iter().filter(|(on, _)| *on).fold(0, |mods, (_, bit)| mods | bit)
-}
-
-fn pointer(action: BrowserPointer) -> proto::Mouse {
-    let button = |button| match button {
-        BrowserButton::Left => proto::Button::Left,
-        BrowserButton::Middle => proto::Button::Middle,
-        BrowserButton::Right => proto::Button::Right,
-    };
-    match action {
-        BrowserPointer::Move => proto::Mouse::Move,
-        BrowserPointer::Down { button: b, clicks } => proto::Mouse::Down { button: button(b), clicks },
-        BrowserPointer::Up { button: b, clicks } => proto::Mouse::Up { button: button(b), clicks },
-        BrowserPointer::Wheel { dx, dy } => proto::Mouse::Wheel { dx, dy },
-        BrowserPointer::Leave => proto::Mouse::Leave,
-    }
-}
-
 impl BrowserHost for Service {
     fn open(&mut self, open: &BrowserOpen) -> Result<u64, String> {
         self.ensure_started(open)?;
@@ -291,15 +267,15 @@ impl BrowserHost for Service {
     fn focus(&mut self, page: u64, focused: bool) -> Result<(), String> { self.send(&Request::Focus { page: self.page(page)?, focused }) }
 
     fn key(&mut self, page: u64, key: &BrowserKey) -> Result<(), String> {
-        let mods = modifiers(key.shift, key.control, key.alt);
+        let mods = [(key.shift, proto::modifier::SHIFT), (key.control, proto::modifier::CONTROL), (key.alt, proto::modifier::ALT)]
+            .into_iter().filter(|(on, _)| *on).fold(0, |mods, (_, bit)| mods | bit);
         self.send(&Request::Key { page: self.page(page)?, key: key.code, mods, text: key.text.clone() })
     }
 
     fn text(&mut self, page: u64, text: &str) -> Result<(), String> { self.send(&Request::Text { page: self.page(page)?, text: text.to_owned() }) }
 
-    fn mouse(&mut self, page: u64, mouse: &BrowserMouse) -> Result<(), String> {
-        let mods = modifiers(mouse.shift, mouse.control, mouse.alt);
-        self.send(&Request::Mouse { page: self.page(page)?, action: pointer(mouse.action), x: mouse.x, y: mouse.y, mods })
+    fn mouse(&mut self, page: u64, mouse: &romacs_vm::BrowserMouse) -> Result<(), String> {
+        self.send(&crate::browser_mouse::request(self.page(page)?, mouse))
     }
 
     fn close(&mut self, page: u64) -> Result<(), String> { self.send(&Request::Close { page: self.page(page)? }) }

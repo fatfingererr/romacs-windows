@@ -313,13 +313,15 @@ browser buffer."
     (romacs-browser--reopen)))
 
 (defun romacs-browser--reopen ()
-  "Open this buffer's dead page's URL in a new page shown here."
+  "Open this buffer's dead page's URL in a new page shown here, then
+close the dead one.  When no page can open, the buffer is left as it
+was, so the same key tries again."
   (let ((url (or (plist-get romacs-browser-state :url) (user-error "This buffer's page had no URL")))
         (dead romacs-browser-page))
+    (romacs-browser-view-open url)
     (remhash dead romacs-browser--buffers)
     (ignore-errors (romacs-browser-close-page dead))
-    (setq romacs-browser-state nil romacs-browser--editable-focus nil)
-    (romacs-browser-view-open url)))
+    (setq romacs-browser--editable-focus nil)))
 
 (defun romacs-browser-copy-url ()
   "Copy this page's URL to the kill ring, and say it."

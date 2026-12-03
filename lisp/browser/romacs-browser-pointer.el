@@ -38,11 +38,15 @@ place in the text area."
          (scale (romacs-browser--scale window)))
     (cons (round (/ (* (car xy) (car pixels)) scale)) (round (/ (* (cdr xy) (cdr pixels)) scale)))))
 
-(defun romacs-browser--pointer (event action position)
-  "Do ACTION to this buffer's page at POSITION, with EVENT's modifiers."
-  (let ((xy (romacs-browser--css-xy position))
-        (mods (seq-filter (lambda (m) (memq m '(shift control meta))) (event-modifiers event))))
-    (romacs-browser--mouse (romacs-browser--page) action (car xy) (cdr xy) mods)))
+(defun romacs-browser--pointer (event action position &optional on)
+  "Do ACTION at POSITION to the page of the window of ON (POSITION when
+nil), with EVENT's modifiers.  A position on no window does nothing."
+  (let ((window (posn-window (or on position))))
+    (when (windowp window)
+      (with-current-buffer (window-buffer window)
+        (let ((xy (romacs-browser--css-xy position))
+              (mods (seq-filter (lambda (m) (memq m '(shift control meta))) (event-modifiers event))))
+          (romacs-browser--mouse (romacs-browser--page) action (car xy) (cdr xy) mods))))))
 
 (defun romacs-browser--button (event)
   "EVENT's mouse button number: 1 for `mouse-1'."
@@ -61,13 +65,13 @@ there first; a press in another window showing the buffer selects it."
                            (event-start event)))
 
 (defun romacs-browser-mouse-up (event)
-  "Release EVENT's button on the page where it came up; after a drag,
-the pointer moves there first with the button held."
+  "Release EVENT's button where it came up, on the page it went down on;
+after a drag, the pointer moves there first with the button held."
   (interactive "e" romacs-browser-mode)
   (when (memq 'drag (event-modifiers event))
-    (romacs-browser--pointer event 'move (event-end event)))
+    (romacs-browser--pointer event 'move (event-end event) (event-start event)))
   (romacs-browser--pointer event (list 'up (romacs-browser--button event) (event-click-count event))
-                           (event-end event)))
+                           (event-end event) (event-start event)))
 
 (defun romacs-browser-mouse-wheel (event)
   "Turn the page's wheel where the pointer is, as EVENT turns it:
