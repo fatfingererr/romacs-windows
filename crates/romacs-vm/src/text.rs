@@ -1224,6 +1224,23 @@ impl TextBody {
             (!chunk.is_empty()).then_some(chunk)
         })
     }
+    /// The UTF-8 text of R, chunk by chunk, without re-validating UTF-8.
+    pub(crate) fn str_chunks_in(&self, r: Range<usize>) -> impl Iterator<Item = &str> + '_ {
+        let mut at = r.start;
+        let rope_bytes = self.rope.len_bytes();
+        std::iter::from_fn(move || {
+            if at >= r.end { return None; }
+            let chunk: &str = if at >= rope_bytes {
+                self.tail.get(at - rope_bytes..)?
+            } else {
+                let (c, start, ..) = self.rope.chunk_at_byte(at);
+                c.get(at - start..)?
+            };
+            let slice = chunk.get(..chunk.len().min(r.end - at))?;
+            at += slice.len();
+            (!slice.is_empty()).then_some(slice)
+        })
+    }
     /// The byte where the character before byte AT starts; 0 at the start.
     pub(crate) fn char_start_before(&self, at: usize) -> usize {
         // A chunk never splits a character: scan back within the one

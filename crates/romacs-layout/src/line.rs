@@ -168,6 +168,7 @@ impl LineView {
         text_view: &'a dyn TextView,
         span: ViewSpan<'_>,
         scratch: &mut ViewScratch,
+        slices: &mut Vec<Slice<'a>>,
         table: &mut Table,
         kept: &mut crate::window::Kept<'_, '_>,
     ) -> Result<Cow<'a, str>, String> {
@@ -175,9 +176,9 @@ impl LineView {
         self.reset(start, end);
         self.slot(0, table, kept.faces, kept.fonts)?;
         self.newline = has_newline.then_some(0);
-        let mut slices: Vec<Slice<'a>> = Vec::new();
-        text_view.slices(start..end, &mut slices);
-        let text = crate::query::slices_to_text(&slices, &mut self.raw);
+        slices.clear();
+        text_view.slices(start..end, slices);
+        let text = crate::query::slices_to_text(slices, &mut self.raw);
         self.read_view_runs(text_view, span, scratch, table, kept)?;
         self.read_view_extras(text_view, span, scratch);
         Ok(text)

@@ -137,12 +137,12 @@ impl Leaf<'_> {
         let (begv_byte, from, to) = (self.byte_of(buffer, begv)?, self.byte_of(buffer, start)?, self.byte_of(buffer, end)?);
         let glyph = if area.right_fringe == 0 { area.column } else { 0 };
         let width = max_x.map(|x| u32::try_from(x + glyph).unwrap_or(u32::MAX).max(1));
-        let y_limit = (max_y < 1 << 24).then_some(max_y.max(0) as f32);
+        let y_limit = (max_y < 1 << 24).then_some(crate::layout_view::px_f32(u32::try_from(max_y.max(0)).unwrap_or(0)));
         let Some((rows, widest)) = self.measure_span_rows(area.window, buffer, from, to, width, y_limit)? else {
             return self.line_text_size(area, buffer, args);
         };
         let mid_line = from > begv_byte && !self.vm.shown_text(buffer).map_err(Fault::Error)?.newline_at(from - 1);
-        let counts = |row: &(usize, f32, f32)| row.0 < to || mid_line && row.1 == rows[0].1;
+        let counts = |row: &(usize, f32, f32)| row.0 < to || mid_line && row.1.to_bits() == rows[0].1.to_bits();
         let last = rows.last().filter(|row| args.ignore_line_at_end == Value::NIL && counts(row)).map_or(0.0, |row| row.2);
         let height = rows.first().zip(rows.last()).map_or(0.0, |(first, row)| row.1 - first.1 + last);
         let x = if max_y == 0 { 0 } else { (widest.ceil() as i64).min(max_x.unwrap_or((area.body_width - glyph).max(0))) };
@@ -163,10 +163,10 @@ impl Leaf<'_> {
         to: usize,
         width: Option<u32>,
         y_limit: Option<f32>,
-    ) -> std::result::Result<Option<(Vec<(usize, f32, f32)>, f32)>, Fault> {
+    ) -> std::result::Result<Option<SpanMeasure>, Fault> {
         self.vm.showing(window, buffer, |vm| {
             if !vm.has_layout_host() { return Ok(None); }
-            let opts = QueryOpts { width, body_height: Some(y_limit.unwrap_or((1 << 24) as f32)), vscroll_px: Some(0), point_byte: None };
+            let opts = QueryOpts { width, body_height: Some(y_limit.unwrap_or(16_777_216.0)), vscroll_px: Some(0), point_byte: None };
             if vm.is_plain_for_query(window, buffer)? {
                 return measure_plain_span(vm, window, buffer, from, to, opts, y_limit);
             }
@@ -470,37 +470,43 @@ impl Leaf<'_> {
         self.lispy_position(w, None, (x, y), &posn)
     }
 
-    /// Where window W shows CHARPOS as painting lays it out (`Query::Visible`),
-    /// or for -1 the start of the last row the text area holds any of.
-    /// None where it does not show (past a truncated row's right edge except
-    /// for point, which shows on the edge), or no host lays W out; a
-    /// left-scrolled position returns Some with `left_hidden` set.
     fn placed(&mut self, w: Value, charpos: i64) -> std::result::Result<Option<Placed>, Fault> {
         if !self.vm.may_lay_out(w).map_err(Fault::Error)? { return Ok(None); }
         let buffer = self.vm.window(w).map_err(Fault::Error)?.buffer;
         self.vm.mirror_shown(buffer).map_err(Fault::Error)?;
-        let at = if charpos < 0 { None } else { Some(self.byte_of(buffer, charpos)?) };
+        let at = (charpos >= 0).then(|| self.byte_of(buffer, charpos)).transpose()?;
         let point = self.vm.window_point_value(w).map_err(Fault::Error)?.as_integer().map_err(Fault::Error)?;
         let Some(body) = self.vm.window_text_area_height(w).map_err(Fault::Error)? else { return Ok(None) };
+        let Some((p, shown)) = self.query_window_placed(w, buffer, body, point, at, |start, target| Query::Visible { start, pos: target })? else { return Ok(None) };
+        if p.right_hidden && charpos != point { return Ok(None); }
+        let pos = if charpos < 0 { self.position_of(buffer, shown.as_ref().map_or(p.row_start, |s| s.buffer_byte(p.row_start)))? } else { charpos };
+        let col = if shown.is_some() { i64::try_from(p.col).unwrap_or(i64::MAX) } else { self.position_of(buffer, p.byte.max(p.row_start))? - self.position_of(buffer, p.row_start)? };
+        Ok(Some(Placed::from_px(pos, p.rect, (p.row_y, p.row_height), i64::try_from(p.vpos).unwrap_or(i64::MAX), col, p.body_height, p.left_hidden)))
+    }
+
+    /// Run a window-scoped `Query::Visible` or `Query::PositionAtXy` on plain
+    /// `BufferView` or fallback `ShownText`.
+    fn query_window_placed(
+        &mut self, w: Value, buffer: Value, body: f32, point: i64, at: Option<usize>,
+        make_query: impl FnOnce(usize, Option<usize>) -> Query,
+    ) -> std::result::Result<Option<(romacs_layout_input::PlacedPos, Option<crate::display::ShownText>)>, Fault> {
+        let extract = |reply: Option<Reply>| match reply {
+            Some(Reply::Visible(p) | Reply::PositionAtXy(p)) => p,
+            _ => None,
+        };
         if self.vm.is_plain_for_query(w, buffer).map_err(Fault::Error)? {
             let start_pos = self.vm.marker_position_value(self.vm.window(w).map_err(Fault::Error)?.start).map_err(Fault::Error)?.integer_value().unwrap_or(1).max(1);
-            let (start, point_byte) = (self.byte_of(buffer, start_pos)?, self.byte_of(buffer, point)?);
-            let opts = QueryOpts { body_height: Some(body), point_byte: Some(point_byte), ..QueryOpts::default() };
-            let Some(Reply::Visible(Some(p))) = self.vm.query_plain(w, buffer, opts, Query::Visible { start, pos: at }).map_err(|e| self.rows_fault(e))? else { return Ok(None) };
-            if p.right_hidden && charpos != point { return Ok(None); }
-            let pos = if charpos < 0 { self.position_of(buffer, p.row_start)? } else { charpos };
-            let col = self.position_of(buffer, p.byte.max(p.row_start))? - self.position_of(buffer, p.row_start)?;
-            return Ok(Some(Placed::from_px(pos, p.rect, (p.row_y, p.row_height), p.vpos as i64, col, p.body_height, p.left_hidden)));
+            let (start, pt) = (self.byte_of(buffer, start_pos)?, self.byte_of(buffer, point)?);
+            let opts = QueryOpts { body_height: Some(body), point_byte: Some(pt), ..QueryOpts::default() };
+            let p = extract(self.vm.query_plain(w, buffer, opts, make_query(start, at)).map_err(|e| self.rows_fault(e))?);
+            return Ok(p.map(|p| (p, None)));
         }
         let (_, height) = self.vm.window_body_size(w).map_err(Fault::Error)?;
         let shown = self.vm.window_text_kept(w, height, None, true, at).map_err(|e| self.rows_fault(e))?;
         if at.is_some_and(|at| at < shown.range.start || at > shown.range.end) { return Ok(None); }
-        let target = at.map(|_| shown.point_byte);
         let opts = QueryOpts { body_height: Some(body), point_byte: Some(shown.point_byte), ..QueryOpts::default() };
-        let Some(Reply::Visible(Some(p))) = self.vm.query_shown(w, buffer, &shown, opts, Query::Visible { start: shown.start_byte(), pos: target }).map_err(|e| self.rows_fault(e))? else { return Ok(None) };
-        if p.right_hidden && charpos != point { return Ok(None); }
-        let pos = if charpos < 0 { self.position_of(buffer, shown.buffer_byte(p.row_start))? } else { charpos };
-        Ok(Some(Placed::from_px(pos, p.rect, (p.row_y, p.row_height), p.vpos as i64, p.col as i64, p.body_height, p.left_hidden)))
+        let p = extract(self.vm.query_shown(w, buffer, &shown, opts, make_query(shown.start_byte(), at.map(|_| shown.point_byte))).map_err(|e| self.rows_fault(e))?);
+        Ok(p.map(|p| (p, Some(shown))))
     }
 
 
@@ -583,46 +589,28 @@ impl Leaf<'_> {
         self.lispy_position(w, part, (place.x, place.y), &p)
     }
 
-    /// buffer_posn_from_coords (dispnew.c:6260) at text-area pixel X, Y of
-    /// window W via one `Query::PositionAtXy`. Where no host lays W out, its
-    /// start.
-    fn posn_at(&mut self, w: Value, x: i64, y: i64) -> std::result::Result<Posn, Fault> {
-        let buffer = self.vm.window(w).map_err(Fault::Error)?.buffer;
+    #[expect(clippy::cast_precision_loss, reason = "pointer coordinates fit in f32")]
+    fn posn_at(&mut self, window: Value, x: i64, y: i64) -> std::result::Result<Posn, Fault> {
+        let buffer = self.vm.window(window).map_err(Fault::Error)?.buffer;
         self.vm.mirror_shown(buffer).map_err(Fault::Error)?;
         let fallback = |leaf: &mut Self| -> std::result::Result<Posn, Fault> {
-            let area = leaf.windows().text_area(w, "posn-at-x-y")?;
-            Ok(Posn { pos: leaf.windows().start_position(w)?, col: 0, row: 0, dx: x, dy: y, width: area.column, height: area.line, object: None })
+            let area = leaf.windows().text_area(window, "posn-at-x-y")?;
+            Ok(Posn { pos: leaf.windows().start_position(window)?, col: 0, row: 0, dx: x, dy: y, width: area.column, height: area.line, object: None })
         };
-        if !self.vm.may_lay_out(w).map_err(Fault::Error)? { return fallback(self); }
-        let Some(body) = self.vm.window_text_area_height(w).map_err(Fault::Error)? else { return fallback(self) };
-        let point = self.vm.window_point_value(w).map_err(Fault::Error)?.as_integer().map_err(Fault::Error)?;
-        if self.vm.is_plain_for_query(w, buffer).map_err(Fault::Error)? {
-            let start_pos = self.vm.marker_position_value(self.vm.window(w).map_err(Fault::Error)?.start).map_err(Fault::Error)?.integer_value().unwrap_or(1).max(1);
-            let (win_start, point_byte) = (self.byte_of(buffer, start_pos)?, self.byte_of(buffer, point)?);
-            let opts = QueryOpts { body_height: Some(body), point_byte: Some(point_byte), ..QueryOpts::default() };
-            let q = Query::PositionAtXy { win_start, x: x as f32, y: y as f32 };
-            let Some(Reply::PositionAtXy(Some(p))) = self.vm.query_plain(w, buffer, opts, q).map_err(|e| self.rows_fault(e))? else { return fallback(self) };
-            let pos = self.position_of(buffer, p.byte)?;
-            if p.right_hidden && pos != point { return Ok(Posn { pos, col: 0, row: 0, dx: 0, dy: 0, width: 0, height: 0, object: None }); }
-            let col = self.position_of(buffer, p.byte.max(p.row_start))? - self.position_of(buffer, p.row_start)?;
-            let placed = Placed::from_px(pos, p.rect, (p.row_y, p.row_height), p.vpos as i64, col, p.body_height, p.left_hidden);
-            let (dx, dy) = (if placed.left_hidden { x } else { x - placed.rect[0] }, y - placed.rect[1]);
-            return Ok(Posn { pos, col: placed.col, row: placed.vpos, dx, dy, width: placed.rect[2], height: placed.rect[3], object: None });
-        }
-        let (_, height) = self.vm.window_body_size(w).map_err(Fault::Error)?;
-        let shown = self.vm.window_text_kept(w, height, None, true, None).map_err(|e| self.rows_fault(e))?;
-        let opts = QueryOpts { body_height: Some(body), point_byte: Some(shown.point_byte), ..QueryOpts::default() };
-        let q = Query::PositionAtXy { win_start: shown.start_byte(), x: x as f32, y: y as f32 };
-        let Some(Reply::PositionAtXy(Some(p))) = self.vm.query_shown(w, buffer, &shown, opts, q).map_err(|e| self.rows_fault(e))? else { return fallback(self) };
-        let buf_byte = shown.buffer_byte(p.byte);
+        if !self.vm.may_lay_out(window).map_err(Fault::Error)? { return fallback(self); }
+        let Some(body) = self.vm.window_text_area_height(window).map_err(Fault::Error)? else { return fallback(self) };
+        let point = self.vm.window_point_value(window).map_err(Fault::Error)?.as_integer().map_err(Fault::Error)?;
+        let Some((hit, shown)) = self.query_window_placed(window, buffer, body, point, None, |win_start, _| Query::PositionAtXy { win_start, x: x as f32, y: y as f32 })? else { return fallback(self) };
+        let buf_byte = shown.as_ref().map_or(hit.byte, |s| s.buffer_byte(hit.byte));
         let pos = self.position_of(buffer, buf_byte)?;
-        if p.right_hidden && pos != point { return Ok(Posn { pos, col: 0, row: 0, dx: 0, dy: 0, width: 0, height: 0, object: None }); }
-        let placed = Placed::from_px(pos, p.rect, (p.row_y, p.row_height), p.vpos as i64, p.col as i64, p.body_height, p.left_hidden);
+        if hit.right_hidden && pos != point { return Ok(Posn { pos, col: 0, row: 0, dx: 0, dy: 0, width: 0, height: 0, object: None }); }
+        let col = if shown.is_some() { i64::try_from(hit.col).unwrap_or(i64::MAX) } else { self.position_of(buffer, hit.byte.max(hit.row_start))? - self.position_of(buffer, hit.row_start)? };
+        let placed = Placed::from_px(pos, hit.rect, (hit.row_y, hit.row_height), i64::try_from(hit.vpos).unwrap_or(i64::MAX), col, hit.body_height, hit.left_hidden);
         let (dx, dy) = (if placed.left_hidden { x } else { x - placed.rect[0] }, y - placed.rect[1]);
-        let object = if !placed.left_hidden && dx >= 0 && y >= placed.row.0 && y < placed.row.0 + placed.row.1 {
-            self.posn_object(w, buffer, pos, dx < placed.rect[2], Some((p.byte, buf_byte, &shown)))?
-        } else {
-            None
+        let object = match shown.as_ref() {
+            Some(s) if !placed.left_hidden && dx >= 0 && y >= placed.row.0 && y < placed.row.0 + placed.row.1 =>
+                self.posn_object(window, buffer, pos, dx < placed.rect[2], Some((hit.byte, buf_byte, s)))?,
+            _ => None,
         };
         Ok(Posn { pos, col: placed.col, row: placed.vpos, dx, dy, width: placed.rect[2], height: placed.rect[3], object })
     }
@@ -872,6 +860,8 @@ impl Leaf<'_> {
     }
 }
 
+type SpanMeasure = (Vec<(usize, f32, f32)>, f32);
+
 /// Measure plain-buffer bytes FROM..TO in bounded chunks, polling quit
 /// between chunks so C-g interrupts large spans.
 fn measure_plain_span(
@@ -882,7 +872,7 @@ fn measure_plain_span(
     to: usize,
     opts: QueryOpts,
     y_limit: Option<f32>,
-) -> crate::Result<Option<(Vec<(usize, f32, f32)>, f32)>> {
+) -> crate::Result<Option<SpanMeasure>> {
     const CHUNK_LINES: usize = 1024;
     let (mut rows, mut widest, mut y, mut cur) = (Vec::new(), 0.0f32, 0.0f32, from);
     loop {

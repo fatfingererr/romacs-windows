@@ -346,6 +346,10 @@ impl LayoutEngine {
         asked
     }
     /// Answer pure layout QUERY over VIEW and CTX without building a snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if font resolution or layout fails.
     pub fn query(
         &mut self,
         view: &dyn romacs_layout_input::TextView,

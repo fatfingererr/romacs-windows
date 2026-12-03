@@ -14,6 +14,10 @@ pub trait LayoutHost {
     /// and QUESTION answered.
     fn ask(&mut self, frame: &FrameSnapshot, columns: &dyn Columns, question: Question) -> Result<(WindowEnd, Answer), String>;
     /// Answer pure layout QUERY over VIEW and CTX without building a snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if font resolution or layout fails.
     fn query(&mut self, view: &dyn TextView, ctx: &WindowCtx<'_>, columns: &dyn Columns, query: Query) -> Result<Reply, String>;
 }
 

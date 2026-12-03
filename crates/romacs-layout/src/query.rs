@@ -96,7 +96,6 @@ fn push_verbatim(bytes: &[u8], out: &mut String, raw: &mut Vec<usize>) {
 
 fn utf8_seq_len(lead: u8) -> usize {
     match lead {
-        0..0x80 => 1,
         0xC2..0xE0 => 2,
         0xE0..0xF0 => 3,
         0xF0..0xF8 => 4,
@@ -146,6 +145,10 @@ pub fn place_truncated_right(place: PointPlace, shift: f64) -> bool {
 }
 
 /// Dispatch a `Query` against `engine`, `view`, `ctx`, and `columns`.
+///
+/// # Errors
+///
+/// Returns an error if font resolution or layout fails.
 pub fn query(
     engine: &mut LayoutEngine,
     view: &dyn TextView,
@@ -164,11 +167,12 @@ pub fn query(
 }
 
 /// Precomputed window geometry for one query pass.
-struct Env<'a> {
+struct Env<'a, 'v> {
     ctx: &'a WindowCtx<'a>,
     table: Table<'a>,
     line_view: LineView,
     scratch: ViewScratch,
+    slices: Vec<Slice<'v>>,
     metrics0: Metrics,
     truncate: bool,
     word: bool,
@@ -181,8 +185,8 @@ struct Env<'a> {
     point_line: Option<usize>,
 }
 
-impl<'a> Env<'a> {
-    fn new(ctx: &'a WindowCtx<'a>, view: &dyn TextView, kept: &mut Kept<'_, '_>) -> Result<Self, String> {
+impl<'a, 'v> Env<'a, 'v> {
+    fn new(ctx: &'a WindowCtx<'a>, view: &'v dyn TextView, kept: &mut Kept<'_, '_>) -> Result<Self, String> {
         if ctx.faces.is_empty() { return Err("missing face".into()); }
         let mut table = Table::new(ctx.faces);
         let default = table.get(0, kept.faces, kept.fonts)?;
@@ -203,7 +207,7 @@ impl<'a> Env<'a> {
             .then(|| ctx.point_byte.map(|pt| visible_line_start(view, pt)))
             .flatten();
         Ok(Self {
-            ctx, table, line_view: LineView::default(), scratch: ViewScratch::default(),
+            ctx, table, line_view: LineView::default(), scratch: ViewScratch::default(), slices: Vec::new(),
             metrics0, truncate, word, special, left_glyph, glyphs_mark, last_x, dollar, numbers_cell, point_line,
         })
     }
@@ -234,7 +238,7 @@ impl<'a> Env<'a> {
     /// at least that byte (for `x_of`).
     fn read_line(
         &mut self,
-        view: &dyn TextView,
+        view: &'v dyn TextView,
         kept: &mut Kept<'_, '_>,
         start: usize,
         limit: usize,
@@ -259,7 +263,7 @@ impl<'a> Env<'a> {
 
     fn read_truncated_line(
         &mut self,
-        view: &dyn TextView,
+        view: &'v dyn TextView,
         kept: &mut Kept<'_, '_>,
         start: usize,
         limit: usize,
@@ -282,7 +286,7 @@ impl<'a> Env<'a> {
                 return self.make_line(view, kept, span, whole, context);
             }
             let span = ViewSpan { start, end: probe, has_newline: false, line_numbers: self.ctx.line_numbers };
-            let text = self.line_view.read_from_view(view, span, &mut self.scratch, &mut self.table, kept)?;
+            let text = self.line_view.read_from_view(view, span, &mut self.scratch, &mut self.slices, &mut self.table, kept)?;
             let line = Rc::new(self.line_view.own(&text));
             let rise = (self.metrics0.0, self.metrics0.1);
             let (row, _, _) = wrap_loose(&line, &context, &Restart::start(rise), None, None, kept);
@@ -298,13 +302,13 @@ impl<'a> Env<'a> {
 
     fn make_line(
         &mut self,
-        view: &dyn TextView,
+        view: &'v dyn TextView,
         kept: &mut Kept<'_, '_>,
         span: ViewSpan<'_>,
         whole: bool,
         context: Context,
     ) -> Result<LineHandle, String> {
-        let text = self.line_view.read_from_view(view, span, &mut self.scratch, &mut self.table, kept)?;
+        let text = self.line_view.read_from_view(view, span, &mut self.scratch, &mut self.slices, &mut self.table, kept)?;
         let kind = if whole {
             let key = kept.cache.key(&self.line_view, &text, self.ctx.window_id);
             let layout = kept.cache.layout(key, &context);
@@ -430,12 +434,12 @@ fn wrap_loose(
     (row, next, point)
 }
 
-fn with_env<T>(
+fn with_env<'v, T>(
     engine: &mut LayoutEngine,
-    view: &dyn TextView,
+    view: &'v dyn TextView,
     ctx: &WindowCtx<'_>,
     columns: &dyn Columns,
-    run: impl FnOnce(&mut Env<'_>, &mut Kept<'_, '_>) -> Result<T, String>,
+    run: impl FnOnce(&mut Env<'_, 'v>, &mut Kept<'_, '_>) -> Result<T, String>,
 ) -> Result<T, String> {
     let store = &mut engine.store;
     store.rules(ctx.font_selection, ctx.font_alternatives, ctx.fontsets, ctx.no_font);
@@ -449,6 +453,10 @@ fn with_env<T>(
 }
 
 /// Step `n` screen rows from `from` (down when positive, up when negative).
+///
+/// # Errors
+///
+/// Returns an error if font resolution or layout fails.
 #[expect(clippy::too_many_arguments, reason = "pure entrypoint taking engine, view, ctx, columns and motion parameters")]
 pub fn rows(
     engine: &mut LayoutEngine,
@@ -474,9 +482,9 @@ pub fn rows(
     })
 }
 
-fn rows_down(
-    env: &mut Env<'_>,
-    view: &dyn TextView,
+fn rows_down<'v>(
+    env: &mut Env<'_, 'v>,
+    view: &'v dyn TextView,
     kept: &mut Kept<'_, '_>,
     start: usize,
     from: usize,
@@ -494,16 +502,14 @@ fn rows_down(
         while let Some(row) = handle.row(i, kept) {
             let rstart = handle.start + row.restart.at;
             last_h = row.height;
-            if !past_from {
-                if rstart <= from {
-                    last_le = (rstart, row.height);
-                } else {
-                    past_from = true;
-                    if n == 0 { return Ok(MotionRows { pos: last_le.0, moved: 0, height: last_le.1 }); }
-                    moved += 1;
-                    if moved == n { return Ok(MotionRows { pos: rstart, moved, height: row.height }); }
-                }
+            if past_from {
+                moved += 1;
+                if moved == n { return Ok(MotionRows { pos: rstart, moved, height: row.height }); }
+            } else if rstart <= from {
+                last_le = (rstart, row.height);
             } else {
+                past_from = true;
+                if n == 0 { return Ok(MotionRows { pos: last_le.0, moved: 0, height: last_le.1 }); }
                 moved += 1;
                 if moved == n { return Ok(MotionRows { pos: rstart, moved, height: row.height }); }
             }
@@ -520,9 +526,9 @@ fn rows_down(
     }
 }
 
-fn rows_up(
-    env: &mut Env<'_>,
-    view: &dyn TextView,
+fn rows_up<'v>(
+    env: &mut Env<'_, 'v>,
+    view: &'v dyn TextView,
     kept: &mut Kept<'_, '_>,
     line: usize,
     anchor: usize,
@@ -564,12 +570,12 @@ fn rows_up(
         top = (handle.start + prev[0].restart.at, prev[0].height);
         cur_line = prev_start;
     }
-    Ok(MotionRows { pos: top.0, moved: -(taken as i64), height: top.1 })
+    Ok(MotionRows { pos: top.0, moved: -i64::try_from(taken).unwrap_or(i64::MAX), height: top.1 })
 }
 
-fn line_rows_through(
-    env: &mut Env<'_>,
-    view: &dyn TextView,
+fn line_rows_through<'v>(
+    env: &mut Env<'_, 'v>,
+    view: &'v dyn TextView,
     kept: &mut Kept<'_, '_>,
     start: usize,
     from: usize,
@@ -590,6 +596,10 @@ fn line_rows_through(
 }
 
 /// Lay out rows from `from` through `to`, stopping once `y >= y_limit` if set.
+///
+/// # Errors
+///
+/// Returns an error if font resolution or layout fails.
 pub fn rows_between(
     engine: &mut LayoutEngine,
     view: &dyn TextView,
@@ -610,9 +620,9 @@ pub fn rows_between(
     })
 }
 
-fn rows_between_inner(
-    env: &mut Env<'_>,
-    view: &dyn TextView,
+fn rows_between_inner<'v>(
+    env: &mut Env<'_, 'v>,
+    view: &'v dyn TextView,
     kept: &mut Kept<'_, '_>,
     from: usize,
     to: usize,
@@ -659,6 +669,10 @@ fn rows_between_inner(
 }
 
 /// Find the byte offset at `goal` on the single row starting at `row_start`.
+///
+/// # Errors
+///
+/// Returns an error if font resolution or layout fails.
 pub fn position_at(
     engine: &mut LayoutEngine,
     view: &dyn TextView,
@@ -678,6 +692,10 @@ pub fn position_at(
 }
 
 /// Place `pos` on its row (`PointPlace`).
+///
+/// # Errors
+///
+/// Returns an error if font resolution or layout fails.
 pub fn x_of(
     engine: &mut LayoutEngine,
     view: &dyn TextView,
@@ -708,6 +726,10 @@ pub fn x_of(
 
 /// Visibility and cursor rectangle of `pos` (or the last visible row if `None`)
 /// in a window starting at `start`.
+///
+/// # Errors
+///
+/// Returns an error if font resolution or layout fails.
 pub fn visible(
     engine: &mut LayoutEngine,
     view: &dyn TextView,
@@ -725,6 +747,10 @@ pub fn visible(
 }
 
 /// Hit-test text-area coordinates `(x, y)` in a window starting at `win_start`.
+///
+/// # Errors
+///
+/// Returns an error if font resolution or layout fails.
 pub fn position_at_xy(
     engine: &mut LayoutEngine,
     view: &dyn TextView,
@@ -749,9 +775,9 @@ struct VisRow {
     vpos: usize,
 }
 
-fn first_line_rows(
-    env: &mut Env<'_>,
-    view: &dyn TextView,
+fn first_line_rows<'v>(
+    env: &mut Env<'_, 'v>,
+    view: &'v dyn TextView,
     kept: &mut Kept<'_, '_>,
     start: usize,
 ) -> Result<(LineHandle, usize), String> {
@@ -770,9 +796,9 @@ fn first_line_rows(
     Ok((handle, 0))
 }
 
-fn visible_inner(
-    env: &mut Env<'_>,
-    view: &dyn TextView,
+fn visible_inner<'v>(
+    env: &mut Env<'_, 'v>,
+    view: &'v dyn TextView,
     kept: &mut Kept<'_, '_>,
     start: usize,
     pos: Option<usize>,
@@ -818,9 +844,9 @@ fn visible_inner(
     }))
 }
 
-fn hit_xy_inner(
-    env: &mut Env<'_>,
-    view: &dyn TextView,
+fn hit_xy_inner<'v>(
+    env: &mut Env<'_, 'v>,
+    view: &'v dyn TextView,
     kept: &mut Kept<'_, '_>,
     start: usize,
     click_x: f32,
