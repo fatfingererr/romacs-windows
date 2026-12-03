@@ -24,7 +24,8 @@
        (calendar-exit t))))
 
 (defun romacs-calendar-floater-tests--cell (date)
-  "The calendar buffer's cell of DATE: its text, column and faces."
+  "The calendar buffer's cell of DATE: its text, column, and the faces of
+its last digit."
   (with-current-buffer calendar-buffer
     (save-excursion
       (goto-char (point-min))
@@ -32,7 +33,7 @@
         (goto-char (prop-match-beginning match))
         (list (buffer-substring-no-properties (point) (prop-match-end match))
               (current-column)
-              (ensure-list (get-text-property (1+ (point)) 'face)))))))
+              (ensure-list (get-text-property (+ 2 (point)) 'face)))))))
 
 (defun romacs-calendar-floater-tests--fields (ics name)
   "The values of the NAME lines of the iCalendar text ICS, in order."

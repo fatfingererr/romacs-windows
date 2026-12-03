@@ -105,7 +105,8 @@ without a prompt."
 ;;;; The month as text: pure
 
 (defconst calendar-floater--width 30
-  "Columns of the month view: a margin, seven cells of four, a margin.")
+  "Columns of the floater: a margin, seven cells of four, and a last column
+left empty, so that no row reaches the window's edge.")
 
 (defun calendar-floater--glyph (role)
   "The glyph of ROLE in `calendar-floater-glyphs'."
@@ -133,7 +134,7 @@ number, or nil before the first day and after the last."
          (left (/ room 2)))
     (concat " " (propertize previous 'face 'calendar-floater-dim) (make-string left ?\s)
             (propertize name 'face 'calendar-month-header) (make-string (- room left) ?\s)
-            (propertize next 'face 'calendar-floater-dim) " ")))
+            (propertize next 'face 'calendar-floater-dim))))
 
 (defun calendar-floater--weekdays ()
   "The weekday header row, from `calendar-week-start-day'."
@@ -144,8 +145,7 @@ number, or nil before the first day and after the last."
                                      'face (if (memq day calendar-weekend-days)
                                                'calendar-weekend-header
                                              'calendar-weekday-header))))
-                     (number-sequence 0 6))
-          " "))
+                     (number-sequence 0 6))))
 
 (defun calendar-floater--cell (day date today holidays)
   "The four-column cell of DAY in DATE's month: TODAY's in its face, the
@@ -154,9 +154,10 @@ of day and names) marked."
   (if (null day)
       "    "
     (let* ((cell (list (calendar-extract-month date) day (calendar-extract-year date)))
-           (number (format " %2d" day))
+           (digits (number-to-string day))
+           (number (concat (if (< day 10) "  " " ")
+                           (if (equal cell today) (propertize digits 'face 'calendar-today) digits)))
            (mark (if (assq day holidays) (calendar-floater--glyph 'holiday) " ")))
-      (when (equal cell today) (setq number (propertize number 'face 'calendar-today)))
       (setq mark (propertize (truncate-string-to-width mark 1 nil ?\s) 'face 'holiday))
       (let ((text (concat number mark)))
         (when (= day (calendar-extract-day date))
@@ -168,8 +169,7 @@ of day and names) marked."
   (let ((cells (calendar-floater--cells (calendar-extract-month date) (calendar-extract-year date))))
     (mapconcat (lambda (week)
                  (concat " " (mapconcat (lambda (day) (calendar-floater--cell day date today holidays))
-                                        (seq-subseq cells (* 7 week) (* 7 (1+ week))))
-                         " "))
+                                        (seq-subseq cells (* 7 week) (* 7 (1+ week))))))
                (number-sequence 0 5) "\n")))
 
 (defun calendar-floater--footer (date holidays)
@@ -179,25 +179,22 @@ of day and names) marked."
                              (apply #'concat (make-list (- calendar-floater--width 2)
                                                         (calendar-floater--glyph 'rule))))
                             'face 'calendar-floater-dim)
-            " \n " (calendar-floater--fit (calendar-date-string date)) " \n "
+            "\n " (calendar-floater--fit (calendar-date-string date)) "\n "
             (propertize (calendar-floater--fit
                          (if names
                              (concat (calendar-floater--glyph 'holiday) " "
                                      (mapconcat #'identity names (calendar-floater--glyph 'separator)))
                            ""))
-                        'face 'holiday)
-            " ")))
+                        'face 'holiday))))
 
 (defun calendar-floater--hints ()
   "The keys of the floater's commands, as the keymap binds them."
   (let ((pick (if (eq calendar-pick-function #'calendar-floater-agenda) "agenda" "pick")))
     (concat " " (calendar-floater--fit
                  (substitute-command-keys
-                  (format "\\<calendar-mode-map>\\[calendar-scroll-right] \\[calendar-scroll-left] %s  \\[calendar-goto-today] %s  \\[calendar-floater-pick] %s"
+                  (format "\\<calendar-mode-map>\\[calendar-scroll-right] \\[calendar-scroll-left] %s  \\[calendar-floater-pick] %s"
                           (propertize "month" 'face 'calendar-floater-dim)
-                          (propertize "today" 'face 'calendar-floater-dim)
-                          (propertize pick 'face 'calendar-floater-dim))))
-            " ")))
+                          (propertize pick 'face 'calendar-floater-dim)))))))
 
 (defun calendar-floater--text (date today holidays hints)
   "The month view of DATE, selected, with TODAY and HOLIDAYS (an alist of
@@ -260,7 +257,8 @@ day and names) marked, and the key hints when HINTS."
         (goto-char (prop-match-beginning match)))
       (when-let* ((window (get-buffer-window (current-buffer) t)))
         (set-window-point window (point))
-        (set-window-start window (point-min))))))
+        (set-window-start window (point-min))
+        (set-window-hscroll window 0)))))
 
 (defun calendar-floater--date ()
   "The selected date of the calendar buffer, or today when it has none."
@@ -331,7 +329,8 @@ prompt open, make it take its keys and show their hints."
   (calendar-floater--draw date)
   (when (calendar-floater--graphic-p)
     (calendar-floater--place)
-    (add-hook 'minibuffer-setup-hook #'calendar-floater--follow-prompt)
+    ;; After the prompt's own setup, which shows its layer.
+    (add-hook 'minibuffer-setup-hook #'calendar-floater--follow-prompt 90)
     (add-hook 'post-command-hook #'calendar-floater--take-keys)))
 
 ;;;; Commands
