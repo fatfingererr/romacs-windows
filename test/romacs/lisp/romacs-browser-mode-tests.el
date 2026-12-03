@@ -233,6 +233,31 @@ Each state has its map."
       (should (equal (string-trim (substring-no-properties (romacs-browser--badge))) "Normal"))
       (should (equal (buffer-name) "*T*")))))
 
+(ert-deftest romacs-browser-headless-page-shows-why ()
+  "A page whose helper runs headless shows the reason, in its face, in
+place of the page; the page comes back once it paints, and a gone
+page's line stays."
+  (with-temp-buffer
+    (romacs-browser-mode)
+    (setq romacs-browser--view '((640 . 480) (1.0 . 1.0) 1.0 nil t))
+    (romacs-browser--draw)
+    (should (eq (car (get-text-property (point-min) 'display)) 'surface))
+    (romacs-browser-view-headless "No device imports its frames.")
+    (should (equal (buffer-string) "No device imports its frames."))
+    (should (eq (get-text-property (point-min) 'face) 'romacs-browser-headless))
+    (romacs-browser-view-headless nil)
+    (should (eq (car (get-text-property (point-min) 'display)) 'surface))
+    (romacs-browser-view-gone "Gone.")
+    (romacs-browser-view-headless "No device imports its frames.")
+    (should (equal (buffer-string) "Gone."))))
+
+;; The page fills the window; the buffer's cursor would sit on it.
+(ert-deftest romacs-browser-mode-draws-no-cursor ()
+  "A browser buffer draws no cursor over its page."
+  (with-temp-buffer
+    (romacs-browser-mode)
+    (should-not cursor-type)))
+
 (ert-deftest romacs-browser-keymaps-route-keys ()
   "Normal binds the command keys, sends keys that type nothing to the
 page and swallows other printing keys; Insert sends printing keys and
@@ -379,7 +404,9 @@ tries again."
               (let ((failed romacs-browser-page))
                 (should-not (eq failed next))
                 (should (romacs-browser-tests--until
-                         (lambda () (romacs-browser-tests--gone "The browser could not start.  g opens it again."))))
+                         (lambda () (romacs-browser-tests--gone
+                                     (concat (plist-get (romacs-browser-status) :error) "  g opens it again.")))))
+                (should (string-match-p (concat "\\`The browser could not start\\.\n" (regexp-quote bad) ": ") (buffer-string)))
                 (should (equal (car freed) (cons failed 9)))
                 (romacs-browser-reload)
                 (should-not (eq romacs-browser-page failed))
@@ -554,7 +581,8 @@ the history in it; skip without CEF."
 
 (ert-deftest romacs-browser-hint-follows-a-link-cef ()
   "Typing a link's label clicks it: the page navigates, the overlay is
-gone, and the visit is in the history."
+gone, the visit is in the history, and back returns to the page it left:
+the click is the user's, which Chromium's back does not skip."
   (romacs-browser-tests--with-cef
     (let* ((second (romacs-browser-tests--file dir "b.html" "<!doctype html><title>Second</title><p>2"))
            (buffer (romacs-browser-tests--open
@@ -569,7 +597,10 @@ gone, and the visit is in the history."
                  (lambda () (equal (plist-get (romacs-browser-page-state romacs-browser-page) :title) "Second"))))
         (should (romacs-browser-tests--until (lambda () (equal (buffer-name) "*Second*"))))
         (should (romacs-browser-tests--until (lambda () (assoc second (romacs-browser-history)))))
-        (should (equal (romacs-browser-tests--js "document.querySelectorAll('[popover]').length") 0)))
+        (should (equal (romacs-browser-tests--js "document.querySelectorAll('[popover]').length") 0))
+        (romacs-browser-back)
+        (should (romacs-browser-tests--until
+                 (lambda () (equal (plist-get (romacs-browser-page-state romacs-browser-page) :title) "Links")))))
       (kill-buffer buffer))))
 
 (ert-deftest romacs-browser-hint-overlay-goes-on-cancel-cef ()

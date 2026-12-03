@@ -148,12 +148,14 @@ installed, and return its execution context id."
     (romacs-browser--hint-eval page context romacs-browser--hint-world-script)
     context))
 
-(defun romacs-browser--hint-eval (page context expression &optional timeout)
+(defun romacs-browser--hint-eval (page context expression &optional timeout gesture)
   "Evaluate EXPRESSION in PAGE's world CONTEXT and return its value,
-waiting TIMEOUT seconds at most (10 when nil).  Signals an error with
-the page's message when it throws."
+waiting TIMEOUT seconds at most (10 when nil), as the user's own act
+when GESTURE: Chromium's back then stops at the page it left, as for a
+real click.  Signals an error with the page's message when it throws."
   (let* ((reply (romacs-browser-call page "Runtime.evaluate"
-                                     (list :expression expression :contextId context :returnByValue t)
+                                     (append (list :expression expression :contextId context :returnByValue t)
+                                             (and gesture '(:userGesture t)))
                                      (or timeout 10)))
          (thrown (plist-get reply :exceptionDetails)))
     (when thrown
@@ -165,12 +167,18 @@ the page's message when it throws."
   "The expression that calls the hint world's FUNCTION with ARGS, JSON values."
   (format "__romacsHints.%s(%s)" function (mapconcat (lambda (arg) (json-serialize arg)) args ",")))
 
+(defun romacs-browser--hint-invoke (page gesture function args)
+  "Call the hint world's FUNCTION in PAGE with ARGS, JSON values, as the
+user's own act when GESTURE, and return its value.  Signals an error
+when PAGE has no hint world, or its document is gone."
+  (unless romacs-browser--hint-context (error "No hint world in this page"))
+  (romacs-browser--hint-eval page romacs-browser--hint-context (romacs-browser--hint-expression function args)
+                             nil gesture))
+
 (defun romacs-browser--hint-call (page function &rest args)
   "Call the hint world's FUNCTION in PAGE with ARGS, JSON values, and
-return its value.  Signals an error when PAGE has no hint world, or its
-document is gone."
-  (unless romacs-browser--hint-context (error "No hint world in this page"))
-  (romacs-browser--hint-eval page romacs-browser--hint-context (romacs-browser--hint-expression function args)))
+return its value (`romacs-browser--hint-invoke')."
+  (romacs-browser--hint-invoke page nil function args))
 
 (defun romacs-browser-elements (page group)
   "The interactive elements of GROUP in PAGE's viewport, as plists
@@ -289,10 +297,10 @@ The labels are removed however the read ends."
                (romacs-browser--hint-remove page))))))
 
 (defun romacs-browser-hint-act (page element action)
-  "Do ACTION to ELEMENT of PAGE: `follow' clicks it, `focus' focuses it.
-Returns `editable' when the page's focus is then in a text field, nil
-when the element is gone, else t."
-  (let ((result (romacs-browser--hint-call page "act" (plist-get element :ref) (symbol-name action))))
+  "Do ACTION to ELEMENT of PAGE: `follow' clicks it, `focus' focuses it,
+as the user's own act.  Returns `editable' when the page's focus is
+then in a text field, nil when the element is gone, else t."
+  (let ((result (romacs-browser--hint-invoke page t "act" (list (plist-get element :ref) (symbol-name action)))))
     (if (equal result "editable") 'editable result)))
 
 (provide 'romacs-browser-hint)

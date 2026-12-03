@@ -65,6 +65,13 @@ pub fn frame_metrics_snapshot() -> FrameSchedSnapshot {
     render_thread::frame_stats::snapshot()
 }
 
+/// The browser paints imported into pages' textures and dropped since the
+/// process started, (IMPORTED, DROPPED), from any thread.
+#[must_use]
+pub fn browser_paint_counts() -> (u64, u64) {
+    browser_frames::paint_counts()
+}
+
 pub(crate) fn wgpu_instance_descriptor_with_display(
     display: winit::event_loop::OwnedDisplayHandle,
 ) -> wgpu::InstanceDescriptor {

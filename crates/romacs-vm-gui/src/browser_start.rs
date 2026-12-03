@@ -41,6 +41,8 @@ pub(crate) struct Helper {
     /// A note for `romacs-browser-status`: a temporary profile in place of
     /// a locked one.
     pub(crate) note: Option<String>,
+    /// Why a window's helper runs headless, for `romacs-browser-status`.
+    pub(crate) headless: Option<String>,
     /// The profile it runs on.
     pub(crate) profile: PathBuf,
 }
@@ -87,6 +89,9 @@ pub(crate) struct Start<'a> {
 pub(crate) fn start(start: &Start<'_>) -> Result<Helper, String> {
     if !start.helper.is_file() {
         return Err(format!("The browser helper {} is not installed.", start.helper.display()));
+    }
+    for base in endpoint_bases(&helper_env(romacs_vm::host::inherited_env())) {
+        remove_stale_endpoints(&base);
     }
     let runtimes = stage::find(start.cef_path);
     let mut tried = Vec::new();
@@ -164,7 +169,7 @@ fn attempt(start: &Start<'_>, program: &Path, profile: &Path, cef_dir: &Path) ->
     });
     (start.waiting)(None);
     match ready {
-        Ok((decoder, cef_version)) => Ok(Helper { child, stream, decoder, cef_dir: cef_dir.to_path_buf(), cef_version, note: None, profile: profile.to_path_buf() }),
+        Ok((decoder, cef_version)) => Ok(Helper { child, stream, decoder, cef_dir: cef_dir.to_path_buf(), cef_version, note: None, headless: None, profile: profile.to_path_buf() }),
         Err(why) => {
             // Its own exit says why; one it would not make, the wait's error.
             let on_its_own = exited_within(&child, Duration::from_secs(2));
@@ -183,7 +188,7 @@ fn attempt(start: &Start<'_>, program: &Path, profile: &Path, cef_dir: &Path) ->
 /// with its frame socket at 4, else headless.
 fn spawn_helper(program: &Path, profile: &Path, framed: bool) -> std::io::Result<spawn::Child> {
     use std::os::unix::ffi::OsStringExt;
-    let env = romacs_vm::host::inherited_env().into_iter().map(|(name, value)| [name.into_vec(), b"=".to_vec(), value.into_vec()].concat()).collect();
+    let env = helper_env(romacs_vm::host::inherited_env()).into_iter().map(|(name, value)| [name.into_vec(), b"=".to_vec(), value.into_vec()].concat()).collect();
     let cwd = program.parent().unwrap_or(Path::new("/")).as_os_str().as_bytes().to_vec();
     let (argv, fds) = helper_argv(program, profile, framed);
     let spec = Spec { argv, env, cwd, umask: 0o022, setsid: true, fds, ..Spec::default() };
@@ -198,6 +203,40 @@ fn spawn_helper(program: &Path, profile: &Path, framed: bool) -> std::io::Result
                 std::thread::sleep(Duration::from_millis(20));
             }
             spawned => return spawned,
+        }
+    }
+}
+
+/// The most bytes of a `TMPDIR` the helper can use: Chromium binds its
+/// singleton socket at `TMPDIR/org.chromium.Chromium.XXXXXX/SingletonSocket`
+/// (45 bytes more), which a socket address holds only below 108.
+const TMPDIR_MAX: usize = 62;
+
+/// The session's environment ENV as the helper gets it: a `TMPDIR` too
+/// long for Chromium's singleton socket, which would end it at start, is
+/// `/tmp`.
+pub(crate) fn helper_env(env: Vec<(std::ffi::OsString, std::ffi::OsString)>) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    env.into_iter().map(|(name, value)| {
+        if name == "TMPDIR" && value.len() > TMPDIR_MAX { (name, "/tmp".into()) } else { (name, value) }
+    }).collect()
+}
+
+/// Where a helper given ENV puts its display endpoint: its runtime
+/// directory, else (when the socket would not fit there) its temporary one.
+fn endpoint_bases(env: &[(std::ffi::OsString, std::ffi::OsString)]) -> Vec<PathBuf> {
+    let get = |key: &str| env.iter().find(|(name, _)| name == key).map(|(_, value)| PathBuf::from(value));
+    get("XDG_RUNTIME_DIR").into_iter().chain([get("TMPDIR").unwrap_or_else(|| "/tmp".into())]).collect()
+}
+
+/// Remove each `romacs-browser-PID` endpoint directory under BASE whose
+/// helper is dead: one killed by a signal leaves its own behind.
+fn remove_stale_endpoints(base: &Path) {
+    let Ok(entries) = std::fs::read_dir(base) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let pid = name.to_str().and_then(|name| name.strip_prefix("romacs-browser-")).and_then(|pid| pid.parse::<u32>().ok());
+        if pid.is_some_and(|pid| !Path::new(&format!("/proc/{pid}")).exists()) {
+            let _ = std::fs::remove_dir_all(entry.path());
         }
     }
 }
@@ -303,6 +342,34 @@ pub(crate) fn exits_within(pidfd: &std::os::fd::OwnedFd, limit: Duration) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A TMPDIR too long for Chromium's singleton socket is /tmp for the
+    /// helper; a short one, and the rest of the environment, stay.
+    #[test]
+    fn the_helper_gets_a_tmpdir_its_socket_fits_in() {
+        let long = format!("/{}", "d".repeat(TMPDIR_MAX));
+        let env = |tmp: &str| vec![("HOME".into(), "/h".into()), ("TMPDIR".into(), tmp.into())];
+        assert_eq!(helper_env(env(&long)), env("/tmp"));
+        assert_eq!(helper_env(env("/run/user/1000/t")), env("/run/user/1000/t"));
+        assert_eq!(helper_env(env(&long[..TMPDIR_MAX])), env(&long[..TMPDIR_MAX]));
+    }
+
+    /// A dead helper's endpoint directory goes; a live one's, and what is
+    /// named otherwise, stay.
+    #[test]
+    fn a_dead_helpers_endpoint_directory_goes() {
+        let base = std::env::temp_dir().join(format!("romacs-endpoints-test-{}", std::process::id()));
+        let mut gone = std::process::Command::new("true").spawn().expect("a child");
+        gone.wait().expect("it ends");
+        for name in [format!("romacs-browser-{}", gone.id()), format!("romacs-browser-{}", std::process::id()), "romacs-browser-frames-1".into()] {
+            std::fs::create_dir_all(base.join(name)).expect("a directory");
+        }
+        remove_stale_endpoints(&base);
+        assert!(!base.join(format!("romacs-browser-{}", gone.id())).exists());
+        assert!(base.join(format!("romacs-browser-{}", std::process::id())).exists());
+        assert!(base.join("romacs-browser-frames-1").exists());
+        let _ = std::fs::remove_dir_all(base);
+    }
 
     #[test]
     fn the_start_error_names_each_directory_and_what_to_do() {

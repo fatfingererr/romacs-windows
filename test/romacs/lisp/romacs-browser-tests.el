@@ -91,15 +91,21 @@ BODY sees `dir', a temporary directory."
                '(stub cef))))
 
 (romacs-browser-tests--deftest romacs-browser-load-gives-title-and-url
-  "A page's load ends with its title and URL in its state."
+  "A page's load ends with its title and URL in its state.  The status
+counts the display's paints, and a session with no display's helper is
+not called headless: there is no window it fails to paint."
   (let* ((url (romacs-browser-tests--page dir "a.html" "First fixture"))
          (page (romacs-browser-open-page url))
-         (state (romacs-browser-wait-load page 30)))
+         (state (romacs-browser-wait-load page 30))
+         (status (romacs-browser-status)))
     (should (equal (plist-get state :title) "First fixture"))
     (should (equal (plist-get state :url) url))
     (should-not (plist-get state :loading))
     (should-not (plist-get state :dead))
-    (should (plist-get (romacs-browser-status) :running))))
+    (should (plist-get status :running))
+    (should (natnump (plist-get status :paints)))
+    (should (natnump (plist-get status :paints-dropped)))
+    (should-not (plist-get status :headless))))
 
 (romacs-browser-tests--deftest romacs-browser-wait-follows-the-latest-load
   "A navigation sent at once after the open is the load a wait ends on:
@@ -396,7 +402,9 @@ old helper's end never marks it dead."
 background."
   (romacs-browser-tests--with 'stub
     (let* ((profiles (expand-file-name "romacs/browser/profiles" (or (getenv "XDG_RUNTIME_DIR") temporary-file-directory)))
-           (count (lambda () (length (and (file-directory-p profiles) (directory-files profiles nil "\\`romacs-browser-")))))
+           ;; This session's only: another's may be ending beside it.
+           (mine (format "\\`romacs-browser-%d-" (emacs-pid)))
+           (count (lambda () (length (and (file-directory-p profiles) (directory-files profiles nil mine)))))
            (page (romacs-browser-open-page (romacs-browser-tests--page dir "a.html" "A"))))
       (romacs-browser-wait-load page 30)
       (should (= (funcall count) 1))
@@ -404,6 +412,29 @@ background."
       (let ((until (+ (float-time) 10)))
         (while (and (> (funcall count) 0) (< (float-time) until)) (sleep-for 0.05)))
       (should (= (funcall count) 0)))))
+
+;; A child session's exit right after `romacs-browser-shutdown', with
+;; the real helper: CEF writes its profile until it has exited.
+(ert-deftest romacs-browser-exit-after-shutdown-leaves-no-profile ()
+  "A session that shuts its browser down and exits at once leaves no
+temporary profile: its exit waits for the helper the shutdown let go of."
+  (romacs-browser-tests--with 'cef
+    (let* ((run (expand-file-name "run" dir))
+           (profiles (expand-file-name "romacs/browser/profiles" run))
+           (form `(progn (require 'romacs-browser)
+                         (setq romacs-browser-helper-program ,romacs-browser-helper-program
+                               romacs-browser-cef-path ',romacs-browser-cef-path)
+                         (romacs-browser-wait-load (romacs-browser-open-page ,(romacs-browser-tests--page dir "a.html" "A")) 30)
+                         (message "profiles: %S" (directory-files ,profiles nil "\\`romacs-browser-"))
+                         (romacs-browser-shutdown)))
+           (process-environment (cons (concat "XDG_RUNTIME_DIR=" run) process-environment)))
+      (with-temp-buffer
+        (should (eql 0 (call-process (expand-file-name invocation-name invocation-directory) nil t nil
+                                     "--batch" "--eval" (prin1-to-string form))))
+        ;; The child had a profile to remove.
+        (goto-char (point-min))
+        (should (re-search-forward "^profiles: (\"romacs-browser-" nil t)))
+      (should-not (directory-files profiles nil "\\`romacs-browser-")))))
 
 (defun romacs-browser-tests--kill-renderers ()
   "Kill this session's helper's renderers a second from now, as a crash

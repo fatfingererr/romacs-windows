@@ -31,6 +31,7 @@ pub(crate) struct Connection {
     pub(crate) cef_dir: PathBuf,
     pub(crate) cef_version: String,
     pub(crate) note: Option<String>,
+    pub(crate) headless: Option<String>,
     /// The temporary profile it runs on, removed once it has exited.
     temporary: Option<PathBuf>,
 }
@@ -54,6 +55,9 @@ pub(crate) struct Owned {
     pub(crate) link: Link,
     /// The helper a start waits on to be ready: its pid and pidfd.
     pub(crate) waiting: Option<(i32, OwnedFd)>,
+    /// The helpers let go of whose end has not finished: their pid and
+    /// pidfd. The session's exit waits on them before it removes profiles.
+    pub(crate) ending: Vec<(i32, OwnedFd)>,
     pub(crate) temporary: Vec<PathBuf>,
     pub(crate) error: Option<String>,
 }
@@ -106,6 +110,9 @@ impl Owned {
             pidfd
         });
         let connection = match std::mem::take(&mut self.link) { Link::Running(connection) => Some(connection), _ => None };
+        if let Some(child) = connection.as_ref().map(|connection| &connection.child) && let Ok(pidfd) = child.pidfd.try_clone() {
+            self.ending.push((child.pid, pidfd));
+        }
         Retired { connection, waiting }
     }
 }
@@ -124,6 +131,20 @@ pub(crate) fn end(retired: Retired, owned: &Mutex<Owned>) {
     drop(writer);
     browser_start::end(&child, Duration::from_secs(1));
     if let Some(dir) = temporary { remove_profile(owned, &dir); }
+    lock(owned).ending.retain(|(pid, _)| *pid != child.pid);
+}
+
+/// Wait for the helpers ENDING, whose ends another thread has, to exit:
+/// until LIMIT has passed, then their groups are killed.
+fn await_ending(ending: &[(i32, OwnedFd)], limit: Duration) {
+    let deadline = std::time::Instant::now() + limit;
+    for (pid, pidfd) in ending {
+        if !browser_start::exits_within(pidfd, deadline.saturating_duration_since(std::time::Instant::now())) {
+            let _ = romacs_keeper::spawn::signal(pidfd, Some(*pid), libc::SIGKILL);
+            let _ = romacs_keeper::spawn::signal(pidfd, None, libc::SIGKILL);
+            browser_start::exits_within(pidfd, Duration::from_millis(500));
+        }
+    }
 }
 
 /// The writer thread of STREAM: each record its queue gets, in order,
@@ -145,8 +166,8 @@ pub(crate) fn connect(helper: Helper, queued: Vec<Vec<u8>>, temporary: bool) -> 
     let stream = match helper.stream.try_clone() { Ok(stream) => stream, Err(error) => return Err((helper, error.to_string())) };
     let writer = match writer(stream) { Ok(writer) => writer, Err(error) => return Err((helper, error.to_string())) };
     for wire in queued { let _ = writer.send(wire); }
-    let Helper { child, cef_dir, cef_version, note, profile, .. } = helper;
-    Ok(Connection { writer, child, cef_dir, cef_version, note, temporary: temporary.then_some(profile) })
+    let Helper { child, cef_dir, cef_version, note, headless, profile, .. } = helper;
+    Ok(Connection { writer, child, cef_dir, cef_version, note, headless, temporary: temporary.then_some(profile) })
 }
 
 /// Ends the session's helper from wherever the session ends.
@@ -154,13 +175,17 @@ pub(crate) fn connect(helper: Helper, queued: Vec<Vec<u8>>, temporary: bool) -> 
 pub struct Shutdown(pub(crate) Arc<Mutex<Owned>>);
 
 impl Shutdown {
-    /// End the helper here, as the session exits: up to two seconds or so.
-    /// A helper not ready yet is killed, and every temporary profile goes
-    /// once its helper has exited.
+    /// End the helper here, as the session exits: up to a few seconds. A
+    /// helper not ready yet is killed, one whose end the service thread
+    /// has is given two seconds to exit, then killed, and every temporary
+    /// profile goes once its helper has exited: a helper still running
+    /// would write its profile again.
     pub fn run(&self) {
         let retired = lock(&self.0).let_go();
         if let Some(pidfd) = &retired.waiting { browser_start::exits_within(pidfd, Duration::from_secs(1)); }
         end(retired, &self.0);
+        let ending = std::mem::take(&mut lock(&self.0).ending);
+        await_ending(&ending, Duration::from_secs(2));
         let dirs = std::mem::take(&mut lock(&self.0).temporary);
         for dir in dirs { let _ = std::fs::remove_dir_all(dir); }
     }

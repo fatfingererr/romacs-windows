@@ -96,8 +96,7 @@ impl Frames for romacs_display_runtime::paint_host::PaintSender {
     }
 }
 
-/// The note for `romacs-browser-status` when a GUI session's helper starts
-/// headless.
+/// Why a GUI session's helper runs headless, for `romacs-browser-status`.
 const HEADLESS: &str = "The browser runs headless: the renderer has no device that imports its frames yet.";
 
 /// Where the service's helpers run: the directory their staged runtimes
@@ -224,7 +223,7 @@ fn serve(jobs: &Receiver<Job>, shared: &Arc<Shared>, owned: &Arc<Mutex<Owned>>, 
 /// A ready helper for OPEN, from the first runtime that gives one, unless
 /// the session gives up on start GENERATION first, staged and with any
 /// temporary profile in PLACE: framed for its display when that imports,
-/// else headless, with a note saying why when there was a display. Each
+/// else headless, saying why when there was a display. Each
 /// temporary profile it makes is noted in MADE.
 fn start(open: &BrowserOpen, shared: &Shared, owned: &Arc<Mutex<Owned>>, generation: u64, place: &Place,
          made: &RefCell<Vec<PathBuf>>) -> Result<Helper, String> {
@@ -251,7 +250,7 @@ fn start(open: &BrowserOpen, shared: &Shared, owned: &Arc<Mutex<Owned>>, generat
     let mut helper = browser_start::start(&Start { cef_path: &open.cef_path, helper: &helper, profile: &profile, stage_root: &place.root.join("stage"),
                                                    temporary: &temporary, waiting: &waiting, wanted: &wanted, framed: painting })?;
     if headless {
-        helper.note = Some(helper.note.map_or_else(|| HEADLESS.to_owned(), |note| format!("{note}\n{HEADLESS}")));
+        helper.headless = Some(HEADLESS.to_owned());
     }
     Ok(helper)
 }
@@ -472,9 +471,11 @@ impl BrowserHost for Service {
         let (gone, (pages, _, _)) = { let mirror = self.shared.mirror(); (mirror.gone.is_some(), mirror.sizes()) };
         let owned = self.owned();
         let running = match &owned.link { Link::Running(connection) if !gone => Some(connection), _ => None };
-        BrowserStatus { pages, running: running.is_some(), starting: matches!(owned.link, Link::Starting(_)),
+        let (paints, paints_dropped) = romacs_display_runtime::browser_paint_counts();
+        BrowserStatus { pages, paints, paints_dropped, running: running.is_some(), starting: matches!(owned.link, Link::Starting(_)),
                         cef_dir: running.map(|c| c.cef_dir.display().to_string()), cef_version: running.map(|c| c.cef_version.clone()),
-                        note: running.and_then(|c| c.note.clone()), error: owned.error.clone() }
+                        note: running.and_then(|c| c.note.clone()), headless: running.and_then(|c| c.headless.clone()),
+                        error: owned.error.clone() }
     }
 
     fn shutdown(&mut self) {
@@ -673,12 +674,12 @@ mod tests {
         let display = Arc::new(Display { display: None, seen: Mutex::default() });
         let mut gui = service(&dir, Some(display.clone()));
         let status = started(&mut gui, &cef);
-        assert!(status.running && status.note.as_deref() == Some(HEADLESS) && status.cef_version.as_deref().is_some_and(|v| v.starts_with("0.0.0+stub ")), "{status:?}");
+        assert!(status.running && status.headless.as_deref() == Some(HEADLESS) && status.note.is_none() && status.cef_version.as_deref().is_some_and(|v| v.starts_with("0.0.0+stub ")), "{status:?}");
         assert!(display.seen.lock().expect("the lines").is_empty());
         drop(gui);
         let mut batch = service(&dir, None);
         let status = started(&mut batch, &cef);
-        assert!(status.running && status.note.is_none() && status.cef_version.as_deref().is_some_and(|v| v.starts_with("0.0.0+stub ")), "{status:?}");
+        assert!(status.running && status.note.is_none() && status.headless.is_none() && status.cef_version.as_deref().is_some_and(|v| v.starts_with("0.0.0+stub ")), "{status:?}");
         drop(batch);
         let _ = std::fs::remove_dir_all(dir);
     }

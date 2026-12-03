@@ -44,10 +44,13 @@ text does not go in."
     romacs-cursor-edit-type))
 
 (defun romacs-cursor--shape (&rest _)
-  "Give the current buffer its cursor, unless something else chose one."
+  "Give the current buffer its cursor, unless something else chose one:
+a local `cursor-type' is ours only when this function set it, so a mode's
+nil, no cursor, stays."
   (when (and (eq (default-value 'cursor-type) t)
              (or (not (local-variable-p 'cursor-type))
-                 (equal cursor-type romacs-cursor--shaped)))
+                 (and (local-variable-p 'romacs-cursor--shaped)
+                      (equal cursor-type romacs-cursor--shaped))))
     (let ((type (romacs-cursor--type)))
       (setq-local cursor-type type
                   romacs-cursor--shaped type))))

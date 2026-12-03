@@ -25,6 +25,7 @@ use shared::lock;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use romacs_browser_proto::FRAME_CLASS;
@@ -32,6 +33,15 @@ use romacs_browser_proto::frame::{self, Paint};
 
 /// Longest the import thread waits for one copy before giving the frame up.
 const COPY_WAIT: Duration = Duration::from_secs(1);
+
+/// The paints every import thread copied into a page's texture, and those
+/// it dropped, since the process started.
+static IMPORTED: AtomicU64 = AtomicU64::new(0);
+static DROPPED: AtomicU64 = AtomicU64::new(0);
+
+/// The paints imported and dropped so far, (IMPORTED DROPPED), from any
+/// thread: sampled twice they give the paints per second.
+pub fn paint_counts() -> (u64, u64) { (IMPORTED.load(Ordering::Relaxed), DROPPED.load(Ordering::Relaxed)) }
 
 /// The import thread's own state.
 struct Importer<W> {
@@ -53,6 +63,7 @@ pub(crate) fn run(stream: &UnixStream, shared: Arc<Shared>, wake: impl Fn()) {
     let mut seq = 0;
     while let Some((paint, fds)) = reader.next_paint() {
         if let Err(error) = importer.paint(&paint, &fds) {
+            DROPPED.fetch_add(1, Ordering::Relaxed);
             tracing::warn!(page = paint.page, seq = paint.seq, %error, "browser paint dropped");
         }
         drop(fds);
@@ -88,6 +99,7 @@ impl<W: Fn()> Importer<W> {
         copy(&gpu, paint, fds, &texture)?;
         #[cfg(test)]
         lock(&self.shared.copies).push(start.elapsed());
+        IMPORTED.fetch_add(1, Ordering::Relaxed);
         if self.shared.deliver(paint.page, PageTexture { binding, texture, generation: gpu.generation }, fresh) {
             (self.wake)();
         }

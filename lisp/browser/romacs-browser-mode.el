@@ -213,11 +213,12 @@ Normal enters Insert on the way in, Insert leaves on the way out."
           ((and (not editable) (eq romacs-browser-key-state 'insert)) (romacs-browser--set-key-state 'normal)))))
 
 (defun romacs-browser--gone-line (type plist)
-  "The line a buffer shows for its page's death by event TYPE with PLIST:
-what happened, and the key that opens the page again."
+  "The text a buffer shows for its page's death by event TYPE with PLIST:
+what happened (for a failed start, its whole message, the reason
+included), and the key that opens the page again."
   (concat (pcase type
             ('crashed "The page crashed.")
-            ('start-failed (car (split-string (or (plist-get plist :message) "The browser could not start.") "\n")))
+            ('start-failed (string-trim (or (plist-get plist :message) "The browser could not start.")))
             (_ "The page is gone: the browser ended."))
           (substitute-command-keys "  \\<romacs-browser-mode-map>\\[romacs-browser-reload] opens it again.")))
 
@@ -233,8 +234,9 @@ area too."
 
 (defun romacs-browser--on-event (page type plist)
   "React to this buffer's PAGE's event TYPE with PLIST, unless the buffer
-shows another page since: a state's title and
-focus edge; a finished load's history entry, and outside Passthrough the
+shows another page since: a state's title and focus edge and whether the
+page runs headless (`romacs-browser-status'); a finished load's history
+entry, and outside Passthrough the
 key state the loaded page's focus calls for (Insert in a text field the
 page focused, such as an `autofocus' one, else Normal); a death's line
 in place of the page."
@@ -247,7 +249,8 @@ in place of the page."
   (pcase type
     ((or 'crashed 'dead 'start-failed) (romacs-browser--gone type plist))
     ('state (romacs-browser--retitle (plist-get plist :title))
-            (romacs-browser--focus-edge (and (plist-get plist :editable-focus) t)))
+            (romacs-browser--focus-edge (and (plist-get plist :editable-focus) t))
+            (romacs-browser-view-headless (plist-get (romacs-browser-status) :headless)))
     ('load-finished (let ((state (romacs-browser-page-state romacs-browser-page)))
                       (romacs-browser-history-add (plist-get state :url) (plist-get state :title)))
                     (unless (eq romacs-browser-key-state 'passthrough)
@@ -269,6 +272,7 @@ the mode line names the state.
               header-line-format '(:eval (plist-get romacs-browser-state :url))
               bookmark-make-record-function #'romacs-browser-bookmark-make-record
               revert-buffer-function (lambda (&rest _) (romacs-browser-reload))
+              cursor-type nil
               buffer-read-only t)
   (add-hook 'romacs-browser-page-functions #'romacs-browser--on-event nil t)
   (add-hook 'kill-buffer-hook #'romacs-browser--kill nil t)

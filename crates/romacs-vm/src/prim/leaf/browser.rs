@@ -239,9 +239,13 @@ impl Leaf<'_> {
             .unwrap_or_else(|error| BrowserStatus { error: Some(error), ..BrowserStatus::default() });
         let mut text = |value: &Option<String>| value.as_deref().map_or(Value::NIL, |text| self.browser_text(text));
         let (dir, version, note, error) = (text(&status.cef_dir), text(&status.cef_version), text(&status.note), text(&status.error));
+        let headless = text(&status.headless);
         let flag = |on: bool| if on { Value::TRUE } else { Value::NIL };
-        let pages = Value::integer(i64::try_from(status.pages).unwrap_or(i64::MAX)).map_err(Fault::Error)?;
+        let count = |n: Result<i64, std::num::TryFromIntError>| Value::integer(n.unwrap_or(i64::MAX)).map_err(Fault::Error);
+        let (pages, paints) = (count(i64::try_from(status.pages))?, count(i64::try_from(status.paints))?);
+        let dropped = count(i64::try_from(status.paints_dropped))?;
         Ok(self.browser_plist(vec![(":running", flag(status.running)), (":starting", flag(status.starting)), (":pages", pages),
-                                   (":cef-dir", dir), (":cef-version", version), (":note", note), (":error", error)]))
+                                   (":cef-dir", dir), (":cef-version", version), (":note", note), (":headless", headless),
+                                   (":paints", paints), (":paints-dropped", dropped), (":error", error)]))
     }
 }

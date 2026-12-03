@@ -539,28 +539,7 @@ fn start_xvfb_on(
     let stdout_path = session_dir.join("xvfb.stdout");
     let stderr_path = session_dir.join("xvfb.stderr");
     let authority_path = session_dir.join("Xauthority");
-    let mut cookie = [0_u8; 16];
-    getrandom::fill(&mut cookie).map_err(|error| {
-        io::Error::other(format!("failed to create Xauthority cookie: {error}"))
-    })?;
-    let cookie = cookie
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    let xauth = spawned("xauth", display_tool("xauth")
-        .arg("-f")
-        .arg(&authority_path)
-        .arg("add")
-        .arg(&display)
-        .arg("MIT-MAGIC-COOKIE-1")
-        .arg(cookie)
-        .output())?;
-    if !xauth.status.success() {
-        let diagnostic = String::from_utf8_lossy(&xauth.stderr);
-        return Err(io::Error::other(format!(
-            "xauth failed for owned display {display}: {diagnostic}"
-        )));
-    }
+    add_cookie(&authority_path, &display)?;
     let stdout = fs::File::create(&stdout_path)?;
     let stderr = fs::File::create(&stderr_path)?;
     let child = spawned("Xvfb", display_tool("Xvfb")
@@ -593,17 +572,7 @@ fn start_xvfb_on(
         &authority_path,
         Duration::from_secs(5),
     )? {
-        return Ok(pending.into_session(vec![
-            ("DISPLAY".to_string(), display),
-            ("XAUTHORITY".to_string(), path_to_string(&authority_path)),
-            // Winit 0.31 chooses Wayland before X11 and no longer reads
-            // WINIT_UNIX_BACKEND. An inherited desktop socket must never
-            // route private Xvfb tests onto the user's display.
-            ("WAYLAND_DISPLAY".to_string(), String::new()),
-            ("WAYLAND_SOCKET".to_string(), String::new()),
-            ("GDK_BACKEND".to_string(), "x11".to_string()),
-            locale_pin(),
-        ]));
+        return Ok(pending.into_session(x11_client_env(display, &authority_path)));
     }
     let diagnostics = read_log_tail(&stderr_path);
     Err(io::Error::new(
@@ -612,6 +581,43 @@ fn start_xvfb_on(
             "Xvfb did not come up on loopback display {display} ({endpoint}); stderr: {diagnostics}"
         ),
     ))
+}
+
+/// Write a fresh MIT-MAGIC-COOKIE-1 for DISPLAY into the AUTHORITY file.
+fn add_cookie(authority: &Path, display: &str) -> io::Result<()> {
+    let mut cookie = [0_u8; 16];
+    getrandom::fill(&mut cookie).map_err(|error| {
+        io::Error::other(format!("failed to create Xauthority cookie: {error}"))
+    })?;
+    let cookie = cookie.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let xauth = spawned("xauth", display_tool("xauth")
+        .arg("-f")
+        .arg(authority)
+        .args(["add", display, "MIT-MAGIC-COOKIE-1", &cookie])
+        .output())?;
+    if !xauth.status.success() {
+        let diagnostic = String::from_utf8_lossy(&xauth.stderr);
+        return Err(io::Error::other(format!(
+            "xauth failed for owned display {display}: {diagnostic}"
+        )));
+    }
+    Ok(())
+}
+
+/// The environment an X11 client of a private server gets: DISPLAY and
+/// its cookie, and no Wayland socket to wander onto.
+fn x11_client_env(display: String, authority: &Path) -> Vec<(String, String)> {
+    vec![
+        ("DISPLAY".to_string(), display),
+        ("XAUTHORITY".to_string(), path_to_string(authority)),
+        // Winit 0.31 chooses Wayland before X11 and no longer reads
+        // WINIT_UNIX_BACKEND. An inherited desktop socket must never
+        // route private X tests onto the user's display.
+        ("WAYLAND_DISPLAY".to_string(), String::new()),
+        ("WAYLAND_SOCKET".to_string(), String::new()),
+        ("GDK_BACKEND".to_string(), "x11".to_string()),
+        locale_pin(),
+    ]
 }
 
 /// Own every partially-created Xvfb resource until startup transfers them to
@@ -678,13 +684,139 @@ pub fn start_sway(artifact_root: &Path, config: &str) -> io::Result<DisplaySessi
 }
 
 /// A headless Wayland session with a seat for native clipboard tests.
+/// Software rendering is the default; set `ROMACS_TEST_LABWC_RENDERER=gles2`
+/// (and, if needed, `WLR_RENDER_DRM_DEVICE`) for a compositor on the GPU, on
+/// which a client's Vulkan presents: under pixman it gets no surface and
+/// falls back to a software adapter.  A labwc built against another libc
+/// than the host's mesa takes its drivers from `ROMACS_DISPLAY_MESA`, a
+/// mesa install prefix (`mesa_env`).
+///
+/// # Errors
+///
+/// When the config cannot be written or labwc does not come up.
 pub fn start_labwc(artifact_root: &Path, config: &str) -> io::Result<DisplaySession> {
     let config_path = artifact_root.join("rc.xml");
     fs::write(&config_path, config)?;
     let program = std::env::var_os("ROMACS_TEST_LABWC").unwrap_or_else(|| "labwc".into());
+    let renderer = std::env::var("ROMACS_TEST_LABWC_RENDERER").unwrap_or_else(|_| "pixman".to_owned());
     let mut command = isolated_command(artifact_root, program)?;
     command.arg("--config").arg(config_path);
-    start_headless_wlroots(artifact_root, command, "labwc", "pixman")
+    if let Some(device) = std::env::var_os("WLR_RENDER_DRM_DEVICE") {
+        command.env("WLR_RENDER_DRM_DEVICE", device);
+    }
+    if let Some(mesa) = std::env::var_os("ROMACS_DISPLAY_MESA") {
+        command.envs(mesa_env(Path::new(&mesa)));
+    }
+    start_headless_wlroots(artifact_root, command, "labwc", &renderer)
+}
+
+/// The environment that has a compositor load EGL, GBM and the DRI drivers
+/// from the mesa installed under PREFIX.
+fn mesa_env(prefix: &Path) -> [(&'static str, PathBuf); 3] {
+    [
+        ("__EGL_VENDOR_LIBRARY_FILENAMES", prefix.join("share/glvnd/egl_vendor.d/50_mesa.json")),
+        ("GBM_BACKENDS_PATH", prefix.join("lib/gbm")),
+        ("LIBGL_DRIVERS_PATH", prefix.join("lib/dri")),
+    ]
+}
+
+/// A rootful Xwayland on COMPOSITOR's Wayland display, sized WIDTH by
+/// HEIGHT: an X server with the GPU (DRI3 through glamor), which an Xvfb
+/// lacks.  It takes the first display number from 90 that has no socket
+/// file and no lock in `/tmp` and whose abstract socket is free, listens
+/// only on that abstract socket, handed over with `-listenfd`, and writes
+/// nothing below `/tmp`.  The binary is `ROMACS_TEST_XWAYLAND`, else
+/// Xwayland on PATH.  Drop the session before COMPOSITOR.
+///
+/// # Errors
+///
+/// When no display number is free, Xwayland does not come up, or it made a
+/// socket file or lock in `/tmp` after all.
+#[cfg(target_os = "linux")]
+pub fn start_xwayland(
+    compositor: &DisplaySession, artifact_root: &Path, width: u32, height: u32,
+) -> io::Result<DisplaySession> {
+    let session_dir = artifact_root.join(format!("xwayland-{}", std::process::id()));
+    fs::create_dir(&session_dir)?;
+    let mut pending = PendingXvfbSession::new(session_dir.clone());
+    set_owner_only_dir_permissions(&session_dir)?;
+    let (number, listener) = claim_x_display(Path::new("/tmp"), "/tmp/.X11-unix/X")?;
+    let display = format!(":{number}");
+    let authority = session_dir.join("Xauthority");
+    add_cookie(&authority, &display)?;
+    let log_path = session_dir.join("xwayland.log");
+    let log = fs::File::create(&log_path)?;
+    {
+        // The listener's inheritable copy lives only across the spawn, so
+        // no later child holds the display's socket.
+        let inherited = rustix::io::dup(&listener)?;
+        let mut command = xwayland_command(compositor, &display, width, height, &inherited, &authority);
+        let child = command.current_dir(&session_dir)
+            .stdout(Stdio::from(log.try_clone()?)).stderr(Stdio::from(log)).spawn();
+        pending.child = Some(spawned("Xwayland", child)?);
+    }
+    drop(listener);
+    let ready = match pending.child.as_mut() {
+        Some(child) => wait_for_authenticated_x11_display(child, &display, &authority, Duration::from_secs(8))?,
+        None => false,
+    };
+    if !ready {
+        return Err(io::Error::new(io::ErrorKind::TimedOut, format!(
+            "Xwayland did not come up on {display}: {}", read_log_tail(&log_path))));
+    }
+    if let Some(made) = x_display_files(Path::new("/tmp"), number).into_iter().find(|path| path.exists()) {
+        return Err(io::Error::other(format!("Xwayland made {} after all", made.display())));
+    }
+    Ok(pending.into_session(x11_client_env(display, &authority)))
+}
+
+/// The files an X server on display NUMBER would make below TMP: its
+/// socket and its lock.
+fn x_display_files(tmp: &Path, number: u32) -> [PathBuf; 2] {
+    [tmp.join(format!(".X11-unix/X{number}")), tmp.join(format!(".X{number}-lock"))]
+}
+
+/// The first display number N from 90 with none of its files below TMP and
+/// its abstract socket, ABSTRACT followed by N (`/tmp/.X11-unix/X` as
+/// libxcb names it), bound here: the listener, which keeps the number ours.
+#[cfg(target_os = "linux")]
+fn claim_x_display(tmp: &Path, abstract_prefix: &str) -> io::Result<(u32, std::os::unix::net::UnixListener)> {
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::{SocketAddr, UnixListener};
+    for number in 90..1000 {
+        if x_display_files(tmp, number).iter().any(|path| path.exists()) {
+            continue;
+        }
+        let address = SocketAddr::from_abstract_name(format!("{abstract_prefix}{number}"))?;
+        if let Ok(listener) = UnixListener::bind_addr(&address) {
+            return Ok((number, listener));
+        }
+    }
+    Err(io::Error::other("no free X display number from 90 to 999"))
+}
+
+/// Xwayland, rootful on COMPOSITOR, listening only on LISTENER as DISPLAY:
+/// given a listening descriptor it makes no socket and no lock of its own
+/// (`-nolock` is root's only), which `start_xwayland` checks.
+#[cfg(target_os = "linux")]
+fn xwayland_command(
+    compositor: &DisplaySession, display: &str, width: u32, height: u32,
+    listener: &std::os::fd::OwnedFd, authority: &Path,
+) -> Command {
+    use std::os::fd::AsRawFd;
+    let program = std::env::var_os("ROMACS_TEST_XWAYLAND").unwrap_or_else(|| "Xwayland".into());
+    let mut command = Command::new(program);
+    command.env_clear()
+        .envs(std::env::var_os("PATH").map(|path| ("PATH", path)))
+        .envs(compositor.env.iter().filter(|(key, value)| {
+            !value.is_empty() && matches!(key.as_str(), "WAYLAND_DISPLAY" | "XDG_RUNTIME_DIR")
+        }).map(|(key, value)| (key.as_str(), value.as_str())))
+        .arg(display)
+        .args(["-geometry", &format!("{width}x{height}")])
+        .args(["-listenfd", &listener.as_raw_fd().to_string()])
+        .args(["-nolisten", "unix", "-nolisten", "local", "-noreset"])
+        .arg("-auth").arg(authority);
+    command
 }
 
 fn start_headless_wlroots(
@@ -887,6 +1019,41 @@ fn path_to_string(path: &Path) -> String {
 /// precedence, so one assignment pins every consumer of the session env.
 fn locale_pin() -> (String, String) {
     ("LC_ALL".to_string(), "C.UTF-8".to_string())
+}
+
+#[cfg(test)]
+mod mesa_tests {
+    use super::*;
+
+    #[test]
+    fn mesa_env_points_egl_gbm_and_dri_into_the_prefix() {
+        let env = mesa_env(Path::new("/m"));
+        assert_eq!(env, [
+            ("__EGL_VENDOR_LIBRARY_FILENAMES", PathBuf::from("/m/share/glvnd/egl_vendor.d/50_mesa.json")),
+            ("GBM_BACKENDS_PATH", PathBuf::from("/m/lib/gbm")),
+            ("LIBGL_DRIVERS_PATH", PathBuf::from("/m/lib/dri")),
+        ]);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod xwayland_tests {
+    use super::*;
+
+    /// A number whose socket file or lock exists is passed over, and so is
+    /// one whose abstract socket another holds.
+    #[test]
+    fn claim_x_display_takes_the_first_number_free_everywhere() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        fs::create_dir(tmp.path().join(".X11-unix")).expect("socket dir");
+        fs::write(tmp.path().join(".X11-unix/X90"), "").expect("socket file");
+        fs::write(tmp.path().join(".X91-lock"), "").expect("lock");
+        let prefix = format!("/romacs-infra-test-{}/X", std::process::id());
+        let (first, _held) = claim_x_display(tmp.path(), &prefix).expect("a number");
+        assert_eq!(first, 92);
+        let (second, _) = claim_x_display(tmp.path(), &prefix).expect("another number");
+        assert_eq!(second, 93);
+    }
 }
 
 #[cfg(test)]
