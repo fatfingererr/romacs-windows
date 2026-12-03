@@ -996,5 +996,44 @@ error event raised on a session, newest first, and `sent' each line written."
       (should-not restored)
       (remhash id romacs-agent--sessions))))
 
+(ert-deftest romacs-agent-queued-prompt-commits-synchronously-without-writer-drain ()
+  ;; SP-01: queued prompts commit synchronously even when the async writer is
+  ;; enabled and never runs, so exit and warm restart never discard them.
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (require 'romacs-agent-history)
+  (romacs-agent-test-with-store
+    (should (romacs-agent-store--made))
+    (let* ((id "d4d4d4d4-0000-4000-8000-000000000000")
+           (dir (expand-file-name id (romacs-agent--state-root)))
+           (manifest (expand-file-name "manifest.json" dir))
+           (journal (expand-file-name "journal.jsonl" dir)))
+      (make-directory dir t)
+      (romacs-agent--write-json manifest
+                                (romacs-mcp--object "id" id "harness" "claude" "provider" "claude"
+                                                    "cwd" dir "title" "sync queue"
+                                                    "options" (romacs-mcp--object)))
+      (write-region "{\"seq\":1,\"in\":{\"prompt\":\"already\",\"romacsRequest\":\"r1\"}}\n" nil journal)
+      (let ((session (romacs-agent-get id)))
+        (setf (romacs-agent-state session) 'running)
+        (let ((romacs-agent-writer-queued t)
+              (romacs-agent-writer--pending (make-hash-table))
+              (romacs-agent-writer--failed (make-hash-table))
+              (romacs-agent-writer--unsent nil)
+              (romacs-agent-writer--unsent-tail nil)
+              (romacs-agent-writer--here-running t))
+          (cl-letf (((symbol-function 'romacs-agent--open) #'ignore)
+                    ((symbol-function 'romacs-agent--dispatch) #'ignore))
+            (romacs-agent-send-later session "pending-only-user-prompt"))
+          (should (romacs-agent-item-kept (car (romacs-agent-queue session))))
+          (should-not (seq-find (lambda (item) (eq (cadr item) 'romacs-agent-store--queued-row))
+                                (hash-table-values romacs-agent-writer--pending)))
+          (should (equal (mapcar #'romacs-agent-item-text (romacs-agent-store-queued id))
+                         '("pending-only-user-prompt"))))
+        ;; Reloading after discarding all uncommitted writer state keeps it.
+        (remhash id romacs-agent--sessions)
+        (let ((reloaded (romacs-agent-get id)))
+          (should (equal (mapcar #'romacs-agent-item-text (romacs-agent-queue reloaded))
+                         '("pending-only-user-prompt"))))))))
+
 (provide 'romacs-agent-queue-tests)
 ;;; romacs-agent-queue-tests.el ends here
