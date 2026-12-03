@@ -62,3 +62,55 @@ fn a_paint_reads_back_and_refuses_too_many_planes() {
     assert_eq!(frame::Paint::decode(&bytes), Err(Error::Truncated));
     assert_eq!(frame::read_ack(&frame::ack(3, 41)), Ok((3, 41)));
 }
+
+mod stage {
+    use crate::stage::{HELPER, Runtime, find, stage};
+    use std::path::Path;
+
+    fn touch(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"x").unwrap();
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("romacs-browser-stage-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn both_layouts_are_found_and_others_skipped() {
+        let root = scratch("find");
+        let (flat, split, empty) = (root.join("flat"), root.join("split"), root.join("empty"));
+        touch(&flat.join("libcef.so"));
+        touch(&flat.join("icudtl.dat"));
+        touch(&split.join("Release/libcef.so"));
+        touch(&split.join("Resources/icudtl.dat"));
+        std::fs::create_dir_all(&empty).unwrap();
+        let found = find(&[empty, flat.clone(), split.clone(), root.join("missing")]);
+        assert_eq!(found, vec![Runtime::Flat(flat), Runtime::Split { release: split.join("Release"), resources: split.join("Resources") }]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_split_runtime_stages_flat_beside_a_copy_of_the_helper() {
+        let root = scratch("stage");
+        let split = root.join("cef");
+        touch(&split.join("Release/libcef.so"));
+        touch(&split.join("Release/v8_context_snapshot.bin"));
+        touch(&split.join("Resources/icudtl.dat"));
+        touch(&split.join("Resources/locales/en-US.pak"));
+        let helper = root.join("bin").join(HELPER);
+        touch(&helper);
+        let runtime = Runtime::at(&split).unwrap();
+        let staged = stage(&runtime, &helper, &root.join("stage")).unwrap();
+        for name in ["libcef.so", "v8_context_snapshot.bin", "icudtl.dat", "locales"] {
+            assert!(staged.join(name).symlink_metadata().unwrap().file_type().is_symlink(), "{name} is a symlink");
+        }
+        let copied = staged.join(HELPER).symlink_metadata().unwrap();
+        assert!(copied.file_type().is_file(), "the helper is a copy, not a link");
+        assert_eq!(stage(&runtime, &helper, &root.join("stage")).unwrap(), staged, "a second call reuses it");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

@@ -5,7 +5,7 @@
 //! over two sockets, in romacs-record records:
 //!
 //! - **control** (class [`CLASS`]): the session opens, drives and closes
-//!   pages, and calls the DevTools protocol on them. The helper pushes each
+//!   pages, and calls the browser's debugging protocol (CDP) on them. The helper pushes each
 //!   page's state, coalesced, and answers calls by request id. Nothing here
 //!   carries pixels.
 //! - **frames** (class [`FRAME_CLASS`]): the helper sends each accelerated
@@ -15,6 +15,8 @@
 //!
 //! A page is named by the id the session gave it when it opened it. Both
 //! sides are built from one tree, so each speaks exactly [`VERSION`].
+
+pub mod stage;
 
 use romacs_record::{ClassRange, Error, Reader, Writer};
 
@@ -97,7 +99,7 @@ pub enum Request {
     Resize { page: u64, viewport: Viewport },
     Hidden { page: u64, hidden: bool },
     Focus { page: u64, focused: bool },
-    /// Call the DevTools protocol on the page: METHOD with PARAMS, a JSON
+    /// Call the debugging protocol (CDP) on the page: METHOD with PARAMS, a JSON
     /// object. The answer is a [`Push::Reply`] with the same REQUEST.
     Call { page: u64, request: u64, method: String, params: String },
     Close { page: u64 },
@@ -181,8 +183,10 @@ impl Request {
 
 /// A page's state as the helper last saw it. The helper sends the whole
 /// state whenever any of it changes, coalesced to one record per page per
-/// turn of its loop.
+/// turn of its loop. The flags are independent facts, one bit each on the
+/// wire, not states of one machine.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[expect(clippy::struct_excessive_bools, reason = "four independent page flags, as CEF reports them")]
 pub struct PageState {
     pub url: String,
     pub title: String,
@@ -321,7 +325,7 @@ pub mod frame {
     impl Paint {
         #[must_use]
         pub fn encode(&self) -> Vec<u8> {
-            let count = u8::try_from(self.planes.len().min(MAX_PLANES)).expect("at most four planes");
+            let count = self.planes.iter().take(MAX_PLANES).fold(0_u8, |n, _| n + 1);
             let mut w = Writer::default().u64(self.page).u64(self.seq).u32(self.width).u32(self.height).u32(self.format).u64(self.modifier).u8(count);
             for plane in self.planes.iter().take(MAX_PLANES) {
                 w = w.u32(plane.stride).u64(plane.offset).u64(plane.size);
