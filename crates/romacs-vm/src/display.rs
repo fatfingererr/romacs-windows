@@ -3147,26 +3147,21 @@ impl Vm {
         self.frame_mut(self.frame_value_peek())?.selected = self.var(saved);
         self.set_var(saved, Value::UNBOUND);
         // Resolve the traced buffer again after collecting :eval, restoring
-        // by character position if Lisp changed its text. As in GNU's restore,
-        // a saved point beyond the new ZV falls back to the buffer's true end.
+        // by character position if Lisp changed its text. As GNU's restore
+        // (xdisp.c redisplay_window) does in either kind of buffer, a saved
+        // point before BEGV goes to BEGV and one beyond ZV to the true end, Z.
         let buffer = self.var(buffer_slot);
-        if let Object::ByteBuffer(b) = self.object_mut(buffer)? {
-            b.point = ByteOffset(saved_point.0.clamp(b.restriction.start.0, b.restriction.end.0));
-            return outcome;
-        }
-        let Object::Buffer(b) = self.object_mut(buffer)? else {
-            return Err("Unicode display buffer required".into());
-        };
-        let accessible = b.accessible();
-        let begv = b.char_of_byte(accessible.start)?;
-        let zv = b.char_of_byte(accessible.end)?;
-        b.point = if saved_point < begv {
+        let mut text = self.text_mut(buffer)?;
+        let read = text.read();
+        let accessible = read.accessible();
+        let point = if saved_point < read.char_of_byte(accessible.start)? {
             accessible.start
-        } else if saved_point > zv {
-            b.byte_of_char(crate::coordinates::CharOffset(b.len_chars()))?
+        } else if saved_point > read.char_of_byte(accessible.end)? {
+            ByteOffset(read.len_bytes())
         } else {
-            b.byte_of_char(saved_point)?
+            read.byte_of_char(saved_point)?
         };
+        text.set_point(point);
         // snapshot_window_inner chooses the band face after restoration,
         // using the real selection, not the temporary evaluation context.
         outcome

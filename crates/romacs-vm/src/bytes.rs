@@ -125,6 +125,9 @@ impl ByteBuffer {
         let Some(mirror) = &mut self.mirror else { unreachable!("just built") };
         mirror.text.state = state;
         let byte = |text: &crate::annotations::AnnotatedBuffer, at: ByteOffset| text.byte_of_char(crate::coordinates::CharOffset(at.0));
+        // Point may stand past ZV, where redisplay's restore leaves it as
+        // GNU's does; the display copy shows it at the nearest edge.
+        let point = point.clamp(restriction.start, restriction.end);
         let view = (byte(&mirror.text, restriction.start)?..byte(&mirror.text, restriction.end)?, byte(&mirror.text, point)?);
         mirror.text.set_view(view.0, view.1);
         Ok(())
