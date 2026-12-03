@@ -44,6 +44,7 @@ impl CompiledPattern {
             buffer_sealed: false,
             rewind: RewindView::Buffer,
             prefilter: std::cell::OnceCell::new(),
+            backward_literal: std::cell::OnceCell::new(),
             required: RequiredByte::default(),
             start_anchor: StartAnchor::None,
             dfa: dfa::filter::DfaCell::default(),

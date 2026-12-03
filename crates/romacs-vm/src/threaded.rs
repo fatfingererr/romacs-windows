@@ -12,10 +12,11 @@ use super::*;
 #[path = "threaded_signal.rs"]
 mod signal_handlers;
 pub(super) use signal_handlers::SignalHandler;
+pub(crate) use signal_handlers::Guarded;
 use signal_handlers::{prepare_signal, release_control, speculative, DEBUGGER_HELPER};
 #[path = "threaded_lend.rs"]
 mod lend;
-pub(crate) use lend::{bind_from, block, call_frame, call_frame_keeping_escape, call_source, compile_form, eval_text, expand_form, redisplay, resize, run_function, toplevel, unbind_to, unwind_replacing_to, unwind_to, write_from};
+pub(crate) use lend::{bind_from, block, call_frame, call_frame_guarded, call_frame_keeping_escape, call_source, compile_form, eval_text, expand_form, redisplay, resize, run_function, toplevel, unbind_to, unwind_replacing_to, unwind_to, write_from};
 #[cfg(test)]
 pub(crate) use lend::test_requests::collect_now;
 use crate::brand::{orchestrate, Gc, Plain};
@@ -96,10 +97,9 @@ mod control_tests {
     /// buffer, in text or by allocating, so a kernel saves little of a call.
     /// A new row needs a kernel or a place here.
     const GENERIC_BYTE_OPS: &[&str] = &[
-        "current-column", "current-buffer", "widen", "end-of-line", "forward-char", "forward-line",
-        "following-char", "preceding-char", "eolp", "eobp", "bolp", "bobp", "set-buffer",
+        "current-column", "widen", "end-of-line", "forward-line", "set-buffer",
         "forward-word", "char-syntax", "nreverse", "skip-chars-forward", "skip-chars-backward", "set",
-        "fset", "substring", "move-marker", "set-marker", "match-beginning", "match-end", "upcase",
+        "fset", "substring", "move-marker", "set-marker", "upcase",
         "downcase", "string=", "string<", "string-equal", "string-lessp", "elt", "rplaca", "rplacd",
         "buffer-substring", "delete-region", "narrow-to-region", "concat", "indent-to-column",
         "indent-to", "cdr-safe", "not",
@@ -2112,6 +2112,22 @@ fn kernel(target: Value, argc: usize) -> Option<Handler> {
             ("<=", 2) => Some(less_equal),
             (">=", 2) => Some(greater_equal),
             ("nthcdr", 2) => Some(nthcdr),
+            ("current-buffer", 0) => Some(in_place::current_buffer),
+            ("point", 0) => Some(in_place::point),
+            ("point-min", 0) => Some(in_place::point_min),
+            ("point-max", 0) => Some(in_place::point_max),
+            ("buffer-size", 0 | 1) => Some(in_place::buffer_size),
+            ("goto-char", 1) => Some(in_place::goto_char),
+            ("char-after", 0 | 1) => Some(in_place::char_after),
+            ("char-before", 0 | 1) => Some(in_place::char_before),
+            ("following-char", 0) => Some(in_place::following_char),
+            ("preceding-char", 0) => Some(in_place::preceding_char),
+            ("bobp", 0) => Some(in_place::bobp),
+            ("eobp", 0) => Some(in_place::eobp),
+            ("bolp", 0) => Some(in_place::bolp),
+            ("eolp", 0) => Some(in_place::eolp),
+            ("forward-char", 0 | 1) => Some(in_place::forward_char),
+            ("backward-char", 0 | 1) => Some(in_place::backward_char),
             _ => None,
         };
     }
@@ -2149,9 +2165,8 @@ fn kernel(target: Value, argc: usize) -> Option<Handler> {
         (Primitive::SymbolValue, 1) => symbol_value,
         (Primitive::Aref, 2) => sequence_read,
         (Primitive::Length, 1) => length,
-        (Primitive::CharAfter, 0 | 1)
-        | (Primitive::Point | Primitive::PointMin | Primitive::PointMax | Primitive::BufferSize, 0)
-        | (Primitive::GotoChar, 1) => buffer_read,
+        (Primitive::MatchBeginning, 1) => match_beginning,
+        (Primitive::MatchEnd, 1) => match_end,
         _ => return None,
     })
 }
@@ -3003,7 +3018,16 @@ unsafe fn invoke(
                     return leaf_call(e, r, pc, target, start, argc);
                 }
             }
-            match remembered_closure(en.vm, &entry, target) { Some(closure) => closure, None => return resolve_entry(e, r, pc, target, start, argc) }
+            let Some(callee) = remembered_closure(en.vm, &entry, target) else {
+                return resolve_entry(e, r, pc, target, start, argc);
+            };
+            if entry.simple_arity == SYMBOL_LEAF_ENTRY + argc {
+                return leaf_call(e, r, pc, callee, start, argc);
+            }
+            if !callee.tag_is(4) {
+                return resolve_entry(e, r, pc, target, start, argc);
+            }
+            callee
         };
         let Some(closure) = en.vm.closures.get(target.payload() as usize) else {
             return fail(en, "invalid closure reference");
@@ -3215,6 +3239,7 @@ unsafe fn resolve_entry(
                     | Primitive::ReadHostEvent
                     | Primitive::FormatModeLine
                     | Primitive::MakeInterpretedClosure
+                    | Primitive::EvalToplevel
             ) {
                 en.inline_bodies[(*pc).site] = None;
                 *en.entries.get_unchecked_mut((*pc).site) = EntryCache {
@@ -3268,8 +3293,12 @@ unsafe fn invoke_full(
         let Some(target) = t2_resolve(&mut e, target) else {
             return Value::UNBOUND;
         };
-        if target.tag_is(4) && symbol_entry(function) && matches!((*pc).op, Op::Call(..)) {
-            remember_symbol(&mut e, (*pc).site, function, target);
+        if symbol_entry(function) && matches!((*pc).op, Op::Call(..)) {
+            if target.tag_is(4) {
+                remember_symbol(&mut e, (*pc).site, function, target);
+            } else if remember_leaf(&mut e, (*pc).site, function, target, argc) {
+                return leaf_call(e, r, pc, target, start, argc);
+            }
         }
         if target == Value::reference(Primitive::Apply as usize, 6) {
             return apply(e, r, pc, start, argc);
@@ -3288,6 +3317,7 @@ unsafe fn invoke_full(
                 || target == Value::reference(Primitive::AutoloadDoLoad as usize, 6)
                 || target == Value::reference(Primitive::ReadHostEvent as usize, 6)
                 || target == Value::reference(Primitive::FormatModeLine as usize, 6)
+                || target == Value::reference(Primitive::EvalToplevel as usize, 6)
             {
                 return primitive(e, r, pc, target, start, argc);
             }
@@ -3573,8 +3603,9 @@ unsafe fn enter_frame_marked(
 // It runs the fixed instructions of K_CODE: call F on the arguments
 // (`t2_call`), hand the value and the saved registers to the continuation
 // (`t2_resume`), and return K_RES to the primitive's caller (the ordinary
-// `ret`); a protected call's caught signal lands on the fourth
-// (`t2_resume` there), which hands the continuation the condition instead. Saved Values are therefore registers of a live frame: `Vm::collect`
+// `ret`); a protected call's caught signal lands on the fourth and a throw
+// to its tag on the fifth (`t2_resume` there), which hand the continuation
+// the condition, or the value thrown, instead. Saved Values are therefore registers of a live frame: `Vm::collect`
 // traces and forwards them, the layout's width being the engine's top while it
 // runs (`Suspended::top`), and an escape pops the activation like any other
 // frame. The continuation is a `fn` pointer, named by
@@ -3613,12 +3644,22 @@ const fn k_inst(handler: Handler) -> Inst {
         kernel: direct,
     }
 }
-static K_CODE: [Inst; 4] = [k_inst(t2_call), k_inst(t2_resume), k_inst(ret), k_inst(t2_resume)];
+static K_CODE: [Inst; 5] = [k_inst(t2_call), k_inst(t2_resume), k_inst(ret), k_inst(t2_resume), k_inst(t2_resume)];
 /// Where a protected call's caught signal lands (`Step::Protected`).
 const K_CAUGHT: usize = 3;
-/// `K_THEN` holds the continuation's index, and a protected call's
-/// `caught` continuation's index plus one above this bit.
-const K_CAUGHT_SHIFT: u32 = 32;
+/// Where a throw to a protected call's tag lands.
+const K_THROWN: usize = 4;
+/// `K_THEN` holds a call's continuation index, or a protected call's
+/// `Protect` index plus one above this bit (`Continuations::protect`).
+const K_PROTECT_SHIFT: u32 = 32;
+/// Where a continuation activation's call came back: which of its
+/// `Protect`'s continuations runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Landing {
+    Returned,
+    Caught,
+    Thrown,
+}
 fn k_count(v: Value) -> usize {
     v.integer_value().expect("continuation count register") as usize
 }
@@ -3988,10 +4029,10 @@ unsafe fn take_step(
             e.function = K_FUNCTION;
             e.dynamic = e.vm.mutator.dynamic.len() - bound;
         }
-        let mut index = e.vm.mutator_rest.continuations.index(then);
-        if let Some(protect) = protected {
-            index |= (e.vm.mutator_rest.continuations.index(protect.caught) + 1) << K_CAUGHT_SHIFT;
-        }
+        let index = match protected {
+            Some(protect) => (e.vm.mutator_rest.continuations.protect_index(protect) + 1) << K_PROTECT_SHIFT,
+            None => e.vm.mutator_rest.continuations.index(then),
+        };
         let count = |n: usize| Value::integer(n as i64).expect("register count");
         *k.add(K_RES) = Value::NIL;
         *k.add(K_THEN) = count(index);
@@ -4012,7 +4053,7 @@ unsafe fn take_step(
             e.controls.push(Control { kind: ControlKind::HandlerBind { mark },
                 dest: 0, target: 0, dynamic: e.vm.mutator.dynamic.len(), registry: None });
         }
-        if let Some(protect) = protected { protect_call(e, protect.catches); }
+        if let Some(protect) = protected { protect_call(e, protect.guard); }
         // Every Value of the request now lives in registers or traced handler storage.
         e.budget -= 1;
         if e.budget < 0 {
@@ -4039,16 +4080,25 @@ fn handler_bind_return(_: &mut prim::Leaf<'_>, value: Value, _: &[Value]) -> pri
 /// # Safety
 /// K is the continuation activation that is the current frame, and PC its
 /// instruction (`K_CODE`).
-unsafe fn resume_step(e: &mut Engine<'_>, k: *mut Value, caught: bool) -> Continue<'static> {
+unsafe fn resume_step(e: &mut Engine<'_>, k: *mut Value, landing: Landing) -> Continue<'static> {
     // SAFETY: K as the function's contract.
     unsafe {
         let result = *k.add(K_RES);
         let packed = k_count(*k.add(K_THEN));
-        let index = if caught { (packed >> K_CAUGHT_SHIFT) - 1 } else { packed & ((1 << K_CAUGHT_SHIFT) - 1) };
-        // A normal return leaves the protection first: the continuation
-        // runs outside it. A caught signal's landing already popped it.
-        if !caught && packed >> K_CAUGHT_SHIFT != 0 { unprotect(e); }
-        let then = e.vm.mutator_rest.continuations.get(index);
+        let then = match packed >> K_PROTECT_SHIFT {
+            0 => e.vm.mutator_rest.continuations.get(packed),
+            index => {
+                // Every landing leaves the guard first: the continuation
+                // runs outside it.
+                unprotect(e);
+                let protect = e.vm.mutator_rest.continuations.protect(index - 1);
+                match landing {
+                    Landing::Returned => protect.then,
+                    Landing::Caught => protect.caught,
+                    Landing::Thrown => protect.thrown,
+                }
+            }
+        };
         let n = k_count(*k.add(K_SAVED_N));
         // Copied off the register stack, which the continuation may widen; on
         // the native stack for the common counts, as a primitive's arguments
@@ -4068,7 +4118,7 @@ unsafe fn resume_step(e: &mut Engine<'_>, k: *mut Value, caught: bool) -> Contin
             // Not from a protected activation, whose condition case its
             // return took away.
             Ok(prim::Step::Again { f, register, value }) => {
-                if packed >> K_CAUGHT_SHIFT != 0 || register >= n {
+                if packed >> K_PROTECT_SHIFT != 0 || register >= n {
                     fail(e, "Step::Again from a protected activation or past its registers");
                     return Continue::Stop;
                 }
@@ -4084,26 +4134,29 @@ unsafe fn resume_step(e: &mut Engine<'_>, k: *mut Value, caught: bool) -> Contin
         }
     }
 }
-/// Put the continuation activation now current under a condition case for
-/// CATCHES: a signal it catches lands at `K_CAUGHT` with
-/// `(condition . data)` in `K_RES` (`land`).
+/// Put the continuation activation now current under GUARD: a signal its
+/// condition case catches lands at `K_CAUGHT` with `(condition . data)` in
+/// `K_RES`, a throw to its tag at `K_THROWN` with the value (`land`).
 #[inline(never)]
-fn protect_call(e: &mut Engine<'_>, catches: prim::Catches) {
-    let conditions = match catches {
-        prim::Catches::Everything => Value::TRUE,
-        prim::Catches::Errors => e.vm.intern("error"),
-    };
-    let registry = e.vm.mutator.signal_handlers.len();
-    e.vm.mutator.signal_handlers.push(SignalHandler::Condition(conditions));
-    e.controls.push(Control { kind: ControlKind::Condition(conditions), dest: K_RES, target: K_CAUGHT,
-        dynamic: e.vm.mutator.dynamic.len(), registry: Some(registry) });
+fn protect_call(e: &mut Engine<'_>, guard: prim::Guard) {
+    let pushed = e.vm.push_guard(guard);
+    let dynamic = e.vm.mutator.dynamic.len();
+    if let Some((registry, tag)) = pushed.catch {
+        e.controls.push(Control { kind: ControlKind::Catch(tag), dest: K_RES, target: K_THROWN, dynamic, registry: Some(registry) });
+    }
+    if let Some((registry, choices)) = pushed.condition {
+        e.controls.push(Control { kind: ControlKind::Condition(choices), dest: K_RES, target: K_CAUGHT, dynamic, registry: Some(registry) });
+    }
+    if let Some(mark) = pushed.bind {
+        e.controls.push(Control { kind: ControlKind::HandlerBind { mark }, dest: 0, target: 0, dynamic, registry: None });
+    }
 }
-/// Take the current continuation activation's condition case away
-/// (`protect_call`), its call having returned.
+/// Take what is left of the current continuation activation's guard away
+/// (`protect_call`): all of it after a return, the catch after a caught
+/// signal, nothing after a throw to the tag.
 fn unprotect(e: &mut Engine<'_>) {
-    debug_assert!(e.controls.len() > e.controls_base, "a protected activation holds its condition case");
-    if e.controls.len() > e.controls_base && e.controls.last().is_some_and(|c| matches!(c.kind, ControlKind::Condition(_)) && c.dest == K_RES) {
-        let control = e.controls.pop().expect("the condition case");
+    while e.controls.len() > e.controls_base {
+        let control = e.controls.pop().expect("a guard's control");
         release_control(e, &control);
     }
 }
@@ -4120,16 +4173,25 @@ unsafe fn t2_call(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
         t2_dispatch(e, r, pc, *r.add(K_F), K_SAVED + saved, argc)
     }
 }
-/// `K_CODE[1]`: run the continuation on K_RES and the saved registers;
+/// `K_CODE[1]`: run the continuation on `K_RES` and the saved registers;
 /// `K_CODE[3]` (`K_CAUGHT`): run a protected call's `caught` continuation
-/// on the caught `(condition . data)` in K_RES, where its signal landed.
+/// on the caught `(condition . data)` in `K_RES`, where its signal landed;
+/// `K_CODE[4]` (`K_THROWN`): its `thrown` on the value thrown to its tag.
 /// # Safety
 /// R is the running engine's current frame (`Engine::regs`), a continuation
 /// activation, and PC one of those two instructions.
 unsafe fn t2_resume(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     // SAFETY: R as the function's contract (`# Safety`).
     unsafe {
-        let to = resume_step(&mut e, r, std::ptr::eq(pc, &K_CODE[K_CAUGHT]));
+        let at = |index: usize| std::ptr::eq(pc, std::ptr::from_ref(&K_CODE[index]));
+        let landing = if at(K_CAUGHT) {
+            Landing::Caught
+        } else if at(K_THROWN) {
+            Landing::Thrown
+        } else {
+            Landing::Returned
+        };
+        let to = resume_step(&mut e, r, landing);
         continue_at(e, to)
     }
 }
@@ -4190,7 +4252,7 @@ unsafe fn t2_dispatch(
                 t2_dispatch(e, r, pc, target, offset - base, count)
             }
             // These use neither the site caches nor the caller's width.
-            Primitive::Throw | Primitive::Signal | Primitive::Load | Primitive::Require | Primitive::Eval | Primitive::Macroexpand | Primitive::AutoloadDoLoad | Primitive::ReadHostEvent | Primitive::FormatModeLine | Primitive::MakeInterpretedClosure => {
+            Primitive::Throw | Primitive::Signal | Primitive::Load | Primitive::Require | Primitive::Eval | Primitive::Macroexpand | Primitive::AutoloadDoLoad | Primitive::ReadHostEvent | Primitive::FormatModeLine | Primitive::MakeInterpretedClosure | Primitive::EvalToplevel => {
                 invoke_full(e, r, pc, target, start, argc)
             }
             _ => {
@@ -4250,6 +4312,34 @@ fn remember_symbol(e: &mut Engine<'_>, site: usize, symbol: Value, closure: Valu
     }
     e.entries[site].target = symbol;
     e.entries[site].world_version = e.vm.world_version;
+}
+/// Remember at the generic call SITE that SYMBOL's function is the leaf
+/// TARGET, which the site may run with ARGC arguments (`prim::site_leaf`), as
+/// `remember_symbol' remembers a closure and on the same terms: a `funcall'
+/// or `mapcar' of a primitive's symbol then calls its leaf without resolving
+/// the symbol again. Whether it did.
+#[inline(never)]
+fn remember_leaf(e: &mut Engine<'_>, site: usize, symbol: Value, target: Value, argc: usize) -> bool {
+    let Some(leaf) = prim::generated(target).and_then(|d| prim::site_leaf(d, argc)) else { return false };
+    let Some(slot) = symbol.index_if(7).and_then(|i| i.checked_sub(1)) else { return false };
+    if e.vm.profiler.next_call
+        || e.vm.slots.get(slot).is_none_or(|cell| cell.function != target)
+        || e.vm.macros.contains(&slot)
+        || e.vm.own_symbol_names.contains_key(&slot)
+        || site >= e.entries.len()
+    {
+        return false;
+    }
+    e.inline_bodies[site] = None;
+    e.entries[site] = EntryCache {
+        world_version: e.vm.world_version,
+        target: symbol,
+        function: leaf as usize,
+        lowered: false,
+        simple_arity: SYMBOL_LEAF_ENTRY + argc,
+        primitive: None,
+    };
+    true
 }
 /// Follow symbol function indirections; `None` after recording the fault.
 #[inline(never)]
@@ -4377,9 +4467,6 @@ pub(crate) fn primitive_target(p: Primitive) -> PrimitiveCall {
     use Primitive::*;
     match p {
         ClosureMetadata | ClosureDocument | MakeInterpretedClosure => Vm::interpreted_closure_primitive,
-        ForwardChar | BackwardChar | BeginningOfLine | EndOfLine => {
-            Vm::command_primitive
-        }
         // Their own entry, which raises a poll's escape (`primitive_value`).
         DeepEqual => |vm, p, start, n| vm.inside_quit_scope(|vm| vm.eval_data_primitive(p, start, n)),
         // Granting their quit scope at their first chunk boundary
@@ -4387,7 +4474,7 @@ pub(crate) fn primitive_target(p: Primitive) -> PrimitiveCall {
         Append => |vm, _, start, n| vm.append_values::<true>(start, n),
         Min => |vm, _, start, n| vm.min_max::<true>(start, n, std::cmp::Ordering::Less),
         Max => |vm, _, start, n| vm.min_max::<true>(start, n, std::cmp::Ordering::Greater),
-        TempBuffer | GetBuffer | ForwardLine | SwitchToBuffer | EmacsLispMode | MenuBarMode
+        TempBuffer | GetBuffer | SwitchToBuffer | EmacsLispMode | MenuBarMode
         | ForceModeLineUpdate | LocateLibrary | Daemonp | DaemonInitialized => {
             Vm::eval_buffer_primitive
         }
@@ -4423,14 +4510,14 @@ pub(crate) fn primitive_target(p: Primitive) -> PrimitiveCall {
         // The other loader primitives never come here: the engine lends them
         // (`loader_body`). These two run no Lisp.
         Provide | Featurep => feature_call,
-        Load | Require | Eval | Macroexpand | AutoloadDoLoad | ReadHostEvent | FormatModeLine => |_, _, _, _| {
+        Load | Require | Eval | Macroexpand | AutoloadDoLoad | ReadHostEvent | FormatModeLine | EvalToplevel => |_, _, _, _| {
             Err("a loader primitive is lent from its engine (`loader_body`), never called here".into())
         },
         Get | Put | RawPropertiesAt | GetCharProperty | BufferSubstring
         | InsertInherit | KillNew | CurrentKill | YankPart | YankFinalize | YankPropertyRun
         | YankFontLockFace | YankCategory | GetProperty => Vm::annotation_primitive,
         p if (List as usize..=Memq as usize).contains(&(p as usize)) => Vm::bootstrap_primitive,
-        p if (p as usize) >= CurrentBuffer as usize => Vm::buffer_primitive,
+        p if (p as usize) >= Insert as usize => Vm::buffer_primitive,
         _ => Vm::primitive,
     }
 }
@@ -4472,20 +4559,6 @@ fn primitive_value(
     // allocations below: `list_value` only pushes, and collection is request
     // driven, which is the same sequencing `condition_call` and `hash_call` rely
     // on.
-    if desc.adapter == Adapter::Command {
-        let mut signal = None;
-        let result = e.vm.command_call(p, start, argc, &mut signal);
-        if let Some((condition, data)) = signal {
-            e.escape = Some(Escape::Signal(condition, data));
-        }
-        return match result {
-            Ok(value) => Some(value),
-            Err(error) => {
-                e.error = Some(error);
-                None
-            }
-        };
-    }
     if desc.adapter == Adapter::DisplayError {
         if argc < 1 {
             e.error = Some("wrong primitive arity".into());
@@ -4543,6 +4616,9 @@ fn primitive_value(
 /// `EntryCache::simple_arity' of a leaf site, plus its argument count; the
 /// leaf's body is in `function' (`prim::site_leaf').
 const LEAF_ENTRY: usize = usize::MAX / 2;
+/// `EntryCache::simple_arity' of a generic site that remembered its symbol's
+/// leaf (`remember_leaf'), plus its argument count.
+const SYMBOL_LEAF_ENTRY: usize = usize::MAX / 4;
 /// `EntryCache::simple_arity' of a legacy primitive's site.
 const PRIMITIVE_ENTRY: usize = usize::MAX - 1;
 /// `EntryCache::simple_arity' of a closure with captures, optionals or
@@ -4727,10 +4803,24 @@ unsafe fn primitive(
         let base = r.offset_from(en.vm.mutator.stack.as_ptr()) as usize;
         let p = prim::legacy(target).expect("legacy primitive");
         debug_assert!(
-            matches!(p, Primitive::Load | Primitive::Require | Primitive::Eval | Primitive::Macroexpand | Primitive::AutoloadDoLoad | Primitive::ReadHostEvent | Primitive::FormatModeLine | Primitive::MakeInterpretedClosure),
+            matches!(p, Primitive::Load | Primitive::Require | Primitive::Eval | Primitive::Macroexpand | Primitive::AutoloadDoLoad | Primitive::ReadHostEvent | Primitive::FormatModeLine | Primitive::MakeInterpretedClosure | Primitive::EvalToplevel),
             "invoke_full sends only the primitives that run Lisp here"
         );
         debug_assert_eq!(r, en.regs, "a call runs in the current frame");
+        // Fautoload_do_load returns FUNDEF itself unless it is an autoload:
+        // `macroexpand-1` asks it of every head it expands, and none of
+        // them needs the lend.
+        if p == Primitive::AutoloadDoLoad && (1..=3).contains(&argc) {
+            let fundef = en.vm.mutator.stack[base + start];
+            if !en.vm.autoload_object(fundef) {
+                leave_native(en);
+                *r.add((*pc).a) = fundef;
+                if en.vm.mutator.deferred_writes.is_empty() {
+                    return advance(e, r, pc);
+                }
+                return drain_at(e, Pc::new(pc.add(1)));
+            }
+        }
         orchestrate(e, (Pc::new(pc), Box::new((p, base + start, argc))), loader_body, continue_at)
     }
 }
@@ -5344,6 +5434,8 @@ through!(get, |e, x, y| e.vm.get_kernel(x, y));
 through!(nthcdr, |e, x, y| e.vm.nthcdr_kernel(x, y));
 through!(symbol_function, |e, x| function_cell(e.vm, x).unwrap_or(Value::UNBOUND));
 through!(symbol_value, |e, x| if watched(e) { Value::UNBOUND } else { e.vm.plain_symbol_value(x) });
+through!(match_beginning, |e, x| e.vm.match_limit_kernel(x, false));
+through!(match_end, |e, x| e.vm.match_limit_kernel(x, true));
 through!(max, |_e, x, y| if x.0 & 3 != 1 || y.0 & 3 != 1 { Value::UNBOUND } else if (y.0 as i64) > (x.0 as i64) { y } else { x });
 through!(min, |_e, x, y| if x.0 & 3 != 1 || y.0 & 3 != 1 { Value::UNBOUND } else if (y.0 as i64) < (x.0 as i64) { y } else { x });
 /// # Safety
@@ -5419,7 +5511,7 @@ unsafe fn insert_string(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> V
 /// `insert_string''s insertion of string S at point in the current
 /// buffer when it runs no Lisp: None for the general call, Some(false) if
 /// its undo record or mark deactivation failed. Kept out of line, as
-/// `buffer_read_value' is, so the handler's dispatch stays a tail call.
+/// the point reads are (`crate::point_reads'), so the handler's dispatch stays a tail call.
 #[inline(never)]
 fn quiet_insert(vm: &mut Vm, s: Value) -> Option<bool> {
     let t = vm.buffer_cell();
@@ -5521,98 +5613,39 @@ fn quiet_append(vm: &mut Vm, a: usize, b: usize) -> Option<usize> {
         return None;
     }
     let length = chars.len();
-    if !chars.is_utf8() || !chars.properties.is_empty() || !text.quiet_insert_utf8(chars.as_str()) {
+    if !chars.is_utf8() || !chars.properties.is_empty() || !text.quiet_insert_utf8(chars.as_str(), false) {
         return None;
     }
     Some(length)
 }
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn buffer_read(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        let i = &*pc;
-        let x = if i.e == 0 { Value::NIL } else { *r.add(i.d) };
-        let Some(value) = buffer_read_value(e.vm, i.value, x) else {
-            return sealed_call(e, r, pc);
-        };
-        *r.add(i.a) = value;
-        advance(e, r, pc)
-    }
-}
-/// The fast buffer read of `buffer_read' (char-after, goto-char, point,
-/// point-min, point-max, buffer-size) with argument X, or None for the
-/// general call. Kept out of line: its locals would otherwise stay live
-/// across the handler's dispatch to the next instruction, which then
-/// cannot be a tail call, and every loop iteration keeps a native frame.
-#[inline(never)]
-fn buffer_read_value(vm: &mut Vm, target: Value, x: Value) -> Option<Value> {
-    let v = vm.buffer_cell();
-    if v == Value::NIL || !v.tag_is(0) {
-        return None;
-    }
-    let index = v.payload() as usize - 1;
-    let kind = (target.0 >> 3) as usize;
-    if kind == Primitive::GotoChar as usize {
-        return buffer_goto_char(vm, index, x);
-    }
-    let Some(data::Object::Buffer(t)) = vm.objects.get(index) else {
-        return None;
-    };
-    let accessible = t.accessible();
-    let number = if kind == Primitive::CharAfter as usize {
-        if x != Value::NIL
-            && x.tag_is(1)
-            && x.0 as i64 >> 2 >= 1
-            && accessible.start.0 == 0
-            && accessible.end.0 == t.len_bytes()
-        {
-            let ch = t.character_of_char(coordinates::CharOffset((x.0 as i64 >> 2) as usize - 1)).ok()?;
-            return Some(ch.map(|n| Value::fixnum(n as i64).unwrap()).unwrap_or(Value::NIL));
-        }
-        let p = if x == Value::NIL {
-            t.point
-        } else {
-            if !x.tag_is(1) || x.0 as i64 >> 2 < 1 {
-                return None;
+/// The point primitives' threaded kernels: each runs its in-place case
+/// (`crate::point_reads`) on the call's one argument, nil for none, and
+/// calls the leaf for the rest.
+mod in_place {
+    use super::{advance, sealed_call, Eng, Inst, Value};
+    use crate::point_reads;
+    macro_rules! kernel {
+        ($($name:ident),*) => {$(
+            /// # Safety
+            /// R is the running engine's current frame (`Engine::regs`) and PC an
+            /// instruction of the function running in it: the registers and constants
+            /// its operands name lie in that frame and code, as lowering checked.
+            pub(super) unsafe fn $name(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
+                // SAFETY: R and PC as the function's contract (`# Safety`).
+                unsafe {
+                    let i = &*pc;
+                    let x = if i.e == 0 { Value::NIL } else { *r.add(i.d) };
+                    let Some(value) = point_reads::$name(e.vm, x) else {
+                        return sealed_call(e, r, pc);
+                    };
+                    *r.add(i.a) = value;
+                    advance(e, r, pc)
+                }
             }
-            t.byte_of_char(coordinates::CharOffset((x.0 as i64 >> 2) as usize - 1)).ok()?
-        };
-        if accessible.contains(&p) {
-            t.character_at(p).unwrap()
-        } else {
-            None
-        }
-    } else if kind == Primitive::Point as usize {
-        Some((t.char_of_byte(t.point).unwrap().0 + 1) as i64)
-    } else if kind == Primitive::PointMin as usize {
-        Some((t.char_of_byte(accessible.start).unwrap().0 + 1) as i64)
-    } else if kind == Primitive::PointMax as usize {
-        Some((t.char_of_byte(accessible.end).unwrap().0 + 1) as i64)
-    } else {
-        Some(t.len_chars() as i64)
-    };
-    Some(number.map(|n| Value::fixnum(n).unwrap()).unwrap_or(Value::NIL))
-}
-/// The fixnum `goto-char` X of `buffer_read_value`, in the buffer at object
-/// INDEX: its one store, so the only branch that takes the entry `&mut`.
-fn buffer_goto_char(vm: &mut Vm, index: usize, x: Value) -> Option<Value> {
-    // A shared look first: a unibyte buffer falls back unmarked.
-    if !x.tag_is(1) || !matches!(vm.objects.get(index), Some(data::Object::Buffer(_))) {
-        return None;
+        )*};
     }
-    let Some(data::Object::Buffer(t)) = vm.objects.get_entry_mut(index) else {
-        return None;
-    };
-    let accessible = t.accessible();
-    let c = (x.0 as i64 >> 2).saturating_sub(1).max(0) as usize;
-    t.point = t
-        .byte_of_char(coordinates::CharOffset(c.min(t.len_chars())))
-        .unwrap()
-        .clamp(accessible.start, accessible.end);
-    Some(x)
+    kernel!(current_buffer, point, point_min, point_max, buffer_size, goto_char, char_after, char_before,
+        following_char, preceding_char, bobp, eobp, bolp, eolp, forward_char, backward_char);
 }
 /// A type predicate kernel: BODY maps the argument to a bool with no
 /// fallback, as GNU's `Bconsp` and friends do.
@@ -5987,7 +6020,7 @@ unsafe fn cold_step(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst) -> Optio
                 }
                 Op::Condition(dest, conditions, target) => {
                     let registry = e.vm.mutator.signal_handlers.len();
-                    e.vm.mutator.signal_handlers.push(SignalHandler::Condition(conditions));
+                    e.vm.mutator.signal_handlers.push(SignalHandler::Condition { choices: conditions, debug: false });
                     e.controls.push(Control {
                         kind: ControlKind::Condition(conditions), dest, target,
                         dynamic: e.vm.mutator.dynamic.len(), registry: Some(registry),

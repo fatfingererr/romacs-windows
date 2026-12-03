@@ -372,6 +372,8 @@ fn got_form(cx: &mut Leaf<'_>, form: Value, saved: &[Value]) -> Next {
         return Err(Fault::Wrong("commandp", function));
     }
     let specs = car(cx, cdr(cx, form)?)?;
+    // `(interactive)': GNU's `Feval' of nil is nil, and enters no Lisp.
+    if specs == Value::NIL { return got_values(cx, Value::NIL, saved); }
     let mut saved = saved.to_vec();
     if !matches!(cx.kind(specs), Kind::String | Kind::Bytes) {
         // callint.c:309-340: evaluate the spec. GNU evaluates it in an

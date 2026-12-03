@@ -36,7 +36,7 @@ pub(crate) use keyseq::{read_key_sequence, read_key_sequence_vs};
 pub(crate) use idle::idle_round;
 pub use idle::IdleRound;
 pub(crate) use read_char::read_filtered_event;
-pub(crate) use step::{command_loop_step, reset};
+pub(crate) use step::{command_loop_step, finish, reset};
 pub(crate) use turn::command_loop_prologue;
 pub(crate) use stream::{MAIN, Reads, Store, StreamId, Streams};
 use stream::Act;
@@ -61,6 +61,29 @@ impl Vm {
     pub(crate) fn store_stream(&mut self, store: Store<'_>) {
         let id = self.stream();
         self.streams.store(id, store);
+    }
+    /// Whether a Lisp unread queue holds an event, for the host's loop:
+    /// `read_char`'s first sources (`take_queued`), read with no Lisp.
+    pub fn unread_pending(&mut self) -> bool {
+        [Known::UnreadPostInputMethodEvents, Known::UnreadCommandEvents, Known::UnreadInputMethodEvents]
+            .into_iter().any(|name| get(self, name) != Value::NIL)
+    }
+    /// The selected window's buffer made current, as the command loop
+    /// makes it before a command.
+    ///
+    /// # Errors
+    /// When the selected window is not a live window.
+    pub fn window_buffer_current(&mut self) -> crate::Result<()> {
+        step::window_buffer_current(self)
+    }
+    /// The variable NAME: None while void, else whether it is non-nil. A
+    /// host's flag read with no Lisp.
+    pub fn variable_non_nil(&mut self, name: &str) -> Option<bool> {
+        let slot = self.slot(name);
+        match self.variable_value(slot) {
+            Ok(value) if value != Value::UNBOUND => Some(value != Value::NIL),
+            _ => None,
+        }
     }
     /// The number of the input stream current on this mutator.
     pub fn input_stream_current(&self) -> usize {

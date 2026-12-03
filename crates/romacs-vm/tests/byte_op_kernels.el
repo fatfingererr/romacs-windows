@@ -214,6 +214,26 @@
     (push (format "list: %S %S %S" (funcall bok-list0) (funcall bok-list1 1) (funcall bok-list3 1 2 3)) lines)
     (nreverse lines)))
 
+(defconst bok-match-beginning (bok-compile (lambda (n) (match-beginning n))))
+(defconst bok-match-end (bok-compile (lambda (n) (match-end n))))
+
+(defun bok-match-lines ()
+  "The match registers after each kind of match, compiled and called."
+  (let ((lines nil))
+    (dolist (c `(("string" ,(lambda () (string-match "x\\(a\\)\\|y\\(b\\)\\(c\\)?" "zyb")))
+                 ("buffer" ,(lambda () (goto-char 3) (looking-at "\\([0-9]\\)\\([0-9]\\)")))
+                 ("failed" ,(lambda () (string-match "q" "zyb")))
+                 ("cleared" ,(lambda () (set-match-data nil)))))
+      (funcall (nth 1 c))
+      (dolist (n `(0 1 2 3 4 1000 -1 ,(expt 2 70) 1.0 nil a))
+        (push (format "match %s %S: %s %s | %s %s" (car c) n
+                      (bok-show (lambda () (funcall bok-match-beginning n)))
+                      (bok-show (lambda () (funcall bok-match-end n)))
+                      (bok-show (lambda () (funcall 'match-beginning n)))
+                      (bok-show (lambda () (funcall 'match-end n))))
+              lines)))
+    (nreverse lines)))
+
 (defun bok-run ()
   "Every case, one per line."
   (with-current-buffer (setq bok-buffer (get-buffer-create "bok"))
@@ -221,7 +241,7 @@
     (setq bok-marker (copy-marker 5))
     (setq bok-unset-marker (make-marker))
     (mapconcat #'identity
-               (append (bok-numeric-lines) (bok-equal-lines) (bok-sequence-lines))
+               (append (bok-numeric-lines) (bok-equal-lines) (bok-sequence-lines) (bok-match-lines))
                "\n")))
 
 ;;; byte_op_kernels.el ends here

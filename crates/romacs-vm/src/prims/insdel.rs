@@ -58,6 +58,13 @@ fn insert_from(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
         let Some(&arg) = saved.get(ARGS + next) else {
             return insert_finished(cx, saved[0].integer_value().unwrap_or(0));
         };
+        // A plain string where no Lisp runs goes in quietly, as the `insert'
+        // op puts it: before markers or not, with no bracket.
+        let kind = saved[0].integer_value().unwrap_or(0);
+        if kind & !2 == 0 && cx.quiet_insert_value(arg, kind & 2 != 0)? {
+            saved[1] = fixnum(next as i64 + 1);
+            continue;
+        }
         let character = arg.integer_value().is_some_and(|c| (0..=crate::lstring::MAX_CHAR as i64).contains(&c));
         if !character {
             match cx.string_chars(arg) {

@@ -55,7 +55,7 @@ fn pass<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, out: &RootFrame, typing: &mut
 }
 
 /// The selected window's buffer made current.
-fn window_buffer_current(vm: &mut Vm) -> crate::Result<()> {
+pub(super) fn window_buffer_current(vm: &mut Vm) -> crate::Result<()> {
     let window = vm.selected_window_value()?;
     let buffer = vm.window(window)?.buffer;
     Leaf::new(vm).make_current(buffer);
@@ -66,6 +66,13 @@ fn window_buffer_current(vm: &mut Vm) -> crate::Result<()> {
 /// command (`romacs--command-loop-top`, a leaf) so idle timers and
 /// redisplay see no command running: the window's buffer current, and the
 /// running command's variables nil, telling no watcher.
+/// `(prog1 this-command (romacs--command-loop-top))`: the command that ran,
+/// read before `reset` clears it. Nothing here collects.
+pub(crate) fn finish(vm: &mut Vm) -> crate::Result<Value> {
+    let command = super::get(vm, Known::ThisCommand);
+    reset(vm)?;
+    Ok(command)
+}
 pub(crate) fn reset(vm: &mut Vm) -> crate::Result<()> {
     window_buffer_current(vm)?;
     // A variable already nil is left: the step's own top follows the
@@ -229,6 +236,7 @@ fn command<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>) -> Done<()> {
         call_named(m, gc.by_ref(), Known::UndoAutoAddBoundary, (), |_, ()| Args::none())?;
     }
     m.leaf((), |vm, ()| vm.note_command_point().map_err(|error| escape(vm, error)))?;
+    // REENTRY(execute, clean): dispatch::execute decides on the command's symbol and plist in a leaf, writing debug-on-next-call and the prefix variables only when no watcher sees them and both functions are Romacs's own (`ready`): no Lisp; nothing heap is used after
     if m.leaf((), |vm, ()| super::dispatch::execute(vm))? {
         let mark = m.leaf((), |vm, ()| super::dispatch::enter_command_execute(vm));
         let called = call_named(m, gc, Known::CallInteractively, (), |vm, ()| Args::one(get(vm, Known::ThisCommand)));

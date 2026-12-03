@@ -28,6 +28,7 @@ fn buffer_file_name(cx; optional buffer: Value) {
 
 defsubr! { name = "char-before", gnu = "editfns.c:1070", effect = Reads,
 fn char_before(cx; optional position: Value) {
+    if let Some(v) = cx.in_place(crate::point_reads::char_before, position) { return Ok(v); }
     cx.character_before(position)
 }}
 

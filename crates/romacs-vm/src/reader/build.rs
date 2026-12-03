@@ -16,7 +16,7 @@ impl Vm {
     /// strings whose SHORTHAND prefixes it, or None. A name made only of
     /// `^*+-/<=>_|' (symbol_char_span) is exempt, as is `#_' syntax.
     fn shorthand_longhand(&mut self, token: &str) -> Result<Option<String>> {
-        let Some(&slot) = self.names.get("read-symbol-shorthands") else { return Ok(None) };
+        let slot = self.known_slot(crate::Known::ReadSymbolShorthands);
         let shorthands = self.variable_value(slot)?;
         if matches!(shorthands, Value::NIL | Value::UNBOUND) || token.bytes().all(|b| b"^*+-/<=>_|".contains(&b)) {
             return Ok(None);
@@ -121,6 +121,14 @@ impl Vm {
             Object::Buffer(b) => {
                 let end = b.accessible().end.0;
                 while out.len() < n && at < end {
+                    // An ASCII run is taken from the text where it lies; ASCII
+                    // is never a raw byte's placeholder, so it is its own code.
+                    let room = (end - at).min(n - out.len());
+                    let ascii = push_ascii(&mut out, b.chunk_from(at), room);
+                    if ascii > 0 {
+                        at += ascii;
+                        continue;
+                    }
                     let c = b.character_at(ByteOffset(at))?.ok_or("invalid buffer reader point")? as u32;
                     let width = crate::lstring::char_string(c, &mut [0; 5]);
                     out.push((c, width_u8(width)));
@@ -204,6 +212,19 @@ pub(super) fn string_char(vm: &mut Vm, (root, byte): (usize, usize)) -> Result<(
 pub(super) fn width_u8(width: usize) -> u8 {
     u8::try_from(width).unwrap_or(u8::MAX)
 }
+/// The ASCII run at the start of BYTES, at most N of it, pushed onto OUT as
+/// a chunk holds characters (each its own code, one byte wide), in one
+/// pass: how many.
+fn push_ascii(out: &mut Vec<(u32, u8)>, bytes: &[u8], n: usize) -> usize {
+    let start = out.len();
+    for &c in &bytes[..bytes.len().min(n)] {
+        if !c.is_ascii() {
+            break;
+        }
+        out.push((u32::from(c), 1));
+    }
+    out.len() - start
+}
 /// Up to N characters of the string stream rooted at ROOT from BYTE: each
 /// one's code and width, as `string_char` reads them one at a time.
 pub(super) fn string_chars(vm: &mut Vm, (root, mut byte, n): (usize, usize, usize)) -> Result<Vec<(u32, u8)>> {
@@ -213,6 +234,13 @@ pub(super) fn string_chars(vm: &mut Vm, (root, mut byte, n): (usize, usize, usiz
     // have shortened it): the reader errs only if it reaches that one.
     let mut out = Vec::with_capacity(n);
     while out.len() < n {
+        // An ASCII run is its own codes, one byte each, in either representation.
+        let room = n - out.len();
+        let ascii = push_ascii(&mut out, bytes.get(byte..).unwrap_or_default(), room);
+        if ascii > 0 {
+            byte += ascii;
+            continue;
+        }
         let decoded = bytes.get(byte..).filter(|b| !b.is_empty()).ok_or_else(|| "string stream changed length".into())
             .and_then(|rest| super::parse::string_input_char(rest, multibyte));
         match decoded {
@@ -244,26 +272,6 @@ pub(super) fn string_width(vm: &mut Vm, (root, code): (usize, u32)) -> Result<us
     let view = vm.str_view(vm.mutator.external_roots[root]).ok_or("string stream no longer exists")?;
     Ok(if view.is_multibyte() { crate::lstring::char_string(code, &mut [0; 5]) } else { 1 })
 }
-/// Inside a string literal read from the string stream rooted at ROOT, from
-/// BYTE (CHARACTER of END), the characters up to the next quote or backslash,
-/// pushed onto S in one pass; whether any is non-ASCII, and the byte and
-/// character the run stopped at.
-pub(super) fn string_run(vm: &mut Vm, (mut s, (root, mut byte, mut character, end)): (Vec<u32>, (usize, usize, usize, usize))) -> (Vec<u32>, bool, usize, usize) {
-    let mut unicode = false;
-    if let Some(view) = vm.str_view(vm.mutator.external_roots[root]) {
-        let (bytes, multibyte) = (view.bytes(), view.is_multibyte());
-        while character < end {
-            let Some(rest) = bytes.get(byte..).filter(|rest| !matches!(rest.first(), None | Some(b'"' | b'\\'))) else { break };
-            let Ok((c, width)) = super::parse::string_input_char(rest, multibyte) else { break };
-            unicode |= (128..0x3fff80).contains(&c);
-            s.push(c);
-            (character, byte) = (character + 1, byte + width);
-        }
-    }
-    (s, unicode, byte, character)
-}
-/// The next character of the buffer or marker stream rooted at ROOT.
-#[inline]
 /// CODE unread to the buffer or marker stream rooted at ROOT.
 pub(super) fn buffer_unget(vm: &mut Vm, (root, code): (usize, u32)) -> Result<()> {
     vm.reader_buffer_unget(vm.mutator.external_roots[root], code)
@@ -310,17 +318,29 @@ pub(super) fn radix_integer(vm: &mut Vm, (token, radix): (&str, u32)) -> Result<
     let value = vm.integer_from_radix(token, radix)?;
     Ok(keep(vm, value))
 }
-/// A token read as a number when it spells one, else as a symbol under
-/// `read-symbol-shorthands`; ESCAPED, a symbol whatever it spells.
-pub(super) fn atom(vm: &mut Vm, (token, escaped): (&str, bool)) -> Result<usize> {
+/// Whether a symbol read now may take a shorthand: `read-symbol-shorthands`
+/// is set (or can't be read, so `atom` meets the error).
+pub(super) fn shorthands(vm: &mut Vm, (): ()) -> bool {
+    let slot = vm.known_slot(crate::Known::ReadSymbolShorthands);
+    !matches!(vm.variable_value(slot), Ok(Value::NIL | Value::UNBOUND))
+}
+/// A token read as a number when it spells one, else as a symbol, under
+/// `read-symbol-shorthands` when SHORTHANDS (`shorthands`); ESCAPED, a
+/// symbol whatever it spells.
+pub(super) fn atom(vm: &mut Vm, (token, escaped, shorthands): (&str, bool, bool)) -> Result<usize> {
     if !escaped {
         // GNU also accepts decimal integers with a trailing dot.
         let integer = token.strip_suffix('.').unwrap_or(token);
         let digits = integer.strip_prefix(['+', '-']).unwrap_or(integer);
         if !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit()) {
             // A fixnum when it fits, else a bignum.
-            let n: num_bigint::BigInt = integer.parse().map_err(|_| "invalid integer")?;
-            let value = vm.bigint(n);
+            let value = match integer.parse::<i64>().ok().and_then(|n| Value::integer(n).ok()) {
+                Some(value) => value,
+                None => {
+                    let n: num_bigint::BigInt = integer.parse().map_err(|_| "invalid integer")?;
+                    vm.bigint(n)
+                }
+            };
             return Ok(keep(vm, value));
         }
         // A lone `.' token here was followed by `)` or `]`, which GNU's dot
@@ -345,23 +365,23 @@ pub(super) fn atom(vm: &mut Vm, (token, escaped): (&str, bool)) -> Result<usize>
             }
         }
     }
-    let longhand = vm.shorthand_longhand(token)?;
+    let longhand = if shorthands { vm.shorthand_longhand(token)? } else { None };
     let symbol = vm.intern(longhand.as_deref().unwrap_or(token));
     Ok(keep(vm, symbol))
 }
 /// The string literal of the characters S: multibyte when UNICODE (GNU
 /// `read_string_literal`: only for a character above 127 that is not a raw byte).
-pub(super) fn string_literal(vm: &mut Vm, (s, unicode): (Vec<u32>, bool)) -> usize {
+pub(super) fn string_literal(vm: &mut Vm, (s, unicode): (&[u32], bool)) -> usize {
     let value = if unicode {
         let mut bytes = Vec::new();
-        for c in s {
+        for &c in s {
             let mut encoded = [0; 5];
             let n = crate::lstring::char_string(c, &mut encoded);
             bytes.extend_from_slice(&encoded[..n]);
         }
         vm.make_lisp_string(bytes, true)
     } else {
-        let bytes = s.into_iter().map(|c| if c >= 0x3fff80 { (c - 0x3fff00) as u8 } else { c as u8 }).collect::<Vec<_>>();
+        let bytes = s.iter().map(|&c| if c >= 0x3fff80 { (c - 0x3fff00) as u8 } else { c as u8 }).collect::<Vec<_>>();
         // A unibyte literal with bytes above 127 ("\351") is a byte string;
         // ASCII keeps its string slot.
         if bytes.is_ascii() {
@@ -374,13 +394,13 @@ pub(super) fn string_literal(vm: &mut Vm, (s, unicode): (Vec<u32>, bool)) -> usi
 }
 /// The list or, when VECTOR, the vector of the values rooted at VALUES, a
 /// dotted list's tail rooted at TAIL.
-pub(super) fn sequence(vm: &mut Vm, (vector, values, tail): (bool, Vec<usize>, Option<usize>)) -> usize {
+pub(super) fn sequence(vm: &mut Vm, (vector, values, tail): (bool, &[usize], Option<usize>)) -> usize {
     let value = if vector {
-        let values = values.into_iter().map(|i| vm.mutator.external_roots[i]).collect();
+        let values = values.iter().map(|&i| vm.mutator.external_roots[i]).collect();
         vm.allocate_object(Object::Vector(values))
     } else {
         let mut list = tail.map_or(Value::NIL, |t| vm.mutator.external_roots[t]);
-        for index in values.into_iter().rev() {
+        for &index in values.iter().rev() {
             let value = vm.mutator.external_roots[index];
             list = vm.alloc_cons(value, list);
         }
@@ -388,9 +408,10 @@ pub(super) fn sequence(vm: &mut Vm, (vector, values, tail): (bool, Vec<usize>, O
     };
     keep(vm, value)
 }
-/// `(SYMBOL VALUE)', each rooted: a quote, backquote, comma or `#''.
-pub(super) fn prefixed(vm: &mut Vm, (symbol, value): (usize, usize)) -> usize {
-    let list = vm.list_value(&[vm.mutator.external_roots[symbol], vm.mutator.external_roots[value]]);
+/// `(HEAD VALUE)', VALUE rooted: a quote, backquote, comma or `#''.
+pub(super) fn prefixed(vm: &mut Vm, head: crate::Known, value: usize) -> usize {
+    let head = vm.known_symbol(head);
+    let list = vm.list_value(&[head, vm.mutator.external_roots[value]]);
     keep(vm, list)
 }
 /// GNU lread.c `read_bool_vector`'s object: LENGTH bits from the string rooted

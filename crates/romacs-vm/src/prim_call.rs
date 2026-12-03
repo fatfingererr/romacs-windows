@@ -21,8 +21,6 @@ pub(crate) type Kernel = fn(&mut Vm, Primitive, usize, usize) -> Result<Value>;
 pub(crate) enum Adapter {
     /// The kernel's `Err` text, classified by `Vm::primitive_condition`.
     Plain,
-    /// `forward-char` and its kin: `Vm::command_call`'s signal.
-    Command,
     /// `error`: a typed condition built from its format arguments.
     DisplayError,
     /// `define-error`, `error-message-string`, `get`, `put`.
@@ -66,7 +64,6 @@ fn describe(p: Primitive) -> CallDesc {
 fn adapter(p: Primitive) -> Adapter {
     use Primitive::*;
     match p {
-        p if (ForwardChar as usize..=EndOfLine as usize).contains(&(p as usize)) => Adapter::Command,
         DisplayError => Adapter::DisplayError,
         DefineError | ErrorMessage | Get | Put => Adapter::Condition,
         p if crate::hash::is_hash_primitive(p) => Adapter::Hash,

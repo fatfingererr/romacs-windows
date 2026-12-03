@@ -18,6 +18,21 @@ impl Leaf<'_> {
     pub(crate) fn multibyte_text(&self, text: Value) -> bool {
         self.vm.str_view(text).is_some_and(|s| s.is_multibyte())
     }
+    /// Whether string TEXT has no bytes.
+    pub(crate) fn empty_text(&self, text: Value) -> bool {
+        self.vm.str_view(text).is_some_and(|s| s.bytes().is_empty())
+    }
+    /// Whether no watcher hears the variable K, so a store runs no Lisp.
+    pub(crate) fn known_unwatched(&mut self, k: crate::Known) -> bool {
+        let slot = self.vm.known_slot(k);
+        !self.vm.variable_trapped(self.vm.indirect_variable(slot))
+    }
+    /// `set' of the variable K to VALUE, which the caller found unwatched
+    /// (`known_unwatched'): a store that runs no Lisp.
+    pub(crate) fn assign_unwatched(&mut self, k: crate::Known, value: Value) -> std::result::Result<(), Fault> {
+        let slot = self.vm.known_slot(k);
+        self.vm.assign_variable(slot, value).map_err(Fault::Error)
+    }
     /// set_marker_both of MARKER to character POSITION in BUFFER.
     pub(crate) fn place_marker(&mut self, marker: Value, position: i64, buffer: Value) -> std::result::Result<(), Fault> {
         let position = Value::integer(position).map_err(Fault::Error)?;

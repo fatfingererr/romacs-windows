@@ -39,6 +39,7 @@
 (require 'romacs-agent-wire)
 (require 'romacs-agent-events)
 (require 'romacs-agent-turns)
+(require 'romacs-agent-renew)
 (require 'romacs-mcp)
 
 (defconst romacs-agent-service-version '(1 1)
@@ -221,6 +222,8 @@ other first message closes it."
     ("agents/send" . romacs-agent-service--send)
     ("agents/answer" . romacs-agent-service--answer-request)
     ("agents/interrupt" . romacs-agent-service--interrupt)
+    ("agents/select" . romacs-agent-service--select)
+    ("agents/settle" . romacs-agent-service--settle)
     ("agents/start" . romacs-agent-service--start)
     ("agents/projects.list" . romacs-agent-service--projects-list)
     ("agents/providers.list" . romacs-agent-service--providers-list))
@@ -1071,6 +1074,55 @@ sent once while this editor runs."
          (progn (romacs-agent-interrupt (romacs-agent-service--live-session params))
                 (romacs-agent-rpc-object "state" "written"))
        (user-error (romacs-agent-service--fail -32012 "not-live" (error-message-string err)))))))
+
+(defun romacs-agent-service--selection (session params)
+  "What `agents/select''s PARAMS ask SESSION to run on, (PROVIDER MODEL
+EFFORT): each one named, else as SESSION runs now; under another account
+than its own, that account's own model and effort where none is named."
+  (let* ((named (lambda (key) (let ((value (gethash key params))) (and (stringp value) (not (string-empty-p value)) value))))
+         (wanted (romacs-agent--wanted session))
+         (provider (or (funcall named "provider") (plist-get wanted :provider)))
+         (own (equal provider (plist-get wanted :provider))))
+    (list provider (or (funcall named "model") (and own (plist-get wanted :model)))
+          (or (funcall named "effort") (and own (plist-get wanted :effort))))))
+
+(defun romacs-agent-service--select (rpc params)
+  "`agents/select': session ID run on MODEL at EFFORT under PROVIDER
+\(`romacs-agent-service--selection'): within its harness from its next turn
+on, another harness's in a new conversation briefed on this one, now when
+it is idle, else once its turn ends (`romacs-agent-run-on').  Its state:
+written, queued while a harness switch waits for the turn's end, or
+unchanged when it runs on that already."
+  (romacs-agent-service--command
+   rpc "agents/select" params
+   (lambda ()
+     (let ((session (romacs-agent-service--live-session params)))
+       (condition-case err
+           (romacs-agent-rpc-object
+            "state" (pcase (apply #'romacs-agent-run-on session
+                                  (append (romacs-agent-service--selection session params)
+                                          ;; A switch failing later is said in its chat.
+                                          (list nil (romacs-agent-renew--told session "Switch"))))
+                      ('nil "unchanged") ('soon "queued") (_ "written")))
+         (user-error (romacs-agent-service--fail -32602 "bad-params" (error-message-string err))))))))
+
+(defun romacs-agent-service--settle (rpc params)
+  "`agents/settle': settle session ID when ON is true, else bring it back,
+loaded or not, as the board does (`romacs-agent-settle-recorded').  Its
+state: applied, or unknown when there is no such session; and the
+list's revision once its row is made again."
+  (romacs-agent-service--command
+   rpc "agents/settle" params
+   (lambda ()
+     (let ((id (gethash "id" params)) (on (gethash "on" params)))
+       (unless (and (stringp id) (memq on '(t :false)))
+         (romacs-agent-service--fail -32602 "bad-params" "Settle takes an id and on, true or false"))
+       (let ((applied (romacs-agent-settle-recorded id (eq on :false))))
+         (when applied
+           (push id romacs-agent-service--dirty)
+           (romacs-agent-service--refresh))
+         (romacs-agent-rpc-object "state" (if applied "applied" "unknown")
+                                  "revision" (romacs-agent-service--list-revision romacs-agent-service--list)))))))
 
 (defun romacs-agent-service--asked-by (session handle)
   "The harness's id of what SESSION waits on that HANDLE (a table) names,

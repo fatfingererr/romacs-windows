@@ -106,6 +106,10 @@ pub(super) fn execute(vm: &mut Vm) -> Done<bool> {
     // for a command with no such action.
     let selection = fboundp_at(vm, Known::RomacsDeleteSelectionBeforeCommand);
     if selection && !own(vm, Known::RomacsDeleteSelectionBeforeCommand) { return Ok(false); }
+    // Its policy acts only on a region `use-region-p' finds active, which
+    // none is while `mark-active' is nil (romacs-editing.el).
+    let selection = selection && !(own(vm, Known::UseRegionP) && own(vm, Known::RegionActiveP)
+        && get(vm, Known::MarkActive) == Value::NIL);
     let command = get(vm, Known::ThisCommand);
     let properties = [Known::DeleteSelection, Known::Disabled, Known::ByteObsoleteInfo].map(|name| vm.known_symbol(name));
     let autoload = vm.known_symbol(Known::Autoload);

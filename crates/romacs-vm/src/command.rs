@@ -1,7 +1,6 @@
 //! Owned command boundary. Lisp-visible state stays in ordinary traced slots.
 use super::*;
 use crate::brand::{Gc, Mx};
-use data::Object;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CommandEvent {
     Character(i64),
@@ -117,17 +116,6 @@ fn host_outcome(vm: &mut Vm, (): (), ran: Result<Value>) -> Result<(Option<Strin
         Some((vm.display(condition)?, vm.display(data)?))
     };
     Ok((command, signal))
-}
-enum CommandFault {
-    Internal(String),
-    Boundary(&'static str),
-    /// A condition and its data, as a field query signals them.
-    Signal(Value, Value),
-}
-impl From<String> for CommandFault {
-    fn from(s: String) -> Self {
-        Self::Internal(s)
-    }
 }
 impl Vm {
     pub(super) fn form_is_string(&self, form: &Form) -> bool {
@@ -386,112 +374,6 @@ impl Vm {
     /// As `command_keys`.
     pub fn command_event(&mut self, event: CommandEvent) -> Result<CommandOutcome> {
         self.command_keys(std::slice::from_ref(&event))
-    }
-    pub(super) fn command_primitive(
-        &mut self,
-        p: Primitive,
-        start: usize,
-        n: usize,
-    ) -> Result<Value> {
-        self.command_impl(p, start, n).map_err(|f| match f {
-            CommandFault::Internal(s) => s,
-            CommandFault::Boundary(s) => s.into(),
-            CommandFault::Signal(condition, _) => self.display(condition).unwrap_or_else(|e| e),
-        })
-    }
-    pub(super) fn command_call(
-        &mut self,
-        p: Primitive,
-        start: usize,
-        n: usize,
-        signal: &mut Option<(Value, Value)>,
-    ) -> Result<Value> {
-        self.command_impl(p, start, n).map_err(|f| match f {
-            CommandFault::Internal(s) => {
-                if s == "buffer mutation refused: read-only" {
-                    let condition = self.intern("buffer-read-only");
-                    let data = self.list_value(&[self.buffer_cell()]);
-                    *signal = Some((condition, data));
-                }
-                s
-            }
-            CommandFault::Boundary(s) => {
-                let condition = self.intern(s);
-                *signal = Some((condition, Value::NIL));
-                s.into()
-            }
-            CommandFault::Signal(condition, data) => {
-                *signal = Some((condition, data));
-                self.display(condition).unwrap_or_else(|e| e)
-            }
-        })
-    }
-    fn command_impl(
-        &mut self,
-        p: Primitive,
-        start: usize,
-        n: usize,
-    ) -> std::result::Result<Value, CommandFault> {
-        use Primitive::*;
-        let valid = match p {
-            ForwardChar | BackwardChar | BeginningOfLine | EndOfLine => n <= 1,
-            _ => false,
-        };
-        if !valid {
-            return Err(CommandFault::Internal("wrong primitive arity".into()));
-        }
-        let count = if n == 0
-            || (self.mutator.stack[start] == Value::NIL
-                && matches!(p, ForwardChar | BackwardChar | BeginningOfLine | EndOfLine))
-        {
-            1
-        } else {
-            self.mutator.stack[start].as_integer()?
-        };
-        if matches!(p, BeginningOfLine | EndOfLine) {
-            // cmds.c: point to the field-respecting line boundary.
-            let target = crate::prim::line_field_position(self, Value::integer(count)?, p == EndOfLine)
-                .map_err(|fault| { let (condition, data) = self.fault(fault); CommandFault::Signal(condition, data) })?;
-            self.command_buffer_call(GotoChar, &[Value::integer(target)?])?;
-            return Ok(Value::NIL);
-        }
-        let index = self.buffer_index()?;
-        let (point_byte, low_byte, high_byte) = match &self.objects[index] {
-            Object::Buffer(b) => { let range = b.accessible(); (b.point.0, range.start.0, range.end.0) }
-            Object::ByteBuffer(b) => (b.point.0, b.restriction.start.0, b.restriction.end.0),
-            _ => unreachable!(),
-        };
-        let char_of = |byte: usize| -> std::result::Result<usize, CommandFault> {
-            Ok(match &self.objects[index] {
-                Object::Buffer(b) => b.char_of_byte(crate::coordinates::ByteOffset(byte))?.0,
-                _ => byte,
-            })
-        };
-        let (point, low, high) = (char_of(point_byte)?, char_of(low_byte)?, char_of(high_byte)?);
-        let delta = if p == BackwardChar {
-            -count
-        } else {
-            count
-        };
-        let target = (point as i64).saturating_add(delta);
-        let boundary = if target < (low as i64) {
-            Some("beginning-of-buffer")
-        } else if target > (high as i64) {
-            Some("end-of-buffer")
-        } else {
-            None
-        };
-        let dest = target.clamp(low as i64, high as i64);
-        self.command_buffer_call(GotoChar, &[Value::integer(dest + 1)?])?;
-        if let Some(s) = boundary {
-            return Err(CommandFault::Boundary(s));
-        }
-        Ok(Value::NIL)
-    }
-    fn command_buffer_call(&mut self, p: Primitive, args: &[Value]) -> Result<Value> {
-        // A buffer kernel, on the kernel file: a running engine's registers
-        // stay where they are.
-        self.with_kernel_stack(args, |vm, n| vm.buffer_primitive(p, 0, n))
     }
 }
 

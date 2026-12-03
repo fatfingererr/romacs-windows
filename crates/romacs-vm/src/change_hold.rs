@@ -82,11 +82,11 @@ impl Vm {
         self.push_hold(buffer, Value::NIL);
     }
 
-    /// The anchors of the positions held in BUFFERS.
-    pub(crate) fn held_anchors(&self, buffers: &[Value]) -> Vec<Anchor> {
+    /// The anchors of the positions held in BUFFERS, by object index.
+    pub(crate) fn held_anchors(&self, buffers: &[usize]) -> Vec<Anchor> {
         // HOST(dynamic:saved): reads the holds' anchors, no saved value
         self.mutator.dynamic.iter()
-            .filter(|&&(slot, _, owner, _)| slot == self.hold_slot && buffers.contains(&owner))
+            .filter(|&&(slot, _, owner, _)| slot == self.hold_slot && owner.index_if(0).is_some_and(|i| buffers.iter().any(|&b| i == b + 1)))
             .filter_map(|&(_, payload, ..)| Some(Anchor::from_bits((payload.integer_value()? + FIXNUM_OFFSET) as u64)))
             .collect()
     }

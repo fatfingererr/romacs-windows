@@ -128,7 +128,7 @@ fn a_buffer_completion_regexp_quits() {
 }
 
 /// The Lisp a read's wait runs quits as any other, and its caller sees `quit',
-/// which `romacs--host-event' takes for the read's key, rather than an error
+/// which the read's wait (`command_loop::idle`) takes for the read's key, rather than an error
 /// named after one. A press stops a loop at a safepoint and a regexp in its
 /// matcher: two routes out.
 #[test]

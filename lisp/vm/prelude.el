@@ -637,25 +637,6 @@ form; nil at the end of the accessible text."
       (if (eq (char-after) ?\;) (skip-chars-forward "^\n") (setq done t))))
   (not (eobp)))
 
-(defun romacs--eager-eval (form expander environment)
-  "lread.c readevalloop_eager_expand_eval: FORM expanded one level, each
-form of a resulting `progn' as a top-level form, else fully, then
-evaluated in ENVIRONMENT.  Return (VALUE . ENVIRONMENT): a top-level
-`(defvar NAME)' adds NAME to a lexical environment, as Fdefvar does."
-  (if expander (setq form (funcall expander form nil)))
-  (if (and expander (eq (car-safe form) 'progn))
-      (let ((result (cons nil environment)) (forms (cdr form)))
-        (while (consp forms)
-          (setq result (romacs--eager-eval (car forms) expander (cdr result)))
-          (setq forms (cdr forms)))
-        result)
-    (if expander (setq form (funcall expander form t)))
-    (let ((value (eval form environment)))
-      (if (and environment (eq (car-safe form) 'defvar) (consp (cdr form)) (null (cdr (cdr form)))
-               (symbolp (car (cdr form))) (not (special-variable-p (car (cdr form)))))
-          (setq environment (cons (car (cdr form)) environment)))
-      (cons value environment))))
-
 (defun romacs--build-load-history (filename entire)
   "lread.c build_load_history: FILENAME's entry in `load-history' from
 `current-load-list', replacing an old one when ENTIRE, else merged in."
@@ -692,7 +673,8 @@ START, read from there up to END in BUFFER, as `eval-region' does; else
 from BUFFER's point.  Print each value when PRINTFLAG; record what the
 forms define in `load-history' under SOURCENAME."
   (let* ((standard-input buffer)
-         (expander (and (fboundp 'internal-macroexpand-for-load) #'internal-macroexpand-for-load))
+         ;; GNU expands eagerly only when its expander is defined then.
+         (eager (fboundp 'internal-macroexpand-for-load))
          (environment (if lexical-binding (list t)))
          (macroexp--dynvars macroexp--dynvars)
          (sourcename (if (and sourcename (file-name-absolute-p sourcename)) (expand-file-name sourcename) sourcename))
@@ -723,7 +705,7 @@ forms define in `load-history' under SOURCENAME."
                         (if (cdr read) (setq start (point-marker)))
                         read)))))))
       (if read
-          (let ((result (romacs--eager-eval (car read) expander environment)))
+          (let ((result (romacs--eval-toplevel (car read) environment eager)))
             (setq environment (cdr result))
             (if printflag
                 (progn
