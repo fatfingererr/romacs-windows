@@ -7,6 +7,10 @@
 //! turns edit through [`Txn`]s that commit when nothing landed since their
 //! base, and are refused as a conflict otherwise. Lisp values
 //! are opaque handles ([`Value`]), held and compared, never interpreted.
+//!
+//! A text holds at most [`buffer::MAX_LEN`] bytes (4 GiB less 2): marker
+//! and overlay positions are `u32`. An edit past it is refused before it
+//! changes anything, with `Error::TooLong`.
 
 pub mod anchors;
 pub mod apply;

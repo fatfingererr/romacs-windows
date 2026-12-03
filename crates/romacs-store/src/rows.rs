@@ -258,8 +258,9 @@ impl<V: Value> Rows<V> {
             return Ok(());
         }
         let end = self.resolve(named.end, token)?;
+        let newline = end.checked_sub(1).ok_or(RowError::NotARow(token))?;
         self.apply(Op::Insert(Insert {
-            at: end - 1,
+            at: newline,
             piece: Piece::plain(text),
             props: runs_over(text, runs, 0),
             before_markers: false,
@@ -523,5 +524,35 @@ mod tests {
             let copied = copies(frames);
             assert!(copied <= frames * 3 * 32, "{frames} frames copied {copied}");
         }
+    }
+
+    /// Sol's S2, at a limit a test can reach: an edit past it is refused
+    /// before text, version or tokens change, and a hole at the limit can
+    /// still be read in.
+    #[test]
+    fn an_edit_past_the_limit_is_refused_and_changes_nothing() {
+        use crate::buffer::TEST_MAX_LEN;
+        TEST_MAX_LEN.with(|l| l.set(64));
+        let mut rows = Rows::open(HOLE_KEY, &[named("ab", 1)]).expect("opens");
+        while rows.head().text().len_bytes() + 8 <= 64 - HOLE.len() {
+            rows.append(&[row("1234567")]).expect("fits");
+        }
+        let at = rows.head().text().len_bytes();
+        rows.append(&[Item::Hole(2)]).expect("a hole fits");
+        let (before, version) = (text(rows.head()), rows.head().version());
+        let too_long = |r: Result<(), RowError>| matches!(r, Err(RowError::Refused(Error::TooLong(n))) if n > 64);
+        assert!(too_long(rows.append(&[row(&"x".repeat(64))])));
+        assert!(too_long(rows.extend(1, &"y".repeat(64), &[])));
+        assert!(too_long(rows.replace(2, &[row(&"z".repeat(64))])));
+        assert_eq!(
+            (text(rows.head()), rows.head().version()),
+            (before, version)
+        );
+        assert_eq!(hole_at(rows.head(), at), Some(2));
+        rows.replace(2, &[]).expect("hole 2 is still named");
+        assert_eq!(hole_at(rows.head(), at), None);
+        rows.extend(1, "c", &[]).expect("row 1 is still named");
+        assert!(text(rows.head()).starts_with("abc\n"));
+        TEST_MAX_LEN.with(|l| l.set(crate::buffer::MAX_LEN));
     }
 }

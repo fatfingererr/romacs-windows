@@ -18,6 +18,25 @@ use std::sync::Arc;
 /// How many ops a buffer's log keeps for `since` before it trims.
 pub const LOG_KEEP: usize = 4096;
 
+/// The longest text, in bytes: the anchor and overlay trees hold positions
+/// as `u32`, and keep `u32::MAX` for none. An edit past it is refused
+/// (`Error::TooLong`); widening waits for a real file that needs it.
+pub const MAX_LEN: usize = u32::MAX as usize - 1;
+
+#[cfg(test)]
+thread_local! {
+    /// A lower limit a test sets, so no test builds a 4 GiB text.
+    pub(crate) static TEST_MAX_LEN: std::cell::Cell<usize> = const { std::cell::Cell::new(MAX_LEN) };
+}
+
+/// The longest text an edit may leave.
+fn max_len() -> usize {
+    #[cfg(test)]
+    return TEST_MAX_LEN.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    MAX_LEN
+}
+
 /// Why an op was refused. Nothing changed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -31,6 +50,8 @@ pub enum Error {
     Unheld(Unheld),
     /// `set-buffer-multibyte` in a narrowed buffer (GNU signals an error).
     Narrowed,
+    /// An edit that would make the text this long, past `MAX_LEN`.
+    TooLong(usize),
 }
 
 /// One Lisp buffer's place in a text: point and narrowing, plain byte
@@ -87,7 +108,8 @@ pub struct Buffer<V> {
 }
 
 impl<V: Value> Buffer<V> {
-    /// A text holding PIECE, unmodified.
+    /// A text holding PIECE, unmodified. PIECE is at most `MAX_LEN` bytes:
+    /// the VM refuses a longer file before it makes one.
     #[must_use]
     pub fn new(piece: &Piece, multibyte: bool) -> Self {
         let text = Text::new(piece, multibyte);
@@ -343,6 +365,15 @@ impl<V: Value> Buffer<V> {
                 (len, merged)
             })
             .collect()
+    }
+
+    /// A text LEN bytes long may be held.
+    pub(crate) fn check_len(len: usize) -> Result<(), Error> {
+        if len <= max_len() {
+            Ok(())
+        } else {
+            Err(Error::TooLong(len))
+        }
     }
 
     pub(crate) fn check_pos(&self, at: usize) -> Result<(), Error> {

@@ -106,6 +106,7 @@ impl<V: Value> Buffer<V> {
         }
         let wanted = self.positions(place);
         let (text, moved) = recode(&self.text, how, &wanted).map_err(Error::Unheld)?;
+        Self::check_len(text.len_bytes())?;
         let f = |p: usize| wanted.binary_search(&p).map_or(p, |i| moved[i]);
         let runs: Vec<_> = self
             .props
@@ -148,6 +149,7 @@ impl<V: Value> Buffer<V> {
     fn insert(&mut self, ins: &Insert<V>, place: &mut Place) -> Result<Delta<V>, Error> {
         self.check_visible_pos(ins.at, place)?;
         let (at, len) = (ins.at, ins.piece.len());
+        Self::check_len(self.text.len_bytes().saturating_add(len))?;
         if len == 0 {
             return Ok(Delta::text(at..at, 0));
         }
