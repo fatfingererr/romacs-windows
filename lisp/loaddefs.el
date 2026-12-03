@@ -5723,19 +5723,6 @@ For details see `conf-mode'.  Example:
 In addition to any hooks its parent mode `conf-colon-mode' might have
 run, this mode runs the hook `conf-xdefaults-mode-hook', as the final
 or penultimate step during initialization." t)
-(autoload 'conf-toml-mode "conf-mode"
-"Conf Mode starter for TOML files.
-Comments start with `#' and \"assignments\" are with `='.
-For details see `conf-mode'.  Example:
-
-# Conf mode font-locks this right with \\[conf-toml-mode]
-
-[entry]
-value = \"some string\"
-
-In addition to any hooks its parent mode might have run, this mode
-runs the hook `conf-toml-mode-hook', as the final or penultimate step
-during initialization." t)
 (autoload 'conf-desktop-mode "conf-mode"
 "Conf Mode started for freedesktop.org Desktop files.
 Comments start with `#' and \"assignments\" are with `='.
@@ -34756,6 +34743,7 @@ this mode runs the hook `toml-ts-mode-hook', as the final or
 penultimate step during initialization.
 
 \\{toml-ts-mode-map}" t)
+(defalias 'conf-toml-mode #'toml-ts-mode)
 (when (boundp 'treesit-major-mode-remap-alist) (add-to-list 'treesit-major-mode-remap-alist '(conf-toml-mode . toml-ts-mode)))
 (register-definition-prefixes "toml-ts-mode" '("toml-ts-"))
 
