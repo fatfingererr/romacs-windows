@@ -226,7 +226,6 @@ and load nothing when none is."
 (load "newcomment.el" nil t t)
 (load "replace.el" nil t t)
 (load "emacs-lisp/tabulated-list.el" nil t t)
-(load "buff-menu.el" nil t t)
 ;; loadup.el's window-system block (loadup.el:290-298): Romacs is a
 ;; graphical machine, and pinned GNU, a graphical build, preloads it in
 ;; batch too.  Then dynamic-setting (loadup.el:300), which GNU's

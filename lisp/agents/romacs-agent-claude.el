@@ -125,7 +125,7 @@ its command line gives (`romacs-agent--claude-head')."
                             ;; Claude Code's own limit on a call, in ms: past
                             ;; the relay's, so the relay's answer is the one.
                             "timeout" (* 1000 (+ (truncate romacs-agent-reply-timeout) 15))))))
-    (pcase-dolist (`(,name ,command ,args ,env) (romacs-agent--extra-mcp-servers) servers)
+    (pcase-dolist (`(,name ,command ,args ,env) (romacs-agent--extra-mcp-servers session) servers)
       (puthash name (apply #'romacs-mcp--object "command" command "args" (vconcat args)
                            (and env (list "env" (let ((object (make-hash-table :test #'equal)))
                                                   (pcase-dolist (`(,variable . ,value) env object)

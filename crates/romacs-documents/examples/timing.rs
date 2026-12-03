@@ -1,9 +1,11 @@
 //! A manual timing of the engine on real documents, not a test:
 //! `cargo run --release -p romacs-documents --example timing -- FILE.pdf ...`
 //!
-//! For each file: open, page sizes, 20 pages rendered 1250 px wide through
+//! For each file, in the order a view asks: open, the first page rendered,
+//! every page's size, the labels, 20 pages rendered 1250 px wide through
 //! the pool (cold, then the same pages again warm), and one page's text and
-//! search.
+//! search. Times count from the open, so the first page's is what a reader
+//! waits for.
 
 use std::path::Path;
 use std::sync::mpsc::channel;
@@ -31,9 +33,11 @@ fn time_file(engine: &Engine, path: &Path) -> Result<(), Error> {
     let start = Instant::now();
     let info = engine.open(path, None)?;
     println!("  open: {} ({} pages)", ms(start.elapsed()), info.pages);
-    let start = Instant::now();
+    time_serial(engine, info.id, &[1])?;
+    println!("  first page shown: {}", ms(start.elapsed()));
+    let begun = Instant::now();
     let sizes = engine.page_sizes(info.id)?;
-    println!("  page_sizes: {}", ms(start.elapsed()));
+    println!("  page_sizes: {} ({} from the open)", ms(begun.elapsed()), ms(start.elapsed()));
     let start = Instant::now();
     let labels = engine.labels(info.id)?;
     let named = labels.iter().filter(|label| label.is_some()).count();

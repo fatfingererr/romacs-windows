@@ -22,8 +22,8 @@ const SCROLL_EASE: Duration = Duration::from_millis(55);
 const LINE: f32 = 40.0;
 /// Page pictures a surface keeps beyond those it shows.
 const KEPT_PICTURES: usize = 16;
-/// The widest page picture asked for, in device pixels.
-const MAX_PICTURE: u32 = 8192;
+/// Maximum width and height of a page texture, in device pixels.
+pub const MAX_PICTURE: u32 = 8192;
 /// A press that moves less than this (logical pixels) is a click.
 const CLICK_SLOP: f32 = 4.0;
 const SELECTION: [f32; 4] = [0.35, 0.55, 1.0, 0.35];
@@ -51,17 +51,42 @@ pub trait PageSource: Send + Sync {
     /// # Errors
     /// Returns an error if the document engine fails to read the page.
     fn select(&self, page: u32, from: (f32, f32), to: (f32, f32)) -> Result<(String, Vec<PageRect>), String>;
+    /// Every page's size in points, which reads every page.
+    ///
+    /// # Errors
+    /// Returns an error if the document engine fails to read a page.
+    fn page_sizes(&self) -> Result<Vec<(f32, f32)>, String>;
 }
 
-/// What an open yields: the source and every page's size in points; or why
-/// it failed, and whether a password would open it.
-pub type Opened = Result<(Arc<dyn PageSource>, Vec<(f32, f32)>), (String, bool)>;
+/// A document just opened: its source, its page count, and page 1's size
+/// in points, at which every page is laid out until their own sizes come.
+pub struct Opening {
+    pub source: Arc<dyn PageSource>,
+    pub pages: u32,
+    pub first_page: (f32, f32),
+}
+
+/// What an open yields: the document; or why it failed, and whether a
+/// password would open it.
+pub type Opened = Result<Opening, (String, bool)>;
 
 /// What comes back from engine threads.
 pub enum Message {
     Opened(u32, Opened),
+    Sizes(u32, Result<Vec<(f32, f32)>, String>),
     Picture(u32, PageKey, Result<Picture, String>),
     Event(u32, DocumentEvent),
+}
+
+/// Where a view's page sizes come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sizes {
+    /// Every page laid out at page 1's size; asked for once a page is shown.
+    Estimated,
+    /// Asked for, not yet come: the loop keeps looking.
+    Asked,
+    /// The pages' own sizes laid out, or the estimate kept when they failed.
+    Settled,
 }
 
 /// A press on a page, and where the pointer is now (column logical pixels).
@@ -75,6 +100,7 @@ struct Drag {
 struct Doc {
     source: Option<Arc<dyn PageSource>>,
     sizes: Vec<(f32, f32)>,
+    sizes_from: Sizes,
     logical: (u32, u32),
     fit: DocumentFit,
     column: Column,
@@ -87,7 +113,9 @@ struct Doc {
     drag: Option<Drag>,
     asked: HashMap<PageKey, Box<dyn Pending>>,
     held: Vec<PageKey>,
-    pending_goto: Option<(u32, Option<f32>, bool)>,
+    /// Where Lisp last sent the view while the pages' own sizes are not
+    /// laid out: gone to again once they are. Scrolling drops it.
+    goal: Option<(u32, Option<f32>, bool)>,
     told: Option<DocumentPlace>,
     sized: bool,
     dirty: bool,
@@ -126,9 +154,9 @@ impl Doc {
     #[expect(clippy::cast_precision_loss, reason = "surface dimensions in logical pixels fit in f32")]
     fn new(logical: (u32, u32)) -> Self {
         Self {
-            source: None, sizes: Vec::new(), logical, fit: DocumentFit::Width, column: layout::column(&[], 1.0, logical.0 as f32),
+            source: None, sizes: Vec::new(), sizes_from: Sizes::Estimated, logical, fit: DocumentFit::Width, column: layout::column(&[], 1.0, logical.0 as f32),
             top: 0.0, target: 0.0, invert: false, background: [0.5, 0.5, 0.5], marks: Vec::new(), selection: None,
-            drag: None, asked: HashMap::new(), held: Vec::new(), pending_goto: None, told: None, sized: false, dirty: true, failed: false, moving: false,
+            drag: None, asked: HashMap::new(), held: Vec::new(), goal: None, told: None, sized: false, dirty: true, failed: false, moving: false,
         }
     }
 
@@ -137,14 +165,19 @@ impl Doc {
         (self.logical.0 as f32, self.logical.1 as f32)
     }
 
-    /// Lay the pages out again at the fit, keeping the page at the top where it was.
+    /// Lay the pages out again at the fit, keeping the place at the top
+    /// where it was and a scroll under way going on. A drag, measured in
+    /// the old layout, ends.
     fn relayout(&mut self) {
-        let anchor = self.column.page_at(self.top);
+        let anchor = self.column.anchor(self.top);
+        let ahead = self.target - self.top;
         let scale = layout::fit_scale(self.fit, &self.sizes, self.surface());
         self.column = layout::column(&self.sizes, scale, self.surface().0);
-        if let Some((page, y)) = anchor.filter(|_| !self.sizes.is_empty()) {
-            self.jump(self.column.height_of(page, y) - layout::GAP.min(y * scale));
+        if let Some(anchor) = anchor {
+            self.jump(self.column.height_at(anchor));
+            self.target = (self.top + ahead).clamp(0.0, self.column.most(self.surface().1));
         }
+        self.drag = None;
         self.dirty = true;
     }
 
@@ -155,18 +188,33 @@ impl Doc {
     }
 
     fn scroll_by(&mut self, pixels: f32) {
+        self.goal = None;
         self.target = (self.target + pixels).clamp(0.0, self.column.most(self.surface().1));
     }
 
     fn goto(&mut self, page: u32, y: Option<f32>, center: bool) {
+        if self.sizes_from != Sizes::Settled {
+            self.goal = Some((page, y, center));
+        }
         if self.sizes.is_empty() {
-            self.pending_goto = Some((page, y, center));
             return;
         }
         let i = (page.max(1) as usize - 1).min(self.sizes.len() - 1);
         let at = self.column.height_of(i, y.unwrap_or(0.0));
         let at = if center { at - self.surface().1 / 3.0 } else if y.is_none() { at - layout::GAP } else { at };
         self.jump(at);
+    }
+
+    fn ask_sizes(&mut self, id: u32, sender: &Sender<Message>) {
+        if self.sizes_from != Sizes::Estimated {
+            return;
+        }
+        let Some(source) = self.source.clone() else { return };
+        self.sizes_from = Sizes::Asked;
+        let sender = sender.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(Message::Sizes(id, source.page_sizes()));
+        });
     }
 
     fn place(&self) -> Option<DocumentPlace> {
@@ -198,7 +246,9 @@ impl DocumentStore {
     #[must_use]
     pub fn busy(&self) -> bool {
         self.answers.load(std::sync::atomic::Ordering::Relaxed) > 0
-            || self.docs.values().any(|doc| doc.moving || !doc.asked.is_empty() || (doc.source.is_none() && !doc.failed))
+            || self.docs.values().any(|doc| {
+                doc.moving || !doc.asked.is_empty() || doc.sizes_from == Sizes::Asked || (doc.source.is_none() && !doc.failed)
+            })
     }
 
     pub fn take_events(&mut self) -> Vec<(u32, DocumentEvent)> {
@@ -333,6 +383,7 @@ impl DocumentStore {
         while let Ok(message) = self.receiver.try_recv() {
             match message {
                 Message::Opened(id, opened) => self.opened(id, opened),
+                Message::Sizes(id, sizes) => self.sized(id, sizes),
                 Message::Picture(id, key, picture) => self.pictured(id, key, picture, host),
                 Message::Event(id, event) => self.event(id, event),
             }
@@ -342,12 +393,11 @@ impl DocumentStore {
     fn opened(&mut self, id: u32, opened: Opened) {
         let Some(doc) = self.docs.get_mut(&id) else { return };
         match opened {
-            Ok((source, sizes)) => {
-                let pages = u32::try_from(sizes.len()).unwrap_or(u32::MAX);
+            Ok(Opening { source, pages, first_page }) => {
                 doc.source = Some(source);
-                doc.sizes = sizes;
+                doc.sizes = vec![first_page; pages as usize];
                 doc.relayout();
-                if let Some((page, y, center)) = doc.pending_goto.take() {
+                if let Some((page, y, center)) = doc.goal {
                     doc.goto(page, y, center);
                 }
                 self.events.push((id, DocumentEvent::Ready { pages }));
@@ -370,7 +420,34 @@ impl DocumentStore {
                 doc.held.push(key);
                 doc.dirty = true;
             }
-            Err(error) => tracing::warn!("document {id} page {}: {error}", key.page),
+            Err(error) => {
+                tracing::warn!("document {id} page {}: {error}", key.page);
+                let index = key.page as usize - 1;
+                if doc.column.visible(doc.top, doc.top + doc.surface().1).contains(&index) {
+                    doc.ask_sizes(id, &self.sender);
+                }
+            }
+        }
+    }
+
+    /// Every page's size came: lay the pages out at them, the place at the
+    /// top kept, or the place Lisp last sent the view to gone to again. A
+    /// page tree with fewer pages than its count claimed gives fewer sizes,
+    /// and the view shows those pages.
+    fn sized(&mut self, id: u32, sizes: Result<Vec<(f32, f32)>, String>) {
+        let Some(doc) = self.docs.get_mut(&id) else { return };
+        doc.sizes_from = Sizes::Settled;
+        let goal = doc.goal.take();
+        match sizes {
+            Ok(sizes) if !sizes.is_empty() && sizes != doc.sizes => {
+                doc.sizes = sizes;
+                doc.relayout();
+            }
+            Ok(_) => {}
+            Err(error) => return tracing::warn!("document {id} page sizes: {error}"),
+        }
+        if let Some((page, y, center)) = goal {
+            doc.goto(page, y, center);
         }
     }
 
@@ -442,7 +519,11 @@ fn redraw(id: u32, doc: &mut Doc, scale: f32, sender: &Sender<Message>, host: &m
     ask(id, doc, &shown, scale, sender);
     forget(id, doc, &shown, scale, host);
     let draw = drawing(doc, &shown, scale);
-    match host.document_draw(id, &draw) {
+    let result = host.document_draw(id, &draw);
+    if !draw.pages.is_empty() {
+        doc.ask_sizes(id, sender);
+    }
+    match result {
         Ok(()) => true,
         Err(error) => {
             tracing::warn!("document {id}: {error}");

@@ -3781,22 +3781,12 @@ Ediff Control Panel to restore highlighting."
     ))
 
 
-;; If current buffer is a Buffer-menu buffer, then take the selected buffers
-;; and append the buffer at the cursor to the end.
-;; This list would be the preferred list.
+(declare-function ibuffer-get-marked-buffers "ibuffer" ())
+
+;; If current buffer is an Ibuffer buffer, return its marked buffers.
 (defun ediff-get-selected-buffers ()
-  (if (eq major-mode 'Buffer-menu-mode)
-      (let ((lis (condition-case nil
-		     (list (Buffer-menu-buffer t))
-		   (error))
-		 ))
-	(save-excursion
-	  (goto-char (point-max))
-	  (while (search-backward "\n>" nil t)
-	    (forward-char 1)
-	    (setq lis (cons (Buffer-menu-buffer t) lis)))
-	  lis))
-    ))
+  (when (eq major-mode 'ibuffer-mode)
+    (ibuffer-get-marked-buffers)))
 
 ;; Construct a unique buffer name.
 ;; The first one tried is prefixsuffix, then prefix<2>suffix,

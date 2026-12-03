@@ -287,7 +287,6 @@
 ;; Romacs: the list tabulated-list-mode derives from (ledger/divergences/LISP-TABULATED-LIST.md).
 (load "ui/romacs-list")
 (load "emacs-lisp/tabulated-list")
-(load "buff-menu")
 
 (if (fboundp 'x-create-frame)
     (progn
