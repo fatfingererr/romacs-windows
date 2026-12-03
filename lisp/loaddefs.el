@@ -2973,6 +2973,7 @@ run, this mode runs the hook `c-ts-mode-hook', as the final or
 penultimate step during initialization.
 
 \\{c-ts-mode-map}" t)
+(defalias 'c-mode #'c-ts-mode)
 (autoload 'c++-ts-mode "c-ts-mode"
 "Major mode for editing C++, powered by tree-sitter.
 
@@ -2998,6 +2999,7 @@ run, this mode runs the hook `c++-ts-mode-hook', as the final or
 penultimate step during initialization.
 
 \\{c++-ts-mode-map}" t)
+(defalias 'c++-mode #'c++-ts-mode)
 (autoload 'c-or-c++-ts-mode "c-ts-mode"
 "Analyze buffer and enable either C or C++ mode.
 
@@ -3009,9 +3011,9 @@ should be used.
 This function attempts to use file contents to determine whether
 the code is C or C++, and based on that chooses whether to enable
 `c-ts-mode' or `c++-ts-mode'." t)
-(make-obsolete 'c-or-c++-ts-mode 'c-or-c++-mode "30.1")
+(defalias 'c-or-c++-mode #'c-or-c++-ts-mode)
 (when (boundp 'treesit-major-mode-remap-alist) (add-to-list 'treesit-major-mode-remap-alist '(c-mode . c-ts-mode)) (add-to-list 'treesit-major-mode-remap-alist '(c++-mode . c++-ts-mode)) (add-to-list 'treesit-major-mode-remap-alist '(c-or-c++-mode . c-or-c++-ts-mode)))
-(register-definition-prefixes "c-ts-mode" '("c-ts-"))
+(register-definition-prefixes "c-ts-mode" '("c++-mode-map" "c-"))
 
 
 ;;; Generated autoloads from calendar/cal-bahai.el
@@ -3620,47 +3622,6 @@ control).  See \"cc-mode.el\" for more info.
  (add-to-list 'auto-mode-alist '("\\.lex\\'" . c-mode))
  (add-to-list 'auto-mode-alist '("\\.i\\'" . c-mode))
  (add-to-list 'auto-mode-alist '("\\.ii\\'" . c++-mode))
-(autoload 'c-mode "cc-mode"
-"Major mode for editing C code.
-
-To submit a problem report, enter `\\[c-submit-bug-report]' from a
-`c-mode' buffer.  This automatically sets up a mail buffer with version
-information already added.  You just need to add a description of the
-problem, including a reproducible test case, and send the message.
-
-To see what version of CC Mode you are running, enter `\\[c-version]'.
-
-The hook `c-mode-common-hook' is run with no args at mode
-initialization, then `c-mode-hook'.
-
-Key bindings:
-\\{c-mode-map}" t)
-(autoload 'c-or-c++-mode "cc-mode"
-"Analyze buffer and enable either C or C++ mode.
-
-Some people and projects use .h extension for C++ header files
-which is also the one used for C header files.  This makes
-matching on file name insufficient for detecting major mode that
-should be used.
-
-This function attempts to use file contents to determine whether
-the code is C or C++ and based on that chooses whether to enable
-`c-mode' or `c++-mode'." t)
-(autoload 'c++-mode "cc-mode"
-"Major mode for editing C++ code.
-To submit a problem report, enter `\\[c-submit-bug-report]' from a
-c++-mode buffer.  This automatically sets up a mail buffer with
-version information already added.  You just need to add a description
-of the problem, including a reproducible test case, and send the
-message.
-
-To see what version of CC Mode you are running, enter `\\[c-version]'.
-
-The hook `c-mode-common-hook' is run with no args at mode
-initialization, then `c++-mode-hook'.
-
-Key bindings:
-\\{c++-mode-map}" t)
  (add-to-list 'auto-mode-alist '("\\.m\\'" . objc-mode))
 (autoload 'objc-mode "cc-mode"
 "Major mode for editing Objective C code.
@@ -3678,21 +3639,6 @@ initialization, then `objc-mode-hook'.
 Key bindings:
 \\{objc-mode-map}" t)
  (add-to-list 'auto-mode-alist '("\\.java\\'" . java-mode))
-(autoload 'java-mode "cc-mode"
-"Major mode for editing Java code.
-To submit a problem report, enter `\\[c-submit-bug-report]' from a
-`java-mode' buffer.  This automatically sets up a mail buffer with
-version information already added.  You just need to add a description
-of the problem, including a reproducible test case, and send the
-message.
-
-To see what version of CC Mode you are running, enter `\\[c-version]'.
-
-The hook `c-mode-common-hook' is run with no args at mode
-initialization, then `java-mode-hook'.
-
-Key bindings:
-\\{java-mode-map}" t)
  (add-to-list 'auto-mode-alist '("\\.idl\\'" . idl-mode))
 (autoload 'idl-mode "cc-mode"
 "Major mode for editing CORBA's IDL, PSDL and CIDL code.
@@ -3745,7 +3691,7 @@ initialization, then `awk-mode-hook'.
 
 Key bindings:
 \\{awk-mode-map}" t)
-(register-definition-prefixes "cc-mode" '("awk-mode-map" "c++-mode-" "c-" "idl-mode-" "java-mode-" "objc-mode-" "pike-mode-"))
+(register-definition-prefixes "cc-mode" '("awk-mode-map" "c++-mode-syntax-table" "c-" "idl-mode-" "java-mode-syntax-table" "objc-mode-" "pike-mode-"))
 
 
 ;;; Generated autoloads from progmodes/cc-styles.el
@@ -5723,19 +5669,6 @@ For details see `conf-mode'.  Example:
 In addition to any hooks its parent mode `conf-colon-mode' might have
 run, this mode runs the hook `conf-xdefaults-mode-hook', as the final
 or penultimate step during initialization." t)
-(autoload 'conf-toml-mode "conf-mode"
-"Conf Mode starter for TOML files.
-Comments start with `#' and \"assignments\" are with `='.
-For details see `conf-mode'.  Example:
-
-# Conf mode font-locks this right with \\[conf-toml-mode]
-
-[entry]
-value = \"some string\"
-
-In addition to any hooks its parent mode might have run, this mode
-runs the hook `conf-toml-mode-hook', as the final or penultimate step
-during initialization." t)
 (autoload 'conf-desktop-mode "conf-mode"
 "Conf Mode started for freedesktop.org Desktop files.
 Comments start with `#' and \"assignments\" are with `='.
@@ -19894,8 +19827,9 @@ this mode runs the hook `java-ts-mode-hook', as the final or
 penultimate step during initialization.
 
 \\{java-ts-mode-map}" t)
+(defalias 'java-mode #'java-ts-mode)
 (when (boundp 'treesit-major-mode-remap-alist) (add-to-list 'treesit-major-mode-remap-alist '(java-mode . java-ts-mode)))
-(register-definition-prefixes "java-ts-mode" '("java-ts-"))
+(register-definition-prefixes "java-ts-mode" '("java-"))
 
 
 ;;; Generated autoloads from cedet/semantic/wisent/javascript.el
@@ -19935,14 +19869,6 @@ this mode runs the hook `js-base-mode-hook', as the final or
 penultimate step during initialization.
 
 \\{js-base-mode-map}" t)
-(autoload 'js-mode "js"
-"Major mode for editing JavaScript.
-
-In addition to any hooks its parent mode `js-base-mode' might have
-run, this mode runs the hook `js-mode-hook', as the final or
-penultimate step during initialization.
-
-\\{js-mode-map}" t)
 (autoload 'js-ts-mode "js"
 "Major mode for editing JavaScript.
 
@@ -19953,40 +19879,9 @@ run, this mode runs the hook `js-ts-mode-hook', as the final or
 penultimate step during initialization.
 
 \\{js-ts-mode-map}" t)
+(defalias 'js-mode #'js-ts-mode)
+(defalias 'js-jsx-mode #'js-ts-mode)
 (when (boundp 'treesit-major-mode-remap-alist) (add-to-list 'treesit-major-mode-remap-alist '(javascript-mode . js-ts-mode)))
-(autoload 'js-json-mode "js"
-"Major mode derived from `prog-mode' by `define-derived-mode'.
-It inherits all of the parent's attributes, but has its own keymap,
-abbrev table and syntax table:
-
-  `js-json-mode-map', `js-json-mode-abbrev-table' and
-`js-mode-syntax-table'
-
-which more-or-less shadow prog-mode's corresponding tables.
-
-In addition to any hooks its parent mode might have run, this mode
-runs the hook `js-json-mode-hook', as the final or penultimate step
-during initialization.
-
-\\{js-json-mode-map}" t)
-(autoload 'js-jsx-mode "js"
-"Major mode for editing JavaScript+JSX.
-
-Simply makes `js-jsx-syntax' buffer-local and sets it to t.
-
-`js-mode' may detect and enable support for JSX automatically if
-it appears to be used in a JavaScript file.  You could also
-customize `js-jsx-regexps' to improve that detection; or, you
-could set `js-jsx-syntax' to t in your init file, or in a
-.dir-locals.el file, or using file variables; or, you could call
-`js-jsx-enable' in `js-mode-hook'.  You may be better served by
-one of the aforementioned options instead of using this mode.
-
-In addition to any hooks its parent mode might have run, this mode
-runs the hook `js-jsx-mode-hook', as the final or penultimate step
-during initialization.
-
-\\{js-jsx-mode-map}" t)
  (defalias 'javascript-mode 'js-mode)
 (dolist (name (list "node" "nodejs" "gjs" "rhino")) (add-to-list 'interpreter-mode-alist (cons name 'js-mode)))
 (register-definition-prefixes "js" '("js-"))
@@ -20008,6 +19903,7 @@ this mode runs the hook `json-ts-mode-hook', as the final or
 penultimate step during initialization.
 
 \\{json-ts-mode-map}" t)
+(defalias 'js-json-mode #'json-ts-mode)
 (when (boundp 'treesit-major-mode-remap-alist) (add-to-list 'treesit-major-mode-remap-alist '(js-json-mode . json-ts-mode)))
 (register-definition-prefixes "json-ts-mode" '("json-ts-"))
 
@@ -21903,23 +21799,6 @@ perform the operation on all messages in that region.
 (register-definition-prefixes "mh-xface" '("mh-"))
 
 
-;;; Generated autoloads from textmodes/mhtml-mode.el
-
-(autoload 'mhtml-mode "mhtml-mode"
-"Major mode based on `html-mode', but works with embedded JS and CSS.
-
-Code inside a <script> element is indented using the rules from
-`js-mode'; and code inside a <style> element is indented using
-the rules from `css-mode'.
-
-In addition to any hooks its parent mode might have run, this mode
-runs the hook `mhtml-mode-hook', as the final or penultimate step
-during initialization.
-
-\\{mhtml-mode-map}" t)
-(register-definition-prefixes "mhtml-mode" '("mhtml-"))
-
-
 ;;; Generated autoloads from textmodes/mhtml-ts-mode.el
 
 (autoload 'mhtml-ts-mode "mhtml-ts-mode"
@@ -21931,6 +21810,7 @@ run, this mode runs the hook `mhtml-ts-mode-hook', as the final or
 penultimate step during initialization.
 
 \\{mhtml-ts-mode-map}" t)
+(defalias 'mhtml-mode #'mhtml-ts-mode)
 (when (boundp 'treesit-major-mode-remap-alist) (add-to-list 'treesit-major-mode-remap-alist '(mhtml-mode . mhtml-ts-mode)))
 (register-definition-prefixes "mhtml-ts-mode" '("mhtml-ts-"))
 
@@ -27527,14 +27407,6 @@ this mode runs the hook `python-base-mode-hook', as the final or
 penultimate step during initialization.
 
 \\{python-base-mode-map}" t)
-(autoload 'python-mode "python"
-"Major mode for editing Python files.
-
-\\{python-mode-map}
-
-In addition to any hooks its parent mode `python-base-mode' might have
-run, this mode runs the hook `python-mode-hook', as the final or
-penultimate step during initialization." t)
 (autoload 'python-ts-mode "python"
 "Major mode for editing Python files, using tree-sitter library.
 
@@ -27543,6 +27415,7 @@ penultimate step during initialization." t)
 In addition to any hooks its parent mode `python-base-mode' might have
 run, this mode runs the hook `python-ts-mode-hook', as the final or
 penultimate step during initialization." t)
+(defalias 'python-mode #'python-ts-mode)
 (when (boundp 'treesit-major-mode-remap-alist) (add-to-list 'treesit-major-mode-remap-alist '(python-mode . python-ts-mode)))
 (add-to-list 'auto-mode-alist '("/\\(?:Pipfile\\|\\.?flake8\\)\\'" . conf-mode))
 (register-definition-prefixes "python" '("inferior-python-mode" "python-" "run-python-internal" "subword-mode"))
@@ -34756,6 +34629,7 @@ this mode runs the hook `toml-ts-mode-hook', as the final or
 penultimate step during initialization.
 
 \\{toml-ts-mode-map}" t)
+(defalias 'conf-toml-mode #'toml-ts-mode)
 (when (boundp 'treesit-major-mode-remap-alist) (add-to-list 'treesit-major-mode-remap-alist '(conf-toml-mode . toml-ts-mode)))
 (register-definition-prefixes "toml-ts-mode" '("toml-ts-"))
 
