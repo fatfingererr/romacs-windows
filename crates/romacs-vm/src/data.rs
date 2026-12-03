@@ -1039,8 +1039,20 @@ impl Vm {
         match self.update_element(i, at, value) {
             Ok(()) => true,
             Err(crate::table::SlotFault::OutOfRange) => false,
-            Err(crate::table::SlotFault::NotSlots) => self.aset_string_in_place(i, at, value),
+            Err(crate::table::SlotFault::NotSlots) => match self.objects[i] {
+                Object::CharTable(_) => self.aset_char_table(i, at, value),
+                _ => self.aset_string_in_place(i, at, value),
+            },
         }
+    }
+
+    /// `aset` of a char table, as the generic path's: a write it refuses
+    /// changes nothing, so that path raises its error.
+    #[inline(never)]
+    fn aset_char_table(&mut self, i: usize, at: usize, value: Value) -> bool {
+        let slot = self.literal_table_slot(value);
+        let Object::CharTable(table) = self.objects.entry_mut(i) else { return false };
+        table.set_range_slot(at, at, slot).is_ok()
     }
 
     // Keep the string work out of the vector and record store's register frame.
