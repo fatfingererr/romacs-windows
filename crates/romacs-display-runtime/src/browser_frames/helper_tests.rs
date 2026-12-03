@@ -99,7 +99,7 @@ pub(crate) fn watch_an_animated_page(gpu: Gpu, shared: &Arc<Shared>, span: Durat
     let import = std::thread::spawn(move || run(&frames, thread_shared, || {}));
     session.send(&Request::Display { render_node: rig.display.render_node, formats: rig.display.formats.clone() });
     session.until("Ready", |push| matches!(push, Push::Ready { .. }));
-    session.send(&Request::Open { page: 1, url: animation(&dir), viewport: Viewport { width: 800, height: 600, scale: 1.0 }, hidden: false });
+    session.send(&Request::Open { page: 1, url: animation(&dir), viewport: Viewport { width: 800, height: 600, scale: 1.0 }, hidden: false, load: 1 });
     let deadline = Instant::now() + BOUND;
     while lock(&shared.copies).is_empty() {
         assert!(Instant::now() < deadline, "no paint within {BOUND:?}");
@@ -294,12 +294,12 @@ fn a_real_page_lands_in_its_surface(x_display: Option<&str>) {
     session.send(&Request::Display { render_node: rig.display.render_node, formats: rig.display.formats.clone() });
     session.until("Ready", |push| matches!(push, Push::Ready { .. }));
     let viewport = Viewport { width: 800, height: 600, scale: 1.0 };
-    session.send(&Request::Open { page: 1, url: solid(&dir), viewport, hidden: false });
+    session.send(&Request::Open { page: 1, url: solid(&dir), viewport, hidden: false, load: 1 });
     let texture = installed(&shared);
     println!("on {on}: a {}x{} {:?} texture", texture.width(), texture.height(), texture.format());
     let planted = shows_the_planted_colour(&rig.gpu, &format!("the solid page on {on}"), &texture);
 
-    session.send(&Request::Navigate { page: 1, url: animation(&dir) });
+    session.send(&Request::Navigate { page: 1, url: animation(&dir), load: 2 });
     std::thread::sleep(Duration::from_secs(1));
     let before = (lock(&wakes).len(), lock(&shared.copies).len());
     std::thread::sleep(Duration::from_secs(5));
