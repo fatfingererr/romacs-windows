@@ -2397,7 +2397,9 @@ impl Vm {
         if self.mutator.compile_depth == 0 {
             self.mutator.pending_specials.clear();
             self.macro_record.expansions = 0;
-            self.mutator.expanded_symbols.clear();
+            if let Some(names) = &mut self.mutator.expanded_symbols {
+                names.clear();
+            }
         }
         self.mutator.compile_depth += 1;
         if std::mem::take(&mut self.mutator.seed_file_specials) {
@@ -2740,7 +2742,9 @@ impl Vm {
         let saved_interpreting = std::mem::replace(&mut self.mutator.interpreting_source, lazy.interpreting);
         if self.mutator.compile_depth == 0 {
             self.macro_record.expansions = 0;
-            self.mutator.expanded_symbols.clear();
+            if let Some(names) = &mut self.mutator.expanded_symbols {
+                names.clear();
+            }
         }
         self.mutator.compile_depth += 1;
         self.mutator.keep_captures = true;

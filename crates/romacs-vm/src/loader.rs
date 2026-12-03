@@ -13,7 +13,7 @@ struct SourceRegime {
     dynamic: bool,
     /// The outer compile's runaway count.
     expansions: usize,
-    expanded_symbols: NameSet<String>,
+    expanded_symbols: Option<NameSet<String>>,
 }
 #[derive(Default, romacs_snapshot::Snapshot)]
 pub(super) struct Loader {
@@ -1075,7 +1075,9 @@ fn eval_toplevel_form<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, form: &For
     // budget across sibling top-level forms.
     let mark = m.leaf((), |vm, ()| {
         vm.macro_record.expansions = 0;
-        vm.mutator.expanded_symbols.clear();
+        if let Some(names) = &mut vm.mutator.expanded_symbols {
+            names.clear();
+        }
         vm.mutator.propagated_escape = None;
         vm.set_heading(true);
         vm.enter_load_expansion()
