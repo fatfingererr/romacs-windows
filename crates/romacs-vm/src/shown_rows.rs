@@ -507,10 +507,10 @@ impl Rows<'_> {
     /// property run but on an escaped control character.
     fn characters(&mut self, shown: std::ops::Range<usize>, plain: bool, sources: &mut ElementFaces) -> Result<Walk> {
         let (b, base) = (self.b, shown.start);
-        let utf8 = b.slice(ByteOffset(shown.start)..ByteOffset(shown.end))?.into_owned();
         // The raw bytes shown, as offsets into the published text; an
         // element path publishes a raw byte as its escape's characters.
-        let raw: Vec<u32> = b.raw_in(shown.clone()).iter().map(|&p| p - base as u32).collect();
+        let (utf8, raw) = b.shown_slice(ByteOffset(shown.start)..ByteOffset(shown.end))?;
+        let utf8 = utf8.into_owned();
         let (mut face_runs, mut extends, mut rows): (Vec<FaceRun>, Vec<Extend>, Vec<(usize, usize)>) = (vec![], vec![], vec![]);
         let mut run = (base, FaceHandle(0));
         let default_lines = decorated(&self.faces.default);

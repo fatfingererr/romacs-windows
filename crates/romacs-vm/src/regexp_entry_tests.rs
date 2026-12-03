@@ -5,9 +5,9 @@
 use crate::{Vm, data::Object};
 
 #[test]
-fn entry_barrier_regexp_flat_window_stays_clean() {
+fn entry_barrier_regexp_warm_search_view_stays_clean() {
     let mut vm = Vm::new();
-    vm.eval_source_raw("(insert \"aéza\") (narrow-to-region 2 4)")
+    vm.eval_source_raw("(insert \"aéza\") (goto-char 1) (re-search-forward \"z\") (narrow-to-region 2 4)")
         .unwrap();
     vm.check_buffer_entry_store(false, |vm, index| {
         assert_eq!(vm.text_at(index).unwrap().all_internal_bytes().as_ref(), "aéza".as_bytes());

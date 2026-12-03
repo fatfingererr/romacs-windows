@@ -31,6 +31,17 @@ pub trait Value: Clone + PartialEq + Debug + Send + Sync + 'static {
     }
 }
 
+/// Text-only buffers carry no property values; `()` supplies the unit [`Value`].
+impl Value for () {
+    fn is_nil(&self) -> bool {
+        true
+    }
+
+    fn key_list(_keys: &[Key]) -> Self {}
+
+    fn fixnum(_n: u64) -> Self {}
+}
+
 /// A symbol, by the owning VM's number for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Key(pub u32);

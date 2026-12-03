@@ -236,7 +236,7 @@ mod tests {
                 .unwrap()
                 .into_owned();
             let len = bytes.len();
-            assert!(text.chunks_in(0..len).count() > 20, "a rope of many chunks");
+            assert!(text.store_text().chunks(0..len).unwrap().count() >= 2, "a store of multiple chunks");
             let starts: Vec<usize> = std::iter::once(0).chain(memchr::memchr_iter(b'\n', &bytes).map(|i| i + 1)).collect();
             let ranges = [0..len, starts[40]..starts[2900], starts[1500]..len, 0..starts[3]];
             for r in ranges {

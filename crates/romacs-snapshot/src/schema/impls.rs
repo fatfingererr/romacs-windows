@@ -131,6 +131,84 @@ impl Schema for String {
     }
 }
 
+/// A store buffer's clone shares its chunks: a copy rebuilds them freshly in
+/// the target allocator so no `Arc` points outside the world arena.
+impl Schema for romacs_store::Buffer<()> {
+    fn walk(&self, w: &mut Walk<'_>) {
+        w.own(self.text().len_bytes());
+    }
+    fn any(&self) -> Option<&dyn Any> {
+        Some(self)
+    }
+    fn settle(&mut self, _: &mut Settle) {}
+    fn copy(&self, _: &mut Copier) -> Self {
+        let text = self.text();
+        let multibyte = text.is_multibyte();
+        let piece = if text.len_bytes() == 0 {
+            romacs_store::Piece::default()
+        } else if !multibyte {
+            let chunks: Vec<Vec<u8>> = text
+                .chunks(0..text.len_bytes())
+                .into_iter()
+                .flatten()
+                .map(|(slice, _)| match slice {
+                    romacs_store::Slice::Raw(b) | romacs_store::Slice::Verbatim(b) => b.to_vec(),
+                    romacs_store::Slice::Utf8(s) => s.as_bytes().to_vec(),
+                })
+                .collect();
+            romacs_store::Piece::from_raw_chunks(chunks, false)
+        } else {
+            let chunks: Vec<Vec<u8>> = text
+                .chunks(0..text.len_bytes())
+                .into_iter()
+                .flatten()
+                .map(|(slice, _)| match slice {
+                    romacs_store::Slice::Utf8(s) => s.as_bytes().to_vec(),
+                    romacs_store::Slice::Verbatim(b) => b.to_vec(),
+                    romacs_store::Slice::Raw(b) => romacs_store::Piece::raw_multibyte(b).to_internal().into_owned(),
+                })
+                .collect();
+            romacs_store::Piece::from_internal_chunks(chunks).unwrap_or_default()
+        };
+        romacs_store::Buffer::new(&piece, multibyte)
+    }
+    fn weigh(&self, budget: &mut usize) {
+        *budget = budget.saturating_sub(self.text().len_bytes() / 64);
+    }
+    fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
+        let text = self.text();
+        let multibyte = text.is_multibyte();
+        let len = text.len_bytes();
+        let mut chunks: Vec<Vec<u8>> = p.made.take().map_or_else(Vec::new, crate::copy::unbox::<Vec<Vec<u8>>>);
+        if p.at < len
+            && let Ok(iter) = text.chunks(p.at..len)
+        {
+            for (slice, _) in iter {
+                let bytes = match slice {
+                    romacs_store::Slice::Utf8(s) => s.as_bytes().to_vec(),
+                    romacs_store::Slice::Verbatim(b) => b.to_vec(),
+                    romacs_store::Slice::Raw(b) if !multibyte => b.to_vec(),
+                    romacs_store::Slice::Raw(b) => romacs_store::Piece::raw_multibyte(b).to_internal().into_owned(),
+                };
+                p.at += bytes.len();
+                chunks.push(bytes);
+                if p.at < len && c.tick() {
+                    p.made = Some(Box::new(chunks));
+                    return None;
+                }
+            }
+        }
+        let piece = if chunks.is_empty() {
+            romacs_store::Piece::default()
+        } else if !multibyte {
+            romacs_store::Piece::from_raw_chunks(chunks, false)
+        } else {
+            romacs_store::Piece::from_internal_chunks(chunks).unwrap_or_default()
+        };
+        Some(romacs_store::Buffer::new(&piece, multibyte))
+    }
+}
+
 /// A rope's clone shares its nodes: a copy is built again from its text.
 impl Schema for ropey::Rope {
     fn walk(&self, w: &mut Walk<'_>) {

@@ -3352,11 +3352,11 @@ mod line_scan_tests {
                 }
             }
         }
-        // A rope of many chunks scans as its flat text does.
-        let long = text.repeat(400);
+        // A store of many chunks scans as its flat text does.
+        let long = text.repeat(6000);
         let rope = crate::text::Text::new(long.as_bytes()).unwrap();
         let body: &crate::text::TextBody = &rope;
-        assert!(body.chunks().count() > 4);
+        assert!(body.store_text().chunks(0..long.len()).unwrap().count() > 4);
         for point in (0..long.len()).step_by(97).filter(|&b| long.is_char_boundary(b)) {
             for count in [-30, -2, -1, 0, 1, 2, 30] {
                 for (low, high) in [(0, long.len()), (1200, long.len() - 900)] {

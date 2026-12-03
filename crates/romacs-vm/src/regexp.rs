@@ -581,7 +581,7 @@ impl Vm {
             let range = accessible.start.0..accessible.end.0;
             // Without raw bytes the text is its internal form: both read
             // the accessible text in place, as one window.
-            let raw = !b.raw_in(range.clone()).is_empty();
+            let raw = b.has_non_utf8_in(range.clone());
             if !raw {
                 b.search_window(range.clone(), range.clone());
             }
@@ -883,7 +883,7 @@ impl Vm {
             Object::ByteBuffer(t) => return t.restriction.start.0..t.restriction.end.0,
             _ => unreachable!("buffer_index validates"),
         };
-        if let Some(window) = t.flat_search_window(&bounds) { return window; }
+        if let Some(window) = t.clean_search_window(need.clone(), bounds.clone()) { return window; }
         let Object::Buffer(t) = self.objects.entry_mut(index) else { unreachable!("buffer_index validates") };
         t.search_window(need, bounds)
     }

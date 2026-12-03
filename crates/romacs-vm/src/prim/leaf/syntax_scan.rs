@@ -143,6 +143,9 @@ impl<'a> View<'a> {
         let (mut base, mut bytes) = self.window.get();
         if !(end > base && end <= base + bytes.len()) {
             let (chunk, start) = t.chunk_before(end);
+            if chunk.is_empty() {
+                return t.char_start_before(end);
+            }
             (base, bytes) = (start, chunk);
             self.window.set((base, bytes));
         }
@@ -195,13 +198,14 @@ impl scan::Text for View<'_> {
         match self.body {
             Body::Multibyte(t, _) => {
                 let bytes = self.ahead(t, at.byte);
-                let Some(&lead) = bytes.first() else { return 0 };
-                if lead < 0x80 { return u32::from(lead); }
+                if let Some(&lead) = bytes.first()
+                    && lead < 0x80
+                {
+                    return u32::from(lead);
+                }
                 let (byte, code) = self.last.get();
                 if byte == at.byte { return code; }
-                let width = utf8_width(lead).min(bytes.len());
-                let code = std::str::from_utf8(&bytes[..width]).ok().and_then(|s| s.chars().next())
-                    .map_or(0, |c| t.code_at(at.byte, c));
+                let code = t.store_text().code_at(at.byte).unwrap_or(0);
                 self.last.set((at.byte, code));
                 code
             }
@@ -215,7 +219,11 @@ impl scan::Text for View<'_> {
         let width = match self.body {
             // A placeholder's UTF-8 width is its raw byte's internal width.
             Body::Multibyte(..) if at.byte >= self.len() => 1,
-            Body::Multibyte(t, _) => self.ahead(t, at.byte).first().map_or(1, |&lead| utf8_width(lead)),
+            Body::Multibyte(t, _) => match self.ahead(t, at.byte).first() {
+                Some(&lead) if lead < 0x80 => 1,
+                Some(&lead) => utf8_width(lead),
+                None => t.char_width_at(at.byte).max(1),
+            },
             Body::Unibyte(_) => 1,
         };
         Pos { char: at.char + 1, byte: at.byte + width }

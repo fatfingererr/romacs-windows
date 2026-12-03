@@ -37,6 +37,16 @@ impl SearchView {
             self.0 = None;
         }
     }
+    /// R overwritten in place with INSERTED of the same byte length, without moving the gap.
+    pub(crate) fn overwrite<'a>(&mut self, r: Range<usize>, inserted: impl FnOnce() -> std::borrow::Cow<'a, [u8]>) {
+        if let Some(view) = &mut self.0 && !view.overwrite(r, &inserted()) {
+            self.0 = None;
+        }
+    }
+    /// A window covering NEED within BOUNDS without moving the gap, if built and uncrossed.
+    pub(crate) fn clean_window(&self, need: Range<usize>, bounds: Range<usize>) -> Option<Range<usize>> {
+        self.0.as_ref()?.clean_window(need, bounds)
+    }
     pub(crate) fn storage_bytes(&self, capacity: bool) -> usize {
         self.0.as_ref().map_or(0, |v| if capacity { v.buf.capacity() } else { v.len() })
     }
@@ -52,8 +62,31 @@ fn continues_character(byte: u8) -> bool {
 }
 
 impl GapText {
+    /// Build a search view from a `romacs_store::Text` in GNU's internal form,
+    /// its gap at the end.
+    pub(crate) fn from_store(text: &romacs_store::Text) -> Self {
+        let len = text.len_bytes();
+        super::count_copied(len);
+        let mut buf = Vec::with_capacity(len + GAP_SLACK);
+        let multibyte = text.is_multibyte();
+        if let Ok(chunks) = text.chunks(0..len) {
+            for (slice, _) in chunks {
+                match slice {
+                    romacs_store::Slice::Utf8(s) => buf.extend_from_slice(s.as_bytes()),
+                    romacs_store::Slice::Verbatim(b) => buf.extend_from_slice(b),
+                    romacs_store::Slice::Raw(b) if !multibyte => buf.extend_from_slice(b),
+                    romacs_store::Slice::Raw(b) => super::append_multibyte_octets(&mut buf, b),
+                }
+            }
+        }
+        debug_assert_eq!(buf.len(), len);
+        buf.resize(len + GAP_SLACK, 0);
+        GapText { buf, gap: len, gap_len: GAP_SLACK, moved: 0 }
+    }
+
     /// The text CHUNKS hold, LEN bytes in all, its gap at the end; RAW
     /// lists the raw-byte placeholders to lower to GNU's internal form.
+    #[cfg(test)]
     pub(crate) fn new<'a>(chunks: impl Iterator<Item = &'a [u8]>, len: usize, raw: &[u32]) -> Self {
         super::count_copied(len);
         let mut buf = Vec::with_capacity(len + GAP_SLACK);
@@ -104,6 +137,31 @@ impl GapText {
         self.gap += inserted.len();
         self.gap_len -= inserted.len();
         self.moved <= self.len() + GAP_SLACK
+    }
+
+    /// Overwrite R in place when INSERTED has the same length and R does not
+    /// cross the gap; otherwise fall back to `replace`.
+    pub(crate) fn overwrite(&mut self, r: Range<usize>, inserted: &[u8]) -> bool {
+        debug_assert!(r.start <= r.end && r.end <= self.len());
+        if r.len() == inserted.len() && (r.end <= self.gap || r.start >= self.gap) {
+            let shift = if r.start >= self.gap { self.gap_len } else { 0 };
+            self.buf[r.start + shift..r.end + shift].copy_from_slice(inserted);
+            return true;
+        }
+        self.replace(r, inserted)
+    }
+
+    /// A window covering NEED within BOUNDS without moving the gap, if the
+    /// gap does not lie inside NEED.
+    pub(crate) fn clean_window(&self, need: Range<usize>, bounds: Range<usize>) -> Option<Range<usize>> {
+        if self.gap > need.start && self.gap < need.end {
+            return None;
+        }
+        Some(if self.gap <= need.start {
+            self.gap.max(bounds.start)..bounds.end
+        } else {
+            bounds.start..self.gap.min(bounds.end)
+        })
     }
 
     /// A gap of at least NEED bytes, and slack beyond them.

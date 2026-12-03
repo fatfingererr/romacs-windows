@@ -121,16 +121,10 @@ impl Leaf<'_> {
             crate::data::Object::Buffer(b) => {
                 let (r, point, body) = (b.accessible(), b.point.0, b.body());
                 let start = body.previous_newline(point, r.start.0).map_or(r.start.0, |at| at + 1);
-                let mut at = start;
-                for chunk in body.chunks_in(start..point) {
-                    let text = std::str::from_utf8(chunk)
-                        .map_err(|_| Fault::Error("VM2 columns cannot display non-UTF-8 bytes".into()))?;
-                    for (offset, c) in text.char_indices() {
-                        column += rule.columns(b.column_code(at + offset, c), column);
-                    }
-                    at += chunk.len();
-                    if at < point && stop.due() { return Ok(None); }
-                }
+                let Some(col) = body.column_range(start..point, rule, Some(stop)).map_err(Fault::Error)? else {
+                    return Ok(None);
+                };
+                column = col;
             }
             crate::data::Object::ByteBuffer(b) => {
                 let (r, point) = (b.restriction.start.0, b.point.0);

@@ -507,9 +507,19 @@ impl Vm {
             // Preserve its coordinates without flattening the buffer.
             let end = text.len_bytes();
             let mut incoming = edit.text.as_bytes();
-            if end == incoming.len() && text.chunks_in(0..end).all(|chunk| {
-                incoming.strip_prefix(chunk).is_some_and(|rest| { incoming = rest; true })
-            }) {
+            let same = end == incoming.len()
+                && text.store_text().chunks(0..end).is_ok_and(|mut it| {
+                    it.all(|(slice, _)| match slice {
+                        romacs_store::Slice::Utf8(s) => incoming
+                            .strip_prefix(s.as_bytes())
+                            .is_some_and(|rest| { incoming = rest; true }),
+                        romacs_store::Slice::Verbatim(b) => incoming
+                            .strip_prefix(b)
+                            .is_some_and(|rest| { incoming = rest; true }),
+                        romacs_store::Slice::Raw(_) => false,
+                    })
+                });
+            if same {
                 delta.edits.clear();
             } else {
                 edit.bytes.end = end;

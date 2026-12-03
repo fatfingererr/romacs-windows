@@ -377,14 +377,15 @@ impl Leaf<'_> {
         let data::Object::Buffer(b) = &self.vm.objects[index] else { return Ok(None) };
         let char_at = |at: i64| b.byte_of_char(crate::coordinates::CharOffset((at - 1) as usize)).map_err(Fault::Error);
         let (from, to) = (char_at(start)?.0, char_at(end)?.0);
-        if !b.raw_in(from..to).is_empty() { return Ok(None); }
+        if b.has_non_utf8_in(from..to) { return Ok(None); }
         let table = table.reader(self.vm);
         let mut span = CaseSpan::new(to - from);
         // Whether a character cases to several, asked of ICU once each.
         let mut several: std::collections::HashMap<u32, bool> = std::collections::HashMap::new();
         let mut nth = 0usize;
-        for chunk in b.body().chunks_in(from..to) {
-            let Ok(text) = std::str::from_utf8(chunk) else { return Ok(None) };
+        let Ok(chunks) = b.store_text().chunks(from..to) else { return Ok(None) };
+        for (slice, _) in chunks {
+            let romacs_store::Slice::Utf8(text) = slice else { return Ok(None) };
             for c in text.chars() {
                 let code = u32::from(c);
                 if code >= 128 && *several.entry(code).or_insert_with(|| special(code, down).is_some()) { return Ok(None); }

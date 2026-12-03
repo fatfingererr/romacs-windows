@@ -226,12 +226,23 @@ impl<'a> TextRef<'a> {
         }
         match self {
             Self::Multibyte(b) => {
-                let mut at = start;
-                for chunk in b.chunks_in(start..end) {
-                    if !visit(chunk, at)? {
+                let text = b.store_text();
+                let Ok(chunks) = text.chunks(start..end) else {
+                    let bytes = text.bytes(start..end);
+                    return visit(&bytes, start);
+                };
+                for (slice, at) in chunks {
+                    let keep = match slice {
+                        romacs_store::Slice::Utf8(s) => visit(s.as_bytes(), at)?,
+                        romacs_store::Slice::Verbatim(bytes) => visit(bytes, at)?,
+                        romacs_store::Slice::Raw(raw) => {
+                            let expanded = crate::text::octets_to_multibyte(raw);
+                            visit(&expanded, at)?
+                        }
+                    };
+                    if !keep {
                         return Ok(false);
                     }
-                    at += chunk.len();
                 }
             }
             Self::Unibyte(b) => {

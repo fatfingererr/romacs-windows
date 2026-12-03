@@ -15,6 +15,7 @@ romacs-display-protocol = { path = "../romacs-display-protocol" }
 romacs-face = { path = "../romacs-face" }
 romacs-regex = { path = "../romacs-regex" }
 romacs-snapshot = { path = "../romacs-snapshot" }
+romacs-store = { path = "../romacs-store" }
 romacs-json = { path = "../romacs-json" }
 romacs-allocator.workspace = true
 romacs-logo = { path = "../romacs-logo" }
