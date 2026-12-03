@@ -238,7 +238,7 @@ fn host_event<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, own: &RootFr
         let quit = parts.get(2).is_some_and(|&v| v != Value::NIL);
         let event = if event == Value::NIL { event } else { keyboard_translate(vm, event) };
         vm.set_rooted(own, 0, event);
-        if event == Value::NIL { taken.again = unread_p(vm); }
+        if event == Value::NIL { taken.again = !vm.owner_reader_yielded() && unread_p(vm); }
         (taken.pack(), quit)
     });
     let mut taken = Taken::unpack(packed);

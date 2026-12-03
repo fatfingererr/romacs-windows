@@ -50,6 +50,7 @@ pub(super) struct ParkedTurn {
     force_quit_count: u8,
     wait: Option<WaitRecord>,
     idle_done: bool,
+    reader_yielded: bool,
     debug_events: u8,
     wait_observed: Option<std::time::Instant>,
     #[cfg(debug_assertions)]
@@ -108,6 +109,7 @@ impl Vm {
             force_quit_count: std::mem::take(&mut self.force_quit_count),
             wait: wait.cloned(),
             idle_done: false,
+            reader_yielded: false,
             debug_events,
             wait_observed: None,
             #[cfg(debug_assertions)]
@@ -302,10 +304,11 @@ impl Vm {
         result.map(|()| NestedStep::Command)
     }
 
-    pub(crate) fn take_admitted_owner_key(&mut self) -> bool {
-        if self.owner_turns.admitted_input == 0 { return false; }
+    pub(crate) fn owner_key_admitted(&self) -> bool { self.owner_turns.admitted_input != 0 }
+
+    pub(crate) fn take_admitted_owner_key(&mut self) {
+        if !self.owner_key_admitted() { return; }
         self.owner_turns.admitted_input -= 1;
-        true
     }
 
     pub(crate) fn clear_owner_key_admission(&mut self) {
@@ -388,12 +391,33 @@ impl Vm {
     }
 
     pub(crate) fn owner_idle_ready(&self) -> bool {
+        if self.owner_reader_yielded() { return true; }
         let Some(turn) = self.idle_wait_parent() else { return false };
         turn.wait.as_ref().is_some_and(|wait| wait.ready(&turn.mutator.quit, turn.debug_events).is_ok_and(|ready| ready.is_some()))
     }
 
     pub(crate) fn owner_idle_read_finished(&mut self) {
         if let Some(turn) = self.owner_turns.parked.last_mut() { turn.idle_done = true; }
+    }
+
+    pub(crate) fn owner_reader_yielded(&self) -> bool {
+        self.owner_turns.parked.last().is_some_and(|turn| turn.reader_yielded)
+    }
+
+    pub(crate) fn yield_owner_reader(&mut self) {
+        if let Some(turn) = self.owner_turns.parked.last_mut() { turn.reader_yielded = true; }
+    }
+
+    /// Redisplay or an idle callback can select a parked buffer after the
+    /// read began. Return to admission before taking the first event.
+    pub(crate) fn yield_unadmitted_owner_read(&mut self) -> bool {
+        if self.owner_turns.parked.last().is_none_or(|turn| turn.idle_done)
+            || self.owner_key_admitted() || !self.reads.waiting_for_first_command_key()
+        { return false; }
+        let Some(buffer) = self.selected_window_buffer_peek() else { return false; };
+        if self.parked_buffer(buffer).is_none() { return false; }
+        self.yield_owner_reader();
+        true
     }
 
     pub(crate) fn note_command_owner(&mut self, buffer: Value) {
@@ -429,7 +453,7 @@ impl Vm {
             && self.parked_buffer(buffer).is_some_and(|owner| self.owner_turns.parked[owner].mutator.quit.interrupt())
     }
 
-    fn parked_buffer(&self, buffer: Value) -> Option<usize> {
+    pub(crate) fn parked_buffer(&self, buffer: Value) -> Option<usize> {
         self.owner_turns.parked.iter().rposition(|turn| turn.buffer_owner() == buffer)
     }
 
@@ -462,7 +486,9 @@ impl Vm {
     }
 
     fn admit_owner_keys(&mut self, keys: &[Value], physical: bool, barrier: bool) -> Admission {
-        if keys.first().is_some_and(|key| key.integer_value() == Some(i64::from(crate::QUIT_CHAR))) { return Admission::Admit(1); }
+        if keys.first().is_some_and(|&key| key.integer_value() == Some(i64::from(crate::QUIT_CHAR))
+            || physical && crate::command_loop::special_host_key(self, key))
+        { return Admission::Admit(1); }
         match self.preview_owner_keys(keys, physical) {
             Admission::Undecided if barrier => Admission::Hold,
             verdict => verdict,
@@ -472,6 +498,12 @@ impl Vm {
     pub(crate) fn busy_owner_command_allowed(&mut self, command: Value) -> bool {
         let slot = self.slot("romacs-busy-buffer-commands");
         self.variable_value(slot).ok().and_then(|list| self.list_values(list).ok()).is_some_and(|commands| commands.contains(&command))
+    }
+
+    pub(crate) fn selected_owner_accepts_command(&mut self, command: Value) -> bool {
+        if self.owner_turns.parked.is_empty() { return true; }
+        let busy = self.selected_window_buffer_peek().is_some_and(|buffer| self.parked_buffer(buffer).is_some());
+        !busy || self.busy_owner_command_allowed(command)
     }
 
     /// Blocking pumping waits begun with another pumping wait parked.

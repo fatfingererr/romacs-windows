@@ -515,8 +515,13 @@ fn preview_event(vm: &mut Vm, depth: usize) -> Done<bool> {
         return Ok(false);
     };
     let first = preview.next == 0;
+    let physical = preview.physical;
     preview.next += 1;
-    let key = if preview.physical { read_char::keyboard_translate(vm, raw) } else { raw };
+    if physical && super::special_host_key(vm, raw) {
+        hold_preview(vm, depth);
+        return Ok(false);
+    }
+    let key = if physical { read_char::keyboard_translate(vm, raw) } else { raw };
     if key == Value::NIL || first && read_char::printable(key) && var(vm, Known::InputMethodFunction) != Value::NIL {
         hold_preview(vm, depth);
         return Ok(false);

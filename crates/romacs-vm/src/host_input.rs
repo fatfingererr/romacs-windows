@@ -697,6 +697,7 @@ fn hand_typing(vm: &mut Vm) {
 /// (the redisplay's) stays quittable, as GNU's is. A resize to apply, and
 /// whether the wait is over, its event in `HostWait::event`.
 fn next_event(vm: &mut Vm, (): ()) -> Result<(Option<(Option<u64>, u32, u32)>, bool)> {
+    if vm.yield_unadmitted_owner_read() { return Ok((None, ended(vm, HostEvent::Timeout))); }
     let deadline = with_waiting(vm, |wait| wait.deadline);
     let mut timeout = deadline.map(|end| end.saturating_duration_since(crate::host::monotonic()));
     let mut fds = vm.process_wait_fds();
@@ -718,7 +719,11 @@ fn next_event(vm: &mut Vm, (): ()) -> Result<(Option<(Option<u64>, u32, u32)>, b
         (None, None) => with_waiting(vm, |wait| { let event = wait.host.next_event(timeout); (event, wait.host.event_frame()) }),
     };
     vm.mutator.quit.set_busy(busy);
-    Ok(match event? {
+    let event = event?;
+    if matches!(event, HostEvent::Key(_) | HostEvent::NativeKey(..) | HostEvent::Focus(_) | HostEvent::Model { .. } | HostEvent::Document { .. }) {
+        vm.take_admitted_owner_key();
+    }
+    Ok(match event {
         HostEvent::Resize { width, height } => (Some((frame, width, height)), false),
         // A completed background command ends the wait as a timeout does:
         // Lisp may run its callback between commands

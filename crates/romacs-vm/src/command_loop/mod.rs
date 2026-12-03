@@ -36,6 +36,7 @@ pub(crate) use keyseq::{read_key_sequence, read_key_sequence_vs};
 pub(crate) use idle::idle_round;
 pub use idle::IdleRound;
 pub(crate) use read_char::read_filtered_event;
+pub(crate) use idle::special as special_host_key;
 pub(crate) use step::{command_loop_step, finish, reset};
 pub(crate) use turn::command_loop_prologue;
 pub(crate) use stream::{MAIN, Reads, Store, StreamId, Streams};

@@ -421,6 +421,46 @@ fn a_resumed_command_keeps_its_last_command_event() {
 }
 
 #[test]
+fn a_timer_selecting_the_parked_owner_holds_the_next_physical_key() {
+    let mut vm = bootstrap();
+    select_a_and_show_b(&mut vm);
+    text(&mut vm, r#"(progn
+      (defvar s1-window-a (selected-window))
+      (defvar s1-release-file (make-temp-file "romacs-owner-admission-"))
+      (other-window 1)
+      (global-set-key [f8] (lambda () (interactive)
+        (run-at-time 0 nil (lambda () (select-window s1-window-a) (push 'selected-a s1-events)))
+        (run-at-time 0.05 nil (lambda () (delete-file s1-release-file))))))"#);
+    vm.set_host_input(Some(Box::new(PeekKeyboard::new([
+        CommandEvent::Named("f8".into()), CommandEvent::Character(120),
+    ]))));
+    let got = run_held_child(&mut vm, r#"(list s1-events (buffer-string)
+          (with-current-buffer "turn-B" (buffer-string)))"#);
+    assert_eq!(got, r#"(0 ((selected-a) "" ""))"#);
+    assert_eq!(vm.host_command().unwrap().command.as_deref(), Some("self-insert-command"));
+    assert_eq!(text(&mut vm, r#"(with-current-buffer "turn-A" (buffer-string))"#), r#""x""#);
+}
+
+#[test]
+fn a_focus_event_uses_its_special_binding_before_busy_navigation() {
+    let mut vm = bootstrap();
+    select_a_and_show_b(&mut vm);
+    text(&mut vm, r#"(progn
+      (define-key special-event-map [focus-in]
+        (lambda () (interactive) (push 'focused s1-events)))
+      (global-set-key [focus-in] 'other-window)
+      (global-set-key (kbd "C-x o") 'other-window))"#);
+    vm.set_host_input(Some(Box::new(PeekKeyboard::new([
+        CommandEvent::Named("focus-in".into()),
+        CommandEvent::Character(24), CommandEvent::Character(111), CommandEvent::Character(120),
+    ]))));
+    let got = vm.run_owner_form("turn-A", r#"(progn
+      (call-process "sleep" nil nil nil "0.12")
+      (list s1-events (with-current-buffer "turn-B" (buffer-string))))"#).unwrap();
+    assert_eq!(got, r#"((focused) "x")"#);
+}
+
+#[test]
 fn the_parked_callers_read_takes_raw_typeahead() {
     let mut vm = bootstrap();
     select_a_and_show_b(&mut vm);
@@ -512,7 +552,11 @@ impl HostInput for PeekKeyboard {
     fn redisplay(&mut self, _: HostFrame<'_>) -> Result<Vec<WindowEnd>, String> { Ok(Vec::new()) }
 
     fn next_event(&mut self, _: Option<Duration>) -> Result<HostEvent, String> {
-        Ok(self.0.pop_front().map_or(HostEvent::Timeout, HostEvent::Key))
+        Ok(match self.0.pop_front() {
+            Some(CommandEvent::Named(name)) if name == "focus-in" => HostEvent::Focus(true),
+            Some(event) => HostEvent::Key(event),
+            None => HostEvent::Timeout,
+        })
     }
 }
 

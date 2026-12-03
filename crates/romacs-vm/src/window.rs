@@ -265,6 +265,10 @@ impl Vm {
         let Ok(f) = self.frame(frame) else { return Value::UNBOUND; };
         match name { ROOT => f.root, SELECTED => f.selected, MINI => f.minibuffer, _ => unreachable!() }
     }
+
+    pub(crate) fn selected_window_buffer_peek(&self) -> Option<Value> {
+        self.window(self.window_root_peek(SELECTED)).ok().filter(|window| window.live()).map(|window| window.buffer)
+    }
     /// Whether top-level frame ROOT's minibuffer window is its own, not
     /// one it borrows from another frame (`(minibuffer . nil)').
     pub(super) fn owns_minibuffer(&self, root: Value) -> Result<bool> {

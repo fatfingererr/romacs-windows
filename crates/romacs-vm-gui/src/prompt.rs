@@ -369,6 +369,9 @@ impl HostInput for GuiHost {
         for raw in &shared.pending {
             match classify(raw, shared.on_screen(), shared.pressed) {
                 Some(HostEvent::Key(key) | HostEvent::NativeKey(key, _)) if !matches!(key, CommandEvent::Pointer(_)) => peek.keys.push(key),
+                Some(HostEvent::Focus(focused)) => {
+                    peek.keys.push(CommandEvent::Named(if focused { "focus-in" } else { "focus-out" }.into()));
+                }
                 Some(_) => { peek.barrier = true; break; }
                 None => {}
             }
