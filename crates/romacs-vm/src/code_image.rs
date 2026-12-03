@@ -641,6 +641,8 @@ impl Vm {
                         })
                 }
                 Op::Call(d, t, a, n) => reg(d) && reg(t) && args(a, n),
+                Op::MapCall(d, t, a, done) => reg(d) && reg(t) && args(a, 3) && target(done),
+                Op::MapNext(a, to) => args(a, 3) && target(to),
                 Op::Direct(d, s, c, a, n) => {
                     reg(d) && slot(s) && c < self.caches.len() && args(a, n)
                 }
@@ -696,6 +698,8 @@ pub(crate) fn encode_op(op: Op) -> Json {
         LeaveProtect(a) => json!([22, a]),
         ResumeExit => json!([23]),
         Sealed(a, b, c, d) => json!([26, a, b, c, d]),
+        MapCall(a, b, c, d) => json!([35, a, b, c, d]),
+        MapNext(a, b) => json!([36, a, b]),
     }
 }
 pub(crate) fn decode_op(v: &Json) -> Result<Op> {
@@ -731,6 +735,8 @@ pub(crate) fn decode_op(v: &Json) -> Result<Op> {
         [32, a, b, c] => ReadLate(*a, *b, *c),
         [33, a, b, c] => WriteLate(*a, *b, *c),
         [34, a, b] => LateForwarded(*a, *b),
+        [35, a, b, c, d] => MapCall(*a, *b, *c, *d),
+        [36, a, b] => MapNext(*a, *b),
         _ => return Err("invalid image opcode".into()),
     })
 }

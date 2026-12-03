@@ -8,7 +8,7 @@
 //! no `Drop` or address-taken local across it, so it compiles to a jump
 //! (`tools/check_threading.py` checks).
 #![forbid(unsafe_code)]
-use super::audited::{go, legacy, poll, Branch, Bytes, Hot, Kernel, Pc, Regs, Wides};
+use super::audited::{go, invoke, legacy, poll, Branch, Bytes, Hot, Kernel, Map, Pc, Regs, Wides};
 use super::Value;
 
 macro_rules! truth {
@@ -54,6 +54,40 @@ pub(super) fn t_unless_wide<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<
 pub(super) fn t_jump<'f>(mut e: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Branch>) -> Value {
     let to = pc.branch();
     if pc.is_back(&to) && e.spend() {
+        return poll(e, r, to);
+    }
+    go(e, r, to)
+}
+
+/// `romacs--map-list`'s turn: while the count is a positive fixnum and the
+/// tail a cons, the function on the tail's car, as `mapcar1` calls it;
+/// else out of the loop. The tail moves on only after the call
+/// (`t_map_next`), as GNU's does, so a callee that changes the cell it was
+/// given changes what the loop visits next.
+#[inline]
+pub(super) fn t_map_call<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Map>) -> Value {
+    let count = *r.slot(&mut e, pc.count());
+    let tail = *r.slot(&mut e, pc.tail());
+    // A fixnum is tagged 1 in its low two bits; a positive one is above 1.
+    if count.0 & 3 == 1 && count.0.cast_signed() > 1
+        && let Some((car, _)) = e.cons(tail)
+    {
+        *r.slot(&mut e, pc.argument()) = car;
+        return invoke(e, r, pc);
+    }
+    go(e, r, pc.branch())
+}
+/// `romacs--map-list`'s back edge: the tail to its cdr (a cons, as the turn
+/// checked) and the count one less, then the jump back, which spends the
+/// budget as any loop's does.
+#[inline]
+pub(super) fn t_map_next<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Map>) -> Value {
+    let tail = *r.slot(&mut e, pc.tail());
+    *r.slot(&mut e, pc.tail()) = e.cons(tail).map_or(Value::NIL, |(_, cdr)| cdr);
+    let count = r.slot(&mut e, pc.count());
+    *count = Value(count.0.wrapping_sub(4));
+    let to = pc.branch();
+    if e.spend() {
         return poll(e, r, to);
     }
     go(e, r, to)

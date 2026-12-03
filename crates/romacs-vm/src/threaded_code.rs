@@ -80,7 +80,7 @@ fn seal(
         reads_rest |= observes(&inst.op);
         let target = |to: usize| if to < len { Ok(to) } else { Err(Refusal::Target { at, to, len }) };
         inst.branch = match inst.op {
-            Op::Jump(to) | Op::Unless(_, to) => {
+            Op::Jump(to) | Op::Unless(_, to) | Op::MapCall(_, _, _, to) | Op::MapNext(_, to) => {
                 let to = target(to)?;
                 let distance = if to >= at { i32::try_from(to - at) } else { i32::try_from(at - to).map(|d| -d) };
                 distance.map_err(|_| Refusal::Target { at, to, len })?
@@ -162,6 +162,17 @@ fn install_typed(inst: &mut Inst) -> bool {
             bytes(inst, audited::t_unless, audited::t_unless_wide);
         }
         Op::Jump(_) => inst.handler = audited::t_jump,
+        // The cursor's window, which `operands` held inside the frame; a
+        // turn's call is `call`'s, of one argument at START.
+        Op::MapCall(a, b, start, _) => {
+            (inst.a, inst.b, inst.c, inst.d) = (a, b, narrow(start), 1);
+            inst.kernel = super::call;
+            inst.handler = audited::t_map_call;
+        }
+        Op::MapNext(start, _) => {
+            inst.c = narrow(start);
+            inst.handler = audited::t_map_next;
+        }
         Op::Sealed(a, _, d, argc) => {
             let Some(typed) = typed_kernel(inst.value, argc) else { return false };
             (inst.a, inst.d, inst.e) = (a, d, narrow(argc));
@@ -297,7 +308,7 @@ mod tests {
         let mut branches = 0;
         for (at, inst) in code.iter().enumerate() {
             match inst.op {
-                Op::Jump(to) | Op::Unless(_, to) => {
+                Op::Jump(to) | Op::Unless(_, to) | Op::MapCall(_, _, _, to) | Op::MapNext(_, to) => {
                     branches += 1;
                     assert_eq!(at.checked_add_signed(inst.branch as isize), Some(to));
                 }

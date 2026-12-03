@@ -1102,6 +1102,7 @@ fn call_window<'a>(after: usize, regs: usize) -> Option<(Value, &'a [Value])> {
             match (*(after as *const Inst).sub(1)).op {
                 Op::Direct(_, slot, _, start, argc) | Op::Sealed(_, slot, start, argc) => (Value::reference(slot + 1, 7), start, argc),
                 Op::Call(_, function, start, argc) => (*r.add(function), start, argc),
+                Op::MapCall(_, function, start, _) => (*r.add(function), start, 1),
                 _ => return None,
             }
         };
@@ -2847,7 +2848,7 @@ unsafe fn trace_call<const LISP: bool>(e: &mut Engine<'_>, r: *mut Value, pc: *c
         let function = if std::ptr::eq(pc, &K_CODE[0]) { *r.add(K_F) } else {
             match (*pc).op {
                 Op::Direct(_, slot, ..) | Op::Sealed(_, slot, ..) => Value::reference(slot + 1, 7),
-                Op::Call(_, function, ..) => *r.add(function),
+                Op::Call(_, function, ..) | Op::MapCall(_, function, ..) => *r.add(function),
                 _ => target,
             }
         };
@@ -3506,7 +3507,7 @@ unsafe fn invoke_full(
         let Some(target) = resolve_function(&mut e, target) else {
             return Value::UNBOUND;
         };
-        if symbol_entry(function) && matches!((*pc).op, Op::Call(..)) {
+        if symbol_entry(function) && matches!((*pc).op, Op::Call(..) | Op::MapCall(..)) {
             if target.tag_is(4) {
                 remember_symbol(&mut e, (*pc).site, function, target);
             } else if remember_leaf(&mut e, (*pc).site, function, target, argc) {
@@ -3844,8 +3845,10 @@ unsafe fn apply_leaf(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst, start: 
         let value = en.vm.leaf_value(leaf, args, &mut en.leaf_fault);
         en.vm.mutator_rest.site_leaf = (0, 0);
         if value == Value::UNBOUND && en.leaf_fault.is_some() {
-            let (Op::Direct(_, _, _, apply_start, apply_argc) | Op::Sealed(_, _, apply_start, apply_argc) | Op::Call(_, _, apply_start, apply_argc)) = (*pc).op else {
-                unreachable!("apply at a call site")
+            let (apply_start, apply_argc) = match (*pc).op {
+                Op::Direct(_, _, _, start, argc) | Op::Sealed(_, _, start, argc) | Op::Call(_, _, start, argc) => (start, argc),
+                Op::MapCall(_, _, start, _) => (start, 1),
+                _ => unreachable!("apply at a call site"),
             };
             apply_leaf_fault(en, pc, apply_start, apply_argc, target);
             return leaf_failed(e, r, pc, target, offset - base, count);
@@ -6570,6 +6573,8 @@ unsafe fn cold_step(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst) -> Optio
                 | Op::Unless(..)
                 | Op::Return(..)
                 | Op::Call(..)
+                | Op::MapCall(..)
+                | Op::MapNext(..)
                 | Op::Direct(..) | Op::Sealed(..) => unreachable!("lowering assigns hot handlers"),
             }
             Ok(())
