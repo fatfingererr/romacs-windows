@@ -81,9 +81,9 @@ fn sym(s: &str) -> Form {
     Form::Sym(s.into())
 }
 /// A lambda's executable FORMS, never empty: GNU's `function' makes an
-/// empty body `(nil)'.
-fn executable_forms(forms: &[Form]) -> Vec<Form> {
-    if forms.is_empty() { vec![sym("nil")] } else { forms.to_vec() }
+/// empty body `(nil)'. A body that has forms is borrowed as it is.
+fn executable_forms(forms: &[Form]) -> std::borrow::Cow<'_, [Form]> {
+    if forms.is_empty() { std::borrow::Cow::Owned(vec![sym("nil")]) } else { std::borrow::Cow::Borrowed(forms) }
 }
 fn call(s: &str, a: Vec<Form>) -> Form {
     Form::List(std::iter::once(sym(s)).chain(a).collect())

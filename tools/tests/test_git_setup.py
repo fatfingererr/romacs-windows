@@ -100,5 +100,26 @@ class GitSetupTests(unittest.TestCase):
         self.assertEqual(self.session('gc', '-q')[0], 0)
         self.assertEqual(git(self.root, 'rev-parse', 'beta').stdout.strip(), ahead)
 
+    def test_the_parked_checkout_follows_beta(self):
+        base = git(self.root, 'rev-parse', 'HEAD').stdout.strip()
+        git(self.root, 'branch', 'beta', base)
+        run(self.root, sys.executable, 'tools/git-setup')
+        self.assertNotEqual(git(self.root, 'symbolic-ref', '-q', 'HEAD', check=False).returncode, 0)
+        lane = Path(self.tmp.name) / 'lane'
+        git(self.root, 'worktree', 'add', '-q', '-b', 'lane', str(lane), 'beta')
+        ahead = self.commit_in(lane, 'Lane work')
+        git(lane, 'update-ref', 'refs/heads/beta', ahead, base)
+        self.assertEqual(git(self.root, 'rev-parse', 'HEAD').stdout.strip(), ahead)
+        (self.root / 'tools/git-setup').write_text('changed')               # a change keeps it behind
+        later = self.commit_in(lane, 'More lane work')
+        said = git(lane, 'update-ref', 'refs/heads/beta', later, ahead).stdout
+        self.assertEqual(git(self.root, 'rev-parse', 'HEAD').stdout.strip(), ahead)
+        self.assertIn('stays behind beta', said)
+
+    def commit_in(self, tree, message):
+        git(tree, 'commit', '-q', '--allow-empty', '-m', message)
+        return git(tree, 'rev-parse', 'HEAD').stdout.strip()
+
+
 if __name__ == '__main__':
     unittest.main()

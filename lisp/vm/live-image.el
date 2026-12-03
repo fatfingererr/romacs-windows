@@ -1,5 +1,8 @@
 ;;; live-image.el --- the session's live image  -*- lexical-binding: t -*-
 
+;; SPDX-License-Identifier: GPL-3.0-or-later
+;; Maintainer: Thanos Apollo <public@thanosapollo.org>
+
 ;;; Commentary:
 
 ;; Not in GNU (lane live-image).  A live image is this session's state,

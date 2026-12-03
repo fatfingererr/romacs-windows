@@ -23,6 +23,8 @@ def git(root, *args, check=True):
 
 def park(main):
     """Detach the main checkout at beta's commit, unless it has changes."""
+    if git(main, 'rev-parse', '-q', '--verify', 'refs/heads/beta', check=False).returncode:
+        return
     if git(main, 'status', '--porcelain', '--untracked-files=no').stdout:
         print(f'{main} has changes, so it is not parked at beta; move them to a worktree.')
         return
