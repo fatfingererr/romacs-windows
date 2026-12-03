@@ -193,7 +193,7 @@ impl ByteBuffer {
             .map(|(&at, values)| (ByteOffset(at.0 - r.start.0), values.clone())).collect();
         if properties.is_empty() { return crate::data::unibyte_object(bytes); }
         let mut string = crate::data::LispString::from_bytes(bytes, false);
-        string.properties = crate::properties::Properties::from_map(&properties);
+        string.properties.set(crate::properties::Properties::from_map(&properties));
         crate::data::string_object(string)
     }
     /// An empty buffer's storage, with STATE.

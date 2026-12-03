@@ -290,7 +290,7 @@ impl Vm {
                 let properties = if let Some(Object::String(s) | Object::RawString(s)) =
                     self.object_if(source)
                 {
-                    s.properties.clone()
+                    (*s.properties).clone()
                 } else {
                     properties::Properties::new()
                 };
@@ -323,7 +323,7 @@ impl Vm {
                         text.bytes()[..at].to_vec(),
                         text.is_multibyte(),
                     );
-                    segment.properties = properties.slice(ByteOffset(0)..ByteOffset(at));
+                    segment.properties.set(properties.slice(ByteOffset(0)..ByteOffset(at)));
                     let object = if segment.is_utf8() {
                         Object::String(Box::new(segment))
                     } else {

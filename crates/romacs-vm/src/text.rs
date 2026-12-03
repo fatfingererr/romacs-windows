@@ -1341,9 +1341,9 @@ impl TextBody {
             let start = r.start.0;
             let end = r.end.0;
             let bytes = if let Some(flat) = self.flat.get() {
-                flat.as_bytes()[start..end].to_vec()
+                crate::data::StrBytes::from_slice(&flat.as_bytes()[start..end])
             } else {
-                let mut bytes = Vec::with_capacity(end - start);
+                let mut bytes = crate::data::StrBytes::with_capacity(end - start);
                 let mut at = start;
                 while at < end {
                     let chunk = self.chunk_from(at);
@@ -1355,9 +1355,9 @@ impl TextBody {
             };
             LispString::from_ascii(bytes, true)
         } else {
-            LispString::from_bytes(self.internal(r.clone())?.into_owned(), true)
+            LispString::from_bytes(crate::data::StrBytes::from_slice(&self.internal(r.clone())?), true)
         };
-        if self.properties.has_intervals() { s.properties = self.properties.slice(r); }
+        if self.properties.has_intervals() { s.properties.set(self.properties.slice(r)); }
         Ok(s)
     }
     /// R of the text with each placeholder in it replaced by the stand-in of

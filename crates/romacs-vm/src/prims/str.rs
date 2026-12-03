@@ -19,9 +19,9 @@ fn character(value: Value) -> Result<u32, Fault> {
     char_code(value).ok_or_else(|| Fault::Wrong("characterp", value))
 }
 
-fn encode_chars(chars: impl IntoIterator<Item = u32>, multibyte: bool) -> Vec<u8> {
+fn encode_chars(chars: impl IntoIterator<Item = u32>, multibyte: bool) -> crate::data::StrBytes {
     let chars = chars.into_iter();
-    let mut bytes = Vec::with_capacity(chars.size_hint().0);
+    let mut bytes = crate::data::StrBytes::with_capacity(chars.size_hint().0);
     for code in chars {
         if multibyte {
             let mut encoded = [0; 5];
@@ -42,7 +42,7 @@ fn widen_string(cx: &mut Leaf<'_>, value: Value) -> Out {
     let bytes = cx.quittable(|cx| {
         let mut bytes = Vec::with_capacity(string.bytes.len());
         for part in string.view().char_parts(1 << 14) {
-            bytes.extend(encode_chars(part.map(|c| if c >= 128 { c + BYTE8_OFFSET } else { c }), true));
+            bytes.extend_from_slice(&encode_chars(part.map(|c| if c >= 128 { c + BYTE8_OFFSET } else { c }), true));
             cx.native_poll()?;
         }
         Ok(bytes)
@@ -128,9 +128,12 @@ fn make_string(cx, length: Value, initial: Value; optional multibyte: Value) {
     let unit = encode_chars([code], multibyte);
     let size = count.checked_mul(unit.len())
         .ok_or_else(|| Fault::Error("String overflow".into()))?;
-    let mut bytes = Vec::new();
-    bytes.try_reserve_exact(size).map_err(|_| Fault::Error("String overflow".into()))?;
-    let fill = |bytes: &mut Vec<u8>, n: usize| match unit[..] {
+    let mut bytes = if size <= crate::data::INLINE_BYTES { crate::data::StrBytes::new() } else {
+        let mut heap = Vec::new();
+        heap.try_reserve_exact(size).map_err(|_| Fault::Error("String overflow".into()))?;
+        crate::data::StrBytes::Heap(heap)
+    };
+    let fill = |bytes: &mut crate::data::StrBytes, n: usize| match unit[..] {
         [byte] => bytes.resize(bytes.len() + n, byte),
         _ => for _ in 0..n { bytes.extend_from_slice(&unit); },
     };
