@@ -936,6 +936,9 @@ pub(crate) struct Forwarded {
     /// `max-lisp-eval-depth''s symbol slot once a buffer may bind it
     /// locally, else `usize::MAX` (`Vm::eval_limit_local`).
     pub(super) eval_limit_symbol: usize,
+    /// Effective global `max-lisp-eval-depth' while it is `>= 100` and not
+    /// buffer-local, else `0`, so the call fast path tests depth in one compare.
+    pub(super) eval_limit_fast: u64,
     /// Advanced by every collection, which may move buffers: what a cache
     /// that names a buffer by its Value (`Places`) holds under.
     pub(super) collection_epoch: u64,
@@ -951,6 +954,7 @@ impl Default for Forwarded {
             ints: vec![],
             eval_limit_index: 0,
             eval_limit_symbol: usize::MAX,
+            eval_limit_fast: 0,
             collection_epoch: 0,
             gc_cons: (0, 0),
             gc_done: (0, 0),
@@ -976,6 +980,8 @@ impl Default for Forwarded {
         }
         let Some(Fwd::Int(i)) = Forwarded::lookup("max-lisp-eval-depth") else { unreachable!() };
         store.eval_limit_index = i as usize;
+        let initial_limit = store.ints[i as usize];
+        store.eval_limit_fast = if initial_limit >= 100 { initial_limit as u64 } else { 0 };
         let (Some(Fwd::Int(threshold)), Some(Fwd::Obj(percentage))) = (Forwarded::lookup("gc-cons-threshold"), Forwarded::lookup("gc-cons-percentage")) else { unreachable!() };
         store.gc_cons = (threshold as usize, percentage as usize);
         let (Some(Fwd::Int(done)), Some(Fwd::Obj(elapsed))) = (Forwarded::lookup("gcs-done"), Forwarded::lookup("gc-elapsed")) else { unreachable!() };
@@ -1140,9 +1146,20 @@ impl Forwarded {
         let Some(Fwd::Int(i)) = Forwarded::lookup(name) else { panic!("not a forwarded integer: {name}") };
         self.ints[i as usize]
     }
+    #[inline]
+    pub(super) fn set_int(&mut self, index: usize, value: i64) {
+        self.ints[index] = value;
+        if index == self.eval_limit_index {
+            self.eval_limit_fast = if value >= 100 && self.eval_limit_symbol == usize::MAX {
+                value as u64
+            } else {
+                0
+            };
+        }
+    }
     pub(super) fn set_integer(&mut self, name: &str, value: i64) {
         let Some(Fwd::Int(i)) = Forwarded::lookup(name) else { panic!("not a forwarded integer: {name}") };
-        self.ints[i as usize] = value;
+        self.set_int(i as usize, value);
     }
     pub(crate) fn names() -> impl Iterator<Item = &'static str> {
         C_VARIABLES.iter().map(|v| v.name)
@@ -1828,7 +1845,7 @@ impl Vm {
                 // CHECK_INTEGER; VM2 has no bignums, so every integer fits
                 // and GNU's overflow-error arm is unreachable.
                 let n = value.integer_value().ok_or_else(|| Fault::Wrong("integerp", value))?;
-                self.forwarded.ints[i as usize] = n;
+                self.forwarded.set_int(i as usize, n);
             }
             Fwd::Buffer(i) => {
                 if value != Value::NIL {
@@ -1991,7 +2008,7 @@ impl Vm {
                     self.mutator.propagated_escape = Some(crate::threaded::Escape::Signal(condition, data));
                     return Err("forwarded variable wrong-type-argument integerp".into());
                 };
-                self.forwarded.ints[i as usize] = n;
+                self.forwarded.set_int(i as usize, n);
             }
             Fwd::Stream(i) => {
                 let stream = owner_stream(self, owner).ok_or(LOST_STREAM)?;
