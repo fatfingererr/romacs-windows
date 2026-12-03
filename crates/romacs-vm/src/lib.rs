@@ -2337,6 +2337,12 @@ impl Vm {
     pub(crate) fn set_call_flag(&mut self, bit: u8, on: bool) {
         if on { self.call_flags |= bit; } else { self.call_flags &= !bit; }
     }
+    /// Recompute `Vm::call_flags` from `profiler` and `backtrace` after restoring
+    /// a snapshot whose `#[snapshot(at_rest)]` profiler was renewed idle.
+    pub(crate) fn sync_call_flags(&mut self) {
+        self.call_flags = (u8::from(self.profiler.active) * CALL_PROFILER)
+            | (u8::from(self.mutator.backtrace.observing()) * CALL_OBSERVING);
+    }
     /// Publish a semantic function-cell write atomically with both invalidators.
     /// Slot stamps retain precise source-macro dependencies; the world epoch
     /// guards speculative dispatch, including intervening writes to other slots.
