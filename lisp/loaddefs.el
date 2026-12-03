@@ -2508,36 +2508,6 @@ If `current-prefix-arg' is non-nil, use
 (register-definition-prefixes "browse-url" '("browse-url-"))
 
 
-;;; Generated autoloads from bs.el
-
-(autoload 'bs-cycle-next "bs"
-"Select next buffer defined by buffer cycling.
-The buffers taking part in buffer cycling are defined
-by buffer configuration `bs-cycle-configuration-name'." t)
-(autoload 'bs-cycle-previous "bs"
-"Select previous buffer defined by buffer cycling.
-The buffers taking part in buffer cycling are defined
-by buffer configuration `bs-cycle-configuration-name'." t)
-(autoload 'bs-customize "bs"
-"Customization of group bs for Buffer Selection Menu." t)
-(autoload 'bs-show "bs"
-"Make a menu of buffers so you can manipulate buffers or the buffer list.
-\\<bs-mode-map>
-There are many key commands similar to `Buffer-menu-mode' for
-manipulating the buffer list and the buffers themselves.
-User can move with [up] or [down], select a buffer
-by \\[bs-select] or [SPC]
-
-Type \\[bs-kill] to leave Buffer Selection Menu without a selection.
-Type \\[describe-mode] after invocation to get help on commands available.
-With prefix argument ARG show a different buffer list.  Function
-`bs--configuration-name-for-prefix-arg' determine accordingly
-name of buffer configuration.
-
-(fn ARG)" t)
-(register-definition-prefixes "bs" '("bs-"))
-
-
 ;;; Generated autoloads from progmodes/bug-reference.el
 
 (put 'bug-reference-url-format 'safe-local-variable (lambda (s) (or (stringp s) (and (symbolp s) (get s 'bug-reference-url-format)))))
@@ -8490,38 +8460,6 @@ See also `ebnf-push-style'.
 
 See `ebnf-style-database' documentation." t)
 (register-definition-prefixes "ebnf2ps" '("ebnf-"))
-
-
-;;; Generated autoloads from ebuff-menu.el
-
-(autoload 'electric-buffer-list "ebuff-menu"
-"Pop up the Buffer Menu in an \"electric\" window.
-If you type SPC or RET (`Electric-buffer-menu-select'), that
-selects the buffer at point and quits the \"electric\" window.
-Otherwise, you can move around in the Buffer Menu, marking
-buffers to be selected, saved or deleted; these other commands
-are much like those of `Buffer-menu-mode'.
-
-Run hooks in `electric-buffer-menu-mode-hook' on entry.
-
-\\<electric-buffer-menu-mode-map>
-\\[keyboard-quit] or \\[Electric-buffer-menu-quit] -- exit buffer menu, returning to previous window and buffer
-  configuration.  If the very first character typed is a space, it
-  also has this effect.
-\\[Electric-buffer-menu-select] -- select buffer of line point is on.
-  Also show buffers marked with m in other windows,
-  deletes buffers marked with \"D\", and saves those marked with \"S\".
-\\[Buffer-menu-mark] -- mark buffer to be displayed.
-\\[Buffer-menu-not-modified] -- clear modified-flag on that buffer.
-\\[Buffer-menu-save] -- mark that buffer to be saved.
-\\[Buffer-menu-delete] or \\[Buffer-menu-delete-backwards] -- mark that buffer to be deleted.
-\\[Buffer-menu-unmark] -- remove all kinds of marks from current line.
-\\[Buffer-menu-unmark-all] -- remove all kinds of marks from all lines.
-\\[Electric-buffer-menu-mode-view-buffer] -- view buffer, returning when done.
-\\[Buffer-menu-backup-unmark] -- back up a line and remove marks.
-
-(fn ARG)" t)
-(register-definition-prefixes "ebuff-menu" '("Electric-buffer-menu-" "electric-buffer-"))
 
 
 ;;; Generated autoloads from ecomplete.el
@@ -21046,40 +20984,6 @@ To test this function, evaluate:
 (autoload 'mpc "mpc"
 "Main entry point for MPC." t)
 (register-definition-prefixes "mpc" '("mpc-"))
-
-
-;;; Generated autoloads from msb.el
-
-(defvar msb-mode nil
-"Non-nil if Msb mode is enabled.
-See the `msb-mode' command
-for a description of this minor mode.
-Setting this variable directly does not take effect;
-either customize it (see the info node `Easy Customization')
-or call the function `msb-mode'.")
-(custom-autoload 'msb-mode "msb" nil)
-(autoload 'msb-mode "msb"
-"Toggle Msb mode.
-
-This mode overrides the binding(s) of `mouse-buffer-menu' to provide a
-different buffer menu using the function `msb'.
-
-This is a global minor mode.  If called interactively, toggle the `Msb
-mode' mode.  If the prefix argument is positive, enable the mode, and if
-it is zero or negative, disable the mode.
-
-If called from Lisp, toggle the mode if ARG is `toggle'.  Enable the
-mode if ARG is nil, omitted, or is a positive number.  Disable the mode
-if ARG is a negative number.
-
-To check whether the minor mode is enabled in the current buffer,
-evaluate `(default-value \\='msb-mode)'.
-
-The mode's hook is called both when the mode is enabled and when it is
-disabled.
-
-(fn &optional ARG)" t)
-(register-definition-prefixes "msb" '("mouse-select-buffer" "msb"))
 
 
 ;;; Generated autoloads from mail/mspools.el
