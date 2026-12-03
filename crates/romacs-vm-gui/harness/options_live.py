@@ -1,22 +1,21 @@
 #!/usr/bin/env python3
-"""Every automatic writer of settings, in a real session, leaves the init alone.
+"""No route that once saved settings writes a file, in a real session.
 
 A server session in a private headless labwc, HOME, XDG and TMPDIR
 (parity_live.py), driven by real keys through wtype and read over MCP.  It
-runs each route that saves settings: `package-install' from a local archive,
-`load-theme' answering its two questions, `customize-save-variable',
-`customize-save-customized', `menu-bar-options-save', a saved face, the `!'
-answer to unsafe local variables, `disable-command', `enable-command', and the
-`y' answer to a disabled command.  After each step the init's SHA-256 must be
-what it was, and at the end a new session must have every saved value.
+runs each route GNU saves settings from: `package-install' from a local
+archive, `load-theme' answering its two questions, `customize-save-variable',
+`customize-save-customized', a saved face, the `!' answer to unsafe local
+variables, `disable-command', `enable-command', and the `y' answer to a
+disabled command.  After each step the init's and custom.el's SHA-256 must be
+what they were, and at the end the session holds every value: the live image
+keeps settings, and the init its owner writes reproduces them.
 
   existing  an init the user wrote: it stays byte-identical.
-  absent    no init yet: it stays absent, and settings still persist.
-  nil       `custom-file' saved as nil, then naming the init.
-  defaults  a saved value of an option Romacs's defaults also set survives.
+  absent    no init yet: it stays absent, and so does custom.el.
   quick     -Q: nothing is written, and no ~/.emacs appears.
   agent     the option tools over MCP: search, describe, set and save, a value
-            that does not fit refused, the init untouched, and set and save
+            that does not fit refused, no file written, and set and save
             gone with `romacs-mcp-full-access' off.
 
 ROMACS_HARNESS_WLR_ENV puts the private compositor on the real GPU.
@@ -75,6 +74,7 @@ class Journey:
         else:
             self.init.write_text(init)
         self.before = sha(self.init)
+        self.custom_before = sha(self.custom)
         self.steps = []
         self.archive = self.server.root / 'archive'
         self.archive.mkdir()
@@ -148,10 +148,11 @@ class Journey:
         self.until(lambda: shown in self.rows(), 20, f'prompt {shown}')
 
     def check(self, step):
-        now = sha(self.init)
-        self.steps.append({'step': step, 'init_unchanged': now == self.before, 'init': now})
-        if now != self.before:
-            raise RuntimeError(f'{step} changed the init')
+        now, custom = sha(self.init), sha(self.custom)
+        self.steps.append({'step': step, 'init_unchanged': now == self.before,
+                           'custom_unchanged': custom == self.custom_before, 'init': now})
+        if now != self.before or custom != self.custom_before:
+            raise RuntimeError(f'{step} wrote the init or custom.el')
 
     def idle(self):
         self.mcp.call('romacs_wait_idle')
@@ -179,7 +180,7 @@ class Journey:
 
     def options(self):
         self.command('customize-save-variable')
-        self.prompt('Set and save variable', 'kill-ring-max')
+        self.prompt('Set variable', 'kill-ring-max')
         self.replace_value('value for kill-ring-max', '123')
         self.until(lambda: self.eval('(eql kill-ring-max 123)') == 't', 20, 'saved option')
         self.check('customize-save-variable')
@@ -190,10 +191,6 @@ class Journey:
         self.command('customize-save-customized')
         self.idle()
         self.check('customize-save-customized')
-        self.eval("(progn (require 'menu-bar) (customize-set-variable 'scroll-bar-mode nil) t)")
-        self.command('menu-bar-options-save')
-        self.idle()
-        self.check('menu-bar-options-save')
 
     def face(self):
         self.eval("""(progn (defface optest-face '((t :weight normal)) "A face." :group 'emacs)
@@ -223,8 +220,6 @@ class Journey:
         self.command('downcase-region')
         self.wait_prompt('Use this command')
         self.keys(('y',))
-        self.wait_prompt('Enable command for future editing sessions')
-        self.keys(('y',))
         self.until(lambda: self.eval("(get 'downcase-region 'disabled)") == 'nil', 20, 'answered y')
         self.check('disabled command, y')
 
@@ -236,7 +231,7 @@ class Journey:
         self.local_variables()
         self.commands()
 
-    def persisted(self):
+    def held(self):
         return {
             'kill-ring-max': self.eval('(eql kill-ring-max 123)') == 't',
             'mark-ring-max': self.eval('(eql mark-ring-max 33)') == 't',
@@ -262,13 +257,10 @@ def whole_journey(args, base, name, init):
     try:
         j.start()
         j.everything()
-        j.stop()
-        j.start()
+        held = j.held()
         libraries = j.eval("(list (featurep 'cus-edit) (featurep 'wid-edit))")
-        persisted = j.persisted()
-        j.check('restart')
-        return {'steps': j.steps, 'persisted': persisted, 'init': j.before, 'cus_edit_wid_edit_after_start': libraries,
-                'ok': all(persisted.values()) and all(s['init_unchanged'] for s in j.steps)}
+        return {'steps': j.steps, 'held': held, 'init': j.before, 'cus_edit_wid_edit': libraries,
+                'ok': all(held.values()) and all(s['init_unchanged'] and s['custom_unchanged'] for s in j.steps)}
     finally:
         j.close()
 
@@ -281,39 +273,6 @@ def absent(args, base):
     report = whole_journey(args, base, 'ab', None)
     report['ok'] = report['ok'] and report['init'] == 'absent'
     return report
-
-
-def nil_or_init(args, base):
-    j = Journey(args, base, 'ni')
-    try:
-        j.start()
-        j.eval('(customize-save-variable (quote custom-file) nil)')
-        j.check('custom-file saved as nil')
-        j.eval('(customize-save-variable (quote kill-ring-max) 121)')
-        j.check('a save with custom-file nil')
-        j.eval(f'(customize-save-variable (quote custom-file) {lisp(j.init)})')
-        j.check('custom-file saved as the init')
-        j.eval('(customize-save-variable (quote kill-ring-max) 122)')
-        j.check('a save with custom-file the init')
-        saved = 'kill-ring-max 122' in j.custom.read_text()
-        return {'steps': j.steps, 'saved_beside': saved, 'ok': saved}
-    finally:
-        j.close()
-
-
-def defaults(args, base):
-    j = Journey(args, base, 'df')
-    try:
-        j.start()
-        j.eval('(customize-save-variable (quote column-number-mode) nil)')
-        j.eval("(customize-save-variable (quote display-line-numbers-type) t)")
-        j.stop()
-        j.start()
-        values = {'column-number-mode': j.eval('column-number-mode'),
-                  'display-line-numbers-type': j.eval('display-line-numbers-type')}
-        return {'values': values, 'ok': values == {'column-number-mode': 'nil', 'display-line-numbers-type': 't'}}
-    finally:
-        j.close()
 
 
 def quick(args, base):
@@ -408,7 +367,7 @@ def agent(args, base):
             'refused-left-it': kept, 'misspelled-group': misspelled[0], 'wrong-kind': wrong_kind[0],
             'too-big-to-carry': big['value'] is None and big['state'] == 'set',
             'asking-setter-bounded': asked[0] and bounded,
-            'save': saved['previous'] == '61' and saved['state'] == 'saved' and 'kill-ring-max 62' in j.custom.read_text(),
+            'save': saved['previous'] == '61' and saved['state'] == 'saved' and saved['persists'] == 'image',
             'told-the-user': told,
             'listed': 'romacs_option_set' in listed and 'romacs_option_save' in listed,
             'off': 'romacs_option_set' not in limited and 'romacs_option_save' not in limited
@@ -419,7 +378,7 @@ def agent(args, base):
         j.close()
 
 
-WORKFLOWS = {'agent': agent, 'existing': existing, 'absent': absent, 'nil': nil_or_init, 'defaults': defaults, 'quick': quick}
+WORKFLOWS = {'agent': agent, 'existing': existing, 'absent': absent, 'quick': quick}
 
 
 def main():
