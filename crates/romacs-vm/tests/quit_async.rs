@@ -735,3 +735,21 @@ fn a_quit_pending_at_a_cleanups_entry_lets_its_first_instruction_run() {
       (quit (list 'quit rq-marker)))";
     assert_eq!(eval(&mut vm, form), "(quit t)");
 }
+
+/// A quit polled inside a long `apply` spread to a leaf sees `apply`'s
+/// frame: only a short spread runs its leaf with no activation, and a short
+/// spread never polls. `quit-flag` is set just before, so the spread's own
+/// poll, at its first chunk, is the one that takes it.
+#[test]
+fn a_quit_in_a_long_spread_sees_apply() {
+    let (mut vm, _signal) = busy_vm();
+    eval(&mut vm, "(progn (defvar quit-async-big (make-list 40000 1)) (defvar quit-async-seen nil))");
+    let source = "(condition-case nil
+                    (handler-bind-1
+                     (lambda () (setq quit-flag t) (apply 'logand quit-async-big))
+                     'quit (lambda (_)
+                             (mapbacktrace (lambda (_e f _a _fl)
+                                             (if (eq f 'apply) (setq quit-async-seen t))))))
+                  (quit (list 'quit quit-async-seen)))";
+    assert_eq!(eval(&mut vm, source), "(quit t)");
+}
