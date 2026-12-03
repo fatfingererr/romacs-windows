@@ -199,8 +199,13 @@ impl Vm {
         if self.terminal_bindings.iter().any(|tb| tb.contains_buffer(buffer)) { return Ok(false); }
         let (aliases, defaults) = self.textget_variables();
         if aliases != Value::NIL || defaults != Value::NIL { return Ok(false); }
-        for k in [Known::DisplayLineNumbers, Known::SelectiveDisplay, Known::BufferDisplayTable, Known::StandardDisplayTable, Known::MarkActive] {
+        for k in [Known::DisplayLineNumbers, Known::SelectiveDisplay, Known::BufferDisplayTable, Known::StandardDisplayTable] {
             if !matches!(self.buffer_known(buffer, k)?, Value::NIL | Value::UNBOUND) { return Ok(false); }
+        }
+        if !matches!(self.buffer_known(buffer, Known::MarkActive)?, Value::NIL | Value::UNBOUND)
+            && !self.region_matches_default_layout(window)?
+        {
+            return Ok(false);
         }
         if self.buffer_known(buffer, Known::CtlArrow)? == Value::NIL { return Ok(false); }
         if !is_ascii {
@@ -211,6 +216,18 @@ impl Vm {
             if let Some(Object::CharTable(t)) = self.object_if(glyphless) && !t.all_nil() { return Ok(false); }
         }
         Ok(true)
+    }
+
+    /// Whether the `region` face has the same layout geometry (font and box)
+    /// as `default`, so an active region changes only colours and not rows.
+    fn region_matches_default_layout(&mut self, window: Value) -> Result<bool> {
+        let table = self.window_faces(window)?;
+        let Some(region) = self.named(self.face_table(&table), "region") else { return Ok(true) };
+        let faces = self.face_table(&table).faces_borrow();
+        let (a, b) = (&faces[0], &faces[region.0 as usize]);
+        Ok(a.family == b.family && a.pixel_size.to_bits() == b.pixel_size.to_bits()
+            && a.weight == b.weight && a.italic == b.italic && a.width == b.width
+            && a.decor.boxed == b.decor.boxed)
     }
 
     fn window_params(&mut self, window: Value, buffer: Value, opts: QueryOpts, read_glyphs: bool) -> Result<WindowParams> {
