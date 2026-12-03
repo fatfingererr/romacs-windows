@@ -46,6 +46,8 @@ frozen snapshots.
 | Drawing | `crates/romacs-display-runtime` (the render thread), `romacs-renderer-wgpu`, `romacs-scene` |
 | Images | `crates/romacs-imaging` |
 | Documents (PDF engine) | `crates/romacs-documents` |
+| The browser helper, the one process that loads libcef | `crates/romacs-browser`; its records and runtime staging in `crates/romacs-browser-proto` |
+| The browser's frames: DMA-BUF import into the renderer's device, and the thread that copies each paint | `crates/romacs-dmabuf`; `crates/romacs-display-runtime/src/browser_frames.rs` |
 | The mode line's icon font, the logo | `crates/romacs-icon-font`, `crates/romacs-logo` |
 | Agents (MCP relay, sessions) | `crates/romacs-mcp`, `lisp/agents/`; over a tailnet `crates/romacs-relay`; attachments' outgoing copies `crates/romacs-attach` |
 | The Lisp | `lisp/` by subsystem, ours (GNU's files at GNU's paths; GNU's later changes: `tools/lisp-upstream`); Romacs's own directories and `lisp/packages/` in `lisp/bundled.json` |

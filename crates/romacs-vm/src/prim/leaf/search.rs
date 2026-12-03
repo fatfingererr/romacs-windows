@@ -262,6 +262,7 @@ impl Leaf<'_> {
         let properties = output.properties;
         let mut output = data::LispString::from_bytes(assembled, multibyte);
         output.properties = properties;
-        Ok(self.vm.allocate_object(if output.is_utf8() { data::Object::String(Box::new(output)) } else { data::Object::RawString(Box::new(output)) }))
+        let object = self.vm.string_object(output);
+        Ok(self.vm.allocate_object(object))
     }
 }

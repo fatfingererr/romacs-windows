@@ -352,8 +352,8 @@ impl WgpuRenderer {
         self.caches.surface.take_drawn()
     }
 
-    /// A retained build starts: collect the surfaces its glyph passes
-    /// reach, for [`Self::take_referenced_surfaces`].
+    /// A frame starts: collect the surfaces its glyph passes reach, for
+    /// [`Self::take_referenced_surfaces`].
     pub fn collect_referenced_surfaces(&mut self) {
         self.caches.surface.collect_referenced();
     }
@@ -364,6 +364,27 @@ impl WgpuRenderer {
     /// not yet drawable. Ends the collection.
     pub fn take_referenced_surfaces(&mut self) -> std::collections::HashSet<u32> {
         self.caches.surface.take_referenced()
+    }
+
+    /// The surfaces referenced so far in the frame's collection, which
+    /// goes on: what a retained build within the frame reached.
+    #[must_use]
+    pub fn referenced_surfaces(&self) -> &std::collections::HashSet<u32> {
+        self.caches.surface.referenced()
+    }
+
+    /// Surface `id`'s content revision, stamped whenever its texture is
+    /// installed or written outside the glyph pass; `None` when it has
+    /// none (never written, or freed).
+    #[must_use]
+    pub fn surface_revision(&self, id: u32) -> Option<u64> {
+        self.caches.surface.revision(id)
+    }
+
+    /// The surfaces installed, written or freed since the last call: the
+    /// windows showing them need a frame.
+    pub fn take_written_surfaces(&mut self) -> std::collections::HashSet<u32> {
+        self.caches.surface.take_written()
     }
 
     /// Free a shader surface's GPU objects.

@@ -710,6 +710,12 @@ impl Vm {
     }
     /// What still holds the VM on this turn at a proposed lend, if anything.
     pub(super) fn may_switch(&mut self) -> std::result::Result<(), &'static str> {
+        // A nested turn could rewrite a buffer this turn is part way through
+        // changing, so lends wait for `romacs-owner-turns'.
+        let enabled = self.slot("romacs-owner-turns");
+        if self.variable_value(enabled).map_or(true, |value| matches!(value, Value::NIL | Value::UNBOUND)) {
+            return Err("owner-turns-off");
+        }
         if self.mutator.gc_holds != 0 { return Err("gc-hold"); }
         if !self.mutator.deferred_writes.is_empty() { return Err("deferred-writes"); }
         if self.mutator.running_engines != self.mutator_rest.suspended.len() { return Err("running-engine"); }
@@ -1891,6 +1897,7 @@ impl Vm {
         let cells = &self.cells;
         self.cell_pairs.retain(|i| cells.marked(i));
         let verify = self.gc_stress.verify;
+        own.keep_strings(self.string_pool_room());
         let gc_mark::Swept { tables: swept, dead } = marking.sweep(self, &mut own, runs);
         // The dead with side effects, still where they were, end here, on
         // this thread, before the books may cut a table's dead tail: markers
@@ -1906,6 +1913,8 @@ impl Vm {
         self.closures.swept(swept[1], verify, &runs[1]);
         self.cells.swept(swept[2], verify, &runs[2]);
         self.objects.swept(swept[3], verify, &runs[3]);
+        let kept = own.kept_strings();
+        self.keep_strings(kept);
         marking.finish(own);
         #[cfg(test)]
         { self.gc_stress.buried += marking.buried.load(std::sync::atomic::Ordering::Acquire); }
