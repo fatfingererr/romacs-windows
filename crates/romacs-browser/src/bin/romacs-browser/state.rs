@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use cef::{Browser, Registration};
 use romacs_browser::control::Sender;
 use romacs_browser::frames::Frames;
-use romacs_browser_proto::{PageEvent, PageState, Push, Viewport};
+use romacs_browser_proto::{PageEvent, PageState, Push, Request, Viewport};
 
 /// One page the session opened.
 pub struct Page {
@@ -24,6 +24,11 @@ pub struct Page {
     pub dirty: bool,
     /// Keeps the page's `DevTools` observer registered.
     pub observer: Option<Registration>,
+    /// The page painted since its document was committed: Chromium drops
+    /// input to a document it has not painted yet.
+    pub painted: bool,
+    /// Keys and text held until then, in order.
+    pub held: Vec<Request>,
 }
 
 pub struct Helper {
@@ -93,6 +98,26 @@ impl Helper {
     pub fn event(&mut self, page: u64, event: PageEvent, status: i64) {
         self.flush_page(page);
         self.push(&Push::Event { page, event, status });
+    }
+
+    /// REQUEST, input to PAGE, to carry out now; `None` when it is held
+    /// until the page paints its document.
+    pub fn input(&mut self, page: u64, request: Request) -> Option<Request> {
+        match self.pages.get_mut(&page) {
+            Some(entry) if !entry.painted => {
+                entry.held.push(request);
+                None
+            }
+            _ => Some(request),
+        }
+    }
+
+    /// PAGE painted: the input held for it, to carry out in order.
+    pub fn painted(&mut self, page: u64) -> Vec<Request> {
+        self.pages.get_mut(&page).map(|entry| {
+            entry.painted = true;
+            std::mem::take(&mut entry.held)
+        }).unwrap_or_default()
     }
 
     /// Forget PAGE, now gone: fail its calls, and say it closed. The page

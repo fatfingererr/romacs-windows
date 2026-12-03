@@ -94,6 +94,16 @@ wrap_load_handler! {
                 state.can_go_forward = can_go_forward != 0;
             });
         }
+        /// A main frame's new document has painted nothing yet.
+        fn on_load_start(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _transition_type: TransitionType) {
+            if is_main(frame) {
+                state::with(|helper| {
+                    if let Some(entry) = helper.pages.get_mut(&self.page) {
+                        entry.painted = false;
+                    }
+                });
+            }
+        }
         fn on_load_end(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, http_status_code: ::std::os::raw::c_int) {
             if is_main(frame) {
                 state::with(|helper| helper.event(self.page, PageEvent::LoadFinished, i64::from(http_status_code)));
@@ -127,6 +137,13 @@ wrap_render_handler! {
             info.available_rect = info.rect.clone();
             1
         }
+        /// A headless page paints in memory, which only says it painted.
+        fn on_paint(&self, _browser: Option<&mut Browser>, type_: PaintElementType, _dirty_rects: Option<&[Rect]>,
+                    _buffer: *const u8, _width: ::std::os::raw::c_int, _height: ::std::os::raw::c_int) {
+            if *type_.as_ref() == sys::cef_paint_element_type_t::PET_VIEW {
+                crate::requests::painted(self.page);
+            }
+        }
         /// Paints come as shared textures, and only to a framed helper.
         fn on_accelerated_paint(&self, _browser: Option<&mut Browser>, type_: PaintElementType,
                                 _dirty_rects: Option<&[Rect]>, info: Option<&AcceleratedPaintInfo>) {
@@ -134,6 +151,7 @@ wrap_render_handler! {
                 crate::paint::popup();
             } else if let Some(info) = info {
                 crate::paint::send(self.page, info);
+                crate::requests::painted(self.page);
             }
         }
         fn on_virtual_keyboard_requested(&self, _browser: Option<&mut Browser>, input_mode: TextInputMode) {

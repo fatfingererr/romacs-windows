@@ -2,7 +2,7 @@
 //! RAWKEYDOWN, CHAR when it types text CEF can carry in one UTF-16 unit,
 //! and KEYUP; other text is committed as an input method's.
 
-use cef::*;
+use cef::{BrowserHost, CefString, ImplBrowserHost, KeyEvent, KeyEventType, Range};
 use romacs_browser_proto::modifier;
 
 /// CEF's event flags for a press's MODS.

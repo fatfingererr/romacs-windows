@@ -1,5 +1,5 @@
 //! A Lisp input event as a key press on a web page
-//! (`romacs-browser--key'): the Windows key code Chromium reads, the
+//! (`romacs-browser--key`): the Windows key code Chromium reads, the
 //! modifiers, and the text it types. The event is read as romacs-term
 //! reads it (`terminal_keys`); a US layout names each character's key.
 
@@ -44,7 +44,7 @@ fn function_key(name: &str) -> Option<(u16, &'static str)> {
 }
 
 /// The press of a character C as Emacs reads it: a control character
-/// (`C-a' is 1, RET 13, DEL 127) is its key with Control, or the key a
+/// (`C-a` is 1, RET 13, DEL 127) is its key with Control, or the key a
 /// terminal sends it as.
 fn character_press(c: char, event: KeyEvent<'_>) -> Result<BrowserKey, String> {
     let named = match u32::from(c) {
@@ -87,7 +87,7 @@ pub(crate) fn page_key(event: KeyEvent<'_>) -> Result<Option<BrowserKey>, String
         Base::Key(name) => {
             let mut chars = name.chars();
             match (chars.next(), chars.next()) {
-                // `C-m' and the GUI's other control keys are their letter's.
+                // `C-m` and the GUI's other control keys are their letter's.
                 (Some(c), None) => character_press(c, event),
                 _ => named_press(name, event),
             }

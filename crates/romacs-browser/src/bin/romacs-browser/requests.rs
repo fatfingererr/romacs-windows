@@ -72,16 +72,28 @@ fn carry(request: Request) {
         // A display arrives only before CEF starts, from a session that
         // gave a frame socket; once pages run it changes nothing.
         Request::Display { .. } => {}
-        Request::Key { page, key, mods, text } => {
-            if let Some(host) = host(page) {
-                crate::keys::press(&host, key, mods, &text);
+        Request::Key { page, .. } | Request::Text { page, .. } => {
+            if let Some(input) = state::with(|helper| helper.input(page, request)).flatten() {
+                give(page, &input);
             }
         }
-        Request::Text { page, text } => {
-            if let Some(host) = host(page) {
-                crate::keys::commit(&host, &text);
-            }
-        }
+    }
+}
+
+/// Give PAGE the key or text INPUT.
+fn give(page: u64, input: &Request) {
+    let Some(host) = host(page) else { return };
+    match input {
+        Request::Key { key, mods, text, .. } => crate::keys::press(&host, *key, *mods, text),
+        Request::Text { text, .. } => crate::keys::commit(&host, text),
+        _ => {}
+    }
+}
+
+/// PAGE painted: carry out the input held for it, after this callback.
+pub fn painted(page: u64) {
+    for input in state::with(|helper| helper.painted(page)).unwrap_or_default() {
+        post(input);
     }
 }
 
@@ -90,7 +102,7 @@ fn open(page: u64, url: &str, viewport: Viewport, hidden: bool) {
         let fresh = !helper.pages.contains_key(&page) && !helper.ending;
         if fresh {
             let state = PageState { url: url.to_owned(), loading: true, ..PageState::default() };
-            helper.pages.insert(page, Page { browser: None, viewport, state, dirty: true, observer: None });
+            helper.pages.insert(page, Page { browser: None, viewport, state, dirty: true, observer: None, painted: false, held: Vec::new() });
         }
         fresh.then_some(helper.frames.is_some())
     }).flatten();
