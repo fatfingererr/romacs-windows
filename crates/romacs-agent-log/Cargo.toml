@@ -1,0 +1,19 @@
+[package]
+name = "romacs-agent-log"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Agent harnesses' own logs read as transcript pages, tail first, with holes for what is unread"
+
+[dependencies]
+memchr.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

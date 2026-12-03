@@ -34,6 +34,11 @@ impl Leaf<'_> {
         self.vm.quit_input_pending() || self.vm.host_input_pending()
     }
 
+    /// Drop queued host input (keyboard.c `Fdiscard_input`).
+    pub(crate) fn discard_host_input(&mut self) {
+        self.vm.discard_host_input();
+    }
+
     /// `romacs--take-key-repeats`: (REPEATS AFTER-PRESS LONGEST-HOLD-MS)
     /// from the attached host's display, else nil.
     pub(crate) fn take_key_repeats(&mut self) -> crate::prim::Out {

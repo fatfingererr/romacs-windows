@@ -17,6 +17,7 @@ members = [
     "crates/romacs-regex",
     "crates/romacs-json",
     "crates/romacs-mcp",
+    "crates/romacs-agent-log",
     "crates/romacs-relay",
     "crates/romacs-allocator",
     "crates/romacs-display-protocol",

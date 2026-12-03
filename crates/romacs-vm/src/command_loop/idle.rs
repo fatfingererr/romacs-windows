@@ -38,9 +38,11 @@ fn frame(vm: &mut Vm) -> RootFrame {
 /// (a C-g typed meanwhile is the read's key, keyboard.c
 /// `quit_throw_to_read_char`, not a `quit` through the read's caller).
 fn call_quiet<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, own: &RootFrame, name: Known, quiet: bool) -> Done<()> {
-    if !quiet { return call_into(m, gc, own, name, (), |_, ()| Args::none()); }
-    let values = m.leaf((), |vm, ()| vm.root_frame(&[Value::TRUE]));
-    bound(m, gc, &["inhibit-quit"], values, |m, gc| call_into(m, gc, own, name, (), |_, ()| Args::none()))
+    super::non_command_scope(m, gc, |m, gc| {
+        if !quiet { return call_into(m, gc, own, name, (), |_, ()| Args::none()); }
+        let values = m.leaf((), |vm, ()| vm.root_frame(&[Value::TRUE]));
+        bound(m, gc, &["inhibit-quit"], values, |m, gc| call_into(m, gc, own, name, (), |_, ()| Args::none()))
+    })
 }
 
 /// NAME called on what ARGS gives, its value in OWN's `VALUE`.
@@ -556,6 +558,9 @@ fn event<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, limit: Opti
             vm.set_rooted(own, EVENT, event);
         });
     }
+    if m.leaf((), |vm, ()| vm.mutator.quit.forced()) {
+        m.leaf((), |vm, ()| vm.poll_quit().map_err(|error| escape(vm, error)))?;
+    }
     Ok(())
 }
 
@@ -574,7 +579,9 @@ pub(crate) fn special(vm: &mut Vm, event: Value) -> bool {
 
 fn dispatch_host_special<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, own: &RootFrame) -> Done<bool> {
     if !m.leaf(own, |vm, own| special(vm, vm.rooted(own, EVENT))) { return Ok(false); }
-    call_into(m, gc, own, Known::RomacsSpecialEvent, own, |vm, own| Args::one(vm.rooted(own, EVENT)))?;
+    super::non_command_scope(m, gc, |m, gc| {
+        call_into(m, gc, own, Known::RomacsSpecialEvent, own, |vm, own| Args::one(vm.rooted(own, EVENT)))
+    })?;
     m.leaf(own, |vm, own| vm.set_rooted(own, EVENT, Value::NIL));
     Ok(true)
 }

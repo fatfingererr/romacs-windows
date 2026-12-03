@@ -338,7 +338,7 @@ fn method<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, own: &RootFrame,
         vm.store_stream(Store::Keys(&[], 0));
         (vm.root_frame(&[keys]), start)
     });
-    let called = method_call(m, gc.by_ref(), at, own, keymap_read);
+    let called = super::non_command_scope(m, gc.by_ref(), |m, gc| method_call(m, gc, at, own, keymap_read));
     let gave = step(m, gc.by_ref(), at, (at, saved, called.is_ok(), own), |vm, (at, (keys, start), ok, own)| {
         let [keys] = vm.release_frame(keys);
         if !ok { return Err(()); }
