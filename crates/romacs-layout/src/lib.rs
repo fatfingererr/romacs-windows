@@ -589,9 +589,10 @@ fn paint_tab_bar(frame: &mut FrameGlyphBuffer, tab_bar: &TabBarSnapshot, width: 
 }
 
 /// The tab bar's characters as FRAME paints them: each one's left edge
-/// and width, in its text's order.
+/// and width, in its text's order. Only the bars are read, not every
+/// glyph of the frame's windows.
 pub fn tab_bar_extents(frame: &FrameGlyphBuffer) -> Vec<(f32, f32)> {
-    frame.glyphs.iter().filter_map(|glyph| match glyph {
+    frame.glyphs.bars().iter().filter_map(|glyph| match glyph {
         romacs_display_protocol::FrameGlyph::Char { row_role: GlyphRowRole::TabBar, x, width, .. } => Some((*x, *width)),
         _ => None,
     }).collect()

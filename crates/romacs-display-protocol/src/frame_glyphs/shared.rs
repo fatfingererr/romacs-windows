@@ -55,6 +55,12 @@ impl Glyphs {
         (self.bars, self.at_bars) = (Arc::default(), false);
     }
 
+    /// The bars' glyphs alone.
+    #[must_use]
+    pub fn bars(&self) -> &[FrameGlyph] {
+        &self.bars
+    }
+
     #[inline]
     #[must_use]
     pub fn len(&self) -> usize {
