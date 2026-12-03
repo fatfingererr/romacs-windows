@@ -356,7 +356,7 @@ impl Vm {
         }
         match self.object(value)? {
             data::Object::String(s) => Ok(s.as_str()),
-            data::Object::Bytes(b) if b.is_ascii() => Ok(unsafe { std::str::from_utf8_unchecked(b) }),
+            data::Object::Bytes(b) if b.is_ascii() => std::str::from_utf8(b).map_err(|_| "not-unicode-string".into()),
             data::Object::RawString(_) | data::Object::Bytes(_) => Err("not-unicode-string".into()),
             _ => Err("string required".into()),
         }
