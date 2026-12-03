@@ -582,12 +582,13 @@ fn the_bar_marks_its_segments_pills_and_icons() {
     eval(&mut vm, "(setq noninteractive t)");
     // Icons only while wanted: not with `romacs-icons-ascii' or the `text'
     // source, though the font is there, where the modified state shows `*'.
+    // An option's change shows when the mode line is updated, as GNU's.
     let modified = |vm: &mut Vm| bar(vm).text.utf8.contains('\u{FE001}');
-    eval(&mut vm, "(setq romacs-icons-ascii t)");
+    eval(&mut vm, "(setq romacs-icons-ascii t) (romacs-mode-line--refresh-glyphs) (force-mode-line-update)");
     assert!(!modified(&mut vm) && bar(&mut vm).text.utf8.contains(" *"));
-    eval(&mut vm, "(setq romacs-icons-ascii nil romacs-icons-source 'text)");
+    eval(&mut vm, "(setq romacs-icons-ascii nil romacs-icons-source 'text) (romacs-mode-line--refresh-glyphs) (force-mode-line-update)");
     assert!(!modified(&mut vm));
-    eval(&mut vm, "(setq romacs-icons-source 'romacs)");
+    eval(&mut vm, "(setq romacs-icons-source 'romacs) (romacs-mode-line--refresh-glyphs) (force-mode-line-update)");
     assert!(modified(&mut vm));
     // Flymake's counts, each after its glyph (error 1, warning 1, note 0),
     // refreshed when flymake reports.

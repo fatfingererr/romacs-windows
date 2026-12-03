@@ -22,8 +22,10 @@ const NATIVES: [(&str, Native); 4] = [
     ("romacs-mode-line--modified", Native::Modified),
 ];
 
-/// The variables the native parts' icons come from (`romacs-icon').
-const ICON_VARS: [&str; 4] = ["romacs-icons--font", "romacs-icons-source", "romacs-icons-ascii", "romacs-icons-alist"];
+/// The variables holding the native parts' icons, as `romacs-icon' gives
+/// them (`romacs-mode-line--refresh-glyphs'): narrowing, modified,
+/// read-only and the region.
+const GLYPHS: [&str; 4] = ["romacs-mode-line--g-narrow", "romacs-mode-line--g-modified", "romacs-mode-line--g-read-only", "romacs-mode-line--g-region"];
 
 /// The corner radius of a segment's pill, in pixels.
 const PILL_RADIUS: u32 = 6;
@@ -194,7 +196,7 @@ impl Vm {
         let slot = self.known_slot(Known::RomacsModeLineFormat);
         let form = self.band_format_form(self.var(slot));
         let mut read: Vec<(usize, u64)> = vec![];
-        for name in ICON_VARS {
+        for name in GLYPHS {
             let slot = self.slot(name);
             read.push((slot, self.variable_value(slot)?.0));
         }
@@ -317,37 +319,14 @@ impl Vm {
         Ok(!matches!(self.variable_value(slot)?, Value::NIL | Value::UNBOUND))
     }
 
-    /// The native parts' icons, as `romacs-icon' gives them: the Romacs
-    /// Icons character while that font draws them (`romacs-icons--font' t,
-    /// `romacs-icons-source' `romacs'), else the symbol, or the ASCII
-    /// character under `romacs-icons-ascii'. Narrowing and the modified
-    /// state show their ASCII character in place of a symbol.
+    /// The native parts' icons: each glyph variable's text (`GLYPHS').
     fn bar_icons(&mut self) -> Result<Icons> {
-        let [font, source, ascii, alist] = ICON_VARS.map(|name| self.slot(name));
-        let romacs = self.intern("romacs");
-        let font = self.variable_value(font)? == Value::TRUE && self.variable_value(source)? == romacs;
-        let ascii = !matches!(self.variable_value(ascii)?, Value::NIL | Value::UNBOUND);
-        let alist = self.variable_value(alist)?;
-        let mut icon = |name: &str, symbol: bool| -> String {
-            let key = self.intern(name);
-            let mut tail = alist;
-            while let Ok((entry, rest)) = self.cons_pair(tail) {
-                tail = rest;
-                let Ok((head, fields)) = self.cons_pair(entry) else { continue };
-                if head != key { continue; }
-                let fields: Vec<Value> = std::iter::successors(Some(fields), |&f| self.cons_pair(f).ok().map(|(_, rest)| rest))
-                    .filter_map(|f| self.cons_pair(f).ok().map(|(v, _)| v)).take(3).collect();
-                let text = |v: Option<&Value>| v.and_then(|&v| self.str_view(v)).map(|s| String::from_utf8_lossy(s.bytes()).into_owned()).unwrap_or_default();
-                let glyph = fields.first().and_then(|v| v.integer_value()).and_then(|c| u32::try_from(c).ok()).and_then(char::from_u32);
-                return match glyph {
-                    _ if ascii => text(fields.get(2)),
-                    Some(c) if font => c.to_string(),
-                    _ => text(fields.get(if symbol { 1 } else { 2 })),
-                };
-            }
-            String::new()
-        };
-        Ok(Icons { narrow: icon("narrow", false), modified: icon("modified", false), read_only: icon("read-only", false), region: icon("region", true) })
+        let [narrow, modified, read_only, region] = GLYPHS.map(|name| {
+            let slot = self.slot(name);
+            let value = self.variable_value(slot).unwrap_or(Value::NIL);
+            self.str_view(value).map(|s| String::from_utf8_lossy(s.bytes()).into_owned()).unwrap_or_default()
+        });
+        Ok(Icons { narrow, modified, read_only, region })
     }
 
     /// The marks of the DRAWN segments: each named one, a pill on its

@@ -363,6 +363,9 @@ else nil."
   '((romacs-mode-line--g-record record romacs-mode-line-state)
     (romacs-mode-line--g-overwrite overwrite romacs-mode-line-state)
     (romacs-mode-line--g-region region romacs-mode-line-dim)
+    (romacs-mode-line--g-narrow narrow nil)
+    (romacs-mode-line--g-modified modified nil)
+    (romacs-mode-line--g-read-only read-only nil)
     (romacs-mode-line--g-search search romacs-mode-line-dim)
     (romacs-mode-line--g-keyboard keyboard romacs-mode-line-dim))
   "Each glyph variable the format shows, its icon and face; set by
@@ -390,10 +393,10 @@ else nil."
   '(mark-active ("" "  " romacs-mode-line--g-region " " (:eval (romacs-mode-line--selection))))
   "The active region's lines and characters.")
 
-(defvar romacs-mode-line--narrow "%n"
+(defvar romacs-mode-line--narrow '("%n")
   "Whether the buffer is narrowed: the narrow icon in the status bar.")
 
-(defvar romacs-mode-line--modified " %*"
+(defvar romacs-mode-line--modified '(" %*")
   "The buffer's modified or read-only icon in the status bar, nothing
 while it is unmodified and writable.")
 
@@ -584,8 +587,11 @@ doom-modeline's `check' segment shows them; nil without flymake."
                          "")))))
 
 (defun romacs-mode-line--after-flymake-report (&rest _)
-  "Refresh the diagnostics of the current buffer after flymake reports."
-  (when (fboundp 'romacs-mode-line-refresh-diagnostics) (romacs-mode-line-refresh-diagnostics)))
+  "Refresh the diagnostics of the current buffer after flymake reports,
+and update the mode line: flymake's own lighter reads its state in an
+`:eval', which the status bar runs again only on such an update."
+  (when (fboundp 'romacs-mode-line-refresh-diagnostics) (romacs-mode-line-refresh-diagnostics))
+  (force-mode-line-update))
 
 (with-eval-after-load 'flymake
   (advice-add 'flymake--handle-report :after #'romacs-mode-line--after-flymake-report))
