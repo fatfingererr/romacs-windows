@@ -6,7 +6,8 @@
 //! where a layer shows messages (lisp/completion/romacs-complete.el).
 //! The display's clearing waits for the command's first message, or its
 //! return: a command that leaves the message shown, the same text and
-//! faces again (eldoc's refresh), keeps its display.
+//! faces again (eldoc's refresh), keeps its display, and one that leaves
+//! no message after none tells nothing.
 use romacs_vm::Vm;
 
 /// The echo area's Lisp, defined once per VM: by `install' when a session
@@ -80,7 +81,10 @@ const LISP: &str = r#"(progn
           t))))
   (defun romacs--echo-settle ()
     (let ((message (current-message)))
-      (cond ((null message) (setq romacs--echo-starting nil) (romacs--echo-display nil))
+      (cond ((null message) (setq romacs--echo-starting nil)
+             ;; None after none tells nothing, as the same message again
+             ;; keeps its display.
+             (and romacs--echo-shown (romacs--echo-display nil)))
             ((eq message romacs--echo-shown) (setq romacs--echo-starting nil))
             (t (romacs--echo-replace message)
                (if (not (equal-including-properties message romacs--echo-shown))
@@ -312,8 +316,8 @@ mod tests {
     /// faces (eldoc's pre-command refresh), keeps the display: the echo
     /// area's functions hear the message again, never a clearing first,
     /// and its buffer is not rewritten. Other faces or text replace it,
-    /// after a clearing; no message clears it, on every such key as before;
-    /// C-g's "Quit" replaces it.
+    /// after a clearing; no message clears it, and a key with no message
+    /// after that tells nothing; C-g's "Quit" replaces it.
     #[test]
     fn a_message_a_command_leaves_again_keeps_its_display() {
         let (mut vm, _, mut presentation) = workspace();
@@ -344,7 +348,7 @@ mod tests {
                    ("(nil (\"sig: (A B)\" bold))".into(), "sig: (A B)".into()), "OTHER_FACES_REPLACE_IT");
         assert_eq!(key(&mut vm, 97, "\"other\""), ("(nil (\"other\" nil))".into(), "other".into()), "OTHER_TEXT_REPLACES_IT");
         assert_eq!(key(&mut vm, 97, "nil"), ("(nil)".into(), "".into()), "NO_MESSAGE_CLEARS_IT");
-        assert_eq!(key(&mut vm, 97, "nil"), ("(nil)".into(), "".into()), "A_KEY_WITHOUT_A_MESSAGE_AS_BEFORE");
+        assert_eq!(key(&mut vm, 97, "nil"), ("nil".into(), "".into()), "A_KEY_WITHOUT_A_MESSAGE_AFTER_NONE_TELLS_NOTHING");
         assert_eq!(key(&mut vm, 97, "\"sig: (A B)\""), ("(nil (\"sig: (A B)\" nil))".into(), "sig: (A B)".into()));
         assert_eq!(key(&mut vm, 7, "nil"), ("(nil (\"Quit\" nil))".into(), "Quit".into()), "C_G_REPLACES_IT");
         assert_eq!(key(&mut vm, 97, "\"sig: (A B)\""), ("(nil (\"sig: (A B)\" nil))".into(), "sig: (A B)".into()));

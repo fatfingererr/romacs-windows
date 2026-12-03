@@ -51,6 +51,21 @@ fn a_spread_that_is_no_list_signals() {
     assert_eq!(result, "signalled");
 }
 
+/// A spread that fails part way (a quit in its poll, or a list that ends
+/// in a non-list) has written above its run's extent: it leaves those slots
+/// NIL, as every register above a run is, so the next collection finds none
+/// (`Program::clear_registers`).
+#[test]
+fn a_spread_that_fails_leaves_no_register_above_its_run() {
+    let mut vm = Vm::new();
+    text(&mut vm, RUN);
+    for spread in ["5", "'(3 4 . 5)", "'(3 4 5 6 7 8 . 9)"] {
+        let result = text(&mut vm, &format!("(condition-case nil (apply-run (lambda (&rest xs) xs) {spread}) (error 'signalled))"));
+        assert_eq!(result, "signalled", "{spread}");
+        vm.collect(&mut []);
+    }
+}
+
 #[test]
 fn a_spread_longer_than_the_register_file_grows_it() {
     let mut vm = Vm::new();
