@@ -330,6 +330,9 @@ impl StringProperties {
     pub(crate) fn make_mut(&mut self) -> &mut crate::properties::Properties {
         self.0.get_or_insert_with(Default::default)
     }
+    /// Whether it has no properties at all, not even an emptied map.
+    #[inline]
+    pub(crate) fn is_absent(&self) -> bool { self.0.is_none() }
     /// Whether no text has a property; answered without the shared empty map.
     #[inline]
     pub(crate) fn is_empty(&self) -> bool { self.0.as_ref().is_none_or(|p| p.is_empty()) }
@@ -417,9 +420,60 @@ pub(crate) fn unibyte_object(bytes: impl Into<StrBytes>) -> Object {
     if bytes.is_ascii() { string_object(LispString::from_ascii(bytes, false)) } else { Object::Bytes(bytes.into_vec()) }
 }
 
+#[inline]
 pub(crate) fn string_object(string: LispString) -> Object {
-    let string = Box::new(string);
+    boxed_string(Box::new(string))
+}
+
+#[inline(always)]
+fn boxed_string(string: Box<LispString>) -> Object {
     if string.is_utf8() { Object::String(string) } else { Object::RawString(string) }
+}
+
+/// The dead strings' boxes a VM keeps for its next strings (`Vm::string_pool`):
+/// about the strings one cycle makes at the default `gc-cons-threshold`, up to
+/// about 9 MB of boxes until the next sweep. A cap of 1024 served too few of
+/// them to pay for itself.
+pub(crate) const STRING_POOL: usize = 65536;
+
+impl Vm {
+    /// `string_object` in a box the sweep kept, when the pool has one; an
+    /// empty pool costs the caller a test, the allocator's path unchanged.
+    #[inline(always)]
+    pub(crate) fn string_object(&self, string: LispString) -> Object {
+        // Never borrowed elsewhere while a string is made; `try_` keeps a
+        // panic, and with it a copy of STRING, off this path.
+        let kept = match self.string_pool.try_borrow_mut() { Ok(mut pool) => pool.pop(), Err(_) => None };
+        let boxed = match kept {
+            Some(mut kept) => {
+                // A kept string owns no heap block (`LispString::reusable`):
+                // nothing to drop.
+                std::mem::forget(std::mem::replace(&mut *kept, string));
+                kept
+            }
+            // Written in place: `Box::new` copied STRING once more first.
+            None => Box::write(Box::new_uninit(), string),
+        };
+        boxed_string(boxed)
+    }
+    /// `unibyte_object` in a box the sweep kept, when the pool has one.
+    pub(crate) fn unibyte_object(&self, bytes: impl Into<StrBytes>) -> Object {
+        let bytes = bytes.into();
+        if bytes.is_ascii() { self.string_object(LispString::from_ascii(bytes, false)) } else { Object::Bytes(bytes.into_vec()) }
+    }
+    /// What the sweep left in the pool may take: STRINGS, up to its cap.
+    pub(crate) fn keep_strings(&mut self, strings: Vec<Box<LispString>>) {
+        let pool = self.string_pool.get_mut();
+        let room = STRING_POOL.saturating_sub(pool.len());
+        pool.extend(strings.into_iter().take(room));
+    }
+    /// The room the pool has for a sweep's dead strings.
+    pub(crate) fn string_pool_room(&mut self) -> usize {
+        STRING_POOL.saturating_sub(self.string_pool.get_mut().len())
+    }
+    pub(crate) fn string_pool_empty(&self) -> bool {
+        self.string_pool.borrow().is_empty()
+    }
 }
 
 /// A string or vector from which substring and match-string copy a range.
@@ -439,11 +493,11 @@ impl ArraySource<'_> {
     }
 
     /// RANGE has been checked against the length in characters.
-    pub(super) fn copy(self, range: std::ops::Range<usize>) -> Object {
+    pub(super) fn copy(self, vm: &Vm, range: std::ops::Range<usize>) -> Object {
         match self {
             Self::Vector(v) => Object::Vector(v[range].to_vec()),
-            Self::String(s) => string_object(s.slice(range)),
-            Self::Plain(view) if !view.multibyte => unibyte_object(StrBytes::from_slice(&view.bytes[range])),
+            Self::String(s) => vm.string_object(s.slice(range)),
+            Self::Plain(view) if !view.multibyte => vm.unibyte_object(StrBytes::from_slice(&view.bytes[range])),
             Self::Plain(view) => {
                 // This is a UTF-8 executable-image literal with no cursor.
                 let mut offsets = view.bytes.iter().enumerate()
@@ -452,7 +506,7 @@ impl ArraySource<'_> {
                 let start = offsets.nth(range.start).unwrap_or(view.bytes.len());
                 let end = if range.is_empty() { start }
                     else { offsets.nth(range.len() - 1).unwrap_or(view.bytes.len()) };
-                string_object(LispString::from_multibyte(StrBytes::from_slice(&view.bytes[start..end]), range.len(), true))
+                vm.string_object(LispString::from_multibyte(StrBytes::from_slice(&view.bytes[start..end]), range.len(), true))
             }
         }
     }
@@ -554,12 +608,18 @@ impl LispString {
     }
 
     /// Keep the compact Bytes representation for an unpropertized unibyte result.
-    pub(super) fn into_concat_object(self) -> Object {
+    pub(super) fn into_concat_object(self, vm: &Vm) -> Object {
         if !self.is_multibyte() && !self.is_ascii() && self.properties.is_empty() {
             Object::Bytes(self.bytes.into_vec())
         } else {
-            string_object(self)
+            vm.string_object(self)
         }
+    }
+    /// Whether the sweep may keep this dead string's box for a new string:
+    /// its bytes in the box and no properties, so it holds nothing else.
+    #[inline]
+    pub(crate) fn reusable(&self) -> bool {
+        matches!(self.bytes, StrBytes::Inline(..)) && self.properties.is_absent()
     }
 
     #[inline]
@@ -576,6 +636,7 @@ impl LispString {
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
+    #[inline]
     pub fn is_utf8(&self) -> bool { self.flags & UTF8 != 0 }
     pub(super) fn is_ascii(&self) -> bool { self.flags & ASCII != 0 }
     #[inline]
@@ -917,9 +978,11 @@ impl Vm {
     pub(crate) fn make_lisp_string(&mut self, bytes: impl Into<StrBytes>, multibyte: bool) -> Value {
         let bytes = bytes.into();
         if !multibyte {
-            return self.allocate_object(unibyte_object(bytes));
+            let object = self.unibyte_object(bytes);
+            return self.allocate_object(object);
         }
-        self.allocate_object(string_object(LispString::from_bytes(bytes, multibyte)))
+        let object = self.string_object(LispString::from_bytes(bytes, multibyte));
+        self.allocate_object(object)
     }
     /// Charge BYTES of payload to the next collection (`collection_budget`).
     pub(super) fn charge_payload(&mut self, bytes: usize) {
@@ -1627,7 +1690,12 @@ impl Vm {
                 }
                 if Self::image_string(x) {
                     let copy = LispString::new(self.string_value(x)?);
-                    return Ok(self.allocate_object(Object::String(Box::new(copy))));
+                    let object = self.string_object(copy);
+                    return Ok(self.allocate_object(object));
+                }
+                if let Object::String(s) | Object::RawString(s) = self.object(x)? {
+                    let object = self.string_object((**s).clone());
+                    return Ok(self.allocate_object(object));
                 }
                 if matches!(
                     self.object(x)?,

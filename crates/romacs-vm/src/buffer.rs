@@ -1179,7 +1179,8 @@ impl Vm {
             Substring => {
                 let r = region(args[0], args[1])?;
                 let string = data::LispString::from_bytes(t.internal(r)?.into_owned(), true);
-                Ok(self.allocate_object(data::string_object(string)))
+                let object = self.string_object(string);
+                Ok(self.allocate_object(object))
             }
             Narrow => {
                 let a = t.byte_of_char(position(args[0])?)?;
@@ -1326,7 +1327,7 @@ impl Vm {
         let index = self.buffer_index()?;
         if p == BufferString {
             let o = match &self.objects[index] {
-                Object::Buffer(t) => data::string_object(t.lisp_string(t.accessible())?),
+                Object::Buffer(t) => self.string_object(t.lisp_string(t.accessible())?),
                 Object::ByteBuffer(b) => b.text_object(b.restriction.clone()),
                 _ => unreachable!(),
             };

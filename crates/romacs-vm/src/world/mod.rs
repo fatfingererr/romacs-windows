@@ -160,6 +160,7 @@ impl Vm {
         // with each process; each is compiled again at first use.
         self.treesit_queries = crate::treesit::query_memo::Memo::default();
         self.flat_tables.forget();
+        self.string_pool.get_mut().clear();
         self.mode_line_forms.clear();
         self.lambda_lists.clear();
         // An escape deferred in the builder is that session's own.

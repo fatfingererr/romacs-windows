@@ -1133,7 +1133,7 @@ impl Vm {
                     vec![string, Value::integer(a as i64)?, Value::integer(b as i64)?],
                 ));
             }
-            source.copy(start as usize..end as usize)
+            source.copy(self, start as usize..end as usize)
         } else {
             let index = self.buffer_index()?;
             let fail = || {
@@ -1156,7 +1156,7 @@ impl Vm {
                     if start < accessible.start || end > accessible.end {
                         return Err(fail());
                     }
-                    data::string_object(t.lisp_string(start..end)?)
+                    self.string_object(t.lisp_string(start..end)?)
                 }
                 Object::ByteBuffer(t) => {
                     if start < t.restriction.start.0 || end > t.restriction.end.0 {
