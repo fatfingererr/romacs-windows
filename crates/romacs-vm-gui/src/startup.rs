@@ -2274,9 +2274,9 @@ mod tests {
         let mut vm = Vm::new();
         vm.set_load_path(&runtime_load_path(&dir).unwrap()).unwrap();
         let locate = |vm: &mut Vm, name: &str| printed(vm, &format!("(locate-file-internal {} load-path '(\".elc\" \".el\"))", lisp_string(name)));
-        let gnu = root.join("lisp/obsolete/gnus-dbus.el");
+        let gnu = root.join("lisp/obsolete/package-x.el");
         assert!(gnu.is_file());
-        assert_eq!(locate(&mut vm, "gnus-dbus"), lisp_string(&gnu.to_string_lossy()));
+        assert_eq!(locate(&mut vm, "package-x"), lisp_string(&gnu.to_string_lossy()));
         for (name, file) in [("jabber", "jabber/jabber.el"), ("gnosis", "gnosis/gnosis.el"),
                              ("keymap-popup", "keymap-popup/keymap-popup.el")] {
             assert_eq!(locate(&mut vm, name), lisp_string(&root.join("lisp/packages").join(file).to_string_lossy()), "{name}");
@@ -2619,13 +2619,13 @@ mod tests {
         let bundled = bundled_load_path(&dir).unwrap();
         let in_vm = dir.clone();
         let romacs = bundled.clone();
-        let (dbus, path, collisions) = on_evaluator(move || {
+        let (obsolete, path, collisions) = on_evaluator(move || {
             let (mut vm, loadup) = crate::test_world::chain(crate::test_world::Boot::GNU_ONLY);
             resume_loadup(&mut vm, Launch::GnuOnly, loadup).unwrap();
-            let found = vm.eval_source("(locate-file-internal \"gnus-dbus\" load-path '(\".elc\" \".el\"))")
+            let found = vm.eval_source("(locate-file-internal \"package-x\" load-path '(\".elc\" \".el\"))")
                 .and_then(|v| v.display()).map_err(|e| e.to_string());
             assert_eq!(found,
-                Ok(lisp_string(&in_vm.join("obsolete/gnus-dbus.el").to_string_lossy())),
+                Ok(lisp_string(&in_vm.join("obsolete/package-x.el").to_string_lossy())),
                 "locate-file-internal: load-path must resolve GNU before bundled Lisp after loadup");
             let n: usize = printed(&mut vm, "(length load-path)").parse().unwrap();
             let path: Vec<std::path::PathBuf> = (0..n).map(|i| {
@@ -2647,9 +2647,9 @@ mod tests {
                     }
                 }
             }
-            (printed(&mut vm, "(locate-file-internal \"gnus-dbus\" load-path '(\".elc\" \".el\"))"), path, collisions)
+            (printed(&mut vm, "(locate-file-internal \"package-x\" load-path '(\".elc\" \".el\"))"), path, collisions)
         });
-        assert_eq!(dbus, lisp_string(&dir.join("obsolete/gnus-dbus.el").to_string_lossy()), "gnus-dbus is not GNU's file: {path:?}");
+        assert_eq!(obsolete, lisp_string(&dir.join("obsolete/package-x.el").to_string_lossy()), "package-x is not GNU's file: {path:?}");
 
         let wrong: Vec<_> = collisions.iter().filter(|(_, gnu, found)| gnu != found).collect();
         assert!(wrong.is_empty(), "bundled files found in place of GNU's: {wrong:?}");

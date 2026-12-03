@@ -1186,39 +1186,6 @@ SPEC is a predicate specifier that contains stuff like `or', `and',
 		       initial-input history def))
 
 
-(declare-function iswitchb-read-buffer "iswitchb"
-		  (prompt &optional default require-match
-			  _predicate start matches-set))
-(declare-function iswitchb-minibuffer-setup "iswitchb")
-(defvar iswitchb-temp-buflist)
-(defvar iswitchb-mode)
-(defvar iswitchb-make-buflist-hook)
-
-(defun gnus-iswitchb-completing-read (prompt collection &optional require-match
-                                            initial-input history def)
-  "`iswitchb' based completing-read function."
-  (declare (obsolete nil "29.1"))
-  ;; Make sure iswitchb is loaded before we let-bind its variables.
-  ;; If it is loaded inside the let, variables can become unbound afterwards.
-  (require 'iswitchb)
-  (let ((iswitchb-make-buflist-hook
-         (lambda ()
-           (setq iswitchb-temp-buflist
-                 (let ((choices (append
-                                 (when initial-input (list initial-input))
-                                 (symbol-value history) collection))
-                       filtered-choices)
-                   (dolist (x choices)
-                     (setq filtered-choices (cl-adjoin x filtered-choices)))
-                   (nreverse filtered-choices))))))
-    (unwind-protect
-        (progn
-          (or iswitchb-mode
-	      (add-hook 'minibuffer-setup-hook #'iswitchb-minibuffer-setup))
-          (iswitchb-read-buffer prompt def require-match))
-      (or iswitchb-mode
-	  (remove-hook 'minibuffer-setup-hook #'iswitchb-minibuffer-setup)))))
-
 (defmacro gnus-parse-without-error (&rest body)
   "Allow continuing onto the next line even if an error occurs."
   (declare (indent 0) (debug t))

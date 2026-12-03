@@ -17501,10 +17501,6 @@ The mode's hook is called both when the mode is enabled and when it is
 disabled.
 
 (fn &optional ARG)" t)
-(when (locate-library "obsolete/iswitchb")
- (autoload 'iswitchb-mode "iswitchb" "Toggle Iswitchb mode." t)
- (make-obsolete 'iswitchb-mode
-   "use `icomplete-mode' or `ido-mode' instead." "24.4"))
 (register-definition-prefixes "icomplete" '("icomplete-"))
 
 
@@ -19032,17 +19028,6 @@ macro to define a function that should not be inlined.
 
 (fn LAST-CHAR &optional COUNT)")
 (register-definition-prefixes "isearch-x" '("isearch-"))
-
-
-;;; Generated autoloads from isearchb.el
-
-(push '(isearchb 1 5) package--builtin-versions)
-(autoload 'isearchb-activate "isearchb"
-"Active isearchb mode for subsequent alphanumeric keystrokes.
-Executing this command again will terminate the search; or, if
-the search has not yet begun, will toggle to the last buffer
-accessed via isearchb." t)
-(register-definition-prefixes "isearchb" '("isearchb"))
 
 
 ;;; Generated autoloads from international/iso-ascii.el

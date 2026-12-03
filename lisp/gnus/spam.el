@@ -2016,17 +2016,6 @@ See the Info node `(gnus)Fancy Mail Splitting' for more details."
       spam-split-group)))
 ;;}}}
 
-;;{{{ Hashcash.
-
-(declare-function mail-check-payment "hashcash")
-(defun spam-check-hashcash ()
-  "Check the headers for hashcash payments."
-  (declare (obsolete nil "31.1"))
-  (require 'hashcash)
-  (ignore-errors (mail-check-payment)))  ;mail-check-payment returns a boolean
-
-;;}}}
-
 ;;{{{ BBDB
 
 ;; original idea for spam-check-BBDB from Alexander Kotelnikov
