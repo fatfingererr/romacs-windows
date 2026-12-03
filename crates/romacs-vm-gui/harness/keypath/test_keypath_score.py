@@ -56,6 +56,13 @@ class InkEndpoint(unittest.TestCase):
         self.assertEqual(ink(cell)[3], 1)
         self.assertEqual(ink(cell, 2), bytes((0, 0, 1, 0, 0, 0)))
 
+    def test_a_faint_fringe_beside_the_caret_keeps_its_unlit_verdict(self):
+        # A quote's fringe just past the threshold (18494d, 49 from the
+        # paper) under the caret's glow (364255): the glow is taken off by
+        # its blend, not by subtraction, so it stays ink.
+        lit, fringe = bytes((0x36, 0x15, 0x36, 255)), bytes((0x36, 0x42, 0x55, 255))
+        self.assertEqual(ink(lit + fringe + lit + lit, 1), bytes((0, 1, 0, 0)))
+
     def test_a_caret_glow_on_a_glass_layer_is_not_ink(self):
         # A floating composer's glass is lighter than the fixture's paper,
         # and the caret's glow over it lies on the glass-to-caret line,
