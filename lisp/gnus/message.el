@@ -54,8 +54,7 @@
 (autoload 'mailclient-send-it "mailclient")
 
 (defvar gnus-message-group-art)
-(defvar gnus-list-identifiers) ; gnus-sum is required where necessary
-(defvar rmail-enable-mime-composing)
+(defvar gnus-list-identifiers)
 
 (defgroup message '((user-mail-address custom-variable)
 		    (user-full-name custom-variable))
@@ -738,8 +737,7 @@ The function accepts 1 parameter which is the matched prefix."
 	 #'message-send-mail-with-mailclient)))
 
 (defun message-default-send-mail-function ()
-  (cond ((eq send-mail-function #'feedmail-send-it) #'feedmail-send-it)
-	((eq send-mail-function #'sendmail-query-once) #'sendmail-query-once)
+  (cond ((eq send-mail-function #'sendmail-query-once) #'sendmail-query-once)
         ((eq send-mail-function #'sendmail-send-it)
          #'message-send-mail-with-sendmail)
 	(t #'message-use-send-mail-function)))
@@ -754,21 +752,18 @@ The function accepts 1 parameter which is the matched prefix."
 The headers should be delimited by a line whose contents match the
 variable `mail-header-separator'.
 
-Valid values include `message-send-mail-with-sendmail'
-`message-send-mail-with-mh', `message-send-mail-with-qmail',
-`message-smtpmail-send-it', `smtpmail-send-it',
-`feedmail-send-it' and `message-send-mail-with-mailclient'.  The
+Valid values include `message-send-mail-with-sendmail',
+`message-send-mail-with-qmail', `message-smtpmail-send-it',
+`smtpmail-send-it' and `message-send-mail-with-mailclient'.  The
 default is system dependent and determined by the function
 `message-send-mail-function'.
 
 See also `send-mail-function'."
   :type '(radio (function-item message--default-send-mail-function)
 		(function-item message-send-mail-with-sendmail)
-		(function-item message-send-mail-with-mh)
 		(function-item message-send-mail-with-qmail)
 		(function-item message-smtpmail-send-it)
                 (function-item :doc "Use SMTPmail package." smtpmail-send-it)
-		(function-item feedmail-send-it)
                 (function-item message-send-mail-with-mailclient)
  		(function :tag "Other"))
   :group 'message-sending
@@ -1397,12 +1392,8 @@ actually occur."
   'message-mail 'message-send-and-exit
   'message-kill-buffer 'message-send-hook)
 
-(defvar message-mh-deletable-headers '(Message-ID Date Lines Sender)
-  "If non-nil, delete the deletable headers before feeding to mh.")
-
 (defvar message-send-method-alist
-  '((news message-news-p message-send-via-news)
-    (mail message-mail-p message-send-via-mail))
+  '((mail message-mail-p message-send-via-mail))
   "Alist of ways to send outgoing messages.
 Each element has the form
 
@@ -1908,9 +1899,6 @@ For more about mail user agents, see Info node `(emacs)Mail Methods'"
 		(function-item :tag "Default Emacs mail"
 			       :format "%t\n"
 			       sendmail-user-agent)
-		(function-item :tag "Emacs interface to MH"
-			       :format "%t\n"
-			       mh-e-user-agent)
 		(function :tag "Other"))
   :version "21.1"
   :group 'message)
@@ -2081,27 +2069,17 @@ You must have the \"hashcash\" binary installed, see `hashcash-program'."
 (defvar message-encoded-mail-cache nil
   "After sending a message, the encoded version is cached in this variable.")
 
-(autoload 'gnus-alive-p "gnus-util")
-(autoload 'gnus-delay-article "gnus-delay")
 (autoload 'gnus-extract-address-components "gnus-util")
-(autoload 'gnus-find-method-for-group "gnus")
-(autoload 'gnus-get-buffer-create "gnus")
-(autoload 'gnus-group-name-charset "gnus-group")
-(autoload 'gnus-group-name-decode "gnus-group")
-(autoload 'gnus-groups-from-server "gnus")
-(autoload 'gnus-open-server "gnus-int")
 (autoload 'gnus-output-to-mail "gnus-util")
-(autoload 'gnus-output-to-rmail "gnus-rmail")
-(autoload 'gnus-request-post "gnus-int")
-(autoload 'gnus-server-string "gnus")
-(autoload 'message-setup-toolbar "messagexmas")
-(autoload 'mh-new-draft-name "mh-comp")
-(autoload 'mh-send-letter "mh-comp")
-(autoload 'nndraft-request-associate-buffer "nndraft")
-(autoload 'nndraft-request-expire-articles "nndraft")
-(autoload 'nnvirtual-find-group-art "nnvirtual")
-(autoload 'rmail-msg-is-pruned "rmail")
-(autoload 'rmail-output "rmailout")
+;; Posting news needs Gnus, which Romacs does not ship.
+(declare-function gnus-find-method-for-group "gnus")
+(declare-function gnus-group-name-charset "gnus-group")
+(declare-function gnus-group-name-decode "gnus-group")
+(declare-function gnus-groups-from-server "gnus")
+(declare-function gnus-open-server "gnus-int")
+(declare-function gnus-request-post "gnus-int")
+(declare-function gnus-server-string "gnus")
+(declare-function nnvirtual-find-group-art "nnvirtual")
 
 (defun message-kill-all-overlays ()
   (mapcar #'delete-overlay (overlays-in (point-min) (point-max))))
@@ -2259,10 +2237,8 @@ see `message-narrow-to-headers-or-head'."
 
 (defun message-strip-list-identifiers (subject)
   "Remove list identifiers in `gnus-list-identifiers' from string SUBJECT."
-  (require 'gnus-sum)			; for gnus-list-identifiers
-  (let ((regexp (if (stringp gnus-list-identifiers)
-		    gnus-list-identifiers
-		  (mapconcat #'identity gnus-list-identifiers " *\\|"))))
+  (let* ((ids (bound-and-true-p gnus-list-identifiers))
+         (regexp (if (stringp ids) ids (mapconcat #'identity ids " *\\|"))))
     (if (and (not (equal regexp ""))
              (string-match (concat "\\(\\(\\(Re: +\\)?\\(" regexp
                                    " *\\)\\)+\\(Re: +\\)?\\)")
@@ -2975,7 +2951,6 @@ Consider adding this function to `message-header-setup-hook'"
   "C-c C-s" #'message-send
   "C-c C-k" #'message-kill-buffer
   "C-c C-d" #'message-dont-send
-  "C-c C-j" #'gnus-delay-article
 
   "C-c M-k" #'message-kill-address
   "C-c C-e" #'message-elide-region
@@ -3026,8 +3001,6 @@ Consider adding this function to `message-header-setup-hook'"
      :help "Send this message"]
     ["Postpone Message" message-dont-send
      :help "File this draft message and exit"]
-    ["Send at Specific Time..." gnus-delay-article
-     :help "Ask, then arrange to send message at that time"]
     ["Kill Message" message-kill-buffer
      :help "Delete this message without sending"]
     "----"
@@ -4199,10 +4172,7 @@ See `message-citation-line-format'."
     (unless from
       (setq from (mail-header-from message-reply-headers)))
     (let* ((data (ignore-errors
-                   (funcall (or (bound-and-true-p
-                                 gnus-extract-address-components)
-                                #'mail-extract-address-components)
-                            from)))
+                   (mail-extract-address-components from)))
 	   (name (car data))
 	   (fname name)
 	   (lname name)
@@ -4520,10 +4490,6 @@ It should typically alter the sending method in some way or other."
 (defun message-send-via-mail (arg)
   "Send the current message via mail."
   (message-send-mail arg))
-
-(defun message-send-via-news (arg)
-  "Send the current message via news."
-  (funcall message-send-news-function arg))
 
 (defmacro message-check (type &rest forms)
   "Eval FORMS if TYPE is to be checked."
@@ -5193,26 +5159,6 @@ to find out how to use this."
     ;; should never happen
     (_   (error "qmail-inject reported unknown failure"))))
 
-(defvar mh-previous-window-config)
-
-(defun message-send-mail-with-mh ()
-  "Send the prepared message buffer with mh."
-  (let ((mh-previous-window-config nil)
-	(name (mh-new-draft-name)))
-    (setq buffer-file-name name)
-    ;; MH wants to generate these headers itself.
-    (when message-mh-deletable-headers
-      (let ((headers message-mh-deletable-headers))
-	(while headers
-	  (goto-char (point-min))
-	  (when (re-search-forward
-		 (concat "^" (symbol-name (car headers)) ": *") nil t)
-	    (delete-line))
-	  (pop headers))))
-    (run-hooks 'message-send-mail-hook)
-    ;; Pass it on to mh.
-    (mh-send-letter)))
-
 (defun message-use-send-mail-function ()
   (run-hooks 'message-send-mail-hook)
   (funcall send-mail-function))
@@ -5263,7 +5209,9 @@ Otherwise, generate and save a value for `canlock-password' first."
 (declare-function gnus-setup-posting-charset "gnus-msg" (group))
 
 (defun message-send-news (&optional arg)
-  (require 'gnus-msg)
+  ;; Posting news needs Gnus, which Romacs does not ship.
+  (unless (require 'gnus-msg nil t)
+    (user-error "Romacs does not post news"))
   (let* ((tembuf (message-generate-new-buffer-clone-locals " *message temp*"))
 	 (case-fold-search nil)
 	 (method (if (functionp message-post-method)
@@ -5832,33 +5780,11 @@ The result is a fixnum."
 	    (setq file (expand-file-name file))
 	    (unless (file-exists-p (file-name-directory file))
 	      (make-directory (file-name-directory file) t))
-	    (if (and message-fcc-handler-function
-		     (not (eq message-fcc-handler-function 'rmail-output)))
-		(funcall message-fcc-handler-function file)
-	      ;; FIXME this option, rmail-output (also used if
-	      ;; message-fcc-handler-function is nil) is not
-	      ;; documented anywhere AFAICS.  It should work in Emacs
-	      ;; 23; I suspect it does not work in Emacs 22.
-	      ;; FIXME I don't see the need for the two different cases here.
-	      ;; mail-use-rfc822 makes no difference (in Emacs 23),and
-	      ;; the third argument just controls \"Wrote file\" message.
-	      (if (and (file-readable-p file) (mail-file-babyl-p file))
-		  (rmail-output file 1 nil t)
-		(let ((mail-use-rfc822 t))
-		  (rmail-output file 1 t t))))))))))
+	    (funcall (or message-fcc-handler-function #'message-output) file)))))))
 
 (defun message-output (filename)
-  "Append this article to Unix/babyl mail file FILENAME."
-  (if (or (and (file-readable-p filename)
-	       (mail-file-babyl-p filename))
-	  ;; gnus-output-to-mail does the wrong thing with live, mbox
-	  ;; Rmail buffers in Emacs 23.
-          ;; https://bugs.debian.org/cgi-bin/bugreport.cgi?bug=597255
-	  (let ((buff (find-buffer-visiting filename)))
-	    (and buff (with-current-buffer buff
-			(eq major-mode 'rmail-mode)))))
-      (gnus-output-to-rmail filename t)
-    (gnus-output-to-mail filename t)))
+  "Append this article to the Unix mbox file FILENAME."
+  (gnus-output-to-mail filename t))
 
 (defun message-cleanup-headers ()
   "Do various automatic cleanups of the headers."
@@ -6996,33 +6922,18 @@ are not included."
     (unless (file-directory-p
 	     (directory-file-name message-auto-save-directory))
       (make-directory message-auto-save-directory t))
-    (if (gnus-alive-p)
-	(setq message-draft-article
-	      (nndraft-request-associate-buffer "drafts"))
-
-      ;; If Gnus were alive, draft messages would be saved in the drafts folder.
-      ;; But Gnus is not alive, so arrange to save the draft message in a
-      ;; regular file in message-auto-save-directory.  Append a unique
-      ;; time-based suffix to the filename to allow multiple drafts to be saved
-      ;; simultaneously without overwriting each other (which mimics the
-      ;; functionality of the Gnus drafts folder).
-      (setq buffer-file-name (expand-file-name
-			      (concat
-			      (if (memq system-type
-					'(ms-dos windows-nt cygwin))
-				  "message"
-				"*message*")
-			       (format-time-string "-%Y%m%d-%H%M%S"))
-			      message-auto-save-directory))
-      (setq buffer-auto-save-file-name (make-auto-save-file-name)))
+    ;; Save the draft in a regular file in `message-auto-save-directory',
+    ;; with a time-based suffix so that several drafts can coexist.
+    (setq buffer-file-name (expand-file-name
+			    (format-time-string "*message*-%Y%m%d-%H%M%S")
+			    message-auto-save-directory))
+    (setq buffer-auto-save-file-name (make-auto-save-file-name))
     (clear-visited-file-modtime)
     (setq buffer-file-coding-system message-draft-coding-system)))
 
 (defun message-disassociate-draft ()
-  "Disassociate the message buffer from the drafts directory."
-  (when message-draft-article
-    (nndraft-request-expire-articles
-     (list message-draft-article) "drafts" nil t)))
+  "Disassociate the message buffer from its draft."
+  (setq message-draft-article nil))
 
 (defun message-insert-headers ()
   "Generate the headers for the article."
@@ -7342,7 +7253,6 @@ specified by FUNCTIONS, if non-nil, or by the variable
 (defun message-reply (&optional to-address wide switch-function)
   "Start editing a reply to the article in the current buffer."
   (interactive)
-  (require 'gnus-sum)			; for gnus-list-identifiers
   (let ((cur (current-buffer))
 	from subject date
 	references message-id follow-to
@@ -7402,7 +7312,6 @@ specified by FUNCTIONS, if non-nil, or by the variable
   "Follow up to the message in the current buffer.
 If TO-NEWSGROUPS, use that as the new Newsgroups line."
   (interactive)
-  (require 'gnus-sum)			; for gnus-list-identifiers
   (let ((cur (current-buffer))
 	from subject date reply-to mrt mct
 	references message-id follow-to
@@ -7580,7 +7489,7 @@ If ARG, allow editing of the cancellation message."
 	;; Make control message.
 	(if arg
 	    (message-news)
-	  (setq buf (set-buffer (gnus-get-buffer-create " *message cancel*"))))
+	  (setq buf (set-buffer (get-buffer-create " *message cancel*"))))
 	(erase-buffer)
 	(insert "Newsgroups: " newsgroups "\n"
 		"From: " from "\n"
@@ -7988,25 +7897,6 @@ is for the internal use."
       (message-forward-make-body-plain forward-buffer)))
   (message-position-point))
 
-(declare-function rmail-toggle-header "rmail" (&optional arg))
-
-;;;###autoload
-(defun message-forward-rmail-make-body (forward-buffer)
-  (save-window-excursion
-    (set-buffer forward-buffer)
-    (when (rmail-msg-is-pruned)
-      (rmail-toggle-header 0)))
-  (message-forward-make-body forward-buffer))
-
-;; Fixme: Should have defcustom.
-;;;###autoload
-(defun message-insinuate-rmail ()
-  "Let RMAIL use message to forward."
-  (interactive)
-  (setq rmail-enable-mime-composing t)
-  (setq rmail-insert-mime-forwarded-message-function
-	#'message-forward-rmail-make-body))
-
 ;;;###autoload
 (defun message-resend (address)
   "Resend the current article to ADDRESS."
@@ -8018,7 +7908,7 @@ is for the internal use."
 	  gcc beg)
       ;; We first set up a normal mail buffer.
       (unless (message-mail-user-agent)
-	(set-buffer (gnus-get-buffer-create " *message resend*"))
+	(set-buffer (get-buffer-create " *message resend*"))
 	(let ((inhibit-read-only t))
 	  (erase-buffer)))
       (let ((message-this-is-mail t)

@@ -434,8 +434,6 @@ Note: In Gnus, if a summary buffer has been set up based on
 GROUP-REGEXP, all article buffers opened from there will get the
 same `bug-reference-url-format' and `bug-reference-url-format'.")
 
-(defvar gnus-newsgroup-name)
-
 (defun bug-reference-maybe-setup-from-mail (group header-values)
   "Set up according to mail GROUP or HEADER-VALUES.
 Group is a mail group/folder name and HEADER-VALUES is a list of
@@ -462,81 +460,6 @@ URL-FORMAT are set."
         (setq-local bug-reference-url-format (nth 3 config))
         (throw 'setup-done t)))))
 
-(defun bug-reference-try-setup-from-gnus ()
-  "Try setting up `bug-reference-mode' based on Gnus group or article.
-Test each configuration in `bug-reference-setup-from-mail-alist'
-and set it if applicable."
-  (when (and (derived-mode-p 'gnus-summary-mode)
-             (bound-and-true-p gnus-newsgroup-name))
-    ;; Gnus reuses its article buffer so we have to check whenever the
-    ;; article changes.
-    (add-hook 'gnus-article-prepare-hook
-              #'bug-reference--try-setup-gnus-article)
-    (bug-reference-maybe-setup-from-mail gnus-newsgroup-name nil)))
-
-(defvar gnus-article-buffer)
-(defvar gnus-original-article-buffer)
-(defvar gnus-summary-buffer)
-(defvar bug-reference-mode)
-
-(defun bug-reference--try-setup-gnus-article ()
-  (when (and bug-reference-mode ;; Only if enabled in article buffers.
-             (derived-mode-p
-              '(gnus-article-mode
-                ;; Apparently, `gnus-article-prepare-hook' is run in the
-                ;; summary buffer...
-                gnus-summary-mode))
-             gnus-article-buffer
-             gnus-original-article-buffer
-             (buffer-live-p (get-buffer gnus-article-buffer))
-             (buffer-live-p (get-buffer gnus-original-article-buffer)))
-    (with-current-buffer gnus-article-buffer
-      (catch 'setup-done
-        ;; Copy over the values from the summary buffer.
-        (when (and gnus-summary-buffer
-                   (buffer-live-p gnus-summary-buffer))
-          (setq-local bug-reference-bug-regexp
-                      (with-current-buffer gnus-summary-buffer
-                        bug-reference-bug-regexp))
-          (setq-local bug-reference-url-format
-                      (with-current-buffer gnus-summary-buffer
-                        bug-reference-url-format))
-          (when (and bug-reference-bug-regexp
-                     bug-reference-url-format)
-            (throw 'setup-done t)))
-        ;; If the summary had no values, try setting according to
-        ;; the values of the From, To, and Cc headers.
-        (let (header-values)
-          (with-current-buffer
-              gnus-original-article-buffer
-            (save-excursion
-              (goto-char (point-min))
-              ;; The Newsgroup is omitted because we already matched
-              ;; based on group name in the summary buffer.
-              (dolist (field '("list-id" "to" "from" "cc"))
-                (let ((val (mail-fetch-field field)))
-                  (when val
-                    (push val header-values))))))
-          (bug-reference-maybe-setup-from-mail nil header-values))))))
-
-(defun bug-reference-try-setup-from-rmail ()
-  "Try setting up `bug-reference-mode' from the current rmail mail.
-Guesses suitable `bug-reference-bug-regexp' and
-`bug-reference-url-format' values by matching the current Rmail
-file's name against GROUP-REGEXP and the values of List-Id, To,
-From, and Cc against HEADER-REGEXP in
-`bug-reference-setup-from-mail-alist'."
-  (when (and bug-reference-mode
-             (derived-mode-p 'rmail-mode))
-    (let (header-values)
-      (save-excursion
-        (goto-char (point-min))
-        (dolist (field '("list-id" "to" "from" "cc"))
-          (let ((val (mail-fetch-field field)))
-            (when val
-              (push val header-values)))))
-      (bug-reference-maybe-setup-from-mail
-       (buffer-file-name) header-values))))
 
 (defvar bug-reference-setup-from-irc-alist
   `((,(concat "#" (regexp-opt '("emacs" "gnus" "org-mode" "rcirc"
@@ -636,8 +559,6 @@ have been run, the auto-setup is inhibited.")
 ;;
 ;; before bug-reference.el is loaded.
 (dolist (fn (list #'bug-reference-try-setup-from-vc
-                  #'bug-reference-try-setup-from-gnus
-                  #'bug-reference-try-setup-from-rmail
                   #'bug-reference-try-setup-from-erc))
   (add-hook 'bug-reference-auto-setup-functions fn))
 

@@ -87,8 +87,7 @@ the variable `mail-envelope-from', with `user-mail-address' as fallback.
 
 On most systems, specifying the envelope-from address is a
 privileged operation.  This variable affects sendmail and
-smtpmail -- if you use feedmail to send mail, see instead the
-variable `feedmail-deduce-envelope-from'."
+smtpmail."
   :version "21.1"
   :type 'boolean)
 
@@ -155,7 +154,6 @@ This is used by the default mail-sending commands.  See also
   :type '(radio (function-item :doc "Use the Sendmail package." sendmail-send-it)
                 (function-item :doc "Query once for which function to use (and remember it)." sendmail-query-once)
                 (function-item :doc "Use SMTPmail package." smtpmail-send-it)
-                (function-item :doc "Use Feedmail package." feedmail-send-it)
                 (function-item :doc "Use the system mail client." mailclient-send-it)
                 (function :tag "Custom function."))
   :version "24.1")
@@ -844,15 +842,6 @@ Prefix arg means don't delete this window."
   (let ((newbuf (other-buffer (current-buffer)))
 	(return-action mail-return-action))
     (bury-buffer (current-buffer))
-    ;; If there is an Rmail buffer, return to it nicely
-    ;; even if this message was not started by an Rmail command.
-    (unless return-action
-      (dolist (buffer (buffer-list))
-	(if (and (eq (buffer-local-value 'major-mode buffer) 'rmail-mode)
-		 (null return-action)
-		 ;; Don't match message-viewer buffer.
-		 (not (string-match "\\` " (buffer-name buffer))))
-	    (setq return-action `(rmail-mail-return ,buffer)))))
     (if (and (null arg) return-action)
 	(apply (car return-action) (cdr return-action))
       (switch-to-buffer newbuf))))
@@ -1392,14 +1381,11 @@ external program defined by `sendmail-program'."
             (switch-to-buffer-other-window errbuf)
           (kill-buffer errbuf))))))
 
-(autoload 'rmail-output-to-rmail-buffer "rmailout")
-
 (defun mail-do-fcc (header-end)
   "Find and act on any Fcc: headers in the current message before HEADER-END.
 If a buffer is visiting the Fcc file, append to it before
-offering to save it, if it was modified initially.  If this is an
-Rmail buffer, update Rmail as needed.  If there is no buffer,
-just append to the file, in Babyl format if necessary."
+offering to save it, if it was modified initially.  If there is no
+buffer, just append to the file."
   (unless (markerp header-end)
     (error "Value of `header-end' must be a marker"))
   (let (fcc-list
@@ -1442,33 +1428,18 @@ just append to the file, in Babyl format if necessary."
 		 dont-write-the-file
 		 buffer-matches-file
 		 (beg (point-min))	; the initial blank line
-		 (end (point-max))
-		 ;; After the ^From line.
-		 (beg2 (save-excursion (goto-char (point-min))
-				       (forward-line 2) (point))))
+		 (end (point-max)))
 	    (if buffer
 		;; File is present in a buffer => append to that buffer.
 		(with-current-buffer buffer
 		  (setq buffer-matches-file
 			(and (not (buffer-modified-p))
 			     (verify-visited-file-modtime buffer)))
-		  (let ((msg (bound-and-true-p rmail-current-message))
-			(buffer-read-only nil))
-		    ;; If MSG is non-nil, buffer is in Rmail mode.
-		    (if msg
-			(let ((buff (generate-new-buffer " *mail-do-fcc")))
-			  (unwind-protect
-			      (progn
-				(with-current-buffer buff
-				  (insert-buffer-substring curbuf (1+ beg) end))
-				(rmail-output-to-rmail-buffer buff msg))
-			    (kill-buffer buff)))
-		      ;; Output file not in Rmail mode => just insert
-		      ;; at the end.
-		      (save-restriction
-			(widen)
-			(goto-char (point-max))
-			(insert-buffer-substring curbuf beg end)))
+		  (let ((buffer-read-only nil))
+		    (save-restriction
+		      (widen)
+		      (goto-char (point-max))
+		      (insert-buffer-substring curbuf beg end))
 		    ;; Offer to save the buffer if it was modified
 		    ;; before we started.
 		    (unless buffer-matches-file
@@ -1478,27 +1449,12 @@ just append to the file, in Babyl format if necessary."
 	    ;; Append to the file directly, unless we've already taken
 	    ;; care of it.
 	    (unless dont-write-the-file
-	      (if (and (file-exists-p fcc)
-		       (mail-file-babyl-p fcc))
-		  ;; If the file is a Babyl file, convert the message to
-		  ;; Babyl format.  Even though Rmail no longer uses
-		  ;; Babyl, this code can remain for the time being, on
-		  ;; the off-chance one Fccs to a Babyl file that has
-		  ;; not yet been converted to mbox.
-		  (let ((coding-system-for-write
-			 (or rmail-file-coding-system 'emacs-mule)))
-		    (with-temp-buffer
-		      (insert "\C-l\n0, unseen,,\n*** EOOH ***\nDate: "
-			      (mail-rfc822-date) "\n")
-		      (insert-buffer-substring curbuf beg2 end)
-		      (insert "\n\C-_")
-		      (write-region (point-min) (point-max) fcc t)))
-		;; Ensure there is a blank line between messages, but
-		;; not at the very start of the file.
-		(write-region (if (file-exists-p fcc)
-				  (point-min)
-				(1+ (point-min)))
-			      (point-max) fcc t)))
+	      ;; Ensure there is a blank line between messages, but
+	      ;; not at the very start of the file.
+	      (write-region (if (file-exists-p fcc)
+				(point-min)
+			      (1+ (point-min)))
+			    (point-max) fcc t))
 	    (and buffer (not dont-write-the-file)
 		 (with-current-buffer buffer
 		   (set-visited-file-modtime)))))))))

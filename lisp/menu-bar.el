@@ -1775,10 +1775,6 @@ mail status in mode line"))
                                 (not (eq read-mail-command 'ignore)))
                   :help "Read your mail"))
 
-    (define-key menu [gnus]
-      '(menu-item "Read Net News" gnus
-                  :help "Read network news groups"))
-
     (define-key menu [separator-vc]
       menu-bar-separator)
 

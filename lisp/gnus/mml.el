@@ -32,7 +32,6 @@
 (eval-when-compile (require 'gnus-util))
 
 (autoload 'message-make-message-id "message")
-(declare-function gnus-setup-posting-charset "gnus-msg" (group))
 (autoload 'gnus-completing-read "gnus-util")
 (autoload 'message-fetch-field "message")
 (autoload 'message-info "message")
@@ -45,8 +44,6 @@
 (autoload 'message-in-body-p      "message")
 (autoload 'message-mail-p         "message")
 
-(defvar gnus-article-mime-handles)
-(defvar gnus-newsrc-hashtb)
 (defvar message-deletable-headers)
 (defvar message-options)
 (defvar message-posting-charset)
@@ -1610,52 +1607,34 @@ Should be adopted if code in `message-send-mail' is changed."
 
 (autoload 'widget-button-press "wid-edit" nil t)
 (declare-function widget-event-point "wid-edit" (event))
-;; If gnus-buffer-configuration is bound this is loaded.
-(declare-function gnus-configure-windows "gnus-win" (setting &optional force))
 ;; Called after message-mail-p, which autoloads message.
 (declare-function message-news-p                "message" ())
 (declare-function message-options-set-recipient "message" ())
 (declare-function message-generate-headers      "message" (headers))
 (declare-function message-sort-headers          "message" ())
 
-(defvar gnus-newsgroup-name)
-(defvar gnus-displaying-mime)
-(defvar gnus-newsgroup-name)
-(defvar gnus-article-prepare-hook)
-(defvar gnus-newsgroup-charset)
-(defvar gnus-original-article-buffer)
-(defvar gnus-message-buffer)
 (defvar message-this-is-news)
 (defvar message-this-is-mail)
 
-(defun mml-preview (&optional raw)
-  "Display current buffer with Gnus, in a new buffer.
-If RAW, display a raw encoded MIME message.
+(defvar-local mml--preview-handles nil
+  "The MIME handles a preview buffer displays.")
 
-The window layout for the preview buffer is controlled by the variables
-`special-display-buffer-names', `special-display-regexps', or
-`gnus-buffer-configuration' (the first match made will be used),
-or the `pop-to-buffer' function."
+(defun mml-preview (&optional raw)
+  "Display the current message, encoded, in a new buffer.
+The headers show as they are and each MIME part as `mm-display-part'
+shows it.  If RAW, display the raw encoded MIME message instead."
   (interactive "P")
   (setq mml-preview-buffer (generate-new-buffer
 			    (concat (if raw "*Raw MIME preview of "
 				      "*MIME preview of ")
 				    (buffer-name))))
-  (require 'gnus-msg)		      ; for gnus-setup-posting-charset
   (save-excursion
     (let* ((buf (current-buffer))
-	   (article-editing (eq major-mode 'gnus-article-edit-mode))
+	   (article-editing nil)
 	   (message-options message-options)
 	   (message-this-is-mail (message-mail-p))
-	   (message-this-is-news (message-news-p))
-	   (message-posting-charset (or (gnus-setup-posting-charset
-					 (save-restriction
-					   (message-narrow-to-headers-or-head)
-					   (message-fetch-field "Newsgroups")))
-					message-posting-charset)))
+	   (message-this-is-news (message-news-p)))
       (message-options-set-recipient)
-      (when (boundp 'gnus-buffers)
-	(push mml-preview-buffer gnus-buffers))
       (save-restriction
 	(widen)
 	(set-buffer mml-preview-buffer)
@@ -1685,19 +1664,16 @@ or the `pop-to-buffer' function."
 	    (erase-buffer)
 	    (mm-disable-multibyte)
 	    (insert s))
-	(let ((gnus-newsgroup-charset (car message-posting-charset))
-	      gnus-article-prepare-hook gnus-original-article-buffer
-	      gnus-displaying-mime)
-	  (run-hooks 'gnus-article-decode-hook)
-	  (let ((gnus-newsgroup-name "dummy")
-		(gnus-newsrc-hashtb (or gnus-newsrc-hashtb
-					(gnus-make-hashtable 5))))
-	    (gnus-article-prepare-display))))
-      ;; Disable article-mode-map.
+	(let ((handles (mm-dissect-buffer t)))
+	  (goto-char (point-min))
+	  (delete-region (or (search-forward "\n\n" nil t) (point-max))
+			 (point-max))
+	  (mm-display-parts handles)
+	  (setq mml--preview-handles handles)))
       (use-local-map nil)
       (add-hook 'kill-buffer-hook
 		(lambda ()
-		  (mm-destroy-parts gnus-article-mime-handles))
+		  (mm-destroy-parts mml--preview-handles))
 		nil t)
       (setq buffer-read-only t)
       (local-set-key "q" (lambda () (interactive) (kill-buffer nil)))
@@ -1713,12 +1689,7 @@ or the `pop-to-buffer' function."
       ;; FIXME: Buffer is in article mode, but most tool bar commands won't
       ;; work.  Maybe only keep the following icons: search, print, quit
       (goto-char (point-min))))
-  (if (and (not (special-display-p (buffer-name mml-preview-buffer)))
-	   (boundp 'gnus-buffer-configuration)
-	   (assq 'mml-preview gnus-buffer-configuration))
-      (let ((gnus-message-buffer (current-buffer)))
-	(gnus-configure-windows 'mml-preview))
-    (pop-to-buffer mml-preview-buffer)))
+  (pop-to-buffer mml-preview-buffer))
 
 (defun mml-validate ()
   "Validate the current MML document."

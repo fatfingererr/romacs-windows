@@ -293,7 +293,7 @@ If set, it overrides the setting of `mml2015-sign-with-sender'."
 		   (substring alg (match-end 0))
 		 alg))))
 
-(autoload 'gnus-get-buffer-create "gnus")
+(autoload 'gnus-get-buffer-create "gnus-util")
 
 (defun mml2015-mailcrypt-verify (handle ctl)
   (catch 'error

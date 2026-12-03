@@ -6081,38 +6081,6 @@ directory DIRNAME.
 (register-definition-prefixes "desktop" '("desktop-"))
 
 
-;;; Generated autoloads from gnus/deuglify.el
-
-(autoload 'gnus-article-outlook-unwrap-lines "deuglify"
-"Unwrap lines that appear to be wrapped citation lines.
-You can control what lines will be unwrapped by frobbing
-`gnus-outlook-deuglify-unwrap-min' and `gnus-outlook-deuglify-unwrap-max',
-indicating the minimum and maximum length of an unwrapped citation line.  If
-NODISPLAY is non-nil, don't redisplay the article buffer.
-
-(fn &optional NODISPLAY)" '(gnus-article-mode gnus-summary-mode))
-(autoload 'gnus-article-outlook-repair-attribution "deuglify"
-"Repair a broken attribution line.
-If NODISPLAY is non-nil, don't redisplay the article buffer.
-
-(fn &optional NODISPLAY)" '(gnus-article-mode gnus-summary-mode))
-(autoload 'gnus-article-outlook-rearrange-citation "deuglify"
-"Repair broken citations.
-If NODISPLAY is non-nil, don't redisplay the article buffer.
-
-(fn &optional NODISPLAY)" '(gnus-article-mode gnus-summary-mode))
-(autoload 'gnus-outlook-deuglify-article "deuglify"
-"Full deuglify of broken Outlook (Express) articles.
-Treat \"smartquotes\", unwrap lines, repair attribution and
-rearrange citation.  If NODISPLAY is non-nil, don't redisplay the
-article buffer.
-
-(fn &optional NODISPLAY)" '(gnus-article-mode gnus-summary-mode))
-(autoload 'gnus-article-outlook-deuglify-article "deuglify"
-"Deuglify broken Outlook (Express) articles and redisplay." '(gnus-article-mode gnus-summary-mode))
-(register-definition-prefixes "deuglify" '("gnus-outlook-"))
-
-
 ;;; Generated autoloads from dframe.el
 
 (register-definition-prefixes "dframe" '("dframe-"))
@@ -11095,53 +11063,6 @@ FUNCTION must return an explanation when the test fails and
 (register-definition-prefixes "faceup" '("faceup-"))
 
 
-;;; Generated autoloads from mail/feedmail.el
-
-(push '(feedmail 11) package--builtin-versions)
-(autoload 'feedmail-send-it "feedmail"
-"Send the current mail buffer using the Feedmail package.
-This is a suitable value for `send-mail-function'.  It can be used
-with various lower-level mechanisms to provide features such as queueing.")
-(autoload 'feedmail-run-the-queue-no-prompts "feedmail"
-"Like `feedmail-run-the-queue', but suppress confirmation prompts.
-
-(fn &optional ARG)" t)
-(autoload 'feedmail-run-the-queue-global-prompt "feedmail"
-"Like `feedmail-run-the-queue', but with a global confirmation prompt.
-This is generally most useful if run non-interactively, since you can
-bail out with an appropriate answer to the global confirmation prompt.
-
-(fn &optional ARG)" t)
-(autoload 'feedmail-run-the-queue "feedmail"
-"Visit each message in the feedmail queue directory and send it out.
-Return value is a list of three things: number of messages sent, number of
-messages skipped, and number of non-message things in the queue (commonly
-backup file names and the like).
-
-(fn &optional ARG)" t)
-(autoload 'feedmail-queue-reminder "feedmail"
-"Perform some kind of reminder activity about queued and draft messages.
-Called with an optional symbol argument which says what kind of event
-is triggering the reminder activity.  The default is `on-demand', which
-is what you typically would use if you were putting this in your Emacs start-up
-or mail hook code.  Other recognized values for WHAT-EVENT (these are passed
-internally by feedmail):
-
-   after-immediate      (a message has just been sent in immediate mode)
-   after-queue          (a message has just been queued)
-   after-draft          (a message has just been placed in the draft directory)
-   after-run            (the queue has just been run, possibly sending messages)
-
-WHAT-EVENT is used as a key into the table `feedmail-queue-reminder-alist'.  If
-the associated value is a function, it is called without arguments and is
-expected to perform the reminder activity.  You can supply your own reminder
-functions by redefining `feedmail-queue-reminder-alist'.  If you don't want any
-reminders, you can set `feedmail-queue-reminder-alist' to nil.
-
-(fn &optional WHAT-EVENT)" t)
-(register-definition-prefixes "feedmail" '("feedmail-"))
-
-
 ;;; Generated autoloads from ffap.el
 
 (defvar ffap-file-finder #'find-file
@@ -12935,755 +12856,9 @@ DEFAULT-MAP specifies the default key map for ICON-LIST.
 (register-definition-prefixes "gmm-utils" '("defun-gmm" "gmm-"))
 
 
-;;; Generated autoloads from gnus/gnus.el
-
-(push '(gnus 5 13) package--builtin-versions)
-(custom-autoload 'gnus-select-method "gnus")
-(autoload 'gnus-child-no-server "gnus"
-"Read network news as a child, without connecting to the local server.
-
-(fn &optional ARG)" t)
-(autoload 'gnus-slave-no-server "gnus"
-"Read network news as a child, without connecting to the local server.
-
-(fn &optional ARG)" t)
-(autoload 'gnus-no-server "gnus"
-"Read network news.
-If ARG is a positive number, Gnus will use that as the startup level.
-If ARG is nil, Gnus will be started at level 2.  If ARG is non-nil
-and not a positive number, Gnus will prompt the user for the name of
-an NNTP server to use.
-As opposed to `gnus', this command will not connect to the local
-server.
-
-(fn &optional ARG CHILD)" t)
-(autoload 'gnus-child "gnus"
-"Read news as a child.
-
-(fn &optional ARG)" t)
-(autoload 'gnus-slave "gnus"
-"Read news as a child.
-
-(fn &optional ARG)" t)
-(autoload 'gnus-other-frame "gnus"
-"Pop up a frame to read news.
-This will call one of the Gnus commands which is specified by the user
-option `gnus-other-frame-function' (default `gnus') with the argument
-ARG if Gnus is not running, otherwise pop up a Gnus frame and run the
-command specified by `gnus-other-frame-resume-function'.
-The optional second argument DISPLAY should be a standard display string
-such as \"unix:0\" to specify where to pop up a frame.  If DISPLAY is
-omitted or the function `make-frame-on-display' is not available, the
-current display is used.
-
-(fn &optional ARG DISPLAY)" t)
-(autoload 'gnus "gnus"
-"Read network news.
-If ARG is non-nil and a positive number, Gnus will use that as the
-startup level.  If ARG is non-nil and not a positive number, Gnus will
-prompt the user for the name of an NNTP server to use.
-
-(fn &optional ARG DONT-CONNECT CHILD)" t)
-(register-definition-prefixes "gnus" '("gnus-"))
-
-
-;;; Generated autoloads from gnus/gnus-agent.el
-
-(autoload 'gnus-unplugged "gnus-agent"
-"Start Gnus unplugged." t)
-(autoload 'gnus-plugged "gnus-agent"
-"Start Gnus plugged." t)
-(autoload 'gnus-child-unplugged "gnus-agent"
-"Read news as a child unplugged.
-
-(fn &optional ARG)" t)
-(autoload 'gnus-slave-unplugged "gnus-agent"
-"Read news as a child unplugged.
-
-(fn &optional ARG)" t)
-(autoload 'gnus-agentize "gnus-agent"
-"Allow Gnus to be an offline newsreader.
-
-The `gnus-agentize' function is now called internally by gnus when
-`gnus-agent' is set.  If you wish to avoid calling `gnus-agentize',
-customize `gnus-agent' to nil.
-
-This will modify the `gnus-setup-news-hook', and
-`message-send-mail-real-function' variables, and install the Gnus agent
-minor mode in all Gnus buffers." t)
-(autoload 'gnus-agent-possibly-save-gcc "gnus-agent"
-"Save GCC if Gnus is unplugged.")
-(autoload 'gnus-agent-rename-group "gnus-agent"
-"Rename fully-qualified OLD-GROUP as NEW-GROUP.
-Always updates the agent, even when disabled, as the old agent
-files would corrupt gnus when the agent was next enabled.
-Depends upon the caller to determine whether group renaming is
-supported.
-
-(fn OLD-GROUP NEW-GROUP)")
-(autoload 'gnus-agent-delete-group "gnus-agent"
-"Delete fully-qualified GROUP.
-Always updates the agent, even when disabled, as the old agent
-files would corrupt gnus when the agent was next enabled.
-Depends upon the caller to determine whether group deletion is
-supported.
-
-(fn GROUP)")
-(autoload 'gnus-agent-get-undownloaded-list "gnus-agent"
-"Construct list of articles that have not been downloaded.")
-(autoload 'gnus-agent-possibly-alter-active "gnus-agent"
-"Possibly expand a group's active range to include articles
-downloaded into the agent.
-
-(fn GROUP ACTIVE &optional INFO)")
-(autoload 'gnus-agent-find-parameter "gnus-agent"
-"Search for GROUPs SYMBOL in the group's parameters, the group's
-topic parameters, the group's category, or the customizable
-variables.  Returns the first non-nil value found.
-
-(fn GROUP SYMBOL)")
-(autoload 'gnus-agent-batch-fetch "gnus-agent"
-"Start Gnus and fetch session." t)
-(autoload 'gnus-agent-batch "gnus-agent"
-"Start Gnus, send queue and fetch session." t)
-(autoload 'gnus-agent-regenerate "gnus-agent"
-"Regenerate all agent covered files.
-CLEAN is obsolete and ignored.
-
-(fn &optional CLEAN REREAD)" t)
-(register-definition-prefixes "gnus-agent" '("gnus-"))
-
-
-;;; Generated autoloads from gnus/gnus-art.el
-
-(autoload 'gnus-article-prepare-display "gnus-art"
-"Make the current buffer look like a nice article.")
-(register-definition-prefixes "gnus-art" '("article-" "gnus-"))
-
-
-;;; Generated autoloads from gnus/gnus-async.el
-
-(register-definition-prefixes "gnus-async" '("gnus-"))
-
-
-;;; Generated autoloads from gnus/gnus-bcklg.el
-
-(register-definition-prefixes "gnus-bcklg" '("gnus-backlog-"))
-
-
-;;; Generated autoloads from gnus/gnus-bookmark.el
-
-(autoload 'gnus-bookmark-set "gnus-bookmark"
-"Set a bookmark for this article." '(gnus-article-mode gnus-summary-mode))
-(autoload 'gnus-bookmark-jump "gnus-bookmark"
-"Jump to a Gnus bookmark (BMK-NAME).
-
-(fn &optional BMK-NAME)" t)
-(autoload 'gnus-bookmark-bmenu-list "gnus-bookmark"
-"Display a list of existing Gnus bookmarks.
-The list is displayed in a buffer named `*Gnus Bookmark List*'.
-The leftmost column displays a D if the bookmark is flagged for
-deletion, or > if it is flagged for displaying." t)
-(register-definition-prefixes "gnus-bookmark" '("gnus-bookmark-"))
-
-
-;;; Generated autoloads from gnus/gnus-cache.el
-
-(autoload 'gnus-jog-cache "gnus-cache"
-"Go through all groups and put the articles into the cache.
-
-Usage:
-$ emacs -batch -l ~/.emacs -l gnus -f gnus-jog-cache" t)
-(autoload 'gnus-cache-generate-active "gnus-cache"
-"Generate the cache active file.
-
-(fn &optional DIRECTORY)" t)
-(autoload 'gnus-cache-generate-nov-databases "gnus-cache"
-"Generate NOV files recursively starting in DIR.
-
-(fn DIR)" t)
-(autoload 'gnus-cache-rename-group "gnus-cache"
-"Rename OLD-GROUP as NEW-GROUP.
-Always updates the cache, even when disabled, as the old cache
-files would corrupt Gnus when the cache was next enabled.  It
-depends on the caller to determine whether group renaming is
-supported.
-
-(fn OLD-GROUP NEW-GROUP)")
-(autoload 'gnus-cache-delete-group "gnus-cache"
-"Delete GROUP from the cache.
-Always updates the cache, even when disabled, as the old cache
-files would corrupt gnus when the cache was next enabled.
-Depends upon the caller to determine whether group deletion is
-supported.
-
-(fn GROUP)")
-(register-definition-prefixes "gnus-cache" '("gnus-"))
-
-
-;;; Generated autoloads from gnus/gnus-cite.el
-
-(register-definition-prefixes "gnus-cite" '("gnus-" "turn-o"))
-
-
-;;; Generated autoloads from gnus/gnus-cloud.el
-
-(register-definition-prefixes "gnus-cloud" '("gnus-cloud-"))
-
-
-;;; Generated autoloads from gnus/gnus-cus.el
-
-(register-definition-prefixes "gnus-cus" '("category-fields" "gnus-"))
-
-
-;;; Generated autoloads from gnus/gnus-delay.el
-
-(autoload 'gnus-delay-article "gnus-delay"
-"Delay this article by some time.
-DELAY is a string, giving the length of the time.  Possible values are:
-
-* <digits><units> for <units> in minutes (`m'), hours (`h'), days (`d'),
-  weeks (`w'), months (`M'), or years (`Y');
-
-* YYYY-MM-DD for a specific date.  The time of day is given by the
-  variable `gnus-delay-default-hour', minute and second are zero.
-
-* YYYY-MM-DD hh:mm(:ss) for a specific date and time.  If seconds are left
-  out, they will be zero.
-
-* hh:mm for a specific time.  Use 24h format.  If it is later than this
-  time, then the deadline is tomorrow, else today.
-
-The value of `message-draft-headers' determines which headers are
-generated when the article is delayed.  Remaining headers are
-generated when the article is sent.
-
-(fn DELAY)" '(message-mode))
-(autoload 'gnus-delay-send-queue "gnus-delay"
-"Send all the delayed messages that are due now." t)
-(autoload 'gnus-delay-initialize "gnus-delay"
-"Initialize the gnus-delay package.
-This sets up a key binding in `message-mode' to delay a message.
-This tells Gnus to look for delayed messages after getting new news.
-
-The optional arg NO-KEYMAP is ignored.
-Checking delayed messages is skipped if optional arg NO-CHECK is non-nil.
-
-(fn &optional NO-KEYMAP NO-CHECK)")
-(register-definition-prefixes "gnus-delay" '("gnus-delay-"))
-
-
-;;; Generated autoloads from gnus/gnus-demon.el
-
-(register-definition-prefixes "gnus-demon" '("gnus-"))
-
-
-;;; Generated autoloads from gnus/gnus-diary.el
-
-(autoload 'gnus-user-format-function-d "gnus-diary"
-"
-
-(fn HEADER)")
-(autoload 'gnus-user-format-function-D "gnus-diary"
-"
-
-(fn HEADER)")
-(register-definition-prefixes "gnus-diary" '("gnus-"))
-
-
-;;; Generated autoloads from gnus/gnus-dired.el
-
-(autoload 'turn-on-gnus-dired-mode "gnus-dired"
-"Convenience method to turn on `gnus-dired-mode'." t)
-(register-definition-prefixes "gnus-dired" '("gnus-dired-"))
-
-
-;;; Generated autoloads from gnus/gnus-draft.el
-
-(autoload 'gnus-draft-reminder "gnus-draft"
-"Reminder user if there are unsent drafts." t)
-(register-definition-prefixes "gnus-draft" '("gnus-"))
-
-
-;;; Generated autoloads from gnus/gnus-dup.el
-
-(register-definition-prefixes "gnus-dup" '("gnus-"))
-
-
-;;; Generated autoloads from gnus/gnus-eform.el
-
-(register-definition-prefixes "gnus-eform" '("gnus-edit-form"))
-
-
-;;; Generated autoloads from gnus/gnus-fun.el
-
-(autoload 'gnus--random-face-with-type "gnus-fun"
-"Return file from DIR with extension EXT.
-Omit matches of OMIT, and process them by FUN.
-
-(fn DIR EXT OMIT FUN)")
-(autoload 'message-goto-eoh "message" nil t)
-(autoload 'gnus-random-x-face "gnus-fun"
-"Return X-Face header data chosen randomly from `gnus-x-face-directory'.
-
-Files matching `gnus-x-face-omit-files' are not considered." t)
-(autoload 'gnus-insert-random-x-face-header "gnus-fun"
-"Insert a random X-Face header from `gnus-x-face-directory'." t)
-(autoload 'gnus-x-face-from-file "gnus-fun"
-"Insert an X-Face header based on an image FILE.
-
-Depending on `gnus-convert-image-to-x-face-command' it may accept
-different input formats.
-
-(fn FILE)" t)
-(autoload 'gnus-face-from-file "gnus-fun"
-"Return a Face header based on an image FILE.
-
-Depending on `gnus-convert-image-to-face-command' it may accept
-different input formats.
-
-(fn FILE)" t)
-(autoload 'gnus-convert-face-to-png "gnus-fun"
-"Convert FACE (which is base64-encoded) to a PNG.
-The PNG is returned as a string.
-
-(fn FACE)")
-(autoload 'gnus-convert-png-to-face "gnus-fun"
-"Convert FILE to a Face.
-FILE should be a PNG file that's 48x48 and smaller than or equal to
-726 bytes.
-
-(fn FILE)")
-(autoload 'gnus-random-face "gnus-fun"
-"Return randomly chosen Face from `gnus-face-directory'.
-
-Files matching `gnus-face-omit-files' are not considered." t)
-(autoload 'gnus-insert-random-face-header "gnus-fun"
-"Insert a random Face header from `gnus-face-directory'.")
-(register-definition-prefixes "gnus-fun" '("gnus-"))
-
-
-;;; Generated autoloads from gnus/gnus-gravatar.el
-
-(autoload 'gnus-treat-from-gravatar "gnus-gravatar"
-"Display gravatar in the From header.
-If gravatar is already displayed, remove it.
-
-(fn &optional FORCE)" '(gnus-article-mode gnus-summary-mode))
-(autoload 'gnus-treat-mail-gravatar "gnus-gravatar"
-"Display gravatars in the Cc and To headers.
-If gravatars are already displayed, remove them.
-
-(fn &optional FORCE)" '(gnus-article-mode gnus-summary-mode))
-(register-definition-prefixes "gnus-gravatar" '("gnus-gravatar-"))
-
-
-;;; Generated autoloads from gnus/gnus-group.el
-
-(autoload 'gnus-fetch-group "gnus-group"
-"Start Gnus if necessary and enter GROUP.
-If ARTICLES, display those articles.
-Returns whether the fetching was successful or not.
-
-(fn GROUP &optional ARTICLES)" t)
-(autoload 'gnus-fetch-group-other-frame "gnus-group"
-"Pop up a frame and enter GROUP.
-
-(fn GROUP)" t)
-(autoload 'gnus-read-ephemeral-emacs-bug-group "gnus-group"
-"Browse Emacs bug reports with IDS in an ephemeral group.
-The arguments have the same meaning as those of
-`gnus-read-ephemeral-bug-group', which see.
-
-(fn IDS &optional WINDOW-CONF)" t)
-(register-definition-prefixes "gnus-group" '("gnus-"))
-
-
-;;; Generated autoloads from gnus/gnus-html.el
-
-(autoload 'gnus-article-html "gnus-html"
-"
-
-(fn &optional HANDLE)")
-(autoload 'gnus-html-prefetch-images "gnus-html"
-"
-
-(fn SUMMARY)")
-(register-definition-prefixes "gnus-html" '("gnus-"))
-
-
-;;; Generated autoloads from gnus/gnus-icalendar.el
-
-(autoload 'gnus-icalendar-mm-inline "gnus-icalendar"
-"
-
-(fn HANDLE)")
-(register-definition-prefixes "gnus-icalendar" '("gnus-icalendar"))
-
-
-;;; Generated autoloads from gnus/gnus-int.el
-
-(register-definition-prefixes "gnus-int" '("gnus-"))
-
-
-;;; Generated autoloads from gnus/gnus-kill.el
-
-(defalias 'gnus-batch-kill 'gnus-batch-score)
-(autoload 'gnus-batch-score "gnus-kill"
-"Run batched scoring.
-Usage: emacs -batch -l ~/.emacs -l gnus -f gnus-batch-score" t)
-(register-definition-prefixes "gnus-kill" '("gnus-"))
-
-
-;;; Generated autoloads from gnus/gnus-logic.el
-
-(register-definition-prefixes "gnus-logic" '("gnus-"))
-
-
-;;; Generated autoloads from gnus/gnus-mh.el
-
-(register-definition-prefixes "gnus-mh" '("gnus-"))
-
-
-;;; Generated autoloads from gnus/gnus-ml.el
-
-(autoload 'turn-on-gnus-mailing-list-mode "gnus-ml")
-(autoload 'gnus-mailing-list-insinuate "gnus-ml"
-"Setup group parameters from List-Post header.
-If FORCE is non-nil, replace the old ones.
-
-(fn &optional FORCE)" t)
-(autoload 'gnus-mailing-list-mode "gnus-ml"
-"Minor mode for providing mailing-list commands.
-
-\\{gnus-mailing-list-mode-map}
-
-This is a minor mode.  If called interactively, toggle the
-`Gnus-Mailing-List mode' mode.  If the prefix argument is positive,
-enable the mode, and if it is zero or negative, disable the mode.
-
-If called from Lisp, toggle the mode if ARG is `toggle'.  Enable the
-mode if ARG is nil, omitted, or is a positive number.  Disable the mode
-if ARG is a negative number.
-
-To check whether the minor mode is enabled in the current buffer,
-evaluate the variable `gnus-mailing-list-mode'.
-
-The mode's hook is called both when the mode is enabled and when it is
-disabled.
-
-(fn &optional ARG)" t)
-(register-definition-prefixes "gnus-ml" '("gnus-mailing-list-"))
-
-
-;;; Generated autoloads from gnus/gnus-mlspl.el
-
-(autoload 'gnus-group-split-setup "gnus-mlspl"
-"Set up the split for `nnmail-split-fancy'.
-Sets things up so that nnmail-split-fancy is used for mail
-splitting, and defines the variable nnmail-split-fancy according with
-group parameters.
-
-If AUTO-UPDATE is non-nil (prefix argument accepted, if called
-interactively), it makes sure nnmail-split-fancy is re-computed before
-getting new mail, by adding `gnus-group-split-update' to
-`gnus-get-top-new-news-hook'.
-
-A non-nil CATCH-ALL replaces the current value of
-`gnus-group-split-default-catch-all-group'.  This variable is only used
-by gnus-group-split-update, and only when its CATCH-ALL argument is
-nil.  This argument may contain any fancy split, that will be added as
-the last split in a `|' split produced by `gnus-group-split-fancy',
-unless overridden by any group marked as a catch-all group.  Typical
-uses are as simple as the name of a default mail group, but more
-elaborate fancy splits may also be useful to split mail that doesn't
-match any of the group-specified splitting rules.  See
-`gnus-group-split-fancy' for details.
-
-(fn &optional AUTO-UPDATE CATCH-ALL)" t)
-(autoload 'gnus-group-split-update "gnus-mlspl"
-"Computes `nnmail-split-fancy' from group params and CATCH-ALL.
-It does this by calling (gnus-group-split-fancy nil nil CATCH-ALL).
-
-If CATCH-ALL is nil, `gnus-group-split-default-catch-all-group' is used
-instead.  This variable is set by `gnus-group-split-setup'.
-
-(fn &optional CATCH-ALL)" t)
-(autoload 'gnus-group-split "gnus-mlspl"
-"Use information from group parameters in order to split mail.
-See `gnus-group-split-fancy' for more information.
-
-`gnus-group-split' is a valid value for `nnmail-split-methods'.")
-(autoload 'gnus-group-split-fancy "gnus-mlspl"
-"Uses information from group parameters in order to split mail.
-It can be embedded into `nnmail-split-fancy' lists with the SPLIT
-
-(: gnus-group-split-fancy GROUPS NO-CROSSPOST CATCH-ALL)
-
-GROUPS may be a regular expression or a list of group names, that will
-be used to select candidate groups.  If it is omitted or nil, all
-existing groups are considered.
-
-if NO-CROSSPOST is omitted or nil, a & split will be returned,
-otherwise, a | split, that does not allow crossposting, will be
-returned.
-
-For each selected group, a SPLIT is composed like this: if SPLIT-SPEC
-is specified, this split is returned as-is (unless it is nil: in this
-case, the group is ignored).  Otherwise, if TO-ADDRESS, TO-LIST and/or
-EXTRA-ALIASES are specified, a regexp that matches any of them is
-constructed (extra-aliases may be a list).  Additionally, if
-SPLIT-REGEXP is specified, the regexp will be extended so that it
-matches this regexp too, and if SPLIT-EXCLUDE is specified, RESTRICT
-clauses will be generated.
-
-If CATCH-ALL is nil, no catch-all handling is performed, regardless of
-catch-all marks in group parameters.  Otherwise, if there is no
-selected group whose SPLIT-REGEXP matches the empty string, nor is
-there a selected group whose SPLIT-SPEC is `catch-all', this fancy
-split (say, a group name) will be appended to the returned SPLIT list,
-as the last element of a `|' SPLIT.
-
-For example, given the following group parameters:
-
-nnml:mail.bar:
-((to-address . \"bar@femail.com\")
- (split-regexp . \".*@femail\\\\.com\"))
-nnml:mail.foo:
-((to-list . \"foo@nowhere.gov\")
- (extra-aliases \"foo@localhost\" \"foo-redist@home\")
- (split-exclude \"bugs-foo\" \"rambling-foo\")
- (admin-address . \"foo-request@nowhere.gov\"))
-nnml:mail.others:
-((split-spec . catch-all))
-
-Calling (gnus-group-split-fancy nil nil \"mail.others\") returns:
-
-(| (& (any \"\\\\(bar@femail\\\\.com\\\\|.*@femail\\\\.com\\\\)\"
-	   \"mail.bar\")
-      (any \"\\\\(foo@nowhere\\\\.gov\\\\|foo@localhost\\\\|foo-redist@home\\\\)\"
-	   - \"bugs-foo\" - \"rambling-foo\" \"mail.foo\"))
-   \"mail.others\")
-
-(fn &optional GROUPS NO-CROSSPOST CATCH-ALL)")
-(register-definition-prefixes "gnus-mlspl" '("gnus-group-split-"))
-
-
-;;; Generated autoloads from gnus/gnus-msg.el
-
-(autoload 'gnus-msg-mail "gnus-msg"
-"Start editing a mail message to be sent.
-Like `message-mail', but with Gnus paraphernalia, particularly the
-Gcc: header for archiving purposes.
-If Gnus isn't running, a plain `message-mail' setup is used
-instead.
-
-(fn &optional TO SUBJECT OTHER-HEADERS CONTINUE SWITCH-ACTION YANK-ACTION SEND-ACTIONS RETURN-ACTION)" t)
-(autoload 'gnus-button-mailto "gnus-msg"
-"Mail to ADDRESS.
-
-(fn ADDRESS)")
-(autoload 'gnus-button-reply "gnus-msg"
-"Like `message-reply'.
-
-(fn &optional TO-ADDRESS WIDE)" t)
-(define-mail-user-agent 'gnus-user-agent 'gnus-msg-mail 'message-send-and-exit 'message-kill-buffer 'message-send-hook)
-(register-definition-prefixes "gnus-msg" '("gnus-"))
-
-
-;;; Generated autoloads from gnus/gnus-notifications.el
-
-(autoload 'gnus-notifications "gnus-notifications"
-"Send a notification on new message.
-This check for new messages that are in group with a level lower
-or equal to `gnus-notifications-minimum-level' and send a
-notification using `notifications-notify' for it.
-
-This is typically a function to add in
-`gnus-after-getting-new-news-hook'")
-(register-definition-prefixes "gnus-notifications" '("gnus-notifications-"))
-
-
-;;; Generated autoloads from gnus/gnus-picon.el
-
-(autoload 'gnus-treat-from-picon "gnus-picon"
-"Display picons in the From header.
-If picons are already displayed, remove them." '(gnus-article-mode gnus-summary-mode))
-(autoload 'gnus-treat-mail-picon "gnus-picon"
-"Display picons in the Cc and To headers.
-If picons are already displayed, remove them." '(gnus-article-mode gnus-summary-mode))
-(autoload 'gnus-treat-newsgroups-picon "gnus-picon"
-"Display picons in the Newsgroups and Followup-To headers.
-If picons are already displayed, remove them." '(gnus-article-mode gnus-summary-mode))
-(register-definition-prefixes "gnus-picon" '("gnus-picon-"))
-
-
-;;; Generated autoloads from gnus/gnus-range.el
-
-(autoload 'gnus-sorted-difference "gnus-range"
-"Return a list of elements of LIST1 that do not appear in LIST2.
-Both lists have to be sorted over <.
-The tail of LIST1 is not copied.
-
-(fn LIST1 LIST2)")
-(autoload 'gnus-sorted-ndifference "gnus-range"
-"Return a list of elements of LIST1 that do not appear in LIST2.
-Both lists have to be sorted over <.
-LIST1 is modified.
-
-(fn LIST1 LIST2)")
-(autoload 'gnus-sorted-complement "gnus-range"
-"Return a list of elements that are in LIST1 or LIST2 but not both.
-Both lists have to be sorted over <.
-
-(fn LIST1 LIST2)")
-(autoload 'gnus-intersection "gnus-range"
-"
-
-(fn LIST1 LIST2)")
-(make-obsolete 'gnus-intersection 'seq-intersection "28.1")
-(autoload 'gnus-sorted-intersection "gnus-range"
-"Return intersection of LIST1 and LIST2.
-LIST1 and LIST2 have to be sorted over <.
-
-(fn LIST1 LIST2)")
-(defalias 'gnus-set-sorted-intersection #'gnus-sorted-nintersection)
-(autoload 'gnus-sorted-nintersection "gnus-range"
-"Return intersection of LIST1 and LIST2 by modifying cdr pointers of LIST1.
-LIST1 and LIST2 have to be sorted over <.
-
-(fn LIST1 LIST2)")
-(autoload 'gnus-sorted-union "gnus-range"
-"Return union of LIST1 and LIST2.
-LIST1 and LIST2 have to be sorted over <.
-
-(fn LIST1 LIST2)")
-(autoload 'gnus-sorted-nunion "gnus-range"
-"Return union of LIST1 and LIST2 by modifying cdr pointers of LIST1.
-LIST1 and LIST2 have to be sorted over <.
-
-(fn LIST1 LIST2)")
-(autoload 'gnus-add-to-sorted-list "gnus-range"
-"Add NUM into sorted LIST by side effect.
-
-(fn LIST NUM)")
-(register-definition-prefixes "gnus-range" '("gnus-"))
-
-
-;;; Generated autoloads from gnus/gnus-registry.el
-
-(autoload 'gnus-registry-initialize "gnus-registry"
-"Initialize the Gnus registry." t)
-(register-definition-prefixes "gnus-registry" '("gnus-"))
-
-
-;;; Generated autoloads from gnus/gnus-rfc1843.el
-
-(register-definition-prefixes "gnus-rfc1843" '("rfc1843-"))
-
-
-;;; Generated autoloads from gnus/gnus-rmail.el
-
-(register-definition-prefixes "gnus-rmail" '("gnus-"))
-
-
-;;; Generated autoloads from gnus/gnus-salt.el
-
-(register-definition-prefixes "gnus-salt" '("gnus-"))
-
-
-;;; Generated autoloads from gnus/gnus-score.el
-
-(register-definition-prefixes "gnus-score" '("gnus-"))
-
-
-;;; Generated autoloads from gnus/gnus-search.el
-
-(register-definition-prefixes "gnus-search" '("gnus-search-"))
-
-
-;;; Generated autoloads from gnus/gnus-sieve.el
-
-(autoload 'gnus-sieve-update "gnus-sieve"
-"Update the Sieve script in gnus-sieve-file, by replacing the region
-between gnus-sieve-region-start and gnus-sieve-region-end with
-(gnus-sieve-script gnus-sieve-select-method gnus-sieve-crosspost), then
-execute gnus-sieve-update-shell-command.
-See the documentation for these variables and functions for details." t)
-(autoload 'gnus-sieve-generate "gnus-sieve"
-"Generate the Sieve script in gnus-sieve-file, by replacing the region
-between gnus-sieve-region-start and gnus-sieve-region-end with
-(gnus-sieve-script gnus-sieve-select-method gnus-sieve-crosspost).
-See the documentation for these variables and functions for details." t)
-(autoload 'gnus-sieve-article-add-rule "gnus-sieve" nil '(gnus-article-mode gnus-summary-mode))
-(register-definition-prefixes "gnus-sieve" '("gnus-sieve-"))
-
-
-;;; Generated autoloads from gnus/gnus-spec.el
-
-(autoload 'gnus-update-format "gnus-spec"
-"Update the format specification near point.
-
-(fn VAR)" t)
-(register-definition-prefixes "gnus-spec" '("gnus-"))
-
-
-;;; Generated autoloads from gnus/gnus-srvr.el
-
-(register-definition-prefixes "gnus-srvr" '("gnus-"))
-
-
-;;; Generated autoloads from gnus/gnus-start.el
-
-(autoload 'gnus-declare-backend "gnus-start"
-"Declare back end NAME with ABILITIES as a Gnus back end.
-
-(fn NAME &rest ABILITIES)")
-(register-definition-prefixes "gnus-start" '("gnus-"))
-
-
-;;; Generated autoloads from gnus/gnus-sum.el
-
-(autoload 'gnus-summary-bookmark-jump "gnus-sum"
-"Handler function for record returned by `gnus-summary-bookmark-make-record'.
-BOOKMARK is a bookmark name or a bookmark record.
-
-(fn BOOKMARK)")
-(register-definition-prefixes "gnus-sum" '("gnus-"))
-
-
-;;; Generated autoloads from gnus/gnus-topic.el
-
-(register-definition-prefixes "gnus-topic" '("gnus-"))
-
-
-;;; Generated autoloads from gnus/gnus-undo.el
-
-(register-definition-prefixes "gnus-undo" '("gnus-"))
-
-
 ;;; Generated autoloads from gnus/gnus-util.el
 
 (register-definition-prefixes "gnus-util" '("gnus-"))
-
-
-;;; Generated autoloads from gnus/gnus-uu.el
-
-(register-definition-prefixes "gnus-uu" '("gnus-"))
-
-
-;;; Generated autoloads from gnus/gnus-vm.el
-
-(register-definition-prefixes "gnus-vm" '("gnus-"))
-
-
-;;; Generated autoloads from gnus/gnus-win.el
-
-(autoload 'gnus-add-configuration "gnus-win"
-"Add the window configuration CONF to `gnus-buffer-configuration'.
-
-(fn CONF)")
-(register-definition-prefixes "gnus-win" '("gnus-"))
 
 
 ;;; Generated autoloads from net/gnutls.el
@@ -14040,11 +13215,6 @@ command before it's run.
 (fn REGEXP &optional FILES DIR CONFIRM TEMPLATE)" t)
 (defalias 'rzgrep #'zrgrep)
 (register-definition-prefixes "grep" '("grep-" "kill-grep" "rgrep-"))
-
-
-;;; Generated autoloads from gnus/gssapi.el
-
-(register-definition-prefixes "gssapi" '("gssapi-program" "open-gssapi-stream"))
 
 
 ;;; Generated autoloads from progmodes/gud.el
@@ -16630,11 +15800,6 @@ A non-image major mode displays an image file as text.")
 (register-definition-prefixes "image-mode" '("image-"))
 
 
-;;; Generated autoloads from net/imap.el
-
-(register-definition-prefixes "imap" '("imap-"))
-
-
 ;;; Generated autoloads from imenu.el
 
 (defvar imenu-sort-function nil
@@ -17547,7 +16712,6 @@ in your init file:
    (add-hook \\='message-send-hook #\\='ispell-message)  ;; GNUS 5
    (add-hook \\='news-inews-hook #\\='ispell-message)    ;; GNUS 4
    (add-hook \\='mail-send-hook  #\\='ispell-message)
-   (add-hook \\='mh-before-send-letter-hook #\\='ispell-message)
 
 You can bind this to a key in GNUS or mail by adding to
 `news-reply-mode-hook' or `mail-mode-hook' the following lambda expression:
@@ -18648,11 +17812,6 @@ This function normally would be called when the message is sent.")
 (register-definition-prefixes "mail-prsvr" '("mail-parse-"))
 
 
-;;; Generated autoloads from gnus/mail-source.el
-
-(register-definition-prefixes "mail-source" '("mail-source"))
-
-
 ;;; Generated autoloads from mail/mail-utils.el
 
 (defvar mail-use-rfc822 nil
@@ -18837,46 +17996,6 @@ The mail client is taken to be the handler of mailto URLs.")
 ;;; Generated autoloads from mail/mailheader.el
 
 (register-definition-prefixes "mailheader" '("mail-header"))
-
-
-;;; Generated autoloads from net/mairix.el
-
-(autoload 'mairix-search "mairix"
-"Call Mairix with SEARCH.
-If THREADS is non-nil, also display whole threads of found
-messages.  Results will be put into the default search file.
-
-(fn SEARCH THREADS)" t)
-(autoload 'mairix-use-saved-search "mairix"
-"Use a saved search for querying Mairix." t)
-(autoload 'mairix-edit-saved-searches-customize "mairix"
-"Edit the list of saved searches in a customization buffer." t)
-(autoload 'mairix-search-from-this-article "mairix"
-"Search messages from sender of the current article.
-This is effectively a shortcut for calling `mairix-search' with
-f:current_from.  If prefix THREADS is non-nil, include whole
-threads.
-
-(fn THREADS)" t)
-(autoload 'mairix-search-thread-this-article "mairix"
-"Search thread for the current article.
-This is effectively a shortcut for calling `mairix-search'
-with m:msgid of the current article and enabled threads." t)
-(autoload 'mairix-widget-search-based-on-article "mairix"
-"Create mairix query based on current article using widgets." t)
-(autoload 'mairix-edit-saved-searches "mairix"
-"Edit current mairix searches." t)
-(autoload 'mairix-widget-search "mairix"
-"Create mairix query interactively using graphical widgets.
-MVALUES may contain values from current article.
-
-(fn &optional MVALUES)" t)
-(autoload 'mairix-update-database "mairix"
-"Call mairix for updating the database for SERVERS.
-Mairix will be called asynchronously unless
-`mairix-synchronous-update' is t.  Mairix will be called with
-`mairix-update-options'." t)
-(register-definition-prefixes "mairix" '("mairix-"))
 
 
 ;;; Generated autoloads from progmodes/make-mode.el
@@ -19197,12 +18316,6 @@ Optional DIGEST will use digest to forward.
 "
 
 (fn FORWARD-BUFFER &optional DIGEST)")
-(autoload 'message-forward-rmail-make-body "message"
-"
-
-(fn FORWARD-BUFFER)")
-(autoload 'message-insinuate-rmail "message"
-"Let RMAIL use message to forward." t)
 (autoload 'message-resend "message"
 "Resend the current article to ADDRESS.
 
@@ -19286,269 +18399,6 @@ penultimate step during initialization.
 
 \\{metapost-mode-map}" t)
 (register-definition-prefixes "meta-mode" '("meta"))
-
-
-;;; Generated autoloads from mh-e/mh-acros.el
-
-(register-definition-prefixes "mh-acros" '("mh-" "with-mh-folder-updating"))
-
-
-;;; Generated autoloads from mh-e/mh-alias.el
-
-(register-definition-prefixes "mh-alias" '("mh-"))
-
-
-;;; Generated autoloads from mh-e/mh-buffers.el
-
-(register-definition-prefixes "mh-buffers" '("mh-"))
-
-
-;;; Generated autoloads from mh-e/mh-comp.el
-
-(autoload 'mh-smail "mh-comp"
-"Compose a message with the MH mail system.
-See `mh-send' for more details on composing mail." t)
-(autoload 'mh-smail-other-window "mh-comp"
-"Compose a message with the MH mail system in other window.
-See `mh-send' for more details on composing mail." t)
-(autoload 'mh-smail-batch "mh-comp"
-"Compose a message with the MH mail system.
-
-This function does not prompt the user for any header fields, and
-thus is suitable for use by programs that want to create a mail
-buffer. Users should use \\[mh-smail] to compose mail.
-
-Optional arguments for setting certain fields include TO,
-SUBJECT, and OTHER-HEADERS. Additional arguments are IGNORED.
-
-This function remains for Emacs 21 compatibility. New
-applications should use `mh-user-agent-compose'.
-
-(fn &optional TO SUBJECT OTHER-HEADERS &rest IGNORED)")
-(define-mail-user-agent 'mh-e-user-agent 'mh-user-agent-compose 'mh-send-letter 'mh-fully-kill-draft 'mh-before-send-letter-hook)
-(autoload 'mh-user-agent-compose "mh-comp"
-"Set up mail composition draft with the MH mail system.
-This is the `mail-user-agent' entry point to MH-E. This function
-conforms to the contract specified by `define-mail-user-agent'
-which means that this function should accept the same arguments
-as `compose-mail'.
-
-The optional arguments TO and SUBJECT specify recipients and the
-initial Subject field, respectively.
-
-OTHER-HEADERS is an alist specifying additional header fields.
-Elements look like (HEADER . VALUE) where both HEADER and VALUE
-are strings.
-
-Any additional arguments are IGNORED.
-
-(fn &optional TO SUBJECT OTHER-HEADERS &rest IGNORED)")
-(autoload 'mh-send-letter "mh-comp"
-"Save draft and send message.
-
-When you are all through editing a message, you send it with this
-command. You can give a prefix argument ARG to monitor the first stage
-of the delivery; this output can be found in a buffer called \"*MH-E
-Mail Delivery*\".
-
-The hook `mh-before-send-letter-hook' is run at the beginning of
-this command. For example, if you want to check your spelling in
-your message before sending, add the function `ispell-message'.
-
-Unless `mh-insert-auto-fields' had previously been called
-manually, the function `mh-insert-auto-fields' is called to
-insert fields based upon the recipients. If fields are added, you
-are given a chance to see and to confirm these fields before the
-message is actually sent. You can do away with this confirmation
-by turning off the option `mh-auto-fields-prompt-flag'.
-
-In case the MH \"send\" program is installed under a different name,
-use `mh-send-prog' to tell MH-E the name.
-
-The hook `mh-annotate-msg-hook' is run after annotating the
-message and scan line.
-
-(fn &optional ARG)" t)
-(autoload 'mh-fully-kill-draft "mh-comp"
-"Quit editing and delete draft message.
-
-If for some reason you are not happy with the draft, you can use
-this command to kill the draft buffer and delete the draft
-message. Use the command \\[kill-buffer] if you don't want to
-delete the draft message." t)
-(register-definition-prefixes "mh-comp" '("mh-"))
-
-
-;;; Generated autoloads from mh-e/mh-e.el
-
-(push '(mh-e 8 6 -4) package--builtin-versions)
-(put 'mh-progs 'risky-local-variable t)
-(put 'mh-lib 'risky-local-variable t)
-(put 'mh-lib-progs 'risky-local-variable t)
-(autoload 'mh-version "mh-e"
-"Display version information about MH-E and the MH mail handling system." t)
-(register-definition-prefixes "mh-e" '("defcustom-mh" "defface-mh" "defgroup-mh" "mh-"))
-
-
-;;; Generated autoloads from mh-e/mh-folder.el
-
-(autoload 'mh-rmail "mh-folder"
-"Incorporate new mail with MH.
-Scan an MH folder if ARG is non-nil.
-
-This function is an entry point to MH-E, the Emacs interface to
-the MH mail system.
-
-(fn &optional ARG)" t)
-(autoload 'mh-nmail "mh-folder"
-"Check for new mail in inbox folder.
-Scan an MH folder if ARG is non-nil.
-
-This function is an entry point to MH-E, the Emacs interface to
-the MH mail system.
-
-(fn &optional ARG)" t)
-(autoload 'mh-folder-mode "mh-folder"
-"Major MH-E mode for \"editing\" an MH folder scan listing.
-\\<mh-folder-mode-map>
-You can show the message the cursor is pointing to, and step through
-the messages. Messages can be marked for deletion or refiling into
-another folder; these commands are executed all at once with a
-separate command.
-
-Options that control this mode can be changed with
-\\[customize-group]; specify the \"mh\" group. In particular, please
-see the `mh-scan-format-file' option if you wish to modify scan's
-format.
-
-When a folder is visited, the hook `mh-folder-mode-hook' is run.
-
-Ranges
-======
-Many commands that operate on individual messages, such as
-`mh-forward' or `mh-refile-msg' take a RANGE argument. This argument
-can be used in several ways.
-
-If you provide the prefix argument (\\[universal-argument]) to
-these commands, then you will be prompted for the message range.
-This can be any valid MH range which can include messages,
-sequences, and the abbreviations (described in the mh(1) man
-page):
-
-<num1>-<num2>
-    Indicates all messages in the range <num1> to <num2>, inclusive.
-    The range must be nonempty.
-
-<num>:N
-<num>:+N
-<num>:-N
-    Up to N messages beginning with (or ending with) message num. Num
-    may be any of the predefined symbols: first, prev, cur, next or
-    last.
-
-first:N
-prev:N
-next:N
-last:N
-    The first, previous, next or last messages, if they exist.
-
-all
-    All of the messages.
-
-For example, a range that shows all of these things is `1 2 3
-5-10 last:5 unseen'.
-
-If the option `transient-mark-mode' is set to t and you set a
-region in the MH-Folder buffer, then the MH-E command will
-perform the operation on all messages in that region.
-
-\\{mh-folder-mode-map}" t)
-(register-definition-prefixes "mh-folder" '("mh-"))
-
-
-;;; Generated autoloads from mh-e/mh-funcs.el
-
-(register-definition-prefixes "mh-funcs" '("mh-"))
-
-
-;;; Generated autoloads from mh-e/mh-identity.el
-
-(register-definition-prefixes "mh-identity" '("mh-"))
-
-
-;;; Generated autoloads from mh-e/mh-inc.el
-
-(register-definition-prefixes "mh-inc" '("mh-inc-spool-"))
-
-
-;;; Generated autoloads from mh-e/mh-junk.el
-
-(register-definition-prefixes "mh-junk" '("mh-"))
-
-
-;;; Generated autoloads from mh-e/mh-letter.el
-
-(register-definition-prefixes "mh-letter" '("mh-"))
-
-
-;;; Generated autoloads from mh-e/mh-limit.el
-
-(register-definition-prefixes "mh-limit" '("mh-"))
-
-
-;;; Generated autoloads from mh-e/mh-mime.el
-
-(register-definition-prefixes "mh-mime" '("mh-"))
-
-
-;;; Generated autoloads from mh-e/mh-print.el
-
-(register-definition-prefixes "mh-print" '("mh-p"))
-
-
-;;; Generated autoloads from mh-e/mh-scan.el
-
-(register-definition-prefixes "mh-scan" '("mh-"))
-
-
-;;; Generated autoloads from mh-e/mh-search.el
-
-(register-definition-prefixes "mh-search" '("mh-"))
-
-
-;;; Generated autoloads from mh-e/mh-seq.el
-
-(register-definition-prefixes "mh-seq" '("mh-"))
-
-
-;;; Generated autoloads from mh-e/mh-show.el
-
-(register-definition-prefixes "mh-show" '("mh-"))
-
-
-;;; Generated autoloads from mh-e/mh-speed.el
-
-(register-definition-prefixes "mh-speed" '("mh-"))
-
-
-;;; Generated autoloads from mh-e/mh-thread.el
-
-(register-definition-prefixes "mh-thread" '("mh-"))
-
-
-;;; Generated autoloads from mh-e/mh-tool-bar.el
-
-(register-definition-prefixes "mh-tool-bar" '("mh-tool-bar-"))
-
-
-;;; Generated autoloads from mh-e/mh-utils.el
-
-(register-definition-prefixes "mh-utils" '("mh-"))
-
-
-;;; Generated autoloads from mh-e/mh-xface.el
-
-(register-definition-prefixes "mh-xface" '("mh-"))
 
 
 ;;; Generated autoloads from textmodes/mhtml-ts-mode.el
@@ -19890,18 +18740,6 @@ If NO-DISPLAY is nil, display it.  Otherwise, do nothing after replacing.
 (register-definition-prefixes "mm-extern" '("mm-extern-"))
 
 
-;;; Generated autoloads from gnus/mm-partial.el
-
-(autoload 'mm-inline-partial "mm-partial"
-"Show the partial part of HANDLE.
-This function replaces the buffer of HANDLE with a buffer contains
-the entire message.
-If NO-DISPLAY is nil, display it.  Otherwise, do nothing after replacing.
-
-(fn HANDLE &optional NO-DISPLAY)")
-(register-definition-prefixes "mm-partial" '("mm-partial-find-parts"))
-
-
 ;;; Generated autoloads from gnus/mm-url.el
 
 (autoload 'mm-url-insert-file-contents "mm-url"
@@ -20133,16 +18971,6 @@ To test this function, evaluate:
 (autoload 'mpc "mpc"
 "Main entry point for MPC." t)
 (register-definition-prefixes "mpc" '("mpc-"))
-
-
-;;; Generated autoloads from mail/mspools.el
-
-(autoload 'mspools-show "mspools"
-"Show the list of non-empty spool files in the *spools* buffer.
-Buffer is not displayed if SHOW is non-nil.
-
-(fn &optional NOSHOW)" t)
-(register-definition-prefixes "mspools" '("mspools-"))
 
 
 ;;; Generated autoloads from international/mule-diag.el
@@ -20673,163 +19501,9 @@ gnutls-boot (as returned by `gnutls-boot-parameters').
 (register-definition-prefixes "network-stream" '("network-stream-"))
 
 
-;;; Generated autoloads from gnus/nnagent.el
-
-(register-definition-prefixes "nnagent" '("nnagent-"))
-
-
-;;; Generated autoloads from gnus/nnatom.el
-
-(register-definition-prefixes "nnatom" '("nnatom-"))
-
-
-;;; Generated autoloads from gnus/nnbabyl.el
-
-(register-definition-prefixes "nnbabyl" '("nnbabyl-"))
-
-
-;;; Generated autoloads from gnus/nndiary.el
-
-(autoload 'nndiary-generate-nov-databases "nndiary"
-"Generate NOV databases in all nndiary directories.
-
-(fn &optional SERVER)" t)
-(register-definition-prefixes "nndiary" '("nndiary-"))
-
-
-;;; Generated autoloads from gnus/nndir.el
-
-(register-definition-prefixes "nndir" '("nndir-"))
-
-
-;;; Generated autoloads from gnus/nndoc.el
-
-(autoload 'nndoc-add-type "nndoc"
-"Add document DEFINITION to the list of nndoc document definitions.
-If POSITION is nil or `last', the definition will be added
-as the last checked definition, if t or `first', add as the
-first definition, and if any other symbol, add after that
-symbol in the alist.
-
-(fn DEFINITION &optional POSITION)")
-(register-definition-prefixes "nndoc" '("nndoc-"))
-
-
-;;; Generated autoloads from gnus/nndraft.el
-
-(register-definition-prefixes "nndraft" '("nndraft-"))
-
-
-;;; Generated autoloads from gnus/nneething.el
-
-(register-definition-prefixes "nneething" '("nneething-"))
-
-
-;;; Generated autoloads from gnus/nnfeed.el
-
-(register-definition-prefixes "nnfeed" '("nnfeed-"))
-
-
-;;; Generated autoloads from gnus/nnfolder.el
-
-(autoload 'nnfolder-generate-active-file "nnfolder"
-"Look for mbox folders in the nnfolder directory and make them into groups.
-This command does not work if you use short group names." t)
-(register-definition-prefixes "nnfolder" '("nnfolder-"))
-
-
-;;; Generated autoloads from gnus/nngateway.el
-
-(register-definition-prefixes "nngateway" '("nngateway-"))
-
-
 ;;; Generated autoloads from gnus/nnheader.el
 
 (register-definition-prefixes "nnheader" '("gnus-" "mail-header-" "make-mail-header" "nnheader-" "nntp-"))
-
-
-;;; Generated autoloads from gnus/nnimap.el
-
-(register-definition-prefixes "nnimap" '("nnimap-"))
-
-
-;;; Generated autoloads from gnus/nnmail.el
-
-(register-definition-prefixes "nnmail" '("nnmail-"))
-
-
-;;; Generated autoloads from gnus/nnmaildir.el
-
-(register-definition-prefixes "nnmaildir" '("nnmaildir-"))
-
-
-;;; Generated autoloads from gnus/nnmairix.el
-
-(register-definition-prefixes "nnmairix" '("nnmairix-"))
-
-
-;;; Generated autoloads from gnus/nnmbox.el
-
-(register-definition-prefixes "nnmbox" '("nnmbox-"))
-
-
-;;; Generated autoloads from gnus/nnmh.el
-
-(register-definition-prefixes "nnmh" '("nnmh-"))
-
-
-;;; Generated autoloads from gnus/nnml.el
-
-(autoload 'nnml-generate-nov-databases "nnml"
-"Generate NOV databases in all nnml directories.
-
-(fn &optional SERVER)" t)
-(register-definition-prefixes "nnml" '("nnml-"))
-
-
-;;; Generated autoloads from gnus/nnnil.el
-
-(register-definition-prefixes "nnnil" '("nnnil-"))
-
-
-;;; Generated autoloads from gnus/nnoo.el
-
-(register-definition-prefixes "nnoo" '("deffoo" "defvoo" "nnoo-" "noo--defalias"))
-
-
-;;; Generated autoloads from gnus/nnregistry.el
-
-(register-definition-prefixes "nnregistry" '("nnregistry-"))
-
-
-;;; Generated autoloads from gnus/nnrss.el
-
-(register-definition-prefixes "nnrss" '("nnrss-"))
-
-
-;;; Generated autoloads from gnus/nnselect.el
-
-(register-definition-prefixes "nnselect" '("gnus-" "ids-by-group" "nnselect-" "numbers-by-group"))
-
-
-;;; Generated autoloads from gnus/nnspool.el
-
-(register-definition-prefixes "nnspool" '("news-inews-program" "nnspool-"))
-
-
-;;; Generated autoloads from gnus/nntp.el
-
-(register-definition-prefixes "nntp" '("nntp-"))
-
-
-;;; Generated autoloads from gnus/nnvirtual.el
-
-(register-definition-prefixes "nnvirtual" '("nnvirtual-"))
-
-
-;;; Generated autoloads from gnus/nnweb.el
-
-(register-definition-prefixes "nnweb" '("nnweb-"))
 
 
 ;;; Generated autoloads from notifications.el
@@ -21334,11 +20008,6 @@ startup file, `~/.emacs-octave'.
 (register-definition-prefixes "ol-eww" '("org-eww-"))
 
 
-;;; Generated autoloads from org/ol-gnus.el
-
-(register-definition-prefixes "ol-gnus" '("org-gnus-"))
-
-
 ;;; Generated autoloads from org/ol-info.el
 
 (register-definition-prefixes "ol-info" '("org-info-"))
@@ -21352,16 +20021,6 @@ startup file, `~/.emacs-octave'.
 ;;; Generated autoloads from org/ol-man.el
 
 (register-definition-prefixes "ol-man" '("org-man-"))
-
-
-;;; Generated autoloads from org/ol-mhe.el
-
-(register-definition-prefixes "ol-mhe" '("org-mhe-"))
-
-
-;;; Generated autoloads from org/ol-rmail.el
-
-(register-definition-prefixes "ol-rmail" '("org-rmail-"))
 
 
 ;;; Generated autoloads from org/ol-w3m.el
@@ -23688,16 +22347,6 @@ Called through `file-coding-system-alist', before the file is visited for real.
 (register-definition-prefixes "po" '("po-"))
 
 
-;;; Generated autoloads from net/pop3.el
-
-(autoload 'pop3-movemail "pop3"
-"Transfer contents of a maildrop to the specified FILE.
-Use streaming commands.
-
-(fn FILE)")
-(register-definition-prefixes "pop3" '("pop3-"))
-
-
 ;;; Generated autoloads from emacs-lisp/pp.el
 
 (autoload 'pp-to-string "pp"
@@ -25903,411 +24552,6 @@ Intended to be used in `ring-bell-function'.")
 (register-definition-prefixes "ring-bell-fns" '("flash-face-"))
 
 
-;;; Generated autoloads from mail/rmail.el
-
-(defvar rmail-file-name "~/RMAIL"
-"Name of user's primary mail file.")
-(custom-autoload 'rmail-file-name "rmail" t)
-(defcustom rmail-spool-directory (cond ((file-exists-p "/var/mail") "/var/mail/") ((file-exists-p "/var/spool/mail") "/var/spool/mail/") ((memq system-type '(hpux usg-unix-v)) "/usr/mail/") (t "/usr/spool/mail/"))
-"Name of directory used by system mailer for delivering new mail.
-Its name should end with a slash." :initialize #'custom-initialize-delay :type 'directory :group 'rmail)
-(custom-autoload 'rmail-spool-directory "rmail" t)
-(autoload 'rmail-movemail-variant-p "rmail"
-"Return t if the current movemail variant is any of VARIANTS.
-Currently known variants are `emacs' and `mailutils'.
-
-(fn &rest VARIANTS)")
-(defvar rmail-user-mail-address-regexp nil
-"Regexp matching user mail addresses.
-If non-nil, this variable is used to identify the correspondent
-when receiving new mail.  If it matches the address of the sender,
-the recipient is taken as correspondent of a mail.
-If nil (default value), your `user-login-name' and `user-mail-address'
-are used to exclude yourself as correspondent.
-
-Usually you don't have to set this variable, except if you collect mails
-sent by you under different user names.
-Then it should be a regexp matching your mail addresses.
-
-Setting this variable has an effect only before reading a mail.")
-(custom-autoload 'rmail-user-mail-address-regexp "rmail" t)
-(defvar rmail-ignored-headers (concat "^via:\\|^mail-from:\\|^origin:\\|^references:\\|^sender:" "\\|^status:\\|^received:\\|^x400-originator:\\|^x400-recipients:" "\\|^x400-received:\\|^x400-mts-identifier:\\|^x400-content-type:" "\\|^\\(resent-\\|\\)message-id:\\|^summary-line:\\|^resent-date:" "\\|^nntp-posting-host:\\|^path:\\|^x-char.*:\\|^x-face:\\|^face:" "\\|^x-mailer:\\|^delivered-to:\\|^lines:" "\\|^content-transfer-encoding:\\|^x-coding-system:" "\\|^return-path:\\|^errors-to:\\|^return-receipt-to:" "\\|^precedence:\\|^mime-version:" "\\|^list-owner:\\|^list-help:\\|^list-post:\\|^list-subscribe:" "\\|^list-id:\\|^list-unsubscribe:\\|^list-archive:" "\\|^content-length:\\|^nntp-posting-date:\\|^user-agent" "\\|^importance:\\|^envelope-to:\\|^delivery-date\\|^openpgp:" "\\|^mbox-line:\\|^cancel-lock:" "\\|^DomainKey-Signature:\\|^dkim-signature:" "\\|^ARC-.*:" "\\|^Received-SPF:" "\\|^Authentication-Results:" "\\|^resent-face:\\|^resent-x.*:\\|^resent-organization:\\|^resent-openpgp:" "\\|^x-.*:")
-"Regexp to match header fields that Rmail should normally hide.
-(See also `rmail-nonignored-headers', which overrides this regexp.)
-This variable is used for reformatting the message header,
-which normally happens once for each message,
-when you view the message for the first time in Rmail.
-To make a change in this variable take effect
-for a message that you have already viewed,
-go to that message and type \\[rmail-toggle-header] twice.")
-(custom-autoload 'rmail-ignored-headers "rmail" t)
-(defvar rmail-displayed-headers nil
-"Regexp to match Header fields that Rmail should display.
-If nil, display all header fields except those matched by
-`rmail-ignored-headers'.")
-(custom-autoload 'rmail-displayed-headers "rmail" t)
-(defvar rmail-retry-ignored-headers (concat "^x-authentication-warning:\\|^x-detected-operating-system:\\|" "^x-spam[-a-z]*:\\|^arc-.*:\\|" "^content-type:\\|^content-transfer-encoding:\\|" "^mime-version:\\|^message-id:\\|^x-google-smtp-source:\\|" "^x-received:\\|^received-spf:\\|" "^authentication-results:\\|^dkim-signature:")
-"Headers that should be stripped when retrying a failed message.")
-(custom-autoload 'rmail-retry-ignored-headers "rmail" t)
-(defvar rmail-highlighted-headers "^From:\\|^Subject:"
-"Regexp to match Header fields that Rmail should normally highlight.
-A value of nil means don't highlight.  Uses the face `rmail-highlight'.")
-(custom-autoload 'rmail-highlighted-headers "rmail" t)
-(defvar rmail-primary-inbox-list nil
-"List of files that are inboxes for your primary mail file `rmail-file-name'.
-If this is nil, uses the environment variable MAIL.  If that is
-unset, uses a file named by the function `user-login-name' in the
-directory `rmail-spool-directory' (whose value depends on the
-operating system).  For example, \"/var/mail/USER\".")
-(custom-autoload 'rmail-primary-inbox-list "rmail" t)
-(defvar rmail-secondary-file-directory "~/"
-"Directory for additional secondary Rmail files.")
-(custom-autoload 'rmail-secondary-file-directory "rmail" t)
-(defvar rmail-secondary-file-regexp "\\.xmail\\'"
-"Regexp for which files are secondary Rmail files.")
-(custom-autoload 'rmail-secondary-file-regexp "rmail" t)
-(defvar rmail-mode-hook nil
-"List of functions to call when Rmail is invoked.")
-(defvar rmail-show-message-hook nil
-"List of functions to call when Rmail displays a message.")
-(custom-autoload 'rmail-show-message-hook "rmail" t)
-(defvar rmail-file-coding-system nil
-"Coding system used in RMAIL file.
-
-This is set to nil by default.")
-(defvar rmail-insert-mime-forwarded-message-function nil
-"Function to insert a message in MIME format so it can be forwarded.
-This function is called if `rmail-enable-mime' and
-`rmail-enable-mime-composing' are non-nil.
-It is called with one argument FORWARD-BUFFER, which is a
-buffer containing the message to forward.  The current buffer
-is the outgoing mail buffer.")
-(autoload 'rmail "rmail"
-"Read and edit incoming mail.
-Moves messages into file named by `rmail-file-name' and edits that
-file in RMAIL Mode.
-Type \\[describe-mode] once editing that file, for a list of RMAIL commands.
-
-May be called with file name as argument; then performs rmail editing on
-that file, but does not copy any new mail into the file.
-Interactively, if you supply a prefix argument, then you
-have a chance to specify a file name with the minibuffer.
-
-If `rmail-display-summary' is non-nil, make a summary for this RMAIL file.
-
-(fn &optional FILE-NAME-ARG)" t)
-(autoload 'rmail-mode "rmail"
-"Rmail Mode is used by \\<rmail-mode-map>\\[rmail] for editing Rmail files.
-All normal editing commands are turned off.
-Instead, these commands are available:
-
-\\[rmail-beginning-of-message]	Move point to front of this message.
-\\[rmail-end-of-message]	Move point to bottom of this message.
-\\[scroll-up]	Scroll to next screen of this message.
-\\[scroll-down]	Scroll to previous screen of this message.
-\\[rmail-next-undeleted-message]	Move to Next non-deleted message.
-\\[rmail-previous-undeleted-message]	Move to Previous non-deleted message.
-\\[rmail-next-message]	Move to Next message whether deleted or not.
-\\[rmail-previous-message]	Move to Previous message whether deleted or not.
-\\[rmail-first-message]	Move to the first message in Rmail file.
-\\[rmail-last-message]	Move to the last message in Rmail file.
-\\[rmail-show-message]	Jump to message specified by numeric position in file.
-\\[rmail-search]	Search for string and show message it is found in.
-\\[rmail-delete-forward]	Delete this message, move to next nondeleted.
-\\[rmail-delete-backward]	Delete this message, move to previous nondeleted.
-\\[rmail-undelete-previous-message]	Undelete message.  Tries current message, then earlier messages
-	till a deleted message is found.
-\\[rmail-edit-current-message]	Edit the current message.  \\[rmail-cease-edit] to return to Rmail.
-\\[rmail-epa-decrypt]	Decrypt the current message.
-\\[rmail-expunge]	Expunge deleted messages.
-\\[rmail-expunge-and-save]	Expunge and save the file.
-\\[rmail-quit]       Quit Rmail: expunge, save, then switch to another buffer.
-\\[save-buffer] Save without expunging.
-\\[rmail-get-new-mail]	Move new mail from system spool directory into this file.
-\\[rmail-mail]	Mail a message (same as \\[mail-other-window]).
-\\[rmail-continue]	Continue composing outgoing message started before.
-\\[rmail-reply]	Reply to this message.  Like \\[rmail-mail] but initializes some fields.
-\\[rmail-retry-failure]	Send this message again.  Used on a mailer failure message.
-\\[rmail-forward]	Forward this message to another user.
-\\[rmail-output]	Output (append) this message to another mail file.
-\\[rmail-output-as-seen]	Output (append) this message to file as it's displayed.
-\\[rmail-output-body-to-file]	Save message body to a file.  Default filename comes from Subject line.
-\\[rmail-input]	Input Rmail file.  Run Rmail on that file.
-\\[rmail-add-label]	Add label to message.  It will be displayed in the mode line.
-\\[rmail-kill-label]	Kill label.  Remove a label from current message.
-\\[rmail-next-labeled-message]   Move to Next message with specified label
-          (label defaults to last one specified).
-          Standard labels: filed, unseen, answered, forwarded, deleted.
-          Any other label is present only if you add it with \\[rmail-add-label].
-\\[rmail-previous-labeled-message]   Move to Previous message with specified label
-\\[rmail-summary]	Show headers buffer, with a one line summary of each message.
-\\[rmail-summary-by-labels]	Summarize only messages with particular label(s).
-\\[rmail-summary-by-recipients]   Summarize only messages with particular recipient(s).
-\\[rmail-summary-by-regexp]   Summarize only messages with particular regexp(s).
-\\[rmail-summary-by-topic]   Summarize only messages with subject line regexp(s).
-\\[rmail-toggle-header]	Toggle display of complete header." t)
-(autoload 'rmail-input "rmail"
-"Run Rmail on file FILENAME.
-
-(fn FILENAME)" t)
-(autoload 'rmail-set-remote-password "rmail"
-"Set PASSWORD to be used for retrieving mail from a POP or IMAP server.
-
-(fn PASSWORD)" t)
-(register-definition-prefixes "rmail" '("mail-" "rmail-"))
-
-
-;;; Generated autoloads from mail/rmail-spam-filter.el
-
-(register-definition-prefixes "rmail-spam-filter" '("rmail-" "rsf-"))
-
-
-;;; Generated autoloads from mail/rmailedit.el
-
-(autoload 'rmail-edit-current-message "rmailedit"
-"Edit the contents of this message." t)
-(register-definition-prefixes "rmailedit" '("rmail-"))
-
-
-;;; Generated autoloads from mail/rmailkwd.el
-
-(autoload 'rmail-add-label "rmailkwd"
-"Add LABEL to labels associated with current RMAIL message.
-Completes (see `rmail-read-label') over known labels when reading.
-LABEL may be a symbol or string.  Only one label is allowed.
-
-(fn LABEL)" t)
-(autoload 'rmail-kill-label "rmailkwd"
-"Remove LABEL from labels associated with current RMAIL message.
-Completes (see `rmail-read-label') over known labels when reading.
-LABEL may be a symbol or string.  Only one label is allowed.
-
-(fn LABEL)" t)
-(autoload 'rmail-read-label "rmailkwd"
-"Read a label with completion, prompting with PROMPT.
-Completions are chosen from `rmail-label-obarray'.  The default
-is `rmail-last-label', if that is non-nil.  Updates `rmail-last-label'
-according to the choice made, and returns a symbol.
-
-(fn PROMPT)")
-(autoload 'rmail-previous-labeled-message "rmailkwd"
-"Show previous message with one of the labels LABELS.
-LABELS should be a comma-separated list of label names.
-If LABELS is empty, the last set of labels specified is used.
-With prefix argument N moves backward N messages with these labels.
-
-(fn N LABELS)" t)
-(autoload 'rmail-next-labeled-message "rmailkwd"
-"Show next message with one of the labels LABELS.
-LABELS should be a comma-separated list of label names.
-If LABELS is empty, the last set of labels specified is used.
-With prefix argument N moves forward N messages with these labels.
-
-(fn N LABELS)" t)
-(register-definition-prefixes "rmailkwd" '("rmail-"))
-
-
-;;; Generated autoloads from mail/rmailmm.el
-
-(autoload 'rmail-mime "rmailmm"
-"Toggle the display of a MIME message.
-
-The actual behavior depends on the value of `rmail-enable-mime'.
-
-If `rmail-enable-mime' is non-nil (the default), this command toggles
-the display of a MIME message between decoded presentation form and
-raw data.  With optional prefix argument ARG, it toggles the display only
-of the MIME entity at point, if there is one.  The optional argument
-STATE forces a particular display state, rather than toggling.
-`raw' forces raw mode, any other non-nil value forces decoded mode.
-
-If `rmail-enable-mime' is nil, this creates a temporary \"*RMAIL*\"
-buffer holding a decoded copy of the message.  Inline content-types
-are handled according to `rmail-mime-media-type-handlers-alist'.
-By default, this displays text and multipart messages, and offers to
-download attachments as specified by `rmail-mime-attachment-dirs-alist'.
-The arguments ARG and STATE have no effect in this case.
-
-(fn &optional ARG STATE)" t)
-(register-definition-prefixes "rmailmm" '("rmail-"))
-
-
-;;; Generated autoloads from mail/rmailmsc.el
-
-(autoload 'set-rmail-inbox-list "rmailmsc"
-"Set the inbox list of the current RMAIL file to FILE-NAME.
-You can specify one file name, or several names separated by commas.
-If FILE-NAME is empty, remove any existing inbox list.
-
-This applies only to the current session.
-
-(fn FILE-NAME)" t)
-
-
-;;; Generated autoloads from mail/rmailout.el
-
-(put 'rmail-output-file-alist 'risky-local-variable t)
-(autoload 'rmail-output "rmailout"
-"Append this message to mail file FILE-NAME.
-Writes mbox format, unless FILE-NAME exists and is Babyl format, in which
-case it writes Babyl.
-
-Interactively, the default file name comes from `rmail-default-file',
-which is updated to the name you use in this command.  In all uses, if
-FILE-NAME is not absolute, it is expanded with the directory part of
-`rmail-default-file'.
-
-If a buffer is visiting FILE-NAME, adds the text to that buffer
-rather than saving the file directly.  If the buffer is an Rmail
-buffer, updates it accordingly.
-
-This command always outputs the complete message header, even if
-the header display is currently pruned.
-
-If `rmail-output-reset-deleted-flag' is non-nil, the message's
-deleted flag is reset in the message appended to the destination
-file.  Otherwise, the appended message will remain marked as
-deleted if it was deleted before invoking this command.
-
-Optional prefix argument COUNT (default 1) says to output that
-many consecutive messages, starting with the current one (ignoring
-deleted messages, unless `rmail-output-reset-deleted-flag' is
-non-nil).  If `rmail-delete-after-output' is non-nil, deletes
-messages after output.
-
-The optional third argument NOATTRIBUTE, if non-nil, says not to
-set the `filed' attribute, and not to display a \"Wrote file\"
-message (if writing a file directly).
-
-Set the optional fourth argument NOT-RMAIL non-nil if you call this
-from a non-Rmail buffer.  In this case, COUNT is ignored.
-
-(fn FILE-NAME &optional COUNT NOATTRIBUTE NOT-RMAIL)" t)
-(autoload 'rmail-output-as-seen "rmailout"
-"Append this message to mbox file named FILE-NAME.
-The details are as for `rmail-output', except that:
-  i) the header is output as currently seen
- ii) this function cannot write to Babyl files
-iii) an Rmail buffer cannot be visiting FILE-NAME
-
-Note that if NOT-RMAIL is non-nil, there is no difference between this
-function and `rmail-output'.  This argument may be removed in future,
-so you should call `rmail-output' directly in that case.
-
-(fn FILE-NAME &optional COUNT NOATTRIBUTE NOT-RMAIL)" t)
-(autoload 'rmail-output-body-to-file "rmailout"
-"Write this message body to the file FILE-NAME.
-Interactively, the default file name comes from either the message
-\"Subject\" header, or from `rmail-default-body-file'.  Updates the value
-of `rmail-default-body-file' accordingly.  In all uses, if FILE-NAME
-is not absolute, it is expanded with the directory part of
-`rmail-default-body-file'.
-
-Note that this overwrites FILE-NAME (after confirmation), rather
-than appending to it.  Deletes the message after writing if
-`rmail-delete-after-output' is non-nil.
-
-(fn FILE-NAME)" t)
-(register-definition-prefixes "rmailout" '("rmail-"))
-
-
-;;; Generated autoloads from mail/rmailsort.el
-
-(autoload 'rmail-sort-by-date "rmailsort"
-"Sort messages of current Rmail buffer by \"Date\" header.
-If prefix argument REVERSE is non-nil, sorts in reverse order.
-
-(fn REVERSE)" t)
-(autoload 'rmail-sort-by-subject "rmailsort"
-"Sort messages of current Rmail buffer by \"Subject\" header.
-Ignores any \"Re: \" prefix.  If prefix argument REVERSE is
-non-nil, sorts in reverse order.
-
-(fn REVERSE)" t)
-(autoload 'rmail-sort-by-author "rmailsort"
-"Sort messages of current Rmail buffer by author.
-This uses either the \"From\" or \"Sender\" header, downcased.
-If prefix argument REVERSE is non-nil, sorts in reverse order.
-
-(fn REVERSE)" t)
-(autoload 'rmail-sort-by-recipient "rmailsort"
-"Sort messages of current Rmail buffer by recipient.
-This uses either the \"To\" or \"Apparently-To\" header, downcased.
-If prefix argument REVERSE is non-nil, sorts in reverse order.
-
-(fn REVERSE)" t)
-(autoload 'rmail-sort-by-correspondent "rmailsort"
-"Sort messages of current Rmail buffer by other correspondent.
-This uses either the \"From\", \"Sender\", \"To\", or
-\"Apparently-To\" header, downcased.  Uses the first header not
-excluded by `mail-dont-reply-to-names'.  If prefix argument
-REVERSE is non-nil, sorts in reverse order.
-
-(fn REVERSE)" t)
-(autoload 'rmail-sort-by-lines "rmailsort"
-"Sort messages of current Rmail buffer by the number of lines.
-If prefix argument REVERSE is non-nil, sorts in reverse order.
-
-(fn REVERSE)" t)
-(autoload 'rmail-sort-by-labels "rmailsort"
-"Sort messages of current Rmail buffer by labels.
-LABELS is a comma-separated list of labels.  The order of these
-labels specifies the order of messages: messages with the first
-label come first, messages with the second label come second, and
-so on.  Messages that have none of these labels come last.
-If prefix argument REVERSE is non-nil, sorts in reverse order.
-
-(fn REVERSE LABELS)" t)
-(register-definition-prefixes "rmailsort" '("rmail-"))
-
-
-;;; Generated autoloads from mail/rmailsum.el
-
-(autoload 'rmail-summary "rmailsum"
-"Display a summary of all messages, one line per message." t)
-(autoload 'rmail-summary-by-thread "rmailsum"
-"Display a summary of messages in the same discussion thread as MSGNUM.
-Interactively, prompt for MSGNUM, defaulting to the current message.
-Threads are based on the \"Subject\", \"References\" and \"In-reply-to\"
-headers of the messages.
-
-(fn &optional MSGNUM)" t)
-(autoload 'rmail-summary-by-labels "rmailsum"
-"Display a summary of all messages with one or more LABELS.
-LABELS should be a string containing the desired labels, separated by commas.
-
-(fn LABELS)" t)
-(autoload 'rmail-summary-by-recipients "rmailsum"
-"Display a summary of all messages with the given RECIPIENTS.
-Normally checks the To, From and Cc fields of headers;
-but if PRIMARY-ONLY is non-nil (prefix arg given),
- only look in the To and From fields.
-RECIPIENTS is a regular expression.
-
-(fn RECIPIENTS &optional PRIMARY-ONLY)" t)
-(autoload 'rmail-summary-by-regexp "rmailsum"
-"Display a summary of all messages according to regexp REGEXP.
-If the regular expression is found in the header of the message
-(including in the date and other lines, as well as the subject line),
-Emacs will list the message in the summary.
-
-(fn REGEXP)" t)
-(autoload 'rmail-summary-by-topic "rmailsum"
-"Display a summary of all messages with the given SUBJECT.
-Normally checks just the Subject field of headers; but when prefix
-argument WHOLE-MESSAGE is non-nil, looks in the whole message.
-SUBJECT is a regular expression.
-
-(fn SUBJECT &optional WHOLE-MESSAGE)" t)
-(autoload 'rmail-summary-by-senders "rmailsum"
-"Display a summary of all messages whose \"From\" field matches SENDERS.
-SENDERS is a regular expression.  The default for SENDERS matches the
-sender of the current message.
-
-(fn SENDERS)" t)
-(register-definition-prefixes "rmailsum" '("rmail-"))
-
-
 ;;; Generated autoloads from nxml/rng-cmpct.el
 
 (autoload 'rng-c-load-schema "rng-cmpct"
@@ -27013,20 +25257,6 @@ that variable's value is a string." t)
 (register-definition-prefixes "scheme" '("dsssl-" "scheme-"))
 
 
-;;; Generated autoloads from gnus/score-mode.el
-
-(autoload 'gnus-score-mode "score-mode"
-"Mode for editing Gnus score files.
-This mode is an extended emacs-lisp mode.
-
-\\{gnus-score-mode-map}
-
-In addition to any hooks its parent mode `emacs-lisp-mode' might have
-run, this mode runs the hook `gnus-score-mode-hook', as the final or
-penultimate step during initialization." t)
-(register-definition-prefixes "score-mode" '("gnus-score-" "score-mode-"))
-
-
 ;;; Generated autoloads from scroll-all.el
 
 (defvar scroll-all-mode nil
@@ -27144,8 +25374,7 @@ the variable `mail-envelope-from', with `user-mail-address' as fallback.
 
 On most systems, specifying the envelope-from address is a
 privileged operation.  This variable affects sendmail and
-smtpmail -- if you use feedmail to send mail, see instead the
-variable `feedmail-deduce-envelope-from'.")
+smtpmail.")
 (custom-autoload 'mail-specify-envelope-from "sendmail" t)
 (defvar mail-self-blind nil
 "Non-nil means insert Bcc to self in messages to be sent.
@@ -28171,21 +26400,6 @@ If no conflict maker is found, turn off `smerge-mode'.
 (register-definition-prefixes "smie" '("smie-"))
 
 
-;;; Generated autoloads from gnus/smiley.el
-
-(autoload 'smiley-region "smiley"
-"Replace in the region `smiley-regexp-alist' matches with corresponding images.
-A list of images is returned.
-
-(fn START END)" t)
-(autoload 'smiley-buffer "smiley"
-"Run `smiley-region' at the BUFFER, specified in the argument or
-interactively.  If there's no argument, do it at the current buffer.
-
-(fn &optional BUFFER)" t)
-(register-definition-prefixes "smiley" '("gnus-smiley-file-types" "smiley-"))
-
-
 ;;; Generated autoloads from gnus/smime.el
 
 (register-definition-prefixes "smime" '("smime"))
@@ -28549,62 +26763,6 @@ is non-nil, it also prints a message describing the number of deletions.
 ;;; Generated autoloads from soundex.el
 
 (register-definition-prefixes "soundex" '("soundex"))
-
-
-;;; Generated autoloads from gnus/spam.el
-
-(autoload 'spam-initialize "spam"
-"Install the spam.el hooks and do other initialization.
-When SYMBOLS is given, set those variables to t.  This is so you
-can call `spam-initialize' before you set spam-use-* variables on
-explicitly, and matters only if you need the extra headers
-installed through `spam-necessary-extra-headers'.
-
-(fn &rest SYMBOLS)" t)
-(register-definition-prefixes "spam" '("spam-"))
-
-
-;;; Generated autoloads from gnus/spam-report.el
-
-(autoload 'spam-report-process-queue "spam-report"
-"Report all queued requests from `spam-report-requests-file'.
-
-If FILE is given, use it instead of `spam-report-requests-file'.
-If KEEP is t, leave old requests in the file.  If KEEP is the
-symbol `ask', query before flushing the queue file.
-
-(fn &optional FILE KEEP)" t)
-(autoload 'spam-report-url-ping-mm-url "spam-report"
-"Ping a host through HTTP, addressing a specific GET resource.
-Use the external program specified in `mm-url-program' to connect
-to server.
-
-(fn HOST REPORT)")
-(autoload 'spam-report-url-to-file "spam-report"
-"Collect spam report requests in `spam-report-requests-file'.
-Customize `spam-report-url-ping-function' to use this function.
-
-(fn HOST REPORT)")
-(autoload 'spam-report-agentize "spam-report"
-"Add spam-report support to the Agent.
-Spam reports will be queued with \\[spam-report-url-to-file] when
-the Agent is unplugged, and will be submitted in a batch when the
-Agent is plugged." t)
-(autoload 'spam-report-deagentize "spam-report"
-"Remove spam-report support from the Agent.
-Spam reports will be queued with the method used when
-\\[spam-report-agentize] was run." t)
-(register-definition-prefixes "spam-report" '("spam-report-"))
-
-
-;;; Generated autoloads from gnus/spam-stat.el
-
-(register-definition-prefixes "spam-stat" '("spam-stat" "with-spam-stat-max-buffer-size"))
-
-
-;;; Generated autoloads from gnus/spam-wash.el
-
-(register-definition-prefixes "spam-wash" '("spam-"))
 
 
 ;;; Generated autoloads from speedbar.el
@@ -32467,19 +30625,6 @@ which specify the range to operate on.
 (fn START END)" t)
 
 
-;;; Generated autoloads from mail/undigest.el
-
-(autoload 'undigestify-rmail-message "undigest"
-"Break up a digest message into its constituent messages.
-Leaves original message, deleted, before the undigestified messages." t)
-(autoload 'unforward-rmail-message "undigest"
-"Extract a forwarded message from the containing message.
-This puts the forwarded message into a separate rmail message following
-the containing message.  This command is only useful when messages are
-forwarded with `rmail-enable-mime-composing' set to nil." t)
-(register-definition-prefixes "undigest" '("rmail-"))
-
-
 ;;; Generated autoloads from leim/quail/uni-input.el
 
 (autoload 'ucs-input-activate "quail/uni-input"
@@ -32491,22 +30636,6 @@ While this input method is active, the variable
 
 (fn &optional ARG)")
 (register-definition-prefixes "quail/uni-input" '("ucs-input-"))
-
-
-;;; Generated autoloads from mail/unrmail.el
-
-(autoload 'batch-unrmail "unrmail"
-"Convert old-style Rmail Babyl files to mbox format.
-Specify the input Rmail Babyl file names as command line arguments.
-For each Rmail file, the corresponding output file name
-is made by adding `.mail' at the end.
-For example, invoke `emacs -batch -f batch-unrmail RMAIL'.")
-(autoload 'unrmail "unrmail"
-"Convert old-style Rmail Babyl file FILE to mbox format file TO-FILE.
-The variable `unrmail-mbox-format' controls which mbox format to use.
-
-(fn FILE TO-FILE)" t)
-(register-definition-prefixes "unrmail" '("unrmail-mbox-format"))
 
 
 ;;; Generated autoloads from emacs-lisp/unsafep.el
@@ -32817,11 +30946,6 @@ if it had been inserted from a file named URL.
 (register-definition-prefixes "url-http" '("url-h"))
 
 
-;;; Generated autoloads from url/url-imap.el
-
-(register-definition-prefixes "url-imap" '("url-imap"))
-
-
 ;;; Generated autoloads from url/url-irc.el
 
 (autoload 'url-irc "url-irc"
@@ -32883,19 +31007,6 @@ URL can be a URL string, or a URL record of the type returned by
 
 (fn URL)")
 (register-definition-prefixes "url-misc" '("url-"))
-
-
-;;; Generated autoloads from url/url-news.el
-
-(autoload 'url-news "url-news"
-"
-
-(fn URL)")
-(autoload 'url-snews "url-news"
-"
-
-(fn URL)")
-(register-definition-prefixes "url-news" '("url-news-"))
 
 
 ;;; Generated autoloads from url/url-nfs.el

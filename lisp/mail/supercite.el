@@ -1455,19 +1455,15 @@ non-nil."
   "Does nothing.  Use this instead of nil to get a blank header."
   ())
 
-(declare-function mh-in-header-p "mh-utils" ())
-
 (defun sc-no-blank-line-or-header ()
   "Similar to `sc-no-header' except it removes the preceding blank line."
   (and (not (bobp))
        (eolp)
        (progn (forward-line -1)
-	      (or (= (point)
+	      (= (point)
 		     (save-excursion
 		       (rfc822-goto-eoh)
-		       (line-beginning-position 2)))
-		  (and (eq major-mode 'mh-letter-mode)
-		       (mh-in-header-p))))
+		       (line-beginning-position 2))))
        (progn
 	 (forward-line)
 	 (kill-line))))
