@@ -333,13 +333,23 @@ impl<V: Value> Buffer<V> {
             Some(how) => self.inherited(at, own, how),
             None => own,
         };
-        Op::Insert(Insert {
+        let mut op = Op::Insert(Insert {
             at,
             piece,
             props: props.into(),
             before_markers: false,
             moves_point: true,
-        })
+        });
+        self.lower_op(&mut op);
+        op
+    }
+
+    /// Lower an insertion op's payload and property boundaries once to this
+    /// buffer's multibyte mode before applying or logging it.
+    pub(crate) fn lower_op(&self, op: &mut Op<V>) {
+        if let Op::Insert(ins) = op {
+            crate::text::lower_insert(ins, self.text.is_multibyte());
+        }
     }
 
     fn inherited(
@@ -437,12 +447,13 @@ impl<V: Value> Buffer<V> {
     /// # Errors
     /// An op naming positions or ids the text does not hold, or an edit
     /// outside PLACE's narrowing; nothing changes then.
-    pub fn apply(&mut self, op: Op<V>, place: &mut Place) -> Result<Delta<V>, Error> {
+    pub fn apply(&mut self, mut op: Op<V>, place: &mut Place) -> Result<Delta<V>, Error> {
         if let Op::SetMultibyte(how) = &op
             && how.multibyte() == self.text.is_multibyte()
         {
             return Ok(Delta::none());
         }
+        self.lower_op(&mut op);
         let delta = self.apply_op(&op, place)?;
         self.version += 1;
         if let Some(gone) = self.log.push((self.version, op), LOG_KEEP) {
