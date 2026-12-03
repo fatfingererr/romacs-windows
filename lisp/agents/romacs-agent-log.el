@@ -80,6 +80,10 @@
 (declare-function romacs-agent--claude-questions "romacs-agent-claude" (input))
 (declare-function romacs-agent--codex-questions "romacs-agent-codex" (params))
 (declare-function romacs-agent-history-events "romacs-agent-history" (harness imported))
+(declare-function romacs-agent-history-paged-p "romacs-agent-history" (harness))
+(declare-function romacs-agent-history-open-page "romacs-agent-history" (harness imported &optional budget))
+(declare-function romacs-agent-history-page "romacs-agent-history" (harness handle &optional budget below))
+(declare-function romacs--harness-log-close "crates/romacs-vm/src/prims/agent_log.rs" (handle))
 
 (defcustom romacs-agent-log-output-lines 5
   "How many lines of a tool's output, or of its input, a chat shows
@@ -212,7 +216,13 @@ Each entry holds an undo list cell, the old composer start and the delta.")
 (defvar-local romacs-agent-log--seq 0 "The seq of the last record drawn.")
 (defvar-local romacs-agent-log--from nil
   "Where the drawn records begin (a place, as `romacs-agent--journal-tail'
-gives it), or nil when they begin at the session's start.")
+gives it), or nil when they begin at the session's start; `transcript'
+when the harness transcript drawn above them has more above it
+\=(`romacs-agent-log--transcript').")
+(defvar-local romacs-agent-log--transcript nil
+  "The unread rest of the harness transcript drawn above the records:
+\=(HANDLE . HARNESS), HANDLE a `romacs--harness-log-open' handle; nil when
+none is.")
 (cl-defstruct (romacs-agent-log-call (:constructor romacs-agent-log-call--make) (:copier nil))
   "A tool call drawn open: what comes under it goes in its place."
   (id nil :documentation "The call's id.")
@@ -1644,6 +1654,10 @@ on RET."
                          ((not (member text '("requesting" "selection armed")))))
                (romacs-agent-log--note event text)))
     ('compacted (romacs-agent-log--compacted event))
+    ;; A harness transcript's line not going on from the one above it.
+    ('seam (romacs-agent-log--note event "goes on from an earlier point"))
+    ('large (romacs-agent-log--note event (format "a record of %s, not shown"
+                                                  (file-size-human-readable (plist-get event :bytes)))))
     ('exit (romacs-agent-log--exit session event))
     ('renewed (romacs-agent-log--note event (if-let* ((provider (plist-get event :provider)))
                                                 (format "switched to %s: a new conversation, briefed on this one" provider)
@@ -1906,18 +1920,50 @@ end, replayed into a copy so the session is not touched."
 
 (defun romacs-agent-log-draw-imported (session imported)
   "Draw the harness transcript IMPORTED names (:path, :size) for SESSION
-at the transcript's end: its end, from a prompt on
-\(`romacs-agent-history-events').  Return the events drawn."
+at the transcript's end: its end, a page of it where its harness reads it
+a page at a time (`romacs-agent-history-open-page'), the rest drawn above
+as asked; from a prompt on otherwise (`romacs-agent-history-events').
+Return the events drawn."
   (require 'romacs-agent-history)
   (let* ((path (plist-get imported :path))
-         (read (romacs-agent-history-events (or (plist-get imported :harness) (romacs-agent-harness session)) imported)))
+         (harness (or (plist-get imported :harness) (romacs-agent-harness session)))
+         (paged (romacs-agent-history-paged-p harness))
+         (read (if paged (romacs-agent-history-open-page harness imported)
+                 (romacs-agent-history-events harness imported))))
     (if (null read)
         (romacs-agent-log--line nil 'error (format "%s %s is gone" (romacs-agent-glyph 'denied) (abbreviate-file-name path)) 'romacs-agent-log-denied)
-      (when (cdr read)
-        (romacs-agent-log--note nil (format "earlier turns are in %s" (abbreviate-file-name path))))
+      (cond ((null (cdr read)))
+            (paged (romacs-agent-log--keep-transcript (cdr read) harness))
+            (t (romacs-agent-log--note nil (format "earlier turns are in %s" (abbreviate-file-name path)))))
       (dolist (event (car read)) (romacs-agent-log-draw session event))
       (romacs-agent-log--close-stream))
     (car read)))
+
+(defun romacs-agent-log--keep-transcript (handle harness)
+  "Keep HANDLE, the unread rest of HARNESS's transcript the chat draws the
+end of, to draw above as asked (`romacs-agent-log-earlier')."
+  (romacs-agent-log--close-transcript)
+  (setq romacs-agent-log--transcript (cons handle harness)
+        romacs-agent-log--from 'transcript)
+  (add-hook 'kill-buffer-hook #'romacs-agent-log--close-transcript nil t)
+  (romacs-agent-log--writing
+    (save-excursion
+      (goto-char (point-min))
+      (insert (romacs-agent-log--earlier-line 'transcript)))))
+
+(defun romacs-agent-log--close-transcript ()
+  "Let go of the harness transcript the chat draws pages of, if any."
+  (when romacs-agent-log--transcript
+    (romacs--harness-log-close (car romacs-agent-log--transcript))
+    (setq romacs-agent-log--transcript nil)))
+
+(defun romacs-agent-log--transcript-earlier (session)
+  "Draw the page of SESSION's harness transcript above what the chat shows."
+  (pcase-let* ((`(,handle . ,harness) romacs-agent-log--transcript)
+               (`(,events . ,more) (romacs-agent-history-page harness handle nil t)))
+    (unless more (romacs-agent-log--close-transcript))
+    (romacs-agent-log--draw-above session (and more 'transcript)
+                                  (lambda () (dolist (event events) (romacs-agent-log-draw session event))))))
 
 (cl-defmethod romacs-agent-log-source-fill ((_source romacs-agent-log-local-source) session)
   "Draw SESSION's last `romacs-agent-log-turns' turns from its records."
@@ -1956,11 +2002,13 @@ records drew: a block no longer waited on settled, one waited on drawn."
   (romacs-agent-log-source-earlier romacs-agent-log--source romacs-agent-log--session))
 
 (cl-defmethod romacs-agent-log-source-earlier ((_source romacs-agent-log-local-source) session)
-  "Draw SESSION's turns before those the chat shows from its records."
-  (let* ((end romacs-agent-log--from)
-         (from (and end (romacs-agent-tail-start session romacs-agent-log-turns romacs-agent-log-records end))))
-    (unless end (user-error "This chat shows the session from its start"))
-    (romacs-agent-log--draw-above session from (lambda () (romacs-agent-log--replay session from end)))))
+  "Draw SESSION's turns before those the chat shows from its records, or
+from the harness transcript above them."
+  (let ((end romacs-agent-log--from))
+    (cond ((null end) (user-error "This chat shows the session from its start"))
+          ((eq end 'transcript) (romacs-agent-log--transcript-earlier session))
+          (t (let ((from (romacs-agent-tail-start session romacs-agent-log-turns romacs-agent-log-records end)))
+               (romacs-agent-log--draw-above session from (lambda () (romacs-agent-log--replay session from end))))))))
 
 (defun romacs-agent-log--draw-above (session from draw)
   "Put above what the current chat shows the turns DRAW draws of SESSION,
@@ -2043,6 +2091,7 @@ where the chat reads and acts on SESSION, this editor by default
 drew forgotten, its markers let go, its composer kept."
   ;; What streams is dropped, not faced: its text goes too.
   (romacs-agent-log--close-stream 'discard)
+  (romacs-agent-log--close-transcript)
   (romacs-agent-log--writing (romacs-agent-log-activity-set ""))
   (when romacs-agent-log--blocks
     (mapc #'romacs-agent-log--close-block (hash-table-values romacs-agent-log--blocks)))

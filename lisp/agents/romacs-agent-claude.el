@@ -1242,7 +1242,8 @@ name is longer than Claude Code keeps."
   :native-id-p #'romacs-agent--uuid-p
   :history '(:files romacs-agent-claude-history--files :find romacs-agent-claude-history--find
              :keep romacs-agent-claude-history--keep
-             :describe romacs-agent-claude-history--describe :events romacs-agent-claude-history--events))
+             :describe romacs-agent-claude-history--describe :events romacs-agent-claude-history--events
+             :page-events romacs-agent-claude-history--page-events))
 
 (provide 'romacs-agent-claude)
 ;;; romacs-agent-claude.el ends here

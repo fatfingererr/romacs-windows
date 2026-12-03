@@ -157,6 +157,195 @@
       (when (buffer-live-p buffer) (kill-buffer buffer))
       (delete-file file))))
 
+;; A delegated session's log: one prompt, then more than the old
+;; window's 2 MiB of the agent's answer.
+(defconst romacs-agent-history-tests--fillers 140)
+
+(defun romacs-agent-history-tests--delegated (file)
+  "Write FILE, a Claude Code log of one prompt and over 2 MiB after it, each
+line going on from the one before."
+  (with-temp-file file
+    (insert (json-serialize (romacs-mcp--object "type" "user" "uuid" "u0" "parentUuid" :null
+                                                "message" (romacs-mcp--object "role" "user" "content" "the delegated brief")))
+            "\n")
+    (dotimes (k romacs-agent-history-tests--fillers)
+      (let ((text (concat (format "filler %04d " (1+ k)) (string-join (make-list 3000 "words") " "))))
+        (insert (json-serialize
+                 (romacs-mcp--object "type" "assistant" "uuid" (format "u%d" (1+ k)) "parentUuid" (format "u%d" k)
+                                     "message" (romacs-mcp--object "id" (format "m%d" (1+ k)) "content"
+                                                                   (vector (romacs-mcp--object "type" "text" "text" text)))))
+                "\n")))
+    (insert (json-serialize
+             (romacs-mcp--object "type" "assistant" "uuid" "tail" "parentUuid" (format "u%d" romacs-agent-history-tests--fillers)
+                                 "message" (romacs-mcp--object "id" "mt" "content"
+                                                               (vector (romacs-mcp--object "type" "text" "text" "the delegated tail")))))
+            "\n")))
+
+(ert-deftest romacs-agent-history-a-delegated-session-shows-its-end-and-pages-to-its-prompt ()
+  ;; The delegated session that showed nothing: its one prompt more than
+  ;; 2 MiB above its end, so the old window held no prompt to cut from.
+  ;; Its view shows its end, and paging up reaches the prompt, every line
+  ;; drawn once, no seam where pages meet.
+  (skip-unless (fboundp 'romacs--harness-log-open))
+  (let ((file (make-temp-file "romacs-history-delegated" nil ".jsonl")) (buffer nil))
+    (unwind-protect
+        (let ((item (list :path file :title "d" :harness 'claude :id "d1" :cwd "/")))
+          (romacs-agent-history-tests--delegated file)
+          (should (> (file-attribute-size (file-attributes file)) (* 2 1024 1024)))
+          (should-not (car (romacs-agent-history--window 'claude item)))
+          (save-window-excursion (setq buffer (romacs-agent-history-open item)))
+          (with-current-buffer buffer
+            (should (string-search "the delegated tail" (buffer-string)))
+            (should-not (string-search "the delegated brief" (buffer-string)))
+            (should (eq romacs-agent-log--from 'transcript))
+            (let ((pages 0))
+              (while (and romacs-agent-log--from (< (cl-incf pages) 100))
+                (romacs-agent-log-earlier))
+              (should (> pages 2)))
+            (should-not romacs-agent-log--transcript)
+            (should-error (romacs-agent-log-earlier) :type 'user-error)
+            (let ((text (buffer-substring-no-properties (point-min) (point-max))))
+              (should (< (string-search "the delegated brief" text) (string-search "filler 0001 " text)
+                         (string-search (format "filler %04d " romacs-agent-history-tests--fillers) text)
+                         (string-search "the delegated tail" text)))
+              (dotimes (k romacs-agent-history-tests--fillers)
+                (should (= 1 (how-many (regexp-quote (format "filler %04d " (1+ k))) (point-min) (point-max)))))
+              (should-not (string-search "earlier point" text)))))
+      (when (buffer-live-p buffer) (kill-buffer buffer))
+      (delete-file file))))
+
+(ert-deftest romacs-agent-history-a-delegated-session-hands-off-its-end ()
+  ;; A handoff reads its end too: the tail, its earlier turns left out.
+  (skip-unless (fboundp 'romacs--harness-log-open))
+  (let ((file (make-temp-file "romacs-history-delegated" nil ".jsonl")))
+    (unwind-protect
+        (progn
+          (romacs-agent-history-tests--delegated file)
+          (let ((read (romacs-agent-history-events 'claude (list :path file))))
+            (should (cdr read))
+            (should (cl-find-if (lambda (event) (equal (plist-get event :text) "the delegated tail")) (car read)))))
+      (delete-file file))))
+
+;; A delegated session as it runs: one prompt, then calls, each with a
+;; long result and a line of text after it.
+(defun romacs-agent-history-tests--delegated-calls (file calls)
+  "Write FILE, a Claude Code log of one prompt and CALLS calls after it."
+  (cl-flet ((line (&rest fields) (insert (json-serialize (apply #'romacs-mcp--object fields)) "\n"))
+            (content (role &rest blocks) (romacs-mcp--object "role" role "content" (vconcat blocks))))
+    (with-temp-file file
+      (line "type" "user" "uuid" "x0" "parentUuid" :null
+            "message" (romacs-mcp--object "role" "user" "content" "the delegated brief"))
+      (dotimes (k calls)
+        (let ((n (1+ k)))
+          (line "type" "assistant" "uuid" (format "a%d" n) "parentUuid" (format "x%d" k)
+                "message" (content "assistant" (romacs-mcp--object "type" "tool_use" "id" (format "t%d" n) "name" "Bash"
+                                                                   "input" (romacs-mcp--object "command" (format "echo %d" n)))))
+          (line "type" "user" "uuid" (format "r%d" n) "parentUuid" (format "a%d" n)
+                "message" (content "user" (romacs-mcp--object "type" "tool_result" "tool_use_id" (format "t%d" n)
+                                                              "content" (concat (format "out %d " n) (make-string 16000 ?o)))))
+          (line "type" "assistant" "uuid" (format "x%d" n) "parentUuid" (format "r%d" n)
+                "message" (romacs-mcp--object "id" (format "m%d" n) "role" "assistant" "content"
+                                              (vector (romacs-mcp--object "type" "text" "text" (format "filler %04d" n))))))))))
+
+(ert-deftest romacs-agent-history-pages-keep-each-call-with-its-result ()
+  ;; Paged up in pages far smaller than a result: every call comes with
+  ;; its result, nothing is dropped, and the session's one turn ends once,
+  ;; at its end, though its prompt is pages above.
+  (skip-unless (fboundp 'romacs--harness-log-open))
+  (let ((file (make-temp-file "romacs-history-calls" nil ".jsonl")) (handle nil) (pages nil))
+    (unwind-protect
+        (let ((budget '(2 4096 65536)) (calls 30))
+          (romacs-agent-history-tests--delegated-calls file calls)
+          (let ((read (romacs-agent-history-open-page 'claude (list :path file) budget)))
+            (push (car read) pages)
+            (setq handle (cdr read))
+            (while handle
+              (let ((page (romacs-agent-history-page 'claude handle budget t)))
+                (push (car page) pages)
+                (unless (cdr page) (romacs--harness-log-close handle) (setq handle nil)))))
+          (should (> (length pages) 5))
+          (should (cl-every #'identity pages))
+          (let* ((events (apply #'append pages))
+                 (tools (cl-remove-if-not (lambda (e) (eq (plist-get e :type) 'tool)) events))
+                 (tail (car (last pages))))
+            (should (= calls (cl-count 'started tools :key (lambda (e) (plist-get e :state)))))
+            (should (= calls (cl-count 'completed tools :key (lambda (e) (plist-get e :state)))))
+            ;; Each result after its call, on the call's own page.
+            (dolist (page pages)
+              (let ((started nil))
+                (dolist (e page)
+                  (when (eq (plist-get e :type) 'tool)
+                    (if (eq (plist-get e :state) 'started) (push (plist-get e :id) started)
+                      (should (member (plist-get e :id) started)))))))
+            (should (= 1 (cl-count 'done events :key (lambda (e) (plist-get e :type)))))
+            (should (eq 'done (plist-get (car (last tail)) :type)))
+            (should (equal "the delegated brief" (plist-get (cl-find 'input (car pages) :key (lambda (e) (plist-get e :type))) :text)))))
+      (when handle (romacs--harness-log-close handle))
+      (delete-file file))))
+
+(ert-deftest romacs-agent-history-a-resumed-delegated-session-draws-its-transcript-then-its-turns ()
+  ;; A chat going on with the delegated session: the transcript's end, its
+  ;; turn ended, then the chat's own turns; paging up reaches the prompt
+  ;; above them all.
+  (skip-unless (fboundp 'romacs--harness-log-open))
+  (let ((file (make-temp-file "romacs-history-calls" nil ".jsonl"))
+        (session (romacs-agent--make :id "resumed" :harness 'claude :state 'idle
+                                     :tools (make-hash-table :test #'equal) :streamed (make-hash-table :test #'equal))))
+    (unwind-protect
+        (progn
+          (romacs-agent-history-tests--delegated-calls file 30)
+          (setf (romacs-agent-imported session) (list :path file :size (file-attribute-size (file-attributes file))))
+          (with-temp-buffer
+            (romacs-agent-log-mode)
+            (setq romacs-agent-log--session session
+                  romacs-agent-log--end (point-min-marker) romacs-agent-log--input (point-min-marker))
+            (set-marker-insertion-type romacs-agent-log--end t)
+            (cl-letf (((symbol-function 'romacs-agent-tail-start) #'ignore)
+                      ((symbol-function 'romacs-agent-log--sync-asks) #'ignore)
+                      ((symbol-function 'romacs-agent-log--replay)
+                       (lambda (s &rest _)
+                         (dolist (event '((:type input :text "resumed ask" :request 1)
+                                          (:type delta :text "resumed answer" :message "n1")
+                                          (:type message-end :message "n1") (:type done)))
+                           (romacs-agent-log-draw s event)))))
+              (romacs-agent-log-source-fill romacs-agent-log-local session))
+            (should (eq romacs-agent-log--from 'transcript))
+            (let* ((text (buffer-substring-no-properties (point-min) romacs-agent-log--end))
+                   (ask (string-search "resumed ask" text)))
+              (should (< (string-search "filler 0030" text) ask (string-search "resumed answer" text)))
+              (should-not (string-search "the delegated brief" text))
+              ;; The transcript's turn ends before the chat's own begins.
+              (let ((ends nil) (at (point-min)))
+                (while (setq at (text-property-any at romacs-agent-log--end 'romacs-agent-log-entry 'turn))
+                  (push (- at (point-min)) ends)
+                  (setq at (1+ at)))
+                (should (= 2 (length ends)))
+                (should (< (car (last ends)) ask (car ends)))))
+            (should (text-property-any (point-min) romacs-agent-log--end 'romacs-agent-log-turn 1))
+            (let ((pages 0))
+              (while (and romacs-agent-log--from (< (cl-incf pages) 100))
+                (romacs-agent-log-earlier)))
+            (should-not romacs-agent-log--transcript)
+            (let ((text (buffer-substring-no-properties (point-min) romacs-agent-log--end)))
+              (should (< (string-search "the delegated brief" text) (string-search "filler 0001" text)
+                         (string-search "resumed ask" text))))))
+      (delete-file file))))
+
+(ert-deftest romacs-agent-history-a-closed-view-lets-its-transcript-go ()
+  (skip-unless (fboundp 'romacs--harness-log-open))
+  (let ((file (make-temp-file "romacs-history-delegated" nil ".jsonl")) (buffer nil) (handle nil))
+    (unwind-protect
+        (progn
+          (romacs-agent-history-tests--delegated file)
+          (save-window-excursion
+            (setq buffer (romacs-agent-history-open (list :path file :title "d" :harness 'claude :id "d2" :cwd "/"))))
+          (setq handle (car (buffer-local-value 'romacs-agent-log--transcript buffer)))
+          (should (integerp handle))
+          (kill-buffer buffer)
+          (should-error (romacs--harness-log-fill handle 'up 1 1 1)))
+      (when (buffer-live-p buffer) (kill-buffer buffer))
+      (delete-file file))))
+
 (ert-deftest romacs-agent-history-reads-a-transcript-however-spaced ()
   ;; A transcript written again by another JSON writer, spaced: read as one
   ;; the harness wrote compactly.

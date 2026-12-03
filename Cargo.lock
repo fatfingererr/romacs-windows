@@ -3782,6 +3782,7 @@ dependencies = [
  "num-integer",
  "pulldown-cmark",
  "rayon",
+ "romacs-agent-log",
  "romacs-allocator",
  "romacs-brand",
  "romacs-display-protocol",

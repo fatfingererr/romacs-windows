@@ -1726,6 +1726,11 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     inotify: Option<std::os::fd::OwnedFd>,
+    /// The harness logs open for paging, by handle (`prim/leaf/agent_log.rs`):
+    /// this process's files.
+    #[snapshot(at_rest)]
+    // GC_CLASS(Free)
+    agent_logs: prim::AgentLogs,
     // GC_CLASS(Free)
     buffer_slot: usize,
     /// The internal variable whose bindings are an edit's holds (`change_hold.rs`).
@@ -2104,6 +2109,7 @@ impl Vm {
             keeper: None,
             live_image: world::save::Saver::default(),
             inotify: None,
+            agent_logs: prim::AgentLogs::default(),
             buffer_slot: 0,
             hold_slot: 0,
             multibyte_slot: 0,

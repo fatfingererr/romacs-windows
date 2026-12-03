@@ -75,16 +75,23 @@ project it was run, or nil."
         (list (list :type 'meta :permission-mode mode)
               (list :type 'input :text prompt))))))
 
-(defun romacs-agent-claude-history--events (objects)
-  "A Claude Code transcript's OBJECTS as chat events."
-  (let ((events nil) (turn nil) (last nil) (model nil))
+(defun romacs-agent-claude-history--events (objects &optional above below)
+  "A Claude Code transcript's OBJECTS as chat events: each a line's hash
+table, or an event a page made between them, drawn as it is.  ABOVE when
+the transcript goes on before OBJECTS, which may begin inside a turn;
+BELOW when it goes on after them, so their last turn has not ended."
+  (let ((events nil) (turn (and above 'above)) (last nil) (model nil))
     (cl-flet ((close ()
-                (when turn
-                  (push (list :type 'done :duration (romacs-agent-transcript-duration turn last))
-                        events)
-                  (setq turn nil))))
+                ;; A turn begun above ends here when it showed anything.
+                (when (if (eq turn 'above) events turn)
+                  (push (list :type 'done :duration (and (stringp turn) (romacs-agent-transcript-duration turn last)))
+                        events))
+                (setq turn nil)))
       (dolist (line objects)
-        (unless (or (eq (gethash "isSidechain" line) t) (eq (gethash "isMeta" line) t))
+        (cond
+         ((not (hash-table-p line)) (push line events))
+         ((or (eq (gethash "isSidechain" line) t) (eq (gethash "isMeta" line) t)))
+         (t
           (pcase (gethash "type" line)
             ((and "user" (guard (eq (gethash "isCompactSummary" line) t)))
              (push (list :type 'compacted :text (romacs-agent--text-of (gethash "content" (gethash "message" line))))
@@ -108,9 +115,24 @@ project it was run, or nil."
                  (push (list :type 'meta :model name) events))
                (dolist (event (romacs-agent--claude-message-events message parent nil))
                  (push event events)))))
-          (setq last (or (gethash "timestamp" line) last))))
-      (close))
+          (setq last (or (gethash "timestamp" line) last)))))
+      (unless below (close)))
     (nreverse events)))
+
+(defun romacs-agent-claude-history--page-events (items above below)
+  "A page's ITEMS (`romacs--harness-log-fill') as chat events: its lines read
+as `romacs-agent-claude-history--events' reads a transcript's, ABOVE and
+BELOW as it takes them, with a seam before a line that goes on from an
+earlier point, and a record too long to show, as rows between them.  A
+compaction's seam draws nothing: its summary's line says it."
+  (romacs-agent-claude-history--events
+   (delq nil (mapcar (lambda (item)
+                       (pcase item
+                         (`(line ,_ ,_ ,text) (romacs-agent-transcript-parse text))
+                         (`(seam ,_ ,_ earlier) (list :type 'seam))
+                         (`(large ,_ ,_ ,bytes) (list :type 'large :bytes bytes))))
+                     items))
+   above below))
 
 (provide 'romacs-agent-claude-history)
 ;;; romacs-agent-claude-history.el ends here

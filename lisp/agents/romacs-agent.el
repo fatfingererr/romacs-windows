@@ -1269,8 +1269,14 @@ instances) is derived again when it changes.")
       returns (PATH SIZE MTIME) rows; :find (DIRECTORY ID) returns a path
       or nil.  :keep (OBJECT) selects parsed JSON lines.  :describe
       (OBJECTS PATH) returns the description of a bounded head, or nil;
-      :events (OBJECTS) returns chat events in order.  The reader owns
-      the format; `romacs-agent-history' owns indexing and display.
+      :events (OBJECTS) returns chat events in order.  :page-events
+      (ITEMS ABOVE BELOW), optional, reads a page `romacs--harness-log-fill'
+      gives as chat events, ABOVE when the transcript goes on above it
+      (its first turn may have begun there), BELOW when below it (its
+      last turn may go on); with it a view reads the transcript a page
+      at a time.  The
+      reader owns the format; `romacs-agent-history' owns indexing and
+      display.
 
 The file defining it is kept (:file) so background readers can load its driver.
 Defining it again replaces it."
