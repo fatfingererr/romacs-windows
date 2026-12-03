@@ -37,7 +37,7 @@ impl SurfaceHit {
 ///
 /// Takes the witnessed point: a raw surface position stops naming the place
 /// a user points at the moment the surface's pane starts moving.
-pub(in crate::render_thread) fn surface_hit(glyphs: &[FrameGlyph], point: PresentationFramePoint) -> Option<SurfaceHit> {
+pub(in crate::render_thread) fn surface_hit(glyphs: &romacs_display_protocol::Glyphs, point: PresentationFramePoint) -> Option<SurfaceHit> {
     let point = point.in_frame_space();
     let (x, y) = (point.x(), point.y());
     glyphs.iter().rev().find_map(|glyph| match glyph {
@@ -52,7 +52,7 @@ pub(in crate::render_thread) fn surface_hit(glyphs: &[FrameGlyph], point: Presen
 
 /// As [`surface_hit`], as `(surface_id, u, v)`: the place as a fraction of
 /// the glyph, for a shader's `iMouse`.
-pub(in crate::render_thread) fn surface_glyph_hit_test(glyphs: &[FrameGlyph], point: PresentationFramePoint) -> Option<(u32, f32, f32)> {
+pub(in crate::render_thread) fn surface_glyph_hit_test(glyphs: &romacs_display_protocol::Glyphs, point: PresentationFramePoint) -> Option<(u32, f32, f32)> {
     surface_hit(glyphs, point).map(|hit| {
         let (u, v) = hit.fraction();
         (hit.surface, u, v)

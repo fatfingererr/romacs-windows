@@ -29,7 +29,7 @@ use romacs_face::{
     Attribute, AttrsBuilder, Base, BoundedDatum, FaceDef, LispGraph, LiveView, NodeView,
     Slot as FaceSlot, Value as FaceValue,
 };
-use romacs_layout_input::{BandStretches, Face, FaceHandle, FaceRun, StatusBarSnapshot, Stretch, StretchWidth, TextSlice, WindowSnapshot};
+use romacs_layout_input::{Answer, BandStretches, Question, Face, FaceHandle, FaceRun, StatusBarSnapshot, Stretch, StretchWidth, TextSlice, WindowSnapshot};
 
 #[cfg(test)]
 thread_local! {
@@ -153,6 +153,8 @@ pub(crate) struct ShownText {
     pub(crate) point_byte: usize,
     faces: WindowFaces,
     base: usize,
+    /// Buffer byte range published into TEXT (including leading/trailing invisible text).
+    pub(crate) range: std::ops::Range<usize>,
     /// TEXT reaches the end of the accessible text, not only the last row
     /// the window can show.
     pub(crate) at_zv: bool,
@@ -244,7 +246,7 @@ impl ElementFaces {
 
     /// For WINDOW's BUFFER over the bytes SPAN.
     fn new(vm: &mut Vm, window: Value, buffer: Value, span: std::ops::Range<usize>) -> Result<Self> {
-        let face = vm.display_symbol("face");
+        let face = vm.known_symbol(crate::known::Known::Face);
         let end = span.end;
         let mut covering = vec![];
         if span.start < span.end {
@@ -268,9 +270,21 @@ impl ElementFaces {
 }
 
 impl ShownText {
+    /// What `alone_snapshot` moved out of this text into SNAPSHOT, back.
+    fn take_back(&mut self, snapshot: WindowSnapshot) {
+        (self.text, self.stretches, self.images, self.wrap_flips) = (snapshot.text, snapshot.stretches, snapshot.images, snapshot.wrap_flips);
+    }
     /// The buffer byte TEXT's byte DISPLAY shows.
     pub(crate) fn buffer_byte(&self, display: usize) -> usize {
         self.segments.as_deref().map_or(self.base + display, |s| shown_byte(s, display))
+    }
+    /// If display byte DISPLAY lies inside a string segment at BUFFER whose
+    /// rendered text is TEXT, its character offset within that string.
+    pub(crate) fn string_offset(&self, display: usize, buffer: usize, text: &str) -> Option<usize> {
+        let seg = self.segments.as_deref()?.iter()
+            .find(|s| s.string && s.buffer == buffer && display >= s.display && display < s.display + s.len)?;
+        (self.text.utf8.get(seg.display..seg.display + seg.len)? == text)
+            .then(|| self.text.utf8[seg.display..display].chars().count())
     }
 }
 
@@ -401,9 +415,6 @@ pub(super) struct DisplayState {
     trigger: display_trigger::TriggerLists,
     /// It read a string's characters and properties (`Vm::note_string').
     pub(crate) read_strings: bool,
-    /// The layout questions displayed windows answered by approximation
-    /// since `romacs--layout-refusals' last took them (VM2-WTPS1).
-    pub(crate) refusals: Vec<LayoutRefusal>,
     /// What redisplay did, counted (`romacs--display-stats`).
     pub(super) stats: crate::display_stats::DisplayStats,
     /// Per window id, the causes the reuse check has told of it
@@ -441,11 +452,14 @@ pub(crate) enum Span {
     Upto(usize, usize),
 }
 
-/// A refusal of the hosted measurement a displayed window answered by
-/// approximation instead: its CLASS (the refusal's message), the major
-/// MODE of the buffer asked about, and how many times.
-#[derive(Clone, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
-pub(crate) struct LayoutRefusal { pub class: String, pub mode: String, pub n: u64 }
+/// What a Lisp question asks of a window's rows beside them
+/// (`Vm::lay_out_asking`): the cursor placed at buffer byte AT, point
+/// staying where it is for all else; the byte at GOAL_X on that row
+/// (`romacs_layout_input::Question`); the rows WIDTH wide, and no more of
+/// them than fit in HEIGHT.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Ask { pub at: Option<usize>, pub goal: Option<romacs_layout_input::Goal>, pub width: Option<u32>, pub height: Option<u32> }
+
 impl DisplayState {
     /// A face changed: what faces realize may differ.
     pub(super) fn faces_changed(&mut self) {
@@ -650,11 +664,16 @@ impl DisplayState {
             read_unknown: false,
             trigger: Default::default(),
             read_strings: false,
-            refusals: vec![],
             stats: crate::display_stats::DisplayStats::default(),
             check_told: std::collections::BTreeMap::new(),
         }
     }
+}
+/// Whether every byte of CHUNK shows as itself: printable ASCII, a
+/// newline or a TAB. Branch-free, so that it vectorizes.
+#[expect(clippy::needless_bitwise_bool, reason = "a lazy `||` branches per byte and keeps the scan from vectorizing")]
+fn plain_bytes(chunk: &[u8]) -> bool {
+    !chunk.iter().fold(false, |odd, &c| odd | ((c < 0x20) & (c != b'\n') & (c != b'\t')) | (c >= 0x7f))
 }
 /// The buffer-local variables a window's text, faces, start or mode line
 /// read, besides its buffer's text and the window itself.
@@ -1244,6 +1263,11 @@ impl Vm {
         let key = self.intern(name);
         Ok(self.frame(frame)?.parameters.iter().find(|(k, _)| *k == key).map(|&(_, v)| v))
     }
+    /// `frame_parameter_of` the parameter K.
+    pub(crate) fn frame_parameter_known(&mut self, frame: Value, k: crate::known::Known) -> Result<Option<Value>> {
+        let key = self.known_symbol(k);
+        Ok(self.frame(frame)?.parameters.iter().find(|(k, _)| *k == key).map(|&(_, v)| v))
+    }
     /// WINDOW's cursor in BUFFER, selected and not (xdisp.c
     /// get_window_cursor_type): the buffer's `cursor-type', `t' meaning
     /// the frame's `cursor-type' parameter (a box without one), and for an
@@ -1413,7 +1437,7 @@ impl Vm {
     /// so its own answers retire before a query asks for one.
     pub fn fontset_state(&mut self) -> std::sync::Arc<romacs_layout_input::FontsetState> {
         self.ensure_charsets();
-        let option = self.slot("use-default-font-for-symbols");
+        let option = self.known_slot(crate::known::Known::UseDefaultFontForSymbols);
         let wanted = !matches!(self.variable_value(option), Ok(Value::NIL | Value::UNBOUND) | Err(_));
         if wanted == self.display_state.fontsets.symbols_empty() {
             let symbols = if wanted { self.symbol_script_ranges() } else { Vec::new() };
@@ -1616,12 +1640,12 @@ impl Vm {
     /// of a cons, nil or any other method being `empty-box'.
     pub(crate) fn no_font_display(&mut self) -> romacs_layout_input::NoFont {
         use romacs_layout_input::NoFont;
-        let slot = self.slot("glyphless-char-display");
+        let slot = self.known_slot(crate::known::Known::GlyphlessCharDisplay);
         let table = self.variable_value(slot).unwrap_or(Value::NIL);
         let method = match self.object_if(table) { Some(Object::CharTable(t)) => t.extras().first().copied().unwrap_or(Value::NIL), _ => Value::NIL };
         let method = self.cons_pair_if(method).map_or(method, |(graphical, _)| graphical);
-        if method == self.display_symbol("hex-code") { NoFont::HexCode }
-        else if method == self.display_symbol("thin-space") { NoFont::ThinSpace }
+        if method == self.known_symbol(crate::known::Known::HexCode) { NoFont::HexCode }
+        else if method == self.known_symbol(crate::known::Known::ThinSpace) { NoFont::ThinSpace }
         else if let Some(text) = self.str_view(method).and_then(|view| view.as_str().map(str::to_owned)) { NoFont::Acronym(text) }
         else { NoFont::EmptyBox }
     }
@@ -1861,11 +1885,12 @@ impl Vm {
     /// COLUMNS wide that is or is not as wide as its frame.
     pub(crate) fn line_wrap(&mut self, full_width: bool, columns: i64) -> Result<romacs_layout_input::LineWrap> {
         use romacs_layout_input::LineWrap;
-        let mut var = |name: &str| { let slot = self.slot(name); self.variable_value(slot) };
-        let partial = var("truncate-partial-width-windows")?;
+        use crate::known::Known;
+        let mut var = |k: Known| { let slot = self.known_slot(k); self.variable_value(slot) };
+        let partial = var(Known::TruncatePartialWidthWindows)?;
         let continued = (full_width || partial == Value::NIL || partial.integer_value().is_some_and(|n| n <= columns))
-            && var("truncate-lines")? == Value::NIL;
-        Ok(if !continued { LineWrap::Truncate } else if var("word-wrap")? == Value::NIL { LineWrap::Window } else { LineWrap::Word })
+            && var(Known::TruncateLines)? == Value::NIL;
+        Ok(if !continued { LineWrap::Truncate } else if var(Known::WordWrap)? == Value::NIL { LineWrap::Window } else { LineWrap::Word })
     }
     /// WINDOW's line wrap for BUFFER: a horizontally scrolled window
     /// truncates its lines (init_iterator).
@@ -1884,7 +1909,7 @@ impl Vm {
     }
     /// BUFFER's `tab-width' as GNU's SANE_TAB_WIDTH: 1 to 1000, else 8.
     fn buffer_tab_width(&mut self, buffer: Value) -> Result<u32> {
-        let width = self.buffer_variable(buffer, "tab-width")?;
+        let width = self.buffer_known(buffer, crate::known::Known::TabWidth)?;
         Ok(width.integer_value().filter(|w| (1..=1000).contains(w)).unwrap_or(8) as u32)
     }
     /// Where BUFFER's underlines go (xterm.c x_draw_glyph_string): GNU's C
@@ -1901,6 +1926,15 @@ impl Vm {
             at_descent_line: at_descent.is_some_and(|v| v != Value::NIL),
             use_position: position.is_none_or(|v| v != Value::NIL),
         }
+    }
+    /// The value of variable K in BUFFER, its slot not looked up by name.
+    pub(crate) fn buffer_known(&mut self, buffer: Value, k: crate::known::Known) -> Result<Value> {
+        let saved = self.buffer_cell();
+        self.set_buffer_cell(buffer);
+        let slot = self.known_slot(k);
+        let value = self.variable_value(slot);
+        self.set_buffer_cell(saved);
+        value
     }
     /// The value of variable NAME in BUFFER (`buffer-local-value').
     pub(crate) fn buffer_variable(&mut self, buffer: Value, name: &str) -> Result<Value> {
@@ -1928,8 +1962,8 @@ impl Vm {
     /// `auto-hscroll-mode' `current-line' and no explicit scroll holds it.
     pub(crate) fn hscrolls_current_line(&mut self, window: Value, buffer: Value) -> Result<bool> {
         if self.window(window)?.suspend_auto_hscroll { return Ok(false); }
-        let mode = self.buffer_variable(buffer, "auto-hscroll-mode")?;
-        Ok(mode == self.intern("current-line"))
+        let mode = self.buffer_known(buffer, crate::known::Known::AutoHscrollMode)?;
+        Ok(mode == self.known_symbol(crate::known::Known::CurrentLine))
     }
     /// Whether `redisplay-highlight-region-function' leaves WINDOW's region
     /// to the native highlight: it is `romacs--native-region' itself, which
@@ -1949,9 +1983,8 @@ impl Vm {
         let saved = self.buffer_cell();
         self.set_buffer_cell(buffer);
         let active = (|| -> Result<bool> {
-            let mark = self.slot("mark-active");
-            // HOST(delayed-variable): reads through variable_value, which checks the fence
-            let transient = self.slot("transient-mark-mode");
+            let mark = self.known_slot(crate::known::Known::MarkActive);
+            let transient = self.known_slot(crate::known::Known::TransientMarkMode);
             Ok(self.variable_value(mark)? != Value::NIL && self.variable_value(transient)? != Value::NIL)
         })();
         self.set_buffer_cell(saved);
@@ -2064,7 +2097,7 @@ impl Vm {
         let mut shown = self.window_text(window, height, None)?;
         // The mini-window shows its overlay strings (icomplete's candidates).
         let segments = if mini { self.splice_mini_window(window, buffer, &mut shown)? } else { shown.segments.take() };
-        let ShownText { text: TextSlice { utf8, face_runs, raw, extends }, start_byte, point_byte, faces, base, at_zv, table, merged: _, segments: _, stretches, images, wrap_flips, line_numbers, marks } = shown;
+        let ShownText { text: TextSlice { utf8, face_runs, raw, extends }, start_byte, point_byte, faces, base, range: _, at_zv, table, merged: _, segments: _, stretches, images, wrap_flips, line_numbers, marks } = shown;
         self.display_state.bases.insert(id, base);
         match segments {
             Some(segments) => { self.display_state.segments.insert(id, segments); }
@@ -2213,7 +2246,7 @@ impl Vm {
         if !self.may_lay_out(window)? { return Ok(None); }
         let snapshot = self.alone_snapshot(window, None, None)?;
         let buffer = self.window(window)?.buffer;
-        Ok(Some(self.lay_out_alone(snapshot, buffer)?.body_height))
+        Ok(Some(self.lay_out_alone(snapshot, buffer, Question::default())?.0.body_height))
     }
     /// Whether the end recorded for WINDOW still holds (GNU's Fwindow_end
     /// asks `window_end_valid', `clip_changed' and `window_outdated'):
@@ -2243,13 +2276,18 @@ impl Vm {
     /// painted in these faces: its paint splices overlay strings in and
     /// resizes it.
     pub(crate) fn lay_out_rows(&mut self, window: Value, span: Span) -> Result<Option<(romacs_layout_input::WindowEnd, ShownText)>> {
+        Ok(self.lay_out_asking(window, span, Ask::default())?.map(|(end, _, shown)| (end, shown)))
+    }
+    /// `lay_out_rows` as ASK asks, and its answer. Asked at a byte the
+    /// text does not show, it answers no cursor.
+    pub(crate) fn lay_out_asking(&mut self, window: Value, span: Span, ask: Ask) -> Result<Option<(romacs_layout_input::WindowEnd, Answer, ShownText)>> {
         if !self.has_layout_host() { return Ok(None); }
         let buffer = self.window(window)?.buffer;
-        let (shown, height) = match span {
+        let (mut shown, height) = match span {
             Span::Window => {
                 if !self.may_lay_out(window)? { return Ok(None); }
                 let (_, height) = self.window_body_size(window)?;
-                (self.window_text(window, height, None)?, None)
+                (self.window_text_kept(window, height, None, true, ask.at)?, None)
             }
             Span::Lines(from, to) | Span::Upto(from, to) => {
                 let Ok(b) = self.shown_text(buffer) else { return Ok(None) };
@@ -2258,21 +2296,29 @@ impl Vm {
                     Span::Lines(..) if to < zv => b.newline_after(to, zv).map_or(zv, |newline| newline + 1),
                     _ => to.min(zv),
                 };
-                let mut shown = self.window_text(window, 0, Some(from..to))?;
-                if matches!(span, Span::Upto(..)) { shown.point_byte = shown.text.utf8.len(); }
+                let mut shown = self.window_text_kept(window, 0, Some(from..to), true, ask.at)?;
+                // Unasked, the cursor stands at the text's end: its row says
+                // whether the text was truncated there.
+                if matches!(span, Span::Upto(..)) && ask.at.is_none() { shown.point_byte = shown.text.utf8.len(); }
                 // Taller than all of them: rows of the default face's line or more.
                 (shown, Some(1 << 24))
             }
         };
-        let snapshot = self.alone_snapshot(window, Some(&shown), height)?;
-        Ok(Some((self.lay_out_alone(snapshot, buffer)?, shown)))
+        let unshown = ask.at.is_some_and(|at| at < shown.range.start || at > shown.range.end);
+        let mut snapshot = self.alone_snapshot(window, Some(&mut shown), height)?;
+        if let Some(width) = ask.width { snapshot.width = width; }
+        if let Some(height) = ask.height { snapshot.height = height; }
+        let (end, mut answer, snapshot) = self.lay_out_alone(snapshot, buffer, Question { goal: ask.goal })?;
+        if unshown { answer.cursor = None; }
+        shown.take_back(snapshot);
+        Ok(Some((end, answer, shown)))
     }
     /// `lay_out_rows` of WINDOW as it paints itself.
     pub(crate) fn lay_out_window(&mut self, window: Value) -> Result<Option<(romacs_layout_input::WindowEnd, ShownText)>> {
         self.lay_out_rows(window, Span::Window)
     }
     /// Whether `lay_out_window` lays WINDOW out.
-    fn may_lay_out(&mut self, window: Value) -> Result<bool> {
+    pub(crate) fn may_lay_out(&mut self, window: Value) -> Result<bool> {
         let w = self.window(window)?;
         let (id, mini) = (w.id, w.mini);
         let painted = || self.display_state.previous.contains_key(&id)
@@ -2280,10 +2326,11 @@ impl Vm {
         Ok(self.display_state.hosted && self.has_layout_host() && (!mini || painted()))
     }
     /// WINDOW's snapshot for laying it out alone as painting will: its
-    /// width, wrap and fringes, and SHOWN, the text it shows, else none; its
-    /// height, vertical scroll and the bands it paints now (`painted_band`),
-    /// or with HEIGHT given that tall, unscrolled and with no bands.
-    fn alone_snapshot(&mut self, window: Value, shown: Option<&ShownText>, height: Option<u32>) -> Result<WindowSnapshot> {
+    /// width, wrap and fringes, and SHOWN, the text it shows, else none,
+    /// moved in (`ShownText::take_back` returns it); its height, vertical
+    /// scroll and the bands it paints now (`painted_band`), or with HEIGHT
+    /// given that tall, unscrolled and with no bands.
+    fn alone_snapshot(&mut self, window: Value, mut shown: Option<&mut ShownText>, height: Option<u32>) -> Result<WindowSnapshot> {
         let (width, body) = self.window_body_size(window)?;
         let w = self.window(window)?;
         let (id, buffer) = (w.id, w.buffer);
@@ -2295,15 +2342,21 @@ impl Vm {
         let table = self.window_faces(window)?;
         let chrome = self.window_chrome(window, &table, false)?;
         let band_stretches = BandStretches { header_line: header_stretches, mode_line: mode_stretches };
-        let faces = shown.map_or_else(|| { let t = self.face_table(&table); WindowFaces::new(t).published(t) },
-                                      |shown| shown.faces.published(self.face_table(&shown.table)));
-        let (start_byte, point_byte) = shown.map_or((0, 0), |shown| (shown.start_byte, shown.point_byte));
-        let text = shown.map_or_else(|| TextSlice { extends: vec![], utf8: String::new(), face_runs: vec![], raw: vec![] }, |shown| shown.text.clone());
+        let faces = if let Some(shown) = shown.as_deref() { shown.faces.published(self.face_table(&shown.table)) } else {
+            let t = self.face_table(&table);
+            WindowFaces::new(t).published(t)
+        };
+        let (start_byte, point_byte) = shown.as_deref().map_or((0, 0), |shown| (shown.start_byte, shown.point_byte));
+        let empty = || TextSlice { extends: vec![], utf8: String::new(), face_runs: vec![], raw: vec![] };
+        let (text, stretches, images, wrap_flips) = match shown.as_deref_mut() {
+            Some(s) => (std::mem::replace(&mut s.text, empty()), std::mem::take(&mut s.stretches), std::mem::take(&mut s.images), std::mem::take(&mut s.wrap_flips)),
+            None => (empty(), vec![], vec![], vec![]),
+        };
+        let line_numbers = shown.and_then(|s| s.line_numbers.clone());
         Ok(WindowSnapshot { underline_rules: Default::default(), band_stretches, id, width, height, start_byte, point_byte, buffer_version: 0,
             text, mode_line, mode_line_face, header_line, header_line_face, vscroll_px: vscroll,
             hscroll: self.window_hscroll_px(window, buffer)?, faces, tab_width, wrap, cursor_off: false, cursor: Default::default(),
-            stretches: shown.map(|s| s.stretches.clone()).unwrap_or_default(), images: shown.map(|s| s.images.clone()).unwrap_or_default(),
-            wrap_flips: shown.map(|s| s.wrap_flips.clone()).unwrap_or_default(), line_numbers: shown.and_then(|s| s.line_numbers.clone()), chrome })
+            stretches, images, wrap_flips, line_numbers, chrome })
     }
     /// GNU's Fwindow_line_height (window.c:2048) for live WINDOW over the
     /// rows painting lays out from its start: LINE nil is point's row,
@@ -2424,8 +2477,11 @@ impl Vm {
         let Some((end, shown)) = self.lay_out_rows(window, span)? else { return Ok(None) };
         let Ok(b) = self.shown_text(self.window(window)?.buffer) else { return Ok(None) };
         let shown_text = shown.text.utf8.as_bytes();
+        // A newline of the buffer's characters is the buffer's; one of the
+        // elements may be a string's.
+        let own = |newline: usize| shown.segments.is_none() || b.newline_at(newline);
         let start = |at: usize| match at.checked_sub(1).filter(|&i| shown_text.get(i) == Some(&b'\n')).map(|i| shown.buffer_byte(i)) {
-            Some(newline) if b.newline_at(newline) => newline + 1,
+            Some(newline) if own(newline) => newline + 1,
             None if at == 0 => from,
             _ => shown.buffer_byte(at),
         };
@@ -2442,8 +2498,8 @@ impl Vm {
         Ok(self.lay_out_rows(window, Span::Lines(line, point_byte))?.and_then(|(end, _)| end.point))
     }
     /// What painting SNAPSHOT, which shows BUFFER, alone in a frame of its
-    /// size would report.
-    pub(crate) fn lay_out_alone(&mut self, snapshot: WindowSnapshot, buffer: Value) -> Result<romacs_layout_input::WindowEnd> {
+    /// size would report, QUESTION's answer, and SNAPSHOT back.
+    pub(crate) fn lay_out_alone(&mut self, snapshot: WindowSnapshot, buffer: Value, question: Question) -> Result<(romacs_layout_input::WindowEnd, Answer, WindowSnapshot)> {
         let (width, height) = (snapshot.width, snapshot.height);
         // The alternative families as last observed, unless their conses moved.
         if self.font_alternatives_moved() { self.font_alternative_state()?; }
@@ -2451,7 +2507,8 @@ impl Vm {
             font_alternatives: self.display_state.font_alternatives.clone(), fontsets: self.fontset_state(), width, height,
             background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(), status_bar: None, windows: vec![romacs_layout_input::PlacedWindowSnapshot { buffer_id: None, x: 0, y: 0, snapshot }],
             no_font: self.no_font_display() };
-        self.host_lay_out(&frame, buffer)?.into_iter().next().ok_or_else(|| "layout host laid out no window".into())
+        let (end, answer) = self.host_ask(&frame, buffer, question)?;
+        Ok((end, answer, frame.windows.into_iter().next().ok_or("layout host laid out no window")?.snapshot))
     }
     /// The least height a painted row can have: the default face's row
     /// height as the host realizes it, which every row reaches (the frame's
@@ -2502,13 +2559,13 @@ impl Vm {
     /// SPAN, buffer bytes, overrides the start and the rows: the text from
     /// SPAN's start through its end.
     fn window_text(&mut self, window: Value, height: u32, span: Option<std::ops::Range<usize>>) -> Result<ShownText> {
-        self.window_text_kept(window, height, span, true)
+        self.window_text_kept(window, height, span, true, None)
     }
     /// What WINDOW's text asked for HEIGHT and SPAN (`window_text`) is: its
     /// bytes, where it starts and point is, its line labels; and the rows
     /// it has unless a span, the region it highlights and whether it is
     /// the mini-window.
-    fn question(&mut self, window: Value, height: u32, span: Option<std::ops::Range<usize>>)
+    fn question(&mut self, window: Value, height: u32, span: Option<std::ops::Range<usize>>, at: Option<usize>)
         -> Result<(shown_rows::Question, Option<usize>, Option<std::ops::Range<usize>>, bool)> {
         let w = self.window(window)?;
         let (buffer, start, mini, vscroll) = (w.buffer, w.start, w.mini, w.vscroll_px);
@@ -2521,13 +2578,14 @@ impl Vm {
         let region = self.snapshot_region(window, buffer, point)?;
         let table = self.display_faces_for(window, buffer)?;
         let floor = self.row_floor_of(&table);
-        let (shown, start_byte, start, point_byte, at_zv, rows) = {
+        let (shown, start_byte, start, point_byte, point, at_zv, rows) = {
             let Ok(b) = self.shown_text(buffer) else {
                 return Err("Unicode display buffer required".into());
             };
-            let point_byte = b
-                .byte_of_char(crate::coordinates::CharOffset((point - 1) as usize))?
-                .0;
+            let (point_byte, point) = match at {
+                Some(at) => (at, b.char_of_byte(ByteOffset(at))?.0 as i64 + 1),
+                None => (b.byte_of_char(crate::coordinates::CharOffset((point - 1) as usize))?.0, point),
+            };
             let start_byte = match &span { Some(span) => span.start, None => b
                 .byte_of_char(crate::coordinates::CharOffset((start - 1) as usize))?
                 .0 };
@@ -2542,7 +2600,7 @@ impl Vm {
             let at_zv = shown.end >= accessible.end.0;
             // The display starts at START_BYTE, SPAN's start when given.
             let start = b.char_of_byte(ByteOffset(start_byte.clamp(accessible.start.0, accessible.end.0)))?.0 as i64 + 1;
-            (shown, start_byte, start, point_byte, at_zv, rows)
+            (shown, start_byte, start, point_byte, point, at_zv, rows)
         };
         // Labelled as from START, a span's too: GNU's iterator sizes them
         // from the line it starts on, not from the window's start.
@@ -2550,17 +2608,21 @@ impl Vm {
         Ok((shown_rows::Question { shown, start_byte, start, point_byte, point, at_zv, labels }, rows, region, mini))
     }
     /// `window_text`, its rows read from the walk the window keeps when
-    /// KEPT (`shown_rows`), else converted afresh.
-    fn window_text_kept(&mut self, window: Value, height: u32, span: Option<std::ops::Range<usize>>, kept: bool) -> Result<ShownText> {
+    /// KEPT (`shown_rows`), else converted afresh; its cursor at buffer
+    /// byte AT when given, else at point.
+    fn window_text_kept(&mut self, window: Value, height: u32, span: Option<std::ops::Range<usize>>, kept: bool, at: Option<usize>) -> Result<ShownText> {
         let asked = span.clone();
-        let (mut question, rows, region, mini) = self.question(window, height, span)?;
+        let (mut question, rows, region, mini) = self.question(window, height, span, at)?;
         let buffer = self.window(window)?.buffer;
         // Where the window shows more than its buffer's characters, it
         // publishes the elements GNU's iterator delivers; where the iterator
         // refuses them, the characters. A window showing line numbers is
-        // converted for each question: their width depends on point.
+        // converted for each question: their width depends on point. A
+        // walk is kept only while its window is converted (`keep_walk`):
+        // a question outside that keys none.
         let elements = !mini && self.shows_elements(window, buffer, question.shown.clone())?;
-        let keyed = kept && !mini && question.labels.is_none();
+        let converting = self.display_state.converting == Some(self.window(window)?.id);
+        let keyed = kept && converting && !mini && question.labels.is_none();
         let walk = if elements { self.element_walk(window, &mut question, rows, region.as_ref(), keyed)? } else { None };
         let walk = match walk {
             Some(walk) => walk,
@@ -2622,8 +2684,10 @@ impl Vm {
     /// through a category or an alias, or an overlay there has one, or a
     /// string to show.
     fn shows_elements(&mut self, window: Value, buffer: Value, shown: std::ops::Range<usize>) -> Result<bool> {
-        let display = [self.display_symbol("display"), self.display_symbol("invisible")];
-        let keys = ["display", "invisible", "before-string", "after-string"].map(|n| self.display_symbol(n));
+        use crate::known::Known;
+        let display = [Known::Display, Known::Invisible].map(|k| self.known_symbol(k));
+        let keys = [Known::Display, Known::Invisible, Known::BeforeString, Known::AfterString].map(|k| self.known_symbol(k));
+        let names = [Known::Display, Known::Invisible, Known::Category].map(|k| self.known_symbol(k));
         let Ok(b) = self.shown_text(buffer) else { return Ok(false) };
         let (at, end) = (ByteOffset(shown.start), ByteOffset(shown.end));
         // An overlay ending at the start shows its after-string there, one
@@ -2631,16 +2695,16 @@ impl Vm {
         let low = b.char_start_before(shown.start);
         let high = b.char_end_at(shown.end);
         let around = ByteOffset(low)..ByteOffset(high);
-        for name in ["display", "invisible", "category"] {
+        for name in names {
             if b.properties.is_empty() { break; }
-            let Some(key) = self.property_key(name) else { continue };
+            let Some(key) = crate::properties::Key::of(name) else { continue };
             if b.properties.get_property(at, key).is_some() || b.properties.next_single_change(at, key, end) < end { return Ok(true); }
         }
-        let aliases = self.list_values(self.annotation_variable("char-property-alias-alist"))?;
-        for entry in aliases {
+        let (aliases, defaults) = self.textget_variables();
+        for entry in self.list_values(aliases)? {
             if self.cons_pair(entry).is_ok_and(|(key, _)| display.contains(&key)) { return Ok(true); }
         }
-        if self.annotation_variable("default-text-properties") != Value::NIL { return Ok(true); }
+        if defaults != Value::NIL { return Ok(true); }
         let mut found = false;
         let mut overlays = vec![];
         self.visit_overlays_in(buffer, around, |overlay, _| overlays.push(overlay))?;
@@ -2655,13 +2719,11 @@ impl Vm {
             // Printable ASCII, newlines and TABs show as themselves: only
             // other bytes, or a display table, need the iterator's look.
             let Ok(b) = self.shown_text(buffer) else { return Ok(false) };
-            let is_plain = |bytes: &[u8]| bytes.iter().all(|&c| (0x20..0x7f).contains(&c) || c == b'\n' || c == b'\t');
-            let plain = b.store_text().chunks(shown.clone()).is_ok_and(|mut it| it.all(|(slice, _)| match slice {
-                romacs_store::Slice::Utf8(s) => is_plain(s.as_bytes()),
-                romacs_store::Slice::Raw(bytes) | romacs_store::Slice::Verbatim(bytes) => is_plain(bytes),
-            }));
-            let tables = ["buffer-display-table", "standard-display-table"].into_iter()
-                .map(|name| { let slot = self.slot(name); self.value_in_buffer(slot, buffer) })
+            let plain = b.store_text().chunks(shown.clone()).is_ok_and(|mut it| {
+                it.all(|(slice, _)| plain_bytes(slice.as_bytes()))
+            });
+            let tables = [Known::BufferDisplayTable, Known::StandardDisplayTable].into_iter()
+                .map(|k| { let slot = self.known_slot(k); self.value_in_buffer(slot, buffer) })
                 .any(|v| v.is_ok_and(|v| v != Value::NIL && v != Value::UNBOUND));
             if !plain || tables { found = crate::prim::window_text_shows_glyphs(self, window, shown.start, shown.end).unwrap_or(false); }
         }
@@ -4062,7 +4124,7 @@ impl Vm {
     /// select them (filter_face_ref).  Realized once per face revision,
     /// remapping and filter values, not per redisplay.
     pub(crate) fn display_faces_for(&mut self, window: Value, buffer: Value) -> Result<TableRef> {
-        let alist = self.buffer_variable(buffer, "face-remapping-alist")?;
+        let alist = self.buffer_known(buffer, crate::known::Known::FaceRemappingAlist)?;
         if alist == Value::NIL || alist == Value::UNBOUND { return self.plain_faces_for(buffer); }
         // A remapping the faces cannot read paints as none (VM2-FACE-REMAP).
         let Ok(datum) = BoundedDatum::from_graph(&Graph(self), alist.0) else { return self.plain_faces_for(buffer) };
@@ -4118,7 +4180,7 @@ impl Vm {
     /// `face-remapping-alist' remaps faces, else None.
     pub(crate) fn remapped_default_face(&mut self, window: Value) -> Result<Option<Face>> {
         let buffer = self.buffer_cell();
-        let alist = self.buffer_variable(buffer, "face-remapping-alist")?;
+        let alist = self.buffer_known(buffer, crate::known::Known::FaceRemappingAlist)?;
         if alist == Value::NIL || alist == Value::UNBOUND { return Ok(None); }
         let table = self.display_faces_for(window, buffer)?;
         Ok(Some(self.display_state.table(&table).face(FaceHandle(0))))

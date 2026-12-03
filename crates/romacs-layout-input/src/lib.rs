@@ -55,9 +55,10 @@ impl FontSelectionState {
 /// Owned publication of GNU's alternative-font family alist. Validation and
 /// family interning belong to the evaluator before publication.
 /// Empty rows, duplicates and entry order are preserved, not normalized.
+/// Shared: each frame a layout is asked about carries it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub struct FontAlternativeState {
-    family_alist: Vec<Vec<String>>,
+    family_alist: std::sync::Arc<Vec<Vec<String>>>,
     revision: u64,
 }
 
@@ -67,7 +68,7 @@ impl FontAlternativeState {
 
     /// Every successful GNU setter frees realized faces, even for equal input.
     pub fn set_family_alist(&mut self, rows: Vec<Vec<String>>) {
-        self.family_alist = rows;
+        self.family_alist = std::sync::Arc::new(rows);
         self.revision = self.revision.wrapping_add(1);
     }
 }
@@ -831,6 +832,27 @@ pub struct WindowEnd {
     /// Where point shows, when a laid-out row holds it.
     pub point: Option<PointPlace>,
 }
+
+/// Where a `Question`'s goal x counts from: the text area's left edge
+/// (line numbers included, as a pointer coordinate) or the text's left
+/// edge (after any line-number gutter, as `vertical-motion`'s COLS).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Goal {
+    Window(f32),
+    Text(f32),
+}
+
+/// What a Lisp question asks a window's layout beside its rows: the byte
+/// at GOAL, unscrolled, on the window's first row.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Question { pub goal: Option<Goal> }
+
+/// What the layout answers a `Question`: point's glyph as (x, y, width,
+/// height) from the text area's top left, the widest row's width from
+/// the text area's left edge, and the byte at the goal x (past the row's
+/// last glyph, the row's end).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Answer { pub cursor: Option<[f32; 4]>, pub widest: f32, pub goal: Option<usize> }
 
 /// Point on its row, in pixels from the text area's left edge, as GNU's
 /// hscroll_window_tree reads the cursor: X, where the cursor is drawn,

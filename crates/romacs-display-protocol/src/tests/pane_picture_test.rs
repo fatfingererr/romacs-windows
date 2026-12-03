@@ -14,6 +14,7 @@
 //!   and `PictureError::MemoryFont` for a memory-backed outline in the font table.
 //! - `FrameGlyph::image_id(&self) -> Option<ImageId>` returns an image glyph's ID.
 use crate::face::Face;
+use crate::frame_glyphs::Glyphs;
 use crate::font::{
     CharFontTable, FontBackendKind, FontCatalogGeneration, FontFileAsset, FontMemoryAsset,
     FontOutlineAsset, FontReplay,
@@ -118,7 +119,7 @@ fn frame(window: DisplayWindowId) -> FrameGlyphBuffer {
     frame.char_width = 8.0;
     frame.char_height = 16.0;
     frame.font_catalog_generation = FontCatalogGeneration::from_raw(7);
-    *frame.glyphs = vec![
+    frame.glyphs = Glyphs::from(vec![
         FrameGlyph::Background { bounds: Rect::new(0.0, 0.0, 320.0, 200.0), color: colour },
         FrameGlyph::Char {
             window_id: window, row_role: role, clip_rect: clip, slot_id: slot(window, 0, 0),
@@ -150,7 +151,7 @@ fn frame(window: DisplayWindowId) -> FrameGlyphBuffer {
             y: 0.0, width: 8.0, height: 184.0, position: 1, portion: 40, whole: 100,
             thumb_start: 0.0, thumb_size: 70.0, track_color: Color::BLACK, thumb_color: Color::WHITE,
         },
-    ];
+    ]);
     let mut plain = Face::new(PLAIN);
     plain.default_resolved_font_id = Some(ResolvedFontId(BASE));
     frame.faces.insert(PLAIN, plain);
