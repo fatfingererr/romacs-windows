@@ -1,8 +1,8 @@
 //! A session's Claude transcript read in pages, in the file's own order:
-//! its end first, the rest on demand.  What is not yet read is a hole,
-//! named by a token.
+//! its end first, the rest on demand.  What is not yet read is one hole,
+//! named by its caller's token for as long as any of it is left.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs::File;
 use std::io;
 use std::path::PathBuf;
@@ -57,8 +57,9 @@ pub enum Item {
     Rewound,
 }
 
-/// One page: its items in the file's order, at most one hole among them
-/// (before the lines reading up, after them reading down).
+/// One page: its items in the file's order, and the hole read, under its
+/// own token, if any of it is left (before the lines reading up, after
+/// them reading down): what `romacs_store::rows`'s `replace` takes.
 #[derive(Debug, Default)]
 pub struct Page {
     pub items: Vec<Item>,
@@ -77,7 +78,7 @@ pub struct Page {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
-    /// No hole has the token (it was filled, or never made).
+    /// No hole has the token (all of it was read, or it never named one).
     NoHole(u64),
     Io(io::ErrorKind, String),
 }
@@ -122,22 +123,25 @@ struct Hole {
     below: Option<String>,
 }
 
-/// A session's transcript: its logs in order, and its holes.
+/// A session's transcript: its logs in order, and what of them is not
+/// read yet, under its token.  A page leaves at most one hole of the one it
+/// read, so there is never more than one.
 pub struct Transcript {
     segments: Vec<Segment>,
-    holes: HashMap<u64, Hole>,
-    next: u64,
+    hole: Option<(u64, Hole)>,
 }
 
 impl Transcript {
     /// Open LOGS, each to its end given or its file's: the transcript, and
-    /// the token of its one hole, all of it, or None when it has no byte.
+    /// TOKEN for its one hole, all of it, or None when it has no byte.  The
+    /// token is the caller's, who names the rows of the same text from one
+    /// space (the store refuses a token twice) and keeps it to a fixnum.
     /// It reads one byte of each log, the one before its end.
     ///
     /// # Errors
     ///
     /// A log that cannot be opened or read.
-    pub fn open(logs: &[Log]) -> Result<(Transcript, Option<u64>), Error> {
+    pub fn open(logs: &[Log], token: u64) -> Result<(Transcript, Option<u64>), Error> {
         let mut segments = Vec::new();
         for log in logs {
             // HOST(File::open, block): a harness log its caller names; an open by path, which a FIFO there would block
@@ -150,41 +154,44 @@ impl Transcript {
         }
         let hi = (segments.len().saturating_sub(1), segments.last().map_or(0, |s| s.end));
         let ended = segments.last().is_none_or(|s| s.ended);
-        let mut transcript = Transcript { segments, holes: HashMap::new(), next: 0 };
-        let token = transcript.hole(Hole { lo: (0, 0), hi, ended, above: None, below: None });
+        let mut transcript = Transcript { segments, hole: None };
+        let token = transcript.keep(token, Hole { lo: (0, 0), hi, ended, above: None, below: None });
         Ok((transcript, token))
     }
 
-    /// The tokens of the holes left.
+    /// The token of the hole left, if any.
     #[must_use]
-    pub fn holes(&self) -> Vec<u64> {
-        let mut tokens: Vec<u64> = self.holes.keys().copied().collect();
-        tokens.sort_unstable();
-        tokens
+    pub fn hole(&self) -> Option<u64> {
+        self.hole.as_ref().map(|(token, _)| *token)
     }
 
     /// Read the hole TOKEN names from DIRECTION's side for about BUDGET: a
-    /// page of its lines, with what is left of it as a new hole.  The old
-    /// token is spent.  A page takes at least one line or reads some bytes
-    /// of one being written, so the hole always shrinks, though it may show
-    /// nothing.
+    /// page of its lines, and what is left of it, under TOKEN still.  A page
+    /// takes at least one line or reads some bytes of one being written, so
+    /// the hole always shrinks, though it may show nothing.
     ///
     /// # Errors
     ///
     /// `Error::NoHole` for a token no hole has; `Error::Io` when a log
-    /// cannot be read.
+    /// cannot be read, which leaves no hole.
     pub fn fill(&mut self, token: u64, direction: Direction, budget: Budget) -> Result<Page, Error> {
-        let hole = self.holes.remove(&token).ok_or(Error::NoHole(token))?;
+        let hole = match self.hole.take() {
+            Some((own, hole)) if own == token => hole,
+            other => {
+                self.hole = other;
+                return Err(Error::NoHole(token));
+            }
+        };
         match direction {
-            Direction::Up => self.fill_up(hole, budget),
-            Direction::Down => self.fill_down(hole, budget),
+            Direction::Up => self.fill_up(token, hole, budget),
+            Direction::Down => self.fill_down(token, hole, budget),
         }
         .map_err(Error::from)
     }
 
-    /// HOLE kept under a new token, its ends moved past empty logs' edges;
-    /// None when no byte lies between them.
-    fn hole(&mut self, mut hole: Hole) -> Option<u64> {
+    /// HOLE kept under TOKEN, its ends moved past empty logs' edges; None
+    /// when no byte lies between them.
+    fn keep(&mut self, token: u64, mut hole: Hole) -> Option<u64> {
         while hole.lo.0 < hole.hi.0 && hole.lo.1 >= self.segments[hole.lo.0].end {
             hole.lo = (hole.lo.0 + 1, 0);
             hole.above = None;
@@ -198,9 +205,7 @@ impl Transcript {
         if hole.lo.0 == hole.hi.0 && hole.lo.1 >= hole.hi.1 {
             return None;
         }
-        let token = self.next;
-        self.next += 1;
-        self.holes.insert(token, hole);
+        self.hole = Some((token, hole));
         Some(token)
     }
 
@@ -208,7 +213,7 @@ impl Transcript {
         segment + 1 == self.segments.len()
     }
 
-    fn fill_up(&mut self, hole: Hole, budget: Budget) -> io::Result<Page> {
+    fn fill_up(&mut self, token: u64, hole: Hole, budget: Budget) -> io::Result<Page> {
         let Hole { lo: (first, start), hi, ended, above, below } = hole;
         let mut up = Up { edge: Edge::new(budget), page: Page::default(), rev: Vec::new(), pending: below, pending_at: 0, turn: false };
         let ((mut segment, mut at), mut ended) = (hi, ended);
@@ -228,7 +233,7 @@ impl Transcript {
         let Up { edge, mut page, mut rev, pending, pending_at, .. } = up;
         page.scanned = edge.read;
         let unmatched = pending.is_some() && above.is_some() && pending != above;
-        match self.hole(Hole { lo: (first, start), hi: (segment, at), ended, above, below: pending }) {
+        match self.keep(token, Hole { lo: (first, start), hi: (segment, at), ended, above, below: pending }) {
             Some(token) => {
                 page.unpaired = edge.open.len();
                 rev.push(Item::Hole(token));
@@ -269,7 +274,7 @@ impl Transcript {
         }
     }
 
-    fn fill_down(&mut self, hole: Hole, budget: Budget) -> io::Result<Page> {
+    fn fill_down(&mut self, token: u64, hole: Hole, budget: Budget) -> io::Result<Page> {
         let Hole { lo, hi: (end_segment, end), ended, above, below } = hole;
         let mut down = Down { edge: Edge::new(budget), page: Page::default(), last: above };
         let (mut segment, mut at) = lo;
@@ -286,7 +291,7 @@ impl Transcript {
         let Down { edge, mut page, last } = down;
         page.scanned = edge.read;
         let unmatched = below.is_some() && last.is_some() && below != last;
-        match self.hole(Hole { lo: (segment, at), hi: (end_segment, end), ended, above: last, below }) {
+        match self.keep(token, Hole { lo: (segment, at), hi: (end_segment, end), ended, above: last, below }) {
             Some(token) => {
                 page.unpaired = edge.open.len();
                 page.items.push(Item::Hole(token));

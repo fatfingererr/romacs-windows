@@ -16,10 +16,11 @@ reads files. Claude Code's project transcript is the one harness so far.
 
 - `Transcript::open` reads one byte of each log, the one before its end
   (given, or its file's), and gives one hole over them all.
-- `fill` spends its token and returns the page's items in the file's
-  order, with at most one new hole: before them reading up, after them
-  reading down. Every fill takes a line or passes over part of one being
-  written, so a hole always shrinks, though a page may show nothing.
+- The hole's token is the caller's, given to `open`, and stays: `fill`
+  returns the page's items in the file's order, and what is left of the
+  hole under that token, before them reading up, after them reading down.
+  Every fill takes a line or passes over part of one being written, so the
+  hole always shrinks, though a page may show nothing.
 - A page shows the lines the chat draws: user and assistant lines, not
   meta, not sidechain. It ends at a turn's start once it shows
   `Budget::lines`, else past twice as many, `Budget::bytes` shown or

@@ -17,7 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let scan = args.next().map_or(Ok(4 << 20), |b| b.parse())?;
     let size = std::fs::metadata(&path)?.len();
     let started = Instant::now();
-    let (mut transcript, token) = Transcript::open(&[Log { path, end: None }]).map_err(|e| format!("{e:?}"))?;
+    let (mut transcript, token) = Transcript::open(&[Log { path, end: None }], 1).map_err(|e| format!("{e:?}"))?;
     let token = token.ok_or("an empty log")?;
     let page = transcript.fill(token, Direction::Up, Budget { lines, bytes, scan }).map_err(|e| format!("{e:?}"))?;
     let micros = started.elapsed().as_micros();

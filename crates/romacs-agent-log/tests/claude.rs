@@ -11,6 +11,9 @@ const WIDE: Budget = Budget { lines: usize::MAX / 4, bytes: u64::MAX / 8, scan: 
 const TIGHT: Budget = Budget { lines: 1, bytes: 1, scan: 1 };
 /// How `items` writes a rewind's mark.
 const REWOUND: &str = "<rewound>";
+/// The caller's token for a transcript's hole: the largest fixnum, which
+/// the crate hands back as it was given.
+const TOKEN: u64 = (1 << 61) - 1;
 
 fn line(kind: &str, uuid: &str, parent: Option<&str>, message: &Value) -> Value {
     json!({"type": kind, "uuid": uuid, "parentUuid": parent, "isSidechain": false,
@@ -50,8 +53,9 @@ fn write(dir: &Path, name: &str, lines: &[Value]) -> PathBuf {
 
 fn open(paths: &[PathBuf]) -> (Transcript, u64) {
     let logs: Vec<Log> = paths.iter().map(|path| Log { path: path.clone(), end: None }).collect();
-    let (transcript, token) = Transcript::open(&logs).unwrap();
-    (transcript, token.unwrap())
+    let (transcript, token) = Transcript::open(&logs, TOKEN).unwrap();
+    assert_eq!(token, Some(TOKEN));
+    (transcript, TOKEN)
 }
 
 /// A page's lines by uuid (`?` for none) and its rewinds' marks.
@@ -133,11 +137,11 @@ fn the_end_comes_first_from_a_turn_start() {
     let page = transcript.fill(token, Direction::Up, Budget { lines: 5, bytes: 1 << 20, scan: 1 << 20 }).unwrap();
     assert!(matches!(page.items[0], Item::Hole(_)));
     assert_eq!(uuids(&page), ["p28", "a28", "r28", "p29", "a29", "r29"]);
-    assert_eq!(transcript.holes(), vec![hole(&page).unwrap()]);
+    assert_eq!((transcript.hole(), hole(&page)), (Some(token), Some(token)));
     let (rest, last) = read_up(&mut transcript, hole(&page).unwrap(), Budget { lines: 4, bytes: 600, scan: 600 });
     assert_eq!([rest, uuids(&page)].concat(), ids);
     assert_eq!((last.unpaired, last.torn, last.writing), (0, 0, false));
-    assert!(transcript.holes().is_empty());
+    assert_eq!(transcript.hole(), None);
 }
 
 #[test]
@@ -275,9 +279,9 @@ fn a_line_being_written_is_passed_over_and_said() {
     assert_eq!((uuids(&page), page.writing), (ids.clone(), true));
     // An end given inside a line: the line is not the snapshot's.
     let first = std::fs::read_to_string(&path).unwrap().lines().take(3).map(|l| l.len() as u64 + 1).sum::<u64>();
-    let (mut transcript, token) = Transcript::open(&[Log { path: path.clone(), end: Some(first + 5) }]).unwrap();
+    let (mut transcript, token) = Transcript::open(&[Log { path: path.clone(), end: Some(first + 5) }], TOKEN).unwrap();
     assert_eq!(read_up(&mut transcript, token.unwrap(), WIDE).0, ids[..3]);
-    let (_, none) = Transcript::open(&[Log { path, end: Some(0) }]).unwrap();
+    let (_, none) = Transcript::open(&[Log { path, end: Some(0) }], TOKEN).unwrap();
     assert!(none.is_none());
 }
 
@@ -381,13 +385,18 @@ fn hidden_rows_inside_a_message_are_passed_over() {
     assert_eq!(shown, ["p", "a1", "a2"]);
 }
 
+/// The store's `replace(token, page)`: a page names its own hole's token
+/// for what it left, and nothing else; once all is read, no hole has it.
 #[test]
-fn a_spent_token_names_no_hole() {
+fn a_hole_keeps_its_token_until_all_of_it_is_read() {
     let dir = tempfile::tempdir().unwrap();
     let (mut transcript, token) = open(&[write(dir.path(), "s.jsonl", &turns("", 3, None).0)]);
-    transcript.fill(token, Direction::Up, Budget { lines: 1, bytes: 10, scan: 10 }).unwrap();
-    assert_eq!(transcript.fill(token, Direction::Up, WIDE).unwrap_err(), Error::NoHole(token));
     assert_eq!(transcript.fill(77, Direction::Down, WIDE).unwrap_err(), Error::NoHole(77));
+    let page = transcript.fill(token, Direction::Up, Budget { lines: 1, bytes: 10, scan: 10 }).unwrap();
+    assert_eq!(hole(&page), Some(token));
+    let page = transcript.fill(token, Direction::Down, WIDE).unwrap();
+    assert_eq!((hole(&page), transcript.hole()), (None, None));
+    assert_eq!(transcript.fill(token, Direction::Up, WIDE).unwrap_err(), Error::NoHole(token));
 }
 
 /// A log with each thing a page must keep in its place: a rewind, a
@@ -431,6 +440,7 @@ fn any_order_of_fills_gives_the_one_pass_order() {
             let direction = if seed >> 63 == 0 { Direction::Up } else { Direction::Down };
             let budget = Budget { lines: 1 + (seed >> 20) as usize % 6, bytes: 50 + (seed >> 40) % 3000, scan: 50 + (seed >> 30) % 5000 };
             let page = transcript.fill(token, direction, budget).unwrap();
+            assert!(page.items.iter().filter(|item| matches!(item, Item::Hole(_))).all(|item| *item == Item::Hole(TOKEN)));
             pages.splice(i..=i, page.items);
         }
         assert_eq!(items(&Page { items: pages, ..Page::default() }), expected);
@@ -464,7 +474,7 @@ mod io_bounds {
         log.write_all(br#"{"type":"user","uuid":"big","message":{"content":""#).unwrap();
         log.write_all(&vec![b'x'; 8 << 20]).unwrap();
         let before = thread_rchar();
-        let (mut transcript, token) = Transcript::open(&[Log { path, end: None }]).unwrap();
+        let (mut transcript, token) = Transcript::open(&[Log { path, end: None }], TOKEN).unwrap();
         assert!(thread_rchar() - before < 1 << 20);
         let before = thread_rchar();
         let budget = Budget { lines: 20, bytes: 64 << 10, scan: 256 << 10 };
