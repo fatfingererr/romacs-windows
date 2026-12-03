@@ -278,6 +278,14 @@ impl ShownText {
     pub(crate) fn buffer_byte(&self, display: usize) -> usize {
         self.segments.as_deref().map_or(self.base + display, |s| shown_byte(s, display))
     }
+    /// If display byte DISPLAY lies inside a string segment at BUFFER whose
+    /// rendered text is TEXT, its character offset within that string.
+    pub(crate) fn string_offset(&self, display: usize, buffer: usize, text: &str) -> Option<usize> {
+        let seg = self.segments.as_deref()?.iter()
+            .find(|s| s.string && s.buffer == buffer && display >= s.display && display < s.display + s.len)?;
+        (self.text.utf8.get(seg.display..seg.display + seg.len)? == text)
+            .then(|| self.text.utf8[seg.display..display].chars().count())
+    }
 }
 
 #[derive(romacs_snapshot::Snapshot)]

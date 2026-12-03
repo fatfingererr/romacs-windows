@@ -445,7 +445,7 @@ impl Leaf<'_> {
         let area = self.windows().text_area(w, caller)?;
         // The size of the cursor painted there.
         let [x, y, width, height] = p.rect;
-        let posn = Posn { pos: p.pos, col: p.col, row: p.vpos, dx: 0, dy: 0, width, height };
+        let mut posn = Posn { pos: p.pos, col: p.col, row: p.vpos, dx: 0, dy: 0, width, height, object: None };
         // At the text area's right edge, as past a truncated row's last
         // glyph, X is on the right fringe (coordinates_in_window): its
         // posn counts X from the window's left edge, column 0, DX from the
@@ -455,6 +455,10 @@ impl Leaf<'_> {
             let wx = x + left_fringe + area.left_margin * area.column;
             return self.lispy_position(w, Some("right-fringe"), (wx, y), &Posn { col: 0, dx: x - area.body_width, ..posn });
         }
+        posn.object = self.display_object(w, area.buffer, p.pos)?.map(|object| match object {
+            DisplayObject::Image(spec) => PosnObject::Image(spec),
+            DisplayObject::String(string) => PosnObject::String(string, 0),
+        });
         self.lispy_position(w, None, (x, y), &posn)
     }
 
@@ -512,8 +516,13 @@ impl Leaf<'_> {
         let col_row = { let (c, r) = (int(p.col)?, int(p.row)?); self.cons(c, r) };
         let offset = { let (dx, dy) = (int(p.dx)?, int(p.dy)?); self.cons(dx, dy) };
         let size = { let (wd, ht) = (int(p.width)?, int(p.height)?); self.cons(wd, ht) };
+        let (string, image) = match p.object {
+            Some(PosnObject::String(value, at)) => { let at = int(at as i64)?; (self.cons(value, at), Value::NIL) }
+            Some(PosnObject::Image(spec)) => (Value::NIL, spec),
+            None => (Value::NIL, Value::NIL),
+        };
         let place = match part { Some(part) => self.intern(part), None => pos };
-        Ok(self.vm.list_value(&[w, place, xy, zero, Value::NIL, pos, col_row, Value::NIL, offset, size]))
+        Ok(self.vm.list_value(&[w, place, xy, zero, string, pos, col_row, image, offset, size]))
     }
 
     /// Fposn_at_x_y (keyboard.c:13012): make_lispy_position at pixel X, Y
@@ -564,10 +573,12 @@ impl Leaf<'_> {
             let from = place.x - self.windows().side_edges(w, &area)?[usize::from(right)][usize::from(margin)];
             (p.col, p.dx) = if margin { (from / area.column.max(1), from % area.column.max(1)) } else { (0, from) };
             if !margin { p.dy = y; }
+            p.object = None;
             return self.lispy_position(w, part, (place.x, y), &p);
         }
         // GNU's column and row of a band: the window's cell.
-        let p = Posn { pos: 0, col: place.x / area.column.max(1), row: place.y / area.line.max(1), dx: place.x, dy: y, width: area.column, height: area.line };
+        let p = Posn { pos: 0, col: place.x / area.column.max(1), row: place.y / area.line.max(1), dx: place.x, dy: y, width: area.column, height: area.line,
+                       object: None };
         self.lispy_position(w, part, (place.x, place.y), &p)
     }
 
@@ -592,18 +603,101 @@ impl Leaf<'_> {
         };
         let Some(row) = row else {
             let area = self.windows().text_area(w, "posn-at-x-y")?;
-            return Ok(Posn { pos: self.windows().start_position(w)?, col: 0, row: 0, dx: x, dy: y, width: area.column, height: area.line });
+            return Ok(Posn { pos: self.windows().start_position(w)?, col: 0, row: 0, dx: x, dy: y, width: area.column, height: area.line, object: None });
         };
         // The rows' x is unscrolled.
         let shift = self.vm.window_hscroll_px(w, buffer).map_err(Fault::Error)?.rows;
         let ask = Ask { goal: Some(romacs_layout_input::Goal::Window(x as f32 + shift as f32)), ..Ask::default() };
         let laid = self.vm.lay_out_asking(w, span.unwrap_or(Span::Lines(row, row)), ask).map_err(|error| self.rows_fault(error))?;
-        let goal = laid.and_then(|(_, answer, shown)| answer.goal.map(|goal| shown.buffer_byte(goal))).unwrap_or(row);
-        let pos = self.position_of(buffer, goal)?;
-        Ok(match self.placed(w, pos)? {
-            Some(p) => Posn { pos, col: p.col, row: p.vpos, dx: if p.left_hidden { x } else { x - p.rect[0] }, dy: y - p.rect[1], width: p.rect[2], height: p.rect[3] },
-            None => Posn { pos, col: 0, row: 0, dx: 0, dy: 0, width: 0, height: 0 },
-        })
+        let hit = laid.as_ref().and_then(|(_, answer, shown)| answer.goal.map(|display| (display, shown.buffer_byte(display), shown)));
+        let pos = self.position_of(buffer, hit.map_or(row, |(_, byte, _)| byte))?;
+        let Some(p) = self.placed(w, pos)? else {
+            return Ok(Posn { pos, col: 0, row: 0, dx: 0, dy: 0, width: 0, height: 0, object: None });
+        };
+        let (dx, dy) = (if p.left_hidden { x } else { x - p.rect[0] }, y - p.rect[1]);
+        let object = if !p.left_hidden && dx >= 0 && y >= p.row.0 && y < p.row.0 + p.row.1 {
+            self.posn_object(w, buffer, pos, dx < p.rect[2], hit)?
+        } else {
+            None
+        };
+        Ok(Posn { pos, col: p.col, row: p.vpos, dx, dy, width: p.rect[2], height: p.rect[3], object })
+    }
+
+    /// The `display' object at buffer position POS for a click on its row,
+    /// using `laid`'s HIT `(display_byte, buffer_byte, shown)`.
+    fn posn_object(
+        &mut self, w: Value, buffer: Value, pos: i64, in_glyph: bool,
+        hit: Option<(usize, usize, &crate::display::ShownText)>,
+    ) -> std::result::Result<Option<PosnObject>, Fault> {
+        match self.display_object(w, buffer, pos)? {
+            Some(DisplayObject::Image(spec)) if in_glyph => Ok(Some(PosnObject::Image(spec))),
+            Some(DisplayObject::String(string)) => {
+                let at = hit.and_then(|(display, byte, shown)| {
+                    let text = self.vm.str_view(string).and_then(|v| v.as_str())?;
+                    shown.string_offset(display, byte, text)
+                });
+                Ok(at.map(|at| PosnObject::String(string, at)))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// The image, surface, or non-empty display string at buffer position
+    /// POS in window W, via one `get-char-property'-style lookup of
+    /// `display' on BUFFER.
+    fn display_object(&mut self, w: Value, buffer: Value, pos: i64) -> std::result::Result<Option<DisplayObject>, Fault> {
+        let Ok(text) = self.vm.shown_text(buffer) else { return Ok(None) };
+        let range = text.accessible();
+        let Ok(byte) = self.byte_of(buffer, pos) else { return Ok(None) };
+        if byte < range.start.0 || byte >= range.end.0 { return Ok(None); }
+        let display = self.vm.known_symbol(crate::known::Known::Display);
+        let mut spec = self.with_buffer(buffer, |leaf| leaf.vm.char_property_at_byte(buffer, byte, display, Some(w)).map_err(Fault::Error))?.0;
+        if spec == Value::NIL { return Ok(None); }
+        let symbol_is = |leaf: &Self, name: &str, v: Value| leaf.vm.names.get(name).is_some_and(|&slot| v == Value::reference(slot + 1, 7));
+        let mut eval = true;
+        if let Some((head, tail)) = self.pair(spec) && symbol_is(self, "disable-eval", head) {
+            eval = false;
+            spec = self.pair(tail).map_or(Value::NIL, |(first, _)| first);
+        }
+        if let Ok(items) = self.vector_values(spec) {
+            for item in items { if let Some(found) = self.single_display_object(item, eval)? { return Ok(Some(found)); } }
+            return Ok(None);
+        }
+        let is_compound = self.pair(spec).is_some_and(|(head, _)| {
+            head != Value::NIL
+                && !self.pair(head).is_some_and(|(h, _)| symbol_is(self, "margin", h))
+                && !["image", "surface", "space", "when", "slice", "space-width", "height", "raise", "left-fringe", "right-fringe", "min-width"]
+                    .iter().any(|name| symbol_is(self, name, head))
+        });
+        if is_compound {
+            for item in self.vm.list_values(spec).unwrap_or_default() {
+                if let Some(found) = self.single_display_object(item, eval)? { return Ok(Some(found)); }
+            }
+            return Ok(None);
+        }
+        self.single_display_object(spec, eval)
+    }
+
+    /// What one `display' item shows in the text area: a valid image or
+    /// surface spec on a window-system frame, or a non-empty string.
+    fn single_display_object(&mut self, mut item: Value, eval: bool) -> std::result::Result<Option<DisplayObject>, Fault> {
+        let symbol_is = |leaf: &Self, name: &str, sym: Value| leaf.vm.names.get(name).is_some_and(|&slot| sym == Value::reference(slot + 1, 7));
+        if let Some((head, rest)) = self.pair(item) && symbol_is(self, "when", head) {
+            let Some((form, value)) = self.pair(rest) else { return Ok(None) };
+            if !eval || form != Value::TRUE { return Ok(None); }
+            item = value;
+        }
+        if let Some((head, rest)) = self.pair(item) && let Some((tag, tail)) = self.pair(head) && symbol_is(self, "margin", tag) {
+            let loc = self.pair(tail).map_or(Value::NIL, |(first, _)| first);
+            if symbol_is(self, "left-margin", loc) || symbol_is(self, "right-margin", loc) { return Ok(None); }
+            if loc == Value::NIL { item = self.pair(rest).map_or(rest, |(first, _)| first); }
+        }
+        if self.vm.str_view(item).is_some_and(|view| view.chars > 0) { return Ok(Some(DisplayObject::String(item))); }
+        if !self.vm.window_system_open() { return Ok(None); }
+        let Some((head, _)) = self.pair(item) else { return Ok(None) };
+        let ok = (symbol_is(self, "image", head) && self.image_spec(item)?.is_some())
+            || (symbol_is(self, "surface", head) && self.surface_glyph(item).is_some());
+        Ok(ok.then_some(DisplayObject::Image(item)))
     }
 
 
@@ -844,8 +938,14 @@ fn select_row<R>(rows: &[R], body: f32, at: Option<usize>, cursor: Option<[f32; 
     (y < body).then_some(SelectedRow { vpos, start, y, height, rect, byte })
 }
 
+/// A text-area `display' object at a position.
+enum DisplayObject { Image(Value), String(Value) }
+
+/// The object carried in a `Posn': an image/surface spec or `(STRING . POS)'.
+enum PosnObject { Image(Value), String(Value, usize) }
+
 /// buffer_posn_from_coords's answer.
-struct Posn { pos: i64, col: i64, row: i64, dx: i64, dy: i64, width: i64, height: i64 }
+struct Posn { pos: i64, col: i64, row: i64, dx: i64, dy: i64, width: i64, height: i64, object: Option<PosnObject> }
 
 /// window_text_pixel_size's X-LIMIT and Y-LIMIT: the widest x (nil none,
 /// anything but a natural number INT_MAX) and the tallest y (nil INT_MAX,
