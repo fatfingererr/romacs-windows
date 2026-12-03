@@ -3325,6 +3325,7 @@ dependencies = [
  "cc",
  "cef",
  "romacs-browser-proto",
+ "romacs-infra",
  "romacs-record",
  "rustix",
  "serde_json",
