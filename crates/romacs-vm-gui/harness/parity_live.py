@@ -242,14 +242,34 @@ class Engine:
         self.editor_runtime = None
 
     def start(self, tools):
-        """Start the compositor and the editor; a failure leaves neither running."""
+        """Start the compositor and the editor; a failure leaves neither
+        running, and its logs kept (`keep_failed')."""
         try:
             return self.launch(tools)
-        except BaseException:
+        except BaseException as error:
             # Ctrl-C and SIGTERM too: the editor's own process group no
             # longer receives the terminal's SIGINT.
             self.stop()
+            if isinstance(error, Exception):
+                self.keep_failed(error)
             raise
+
+    def keep_failed(self, error):
+        """A failed launch's editor log (its stdout and stderr), compositor
+        log and ERROR, with its exit status, copied into the directory
+        ROMACS_HARNESS_FAILED_LAUNCHES names, if it does: they outlive the
+        tree its caller deletes."""
+        keep = os.environ.get('ROMACS_HARNESS_FAILED_LAUNCHES')
+        if not keep:
+            return
+        where = Path(keep) / f"{time.strftime('%Y%m%dT%H%M%S')}-{self.name}-{self.root.name}"
+        where.mkdir(parents=True, exist_ok=True)
+        for log in [*self.root.glob(self.editor_log), self.root / 'compositor.log']:
+            if log.is_file():
+                shutil.copy(log, where / log.name)
+        process = getattr(self, 'process', None)
+        (where / 'failure.txt').write_text(f'{error}\nexit status: {process.poll() if process else None}\n'
+                                           f'argv: {self.argv}\n')
 
     def launch(self, tools):
         self.spawn(tools)

@@ -83,8 +83,29 @@ The ready marker names the major mode the buffer is in."
              (null (treesit-parser-list)))
         (keypath-ready (format "refused %s has no active parser" major-mode)))
        (t
+        (keypath-agent-stream)
         (keypath-editor-spot)
         (keypath-ready (format "ready %s" major-mode)))))))
+
+(defun keypath-agent-stream ()
+  "With KEYPATH_AGENT_STREAM naming a journal, show agent_stream/'s chat
+in a column right of the typed buffer, at its end so it follows its
+stream, fed at KEYPATH_AGENT_STREAM_PACE from the first key (\"none\":
+shown and idle, the control), looping past the trials.  The typed
+buffer keeps the frame's height: its caret stays where the calibration
+looks for it."
+  (when-let ((journal (getenv "KEYPATH_AGENT_STREAM")))
+    (load (getenv "KEYPATH_AGENT_STREAM_EL") nil t)
+    (let ((pace (getenv "KEYPATH_AGENT_STREAM_PACE")))
+      (agent-stream-gui journal (unless (equal pace "none") pace) 50
+                        (expand-file-name "stream-progress" (getenv "KEYPATH_ROOT"))
+                        'hidden))
+    (let ((column (split-window-right)))
+      (set-window-buffer column agent-stream-chat)
+      (set-window-point column (with-current-buffer agent-stream-chat (point-max))))
+    ;; The usage log's `main' records, a second apart (run.py --usage-log).
+    (when (and (getenv "ROMACS_USAGE_LOG") (fboundp 'romacs-usage-log-flush))
+      (run-with-timer 1 1 #'romacs-usage-log-flush))))
 
 (defun keypath-terminal ()
   "Open the raw cat fixture in a private Romacs terminal."
@@ -95,17 +116,42 @@ The ready marker names the major mode the buffer is in."
   (setq-local mode-line-format nil)
   (keypath-ready "ready romacs-term"))
 
+(defun keypath-streams (root count)
+  "Start COUNT synthetic Claude sessions in ROOT, each streaming a line
+every 0.1 s (fake_harness.py's `slow'), shown stacked in a right-hand
+column; the selected window stays on the left for the composer."
+  (setq romacs-agent-claude-program (getenv "KEYPATH_HARNESS"))
+  (let ((chats (mapcar (lambda (n)
+                         (romacs-agent-log-chat
+                          (romacs-agent-start root "slow 6000" (format "Stream %d" n) "claude")))
+                       (number-sequence 1 count)))
+        (column (split-window-right)))
+    (set-window-buffer column (car chats))
+    (dolist (chat (cdr chats))
+      (setq column (split-window column nil 'below))
+      (set-window-buffer column chat))))
+
 (defun keypath-chat ()
-  "Open a composer against the private synthetic provider."
+  "Open a composer against the private synthetic provider, beside
+KEYPATH_STREAMS streaming sessions when that names a count."
   (require 'romacs-agent)
   (let ((provider (getenv "KEYPATH_PROVIDER"))
-        (root (getenv "KEYPATH_ROOT")))
+        (root (getenv "KEYPATH_ROOT"))
+        (streams (getenv "KEYPATH_STREAMS")))
     (setq romacs-agent-providers
           (list (list "codex" :config-dir (expand-file-name "provider" root)
-                      :program provider)))
+                      :program provider)
+                (cons "claude" (expand-file-name "claude" root))))
+    (when streams
+      (delete-other-windows)
+      (keypath-streams root (string-to-number streams)))
+    ;; The usage log's `main' records, a second apart (run.py --usage-log).
+    (when (and (getenv "ROMACS_USAGE_LOG") (fboundp 'romacs-usage-log-flush))
+      (run-with-timer 1 1 #'romacs-usage-log-flush))
     ;; Typing in a chat opens its floating composer with the key, as
     ;; `romacs-agent-log-type' does: the four spaces open the composer.
-    (let ((chat (romacs-agent-show (romacs-agent-start root nil "Synthetic composer" "codex"))))
+    (let ((chat (romacs-agent-show (romacs-agent-start root nil "Synthetic composer" "codex")
+                                   (and streams '(display-buffer-same-window)))))
       (romacs-agent-composer-open chat (get-buffer-window chat t) "    ")
       (with-current-buffer (romacs-agent-composer-buffer chat)
         (local-set-key [f8] #'keypath-warm)
