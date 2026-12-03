@@ -40,15 +40,22 @@ that show the same thing.")
 time, a next review's date): each match reads as <volatile> before a
 buffer's text is hashed.")
 
+(defvar compat-capture-ignore nil
+  "Regexps for text a journey leaves out of the comparison: each match is
+removed before a buffer's text is hashed and its positions counted.")
+
 (defconst compat-capture--uuid
   "[0-9a-f]\\{8\\}-[0-9a-f]\\{4\\}-[0-9a-f]\\{4\\}-[0-9a-f]\\{4\\}-[0-9a-f]\\{12\\}"
   "A UUID, random in every run.")
 
 (defun compat-capture--steady (text)
   "TEXT as two runs of one build show it alike: the private HOME as ~/,
-UUIDs as <uuid>, and the matches of `compat-capture-volatile' replaced."
+UUIDs as <uuid>, the matches of `compat-capture-volatile' replaced and
+those of `compat-capture-ignore' removed."
   (setq text (replace-regexp-in-string compat-capture--uuid "<uuid>"
                                        (compat-capture--home text) t t))
+  (dolist (regexp compat-capture-ignore)
+    (setq text (replace-regexp-in-string regexp "" text t t)))
   (dolist (regexp compat-capture-volatile text)
     (setq text (replace-regexp-in-string regexp "<volatile>" text t t))))
 

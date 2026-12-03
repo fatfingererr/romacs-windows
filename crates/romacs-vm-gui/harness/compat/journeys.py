@@ -63,7 +63,10 @@ INTERFACE = [
     # Help
     j('help-function-rust', ['C-h f', '"forward-char"', 'RET']),
     j('help-function-lisp', ['C-h f', '"count-words"', 'RET']),
-    j('help-variable', ['C-h v', '"fill-column"', 'RET']),
+    # The Customize interface is deleted (7267349d0): its link in a
+    # variable's help is not compared.
+    j('help-variable', ['C-h v', '"fill-column"', 'RET'],
+      setup='(progn (setq compat-capture-ignore (list "^  You can customize this variable\\\\.\n")) t)'),
     j('help-key-rust', [{'raw': 'C-h k C-f'}]),
     j('help-key-lisp', [{'raw': 'C-h k C-x C-f'}]),
     j('help-mode', ['C-h m']),
@@ -106,13 +109,6 @@ INTERFACE = [
     j('kmacro-region-lines', ['<f3>', 'C-a', '"* "', '<f4>', 'C-n C-SPC C-n C-n C-n',
                               'C-x C-k r'], visit=LIST),
     j('kmacro-from-lisp', ['M-x', '"compat-macro"', 'RET'], setup=DEFINE),
-    # Customize
-    j('customize-variable-set', ['M-x', '"customize-variable"', 'RET', '"fill-column"', 'RET',
-                                 'C-s', '"Fill Column: "', 'RET', 'C-k', '"72"', 'C-c C-c']),
-    j('customize-variable-save', ['M-x', '"customize-variable"', 'RET', '"fill-column"', 'RET',
-                                  'C-s', '"Fill Column: "', 'RET', 'C-k', '"73"', 'C-x C-s']),
-    j('customize-face', ['M-x', '"customize-face"', 'RET', '"bold"', 'RET']),
-    j('customize-group', ['M-x', '"customize-group"', 'RET', '"fill"', 'RET']),
     # Search
     j('isearch-forward', ['C-s', '"foo"', 'C-s', 'C-s', 'RET']),
     j('isearch-backward', ['M->', 'C-r', '"river"', 'C-r', 'RET']),

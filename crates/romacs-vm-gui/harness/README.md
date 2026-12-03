@@ -962,7 +962,7 @@ show the captured counts and periods.
 `compat/` holds the journeys of the compatibility bar that `tools/compat`
 runs (`tools/compat --help`): `journeys.py` (about 60 of the familiar
 interface: keys, the minibuffer and completion, help, windows, kill and
-yank, undo, the mark, keyboard macros, Customize, search) and `packages.py`
+yank, undo, the mark, keyboard macros, search) and `packages.py`
 (dired, notmuch over `notmuch_fixture.py`'s store, an offline jabber chat,
 a gnosis review over a fresh database, romacs-agent on the stand-in
 harnesses, romacs-term, a vc-plus log over a fixed repository).

@@ -9,7 +9,7 @@
 state of every journey, each journey twice, in DIR/run.json.  The units are
 the tree's check modules (`make check-list'), GNU's suites for the interface
 (simple-tests, minibuffer-tests, keymap-tests, kmacro-tests, window-tests,
-help-fns-tests, cus-edit-tests, isearch-tests, register-tests) and the
+help-fns-tests, isearch-tests, register-tests) and the
 external packages FILE names.  `compare' prints the packages percentage, the
 interface percentages (journeys, and GNU's suites' baseline-passing tests)
 and every miss with its reason; it exits 1 when anything is missed.

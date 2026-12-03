@@ -23,7 +23,7 @@ PREFIX = 'ERT-SCOREBOARD '
 # under test/gnu/test.  A name the pin lacks is reported, not dropped.
 INTERFACE = ('lisp/simple-tests.el', 'lisp/minibuffer-tests.el', 'src/keymap-tests.el',
              'lisp/kmacro-tests.el', 'src/window-tests.el', 'lisp/help-fns-tests.el',
-             'lisp/cus-edit-tests.el', 'lisp/isearch-tests.el', 'lisp/register-tests.el')
+             'lisp/isearch-tests.el', 'lisp/register-tests.el')
 
 
 def test_ert(tree):
