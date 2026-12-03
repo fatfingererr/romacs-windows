@@ -15,6 +15,10 @@ pub type Iter<'a> = std::iter::Chain<std::slice::Iter<'a, FrameGlyph>, std::slic
 /// Some glyphs in order (`Glyphs::range`).
 pub type Range<'a> = std::iter::Take<std::iter::Skip<Iter<'a>>>;
 
+/// Room for a tab bar's and a status bar's glyphs, so painting them
+/// grows no vector.
+const BARS_ROOM: usize = 512;
+
 /// The glyphs of a `FrameGlyphBuffer`, read as one sequence: the windows',
 /// then the bars'. A mutable use copies the part it changes first, when
 /// another frame shares it.
@@ -42,6 +46,7 @@ impl Glyphs {
     /// From here on, the glyphs added are the bars'.
     pub fn begin_bars(&mut self) {
         self.at_bars = true;
+        if self.bars.is_empty() { Arc::make_mut(&mut self.bars).reserve(BARS_ROOM); }
     }
 
     /// The glyphs as they were before `begin_bars`: the bars' are gone and
@@ -50,16 +55,19 @@ impl Glyphs {
         (self.bars, self.at_bars) = (Arc::default(), false);
     }
 
+    #[inline]
     #[must_use]
     pub fn len(&self) -> usize {
         self.body.len() + self.bars.len()
     }
 
+    #[inline]
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
+    #[inline]
     #[must_use]
     pub fn get(&self, index: usize) -> Option<&FrameGlyph> {
         self.body.get(index).or_else(|| self.bars.get(index - self.body.len()))
@@ -81,34 +89,42 @@ impl Glyphs {
         self.iter().skip(range.start).take(range.end - range.start)
     }
 
+    #[inline]
     pub fn get_mut(&mut self, index: usize) -> Option<&mut FrameGlyph> {
         let body = self.body.len();
         if index < body { Arc::make_mut(&mut self.body).get_mut(index) } else { Arc::make_mut(&mut self.bars).get_mut(index - body) }
     }
 
+    #[inline]
     #[must_use]
     pub fn first(&self) -> Option<&FrameGlyph> {
         self.get(0)
     }
 
+    #[inline]
     #[must_use]
     pub fn last(&self) -> Option<&FrameGlyph> {
         self.bars.last().or_else(|| self.body.last())
     }
 
+    #[inline]
     pub fn iter(&self) -> Iter<'_> {
         self.body.iter().chain(self.bars.iter())
     }
 
+    #[inline]
     pub fn iter_mut(&mut self) -> std::iter::Chain<std::slice::IterMut<'_, FrameGlyph>, std::slice::IterMut<'_, FrameGlyph>> {
         Arc::make_mut(&mut self.body).iter_mut().chain(Arc::make_mut(&mut self.bars).iter_mut())
     }
 
+    #[expect(clippy::inline_always, reason = "the push's own part, inlined with it")]
+    #[inline(always)]
     fn adding(&mut self) -> &mut Vec<FrameGlyph> {
         Arc::make_mut(if self.at_bars { &mut self.bars } else { &mut self.body })
     }
 
     /// The last glyph.
+    #[inline]
     pub fn last_mut(&mut self) -> Option<&mut FrameGlyph> {
         if self.bars.is_empty() { Arc::make_mut(&mut self.body).last_mut() } else { Arc::make_mut(&mut self.bars).last_mut() }
     }
@@ -123,6 +139,8 @@ impl Glyphs {
         if index < body { Arc::make_mut(&mut self.body).remove(index) } else { Arc::make_mut(&mut self.bars).remove(index - body) }
     }
 
+    #[expect(clippy::inline_always, reason = "a layout pushes thousands of glyphs a frame: each is built in place only where the push is inlined into its builder")]
+    #[inline(always)]
     pub fn push(&mut self, glyph: FrameGlyph) {
         self.adding().push(glyph);
     }
@@ -159,6 +177,7 @@ impl std::fmt::Debug for Glyphs {
 
 impl std::ops::Index<usize> for Glyphs {
     type Output = FrameGlyph;
+    #[inline]
     fn index(&self, index: usize) -> &FrameGlyph {
         let body = self.body.len();
         if index < body { &self.body[index] } else { &self.bars[index - body] }
@@ -166,6 +185,7 @@ impl std::ops::Index<usize> for Glyphs {
 }
 
 impl std::ops::IndexMut<usize> for Glyphs {
+    #[inline]
     fn index_mut(&mut self, index: usize) -> &mut FrameGlyph {
         let body = self.body.len();
         if index < body { &mut Arc::make_mut(&mut self.body)[index] } else { &mut Arc::make_mut(&mut self.bars)[index - body] }
