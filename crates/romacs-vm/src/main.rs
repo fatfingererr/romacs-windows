@@ -88,10 +88,6 @@ fn main_result() -> Result<(), String> {
         vm.install_lisp_prelude()?;
     }
     for pair in args.chunks(2) {
-        if pair.len() == 2 && pair[0] == "--cache-store" {
-            vm.set_source_cache_store(std::path::PathBuf::from(&pair[1]))?;
-            continue;
-        }
         if pair.len() == 2 && pair[0] == "--gc-floor" {
             vm.set_collection_floor(pair[1].parse().map_err(|_| "invalid GC floor")?);
             continue;

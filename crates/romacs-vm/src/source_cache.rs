@@ -1,8 +1,6 @@
 //! Source-addressed IR. Function IDs are stable; their constants remain GC roots.
 use super::*;
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
-mod persistent;
 mod prepared;
 #[cfg(test)]
 mod cache_tests;
@@ -84,7 +82,6 @@ const LAMBDA_WALK_LIMIT: usize = 4096;
 pub(super) struct SourceCache {
     entries: NameMap<String, Entry>,
     stats: SourceCacheStats,
-    store: Option<PathBuf>,
     prepared: Vec<prepared::Prepared>,
     last_guard: Option<Entry>,
 }
@@ -109,19 +106,6 @@ impl Vm {
         match p {
             Primitive::CacheClear => {
                 self.clear_source_cache();
-                if let Some(store) = &self.source_cache.store {
-                    for file in crate::host::read_dir(store).map_err(|e| e.to_string())? {
-                        let file = file.map_err(|e| e.to_string())?;
-                        if file
-                            .file_name()
-                            .to_str()
-                            .is_some_and(|s| s.starts_with("source-") && s.len() == 71)
-                        {
-                            let removed = crate::host::remove_file(file.path());
-                            removed.map_err(|e| e.to_string())?;
-                        }
-                    }
-                }
                 Ok(Value::NIL)
             }
             Primitive::CacheStats => {
@@ -169,11 +153,6 @@ impl Vm {
     pub(super) fn source_code_roots(&self, roots: &mut Vec<usize>) {
         roots.extend(self.source_cache.entries.values().map(|e| e.function));
         roots.extend(self.source_cache.prepared.iter().map(|p| p.function));
-    }
-    pub fn set_source_cache_store(&mut self, path: PathBuf) -> Result<()> {
-        crate::host::create_dir_all(&path).map_err(|e| e.to_string())?;
-        self.source_cache.store = Some(path);
-        Ok(())
     }
     fn cache_valid(&self, e: &Entry) -> bool {
         e.macros.iter().all(|(s, v, stamp)| {
@@ -416,9 +395,6 @@ impl Vm {
             return Ok(f);
         }
         let k = key(source);
-        if let Some(f) = self.load_source_ir(&k, form)? {
-            return Ok(f);
-        }
         // REENTRY(compile_guarded, held): an open compiler builder holds collection
         let (function, compiled, e) = self.compile_guarded(form)?;
         self.source_cache.last_guard = Some(e.clone());
@@ -441,34 +417,6 @@ impl Vm {
                 .iter()
                 .all(|(s, _, stamp)| !stamp.is_empty() && self.constant_macro(*s))
         {
-            // Form::Object owns a root in this VM, even when optimization
-            // removed its Op::Const. Never recompile such input in `portable`.
-            if self.source_cache.store.is_some() && e.macros.is_empty() && !contains_local_object(form) {
-                // Reproduce this compilation's declarations kind for kind: a
-                // file-local special must not become a global one.
-                let mut portable = Vm::new();
-                for (name, kind) in &e.specials {
-                    match kind {
-                        SpecialKind::Global => portable.declare_special_raw(name, Value::NIL),
-                        SpecialKind::FileLocal => {
-                            portable.mutator.file_specials.insert(name.clone());
-                        }
-                        SpecialKind::Lexical => {}
-                    }
-                }
-                portable.mutator.seed_file_specials = true;
-                portable.mutator.file_level_request = file_level;
-                // REENTRY(compile, held): an open compiler builder holds collection
-                let function = portable.compile(form)?;
-                portable.source_cache.store = self.source_cache.store.clone();
-                let disk_entry = Entry {
-                    function,
-                    macros: vec![],
-                    specials: e.specials.clone(),
-                    calls: vec![],
-                };
-                portable.save_source_ir(&k, 0, 0, &disk_entry)?;
-            }
             self.trim_source_cache();
             self.source_cache.entries.insert(k, e);
         }
@@ -774,20 +722,10 @@ fn contains_identity(form: &Form) -> bool {
         _ => false,
     }
 }
-fn contains_local_object(form: &Form) -> bool {
-    match form {
-        Form::Object(_) => true,
-        Form::List(items) | Form::Vector(items) => items.iter().any(contains_local_object),
-        Form::Dotted(items, tail) => {
-            items.iter().any(contains_local_object) || contains_local_object(tail)
-        }
-        _ => false,
-    }
-}
 fn form_stamp(forms: &[Form]) -> String {
     serde_json::Value::Array(forms.iter().map(form_json).collect()).to_string()
 }
-pub(super) fn form_json(f: &Form) -> serde_json::Value {
+fn form_json(f: &Form) -> serde_json::Value {
     use serde_json::{Value as J, json};
     match f {
         Form::Generated(_) | Form::Object(_) => J::Null,
