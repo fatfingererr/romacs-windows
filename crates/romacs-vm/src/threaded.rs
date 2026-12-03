@@ -957,9 +957,9 @@ impl Vm {
     /// Every suspended engine's running activation, oldest engine first, as
     /// Lisp data: ((ENGINE running FUNCTION FILE START)...). FUNCTION is nil in
     /// a continuation (`K_CODE`), which runs no function's code. FILE and START
-    /// say where its registers are. The frames an engine saved stay with the
-    /// engine while it is suspended, out of the Vm's reach: the backtrace
-    /// names their calls.
+    /// say where its registers are. The frames an engine saved below its
+    /// running activation are not listed: they are `MutatorRest::frames`,
+    /// whose calls the backtrace names.
     pub(crate) fn suspended_activations(&mut self) -> Value {
         let number = |n: usize| Value::integer(i64::try_from(n).expect("an index fits i64")).expect("an index fits a fixnum");
         let running = self.intern("running");
@@ -1023,7 +1023,8 @@ impl Inst {
 /// its `frames_base`. The caller's instruction and registers are addresses
 /// (`Send`, as `MutatorRest::site_leaf`): a register file never moves under
 /// a frame but by `grow_registers`, which rebases them.
-#[derive(Clone, Copy)]
+// Not `Copy`: a frame's addresses are good only while it is in
+// `MutatorRest::frames` (`Frame::call`).
 pub(crate) struct Frame {
     pc: usize,
     regs: usize,
@@ -1068,7 +1069,10 @@ impl Frame {
         self.mark = if on { self.mark | EXIT_FLAG } else { self.mark & !EXIT_FLAG };
         was != on
     }
-    /// The call that entered this frame's callee (`call_window`).
+    /// The call that entered this frame's callee (`call_window`). Only a
+    /// frame in `MutatorRest::frames` is asked: nothing outside this module
+    /// can hold one popped, as a frame is not `Copy` and `pop_frame` is the
+    /// engine's.
     pub(crate) fn call(&self) -> Option<(Value, &[Value])> {
         call_window(self.pc, self.regs)
     }
@@ -2816,7 +2820,13 @@ fn leave_derived(e: &mut Engine<'_>, mark: usize) {
 /// A normal return's leave: `ret' has run the hooks.
 #[inline(never)]
 fn leave_return(e: &mut Engine<'_>, mark: usize) {
-    if mark < NO_MARK { e.vm.mutator.backtrace.leave(mark); }
+    if mark < NO_MARK {
+        e.vm.mutator.backtrace.leave(mark);
+    } else if mark & EXIT_FLAG as usize != 0 {
+        // A flagged derived call returning with the hooks off (another
+        // owner's turn reset them): its flag leaves with it.
+        leave_derived(e, mark);
+    }
 }
 /// A call's backtrace entry, the common case: its arguments in the caller's
 /// registers, no hook armed, room in the activations. It makes no call, so

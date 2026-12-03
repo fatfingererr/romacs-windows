@@ -54,11 +54,9 @@ fn vm_with(source: &str) -> Vm {
 /// did so once more: 1,632 against 223 (7.3), an incremental gate build;
 /// the bar moved to 7.5.
 ///
-/// The gate runs it with glibc's defaults. This test binary's engine takes
-/// its 768-byte frames buffer from glibc at every entry, so with
-/// `glibc.malloc.tcache_count=0` it reads 5.37. The production editor's
-/// request cost is allocator-independent (measured: 2,399 instructions a
-/// request either way).
+/// The gate runs it with glibc's defaults. An engine's frames are the
+/// mutator's (`MutatorRest::frames`), so an entry takes no buffer from the
+/// allocator.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "counts instructions of an optimized, non-incremental build")]
 fn a_call_from_rust_costs_at_most_7_5_direct_calls() {
