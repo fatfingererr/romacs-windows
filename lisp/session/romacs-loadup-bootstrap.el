@@ -528,9 +528,6 @@ form whose feature is loaded."
 (romacs--make-default-fontsets)
 (romacs--stage-fontsets)
 
-;; Saved settings stay out of the user's init, in every launch of this chain.
-(require 'romacs-saved-settings)
-
 ;; startup.el command-line (startup.el:1479): variables whose standard value
 ;; depends on the runtime (user-mail-address and friends) get it once the
 ;; preloaded files are in.  Romacs does not run command-line in this

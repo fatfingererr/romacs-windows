@@ -7,12 +7,13 @@ runs each route GNU saves settings from: `package-install' from a local
 archive, `load-theme' answering its two questions, `customize-save-variable',
 `customize-save-customized', a saved face, the `!' answer to unsafe local
 variables, `disable-command', `enable-command', and the `y' answer to a
-disabled command.  After each step the init's and custom.el's SHA-256 must be
-what they were, and at the end the session holds every value: the live image
+disabled command.  A custom.el planted beside the init signals an error and
+leaves a mark if anything loads it: nothing may.  After each step the init's
+and custom.el's SHA-256 must be what they were, and at the end the session holds every value: the live image
 keeps settings, and the init its owner writes reproduces them.
 
   existing  an init the user wrote: it stays byte-identical.
-  absent    no init yet: it stays absent, and so does custom.el.
+  absent    no init yet: it stays absent, and custom.el unread.
   quick     -Q: nothing is written, and no ~/.emacs appears.
   agent     the option tools over MCP: search, describe, set and save, a value
             that does not fit refused, no file written, and set and save
@@ -69,6 +70,9 @@ class Journey:
         self.server = Server(args, base, name)
         self.init = self.server.home / '.config/romacs/init.el'
         self.custom = self.server.home / '.config/romacs/custom.el'
+        self.custom_loaded = self.server.root / 'work/custom-loaded'
+        self.custom.write_text(f'(write-region "" nil {lisp(self.custom_loaded)})\n'
+                               '(error "custom.el must not be loaded")\n')
         if init is None:
             self.init.unlink()
         else:
@@ -259,8 +263,11 @@ def whole_journey(args, base, name, init):
         j.everything()
         held = j.held()
         libraries = j.eval("(list (featurep 'cus-edit) (featurep 'wid-edit))")
+        loaded = j.custom_loaded.exists()
         return {'steps': j.steps, 'held': held, 'init': j.before, 'cus_edit_wid_edit': libraries,
-                'ok': all(held.values()) and all(s['init_unchanged'] and s['custom_unchanged'] for s in j.steps)}
+                'custom_loaded': loaded,
+                'ok': (all(held.values()) and not loaded
+                       and all(s['init_unchanged'] and s['custom_unchanged'] for s in j.steps))}
     finally:
         j.close()
 
@@ -280,8 +287,7 @@ def quick(args, base):
     keyboard, which the probe records, writes no file."""
     j = Journey(args, base, 'qk')
     s = j.server
-    ran, loaded = s.root / 'work/ran', s.root / 'work/loaded'
-    j.custom.write_text(f'(write-region "" nil {lisp(loaded)})\n')
+    ran, loaded = s.root / 'work/ran', j.custom_loaded
     saved = sha(j.custom)
     probe = s.root / 'work/probe.el'
     probe.write_text(f"""(advice-add 'disable-command :after
