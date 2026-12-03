@@ -56,23 +56,10 @@
 (require 'org-refile)
 (require 'org-element)
 
-(declare-function diary-add-to-list "diary-lib"
-                  (date string specifier &optional marker globcolor literal))
-(declare-function calendar-iso-to-absolute      "cal-iso"    (date))
-(declare-function calendar-astro-date-string    "cal-julian" (&optional date))
-(declare-function calendar-bahai-date-string    "cal-bahai"  (&optional date))
-(declare-function calendar-chinese-date-string  "cal-china"  (&optional date))
-(declare-function calendar-coptic-date-string   "cal-coptic" (&optional date))
-(declare-function calendar-ethiopic-date-string "cal-coptic" (&optional date))
-(declare-function calendar-french-date-string   "cal-french" (&optional date))
-(declare-function calendar-goto-date            "cal-move"   (date))
-(declare-function calendar-hebrew-date-string   "cal-hebrew" (&optional date))
-(declare-function calendar-islamic-date-string  "cal-islam"  (&optional date))
-(declare-function calendar-iso-date-string      "cal-iso"    (&optional date))
-(declare-function calendar-iso-from-absolute    "cal-iso"    (date))
-(declare-function calendar-julian-date-string   "cal-julian" (&optional date))
-(declare-function calendar-mayan-date-string    "cal-mayan"  (&optional date))
-(declare-function calendar-persian-date-string  "cal-persia" (&optional date))
+(declare-function calendar-iso-to-absolute      "calendar"   (date))
+(declare-function calendar-iso-date-string      "calendar"   (&optional date))
+(declare-function calendar-iso-from-absolute    "calendar"   (date))
+(declare-function holiday-in-range              "holidays"   (d1 d2))
 (declare-function calendar-check-holidays       "holidays" (date))
 
 (declare-function org-datetree-find-date-create "org-datetree"
@@ -1306,17 +1293,18 @@ in the past."
   :type 'boolean)
 
 (defcustom org-agenda-diary-file 'diary-file
-  "File to which to add new entries with the `i' key in agenda and calendar.
-When this is the symbol `diary-file', the functionality in the Emacs
-calendar will be used to add entries to the `diary-file'.  But when this
-points to a file, `org-agenda-diary-entry' will be used instead."
+  "Org file to which to add new entries with the `i' key in agenda and calendar.
+Romacs has no diary file: while this is the symbol `diary-file', `i'
+asks for an Org file to be set here."
   :group 'org-agenda
   :type '(choice
 	  (const :tag "The standard Emacs diary file" diary-file)
 	  (file :tag "Special Org file diary entries")))
 
 (defcustom org-agenda-include-diary nil
-  "If non-nil, include in the agenda entries from the Emacs Calendar's diary.
+  "Romacs has no diary file: this adds nothing to the agenda.
+Kept so settings and custom commands that set it still load; Org's own
+`%%(...)' diary sexps are listed whatever its value.
 Custom commands can set this variable in the options section."
   :group 'org-agenda-daily/weekly
   :type 'boolean)
@@ -2503,9 +2491,6 @@ The following commands are available:
 (org-defkey org-agenda-mode-map "," #'org-agenda-priority)
 (org-defkey org-agenda-mode-map "i" #'org-agenda-diary-entry)
 (org-defkey org-agenda-mode-map "c" #'org-agenda-goto-calendar)
-(org-defkey org-agenda-mode-map "C" #'org-agenda-convert-date)
-(org-defkey org-agenda-mode-map "M" #'org-agenda-phases-of-moon)
-(org-defkey org-agenda-mode-map "S" #'org-agenda-sunrise-sunset)
 (org-defkey org-agenda-mode-map "h" #'org-agenda-holidays)
 (org-defkey org-agenda-mode-map "H" #'org-agenda-holidays)
 (org-defkey org-agenda-mode-map "\C-c\C-x\C-i" #'org-agenda-clock-in)
@@ -2698,10 +2683,7 @@ The following commands are available:
     ("Calendar/Diary"
      ["New Diary Entry" org-agenda-diary-entry (org-agenda-check-type nil 'agenda)]
      ["Goto Calendar" org-agenda-goto-calendar (org-agenda-check-type nil 'agenda)]
-     ["Phases of the Moon" org-agenda-phases-of-moon (org-agenda-check-type nil 'agenda)]
-     ["Sunrise/Sunset" org-agenda-sunrise-sunset (org-agenda-check-type nil 'agenda)]
      ["Holidays" org-agenda-holidays (org-agenda-check-type nil 'agenda)]
-     ["Convert" org-agenda-convert-date (org-agenda-check-type nil 'agenda)]
      "--"
      ["Create iCalendar File" org-icalendar-combine-agenda-files t])
     "--"
@@ -4510,11 +4492,6 @@ items if they have an hour specification like [h]h:mm."
 				 file date
 				 org-agenda-entry-types)))))
 	    (setq rtnall (append rtnall rtn)))) ;; all entries
-	(when org-agenda-include-diary
-	  (let ((org-agenda-search-headline-for-time t))
-	    (require 'diary-lib)
-	    (setq rtn (org-get-entries-from-diary date))
-	    (setq rtnall (append rtnall rtn))))
 	(when (or rtnall org-agenda-show-all-dates)
 	  (setq day-cnt (1+ day-cnt))
 	  (insert
@@ -5336,105 +5313,6 @@ of what a project is and how to check if it stuck, customize the variable
 ;;; Diary integration
 
 (defvar org-disable-agenda-to-diary nil)          ;Dynamically-scoped param.
-(defvar diary-list-entries-hook)
-(defvar diary-time-regexp)
-(defvar diary-modify-entry-list-string-function)
-(defvar diary-file-name-prefix)
-(defvar diary-display-function)
-
-(defun org-get-entries-from-diary (date)
-  "Get the (Emacs Calendar) diary entries for DATE."
-  (require 'diary-lib)
-  (declare-function diary-fancy-display "diary-lib" ())
-  (let* ((diary-fancy-buffer "*temporary-fancy-diary-buffer*")
-	 (diary-display-function #'diary-fancy-display)
-	 (pop-up-frames nil)
-	 (diary-list-entries-hook
-	  (cons 'org-diary-default-entry diary-list-entries-hook))
-	 (diary-file-name-prefix nil) ; turn this feature off
-	 (diary-modify-entry-list-string-function
-	  #'org-modify-diary-entry-string)
-	 (diary-time-regexp (concat "^" diary-time-regexp))
-	 entries
-	 (org-disable-agenda-to-diary t))
-    (save-excursion
-      (save-window-excursion
-        (diary-list-entries date 1)))
-    (if (not (get-buffer diary-fancy-buffer))
-	(setq entries nil)
-      (with-current-buffer diary-fancy-buffer
-	(setq buffer-read-only nil)
-	(if (zerop (buffer-size))
-	    ;; No entries
-	    (setq entries nil)
-	  ;; Omit the date and other unnecessary stuff
-	  (org-agenda-cleanup-fancy-diary)
-	  ;; Add prefix to each line and extend the text properties
-	  (if (zerop (buffer-size))
-	      (setq entries nil)
-	    (setq entries (buffer-substring (point-min) (- (point-max) 1)))
-	    (setq entries
-		  (with-temp-buffer
-		    (insert entries) (goto-char (point-min))
-		    (while (re-search-forward "\n[ \t]+\\(.+\\)$" nil t)
-		      (unless (save-match-data (string-match diary-time-regexp (match-string 1)))
-			(replace-match (concat "; " (match-string 1)))))
-		    (buffer-string)))))
-	(set-buffer-modified-p nil)
-	(kill-buffer diary-fancy-buffer)))
-    (when entries
-      (setq entries (org-split-string entries "\n"))
-      (setq entries
-	    (mapcar
-	     (lambda (x)
-	       (setq x (org-agenda-format-item "" x nil "Diary" nil 'time))
-	       ;; Extend the text properties to the beginning of the line
-	       (org-add-props x (text-properties-at (1- (length x)) x)
-		 'type "diary" 'date date 'face 'org-agenda-diary))
-	     entries)))))
-
-(defvar org-agenda-cleanup-fancy-diary-hook nil
-  "Hook run when the fancy diary buffer is cleaned up.")
-
-(defun org-agenda-cleanup-fancy-diary ()
-  "Remove unwanted stuff in buffer created by `diary-fancy-display'.
-This gets rid of the date, the underline under the date, and the
-dummy entry installed by Org mode to ensure non-empty diary for
-each date.  It also removes lines that contain only whitespace."
-  (goto-char (point-min))
-  (if (looking-at ".*?:[ \t]*")
-      (progn
-	(replace-match "")
-	(re-search-forward "\n=+$" nil t)
-	(replace-match "")
-	(while (re-search-backward "^ +\n?" nil t) (replace-match "")))
-    (re-search-forward "\n=+$" nil t)
-    (delete-region (point-min) (min (point-max) (1+ (match-end 0)))))
-  (goto-char (point-min))
-  (while (re-search-forward "^ +\n" nil t)
-    (replace-match ""))
-  (goto-char (point-min))
-  (when (re-search-forward "^Org mode dummy\n?" nil t)
-    (replace-match ""))
-  (run-hooks 'org-agenda-cleanup-fancy-diary-hook))
-
-(defun org-modify-diary-entry-string (string)
-  "Add text properties to string, allowing Org to act on it."
-  (org-add-props string nil
-    'mouse-face 'highlight
-    'help-echo (if buffer-file-name
-		   (format "mouse-2 or RET jump to diary file %s"
-			   (abbreviate-file-name buffer-file-name))
-		 "")
-    'org-agenda-diary-link t
-    'org-marker (org-agenda-new-marker (line-beginning-position))))
-
-(defun org-diary-default-entry ()
-  "Add a dummy entry to the diary.
-Needed to avoid empty dates which mess up holiday display."
-  ;; Catch the error if dealing with the new add-to-diary-alist
-  (when org-disable-agenda-to-diary
-    (diary-add-to-list original-date "Org mode dummy" "")))
 
 (defvar org-diary-last-run-time nil)
 
@@ -10481,100 +10359,35 @@ a timestamp can be added there."
   (org-fold-show-set-visibility 'lineage))
 
 (defun org-agenda-diary-entry ()
-  "Make a diary entry, like the `i' command from the calendar.
-All the standard commands work: block, weekly etc.
-When `org-agenda-diary-file' points to a file,
-`org-agenda-diary-entry-in-org-file' is called instead to create
-entries in that Org file."
+  "Add an entry for the date at point to the Org file `org-agenda-diary-file'.
+Romacs has no diary file: with `org-agenda-diary-file' still `diary-file',
+say so."
   (interactive)
-  (if (not (eq org-agenda-diary-file 'diary-file))
-      (org-agenda-diary-entry-in-org-file)
-    (require 'diary-lib)
-    (let* ((char (read-char-exclusive
-		  "Diary entry: [d]ay [w]eekly [m]onthly [y]early\
- [a]nniversary [b]lock [c]yclic"))
-	   (cmd (cdr (assoc char
-			    '((?d . diary-insert-entry)
-			      (?w . diary-insert-weekly-entry)
-			      (?m . diary-insert-monthly-entry)
-			      (?y . diary-insert-yearly-entry)
-			      (?a . diary-insert-anniversary-entry)
-			      (?b . diary-insert-block-entry)
-			      (?c . diary-insert-cyclic-entry)))))
-	   (oldf (symbol-function 'calendar-cursor-to-date))
-	   ;; (buf (get-file-buffer (substitute-in-file-name diary-file)))
-	   (point (point))
-	   (mark (or (mark t) (point))))
-      (unless cmd
-	(user-error "No command associated with <%c>" char))
-      (unless (and (get-text-property point 'day)
-		   (or (not (equal ?b char))
-		       (get-text-property mark 'day)))
-	(user-error "Don't know which date to use for diary entry"))
-      ;; We implement this by hacking the `calendar-cursor-to-date' function
-      ;; and the `calendar-mark-ring' variable.  Saves a lot of code.
-      (let ((calendar-mark-ring
-	     (list (calendar-gregorian-from-absolute
-		    (or (get-text-property mark 'day)
-			(get-text-property point 'day))))))
-	(unwind-protect
-	    (progn
-	      (fset 'calendar-cursor-to-date
-		    (lambda (&optional _error _dummy)
-		      (calendar-gregorian-from-absolute
-		       (get-text-property point 'day))))
-	      (call-interactively cmd))
-	  (fset 'calendar-cursor-to-date oldf))))))
-
-(defun org-agenda-execute-calendar-command (cmd)
-  "Execute a calendar command from the agenda with date from cursor."
-  (org-agenda-check-type t 'agenda)
-  (require 'diary-lib)
-  (unless (get-text-property (min (1- (point-max)) (point)) 'day)
-    (user-error "Don't know which date to use for the calendar command"))
-  (let* ((oldf (symbol-function 'calendar-cursor-to-date))
-	 (point (point))
-	 (date (calendar-gregorian-from-absolute
-		(get-text-property point 'day))))
-    ;; the following 2 vars are needed in the calendar
-    (org-dlet
-	((displayed-month (car date))
-	 (displayed-year (nth 2 date)))
-      (unwind-protect
-	  (progn
-	    (fset 'calendar-cursor-to-date
-		  (lambda (&optional _error _dummy)
-		    (calendar-gregorian-from-absolute
-		     (get-text-property point 'day))))
-	    (call-interactively cmd))
-	(fset 'calendar-cursor-to-date oldf)))))
-
-(defun org-agenda-phases-of-moon ()
-  "Display the phases of the moon for the 3 months around the cursor date."
-  (interactive)
-  (org-agenda-execute-calendar-command 'calendar-lunar-phases))
+  (if (eq org-agenda-diary-file 'diary-file)
+      (user-error "Set `org-agenda-diary-file' to an Org file to add entries to it")
+    (org-agenda-diary-entry-in-org-file)))
 
 (defun org-agenda-holidays ()
-  "Display the holidays for the 3 months around the cursor date."
+  "List the holidays of the month at point and the months either side of it."
   (interactive)
-  (org-agenda-execute-calendar-command 'calendar-list-holidays))
-
-(defvar calendar-longitude)      ; defined in calendar.el
-(defvar calendar-latitude)       ; defined in calendar.el
-(defvar calendar-location-name)  ; defined in calendar.el
-
-(defun org-agenda-sunrise-sunset (arg)
-  "Display sunrise and sunset for the cursor date.
-Latitude and longitude can be specified with the variables
-`calendar-latitude' and `calendar-longitude'.  When called with prefix
-argument, latitude and longitude will be prompted for."
-  (interactive "P")
-  (require 'solar)
-  (let ((calendar-longitude (if arg nil calendar-longitude))
-	(calendar-latitude  (if arg nil calendar-latitude))
-	(calendar-location-name
-	 (if arg "the given coordinates" calendar-location-name)))
-    (org-agenda-execute-calendar-command 'calendar-sunrise-sunset)))
+  (org-agenda-check-type t 'agenda)
+  (let* ((day (or (get-text-property (min (1- (point-max)) (point)) 'day)
+                  (user-error "Don't know which date to use for the holidays")))
+         (month (calendar-extract-month (calendar-gregorian-from-absolute day)))
+         (year (calendar-extract-year (calendar-gregorian-from-absolute day)))
+         (m1 month) (y1 year) (m2 month) (y2 year))
+    (calendar-increment-month m1 y1 -1)
+    (calendar-increment-month m2 y2 1)
+    (let ((holidays (holiday-in-range
+                     (calendar-absolute-from-gregorian (list m1 1 y1))
+                     (calendar-absolute-from-gregorian
+                      (list m2 (calendar-last-day-of-month m2 y2) y2)))))
+      (with-output-to-temp-buffer "*Holidays*"
+        (if (null holidays)
+            (princ "No holidays known.\n")
+          (dolist (h holidays)
+            (princ (format "%s: %s\n" (calendar-date-string (car h))
+                           (mapconcat #'identity (cdr h) "; ")))))))))
 
 (defun org-agenda-goto-calendar ()
   "Open the Emacs calendar with the date at the cursor."
@@ -10583,9 +10396,7 @@ argument, latitude and longitude will be prompted for."
   (let* ((day (or (get-text-property (min (1- (point-max)) (point)) 'day)
 		  (user-error "Don't know which date to open in calendar")))
 	 (date (calendar-gregorian-from-absolute day))
-	 (calendar-move-hook nil)
-	 (calendar-view-holidays-initially-flag nil)
-	 (calendar-view-diary-initially-flag nil))
+	 (calendar-move-hook nil))
     (calendar)
     (calendar-goto-date date)))
 
@@ -10601,34 +10412,6 @@ This is a command that has to be installed in `calendar-mode-map'."
     (org-agenda-list nil (calendar-absolute-from-gregorian
 			  (calendar-cursor-to-date))
 		     nil)))
-
-(defun org-agenda-convert-date ()
-  (interactive)
-  (org-agenda-check-type t 'agenda)
-  (let ((day (get-text-property (min (1- (point-max)) (point)) 'day))
-	date s)
-    (unless day
-      (user-error "Don't know which date to convert"))
-    (setq date (calendar-gregorian-from-absolute day))
-    (setq s (concat
-	     "Gregorian:  " (calendar-date-string date) "\n"
-	     "ISO:        " (calendar-iso-date-string date) "\n"
-	     "Day of Yr:  " (calendar-day-of-year-string date) "\n"
-	     "Julian:     " (calendar-julian-date-string date) "\n"
-	     "Astron. JD: " (calendar-astro-date-string date)
-	     " (Julian date number at noon UTC)\n"
-	     "Hebrew:     " (calendar-hebrew-date-string date) " (until sunset)\n"
-	     "Islamic:    " (calendar-islamic-date-string date) " (until sunset)\n"
-	     "French:     " (calendar-french-date-string date) "\n"
-	     "Bahá’í:     " (calendar-bahai-date-string date) " (until sunset)\n"
-	     "Mayan:      " (calendar-mayan-date-string date) "\n"
-	     "Coptic:     " (calendar-coptic-date-string date) "\n"
-	     "Ethiopic:   " (calendar-ethiopic-date-string date) "\n"
-	     "Persian:    " (calendar-persian-date-string date) "\n"
-	     "Chinese:    " (calendar-chinese-date-string date) "\n"))
-    (with-output-to-temp-buffer "*Dates*"
-      (princ s))
-    (org-fit-window-to-buffer (get-buffer-window "*Dates*"))))
 
 ;;; Bulk commands
 
@@ -11093,110 +10876,6 @@ tag and note")))))
 (defun org-agenda-get-any-marker (&optional pos)
   (or (get-text-property (or pos (line-beginning-position)) 'org-hd-marker)
       (get-text-property (or pos (line-beginning-position)) 'org-marker)))
-
-;;; Appointment reminders
-
-(defvar appt-time-msg-list) ; defined in appt.el
-
-;;;###autoload
-(defun org-agenda-to-appt (&optional refresh filter &rest args)
-  "Activate appointments found in `org-agenda-files'.
-
-With a `\\[universal-argument]' prefix, refresh the list of \
-appointments.
-
-If FILTER is t, interactively prompt the user for a regular
-expression, and filter out entries that don't match it.
-
-If FILTER is a string, use this string as a regular expression
-for filtering entries out.
-
-If FILTER is a function, filter out entries against which
-calling the function returns nil.  This function takes one
-argument: an entry from `org-agenda-get-day-entries'.
-
-FILTER can also be an alist with the car of each cell being
-either `headline' or `category'.  For example:
-
-   ((headline \"IMPORTANT\")
-    (category \"Work\"))
-
-will only add headlines containing IMPORTANT or headlines
-belonging to the \"Work\" category.
-
-ARGS are symbols indicating what kind of entries to consider.
-By default `org-agenda-to-appt' will use :deadline*, :scheduled*
-\(i.e., deadlines and scheduled items with a hh:mm specification)
-and :timestamp entries.  See the docstring of `org-diary' for
-details and examples.
-
-If an entry has a APPT_WARNTIME property, its value will be used
-to override `appt-message-warning-time'."
-  (interactive "P")
-  (when refresh (setq appt-time-msg-list nil))
-  (when (eq filter t)
-    (setq filter (read-from-minibuffer "Regexp filter: ")))
-  (let* ((cnt 0)                        ; count added events
-         (scope (or args '(:deadline* :scheduled* :timestamp)))
-         (org-agenda-new-buffers nil)
-         (org-deadline-warning-days 0)
-         ;; Do not use `org-today' here because appt only takes
-         ;; time and without date as argument, so it may pass wrong
-         ;; information otherwise
-         (today (org-date-to-gregorian
-                 (time-to-days nil)))
-         (org-agenda-restrict nil)
-         (files (org-agenda-files 'unrestricted)) entries file
-         (org-agenda-buffer nil))
-    ;; Get all entries which may contain an appt
-    (org-agenda-prepare-buffers files)
-    (while (setq file (pop files))
-      (setq entries
-            (delq nil
-                  (append entries
-                          (apply #'org-agenda-get-day-entries
-                                 file today scope)))))
-    ;; Map through entries and find if we should filter them out
-    (mapc
-     (lambda (x)
-       (let* ((evt (org-trim
-                    (replace-regexp-in-string
-                     org-link-bracket-re "\\2"
-                     (or (get-text-property 1 'txt x) ""))))
-              (cat (get-text-property (1- (length x)) 'org-category x))
-              (tod (get-text-property 1 'time-of-day x))
-              (ok (or (null filter)
-                      (and (stringp filter) (string-match filter evt))
-                      (and (functionp filter) (funcall filter x))
-                      (and (listp filter)
-                           (let ((cat-filter (cadr (assq 'category filter)))
-                                 (evt-filter (cadr (assq 'headline filter))))
-                             (or (and (stringp cat-filter)
-                                      (string-match cat-filter cat))
-                                 (and (stringp evt-filter)
-                                      (string-match evt-filter evt)))))))
-              (wrn (get-text-property 1 'warntime x))
-              (todo-regexp (get-text-property 1 'org-todo-regexp x))
-              (not-done-regexp (get-text-property 1 'org-not-done-regexp x)))
-         ;; FIXME: Shall we remove text-properties for the appt text?
-         ;; (setq evt (set-text-properties 0 (length evt) nil evt))
-         (when (and ok tod
-                    ;; Exclude done items unconditionally.
-                    (or (not (and todo-regexp (string-match-p todo-regexp evt))) ; no todo keyword
-                        (and not-done-regexp (string-match-p not-done-regexp evt)) ; or not done
-                        ))
-           (setq tod (concat "00" (number-to-string tod)))
-           (setq tod (when (string-match
-                            "\\([0-9]\\{1,2\\}\\)\\([0-9]\\{2\\}\\)\\'" tod)
-                       (concat (match-string 1 tod) ":"
-                               (match-string 2 tod))))
-           (when (appt-add tod evt wrn)
-             (setq cnt (1+ cnt))))))
-     entries)
-    (org-release-buffers org-agenda-new-buffers)
-    (if (eq cnt 0)
-        (message "No event to add")
-      (message "Added %d event%s for today" cnt (if (> cnt 1) "s" "")))))
 
 (defun org-agenda-today-p (date)
   "Non-nil when DATE means today.

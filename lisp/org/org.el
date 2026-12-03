@@ -77,7 +77,7 @@
 (require 'cl-lib)
 (require 'map)
 
-(require 'calendar)
+(require 'calendar-floater)          ; The date prompt's month view.
 (require 'find-func)
 (require 'format-spec)
 (require 'thingatpt)
@@ -3979,11 +3979,8 @@ This is needed for font-lock setup.")
 (defvar mark-active)
 
 ;; Various packages
-(declare-function calendar-forward-day "cal-move" (arg))
-(declare-function calendar-goto-date "cal-move" (date))
-(declare-function calendar-goto-today "cal-move" ())
-(declare-function calendar-iso-from-absolute "cal-iso" (date))
-(declare-function calendar-iso-to-absolute "cal-iso" (date))
+(declare-function calendar-iso-from-absolute "calendar" (date))
+(declare-function calendar-iso-to-absolute "calendar" (date))
 (declare-function cdlatex-compute-tables "ext:cdlatex" ())
 (declare-function cdlatex-tab "ext:cdlatex" ())
 (declare-function org-agenda-change-all-lines
@@ -14266,9 +14263,6 @@ with the current time without prompting the user."
   (interactive "P")
   (org-timestamp arg 'inactive))
 
-(defvar org-date-ovl (make-overlay 1 1))
-(overlay-put org-date-ovl 'face 'org-date-selected)
-(delete-overlay org-date-ovl)
 
 (defvar org-ans1) ; dynamically scoped parameter
 (defvar org-ans2) ; dynamically scoped parameter
@@ -14286,7 +14280,6 @@ with the current time without prompting the user."
 (defvar org-defdecode)
 (defvar org-with-time)
 
-(defvar calendar-setup)			; Dynamically scoped.
 (defun org-read-date (&optional with-time to-time from-string prompt
 				default-time default-input inactive)
   "Read a date, possibly a time, and make things smooth for the user.
@@ -14352,14 +14345,9 @@ user."
 	 (ct (org-current-time))
 	 (org-def (or org-overriding-default-time default-time ct))
 	 (org-defdecode (decode-time org-def))
-         (cur-frame (selected-frame))
 	 (mouse-autoselect-window nil)	; Don't let the mouse jump
-	 (calendar-setup
-	  (and (eq calendar-setup 'calendar-only) 'calendar-only))
 	 (calendar-move-hook nil)
-	 (calendar-view-diary-initially-flag nil)
-	 (calendar-view-holidays-initially-flag nil)
-	 ans (org-ans0 "") org-ans1 org-ans2 final cal-frame)
+	 ans (org-ans0 "") org-ans1 org-ans2 final)
     ;; Rationalize `org-def' and `org-defdecode', if required.
     ;; Only consider `org-extend-today-until' when explicit reference
     ;; time is not given.
@@ -14380,15 +14368,8 @@ user."
        (org-read-date-popup-calendar
 	(save-excursion
 	  (save-window-excursion
+	    ;; The floater shows the month; the prompt's keys move it.
 	    (calendar)
-	    (when (eq calendar-setup 'calendar-only)
-	      (setq cal-frame
-		    (window-frame (get-buffer-window calendar-buffer 'visible)))
-	      (select-frame cal-frame))
-	    ;; FIXME: Not sure we need `with-current-buffer' but I couldn't
-            ;; convince myself that we're always in `calendar-buffer' after
-            ;; the call to `calendar'.
-	    (with-current-buffer calendar-buffer (setq cursor-type nil))
 	    (unwind-protect
 		(let ((days (- (time-to-days org-def)
 			       (calendar-absolute-from-gregorian
@@ -14421,10 +14402,7 @@ user."
 		      (when org-read-date-overlay
 			(delete-overlay org-read-date-overlay)
 			(setq org-read-date-overlay nil)))))
-	      (bury-buffer calendar-buffer)
-	      (when cal-frame
-		(delete-frame cal-frame)
-		(select-frame-set-input-focus cur-frame))))))
+	      (calendar-exit)))))
 
        (t				; Naked prompt only
 	(unwind-protect
@@ -14479,7 +14457,8 @@ user."
                        (and (boundp 'org-time-was-given) org-time-was-given))
                    org-read-date-inactive
                    org-display-custom-times))
-	     (txt (format-time-string fmt (org-encode-time f)))
+	     (encoded (org-encode-time f))
+	     (txt (format-time-string fmt encoded))
 	     (txt (concat "=> " txt)))
 	(when (and org-end-time-was-given
 		   (string-match org-plain-time-of-day-regexp txt))
@@ -14488,12 +14467,23 @@ user."
 			    (substring txt (match-end 0)))))
 	(when org-read-date-analyze-futurep
 	  (setq txt (concat txt " (=>F)")))
+	(org-read-date--follow (decode-time encoded))
 	(setq org-read-date-overlay
               (make-overlay (1- (line-end-position)) (line-end-position)))
         ;; Avoid priority race with overlay used by calendar.el.
         ;; See bug#69271.
         (overlay-put org-read-date-overlay 'priority 1)
 	(org-overlay-display org-read-date-overlay txt 'secondary-selection)))))
+
+(defun org-read-date--follow (time)
+  "Select in the calendar the day of TIME, a decoded time, if another.
+The calendar then shows the date the prompt's answer gives."
+  (let* ((norm (decode-time (org-encode-time time)))
+	 (date (list (nth 4 norm) (nth 3 norm) (nth 5 norm))))
+    (when (and (get-buffer calendar-buffer)
+	       (calendar-date-is-valid-p date)
+	       (not (equal date (calendar-cursor-to-date))))
+      (org-funcall-in-calendar #'calendar-goto-date t date))))
 
 (defun org-read-date-analyze (ans def defdecode)
   "Analyze the combined answer of the date prompt."
@@ -14778,15 +14768,14 @@ user function argument order change dependent on argument order."
     (`iso (list arg2 arg3 arg1))))
 
 (defun org-funcall-in-calendar (func &optional keepdate &rest args)
-  "Call FUNC in the calendar window and return to current window.
+  "Call FUNC with ARGS in the calendar buffer.
 Unless KEEPDATE is non-nil, update `org-ans2' to the cursor date."
-  (with-selected-window (get-buffer-window calendar-buffer t)
+  (with-current-buffer calendar-buffer
     (apply func args)
     (when (and (not keepdate) (calendar-cursor-to-date))
       (let* ((date (calendar-cursor-to-date))
 	     (time (org-encode-time 0 0 0 (nth 1 date) (nth 0 date) (nth 2 date))))
-	(setq org-ans2 (format-time-string "%Y-%m-%d" time))))
-    (move-overlay org-date-ovl (1- (point)) (1+ (point)) (current-buffer))))
+	(setq org-ans2 (format-time-string "%Y-%m-%d" time))))))
 
 (defun org-eval-in-calendar (form &optional keepdate)
   (declare (obsolete org-funcall-in-calendar "2024"))
@@ -14850,12 +14839,6 @@ insert \".\"."
   (interactive)
   (org-funcall-in-calendar #'calendar-forward-day nil 1))
 
-(defun org-calendar-view-entries ()
-  "Prepare and display a buffer with diary entries."
-  (interactive)
-  (org-funcall-in-calendar #'diary-view-entries)
-  (message ""))
-
 (defun org-calendar-scroll-month-left ()
   "Scroll the displayed calendar left by one month."
   (interactive)
@@ -14872,22 +14855,12 @@ insert \".\"."
 (defun org-calendar-scroll-three-months-left ()
   "Scroll the displayed calendar left by three months."
   (interactive)
-  (org-funcall-in-calendar
-   (if (fboundp 'calendar-scroll-calendar-left)
-       #'calendar-scroll-calendar-left
-     (with-suppressed-warnings ((obsolete calendar-scroll-left-three-months))
-       #'calendar-scroll-left-three-months))
-   nil 1))
+  (org-funcall-in-calendar #'calendar-scroll-calendar-left nil 1))
 
 (defun org-calendar-scroll-three-months-right ()
   "Scroll the displayed calendar right by three months."
   (interactive)
-  (org-funcall-in-calendar
-   (if (fboundp 'calendar-scroll-calendar-right)
-       #'calendar-scroll-calendar-right
-     (with-suppressed-warnings ((obsolete calendar-scroll-right-three-months))
-       #'calendar-scroll-right-three-months))
-   nil 1))
+  (org-funcall-in-calendar #'calendar-scroll-calendar-right nil 1))
 
 (defun org-calendar-select ()
   "Return to `org-read-date' with the date currently selected.
@@ -15325,33 +15298,6 @@ D may be an absolute day number, or a calendar-type list (month day year)."
 	                result)
 	               (result entry)))
                org--diary-sexp-entry-cache))))
-
-(defun org-diary-to-ical-string (frombuf)
-  "Get iCalendar entries from diary entries in buffer FROMBUF.
-This uses the icalendar.el library."
-  (let* ((tmpdir temporary-file-directory)
-	 (tmpfile (make-temp-name
-		   (expand-file-name "orgics" tmpdir)))
-	 buf rtn b e)
-    (unwind-protect
-        (with-current-buffer frombuf
-          (if (fboundp 'diary-icalendar-export-region)
-              (diary-icalendar-export-region (point-min) (point-max) tmpfile)
-            ;; Emacs < 31
-            (with-suppressed-warnings ((obsolete icalendar-export-region))
-              (icalendar-export-region (point-min) (point-max) tmpfile)))
-          (setq buf (find-buffer-visiting tmpfile))
-          (set-buffer buf)
-          (goto-char (point-min))
-          (when (re-search-forward "^BEGIN:VEVENT" nil t)
-	    (setq b (match-beginning 0)))
-          (goto-char (point-max))
-          (when (re-search-backward "^END:VEVENT" nil t)
-	    (setq e (match-end 0)))
-          (setq rtn (if (and b e) (concat (buffer-substring b e) "\n") "")))
-      (when (and buf (buffer-live-p buf)) (kill-buffer buf))
-      (delete-file tmpfile))
-    rtn))
 
 (defun org-closest-date (start current prefer)
   "Return closest date to CURRENT starting from START.
@@ -15838,8 +15784,6 @@ If there is a time stamp in the current line, go to that date.
 A prefix ARG can be used to force the current date."
   (interactive "P")
   (let ((calendar-move-hook nil)
-	(calendar-view-holidays-initially-flag nil)
-	(calendar-view-diary-initially-flag nil)
 	diff)
     (when (or (org-at-timestamp-p 'lax)
 	      (org-match-line (concat ".*" org-ts-regexp)))
