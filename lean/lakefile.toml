@@ -4,3 +4,8 @@ defaultTargets = ["RomacsStore"]
 [[lean_lib]]
 name = "RomacsStore"
 srcDir = "../crates/romacs-store/lean"
+
+[[lean_exe]]
+name = "follow-oracle"
+srcDir = "../crates/romacs-store/lean"
+root = "RomacsStore.FollowOracle"

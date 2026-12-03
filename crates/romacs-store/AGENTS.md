@@ -38,8 +38,8 @@ data, edited by serializable ops and transactions.
 
 ## Tests
 
-- `cargo test --offline -p romacs-store`: unit tests per module, and GNU
-  semantics in `crates/romacs-store/tests/gnu_semantics.rs`.
+- `cargo test --offline -p romacs-store`: unit tests and GNU semantics;
+  ignored, `follow_oracle` checks `follow` against Lean's (`lean/AGENTS.md`).
 
 ## Traps
 

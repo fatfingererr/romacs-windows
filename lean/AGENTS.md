@@ -19,3 +19,7 @@ its proofs and an oracle per algorithm, the sources beside their crate.
 ## Tests
 
 - `lake build` here: the models, their `#guard` checks and the proofs.
+- `lake build follow-oracle` here, then from the root
+  `ROMACS_FOLLOW_ORACLE=$PWD/lean/.lake/build/bin/follow-oracle cargo test
+  --offline -p romacs-store --test follow_oracle -- --ignored`: the store's
+  `follow` and `dropped_since` against the model, on seeded histories.
