@@ -23,10 +23,9 @@ undo as Rust data, edited by serializable ops and transactions.
   written and the concurrent ops are transformed over it (`ops::transform`).
   A deletion covers only text that existed at its version; inserts at one
   position are ordered by `Rank`, lower first. A commit is one undo group.
-- Undo is one history in the store; `buffer-undo-list` is a view of it.
-  Lisp's writes map to `UndoEdit`: `t` is `Set(None)`, a pushed nil is
-  `Boundary`, a popped head is `Pop`, a new list is `Set`. An entry with no
-  store form is `Entry::Lisp`, kept and handed back, never read.
+- Undo: the crate's history (`Undo`, `undo_entry`) predates the ruling that
+  step 1 has none; `buffer-undo-list` stays a Lisp list and the module goes.
+  What stays is the op log, each op named by its version, for step 2's view.
 - Buffer-locals live in `Locals`, transactional like the text; the core's
   variables carry a `TypedLocal` read in O(1).
 
@@ -49,3 +48,9 @@ undo as Rust data, edited by serializable ops and transactions.
 - One sequencer per buffer and a rope with transformed ops, not a CRDT:
   Zed's model cost 16x an insert. No replicas, ever.
 - Category properties are not consulted for stickiness.
+- Step 2's `buffer-undo-list` view keeps `eq`: one cons per op, made the
+  first time Lisp reads it and kept by op id, so a second read returns the
+  same cells. A `setcar` or `setcdr` on a view cell is found by a header bit
+  the view sets on its own cells (the collector's DIRTY bits are cleared by a
+  collection): the write barrier queues the cell, and the view maps the
+  queued writes back onto the log at commit.
