@@ -11,8 +11,9 @@
 ;; its state (`romacs-agent-ui--state-key'), what wants the user first, then
 ;; the newest; the threads it delegated fold under it.  Settling a thread
 ;; acknowledges it: it moves to the Settled section (M-RET) until its next
-;; activity.  The harnesses' own transcripts of a project follow its
-;; threads.
+;; activity.  The harnesses' own transcripts of a project, sessions Romacs
+;; does not run, count as settled: they follow its threads in the Settled
+;; section.
 ;;
 ;; Rows are plists made by pure functions of the sessions' summaries
 ;; (`romacs-agent-summary') and the board's view (`romacs-agent-board-rows');
@@ -278,21 +279,23 @@ transcripts; with one, its threads and transcripts when it is that project."
   (pcase-let* ((`(,sessions ,romacs-agent-board--index ,keys ,roots ,archive ,settled) listing)
                (marks (romacs-agent-board--marks sessions keys view))
                (threads (make-hash-table :test #'equal))
-               (active (not (plist-get view :settled)))
+               (settled-view (plist-get view :settled))
                (order nil))
     (dolist (root roots)
       (when (gethash (cdr root) marks)
         (unless (gethash (car root) threads) (push (car root) order))
         (push (cdr root) (gethash (car root) threads))))
-    (when active
+    (when settled-view
       (dolist (cwd (car archive))
         (unless (gethash cwd threads) (push cwd order))))
     (append
      (mapcan (lambda (cwd)
-               (romacs-agent-board--project-rows cwd (nreverse (gethash cwd threads))
-                                                 (and active (gethash cwd (cdr archive))) keys marks view (and active (gethash cwd settled))))
+               (let ((transcripts (gethash cwd (cdr archive))))
+                 (romacs-agent-board--project-rows
+                  cwd (nreverse (gethash cwd threads)) (and settled-view transcripts) keys marks view
+                  (and (not settled-view) (+ (gethash cwd settled 0) (length transcripts))))))
              (nreverse order))
-     (when (and active (null (car archive)) (plist-get view :reading))
+     (when (and settled-view (null (car archive)) (plist-get view :reading))
        (list (list :kind 'reading :id 'reading))))))
 
 (defun romacs-agent-board-rows (sessions history view)
@@ -300,9 +303,10 @@ transcripts; with one, its threads and transcripts when it is that project."
 and HISTORY (transcript items, newest
 first), as VIEW (`romacs-agent-board--view') shows them: per project with
 anything to show, its row, its threads (those wanting the user first,
-then the newest, with what each delegated) and, off the Settled section,
-its transcripts.  A thread shows in the section it is in, a thread above
-it dim for context.  Project rows count settled threads off that section.
+then the newest, with what each delegated) and, in the Settled section,
+its transcripts, which count as settled.  A thread shows in the section
+it is in, a thread above it dim for context.  Project rows count settled
+threads and transcripts off that section.
 With no project chosen (VIEW's :project) and no filter, each project
 with threads or transcripts shows its row alone, saying how many threads
 it has and what they are at, or how many transcripts when it has none;
@@ -497,7 +501,7 @@ work), dim when none presses; then its folder."
 (defun romacs-agent-board--empty ()
   "What the board says with no row."
   (romacs-key-hint (if romacs-agent-board--settled "Nothing is settled."
-                     "No agent threads: \\<romacs-agent-board-mode-map>\\[romacs-agent-board-new] starts one.")
+                     "No agent threads: \\<romacs-agent-board-mode-map>\\[romacs-agent-board-new] starts one, \\[romacs-agent-board-toggle-settled] shows settled ones and transcripts.")
                    'romacs-agent-dim))
 
 (defvar-local romacs-agent-board--listing nil
@@ -834,9 +838,12 @@ A parent:ID term matches the threads directly delegated by session ID."
       (romacs-list-next 2))))
 
 (defun romacs-agent-board-history ()
-  "Show every project's transcripts, or its newest few."
+  "Show every project's transcripts, or its newest few: they are in the
+Settled section, which shows, with every one, when the board is off it."
   (interactive nil romacs-agent-board-mode)
-  (setq romacs-agent-board--all-history (not romacs-agent-board--all-history))
+  (if romacs-agent-board--settled
+      (setq romacs-agent-board--all-history (not romacs-agent-board--all-history))
+    (setq romacs-agent-board--settled t romacs-agent-board--all-history t))
   (romacs-agent-board--redraw))
 
 (defun romacs-agent-board--revert (&rest _)
