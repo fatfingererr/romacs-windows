@@ -604,9 +604,12 @@ mod tests {
         command.args(["--exact", &format!("browser_service::tests::{name}"), "--nocapture", "--test-threads=1"]).env(CHILD, "1");
         for variable in ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_SESSION_TYPE"] { command.env_remove(variable); }
         let output = command.output().expect("the child ran");
-        print!("{}", String::from_utf8_lossy(&output.stdout));
-        eprint!("{}", String::from_utf8_lossy(&output.stderr));
-        assert!(output.status.success(), "the child failed: {}", output.status);
+        // Straight to stderr, which the harness does not capture: a skip
+        // must never read as a pass of the body.
+        let _ = std::io::Write::write_all(&mut std::io::stderr(), &output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "the child failed: {}\n{stdout}", output.status);
+        assert!(stdout.contains("test result: ok. 1 passed"), "the child ran no test: {stdout}");
         false
     }
 
