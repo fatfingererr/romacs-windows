@@ -495,23 +495,13 @@ PREFIX is a string, and defaults to \"g\"."
                (setq gensym-counter (1+ gensym-counter)))))
     (make-symbol (format "%s%d" (or prefix "g") num))))
 
-(defun ignore (&rest _arguments)
-  "Ignore ARGUMENTS, do nothing, and return nil.
-This function accepts any number of arguments in ARGUMENTS.
-Also see `always'."
-  ;; Not declared `side-effect-free' because we don't want calls to it
-  ;; elided; see `byte-compile-ignore'.
-  (declare (ftype (function (&rest t) null))
-           (pure t) (completion ignore))
-  (interactive)
-  nil)
-
-(defun always (&rest _arguments)
-  "Ignore ARGUMENTS, do nothing, and return t.
-This function accepts any number of arguments in ARGUMENTS.
-Also see `ignore'."
-  (declare (pure t) (side-effect-free error-free))
-  t)
+;; `ignore' and `always' are subrs (prims/ignore.rs), as natively compiled
+;; GNU's are; their declarations stay here.
+(function-put 'ignore 'function-type '(function (&rest t) null))
+(function-put 'ignore 'pure t)
+(function-put 'ignore 'completion-predicate #'ignore)
+(function-put 'always 'pure t)
+(function-put 'always 'side-effect-free 'error-free)
 
 (defun error (string &rest args)
   "Signal an error, making a message by passing ARGS to `format-message'.

@@ -385,6 +385,31 @@ pub fn installed_load_path(dir: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(path.into_iter().map(PathBuf::from).collect())
 }
 
+/// Recipe line naming the Lisp tree's subdirectory set, so deleting or
+/// restoring a directory (e.g. `lisp/obsolete`) changes the world key
+/// instead of reusing a world built with a stale `load-path`.
+pub fn lisp_subdirs_recipe(dir: &Path) -> String {
+    let root = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let mut names: Vec<String> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            if entry.path().is_dir() {
+                names.push(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
+    }
+    for path in installed_load_path(&root).unwrap_or_default().into_iter()
+        .chain(crate::startup::bundled_load_path(&root).unwrap_or_default())
+    {
+        if let Ok(rel) = path.strip_prefix(&root) && !rel.as_os_str().is_empty() {
+            names.push(rel.to_string_lossy().into_owned());
+        }
+    }
+    names.sort();
+    names.dedup();
+    format!("lisp-subdirs {}", serde_json::to_string(&names).unwrap_or_default())
+}
+
 /// Run `bootstrap` (lisp/session/romacs-loadup-bootstrap.el, the chain the batch
 /// package runner preloads) on `load_path`, as that runner does: the path is
 /// already GNU's installed one, so the drive adds no subdirs step and no
@@ -991,9 +1016,9 @@ mod tests {
     /// `build-aux/update-subdirs` writes them into `lisp/subdirs.el`: reverse
     /// glob order, `obsolete` LAST, `term` excluded. Byte-compared against the
     /// script's own output on this tree in evidence/loadup/LOADUP.md.
-    const GNU_SUBDIRS: [&str; 22] = [
+    const GNU_SUBDIRS: [&str; 21] = [
         "vc", "use-package", "url", "textmodes", "progmodes", "play", "org", "nxml", "net", "mail",
-        "leim", "language", "international", "image", "gnus", "eshell", "erc", "emulation",
+        "leim", "language", "international", "image", "gnus", "eshell", "erc",
         "emacs-lisp", "calendar", "calc", "obsolete",
     ];
     /// loadup.el's own splice (`lisp/loadup.el:57-99`, taken when `dump-mode`
@@ -1031,7 +1056,7 @@ mod tests {
         assert_eq!(nested, quoted("leim/quail/latin-pre.el"), "{path:?}");
         let mut expected = vec![dir.to_string_lossy().into_owned()];
         expected.extend(GNU_SUBDIRS.iter().chain(LOADUP_SUBDIRS.iter()).map(|s| dir.join(s).to_string_lossy().into_owned()));
-        assert_eq!(path.len(), 29, "{path:#?}");
+        assert_eq!(path.len(), 28, "{path:#?}");
         assert_eq!(path, expected, "load-path after loadup (a directory outside the GNU pin in lisp/ changes it too)");
     }
 
@@ -1101,7 +1126,7 @@ fn subdirs_el_text(list: &str) -> String {
         assert_eq!(ours, concat!(
             ";; In load-path, after this directory should come  -*- lexical-binding: t -*-\n",
             ";; certain of its subdirectories.  Here we specify them.\n",
-            r#"(normal-top-level-add-to-load-path '("vc" "use-package" "url" "textmodes" "progmodes" "play" "org" "nxml" "net" "mail" "leim" "language" "international" "image" "gnus" "eshell" "erc" "emulation" "emacs-lisp" "calendar" "calc"  "obsolete"))"#, "\n",
+            r#"(normal-top-level-add-to-load-path '("vc" "use-package" "url" "textmodes" "progmodes" "play" "org" "nxml" "net" "mail" "leim" "language" "international" "image" "gnus" "eshell" "erc" "emacs-lisp" "calendar" "calc"  "obsolete"))"#, "\n",
             ";; Local Variables:\n;; version-control: never\n;; no-byte-compile: t\n;; no-update-autoloads: t\n;; End:\n"));
     }
 
