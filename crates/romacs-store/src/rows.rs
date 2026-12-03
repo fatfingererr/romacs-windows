@@ -95,12 +95,18 @@ pub fn hole_at<V: Value>(text: &Buffer<V>, pos: usize) -> Option<u64> {
 }
 
 /// POS in TEXT as it was at version FROM, followed through the edits
-/// since: an insertion at POS goes after it, as after a marker of insertion
-/// type nil. How a reader keeps point and window-start as plain offsets in
-/// a text it does not write. A reader the log no longer reaches keeps POS
-/// when every dropped op since FROM touched only text after it (a chat
-/// scrolled up while its agent streams); None when one may have moved it,
-/// or when `set-buffer-multibyte` read the text again.
+/// since: text inserted at POS goes after it (a marker of insertion type
+/// nil), and POS inside deleted text goes to the deletion's start. How a
+/// reader keeps point and window-start as plain offsets in a text it does
+/// not write.
+///
+/// It reads whatever history the log still holds (the last `LOG_KEEP` ops
+/// at least, up to twice that between trims), with no cutoff by age. Ops
+/// trimmed from it are folded into the lowest position each touched, so a
+/// reader the log no longer reaches keeps POS when no dropped op since
+/// FROM touched text before it (a chat scrolled up while its agent
+/// streams). None when one may have moved it, or when
+/// `set-buffer-multibyte` read the text again (POS 0 excepted).
 #[must_use]
 pub fn follow<V: Value>(text: &Buffer<V>, from: u64, pos: usize) -> Option<usize> {
     let from = match text.dropped_since(from) {
@@ -151,6 +157,8 @@ pub struct Rows<V> {
     head: Buffer<V>,
     place: Place,
     slot: Slot<V>,
+    /// The version the slot holds.
+    published: u64,
     hole_key: Key,
     named: FxHashMap<u64, Named>,
     serial: u32,
@@ -169,6 +177,7 @@ impl<V: Value> Rows<V> {
         let slot = Arc::new(ArcSwap::from_pointee(head.clone()));
         let mut rows = Self {
             place: head.whole(),
+            published: head.version(),
             head,
             slot,
             hole_key,
@@ -269,9 +278,15 @@ impl<V: Value> Rows<V> {
         Ok(())
     }
 
-    /// Makes the writer's text the one readers load: at most once a frame.
+    /// Makes the writer's text the one readers load; nothing when it has
+    /// not changed since the last publish. Publishing at most once a frame
+    /// (the agents thread does at its frame tick) is the caller's to keep:
+    /// each publish is a snapshot readers may see.
     pub fn publish(&mut self) {
-        self.slot.store(Arc::new(self.head.clone()));
+        if self.head.version() != self.published {
+            self.published = self.head.version();
+            self.slot.store(Arc::new(self.head.clone()));
+        }
     }
 
     fn resolve(&self, id: AnchorId, token: u64) -> Result<usize, RowError> {
@@ -554,5 +569,55 @@ mod tests {
         rows.extend(1, "c", &[]).expect("row 1 is still named");
         assert!(text(rows.head()).starts_with("abc\n"));
         TEST_MAX_LEN.with(|l| l.set(crate::buffer::MAX_LEN));
+    }
+
+    /// Sol's probe (S3), corrected to the contract: `follow` answers from
+    /// whatever history the log keeps, with no cutoff by age, and past a
+    /// trim from the lowest position the dropped ops touched.
+    #[test]
+    fn follow_reads_the_kept_history_then_the_folded_steps() {
+        let mut rows = Rows::<V>::open(HOLE_KEY, &[named("a", 1)]).expect("opens");
+        let old = load(&rows.slot());
+        rows.extend(1, "b", &[]).expect("row 1");
+        let item = row("x");
+        for _ in 0..4_097 {
+            rows.append(std::slice::from_ref(&item)).expect("appends");
+        }
+        rows.publish();
+        let latest = load(&rows.slot());
+        assert_eq!(follow(&latest, old.version() + 1, 0), Some(0));
+        assert_eq!(follow(&latest, old.version(), 0), Some(0));
+        assert_eq!(follow(&latest, old.version(), 2), Some(3), "4,098 ops back");
+        for _ in 0..5_000 {
+            rows.append(std::slice::from_ref(&item)).expect("appends");
+        }
+        rows.publish();
+        let trimmed = load(&rows.slot());
+        assert!(
+            trimmed.since(old.version()).is_none(),
+            "the log was trimmed"
+        );
+        assert_eq!(follow(&trimmed, old.version(), 1), Some(1));
+        assert_eq!(
+            follow(&trimmed, old.version(), 2),
+            None,
+            "the extend moved it"
+        );
+    }
+
+    /// S4: a publish with nothing new keeps the slot as it was.
+    #[test]
+    fn a_publish_with_nothing_new_changes_nothing() {
+        let mut rows = Rows::<V>::open(HOLE_KEY, &[row("a")]).expect("opens");
+        let slot = rows.slot();
+        let first = load(&slot);
+        rows.publish();
+        assert!(Arc::ptr_eq(&first, &load(&slot)));
+        rows.append(&[row("b")]).expect("appends");
+        rows.publish();
+        let second = load(&slot);
+        assert!(second.version() > first.version());
+        rows.publish();
+        assert!(Arc::ptr_eq(&second, &load(&slot)));
     }
 }
