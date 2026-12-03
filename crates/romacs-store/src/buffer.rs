@@ -29,6 +29,8 @@ pub enum Error {
     Unknown(AnchorId),
     /// Text the buffer cannot hold (a five-byte character).
     Unheld(Unheld),
+    /// `set-buffer-multibyte` in a narrowed buffer (GNU signals an error).
+    Narrowed,
 }
 
 /// One Lisp buffer's place in a text: point and narrowing, plain byte
@@ -397,6 +399,11 @@ impl<V: Value> Buffer<V> {
     /// An op naming positions or ids the text does not hold, or an edit
     /// outside PLACE's narrowing; nothing changes then.
     pub fn apply(&mut self, op: Op<V>, place: &mut Place) -> Result<Delta<V>, Error> {
+        if let Op::SetMultibyte(how) = &op
+            && how.multibyte() == self.text.is_multibyte()
+        {
+            return Ok(Delta::none());
+        }
         let delta = self.apply_op(&op, place)?;
         self.version += 1;
         self.log.push((self.version, op));

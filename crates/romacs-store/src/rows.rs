@@ -114,7 +114,7 @@ pub fn follow<V: Value>(text: &Buffer<V>, from: u64, pos: usize) -> Option<usize
         .try_fold(pos, |pos, change| match change {
             Change::Ins { at, len } if at < pos => Some(pos + len),
             Change::Del { at, len } if at < pos => Some(at.max(pos.saturating_sub(len))),
-            Change::Recode => None,
+            Change::Recode => (pos == 0).then_some(0),
             _ => Some(pos),
         })
 }

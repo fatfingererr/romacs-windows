@@ -5,6 +5,7 @@ mod support;
 use romacs_store::internal::{Unheld, encode};
 use romacs_store::ops::{OverlayEdit, PropEdit};
 use romacs_store::props::{FaceKey, Sticky, Typed};
+use romacs_store::view::{LineView, Shown as View};
 use romacs_store::{
     AnchorId, Bias, Buffer, CommitError, Delta, Error, Inherit, Insert, Key, Op, Piece, Place,
     Recode, Store, TextId,
@@ -523,9 +524,14 @@ fn set_buffer_multibyte_moves_positions_with_their_characters() {
         },
     });
     b.narrow(1..6);
+    let refused = b.apply(Op::SetMultibyte(Recode::Unibyte)).err();
+    assert_eq!(refused, Some(Error::Narrowed));
+    b.narrow(0..7);
     b.goto(3);
     b.b.mark_saved();
     let v = b.version();
+    b.ok(Op::SetMultibyte(Recode::Decode));
+    assert_eq!(b.version(), v, "no change, nothing logged");
     let chars = |b: &Shown, at: usize| b.text().char_of_byte(at);
     let marks = |b: &Shown| -> Vec<usize> {
         (0..5)
@@ -547,15 +553,23 @@ fn set_buffer_multibyte_moves_positions_with_their_characters() {
     assert_eq!(face_run(&b), vec![1..6]);
     let ov = b.overlays().range(id(10)).expect("kept");
     assert_eq!(chars(&b, ov.start)..chars(&b, ov.end), 3..6);
-    assert_eq!(places(&b), (1, 3, 6));
+    assert_eq!(places(&b), (0, 3, 7));
     assert!(!b.modified() && b.chars_modiff() > 0);
-    assert_eq!(romacs_store::rows::follow(&b.b, v, 0), None);
+    assert_eq!(romacs_store::rows::follow(&b.b, v, 1), None);
+    assert_eq!(romacs_store::rows::follow(&b.b, v, 0), Some(0));
+    let view = View {
+        text: &b.b,
+        place: b.p,
+        owner: 0,
+    };
+    assert_eq!(view.map_range(v, 1..2), None);
+    assert!(view.changed_since(v, 1..2));
     b.ok(Op::SetMultibyte(Recode::Decode));
     assert_eq!(text(&b), "aé日b");
     assert_eq!(marks(&b), vec![0, 1, 2, 3, 4]);
     assert_eq!(face_run(&b), vec![1..3]);
     assert_eq!(b.overlays().range(id(10)), Some(3..6));
-    assert_eq!(places(&b), (1, 2, 3));
+    assert_eq!(places(&b), (0, 2, 4));
 }
 
 #[test]

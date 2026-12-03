@@ -4,7 +4,10 @@
 //! runs plus what changed since the oldest live snapshot.
 //!
 //! The VM frees a handle the walk did not report only when it was made
-//! before the walk began: an op not applied yet may hold a newer one.
+//! before the walk began: an op not applied yet may hold a newer one. A
+//! buffer the store did not hand out through `Store::snapshot` (a plain
+//! clone, a removed head, `Rows`' texts) and the sets in a `Delta` the VM
+//! keeps are the holder's to walk, with `LiveWalk::buffer`.
 
 use crate::buffer::Buffer;
 use crate::ops::{Op, PropEdit};
@@ -33,6 +36,9 @@ pub struct LiveWalk<'a, V> {
     nodes: Seen,
     sets: Seen,
     f: &'a mut dyn FnMut(&V),
+    /// The snapshots walked, held until the walk ends: an address it keeps
+    /// must not be freed and reused by a node walked later.
+    held: Vec<Arc<Buffer<V>>>,
 }
 
 impl<'a, V: Value> LiveWalk<'a, V> {
@@ -42,6 +48,7 @@ impl<'a, V: Value> LiveWalk<'a, V> {
             nodes: Seen::default(),
             sets: Seen::default(),
             f,
+            held: Vec::new(),
         }
     }
 
@@ -53,7 +60,7 @@ impl<'a, V: Value> LiveWalk<'a, V> {
 
     /// The values BUFFER names: its text properties and its log's ops.
     pub fn buffer(&mut self, buffer: &Buffer<V>) {
-        let Self { nodes, sets, f } = self;
+        let Self { nodes, sets, f, .. } = self;
         buffer
             .props
             .walk_new(nodes, &mut |set| props(sets, &mut **f, set));
@@ -108,14 +115,15 @@ impl<V: Value> Snapshots<V> {
         self.0.push(Arc::downgrade(snap));
     }
 
-    /// Walk the live snapshots and drop the dead. Each is held until the
-    /// walk ends, so no node it shares is freed while its address is kept.
+    /// Walk the live snapshots and drop the dead. WALK holds each until
+    /// it ends, so no address it keeps is freed meanwhile.
     pub(crate) fn walk(&mut self, walk: &mut LiveWalk<'_, V>) {
         let live: Vec<Arc<Buffer<V>>> = self.0.iter().filter_map(Weak::upgrade).collect();
         self.0.retain(|w| w.strong_count() > 0);
         for snap in &live {
             walk.buffer(snap);
         }
+        walk.held.extend(live);
     }
 }
 

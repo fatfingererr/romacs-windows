@@ -53,7 +53,7 @@ pub struct Delta<V> {
 }
 
 impl<V> Delta<V> {
-    fn none() -> Self {
+    pub(crate) fn none() -> Self {
         Self::text(0..0, 0)
     }
 
@@ -96,12 +96,14 @@ impl<V: Value> Buffer<V> {
     }
 
     /// The text read again under HOW, every position moved with its
-    /// character. GNU keeps the modified flag as it was, and so does this.
+    /// character (`Buffer::apply` drops one that changes nothing, as GNU
+    /// returns at once). GNU keeps the modified flag as it was, and so does
+    /// this, and refuses a narrowed buffer.
     fn set_multibyte(&mut self, how: Recode, place: &mut Place) -> Result<Delta<V>, Error> {
-        if how.multibyte() == self.text.is_multibyte() {
-            return Ok(Delta::none());
-        }
         let old_len = self.text.len_bytes();
+        if place.accessible() != (0..old_len) {
+            return Err(Error::Narrowed);
+        }
         let wanted = self.positions(place);
         let (text, moved) = recode(&self.text, how, &wanted).map_err(Error::Unheld)?;
         let f = |p: usize| wanted.binary_search(&p).map_or(p, |i| moved[i]);
