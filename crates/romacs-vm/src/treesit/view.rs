@@ -28,7 +28,7 @@ const BEFORE: usize = 16 * 1024;
 const AFTER: usize = 4 * 1024;
 /// How many times a view whose edge cuts a form the window shows (a
 /// comment longer than the view, a top-level line inside one) parses again,
-/// each time `GROWTH` times as wide.
+/// each time `GROWTH` times as wide at that edge.
 const RETRIES: u32 = 2;
 const GROWTH: usize = 8;
 
@@ -65,8 +65,8 @@ pub(crate) fn bounds(text: &FrozenText, visible: (usize, usize), (start, end): (
 }
 
 /// A tree of the view of bytes SHOWN of TEXT in LANGUAGE, REGION its
-/// accessible bytes (0-based); wider while an edge of the view cuts a form
-/// the window shows.
+/// accessible bytes (0-based); wider at an edge of the view that cuts a
+/// form the window shows.
 fn parse(text: &FrozenText, language: &native::Language, region: (usize, usize), shown: (usize, usize)) -> Option<native::Tree> {
     let mut margins = (BEFORE, AFTER);
     let mut attempt = 0;
@@ -79,26 +79,32 @@ fn parse(text: &FrozenText, language: &native::Language, region: (usize, usize),
             return None;
         }
         let mut tree = scratch.parse(None, &Reader::new(Some(text), region))?;
-        let whole = (from, to) == region;
         let window = ((shown.0 - region.0) as u32, (shown.1 - region.0) as u32);
-        if whole || attempt == RETRIES || !cut(&mut tree, ranges[0], window) {
+        let (start, end) = cut(&mut tree, window);
+        let (start, end) = (start && from > region.0, end && to < region.1);
+        if attempt == RETRIES || !(start || end) {
             return Some(tree);
         }
         attempt += 1;
-        margins = (margins.0 * GROWTH, margins.1 * GROWTH);
+        if start { margins.0 *= GROWTH; }
+        if end { margins.1 *= GROWTH; }
     }
 }
 
-/// Whether a top-level form of TREE over the window's bytes WINDOW has an
-/// error and reaches an edge of the view RANGE: what a form the view cut
-/// leaves, as an unterminated comment does.
-fn cut(tree: &mut native::Tree, range: (u32, u32), window: (u32, u32)) -> bool {
+/// Which edges of its view TREE's forms are cut at, as an unterminated
+/// comment leaves them: the window's bytes WINDOW show an error, and the
+/// view's first top-level form (its start) or its last (its end) has one.
+/// Error recovery splits a cut comment into several forms, so the one with
+/// the error the window shows need not reach the edge.
+fn cut(tree: &mut native::Tree, window: (u32, u32)) -> (bool, bool) {
     let generation = tree.generation();
     let root = generation.root();
-    (0..root.child_count(false)).filter_map(|i| root.child(i, false)).any(|child| {
-        child.start() < window.1 && child.end() > window.0 && child.has_error()
-            && (child.start() <= range.0 || child.end() >= range.1)
-    })
+    let forms: Vec<_> = (0..root.child_count(false)).filter_map(|i| root.child(i, false)).collect();
+    let shows = forms.iter().any(|form| form.start() < window.1 && form.end() > window.0 && form.has_error());
+    if !shows {
+        return (false, false);
+    }
+    (forms.first().is_some_and(|form| form.has_error()), forms.last().is_some_and(|form| form.has_error()))
 }
 
 /// The bytes FROM..TO of TEXT.
