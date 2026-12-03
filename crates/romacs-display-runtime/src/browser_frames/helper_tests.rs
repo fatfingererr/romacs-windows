@@ -333,7 +333,13 @@ fn a_real_page_lands_in_its_surface_beside_an_x_display() {
     xvfb.stop();
 }
 
-/// A private X server, no TCP, its display number from `-displayfd`.
+/// A private X server, no TCP, on a display number no server has.
+///
+/// Never `-displayfd` alone: Xvfb then scans from `:0` and binds a number
+/// before it locks it, and beside a compositor's Xwayland that keeps no
+/// abstract socket it replaces `:0`'s socket file, cutting the user's X
+/// clients off. Named explicitly, the display is locked first, and
+/// `-displayfd` only says when it is ready.
 struct Xvfb {
     child: Child,
     display: String,
@@ -349,9 +355,10 @@ impl Xvfb {
             return None;
         };
         let guard = lock(&SPAWN);
+        let display = free_x_display();
         let (mut ours, theirs, fd) = inheritable_pair();
         let child = Command::new(program)
-            .args(["-displayfd", &fd, "-screen", "0", "1920x1080x24", "-nolisten", "tcp"])
+            .args([display.as_str(), "-displayfd", &fd, "-screen", "0", "1920x1080x24", "-nolisten", "tcp"])
             .process_group(0)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -364,13 +371,32 @@ impl Xvfb {
         while ours.read(&mut byte).expect("Xvfb's display number") == 1 && byte[0] != b'\n' {
             number.push(char::from(byte[0]));
         }
-        Some(Self { child, display: format!(":{}", number.trim()) })
+        let mut xvfb = Self { child, display };
+        if xvfb.display != format!(":{}", number.trim()) {
+            xvfb.stop();
+            skip(&format!("Xvfb did not start on {}", xvfb.display));
+            return None;
+        }
+        Some(xvfb)
     }
 
+    /// Ask the server to end, so it removes its lock and socket, and wait.
     fn stop(&mut self) {
-        let _ = self.child.kill();
+        let pid = rustix::process::Pid::from_raw(i32::try_from(self.child.id()).unwrap_or(0));
+        if pid.is_none_or(|pid| rustix::process::kill_process(pid, rustix::process::Signal::TERM).is_err()) {
+            let _ = self.child.kill();
+        }
         let _ = self.child.wait();
     }
+}
+
+/// An X display number with neither a lock nor a socket, high enough to
+/// stay clear of the user's servers.
+fn free_x_display() -> String {
+    let taken = |number: u32| Path::new(&format!("/tmp/.X{number}-lock")).exists() || Path::new(&format!("/tmp/.X11-unix/X{number}")).exists();
+    let start = 3000 + std::process::id() % 3000;
+    let number = (start..start + 3000).find(|number| !taken(*number)).expect("a free X display number");
+    format!(":{number}")
 }
 
 impl Drop for Xvfb {
