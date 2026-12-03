@@ -1622,7 +1622,7 @@ impl Vm {
         let body = Form::List(std::iter::once(Form::Sym(head.into())).chain(params.iter().cloned()).collect());
         let scope = std::mem::replace(&mut self.mutator.dynamic_scope, false);
         let regime = std::mem::replace(&mut self.mutator.lazy_regime, false);
-        let compiled = self.compile_permanent(|vm| vm.function(&params, &[body], &NameMap::default(), &NameSet::default()));
+        let compiled = self.compile_permanent(|vm| vm.function(&params, &[body], &NameMap::default(), &crate::LocalSpecials::default()));
         self.mutator.lazy_regime = regime;
         self.mutator.dynamic_scope = scope;
         let (id, _) = compiled?;
@@ -2424,7 +2424,7 @@ unsafe fn bind_late(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value
 unsafe fn unbind_late(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
-        if late_get(&e, r, (*pc).a) == Value::UNBOUND { return cold(e, r, pc); }
+        if !late_read(&e, *r.add((*pc).a)).is_some_and(|v| v != Value::UNBOUND) { return cold(e, r, pc); }
         advance(e, r, pc)
     }
 }
@@ -2435,9 +2435,10 @@ unsafe fn unbind_late(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
 unsafe fn read_late(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
-        let v = late_get(&e, r, (*pc).b);
-        if v == Value::UNBOUND { return cold(e, r, pc); }
-        *r.add((*pc).a) = v;
+        match late_read(&e, *r.add((*pc).b)) {
+            Some(v) if v != Value::UNBOUND => *r.add((*pc).a) = v,
+            _ => return cold(e, r, pc),
+        }
         advance(e, r, pc)
     }
 }
@@ -2672,22 +2673,58 @@ fn leave_call(e: &mut Engine<'_>, mark: usize) {
 fn leave_return(e: &mut Engine<'_>, mark: usize) {
     if mark != NO_MARK { e.vm.mutator.backtrace.leave(mark); }
 }
-#[inline(never)]
+/// The callee a call at PC names in its backtrace entry: the symbol of a
+/// named call, the value a `funcall` was given, else TARGET.
+///
 /// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn trace_call<const LISP: bool>(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst,
-    target: Value, start: usize, argc: usize) -> usize {
+/// As `trace_call`'s.
+#[inline(always)]
+// UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
+unsafe fn called_function(r: *mut Value, pc: *const Inst, target: Value) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
+    // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
     unsafe {
-        let function = if std::ptr::eq(pc, &K_CODE[0]) { *r.add(K_F) } else {
+        if std::ptr::eq(pc, &K_CODE[0]) { *r.add(K_F) } else {
             match (*pc).op {
                 Op::Direct(_, slot, ..) | Op::Sealed(_, slot, ..) => Value::reference(slot + 1, 7),
                 Op::Call(_, function, ..) => *r.add(function),
                 _ => target,
             }
-        };
+        }
+    }
+}
+/// A call's backtrace entry, the common case: its arguments in the caller's
+/// registers, no hook armed, room in the activations. It makes no call, so
+/// it saves no registers; any other case jumps to `trace_call_slow`.
+#[inline(never)]
+/// # Safety
+/// R is the running engine's current frame (`Engine::regs`) and PC an
+/// instruction of the function running in it: the registers and constants
+/// its operands name lie in that frame and code, as lowering checked.
+// UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
+unsafe fn trace_call<const LISP: bool>(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst,
+    target: Value, start: usize, argc: usize) -> usize {
+    // SAFETY: R and PC as the function's contract (`# Safety`).
+    // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
+    unsafe {
+        if e.apply_function.is_some() || e.vm.profiler.active || !e.vm.mutator.backtrace.has_room() {
+            return trace_call_slow::<LISP>(e, r, pc, target, start, argc);
+        }
+        let offset = r.add(start).offset_from(e.vm.mutator.stack.as_ptr()) as usize;
+        let args = backtrace::Arguments::Registers { stack: e.vm.mutator.stack.depth(), offset, count: argc };
+        e.vm.mutator.backtrace.enter_within(called_function(r, pc, target), args, e.vm.mutator.dynamic.len())
+    }
+}
+#[inline(never)]
+/// # Safety
+/// R is the running engine's current frame (`Engine::regs`) and PC an
+/// instruction of the function running in it: the registers and constants
+/// its operands name lie in that frame and code, as lowering checked.
+unsafe fn trace_call_slow<const LISP: bool>(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst,
+    target: Value, start: usize, argc: usize) -> usize {
+    // SAFETY: R and PC as the function's contract (`# Safety`).
+    unsafe {
+        let function = called_function(r, pc, target);
         // The spreader carries the final original function through nested
         // apply calls. Reading the outer call's first argument loses aliases
         // and can mislabel a real failing callee as apply itself.
@@ -5124,6 +5161,14 @@ unsafe fn late_get(e: &Engine<'_>, r: *mut Value, reg: usize) -> Value {
         let v = *r.add(reg);
         if v.tag_is(5) { e.vm.read_capture_cell(v.payload() as usize) } else { v }
     }
+}
+/// `late_get` of the value V a late binding's register holds, without a
+/// call: V itself, or an unpaired cell's value; None for a paired cell,
+/// whose read is `cold`'s. The late handlers' common case, kept free of
+/// calls so it saves no registers.
+#[inline(always)]
+fn late_read(e: &Engine<'_>, v: Value) -> Option<Value> {
+    if v.tag_is(5) { e.vm.unpaired_cell(v.payload() as usize) } else { Some(v) }
 }
 /// `late_get` in the current frame, bounds-checked: for orchestration.
 fn late_value(e: &Engine<'_>, reg: usize) -> Value {

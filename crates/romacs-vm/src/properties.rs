@@ -1261,8 +1261,8 @@ impl Properties {
     pub fn mark_intervals(&mut self) {
         self.stamp = self.stamp.max(1);
     }
-    pub fn new() -> Self {
-        Self::default()
+    pub const fn new() -> Self {
+        Self { layers: BTreeMap::new(), stamp: 0, syntax_changes: None }
     }
     pub fn same_run_state(&self, a: ByteOffset, b: ByteOffset) -> bool {
         self.trees().all(|root| {

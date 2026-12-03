@@ -891,7 +891,7 @@ mod leaf {
             self.vm.flatten_table(standard);
             [table, standard]
         }
-        pub fn make_string(&mut self, bytes: Vec<u8>, multibyte: bool) -> Value {
+        pub fn make_string(&mut self, bytes: impl Into<data::StrBytes>, multibyte: bool) -> Value {
             self.vm.make_lisp_string(bytes, multibyte)
         }
         pub fn byte_string(&mut self, bytes: &[u8]) -> Value {
@@ -987,7 +987,7 @@ mod leaf {
                 let Some((text, _)) = part(arg) else { return Ok(None); };
                 size = size.saturating_add(text.len());
             }
-            let mut bytes = Vec::with_capacity(size);
+            let mut bytes = data::StrBytes::with_capacity(size);
             let mut properties = Properties::new();
             let mut append = |(text, props): (&[u8], Option<&Properties>)| {
                 if let Some(props) = props.filter(|props| !props.is_empty()) { properties.append_string(ByteOffset(bytes.len()), props); }
@@ -1011,7 +1011,7 @@ mod leaf {
                 }
             }
             let mut string = data::LispString::from_ascii(bytes, false);
-            string.properties = properties;
+            string.properties.set(properties);
             Ok(Some(self.concat_result(string)))
         }
         pub fn clear_string(&mut self, value: Value) -> std::result::Result<Value, Fault> {
@@ -1145,8 +1145,8 @@ mod leaf {
             string: Value,
             properties: &[(crate::properties::Key, Value)],
         ) -> std::result::Result<Value, Fault> {
-            let view = self.string_view(string)?;
-            let mut copy = data::LispString::from_bytes(view.bytes, view.multibyte);
+            let view = self.string_ref(string).ok_or(Fault::Wrong("stringp", string))?;
+            let mut copy = data::LispString::from_bytes(data::StrBytes::from_slice(view.bytes), view.multibyte);
             if let Some(data::Object::String(s) | data::Object::RawString(s)) = self.vm.object_if(string) {
                 copy.properties = s.properties.clone();
             }

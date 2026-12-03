@@ -62,6 +62,20 @@ pub(super) struct Backtrace {
     only: Vec<usize>,
 }
 impl Backtrace {
+    /// Whether `enter_within` can take a call: a token to give and room
+    /// for the activation without growing.
+    #[inline(always)]
+    pub fn has_room(&self) -> bool {
+        self.next_token != usize::MAX && self.frames.len() < self.frames.capacity()
+    }
+    /// `enter` when `has_room`: no call on its path.
+    #[inline(always)]
+    pub fn enter_within(&mut self, function: Value, args: Arguments, dynamic: usize) -> usize {
+        let mark = self.frames.len();
+        self.next_token += 1;
+        self.frames.push(Activation { token: self.next_token, function, args, dynamic });
+        mark
+    }
     pub fn enter(
         &mut self,
         function: Value,
