@@ -726,6 +726,13 @@ impl std::ops::Deref for Text {
         &self.body
     }
 }
+impl Text {
+    /// Mutable fast path for `point_reads::move_multibyte`.
+    #[inline]
+    pub(crate) fn step_chars_mut(&mut self, from: ByteOffset, n: i64) -> Option<ByteOffset> {
+        self.body.step_chars_mut(from, n)
+    }
+}
 impl std::ops::DerefMut for Text {
     #[inline]
     fn deref_mut(&mut self) -> &mut TextBody {
@@ -1372,12 +1379,24 @@ impl TextBody {
     }
     /// The byte N characters from byte FROM when `|N|` is small; None falls
     /// back to `char_of_byte`/`byte_of_char`.
+    #[inline]
     pub fn step_chars(&self, from: ByteOffset, n: i64) -> Option<ByteOffset> {
-        if self.is_ascii() || n.unsigned_abs() > 16 || from.0 > self.len_bytes() {
+        if n.unsigned_abs() > 16 || self.is_ascii() {
             return None;
         }
         self.cursor
             .borrow_mut()
+            .step_chars(self.store.text(), from.0, n)
+            .map(ByteOffset)
+    }
+    /// Faster mutable variant for `point_reads::move_multibyte` (caller already checked `!is_ascii()`).
+    #[inline]
+    pub(crate) fn step_chars_mut(&mut self, from: ByteOffset, n: i64) -> Option<ByteOffset> {
+        if n.unsigned_abs() > 16 {
+            return None;
+        }
+        self.cursor
+            .get_mut()
             .step_chars(self.store.text(), from.0, n)
             .map(ByteOffset)
     }

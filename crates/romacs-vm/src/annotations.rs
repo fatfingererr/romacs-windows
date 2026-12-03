@@ -1294,6 +1294,12 @@ impl Deref for AnnotatedBuffer {
         &self.text
     }
 }
+impl AnnotatedBuffer {
+    #[inline]
+    pub(crate) fn step_chars_mut(&mut self, from: ByteOffset, n: i64) -> Option<ByteOffset> {
+        self.text.step_chars_mut(from, n)
+    }
+}
 impl DerefMut for AnnotatedBuffer {
     #[inline]
     fn deref_mut(&mut self) -> &mut Text {

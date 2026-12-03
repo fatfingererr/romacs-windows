@@ -147,14 +147,12 @@ impl ReadCursor {
     /// Byte offset N characters from byte FROM; `None` when out of bounds or off-boundary.
     #[inline]
     pub fn step_chars(&mut self, text: &Text, from: usize, n: i64) -> Option<usize> {
-        if from > text.len_bytes() { return None; }
-        if n == 0 { return Some(from); }
         if n == 1
             && let Some(chunk) = self.chunk.as_ref()
             && from == self.chunk_byte + self.local_byte
             && self.local_byte < chunk.gnu_len()
         {
-            self.decode_fwd()?;
+            self.step_fwd()?;
             return Some(self.chunk_byte + self.local_byte);
         }
         if n == -1
@@ -162,9 +160,11 @@ impl ReadCursor {
             && from == self.chunk_byte + self.local_byte
             && self.local_byte > 0
         {
-            self.decode_bwd()?;
+            self.step_bwd()?;
             return Some(self.chunk_byte + self.local_byte);
         }
+        if from > text.len_bytes() { return None; }
+        if n == 0 { return Some(from); }
         self.step_many(text, from, n)
     }
 
@@ -179,12 +179,62 @@ impl ReadCursor {
             }
             let end = self.chunk.as_ref()?.gnu_len();
             while rem > 0 && if forward { self.local_byte < end } else { self.local_byte > 0 } {
-                let (_, w) = if forward { self.decode_fwd()? } else { self.decode_bwd()? };
+                let w = if forward { self.step_fwd()? } else { self.step_bwd()? };
                 at = if forward { at + w } else { at - w };
                 rem -= 1;
             }
         }
         Some(at)
+    }
+
+    #[inline]
+    fn step_fwd(&mut self) -> Option<usize> {
+        let chunk = self.chunk.as_ref()?;
+        let bytes = chunk.raw_slice();
+        let (w, rw) = match chunk.enc {
+            Encoding::Raw { multibyte: true } => (1 + usize::from(*bytes.get(self.local_raw)? >= 0x80), 1),
+            Encoding::Raw { multibyte: false } => { let _ = bytes.get(self.local_byte)?; (1, 1) }
+            Encoding::Internal { .. } => {
+                let w = match *bytes.get(self.local_byte)? {
+                    0..0x80 => 1,
+                    0xC0..0xE0 => 2,
+                    0xE0..0xF0 => 3,
+                    0xF0..0xF8 => 4,
+                    _ => return None,
+                };
+                (w, w)
+            }
+        };
+        self.local_byte += w;
+        self.local_raw += rw;
+        self.local_char += 1;
+        Some(w)
+    }
+
+    #[inline]
+    fn step_bwd(&mut self) -> Option<usize> {
+        let chunk = self.chunk.as_ref()?;
+        let bytes = chunk.raw_slice();
+        let (w, rw) = match chunk.enc {
+            Encoding::Raw { multibyte: true } => {
+                let r = self.local_raw.checked_sub(1)?;
+                (1 + usize::from(bytes[r] >= 0x80), 1)
+            }
+            Encoding::Raw { multibyte: false } => {
+                let _ = self.local_byte.checked_sub(1)?;
+                (1, 1)
+            }
+            Encoding::Internal { .. } => {
+                let end = self.local_byte;
+                let mut start = end.checked_sub(1)?;
+                while start > 0 && (bytes[start] & 0xC0) == 0x80 { start -= 1; }
+                (end - start, end - start)
+            }
+        };
+        self.local_byte -= w;
+        self.local_raw -= rw;
+        self.local_char -= 1;
+        Some(w)
     }
 
     #[inline]
@@ -283,17 +333,7 @@ impl ReadCursor {
         let delta = target_c.abs_diff(self.local_char);
         if chunk.is_expanded_raw() {
             if delta <= 128 {
-                let bytes = chunk.raw_slice();
-                while self.local_char < target_c {
-                    self.local_byte += 1 + usize::from(bytes[self.local_raw] >= 0x80);
-                    self.local_raw += 1;
-                    self.local_char += 1;
-                }
-                while self.local_char > target_c {
-                    self.local_raw -= 1;
-                    self.local_byte -= 1 + usize::from(bytes[self.local_raw] >= 0x80);
-                    self.local_char -= 1;
-                }
+                walk_raw_chars(chunk.raw_slice(), target_c, &mut self.local_byte, &mut self.local_char, &mut self.local_raw);
                 self.work.scanned_bytes += delta;
                 return;
             }
@@ -304,21 +344,7 @@ impl ReadCursor {
         }
         if delta <= 64 {
             let start = self.local_byte;
-            let bytes = chunk.raw_slice();
-            while self.local_char < target_c && self.local_byte < bytes.len() {
-                self.local_byte += 1;
-                while self.local_byte < bytes.len() && (bytes[self.local_byte] & 0xC0) == 0x80 {
-                    self.local_byte += 1;
-                }
-                self.local_char += 1;
-            }
-            while self.local_char > target_c && self.local_byte > 0 {
-                self.local_byte -= 1;
-                while self.local_byte > 0 && (bytes[self.local_byte] & 0xC0) == 0x80 {
-                    self.local_byte -= 1;
-                }
-                self.local_char -= 1;
-            }
+            walk_internal_chars(chunk.raw_slice(), target_c, &mut self.local_byte, &mut self.local_char);
             self.local_raw = self.local_byte;
             self.work.scanned_bytes += self.local_byte.abs_diff(start);
             return;
@@ -362,6 +388,32 @@ impl ReadCursor {
         self.work.scanned_bytes += scanned;
         (self.local_byte, self.local_char, self.local_raw) = (target_b, ch, target_b);
         true
+    }
+}
+
+fn walk_raw_chars(bytes: &[u8], target_c: usize, local_byte: &mut usize, local_char: &mut usize, local_raw: &mut usize) {
+    while *local_char < target_c {
+        *local_byte += 1 + usize::from(bytes[*local_raw] >= 0x80);
+        *local_raw += 1;
+        *local_char += 1;
+    }
+    while *local_char > target_c {
+        *local_raw -= 1;
+        *local_byte -= 1 + usize::from(bytes[*local_raw] >= 0x80);
+        *local_char -= 1;
+    }
+}
+
+fn walk_internal_chars(bytes: &[u8], target_c: usize, local_byte: &mut usize, local_char: &mut usize) {
+    while *local_char < target_c && *local_byte < bytes.len() {
+        *local_byte += 1;
+        while *local_byte < bytes.len() && (bytes[*local_byte] & 0xC0) == 0x80 { *local_byte += 1; }
+        *local_char += 1;
+    }
+    while *local_char > target_c && *local_byte > 0 {
+        *local_byte -= 1;
+        while *local_byte > 0 && (bytes[*local_byte] & 0xC0) == 0x80 { *local_byte -= 1; }
+        *local_char -= 1;
     }
 }
 
