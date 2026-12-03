@@ -174,6 +174,15 @@ async fn request_device_within(
         experimental_features: wgpu::ExperimentalFeatures::disabled(),
         trace: wgpu::Trace::Off,
     };
+    // The browser's frames are DMA-BUFs: open the device that can import
+    // them whenever the adapter can, and the standard one otherwise.
+    #[cfg(target_os = "linux")]
+    if romacs_dmabuf::adapter_has_interop(adapter) {
+        match romacs_dmabuf::open_interop_device(adapter, &descriptor) {
+            Ok(device) => return Ok(device),
+            Err(error) => tracing::warn!(%error, "no DMA-BUF interop device; opening a standard one"),
+        }
+    }
 
     adapter
         .request_device(&descriptor)
@@ -339,6 +348,40 @@ mod tests {
         if wgpu::Limits::default().check_limits(&adapter.limits()) {
             assert_eq!(renderer_limits(&adapter.limits()), wgpu::Limits::default());
         }
+    }
+
+    /// The renderer's device imports DMA-BUFs whenever its adapter can:
+    /// it has `VK_EXT_queue_family_foreign`, which wgpu alone leaves out.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_renderer_device_can_import_dma_bufs_when_the_adapter_can() {
+        let Some(adapter) = test_gpu::adapter() else { return };
+        let (device, _) = test_gpu::renderer_device("Romacs Interop Test Device").expect("a renderer device");
+        let interop = romacs_dmabuf::adapter_has_interop(adapter);
+        println!("adapter has the DMA-BUF extensions: {interop}");
+        assert_eq!(romacs_dmabuf::device_has_interop(&device), interop);
+        assert_eq!(romacs_dmabuf::display(&device).is_some(), interop);
+    }
+
+    /// An adapter without the DMA-BUF extensions (or another backend) still
+    /// gets the standard device.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_adapter_without_interop_gets_the_standard_device() {
+        // An instance of its own: a GL device here keeps its EGL context
+        // current on this thread, which the shared instance's other users
+        // on other threads would then fail to make current.
+        let instance = new_instance(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
+        let Some(adapter) = adapters.into_iter().find(|adapter| !romacs_dmabuf::adapter_has_interop(adapter)) else {
+            println!("skipped: every adapter here has the DMA-BUF extensions");
+            return;
+        };
+        println!("without interop: {:?}", adapter.get_info());
+        let device = pollster::block_on(request_device_within(&adapter, "Romacs Fallback Test Device", &adapter.limits()));
+        let (device, _) = device.expect("a standard device");
+        assert!(!romacs_dmabuf::device_has_interop(&device));
+        assert!(romacs_dmabuf::display(&device).is_none());
     }
 
     #[test]

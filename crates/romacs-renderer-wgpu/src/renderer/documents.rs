@@ -447,7 +447,9 @@ impl DocumentGpuHost for WgpuRenderer {
             &surface.view,
             draw.background,
             &batch,
-        )
+        )?;
+        self.caches.surface.note_written(id);
+        Ok(())
     }
 
     fn document_free(&mut self, id: u32) {
