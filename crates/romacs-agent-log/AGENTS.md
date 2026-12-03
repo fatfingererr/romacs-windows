@@ -35,7 +35,7 @@ reads files. Claude Code's project transcript is the one harness so far.
   offset, which places it; none is told across logs or past an unread
   record.
 - A log's last line with no newline is passed over: `Page::torn` for an
-  earlier log; `Page::writing` on every fill whose hole ends in it.
+  earlier log; `Page::writing` on every fill of a snapshot ending in it.
 
 ## Tests
 

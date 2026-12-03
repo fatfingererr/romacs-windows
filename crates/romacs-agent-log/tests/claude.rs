@@ -881,14 +881,12 @@ fn any_order_of_fills_gives_the_rows_said_by_hand() {
             let (mut transcript, token) = open(&paths);
             let mut all = Vec::new();
             let mut next = Some(token);
-            let mut first = true;
             while let Some(token) = next {
                 let page = fill(&mut transcript, token, direction, budget);
-                // The hole ends in the line being written until reading up passes it.
-                assert_eq!(page.writing, direction == Direction::Down || first, "{direction:?} by {budget:?}");
+                // The snapshot ends in the line being written: every fill says it.
+                assert!(page.writing, "{direction:?} by {budget:?}");
                 next = hole(&page);
                 all.extend(page.items);
-                first = false;
             }
             assert_eq!(&rows(&placed(all)), expected, "{direction:?} by {budget:?}");
         }
@@ -897,7 +895,7 @@ fn any_order_of_fills_gives_the_rows_said_by_hand() {
     for _ in 0..60 {
         let (mut transcript, token) = open(&paths);
         let mut pages: Vec<Item> = vec![Item::Hole(token)];
-        let (mut torn, mut up) = (0, false);
+        let mut torn = 0;
         while let Some(i) = pages.iter().position(|item| matches!(item, Item::Hole(_))) {
             let Item::Hole(token) = pages[i] else { unreachable!() };
             seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
@@ -909,9 +907,8 @@ fn any_order_of_fills_gives_the_rows_said_by_hand() {
             };
             let page = fill(&mut transcript, token, direction, budget);
             assert!(page.items.iter().filter(|item| matches!(item, Item::Hole(_))).all(|item| *item == Item::Hole(TOKEN)));
-            // Every fill says it until one reading up passes the line.
-            assert_eq!(page.writing, !up);
-            (torn, up) = (torn + page.torn, up || direction == Direction::Up);
+            assert!(page.writing);
+            torn += page.torn;
             pages.splice(i..=i, page.items);
         }
         assert_eq!(&rows(&placed(pages)), expected);
@@ -988,10 +985,11 @@ fn a_record_is_large_by_its_length_alone() {
 }
 
 /// Sol's `down_hides_writing_when_the_cap_stops_inside_the_partial_tail`
-/// (LOG-12): every fill of a hole that ends in the line being written
-/// says so, whichever way it reads and wherever it stops.
+/// (LOG-12) and `writing_follows_the_open_snapshot_even_after_reading_past_the_tail`:
+/// every fill of a snapshot that ends in the line being written says so,
+/// whichever way it reads and wherever it stops, past the line too.
 #[test]
-fn every_fill_of_a_hole_ending_in_a_line_being_written_says_so() {
+fn every_fill_of_a_snapshot_ending_in_a_line_being_written_says_so() {
     use std::io::Write;
     let dir = tempfile::tempdir().unwrap();
     let path = write(dir.path(), "partial.jsonl", &[prompt("base", None)]);
@@ -1019,11 +1017,108 @@ fn every_fill_of_a_hole_ending_in_a_line_being_written_says_so() {
         said.push((uuids(&page), page.writing));
         next = hole(&page);
     }
-    // Each fill framing the line says it, the one passing it too; the
-    // fill after reads a hole that ends where the line begins.
+    // Each fill framing the line says it, and the fill after, reading what
+    // lies before the line.
     let (last, framing) = said.split_last().unwrap();
-    assert_eq!(last, &(strings(&["base"]), false), "{said:?}");
+    assert_eq!(last, &(strings(&["base"]), true), "{said:?}");
     assert!(framing.len() > 1 && framing.iter().all(|(shown, writing)| shown.is_empty() && *writing), "{said:?}");
+    // Once one fill passed the line, a fill from either side still says it;
+    // a snapshot ending with its newline never does.
+    let short = write(dir.path(), "short.jsonl", &[prompt("p1", None), prompt("p2", Some("p1"))]);
+    let whole_lines = std::fs::read(&short).unwrap();
+    let mut log = std::fs::OpenOptions::new().append(true).open(&short).unwrap();
+    log.write_all(br#"{"type":"assistant","message":{"content":""#).unwrap();
+    let tight = Budget { lines: 1, bytes: 0, scan: 1 };
+    for direction in [Direction::Up, Direction::Down] {
+        let (mut transcript, token) = open(std::slice::from_ref(&short));
+        let first = fill(&mut transcript, token, Direction::Up, tight);
+        assert!(first.writing && uuids(&first).is_empty());
+        let second = fill(&mut transcript, hole(&first).unwrap(), direction, tight);
+        assert!(second.writing, "{direction:?}");
+    }
+    let done = dir.path().join("done.jsonl");
+    std::fs::write(&done, whole_lines).unwrap();
+    for direction in [Direction::Up, Direction::Down] {
+        let (mut transcript, token) = open(std::slice::from_ref(&done));
+        let mut next = Some(token);
+        while let Some(token) = next {
+            let page = fill(&mut transcript, token, direction, tight);
+            assert!(!page.writing, "{direction:?}");
+            next = hole(&page);
+        }
+    }
+}
+
+/// Sol's `exactly_at_the_threshold_is_whole_in_both_directions_and_budgets`:
+/// a record of `Transcript::LARGE` bytes or fewer is a line, one byte more
+/// a large row of its exact length, whichever way and budget.
+#[test]
+fn a_record_of_the_threshold_is_whole_and_one_byte_more_large() {
+    let dir = tempfile::tempdir().unwrap();
+    let threshold = usize::try_from(Transcript::LARGE).unwrap();
+    let wrapper = reply("a", "base", "m", &[]).pipe(|mut reply| {
+        reply["message"]["content"] = json!("");
+        reply
+    });
+    let overhead = wrapper.to_string().len();
+    for size in [threshold - 1, threshold, threshold + 1] {
+        let mut record = wrapper.clone();
+        record["message"]["content"] = json!("x".repeat(size - overhead));
+        assert_eq!(record.to_string().len(), size);
+        let path = write(dir.path(), "edge.jsonl", &[record]);
+        for direction in [Direction::Up, Direction::Down] {
+            for budget in [Budget { lines: 1, bytes: 0, scan: 1 }, WIDE] {
+                let (mut transcript, token) = open(std::slice::from_ref(&path));
+                let (mut next, mut all) = (Some(token), Vec::new());
+                while let Some(token) = next {
+                    let page = fill(&mut transcript, token, direction, budget);
+                    next = hole(&page);
+                    all.extend(page.items.into_iter().filter(|item| !matches!(item, Item::Hole(_))));
+                }
+                match all.as_slice() {
+                    [Item::Line(line)] => {
+                        assert!(size <= threshold, "{size} {direction:?} {budget:?}");
+                        assert_eq!((line.segment, line.offset, line.text.len()), (0, 0, size));
+                    }
+                    [Item::Large(large)] => {
+                        assert!(size > threshold, "{size} {direction:?} {budget:?}");
+                        assert_eq!((large.segment, large.offset, large.len), (0, 0, size as u64));
+                    }
+                    other => panic!("{size} {direction:?} {budget:?}: {other:?}"),
+                }
+            }
+        }
+    }
+}
+
+/// Sol's `late_emission_retains_the_exact_target_offset`: the seam a later
+/// fill tells, up or down, carries its line's exact offset.
+#[test]
+fn a_late_seam_carries_its_lines_exact_offset() {
+    let dir = tempfile::tempdir().unwrap();
+    let call = line("assistant", "call", Some("base"), &json!({"id": "m", "role": "assistant",
+        "content": [{"type": "tool_use", "id": "t", "name": "Bash", "input": {"command": "x".repeat(8192)}}]}));
+    let lines = [prompt("base", None), call, result("result", "call", "t", &"x".repeat(4 * MIB - 512)),
+                 prompt("edit", Some("base"))];
+    let edit = lines[..3].iter().map(|line| line.to_string().len() as u64 + 1).sum::<u64>();
+    let path = write(dir.path(), "late.jsonl", &lines);
+    let budget = Budget { lines: 50, bytes: 1024, scan: 4 * MIB as u64 };
+    for then in [Direction::Up, Direction::Down] {
+        let (mut transcript, token) = open(std::slice::from_ref(&path));
+        let first = fill(&mut transcript, token, Direction::Up, budget);
+        assert!(first.items.iter().any(|item| matches!(item, Item::Line(line) if line.offset == edit)));
+        assert!(!first.items.iter().any(|item| matches!(item, Item::Seam(_))));
+        let (mut next, mut seams) = (hole(&first), Vec::new());
+        while let Some(token) = next {
+            let page = fill(&mut transcript, token, then, budget);
+            next = hole(&page);
+            seams.extend(page.items.iter().filter_map(|item| match item {
+                Item::Seam(seam) => Some((seam.segment, seam.offset, seam.kind)),
+                _ => None,
+            }));
+        }
+        assert_eq!(seams, [(0, edit, SeamKind::Earlier)], "{then:?}");
+    }
 }
 
 /// Sol's `late_progress_from_an_earlier_parallel_call_is_in_the_same_window`

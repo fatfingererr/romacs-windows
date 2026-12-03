@@ -107,9 +107,9 @@ pub struct Page {
     /// Lines passed over that are no JSON object, or a log's last line cut
     /// short before a later log began.
     pub torn: usize,
-    /// The hole the page read ends in a line still being written (the
-    /// session's last log's, never read): the chat says one is coming.
-    /// Both directions test it alike, by the hole's end, on every fill.
+    /// The snapshot ends in a line still being written (the session's last
+    /// log's, never read): the chat says one is coming.  Every fill says
+    /// it, whichever way and wherever it reads.
     pub writing: bool,
 }
 
@@ -178,6 +178,8 @@ struct Hole {
 pub struct Transcript {
     segments: Vec<Segment>,
     hole: Option<(u64, Hole)>,
+    /// Whether the snapshot ends in a line still being written.
+    writing: bool,
 }
 
 impl Transcript {
@@ -211,7 +213,7 @@ impl Transcript {
         }
         let hi = (segments.len().saturating_sub(1), segments.last().map_or(0, |s| s.end));
         let ended = segments.last().is_none_or(|s| s.ended);
-        let mut transcript = Transcript { segments, hole: None };
+        let mut transcript = Transcript { segments, hole: None, writing: !ended };
         let hole = Hole { lo: (0, 0), hi, ended, above: None, below: Vec::new(), down: None, up: None };
         let token = transcript.normalize(hole).map(|hole| {
             transcript.hole = Some((token, hole));
@@ -283,17 +285,11 @@ impl Transcript {
         segment + 1 == self.segments.len()
     }
 
-    /// Whether a hole ending at HI, ENDED or not, ends in the line still
-    /// being written: what `Page::writing` says, the same test either way.
-    fn unfinished(&self, (segment, _): Place, ended: bool) -> bool {
-        !ended && self.last_segment(segment)
-    }
-
     fn fill_up(&mut self, hole: Hole, budget: Budget) -> io::Result<(Page, Hole, Direction)> {
         let Hole { lo, hi, ended, above, below, down, up: frame } = hole;
         let mut up = Up::new(budget, below);
         let ((mut segment, mut at), mut ended, mut frame) = (hi, ended, frame);
-        up.page.writing = self.unfinished(hi, ended);
+        up.page.writing = self.writing;
         loop {
             let start = if segment == lo.0 { lo.1 } else { 0 };
             let stopped;
@@ -341,7 +337,7 @@ impl Transcript {
     fn fill_down(&mut self, hole: Hole, budget: Budget) -> io::Result<(Page, Hole, Direction)> {
         let Hole { lo, hi, ended, above, mut below, down: frame, up } = hole;
         let mut down = Down { edge: Edge::new(budget), page: Page::default(), links: above };
-        down.page.writing = self.unfinished(hi, ended);
+        down.page.writing = self.writing;
         let ((mut segment, mut at), mut frame) = (lo, frame);
         loop {
             let end = if segment == hi.0 { hi.1 } else { self.segments[segment].end };
