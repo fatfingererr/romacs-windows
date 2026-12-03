@@ -210,15 +210,15 @@ impl Vm {
         id
     }
 
-    pub(super) fn compile_request(&mut self, form: &Form) -> Result<(usize, Vec<usize>)> {
-        // REENTRY(compile, held): an open compiler builder holds collection
-        self.request_compilation(|vm| vm.compile(form))
+    pub(super) fn compile_request<'n>(&mut self, node: impl Into<Node<'n>>) -> Result<(usize, Vec<usize>)> {
+        // REENTRY(compile_node, held): an open compiler builder holds collection
+        self.request_compilation(|vm| vm.compile_node(node.into()))
     }
 
     pub(super) fn compile_eval_request(
         &mut self, form: &Form, outer: &NameMap<Name, Binding>, specials: LocalSpecials,
     ) -> Result<(usize, Vec<Name>)> {
-        self.request_compilation(|vm| vm.compile_entry(form, outer, specials)).map(|(entry, _)| entry)
+        self.request_compilation(|vm| vm.compile_entry(Node::F(form), outer, specials)).map(|(entry, _)| entry)
     }
 
     fn request_compilation<T>(&mut self, compile: impl FnOnce(&mut Self) -> Result<T>) -> Result<(T, Vec<usize>)> {
@@ -243,7 +243,7 @@ impl Vm {
     pub(super) fn compile_lazy_request(
         &mut self,
         args: &[Form],
-        body: &[Form],
+        body: &[crate::node::Node<'_>],
         outer: &NameMap<Name, Binding>,
         local_specials: &LocalSpecials,
     ) -> Result<(usize, Vec<Name>)> {
