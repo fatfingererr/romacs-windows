@@ -1970,7 +1970,6 @@ impl Vm {
         self.set_buffer_cell(buffer);
         let active = (|| -> Result<bool> {
             let mark = self.known_slot(crate::known::Known::MarkActive);
-            // HOST(delayed-variable): reads through variable_value, which checks the fence
             let transient = self.known_slot(crate::known::Known::TransientMarkMode);
             Ok(self.variable_value(mark)? != Value::NIL && self.variable_value(transient)? != Value::NIL)
         })();
