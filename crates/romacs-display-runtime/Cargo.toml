@@ -55,6 +55,10 @@ romacs-documents = { path = "../romacs-documents" }
 romacs-scene.workspace = true
 kurbo.workspace = true
 
+[features]
+# The browser import thread for tests outside this crate (browser_frames/testing.rs).
+browser-testing = ["romacs-renderer-wgpu/test-gpu"]
+
 [dev-dependencies]
 romacs-renderer-wgpu = { workspace = true, features = ["test-gpu"] }
 romacs-infra.workspace = true

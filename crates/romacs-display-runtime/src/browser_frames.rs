@@ -113,3 +113,5 @@ fn copy(gpu: &Gpu, paint: &Paint, fds: &[OwnedFd], texture: &wgpu::Texture) -> R
 mod tests;
 #[cfg(test)]
 pub(crate) mod helper_tests;
+#[cfg(any(test, feature = "browser-testing"))]
+pub mod testing;

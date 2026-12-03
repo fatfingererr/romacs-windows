@@ -580,6 +580,75 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The display side of a window, as the render thread runs it: its
+    /// import thread reads each frame socket handed over.
+    struct Importing(romacs_display_runtime::browser_testing::Import);
+
+    impl Frames for Importing {
+        fn display(&self) -> Option<(u64, Vec<(u32, u64)>)> { Some(self.0.display()) }
+
+        fn attach(&self, stream: UnixStream) -> Result<(), String> {
+            self.0.attach(stream);
+            Ok(())
+        }
+    }
+
+    /// Run the test NAME again as a child whose environment names no
+    /// display: the helper inherits this process's, and a test's must never
+    /// reach the session's display. True in the child.
+    fn in_child_without_a_display(name: &str) -> bool {
+        const CHILD: &str = "ROMACS_BROWSER_SERVICE_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() { return true; }
+        let exe = std::env::current_exe().expect("the test binary");
+        let mut command = std::process::Command::new(exe);
+        command.args(["--exact", &format!("browser_service::tests::{name}"), "--nocapture", "--test-threads=1"]).env(CHILD, "1");
+        for variable in ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_SESSION_TYPE"] { command.env_remove(variable); }
+        let output = command.output().expect("the child ran");
+        print!("{}", String::from_utf8_lossy(&output.stdout));
+        eprint!("{}", String::from_utf8_lossy(&output.stderr));
+        assert!(output.status.success(), "the child failed: {}", output.status);
+        false
+    }
+
+    /// The real helper, started by the service for a window, paints a page
+    /// into the display's import thread: a paint of the page the service
+    /// opened lands in the surface it is bound to. Skipped, saying so,
+    /// without a CEF at /usr/lib/cef, the helper built beside this test
+    /// (`cargo build -p romacs-browser`, or `ROMACS_BROWSER_HELPER`), or a GPU
+    /// that imports DMA-BUFs.
+    #[test]
+    fn a_window_helper_paints_its_page_into_the_import_thread() {
+        use romacs_display_runtime::browser_testing::{Import, helper_binary};
+        use std::io::Write;
+        if !in_child_without_a_display("a_window_helper_paints_its_page_into_the_import_thread") { return; }
+        let skip = |why: &str| drop(writeln!(std::io::stderr(), "skipped: {why}"));
+        let cef = PathBuf::from("/usr/lib/cef");
+        if romacs_browser_proto::stage::Runtime::at(&cef).is_none() { return skip("no CEF at /usr/lib/cef"); }
+        let Some(helper) = helper_binary() else { return skip("no romacs-browser helper beside the test") };
+        let Some(import) = Import::new() else { return skip("no GPU that imports DMA-BUFs") };
+        let (dir, _) = scratch("real");
+        let page_file = dir.join("page.html");
+        std::fs::write(&page_file, "<!doctype html><title>Page</title><body style=background:#204080>").expect("the page");
+        let importing = Arc::new(Importing(import));
+        let mut service = service(&dir, Some(importing.clone()));
+        let open = BrowserOpen { url: format!("file://{}", page_file.display()), width: 320, height: 200, cef_path: vec![cef], helper: Some(helper),
+                                 profile: Some(dir.join("profile")), ..open() };
+        let page = service.open(&open).expect("the open returns");
+        importing.0.bind(page, 7);
+        let deadline = Instant::now() + Duration::from_mins(1);
+        let landed = loop {
+            if importing.0.take_installs().contains(&(page, 7)) { break true; }
+            if Instant::now() > deadline { break false; }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let status = service.status();
+        service.shutdown();
+        drop(service);
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(status.running && status.note.is_none(), "{status:?}");
+        assert!(landed, "no paint of page {page} was imported within a minute: {status:?}");
+    }
+
     /// A GUI session whose renderer cannot import yet starts its helper
     /// headless and says why; a batch session's starts headless and says
     /// nothing.

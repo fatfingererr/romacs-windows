@@ -18,6 +18,9 @@
 pub mod backend;
 #[cfg(target_os = "linux")]
 mod browser_frames;
+/// The browser import thread for tests outside this crate.
+#[cfg(all(target_os = "linux", feature = "browser-testing"))]
+pub use browser_frames::testing as browser_testing;
 pub(crate) mod clipboard;
 pub mod host_types;
 mod menu_bar;
