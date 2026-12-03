@@ -38,11 +38,13 @@
 //! live, attachment signals `(error "Too many frozen regions" N)`.
 use super::*;
 use crate::data::Object;
-use crate::image::IMAGE;
 use std::sync::Arc;
 
 mod code;
 mod seed;
+
+/// Tag bit distinguishing frozen-region values from private heap indices.
+pub(crate) const IMAGE: usize = 1 << 60;
 
 /// Region id bits of a frozen payload: above the 48-bit index, below `IMAGE`.
 pub(crate) const REGION_SHIFT: u32 = 48;

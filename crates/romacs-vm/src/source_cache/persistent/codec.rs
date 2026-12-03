@@ -2,27 +2,10 @@
 //! the developer build. Decoding is fallible; executable bounds are checked by
 //! valid_artifact before installation.
 use super::*;
+use crate::source_cache::form_json;
 use serde_json::{Value as J, json};
 fn num(v: &J) -> Option<usize> {
     usize::try_from(v.as_u64()?).ok()
-}
-pub(in crate::source_cache) fn form_json(f: &Form) -> J {
-    match f {
-        // Compiler temporaries and heap objects are never portable source literals.
-        Form::Generated(_) | Form::Object(_) => J::Null,
-        Form::Int(n) => json!(["i", n]),
-        Form::Float(n) => json!(["f", n.to_bits()]),
-        Form::Sym(s) => json!(["s", s]),
-        Form::String(s) => json!(["t", s]),
-        Form::Bytes(bytes) => json!(["b", bytes]),
-        Form::List(a) => json!(["l", a.iter().map(form_json).collect::<Vec<_>>()]),
-        Form::Vector(a) => json!(["v", a.iter().map(form_json).collect::<Vec<_>>()]),
-        Form::Dotted(a, t) => json!([
-            "d",
-            a.iter().map(form_json).collect::<Vec<_>>(),
-            form_json(t)
-        ]),
-    }
 }
 fn form(v: &J, depth: usize) -> Option<Form> {
     if depth > 256 {

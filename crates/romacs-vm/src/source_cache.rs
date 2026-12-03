@@ -389,7 +389,7 @@ impl Vm {
             return Ok(None);
         }
         // NUL never starts source text, so datum keys stay apart from it.
-        let source = format!("\0datum\0{}", persistent::form_stamp(std::slice::from_ref(form)));
+        let source = format!("\0datum\0{}", form_stamp(std::slice::from_ref(form)));
         if let Some(f) = self.cached_submission(&source) {
             return Ok(Some(f));
         }
@@ -503,7 +503,7 @@ impl Vm {
             })
             .collect::<Result<Vec<_>>>()
             .ok()?;
-        Some(persistent::form_stamp(&forms))
+        Some(form_stamp(&forms))
     }
     fn constant_macro(&self, slot: usize) -> bool {
         if !self.generated_slots.is_empty() {
@@ -782,6 +782,23 @@ fn contains_local_object(form: &Form) -> bool {
             items.iter().any(contains_local_object) || contains_local_object(tail)
         }
         _ => false,
+    }
+}
+fn form_stamp(forms: &[Form]) -> String {
+    serde_json::Value::Array(forms.iter().map(form_json).collect()).to_string()
+}
+pub(super) fn form_json(f: &Form) -> serde_json::Value {
+    use serde_json::{Value as J, json};
+    match f {
+        Form::Generated(_) | Form::Object(_) => J::Null,
+        Form::Int(n) => json!(["i", n]),
+        Form::Float(n) => json!(["f", n.to_bits()]),
+        Form::Sym(s) => json!(["s", s]),
+        Form::String(s) => json!(["t", s]),
+        Form::Bytes(bytes) => json!(["b", bytes]),
+        Form::List(a) => json!(["l", a.iter().map(form_json).collect::<Vec<_>>()]),
+        Form::Vector(a) => json!(["v", a.iter().map(form_json).collect::<Vec<_>>()]),
+        Form::Dotted(a, t) => json!(["d", a.iter().map(form_json).collect::<Vec<_>>(), form_json(t)]),
     }
 }
 fn collect_symbols(f: &Form, out: &mut NameSet<String>) {

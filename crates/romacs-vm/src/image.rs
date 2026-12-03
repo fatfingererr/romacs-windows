@@ -9,7 +9,7 @@ struct PageIntegrity {
     hashes: Vec<[u8; 32]>,
     verified: Vec<std::sync::atomic::AtomicBool>,
 }
-pub(super) const IMAGE: usize = 1 << 60;
+use crate::frozen::IMAGE;
 const MAGIC: &[u8; 8] = b"VM2IMG03";
 const LEGACY_MAGIC: &[u8; 8] = b"VM2IMG02";
 fn content_key(bytes: &[u8]) -> String {
@@ -39,7 +39,7 @@ pub struct ImageRegion {
     data: Bytes,
     offset: usize,
     legacy_fixnums: bool,
-    len: usize,
+    pub(super) len: usize,
     strings: usize,
     blob: usize,
     integrity: Option<PageIntegrity>,
@@ -261,7 +261,7 @@ impl ImageRegion {
     pub fn mapped_bytes(&self) -> usize {
         self.data.len()
     }
-    fn pair(&self, index: usize) -> Result<(Value, Value)> {
+    pub(super) fn pair(&self, index: usize) -> Result<(Value, Value)> {
         if index >= self.len {
             return Err("image cons index out of range".into());
         }
@@ -471,49 +471,6 @@ impl Vm {
         self.image = Some(image);
         Ok(())
     }
-    /// V's car and cdr when it is a cons of this VM's own table, read in
-    /// place: the case a list walk meets, kept small enough to inline
-    /// into it. None for anything else, which `cons_pair` reads.
-    /// An image or frozen index (bit 60) is past the table, as is any stale one.
-    #[inline]
-    pub(crate) fn private_cons(&self, v: Value) -> Option<(Value, Value)> {
-        v.index_if(3).and_then(|index| self.conses.get(index)).copied()
-    }
-    #[inline(always)]
-    pub(crate) fn cons_pair(&self, v: Value) -> Result<(Value, Value)> {
-        match self.private_cons(v) {
-            Some(pair) => Ok(pair),
-            None => self.cons_pair_past_table(v),
-        }
-    }
-    /// `cons_pair`, where anything but a cons is no error: a walk to a
-    /// list's end builds no refusal (a `Result`'s error is a String).
-    #[inline(always)]
-    pub(crate) fn cons_pair_if(&self, v: Value) -> Option<(Value, Value)> {
-        if !v.tag_is(3) { return None; }
-        self.cons_pair(v).ok()
-    }
-    /// `cons_pair` of anything but a private cons: an image or frozen cons,
-    /// or the refusal.
-    #[cold]
-    #[inline(never)]
-    fn cons_pair_past_table(&self, v: Value) -> Result<(Value, Value)> {
-        let index = v.index(3)?;
-        if index & IMAGE != 0 {
-            if crate::frozen::region_of(index) != 0 {
-                return self.frozen_cons(index);
-            }
-            self.image
-                .as_ref()
-                .ok_or("no image attached")?
-                .pair(index & !IMAGE)
-        } else {
-            self.conses
-                .get(index)
-                .copied()
-                .ok_or_else(|| "invalid private cons".into())
-        }
-    }
     pub(crate) fn string_value(&self, v: Value) -> Result<&str> {
         let index = v.index(0)?;
         if index & IMAGE == 0 || crate::frozen::region_of(index) != 0 {
@@ -532,22 +489,11 @@ impl Vm {
         }
         self.image.as_ref().ok_or("no image attached")?.string_char(index & !IMAGE, at)
     }
-    /// V is not a private heap object: a reference into the executable
-    /// image (region 0) or a frozen region (`frozen.rs`). Such a value is
-    /// never traced, moved or written.
-    #[inline(always)]
-    pub(super) fn image_value(v: Value) -> bool {
-        matches!(v.tag(), 0 | 3) && v.payload() as usize & IMAGE != 0
-    }
     /// V is a string of the executable image, which `string_value` reads;
     /// frozen strings are objects (`Vm::object`).
     #[inline(always)]
     pub(super) fn image_string(v: Value) -> bool {
         v.tag() == 0 && v.payload() as usize & IMAGE != 0 && crate::frozen::region_of(v.payload() as usize) == 0
-    }
-    #[inline(always)]
-    pub(super) fn list_limit(&self) -> usize {
-        self.conses.len() + self.image.as_ref().map_or(0, |i| i.len) + self.region_conses()
     }
 }
 

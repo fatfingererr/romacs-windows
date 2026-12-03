@@ -208,7 +208,7 @@ fn leaf_kind_covers_every_current_storage_variant() {
     cases.push((vm.eval_source_raw("(freeze \"x\")").unwrap(), Kind::String));
     cases.push((vm.allocate_object(data::Object::Free), Kind::Invalid));
     // An executable-image string, by its bits: `kind` reads no image for it.
-    cases.push((Value::reference(crate::image::IMAGE | 1, 0), Kind::String));
+    cases.push((Value::reference(crate::frozen::IMAGE | 1, 0), Kind::String));
     cases.push((Value::reference(usize::MAX >> 3, 0), Kind::Invalid));
     let cx = Leaf::new(&mut vm);
     for (value, kind) in cases {

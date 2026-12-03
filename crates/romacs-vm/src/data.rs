@@ -1082,7 +1082,7 @@ impl Vm {
     /// The index of the private object ARRAY names, with no refusal left pending.
     fn private_object_quiet(&self, array: Value) -> Option<usize> {
         let index = array.index_if(0)?;
-        if index & crate::image::IMAGE != 0 {
+        if index & crate::frozen::IMAGE != 0 {
             return None;
         }
         index.checked_sub(1).filter(|&i| i < self.objects.len())
@@ -1133,7 +1133,7 @@ impl Vm {
     fn object_refusal(&self, value: Value) -> String {
         match value.index(0) {
             Err(text) => text,
-            Ok(index) if index & crate::image::IMAGE != 0 => "invalid frozen object reference".into(),
+            Ok(index) if index & crate::frozen::IMAGE != 0 => "invalid frozen object reference".into(),
             Ok(0) => "sequence required".into(),
             Ok(_) => "invalid object reference".into(),
         }
@@ -1156,7 +1156,7 @@ impl Vm {
     #[cold]
     #[inline(never)]
     fn object_past_table(&self, index: usize) -> Option<&Object> {
-        if index & crate::image::IMAGE != 0 { self.frozen_object(index) } else { None }
+        if index & crate::frozen::IMAGE != 0 { self.frozen_object(index) } else { None }
     }
     /// The private object V names, for writing: a frozen or image value
     /// refuses with GNU's read-only error, left pending (`refuse_read_only`).
@@ -1167,7 +1167,7 @@ impl Vm {
     /// As `object_mut`, the object's index, for a store that names its slot.
     pub(super) fn writable_object(&mut self, value: Value) -> Result<usize> {
         let index = value.index(0)?;
-        if index & crate::image::IMAGE != 0 {
+        if index & crate::frozen::IMAGE != 0 {
             return Err(self.refuse_read_only(value));
         }
         let i = index.checked_sub(1).ok_or("sequence required")?;
@@ -1180,13 +1180,66 @@ impl Vm {
     /// conses refuse as `object_mut` does.
     pub(super) fn writable_cons(&mut self, value: Value) -> Result<usize> {
         let index = value.index(3)?;
-        if index & crate::image::IMAGE != 0 {
+        if index & crate::frozen::IMAGE != 0 {
             return Err(self.refuse_read_only(value));
         }
         if index >= self.conses.len() {
             return Err("invalid cons reference".into());
         }
         Ok(index)
+    }
+    /// V's car and cdr when it is a cons of this VM's own table, read in
+    /// place: the case a list walk meets, kept small enough to inline
+    /// into it. None for anything else, which `cons_pair` reads.
+    /// An image or frozen index (bit 60) is past the table, as is any stale one.
+    #[inline]
+    pub(crate) fn private_cons(&self, v: Value) -> Option<(Value, Value)> {
+        v.index_if(3).and_then(|index| self.conses.get(index)).copied()
+    }
+    #[inline(always)]
+    pub(crate) fn cons_pair(&self, v: Value) -> Result<(Value, Value)> {
+        match self.private_cons(v) {
+            Some(pair) => Ok(pair),
+            None => self.cons_pair_past_table(v),
+        }
+    }
+    /// `cons_pair`, where anything but a cons is no error: a walk to a
+    /// list's end builds no refusal (a `Result`'s error is a String).
+    #[inline(always)]
+    pub(crate) fn cons_pair_if(&self, v: Value) -> Option<(Value, Value)> {
+        if !v.tag_is(3) { return None; }
+        self.cons_pair(v).ok()
+    }
+    /// `cons_pair` of anything but a private cons: an image or frozen cons,
+    /// or the refusal.
+    #[cold]
+    #[inline(never)]
+    fn cons_pair_past_table(&self, v: Value) -> Result<(Value, Value)> {
+        let index = v.index(3)?;
+        if index & crate::frozen::IMAGE != 0 {
+            if crate::frozen::region_of(index) != 0 {
+                return self.frozen_cons(index);
+            }
+            self.image
+                .as_ref()
+                .ok_or("no image attached")?
+                .pair(index & !crate::frozen::IMAGE)
+        } else {
+            self.conses
+                .get(index)
+                .copied()
+                .ok_or_else(|| "invalid private cons".into())
+        }
+    }
+    /// V is not a private heap object: a reference into a frozen region
+    /// (`frozen.rs`). Such a value is never traced, moved or written.
+    #[inline(always)]
+    pub(super) fn image_value(v: Value) -> bool {
+        matches!(v.tag(), 0 | 3) && v.payload() as usize & crate::frozen::IMAGE != 0
+    }
+    #[inline(always)]
+    pub(super) fn list_limit(&self) -> usize {
+        self.conses.len() + self.image.as_ref().map_or(0, |i| i.len) + self.region_conses()
     }
     pub(super) fn literal(&mut self, f: &Form) -> Result<Value> {
         match f {

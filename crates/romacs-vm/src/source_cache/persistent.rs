@@ -2,9 +2,6 @@
 //! literal Forms. No process addresses or private heap indices cross sessions.
 use super::*;
 mod codec;
-pub(super) fn form_stamp(forms: &[Form]) -> String {
-    serde_json::Value::Array(forms.iter().map(codec::form_json).collect()).to_string()
-}
 struct Artifact {
     compiler: String,
     source_key: String,
