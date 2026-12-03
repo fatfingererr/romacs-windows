@@ -1,0 +1,6 @@
+name = "romacs-specs"
+defaultTargets = ["RomacsStore"]
+
+[[lean_lib]]
+name = "RomacsStore"
+srcDir = "../crates/romacs-store/lean"

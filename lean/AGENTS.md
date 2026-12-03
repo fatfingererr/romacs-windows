@@ -1,0 +1,21 @@
+# lean
+
+The Lake project for the Lean specs of the core's pure algorithms: one model,
+its proofs and an oracle per algorithm, the sources beside their crate.
+
+## Boundary
+
+- One `lean_lib` per crate, its `srcDir` the crate's `lean/` directory
+  (`crates/romacs-store/lean/`). No Rust build or test depends on Lean.
+- `.lake` holds builds and packages and is never tracked: make it a symlink
+  to a directory on a disk with room before the first build. Fetch Mathlib's
+  builds with `lake exe cache get`, never build it from source.
+
+## Contracts
+
+- A model transcribes the Rust it specifies and imports no proof, so an
+  oracle built from it stays small.
+
+## Tests
+
+- `lake build` here: the models, their `#guard` checks and the proofs.

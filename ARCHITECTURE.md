@@ -75,7 +75,8 @@ Each top-level entry, and what it holds:
   Romacs's and GNU's Lisp; `etc/`: runtime data; `assets/`: fonts, icons,
   branding; `test/`: the test suites; `tools/`: commands and their modules;
   `ledger/`: decisions checks enforce; `doc/`: documentation; `nix/`:
-  packaging.
+  packaging; `lean/`: the Lake project for the Lean specs, whose sources sit
+  beside their crate (`crates/romacs-store/lean/`).
 - `Cargo.toml` and `Cargo.lock`: the workspace; `.cargo/`: Cargo and
   cargo-deny configuration; `.config/`: nextest; `rust-toolchain.toml`.
 - `flake.nix` and `flake.lock`: the toolchain and packages.
