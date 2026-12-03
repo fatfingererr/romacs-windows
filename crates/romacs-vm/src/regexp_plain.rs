@@ -58,7 +58,8 @@ impl Vm {
     /// preparation or compilation to establish its validity.
     #[inline]
     pub(crate) fn file_name_pattern_cached(&self, pattern: Value) -> bool {
-        self.file_name_pattern_slot(pattern).is_some()
+        self.file_name_pattern_slot(pattern)
+            .is_some_and(|slot| matches!(self.file_name_patterns.entries[slot].kept, KeptPattern::Plain(_)))
             || self.regexp_plain_slot(pattern, false, Translation::None).is_some()
     }
 

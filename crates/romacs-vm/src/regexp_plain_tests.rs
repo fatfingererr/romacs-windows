@@ -120,4 +120,35 @@ fn file_name_handler_patterns_outlive_the_pattern_cache() {
     eval(&mut vm, r#"(aset (car (car file-name-handler-alist)) 2 ?x)"#);
     assert_eq!(eval(&mut vm, r#"(find-file-name-handler "/ssh:host:/x" 'file-exists-p)"#), "nil");
     assert_eq!(super::plain::FILE_NAME_COMPILED.with(std::cell::Cell::get), compiled_after + 1, "mutated pattern compiled afresh");
+
+    // A Lookup marker never counts as a cached Plain pattern, so an excluded
+    // operation still runs the ordinary matcher and signals matcher errors.
+    eval(&mut vm, r#"(put 'only-open 'operations '(open-file))"#);
+    eval(&mut vm, r#"(setq file-name-handler-alist (list (cons "[ ]+\\b" 'only-open)))"#);
+    assert_eq!(eval(&mut vm, r#"(find-file-name-handler "a" 'file-exists-p)"#), "nil");
+    assert_eq!(
+        eval(&mut vm, r#"(condition-case err (find-file-name-handler (make-string 400000 ?\s) 'file-exists-p) (error (car err)))"#),
+        "error",
+        "excluded Lookup handler must still signal matcher stack overflow"
+    );
+
+    // Distinct `directory-files` match filters stay on the ordinary regexp
+    // cache and never evict `file-name-handler-alist` patterns.
+    eval(&mut vm, setup);
+    let _ = eval(&mut vm, lookup);
+    let compiled_before_dir = super::plain::FILE_NAME_COMPILED.with(std::cell::Cell::get);
+    let dir = std::env::temp_dir().join(format!("romacs-dirfiles-evict-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let dir_elisp = format!(
+        r#"(dotimes (i 80) (directory-files {:?} nil (format "\\`pat-%d\\'" i)))"#,
+        dir.display().to_string()
+    );
+    eval(&mut vm, &dir_elisp);
+    let _ = std::fs::remove_dir(&dir);
+    assert_eq!(eval(&mut vm, lookup), "(remote gzip word nil)");
+    assert_eq!(
+        super::plain::FILE_NAME_COMPILED.with(std::cell::Cell::get),
+        compiled_before_dir,
+        "directory-files filters must not evict file-name-handler patterns"
+    );
 }
