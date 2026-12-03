@@ -119,6 +119,39 @@ fn romacs_color_luminance(cx, hex: Value) {
     Ok(cx.float(0.2126 * r + 0.7152 * g + 0.0722 * b))
 }}
 
+/// COLOR's 16-bit (R G B) on Romacs's one display, which shows every
+/// colour: a numeric spec, else a name of the X11 database.
+fn rgb16(cx: &mut Leaf<'_>, color: Value) -> std::result::Result<Option<[u16; 3]>, Fault> {
+    let bytes = cx.string_view(color)?.bytes().to_vec();
+    if let Some((r, g, b)) = romacs_display_protocol::x11_color_spec_16bit(&bytes) {
+        return Ok(Some([r, g, b]));
+    }
+    let name = std::str::from_utf8(&bytes).ok();
+    Ok(name.and_then(romacs_display_protocol::x11_color_lookup)
+        .map(|(r, g, b)| [r, g, b].map(|c| u16::from(c) * 257)))
+}
+
+// COLOR as (RED GREEN BLUE), each 0 to 65535, or nil when it names none.
+defsubr! { name = "xw-color-values", gnu = "xfns.c", effect = Pure,
+fn xw_color_values(cx, color: Value; optional _frame: Value) {
+    let Some(rgb) = rgb16(cx, color)? else { return Ok(Value::NIL) };
+    let values = rgb.map(|c| Value::integer(i64::from(c)).unwrap());
+    Ok(list(cx, &values))
+}}
+
+// Whether COLOR names a colour.
+defsubr! { name = "xw-color-defined-p", gnu = "xfns.c", effect = Pure,
+fn xw_color_defined_p(cx, color: Value; optional _frame: Value) {
+    Ok(if rgb16(cx, color)?.is_some() { Value::TRUE } else { Value::NIL })
+}}
+
+// The names of the X11 colour database.
+defsubr! { name = "xw-defined-colors", gnu = "xfns.c", effect = Pure,
+fn xw_defined_colors(cx; optional _frame: Value) {
+    let names: Vec<Value> = romacs_display_protocol::X11_COLOR_NAMES.iter().map(|n| cx.string(n)).collect();
+    Ok(list(cx, &names))
+}}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -131,5 +164,18 @@ mod tests {
                                                (romacs-color-from-oklab (romacs-color-oklab "#50269a")))"##).unwrap();
         assert_eq!(vm.display(got).unwrap(),
                    r##"(args-out-of-range args-out-of-range wrong-type-argument wrong-type-argument "#50269a")"##);
+    }
+
+    #[test]
+    fn xw_color_primitives_resolve_x11_and_specs() {
+        let mut vm = crate::Vm::new();
+        let got = vm.eval_source_raw(r##"(list (xw-color-values "red")
+                                               (xw-color-values "#123456")
+                                               (xw-color-values "nosuch")
+                                               (xw-color-defined-p "chartreuse")
+                                               (xw-color-defined-p "nosuch")
+                                               (> (length (xw-defined-colors)) 500)
+                                               (and (member "red" (xw-defined-colors)) t))"##).unwrap();
+        assert_eq!(vm.display(got).unwrap(), "((65535 0 0) (4626 13364 22102) nil t nil t t)");
     }
 }

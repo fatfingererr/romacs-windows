@@ -39,6 +39,13 @@ impl Leaf<'_> {
         self.vm.file_name_match(pattern, string)
     }
 
+    /// Case-sensitive regexp search without touching match data, on the
+    /// ordinary regexp cache (for `directory-files` filters, so they do not
+    /// evict `file-name-handler-alist` patterns from `FileNamePatterns`).
+    pub fn string_match_case_sensitive_no_data(&mut self, pattern: Value, string: Value) -> std::result::Result<Option<usize>, Fault> {
+        self.vm.string_match_no_data(pattern, string, crate::regexp::Translation::None, None)
+    }
+
     /// BUFFER's visited modtime state and its `buffer-file-name' string.
     pub fn fileio_modtime(&mut self, buffer: Value) -> std::result::Result<(crate::forwarded::VisitedModtime, Option<Value>), Fault> {
         let current = self.current_buffer()?;
@@ -128,23 +135,17 @@ impl Leaf<'_> {
 
     pub fn buffer_shape(&mut self) -> std::result::Result<BufferShape, Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        match &self.vm.objects[index] {
-            data::Object::Buffer(t) => {
-                let a = t.accessible();
-                let begv = t.char_of_byte(a.start).map_err(Fault::Error)?.0 as i64 + 1;
-                let zv = t.char_of_byte(a.end).map_err(Fault::Error)?.0 as i64 + 1;
-                let z = t.len_chars() as i64 + 1;
-                Ok(BufferShape { unibyte: false, empty: t.len_bytes() == 0, begv, zv, z })
-            }
-            data::Object::ByteBuffer(b) => Ok(BufferShape {
-                unibyte: true,
-                empty: b.bytes.is_empty(),
-                begv: b.restriction.start.0 as i64 + 1,
-                zv: b.restriction.end.0 as i64 + 1,
-                z: b.bytes.len() as i64 + 1,
-            }),
-            _ => Err(Fault::Error("buffer required".into())),
-        }
+        let shape = |text: crate::text_access::TextRef<'_>| -> crate::Result<BufferShape> {
+            let (begv, zv) = text.bounds()?;
+            Ok(BufferShape {
+                unibyte: !text.multibyte(),
+                empty: text.len_bytes() == 0,
+                begv,
+                zv,
+                z: text.z()?,
+            })
+        };
+        self.vm.text_at(index).and_then(shape).map_err(Fault::Error)
     }
 
     /// GNU textget: direct property, category fallback, then defaults. Values

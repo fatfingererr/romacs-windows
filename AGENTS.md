@@ -119,6 +119,13 @@ possible; say so where you do.
   guide says: pure helpers decide, effects stay at the edge, data is explicit.
   The smells ratchet holds Romacs's own Lisp and the workspace's non-test Rust to it
   (`tools/lib/lisp_functions.py`, `tools/lib/rust_functions.py`).
+- Pass narrow data, not `&mut Vm`: new pure logic takes only the values or
+  sub-structs it needs and returns explicit values or transitions; only the thin
+  primitive or shell touches `&mut Vm`. Model coupled flags as an `enum`, not
+  independent booleans.
+- A new crate needs a real dependency or ownership boundary (such as
+  `crates/romacs-store`), not just a pure helper file: pure helpers live as
+  `Vm`-free modules inside an existing crate.
 - Reach for a safe API before `unsafe`. A new unsafe site needs a stated
   reason, in its comment or its module's doc, that no crate in `Cargo.lock`
   covers the call safely: rustix for system calls, memmap2 for mappings,

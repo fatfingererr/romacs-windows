@@ -582,11 +582,11 @@ To visit the directory, `find-file' runs `find-directory-functions'."
   :type 'boolean
   :group 'find-file)
 
-(defcustom find-directory-functions '(cvs-dired-noselect dired-noselect)
+(defcustom find-directory-functions '(dired-noselect)
   "List of functions to try in sequence to visit a directory.
 Each function is called with the directory name as the sole argument
 and should return either a buffer or nil."
-  :type '(hook :options (cvs-dired-noselect dired-noselect))
+  :type '(hook :options (dired-noselect))
   :group 'find-file)
 
 ;; FIXME: also add a hook for `(thing-at-point 'filename)'
@@ -833,21 +833,6 @@ Error-related messages will still be printed, but all other
 messages will not.")
 
 
-(put 'ange-ftp-completion-hook-function 'safe-magic t)
-(defun ange-ftp-completion-hook-function (op &rest args)
-  "Provides support for ange-ftp host name completion.
-Runs the usual ange-ftp hook, but only for completion operations."
-  ;; Having this here avoids the need to load ange-ftp when it's not
-  ;; really in use.
-  (if (memq op '(file-name-completion file-name-all-completions))
-      (apply 'ange-ftp-hook-function op args)
-    (let ((inhibit-file-name-handlers
-	   (cons 'ange-ftp-completion-hook-function
-		 (and (eq inhibit-file-name-operation op)
-		      inhibit-file-name-handlers)))
-	  (inhibit-file-name-operation op))
-      (apply op args))))
-
 (declare-function dos-convert-standard-filename "dos-fns.el" (filename))
 (declare-function w32-convert-standard-filename "w32-fns.el" (filename))
 
@@ -1634,14 +1619,7 @@ the walk's to resolve after any link, as GNU resolves them."
   "GNU's `file-truename' algorithm: FILENAME's true name, COUNTER and
 PREV-DIRS as `file-truename' takes them."
   (or counter (setq counter (list 100)))
-  (let (done
-	;; For speed, remove the ange-ftp completion handler from the list.
-	;; We know it's not needed here.
-	;; For even more speed, do this only on the outermost call.
-	(file-name-handler-alist
-	 (if prev-dirs file-name-handler-alist
-	   (let ((tem (copy-sequence file-name-handler-alist)))
-	     (delq (rassq 'ange-ftp-completion-hook-function tem) tem)))))
+  (let (done)
     (or prev-dirs (setq prev-dirs (list nil)))
 
     ;; andrewi@harlequin.co.uk - on Windows, there is an issue with
@@ -3212,7 +3190,6 @@ since only a single case-insensitive search through the alist is made."
     ("\\.m[4c]\\'" . m4-mode)
     ("\\.mf\\'" . metafont-mode)
     ("\\.mp\\'" . metapost-mode)
-    ("\\.vhdl?\\'" . vhdl-mode)
     ("\\.article\\'" . text-mode)
     ("\\.letter\\'" . text-mode)
     ("\\.i?tcl\\'" . tcl-mode)
@@ -3253,7 +3230,6 @@ ARC\\|ZIP\\|LZH\\|LHA\\|ZOO\\|[JEW]AR\\|XPI\\|RAR\\|CBR\\|7Z\\|SQUASHFS\\)\\'" .
     ;; https://en.wikipedia.org/wiki/.har
     ("\\.har\\'" . javascript-mode)
     ("\\.json\\'" . js-json-mode)
-    ("\\.[ds]?va?h?\\'" . verilog-mode)
     ("\\.erts\\'" . erts-mode)
     ;; .emacs or .gnus or .viper following a directory delimiter in
     ;; Unix or MS-DOS syntax.
@@ -3290,7 +3266,6 @@ ARC\\|ZIP\\|LZH\\|LHA\\|ZOO\\|[JEW]AR\\|XPI\\|RAR\\|CBR\\|7Z\\|SQUASHFS\\)\\'" .
     ("\\.g\\'" . antlr-mode)
     ("\\.g4\\'" . antlr-v4-mode)
     ("\\.mod\\'" . m2-mode)
-    ("\\.ses\\'" . ses-mode)
     ("\\.docbook\\'" . sgml-mode)
     ("\\.com\\'" . dcl-mode)
     ("/config\\.\\(?:bat\\|log\\)\\'" . fundamental-mode)

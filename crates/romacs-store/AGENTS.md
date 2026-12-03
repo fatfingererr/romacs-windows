@@ -9,7 +9,7 @@ data, edited by serializable ops and transactions.
   VM roots while a copy lives; `Value` says when the store clones one.
 - A Lisp marker or overlay is a handle to an `AnchorId`. The VM keeps the
   handle; the position lives here.
-- Readers (snapshots, `LineView`) never mutate a node; a write copies its path.
+- Readers (snapshots, `Shown`) never mutate a node; a write copies its path.
 
 ## Contracts
 
@@ -27,9 +27,9 @@ data, edited by serializable ops and transactions.
 - Edits and property changes stay inside the place's narrowing (GNU
   signals `args-out-of-range`); markers and overlays may lie outside it.
 - Overlays: geometry and typed fields (`evaporate`, `invisible`) the VM
-  lowers, a treap per owner (gone with its last overlay). A query costs
-  O((1 + k) log o) for the k it finds; an edit O(owners + (1 + k) log o)
-  for the k it moves; an empty evaporating overlay goes at once.
+  lowers, a treap per owner. A query or edit costs O(owners + (1 + k)
+  log o): k found, or moved plus a delete's empties at its start (as
+  GNU's); an empty evaporating overlay goes at once.
 - `set-buffer-multibyte`: O(1) keeping bytes, else O(n + m log m); no `follow`.
 - Undo and locals stay in the VM; step 2's undo view reads the op log.
 - `Rows` is its text's one writer: rows go at the tail, a page replaces a

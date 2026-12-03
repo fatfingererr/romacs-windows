@@ -50,17 +50,9 @@ impl Leaf<'_> {
         // Byte offsets stay relative to the accessible region, matching the
         // syntax properties. Characters are read where they lie, from
         // point on, so a motion costs the text it crosses.
-        let (low, start, end) = match &self.vm.objects[index] {
-            data::Object::Buffer(buffer) => {
-                let r = buffer.accessible();
-                (r.start.0, buffer.point.0 - r.start.0, r.end.0 - r.start.0)
-            }
-            data::Object::ByteBuffer(buffer) => {
-                let r = &buffer.restriction;
-                (r.start.0, buffer.point.0 - r.start.0, r.end.0 - r.start.0)
-            }
-            _ => return Err(Fault::Error("buffer required".into())),
-        };
+        let text = self.vm.text_at(index).map_err(Fault::Error)?;
+        let r = text.accessible();
+        let (low, start, end) = (r.start.0, text.point().0 - r.start.0, r.end.0 - r.start.0);
         let objects = &self.vm.objects;
         // The code of the character at OFFSET, a raw byte's as itself, and
         // the offset after it.
@@ -192,11 +184,7 @@ impl Leaf<'_> {
             _ => return Err(Fault::Error("buffer required".into())),
         };
         drop(syntax);
-        match self.vm.objects.entry_mut(index) {
-            data::Object::Buffer(buffer) => buffer.point = point,
-            data::Object::ByteBuffer(buffer) => buffer.point = point,
-            _ => unreachable!("matched above"),
-        }
+        self.vm.text_at_mut(index).map_err(Fault::Error)?.set_point(point);
         Value::integer(moved).map_err(Fault::Error)
     }
 }

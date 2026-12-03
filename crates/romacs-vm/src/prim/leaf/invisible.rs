@@ -44,22 +44,20 @@ impl Leaf<'_> {
     }
     pub fn set_point_byte(&mut self, byte: usize) -> std::result::Result<(), Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        match self.vm.objects.entry_mut(index) {
-            crate::data::Object::Buffer(b) => b.point = crate::coordinates::ByteOffset(byte),
-            crate::data::Object::ByteBuffer(b) => b.point = crate::coordinates::ByteOffset(byte),
-            _ => unreachable!(),
-        }
+        self.vm
+            .text_at_mut(index)
+            .map_err(Fault::Error)?
+            .set_point(crate::coordinates::ByteOffset(byte));
         Ok(())
     }
     /// Point to character position POSITION (1-based), already in range.
     pub fn goto_char_position(&mut self, position: i64) -> std::result::Result<(), Fault> {
-        let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        match self.vm.objects.entry_mut(index) {
-            crate::data::Object::Buffer(b) => b.point = b.byte_of_char(crate::coordinates::CharOffset(position as usize - 1)).map_err(Fault::Error)?,
-            crate::data::Object::ByteBuffer(b) => b.point = crate::coordinates::ByteOffset(position as usize - 1),
-            _ => unreachable!(),
-        }
-        Ok(())
+        let at = self
+            .vm
+            .current_text()
+            .and_then(|text| text.byte_of_char(crate::coordinates::CharOffset(position as usize - 1)))
+            .map_err(Fault::Error)?;
+        self.set_point_byte(at.0)
     }
     /// indent.c position_indentation from the start of point's line:
     /// spaces and tabs, and characters of category `\s'.
@@ -93,12 +91,7 @@ impl Leaf<'_> {
             column += rule.columns(c as u32, column);
             at += width(c);
         }
-        let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        match self.vm.objects.entry_mut(index) {
-            crate::data::Object::Buffer(b) => b.point = crate::coordinates::ByteOffset(low + at),
-            crate::data::Object::ByteBuffer(b) => b.point = crate::coordinates::ByteOffset(low + at),
-            _ => unreachable!(),
-        }
+        self.set_point_byte(low + at)?;
         Ok((column, low + prev_at, prev_column, prev_char))
     }
     pub fn native_current_column(&mut self) -> super::super::Out {

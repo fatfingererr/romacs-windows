@@ -29,7 +29,7 @@ They die with the buffer, or when its major mode changes.")
   "The hidden code buffers `romacs-treesit-fontify-string' uses, as
 \(LANGUAGE . BUFFER).")
 
-(defun romacs-treesit--language-mode (language)
+(defun romacs-treesit-code-mode (language)
   "The tree-sitter mode for LANGUAGE, when its grammar is available."
   (let ((mode (car (rassq language romacs-treesit--mode-languages))))
     (and mode (fboundp mode) (treesit-language-available-p language) mode)))
@@ -37,7 +37,7 @@ They die with the buffer, or when its major mode changes.")
 (defun romacs-treesit-code-language-p (language)
   "Whether LANGUAGE has a grammar and a tree-sitter mode, so that
 `romacs-treesit-fontify-code' colours its code."
-  (and (romacs-treesit--language-mode language) t))
+  (and (romacs-treesit-code-mode language) t))
 
 (defun romacs-treesit--kill-code-buffers ()
   "Kill this buffer's hidden code buffers."
@@ -53,10 +53,11 @@ OWNERS is a symbol whose value is the alist."
         (cdr entry)
       (let ((buffer (generate-new-buffer (format " *romacs-code %s*" language) t)))
         ;; No hook of the user's runs for a buffer no one sees: the mode's
-        ;; own are held back, and these run as a mode starts.
+        ;; own are held back, and these run as a mode starts.  Nor is what
+        ;; the mode says as it starts (a guessed offset, a shell) shown.
         (with-current-buffer buffer
           (let ((change-major-mode-hook nil) (after-change-major-mode-hook nil)
-                (sh-set-shell-hook nil))
+                (sh-set-shell-hook nil) (inhibit-message t))
             (delay-mode-hooks (funcall mode))))
         (set owners (cons (cons language buffer) (assq-delete-all language (symbol-value owners))))
         buffer))))
@@ -97,7 +98,7 @@ such as `python'; one with no grammar or mode leaves the text as it is.
 The block is parsed in a hidden buffer that dies with this one, which a
 buffer made with its hooks inhibited (`with-temp-buffer') cannot see to:
 there, use `romacs-treesit-fontify-string'.  Returns nil."
-  (let ((mode (romacs-treesit--language-mode language))
+  (let ((mode (romacs-treesit-code-mode language))
         (start (or start block-beg)) (end (or end block-end)))
     (when (and mode (< start end))
       (let ((code (romacs-treesit--code-buffer language mode 'romacs-treesit--code-buffers))
@@ -188,7 +189,7 @@ already but for its text from GROWN on.  BASE is the face all of it has
 under its colours.  Only the text that came and what it changed before it
 is written: its faces come out as `romacs-treesit-fontify-code' over all
 of it, with BASE there first, would leave them.  Returns nil."
-  (when-let* ((mode (romacs-treesit--language-mode language)))
+  (when-let* ((mode (romacs-treesit-code-mode language)))
     (let* ((code (romacs-treesit--code-buffer language mode 'romacs-treesit--code-buffers))
            (from (romacs-treesit--code-grow code block-beg block-end grown)))
       (if from
@@ -205,7 +206,7 @@ STRING's own faces stay behind them.  LANGUAGE is as
 is plain."
   (with-temp-buffer
     (insert string)
-    (let ((mode (romacs-treesit--language-mode language)))
+    (let ((mode (romacs-treesit-code-mode language)))
       (when (and mode (> (buffer-size) 0))
         (let ((code (romacs-treesit--code-buffer language mode 'romacs-treesit--string-buffers)))
           (pcase-dolist (`(,from ,to ,face) (romacs-treesit--fontify-in code string 0 (length string)))

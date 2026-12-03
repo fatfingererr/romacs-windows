@@ -42,7 +42,8 @@ impl Boot {
         let (width, height, line, column) = self.frame;
         vec!["romacs-vm-gui unit tests".into(), format!("launch {:?}", self.launch),
              format!("geometry {width} {height} {line} {column}"), format!("floor {:?}", self.floor),
-             format!("echo-area {}", self.echo_area), format!("lisp {}", dir.display())]
+             format!("echo-area {}", self.echo_area), format!("lisp {}", dir.display()),
+             crate::loadup::lisp_subdirs_recipe(dir)]
     }
 }
 

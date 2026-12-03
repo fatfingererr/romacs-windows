@@ -1055,13 +1055,7 @@ This means, between the beginning of line and the point."
 	 ["Display Calendar" org-agenda-goto-calendar
 	  (org-agenda-check-type nil 'agenda) t]
 	 ("Calendar Commands"
-	  ["Phases of the Moon" org-agenda-phases-of-moon
-	   (org-agenda-check-type nil 'agenda)]
-	  ["Sunrise/Sunset" org-agenda-sunrise-sunset
-	   (org-agenda-check-type nil 'agenda)]
 	  ["Holidays" org-agenda-holidays
-	   (org-agenda-check-type nil 'agenda)]
-	  ["Convert" org-agenda-convert-date
 	   (org-agenda-check-type nil 'agenda)]
 	  "--"
 	  ["Create iCalendar file" org-icalendar-combine-agenda-files t])

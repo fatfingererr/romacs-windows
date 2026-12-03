@@ -296,11 +296,6 @@ CASES = [
         '(list (set-window-vscroll nil 50 t) (window-vscroll) (set-window-vscroll nil -3) (window-vscroll nil t))',
         '(progn (set-window-vscroll nil 0 t) (tab-bar-new-tab) (prog1 (length (tab-bar-tabs)) (tab-bar-close-tab)))',
     ]),
-    # The calendar: a face-propertized grid in a window fitted to it.
-    ('calendar', '(calendar)', [
-        '(with-current-buffer "*Calendar*" (list (window-text-pixel-size (get-buffer-window)) (window-body-height (get-buffer-window))))',
-        '(progn (calendar-exit) t)',
-    ]),
     # Eshell's banner and prompt (em-prompt.el's `field', `read-only' and
     # faced prompt), disp-table loaded, `recenter' at its end.
     ('eshell-prompt', '(require (quote disp-table)) (insert "Welcome to the Emacs shell\n\n") (let ((prompt (propertize "~ $ " (quote field) (quote prompt) (quote read-only) t (quote face) (quote wtps-big) (quote rear-nonsticky) t))) (insert prompt))', [

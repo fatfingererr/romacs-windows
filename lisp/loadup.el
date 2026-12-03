@@ -254,7 +254,6 @@
 (load "minibuffer") ; Needs cl-generic, seq (and define-minor-mode).
 (load "frame")
 (load "startup")
-(load "term/tty-colors")
 (load "font-core")
 (load "emacs-lisp/syntax")
 (load "font-lock")
@@ -288,7 +287,6 @@
 ;; Romacs: the list tabulated-list-mode derives from (ledger/divergences/LISP-TABULATED-LIST.md).
 (load "ui/romacs-list")
 (load "emacs-lisp/tabulated-list")
-(load "buff-menu")
 
 (if (fboundp 'x-create-frame)
     (progn

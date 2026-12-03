@@ -106,7 +106,7 @@ fn list_directory(cx: &mut Leaf<'_>, directory: Value, file: Value, saved: &[Val
         let name = crate::text::octets_as_multibyte(os_name.as_bytes()).0;
         if pattern != Value::NIL {
             let value = cx.make_string(name.clone(), !name.is_ascii());
-            if cx.file_name_match(pattern, value)?.is_none() { continue; }
+            if cx.string_match_case_sensitive_no_data(pattern, value)?.is_none() { continue; }
         }
         if matched.len() == count { break; }
         let shown = if full != Value::NIL {

@@ -401,9 +401,9 @@ impl FontResolver {
         resolved
     }
 
-    /// CH's font and glyph for a character of Romacs's icon font
-    /// (U+FE000-U+FE0FF): resolved once per family, style and size through
-    /// `resolve_char', then by a lookup that clones no font or family.
+    /// CH's font and glyph for an icon, a Private Use character Romacs's
+    /// icon font draws: resolved once per family, style and size through
+    /// `resolve_char`, then by a lookup that clones no font or family.
     pub fn resolve_sole(&mut self, request: &FontRequest, ch: char) -> Result<&CharResolution, FontResolveError> {
         let key = (ch, request.weight, request.slant, request.width, request.pixel_size.to_bits());
         if !self.sole.get(&request.family).is_some_and(|family| family.contains_key(&key)) {

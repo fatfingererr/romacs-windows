@@ -1,0 +1,25 @@
+#+TITLE: Calendar fixture
+#+CATEGORY: fixture
+
+* Anniversaries
+%%(diary-anniversary 1990 12 3) Alice turns %d
+%%(org-anniversary 1985 12 9) Bob's %d%s birthday
+
+* Recurring
+%%(diary-float 12 4 1) First Thursday of December
+%%(diary-float t 1 -1) Last Monday of the month
+%%(diary-cyclic 10 2026 11 28) Every ten days, %d%s time
+%%(diary-block 2026 12 14 2026 12 16) Conference
+%%(diary-date t t 15) Mid-month review
+
+* Holidays
+%%(org-calendar-holiday)
+
+* TODO Write the report
+SCHEDULED: <2026-12-02 Wed>
+
+* TODO Renew the passport
+DEADLINE: <2026-12-10 Thu>
+
+* Design meeting
+<2026-12-08 Tue 10:00-11:00>
