@@ -75,13 +75,14 @@ fn named_press(name: &str, event: KeyEvent<'_>) -> Result<BrowserKey, String> {
                     text: if types { text.to_owned() } else { String::new() } })
 }
 
-/// EVENT as a press on a page; an error for a key a page has none for
-/// (Super, Hyper or Alt, a mouse event's symbol).
-pub(crate) fn page_key(event: KeyEvent<'_>) -> Result<BrowserKey, String> {
+/// EVENT as a press on a page: none for a key with Super, Hyper or Alt,
+/// which stays Romacs's; an error for a symbol that names no key (a
+/// mouse event's).
+pub(crate) fn page_key(event: KeyEvent<'_>) -> Result<Option<BrowserKey>, String> {
     if event.other {
-        return Err("A page has no Super, Hyper or Alt keys".into());
+        return Ok(None);
     }
-    match event.base {
+    let press = match event.base {
         Base::Char(c) => character_press(c, event),
         Base::Key(name) => {
             let mut chars = name.chars();
@@ -91,7 +92,8 @@ pub(crate) fn page_key(event: KeyEvent<'_>) -> Result<BrowserKey, String> {
                 _ => named_press(name, event),
             }
         }
-    }
+    };
+    press.map(Some)
 }
 
 #[cfg(test)]
@@ -103,8 +105,8 @@ mod tests {
     fn key(code: u16, mods: &str, text: &str) -> BrowserKey {
         BrowserKey { code, shift: mods.contains('S'), control: mods.contains('C'), alt: mods.contains('M'), text: text.into() }
     }
-    fn chr(code: i64) -> BrowserKey { page_key(character_event(code).unwrap()).unwrap() }
-    fn sym(name: &str) -> BrowserKey { page_key(symbol_event(name)).unwrap() }
+    fn chr(code: i64) -> BrowserKey { page_key(character_event(code).unwrap()).unwrap().unwrap() }
+    fn sym(name: &str) -> BrowserKey { page_key(symbol_event(name)).unwrap().unwrap() }
 
     #[test]
     fn characters_press_their_us_keys() {
@@ -148,8 +150,9 @@ mod tests {
     }
 
     #[test]
-    fn keys_a_page_lacks_are_errors() {
-        assert!(page_key(symbol_event("s-a")).is_err());
+    fn keys_a_page_lacks_are_romacs_or_errors() {
+        assert_eq!(page_key(symbol_event("s-a")), Ok(None));
+        assert_eq!(page_key(character_event(0x80_0000 | 'a' as i64).unwrap()), Ok(None));
         assert!(page_key(symbol_event("mouse-1")).is_err());
         assert!(page_key(symbol_event("f25")).is_err());
     }

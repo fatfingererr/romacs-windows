@@ -134,7 +134,8 @@ cancel, and other keys change nothing."
 
 (ert-deftest romacs-browser-key-states-follow-focus-edges ()
   "A text field's focus enters Insert from Normal and its loss leaves it;
-Passthrough ignores both; a load leaves Insert.  Each state has its map."
+Passthrough ignores both; a load ends in the state its focus calls for.
+Each state has its map."
   (with-temp-buffer
     (romacs-browser-mode)
     (cl-letf (((symbol-function 'romacs-browser-page-state) (lambda (_) '(:url "about:blank")))
@@ -147,6 +148,9 @@ Passthrough ignores both; a load leaves Insert.  Each state has its map."
       (romacs-browser--on-event 1 'state '(:title "T" :editable-focus nil))
       (should (eq romacs-browser-key-state 'normal))
       (romacs-browser--on-event 1 'state '(:title "T" :editable-focus t))
+      (romacs-browser--on-event 1 'load-finished '(:status 200))
+      (should (eq romacs-browser-key-state 'insert))
+      (romacs-browser--on-event 1 'state '(:title "T" :editable-focus nil))
       (romacs-browser--on-event 1 'load-finished '(:status 200))
       (should (eq romacs-browser-key-state 'normal))
       (romacs-browser-passthrough)
@@ -299,6 +303,40 @@ focus a script makes, which is what a hint does."
         (let ((unread-command-events (list ?s)))
           (should (romacs-browser-hint 'all 'follow)))
         (should (eq romacs-browser-key-state 'normal)))
+      (kill-buffer buffer))))
+
+(ert-deftest romacs-browser-autofocus-enters-insert-cef ()
+  "A page that focuses a text field as it loads (`autofocus') leaves its
+buffer in Insert; the page's own script blurring it returns to Normal,
+and its script focusing it enters Insert again: the helper reports
+every focus, a script's too."
+  (romacs-browser-tests--with-cef
+    (let ((buffer (romacs-browser-tests--open
+                   (romacs-browser-tests--file dir "a.html" "<!doctype html><title>Auto</title><input id=field autofocus>"))))
+      (with-current-buffer buffer
+        (should (romacs-browser-tests--until (lambda () (eq romacs-browser-key-state 'insert))))
+        (should (plist-get (romacs-browser-page-state romacs-browser-page) :editable-focus))
+        (romacs-browser-tests--js "setTimeout(() => document.activeElement.blur(), 0), true")
+        (should (romacs-browser-tests--until (lambda () (eq romacs-browser-key-state 'normal))))
+        (romacs-browser-tests--js "setTimeout(() => document.getElementById('field').focus(), 0), true")
+        (should (romacs-browser-tests--until (lambda () (eq romacs-browser-key-state 'insert)))))
+      (kill-buffer buffer))))
+
+(ert-deftest romacs-browser-keys-have-dom-key-and-code-cef ()
+  "A page reads each sent key's DOM `key' and `code' as a US keyboard
+gives them, and a key with Super is not sent."
+  (unless (fboundp 'romacs-browser--key) (ert-skip "no romacs-browser--key in this build"))
+  (romacs-browser-tests--with-cef
+    (let ((buffer (romacs-browser-tests--open
+                   (romacs-browser-tests--file dir "a.html" "<!doctype html><title>Keys</title><input id=field autofocus>
+<script>window.seen=[];addEventListener('keydown',e=>seen.push(e.key+' '+e.code),true)</script>"))))
+      (with-current-buffer buffer
+        (dolist (event (list ?a ?Z ?7 ?! 'return 'backspace 'left 'down (logior #x800000 ?a)))
+          (romacs-browser--key romacs-browser-page event))
+        (let ((expected '("a KeyA" "Z KeyZ" "7 Digit7" "! Digit1" "Enter Enter" "Backspace Backspace"
+                          "ArrowLeft ArrowLeft" "ArrowDown ArrowDown")))
+          (should (romacs-browser-tests--until (lambda () (= (length (romacs-browser-tests--js "seen")) 8))))
+          (should (equal (append (romacs-browser-tests--js "seen") nil) expected))))
       (kill-buffer buffer))))
 
 (ert-deftest romacs-browser-insert-types-into-a-field-cef ()

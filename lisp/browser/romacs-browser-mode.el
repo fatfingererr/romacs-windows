@@ -32,7 +32,7 @@
 (declare-function romacs-browser--key "prims/browser.rs" (id event))
 (declare-function romacs-browser--text "prims/browser.rs" (id string))
 (declare-function romacs-browser-page-state "prims/browser.rs" (id))
-(declare-function romacs-term--passthrough-keymap "romacs-term" (exceptions &optional command))
+(declare-function romacs-term-passthrough-keymap "romacs-term" (exceptions &optional command))
 
 (defface romacs-browser-normal-state
   '((t :inherit mode-line-emphasis))
@@ -132,11 +132,11 @@ with romacs-term's generator, so the two share one key-ownership model."
         (setq romacs-browser--route-maps
               (cons (make-composed-keymap
                      (list romacs-browser-insert-map
-                           (romacs-term--passthrough-keymap romacs-browser-insert-exceptions
+                           (romacs-term-passthrough-keymap romacs-browser-insert-exceptions
                                                             'romacs-browser-send-key)))
                     (make-composed-keymap
                      (list romacs-browser-passthrough-map
-                           (romacs-term--passthrough-keymap romacs-browser-passthrough-exceptions
+                           (romacs-term-passthrough-keymap romacs-browser-passthrough-exceptions
                                                             'romacs-browser-send-key))))))))
 
 (defun romacs-browser--state-map (state)
@@ -197,13 +197,16 @@ Normal enters Insert on the way in, Insert leaves on the way out."
 
 (defun romacs-browser--on-event (_page type plist)
   "React to this buffer's page event TYPE with PLIST: a state's title and
-focus, a finished load's history entry, and Insert left on a load."
+focus edge; a finished load's history entry, and outside Passthrough the
+key state the loaded page's focus calls for (Insert in a text field the
+page focused, such as an `autofocus' one, else Normal)."
   (pcase type
     ('state (romacs-browser--retitle (plist-get plist :title))
             (romacs-browser--focus-edge (and (plist-get plist :editable-focus) t)))
     ('load-finished (let ((state (romacs-browser-page-state romacs-browser-page)))
                       (romacs-browser-history-add (plist-get state :url) (plist-get state :title)))
-                    (when (eq romacs-browser-key-state 'insert) (romacs-browser--set-key-state 'normal)))))
+                    (unless (eq romacs-browser-key-state 'passthrough)
+                      (romacs-browser--set-key-state (if romacs-browser--editable-focus 'insert 'normal))))))
 
 (defun romacs-browser--kill ()
   "Close this buffer's page as the buffer dies."

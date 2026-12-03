@@ -202,15 +202,17 @@ the key the function key map makes it where it is unbound (Tab is TAB,
     (or (member (key-description key) skip)
         (and (arrayp as) (member (key-description as) skip)))))
 
-(defun romacs-term--passthrough-keymap (exceptions &optional command)
-  "A keymap that binds COMMAND (default `romacs-term-send-key'), which
-sends a key on to a program, to every key except EXCEPTIONS: ASCII
-and meta characters and the function keys with their modifiers
-explicitly, and every other character the global map self-inserts
-through a remapping, so non-ASCII and input-method characters are
-covered.  An exception keeps a key's Emacs binding; a printable one, whose
-binding would only self-insert into the read-only buffer, is still sent
-through the remapping."
+(defun romacs-term-passthrough-keymap (exceptions &optional command)
+  "Return a full keymap that binds COMMAND (`romacs-term-send-key' when
+nil) to every key a terminal has bytes for, except EXCEPTIONS (`kbd'
+strings): each ASCII character and its Meta form (bare ESC and M-ESC
+aside), the function keys of `romacs-term--function-keys' with every
+modifier combination, the GUI's control keys (`C-m' and the like, with
+Meta) and C-SPC and C-?, and every other character through a remapping
+of `self-insert-command'.  Keys with Super, Hyper or Alt stay unbound.
+An exception keeps its Emacs binding; a printable one is still caught by
+the remapping.  Terminal buffers and browser pages build their key
+routes with it."
   ;; Full keymaps (a char-table each, the ESC map too), so a character's
   ;; lookup does not walk hundreds of bindings: the host's passthrough
   ;; check makes it on every key.
@@ -262,8 +264,8 @@ through the remapping."
 Bindings in `romacs-term-mode-map' and `romacs-term-alternate-map' are
 kept."
   (interactive)
-  (setq romacs-term--passthrough-base (romacs-term--passthrough-keymap romacs-term-keymap-exceptions)
-        romacs-term--alternate-base (romacs-term--passthrough-keymap romacs-term-alternate-exceptions))
+  (setq romacs-term--passthrough-base (romacs-term-passthrough-keymap romacs-term-keymap-exceptions)
+        romacs-term--alternate-base (romacs-term-passthrough-keymap romacs-term-alternate-exceptions))
   (setcar (nthcdr 3 romacs-term--passthrough) romacs-term--passthrough-base)
   (set-keymap-parent romacs-term-alternate-map romacs-term--alternate-base))
 

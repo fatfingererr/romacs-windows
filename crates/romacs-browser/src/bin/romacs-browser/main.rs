@@ -20,6 +20,7 @@ mod ffi;
 mod gui;
 mod keys;
 mod paint;
+mod render;
 mod requests;
 mod state;
 
@@ -45,7 +46,8 @@ fn main() {
         eprintln!("romacs-browser: {error}");
         std::process::exit(exit::USAGE);
     });
-    let code = cef::execute_process(Some(CefArgs::new(invocation.cef.clone()).get()), None, null_mut());
+    // A render process takes the app for its focus messages (`render`).
+    let code = cef::execute_process(Some(CefArgs::new(invocation.cef.clone()).get()), Some(&mut HelperApp::new()), null_mut());
     if code >= 0 {
         std::process::exit(code);
     }
@@ -173,6 +175,7 @@ wrap_app! {
     struct HelperApp;
     impl App {
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> { Some(Process::new()) }
+        fn render_process_handler(&self) -> Option<RenderProcessHandler> { Some(render::handler()) }
     }
 }
 

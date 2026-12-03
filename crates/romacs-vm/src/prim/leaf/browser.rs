@@ -80,8 +80,9 @@ impl Leaf<'_> {
         self.browser_do(|host| host.go(page, go))
     }
 
-    /// EVENT, a Lisp input event, as a press on a page (`browser_keys`).
-    fn browser_event_key(&mut self, event: Value) -> R<BrowserKey> {
+    /// EVENT, a Lisp input event, as a press on a page (`browser_keys`):
+    /// none for a key that stays Romacs's.
+    fn browser_event_key(&mut self, event: Value) -> R<Option<BrowserKey>> {
         use crate::terminal_keys::{character_event, symbol_event};
         if let Ok(code) = event.as_integer() {
             let key = character_event(code).ok_or_else(|| Fault::Error("Invalid character event".into()))?;
@@ -97,6 +98,7 @@ impl Leaf<'_> {
     /// `romacs-browser--key` ID EVENT: press EVENT's key on the page.
     pub(crate) fn browser_key(&mut self, id: Value, event: Value) -> Out {
         let (page, key) = (page_id(id)?, self.browser_event_key(event)?);
+        let Some(key) = key else { return Ok(Value::NIL) };
         self.browser_do(|host| host.key(page, &key))
     }
 

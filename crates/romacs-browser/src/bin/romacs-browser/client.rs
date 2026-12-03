@@ -52,6 +52,13 @@ wrap_client! {
         fn load_handler(&self) -> Option<LoadHandler> { Some(Load::new(self.page)) }
         fn render_handler(&self) -> Option<RenderHandler> { Some(Render::new(self.page)) }
         fn request_handler(&self) -> Option<RequestHandler> { Some(Requests::new(self.page)) }
+        /// The render process's word of where the page's focus went.
+        fn on_process_message_received(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
+                                       _source_process: ProcessId, message: Option<&mut ProcessMessage>) -> ::std::os::raw::c_int {
+            let Some(editable) = message.and_then(|message| crate::render::focus_message(message)) else { return 0 };
+            update(self.page, |state| state.editable_focus = editable);
+            1
+        }
     }
 }
 
