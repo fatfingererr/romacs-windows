@@ -61,11 +61,8 @@ impl Vm {
         let anchor = if !row_start && line < start && start <= pt { start } else { line };
         // Where rows are lines, the line index answers: a long line costs
         // nothing past its first row.
-        let reach = if lines >= 0 { (anchor, self.line_motion(buffer, anchor, lines)?.0) } else { (self.line_motion(buffer, line, lines)?.0, pt) };
-        if self.rows_are_lines(window, buffer, reach.0..reach.1)? {
-            if lines == 0 { return Ok(Some((anchor, 0, false))); }
-            return self.line_motion(buffer, if lines > 0 { anchor } else { pt }, lines).map(|(at, moved)| Some((at, moved, false)));
-        }
+        let (at, moved) = if lines == 0 { (anchor, 0) } else { self.line_motion(buffer, if lines > 0 { anchor } else { pt }, lines)? };
+        if self.rows_are_lines(window, buffer, at.min(anchor)..at.max(pt))? { return Ok(Some((at, moved, false))); }
         if lines < 0 && anchor > line && let Some(at) = self.rows_up_in_window(window, buffer, anchor, pt, lines)? {
             return Ok(Some((at, lines, false)));
         }
@@ -74,7 +71,8 @@ impl Vm {
         // Each line is a row or more: down, the line it starts on and those
         // wanted below it; up, those wanted above it.
         let mut span = if lines < 0 { wanted } else { wanted.saturating_add(1) };
-        let mut budget = self.row_bytes(window)?.saturating_mul(span.saturating_add(1));
+        // The bytes read past PT: up, they need only settle PT's row.
+        let mut budget = self.row_bytes(window)?.saturating_mul(if lines < 0 { 1 } else { span.saturating_add(1) });
         let origin = Start { begv, zv, line, anchor, pt };
         loop {
             let (from, mut to, mut whole, limit) = origin.read(self.shown_text(buffer)?, lines, span, budget);
@@ -185,7 +183,7 @@ impl Vm {
     /// `move_it_vertically` and `move_it_past_eol` reach it, or ZV.
     pub(crate) fn rows_window_end(&mut self, window: Value, top: usize, body: u32) -> Result<Option<usize>> {
         let zv = self.shown_text(self.window(window)?.buffer)?.accessible().end.0;
-        let wanted = self.rows_held(body).saturating_add(1);
+        let wanted = self.rows_held(window, body)?.saturating_add(1);
         self.rows_from(window, top, wanted, |laid, whole| {
             let mut y = 0.0;
             for row in laid {
@@ -196,24 +194,28 @@ impl Vm {
         })
     }
 
-    /// The rows of the least height (`min_row_height`) BODY pixels hold.
-    fn rows_held(&mut self, body: u32) -> usize {
-        usize::try_from(body / self.min_row_height().max(1)).unwrap_or(usize::MAX)
+    /// The rows of the least height WINDOW's faces give (`row_floor_of`)
+    /// BODY pixels hold.
+    fn rows_held(&mut self, window: Value, body: u32) -> Result<usize> {
+        let faces = self.window_faces(window)?;
+        Ok(usize::try_from(body / self.row_floor_of(&faces).max(1)).unwrap_or(usize::MAX))
     }
 
     /// Whether byte POINT of WINDOW's buffer shows on a whole row of a
-    /// text area BODY pixels tall from byte TOP, a row's start.
+    /// text area BODY pixels tall from byte TOP, a row's start, the rows its
+    /// vscroll hides above it hidden.
     fn shows_whole(&mut self, window: Value, top: usize, point: usize, body: u32) -> Result<bool> {
         if point < top { return Ok(false); }
-        let wanted = self.rows_held(body).saturating_add(1);
+        let vscroll = self.window(window)?.vscroll_px;
+        let wanted = self.rows_held(window, body.saturating_add(vscroll))?.saturating_add(1);
         let body = f64::from(body);
         let shown = self.rows_from(window, top, wanted, |laid, whole| {
-            let mut y = 0.0;
+            let mut y = -f64::from(vscroll);
             for (k, row) in laid.iter().enumerate() {
                 if y >= body { return Some(false); }
                 // Point's row: the last to start at or before it.
                 if laid.get(k + 1).is_some_and(|next| next.0 > point) || (k + 1 == laid.len() && whole) {
-                    return Some(row.0 <= point && y + f64::from(row.1) <= body);
+                    return Some(row.0 <= point && y >= 0.0 && y + f64::from(row.1) <= body);
                 }
                 y += f64::from(row.1);
             }
@@ -239,7 +241,7 @@ impl Vm {
         if !minimal || point < start { return above(self, if minimal { 0 } else { back }); }
         // As many whole rows above point's as still show it: laid out once
         // from the farthest, the first whose rows reach point's bottom.
-        let most = self.rows_held(body);
+        let most = self.rows_held(window, body)?;
         let Some(from) = above(self, most)? else { return Ok(None) };
         let body = f64::from(body);
         self.rows_from(window, from, most.saturating_add(1), |laid, whole| {
@@ -263,10 +265,10 @@ impl Vm {
         let line_of = |byte: usize| b.line_of_byte(ByteOffset(byte));
         let (first, here, last) = (line_of(begv)?, line_of(pt.clamp(begv, zv))?, line_of(zv)?);
         let want = i64::try_from(here).unwrap_or(i64::MAX).saturating_add(lines);
-        let line = |n: usize| -> Result<i64> { Ok(i64::try_from(n).unwrap_or(i64::MAX)) };
-        if want > line(last)? { return Ok((zv, line(last)? - line(here)?)); }
-        let want = usize::try_from(want.max(line(first)?)).unwrap_or(first);
-        Ok((b.byte_of_line(want)?.0.max(begv), line(want)? - line(here)?))
+        let line = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
+        if want > line(last) { return Ok((zv, line(last) - line(here))); }
+        let want = usize::try_from(want.max(line(first))).unwrap_or(first);
+        Ok((b.byte_of_line(want)?.0.max(begv), line(want) - line(here)))
     }
 
     /// GNU's `back_to_previous_visible_line_start`: the start of the line holding
@@ -359,9 +361,9 @@ impl Vm {
         self.with_window_buffer(window, |vm, buffer| {
             let Ok(pt) = vm.shown_text(buffer).map(|b| b.point.0) else { return Ok(None) };
             let mut budget = vm.row_bytes(window)?;
+            let line = vm.visible_line_start(window, buffer, pt)?;
             loop {
                 let (to, whole) = vm.line_end(window, buffer, pt, budget)?;
-                let line = vm.visible_line_start(window, buffer, pt)?;
                 let Some((rows, end)) = vm.rows_of_span(window, Span::Upto(line, to))? else { return Ok(None) };
                 let Some(at) = rows.iter().rposition(|row| row.0 <= pt) else { return Ok(None) };
                 // Point's row is whole when another follows it, the line ends,
@@ -382,14 +384,14 @@ struct Start { begv: usize, zv: usize, line: usize, anchor: usize, pt: usize }
 
 impl Start {
     /// The text a motion by LINES lays out, its SPAN lines read no further
-    /// than BUDGET bytes past the row it starts from: from, to, whether
-    /// that ends a line or the text, and how far BUDGET reaches.
+    /// than BUDGET bytes past PT: from, to, whether that ends a line or the
+    /// text, and how far BUDGET reaches.
     fn read(&self, b: &TextBody, lines: i64, span: usize, budget: usize) -> (usize, usize, bool, usize) {
         let Self { begv, zv, line, anchor, pt } = *self;
         let reach = |at: usize| boundary(b, at.saturating_add(budget), zv).max(at);
         if lines >= 0 {
-            let limit = reach(anchor);
-            let found = b.newlines_after(anchor, limit, span);
+            let limit = reach(pt);
+            let found = b.newlines_after(pt, limit, span);
             return match found.last.filter(|_| found.count == span) {
                 Some(newline) => (anchor, newline + 1, true, limit),
                 None => (anchor, limit, limit >= zv, limit),

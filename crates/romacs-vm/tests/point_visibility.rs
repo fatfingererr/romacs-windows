@@ -416,3 +416,23 @@ fn window_end_counts_the_rows_a_vscroll_hides() {
     let expected = eval(&mut s, "(list (* 3 (default-line-height)) 3)");
     assert_eq!(found, expected);
 }
+
+/// A vscroll hides the rows it scrolls above the text area: redisplay
+/// keeps the start of an unforced window whose point is on its last whole
+/// row, and moves it from a point on a row the vscroll hides.
+#[test]
+fn a_vscroll_hides_the_rows_above_the_window() {
+    let mut s = session();
+    eval(&mut s, "(progn (switch-to-buffer (get-buffer-create \"vscrolled-point\")) (dotimes (i 100) (insert (format \"line %d\\n\" i))))");
+    let shown = |s: &mut Session, below: &str| {
+        eval(s, "(progn (goto-char (point-min)) (forward-line 10) (set-window-start nil (point)) (set-window-vscroll nil 0 t))");
+        s.paint();
+        eval(s, &format!("(progn (set-window-vscroll nil (* 3 (default-line-height)) t) (forward-line {below}))"));
+        s.paint();
+        eval(s, "(list (window-vscroll nil t) (line-number-at-pos (window-start)))")
+    };
+    let rows = eval(&mut s, "(/ (window-body-height nil t) (default-line-height))");
+    let kept = eval(&mut s, "(list (* 3 (default-line-height)) 11)");
+    assert_eq!(shown(&mut s, &format!("(+ 2 {rows})")), kept);
+    assert_ne!(shown(&mut s, "1"), kept);
+}
