@@ -1145,7 +1145,7 @@ mod leaf {
             string: Value,
             properties: &[(crate::properties::Key, Value)],
         ) -> std::result::Result<Value, Fault> {
-            let view = self.string_ref(string).ok_or(Fault::Wrong("stringp", string))?;
+            let view = self.string_ref(string).ok_or_else(|| Fault::Wrong("stringp", string))?;
             let mut copy = data::LispString::from_bytes(data::StrBytes::from_slice(view.bytes), view.multibyte);
             if let Some(data::Object::String(s) | data::Object::RawString(s)) = self.vm.object_if(string) {
                 copy.properties = s.properties.clone();

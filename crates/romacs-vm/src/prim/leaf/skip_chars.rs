@@ -103,7 +103,7 @@ impl CharacterSet {
 
 impl Leaf<'_> {
     pub fn skip_characters(&mut self, string: Value, limit: Value, forward: bool) -> super::super::Out {
-        let set = CharacterSet::parse(self.vm.str_view(string).ok_or(Fault::Wrong("stringp", string))?)?;
+        let set = CharacterSet::parse(self.vm.str_view(string).ok_or_else(|| Fault::Wrong("stringp", string))?)?;
         let limit = if limit == Value::NIL { None } else if let Some(n) = self.bigint_value(limit) {
             Some(i64::try_from(&n).unwrap_or(if n.sign() == num_bigint::Sign::Minus { i64::MIN } else { i64::MAX }))
         } else {

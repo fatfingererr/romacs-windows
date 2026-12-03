@@ -3,7 +3,7 @@ use super::*;
 
 defsubr! { name = "regexp-quote", gnu = "search.c:3177", effect = Pure,
 fn regexp_quote(cx, string: Value) {
-    let view = cx.string_ref(string).ok_or(Fault::Wrong("stringp", string))?;
+    let view = cx.string_ref(string).ok_or_else(|| Fault::Wrong("stringp", string))?;
     let multibyte = view.multibyte;
     let mut bytes = crate::data::StrBytes::with_capacity(view.bytes.len() + 4);
     let mut changed = false;
