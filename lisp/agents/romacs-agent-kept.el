@@ -608,37 +608,40 @@ not within the journal's last LIMIT bytes (`romacs-agent--journal-after')."
 (defun romacs-agent--of-manifest (dir manifest)
   "The session MANIFEST, DIR's, records, as nothing of its journal is
 folded yet."
-  (romacs-agent--make
-   :id (gethash "id" manifest)
-   ;; Its records from the first are read under the harness they began
-   ;; in; each switch they hold moves it on (`romacs-agent-switch-harness').
-   :harness (intern (or (gethash "startHarness" manifest) (gethash "harness" manifest)))
-   ;; Sessions recorded before instances ran the harness's default.
-   :provider (or (gethash "provider" manifest) (gethash "harness" manifest))
-   :config-dir (gethash "configDir" manifest)
-   :options (romacs-agent--options-of (gethash "options" manifest))
-   :pending-selection (when-let* ((switch (romacs-agent--selection-of (gethash "switch" manifest))))
-                        (append (list :state 'armed) switch))
-   :imported (let ((imported (gethash "imported" manifest)))
-               (and (hash-table-p imported)
-                    (list :path (gethash "path" imported) :size (gethash "size" imported)
-                          :harness (and (stringp (gethash "harness" imported)) (intern (gethash "harness" imported))))))
-   :harness-session (gethash "harnessSession" manifest)
-   :cancelled (file-exists-p (expand-file-name "cancelled" dir))
-   ;; Should attaching fail, the journal is read from its start
-   ;; (from where its kept state ends, once that is back).
-   :journal-start 0
-   :cwd (gethash "cwd" manifest) :title (gethash "title" manifest)
-   ;; Earlier records named a session "<dir> <id>": generated.
-   :title-auto (let ((auto (gethash "titleAuto" manifest :absent)))
-                 (if (eq auto :absent)
-                     (string-suffix-p (romacs-agent--short (gethash "id" manifest))
-                                      (or (gethash "title" manifest) ""))
-                   (eq auto t)))
-   :dir dir :unit (gethash "unit" manifest)
-   :seen-seq (let ((seen (gethash "seenSeq" manifest))) (and (integerp seen) seen))
-   :settled-seq (let ((settled (gethash "settledSeq" manifest))) (and (integerp settled) settled))
-   :host-socket (romacs-agent--host-socket (gethash "id" manifest)) :state 'detached))
+  (let ((session
+         (romacs-agent--make
+          :id (gethash "id" manifest)
+          ;; Its records from the first are read under the harness they began
+          ;; in; each switch they hold moves it on (`romacs-agent-switch-harness').
+          :harness (intern (or (gethash "startHarness" manifest) (gethash "harness" manifest)))
+          ;; Sessions recorded before instances ran the harness's default.
+          :provider (or (gethash "provider" manifest) (gethash "harness" manifest))
+          :config-dir (gethash "configDir" manifest)
+          :options (romacs-agent--options-of (gethash "options" manifest))
+          :pending-selection (when-let* ((switch (romacs-agent--selection-of (gethash "switch" manifest))))
+                               (append (list :state 'armed) switch))
+          :imported (let ((imported (gethash "imported" manifest)))
+                      (and (hash-table-p imported)
+                           (list :path (gethash "path" imported) :size (gethash "size" imported)
+                                 :harness (and (stringp (gethash "harness" imported)) (intern (gethash "harness" imported))))))
+          :harness-session (gethash "harnessSession" manifest)
+          :cancelled (file-exists-p (expand-file-name "cancelled" dir))
+          ;; Should attaching fail, the journal is read from its start
+          ;; (from where its kept state ends, once that is back).
+          :journal-start 0
+          :cwd (gethash "cwd" manifest) :title (gethash "title" manifest)
+          ;; Earlier records named a session "<dir> <id>": generated.
+          :title-auto (let ((auto (gethash "titleAuto" manifest :absent)))
+                        (if (eq auto :absent)
+                            (string-suffix-p (romacs-agent--short (gethash "id" manifest))
+                                             (or (gethash "title" manifest) ""))
+                          (eq auto t)))
+          :dir dir :unit (gethash "unit" manifest)
+          :seen-seq (let ((seen (gethash "seenSeq" manifest))) (and (integerp seen) seen))
+          :settled-seq (let ((settled (gethash "settledSeq" manifest))) (and (integerp settled) settled))
+          :host-socket (romacs-agent--host-socket (gethash "id" manifest)) :state 'detached)))
+    (romacs-agent--set-segments session (romacs-agent--segments-of (gethash "segments" manifest)))
+    session))
 
 (defun romacs-agent--load (dir)
   "The session recorded in DIR, attached when its supervisor runs.  A long

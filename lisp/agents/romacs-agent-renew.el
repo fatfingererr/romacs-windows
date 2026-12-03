@@ -291,18 +291,21 @@ the harness its records began in; its next run is TARGET's."
          (imported (romacs-agent-imported session)))
     (when (and imported (not (plist-get imported :harness)))
       (setf (romacs-agent-imported session) (append imported (list :harness (romacs-agent-harness session)))))
-    (romacs-agent--manifest-put
-     session "harness" (symbol-name (plist-get target :harness)) "provider" (plist-get target :provider)
-     "configDir" (romacs-agent--config-dir instance)
-     ;; Records from the first are read under the harness they began in.
-     "startHarness" (symbol-name (romacs-agent--start-harness session))
-     "options" (romacs-agent--options-object options)
-     "imported" (if-let* ((imported (romacs-agent-imported session)))
-                    (romacs-mcp--object "path" (plist-get imported :path) "size" (plist-get imported :size)
-                                        "harness" (symbol-name (plist-get imported :harness)))
-                  :null)
-     ;; A selection asked of the old harness goes with it.
-     "switch" :null)
+    (romacs-agent--seed-segments session)
+    (apply #'romacs-agent--manifest-put
+           session "harness" (symbol-name (plist-get target :harness)) "provider" (plist-get target :provider)
+           "configDir" (romacs-agent--config-dir instance)
+           ;; Records from the first are read under the harness they began in.
+           "startHarness" (symbol-name (romacs-agent--start-harness session))
+           "options" (romacs-agent--options-object options)
+           "imported" (if-let* ((imported (romacs-agent-imported session)))
+                          (romacs-mcp--object "path" (plist-get imported :path) "size" (plist-get imported :size)
+                                              "harness" (symbol-name (plist-get imported :harness)))
+                        :null)
+           ;; A selection asked of the old harness goes with it.
+           "switch" :null
+           (when (romacs-agent-segments session)
+             (list "segments" (romacs-agent--segments-object (romacs-agent-segments session)))))
     (romacs-agent--cancel-select session)
     (setf (romacs-agent-options session) options (romacs-agent-pending-selection session) nil)))
 
@@ -552,9 +555,9 @@ says so, and its harness runs anew on it.  Once: its new run's note ends it."
     (puthash session t romacs-agent-renew--finishing)
     ;; Failing before a run is under way: none is, and it may be tried again.
     (condition-case err
-        (progn (romacs-agent-renew--commit session native)
-               (when-let* ((target (romacs-agent-renew--pending-target session)))
-                 (romacs-agent-renew--commit-switch session target))
+        (progn (let ((target (romacs-agent-renew--pending-target session)))
+                 (romacs-agent-renew--commit session native target)
+                 (when target (romacs-agent-renew--commit-switch session target)))
                ;; What its harness was owed as turns of their own goes to
                ;; the new conversation first: its next run would lose it.
                (when-let* ((owed (or (romacs-agent-renew--owed-now session) (gethash session romacs-agent-renew--owed))))
@@ -607,14 +610,24 @@ anything resumes its old harness."
 (add-hook 'romacs-agent-loaded-functions #'romacs-agent-renew--loaded)
 (add-hook 'romacs-agent-event-functions #'romacs-agent-renew--ran)
 
-(defun romacs-agent-renew--commit (session native)
+(defun romacs-agent-renew--commit (session native &optional target)
   "SESSION's manifest names its new conversation NATIVE (nil: its harness
-names it), and it is no fork now: its next run begins the new one."
+names it), and it is no fork now: its next run begins the new one.
+When TARGET is non-nil, NATIVE belongs to TARGET's harness and instance."
   (let ((options (romacs-agent-options session)))
     (when (plist-member options :fork)
       (setf (romacs-agent-options session) (romacs-agent--without options '(:fork)))
       (romacs-agent--manifest-put session "options" (romacs-agent--options-object (romacs-agent-options session)))))
-  (romacs-agent--manifest-put session "harnessSession" (or native :null))
+  (if target
+      (let ((instance (romacs-agent--configured (plist-get target :provider))))
+        (romacs-agent--seed-segments session)
+        (when (and native (not (romacs-agent--legacy-incomplete-p session)))
+          (romacs-agent--record-segment session (plist-get target :harness)
+                                        (romacs-agent--config-dir instance) native))
+        (apply #'romacs-agent--manifest-put session "harnessSession" (or native :null)
+               (when (romacs-agent-segments session)
+                 (list "segments" (romacs-agent--segments-object (romacs-agent-segments session))))))
+    (romacs-agent--put-harness-session session native))
   (romacs-agent--changed session))
 
 ;;; At its turn's end

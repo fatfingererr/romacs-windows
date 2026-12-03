@@ -823,55 +823,102 @@ item's text goes in its envelope, not an empty body."
                        :user (eq (gethash "user" object) t)
                        :id id :position position :kept t)))
 
+(defun romacs-agent-store--with-queued-db (fn)
+  "Call FN with a writable handle to the agents' store.
+When other writes are queued to the writer, opens a short-lived writable
+handle so queued-prompt changes commit synchronously without waiting on an
+exit drain."
+  (if (not (romacs-agent-writer-queued-p))
+      (funcall fn (or (romacs-agent-store--open)
+                      (error "No agents store to keep queued messages in")))
+    (let* ((file (romacs-agent-store--file))
+           (db (and (fboundp 'sqlite-available-p) (sqlite-available-p)
+                    (file-exists-p file) (sqlite-open file))))
+      (unless db (error "No agents store to keep queued messages in"))
+      (unwind-protect
+          (progn
+            (sqlite-pragma db (format "busy_timeout = %d" romacs-agent-store-patience))
+            (funcall fn db))
+        (ignore-errors (sqlite-close db))))))
+
+(defun romacs-agent-store--busy-error-p (err)
+  "Non-nil when SQLite error ERR indicates a busy or locked database."
+  (or (eq (car err) 'sqlite-locked-error)
+      (and (stringp (cadr err)) (string-match-p "locked\\|busy" (cadr err)))))
+
+(defun romacs-agent-store--sync-write (function args &optional done key)
+  "Apply FUNCTION to ARGS synchronously; hand off to `romacs-agent-write'
+when locked.  DONE receives `(ok VALUE)' or `(error ERR)' on completion."
+  (condition-case err
+      (let ((answer (list 'ok (apply function args))))
+        (when done (funcall done answer))
+        answer)
+    (error
+     (if (and (romacs-agent-writer-queued-p) (romacs-agent-store--busy-error-p err))
+         (romacs-agent-write function args done key)
+       (let ((answer (list 'error err)))
+         (when done (funcall done answer))
+         answer)))))
+
 (defun romacs-agent-store-queued-put (id item &optional done)
-  "Keep ITEM, waiting in the queue of the session ID names, by the writer;
-DONE as `romacs-agent-write' says."
-  (romacs-agent-write 'romacs-agent-store--queued-row
-                      (list id (romacs-agent-item-id item) (romacs-agent-item-position item)
-                            (romacs-agent-store--item-json item))
-                      done (list 'queued id (romacs-agent-item-id item))))
+  "Keep ITEM, waiting in the queue of the session ID names, synchronously;
+hands off to the writer on lock contention.  DONE receives `(ok VALUE)'
+or `(error ERR)'."
+  (romacs-agent-store--sync-write
+   #'romacs-agent-store--queued-row
+   (list id (romacs-agent-item-id item) (romacs-agent-item-position item)
+         (romacs-agent-store--item-json item))
+   done (list 'queued id (romacs-agent-item-id item))))
 
 (defun romacs-agent-store-queued-reorder (id items)
   "Move the rows of ITEMS, waiting for the session ID names, to their
-positions now, all in one transaction, by the writer."
+positions now, synchronously in one transaction; hands off if locked."
   (when items
-    (romacs-agent-write 'romacs-agent-store--queued-places
-                        (list id (mapcar (lambda (item) (cons (romacs-agent-item-id item) (romacs-agent-item-position item)))
-                                         items))
-                        nil (list 'queued-order id))))
+    (romacs-agent-store--sync-write
+     #'romacs-agent-store--queued-places
+     (list id (mapcar (lambda (item) (cons (romacs-agent-item-id item) (romacs-agent-item-position item)))
+                      items))
+     nil (list 'queued-order id))))
 
 (defun romacs-agent-store--queued-places (id places)
   "Move each row of session ID in PLACES, (ITEM-ID . POSITION), to its
 position in one transaction, here: a row let go meanwhile (sent,
 cleared) stays gone.  A failure signals, none of them moved."
-  (let ((db (or (romacs-agent-store--open) (error "No agents store to keep queued messages in"))))
-    (sqlite-execute db "begin immediate")
-    (condition-case err
-        (progn (pcase-dolist (`(,item-id . ,position) places)
-                 (sqlite-execute db "update queued set position = ? where session = ? and id = ?" (list position id item-id)))
-               (sqlite-execute db "commit"))
-      (error (ignore-errors (sqlite-execute db "rollback"))
-             (signal (car err) (cdr err))))
-    t))
+  (romacs-agent-store--with-queued-db
+   (lambda (db)
+     (sqlite-execute db "begin immediate")
+     (condition-case err
+         (progn (pcase-dolist (`(,item-id . ,position) places)
+                  (sqlite-execute db "update queued set position = ? where session = ? and id = ?"
+                                  (list position id item-id)))
+                (sqlite-execute db "commit"))
+       (error (ignore-errors (sqlite-execute db "rollback"))
+              (signal (car err) (cdr err))))
+     t)))
 
-(defun romacs-agent-store-queued-delete (id item-id)
-  "Let go of the kept message ITEM-ID of the session ID names, by the writer."
-  (romacs-agent-write 'romacs-agent-store--queued-row (list id item-id nil nil)
-                      nil (list 'queued id item-id)))
+(defun romacs-agent-store-queued-delete (id item-id &optional done)
+  "Let go of kept message ITEM-ID of session ID, synchronously; hands off
+to the writer if locked.  DONE receives `(ok VALUE)' or `(error ERR)'."
+  (romacs-agent-store--sync-write
+   #'romacs-agent-store--queued-row (list id item-id nil nil)
+   done (list 'queued id item-id)))
 
 (defun romacs-agent-store-queued-clear (id)
-  "Let go of every message kept for the session ID names, by the writer."
+  "Let go of every message kept for session ID, synchronously; hands off if locked."
   (when (file-exists-p (romacs-agent-store--file))
-    (romacs-agent-write 'romacs-agent-store--queued-row (list id nil nil nil) nil (list 'queued id))))
+    (romacs-agent-store--sync-write
+     #'romacs-agent-store--queued-row (list id nil nil nil)
+     nil (list 'queued id))))
 
 (defun romacs-agent-store--queued-row (id item-id position json)
   "Keep the message ITEM-ID of session ID at POSITION as JSON, or with
 none let it go (ITEM-ID nil: every one of ID's), here.  A failure signals."
-  (let ((db (or (romacs-agent-store--open) (error "No agents store to keep a queued message in"))))
-    (cond (json (sqlite-execute db "insert or replace into queued values (?, ?, ?, ?)" (list id item-id position json)))
-          (item-id (sqlite-execute db "delete from queued where session = ? and id = ?" (list id item-id)))
-          (t (sqlite-execute db "delete from queued where session = ?" (list id))))
-    t))
+  (romacs-agent-store--with-queued-db
+   (lambda (db)
+     (cond (json (sqlite-execute db "insert or replace into queued values (?, ?, ?, ?)" (list id item-id position json)))
+           (item-id (sqlite-execute db "delete from queued where session = ? and id = ?" (list id item-id)))
+           (t (sqlite-execute db "delete from queued where session = ?" (list id))))
+     t)))
 
 (defun romacs-agent-store-queued (id)
   "The messages kept waiting for the session ID names, in order; none when
