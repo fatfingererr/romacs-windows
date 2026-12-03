@@ -3,7 +3,7 @@
 //! (eval.c:2908); both run `run_hook_with_args` (eval.c:3007-3062) with
 //! `funcall_nil`.
 use super::*;
-use super::vars::{default_value, find_symbol_value, function_p};
+use super::vars::{default_value, find_symbol_value};
 
 // Tier (PRIMITIVE-DOCTRINE section 3): every hook function is a Lisp call, so
 // the walk is a T2 state machine. Each call is one `Step::Call'; what the walk
@@ -58,7 +58,7 @@ fn split_args(saved: &[Value]) -> (&[Value], &[Value]) {
 // One `run_hook_with_args' per remaining HOOKS element, in order. The value is
 // GNU's find_symbol_value (a non-symbol signals `(wrong-type-argument symbolp
 // X)'); void or nil runs nothing; a non-cons or a FUNCTIONP value (a lambda
-// list included) is called once as a whole; any other cons is walked.
+// list: FUNCTIONP of a cons) is called once as a whole; any other cons is walked.
 fn next_hook(cx: &mut Leaf<'_>, args: &[Value], hooks: &[Value], mode: Mode) -> Next {
     let mut hooks = hooks;
     while let Some((&sym, rest)) = hooks.split_first() {
@@ -68,7 +68,8 @@ fn next_hook(cx: &mut Leaf<'_>, args: &[Value], hooks: &[Value], mode: Mode) -> 
             Some(v) if v == Value::NIL => continue,
             Some(v) => v,
         };
-        if cx.pair(val).is_none() || function_p(cx, val)? {
+        // FUNCTIONP of a cons is its car's being `lambda' (eval.c:3124).
+        if cx.pair(val).is_none_or(|(head, _)| head == cx.known_symbol(crate::known::Known::Lambda)) {
             return call_then(cx, val, ran_whole, args, &[], hooks, mode);
         }
         return walk_local(cx, args, sym, val, hooks, mode);
