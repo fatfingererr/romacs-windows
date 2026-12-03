@@ -187,15 +187,22 @@ impl Overlays {
     }
 
     /// GNU's `overlays-in` for OWNER: overlapping BEG..END, or empty at
-    /// BEG, or at END when END is the accessible end ZV.
+    /// BEG, or at END when END is the text's end Z (not a narrowed end, as
+    /// buffer.c's `overlays_in`).
     #[must_use]
-    pub fn overlays_in(&self, owner: u32, beg: usize, end: usize, zv: usize) -> Vec<OverlayId> {
+    pub(crate) fn overlays_in(
+        &self,
+        owner: u32,
+        beg: usize,
+        end: usize,
+        z: usize,
+    ) -> Vec<OverlayId> {
         self.sorted(owner, &|limit| limit >= beg, &|b| b <= end, |h| {
             (h.begin < end && h.end > beg)
                 || (h.begin == h.end
                     && (h.begin == beg
                         || (beg < h.begin && h.begin < end)
-                        || (h.begin == end && end == zv)))
+                        || (h.begin == end && end == z)))
         })
     }
 
@@ -370,13 +377,13 @@ mod tests {
         for owner in 0..2 {
             let (beg, pos) = (r(len + 1), r(len + 1));
             let end = beg + r(len + 1 - beg);
-            let zv = if r(2) == 0 { end } else { len };
+            let z = if r(2) == 0 { end } else { len };
             let want = sorted(m, owner, |x| {
                 (x.b < end && x.e > beg)
                     || (x.b == x.e
-                        && (x.b == beg || (beg < x.b && x.b < end) || (x.b == end && end == zv)))
+                        && (x.b == beg || (beg < x.b && x.b < end) || (x.b == end && end == z)))
             });
-            assert_eq!(o.overlays_in(owner, beg, end, zv), want);
+            assert_eq!(o.overlays_in(owner, beg, end, z), want);
             assert_eq!(
                 o.overlays_at(owner, pos),
                 sorted(m, owner, |x| x.b <= pos && pos < x.e)

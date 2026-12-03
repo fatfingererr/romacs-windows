@@ -7,7 +7,7 @@ use crate::anchors::{AnchorId, Anchors, Bias};
 use crate::apply::Delta;
 use crate::internal::Unheld;
 use crate::ops::{Change, Insert, Op};
-use crate::overlays::Overlays;
+use crate::overlays::{OverlayId, Overlays};
 use crate::plist::PList;
 use crate::props::{self, Inherit, PropSet, Value};
 use crate::runs::Runs;
@@ -171,6 +171,14 @@ impl<V: Value> Buffer<V> {
     #[must_use]
     pub fn overlays(&self) -> &Overlays {
         &self.overlays
+    }
+
+    /// GNU's `overlays-in` for OWNER over RANGE: an empty overlay at its
+    /// end counts only at the text's end, wherever the narrowing is.
+    #[must_use]
+    pub fn overlays_in(&self, owner: u32, range: Range<usize>) -> Vec<OverlayId> {
+        let z = self.text.len_bytes();
+        self.overlays.overlays_in(owner, range.start, range.end, z)
     }
 
     /// The whole text as a place: point at its start, not narrowed.

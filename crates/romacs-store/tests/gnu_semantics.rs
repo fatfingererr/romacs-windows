@@ -132,7 +132,7 @@ fn overlay_advance_evaporation_and_order() {
     b.ok(insert(6, "b"));
     assert_eq!(b.overlays().range(id(1)), Some(2..7));
     assert_eq!(b.overlays().range(id(2)), Some(3..10));
-    assert_eq!(b.overlays().overlays_in(0, 0, 12, 12), vec![id(1), id(2)]);
+    assert_eq!(b.overlays_in(0, 0..12), vec![id(1), id(2)]);
     b.ok(Op::Overlay {
         id: id(1),
         edit: OverlayEdit::Evaporate(true),
@@ -570,6 +570,31 @@ fn set_buffer_multibyte_moves_positions_with_their_characters() {
     assert_eq!(face_run(&b), vec![1..3]);
     assert_eq!(b.overlays().range(id(10)), Some(3..6));
     assert_eq!(places(&b), (0, 2, 4));
+}
+
+/// An empty overlay at `overlays-in`'s end counts only at the text's end
+/// (buffer.c's `overlays_in` tests Z): in `abcd` narrowed to 1..3, one at
+/// 3 is not in `(overlays-in 1 3)`; at 5, unnarrowed, it is in
+/// `(overlays-in 1 5)`.
+#[test]
+fn an_empty_overlay_at_the_end_counts_only_at_the_texts_end() {
+    let mut b = buffer("abcd");
+    for (k, at) in [(1, 2), (2, 4)] {
+        b.ok(Op::Overlay {
+            id: id(k),
+            edit: OverlayEdit::Make {
+                range: at..at,
+                front_advance: false,
+                rear_advance: false,
+                owner: 0,
+            },
+        });
+    }
+    b.narrow(0..2);
+    assert_eq!(b.overlays_in(0, 0..2), vec![]);
+    b.narrow(0..4);
+    assert_eq!(b.overlays_in(0, 0..4), vec![id(1), id(2)]);
+    assert_eq!(b.overlays_in(0, 0..2), vec![]);
 }
 
 /// Flag `to` (archive-mode's) keeps every byte, so runs, point, markers
