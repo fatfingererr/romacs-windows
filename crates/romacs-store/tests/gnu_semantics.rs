@@ -723,7 +723,8 @@ fn a_five_byte_character_is_refused_and_nothing_changes() {
 }
 
 /// Unibyte OCTETS with property N over each (FROM, TO, N) in characters,
-/// decoded: each character's one property, if any.
+/// decoded: each character's one property, or None for none; a set of
+/// several fails the test.
 fn decoded(octets: &[u8], props: &[(usize, usize, u32)]) -> Vec<Option<u32>> {
     let mut b = unibyte(octets);
     for &(from, to, n) in props {
@@ -739,9 +740,14 @@ fn decoded(octets: &[u8], props: &[(usize, usize, u32)]) -> Vec<Option<u32>> {
     (0..b.text().len_chars())
         .map(|c| {
             let set = b.props_at(b.text().byte_of_char(c));
-            let [prop] = set.props() else { return None };
-            assert_eq!(prop.value, V::N(prop.key.0));
-            Some(prop.key.0)
+            match set.props() {
+                [] => None,
+                [prop] => {
+                    assert_eq!(prop.value, V::N(prop.key.0));
+                    Some(prop.key.0)
+                }
+                more => panic!("character {c}: an unexpected set {more:?}"),
+            }
         })
         .collect()
 }

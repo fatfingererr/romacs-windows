@@ -3,9 +3,11 @@
 //! copy of it lives (its handle counts clones and drops), so production
 //! walks nothing; the invariant below holds the counts to this walk.
 //!
-//! A node shared between versions is walked once. The walk holds a copy
-//! of what it walked until it ends, so no address it remembers is freed
-//! and reused by a node walked later.
+//! A node or property set shared between versions is walked once, so the
+//! walk meets each value the store holds once: its count of a handle is
+//! the handle's copies. It holds what it walked (buffers, an op's sets)
+//! until it ends, so no address it remembers is freed and reused by a node
+//! walked later; it clones no value for that.
 
 use crate::buffer::Buffer;
 use crate::ops::{Op, PropEdit};
@@ -30,7 +32,7 @@ pub(crate) struct LiveWalk<'a, V> {
     sets: Seen,
     f: &'a mut dyn FnMut(&V),
     held: Vec<Buffer<V>>,
-    held_ops: Vec<Op<V>>,
+    held_sets: Vec<PropSet<V>>,
 }
 
 impl<'a, V: Value> LiveWalk<'a, V> {
@@ -41,7 +43,7 @@ impl<'a, V: Value> LiveWalk<'a, V> {
             sets: Seen::default(),
             f,
             held: Vec::new(),
-            held_ops: Vec::new(),
+            held_sets: Vec::new(),
         }
     }
 
@@ -57,10 +59,19 @@ impl<'a, V: Value> LiveWalk<'a, V> {
         self.held.push(buffer.clone());
     }
 
-    /// The values OP carries.
+    /// The values OP carries. A put's value has no address the walk keeps.
     pub(crate) fn op(&mut self, op: &Op<V>) {
         op_values(&mut self.sets, &mut *self.f, op);
-        self.held_ops.push(op.clone());
+        let runs = match op {
+            Op::Insert(ins) => &ins.props[..],
+            Op::Props {
+                edit: PropEdit::Set { runs },
+                ..
+            } => &runs[..],
+            _ => &[],
+        };
+        self.held_sets
+            .extend(runs.iter().map(|(_, set)| set.clone()));
     }
 }
 
@@ -92,9 +103,10 @@ mod tests {
     use crate::buffer::Place;
     use crate::ops::{Insert, Op};
     use crate::props::{Key, Typed};
+    use crate::recode::Recode;
     use crate::rows::{Item, Row, Rows, load};
     use crate::store::{Store, TextId, Txn};
-    use crate::text::Piece;
+    use crate::text::{Piece, Text};
     use std::cell::{Cell, RefCell};
     use std::sync::Arc;
 
@@ -131,10 +143,18 @@ mod tests {
         CLONES.with(Cell::get)
     }
 
-    /// The handles with a live copy, those below TWIN or the twin's.
-    fn counted(twin: bool) -> Vec<u32> {
-        let ids = if twin { TWIN..2 * TWIN } else { 0..TWIN };
-        ids.filter(|&id| count(id) > 0).collect()
+    /// Each handle's live copies, by the counts.
+    fn counts() -> Vec<i64> {
+        COUNTS.with(|c| c.borrow().clone())
+    }
+
+    /// The handles below TWIN, or the twin's.
+    fn side(twin: bool) -> std::ops::Range<usize> {
+        if twin {
+            TWIN as usize..2 * TWIN as usize
+        } else {
+            0..TWIN as usize
+        }
     }
 
     impl H {
@@ -181,18 +201,16 @@ mod tests {
         PropSet::default().put(KEY, &H::new(id), &Typed::None)
     }
 
-    /// The handles WALKING reports, the walk dropped before they are read.
-    fn walked(walking: impl FnOnce(&mut LiveWalk<'_, H>)) -> Vec<u32> {
-        let mut ids = Vec::new();
+    /// How often WALKING meets each handle: its copies the walked hold.
+    fn walked(walking: impl FnOnce(&mut LiveWalk<'_, H>)) -> Vec<i64> {
+        let mut met = vec![0; 2 * TWIN as usize];
         let mut report = |v: &H| {
             if let H::Handle(id) = v {
-                ids.push(*id);
+                met[*id as usize] += 1;
             }
         };
         walking(&mut LiveWalk::new(&mut report));
-        ids.sort_unstable();
-        ids.dedup();
-        ids
+        met
     }
 
     /// A deterministic stream of numbers below N.
@@ -204,37 +222,51 @@ mod tests {
         }
     }
 
-    /// A random edit, its handles OFF past their ids.
-    fn random_op(next: &mut impl FnMut(usize) -> usize, len: usize, off: u32) -> Op<H> {
+    /// A random edit of TEXT, its handles OFF past their ids: ranges on
+    /// character boundaries, recodes among them.
+    fn random_op(next: &mut impl FnMut(usize) -> usize, text: &Text, off: u32) -> Op<H> {
+        let len = text.len_bytes();
+        let boundary = |mut p: usize| {
+            while !text.is_boundary(p) {
+                p += 1;
+            }
+            p
+        };
         let id = u32::try_from(next(40)).unwrap_or(0) + off;
-        let a = next(len);
-        let b = a + 1 + next((len - a).min(8));
-        match next(4) {
+        let a = boundary(next(len.max(1)).min(len));
+        let b = boundary((a + 1 + next(8)).min(len));
+        let (range, value) = (a..b, H::new(id));
+        match next(5) {
             0 => Op::Props {
-                range: a..b,
+                range,
                 edit: PropEdit::Put {
                     key: KEY,
-                    value: H::new(id),
+                    value,
                     typed: Typed::None,
                 },
             },
             1 => Op::Props {
-                range: a..b,
+                range,
                 edit: PropEdit::Set {
                     runs: vec![(b - a, set(id))],
                 },
             },
-            2 => Op::Insert(Insert {
-                at: a,
-                piece: Piece::plain("yy"),
-                props: vec![(2, set(id))],
-                before_markers: false,
-                moves_point: false,
-            }),
-            _ => Op::Delete {
-                range: a..(a + 1).min(len),
-                keep: false,
-            },
+            2 => {
+                let piece = if text.is_multibyte() {
+                    Piece::plain("yé")
+                } else {
+                    Piece::octets(b"y\xe9")
+                };
+                Op::Insert(Insert {
+                    at: a,
+                    props: vec![(piece.len(), set(id))],
+                    piece,
+                    before_markers: false,
+                    moves_point: false,
+                })
+            }
+            3 => Op::Delete { range, keep: false },
+            _ => Op::SetMultibyte([Recode::Unibyte, Recode::Decode, Recode::Raw][next(3)]),
         }
     }
 
@@ -251,13 +283,19 @@ mod tests {
 
     fn apply(store: &mut Store<H>, op: Op<H>) {
         let mut place = whole(store);
-        assert!(matches!(store.apply(ID, op, &mut place), Some(Ok(_))));
+        let shown = format!("{op:?}");
+        let got = store.apply(ID, op, &mut place);
+        assert!(
+            matches!(got, Some(Ok(_))),
+            "{shown}: {:?}",
+            got.map(Result::err)
+        );
     }
 
-    /// What the walk finds in the store, its snapshots and an open
-    /// transaction is exactly what the counts keep live.
+    /// Each handle's copies the walk finds in the store, its snapshots and
+    /// an open transaction (what it sees and its ops) are its count.
     fn check(store: &Store<H>, snaps: &[Arc<Buffer<H>>], txn: Option<&Txn<H>>, twin: bool) {
-        let found = walked(|w| {
+        let met = walked(|w| {
             store
                 .head(ID)
                 .into_iter()
@@ -268,7 +306,7 @@ mod tests {
                 txn.ops().iter().for_each(|op| w.op(op));
             }
         });
-        assert_eq!(counted(twin), found);
+        assert_eq!(met[side(twin)], counts()[side(twin)]);
     }
 
     /// One random step on STORE (snapshots and transactions too) and the
@@ -278,9 +316,9 @@ mod tests {
         (store, twin): (&mut Store<H>, &mut Store<H>),
         snaps: &mut Vec<Arc<Buffer<H>>>,
     ) {
-        let len = store.head(ID).map_or(1, |b| b.text().len_bytes()).max(2) - 1;
+        let text = store.head(ID).map(|b| b.text().clone()).unwrap_or_default();
         let seed = next(1 << 30) as u64;
-        let op = |off| random_op(&mut stream(seed), len, off);
+        let op = |off| random_op(&mut stream(seed), &text, off);
         match next(10) {
             0 => snaps.extend(store.snapshot(ID)),
             1 if !snaps.is_empty() => drop(snaps.swap_remove(next(snaps.len()))),
@@ -294,10 +332,11 @@ mod tests {
                 }
             }
             3 => {
+                let first = text.byte_of_char(1);
                 for k in 0..3_000_u32 {
                     let n = k % 3;
                     let put = |off| Op::Props {
-                        range: 0..1,
+                        range: 0..first,
                         edit: PropEdit::Put {
                             key: KEY,
                             value: H::new(39 - n + off),
@@ -306,6 +345,10 @@ mod tests {
                     };
                     apply(store, put(0));
                     apply(twin, put(TWIN));
+                    if k % 500 == 0 {
+                        check(store, snaps, None, false);
+                        check(twin, &[], None, true);
+                    }
                 }
             }
             _ => {
@@ -315,9 +358,10 @@ mod tests {
         }
     }
 
-    /// The counts keep live exactly what the walk finds, through edits,
-    /// snapshots, transactions and log trims; with the snapshots gone they
-    /// are a twin's that never took one, and with everything gone, zero.
+    /// Each handle's count is the copies the walk finds, after every op,
+    /// through edits, recodes, snapshots, transactions and log trims; with
+    /// the snapshots gone the counts are a twin's that never took one, and
+    /// with everything gone, exactly zero.
     #[test]
     fn counted_handles_keep_live_exactly_what_the_store_holds() {
         let (mut main, mut twin) = (store(), store());
@@ -333,7 +377,7 @@ mod tests {
             assert_eq!(count(id), count(id + TWIN), "handle {id}");
         }
         drop((main, twin));
-        assert!(counted(false).is_empty() && counted(true).is_empty());
+        assert!(counts().iter().all(|&n| n == 0));
     }
 
     /// A walk keeps alive what it walked, until it ends: a buffer it was
@@ -387,13 +431,13 @@ mod tests {
                 w.buffer(after);
             })
         };
-        assert_eq!(counted(false), both(rows.head()));
+        assert_eq!(both(rows.head()), counts());
         drop(rows);
         let after = load(&slot);
-        assert_eq!(counted(false), both(&after));
+        assert_eq!(both(&after), counts());
         assert!(count(5) > 0 && count(6) > 0);
         drop((before, after, slot));
-        assert!(counted(false).is_empty());
+        assert!(counts().iter().all(|&n| n == 0));
     }
 
     /// What a snapshot, a publish and a put under a held snapshot clone:
