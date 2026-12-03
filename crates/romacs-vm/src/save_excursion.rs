@@ -99,11 +99,7 @@ impl Vm {
     pub(crate) fn save_excursion_data(&mut self) -> Result<Value> {
         let index = self.buffer_index()?;
         let buffer = self.buffer_cell();
-        let point = match &self.objects[index] {
-            Object::Buffer(t) => t.point,
-            Object::ByteBuffer(b) => b.point,
-            _ => return Err("buffer required".into()),
-        };
+        let point = self.text_at(index)?.point();
         let anchor = self.marker_anchors_mut(buffer)?.create(point.0 as u32, Bias::Left).expect("excursion anchor");
         Ok(self.allocate_object(Object::Marker(Box::new(Marker { buffer, anchor: Some(anchor), bias: Bias::Left , last_position: 0 }))))
     }
@@ -118,14 +114,7 @@ impl Vm {
         self.require_live_buffer(buffer)?;
         self.set_buffer_cell(buffer);
         let at = ByteOffset(self.marker_byte(self.marker(data)?)?.ok_or("invalid marker anchor")?);
-        match self.object_mut(buffer)? {
-            Object::Buffer(t) => {
-                let accessible = t.accessible();
-                t.point = at.clamp(accessible.start, accessible.end);
-            }
-            Object::ByteBuffer(b) => b.point = at.clamp(b.restriction.start, b.restriction.end),
-            _ => unreachable!(),
-        }
+        self.text_mut(buffer)?.set_point_clipped(at);
         self.set_marker_object(data, Value::NIL, Value::NIL)?;
         self.display_state.version += 1;
         Ok(buffer)
@@ -199,11 +188,7 @@ impl Vm {
         }
         let Ok((car, cdr)) = self.cons_pair(data) else {
             if self.buffer_state(data)?.live {
-                match self.object_mut(data)? {
-                    Object::Buffer(t) => t.widen(),
-                    Object::ByteBuffer(b) => b.restriction = ByteOffset(0)..ByteOffset(b.bytes.len()),
-                    _ => unreachable!(),
-                }
+                self.text_mut(data)?.widen();
                 self.display_state.version += 1;
             }
             return Ok(());

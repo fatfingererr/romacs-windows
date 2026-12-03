@@ -600,12 +600,7 @@ mod leaf {
         }
         /// Point of the current buffer as a 1-based character position.
         pub(crate) fn point(&mut self) -> std::result::Result<i64, Fault> {
-            let index = self.vm.buffer_index().map_err(|e| Fault::Error(e.to_string()))?;
-            match &self.vm.objects[index] {
-                data::Object::Buffer(t) => Ok(t.char_of_byte(t.point).map_err(|e| Fault::Error(e.to_string()))?.0 as i64 + 1),
-                data::Object::ByteBuffer(b) => Ok(b.point.0 as i64 + 1),
-                _ => Err(Fault::Error("buffer required".into())),
-            }
+            self.vm.current_text().and_then(|text| text.pt()).map_err(Fault::Error)
         }
         /// The interactive spec a compiled closure was created with (GNU's
         /// CLOSURE_INTERACTIVE slot), as `(SPEC . THUNK)`: THUNK evaluates a

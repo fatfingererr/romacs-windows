@@ -2697,11 +2697,8 @@ impl Vm {
         let (buffer, start, shows) = (w.buffer, w.start, w.shows);
         let start = self.marker_position_value(start)?.integer_value().unwrap_or(1);
         let modiff = self.buffer_state(buffer)?.modiff;
-        let accessible = match self.object(buffer)? {
-            Object::Buffer(b) => { let region = b.accessible(); (region.start.0, region.end.0) }
-            Object::ByteBuffer(b) => (b.restriction.start.0, b.restriction.end.0),
-            _ => (0, 0),
-        };
+        let object = self.object(buffer)?;
+        let accessible = crate::text_access::TextRef::of(object).map_or((0, 0), |text| { let r = text.accessible(); (r.start.0, r.end.0) });
         let selected = self.selected_window_value()?;
         Ok(KeyHead {
             collections: self.gc_stats.collections,

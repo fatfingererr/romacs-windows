@@ -449,11 +449,8 @@ impl Vm {
         let marker = self.window(v)?.point;
         self.set_marker_object(marker, pos, buffer)?;
         let pos = self.marker_position_value(marker)?.as_integer()?;
-        match self.object_mut(buffer)? {
-            Object::Buffer(b) => b.point = b.byte_of_char(coordinates::CharOffset((pos - 1) as usize))?,
-            Object::ByteBuffer(b) => b.point = crate::coordinates::ByteOffset((pos - 1) as usize),
-            _ => return Err("buffer required".into()),
-        }
+        let at = self.text(buffer)?.byte_of_char(coordinates::CharOffset((pos - 1) as usize))?;
+        self.text_mut(buffer)?.set_point(at);
         Ok(())
     }
     /// GNU window_discard_buffer_from_window (ALL false): BUFFER leaves
@@ -2190,11 +2187,7 @@ impl<'a> Windows<'a> {
         } else if pos == Value::NIL && w == self.vm.window_root(SELECTED) {
             // PT: the current buffer's point, whichever buffer W shows.
             let index = self.vm.buffer_index().map_err(internal)?;
-            Some(match &self.vm.objects[index] {
-                Object::Buffer(b) => b.char_of_byte(b.point).map_err(internal)?.0 as i64 + 1,
-                Object::ByteBuffer(b) => b.point.0 as i64 + 1,
-                _ => return Err(internal("buffer required".into())),
-            })
+            Some(self.vm.text_at(index).and_then(|text| text.pt()).map_err(internal)?)
         } else if pos == Value::NIL {
             let point = self.get(w)?.point;
             Some(self.vm.marker_position_value(point).map_err(internal)?.as_integer().map_err(internal)?)
@@ -2212,15 +2205,7 @@ impl<'a> Windows<'a> {
         let (start, buffer) = { let x = self.get(w)?; (x.start, x.buffer) };
         let top = self.vm.marker_position_value(start).map_err(internal)?.as_integer().map_err(internal)?;
         // A unibyte buffer's positions are its bytes'.
-        let (begv, zv) = match self.vm.object(buffer).map_err(internal)? {
-            Object::Buffer(b) => {
-                let accessible = b.accessible();
-                let char_at = |byte| b.char_of_byte(byte).map(|c| c.0 as i64 + 1).map_err(internal);
-                (char_at(accessible.start)?, char_at(accessible.end)?)
-            }
-            Object::ByteBuffer(b) => (b.restriction.start.0 as i64 + 1, b.restriction.end.0 as i64 + 1),
-            _ => return Err(internal("buffer required".into())),
-        };
+        let (begv, zv) = self.vm.text(buffer).and_then(|text| text.bounds()).map_err(internal)?;
         if posint.is_some_and(|p| p < top || p > zv) || top < begv || top > zv || !self.vm.display_state.hosted {
             return Ok(None);
         }

@@ -620,11 +620,7 @@ impl Vm {
         self.str_view(value).map(|view| buffer_name_from_view(&view))
     }
     pub(crate) fn buffer_state(&self, value: Value) -> Result<&bytes::BufferState> {
-        match self.object(value)? {
-            Object::Buffer(b) => Ok(&b.state),
-            Object::ByteBuffer(b) => Ok(&b.state),
-            _ => Err("buffer required".into()),
-        }
+        Ok(self.text(value)?.state())
     }
     pub(crate) fn buffer_state_mut(&mut self, value: Value) -> Result<&mut bytes::BufferState> {
         match self.objects.get_entry_mut(value.index(0)?.checked_sub(1).ok_or("buffer required")?).ok_or("buffer required")? {
@@ -651,11 +647,7 @@ impl Vm {
 
     /// BUFFER's point as a character position, multibyte or unibyte.
     pub(crate) fn buffer_point_position(&self, buffer: Value) -> Result<i64> {
-        match self.object(buffer)? {
-            Object::Buffer(b) => Ok(b.char_of_byte(b.point)?.0 as i64 + 1),
-            Object::ByteBuffer(b) => Ok(b.point.0 as i64 + 1),
-            _ => Err("buffer required".into()),
-        }
+        self.text(buffer)?.pt()
     }
     pub(crate) fn require_live_buffer(&self, value: Value) -> Result<()> {
         if self.buffer_state(value)?.live { Ok(()) }
@@ -898,12 +890,7 @@ impl Vm {
         if self.buffer_cell() == value || !windows.is_empty() {
             let order = self.buffer_order();
             let replacement = self.other_buffer_safely(&order, value, !windows.is_empty())?;
-            let point = match self.object(replacement)? {
-                Object::Buffer(b) => b.char_of_byte(b.point)?.0,
-                Object::ByteBuffer(b) => b.point.0,
-                _ => unreachable!(),
-            };
-            let point = Value::integer((point + 1) as i64)?;
+            let point = Value::integer(self.text(replacement)?.pt()?)?;
             for window in windows {
                 let (pt, start) = (self.window(window)?.point, self.window(window)?.start);
                 self.set_marker_object(pt, point, replacement)?;
@@ -2393,11 +2380,7 @@ impl Vm {
     /// properties as a plist (symbols and values, traced once returned).
     pub(crate) fn property_run_at(&mut self, buffer: Value, at: ByteOffset) -> std::result::Result<(ByteOffset, Value), crate::prim::Fault> {
         use crate::prim::Fault;
-        let end = match self.object(buffer).map_err(Fault::Error)? {
-            Object::Buffer(b) => ByteOffset(b.len_bytes()),
-            Object::ByteBuffer(b) => ByteOffset(b.bytes.len()),
-            _ => return Err(Fault::Error("buffer required".into())),
-        };
+        let end = ByteOffset(self.text(buffer).map_err(Fault::Error)?.len_bytes());
         let properties = text_properties(self, buffer);
         let run_end = if at < end { properties.next_change(at, end) } else { end };
         let items: Vec<Value> = properties.properties_at(at).into_iter().flat_map(|(key, value)| [key.symbol(), value]).collect();

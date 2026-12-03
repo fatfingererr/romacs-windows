@@ -114,11 +114,7 @@ impl Leaf<'_> {
         let name = self.intern("selective-display");
         let selective = self.variable_value(name)?.is_some_and(|v| v != Value::NIL && v.integer_value().is_none());
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        let size = match &self.vm.objects[index] {
-            data::Object::Buffer(b) => b.len_chars(),
-            data::Object::ByteBuffer(b) => b.bytes.len(),
-            _ => unreachable!("buffer_index validates"),
-        } as i64;
+        let size = self.vm.text_at(index).map_err(Fault::Error)?.len_chars() as i64;
         let mut pos = match self.marker_position(position) {
             Some(Some(n)) => n,
             Some(None) => return Err(Fault::Error("Marker does not point anywhere".into())),
@@ -131,14 +127,7 @@ impl Leaf<'_> {
                 pos
             }
         };
-        let (low, high): (i64, i64) = match &self.vm.objects[index] {
-            data::Object::Buffer(b) => {
-                let r = b.accessible();
-                (b.char_of_byte(r.start).map_err(Fault::Error)?.0 as i64 + 1, b.char_of_byte(r.end).map_err(Fault::Error)?.0 as i64 + 1)
-            }
-            data::Object::ByteBuffer(b) => (b.restriction.start.0 as i64 + 1, b.restriction.end.0 as i64 + 1),
-            _ => unreachable!("buffer_index validates"),
-        };
+        let (low, high) = self.vm.text_at(index).and_then(|text| text.bounds()).map_err(Fault::Error)?;
         let start = if absolute == Value::NIL { pos = pos.clamp(low, high); low } else { 1 };
         let byte = |c: i64| match &self.vm.objects[index] {
             data::Object::Buffer(b) => b.byte_of_char(CharOffset((c - 1) as usize)).map(|b| b.0).map_err(Fault::Error),

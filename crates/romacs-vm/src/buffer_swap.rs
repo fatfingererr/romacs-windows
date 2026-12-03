@@ -175,11 +175,7 @@ impl Vm {
 
     /// BUFFER's accessible start as a character position.
     fn buffer_begv(&self, buffer: Value) -> Result<i64> {
-        match self.object(buffer)? {
-            Object::Buffer(b) => Ok(b.char_of_byte(b.accessible().start)?.0 as i64 + 1),
-            Object::ByteBuffer(b) => Ok(b.restriction.start.0 as i64 + 1),
-            _ => Err("buffer required".into()),
-        }
+        Ok(self.text(buffer)?.bounds()?.0)
     }
 }
 

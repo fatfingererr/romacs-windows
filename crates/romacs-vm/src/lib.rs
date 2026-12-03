@@ -234,6 +234,7 @@ mod local_vars;
 mod intervals;
 mod properties;
 pub mod text;
+mod text_access;
 mod backtrace;
 mod binding_exchange;
 mod inspect;

@@ -78,11 +78,8 @@ impl Leaf<'_> {
         max: Option<usize>,
     ) -> std::result::Result<(), Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        let (point, bounds, end) = match &self.vm.objects[index] {
-            Object::Buffer(b) => (b.point, b.accessible(), b.len_bytes()),
-            Object::ByteBuffer(b) => (b.point, b.restriction.clone(), b.bytes.len()),
-            _ => unreachable!("buffer_index validates"),
-        };
+        let view = self.vm.text_at(index).map_err(Fault::Error)?;
+        let (point, bounds, end) = (view.point(), view.accessible(), view.len_bytes());
         let buffer = self.vm.buffer_cell();
         let marker = if point.0 == end {
             None
@@ -96,11 +93,7 @@ impl Leaf<'_> {
             let saved = self.save_restriction_data()?;
             // Widen even under a labeled restriction. Its markers still
             // follow the edits, and its label stays in force after this call.
-            match self.vm.objects.entry_mut(index) {
-                Object::Buffer(b) => b.widen(),
-                Object::ByteBuffer(b) => b.restriction = ByteOffset(0)..ByteOffset(end),
-                _ => unreachable!("buffer_index validates"),
-            }
+            self.vm.text_at_mut(index).map_err(Fault::Error)?.widen();
             Some(saved)
         };
         let edited = self.edit_message_log(index, text, part, max, end);
@@ -196,11 +189,7 @@ impl Leaf<'_> {
     }
 
     fn message_log_end(&self, index: usize) -> usize {
-        match &self.vm.objects[index] {
-            Object::Buffer(b) => b.len_bytes(),
-            Object::ByteBuffer(b) => b.bytes.len(),
-            _ => unreachable!("buffer_index validates"),
-        }
+        self.vm.text_at(index).map_or(0, |text| text.len_bytes())
     }
 
     /// The buffer's byte edit, with its normal marker, indirect-buffer,
