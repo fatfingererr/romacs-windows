@@ -209,6 +209,40 @@ Uses the `events_kind' index with no table scan."
                          (list (romacs-agent-id session))))))
     (romacs-agent-events--parse (car row))))
 
+(defun romacs-agent-events-page-ins (session before limit)
+  "Up to LIMIT user `in' records of SESSION before seq BEFORE, oldest first.
+Each entry is `(SEQ . RECORD)'; uses `events_kind' with no table scan."
+  (when-let* ((db (romacs-agent-events--db))
+              ((> limit 0)))
+    (nreverse
+     (delq nil
+           (mapcar (lambda (row)
+                     (when-let* ((rec (romacs-agent-events--parse (cadr row))))
+                       (cons (car row) rec)))
+                   (sqlite-select
+                    db (concat "select seq, record from events indexed by events_kind"
+                               " where session = ? and kind = 'in' and seq < ?"
+                               " and (json_extract(record, '$.in.type') = 'user'"
+                               "      or json_extract(record, '$.in.prompt') is not null)"
+                               " order by seq desc, rowid desc limit ?")
+                    (list (romacs-agent-id session) (or before most-positive-fixnum) limit)))))))
+
+(defun romacs-agent-events-page-answers (session from end)
+  "SESSION's `answer' note records in [FROM, END), oldest first.
+Each entry is `(SEQ . NOTE)'; uses `events_kind' with no table scan."
+  (when-let* ((db (romacs-agent-events--db)))
+    (delq nil
+          (mapcar (lambda (row)
+                    (when-let* ((rec (romacs-agent-events--parse (cadr row)))
+                                (note (and (hash-table-p rec) (gethash "note" rec))))
+                      (cons (car row) note)))
+                  (sqlite-select
+                   db (concat "select seq, record from events indexed by events_kind"
+                              " where session = ? and kind = 'note' and seq >= ? and seq < ?"
+                              " and json_extract(record, '$.note.type') = 'answer'"
+                              " order by seq, rowid")
+                   (list (romacs-agent-id session) from (or end most-positive-fixnum)))))))
+
 (defun romacs-agent-events-notes (session type &optional end)
   "SESSION's notes of TYPE (a string) before place END, oldest first."
   (when-let* ((db (romacs-agent-events--db)))
