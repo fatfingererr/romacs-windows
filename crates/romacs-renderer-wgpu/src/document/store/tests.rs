@@ -41,17 +41,17 @@ impl Pending for NoPending {
 
 /// Renders every page at once, white, and remembers what was asked, and
 /// in what order: `render PAGE` or `sizes`. Its pages are all 576 x 776
-/// points, but the second when `second` names its size.
+/// points, unless `real` gives each page's size.
 #[derive(Default)]
 struct Source {
     asked: Mutex<Vec<(PageKey, bool)>>,
     calls: Mutex<Vec<String>>,
     pages: usize,
-    second: Option<(f32, f32)>,
+    real: Option<Vec<(f32, f32)>>,
 }
 
-/// A second page narrower and shorter than the first.
-const SECOND: (f32, f32) = (300.0, 400.0);
+/// A page narrower and shorter than the first.
+const SMALL: (f32, f32) = (300.0, 400.0);
 
 impl PageSource for Source {
     fn render(&self, key: PageKey, ahead: bool, done: Box<dyn FnOnce(Result<Picture, String>) + Send>) -> Box<dyn Pending> {
@@ -68,11 +68,7 @@ impl PageSource for Source {
     }
     fn page_sizes(&self) -> Result<Vec<(f32, f32)>, String> {
         self.calls.lock().unwrap().push("sizes".to_owned());
-        let mut sizes = vec![(576.0, 776.0); self.pages];
-        if let (Some(size), Some(second)) = (sizes.get_mut(1), self.second) {
-            *size = second;
-        }
-        Ok(sizes)
+        Ok(self.real.clone().unwrap_or_else(|| vec![(576.0, 776.0); self.pages]))
     }
 }
 
@@ -85,11 +81,11 @@ fn source(pages: usize) -> Arc<Source> {
     Arc::new(Source { pages, ..Source::default() })
 }
 
-/// A view of a 10-page document whose second page is `SECOND`, opened and
-/// its first pages drawn.
-fn opened_uneven() -> (DocumentStore, Arc<Source>, Host, Instant) {
+/// A view of a 10-page document whose pages SMALL names are `SMALL`, opening.
+fn opened_uneven(small: &[usize]) -> (DocumentStore, Arc<Source>, Host, Instant) {
     let mut store = DocumentStore::default();
-    let source = Arc::new(Source { pages: 10, second: Some(SECOND), ..Source::default() });
+    let real = (1..=10).map(|page| if small.contains(&page) { SMALL } else { (576.0, 776.0) }).collect();
+    let source = Arc::new(Source { pages: 10, real: Some(real), ..Source::default() });
     store.create(1, (600, 800));
     store.sender().send(Message::Opened(1, opening(source.clone(), 10))).unwrap();
     (store, source, Host::default(), Instant::now())
@@ -120,21 +116,22 @@ fn opening_tells_lisp_and_draws_the_first_page() {
     assert!(asked.iter().any(|(k, ahead)| k.page == 2 && *ahead));
 }
 
-/// Tick until view 1 knows every page's size, as the store's thread brings them.
+/// Tick while the store says it is busy, as the render loop does, and
+/// expect view 1 to have its pages' own sizes then.
 fn until_sized(store: &mut DocumentStore, host: &mut Host, now: Instant) {
     for _ in 0..500 {
-        store.tick(now, host);
-        if store.docs[&1].sizes_from == Sizes::Known {
-            return;
+        if !store.busy() {
+            break;
         }
+        store.tick(now, host);
         std::thread::sleep(Duration::from_millis(2));
     }
-    panic!("the page sizes never came");
+    assert_eq!(store.docs[&1].sizes_from, Sizes::Settled, "idle before the page sizes came");
 }
 
 #[test]
 fn the_first_page_is_asked_for_before_every_page_size() {
-    let (mut store, source, mut host, now) = opened_uneven();
+    let (mut store, source, mut host, now) = opened_uneven(&[2]);
     store.tick(now, &mut host);
     assert!(store.take_events().contains(&(1, DocumentEvent::Ready { pages: 10 })), "ready at once, sizes unread");
     assert_eq!(source.calls.lock().unwrap().first().map(String::as_str), Some("render 1"));
@@ -142,12 +139,12 @@ fn the_first_page_is_asked_for_before_every_page_size() {
     until_sized(&mut store, &mut host, now);
     let calls = source.calls.lock().unwrap().clone();
     assert_eq!(calls.iter().filter(|call| *call == "sizes").count(), 1, "{calls:?}");
-    assert_eq!(store.docs[&1].sizes[1], SECOND, "the real sizes replace the estimate");
+    assert_eq!(store.docs[&1].sizes[1], SMALL, "the real sizes replace the estimate");
 }
 
 #[test]
 fn real_sizes_keep_the_page_shown() {
-    let (mut store, _, mut host, now) = opened_uneven();
+    let (mut store, _, mut host, now) = opened_uneven(&[2]);
     store.update(1, DocumentChange::Goto { page: 7, y: Some(50.0), center: false });
     store.tick(now, &mut host);
     let (before, top) = (store.docs[&1].place().unwrap(), store.docs[&1].top);
@@ -155,6 +152,35 @@ fn real_sizes_keep_the_page_shown() {
     let (after, moved) = (store.docs[&1].place().unwrap(), store.docs[&1].top);
     assert!(moved < top - 100.0, "page 2 shrank, so page 7 moved up the column: {top} -> {moved}");
     assert_eq!((after.page, after.top.round()), (before.page, before.top.round()));
+}
+
+/// A page gone to keeps its gap above it at the top when the page before it
+/// changes size, and an unmoved view keeps the gap above page 1.
+#[test]
+fn real_sizes_keep_the_gap_above_the_page_gone_to() {
+    let (mut store, _, mut host, now) = opened_uneven(&[6]);
+    store.update(1, DocumentChange::Goto { page: 7, y: None, center: false });
+    store.tick(now, &mut host);
+    until_sized(&mut store, &mut host, now);
+    let doc = &store.docs[&1];
+    assert!((doc.column.tops[6] - doc.top - layout::GAP).abs() < 0.01, "page 7 a gap below the top");
+    let (mut store, _, mut host, now) = opened_uneven(&[3]);
+    store.tick(now, &mut host);
+    until_sized(&mut store, &mut host, now);
+    assert!(store.docs[&1].top.abs() < f32::EPSILON, "page 1 still a gap below the top");
+}
+
+#[test]
+fn a_scroll_under_way_goes_on_when_the_sizes_come() {
+    let (mut store, _, mut host, now) = opened(10);
+    store.update(1, DocumentChange::Scroll { lines: 0.0, pages: 5.0 });
+    store.tick(now, &mut host);
+    let ahead = store.docs[&1].target - store.docs[&1].top;
+    let mut real = vec![(576.0, 776.0); 10];
+    real[1] = SMALL;
+    store.sized(1, Ok(real));
+    let doc = &store.docs[&1];
+    assert!(ahead > 1000.0 && (doc.target - doc.top - ahead).abs() < 0.01, "{ahead} to go, then {}", doc.target - doc.top);
 }
 
 #[test]

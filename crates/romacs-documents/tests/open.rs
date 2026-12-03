@@ -18,14 +18,14 @@ const COVER: (f32, f32) = (500.0, 700.0);
 
 /// A PDF of `pages` pages, `per_node` to a branch of the page tree, page 1
 /// `COVER` and the rest `LETTER`, each page object `SPACING` bytes from the
-/// next.
-fn book(pages: usize, per_node: usize) -> Vec<u8> {
+/// next. Its page tree's root claims `claimed` pages.
+fn book(pages: usize, per_node: usize, claimed: usize) -> Vec<u8> {
     let nodes = pages.div_ceil(per_node);
     let first_page = 5 + nodes;
     let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
         format!(
-            "<< /Type /Pages /Kids [{}] /Count {pages} >>",
+            "<< /Type /Pages /Kids [{}] /Count {claimed} >>",
             (0..nodes).map(|node| format!("{} 0 R", 5 + node)).collect::<Vec<_>>().join(" ")
         ),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
@@ -79,10 +79,14 @@ fn write_pdf(objects: &[String], spaced_from: usize) -> Vec<u8> {
 }
 
 fn write_book(name: &str, pages: usize) -> PathBuf {
+    write_claiming(name, pages, pages)
+}
+
+fn write_claiming(name: &str, pages: usize, claimed: usize) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("romacs-documents-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("scratch directory");
     let path = dir.join("book.pdf");
-    std::fs::write(&path, book(pages, 20)).expect("write book");
+    std::fs::write(&path, book(pages, 20, claimed)).expect("write book");
     path
 }
 
@@ -105,14 +109,16 @@ fn render_first(engine: &Engine, path: &Path) -> u32 {
 
 /// The first page reads the page tree's first branch, not every page: a
 /// handle that maps the whole tree reads each of the book's page objects.
+/// Labels, asked first on the one worker's handle, do not map it.
 #[test]
 fn the_first_page_reads_one_branch_of_a_large_book() {
     let pages = 600;
     let path = write_book("large", pages);
-    let engine = Engine::with_workers(2);
+    let engine = Engine::with_workers(1);
     let before = bytes_read();
     let info = engine.open(&path, None).expect("open");
     assert_eq!((info.pages, info.first_page), (600, COVER));
+    assert_eq!(engine.labels(info.id).expect("labels").len(), 600);
     assert_eq!(render_first(&engine, &path), 140);
     let read = bytes_read() - before;
     let every_page = (pages * SPACING) as u64;
@@ -142,4 +148,14 @@ fn an_open_never_waits_behind_a_busy_worker() {
     let pages = has_opened.recv_timeout(Duration::from_secs(10));
     release.send(()).expect("release");
     assert_eq!(pages.expect("the open answers while the worker is busy"), Ok(3));
+}
+
+/// A page tree whose root claims more pages than it holds opens at the
+/// claim, and its page sizes are those of the pages it holds.
+#[test]
+fn page_sizes_count_the_pages_the_tree_holds() {
+    let engine = Engine::with_workers(1);
+    let info = engine.open(&write_claiming("claims", 30, 32), None).expect("open");
+    assert_eq!(info.pages, 32);
+    assert_eq!(engine.page_sizes(info.id).expect("page sizes").len(), 30);
 }

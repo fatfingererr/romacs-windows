@@ -83,8 +83,10 @@ pub enum Message {
 enum Sizes {
     /// Every page laid out at page 1's size; asked for once a page is shown.
     Estimated,
+    /// Asked for, not yet come: the loop keeps looking.
     Asked,
-    Known,
+    /// The pages' own sizes laid out, or the estimate kept when they failed.
+    Settled,
 }
 
 /// A press on a page, and where the pointer is now (column logical pixels).
@@ -161,15 +163,19 @@ impl Doc {
         (self.logical.0 as f32, self.logical.1 as f32)
     }
 
-    /// Lay the pages out again at the fit, keeping the point of the page at
-    /// the top where it was.
+    /// Lay the pages out again at the fit, keeping the place at the top
+    /// where it was and a scroll under way going on. A drag, measured in
+    /// the old layout, ends.
     fn relayout(&mut self) {
-        let anchor = self.column.page_at(self.top);
+        let anchor = self.column.anchor(self.top);
+        let ahead = self.target - self.top;
         let scale = layout::fit_scale(self.fit, &self.sizes, self.surface());
         self.column = layout::column(&self.sizes, scale, self.surface().0);
-        if let Some((page, y)) = anchor.filter(|_| !self.sizes.is_empty()) {
-            self.jump(self.column.height_of(page, y));
+        if let Some(anchor) = anchor {
+            self.jump(self.column.height_at(anchor));
+            self.target = (self.top + ahead).clamp(0.0, self.column.most(self.surface().1));
         }
+        self.drag = None;
         self.dirty = true;
     }
 
@@ -223,7 +229,9 @@ impl DocumentStore {
     #[must_use]
     pub fn busy(&self) -> bool {
         self.answers.load(std::sync::atomic::Ordering::Relaxed) > 0
-            || self.docs.values().any(|doc| doc.moving || !doc.asked.is_empty() || (doc.source.is_none() && !doc.failed))
+            || self.docs.values().any(|doc| {
+                doc.moving || !doc.asked.is_empty() || doc.sizes_from == Sizes::Asked || (doc.source.is_none() && !doc.failed)
+            })
     }
 
     pub fn take_events(&mut self) -> Vec<(u32, DocumentEvent)> {
@@ -407,27 +415,23 @@ impl DocumentStore {
         let Some(source) = doc.source.clone().filter(|_| doc.sizes_from == Sizes::Estimated) else { return };
         doc.sizes_from = Sizes::Asked;
         let sender = self.sender.clone();
-        let answers = self.answers.clone();
-        answers.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         std::thread::spawn(move || {
             let _ = sender.send(Message::Sizes(id, source.page_sizes()));
-            answers.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
         });
     }
 
-    /// Every page's size came: lay the pages out at them, the page at the
-    /// top kept in place.
+    /// Every page's size came: lay the pages out at them, the place at the
+    /// top kept. A page tree with fewer pages than its count claimed gives
+    /// fewer sizes, and the view shows those pages.
     fn sized(&mut self, id: u32, sizes: Result<Vec<(f32, f32)>, String>) {
         let Some(doc) = self.docs.get_mut(&id) else { return };
+        doc.sizes_from = Sizes::Settled;
         match sizes {
-            Ok(sizes) if sizes.len() == doc.sizes.len() => {
-                doc.sizes_from = Sizes::Known;
-                if sizes != doc.sizes {
-                    doc.sizes = sizes;
-                    doc.relayout();
-                }
+            Ok(sizes) if sizes.is_empty() || sizes == doc.sizes => {}
+            Ok(sizes) => {
+                doc.sizes = sizes;
+                doc.relayout();
             }
-            Ok(sizes) => tracing::warn!("document {id}: {} page sizes for {} pages", sizes.len(), doc.sizes.len()),
             Err(error) => tracing::warn!("document {id} page sizes: {error}"),
         }
     }

@@ -58,12 +58,18 @@ fn page_size(doc: &Document, page: u32) -> Result<(f32, f32), Error> {
     }
 }
 
-/// `doc` as a PDF that maps its page tree once, for work over every page:
-/// one walk instead of one from the root per page.
-fn mapped_pdf(doc: &Document) -> Option<PdfDocument> {
-    let mut pdf = PdfDocument::try_from(doc.clone()).ok()?;
+/// `doc` as a PDF whose page tree is mapped, for work that looks up every
+/// page: one walk instead of one from the root per page. Mapping fixes a
+/// page count the tree does not bear out, so count the pages after it.
+fn mapped_pdf(doc: &Document) -> Result<Option<PdfDocument>, Error> {
+    let Ok(mut pdf) = PdfDocument::try_from(doc.clone()) else {
+        return Ok(None);
+    };
     pdf.set_page_tree_cache(true);
-    Some(pdf)
+    if page_count(doc)? > 0 {
+        pdf.find_page(0)?;
+    }
+    Ok(Some(pdf))
 }
 
 fn page_count(doc: &Document) -> Result<u32, Error> {
@@ -87,10 +93,9 @@ pub(crate) fn load_page(doc: &Document, page: u32) -> Result<Page, Error> {
 /// tree (boxes, rotation, user unit) without loading any page: loading
 /// thousands of pages takes seconds.
 pub(crate) fn page_sizes(doc: &Document) -> Result<Vec<(f32, f32)>, Error> {
-    let pages = page_count(doc)?;
-    match mapped_pdf(doc) {
-        Some(pdf) => (0..pages).map(|index| pdf_page_size(&pdf, index)).collect(),
-        None => (1..=pages).map(|page| loaded_page_size(doc, page)).collect(),
+    match mapped_pdf(doc)? {
+        Some(pdf) => (0..page_count(doc)?).map(|index| pdf_page_size(&pdf, index)).collect(),
+        None => (1..=page_count(doc)?).map(|page| loaded_page_size(doc, page)).collect(),
     }
 }
 
@@ -158,7 +163,7 @@ pub(crate) fn labels(doc: &Document) -> Result<Vec<Option<String>>, Error> {
 }
 
 fn labelled_pdf(doc: &Document) -> Result<Option<PdfDocument>, Error> {
-    let Some(pdf) = mapped_pdf(doc) else {
+    let Ok(pdf) = PdfDocument::try_from(doc.clone()) else {
         return Ok(None);
     };
     let has_labels = pdf.catalog()?.get_dict("PageLabels")?.is_some();
