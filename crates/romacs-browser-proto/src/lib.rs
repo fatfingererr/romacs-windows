@@ -1,0 +1,358 @@
+//! What the browser helper (`romacs-browser`) and a Romacs session say to
+//! each other.
+//!
+//! The helper is the only process that loads libcef. A session talks to it
+//! over two sockets, in romacs-record records:
+//!
+//! - **control** (class [`CLASS`]): the session opens, drives and closes
+//!   pages, and calls the DevTools protocol on them. The helper pushes each
+//!   page's state, coalesced, and answers calls by request id. Nothing here
+//!   carries pixels.
+//! - **frames** (class [`FRAME_CLASS`]): the helper sends each accelerated
+//!   paint as DMA-BUF planes, their descriptors beside the record, and waits
+//!   for the frame's ack, bounded. The display runtime reads this socket; the
+//!   VM never does.
+//!
+//! A page is named by the id the session gave it when it opened it. Both
+//! sides are built from one tree, so each speaks exactly [`VERSION`].
+
+use romacs_record::{ClassRange, Error, Reader, Writer};
+
+pub const CLASS: u16 = 3;
+pub const NAME: &str = "browser";
+pub const FRAME_CLASS: u16 = 4;
+pub const FRAME_NAME: &str = "browser-frames";
+/// The version both sides built from this source speak.
+pub const VERSION: u16 = 1;
+
+#[must_use]
+pub fn class() -> ClassRange { ClassRange::new(CLASS, NAME, VERSION..=VERSION) }
+#[must_use]
+pub fn frame_class() -> ClassRange { ClassRange::new(FRAME_CLASS, FRAME_NAME, VERSION..=VERSION) }
+
+/// The helper's exit statuses before it can speak, which the session turns
+/// into the plain "what to install" message. The dynamic loader exits 127
+/// when libcef or one of its libraries is missing.
+pub mod exit {
+    /// The libcef found does not serve the API version the helper was built for.
+    pub const ABI: i32 = 3;
+    /// libcef refused to initialise (the profile is locked, the sandbox is
+    /// missing, ...); stderr says which.
+    pub const INIT: i32 = 4;
+    /// The arguments or descriptors were not what the session passes.
+    pub const USAGE: i32 = 2;
+    /// The dynamic loader could not load libcef or a library it needs.
+    pub const LOADER: i32 = 127;
+}
+
+/// How a page moves through its history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Go {
+    Back,
+    Forward,
+    Reload,
+    Stop,
+}
+
+impl Go {
+    fn code(self) -> u8 {
+        match self {
+            Go::Back => 0,
+            Go::Forward => 1,
+            Go::Reload => 2,
+            Go::Stop => 3,
+        }
+    }
+    fn of(code: u8) -> Result<Self, Error> {
+        Ok(match code {
+            0 => Go::Back,
+            1 => Go::Forward,
+            2 => Go::Reload,
+            3 => Go::Stop,
+            _ => return Err(Error::Truncated),
+        })
+    }
+}
+
+/// A page's size in device pixels and the scale of the window showing it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Viewport {
+    pub width: u32,
+    pub height: u32,
+    pub scale: f32,
+}
+
+impl Viewport {
+    fn write(self, w: Writer) -> Writer { w.u32(self.width).u32(self.height).u32(self.scale.to_bits()) }
+    fn read(r: &mut Reader<'_>) -> Result<Self, Error> { Ok(Self { width: r.u32()?, height: r.u32()?, scale: f32::from_bits(r.u32()?) }) }
+}
+
+/// What a session sends on the control socket.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Request {
+    /// Open page ID at URL. Hidden pages paint nothing until shown.
+    Open { page: u64, url: String, viewport: Viewport, hidden: bool },
+    Navigate { page: u64, url: String },
+    Go { page: u64, go: Go },
+    Resize { page: u64, viewport: Viewport },
+    Hidden { page: u64, hidden: bool },
+    Focus { page: u64, focused: bool },
+    /// Call the DevTools protocol on the page: METHOD with PARAMS, a JSON
+    /// object. The answer is a [`Push::Reply`] with the same REQUEST.
+    Call { page: u64, request: u64, method: String, params: String },
+    Close { page: u64 },
+    /// Close every page and end the helper.
+    Shutdown,
+}
+
+/// Request kinds. Each line: the body.
+pub mod kind {
+    /// page u64, url str, viewport, hidden u8.
+    pub const OPEN: u16 = 1;
+    /// page u64, url str.
+    pub const NAVIGATE: u16 = 2;
+    /// page u64, go u8.
+    pub const GO: u16 = 3;
+    /// page u64, viewport.
+    pub const RESIZE: u16 = 4;
+    /// page u64, hidden u8.
+    pub const HIDDEN: u16 = 5;
+    /// page u64, focused u8.
+    pub const FOCUS: u16 = 6;
+    /// page u64, request u64, method str, params str (JSON).
+    pub const CALL: u16 = 7;
+    /// page u64.
+    pub const CLOSE: u16 = 8;
+    /// No body.
+    pub const SHUTDOWN: u16 = 9;
+
+    /// Helper: cef version str, chromium version str, api version u32.
+    /// Sent once, after libcef initialised.
+    pub const READY: u16 = 20;
+    /// Helper: page u64, then [`super::PageState`].
+    pub const STATE: u16 = 21;
+    /// Helper: page u64, event u8, status i64.
+    pub const EVENT: u16 = 22;
+    /// Helper: request u64, ok u8, result str (JSON, or an error message).
+    pub const REPLY: u16 = 23;
+    /// Helper: page u64. The page is gone; its id is free.
+    pub const CLOSED: u16 = 24;
+}
+
+impl Request {
+    #[must_use]
+    pub fn encode(&self) -> (u16, Vec<u8>) {
+        let w = Writer::default();
+        let (kind, w) = match self {
+            Request::Open { page, url, viewport, hidden } => (kind::OPEN, viewport.write(w.u64(*page).str(url)).u8(u8::from(*hidden))),
+            Request::Navigate { page, url } => (kind::NAVIGATE, w.u64(*page).str(url)),
+            Request::Go { page, go } => (kind::GO, w.u64(*page).u8(go.code())),
+            Request::Resize { page, viewport } => (kind::RESIZE, viewport.write(w.u64(*page))),
+            Request::Hidden { page, hidden } => (kind::HIDDEN, w.u64(*page).u8(u8::from(*hidden))),
+            Request::Focus { page, focused } => (kind::FOCUS, w.u64(*page).u8(u8::from(*focused))),
+            Request::Call { page, request, method, params } => (kind::CALL, w.u64(*page).u64(*request).str(method).str(params)),
+            Request::Close { page } => (kind::CLOSE, w.u64(*page)),
+            Request::Shutdown => (kind::SHUTDOWN, w),
+        };
+        (kind, w.finish())
+    }
+
+    /// The request of KIND with PAYLOAD; `None` for a kind this version
+    /// does not name.
+    ///
+    /// # Errors
+    /// The payload is shorter than its kind's fields.
+    pub fn decode(kind: u16, payload: &[u8]) -> Result<Option<Self>, Error> {
+        let mut r = Reader(payload);
+        Ok(Some(match kind {
+            kind::OPEN => Request::Open { page: r.u64()?, url: r.str()?.to_owned(), viewport: Viewport::read(&mut r)?, hidden: r.u8()? != 0 },
+            kind::NAVIGATE => Request::Navigate { page: r.u64()?, url: r.str()?.to_owned() },
+            kind::GO => Request::Go { page: r.u64()?, go: Go::of(r.u8()?)? },
+            kind::RESIZE => Request::Resize { page: r.u64()?, viewport: Viewport::read(&mut r)? },
+            kind::HIDDEN => Request::Hidden { page: r.u64()?, hidden: r.u8()? != 0 },
+            kind::FOCUS => Request::Focus { page: r.u64()?, focused: r.u8()? != 0 },
+            kind::CALL => Request::Call { page: r.u64()?, request: r.u64()?, method: r.str()?.to_owned(), params: r.str()?.to_owned() },
+            kind::CLOSE => Request::Close { page: r.u64()? },
+            kind::SHUTDOWN => Request::Shutdown,
+            _ => return Ok(None),
+        }))
+    }
+}
+
+/// A page's state as the helper last saw it. The helper sends the whole
+/// state whenever any of it changes, coalesced to one record per page per
+/// turn of its loop.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PageState {
+    pub url: String,
+    pub title: String,
+    pub loading: bool,
+    /// 0.0 to 1.0.
+    pub progress: f32,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    /// The focused element takes text: keys go to the page (Insert).
+    pub editable_focus: bool,
+}
+
+impl PageState {
+    fn write(&self, w: Writer) -> Writer {
+        let flags = u8::from(self.loading) | u8::from(self.can_go_back) << 1 | u8::from(self.can_go_forward) << 2 | u8::from(self.editable_focus) << 3;
+        w.str(&self.url).str(&self.title).u32(self.progress.to_bits()).u8(flags)
+    }
+    fn read(r: &mut Reader<'_>) -> Result<Self, Error> {
+        let (url, title, progress, flags) = (r.str()?.to_owned(), r.str()?.to_owned(), f32::from_bits(r.u32()?), r.u8()?);
+        Ok(Self { url, title, progress, loading: flags & 1 != 0, can_go_back: flags & 2 != 0, can_go_forward: flags & 4 != 0, editable_focus: flags & 8 != 0 })
+    }
+}
+
+/// An edge in a page's life, as opposed to its state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageEvent {
+    /// The main frame finished loading, with its HTTP STATUS (0 for none).
+    LoadFinished,
+    /// The main frame failed to load; STATUS is CEF's error code.
+    LoadFailed,
+    /// The page's renderer died; STATUS is its termination status.
+    Crashed,
+}
+
+impl PageEvent {
+    fn code(self) -> u8 {
+        match self {
+            PageEvent::LoadFinished => 0,
+            PageEvent::LoadFailed => 1,
+            PageEvent::Crashed => 2,
+        }
+    }
+    fn of(code: u8) -> Option<Self> {
+        Some(match code {
+            0 => PageEvent::LoadFinished,
+            1 => PageEvent::LoadFailed,
+            2 => PageEvent::Crashed,
+            _ => return None,
+        })
+    }
+}
+
+/// What the helper sends on the control socket.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Push {
+    Ready { cef: String, chromium: String, api: u32 },
+    State { page: u64, state: PageState },
+    Event { page: u64, event: PageEvent, status: i64 },
+    /// The answer to a [`Request::Call`]: OK with the result object as JSON,
+    /// or not with the error's message.
+    Reply { request: u64, ok: bool, result: String },
+    Closed { page: u64 },
+}
+
+impl Push {
+    #[must_use]
+    pub fn encode(&self) -> (u16, Vec<u8>) {
+        let w = Writer::default();
+        let (kind, w) = match self {
+            Push::Ready { cef, chromium, api } => (kind::READY, w.str(cef).str(chromium).u32(*api)),
+            Push::State { page, state } => (kind::STATE, state.write(w.u64(*page))),
+            Push::Event { page, event, status } => (kind::EVENT, w.u64(*page).u8(event.code()).i64(*status)),
+            Push::Reply { request, ok, result } => (kind::REPLY, w.u64(*request).u8(u8::from(*ok)).str(result)),
+            Push::Closed { page } => (kind::CLOSED, w.u64(*page)),
+        };
+        (kind, w.finish())
+    }
+
+    /// The push of KIND with PAYLOAD; `None` for a kind (or event) this
+    /// version does not name.
+    ///
+    /// # Errors
+    /// The payload is shorter than its kind's fields.
+    pub fn decode(kind: u16, payload: &[u8]) -> Result<Option<Self>, Error> {
+        let mut r = Reader(payload);
+        Ok(Some(match kind {
+            kind::READY => Push::Ready { cef: r.str()?.to_owned(), chromium: r.str()?.to_owned(), api: r.u32()? },
+            kind::STATE => Push::State { page: r.u64()?, state: PageState::read(&mut r)? },
+            kind::EVENT => {
+                let page = r.u64()?;
+                let Some(event) = PageEvent::of(r.u8()?) else { return Ok(None) };
+                Push::Event { page, event, status: r.i64()? }
+            }
+            kind::REPLY => Push::Reply { request: r.u64()?, ok: r.u8()? != 0, result: r.str()?.to_owned() },
+            kind::CLOSED => Push::Closed { page: r.u64()? },
+            _ => return Ok(None),
+        }))
+    }
+}
+
+/// The frame socket's records.
+pub mod frame {
+    use romacs_record::{Error, Reader, Writer};
+
+    /// Helper: one accelerated paint. Its plane descriptors ride beside
+    /// the record, in plane order.
+    pub const PAINT: u16 = 1;
+    /// Display runtime: the paint SEQ was copied out; the helper may return
+    /// CEF's buffer.
+    pub const ACK: u16 = 2;
+
+    /// One plane of a DMA-BUF, as `cef_accelerated_paint_info_t` gives it.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Plane {
+        pub stride: u32,
+        pub offset: u64,
+        pub size: u64,
+    }
+
+    /// An accelerated paint of PAGE: WIDTH × HEIGHT device pixels in DRM
+    /// FORMAT (a fourcc) with MODIFIER, and its planes.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Paint {
+        pub page: u64,
+        pub seq: u64,
+        pub width: u32,
+        pub height: u32,
+        pub format: u32,
+        pub modifier: u64,
+        pub planes: Vec<Plane>,
+    }
+
+    /// At most this many planes, as CEF's paint info holds.
+    pub const MAX_PLANES: usize = 4;
+
+    impl Paint {
+        #[must_use]
+        pub fn encode(&self) -> Vec<u8> {
+            let count = u8::try_from(self.planes.len().min(MAX_PLANES)).expect("at most four planes");
+            let mut w = Writer::default().u64(self.page).u64(self.seq).u32(self.width).u32(self.height).u32(self.format).u64(self.modifier).u8(count);
+            for plane in self.planes.iter().take(MAX_PLANES) {
+                w = w.u32(plane.stride).u64(plane.offset).u64(plane.size);
+            }
+            w.finish()
+        }
+
+        /// # Errors
+        /// The payload is shorter than its fields, or names more planes than
+        /// [`MAX_PLANES`].
+        pub fn decode(payload: &[u8]) -> Result<Self, Error> {
+            let mut r = Reader(payload);
+            let (page, seq, width, height, format, modifier, count) = (r.u64()?, r.u64()?, r.u32()?, r.u32()?, r.u32()?, r.u64()?, r.u8()?);
+            if usize::from(count) > MAX_PLANES {
+                return Err(Error::Truncated);
+            }
+            let planes = (0..count).map(|_| Ok(Plane { stride: r.u32()?, offset: r.u64()?, size: r.u64()? })).collect::<Result<_, Error>>()?;
+            Ok(Self { page, seq, width, height, format, modifier, planes })
+        }
+    }
+
+    #[must_use]
+    pub fn ack(page: u64, seq: u64) -> Vec<u8> { Writer::default().u64(page).u64(seq).finish() }
+
+    /// # Errors
+    /// The payload is shorter than an ack.
+    pub fn read_ack(payload: &[u8]) -> Result<(u64, u64), Error> {
+        let mut r = Reader(payload);
+        Ok((r.u64()?, r.u64()?))
+    }
+}
+
+#[cfg(test)]
+mod tests;

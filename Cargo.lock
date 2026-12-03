@@ -3307,6 +3307,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "romacs-browser-proto"
+version = "0.0.21"
+dependencies = [
+ "romacs-record",
+]
+
+[[package]]
 name = "romacs-display-protocol"
 version = "0.0.21"
 dependencies = [

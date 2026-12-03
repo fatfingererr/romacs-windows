@@ -34,6 +34,7 @@ members = [
     "crates/romacs-infra",
     "crates/romacs-gnu-tests",
     "crates/romacs-documents",
+    "crates/romacs-browser-proto",
 ]
 default-members = [
     "crates/romacs-vm",
