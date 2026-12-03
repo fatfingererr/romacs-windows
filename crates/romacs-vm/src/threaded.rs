@@ -2735,11 +2735,11 @@ unsafe fn ret_slow(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value 
             let n = en.vm.mutator.dynamic.len() - en.dynamic;
             let now = return_unbind_now(en, n);
             debug_assert!(now.is_some() || r == en.regs, "a return runs in the current frame");
-            return match now {
-                Some(true) => Value::UNBOUND,
-                Some(false) => ret(e, r, pc),
-                None => orchestrate(e, (Pc::new(pc), n), return_lent, continue_at),
-            };
+            match now {
+                Some(true) => return Value::UNBOUND,
+                Some(false) => return ret(e, r, pc),
+                None => return orchestrate(e, (Pc::new(pc), n), return_lent, continue_at),
+            }
         }
         if en.controls.len() != en.controls_base {
             return fail(en, "invalid image return through control region");
@@ -3397,7 +3397,8 @@ unsafe fn enter_closure(
             controls_base: en.controls_base as u32,
             mark,
         });
-        frames.set_len(frames_len + 1);
+        // Explicit `Vec::set_len` (not a host `File::set_len` descriptor write).
+        Vec::set_len(frames, frames_len + 1);
         finish_fast_frame(en, new, function);
         let next_pc = en.code.get_unchecked(function).entry();
         if en.budget < 0 { return poll_resume(e, new, next_pc); }
