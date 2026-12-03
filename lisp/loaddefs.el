@@ -2225,301 +2225,6 @@ from the cursor position.
 (register-definition-prefixes "cal-x" '("calendar-" "diary-frame"))
 
 
-;;; Generated autoloads from calc/calc.el
-
- (define-key ctl-x-map "*" 'calc-dispatch)
-(autoload 'calc-dispatch "calc"
-"Invoke the GNU Emacs Calculator.  See \\[calc-dispatch-help] for details.
-
-(fn &optional ARG)" t)
-(autoload 'calc "calc"
-"The Emacs Calculator.  Full documentation is listed under `calc-mode'.
-
-(fn &optional ARG FULL-DISPLAY INTERACTIVE)" t)
-(autoload 'full-calc "calc"
-"Invoke the Calculator and give it a full-sized window.
-
-(fn &optional INTERACTIVE)" t)
-(autoload 'quick-calc "calc"
-"Do a quick calculation in the minibuffer without invoking full Calculator.
-With prefix argument INSERT, insert the result in the current
-buffer.  Otherwise, the result is copied into the kill ring.
-
-(fn &optional INSERT)" t)
-(autoload 'calc-eval "calc"
-"Do a quick calculation and return the result as a string.
-Return value will either be the formatted result in string form,
-or a list containing a character position and an error message in string form.
-
-(fn STR &optional SEPARATOR &rest ARGS)")
-(autoload 'calc-keypad "calc"
-"Invoke the Calculator in \"visual keypad\" mode.
-This is most useful in the X window system.
-In this mode, click on the Calc \"buttons\" using the left mouse button.
-Or, position the cursor manually and do \\[calc-keypad-press].
-
-(fn &optional INTERACTIVE)" t)
-(autoload 'full-calc-keypad "calc"
-"Invoke the Calculator in full-screen \"visual keypad\" mode.
-See calc-keypad for details.
-
-(fn &optional INTERACTIVE)" t)
-(autoload 'calc-grab-region "calc"
-"Parse the region as a vector of numbers and push it on the Calculator stack.
-
-(fn TOP BOT ARG)" t)
-(autoload 'calc-grab-rectangle "calc"
-"Parse a rectangle as a matrix of numbers and push it on the Calculator stack.
-
-(fn TOP BOT ARG)" t)
-(autoload 'calc-grab-sum-down "calc"
-"Parse a rectangle as a matrix of numbers and sum its columns.
-
-(fn TOP BOT ARG)" t)
-(autoload 'calc-grab-sum-across "calc"
-"Parse a rectangle as a matrix of numbers and sum its rows.
-
-(fn TOP BOT ARG)" t)
-(autoload 'calc-embedded "calc"
-"Start Calc Embedded mode on the formula surrounding point.
-
-(fn ARG &optional END OBEG OEND)" t)
-(autoload 'calc-embedded-activate "calc"
-"Scan the current editing buffer for all embedded := and => formulas.
-Also looks for the equivalent TeX words, \\gets and \\evalto.
-
-(fn &optional ARG CBUF)" t)
-(autoload 'defmath "calc"
-"Define Calc function.
-
-Like `defun' except that code in the body of the definition can
-make use of the full range of Calc data types and the usual
-arithmetic operations are converted to their Calc equivalents.
-
-The prefix `calcFunc-' is added to the specified name to get the
-actual Lisp function name.
-
-See Info node `(calc)Defining Functions'.
-
-(fn FUNC ARGS &rest BODY)" nil t)
-(function-put 'defmath 'doc-string-elt 3)
-(register-definition-prefixes "calc" '("calc" "defcalcmodevar" "inexact-result" "math-" "var-"))
-
-
-;;; Generated autoloads from calc/calc-aent.el
-
-(register-definition-prefixes "calc-aent" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calc-alg.el
-
-(register-definition-prefixes "calc-alg" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calc-arith.el
-
-(register-definition-prefixes "calc-arith" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calc-bin.el
-
-(register-definition-prefixes "calc-bin" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calc-comb.el
-
-(register-definition-prefixes "calc-comb" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calc-cplx.el
-
-(register-definition-prefixes "calc-cplx" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calc-embed.el
-
-(register-definition-prefixes "calc-embed" '("calc-"))
-
-
-;;; Generated autoloads from calc/calc-ext.el
-
-(register-definition-prefixes "calc-ext" '("calc" "math-" "var-"))
-
-
-;;; Generated autoloads from calc/calc-fin.el
-
-(register-definition-prefixes "calc-fin" '("calc" "math-c"))
-
-
-;;; Generated autoloads from calc/calc-forms.el
-
-(register-definition-prefixes "calc-forms" '("calc" "math-" "var-TimeZone"))
-
-
-;;; Generated autoloads from calc/calc-frac.el
-
-(register-definition-prefixes "calc-frac" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calc-funcs.el
-
-(register-definition-prefixes "calc-funcs" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calc-graph.el
-
-(register-definition-prefixes "calc-graph" '("calc-"))
-
-
-;;; Generated autoloads from calc/calc-help.el
-
-(register-definition-prefixes "calc-help" '("calc-"))
-
-
-;;; Generated autoloads from calc/calc-incom.el
-
-(register-definition-prefixes "calc-incom" '("calc-"))
-
-
-;;; Generated autoloads from calc/calc-keypd.el
-
-(register-definition-prefixes "calc-keypd" '("calc-"))
-
-
-;;; Generated autoloads from calc/calc-lang.el
-
-(register-definition-prefixes "calc-lang" '("calc-" "math-"))
-
-
-;;; Generated autoloads from calc/calc-macs.el
-
-(register-definition-prefixes "calc-macs" '("Math-" "calc-" "math-"))
-
-
-;;; Generated autoloads from calc/calc-map.el
-
-(register-definition-prefixes "calc-map" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calc-math.el
-
-(register-definition-prefixes "calc-math" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calc-menu.el
-
-(register-definition-prefixes "calc-menu" '("calc-"))
-
-
-;;; Generated autoloads from calc/calc-misc.el
-
-(register-definition-prefixes "calc-misc" '("math-iipow"))
-
-
-;;; Generated autoloads from calc/calc-mode.el
-
-(register-definition-prefixes "calc-mode" '("calc-" "math-get-modes-vec"))
-
-
-;;; Generated autoloads from calc/calc-mtx.el
-
-(register-definition-prefixes "calc-mtx" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calc-nlfit.el
-
-(register-definition-prefixes "calc-nlfit" '("calc-fit-" "math-nlfit-"))
-
-
-;;; Generated autoloads from calc/calc-poly.el
-
-(register-definition-prefixes "calc-poly" '("calcFunc-" "math-"))
-
-
-;;; Generated autoloads from calc/calc-prog.el
-
-(register-definition-prefixes "calc-prog" '("calc" "math-" "var-q"))
-
-
-;;; Generated autoloads from calc/calc-rewr.el
-
-(register-definition-prefixes "calc-rewr" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calc-rules.el
-
-(register-definition-prefixes "calc-rules" '("calc-"))
-
-
-;;; Generated autoloads from calc/calc-sel.el
-
-(register-definition-prefixes "calc-sel" '("calc-"))
-
-
-;;; Generated autoloads from calc/calc-stat.el
-
-(register-definition-prefixes "calc-stat" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calc-store.el
-
-(register-definition-prefixes "calc-store" '("calc"))
-
-
-;;; Generated autoloads from calc/calc-stuff.el
-
-(register-definition-prefixes "calc-stuff" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calc-trail.el
-
-(register-definition-prefixes "calc-trail" '("calc-trail-"))
-
-
-;;; Generated autoloads from calc/calc-undo.el
-
-(autoload 'calc-undo "calc-undo"
-"
-
-(fn N)" t)
-(register-definition-prefixes "calc-undo" '("calc-"))
-
-
-;;; Generated autoloads from calc/calc-units.el
-
-(register-definition-prefixes "calc-units" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calc-vec.el
-
-(register-definition-prefixes "calc-vec" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calc-yank.el
-
-(register-definition-prefixes "calc-yank" '("calc-" "math-number-regexp"))
-
-
-;;; Generated autoloads from calc/calcalg2.el
-
-(register-definition-prefixes "calcalg2" '("calc" "math-" "var-IntegLimit"))
-
-
-;;; Generated autoloads from calc/calcalg3.el
-
-(register-definition-prefixes "calcalg3" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calccomp.el
-
-(register-definition-prefixes "calccomp" '("calcFunc-c" "math-"))
-
-
-;;; Generated autoloads from calc/calcsel2.el
-
-(register-definition-prefixes "calcsel2" '("calc-"))
-
-
 ;;; Generated autoloads from calculator.el
 
 (autoload 'calculator "calculator"
@@ -19440,11 +19145,6 @@ step during initialization." t)
 ;;; Generated autoloads from org/ob-awk.el
 
 (register-definition-prefixes "ob-awk" '("org-babel-"))
-
-
-;;; Generated autoloads from org/ob-calc.el
-
-(register-definition-prefixes "ob-calc" '("org-babel-"))
 
 
 ;;; Generated autoloads from org/ob-clojure.el

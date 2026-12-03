@@ -1720,9 +1720,6 @@ mail status in mode line"))
     (define-key menu [simple-calculator]
       '(menu-item "Simple Calculator" calculator
                   :help "Invoke the Emacs built-in quick calculator"))
-    (define-key menu [calc]
-      '(menu-item "Programmable Calculator" calc
-                  :help "Invoke the Emacs built-in full scientific calculator"))
     (define-key menu [calendar]
       '(menu-item "Calendar" calendar
                   :help "Invoke the Emacs built-in calendar"))
