@@ -144,5 +144,23 @@ class StartupFailedTests(unittest.TestCase):
             self.assertEqual(engine.startup_failed(), 'romacs: evaluator stopped: y.el: gone')
 
 
+class KeepFailedTests(unittest.TestCase):
+    def test_a_failed_launch_keeps_its_logs_where_the_environment_says(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as keep:
+            engine = parity_live.Engine('romacs', ['romacs-vm-gui'], Path(root), None, {}, 1)
+            (Path(root) / 'engine.log').write_text('romacs: evaluator stopped: z.el\n')
+            (Path(root) / 'compositor.log').write_text('labwc\n')
+            engine.process = mock.Mock(poll=mock.Mock(return_value=255))
+            with mock.patch.dict(os.environ, {'ROMACS_HARNESS_FAILED_LAUNCHES': keep}):
+                engine.keep_failed(RuntimeError('romacs init: process exited 255'))
+            [kept] = Path(keep).iterdir()
+            self.assertEqual((kept / 'engine.log').read_text(), 'romacs: evaluator stopped: z.el\n')
+            self.assertTrue((kept / 'compositor.log').is_file())
+            self.assertIn('exit status: 255', (kept / 'failure.txt').read_text())
+            with mock.patch.dict(os.environ, {}, clear=True):
+                engine.keep_failed(RuntimeError('again'))
+            self.assertEqual(len(list(Path(keep).iterdir())), 1, 'nowhere named: nothing kept')
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -60,7 +60,18 @@
 ;;       An ongoing stall has none of T, W or M. Ended stalls are written
 ;;       with the counts, and on stderr at the first watchdog look at
 ;;       least 500 ms after the end (normally 500 to 600 ms), or at the
-;;       last take or orderly exit.
+;;       last take or orderly exit.  An ended stall also says what the
+;;       evaluator's meters counted in it: "cpu_ms", "gc_ms",
+;;       "run_delay_ms", "instructions", "blocked_calls" and "blocked_ms"
+;;       (the blocking host calls it made, a process wait, a file read or
+;;       a name lookup, and their time), split by API and class in
+;;       "blocked_by":[[API,CLASS,CALLS,MS]...], and "major_faults" (pages it
+;;       waited for the disk to bring in); and any stall, each second, the
+;;       blocking call in progress then: "host_calls":[[API,CLASS,MS]|null...].
+;;   {"kind":"main","t":T,"ms":MS,"busy_ms":B,"cpu_ms":C,"instructions":N,"blocked_calls":BN,"blocked_ms":BMS,"major_faults":F,...}
+;;       what the main VM's thread did since the last write: MS ms, B of
+;;       them in spans of work, with the meters a stall's record has;
+;;       written last with the counts (romacs-vm-gui watchdog.rs).
 ;;   {"kind":"collection","collection":K,"pause_ms":MS,"t":T,"live_objects":O,"live_bytes_est":B,"late_objects":L,"met":M,"command":C}
 ;;       a garbage collection MS long, a float read to the microsecond, K
 ;;       `idle' (the idle pass's or a
@@ -352,7 +363,8 @@ The first of its kind carries the backtrace its signal left, if one was taken."
 (defun romacs-usage-log--stalls ()
   "The lines of the main VM's stalls since the last call, oldest first
 \(romacs-vm-gui watchdog.rs: each already a `stall' record); the one
-still going too when the session ends inside it."
+still going too when the session ends inside it; then the `main' record
+of what the main VM's thread did since the last call."
   (when (fboundp 'romacs--take-stalls)
     (let ((taken (romacs--take-stalls romacs-usage-log--ending)))
       (nconc (copy-sequence (cdr taken))

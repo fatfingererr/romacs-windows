@@ -19,6 +19,7 @@
 pub mod anchors;
 pub mod apply;
 pub mod buffer;
+mod chunk;
 pub mod internal;
 mod itree;
 #[cfg(test)]
@@ -39,6 +40,7 @@ pub mod view;
 pub use anchors::{AnchorId, Bias};
 pub use apply::{Delta, PropChange, Removed};
 pub use buffer::{Buffer, Error, Place};
+pub use chunk::Slice;
 pub use ops::{Insert, Op, OverlayEdit, PropEdit};
 pub use props::{Inherit, Key, PropSet, Typed, Value};
 pub use recode::Recode;

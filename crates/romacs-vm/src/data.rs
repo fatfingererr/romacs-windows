@@ -1008,6 +1008,12 @@ impl Vm {
         let object = self.string_object(LispString::from_bytes(bytes, multibyte));
         self.allocate_object(object)
     }
+    /// Multibyte string whose byte layout, character count and UTF-8 flag the
+    /// caller already established (`LispString::from_multibyte`).
+    pub(crate) fn make_multibyte_lisp_string(&mut self, bytes: impl Into<StrBytes>, chars: usize, utf8: bool) -> Value {
+        let object = self.string_object(LispString::from_multibyte(bytes, chars, utf8));
+        self.allocate_object(object)
+    }
     /// Charge BYTES of payload to the next collection (`collection_budget`).
     pub(super) fn charge_payload(&mut self, bytes: usize) {
         self.gc_payload_bytes = self.gc_payload_bytes.saturating_add(bytes);

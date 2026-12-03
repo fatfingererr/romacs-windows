@@ -92,3 +92,63 @@ fn the_no_match_data_path_reads_the_table_only_for_a_pattern_that_reads_it() {
     eval(&mut vm, r#"(modify-syntax-entry ?- "w" (standard-syntax-table))"#);
     assert_eq!(eval(&mut vm, &lookup), "(plain-handler word-handler)");
 }
+
+/// `find-file-name-handler' keeps its compiled patterns when the mutator's
+/// pattern cache empties, as a parked owner turn's does at every
+/// collection: the next lookup compiles nothing and answers alike. A pattern
+/// changed in place is compiled afresh, and a table-reading pattern is
+/// classified once and still observes syntax changes.
+#[test]
+fn file_name_handler_patterns_outlive_the_pattern_cache() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    let setup = r#"(setq file-name-handler-alist (list (cons (copy-sequence "\\`/[^/|:][^/|]*:") 'remote) (cons "\\.gz\\'" 'gzip) (cons "\\`/\\w+;" 'word)))"#;
+    eval(&mut vm, setup);
+    let lookup = r#"(list (find-file-name-handler "/ssh:host:/x" 'file-exists-p) (find-file-name-handler "/tmp/a.gz" 'file-exists-p) (find-file-name-handler "/a-b;x" 'file-exists-p) (find-file-name-handler "/tmp/a" 'file-exists-p))"#;
+    let compiled_before = super::plain::FILE_NAME_COMPILED.with(std::cell::Cell::get);
+    assert_eq!(eval(&mut vm, lookup), "(remote gzip nil nil)");
+    let compiled_after = super::plain::FILE_NAME_COMPILED.with(std::cell::Cell::get);
+    assert_eq!(compiled_after - compiled_before, 3, "each handler pattern compiled once");
+    vm.mutator_rest.regexp_cache = Default::default();
+    let copied = super::COPIED.with(std::cell::Cell::get);
+    assert_eq!(eval(&mut vm, lookup), "(remote gzip nil nil)");
+    assert_eq!(super::plain::FILE_NAME_COMPILED.with(std::cell::Cell::get), compiled_after, "no file-name pattern was compiled again");
+    assert_eq!(super::COPIED.with(std::cell::Cell::get) - copied, 4, "only the table-reading pattern fell back to the regexp cache (once per lookup)");
+    eval(&mut vm, r#"(modify-syntax-entry ?- "w" (standard-syntax-table))"#);
+    assert_eq!(eval(&mut vm, r#"(find-file-name-handler "/a-b;x" 'file-exists-p)"#), "word");
+    assert_eq!(super::plain::FILE_NAME_COMPILED.with(std::cell::Cell::get), compiled_after, "table-reading pattern is not re-classified");
+    eval(&mut vm, r#"(aset (car (car file-name-handler-alist)) 2 ?x)"#);
+    assert_eq!(eval(&mut vm, r#"(find-file-name-handler "/ssh:host:/x" 'file-exists-p)"#), "nil");
+    assert_eq!(super::plain::FILE_NAME_COMPILED.with(std::cell::Cell::get), compiled_after + 1, "mutated pattern compiled afresh");
+
+    // A Lookup marker never counts as a cached Plain pattern, so an excluded
+    // operation still runs the ordinary matcher and signals matcher errors.
+    eval(&mut vm, r#"(put 'only-open 'operations '(open-file))"#);
+    eval(&mut vm, r#"(setq file-name-handler-alist (list (cons "[ ]+\\b" 'only-open)))"#);
+    assert_eq!(eval(&mut vm, r#"(find-file-name-handler "a" 'file-exists-p)"#), "nil");
+    assert_eq!(
+        eval(&mut vm, r#"(condition-case err (find-file-name-handler (make-string 400000 ?\s) 'file-exists-p) (error (car err)))"#),
+        "error",
+        "excluded Lookup handler must still signal matcher stack overflow"
+    );
+
+    // Distinct `directory-files` match filters stay on the ordinary regexp
+    // cache and never evict `file-name-handler-alist` patterns.
+    eval(&mut vm, setup);
+    let _ = eval(&mut vm, lookup);
+    let compiled_before_dir = super::plain::FILE_NAME_COMPILED.with(std::cell::Cell::get);
+    let dir = std::env::temp_dir().join(format!("romacs-dirfiles-evict-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let dir_elisp = format!(
+        r#"(dotimes (i 80) (directory-files {:?} nil (format "\\`pat-%d\\'" i)))"#,
+        dir.display().to_string()
+    );
+    eval(&mut vm, &dir_elisp);
+    let _ = std::fs::remove_dir(&dir);
+    assert_eq!(eval(&mut vm, lookup), "(remote gzip word nil)");
+    assert_eq!(
+        super::plain::FILE_NAME_COMPILED.with(std::cell::Cell::get),
+        compiled_before_dir,
+        "directory-files filters must not evict file-name-handler patterns"
+    );
+}
