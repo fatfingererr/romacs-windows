@@ -135,7 +135,9 @@ impl Vm {
         let Start { begv, zv, pt, .. } = origin;
         let left = usize::try_from(lines.unsigned_abs()).unwrap_or(usize::MAX);
         let wanted = left.min(MOTION_STEP);
-        let mut span = wanted.saturating_add(1);
+        // Each line is a row or more: down, the line it starts on and those
+        // wanted below it; up, those wanted above it.
+        let mut span = if lines < 0 { wanted } else { wanted.saturating_add(1) };
         let mut budget = self.row_bytes(window)?.saturating_mul(span.saturating_add(1));
         loop {
             let (from, mut to, mut whole, limit) = origin.read(self.shown_text(buffer)?, lines, span, budget);
@@ -484,3 +486,4 @@ impl Start {
 fn boundary(text: &TextBody, at: usize, zv: usize) -> usize {
     if at >= zv { zv } else { text.char_start_before(at + 1) }
 }
+
