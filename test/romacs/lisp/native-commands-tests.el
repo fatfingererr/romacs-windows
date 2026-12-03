@@ -124,4 +124,58 @@ variables it may change and the watcher calls it made."
       (advice-remove 'deactivate-mark 'native-commands-test))
     (should (equal calls '(deactivate)))))
 
+;; scroll-up and scroll-down
+
+(defun native-commands--scroll-run (function setup)
+  "FUNCTION's call after SETUP in a buffer of short and long lines in the
+selected window: its error, point and the window start."
+  (save-window-excursion
+    (delete-other-windows)
+    (with-current-buffer (get-buffer-create " *native-commands-scroll*")
+      (erase-buffer)
+      (dotimes (i 300)
+        (insert (format "%d %s\n" i (make-string (* 7 (% i 5)) ?x))))
+      (set-window-buffer nil (current-buffer))
+      (set-buffer (window-buffer))
+      (goto-char (point-min))
+      (set-window-start nil (point-min))
+      (let ((scroll-margin 0) (maximum-scroll-margin 0.25) (next-screen-context-lines 2)
+            (scroll-preserve-screen-position nil))
+        (funcall setup)
+        (let ((result (condition-case err (funcall function) (error (list 'error (car err))))))
+          (list result (point) (window-start)))))))
+
+(ert-deftest native-commands-scroll-matches-lisp ()
+  (let (differences (cases 0))
+    (dolist (place '((1 . 1) (1 . 40) (500 . 520) (500 . 900) (500 . 100)
+                     (2000 . 2005) (2000 . 2300) (3000 . 3100)
+                     (4700 . 4750) (4900 . 4990) (5100 . 5150) (5400 . 9999) (5580 . 9999)))
+      (dolist (arg '(nil - 0 1 3 -3 40 -40 1000))
+        (dolist (direction '(1 -1))
+          (dolist (options '(() ((scroll-margin . 3)) ((scroll-margin . 30) (maximum-scroll-margin . 0.5))
+                             ((next-screen-context-lines . 0)) ((next-screen-context-lines . 50))))
+            (let* ((setup (lambda ()
+                            (dolist (o options) (set (car o) (cdr o)))
+                            (set-window-start nil (save-excursion (goto-char (min (car place) (point-max))) (line-beginning-position)))
+                            (goto-char (min (cdr place) (point-max)))))
+                   (want (native-commands--scroll-run (lambda () (romacs--scroll-command nil arg direction)) setup))
+                   (got (native-commands--scroll-run (lambda () (if (= direction 1) (scroll-up arg) (scroll-down arg))) setup)))
+              (setq cases (1+ cases))
+              (unless (equal want got)
+                (push (list place arg direction options :lisp want :native got) differences)))))))
+    (should (> cases 700))
+    (should-not differences)))
+
+(ert-deftest native-commands-scroll-commands ()
+  (should (romacs--native-command 'scroll-up-command))
+  (should (romacs--native-command 'scroll-down-command))
+  ;; With `scroll-error-top-bottom' the twin hands the case to the Lisp,
+  ;; which moves to the end rather than signalling.
+  (should (equal (native-commands--scroll-run
+                  (lambda () (let ((scroll-error-top-bottom t)) (funcall (romacs--native-command 'scroll-up-command))))
+                  (lambda () (set-window-start nil 4000) (goto-char 4000)))
+                 (native-commands--scroll-run
+                  (lambda () (let ((scroll-error-top-bottom t)) (scroll-up-command)))
+                  (lambda () (set-window-start nil 4000) (goto-char 4000))))))
+
 ;;; native-commands-tests.el ends here

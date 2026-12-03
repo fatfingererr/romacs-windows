@@ -59,3 +59,20 @@ fn quit(cx: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
     Err(Fault::Signal(cx.known_symbol(Known::Quit), Value::NIL))
 }
 
+/// window.el `scroll-up-command' and `scroll-down-command' in DIRECTION:
+/// with `scroll-error-top-bottom' and `goal-column' nil they are
+/// `scroll-up' and `scroll-down', and so is this; else COMMAND's Lisp.
+fn scroll_command(cx: &mut Leaf<'_>, command: Known, arg: Value, direction: i64) -> Next {
+    if !(nil(cx, Known::ScrollErrorTopBottom)? && nil(cx, Known::GoalColumn)?) {
+        return lisp_body(cx, command, vec![arg]);
+    }
+    super::window_scroll::scroll(cx, arg, direction)
+}
+
+// window.el `scroll-up-command': see `scroll_command'.
+defsubr! { name = "scroll-up-command", gnu = "window.el:10999", effect = Global,
+fn scroll_up_command(cx; optional arg: Value) -> Step { scroll_command(cx, Known::ScrollUpCommand, arg, 1) }}
+
+// window.el `scroll-down-command': see `scroll_command'.
+defsubr! { name = "scroll-down-command", gnu = "window.el:11053", effect = Global,
+fn scroll_down_command(cx; optional arg: Value) -> Step { scroll_command(cx, Known::ScrollDownCommand, arg, -1) }}
