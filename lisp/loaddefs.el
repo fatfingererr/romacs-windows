@@ -368,24 +368,6 @@ indented." t)
 (register-definition-prefixes "align" '("align-"))
 
 
-;;; Generated autoloads from net/ange-ftp.el
-
-(define-obsolete-function-alias 'ange-ftp-re-read-dir #'ange-ftp-reread-dir "29.1")
-(autoload 'ange-ftp-reread-dir "ange-ftp"
-"Reread remote directory DIR to update the directory cache.
-The implementation of remote FTP file names caches directory contents
-for speed.  Therefore, when new remote files are created, Emacs
-may not know they exist.  You can use this command to reread a specific
-directory, so that Emacs will know its current contents.
-
-(fn &optional DIR)" t)
-(autoload 'ange-ftp-hook-function "ange-ftp"
-"
-
-(fn OPERATION &rest ARGS)")
-(register-definition-prefixes "ange-ftp" '("ange-ftp-" "ftp-error" "internal-ange-ftp-mode"))
-
-
 ;;; Generated autoloads from play/animate.el
 
 (autoload 'animate-string "animate"
@@ -492,25 +474,6 @@ penultimate step during initialization.
 Used in `antlr-mode' for cc-mode-based languages.
 It is probably better to automatically deduce the TAB setting.")
 (register-definition-prefixes "antlr-mode" '("antlr-"))
-
-
-;;; Generated autoloads from calendar/appt.el
-
-(autoload 'appt-add "appt"
-"Add an appointment for today at TIME with message MSG.
-The time should be in either 24 hour format or am/pm format.
-Optional argument WARNTIME is an integer (or string) giving the number
-of minutes before the appointment at which to start warning.
-The default is `appt-message-warning-time'.
-
-(fn TIME MSG &optional WARNTIME)" t)
-(autoload 'appt-activate "appt"
-"Toggle checking of appointments.
-With optional numeric argument ARG, turn appointment checking on if
-ARG is positive, otherwise off.
-
-(fn &optional ARG)" t)
-(register-definition-prefixes "appt" '("appt-"))
 
 
 ;;; Generated autoloads from apropos.el
@@ -2135,391 +2098,6 @@ the code is C or C++, and based on that chooses whether to enable
 (register-definition-prefixes "c-ts-mode" '("c++-mode-map" "c-"))
 
 
-;;; Generated autoloads from calendar/cal-bahai.el
-
-(register-definition-prefixes "cal-bahai" '("calendar-bahai-" "diary-bahai-" "holiday-bahai"))
-
-
-;;; Generated autoloads from calendar/cal-china.el
-
-(put 'calendar-chinese-time-zone 'risky-local-variable t)
-(register-definition-prefixes "cal-china" '("calendar-chinese-" "diary-chinese-" "holiday-chinese"))
-
-
-;;; Generated autoloads from calendar/cal-coptic.el
-
-(register-definition-prefixes "cal-coptic" '("calendar-" "diary-"))
-
-
-;;; Generated autoloads from calendar/cal-dst.el
-
-(put 'calendar-daylight-savings-starts 'risky-local-variable t)
-(put 'calendar-daylight-savings-ends 'risky-local-variable t)
-(put 'calendar-current-time-zone-cache 'risky-local-variable t)
-(register-definition-prefixes "cal-dst" '("calendar-" "dst-"))
-
-
-;;; Generated autoloads from calendar/cal-french.el
-
-(register-definition-prefixes "cal-french" '("calendar-french-" "diary-french-date"))
-
-
-;;; Generated autoloads from calendar/cal-hebrew.el
-
-(autoload 'calendar-hebrew-list-yahrzeits "cal-hebrew"
-"List Yahrzeit dates for *Gregorian* DEATH-DATE from START-YEAR to END-YEAR.
-When called interactively from the calendar window, the date of death is taken
-from the cursor position.
-
-(fn DEATH-DATE START-YEAR END-YEAR)" t)
-(register-definition-prefixes "cal-hebrew" '("calendar-hebrew-" "diary-hebrew-" "holiday-hebrew"))
-
-
-;;; Generated autoloads from calendar/cal-html.el
-
-(register-definition-prefixes "cal-html" '("cal-html-"))
-
-
-;;; Generated autoloads from calendar/cal-islam.el
-
-(register-definition-prefixes "cal-islam" '("calendar-islamic-" "diary-islamic-" "holiday-islamic"))
-
-
-;;; Generated autoloads from calendar/cal-iso.el
-
-(register-definition-prefixes "cal-iso" '("calendar-iso-" "diary-iso-date"))
-
-
-;;; Generated autoloads from calendar/cal-julian.el
-
-(register-definition-prefixes "cal-julian" '("calendar-" "diary-" "holiday-julian"))
-
-
-;;; Generated autoloads from calendar/cal-mayan.el
-
-(register-definition-prefixes "cal-mayan" '("calendar-mayan-" "diary-mayan-date"))
-
-
-;;; Generated autoloads from calendar/cal-menu.el
-
-(register-definition-prefixes "cal-menu" '("cal"))
-
-
-;;; Generated autoloads from calendar/cal-move.el
-
-(register-definition-prefixes "cal-move" '("calendar-"))
-
-
-;;; Generated autoloads from calendar/cal-persia.el
-
-(register-definition-prefixes "cal-persia" '("calendar-persian-" "diary-persian-date"))
-
-
-;;; Generated autoloads from calendar/cal-tex.el
-
-(register-definition-prefixes "cal-tex" '("cal-tex-"))
-
-
-;;; Generated autoloads from calendar/cal-x.el
-
-(register-definition-prefixes "cal-x" '("calendar-" "diary-frame"))
-
-
-;;; Generated autoloads from calc/calc.el
-
- (define-key ctl-x-map "*" 'calc-dispatch)
-(autoload 'calc-dispatch "calc"
-"Invoke the GNU Emacs Calculator.  See \\[calc-dispatch-help] for details.
-
-(fn &optional ARG)" t)
-(autoload 'calc "calc"
-"The Emacs Calculator.  Full documentation is listed under `calc-mode'.
-
-(fn &optional ARG FULL-DISPLAY INTERACTIVE)" t)
-(autoload 'full-calc "calc"
-"Invoke the Calculator and give it a full-sized window.
-
-(fn &optional INTERACTIVE)" t)
-(autoload 'quick-calc "calc"
-"Do a quick calculation in the minibuffer without invoking full Calculator.
-With prefix argument INSERT, insert the result in the current
-buffer.  Otherwise, the result is copied into the kill ring.
-
-(fn &optional INSERT)" t)
-(autoload 'calc-eval "calc"
-"Do a quick calculation and return the result as a string.
-Return value will either be the formatted result in string form,
-or a list containing a character position and an error message in string form.
-
-(fn STR &optional SEPARATOR &rest ARGS)")
-(autoload 'calc-keypad "calc"
-"Invoke the Calculator in \"visual keypad\" mode.
-This is most useful in the X window system.
-In this mode, click on the Calc \"buttons\" using the left mouse button.
-Or, position the cursor manually and do \\[calc-keypad-press].
-
-(fn &optional INTERACTIVE)" t)
-(autoload 'full-calc-keypad "calc"
-"Invoke the Calculator in full-screen \"visual keypad\" mode.
-See calc-keypad for details.
-
-(fn &optional INTERACTIVE)" t)
-(autoload 'calc-grab-region "calc"
-"Parse the region as a vector of numbers and push it on the Calculator stack.
-
-(fn TOP BOT ARG)" t)
-(autoload 'calc-grab-rectangle "calc"
-"Parse a rectangle as a matrix of numbers and push it on the Calculator stack.
-
-(fn TOP BOT ARG)" t)
-(autoload 'calc-grab-sum-down "calc"
-"Parse a rectangle as a matrix of numbers and sum its columns.
-
-(fn TOP BOT ARG)" t)
-(autoload 'calc-grab-sum-across "calc"
-"Parse a rectangle as a matrix of numbers and sum its rows.
-
-(fn TOP BOT ARG)" t)
-(autoload 'calc-embedded "calc"
-"Start Calc Embedded mode on the formula surrounding point.
-
-(fn ARG &optional END OBEG OEND)" t)
-(autoload 'calc-embedded-activate "calc"
-"Scan the current editing buffer for all embedded := and => formulas.
-Also looks for the equivalent TeX words, \\gets and \\evalto.
-
-(fn &optional ARG CBUF)" t)
-(autoload 'defmath "calc"
-"Define Calc function.
-
-Like `defun' except that code in the body of the definition can
-make use of the full range of Calc data types and the usual
-arithmetic operations are converted to their Calc equivalents.
-
-The prefix `calcFunc-' is added to the specified name to get the
-actual Lisp function name.
-
-See Info node `(calc)Defining Functions'.
-
-(fn FUNC ARGS &rest BODY)" nil t)
-(function-put 'defmath 'doc-string-elt 3)
-(register-definition-prefixes "calc" '("calc" "defcalcmodevar" "inexact-result" "math-" "var-"))
-
-
-;;; Generated autoloads from calc/calc-aent.el
-
-(register-definition-prefixes "calc-aent" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calc-alg.el
-
-(register-definition-prefixes "calc-alg" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calc-arith.el
-
-(register-definition-prefixes "calc-arith" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calc-bin.el
-
-(register-definition-prefixes "calc-bin" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calc-comb.el
-
-(register-definition-prefixes "calc-comb" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calc-cplx.el
-
-(register-definition-prefixes "calc-cplx" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calc-embed.el
-
-(register-definition-prefixes "calc-embed" '("calc-"))
-
-
-;;; Generated autoloads from calc/calc-ext.el
-
-(register-definition-prefixes "calc-ext" '("calc" "math-" "var-"))
-
-
-;;; Generated autoloads from calc/calc-fin.el
-
-(register-definition-prefixes "calc-fin" '("calc" "math-c"))
-
-
-;;; Generated autoloads from calc/calc-forms.el
-
-(register-definition-prefixes "calc-forms" '("calc" "math-" "var-TimeZone"))
-
-
-;;; Generated autoloads from calc/calc-frac.el
-
-(register-definition-prefixes "calc-frac" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calc-funcs.el
-
-(register-definition-prefixes "calc-funcs" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calc-graph.el
-
-(register-definition-prefixes "calc-graph" '("calc-"))
-
-
-;;; Generated autoloads from calc/calc-help.el
-
-(register-definition-prefixes "calc-help" '("calc-"))
-
-
-;;; Generated autoloads from calc/calc-incom.el
-
-(register-definition-prefixes "calc-incom" '("calc-"))
-
-
-;;; Generated autoloads from calc/calc-keypd.el
-
-(register-definition-prefixes "calc-keypd" '("calc-"))
-
-
-;;; Generated autoloads from calc/calc-lang.el
-
-(register-definition-prefixes "calc-lang" '("calc-" "math-"))
-
-
-;;; Generated autoloads from calc/calc-macs.el
-
-(register-definition-prefixes "calc-macs" '("Math-" "calc-" "math-"))
-
-
-;;; Generated autoloads from calc/calc-map.el
-
-(register-definition-prefixes "calc-map" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calc-math.el
-
-(register-definition-prefixes "calc-math" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calc-menu.el
-
-(register-definition-prefixes "calc-menu" '("calc-"))
-
-
-;;; Generated autoloads from calc/calc-misc.el
-
-(register-definition-prefixes "calc-misc" '("math-iipow"))
-
-
-;;; Generated autoloads from calc/calc-mode.el
-
-(register-definition-prefixes "calc-mode" '("calc-" "math-get-modes-vec"))
-
-
-;;; Generated autoloads from calc/calc-mtx.el
-
-(register-definition-prefixes "calc-mtx" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calc-nlfit.el
-
-(register-definition-prefixes "calc-nlfit" '("calc-fit-" "math-nlfit-"))
-
-
-;;; Generated autoloads from calc/calc-poly.el
-
-(register-definition-prefixes "calc-poly" '("calcFunc-" "math-"))
-
-
-;;; Generated autoloads from calc/calc-prog.el
-
-(register-definition-prefixes "calc-prog" '("calc" "math-" "var-q"))
-
-
-;;; Generated autoloads from calc/calc-rewr.el
-
-(register-definition-prefixes "calc-rewr" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calc-rules.el
-
-(register-definition-prefixes "calc-rules" '("calc-"))
-
-
-;;; Generated autoloads from calc/calc-sel.el
-
-(register-definition-prefixes "calc-sel" '("calc-"))
-
-
-;;; Generated autoloads from calc/calc-stat.el
-
-(register-definition-prefixes "calc-stat" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calc-store.el
-
-(register-definition-prefixes "calc-store" '("calc"))
-
-
-;;; Generated autoloads from calc/calc-stuff.el
-
-(register-definition-prefixes "calc-stuff" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calc-trail.el
-
-(register-definition-prefixes "calc-trail" '("calc-trail-"))
-
-
-;;; Generated autoloads from calc/calc-undo.el
-
-(autoload 'calc-undo "calc-undo"
-"
-
-(fn N)" t)
-(register-definition-prefixes "calc-undo" '("calc-"))
-
-
-;;; Generated autoloads from calc/calc-units.el
-
-(register-definition-prefixes "calc-units" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calc-vec.el
-
-(register-definition-prefixes "calc-vec" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calc-yank.el
-
-(register-definition-prefixes "calc-yank" '("calc-" "math-number-regexp"))
-
-
-;;; Generated autoloads from calc/calcalg2.el
-
-(register-definition-prefixes "calcalg2" '("calc" "math-" "var-IntegLimit"))
-
-
-;;; Generated autoloads from calc/calcalg3.el
-
-(register-definition-prefixes "calcalg3" '("calc" "math-"))
-
-
-;;; Generated autoloads from calc/calccomp.el
-
-(register-definition-prefixes "calccomp" '("calcFunc-c" "math-"))
-
-
-;;; Generated autoloads from calc/calcsel2.el
-
-(register-definition-prefixes "calcsel2" '("calc-"))
-
-
 ;;; Generated autoloads from calculator.el
 
 (autoload 'calculator "calculator"
@@ -2530,43 +2108,21 @@ See the documentation for `calculator-mode' for more information." t)
 
 ;;; Generated autoloads from calendar/calendar.el
 
-(autoload 'calendar "calendar"
-"Display a three-month Gregorian calendar.
-The three months appear side by side, with the current month in
-the middle surrounded by the previous and next months.  The
-cursor is put on today's date.  If optional prefix argument ARG
-is non-nil, prompts for the central month and year.
+(register-definition-prefixes "calendar" '("calendar-"))
 
-Once in the calendar window, future or past months can be moved
-into view.  Arbitrary months can be displayed, or the calendar
-can be scrolled forward or backward.  The cursor can be moved
-forward or backward by one day, one week, one month, or one year.
-All of these commands take prefix arguments which, when negative,
-cause movement in the opposite direction.  For convenience, the
-digit keys and the minus sign are automatically prefixes.  Use
-\\[describe-mode] for details of the key bindings in the calendar
-window.
+
+;;; Generated autoloads from calendar/calendar-floater.el
 
-Displays the calendar in a separate window, or optionally in a
-separate frame, depending on the value of `calendar-setup'.
-
-If `calendar-view-diary-initially-flag' is non-nil, also displays the
-diary entries for the current date (or however many days
-`diary-number-of-entries' specifies).  This variable can be
-overridden by `calendar-setup'.  As well as being displayed,
-diary entries can also be marked on the calendar (see
-`calendar-mark-diary-entries-flag').
-
-Runs the following hooks:
-
-`calendar-today-visible-hook', `calendar-today-invisible-hook' - after
-   generating a calendar, if today's date is visible or not, respectively
-`calendar-initial-window-hook' - after first creating a calendar
-
-This function is suitable for execution in an init file.
+(autoload 'calendar "calendar-floater"
+"Show today's month in a floater, today selected.
+With prefix ARG, read the month to show.  The floater takes the keys
+of `calendar-mode-map', which move the selected day, pick it or close
+the floater; any other key closes it and runs.  The calendar buffer is
+current after the call, as GNU's `calendar' leaves it, for callers
+that move it.
 
 (fn &optional ARG)" t)
-(register-definition-prefixes "calendar" '("calendar-" "diary-" "holiday-buffer" "lunar-phases-buffer" "solar-sunrises-buffer"))
+(register-definition-prefixes "calendar-floater" '("calendar-"))
 
 
 ;;; Generated autoloads from gnus/canlock.el
@@ -4899,89 +4455,6 @@ on what is seen near point.
 (register-definition-prefixes "css-mode" '("css-" "scss-"))
 
 
-;;; Generated autoloads from emulation/cua-base.el
-
-(defvar cua-mode nil
-"Non-nil if Cua mode is enabled.
-See the `cua-mode' command
-for a description of this minor mode.
-Setting this variable directly does not take effect;
-either customize it (see the info node `Easy Customization')
-or call the function `cua-mode'.")
-(custom-autoload 'cua-mode "cua-base" nil)
-(autoload 'cua-mode "cua-base"
-"Toggle Common User Access style editing (CUA mode).
-
-CUA mode is a global minor mode.  When enabled, typed text
-replaces the active selection, and you can use C-z, C-x, C-c, and
-C-v to undo, cut, copy, and paste in addition to the normal Emacs
-bindings.  The C-x and C-c keys only do cut and copy when the
-region is active, so in most cases, they do not conflict with the
-normal function of these prefix keys.
-
-If you really need to perform a command which starts with one of
-the prefix keys even when the region is active, you have three
-options:
-- press the prefix key twice very quickly (within 0.2 seconds),
-- press the prefix key and the following key within 0.2 seconds, or
-- use the SHIFT key with the prefix key, i.e. C-S-x or C-S-c.
-
-You can customize `cua-enable-cua-keys' to completely disable the
-CUA bindings, or `cua-prefix-override-inhibit-delay' to change
-the prefix fallback behavior.
-
-This is a global minor mode.  If called interactively, toggle the `Cua
-mode' mode.  If the prefix argument is positive, enable the mode, and if
-it is zero or negative, disable the mode.
-
-If called from Lisp, toggle the mode if ARG is `toggle'.  Enable the
-mode if ARG is nil, omitted, or is a positive number.  Disable the mode
-if ARG is a negative number.
-
-To check whether the minor mode is enabled in the current buffer,
-evaluate `(default-value \\='cua-mode)'.
-
-The mode's hook is called both when the mode is enabled and when it is
-disabled.
-
-(fn &optional ARG)" t)
-(autoload 'cua-selection-mode "cua-base"
-"Enable CUA selection mode without the C-z/C-x/C-c/C-v bindings.
-
-(fn ARG)" t)
-(register-definition-prefixes "cua-base" '("cua-"))
-
-
-;;; Generated autoloads from emulation/cua-gmrk.el
-
-(register-definition-prefixes "cua-gmrk" '("cua-"))
-
-
-;;; Generated autoloads from emulation/cua-rect.el
-
-(autoload 'cua-rectangle-mark-mode "cua-rect"
-"Toggle the region as rectangular.
-
-Activates the region if needed.  Only lasts until the region is deactivated.
-
-This is a minor mode.  If called interactively, toggle the
-`Cua-Rectangle-Mark mode' mode.  If the prefix argument is positive,
-enable the mode, and if it is zero or negative, disable the mode.
-
-If called from Lisp, toggle the mode if ARG is `toggle'.  Enable the
-mode if ARG is nil, omitted, or is a positive number.  Disable the mode
-if ARG is a negative number.
-
-To check whether the minor mode is enabled in the current buffer,
-evaluate the variable `cua-rectangle-mark-mode'.
-
-The mode's hook is called both when the mode is enabled and when it is
-disabled.
-
-(fn &optional ARG)" t)
-(register-definition-prefixes "cua-rect" '("cua-"))
-
-
 ;;; Generated autoloads from emacs-lisp/cursor-sensor.el
 
 (defvar cursor-sensor-inhibit nil
@@ -5272,18 +4745,6 @@ GROUP is a symbol or its name; it defaults to `emacs'.
 
 (fn &optional THEME BUFFER)" t)
 (register-definition-prefixes "cus-theme" '("describe-theme-"))
-
-
-;;; Generated autoloads from vc/cvs-status.el
-
-(autoload 'cvs-status-mode "cvs-status"
-"Mode used for cvs status output.
-
-This mode runs the hook `cvs-status-mode-hook', as the final or
-penultimate step during initialization.
-
-\\{cvs-status-mode-map}" t)
-(register-definition-prefixes "cvs-status" '("cvs-"))
 
 
 ;;; Generated autoloads from progmodes/cwarn.el
@@ -6086,144 +5547,9 @@ directory DIRNAME.
 (register-definition-prefixes "dframe" '("dframe-"))
 
 
-;;; Generated autoloads from calendar/diary-icalendar.el
-
-(autoload 'diary-icalendar-import-buffer "diary-icalendar"
-"Import iCalendar events from current buffer into diary.
-
-This function parses the first iCalendar VCALENDAR in the current buffer
-and imports VEVENT, VJOURNAL, and VTODO components to the diary file
-DIARY-FILENAME (default: `diary-file').
-
-For each entry, you are asked whether to add it to the diary unless
-QUIETLY is non-nil.  After all entries are imported, you are also asked
-if you want to save the diary file unless QUIETLY is non-nil.  When
-called interactively, you are asked if you want to confirm each entry
-individually; answer No to make QUIETLY non-nil.
-
-ALL-NONMARKING determines whether all diary events are created as
-non-marking entries.  When called interactively, you are asked whether
-you want to make all entries non-marking.
-
-The formatting of imported entries in the diary depends on a number of
-user-customizable variables.  Before running this command for the first
-time, you may especially wish to check the values of:
-`diary-file'
-`diary-date-forms'
-`diary-date-insertion-form'
-`calendar-date-style'
-`calendar-date-display-form'
-as well as variables in the customization group `diary-icalendar-import'.
-
-(fn &optional DIARY-FILENAME QUIETLY ALL-NONMARKING)" t)
-(autoload 'diary-icalendar-import-file "diary-icalendar"
-"Import iCalendar diary entries from FILENAME into DIARY-FILENAME.
-
-This function parses the first iCalendar VCALENDAR in FILENAME and
-imports VEVENT, VJOURNAL, and VTODO components to the diary
-DIARY-FILENAME (default: `diary-file').
-
-For each entry, you are asked whether to add it to the diary unless
-QUIETLY is non-nil.  After all entries are imported, you are also asked
-if you want to save the diary file unless QUIETLY is non-nil.  When
-called interactively, you are asked if you want to confirm each entry
-individually; answer No to make QUIETLY non-nil.
-
-NONMARKING determines whether all diary events are created as
-non-marking entries.  When called interactively, you are asked whether
-you want to make all entries non-marking.
-
-The formatting of imported entries in the diary depends on a number of
-user-customizable variables.  Before running this command for the first
-time, you may especially wish to check the values of:
-`diary-file'
-`diary-date-forms'
-`diary-date-insertion-form'
-`calendar-date-style'
-`calendar-date-display-form'
-as well as variables in the customization group `diary-icalendar-import'.
-
-(fn FILENAME &optional DIARY-FILENAME QUIETLY NONMARKING)" t)
-(autoload 'diary-icalendar-export-region "diary-icalendar"
-"Export diary entries between BEGIN and END to iCalendar format in FILENAME.
-
-If FILENAME exists and is not empty, this function asks whether to erase
-its contents first.  If ERASE is non-nil, the contents of FILENAME will
-always be erased without asking.  Otherwise the exported data will be
-appended to the end of FILENAME.
-
-The export depends on a number of user-customizable variables.  Before
-running this command for the first time, you may especially wish to
-check the values of:
-`diary-file'
-`diary-date-forms'
-`calendar-date-style'
-as well as variables in the customization group `diary-icalendar-export'.
-
-(fn BEGIN END FILENAME &optional ERASE)" t)
-(autoload 'diary-icalendar-export-file "diary-icalendar"
-"Export DIARY-FILENAME to iCalendar format in FILENAME.
-
-The diary entries in DIARY-FILENAME will be exported to iCalendar format
-and the resulting calendar will be saved to FILENAME.
-
-If FILENAME exists and is not empty, this function asks whether to erase
-its contents first.  If ERASE is non-nil, the contents of FILENAME will
-always be erased without asking.  Otherwise the exported data will be
-appended to the end of FILENAME.
-
-The export depends on a number of user-customizable variables.  Before
-running this command for the first time, you may especially wish to
-check the values of:
-`diary-file'
-`diary-date-forms'
-`calendar-date-style'
-as well as variables in the customization group `diary-icalendar-export'.
-
-(fn DIARY-FILENAME FILENAME &optional ERASE)" t)
-(register-definition-prefixes "diary-icalendar" '("diary-icalendar-" "icalendar-diary-"))
-
-
 ;;; Generated autoloads from calendar/diary-lib.el
 
-(autoload 'diary "diary-lib"
-"Generate the diary window for ARG days starting with the current date.
-If no argument is provided, the number of days of diary entries is governed
-by the variable `diary-number-of-entries'.  A value of ARG less than 1
-does nothing.  This function is suitable for execution in an init file.
-
-(fn &optional ARG)" t)
-(autoload 'diary-mail-entries "diary-lib"
-"Send a mail message showing diary entries for next NDAYS days.
-If no prefix argument is given, NDAYS is set to `diary-mail-days'.
-Mail is sent to the address specified by `diary-mail-addr'.
-
-Here is an example of a script to call `diary-mail-entries',
-suitable for regular scheduling using cron (or at).  Note that
-since `emacs -script' does not load your init file, you should
-ensure that all relevant variables are set.
-
-#!/usr/bin/emacs -script
-;; diary-rem.el - run the Emacs diary-reminder
-
-(setq diary-mail-days 3
-      diary-file \"/path/to/diary.file\"
-      calendar-date-style \\='european
-      diary-mail-addr \"user@host.name\")
-
-(diary-mail-entries)
-
-# diary-rem.el ends here
-
-(fn &optional NDAYS)" t)
-(autoload 'diary-mode "diary-lib"
-"Major mode for editing the diary file.
-
-This mode runs the hook `diary-mode-hook', as the final or penultimate
-step during initialization.
-
-\\{diary-mode-map}" t)
-(register-definition-prefixes "diary-lib" '("calendar-mark-" "diary-"))
+(register-definition-prefixes "diary-lib" '("diary-"))
 
 
 ;;; Generated autoloads from net/dictionary.el
@@ -7100,54 +6426,6 @@ Turning on DNS mode runs `dns-mode-hook'.
 (register-definition-prefixes "dns-mode" '("dns-mode-"))
 
 
-;;; Generated autoloads from doc-view.el
-
-(autoload 'doc-view-mode-p "doc-view"
-"Return non-nil if document type TYPE is available for `doc-view'.
-Document types are symbols like `dvi', `ps', `pdf', `epub',
-`cbz', `fb2', `xps', `oxps', or `odf' (any OpenDocument format).
-
-(fn TYPE)")
-(autoload 'doc-view-mode "doc-view"
-"Major mode in DocView buffers.
-
-DocView Mode is an Emacs document viewer.  It displays PDF, PS
-and DVI files (as PNG or SVG images) in Emacs buffers.
-
-You can use \\<doc-view-mode-map>\\[doc-view-toggle-display] to
-toggle between displaying the document or editing it as text.
-\\{doc-view-mode-map}" t)
-(autoload 'doc-view-mode-maybe "doc-view"
-"Switch to `doc-view-mode' if possible.
-If the required external tools are not available, then fallback
-to the next best mode.")
-(autoload 'doc-view-minor-mode "doc-view"
-"Toggle displaying buffer via Doc View (Doc View minor mode).
-
-See the command `doc-view-mode' for more information on this mode.
-
-This is a minor mode.  If called interactively, toggle the `Doc-View
-minor mode' mode.  If the prefix argument is positive, enable the mode,
-and if it is zero or negative, disable the mode.
-
-If called from Lisp, toggle the mode if ARG is `toggle'.  Enable the
-mode if ARG is nil, omitted, or is a positive number.  Disable the mode
-if ARG is a negative number.
-
-To check whether the minor mode is enabled in the current buffer,
-evaluate the variable `doc-view-minor-mode'.
-
-The mode's hook is called both when the mode is enabled and when it is
-disabled.
-
-(fn &optional ARG)" t)
-(autoload 'doc-view-bookmark-jump "doc-view"
-"
-
-(fn BMK)")
-(register-definition-prefixes "doc-view" '("doc-view-"))
-
-
 ;;; Generated autoloads from progmodes/dockerfile-ts-mode.el
 
 (autoload 'dockerfile-ts-mode "dockerfile-ts-mode"
@@ -7360,266 +6638,6 @@ CSS contains a list of syntax specifications of the form (CHAR . SYNTAX).
 (define-obsolete-function-alias 'easy-mmode-define-global-mode #'define-globalized-minor-mode "30.1")
 (define-obsolete-function-alias 'define-global-minor-mode #'define-globalized-minor-mode "31.1")
 (register-definition-prefixes "easy-mmode" '("easy-mmode-"))
-
-
-;;; Generated autoloads from progmodes/ebnf-abn.el
-
-(register-definition-prefixes "ebnf-abn" '("ebnf-abn-"))
-
-
-;;; Generated autoloads from progmodes/ebnf-bnf.el
-
-(register-definition-prefixes "ebnf-bnf" '("ebnf-"))
-
-
-;;; Generated autoloads from progmodes/ebnf-dtd.el
-
-(register-definition-prefixes "ebnf-dtd" '("ebnf-dtd-"))
-
-
-;;; Generated autoloads from progmodes/ebnf-ebx.el
-
-(register-definition-prefixes "ebnf-ebx" '("ebnf-ebx-"))
-
-
-;;; Generated autoloads from progmodes/ebnf-iso.el
-
-(register-definition-prefixes "ebnf-iso" '("ebnf-"))
-
-
-;;; Generated autoloads from progmodes/ebnf-otz.el
-
-(register-definition-prefixes "ebnf-otz" '("ebnf-"))
-
-
-;;; Generated autoloads from progmodes/ebnf-yac.el
-
-(register-definition-prefixes "ebnf-yac" '("ebnf-yac-"))
-
-
-;;; Generated autoloads from progmodes/ebnf2ps.el
-
-(autoload 'ebnf-customize "ebnf2ps"
-"Customization for ebnf group." t)
-(autoload 'ebnf-print-directory "ebnf2ps"
-"Generate and print a PostScript syntactic chart image of DIRECTORY.
-
-If DIRECTORY is nil, it's used `default-directory'.
-
-The files in DIRECTORY that matches `ebnf-file-suffix-regexp' (which see) are
-processed.
-
-See also `ebnf-print-buffer'.
-
-(fn &optional DIRECTORY)" t)
-(autoload 'ebnf-print-file "ebnf2ps"
-"Generate and print a PostScript syntactic chart image of the file FILE.
-
-If optional arg DO-NOT-KILL-BUFFER-WHEN-DONE is non-nil, the buffer isn't
-killed after process termination.
-
-See also `ebnf-print-buffer'.
-
-(fn FILE &optional DO-NOT-KILL-BUFFER-WHEN-DONE)" t)
-(autoload 'ebnf-print-buffer "ebnf2ps"
-"Generate and print a PostScript syntactic chart image of the buffer.
-
-When called with a numeric prefix argument (\\[universal-argument]), prompts the user for
-the name of a file to save the PostScript image in, instead of sending
-it to the printer.
-
-More specifically, the FILENAME argument is treated as follows: if it
-is nil, send the image to the printer.  If FILENAME is a string, save
-the PostScript image in a file with that name.  If FILENAME is a
-number, prompt the user for the name of the file to save in.
-
-(fn &optional FILENAME)" t)
-(autoload 'ebnf-print-region "ebnf2ps"
-"Generate and print a PostScript syntactic chart image of the region.
-Like `ebnf-print-buffer', but prints just the current region.
-
-(fn FROM TO &optional FILENAME)" t)
-(autoload 'ebnf-spool-directory "ebnf2ps"
-"Generate and spool a PostScript syntactic chart image of DIRECTORY.
-
-If DIRECTORY is nil, it's used `default-directory'.
-
-The files in DIRECTORY that matches `ebnf-file-suffix-regexp' (which see) are
-processed.
-
-See also `ebnf-spool-buffer'.
-
-(fn &optional DIRECTORY)" t)
-(autoload 'ebnf-spool-file "ebnf2ps"
-"Generate and spool a PostScript syntactic chart image of the file FILE.
-
-If optional arg DO-NOT-KILL-BUFFER-WHEN-DONE is non-nil, the buffer isn't
-killed after process termination.
-
-See also `ebnf-spool-buffer'.
-
-(fn FILE &optional DO-NOT-KILL-BUFFER-WHEN-DONE)" t)
-(autoload 'ebnf-spool-buffer "ebnf2ps"
-"Generate and spool a PostScript syntactic chart image of the buffer.
-Like `ebnf-print-buffer' except that the PostScript image is saved in a
-local buffer to be sent to the printer later.
-
-Use the command `ebnf-despool' to send the spooled images to the printer." t)
-(autoload 'ebnf-spool-region "ebnf2ps"
-"Generate a PostScript syntactic chart image of the region and spool locally.
-Like `ebnf-spool-buffer', but spools just the current region.
-
-Use the command `ebnf-despool' to send the spooled images to the printer.
-
-(fn FROM TO)" t)
-(autoload 'ebnf-eps-directory "ebnf2ps"
-"Generate EPS files from EBNF files in DIRECTORY.
-
-If DIRECTORY is nil, it's used `default-directory'.
-
-The files in DIRECTORY that matches `ebnf-file-suffix-regexp' (which see) are
-processed.
-
-See also `ebnf-eps-buffer'.
-
-(fn &optional DIRECTORY)" t)
-(autoload 'ebnf-eps-file "ebnf2ps"
-"Generate an EPS file from EBNF file FILE.
-
-If optional arg DO-NOT-KILL-BUFFER-WHEN-DONE is non-nil, the buffer isn't
-killed after EPS generation.
-
-See also `ebnf-eps-buffer'.
-
-(fn FILE &optional DO-NOT-KILL-BUFFER-WHEN-DONE)" t)
-(autoload 'ebnf-eps-buffer "ebnf2ps"
-"Generate a PostScript syntactic chart image of the buffer in an EPS file.
-
-Generate an EPS file for each production in the buffer.
-The EPS file name has the following form:
-
-   <PREFIX><PRODUCTION>.eps
-
-<PREFIX>     is given by variable `ebnf-eps-prefix'.
-	     The default value is \"ebnf--\".
-
-<PRODUCTION> is the production name.
-	     Some characters in the production file name are replaced to
-	     produce a valid file name.  For example, the production name
-	     \"A/B + C\" is modified to produce \"A_B_+_C\", and the EPS
-	     file name used in this case will be \"ebnf--A_B_+_C.eps\".
-
-WARNING: This function does *NOT* ask any confirmation to override existing
-	 files." t)
-(autoload 'ebnf-eps-region "ebnf2ps"
-"Generate a PostScript syntactic chart image of the region in an EPS file.
-
-Generate an EPS file for each production in the region.
-The EPS file name has the following form:
-
-   <PREFIX><PRODUCTION>.eps
-
-<PREFIX>     is given by variable `ebnf-eps-prefix'.
-	     The default value is \"ebnf--\".
-
-<PRODUCTION> is the production name.
-	     Some characters in the production file name are replaced to
-	     produce a valid file name.  For example, the production name
-	     \"A/B + C\" is modified to produce \"A_B_+_C\", and the EPS
-	     file name used in this case will be \"ebnf--A_B_+_C.eps\".
-
-WARNING: This function does *NOT* ask any confirmation to override existing
-	 files.
-
-(fn FROM TO)" t)
-(defalias 'ebnf-despool #'ps-despool)
-(autoload 'ebnf-syntax-directory "ebnf2ps"
-"Do a syntactic analysis of the files in DIRECTORY.
-
-If DIRECTORY is nil, use `default-directory'.
-
-Only the files in DIRECTORY that match `ebnf-file-suffix-regexp' (which see)
-are processed.
-
-See also `ebnf-syntax-buffer'.
-
-(fn &optional DIRECTORY)" t)
-(autoload 'ebnf-syntax-file "ebnf2ps"
-"Do a syntactic analysis of the named FILE.
-
-If optional arg DO-NOT-KILL-BUFFER-WHEN-DONE is non-nil, the buffer isn't
-killed after syntax checking.
-
-See also `ebnf-syntax-buffer'.
-
-(fn FILE &optional DO-NOT-KILL-BUFFER-WHEN-DONE)" t)
-(autoload 'ebnf-syntax-buffer "ebnf2ps"
-"Do a syntactic analysis of the current buffer." t)
-(autoload 'ebnf-syntax-region "ebnf2ps"
-"Do a syntactic analysis of a region.
-
-(fn FROM TO)" t)
-(autoload 'ebnf-setup "ebnf2ps"
-"Return the current ebnf2ps setup.")
-(autoload 'ebnf-find-style "ebnf2ps"
-"Return style definition if NAME is already defined; otherwise, return nil.
-
-See `ebnf-style-database' documentation.
-
-(fn NAME)" t)
-(autoload 'ebnf-insert-style "ebnf2ps"
-"Insert a new style NAME with inheritance INHERITS and values VALUES.
-
-See `ebnf-style-database' documentation.
-
-(fn NAME INHERITS &rest VALUES)" t)
-(autoload 'ebnf-delete-style "ebnf2ps"
-"Delete style NAME.
-
-See `ebnf-style-database' documentation.
-
-(fn NAME)" t)
-(autoload 'ebnf-merge-style "ebnf2ps"
-"Merge values of style NAME with style VALUES.
-
-See `ebnf-style-database' documentation.
-
-(fn NAME &rest VALUES)" t)
-(autoload 'ebnf-apply-style "ebnf2ps"
-"Set STYLE as the current style.
-
-Returns the old style symbol.
-
-See `ebnf-style-database' documentation.
-
-(fn STYLE)" t)
-(autoload 'ebnf-reset-style "ebnf2ps"
-"Reset current style.
-
-Returns the old style symbol.
-
-See `ebnf-style-database' documentation.
-
-(fn &optional STYLE)" t)
-(autoload 'ebnf-push-style "ebnf2ps"
-"Push the current style onto a stack and set STYLE as the current style.
-
-Returns the old style symbol.
-
-See also `ebnf-pop-style'.
-
-See `ebnf-style-database' documentation.
-
-(fn &optional STYLE)" t)
-(autoload 'ebnf-pop-style "ebnf2ps"
-"Pop a style from the stack of pushed styles and set it as the current style.
-
-Returns the old style symbol.
-
-See also `ebnf-push-style'.
-
-See `ebnf-style-database' documentation." t)
-(register-definition-prefixes "ebnf2ps" '("ebnf-"))
 
 
 ;;; Generated autoloads from ecomplete.el
@@ -8133,39 +7151,6 @@ or nil, use a compact 80-column format.
 
 (fn &optional MACRO VERBOSE)")
 (register-definition-prefixes "edmacro" '("edmacro-"))
-
-
-;;; Generated autoloads from emulation/edt.el
-
-(autoload 'edt-set-scroll-margins "edt"
-"Set scroll margins.
-Argument TOP is the top margin in number of lines or percent of window.
-Argument BOTTOM is the bottom margin in number of lines or percent of window.
-
-(fn TOP BOTTOM)" t)
-(autoload 'edt-emulation-on "edt"
-"Turn on EDT Emulation." t)
-(register-definition-prefixes "edt" '("edt-"))
-
-
-;;; Generated autoloads from emulation/edt-lk201.el
-
-(register-definition-prefixes "edt-lk201" '("*EDT-keys*"))
-
-
-;;; Generated autoloads from emulation/edt-mapper.el
-
-(register-definition-prefixes "edt-mapper" '("edt-"))
-
-
-;;; Generated autoloads from emulation/edt-pc.el
-
-(register-definition-prefixes "edt-pc" '("*EDT-keys*"))
-
-
-;;; Generated autoloads from emulation/edt-vt100.el
-
-(register-definition-prefixes "edt-vt100" '("edt-set-term-width-"))
 
 
 ;;; Generated autoloads from progmodes/eglot.el
@@ -14496,33 +13481,6 @@ mode.
 (register-definition-prefixes "hilit-chg" '("highlight-" "hilit-chg-"))
 
 
-;;; Generated autoloads from hippie-exp.el
-
-(defvar hippie-expand-try-functions-list '(try-complete-file-name-partially try-complete-file-name try-expand-all-abbrevs try-expand-list try-expand-line try-expand-dabbrev try-expand-dabbrev-all-buffers try-expand-dabbrev-from-kill try-complete-lisp-symbol-partially try-complete-lisp-symbol)
-"The list of expansion functions tried in order by `hippie-expand'.
-To change the behavior of `hippie-expand', remove, change the order of,
-or insert functions in this list.")
-(custom-autoload 'hippie-expand-try-functions-list "hippie-exp" t)
-(autoload 'hippie-expand "hippie-exp"
-"Try to expand text before point, using multiple methods.
-The expansion functions in `hippie-expand-try-functions-list' are
-tried in order, until a possible expansion is found.  Repeated
-application of `hippie-expand' inserts successively possible
-expansions.
-With a positive numeric argument, jumps directly to the ARG next
-function in this list.  With a negative argument or just \\[universal-argument],
-undoes the expansion.
-
-(fn ARG)" t)
-(autoload 'make-hippie-expand-function "hippie-exp"
-"Construct a function similar to `hippie-expand'.
-Make it use the expansion functions in TRY-LIST.  An optional second
-argument VERBOSE non-nil makes the function verbose.
-
-(fn TRY-LIST &optional VERBOSE)")
-(register-definition-prefixes "hippie-exp" '("he-" "hippie-expand-" "try-"))
-
-
 ;;; Generated autoloads from hl-line.el
 
 (autoload 'hl-line-mode "hl-line"
@@ -14609,109 +13567,82 @@ disabled.
 ;;; Generated autoloads from calendar/holidays.el
 
 (defvar holiday-general-holidays '((holiday-fixed 1 1 "New Year's Day") (holiday-float 1 1 3 "Martin Luther King Day") (holiday-fixed 2 2 "Groundhog Day") (holiday-fixed 2 14 "Valentine's Day") (holiday-float 2 1 3 "President's Day") (holiday-fixed 3 17 "St. Patrick's Day") (holiday-fixed 4 1 "April Fools' Day") (holiday-float 5 0 2 "Mother's Day") (holiday-float 5 1 -1 "Memorial Day") (holiday-fixed 6 14 "Flag Day") (holiday-float 6 0 3 "Father's Day") (holiday-fixed 7 4 "Independence Day") (holiday-float 9 1 1 "Labor Day") (holiday-float 10 1 2 "Columbus Day") (holiday-fixed 10 31 "Halloween") (holiday-fixed 11 11 "Veteran's Day") (holiday-float 11 4 4 "Thanksgiving"))
-"General holidays.  Default value is for the United States.
-See the documentation for `calendar-holidays' for details.
-
-Do not set this variable with `setq'; instead, use `setopt'
-or `customize-option'.")
+"General holidays; the default is the United States'.
+See `calendar-holidays' for the forms.  Set it with `setopt' or Customize.")
 (custom-autoload 'holiday-general-holidays "holidays" nil)
 (put 'holiday-general-holidays 'risky-local-variable t)
-(defvar holiday-oriental-holidays '((holiday-chinese-new-year) (if calendar-chinese-all-holidays-flag (append (holiday-chinese 1 15 "Lantern Festival") (holiday-chinese-qingming) (holiday-chinese 5 5 "Dragon Boat Festival") (holiday-chinese 7 7 "Double Seventh Festival") (holiday-chinese 8 15 "Mid-Autumn Festival") (holiday-chinese 9 9 "Double Ninth Festival") (holiday-chinese-winter-solstice))))
-"Oriental holidays.
-See the documentation for `calendar-holidays' for details.
-
-Do not set this variable with `setq'; instead, use `setopt'
-or `customize-option'.")
-(custom-autoload 'holiday-oriental-holidays "holidays" nil)
-(put 'holiday-oriental-holidays 'risky-local-variable t)
 (defvar holiday-local-holidays nil
-"Local holidays.
-See the documentation for `calendar-holidays' for details.
-
-Do not set this variable with `setq'; instead, use `setopt'
-or `customize-option'.")
+"Local holidays.  See `calendar-holidays' for the forms.")
 (custom-autoload 'holiday-local-holidays "holidays" nil)
 (put 'holiday-local-holidays 'risky-local-variable t)
 (defvar holiday-other-holidays nil
-"User defined holidays.
-See the documentation for `calendar-holidays' for details.
-
-Do not set this variable with `setq'; instead, use `setopt'
-or `customize-option'.")
+"Your own holidays.  See `calendar-holidays' for the forms.")
 (custom-autoload 'holiday-other-holidays "holidays" nil)
 (put 'holiday-other-holidays 'risky-local-variable t)
-(defvar holiday-hebrew-holidays '((holiday-hebrew-passover) (holiday-hebrew-rosh-hashanah) (holiday-hebrew-hanukkah) (if calendar-hebrew-all-holidays-flag (append (holiday-hebrew-tisha-b-av) (holiday-hebrew-misc))))
-"Jewish holidays.
-See the documentation for `calendar-holidays' for details.
-
-Do not set this variable with `setq'; instead, use `setopt'
-or `customize-option'.")
-(custom-autoload 'holiday-hebrew-holidays "holidays" nil)
-(put 'holiday-hebrew-holidays 'risky-local-variable t)
 (defvar holiday-christian-holidays '((holiday-easter-etc) (holiday-fixed 12 25 "Christmas") (if calendar-christian-all-holidays-flag (append (holiday-fixed 1 6 "Epiphany") (holiday-julian 12 25 "Christmas (Julian calendar)") (holiday-greek-orthodox-easter) (holiday-fixed 8 15 "Assumption") (holiday-advent 0 "Advent"))))
-"Christian holidays.
-See the documentation for `calendar-holidays' for details.
-
-Do not set this variable with `setq'; instead, use `setopt'
-or `customize-option'.")
+"Christian holidays; the minor ones when `calendar-christian-all-holidays-flag'.
+See `calendar-holidays' for the forms.")
 (custom-autoload 'holiday-christian-holidays "holidays" nil)
 (put 'holiday-christian-holidays 'risky-local-variable t)
-(defvar holiday-islamic-holidays '((holiday-islamic-new-year) (holiday-islamic 9 1 "Ramadan Begins") (if calendar-islamic-all-holidays-flag (append (holiday-islamic 1 10 "Ashura") (holiday-islamic 3 12 "Mulad-al-Nabi") (holiday-islamic 7 26 "Shab-e-Mi'raj") (holiday-islamic 8 15 "Shab-e-Bara't") (holiday-islamic 9 27 "Shab-e Qadr") (holiday-islamic 10 1 "Id-al-Fitr") (holiday-islamic 12 10 "Id-al-Adha"))))
-"Islamic holidays.
-See the documentation for `calendar-holidays' for details.
-
-Do not set this variable with `setq'; instead, use `setopt'
-or `customize-option'.")
-(custom-autoload 'holiday-islamic-holidays "holidays" nil)
-(put 'holiday-islamic-holidays 'risky-local-variable t)
-(defvar holiday-bahai-holidays '((holiday-bahai-new-year) (holiday-bahai-ridvan) (holiday-bahai 4 8 "Declaration of the Báb") (holiday-bahai 4 13 "Ascension of Bahá’u’lláh") (holiday-bahai 6 17 "Martyrdom of the Báb") (holiday-bahai-twin-holy-birthdays) (if calendar-bahai-all-holidays-flag (append (holiday-bahai 14 4 "Day of the Covenant") (holiday-bahai 14 6 "Ascension of ‘Abdu’l-Bahá"))))
-"Bahá’í holidays.
-See the documentation for `calendar-holidays' for details.")
-(custom-autoload 'holiday-bahai-holidays "holidays" nil)
-(put 'holiday-bahai-holidays 'risky-local-variable t)
-(defvar holiday-solar-holidays '((solar-equinoxes-solstices) (holiday-sexp calendar-daylight-savings-starts (format "Daylight Saving Time Begins %s" (solar-time-string (/ calendar-daylight-savings-starts-time (float 60)) calendar-standard-time-zone-name))) (holiday-sexp calendar-daylight-savings-ends (format "Daylight Saving Time Ends %s" (solar-time-string (/ calendar-daylight-savings-ends-time (float 60)) calendar-daylight-time-zone-name))))
-"Sun-related holidays.
-See the documentation for `calendar-holidays' for details.
-
-Do not set this variable with `setq'; instead, use `setopt'
-or `customize-option'.")
-(custom-autoload 'holiday-solar-holidays "holidays" nil)
-(put 'holiday-solar-holidays 'risky-local-variable t)
+(defvar calendar-holidays (append holiday-general-holidays holiday-local-holidays holiday-other-holidays holiday-christian-holidays)
+"The holiday forms `calendar-check-holidays' runs.
+Each form returns a list of ((MONTH DAY YEAR) STRING) entries for the
+dates it gives in the window of months round `displayed-month' and
+`displayed-year': (holiday-fixed MONTH DAY STRING), (holiday-float MONTH
+DAYNAME N STRING &optional DAY), (holiday-easter-etc N STRING),
+(holiday-greek-orthodox-easter N STRING), (holiday-advent N STRING),
+(holiday-julian MONTH DAY STRING), (holiday-sexp SEXP STRING), or any
+form returning such entries.")
+(custom-autoload 'calendar-holidays "holidays" t)
 (put 'calendar-holidays 'risky-local-variable t)
-(autoload 'holidays "holidays"
-"Display the holidays for last month, this month, and next month.
-If called with an optional prefix argument ARG, prompts for month and year.
-This function is suitable for execution in an init file.
+(autoload 'calendar-check-holidays "holidays"
+"The names of the holidays in `calendar-holidays' that fall on DATE,
+(MONTH DAY YEAR), or nil.
 
-(fn &optional ARG)" t)
-(autoload 'list-holidays "holidays"
-"Display holidays for years Y1 to Y2 (inclusive).
-Y2 defaults to Y1.  The optional list of holidays L defaults to
-`calendar-holidays'.  If you want to control what holidays are
-displayed, use a different list.  For example,
+(fn DATE)")
+(autoload 'holiday-in-range "holidays"
+"The holidays from absolute day D1 to D2, as ((MONTH DAY YEAR) STRING).
 
-  (list-holidays 2006 2006
-    (append holiday-general-holidays holiday-local-holidays))
+(fn D1 D2)")
+(autoload 'holiday-fixed "holidays"
+"Holiday STRING on MONTH DAY (Gregorian), as (((MONTH DAY YEAR) STRING))
+when that month is in the window, else nil.
 
-will display holidays for the year 2006 defined in the two
-mentioned lists, and nothing else.
+(fn MONTH DAY STRING)")
+(autoload 'holiday-float "holidays"
+"Holiday STRING on the Nth DAYNAME (0 for Sunday) after MONTH DAY when N
+is positive, before it when negative; DAY is 1 by default for a positive N,
+else the month's last day.  As a list of ((MONTH DAY YEAR) STRING) in the
+window.
 
-When called interactively, this command offers a choice of
-holidays, based on the variables `holiday-solar-holidays' etc.  See the
-documentation of `calendar-holidays' for a list of the variables
-that control the choices, as well as a description of the format
-of a holiday list.
+(fn MONTH DAYNAME N STRING &optional DAY)")
+(autoload 'holiday-sexp "holidays"
+"Holiday STRING on the date SEXP gives for `year', in the window.
+SEXP and STRING are forms over `year' and `date' respectively; a nil date
+is no holiday.
 
-The optional LABEL is used to label the buffer created.
+(fn SEXP STRING)")
+(autoload 'holiday-advent "holidays"
+"Holiday STRING N days after Advent Sunday (before, when negative); with
+no N, Advent itself.
 
-The list of holiday lists is computed by the
-`holiday-available-holiday-lists' and you can alter the results
-by redefining that function, or use `add-function' to add
-values.
+(fn &optional N STRING)")
+(autoload 'holiday-easter-etc "holidays"
+"Holiday STRING N days after Western Easter (before, when negative).
+With no N, the days round Easter: `holiday--easter-days', and
+`holiday--easter-all-days' when `calendar-christian-all-holidays-flag'.
 
-(fn Y1 &optional Y2 L LABEL)" t)
-(defalias 'holiday-list 'list-holidays)
-(register-definition-prefixes "holidays" '("calendar-" "holiday"))
+(fn &optional N STRING)")
+(autoload 'holiday-greek-orthodox-easter "holidays"
+"Holiday STRING N days after Orthodox Easter (before, when negative),
+by the rule of the Council of Nicaea; with no N, Pascha itself.
+
+(fn &optional N STRING)")
+(autoload 'holiday-julian "holidays"
+"Holiday STRING on the Julian MONTH DAY, at the Gregorian dates in the window.
+
+(fn MONTH DAY STRING)")
+(register-definition-prefixes "holidays" '("calendar-" "displayed-" "holiday"))
 
 
 ;;; Generated autoloads from textmodes/html-ts-mode.el
@@ -14872,6 +13803,16 @@ If optional argument FILES-ONLY is non-nil, then add a filter for
 buffers which are visiting a file.
 
 (fn &optional FILES-ONLY)" t)
+(defalias 'list-buffers #'ibuffer)
+(defalias 'buffer-menu #'ibuffer)
+(defalias 'buffer-menu-other-window #'ibuffer-other-window)
+(autoload 'list-buffers-noselect "ibuffer"
+"Create and return an Ibuffer buffer listing buffers without selecting it.
+If FILES-ONLY is non-nil, list only file-visiting buffers.
+If BUFFER-LIST is non-nil (a list of buffers or a function returning one),
+restrict the listing to those buffers.
+
+(fn &optional FILES-ONLY BUFFER-LIST)")
 (autoload 'ibuffer-other-window "ibuffer"
 "Like `ibuffer', but displayed in another window by default.
 If optional argument FILES-ONLY is non-nil, then add a filter for
@@ -14907,111 +13848,20 @@ If optional arg OTHER-WINDOW is non-nil, then use another window.
 
 ;;; Generated autoloads from calendar/icalendar.el
 
-(autoload 'icalendar-export-file "icalendar"
-"Export diary file to iCalendar format.
-All diary entries in the file DIARY-FILENAME are converted to iCalendar
-format.  The result is appended to the file ICAL-FILENAME.
-
-(fn DIARY-FILENAME ICAL-FILENAME)" t)
-(make-obsolete 'icalendar-export-file 'diary-icalendar-export-file "31.1")
-(autoload 'icalendar-export-region "icalendar"
-"Export region in diary file to iCalendar format.
-All diary entries in the region from MIN to MAX in the current buffer are
-converted to iCalendar format.  The result is appended to the file
-ICAL-FILENAME.
-This function attempts to return t if something goes wrong.  In this
-case an error string which describes all the errors and problems is
-written into the buffer `*icalendar-errors*'.
-
-(fn MIN MAX ICAL-FILENAME)" t)
-(make-obsolete 'icalendar-export-region 'diary-icalendar-export-region "31.1")
-(autoload 'icalendar-import-file "icalendar"
-"Import an iCalendar file and append to a diary file.
-Argument ICAL-FILENAME output iCalendar file.
-Argument DIARY-FILENAME input `diary-file'.
-Optional argument NON-MARKING determines whether events are created as
-non-marking or not.
-
-(fn ICAL-FILENAME DIARY-FILENAME &optional NON-MARKING)" t)
-(make-obsolete 'icalendar-import-file 'diary-icalendar-import-file "31.1")
 (autoload 'icalendar-import-buffer "icalendar"
-"Extract iCalendar events from current buffer.
-
-This function searches the current buffer for the first iCalendar
-object, reads it and adds all VEVENT elements to the diary
-DIARY-FILENAME.
-
-It will ask for each appointment whether to add it to the diary
-unless DO-NOT-ASK is non-nil.  When called interactively,
-DO-NOT-ASK is nil, so that you are asked for each event.
-
-NON-MARKING determines whether diary events are created as
-non-marking.
-
-Return code t means that importing worked well, return code nil
-means that an error has occurred.  Error messages will be in the
-buffer `*icalendar-errors*'.
+"Write the events of the first iCalendar object in the current buffer as
+diary entries at the end of the file DIARY-FILENAME, visited and saved;
+read its name when nil.  NON-MARKING starts each entry with `&'.
+DO-NOT-ASK is accepted for GNU's callers: no event is asked about.
+Return t, or nil when the buffer holds no iCalendar object.
 
 (fn &optional DIARY-FILENAME DO-NOT-ASK NON-MARKING)" t)
-(make-obsolete 'icalendar-import-buffer 'diary-icalendar-import-buffer "31.1")
+(autoload 'icalendar-import-file "icalendar"
+"Write the events of the iCalendar file ICAL-FILENAME as diary entries at
+the end of DIARY-FILENAME; NON-MARKING starts each with `&'.
+
+(fn ICAL-FILENAME DIARY-FILENAME &optional NON-MARKING)" t)
 (register-definition-prefixes "icalendar" '("icalendar-"))
-
-
-;;; Generated autoloads from calendar/icalendar-ast.el
-
-(register-definition-prefixes "icalendar-ast" '("icalendar-"))
-
-
-;;; Generated autoloads from calendar/icalendar-macs.el
-
-(register-definition-prefixes "icalendar-macs" '("icalendar-"))
-
-
-;;; Generated autoloads from calendar/icalendar-mode.el
-
-(autoload 'icalendar-mode "icalendar-mode"
-"Major mode for viewing and editing iCalendar (RFC5545) data.
-
-This mode provides syntax highlighting for iCalendar components,
-properties, values, and property parameters, and defines a format to
-automatically handle folding and unfolding iCalendar content lines.
-
-`Folding' means inserting whitespace characters to continue long
-lines; `unfolding' means removing the extra whitespace inserted
-by folding.  The iCalendar standard requires folding lines when
-serializing data to iCalendar format, and unfolding before
-parsing it.
-
-Thus icalendar-mode's syntax highlighting is designed to work with
-unfolded lines.  When `icalendar-mode' is activated in a buffer, it will
-automatically unfold lines using a file format conversion, and
-automatically fold lines when saving the buffer to a file; see Info
-node `(elisp)Format Conversion' for more information.  It also disables
-`auto-fill-mode' if it is active, since filling interferes with line
-folding and syntax highlighting.  Consider using `visual-line-mode' in
-`icalendar-mode' instead.
-
-In addition to any hooks its parent mode `text-mode' might have run,
-this mode runs the hook `icalendar-mode-hook', as the final or
-penultimate step during initialization.
-
-\\{icalendar-mode-map}" t)
-(register-definition-prefixes "icalendar-mode" '("icalendar-"))
-
-
-;;; Generated autoloads from calendar/icalendar-parser.el
-
-(register-definition-prefixes "icalendar-parser" '("icalendar-"))
-
-
-;;; Generated autoloads from calendar/icalendar-recur.el
-
-(register-definition-prefixes "icalendar-recur" '("icalendar-"))
-
-
-;;; Generated autoloads from calendar/icalendar-utils.el
-
-(register-definition-prefixes "icalendar-utils" '("icalendar-"))
 
 
 ;;; Generated autoloads from icomplete.el
@@ -16891,51 +15741,6 @@ penultimate step during initialization.
 (register-definition-prefixes "jsonrpc" '("jsonrpc-"))
 
 
-;;; Generated autoloads from emulation/keypad.el
-
-(defvar keypad-setup nil
-"Specifies the keypad setup for unshifted keypad keys when NumLock is off.
-When selecting the plain numeric keypad setup, the character returned by the
-decimal key must be specified.")
-(custom-autoload 'keypad-setup "keypad" nil)
-(defvar keypad-numlock-setup nil
-"Specifies the keypad setup for unshifted keypad keys when NumLock is on.
-When selecting the plain numeric keypad setup, the character returned by the
-decimal key must be specified.")
-(custom-autoload 'keypad-numlock-setup "keypad" nil)
-(defvar keypad-shifted-setup nil
-"Specifies the keypad setup for shifted keypad keys when NumLock is off.
-When selecting the plain numeric keypad setup, the character returned by the
-decimal key must be specified.")
-(custom-autoload 'keypad-shifted-setup "keypad" nil)
-(defvar keypad-numlock-shifted-setup nil
-"Specifies the keypad setup for shifted keypad keys when NumLock is off.
-When selecting the plain numeric keypad setup, the character returned by the
-decimal key must be specified.")
-(custom-autoload 'keypad-numlock-shifted-setup "keypad" nil)
-(autoload 'keypad-setup "keypad"
-"Set keypad bindings in `function-key-map' according to SETUP.
-If optional second argument NUMLOCK is non-nil, the NumLock On bindings
-are changed.  Otherwise, the NumLock Off bindings are changed.
-If optional third argument SHIFT is non-nil, the shifted keypad
-keys are bound.
-
- Setup      Binding
- -------------------------------------------------------------
- `prefix'   Command prefix argument, i.e.  M-0 .. M-9 and M--
- `S-cursor' Bind shifted keypad keys to the shifted cursor movement keys.
- `cursor'   Bind keypad keys to the cursor movement keys.
- `numeric'  Plain numeric keypad, i.e. 0 .. 9 and .  (or DECIMAL arg)
- `none'     Removes all bindings for keypad keys in `function-key-map';
-            this enables any user-defined bindings for the keypad keys
-            in the global and local keymaps.
-
-If SETUP is `numeric' and the optional fourth argument DECIMAL is non-nil,
-the decimal key on the keypad is mapped to DECIMAL instead of `.'
-
-(fn SETUP &optional NUMLOCK SHIFT DECIMAL)")
-
-
 ;;; Generated autoloads from international/kinsoku.el
 
 (autoload 'kinsoku "kinsoku"
@@ -17636,17 +16441,6 @@ this mode runs the hook `lua-ts-mode-hook', as the final or
 penultimate step during initialization." t)
 (when (boundp 'treesit-major-mode-remap-alist) (add-to-list 'treesit-major-mode-remap-alist '(lua-mode . lua-ts-mode)))
 (register-definition-prefixes "lua-ts-mode" '("lua-ts-"))
-
-
-;;; Generated autoloads from calendar/lunar.el
-
-(autoload 'lunar-phases "lunar"
-"Display the quarters of the moon for last month, this month, and next month.
-If called with an optional prefix argument ARG, prompts for month and year.
-This function is suitable for execution in an init file.
-
-(fn &optional ARG)" t)
-(register-definition-prefixes "lunar" '("calendar-lunar-phases" "diary-lunar-phases" "lunar-"))
 
 
 ;;; Generated autoloads from progmodes/m4-mode.el
@@ -18966,13 +17760,6 @@ To test this function, evaluate:
 (register-definition-prefixes "mouse-drag" '("mouse-"))
 
 
-;;; Generated autoloads from mpc.el
-
-(autoload 'mpc "mpc"
-"Main entry point for MPC." t)
-(register-definition-prefixes "mpc" '("mpc-"))
-
-
 ;;; Generated autoloads from international/mule-diag.el
 
 (autoload 'list-character-sets "mule-diag"
@@ -19260,6 +18047,11 @@ disabled.
 ;;; Generated autoloads from emacs-lisp/nadvice.el
 
 (push '(nadvice 1 0) package--builtin-versions)
+
+
+;;; Generated autoloads from ui/nerd-icons.el
+
+(push '(nerd-icons 0 1 0) package--builtin-versions)
 
 
 ;;; Generated autoloads from net/net-utils.el
@@ -19666,11 +18458,6 @@ step during initialization." t)
 ;;; Generated autoloads from org/ob-awk.el
 
 (register-definition-prefixes "ob-awk" '("org-babel-"))
-
-
-;;; Generated autoloads from org/ob-calc.el
-
-(register-definition-prefixes "ob-calc" '("org-babel-"))
 
 
 ;;; Generated autoloads from org/ob-clojure.el
@@ -20414,40 +19201,6 @@ subtree.
 (autoload 'org-calendar-goto-agenda "org-agenda"
 "Compute the Org agenda for the calendar date displayed at the cursor.
 This is a command that has to be installed in `calendar-mode-map'." t)
-(autoload 'org-agenda-to-appt "org-agenda"
-"Activate appointments found in `org-agenda-files'.
-
-With a `\\[universal-argument]' prefix, refresh the list of appointments.
-
-If FILTER is t, interactively prompt the user for a regular
-expression, and filter out entries that don't match it.
-
-If FILTER is a string, use this string as a regular expression
-for filtering entries out.
-
-If FILTER is a function, filter out entries against which
-calling the function returns nil.  This function takes one
-argument: an entry from `org-agenda-get-day-entries'.
-
-FILTER can also be an alist with the car of each cell being
-either `headline' or `category'.  For example:
-
-   ((headline \"IMPORTANT\")
-    (category \"Work\"))
-
-will only add headlines containing IMPORTANT or headlines
-belonging to the \"Work\" category.
-
-ARGS are symbols indicating what kind of entries to consider.
-By default `org-agenda-to-appt' will use :deadline*, :scheduled*
-(i.e., deadlines and scheduled items with a hh:mm specification)
-and :timestamp entries.  See the docstring of `org-diary' for
-details and examples.
-
-If an entry has a APPT_WARNTIME property, its value will be used
-to override `appt-message-warning-time'.
-
-(fn &optional REFRESH FILTER &rest ARGS)" t)
 (register-definition-prefixes "org-agenda" '("org-"))
 
 
@@ -21950,93 +20703,6 @@ this is `comint-dynamic-complete-functions'.
 (register-definition-prefixes "pcomplete" '("pcomplete-"))
 
 
-;;; Generated autoloads from vc/pcvs.el
-
-(autoload 'cvs-checkout "pcvs"
-"Run a `cvs checkout MODULES' in DIR.
-Feed the output to a *cvs* buffer, display it in the current window,
-and run `cvs-mode' on it.
-
-With a prefix argument, prompt for cvs FLAGS to use.
-
-(fn MODULES DIR FLAGS &optional ROOT)" t)
-(autoload 'cvs-quickdir "pcvs"
-"Open a *cvs* buffer on DIR without running cvs.
-With a prefix argument, prompt for a directory to use.
-A prefix arg >8 (ex: \\[universal-argument] \\[universal-argument]),
-  prevents reuse of an existing *cvs* buffer.
-Optional argument NOSHOW if non-nil means not to display the buffer.
-FLAGS is ignored.
-
-(fn DIR &optional FLAGS NOSHOW)" t)
-(autoload 'cvs-examine "pcvs"
-"Run a `cvs -n update' in the specified DIRECTORY.
-That is, check what needs to be done, but don't change the disc.
-Feed the output to a *cvs* buffer and run `cvs-mode' on it.
-With a prefix argument, prompt for a directory and cvs FLAGS to use.
-A prefix arg >8 (ex: \\[universal-argument] \\[universal-argument]),
-  prevents reuse of an existing *cvs* buffer.
-Optional argument NOSHOW if non-nil means not to display the buffer.
-
-(fn DIRECTORY FLAGS &optional NOSHOW)" t)
-(autoload 'cvs-update "pcvs"
-"Run a `cvs update' in the current working DIRECTORY.
-Feed the output to a *cvs* buffer and run `cvs-mode' on it.
-With a \\[universal-argument] prefix argument, prompt for a directory to use.
-A prefix arg >8 (ex: \\[universal-argument] \\[universal-argument]),
-  prevents reuse of an existing *cvs* buffer.
-The prefix is also passed to `cvs-flags-query' to select the FLAGS
-  passed to cvs.
-
-(fn DIRECTORY FLAGS)" t)
-(autoload 'cvs-status "pcvs"
-"Run a `cvs status' in the current working DIRECTORY.
-Feed the output to a *cvs* buffer and run `cvs-mode' on it.
-With a prefix argument, prompt for a directory and cvs FLAGS to use.
-A prefix arg >8 (ex: \\[universal-argument] \\[universal-argument]),
-  prevents reuse of an existing *cvs* buffer.
-Optional argument NOSHOW if non-nil means not to display the buffer.
-
-(fn DIRECTORY FLAGS &optional NOSHOW)" t)
-(defvar cvs-dired-action 'cvs-quickdir
-"The action to be performed when opening a CVS directory.
-Sensible values are `cvs-examine', `cvs-status' and `cvs-quickdir'.")
-(custom-autoload 'cvs-dired-action "pcvs" t)
-(defvar cvs-dired-use-hook '(4)
-"Whether or not opening a CVS directory should run PCL-CVS.
-A value of nil means never do it.
-`always' means to always do it unless a prefix argument is given to the
-  command that prompted the opening of the directory.
-Anything else means to do it only if the prefix arg is equal to this value.")
-(custom-autoload 'cvs-dired-use-hook "pcvs" t)
-(defun cvs-dired-noselect (dir)
-"Run `cvs-examine' if DIR is a CVS administrative directory.
-The exact behavior is determined also by `cvs-dired-use-hook'." (when (stringp dir) (setq dir (directory-file-name dir)) (when (and (string= "CVS" (file-name-nondirectory dir)) (file-readable-p (expand-file-name "Entries" dir)) cvs-dired-use-hook (if (eq cvs-dired-use-hook 'always) (not current-prefix-arg) (equal current-prefix-arg cvs-dired-use-hook))) (save-excursion (funcall cvs-dired-action (file-name-directory dir) t t)))))
-(register-definition-prefixes "pcvs" '("cvs-" "defun-cvs-mode"))
-
-
-;;; Generated autoloads from vc/pcvs-defs.el
-
-(defvar cvs-global-menu (let ((m (make-sparse-keymap "PCL-CVS"))) (define-key m [status] '(menu-item "Directory Status" cvs-status :help "A more verbose status of a workarea")) (define-key m [checkout] '(menu-item "Checkout Module" cvs-checkout :help "Check out a module from the repository")) (define-key m [update] '(menu-item "Update Directory" cvs-update :help "Fetch updates from the repository")) (define-key m [examine] '(menu-item "Examine Directory" cvs-examine :help "Examine the current state of a workarea")) (fset 'cvs-global-menu m))
-"Global menu used by PCL-CVS.")
-(register-definition-prefixes "pcvs-defs" '("cvs-"))
-
-
-;;; Generated autoloads from vc/pcvs-info.el
-
-(register-definition-prefixes "pcvs-info" '("cvs-"))
-
-
-;;; Generated autoloads from vc/pcvs-parse.el
-
-(register-definition-prefixes "pcvs-parse" '("cvs-"))
-
-
-;;; Generated autoloads from vc/pcvs-util.el
-
-(register-definition-prefixes "pcvs-util" '("cvs-"))
-
-
 ;;; Generated autoloads from progmodes/peg.el
 
 (push '(peg 1 0 1) package--builtin-versions)
@@ -22410,481 +21076,6 @@ the bounds of a region containing Lisp code to pretty-print.
 
 (fn SEXP &optional END)")
 (register-definition-prefixes "pp" '("pp-"))
-
-
-;;; Generated autoloads from printing.el
-
-(autoload 'pr-interface "printing"
-"Activate the printing interface buffer.
-
-If BUFFER is nil, the current buffer is used for printing.
-
-For more information, type \\[pr-interface-help].
-
-(fn &optional BUFFER)" t)
-(autoload 'pr-ps-directory-preview "printing"
-"Preview directory using ghostview.
-
-Interactively, the command prompts for N-UP printing number, a directory, a
-file name regexp for matching and, when you use a prefix argument (\\[universal-argument]), the
-command prompts the user for a file name, and saves the PostScript image in
-that file instead of saving it in a temporary file.
-
-Noninteractively, if N-UP is nil, prompts for N-UP printing number.  If DIR is
-nil, prompts for DIRectory.  If FILE-REGEXP is nil, prompts for
-FILE(name)-REGEXP.  The argument FILENAME is treated as follows: if it's nil,
-save the image in a temporary file.  If FILENAME is a string, save the
-PostScript image in a file with that name.  If FILENAME is t, prompts for a
-file name.
-
-See also documentation for `pr-list-directory'.
-
-(fn N-UP DIR FILE-REGEXP &optional FILENAME)" t)
-(autoload 'pr-ps-directory-using-ghostscript "printing"
-"Print directory using PostScript through ghostscript.
-
-Interactively, the command prompts for N-UP printing number, a directory, a
-file name regexp for matching and, when you use a prefix argument (\\[universal-argument]), the
-command prompts the user for a file name, and saves the PostScript image in
-that file instead of saving it in a temporary file.
-
-Noninteractively, if N-UP is nil, prompts for N-UP printing number.  If DIR is
-nil, prompts for DIRectory.  If FILE-REGEXP is nil, prompts for
-FILE(name)-REGEXP.  The argument FILENAME is treated as follows: if it's nil,
-save the image in a temporary file.  If FILENAME is a string, save the
-PostScript image in a file with that name.  If FILENAME is t, prompts for a
-file name.
-
-See also documentation for `pr-list-directory'.
-
-(fn N-UP DIR FILE-REGEXP &optional FILENAME)" t)
-(autoload 'pr-ps-directory-print "printing"
-"Print directory using PostScript printer.
-
-Interactively, the command prompts for N-UP printing number, a directory, a
-file name regexp for matching and, when you use a prefix argument (\\[universal-argument]), the
-command prompts the user for a file name, and saves the PostScript image in
-that file instead of saving it in a temporary file.
-
-Noninteractively, if N-UP is nil, prompts for N-UP printing number.  If DIR is
-nil, prompts for DIRectory.  If FILE-REGEXP is nil, prompts for
-FILE(name)-REGEXP.  The argument FILENAME is treated as follows: if it's nil,
-save the image in a temporary file.  If FILENAME is a string, save the
-PostScript image in a file with that name.  If FILENAME is t, prompts for a
-file name.
-
-See also documentation for `pr-list-directory'.
-
-(fn N-UP DIR FILE-REGEXP &optional FILENAME)" t)
-(autoload 'pr-ps-directory-ps-print "printing"
-"Print directory using PostScript printer or through ghostscript.
-
-It depends on `pr-print-using-ghostscript'.
-
-Interactively, the command prompts for N-UP printing number, a directory, a
-file name regexp for matching and, when you use a prefix argument (\\[universal-argument]), the
-command prompts the user for a file name, and saves the PostScript image in
-that file instead of saving it in a temporary file.
-
-Noninteractively, if N-UP is nil, prompts for N-UP printing number.  If DIR is
-nil, prompts for DIRectory.  If FILE-REGEXP is nil, prompts for
-FILE(name)-REGEXP.  The argument FILENAME is treated as follows: if it's nil,
-save the image in a temporary file.  If FILENAME is a string, save the
-PostScript image in a file with that name.  If FILENAME is t, prompts for a
-file name.
-
-See also documentation for `pr-list-directory'.
-
-(fn N-UP DIR FILE-REGEXP &optional FILENAME)" t)
-(autoload 'pr-ps-buffer-preview "printing"
-"Preview buffer using ghostview.
-
-Interactively, the command prompts for N-UP printing number and, when you use a
-prefix argument (\\[universal-argument]), the command prompts the user for a file name, and saves
-the PostScript image in that file instead of saving it in a temporary file.
-
-Noninteractively, if N-UP is nil, prompts for N-UP printing number.  The
-argument FILENAME is treated as follows: if it's nil, save the image in a
-temporary file.  If FILENAME is a string, save the PostScript image in a file
-with that name.  If FILENAME is t, prompts for a file name.
-
-(fn N-UP &optional FILENAME)" t)
-(autoload 'pr-ps-buffer-using-ghostscript "printing"
-"Print buffer using PostScript through ghostscript.
-
-Interactively, the command prompts for N-UP printing number and, when you use a
-prefix argument (\\[universal-argument]), the command prompts the user for a file name, and saves
-the PostScript image in that file instead of sending it to the printer.
-
-Noninteractively, if N-UP is nil, prompts for N-UP printing number.  The
-argument FILENAME is treated as follows: if it's nil, send the image to the
-printer.  If FILENAME is a string, save the PostScript image in a file with
-that name.  If FILENAME is t, prompts for a file name.
-
-(fn N-UP &optional FILENAME)" t)
-(autoload 'pr-ps-buffer-print "printing"
-"Print buffer using PostScript printer.
-
-Interactively, the command prompts for N-UP printing number and, when you use a
-prefix argument (\\[universal-argument]), the command prompts the user for a file name, and saves
-the PostScript image in that file instead of sending it to the printer.
-
-Noninteractively, if N-UP is nil, prompts for N-UP printing number.  The
-argument FILENAME is treated as follows: if it's nil, send the image to the
-printer.  If FILENAME is a string, save the PostScript image in a file with
-that name.  If FILENAME is t, prompts for a file name.
-
-(fn N-UP &optional FILENAME)" t)
-(autoload 'pr-ps-buffer-ps-print "printing"
-"Print buffer using PostScript printer or through ghostscript.
-
-It depends on `pr-print-using-ghostscript'.
-
-Interactively, the command prompts for N-UP printing number and, when you use a
-prefix argument (\\[universal-argument]), the command prompts the user for a file name, and saves
-the PostScript image in that file instead of sending it to the printer.
-
-Noninteractively, if N-UP is nil, prompts for N-UP printing number.  The
-argument FILENAME is treated as follows: if it's nil, send the image to the
-printer.  If FILENAME is a string, save the PostScript image in a file with
-that name.  If FILENAME is t, prompts for a file name.
-
-(fn N-UP &optional FILENAME)" t)
-(autoload 'pr-ps-region-preview "printing"
-"Preview region using ghostview.
-
-See also `pr-ps-buffer-preview'.
-
-(fn N-UP &optional FILENAME)" t)
-(autoload 'pr-ps-region-using-ghostscript "printing"
-"Print region using PostScript through ghostscript.
-
-See also `pr-ps-buffer-using-ghostscript'.
-
-(fn N-UP &optional FILENAME)" t)
-(autoload 'pr-ps-region-print "printing"
-"Print region using PostScript printer.
-
-See also `pr-ps-buffer-print'.
-
-(fn N-UP &optional FILENAME)" t)
-(autoload 'pr-ps-region-ps-print "printing"
-"Print region using PostScript printer or through ghostscript.
-
-See also `pr-ps-buffer-ps-print'.
-
-(fn N-UP &optional FILENAME)" t)
-(autoload 'pr-ps-mode-preview "printing"
-"Preview major mode using ghostview.
-
-See also `pr-ps-buffer-preview'.
-
-(fn N-UP &optional FILENAME)" t)
-(autoload 'pr-ps-mode-using-ghostscript "printing"
-"Print major mode using PostScript through ghostscript.
-
-See also `pr-ps-buffer-using-ghostscript'.
-
-(fn N-UP &optional FILENAME)" t)
-(autoload 'pr-ps-mode-print "printing"
-"Print major mode using PostScript printer.
-
-See also `pr-ps-buffer-print'.
-
-(fn N-UP &optional FILENAME)" t)
-(autoload 'pr-ps-mode-ps-print "printing"
-"Print major mode using PostScript or through ghostscript.
-
-See also `pr-ps-buffer-ps-print'.
-
-(fn N-UP &optional FILENAME)" t)
-(autoload 'pr-printify-directory "printing"
-"Replace nonprinting characters in directory with printable representations.
-The printable representations use ^ (for ASCII control characters) or hex.
-The characters tab, linefeed, space, return and formfeed are not affected.
-
-Interactively, the command prompts for a directory and a file name regexp for
-matching.
-
-Noninteractively, if DIR is nil, prompts for DIRectory.  If FILE-REGEXP is nil,
-prompts for FILE(name)-REGEXP.
-
-See also documentation for `pr-list-directory'.
-
-(fn &optional DIR FILE-REGEXP)" t)
-(autoload 'pr-printify-buffer "printing"
-"Replace nonprinting characters in buffer with printable representations.
-The printable representations use ^ (for ASCII control characters) or hex.
-The characters tab, linefeed, space, return and formfeed are not affected." t)
-(autoload 'pr-printify-region "printing"
-"Replace nonprinting characters in region with printable representations.
-The printable representations use ^ (for ASCII control characters) or hex.
-The characters tab, linefeed, space, return and formfeed are not affected." t)
-(autoload 'pr-txt-directory "printing"
-"Print directory using text printer.
-
-Interactively, the command prompts for a directory and a file name regexp for
-matching.
-
-Noninteractively, if DIR is nil, prompts for DIRectory.  If FILE-REGEXP is nil,
-prompts for FILE(name)-REGEXP.
-
-See also documentation for `pr-list-directory'.
-
-(fn &optional DIR FILE-REGEXP)" t)
-(autoload 'pr-txt-buffer "printing"
-"Print buffer using text printer." t)
-(autoload 'pr-txt-region "printing"
-"Print region using text printer." t)
-(autoload 'pr-txt-mode "printing"
-"Print major mode using text printer." t)
-(autoload 'pr-despool-preview "printing"
-"Preview spooled PostScript.
-
-Interactively, when you use a prefix argument (\\[universal-argument]), the command prompts the
-user for a file name, and saves the spooled PostScript image in that file
-instead of saving it in a temporary file.
-
-Noninteractively, the argument FILENAME is treated as follows: if it is nil,
-save the image in a temporary file.  If FILENAME is a string, save the
-PostScript image in a file with that name.
-
-(fn &optional FILENAME)" t)
-(autoload 'pr-despool-using-ghostscript "printing"
-"Print spooled PostScript using ghostscript.
-
-Interactively, when you use a prefix argument (\\[universal-argument]), the command prompts the
-user for a file name, and saves the spooled PostScript image in that file
-instead of sending it to the printer.
-
-Noninteractively, the argument FILENAME is treated as follows: if it is nil,
-send the image to the printer.  If FILENAME is a string, save the PostScript
-image in a file with that name.
-
-(fn &optional FILENAME)" t)
-(autoload 'pr-despool-print "printing"
-"Send the spooled PostScript to the printer.
-
-Interactively, when you use a prefix argument (\\[universal-argument]), the command prompts the
-user for a file name, and saves the spooled PostScript image in that file
-instead of sending it to the printer.
-
-Noninteractively, the argument FILENAME is treated as follows: if it is nil,
-send the image to the printer.  If FILENAME is a string, save the PostScript
-image in a file with that name.
-
-(fn &optional FILENAME)" t)
-(autoload 'pr-despool-ps-print "printing"
-"Send the spooled PostScript to the printer or use ghostscript to print it.
-
-Interactively, when you use a prefix argument (\\[universal-argument]), the command prompts the
-user for a file name, and saves the spooled PostScript image in that file
-instead of sending it to the printer.
-
-Noninteractively, the argument FILENAME is treated as follows: if it is nil,
-send the image to the printer.  If FILENAME is a string, save the PostScript
-image in a file with that name.
-
-(fn &optional FILENAME)" t)
-(autoload 'pr-ps-file-preview "printing"
-"Preview PostScript file FILENAME.
-
-(fn FILENAME)" t)
-(autoload 'pr-ps-file-up-preview "printing"
-"Preview PostScript file FILENAME.
-
-(fn N-UP IFILENAME &optional OFILENAME)" t)
-(autoload 'pr-ps-file-using-ghostscript "printing"
-"Print PostScript file FILENAME using ghostscript.
-
-(fn FILENAME)" t)
-(autoload 'pr-ps-file-print "printing"
-"Print PostScript file FILENAME.
-
-(fn FILENAME)" t)
-(autoload 'pr-ps-file-ps-print "printing"
-"Send PostScript file FILENAME to printer or use ghostscript to print it.
-
-(fn FILENAME)" t)
-(autoload 'pr-ps-file-up-ps-print "printing"
-"Process a PostScript file IFILENAME and send it to printer.
-
-Interactively, the command prompts for N-UP printing number, for an input
-PostScript file IFILENAME and, when you use a prefix argument (\\[universal-argument]), the
-command prompts the user for an output PostScript file name OFILENAME, and
-saves the PostScript image in that file instead of sending it to the printer.
-
-Noninteractively, if N-UP is nil, prompts for N-UP printing number.  The
-argument IFILENAME is treated as follows: if it's t, prompts for an input
-PostScript file name; otherwise, it *must* be a string that it's an input
-PostScript file name.  The argument OFILENAME is treated as follows: if it's
-nil, send the image to the printer.  If OFILENAME is a string, save the
-PostScript image in a file with that name.  If OFILENAME is t, prompts for a
-file name.
-
-(fn N-UP IFILENAME &optional OFILENAME)" t)
-(autoload 'pr-toggle-file-duplex "printing"
-"Toggle duplex for PostScript file." t)
-(autoload 'pr-toggle-file-tumble "printing"
-"Toggle tumble for PostScript file.
-
-If tumble is off, produces a printing suitable for binding on the left or
-right.
-If tumble is on, produces a printing suitable for binding at the top or
-bottom." t)
-(autoload 'pr-toggle-file-landscape "printing"
-"Toggle landscape for PostScript file." t)
-(autoload 'pr-toggle-ghostscript "printing"
-"Toggle printing using ghostscript." t)
-(autoload 'pr-toggle-faces "printing"
-"Toggle printing with faces." t)
-(autoload 'pr-toggle-spool "printing"
-"Toggle spooling." t)
-(autoload 'pr-toggle-duplex "printing"
-"Toggle duplex." t)
-(autoload 'pr-toggle-tumble "printing"
-"Toggle tumble.
-
-If tumble is off, produces a printing suitable for binding on the left or
-right.
-If tumble is on, produces a printing suitable for binding at the top or
-bottom." t)
-(autoload 'pr-toggle-landscape "printing"
-"Toggle landscape." t)
-(autoload 'pr-toggle-upside-down "printing"
-"Toggle upside-down." t)
-(autoload 'pr-toggle-line "printing"
-"Toggle line number." t)
-(autoload 'pr-toggle-zebra "printing"
-"Toggle zebra stripes." t)
-(autoload 'pr-toggle-header "printing"
-"Toggle printing header." t)
-(autoload 'pr-toggle-header-frame "printing"
-"Toggle printing header frame." t)
-(autoload 'pr-toggle-lock "printing"
-"Toggle menu lock." t)
-(autoload 'pr-toggle-region "printing"
-"Toggle whether the region is automagically detected." t)
-(autoload 'pr-toggle-mode "printing"
-"Toggle auto mode." t)
-(autoload 'pr-customize "printing"
-"Customization of the `printing' group.
-
-(fn &rest IGNORE)" t)
-(autoload 'lpr-customize "printing"
-"Customization of the `lpr' group.
-
-(fn &rest IGNORE)" t)
-(autoload 'pr-help "printing"
-"Help for the printing package.
-
-(fn &rest IGNORE)" t)
-(autoload 'pr-ps-name "printing"
-"Interactively select a PostScript printer." t)
-(autoload 'pr-txt-name "printing"
-"Interactively select a text printer." t)
-(autoload 'pr-ps-utility "printing"
-"Interactively select a PostScript utility." t)
-(autoload 'pr-show-ps-setup "printing"
-"Show current ps-print settings.
-
-(fn &rest IGNORE)" t)
-(autoload 'pr-show-pr-setup "printing"
-"Show current printing settings.
-
-(fn &rest IGNORE)" t)
-(autoload 'pr-show-lpr-setup "printing"
-"Show current lpr settings.
-
-(fn &rest IGNORE)" t)
-(autoload 'pr-ps-fast-fire "printing"
-"Fast fire function for PostScript printing.
-
-If a region is active, the region will be printed instead of the whole buffer.
-Also if the current major-mode is defined in `pr-mode-alist', the settings in
-`pr-mode-alist' will be used, that is, the current buffer or region will be
-printed using `pr-ps-mode-ps-print'.
-
-
-Interactively, you have the following situations:
-
-   \\[pr-ps-fast-fire]
-      The command prompts the user for a N-UP value and printing will
-      immediately be done using the current active printer.
-
-   \\[universal-argument]   \\[pr-ps-fast-fire]
-   \\[universal-argument] 0 \\[pr-ps-fast-fire]
-      The command prompts the user for a N-UP value and also for a current
-      PostScript printer, then printing will immediately be done using the new
-      current active printer.
-
-   \\[universal-argument] 1 \\[pr-ps-fast-fire]
-      The command prompts the user for a N-UP value and also for a file name,
-      and saves the PostScript image in that file instead of sending it to the
-      printer.
-
-   \\[universal-argument] 2 \\[pr-ps-fast-fire]
-      The command prompts the user for a N-UP value, then for a current
-      PostScript printer and, finally, for a file name.  Then change the active
-      printer to that chosen by user and saves the PostScript image in
-      that file instead of sending it to the printer.
-
-
-Noninteractively, the argument N-UP should be a positive integer greater than
-zero and the argument SELECT is treated as follows:
-
-   If it's nil, send the image to the printer.
-
-   If it's a list or an integer lesser or equal to zero, the command prompts
-   the user for a current PostScript printer, then printing will immediately
-   be done using the new current active printer.
-
-   If it's an integer equal to 1, the command prompts the user for a file name
-   and saves the PostScript image in that file instead of sending it to the
-   printer.
-
-   If it's an integer greater or equal to 2, the command prompts the user for a
-   current PostScript printer and for a file name.  Then change the active
-   printer to that chosen by user and saves the PostScript image in that file
-   instead of sending it to the printer.
-
-   If it's a symbol which it's defined in `pr-ps-printer-alist', it's the new
-   active printer and printing will immediately be done using the new active
-   printer.
-
-   Otherwise, send the image to the printer.
-
-
-Note that this command always behaves as if `pr-auto-region' and `pr-auto-mode'
-are both set to t.
-
-(fn N-UP &optional SELECT)" t)
-(autoload 'pr-txt-fast-fire "printing"
-"Fast fire function for text printing.
-
-If a region is active, the region will be printed instead of the whole buffer.
-Also if the current major-mode is defined in `pr-mode-alist', the settings in
-`pr-mode-alist' will be used, that is, the current buffer or region will be
-printed using `pr-txt-mode'.
-
-Interactively, when you use a prefix argument (\\[universal-argument]), the command prompts the
-user for a new active text printer.
-
-Noninteractively, the argument SELECT-PRINTER is treated as follows:
-
-   If it's nil, the printing is sent to the current active text printer.
-
-   If it's a symbol which it's defined in `pr-txt-printer-alist', it's the new
-   active printer and printing will immediately be done using the new active
-   printer.
-
-   If it's non-nil, the command prompts the user for a new active text printer.
-
-Note that this command always behaves as if `pr-auto-region' and `pr-auto-mode'
-are both set to t.
-
-(fn &optional SELECT-PRINTER)" t)
-(register-definition-prefixes "printing" '("lpr-setup" "pr-"))
 
 
 ;;; Generated autoloads from proced.el
@@ -23273,15 +21464,6 @@ With prefix argument ARG, restart the Prolog process if running before.
 (register-definition-prefixes "prolog" '("mercury-mode-map" "prolog-"))
 
 
-;;; Generated autoloads from ps-bdf.el
-
-(defvar bdf-directory-list (if (memq system-type '(ms-dos windows-nt)) (list (expand-file-name "fonts/bdf" installation-directory)) '("/usr/local/share/emacs/fonts/bdf"))
-"List of directories to search for `BDF' font files.
-The default value is (\"/usr/local/share/emacs/fonts/bdf\").")
-(custom-autoload 'bdf-directory-list "ps-bdf" t)
-(register-definition-prefixes "ps-bdf" '("bdf-"))
-
-
 ;;; Generated autoloads from progmodes/ps-mode.el
 
 (push '(ps-mode 1 1 9) package--builtin-versions)
@@ -23323,180 +21505,6 @@ point to the corresponding spot in the PostScript window, if input
 to the interpreter was sent from that window.
 Typing \\<ps-run-mode-map>\\[ps-run-goto-error] when the cursor is at the number has the same effect." t)
 (register-definition-prefixes "ps-mode" '("ps-"))
-
-
-;;; Generated autoloads from ps-mule.el
-
-(register-definition-prefixes "ps-mule" '("ps-mule-"))
-
-
-;;; Generated autoloads from ps-print.el
-
-(defvar ps-page-dimensions-database (list (list 'a4 (/ (* 72 21.0) 2.54) (/ (* 72 29.7) 2.54) "A4") (list 'a3 (/ (* 72 29.7) 2.54) (/ (* 72 42.0) 2.54) "A3") (list 'letter (* 72 8.5) (* 72 11.0) "Letter") (list 'legal (* 72 8.5) (* 72 14.0) "Legal") (list 'letter-small (* 72 7.68) (* 72 10.16) "LetterSmall") (list 'tabloid (* 72 11.0) (* 72 17.0) "Tabloid") (list 'ledger (* 72 17.0) (* 72 11.0) "Ledger") (list 'statement (* 72 5.5) (* 72 8.5) "Statement") (list 'executive (* 72 7.5) (* 72 10.0) "Executive") (list 'a4small (* 72 7.47) (* 72 10.85) "A4Small") (list 'b4 (* 72 10.125) (* 72 14.33) "B4") (list 'b5 (* 72 7.16) (* 72 10.125) "B5") '(addresslarge 236.0 99.0 "AddressLarge") '(addresssmall 236.0 68.0 "AddressSmall") '(cuthanging13 90.0 222.0 "CutHanging13") '(cuthanging15 90.0 114.0 "CutHanging15") '(diskette 181.0 136.0 "Diskette") '(eurofilefolder 139.0 112.0 "EuropeanFilefolder") '(eurofoldernarrow 526.0 107.0 "EuroFolderNarrow") '(eurofolderwide 526.0 136.0 "EuroFolderWide") '(euronamebadge 189.0 108.0 "EuroNameBadge") '(euronamebadgelarge 223.0 136.0 "EuroNameBadgeLarge") '(filefolder 230.0 37.0 "FileFolder") '(jewelry 76.0 136.0 "Jewelry") '(mediabadge 180.0 136.0 "MediaBadge") '(multipurpose 126.0 68.0 "MultiPurpose") '(retaillabel 90.0 104.0 "RetailLabel") '(shipping 271.0 136.0 "Shipping") '(slide35mm 26.0 104.0 "Slide35mm") '(spine8mm 187.0 26.0 "Spine8mm") '(topcoated 425.19685 136.0 "TopCoatedPaper") '(topcoatedpaper 396.0 136.0 "TopcoatedPaper150") '(vhsface 205.0 127.0 "VHSFace") '(vhsspine 400.0 50.0 "VHSSpine") '(zipdisk 156.0 136.0 "ZipDisk"))
-"List associating a symbolic paper type to its width, height and doc media.
-See `ps-paper-type'.")
-(custom-autoload 'ps-page-dimensions-database "ps-print" t)
-(defvar ps-paper-type 'letter
-"Specify the size of paper to format for.
-Should be one of the paper types defined in `ps-page-dimensions-database', for
-example `letter', `legal' or `a4'.")
-(custom-autoload 'ps-paper-type "ps-print" t)
-(defvar ps-print-color-p t
-"Specify how buffer's text color is printed.
-
-Valid values are:
-
-   nil		Do not print colors.
-
-   t		Print colors.
-
-   black-white	Print colors on black/white printer.
-		See also `ps-black-white-faces'.
-
-Any other value is treated as t.")
-(custom-autoload 'ps-print-color-p "ps-print" t)
-(autoload 'ps-print-customize "ps-print"
-"Customization of ps-print group." t)
-(autoload 'ps-print-buffer "ps-print"
-"Generate and print a PostScript image of the buffer.
-
-Interactively, when you use a prefix argument (\\[universal-argument]), the command prompts the
-user for a file name, and saves the PostScript image in that file instead of
-sending it to the printer.
-
-Noninteractively, the argument FILENAME is treated as follows: if it is nil,
-send the image to the printer.  If FILENAME is a string, save the PostScript
-image in a file with that name.
-
-(fn &optional FILENAME)" t)
-(autoload 'ps-print-buffer-with-faces "ps-print"
-"Generate and print a PostScript image of the buffer.
-Like `ps-print-buffer', but includes font, color, and underline information in
-the generated image.  This command works only if you are using a window system,
-so it has a way to determine color values.
-
-(fn &optional FILENAME)" t)
-(autoload 'ps-print-region "ps-print"
-"Generate and print a PostScript image of the region.
-Like `ps-print-buffer', but prints just the current region.
-
-(fn FROM TO &optional FILENAME)" t)
-(autoload 'ps-print-region-with-faces "ps-print"
-"Generate and print a PostScript image of the region.
-Like `ps-print-region', but includes font, color, and underline information in
-the generated image.  This command works only if you are using a window system,
-so it has a way to determine color values.
-
-(fn FROM TO &optional FILENAME)" t)
-(autoload 'ps-spool-buffer "ps-print"
-"Generate and spool a PostScript image of the buffer.
-Like `ps-print-buffer' except that the PostScript image is saved in a local
-buffer to be sent to the printer later.
-
-Use the command `ps-despool' to send the spooled images to the printer." t)
-(autoload 'ps-spool-buffer-with-faces "ps-print"
-"Generate and spool a PostScript image of the buffer.
-Like the command `ps-spool-buffer', but includes font, color, and underline
-information in the generated image.  This command works only if you are using
-a window system, so it has a way to determine color values.
-
-Use the command `ps-despool' to send the spooled images to the printer." t)
-(autoload 'ps-spool-region "ps-print"
-"Generate a PostScript image of the region and spool locally.
-Like `ps-spool-buffer', but spools just the current region.
-
-Use the command `ps-despool' to send the spooled images to the printer.
-
-(fn FROM TO)" t)
-(autoload 'ps-spool-region-with-faces "ps-print"
-"Generate a PostScript image of the region and spool locally.
-Like `ps-spool-region', but includes font, color, and underline information in
-the generated image.  This command works only if you are using a window system,
-so it has a way to determine color values.
-
-Use the command `ps-despool' to send the spooled images to the printer.
-
-(fn FROM TO)" t)
-(autoload 'ps-despool "ps-print"
-"Send the spooled PostScript to the printer.
-
-Interactively, when you use a prefix argument (\\[universal-argument]), the command prompts the
-user for a file name, and saves the spooled PostScript image in that file
-instead of sending it to the printer.
-
-Noninteractively, the argument FILENAME is treated as follows: if it is nil,
-send the image to the printer.  If FILENAME is a string, save the PostScript
-image in a file with that name.
-
-(fn &optional FILENAME)" t)
-(autoload 'ps-line-lengths "ps-print"
-"Display the correspondence between a line length and a font size.
-Done using the current ps-print setup.
-Try: pr -t file | awk \\='{printf \"%3d %s
-\", length($0), $0}\\=' | sort -r | head" t)
-(autoload 'ps-nb-pages-buffer "ps-print"
-"Display number of pages to print this buffer, for various font heights.
-The table depends on the current ps-print setup.
-
-(fn NB-LINES)" t)
-(autoload 'ps-nb-pages-region "ps-print"
-"Display number of pages to print the region, for various font heights.
-The table depends on the current ps-print setup.
-
-(fn NB-LINES)" t)
-(autoload 'ps-setup "ps-print"
-"Return the current PostScript-generation setup.")
-(autoload 'ps-extend-face-list "ps-print"
-"Extend face in ALIST-SYM.
-
-If optional MERGE-P is non-nil, extensions in FACE-EXTENSION-LIST are merged
-with face extension in ALIST-SYM; otherwise, overrides.
-
-If optional ALIST-SYM is nil, `ps-print-face-extension-alist' is used;
-otherwise, it should be an alist symbol.
-
-The elements in FACE-EXTENSION-LIST are like those for `ps-extend-face'.
-
-See `ps-extend-face' for documentation.
-
-(fn FACE-EXTENSION-LIST &optional MERGE-P ALIST-SYM)")
-(autoload 'ps-extend-face "ps-print"
-"Extend face in ALIST-SYM.
-
-If optional MERGE-P is non-nil, extensions in FACE-EXTENSION list are merged
-with face extensions in ALIST-SYM; otherwise, overrides.
-
-If optional ALIST-SYM is nil, `ps-print-face-extension-alist' is used;
-otherwise, it should be an alist symbol.
-
-The elements of FACE-EXTENSION list have the form:
-
-   (FACE-NAME FOREGROUND BACKGROUND EXTENSION...)
-
-FACE-NAME is a face name symbol.
-
-FOREGROUND and BACKGROUND may be nil or a string that denotes the
-foreground and background colors respectively.
-
-EXTENSION is one of the following symbols:
-   bold      - use bold font.
-   italic    - use italic font.
-   underline - put a line under text.
-   strikeout - like underline, but the line is in middle of text.
-   overline  - like underline, but the line is over the text.
-   shadow    - text will have a shadow.
-   box       - text will be surrounded by a box.
-   outline   - print characters as hollow outlines.
-
-If EXTENSION is any other symbol, it is ignored.
-
-(fn FACE-EXTENSION &optional MERGE-P ALIST-SYM)")
-(register-definition-prefixes "ps-print" '("ps-"))
-
-
-;;; Generated autoloads from ps-samp.el
-
-(register-definition-prefixes "ps-samp" '("ps-"))
 
 
 ;;; Generated autoloads from pulse.el
@@ -25685,47 +23693,6 @@ This sets the variable `server-stop-automatically' (which see).
 (register-definition-prefixes "server" '("server-"))
 
 
-;;; Generated autoloads from ses.el
-
-(autoload 'ses-mode "ses"
-"Major mode for Simple Emacs Spreadsheet.
-
-When you invoke SES in a new buffer, it is divided into cells
-that you can enter data into.  You can navigate the cells with
-the arrow keys and add more cells with the tab key.  The contents
-of these cells can be numbers, text, or Lisp expressions.  (To
-enter text, enclose it in double quotes.)
-
-In an expression, you can use cell coordinates to refer to the
-contents of another cell.  For example, you can sum a range of
-cells with `(+ A1 A2 A3)'.  There are specialized functions like
-`ses+' (addition for ranges with empty cells), `ses-average' (for
-performing calculations on cells), and `ses-range' and `ses-select'
-(for extracting ranges of cells).
-
-Each cell also has a print function that controls how it is
-displayed.
-
-Each SES buffer is divided into a print area and a data area.
-Normally, you can simply use SES to look at and manipulate the print
-area, and let SES manage the data area outside the visible region.
-
-See \"ses-example.ses\" (in `data-directory') for an example
-spreadsheet, and the Info node `(ses)Top.'
-
-In the following, note the separate keymaps for cell editing mode
-and print mode specifications.  Key definitions:
-
-\\{ses-mode-map}
-These key definitions are active only in the print area (the visible
-part):
-\\{ses-mode-print-map}
-These are active only in the minibuffer, when entering or editing a
-formula:
-\\{ses-mode-edit-map}" t)
-(register-definition-prefixes "ses" '("ses"))
-
-
 ;;; Generated autoloads from textmodes/sgml-mode.el
 
 (autoload 'sgml-mode "sgml-mode"
@@ -26574,20 +24541,6 @@ disabled.
 ;;; Generated autoloads from net/socks.el
 
 (register-definition-prefixes "socks" '("socks-"))
-
-
-;;; Generated autoloads from calendar/solar.el
-
-(autoload 'sunrise-sunset "solar"
-"Local time of sunrise and sunset for today.  Accurate to a few seconds.
-If called with an optional prefix argument ARG, prompt for date.
-If called with an optional double prefix argument, prompt for
-longitude, latitude, time zone, and date, and always use standard time.
-
-This function is suitable for execution in an init file.
-
-(fn &optional ARG)" t)
-(register-definition-prefixes "solar" '("calendar-" "diary-sunrise-sunset" "solar-"))
 
 
 ;;; Generated autoloads from sort.el
@@ -28563,11 +26516,6 @@ Prefix argument means invert sense of `tcl-use-smart-word-finder'.
 (register-definition-prefixes "tcl" '("inferior-tcl-" "run-tcl" "switch-to-tcl" "tcl-"))
 
 
-;;; Generated autoloads from emacs-lisp/tcover-ses.el
-
-(register-definition-prefixes "tcover-ses" '("ses-exercise"))
-
-
 ;;; Generated autoloads from net/telnet.el
 
 (autoload 'telnet "telnet"
@@ -29564,102 +27512,6 @@ ARG is positive, otherwise nil.
 (register-definition-prefixes "time-stamp" '("time-stamp-"))
 
 
-;;; Generated autoloads from calendar/timeclock.el
-
-(defvar timeclock-mode-line-display nil
-"Non-nil if Timeclock-Mode-Line-Display mode is enabled.
-See the `timeclock-mode-line-display' command
-for a description of this minor mode.
-Setting this variable directly does not take effect;
-either customize it (see the info node `Easy Customization')
-or call the function `timeclock-mode-line-display'.")
-(custom-autoload 'timeclock-mode-line-display "timeclock" nil)
-(autoload 'timeclock-mode-line-display "timeclock"
-"Toggle display of the amount of time left today in the mode line.
-If `timeclock-use-display-time' is non-nil (the default), then
-the function `display-time-mode' must be active, and the mode line
-will be updated whenever the time display is updated.  Otherwise,
-the timeclock will use its own sixty second timer to do its
-updating.  With prefix ARG, turn mode line display on if and only
-if ARG is positive.  Returns the new status of timeclock mode line
-display (non-nil means on).
-
-If using a customized `timeclock-workday' value, this should be
-set before switching this mode on.
-
-(fn &optional ARG)" t)
-(autoload 'timeclock-in "timeclock"
-"Clock in, recording the current time moment in the timelog.
-With a numeric prefix ARG, record the fact that today has only that
-many hours in it to be worked.  If ARG is a non-numeric prefix argument
-(non-nil, but not a number), 0 is assumed (working on a holiday or
-weekend).  *If not called interactively, ARG should be the number of
-_seconds_ worked today*.  This feature only has effect the first time
-this function is called within a day.
-
-PROJECT is the project being clocked into.  If PROJECT is nil, and
-FIND-PROJECT is non-nil -- or the user calls `timeclock-in'
-interactively -- call the function `timeclock-get-project-function' to
-discover the name of the project.
-
-(fn &optional ARG PROJECT FIND-PROJECT)" t)
-(autoload 'timeclock-out "timeclock"
-"Clock out, recording the current time moment in the timelog.
-If a prefix ARG is given, the user has completed the project that was
-begun during the last time segment.
-
-REASON is the user's reason for clocking out.  If REASON is nil, and
-FIND-REASON is non-nil -- or the user calls `timeclock-out'
-interactively -- call the function `timeclock-get-reason-function' to
-discover the reason.
-
-(fn &optional ARG REASON FIND-REASON)" t)
-(autoload 'timeclock-status-string "timeclock"
-"Report the overall timeclock status at the present moment.
-If SHOW-SECONDS is non-nil, display second resolution.
-If TODAY-ONLY is non-nil, the display will be relative only to time
-worked today, ignoring the time worked on previous days.
-
-(fn &optional SHOW-SECONDS TODAY-ONLY)" t)
-(autoload 'timeclock-change "timeclock"
-"Change to working on a different project.
-This clocks out of the current project, then clocks in on a new one.
-With a prefix ARG, consider the previous project as finished at the
-time of changeover.  PROJECT is the name of the last project you were
-working on.
-
-(fn &optional ARG PROJECT)" t)
-(autoload 'timeclock-query-out "timeclock"
-"Ask the user whether to clock out.
-This is a useful function for adding to `kill-emacs-query-functions'.")
-(autoload 'timeclock-reread-log "timeclock"
-"Re-read the timeclock, to account for external changes.
-Returns the new value of `timeclock-discrepancy'." t)
-(autoload 'timeclock-workday-remaining-string "timeclock"
-"Return a string representing the amount of time left today.
-Display second resolution if SHOW-SECONDS is non-nil.  If TODAY-ONLY
-is non-nil, the display will be relative only to time worked today.
-See `timeclock-relative' for more information about the meaning of
-\"relative to today\".
-
-(fn &optional SHOW-SECONDS TODAY-ONLY)" t)
-(autoload 'timeclock-workday-elapsed-string "timeclock"
-"Return a string representing the amount of time worked today.
-Display seconds resolution if SHOW-SECONDS is non-nil.  If RELATIVE is
-non-nil, the amount returned will be relative to past time worked.
-
-(fn &optional SHOW-SECONDS)" t)
-(autoload 'timeclock-when-to-leave-string "timeclock"
-"Return a string representing the end of today's workday.
-This string is relative to the value of `timeclock-workday'.  If
-SHOW-SECONDS is non-nil, the value printed/returned will include
-seconds.  If TODAY-ONLY is non-nil, the value returned will be
-relative only to the time worked today, and not to past time.
-
-(fn &optional SHOW-SECONDS TODAY-ONLY)" t)
-(register-definition-prefixes "timeclock" '("timeclock-"))
-
-
 ;;; Generated autoloads from emacs-lisp/timeout.el
 
 (push '(timeout 2 1 6) package--builtin-versions)
@@ -30173,7 +28025,7 @@ Interactively, with a prefix argument, prompt for a different method." t)
 
 ;;; Generated autoloads from net/tramp-ftp.el
 
-(register-definition-prefixes "tramp-ftp" '("tramp-"))
+(register-definition-prefixes "tramp-ftp" '("tramp-ftp-"))
 
 
 ;;; Generated autoloads from net/tramp-fuse.el
@@ -32533,31 +30385,6 @@ should be applied to the background or to the foreground.
 (register-definition-prefixes "vc-annotate" '("vc-"))
 
 
-;;; Generated autoloads from vc/vc-bzr.el
-
-(defconst vc-bzr-admin-dirname ".bzr"
-"Name of the directory containing Bzr repository status files.")
-(defconst vc-bzr-admin-checkout-format-file (concat vc-bzr-admin-dirname "/checkout/format")
-"Name of the format file in a .bzr directory.")
- (defun vc-bzr-registered (file)
-  (if (vc-find-root file vc-bzr-admin-checkout-format-file)
-      (progn
-        (load "vc-bzr" nil t)
-        (vc-bzr-registered file))))
-(register-definition-prefixes "vc-bzr" '("vc-bzr-"))
-
-
-;;; Generated autoloads from vc/vc-cvs.el
-
-(defun vc-cvs-registered (f)
-  "Return non-nil if file F is registered with CVS."
-  (when (file-readable-p (expand-file-name
-			  "CVS/Entries" (file-name-directory f)))
-      (load "vc-cvs" nil t)
-      (vc-cvs-registered f)))
-(register-definition-prefixes "vc-cvs" '("vc-cvs-"))
-
-
 ;;; Generated autoloads from vc/vc-dir.el
 
 (autoload 'vc-dir-root "vc-dir"
@@ -32624,11 +30451,6 @@ that is inserted into the command line before the filename.
 (register-definition-prefixes "vc-dispatcher" '("vc-"))
 
 
-;;; Generated autoloads from vc/vc-filewise.el
-
-(register-definition-prefixes "vc-filewise" '("vc-"))
-
-
 ;;; Generated autoloads from vc/vc-git.el
 
 (put 'vc-git-annotate-switches 'safe-local-variable (lambda (switches) (equal switches "-w")))
@@ -32658,64 +30480,6 @@ This command shares argument histories with \\[rgrep] and \\[grep].
 
 (fn REGEXP &optional FILES DIR)" t)
 (register-definition-prefixes "vc-git" '("vc-"))
-
-
-;;; Generated autoloads from vc/vc-hg.el
-
- (defun vc-hg-registered (file)
-  "Return non-nil if FILE is registered with hg."
-  (if (vc-find-root file ".hg")       ; short cut
-      (progn
-        (load "vc-hg" nil t)
-        (vc-hg-registered file))))
-(register-definition-prefixes "vc-hg" '("vc-hg-"))
-
-
-;;; Generated autoloads from vc/vc-rcs.el
-
-(defvar vc-rcs-master-templates '("%sRCS/%s,v" "%s%s,v" "%sRCS/%s")
-"Where to look for RCS master files.
-For a description of possible values, see `vc-check-master-templates'.")
-(custom-autoload 'vc-rcs-master-templates "vc-rcs" t)
-(defun vc-rcs-registered (f) (vc-default-registered 'RCS f))
-(register-definition-prefixes "vc-rcs" '("vc-r"))
-
-
-;;; Generated autoloads from vc/vc-sccs.el
-
-(defvar vc-sccs-master-templates '("%sSCCS/s.%s" "%ss.%s" vc-sccs-search-project-dir)
-"Where to look for SCCS master files.
-For a description of possible values, see `vc-check-master-templates'.")
-(custom-autoload 'vc-sccs-master-templates "vc-sccs" t)
-(defun vc-sccs-registered (f) (vc-default-registered 'SCCS f))
-(defun vc-sccs-search-project-dir (_dirname basename)
-"Return the name of a master file in the SCCS project directory.
-Does not check whether the file exists but returns nil if it does not
-find any project directory." (let ((project-dir (getenv "PROJECTDIR")) dirs dir) (when project-dir (if (file-name-absolute-p project-dir) (setq dirs '("SCCS" "")) (setq dirs '("src/SCCS" "src" "source/SCCS" "source")) (setq project-dir (expand-file-name (concat "~" project-dir)))) (while (and (not dir) dirs) (setq dir (expand-file-name (car dirs) project-dir)) (unless (file-directory-p dir) (setq dir nil) (setq dirs (cdr dirs)))) (and dir (expand-file-name (concat "s." basename) dir)))))
-(register-definition-prefixes "vc-sccs" '("vc-sccs-"))
-
-
-;;; Generated autoloads from vc/vc-src.el
-
-(defvar vc-src-master-templates '("%s.src/%s,v")
-"Where to look for SRC master files.
-For a description of possible values, see `vc-check-master-templates'.")
-(custom-autoload 'vc-src-master-templates "vc-src" t)
-(defun vc-src-registered (f) (vc-default-registered 'src f))
-(register-definition-prefixes "vc-src" '("vc-src-"))
-
-
-;;; Generated autoloads from vc/vc-svn.el
-
- (defun vc-svn-registered (f)
-  (let ((admin-dir (cond ((and (eq system-type 'windows-nt)
-                               (getenv "SVN_ASP_DOT_NET_HACK"))
-                          "_svn")
-                         (t ".svn"))))
-    (when (vc-find-root f admin-dir)
-      (load "vc-svn" nil t)
-      (vc-svn-registered f))))
-(register-definition-prefixes "vc-svn" '("vc-svn-"))
 
 
 ;;; Generated autoloads from vcursor.el
@@ -32780,726 +30544,6 @@ In addition to any hooks its parent mode `prog-mode' might have run,
 this mode runs the hook `vera-mode-hook', as the final or penultimate
 step during initialization." t)
 (register-definition-prefixes "vera-mode" '("vera-"))
-
-
-;;; Generated autoloads from progmodes/verilog-mode.el
-
-(push '(verilog-mode 2026 4 14 10117132) package--builtin-versions)
-(autoload 'verilog-mode "verilog-mode"
-"Major mode for editing Verilog code.
-\\<verilog-mode-map>
-See \\[describe-function] verilog-auto (\\[verilog-auto]) for details on how
-AUTOs can improve coding efficiency.
-
-Use \\[verilog-faq] for a pointer to frequently asked questions.
-
-NEWLINE, TAB indents for Verilog code.
-Delete converts tabs to spaces as it moves back.
-
-Supports highlighting.
-
-Turning on Verilog mode calls the value of the variable `verilog-mode-hook'
-with no args, if that value is non-nil.
-
-Variables controlling indentation/edit style:
-
- variable `verilog-indent-level'      (default 3)
-   Indentation of Verilog statements with respect to containing block.
- `verilog-indent-level-module'        (default 3)
-   Absolute indentation of Module level Verilog statements.
-   Set to 0 to get initial and always statements lined up
-   on the left side of your screen.
- `verilog-indent-level-declaration'   (default 3)
-   Indentation of declarations with respect to containing block.
-   Set to 0 to get them list right under containing block.
- `verilog-indent-level-behavioral'    (default 3)
-   Indentation of first begin in a task or function block
-   Set to 0 to get such code to lined up underneath the task or
-   function keyword.
- `verilog-indent-level-directive'     (default 1)
-   Indentation of \\=`ifdef/\\=`endif blocks.
- `verilog-indent-ignore-multiline-defines' (default t)
-   Non-nil means ignore indentation on lines that are part of a multiline
-   define.
- `verilog-indent-ignore-regexp'     (default nil
-   Regexp that matches lines that should be ignored for indentation.
- `verilog-cexp-indent'              (default 1)
-   Indentation of Verilog statements broken across lines i.e.:
-      if (a)
-        begin
- `verilog-case-indent'              (default 2)
-   Indentation for case statements.
- `verilog-auto-newline'             (default nil)
-   Non-nil means automatically newline after semicolons and the punctuation
-   mark after an end.
- `verilog-auto-indent-on-newline'   (default t)
-   Non-nil means automatically indent line after newline.
- `verilog-tab-always-indent'        (default t)
-   Non-nil means TAB in Verilog mode should always reindent the current line,
-   regardless of where in the line point is when the TAB command is used.
- `verilog-indent-begin-after-if'    (default t)
-   Non-nil means to indent begin statements following a preceding
-   if, else, while, for and repeat statements, if any.  Otherwise,
-   the begin is lined up with the preceding token.  If t, you get:
-      if (a)
-         begin // amount of indent based on `verilog-cexp-indent'
-   otherwise you get:
-      if (a)
-      begin
- `verilog-indent-class-inside-pkg'  (default t)
-   Non-nil means indent classes inside packages.
-   Otherwise, classes have zero indentation.
- `verilog-auto-endcomments'         (default t)
-   Non-nil means a comment /* ... */ is set after the ends which ends
-   cases, tasks, functions and modules.
-   The type and name of the object will be set between the braces.
- `verilog-minimum-comment-distance' (default 10)
-   Minimum distance (in lines) between begin and end required before a comment
-   will be inserted.  Setting this variable to zero results in every
-   end acquiring a comment; the default avoids too many redundant
-   comments in tight quarters.
- `verilog-align-decl-expr-comments' (default t)
-   Non-nil means align declaration and expressions comments.
- `verilog-align-comment-distance'   (default 1)
-   Distance (in spaces) between longest declaration and comments.
-   Only works if `verilog-align-decl-expr-comments' is non-nil.
- `verilog-align-assign-expr'        (default nil)
-   Non-nil means align expressions of continuous assignments.
- `verilog-align-typedef-regexp'     (default nil)
-   Regexp that matches user typedefs for declaration alignment.
- `verilog-align-typedef-words'      (default nil)
-   List of words that match user typedefs for declaration alignment.
- `verilog-auto-lineup'              (default `declarations')
-   List of contexts where auto lineup of code should be done.
-
-Variables controlling other actions:
-
- `verilog-linter'                   (default `none')
-   Unix program to call to run the lint checker.  This is the default
-   command for \\[compile-command] and \\[verilog-auto-save-compile].
-
-See \\[customize] for the complete list of variables.
-
-AUTO expansion functions are, in part:
-
-    \\[verilog-auto]  Expand AUTO statements.
-    \\[verilog-delete-auto]  Remove the AUTOs.
-    \\[verilog-inject-auto]  Insert AUTOs for the first time.
-
-Some other functions are:
-
-    \\[completion-at-point]    Complete word with appropriate possibilities.
-    \\[verilog-mark-defun]  Mark function.
-    \\[verilog-beg-of-defun]  Move to beginning of current function.
-    \\[verilog-end-of-defun]  Move to end of current function.
-    \\[verilog-label-be]  Label matching begin ... end, fork ... join, etc
-                          statements.
-
-    \\[verilog-comment-region]  Put marked area in a comment.
-    \\[verilog-uncomment-region]  Uncomment an area commented with
-                                  \\[verilog-comment-region].
-    \\[verilog-insert-block]  Insert begin ... end.
-    \\[verilog-star-comment]    Insert /* ... */.
-
-    \\[verilog-sk-always]  Insert an always @(AS) begin .. end block.
-    \\[verilog-sk-begin]  Insert a begin .. end block.
-    \\[verilog-sk-case]  Insert a case block, prompting for details.
-    \\[verilog-sk-for]  Insert a for (...) begin .. end block, prompting for
-                        details.
-    \\[verilog-sk-generate]  Insert a generate .. endgenerate block.
-    \\[verilog-sk-header]  Insert a header block at the top of file.
-    \\[verilog-sk-initial]  Insert an initial begin .. end block.
-    \\[verilog-sk-fork]  Insert a fork begin .. end .. join block.
-    \\[verilog-sk-module]  Insert a module .. (/*AUTOARG*/);.. endmodule block.
-    \\[verilog-sk-ovm-class]  Insert an OVM Class block.
-    \\[verilog-sk-uvm-object]  Insert an UVM Object block.
-    \\[verilog-sk-uvm-component]  Insert an UVM Component block.
-    \\[verilog-sk-primitive]  Insert a primitive .. (.. );.. endprimitive block.
-    \\[verilog-sk-repeat]  Insert a repeat (..) begin .. end block.
-    \\[verilog-sk-specify]  Insert a specify .. endspecify block.
-    \\[verilog-sk-task]  Insert a task .. begin .. end endtask block.
-    \\[verilog-sk-while]  Insert a while (...) begin .. end block,
-                       prompting for details.
-    \\[verilog-sk-casex]  Insert a casex (...) item: begin.. end endcase block,
-                       prompting for details.
-    \\[verilog-sk-casez]  Insert a casez (...) item: begin.. end endcase block,
-                       prompting for details.
-    \\[verilog-sk-if]  Insert an if (..) begin .. end block.
-    \\[verilog-sk-else-if]  Insert an else if (..) begin .. end block.
-    \\[verilog-sk-comment]  Insert a comment block.
-    \\[verilog-sk-assign]  Insert an assign .. = ..; statement.
-    \\[verilog-sk-function]  Insert a function .. begin .. end endfunction
-                             block.
-    \\[verilog-sk-input]  Insert an input declaration, prompting for details.
-    \\[verilog-sk-output]  Insert an output declaration, prompting for details.
-    \\[verilog-sk-state-machine]  Insert a state machine definition, prompting
-                                  for details.
-    \\[verilog-sk-inout]  Insert an inout declaration, prompting for details.
-    \\[verilog-sk-wire]  Insert a wire declaration, prompting for details.
-    \\[verilog-sk-reg]  Insert a register declaration, prompting for details.
-    \\[verilog-sk-define-signal]  Define signal under point as a register at
-                                  the top of the module.
-
-All key bindings can be seen in a Verilog-buffer with \\[describe-bindings].
-Key bindings specific to `verilog-mode-map' are:
-
-\\{verilog-mode-map}" t)
-(register-definition-prefixes "verilog-mode" '("electric-verilog-" "verilog-" "vl-"))
-
-
-;;; Generated autoloads from progmodes/vhdl-mode.el
-
-(autoload 'vhdl-mode "vhdl-mode"
-"Major mode for editing VHDL code.
-
-Usage:
-------
-
-  TEMPLATE INSERTION (electrification):
-    After typing a VHDL keyword and entering `SPC', you are prompted for
-    arguments while a template is generated for that VHDL construct.  Typing
-    `RET' or `C-g' at the first (mandatory) prompt aborts the current
-    template generation.  Optional arguments are indicated by square
-    brackets and removed if the queried string is left empty.  Prompts for
-    mandatory arguments remain in the code if the queried string is left
-    empty.  They can be queried again by `C-c C-t C-q'.  Enabled
-    electrification is indicated by `/e' in the mode line.
-
-      Typing `M-SPC' after a keyword inserts a space without calling the
-    template generator.  Automatic template generation (i.e.
-    electrification) can be disabled (enabled) by typing `C-c C-m C-e' or by
-    setting option `vhdl-electric-mode' (see OPTIONS).
-
-      Template generators can be invoked from the VHDL menu, by key
-    bindings, by typing `C-c C-i C-c' and choosing a construct, or by typing
-    the keyword (i.e. first word of menu entry not in parenthesis) and
-    `SPC'.  The following abbreviations can also be used: arch, attr, cond,
-    conf, comp, cons, func, inst, pack, sig, var.
-
-      Template styles can be customized in customization group
-    `vhdl-template' (see OPTIONS).
-
-
-  HEADER INSERTION:
-    A file header can be inserted by `C-c C-t C-h'.  A file footer
-    (template at the end of the file) can be inserted by `C-c C-t C-f'.
-    See customization group `vhdl-header'.
-
-
-  STUTTERING:
-    Double striking of some keys inserts cumbersome VHDL syntax elements.
-    Stuttering can be disabled (enabled) by typing `C-c C-m C-s' or by
-    option `vhdl-stutter-mode'.  Enabled stuttering is indicated by `/s' in
-    the mode line.  The stuttering keys and their effects are:
-
-      ;;   -->  \" : \"       [   -->  (        --    -->  comment
-      ;;;  -->  \" := \"      [[  -->  [        --CR  -->  comment-out code
-      ..   -->  \" => \"      ]   -->  )        ---   -->  horizontal line
-      ,,   -->  \" <= \"      ]]  -->  ]        ----  -->  display comment
-      ==   -->  \" == \"      \\='\\='  -->  \\\"
-
-
-  WORD COMPLETION:
-    Typing `TAB' after a (not completed) word looks for a VHDL keyword or a
-    word in the buffer that starts alike, inserts it and adjusts case.
-    Re-typing `TAB' toggles through alternative word completions.  This also
-    works in the minibuffer (i.e. in template generator prompts).
-
-      Typing `TAB' after `(' looks for and inserts complete parenthesized
-    expressions (e.g. for array index ranges).  All keywords as well as
-    standard types and subprograms of VHDL have predefined abbreviations
-    (e.g., type \"std\" and `TAB' will toggle through all standard types
-    beginning with \"std\").
-
-      Typing `TAB' after a non-word character indents the line if at the
-    beginning of a line (i.e. no preceding non-blank characters), and
-    inserts a tabulator stop otherwise.  `M-TAB' always inserts a tabulator
-    stop.
-
-
-  COMMENTS:
-        `--'       puts a single comment.
-        `---'      draws a horizontal line for separating code segments.
-        `----'     inserts a display comment, i.e. two horizontal lines
-                   with a comment in between.
-        `--CR'     comments out code on that line.  Re-hitting CR comments
-                   out following lines.
-        `C-c C-c'  comments out a region if not commented out,
-                   uncomments a region if already commented out.  Option
-                   `comment-style' defines where the comment characters
-                   should be placed (beginning of line, indent, etc.).
-
-      You are prompted for comments after object definitions (i.e. signals,
-    variables, constants, ports) and after subprogram and process
-    specifications if option `vhdl-prompt-for-comments' is non-nil.
-    Comments are automatically inserted as additional labels (e.g. after
-    begin statements) and as help comments if `vhdl-self-insert-comments' is
-    non-nil.
-
-      Inline comments (i.e. comments after a piece of code on the same line)
-    are indented at least to `vhdl-inline-comment-column'.  Comments go at
-    maximum to `vhdl-end-comment-column'.  `RET' after a space in a comment
-    will open a new comment line.  Typing beyond `vhdl-end-comment-column'
-    in a comment automatically opens a new comment line.  `M-q' re-fills
-    multi-line comments.
-
-
-  INDENTATION:
-    `TAB' indents a line if at the beginning of the line.  The amount of
-    indentation is specified by option `vhdl-basic-offset'.  `C-c C-i C-l'
-    always indents the current line (is bound to `TAB' if option
-    `vhdl-intelligent-tab' is nil).  If a region is active, `TAB' indents
-    the entire region.
-
-      Indentation can be done for a group of lines (`C-c C-i C-g'), a region
-    (`M-C-\\') or the entire buffer (menu).  Argument and port lists are
-    indented normally (nil) or relative to the opening parenthesis (non-nil)
-    according to option `vhdl-argument-list-indent'.
-
-      If option `vhdl-indent-tabs-mode' is nil, spaces are used instead of
-    tabs.  \\[tabify] and \\[untabify] allow the conversion of spaces to
-    tabs and vice versa.
-
-      Syntax-based indentation can be very slow in large files.  Option
-    `vhdl-indent-syntax-based' allows you to use faster but simpler indentation.
-
-      Option `vhdl-indent-comment-like-next-code-line' controls whether
-    comment lines are indented like the preceding or like the following code
-    line.
-
-
-  ALIGNMENT:
-    The alignment functions align operators, keywords, and inline comments
-    to beautify the code.  `C-c C-a C-a' aligns a group of consecutive lines
-    separated by blank lines, `C-c C-a C-i' a block of lines with same
-    indent.  `C-c C-a C-l' aligns all lines belonging to a list enclosed by
-    a pair of parentheses (e.g. port clause/map, argument list), and `C-c
-    C-a C-d' all lines within the declarative part of a design unit.  `C-c
-    C-a M-a' aligns an entire region.  `C-c C-a C-c' aligns inline comments
-    for a group of lines, and `C-c C-a M-c' for a region.
-
-      If option `vhdl-align-groups' is non-nil, groups of code lines
-    separated by special lines (see option `vhdl-align-group-separate') are
-    aligned individually.  If option `vhdl-align-same-indent' is non-nil,
-    blocks of lines with same indent are aligned separately.  Some templates
-    are automatically aligned after generation if option `vhdl-auto-align'
-    is non-nil.
-
-      Alignment tries to align inline comments at
-    `vhdl-inline-comment-column' and tries inline comment not to exceed
-    `vhdl-end-comment-column'.
-
-      `C-c C-x M-w' fixes up whitespace in a region.  That is, operator
-    symbols are surrounded by one space, and multiple spaces are eliminated.
-
-
-  CODE FILLING:
-    Code filling allows you to condense code (e.g. sensitivity lists or port
-    maps) by removing comments and newlines and re-wrapping so that all
-    lines are maximally filled (block filling).  `C-c C-f C-f' fills a list
-    enclosed by parenthesis, `C-c C-f C-g' a group of lines separated by
-    blank lines, `C-c C-f C-i' a block of lines with same indent, and
-    `C-c C-f M-f' an entire region.
-
-
-  CODE BEAUTIFICATION:
-    `C-c M-b' and `C-c C-b' beautify the code of a region or of the entire
-    buffer respectively.  This includes indentation, alignment, and case
-    fixing.  Code beautification can also be run non-interactively using the
-    command:
-
-      emacs -batch -l ~/.emacs filename.vhd -f vhdl-beautify-buffer
-
-
-  PORT TRANSLATION:
-    Generic and port clauses from entity or component declarations can be
-    copied (`C-c C-p C-w') and pasted as entity and component declarations,
-    as component instantiations and corresponding internal constants and
-    signals, as a generic map with constants as actual generics, and as
-    internal signal initializations (menu).
-
-      To include formals in component instantiations, see option
-    `vhdl-association-list-with-formals'.  To include comments in pasting,
-    see options `vhdl-include-...-comments'.
-
-      A clause with several generic/port names on the same line can be
-    flattened (`C-c C-p C-f') so that only one name per line exists.  The
-    direction of ports can be reversed (`C-c C-p C-r'), i.e., inputs become
-    outputs and vice versa, which can be useful in testbenches.  (This
-    reversion is done on the internal data structure and is only reflected
-    in subsequent paste operations.)
-
-      Names for actual ports, instances, testbenches, and
-    design-under-test instances can be derived from existing names according
-    to options `vhdl-...-name'.  See customization group `vhdl-port'.
-
-
-  SUBPROGRAM TRANSLATION:
-    Similar functionality exists for copying/pasting the interface of
-    subprograms (function/procedure).  A subprogram interface can be copied
-    and then pasted as a subprogram declaration, body or call (uses
-    association list with formals).
-
-
-  TESTBENCH GENERATION:
-    A copied port can also be pasted as a testbench.  The generated
-    testbench includes an entity, an architecture, and an optional
-    configuration.  The architecture contains the component declaration and
-    instantiation of the DUT as well as internal constant and signal
-    declarations.  Additional user-defined templates can be inserted.  The
-    names used for entity/architecture/configuration/DUT as well as the file
-    structure to be generated can be customized. See customization group
-   `vhdl-testbench'.
-
-
-  KEY BINDINGS:
-    Key bindings (`C-c ...') exist for most commands (see in menu).
-
-
-  VHDL MENU:
-    All commands can be found in the VHDL menu including their key bindings.
-
-
-  FILE BROWSER:
-    The speedbar allows browsing of directories and file contents.  It can
-    be accessed from the VHDL menu and is automatically opened if option
-    `vhdl-speedbar-auto-open' is non-nil.
-
-      In speedbar, open files and directories with `mouse-2' on the name and
-    browse/rescan their contents with `mouse-2'/`S-mouse-2' on the `+'.
-
-
-  DESIGN HIERARCHY BROWSER:
-    The speedbar can also be used for browsing the hierarchy of design units
-    contained in the source files of the current directory or the specified
-    projects (see option `vhdl-project-alist').
-
-      The speedbar can be switched between file, directory hierarchy and
-    project hierarchy browsing mode in the speedbar menu or by typing `f',
-    `h' or `H' in speedbar.
-
-      In speedbar, open design units with `mouse-2' on the name and browse
-    their hierarchy with `mouse-2' on the `+'.  Ports can directly be copied
-    from entities and components (in packages).  Individual design units and
-    complete designs can directly be compiled (\"Make\" menu entry).
-
-      The hierarchy is automatically updated upon saving a modified source
-    file when option `vhdl-speedbar-update-on-saving' is non-nil.  The
-    hierarchy is only updated for projects that have been opened once in the
-    speedbar.  The hierarchy is cached between Emacs sessions in a file (see
-    options in group `vhdl-speedbar').
-
-      Simple design consistency checks are done during scanning, such as
-    multiple declarations of the same unit or missing primary units that are
-    required by secondary units.
-
-
-  STRUCTURAL COMPOSITION:
-    Enables simple structural composition.  `C-c C-m C-n' creates a skeleton
-    for a new component.  Subcomponents (i.e. component declaration and
-    instantiation) can be automatically placed from a previously read port
-    (`C-c C-m C-p') or directly from the hierarchy browser (`P').  Finally,
-    all subcomponents can be automatically connected using internal signals
-    and ports (`C-c C-m C-w') following these rules:
-      - subcomponent actual ports with same name are considered to be
-        connected by a signal (internal signal or port)
-      - signals that are only inputs to subcomponents are considered as
-        inputs to this component -> input port created
-      - signals that are only outputs from subcomponents are considered as
-        outputs from this component -> output port created
-      - signals that are inputs to AND outputs from subcomponents are
-        considered as internal connections -> internal signal created
-
-      Purpose:  With appropriate naming conventions it is possible to
-    create higher design levels with only a few mouse clicks or key
-    strokes.  A new design level can be created by simply generating a new
-    component, placing the required subcomponents from the hierarchy
-    browser, and wiring everything automatically.
-
-      Note: Automatic wiring only works reliably on templates of new
-    components and component instantiations that were created by VHDL mode.
-
-      Component declarations can be placed in a components package (option
-    `vhdl-use-components-package') which can be automatically generated for
-    an entire directory or project (`C-c C-m M-p').  The VHDL'93 direct
-    component instantiation is also supported (option
-    `vhdl-use-direct-instantiation').
-
-      Configuration declarations can automatically be generated either from
-    the menu (`C-c C-m C-f') (for the architecture the cursor is in) or from
-    the speedbar menu (for the architecture under the cursor).  The
-    configurations can optionally be hierarchical (i.e. include all
-    component levels of a hierarchical design, option
-    `vhdl-compose-configuration-hierarchical') or include subconfigurations
-    (option `vhdl-compose-configuration-use-subconfiguration').  For
-    subcomponents in hierarchical configurations, the most-recently-analyzed
-    (mra) architecture is selected.  If another architecture is desired, it
-    can be marked as most-recently-analyzed (speedbar menu) before
-    generating the configuration.
-
-      Note: Configurations of subcomponents (i.e. hierarchical configuration
-    declarations) are currently not considered when displaying
-    configurations in speedbar.
-
-      See the options group `vhdl-compose' for all relevant user options.
-
-
-  SOURCE FILE COMPILATION:
-    The syntax of the current buffer can be analyzed by calling a VHDL
-    compiler (menu, `C-c C-k').  The compiler to be used is specified by
-    option `vhdl-compiler'.  The available compilers are listed in option
-    `vhdl-compiler-alist' including all required compilation command,
-    command options, compilation directory, and error message syntax
-    information.  New compilers can be added.
-
-      All the source files of an entire design can be compiled by the `make'
-    command (menu, `C-c M-C-k') if an appropriate Makefile exists.
-
-
-  MAKEFILE GENERATION:
-    Makefiles can be generated automatically by an internal generation
-    routine (`C-c M-k').  The library unit dependency information is
-    obtained from the hierarchy browser.  Makefile generation can be
-    customized for each compiler in option `vhdl-compiler-alist'.
-
-      Makefile generation can also be run non-interactively using the
-    command:
-
-        emacs -batch -l ~/.emacs -l vhdl-mode
-              [-compiler compilername] [-project projectname]
-              -f vhdl-generate-makefile
-
-      The Makefile's default target \"all\" compiles the entire design, the
-    target \"clean\" removes it and the target \"library\" creates the
-    library directory if not existent.  These target names can be customized
-    by option `vhdl-makefile-default-targets'.  The Makefile also includes a
-    target for each primary library unit which allows selective compilation
-    of this unit, its secondary units and its subhierarchy (example:
-    compilation of a design specified by a configuration).  User specific
-    parts can be inserted into a Makefile with option
-    `vhdl-makefile-generation-hook'.
-
-    Limitations:
-      - Only library units and dependencies within the current library are
-        considered.  Makefiles for designs that span multiple libraries are
-        not (yet) supported.
-      - Only one-level configurations are supported (also hierarchical),
-        but configurations that go down several levels are not.
-      - The \"others\" keyword in configurations is not supported.
-
-
-  PROJECTS:
-    Projects can be defined in option `vhdl-project-alist' and a current
-    project be selected using option `vhdl-project' (permanently) or from
-    the menu or speedbar (temporarily).  For each project, title and
-    description strings (for the file headers), source files/directories
-    (for the hierarchy browser and Makefile generation), library name, and
-    compiler-dependent options, exceptions and compilation directory can be
-    specified.  Compilation settings overwrite the settings of option
-    `vhdl-compiler-alist'.
-
-      Project setups can be exported (i.e. written to a file) and imported.
-    Imported setups are not automatically saved in `vhdl-project-alist' but
-    can be saved afterwards in its customization buffer.  When starting
-    Emacs with VHDL Mode (i.e. load a VHDL file or use \"emacs -l
-    vhdl-mode\") in a directory with an existing project setup file, it is
-    automatically loaded and its project activated if option
-    `vhdl-project-autoload' is non-nil.  Names/paths of the project setup
-    files can be specified in option `vhdl-project-file-name'.  Multiple
-    project setups can be automatically loaded from global directories.
-    This is an alternative to specifying project setups with option
-    `vhdl-project-alist'.
-
-
-  SPECIAL MENUS:
-    As an alternative to the speedbar, an index menu can be added (set
-    option `vhdl-index-menu' to non-nil) or made accessible as a mouse menu
-    (e.g. add \"(global-set-key [S-down-mouse-3] \\='imenu)\" to your start-up
-    file) for browsing the file contents (is not populated if buffer is
-    larger than 256000).  Also, a source file menu can be
-    added (set option `vhdl-source-file-menu' to non-nil) for browsing the
-    current directory for VHDL source files.
-
-
-  VHDL STANDARDS:
-    The VHDL standards to be used are specified in option `vhdl-standard'.
-    Available standards are: VHDL'87/'93(02)/'08, VHDL-AMS, and Math Packages.
-
-
-  KEYWORD CASE:
-    Lower and upper case for keywords and standardized types, attributes,
-    and enumeration values is supported.  If the option
-    `vhdl-upper-case-keywords' is set to non-nil, keywords can be typed in
-    lower case and are converted into upper case automatically (not for
-    types, attributes, and enumeration values).  The case of keywords,
-    types, attributes,and enumeration values can be fixed for an entire
-    region (menu) or buffer (`C-c C-x C-c') according to the options
-    `vhdl-upper-case-{keywords,types,attributes,enum-values}'.
-
-
-  HIGHLIGHTING (fontification):
-    Keywords and standardized types, attributes, enumeration values, and
-    function names (controlled by option `vhdl-highlight-keywords'), as well
-    as comments, strings, and template prompts are highlighted using
-    different colors.  Unit, subprogram, signal, variable, constant,
-    parameter and generic/port names in declarations as well as labels are
-    highlighted if option `vhdl-highlight-names' is non-nil.
-
-      Additional reserved words or words with a forbidden syntax (e.g. words
-    that should be avoided) can be specified in option
-    `vhdl-forbidden-words' or `vhdl-forbidden-syntax' and be highlighted in
-    a warning color (option `vhdl-highlight-forbidden-words').  Verilog
-    keywords are highlighted as forbidden words if option
-    `vhdl-highlight-verilog-keywords' is non-nil.
-
-      Words with special syntax can be highlighted by specifying their
-    syntax and color in option `vhdl-special-syntax-alist' and by setting
-    option `vhdl-highlight-special-words' to non-nil.  This allows you to
-    establish some naming conventions (e.g. to distinguish different kinds
-    of signals or other objects by using name suffices) and to support them
-    visually.
-
-      Option `vhdl-highlight-case-sensitive' can be set to non-nil in order
-    to support case-sensitive highlighting.  However, keywords are then only
-    highlighted if written in lower case.
-
-      Code between \"translate_off\" and \"translate_on\" pragmas is
-    highlighted using a different background color if option
-    `vhdl-highlight-translate-off' is non-nil.
-
-      For documentation and customization of the used colors see
-    customization group `vhdl-highlight-faces' (\\[customize-group]).  For
-    highlighting of matching parenthesis, see customization group
-    `paren-showing'.  Automatic buffer highlighting is turned on/off by
-    option `global-font-lock-mode' (`font-lock-auto-fontify' in XEmacs).
-
-
-  USER MODELS:
-    VHDL models (templates) can be specified by the user and made accessible
-    in the menu, through key bindings (`C-c C-m ...'), or by keyword
-    electrification.  See option `vhdl-model-alist'.
-
-
-  HIDE/SHOW:
-    The code of blocks, processes, subprograms, component declarations and
-    instantiations, generic/port clauses, and configuration declarations can
-    be hidden using the `Hide/Show' menu or by pressing `S-mouse-2' within
-    the code (see customization group `vhdl-menu').  XEmacs: limited
-    functionality due to old `hideshow.el' package.
-
-
-  CODE UPDATING:
-    - Sensitivity List: `C-c C-u C-s' updates the sensitivity list of the
-      current process, `C-c C-u M-s' of all processes in the current buffer.
-      Limitations:
-        - Only declared local signals (ports, signals declared in
-          architecture and blocks) are automatically inserted.
-        - Global signals declared in packages are not automatically inserted.
-          Insert them once manually (will be kept afterwards).
-        - Out parameters of procedures are considered to be read.
-      Use option `vhdl-entity-file-name' to specify the entity file name
-      (used to obtain the port names).
-      Use option `vhdl-array-index-record-field-in-sensitivity-list' to
-      specify whether to include array indices and record fields in
-      sensitivity lists.
-
-
-  CODE FIXING:
-    `C-c C-x C-p' fixes the closing parenthesis of a generic/port clause
-    (e.g., if the closing parenthesis is on the wrong line or is missing).
-
-
-  PRINTING:
-    PostScript printing with different faces (an optimized set of faces is
-    used if `vhdl-print-customize-faces' is non-nil) or colors (if
-    `ps-print-color-p' is non-nil) is possible using the standard Emacs
-    PostScript printing commands.  Option `vhdl-print-two-column' defines
-    appropriate default settings for nice landscape two-column printing.
-    The paper format can be set by option `ps-paper-type'.  Do not forget to
-    switch `ps-print-color-p' to nil for printing on black-and-white
-    printers.
-
-
-  OPTIONS:
-    User options allow customization of VHDL Mode.  All options are
-    accessible from the \"Options\" menu entry.  Simple options (switches
-    and choices) can directly be changed, while for complex options a
-    customization buffer is opened.  Changed options can be saved for future
-    sessions using the \"Save Options\" menu entry.
-
-      Options and their detailed descriptions can also be accessed by using
-    the \"Customize\" menu entry or the command \\[customize-option]
-    (\\[customize-group] for groups).  Some customizations only take effect
-    after some action (read the NOTE in the option documentation).
-    Customization can also be done globally (i.e. site-wide, read the
-    INSTALL file).
-
-      Not all options are described in this documentation, so go and see
-    what other useful user options there are (\\[vhdl-customize] or menu)!
-
-
-  FILE EXTENSIONS:
-    As default, files with extensions \".vhd\" and \".vhdl\" are
-    automatically recognized as VHDL source files.  To add an extension
-    \".xxx\", add the following line to your Emacs start-up file (`.emacs'):
-
-      (push \\='(\"\\\\.xxx\\\\\\='\" . vhdl-mode) auto-mode-alist)
-
-
-  HINTS:
-    - To start Emacs with open VHDL hierarchy browser without having to load
-      a VHDL file first, use the command:
-
-        emacs -l vhdl-mode -f speedbar-frame-mode
-
-    - Type `C-g C-g' to interrupt long operations or if Emacs hangs.
-
-    - Some features only work on properly indented code.
-
-
-  RELEASE NOTES:
-    See also the release notes (menu) for added features in new releases.
-
-
-Maintenance:
-------------
-
-To submit a bug report, enter \\[vhdl-submit-bug-report] within VHDL Mode.
-Add a description of the problem and include a reproducible test case.
-
-Questions and enhancement requests can be sent to <reto@gnu.org>.
-
-The `vhdl-mode-announce' mailing list informs about new VHDL Mode releases.
-The `vhdl-mode-victims' mailing list informs about new VHDL Mode beta
-releases.  You are kindly invited to participate in beta testing.  Subscribe
-to above mailing lists by sending an email to <reto@gnu.org>.
-
-VHDL Mode is officially distributed at
-https://guest.iis.ee.ethz.ch/~zimmi/emacs/vhdl-mode.html
-where the latest version can be found.
-
-
-Known problems:
----------------
-
-- XEmacs: Incorrect start-up when automatically opening speedbar.
-- XEmacs: Indentation in XEmacs 21.4 (and higher).
-- Indentation incorrect for new `postponed' VHDL keyword.
-- Indentation incorrect for `protected body' construct.
-
-
-                                                The VHDL Mode Authors
-                                            Reto Zimmermann and Rod Whitby
-
-Key bindings:
--------------
-
-\\{vhdl-mode-map}
-
-In addition to any hooks its parent mode `prog-mode' might have run,
-this mode runs the hook `vhdl-mode-hook', as the final or penultimate
-step during initialization." t)
-(register-definition-prefixes "vhdl-mode" '("vhdl-"))
 
 
 ;;; Generated autoloads from language/viet-util.el
@@ -33773,52 +30817,6 @@ This function runs the normal hook `view-mode-hook'.
 (autoload 'View-exit-and-edit "view"
 "Exit View mode and make the current buffer editable." t)
 (register-definition-prefixes "view" '("View-" "view-"))
-
-
-;;; Generated autoloads from emulation/viper.el
-
-(push '(viper 3 14 2) package--builtin-versions)
-(autoload 'toggle-viper-mode "viper"
-"Toggle Viper on/off.
-If Viper is enabled, turn it off.  Otherwise, turn it on." t)
-(autoload 'viper-mode "viper"
-"Turn on Viper emulation of Vi in Emacs.  See Info node `(viper)Top'." t)
-(register-definition-prefixes "viper" '("viper-"))
-
-
-;;; Generated autoloads from emulation/viper-cmd.el
-
-(register-definition-prefixes "viper-cmd" '("viper-"))
-
-
-;;; Generated autoloads from emulation/viper-ex.el
-
-(register-definition-prefixes "viper-ex" '("ex-" "viper-"))
-
-
-;;; Generated autoloads from emulation/viper-init.el
-
-(register-definition-prefixes "viper-init" '("viper-"))
-
-
-;;; Generated autoloads from emulation/viper-keym.el
-
-(register-definition-prefixes "viper-keym" '("viper-"))
-
-
-;;; Generated autoloads from emulation/viper-macs.el
-
-(register-definition-prefixes "viper-macs" '("ex-" "viper-"))
-
-
-;;; Generated autoloads from emulation/viper-mous.el
-
-(register-definition-prefixes "viper-mous" '("viper-"))
-
-
-;;; Generated autoloads from emulation/viper-util.el
-
-(register-definition-prefixes "viper-util" '("viper"))
 
 
 ;;; Generated autoloads from leim/quail/viqr.el

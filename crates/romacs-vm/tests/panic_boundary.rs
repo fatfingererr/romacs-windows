@@ -21,6 +21,7 @@ const SITES: &[(&str, usize, &str)] = &[
      "`Vm::catching` itself, and a mark handing its host back before re-raising"),
     ("crates/romacs-vm/src/gc_mark.rs", 4, "tests of a panic inside the collector, which nests no engine"),
     ("crates/romacs-vm/src/handle.rs", 1, "a test of a host panicking in an idle mark, which nests no engine"),
+    ("crates/romacs-vm/src/host/blocking.rs", 1, "a test of a metered host call that panics emptying its slot, with no VM"),
     ("crates/romacs-vm/src/prim.rs", 2, "tests of the declaration parser, with no VM"),
     ("crates/romacs-vm/src/table_storage_tests.rs", 1, "a test of a table's storage refusing a repeated pair, with no VM"),
     ("crates/romacs-vm/src/table_tests.rs", 1, "a test of a table left by a panicking filler, with no VM"),

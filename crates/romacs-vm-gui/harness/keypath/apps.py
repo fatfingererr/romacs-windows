@@ -20,6 +20,8 @@ FG, BG, CARET = "#e0e0e0", "#181818", "#ff00ff"
 TERMINALS = ("romacs-term", "ghostty", "alacritty")
 APPS = ("romacs", "gnu", "zed", *TERMINALS)
 INIT = HERE / "init.el"
+# The composer fixtures: CHATS[name] synthetic sessions stream beside it.
+CHATS = {"chat": 0, "chat-streams": 3}
 LINE = 51
 GAP = 32  # blank cells between the caret and the line's existing text
 
@@ -95,7 +97,7 @@ def row_availability(app, fixture):
         return "n/a", "GNU cc-mode (reference); Romacs's c-mode is c-ts-mode, the c-ts row"
     if app == "zed" and fixture in ("elisp", "org"):
         return "n/a", "Zed has no corresponding bundled mode"
-    if fixture == "chat" and app != "romacs":
+    if fixture in CHATS and app != "romacs":
         return "n/a", "Romacs agent composer"
     return None
 
@@ -193,17 +195,28 @@ def prepare(root, app, fixture, binary, wayland, args):
             return [binary, "-v", "--config-file", config, "-e", *pty], env
         env["ROMACS_PRESENT_TRACE"] = str(root / "present.jsonl")
         return emacs_command(app, binary, env, args), env
-    if fixture == "chat":
+    if fixture in CHATS:
         if args.agent_bin_dir:
             env["PATH"] = f"{args.agent_bin_dir}{os.pathsep}{env.get('PATH', '')}"
         (root / "provider").mkdir()
+        (root / "claude").mkdir()  # init.el's Claude provider's config directory
         env["KEYPATH_PROVIDER"] = str(HERE / "fake_codex.py")
+        if CHATS[fixture]:
+            env.update(KEYPATH_STREAMS=str(CHATS[fixture]), KEYPATH_HARNESS=str(HERE.parent / "fake_harness.py"))
+        if args.usage_log:
+            # The evaluator's `main' records, which init.el flushes each second.
+            env["ROMACS_USAGE_LOG"] = str(root / "usage.jsonl")
         return emacs_command(app, binary, env, args), env
     path = make_fixture(root, fixture)
     if app == "zed":
         data = make_zed(root)
         return [binary, "--foreground", "--user-data-dir", data, f"{path}:{LINE}:{FIXTURES[fixture].column+1}"], env
     env.update(KEYPATH_FILE=str(path), KEYPATH_MODE=FIXTURES[fixture].mode)
+    if app == "romacs" and getattr(args, "agent_stream", None):
+        env.update(KEYPATH_AGENT_STREAM=str(args.agent_stream), KEYPATH_AGENT_STREAM_PACE=args.agent_stream_pace,
+                   KEYPATH_AGENT_STREAM_EL=str(HERE.parent / "agent_stream/stream.el"))
+        if args.usage_log:
+            env["ROMACS_USAGE_LOG"] = str(root / "usage.jsonl")
     if FIXTURES[fixture].explicit:
         env["KEYPATH_EXPLICIT"] = "1"
     if FIXTURES[fixture].column == 0:

@@ -908,15 +908,11 @@ directory.  File names will be also encrypted.
 
 ;;; Generated autoloads from tramp-ftp.el
 
-(autoload 'tramp-ftp-enable-ange-ftp "tramp-ftp"
-"Reenable Ange-FTP, when Tramp is unloaded.")
 (defconst tramp-ftp-method "ftp"
-"When this method name is used, forward all calls to Ange-FTP.")
-(add-hook 'tramp--startup-hook (lambda nil (add-to-list 'tramp-methods (cons tramp-ftp-method nil)) (add-to-list 'tramp-default-method-alist (list (rx bos "ftp.") nil tramp-ftp-method)) (add-to-list 'tramp-default-method-alist (list nil (rx bos (| "anonymous" "ftp") eos) tramp-ftp-method)) (tramp-set-completion-function tramp-ftp-method '((tramp-parse-netrc "~/.netrc")))))
+"Method name for FTP (unsupported without Ange-FTP).")
+(add-hook 'tramp--startup-hook (lambda nil (add-to-list 'tramp-methods (cons tramp-ftp-method nil)) (add-to-list 'tramp-default-method-alist (list (rx bos "ftp.") nil tramp-ftp-method)) (add-to-list 'tramp-default-method-alist (list nil (rx bos (| "anonymous" "ftp") eos) tramp-ftp-method))))
 (autoload 'tramp-ftp-file-name-handler "tramp-ftp"
-"Invoke the Ange-FTP handler for OPERATION and ARGS.
-First arg specifies the OPERATION, second arg is a list of arguments to
-pass to the OPERATION.
+"Fail cleanly for TRAMP FTP operations now that Ange-FTP is removed.
 
 (fn OPERATION &rest ARGS)")
 (defsubst tramp-ftp-file-name-p (vec-or-filename)

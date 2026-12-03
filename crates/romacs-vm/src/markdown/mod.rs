@@ -23,7 +23,7 @@ mod runs;
 mod spans;
 mod table;
 
-pub(crate) use blocks::{blocks, BlockKind};
+pub(crate) use blocks::{blocks, Block, BlockKind};
 pub(crate) use runs::runs;
 pub(crate) use index::Index;
 pub(crate) use spans::{spans, spans_with, Code, Parsed, Span};

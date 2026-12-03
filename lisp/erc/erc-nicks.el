@@ -382,36 +382,11 @@ Return a hex string."
                      erc-nicks-color-adjustments
                      (if (stringp color) (color-name-to-rgb color) color))))
 
-(defvar erc-nicks--create-pool-function (if (display-graphic-p)
-                                            #'erc-nicks--create-culled-pool
-                                          #'erc-nicks--create-coerced-pool)
+(defvar erc-nicks--create-pool-function #'erc-nicks--create-culled-pool
   "Filter function for initializing the pool of colors.
 Takes a list of adjustment functions, such as those named in
 `erc-nicks-color-adjustments', and a list of colors.  Returns another
 list whose members need not be among the original candidates.")
-
-(defun erc-nicks--create-coerced-pool (adjustments colors)
-  "Return COLORS that fall within parameters heeded by ADJUSTMENTS.
-Apply ADJUSTMENTS and dedupe after replacing adjusted values with
-those nearest defined for the terminal.  Only perform one pass.
-That is, accept the nearest initially found as \"close enough,\"
-knowing that values may fall outside desired parameters and thus
-yield a larger pool than simple culling might produce.  When
-debugging, add candidates to `erc-nicks--colors-rejects' that map
-to the same output color as some prior candidate.  Only effective
-on non-graphical displays."
-  (let* ((seen (make-hash-table :test #'equal))
-         (erc-nicks-color-adjustments adjustments)
-         pool)
-    (dolist (color colors)
-      (let ((quantized (car (tty-color-approximate
-                             (color-values (erc-nicks--reduce color))))))
-        (if (gethash quantized seen)
-            (when erc-nicks--colors-rejects
-              (push color erc-nicks--colors-rejects))
-          (push quantized pool)
-          (puthash quantized color seen))))
-    (nreverse pool)))
 
 (defun erc-nicks--create-culled-pool (adjustments colors)
   "Return COLORS that fall within parameters indicated by ADJUSTMENTS."

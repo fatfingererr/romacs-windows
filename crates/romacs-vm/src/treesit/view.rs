@@ -35,6 +35,7 @@ const GROWTH: usize = 8;
 /// The parsers a view tree is lent to while a window fontifies: their
 /// cores, which Lisp cannot move, as a collection moves their Values.
 pub(crate) struct View {
+    // CELL(Plain)
     cores: Vec<Rc<RefCell<Core>>>,
 }
 

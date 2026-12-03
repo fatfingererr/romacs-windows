@@ -234,6 +234,7 @@ mod local_vars;
 mod intervals;
 mod properties;
 pub mod text;
+mod text_access;
 mod backtrace;
 mod binding_exchange;
 mod inspect;
@@ -1524,6 +1525,11 @@ pub struct Vm {
     // Compiled tree-sitter queries by grammar and text: no Value (`treesit::query_memo`).
     // GC_CLASS(Free)
     treesit_queries: treesit::query_memo::Memo,
+    /// The compiled `file-name-handler-alist` patterns (`regexp_plain.rs`).
+    #[snapshot(at_rest)]
+    // Compiled file-name patterns: no Value, so no collection drops them.
+    // GC_CLASS(Free)
+    file_name_patterns: regexp::FileNamePatterns,
     /// The char tables read as flat rows (`char_table::flat`).
     #[snapshot(at_rest)]
     // Copies of char tables' entries, dropped at every collection
@@ -1991,6 +1997,11 @@ pub struct Vm {
     #[snapshot(fresh)]
     // GC_CLASS(Root)
     rooted: handle::RootSet,
+    /// Gives the arena's free memory back once the fields above are
+    /// dropped (`gc_mark::ArenaSettle`): last, so that it drops last.
+    #[snapshot(fresh)]
+    // GC_CLASS(Free)
+    settle: gc_mark::ArenaSettle,
 }
 impl Default for Vm {
     fn default() -> Self {
@@ -2068,6 +2079,7 @@ impl Vm {
             mutator_rest: mutator::MutatorRest::default(),
             owner_turns: Default::default(),
             treesit_queries: treesit::query_memo::Memo::default(),
+            file_name_patterns: regexp::FileNamePatterns::default(),
             flat_tables: char_table::FlatTables::default(),
             string_pool: Default::default(),
             caches_filled: Vec::new(),
@@ -2186,6 +2198,7 @@ impl Vm {
             undo_offers_due: false,
             conditions: conditions::Registry::default(),
             rooted: handle::RootSet::default(),
+            settle: gc_mark::ArenaSettle,
         };
         // The built-in property keys are the first symbols, each at its
         // place among them: Rust names them as constants.

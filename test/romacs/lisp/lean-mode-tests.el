@@ -233,6 +233,26 @@ files to it (a batch world loads no bundled autoloads)."
                                   "No Lean server serves this buffer")))
           (kill-buffer lean-goal-buffer-name))))))
 
+;; Eglot runs `eglot-managed-mode-hook' in every buffer a connecting
+;; server manages: a background Lean buffer must not take the goal window
+;; from the one being edited.
+(ert-deftest lean-mode-goal-follows-only-the-buffer-being-edited ()
+  (let ((edited (generate-new-buffer "B.lean"))
+        (background (generate-new-buffer "A.lean"))
+        (lean-goal--timer nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'get-buffer-window) (lambda (&rest _) t)))
+          (with-current-buffer edited (lean-mode))
+          (with-current-buffer background (lean-mode))
+          (set-window-buffer (selected-window) edited)
+          (with-current-buffer edited (lean-goal--follow))
+          (with-current-buffer background (lean-goal--follow))
+          (should (timerp lean-goal--timer))
+          (should (equal (timer--args lean-goal--timer) (list edited))))
+      (when (timerp lean-goal--timer) (cancel-timer lean-goal--timer))
+      (kill-buffer edited)
+      (kill-buffer background))))
+
 (ert-deftest lean-mode-real-server-gives-diagnostics-and-the-goal ()
   :tags '(:expensive-test)
   (skip-unless (eq (plist-get (lean-toolchain default-directory) :status) 'ready))

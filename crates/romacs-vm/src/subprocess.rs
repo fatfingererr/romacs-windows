@@ -516,7 +516,7 @@ pub(crate) fn wait_blocking(pid: i32) -> io::Result<i32> {
     let child = child(pid).ok_or(rustix::io::Errno::CHILD)?;
     loop {
         // HOST(block): waits for the child to end (`call-process`)
-        match rustix::process::waitpid(Some(child), rustix::process::WaitOptions::empty()) {
+        match crate::host::blocking("waitpid", "block", || rustix::process::waitpid(Some(child), rustix::process::WaitOptions::empty())) {
             Ok(Some((_, status))) => {
                 crate::isolate::child_reaped(pid);
                 return Ok(status.as_raw());
@@ -628,8 +628,14 @@ pub fn ready_now(fds: &[(RawFd, i16)]) -> bool {
 
 /// FDS's events now, without waiting: a query, which any caller may make.
 pub(crate) fn poll_now(fds: &[(RawFd, i16)]) -> io::Result<Vec<i16>> {
-    match poll_millis(fds, 0) {
-        Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(vec![0; fds.len()]),
+    woken(poll_millis(fds, 0, raw_poll), fds.len())
+}
+
+/// POLLED, with an interrupted poll a wake with no events on its N
+/// descriptors.
+fn woken(polled: io::Result<Vec<i16>>, n: usize) -> io::Result<Vec<i16>> {
+    match polled {
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(vec![0; n]),
         polled => polled,
     }
 }
@@ -642,17 +648,12 @@ pub(crate) fn poll(fds: &[(RawFd, i16)], timeout: Option<std::time::Duration>) -
         // Round up, so a wait never returns before its deadline.
         Some(d) => i32::try_from(d.as_nanos().div_ceil(1_000_000)).unwrap_or(i32::MAX),
     };
-    match poll_millis(fds, millis) {
-        Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(vec![0; fds.len()]),
-        polled => polled,
-    }
+    woken(poll_millis(fds, millis, raw_poll), fds.len())
 }
 
-/// FDS's events, polled for at most MILLIS (-1: no bound, 0: none, a
-/// query that never waits).
-fn poll_millis(fds: &[(RawFd, i16)], millis: i32) -> io::Result<Vec<i16>> {
-    let mut set: Vec<libc::pollfd> = fds.iter().map(|&(fd, events)| libc::pollfd { fd, events, revents: 0 }).collect();
-    let n = if millis != 0 {
+/// poll(2) of SET for at most MILLIS: its count, or -1 with errno set.
+fn raw_poll(set: &mut [libc::pollfd], millis: i32) -> i32 {
+    if millis != 0 {
         // HOST(block): the process wait
         // UNSAFE(rustix's poll takes borrowed descriptors; these are numbers polled across threads)
         // SAFETY: poll reads and writes the `set.len()' pollfds `set' owns. A
@@ -664,9 +665,22 @@ fn poll_millis(fds: &[(RawFd, i16)], millis: i32) -> io::Result<Vec<i16>> {
         // UNSAFE(rustix's poll takes borrowed descriptors; these are numbers polled across threads)
         // SAFETY: as the wait's, returning at once.
         unsafe { libc::poll(set.as_mut_ptr(), set.len() as libc::nfds_t, 0) }
+    }
+}
+
+/// FDS's events, polled by RAW (`raw_poll') for at most MILLIS (-1: no
+/// bound, 0: none, a query that never waits).  A wait is metered, its
+/// error taken inside the meter: the meter's end can change errno.
+fn poll_millis(fds: &[(RawFd, i16)], millis: i32, raw: fn(&mut [libc::pollfd], i32) -> i32) -> io::Result<Vec<i16>> {
+    let mut set: Vec<libc::pollfd> = fds.iter().map(|&(fd, events)| libc::pollfd { fd, events, revents: 0 }).collect();
+    let polled = |set: &mut [libc::pollfd]| match raw(set, millis) {
+        n if n < 0 => Err(last_error()),
+        n => Ok(n),
     };
-    if n < 0 {
-        return Err(last_error());
+    if millis != 0 {
+        crate::host::blocking("poll", "block", || polled(&mut set))?;
+    } else {
+        polled(&mut set)?;
     }
     Ok(set.iter().map(|p| p.revents).collect())
 }
@@ -787,6 +801,24 @@ pub(crate) fn signal_number(name: &str) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An interrupted metered wait is a wake with no events, though the
+    /// meter's end changes errno before the wait's caller could read it.
+    #[test]
+    fn an_interrupted_wait_wakes_whatever_errno_the_meter_leaves() {
+        static ENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        fn interrupted(_: &mut [libc::pollfd], _: i32) -> i32 {
+            errno::set_errno(errno::Errno(libc::EINTR));
+            -1
+        }
+        fn clobbered() {
+            ENDED.store(true, std::sync::atomic::Ordering::Relaxed);
+            errno::set_errno(errno::Errno(libc::EAGAIN));
+        }
+        let woke = crate::host::as_evaluator(Some(clobbered as fn()), || woken(poll_millis(&[(0, libc::POLLIN)], 10, interrupted), 1));
+        assert!(ENDED.load(std::sync::atomic::Ordering::Relaxed), "the wait was metered");
+        assert_eq!(woke.ok(), Some(vec![0]), "an empty wake");
+    }
 
     /// A bound path, an abstract name with a NUL in it, and an unnamed
     /// socket each read back as GNU's process.c names them.
