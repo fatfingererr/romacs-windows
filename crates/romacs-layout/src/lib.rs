@@ -449,17 +449,22 @@ fn layout_frame_inner(snapshot: &FrameSnapshot, presentation: u64, cursor: Optio
     store.cache.finish();
     let bars = Bars::of(&frame);
     paint_bars(&mut frame, snapshot, store.resolver()?)?;
-    frame.busy_logo_text_area = busy_logo_text_area(snapshot, &ends);
+    place_busy_logo(&mut frame, snapshot, &ends);
     Ok(((frame, bars), ends))
 }
 
-fn busy_logo_text_area(snapshot: &FrameSnapshot, ends: &[WindowEnd]) -> Option<Rect> {
-    let (placed, end) = snapshot.windows.iter().zip(ends)
-        .filter(|(placed, _)| placed.snapshot.id != snapshot.chrome.minibuffer)
-        .max_by_key(|(placed, _)| {
-            (placed.y + placed.snapshot.height, placed.x + placed.snapshot.width)
-        })?;
-    Some(Rect::new(placed.x as f32, end.origin_y, placed.snapshot.width as f32, end.body_height))
+fn place_busy_logo(frame: &mut FrameGlyphBuffer, snapshot: &FrameSnapshot, ends: &[WindowEnd]) {
+    let mut corner = (0, 0);
+    for (placed, end) in snapshot.windows.iter().zip(ends) {
+        if placed.snapshot.id == snapshot.chrome.minibuffer { continue; }
+        let area = Rect::new(placed.x as f32, end.origin_y, placed.snapshot.width as f32, end.body_height);
+        let edge = (placed.y + placed.snapshot.height, placed.x + placed.snapshot.width);
+        if edge >= corner {
+            corner = edge;
+            frame.busy_logo_text_area = Some(area);
+        }
+        if let Some(id) = placed.buffer_id { frame.busy_logo_owner_areas.push((id, area)); }
+    }
 }
 
 /// SNAPSHOT's tab bar, status bar and panes over its windows in FRAME.

@@ -203,7 +203,7 @@ impl FrameSnapshot {
 
 /// Whether window lists A and B lay out alike (`WindowSnapshot::lays_out_like').
 pub(crate) fn windows_lay_out_like(a: &[PlacedWindowSnapshot], b: &[PlacedWindowSnapshot], point: bool) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a.x, a.y) == (b.x, b.y) && a.snapshot.lays_out_like_with(&b.snapshot, point))
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a.x, a.y, a.buffer_id) == (b.x, b.y, b.buffer_id) && a.snapshot.lays_out_like_with(&b.snapshot, point))
 }
 
 /// A child frame (GNU's `parent-frame'): its own windows in a rect over the
@@ -242,6 +242,8 @@ pub struct ChildFrameSnapshot {
 pub struct PlacedWindowSnapshot {
     pub x: u32,
     pub y: u32,
+    /// Opaque buffer identity for the busy badge.
+    pub buffer_id: Option<u64>,
     pub snapshot: WindowSnapshot,
 }
 

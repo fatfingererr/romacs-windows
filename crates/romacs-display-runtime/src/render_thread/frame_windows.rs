@@ -311,6 +311,7 @@ pub(crate) struct OverlayState {
     pub(super) fps: FpsCounter,
     /// The start of the visible busy mark (busy_toast.rs).
     pub busy_since: Option<romacs_display_protocol::frame_time::EventTime>,
+    pub busy_owners: Vec<u64>,
     pub busy_glitched: bool,
     pub busy_motion: bool,
     pub busy_plate: romacs_renderer_wgpu::renderer::BusyPlateCache,
@@ -472,6 +473,7 @@ impl GuiFrameRenderState {
                     ..FpsCounter::default()
                 },
                 busy_since: None,
+                busy_owners: Vec::new(),
                 busy_glitched: false,
                 busy_motion: false,
                 busy_plate: Default::default(),

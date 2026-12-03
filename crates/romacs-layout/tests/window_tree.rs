@@ -65,8 +65,8 @@ fn invalid_window_placement_is_rejected_not_drawn() {
         font_alternatives: romacs_layout_input::FontAlternativeState::default(), fontsets: Default::default(), no_font: Default::default(),
         width: 400, height: 300,
         background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(), status_bar: None, windows: vec![
-            romacs_layout_input::PlacedWindowSnapshot { x: 0, y: 0, snapshot: snap(7, 400, 150, &face) },
-            romacs_layout_input::PlacedWindowSnapshot { x: 0, y: 150, snapshot: snap(7, 400, 150, &face) },
+            romacs_layout_input::PlacedWindowSnapshot { buffer_id: None, x: 0, y: 0, snapshot: snap(7, 400, 150, &face) },
+            romacs_layout_input::PlacedWindowSnapshot { buffer_id: None, x: 0, y: 150, snapshot: snap(7, 400, 150, &face) },
         ],
     };
     assert!(romacs_layout::layout_frame(&duplicate, 1).is_err(),
@@ -78,6 +78,7 @@ fn invalid_window_placement_is_rejected_not_drawn() {
         font_alternatives: romacs_layout_input::FontAlternativeState::default(), fontsets: Default::default(), no_font: Default::default(),
         width: 400, height: 300,
         background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(), status_bar: None, windows: vec![romacs_layout_input::PlacedWindowSnapshot {
+            buffer_id: None,
             x: 0, y: 200, snapshot: snap(1, 400, 200, &face) }],
     };
     assert!(romacs_layout::layout_frame(&overflow, 1).is_err(),
@@ -88,8 +89,8 @@ fn invalid_window_placement_is_rejected_not_drawn() {
         font_alternatives: romacs_layout_input::FontAlternativeState::default(), fontsets: Default::default(), no_font: Default::default(),
         width: 400, height: 300,
         background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(), status_bar: None, windows: vec![
-            romacs_layout_input::PlacedWindowSnapshot { x: 0, y: 0, snapshot: snap(1, 400, 150, &face) },
-            romacs_layout_input::PlacedWindowSnapshot { x: 0, y: 150, snapshot: snap(2, 400, 150, &face) },
+            romacs_layout_input::PlacedWindowSnapshot { buffer_id: None, x: 0, y: 0, snapshot: snap(1, 400, 150, &face) },
+            romacs_layout_input::PlacedWindowSnapshot { buffer_id: None, x: 0, y: 150, snapshot: snap(2, 400, 150, &face) },
         ],
     };
     assert!(romacs_layout::layout_frame(&valid, 1).is_ok(),

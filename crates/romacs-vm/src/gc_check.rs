@@ -200,12 +200,13 @@ impl Vm {
             let own = id.value().index_if(7).and_then(|n| n.checked_sub(1)).is_some_and(|slot| self.own_symbol_names.contains_key(&slot));
             if !own { for &(key, value) in &entry.properties { values.extend([key, value]); } }
         }
-        let active = !self.mutator.stack.at_rest();
+        let active = !self.mutator.stack.at_rest() || !self.owner_turns.parked.is_empty();
         code.extend((0..self.request_code.live.len()).filter(|&id| self.request_code.live[id] && (active || self.request_code.permanent[id])));
         self.source_code_roots(&mut code);
-        for engine in &mut self.mutator_rest.suspended {
+        for engine in self.mutator_rest.suspended.iter_mut().chain(self.owner_turns.parked.iter_mut().flat_map(|turn| &mut turn.rest.suspended)) {
             engine.visit_values(&mut |v| values.push(*v));
         }
+        self.visit_turn_roots(&mut |v| values.push(*v));
         let mut native = HashSet::default();
         loop {
             if let Some(id) = code.pop() {
@@ -304,7 +305,7 @@ impl Vm {
     fn reference_function(&self, id: usize, r: &mut Reached, values: &mut Vec<Value>, code: &mut Vec<usize>) {
         if id >= r.functions.len() || std::mem::replace(&mut r.functions[id], true) { return; }
         reference_body(&self.functions[id], values, code);
-        for program in std::iter::once(&self.mutator_rest.execution).chain(&self.mutator_rest.spare_programs) {
+        for program in self.programs() {
             program.lowered_values(id, &mut |v| values.push(v), &mut |f| code.push(f));
         }
     }

@@ -194,6 +194,7 @@ known! {
     AutoSaveTimeout = "auto-save-timeout",
     NumNonmacroInputEvents = "num-nonmacro-input-events",
     SpecialEventMap = "special-event-map",
+    RomacsCommandLoopLevel = "romacs--command-loop-level",
     RomacsMinibufLevel = "romacs--minibuf-level",
     RomacsLastAutoSave = "romacs--last-auto-save",
     RomacsLastNonMinibufferSize = "romacs--last-non-minibuffer-size",

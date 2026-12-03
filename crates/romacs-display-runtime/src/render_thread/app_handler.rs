@@ -15,10 +15,7 @@ impl RenderApp {
         self.take_primary_window();
         self.frame_windows.clear_primary_mapping();
         if frame != 0 {
-            self.comms
-                .send_input(crate::thread_comm::InputEvent::WindowClose {
-                    emacs_frame_id: frame,
-                });
+            self.send_window_close(frame);
         }
     }
 }

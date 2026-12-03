@@ -265,6 +265,17 @@ impl Vm {
         let Ok(f) = self.frame(frame) else { return Value::UNBOUND; };
         match name { ROOT => f.root, SELECTED => f.selected, MINI => f.minibuffer, _ => unreachable!() }
     }
+
+    pub(crate) fn selected_window_buffer_peek(&self) -> Option<Value> {
+        self.window(self.window_root_peek(SELECTED)).ok().filter(|window| window.live()).map(|window| window.buffer)
+    }
+
+    pub(super) fn set_frame_window_selection(&mut self, frame: Value, window: Value) -> Result<()> {
+        self.frame_mut(frame)?.selected = window;
+        self.sync_owner_quit_target();
+        Ok(())
+    }
+
     /// Whether top-level frame ROOT's minibuffer window is its own, not
     /// one it borrows from another frame (`(minibuffer . nil)').
     pub(super) fn owns_minibuffer(&self, root: Value) -> Result<bool> {
@@ -347,6 +358,7 @@ impl Vm {
     pub(crate) fn show_in_window(&mut self, v: Value, buffer: Value) -> Result<()> {
         self.window_mut(v)?.show(buffer);
         self.note_window_named(buffer);
+        if self.window_root_peek(SELECTED) == v { self.sync_owner_quit_target(); }
         Ok(())
     }
     pub(super) fn allocate_window(&mut self, buffer: Value) -> Result<Value> {
@@ -565,7 +577,7 @@ impl Vm {
             let frame = self.window(v)?.frame;
             let slot = self.known_slot(crate::known::Known::SelectedFrame);
             self.set_var(slot, frame);
-            self.frame_mut(frame)?.selected = v;
+            self.set_frame_window_selection(frame, v)?;
         }
         let buffer = self.window(v)?.buffer;
         self.set_buffer_cell(buffer);
@@ -754,7 +766,7 @@ impl Vm {
         let frame = self.window(v)?.frame;
         if !self.window(self.frame(frame)?.selected)?.live() {
             let next = self.first_leaf(self.frame(frame)?.root)?;
-            self.frame_mut(frame)?.selected = next;
+            self.set_frame_window_selection(frame, next)?;
             if self.window(selected)?.dead {
                 self.set_buffer_cell(self.window(next)?.buffer);
                 let point = self.marker_position_value(self.window(next)?.point)?;
@@ -1013,7 +1025,7 @@ impl Vm {
         frame: u64,
         width: u32,
         height: u32,
-    ) -> Result<Vec<(u32, u32, romacs_layout_input::WindowSnapshot)>> {
+    ) -> Result<Vec<romacs_layout_input::PlacedWindowSnapshot>> {
         // REENTRY(resize_root_window, clean): its size is plain; the root window is read again from the frame after it
         self.resize_root_window(frame, width, height)?;
         let root = self.frame_of_id(frame)?;
@@ -1027,7 +1039,10 @@ impl Vm {
         self.reconcile_terminal_geometry()?;
         // Painted inside the internal border (frame.h:1796).
         let border = self.host_border(self.frame_of_id(frame)?);
-        let outcome = self.snapshot_leaves(ids).map(|leaves| leaves.into_iter().map(|(x, y, s)| (x + border, y + border, s)).collect());
+        let outcome = self.snapshot_leaves(ids, self.owner_turns.publish_busy).map(|mut leaves| {
+            for placed in &mut leaves { placed.x += border; placed.y += border; }
+            leaves
+        });
         self.display_state.width = width;
         self.display_state.height = height;
         outcome
@@ -1109,18 +1124,26 @@ impl Vm {
     }
     /// The live windows IDS name, frozen and placed in their frame. Lisp
     /// run by one window's redisplay may delete a later one, or its own.
-    pub(super) fn snapshot_leaves(&mut self, ids: Vec<u64>) -> Result<Vec<(u32, u32, romacs_layout_input::WindowSnapshot)>> {
+    pub(super) fn snapshot_leaves(&mut self, ids: Vec<u64>, busy_badge: bool) -> Result<Vec<romacs_layout_input::PlacedWindowSnapshot>> {
         let mut snapshots = vec![];
         for id in ids {
             let Some((v, (x, y, width, height))) = self.shown_leaf(id)? else { continue };
+            let buffer_id = if busy_badge {
+                let window = self.window(v)?;
+                let (buffer, mini) = (window.buffer, window.mini);
+                if mini { None } else { self.busy_buffer_id(buffer) }
+            } else {
+                None
+            };
             match self.snapshot_window(v, width, height) {
-                Ok(snapshot) => snapshots.push((x, y, snapshot)),
+                Ok(snapshot) => snapshots.push(romacs_layout_input::PlacedWindowSnapshot { x, y, snapshot, buffer_id }),
                 Err(_) if self.live_window(id).is_none() => {}
                 Err(error) => return Err(error),
             }
         }
         Ok(snapshots)
     }
+
     /// The live window whose id is ID: the kept window list, not a heap
     /// walk (`live_window_index').
     pub(super) fn live_window(&mut self, id: u64) -> Option<Value> {

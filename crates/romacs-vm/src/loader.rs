@@ -15,6 +15,15 @@ struct SourceRegime {
     expansions: usize,
     expanded_symbols: Option<NameSet<String>>,
 }
+
+/// A load's native continuation, apart from the session's load report.
+pub(super) struct LoadActive {
+    propagate: usize,
+    active: Vec<PathBuf>,
+    in_artifact: usize,
+    regimes: Vec<SourceRegime>,
+    file_specials: Vec<LocalSpecials>,
+}
 #[derive(Default, romacs_snapshot::Snapshot)]
 pub(super) struct Loader {
     pub(super) propagate: usize,
@@ -39,6 +48,24 @@ pub(super) struct Loader {
     pub(super) specials: Option<(Arc<Vec<usize>>, crate::function_codec::SpecialsMemo)>,
 }
 impl Loader {
+    pub(super) fn take_active(&mut self) -> LoadActive {
+        LoadActive {
+            propagate: std::mem::take(&mut self.propagate),
+            active: std::mem::take(&mut self.active),
+            in_artifact: std::mem::take(&mut self.in_artifact),
+            regimes: std::mem::take(&mut self.regimes),
+            file_specials: std::mem::take(&mut self.file_specials),
+        }
+    }
+
+    pub(super) fn restore_active(&mut self, active: LoadActive) {
+        self.propagate = active.propagate;
+        self.active = active.active;
+        self.in_artifact = active.in_artifact;
+        self.regimes = active.regimes;
+        self.file_specials = active.file_specials;
+    }
+
     /// How many source loads are in progress.
     pub(super) fn active_depth(&self) -> usize {
         self.active.len()
