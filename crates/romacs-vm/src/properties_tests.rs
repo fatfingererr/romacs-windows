@@ -605,3 +605,20 @@ fn a_syntax_graft_notes_its_runs() {
     p.graft(ByteOffset(10), 20, vec![(Key::SYNTAX_TABLE, built(&[(2..4, 1, 0), (8..9, 2, 0)]))]);
     assert_eq!(syntax_log(&mut p), vec![(12, 14), (18, 19)]);
 }
+#[test]
+fn appends_keep_each_branch_s_uniform_summary() {
+    // jit-lock's shape: each insertion at the end puts the key again with a
+    // new stamp; then a stretch of another value, a gap, and the first again.
+    let key = named("fontified");
+    let mut p = Properties::new();
+    let mut end = 0;
+    for i in 0..6000usize {
+        let value = if (2000..3000).contains(&i) { Value::TRUE } else { Value::NIL };
+        let gap = if i == 4000 { 7 } else { 0 };
+        p.put(ByteOffset(end + gap)..ByteOffset(end + gap + 1), key, value);
+        end += gap + 1;
+        if i % 97 == 0 || i + 1 == 6000 { check(p.tree(key).unwrap()); }
+    }
+    assert_eq!(p.get_property(ByteOffset(end - 1), key), Some(Value::NIL));
+    assert_eq!(p.get_property(ByteOffset(2500), key), Some(Value::TRUE));
+}
