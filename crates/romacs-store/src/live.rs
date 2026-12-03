@@ -5,9 +5,9 @@
 //!
 //! The VM frees a handle the walk did not report only when it was made
 //! before the walk began: an op not applied yet may hold a newer one. A
-//! buffer the store did not hand out through `Store::snapshot` (a plain
-//! clone, a removed head, `Rows`' texts) and the sets in a `Delta` the VM
-//! keeps are the holder's to walk, with `LiveWalk::buffer`.
+//! buffer the store did not hand out through `Store::snapshot` or
+//! `Rows::publish` (a plain clone, a removed head) and the sets in a
+//! `Delta` the VM keeps are the holder's to walk, with `LiveWalk::buffer`.
 
 use crate::buffer::Buffer;
 use crate::ops::{Op, PropEdit};

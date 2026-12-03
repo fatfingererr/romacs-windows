@@ -11,6 +11,7 @@
 
 use crate::anchors::{AnchorId, Bias};
 use crate::buffer::{Buffer, Error, Place};
+use crate::live::{LiveWalk, Snapshots};
 use crate::ops::{Change, Insert, Op};
 use crate::props::{Key, PropSet, Typed, Value};
 use crate::text::Piece;
@@ -159,6 +160,8 @@ pub struct Rows<V> {
     slot: Slot<V>,
     /// The version the slot holds.
     published: u64,
+    /// Every published text, held weakly: what readers may still hold.
+    snapshots: Snapshots<V>,
     hole_key: Key,
     named: FxHashMap<u64, Named>,
     serial: u32,
@@ -178,6 +181,7 @@ impl<V: Value> Rows<V> {
         let mut rows = Self {
             place: head.whole(),
             published: head.version(),
+            snapshots: Snapshots::default(),
             head,
             slot,
             hole_key,
@@ -285,8 +289,17 @@ impl<V: Value> Rows<V> {
     pub fn publish(&mut self) {
         if self.head.version() != self.published {
             self.published = self.head.version();
-            self.slot.store(Arc::new(self.head.clone()));
+            let text = Arc::new(self.head.clone());
+            self.snapshots.register(&text);
+            self.slot.store(text);
         }
+    }
+
+    /// The values the rows hold, through WALK: the writer's text, the one
+    /// published, and every one a reader still holds.
+    pub fn live_handles(&mut self, walk: &mut LiveWalk<'_, V>) {
+        walk.buffer(&self.head);
+        self.snapshots.walk(walk);
     }
 
     fn resolve(&self, id: AnchorId, token: u64) -> Result<usize, RowError> {
@@ -623,5 +636,44 @@ mod tests {
         assert!(second.version() > first.version());
         rows.publish();
         assert!(Arc::ptr_eq(&second, &load(&slot)));
+    }
+
+    /// A value only a reader's loaded text holds stays live while the
+    /// reader holds it, and is not reported once it lets go.
+    #[test]
+    fn a_readers_text_keeps_its_values_live() {
+        fn reported(rows: &mut Rows<V>) -> Vec<V> {
+            let mut out = Vec::new();
+            let mut report = |v: &V| out.push(v.clone());
+            let mut walk = LiveWalk::new(&mut report);
+            rows.live_handles(&mut walk);
+            drop(walk);
+            out
+        }
+        let faced = |text: &str, n: u32, token| {
+            let face = PropSet::default().put(FACE, &V::N(n), &Typed::Face(FaceKey(n)));
+            Item::Row(Row {
+                text: text.to_owned(),
+                runs: vec![(1, face)],
+                token: Some(token),
+            })
+        };
+        let mut rows = Rows::open(HOLE_KEY, &[faced("started", 5, 1)]).expect("opens");
+        let reader = load(&rows.slot());
+        rows.replace(1, &[faced("ended", 6, 1)]).expect("row 1");
+        for _ in 0..9_000 {
+            rows.append(&[row("x")]).expect("appends");
+        }
+        assert!(
+            rows.head().since(reader.version()).is_none(),
+            "out of the log"
+        );
+        rows.publish();
+        let live = reported(&mut rows);
+        assert!(live.contains(&V::N(5)) && live.contains(&V::N(6)));
+        drop(reader);
+        let live = reported(&mut rows);
+        assert!(!live.contains(&V::N(5)), "only the dropped reader held it");
+        assert!(live.contains(&V::N(6)));
     }
 }

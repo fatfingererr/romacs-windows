@@ -606,3 +606,58 @@ fn a_five_byte_character_is_refused_and_nothing_changes() {
     assert!(!b.text().is_multibyte());
     assert_eq!((whole(&b), b.version()), (before, 0));
 }
+
+/// A unibyte text whose properties split characters that decoding joins:
+/// each character keeps the properties of its first byte, as the pinned
+/// GNU gives (`set-buffer-multibyte` t, then `text-properties-at` on each
+/// character; its answers are below). GNU rounds interval boundaries
+/// forward and drops an interval left empty, as the store does.
+#[test]
+fn decoding_keeps_the_properties_of_a_characters_first_byte() {
+    type Case = (
+        &'static [u8],
+        &'static [(usize, usize, u32)],
+        &'static [Option<u32>],
+    );
+    let cases: [Case; 5] = [
+        (b"\xc3\xa9", &[(0, 1, 1), (1, 2, 2)], &[Some(1)]),
+        (
+            b"x\xc3\xa9y",
+            &[(0, 2, 1), (2, 4, 2)],
+            &[Some(1), Some(1), Some(2)],
+        ),
+        (
+            b"\xe3\x81\x82",
+            &[(0, 1, 1), (1, 2, 2), (2, 3, 3)],
+            &[Some(1)],
+        ),
+        (b"\xc3\xa9", &[(1, 2, 2)], &[None]),
+        (
+            b"\x80\xc3\xa9",
+            &[(0, 1, 1), (1, 2, 2), (2, 3, 3)],
+            &[Some(1), Some(2)],
+        ),
+    ];
+    for (octets, props, want) in cases {
+        let mut b = unibyte(octets);
+        for &(from, to, n) in props {
+            let range = b.text().byte_of_char(from)..b.text().byte_of_char(to);
+            let edit = PropEdit::Put {
+                key: Key(n),
+                value: V::N(n),
+                typed: Typed::None,
+            };
+            b.ok(Op::Props { range, edit });
+        }
+        b.ok(Op::SetMultibyte(Recode::Decode));
+        let got: Vec<Option<u32>> = (0..b.text().len_chars())
+            .map(|c| {
+                let set = b.props_at(b.text().byte_of_char(c));
+                let [prop] = set.props() else { return None };
+                assert_eq!(prop.value, V::N(prop.key.0));
+                Some(prop.key.0)
+            })
+            .collect();
+        assert_eq!(got, want, "{octets:x?}");
+    }
+}
