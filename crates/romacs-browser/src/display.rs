@@ -74,17 +74,25 @@ impl DisplayEndpoint {
 struct PrivateDir(PathBuf);
 
 impl PrivateDir {
-    /// A new one under the user's runtime directory (else the temporary
-    /// one), named for this process: a socket's path must fit `sun_path`,
-    /// which one under a profile may not.
+    /// A new one, named for this process, where `private_dir` puts it.
     fn new() -> io::Result<Self> {
-        let base = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
-        let dir = base.join(format!("romacs-browser-{}", std::process::id()));
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+        let dir = private_dir(runtime, &std::env::temp_dir(), std::process::id());
         // One left by a process of the same id that died is stale.
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
         Ok(Self(dir))
     }
+}
+
+/// The private directory of process PID's endpoint: under RUNTIME, the
+/// user's runtime directory, unless there is none or the socket's path in
+/// it would not fit `sun_path` (108 bytes with its NUL), as under a long
+/// one; then under TMP, the temporary directory.
+fn private_dir(runtime: Option<PathBuf>, tmp: &Path, pid: u32) -> PathBuf {
+    let name = format!("romacs-browser-{pid}");
+    let fits = |dir: &PathBuf| dir.join(&name).join("wayland-0").as_os_str().len() < 108;
+    runtime.filter(fits).unwrap_or_else(|| tmp.to_path_buf()).join(name)
 }
 
 impl Drop for PrivateDir {
@@ -117,6 +125,18 @@ pub fn switches(node: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The endpoint goes under the runtime directory, else, when there is
+    /// none or its socket would not fit a socket address there, under the
+    /// temporary directory.
+    #[test]
+    fn the_endpoint_goes_where_its_socket_fits() {
+        let tmp = Path::new("/tmp");
+        assert_eq!(private_dir(Some("/run/user/1000".into()), tmp, 7), PathBuf::from("/run/user/1000/romacs-browser-7"));
+        assert_eq!(private_dir(None, tmp, 7), PathBuf::from("/tmp/romacs-browser-7"));
+        let long = PathBuf::from(format!("/{}", "r".repeat(90)));
+        assert_eq!(private_dir(Some(long), tmp, 7), PathBuf::from("/tmp/romacs-browser-7"));
+    }
 
     #[test]
     fn a_device_that_is_no_render_node_is_refused() {
