@@ -31,7 +31,7 @@ pub fn insert(at: usize, s: &str) -> Op<V> {
     Op::Insert(Insert {
         at,
         piece: Piece::plain(s),
-        props: vec![],
+        props: vec![].into(),
         before_markers: false,
         moves_point: false,
     })

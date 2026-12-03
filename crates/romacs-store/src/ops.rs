@@ -8,6 +8,11 @@ use crate::props::{InvisibleKey, Key, PropSet, Typed};
 use crate::recode::Recode;
 use crate::text::Piece;
 use std::ops::Range;
+use std::sync::Arc;
+
+/// Property runs an op carries, shared: cloning an op costs the same
+/// whatever its runs, so the log and a transaction copy no page.
+pub type PropRuns<V> = Arc<[(usize, PropSet<V>)]>;
 
 /// An insertion.
 #[derive(Clone, Debug)]
@@ -15,7 +20,7 @@ pub struct Insert<V> {
     pub at: usize,
     pub piece: Piece,
     /// The inserted text's property runs (lengths sum to the piece's).
-    pub props: Vec<(usize, PropSet<V>)>,
+    pub props: PropRuns<V>,
     /// GNU's `insert-before-markers`: every marker at AT moves past it.
     pub before_markers: bool,
     /// Whether point at AT moves past the text (GNU inserts at point).
@@ -30,7 +35,7 @@ pub enum PropEdit<V> {
     /// `remove-text-properties` / `remove-list-of-text-properties`.
     Remove { keys: Vec<Key> },
     /// `set-text-properties`, or a restore: these runs over the range.
-    Set { runs: Vec<(usize, PropSet<V>)> },
+    Set { runs: PropRuns<V> },
 }
 
 /// A change to an overlay's geometry or typed fields. Its plist is the

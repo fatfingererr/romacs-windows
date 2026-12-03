@@ -248,7 +248,7 @@ mod tests {
             1 => Op::Props {
                 range,
                 edit: PropEdit::Set {
-                    runs: vec![(b - a, set(id))],
+                    runs: vec![(b - a, set(id))].into(),
                 },
             },
             2 => {
@@ -259,7 +259,7 @@ mod tests {
                 };
                 Op::Insert(Insert {
                     at: a,
-                    props: vec![(piece.len(), set(id))],
+                    props: vec![(piece.len(), set(id))].into(),
                     piece,
                     before_markers: false,
                     moves_point: false,
@@ -389,7 +389,7 @@ mod tests {
         let op = Op::Props {
             range: 0..1,
             edit: PropEdit::Set {
-                runs: vec![(1, set(7))],
+                runs: vec![(1, set(7))].into(),
             },
         };
         assert!(b.apply(op, &mut place).is_ok());
@@ -451,7 +451,7 @@ mod tests {
             let op = Op::Props {
                 range: at..at + 1,
                 edit: PropEdit::Set {
-                    runs: vec![(1, set(u32::try_from(at % 900).unwrap_or(0)))],
+                    runs: vec![(1, set(u32::try_from(at % 900).unwrap_or(0)))].into(),
                 },
             };
             apply(&mut s, op);
@@ -475,5 +475,83 @@ mod tests {
         let before = clones();
         rows.publish();
         assert_eq!(clones(), before, "a publish");
+    }
+
+    /// Under a held snapshot, a put clones only the values of the set it
+    /// makes and the op it logs (two), across log seals and trims: a push
+    /// copies no chunk and a trim clones no kept op.
+    #[test]
+    fn a_push_under_a_held_snapshot_clones_only_what_its_op_makes() {
+        let mut s = store();
+        let snap = s.snapshot(ID);
+        let first = clones();
+        for k in 0..10_000_u32 {
+            let before = clones();
+            apply(
+                &mut s,
+                Op::Props {
+                    range: 0..1,
+                    edit: PropEdit::Put {
+                        key: KEY,
+                        value: H::new(k % 30),
+                        typed: Typed::None,
+                    },
+                },
+            );
+            assert!(clones() - before <= 2, "op {k}: {}", clones() - before);
+        }
+        assert!(s.head(ID).is_some_and(|b| b.since(0).is_none()), "trimmed");
+        assert!(clones() - first <= 20_000);
+        drop(snap);
+    }
+
+    /// A page logged as one insert keeps its runs shared: a trim that keeps
+    /// it, and the edit after, add no reference to its sets (S13).
+    #[test]
+    fn a_trim_copies_no_retained_page() {
+        let empty = || Op::Props {
+            range: 0..0,
+            edit: PropEdit::Remove { keys: vec![] },
+        };
+        for n in [1_000_usize, 100_000] {
+            let shared = set(1);
+            let mut b = Buffer::new(&Piece::plain(""), true);
+            let mut place = b.whole();
+            for _ in 0..=crate::buffer::LOG_KEEP {
+                assert!(b.apply(empty(), &mut place).is_ok());
+            }
+            let runs: Vec<_> = (0..n)
+                .map(|i| {
+                    (
+                        1,
+                        if i % 2 == 0 {
+                            shared.clone()
+                        } else {
+                            PropSet::default()
+                        },
+                    )
+                })
+                .collect();
+            let page = Op::Insert(Insert {
+                at: 0,
+                piece: Piece::plain(&"x".repeat(n)),
+                props: runs.into(),
+                before_markers: false,
+                moves_point: false,
+            });
+            assert!(b.apply(page, &mut place).is_ok());
+            let page_at = b.version();
+            let snap = b.clone();
+            let (refs, trimmed) = (shared.sharers(), b.dropped_since(0).map(|(_, u)| u));
+            for _ in 0..crate::buffer::LOG_KEEP - 2 * crate::oplog::CHUNK {
+                assert!(b.apply(empty(), &mut place).is_ok());
+                assert_eq!(shared.sharers(), refs, "{n} runs, at {}", b.version());
+            }
+            assert!(b.dropped_since(0).map(|(_, u)| u) > trimmed, "trims ran");
+            assert!(b.since(page_at - 1).is_some(), "the page is kept");
+            assert!(b.apply(empty(), &mut place).is_ok());
+            assert_eq!(shared.sharers(), refs, "{n} runs, the edit after");
+            drop(snap);
+        }
     }
 }

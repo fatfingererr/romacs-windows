@@ -100,7 +100,7 @@ fn marker_insertion_types_and_insert_before_markers() {
     let before = Op::Insert(Insert {
         at: 2,
         piece: Piece::plain("Y"),
-        props: vec![],
+        props: vec![].into(),
         before_markers: true,
         moves_point: false,
     });

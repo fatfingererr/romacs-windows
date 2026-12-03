@@ -21,10 +21,10 @@ pub mod internal;
 mod itree;
 #[cfg(test)]
 mod live;
+mod oplog;
 pub mod ops;
 pub mod overlays;
 mod persist;
-pub mod plist;
 pub mod props;
 pub mod recode;
 pub mod rows;

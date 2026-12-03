@@ -6,17 +6,19 @@
 use crate::anchors::{AnchorId, Anchors, Bias};
 use crate::apply::Delta;
 use crate::internal::Unheld;
+use crate::oplog::{Chunk, OpLog};
 use crate::ops::{Change, Insert, Op};
 use crate::overlays::{OverlayId, Overlays};
-use crate::plist::PList;
 use crate::props::{self, Inherit, PropSet, Value};
 use crate::runs::Runs;
 use crate::text::{Piece, Text};
 use std::ops::Range;
 use std::sync::Arc;
 
-/// How many ops a buffer's log keeps for `since` before it trims.
+/// How many ops a buffer's log keeps for `since` at least: it trims a
+/// whole chunk of 64 at a time, so it holds at most `LOG_KEEP` + 64.
 pub const LOG_KEEP: usize = 4096;
+const _: () = assert!(LOG_KEEP.is_multiple_of(crate::oplog::CHUNK));
 
 /// The longest text, in bytes: the anchor and overlay trees hold positions
 /// as `u32`, and keep `u32::MAX` for none. An edit past it is refused
@@ -93,7 +95,7 @@ pub struct Buffer<V> {
     pub(crate) props: Runs<PropSet<V>>,
     pub(crate) markers: Arc<Anchors>,
     pub(crate) overlays: Arc<Overlays>,
-    pub(crate) log: PList<(u64, Op<V>)>,
+    pub(crate) log: OpLog<(u64, Op<V>)>,
     /// What the trimmed ops touched, as steps (version, low), oldest first,
     /// `low` rising: no trimmed op after the version before a step touched
     /// a position below its `low`. Steps whose lows share a power of two
@@ -119,7 +121,7 @@ impl<V: Value> Buffer<V> {
             props: Runs::new(len, PropSet::default()),
             markers: Arc::default(),
             overlays: Arc::default(),
-            log: PList::default(),
+            log: OpLog::default(),
             dropped: Arc::from([]),
             dropped_upto: 0,
             version: 0,
@@ -292,21 +294,19 @@ impl<V: Value> Buffer<V> {
         Some((low, self.dropped_upto))
     }
 
-    /// Trims the log to its newest `LOG_KEEP` ops, folding what the dropped
-    /// ones touched into the steps.
-    fn trim_log(&mut self) {
-        let mut touched: Vec<(u64, usize)> = self
-            .log
-            .iter()
-            .skip(LOG_KEEP)
+    /// The ops of GONE, the chunk the log let go, folded into the steps:
+    /// O(`CHUNK` + steps), whatever the log holds.
+    fn fold_dropped(&mut self, gone: &Chunk<(u64, Op<V>)>) {
+        let touched: Vec<(u64, usize)> = gone
+            .items()
             .filter_map(|(v, op)| match op.change()? {
                 Change::Ins { at, .. } | Change::Del { at, .. } => Some((*v, at)),
                 Change::Recode => Some((*v, 0)),
             })
             .collect();
-        touched.reverse();
-        self.log.truncate(LOG_KEEP);
-        self.dropped_upto = self.version - LOG_KEEP as u64;
+        if let Some((v, _)) = gone.items().last() {
+            self.dropped_upto = *v;
+        }
         self.dropped = Arc::from(fold_steps(&self.dropped, touched));
     }
 
@@ -336,7 +336,7 @@ impl<V: Value> Buffer<V> {
         Op::Insert(Insert {
             at,
             piece,
-            props,
+            props: props.into(),
             before_markers: false,
             moves_point: true,
         })
@@ -445,9 +445,8 @@ impl<V: Value> Buffer<V> {
         }
         let delta = self.apply_op(&op, place)?;
         self.version += 1;
-        self.log.push((self.version, op));
-        if self.log.len() > 2 * LOG_KEEP {
-            self.trim_log();
+        if let Some(gone) = self.log.push((self.version, op), LOG_KEEP) {
+            self.fold_dropped(&gone);
         }
         Ok(delta)
     }

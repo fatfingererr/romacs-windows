@@ -101,7 +101,7 @@ pub fn hole_at<V: Value>(text: &Buffer<V>, pos: usize) -> Option<u64> {
 /// not write.
 ///
 /// It reads whatever history the log still holds (the last `LOG_KEEP` ops
-/// at least, up to twice that between trims), with no cutoff by age. Ops
+/// at least, at most 64 more), with no cutoff by age. Ops
 /// trimmed from it are folded into the lowest position each touched, so a
 /// reader the log no longer reaches keeps POS when no dropped op since
 /// FROM touched text before it (a chat scrolled up while its agent
@@ -271,7 +271,7 @@ impl<V: Value> Rows<V> {
         self.apply(Op::Insert(Insert {
             at: newline,
             piece: Piece::plain(text),
-            props: runs_over(text, runs, 0),
+            props: runs_over(text, runs, 0).into(),
             before_markers: false,
             moves_point: false,
         }))?;
@@ -314,7 +314,7 @@ impl<V: Value> Rows<V> {
         self.apply(Op::Insert(Insert {
             at,
             piece: Piece::plain(&page.text),
-            props: page.props,
+            props: page.props.into(),
             before_markers: false,
             moves_point: false,
         }))?;
@@ -623,5 +623,77 @@ mod tests {
         assert!(second.version() > first.version());
         rows.publish();
         assert!(Arc::ptr_eq(&second, &load(&slot)));
+    }
+
+    /// The log holds at least `LOG_KEEP` ops and at most 64 more; for every
+    /// version it keeps, `follow` gives what replaying the whole history
+    /// gives, and for one it no longer keeps, that or None.
+    #[test]
+    fn follow_matches_a_replay_for_every_kept_version() {
+        let mut b = Buffer::<V>::new(&Piece::plain(&"x".repeat(300)), true);
+        let mut place = b.whole();
+        let mut seed = 5_u64;
+        let mut next = |n: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            usize::try_from(seed >> 33).unwrap_or(0) % n
+        };
+        let mut history = Vec::new();
+        for _ in 0..10_000 {
+            let len = b.text().len_bytes();
+            let at = next(len);
+            let op = if next(2) == 0 && len > 100 {
+                Op::Delete {
+                    range: at..(at + 1 + next(3)).min(len),
+                    keep: false,
+                }
+            } else {
+                Op::Insert(Insert {
+                    at,
+                    piece: Piece::plain("yy"),
+                    props: Arc::from([]),
+                    before_markers: false,
+                    moves_point: false,
+                })
+            };
+            assert!(b.apply(op, &mut place).is_ok());
+            history.extend(b.changes_since(b.version() - 1).expect("kept"));
+            let (held, keep) = (b.log.len(), crate::buffer::LOG_KEEP);
+            let all = usize::try_from(b.version()).unwrap_or(usize::MAX);
+            assert!(held >= keep.min(all) && held <= keep + 64, "{held} held");
+        }
+        let replay = |from: u64, pos: usize| {
+            let skip = usize::try_from(from).unwrap_or(usize::MAX);
+            history[skip..]
+                .iter()
+                .fold(pos, |pos, change| match *change {
+                    Change::Ins { at, len } if at < pos => pos + len,
+                    Change::Del { at, len } if at < pos => at.max(pos.saturating_sub(len)),
+                    _ => pos,
+                })
+        };
+        let (mut kept, mut older) = (0, 0);
+        let oldest = (0..=b.version())
+            .find(|&v| b.since(v).is_some())
+            .unwrap_or(0);
+        let versions = (0..oldest).step_by(37).chain(oldest..=b.version());
+        for v in versions {
+            for pos in [1, 150, 299] {
+                let got = follow(&b, v, pos);
+                if b.since(v).is_some() {
+                    kept += 1;
+                    assert_eq!(got, Some(replay(v, pos)), "version {v}, {pos}");
+                } else {
+                    older += 1;
+                    assert!(
+                        got.is_none_or(|p| p == replay(v, pos)),
+                        "version {v}, {pos}"
+                    );
+                }
+            }
+        }
+        assert!(
+            kept >= 3 * crate::buffer::LOG_KEEP && older > 0,
+            "{kept} kept, {older} older"
+        );
     }
 }

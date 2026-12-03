@@ -9,10 +9,10 @@ use std::sync::Arc;
 /// compares values with `==` (GNU's `eq`) and asks two things of them.
 ///
 /// The store clones a value when it makes a property set (a put copies
-/// the set's other values with the new one), when a `Txn` keeps an op,
-/// and when a log trim copies the ops it keeps (each logged value once a
-/// trim, amortized one an op); never for a snapshot, a publish or a path
-/// copy, which clone `Arc`s. Clone and Drop run on whichever thread lets
+/// the set's other values with the new one) and when a `Txn` keeps an op;
+/// never for a snapshot, a publish, a path copy or a log trim, which
+/// share or drop `Arc`s. Two clones of a buffer that both edit (a
+/// transaction and its head) copy the newest log chunk's ops once. Clone and Drop run on whichever thread lets
 /// go of a copy (a reader, the rows writer), so they never touch the Lisp
 /// heap.
 pub trait Value: Clone + PartialEq + Debug + Send + Sync + 'static {
@@ -139,6 +139,12 @@ impl<V: Value> PropSet<V> {
     #[cfg(test)]
     pub(crate) fn shared(&self) -> Option<*const [Prop<V>]> {
         self.0.as_ref().map(Arc::as_ptr)
+    }
+
+    /// How many sets share the slice.
+    #[cfg(test)]
+    pub(crate) fn sharers(&self) -> usize {
+        self.0.as_ref().map_or(0, Arc::strong_count)
     }
 
     /// KEY's property.

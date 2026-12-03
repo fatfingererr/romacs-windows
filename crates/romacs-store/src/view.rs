@@ -291,7 +291,7 @@ mod tests {
         Op::Insert(Insert {
             at,
             piece: Piece::plain(s),
-            props: vec![],
+            props: Arc::from([]),
             before_markers: false,
             moves_point: true,
         })
