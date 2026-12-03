@@ -1,26 +1,31 @@
-//! Overlays: two anchors each, in their own anchor tree, with GNU's front
-//! and rear advance, evaporation and creation order.
+//! Overlays' geometry: two anchors each, in their own anchor tree, with
+//! GNU's front and rear advance, evaporation and creation order. Plists stay
+//! with the VM in step 1; the VM lowers `evaporate` (through `category`
+//! too) and `invisible` into typed fields here.
 //!
 //! Queries scan the overlays: O(o) per call. GNU's itree answers in
 //! O(log o + k); an interval index over the anchor tree is the open item
 //! for buffers with many overlays (`crates/romacs-store/AGENTS.md`).
 
 use crate::anchors::{AnchorId, Anchors, Bias};
-use crate::props::{PropSet, Typed, Value};
-use rustc_hash::FxHashMap;
+use crate::props::InvisibleKey;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::ops::Range;
 
 /// An overlay's identity: its maker and serial, as an anchor's.
 pub type OverlayId = AnchorId;
 
-/// One overlay.
+/// One overlay's geometry and the typed fields the store reads.
 #[derive(Clone, Debug)]
-pub struct Overlay<V> {
+pub struct Overlay {
     pub front_advance: bool,
     pub rear_advance: bool,
-    pub props: PropSet<V>,
     /// When it last entered the buffer: GNU orders equal starts by this.
     pub inserted: u64,
+    /// Whether `overlay-get` gives a non-nil `evaporate`.
+    pub evaporate: bool,
+    /// `invisible`, lowered; the core's other display fields come in step 2.
+    pub invisible: Option<InvisibleKey>,
 }
 
 fn ends(id: OverlayId) -> (AnchorId, AnchorId) {
@@ -45,24 +50,17 @@ fn owner(end: AnchorId) -> OverlayId {
 }
 
 /// The overlays of one buffer.
-#[derive(Clone)]
-pub struct Overlays<V> {
+#[derive(Clone, Default)]
+pub struct Overlays {
     anchors: Anchors,
-    table: FxHashMap<OverlayId, Overlay<V>>,
+    table: FxHashMap<OverlayId, Overlay>,
+    /// Those that advance at the front and not the rear: the only ones an
+    /// insertion can turn over, so the only ones it checks.
+    front_only: FxHashSet<OverlayId>,
     inserted: u64,
 }
 
-impl<V> Default for Overlays<V> {
-    fn default() -> Self {
-        Self {
-            anchors: Anchors::default(),
-            table: FxHashMap::default(),
-            inserted: 0,
-        }
-    }
-}
-
-impl<V: Value> Overlays<V> {
+impl Overlays {
     /// How many there are.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -77,7 +75,7 @@ impl<V: Value> Overlays<V> {
 
     /// ID's overlay.
     #[must_use]
-    pub fn get(&self, id: OverlayId) -> Option<&Overlay<V>> {
+    pub fn get(&self, id: OverlayId) -> Option<&Overlay> {
         self.table.get(&id)
     }
 
@@ -100,10 +98,14 @@ impl<V: Value> Overlays<V> {
         let overlay = Overlay {
             front_advance,
             rear_advance,
-            props: PropSet::default(),
             inserted: self.inserted,
+            evaporate: false,
+            invisible: None,
         };
         self.table.insert(id, overlay);
+        if front_advance && !rear_advance {
+            self.front_only.insert(id);
+        }
         self.place(id, range);
     }
 
@@ -133,28 +135,41 @@ impl<V: Value> Overlays<V> {
         true
     }
 
-    /// Drop ID; its record, for an undo or a re-make.
-    pub fn delete(&mut self, id: OverlayId) -> Option<Overlay<V>> {
+    /// Drop ID; its record.
+    pub fn delete(&mut self, id: OverlayId) -> Option<Overlay> {
         let (s, e) = ends(id);
         self.anchors.remove(s);
         self.anchors.remove(e);
+        self.front_only.remove(&id);
         self.table.remove(&id)
     }
 
-    /// ID's properties.
-    pub fn props_mut(&mut self, id: OverlayId) -> Option<&mut PropSet<V>> {
-        self.table.get_mut(&id).map(|o| &mut o.props)
+    /// ID's record, to set its typed fields.
+    pub fn get_mut(&mut self, id: OverlayId) -> Option<&mut Overlay> {
+        self.table.get_mut(&id)
+    }
+
+    /// Delete ID when it is empty and evaporates (GNU does at once, on
+    /// `overlay-put` and `move-overlay` as after a deletion); whether it went.
+    pub fn evaporate_if_empty(&mut self, id: OverlayId) -> bool {
+        let empty = self.range(id).is_some_and(|r| r.is_empty());
+        let evaporates = self.get(id).is_some_and(|o| o.evaporate);
+        empty && evaporates && self.delete(id).is_some()
     }
 
     /// LEN bytes inserted at POS. An empty overlay there that advances at
     /// its front but not its rear stays empty at POS (GNU's
-    /// `itree_insert_gap`). `BEFORE_MARKERS` moves every end at POS.
+    /// `itree_insert_gap`). `BEFORE_MARKERS` moves every end at POS. Only
+    /// the front-only overlays are checked, not every end at POS.
     pub fn insert(&mut self, pos: usize, len: usize, before_markers: bool) {
         let at: Vec<OverlayId> = self
-            .anchors
-            .between(pos, pos)
-            .into_iter()
-            .map(|(end, _, _)| owner(end))
+            .front_only
+            .iter()
+            .copied()
+            .filter(|&id| {
+                self.range(id)
+                    .is_some_and(|r| r.start == pos && r.end == pos)
+            })
             .collect();
         self.anchors.insert(pos, len, before_markers);
         for id in at {
@@ -169,23 +184,14 @@ impl<V: Value> Overlays<V> {
     }
 
     /// A..B deleted; the overlays it emptied that evaporate are deleted and
-    /// returned.
-    pub fn delete_text(&mut self, a: usize, b: usize) -> Vec<(OverlayId, Overlay<V>)> {
+    /// returned, for the VM to detach.
+    pub fn delete_text(&mut self, a: usize, b: usize) -> Vec<OverlayId> {
         self.anchors.delete(a, b);
         let mut gone = Vec::new();
         for (end, _, _) in self.anchors.between(a, a) {
             let id = owner(end);
-            let empty = self.range(id).is_some_and(|r| r.is_empty());
-            let evaporates = self.get(id).is_some_and(|o| {
-                o.props
-                    .find_typed(|t| (*t == Typed::Evaporate).then_some(()))
-                    .is_some()
-            });
-            if empty
-                && evaporates
-                && let Some(o) = self.delete(id)
-            {
-                gone.push((id, o));
+            if self.evaporate_if_empty(id) {
+                gone.push(id);
             }
         }
         gone
@@ -258,7 +264,6 @@ impl<V: Value> Overlays<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::props::tests::V;
 
     fn id(serial: u32) -> OverlayId {
         AnchorId { origin: 0, serial }
@@ -266,7 +271,7 @@ mod tests {
 
     #[test]
     fn front_and_rear_advance() {
-        let mut o: Overlays<V> = Overlays::default();
+        let mut o = Overlays::default();
         o.make(id(1), 2..5, false, false);
         o.make(id(2), 2..5, true, true);
         o.insert(2, 1, false);
@@ -277,7 +282,7 @@ mod tests {
 
     #[test]
     fn an_empty_front_advance_overlay_stays_empty() {
-        let mut o: Overlays<V> = Overlays::default();
+        let mut o = Overlays::default();
         o.make(id(1), 3..3, true, false);
         o.insert(3, 2, false);
         assert_eq!(o.range(id(1)), Some(3..3));
@@ -285,18 +290,18 @@ mod tests {
 
     #[test]
     fn evaporation_and_queries() {
-        let mut o: Overlays<V> = Overlays::default();
+        let mut o = Overlays::default();
         o.make(id(1), 2..4, false, false);
         o.make(id(2), 6..6, false, false);
-        if let Some(props) = o.props_mut(id(1)) {
-            *props = props.put(crate::props::Key(5), &V::N(1), &Typed::Evaporate);
+        if let Some(rec) = o.get_mut(id(1)) {
+            rec.evaporate = true;
         }
         assert_eq!(o.overlays_in(0, 10, 10), vec![id(1), id(2)]);
         assert_eq!(o.overlays_at(3), vec![id(1)]);
         assert_eq!(o.next_change(2, 100), 4);
         assert_eq!(o.previous_change(6, 0), 4);
         let gone = o.delete_text(1, 5);
-        assert_eq!(gone.len(), 1);
+        assert_eq!(gone, vec![id(1)]);
         assert_eq!(o.len(), 1);
         assert_eq!(o.range(id(2)), Some(2..2));
     }

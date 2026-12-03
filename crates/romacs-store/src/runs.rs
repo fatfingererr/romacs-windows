@@ -246,4 +246,19 @@ mod tests {
         let got: Vec<_> = r.iter(1..6).map(|(range, v)| (range, *v)).collect();
         assert_eq!(got, vec![(1..2, 'a'), (2..5, 'b'), (5..6, 'c')]);
     }
+
+    #[test]
+    fn appending_alternating_runs_keeps_the_tree_shallow() {
+        // Agent rows: one run per row, faces alternating. With a seed per
+        // tree each fresh run had the same priority and the runs formed a
+        // spine, so appends went quadratic (review S1).
+        let mut r = Runs::new(0, 'a');
+        let n = 100_000;
+        for i in 0..n {
+            let at = r.len();
+            r.insert_runs(at, Runs::new(1, if i % 2 == 0 { 'a' } else { 'b' }));
+        }
+        assert_eq!((r.len(), r.count()), (n, n));
+        assert!(r.tree.depth() < 80, "depth {}", r.tree.depth());
+    }
 }

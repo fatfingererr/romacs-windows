@@ -331,9 +331,14 @@ impl Text {
     }
 
     /// Remove RANGE, on character boundaries and the characters CHARS, and
-    /// give it back.
-    pub(crate) fn remove(&mut self, range: Range<usize>, chars: Range<usize>) -> Piece {
-        let piece = self.piece(range.clone());
+    /// give it back when KEEP (nothing is copied otherwise).
+    pub(crate) fn remove(
+        &mut self,
+        range: Range<usize>,
+        chars: Range<usize>,
+        keep: bool,
+    ) -> Option<Piece> {
+        let piece = keep.then(|| self.piece(range.clone()));
         self.rope.remove(chars);
         let _ = self.raw.remove(range);
         piece
@@ -426,7 +431,7 @@ mod tests {
         text.insert(2, 2, &Piece::octets(b"\xff"));
         assert_eq!(text.code_at(2), Some(0x3F_FFFF));
         assert_eq!(text.code_at(4), Some(u32::from('l')));
-        let gone = text.remove(1..4, 1..3);
+        let gone = text.remove(1..4, 1..3, true).expect("kept");
         assert_eq!(gone.raw.as_ref(), &[1]);
         assert!(!text.has_raw());
         assert_eq!(text.contiguous(0..text.len_bytes()), "hllo");

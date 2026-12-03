@@ -69,8 +69,6 @@ pub enum Typed {
     ReadOnly,
     /// `modification-hooks`, `insert-in-front-hooks`, `insert-behind-hooks`.
     Hooks,
-    /// A non-nil `evaporate` (overlays).
-    Evaporate,
     FrontSticky(Sticky),
     RearNonsticky(Sticky),
 }

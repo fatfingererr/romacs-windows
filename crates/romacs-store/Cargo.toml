@@ -13,5 +13,3 @@ workspace = true
 ropey = { version = "=1.6.1", default-features = false, features = ["simd"] }
 rustc-hash.workspace = true
 
-[dev-dependencies]
-proptest.workspace = true

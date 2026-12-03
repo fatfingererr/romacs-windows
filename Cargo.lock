@@ -3749,7 +3749,6 @@ dependencies = [
 name = "romacs-store"
 version = "0.0.22"
 dependencies = [
- "proptest",
  "ropey",
  "rustc-hash 2.1.3",
 ]

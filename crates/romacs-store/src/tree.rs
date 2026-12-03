@@ -5,6 +5,7 @@
 //! before the write keeps its own. Nothing a reader does mutates a node.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// An item of a [`Tree`]: it covers `len()` bytes, never zero, and can be
 /// cut in two inside that length.
@@ -75,16 +76,21 @@ fn merge<T: Item>(a: Link<T>, b: Link<T>) -> Link<T> {
     }
 }
 
-/// A treap priority: a well-mixed hash of a counter.
-fn next_prio(seed: &mut u32) -> u32 {
-    *seed = seed.wrapping_add(0x9E37_79B9);
-    let mut x = *seed ^ 0x85EB_CA6B;
+/// The process's priority stream. Every node takes the next one, whatever
+/// tree it is made for: a per-tree seed gave each fresh one-run tree the
+/// same first priority, and appending those built a spine.
+static NEXT_PRIO: AtomicU32 = AtomicU32::new(1);
+
+/// A treap priority: a well-mixed hash of the next number in the stream.
+fn next_prio() -> u32 {
+    let n = NEXT_PRIO.fetch_add(0x9E37_79B9, Ordering::Relaxed);
+    let mut x = n ^ 0x85EB_CA6B;
     x ^= x >> 16;
     x = x.wrapping_mul(0x7FEB_352D);
     x ^ (x >> 15)
 }
 
-fn split<T: Item>(link: Link<T>, at: usize, seed: &mut u32) -> (Link<T>, Link<T>) {
+fn split<T: Item>(link: Link<T>, at: usize) -> (Link<T>, Link<T>) {
     let Some(mut node) = link else {
         return (None, None);
     };
@@ -92,12 +98,12 @@ fn split<T: Item>(link: Link<T>, at: usize, seed: &mut u32) -> (Link<T>, Link<T>
     let before = total(n.left.as_ref());
     let len = n.item.len();
     if at <= before {
-        let (a, b) = split(n.left.take(), at, seed);
+        let (a, b) = split(n.left.take(), at);
         n.left = b;
         n.fix();
         (a, Some(node))
     } else if at >= before + len {
-        let (a, b) = split(n.right.take(), at - before - len, seed);
+        let (a, b) = split(n.right.take(), at - before - len);
         n.right = a;
         n.fix();
         (Some(node), b)
@@ -105,7 +111,7 @@ fn split<T: Item>(link: Link<T>, at: usize, seed: &mut u32) -> (Link<T>, Link<T>
         let (x, y) = n.item.split(at - before);
         let (left, right) = (n.left.take(), n.right.take());
         let low = merge(left, Some(single(x, n.prio)));
-        (low, merge(Some(single(y, next_prio(seed))), right))
+        (low, merge(Some(single(y, next_prio())), right))
     }
 }
 
@@ -128,15 +134,11 @@ fn grow<T: Item>(link: &mut Link<T>, at: usize, by: usize) {
 #[derive(Clone)]
 pub(crate) struct Tree<T> {
     root: Link<T>,
-    seed: u32,
 }
 
 impl<T: Item> Default for Tree<T> {
     fn default() -> Self {
-        Self {
-            root: None,
-            seed: 1,
-        }
+        Self { root: None }
     }
 }
 
@@ -155,24 +157,32 @@ impl<T: Item> Tree<T> {
         total(self.root.as_ref())
     }
 
+    /// The longest path from the root, in nodes.
+    #[cfg(test)]
+    pub(crate) fn depth(&self) -> usize {
+        fn depth<T>(link: Option<&Arc<Node<T>>>) -> usize {
+            link.map_or(0, |n| {
+                1 + depth(n.left.as_ref()).max(depth(n.right.as_ref()))
+            })
+        }
+        depth(self.root.as_ref())
+    }
+
     pub(crate) fn count(&self) -> usize {
         count(self.root.as_ref())
     }
 
     /// Append ITEM.
     pub(crate) fn push(&mut self, item: T) {
-        let prio = next_prio(&mut self.seed);
+        let prio = next_prio();
         self.root = merge(self.root.take(), Some(single(item, prio)));
     }
 
     /// The tree cut at AT: this keeps what is before AT, the result the rest.
     pub(crate) fn split_off(&mut self, at: usize) -> Self {
-        let (a, b) = split(self.root.take(), at, &mut self.seed);
+        let (a, b) = split(self.root.take(), at);
         self.root = a;
-        Self {
-            root: b,
-            seed: self.seed.wrapping_add(0x51ED),
-        }
+        Self { root: b }
     }
 
     /// Append OTHER after this tree.

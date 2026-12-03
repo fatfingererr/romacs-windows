@@ -24,14 +24,13 @@ impl Value for V {
 }
 
 /// An insertion of S at AT that leaves point alone unless it is there.
-pub fn insert(at: usize, s: &str, rank: u64) -> Op<V> {
+pub fn insert(at: usize, s: &str) -> Op<V> {
     Op::Insert(Insert {
         at,
         piece: Piece::plain(s),
         props: vec![],
         before_markers: false,
         moves_point: false,
-        rank,
     })
 }
 

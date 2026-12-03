@@ -1,16 +1,16 @@
-//! A buffer: one version of everything the store holds for it. A clone is
-//! a snapshot (O(1)); edits are [`Op`]s applied through [`Buffer::apply`],
-//! which records undo and logs the op under the next version.
+//! A text: one version of what every buffer sharing it sees (an indirect
+//! buffer shares its base's). A clone is a snapshot (O(1)); edits are
+//! [`Op`]s applied through [`Buffer::apply`],
+//! which logs the op under the next version: `(text, version)` names it.
 
-use crate::anchors::{AnchorId, Anchors};
-use crate::locals::Locals;
+use crate::anchors::{AnchorId, Anchors, Bias};
+use crate::apply::Delta;
 use crate::ops::{Change, Insert, Op};
 use crate::overlays::Overlays;
 use crate::plist::PList;
-use crate::props::{self, PropSet, Value};
+use crate::props::{self, DefaultNonsticky, PropSet, Value};
 use crate::runs::Runs;
 use crate::text::{Piece, Text};
-use crate::undo::Undo;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -26,33 +26,56 @@ pub enum Error {
     Range(Range<usize>),
     /// A marker or overlay the buffer does not hold.
     Unknown(AnchorId),
-    /// An undo entry outside the accessible part (GNU: "Changes to be
-    /// undone are outside visible portion of buffer").
-    OutsideVisible,
 }
 
-/// One version of a buffer.
+/// One Lisp buffer's place in a text: point and narrowing, plain byte
+/// offsets the VM keeps and reads in place. An edit shifts the place it is
+/// given; the places of the other buffers sharing the text are parked as
+/// anchors ([`Buffer::park`]), as GNU keeps `pt_marker`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub point: usize,
+    pub begv: usize,
+    pub zv: usize,
+}
+
+impl Place {
+    /// The whole of a text LEN bytes long, point at its start.
+    #[must_use]
+    pub fn whole(len: usize) -> Self {
+        Self {
+            point: 0,
+            begv: 0,
+            zv: len,
+        }
+    }
+
+    /// The accessible part (narrowing), bytes.
+    #[must_use]
+    pub fn accessible(&self) -> Range<usize> {
+        self.begv..self.zv
+    }
+}
+
+/// The anchor maker that parked places use, apart from markers'.
+const PARKED: u32 = u32::MAX;
+
+/// One version of a text, shared by the buffers that show it.
 #[derive(Clone)]
 pub struct Buffer<V> {
     pub(crate) text: Text,
     pub(crate) props: Runs<PropSet<V>>,
     pub(crate) markers: Arc<Anchors>,
-    pub(crate) overlays: Arc<Overlays<V>>,
-    pub(crate) locals: Arc<Locals<V>>,
-    pub(crate) undo: Undo<V>,
+    pub(crate) overlays: Arc<Overlays>,
     pub(crate) log: PList<(u64, Op<V>)>,
-    pub(crate) begv: usize,
-    pub(crate) zv: usize,
-    pub(crate) point: usize,
     pub(crate) version: u64,
     pub(crate) modiff: u64,
+    pub(crate) chars_modiff: u64,
     pub(crate) save_modiff: u64,
-    pub(crate) command_point: Option<usize>,
-    pub(crate) modtime: Option<V>,
 }
 
 impl<V: Value> Buffer<V> {
-    /// A buffer holding PIECE, point at its start, unmodified.
+    /// A text holding PIECE, unmodified.
     #[must_use]
     pub fn new(piece: &Piece, multibyte: bool) -> Self {
         let text = Text::new(piece, multibyte);
@@ -62,25 +85,21 @@ impl<V: Value> Buffer<V> {
             props: Runs::new(len, PropSet::default()),
             markers: Arc::default(),
             overlays: Arc::default(),
-            locals: Arc::default(),
-            undo: Undo::default(),
             log: PList::default(),
-            begv: 0,
-            zv: len,
-            point: 0,
             version: 0,
             modiff: 0,
+            chars_modiff: 0,
             save_modiff: 0,
-            command_point: None,
-            modtime: None,
         }
     }
 
+    #[must_use]
     pub fn text(&self) -> &Text {
         &self.text
     }
 
     /// The properties of the character at byte AT (empty past the end).
+    #[must_use]
     pub fn props_at(&self, at: usize) -> PropSet<V> {
         self.props
             .at(at)
@@ -97,58 +116,108 @@ impl<V: Value> Buffer<V> {
     }
 
     /// GNU's `next-property-change` over every property.
+    #[must_use]
     pub fn next_prop_change(&self, at: usize, limit: usize) -> usize {
         self.props.next_change(at, limit)
     }
 
     /// GNU's `previous-property-change` over every property.
+    #[must_use]
     pub fn previous_prop_change(&self, at: usize, limit: usize) -> usize {
         self.props.previous_change(at, limit)
     }
 
+    #[must_use]
     pub fn markers(&self) -> &Anchors {
         &self.markers
     }
 
-    pub fn overlays(&self) -> &Overlays<V> {
+    #[must_use]
+    pub fn overlays(&self) -> &Overlays {
         &self.overlays
     }
 
-    pub fn locals(&self) -> &Locals<V> {
-        &self.locals
+    /// The whole text as a place: point at its start, not narrowed.
+    #[must_use]
+    pub fn whole(&self) -> Place {
+        Place::whole(self.text.len_bytes())
     }
 
-    pub fn undo(&self) -> &Undo<V> {
-        &self.undo
+    /// Narrow PLACE to RANGE (`narrow-to-region`; the whole text widens),
+    /// keeping point inside it.
+    ///
+    /// # Errors
+    /// A range outside the text or off character boundaries.
+    pub fn narrow(&self, place: &mut Place, range: Range<usize>) -> Result<(), Error> {
+        self.check_range(&range)?;
+        place.point = place.point.clamp(range.start, range.end);
+        (place.begv, place.zv) = (range.start, range.end);
+        Ok(())
     }
 
-    /// Point, a byte.
-    pub fn point(&self) -> usize {
-        self.point
+    /// Move PLACE's point to AT, kept inside its narrowing (`goto-char`).
+    ///
+    /// # Errors
+    /// A position outside the text or inside a character.
+    pub fn goto(&self, place: &mut Place, at: usize) -> Result<(), Error> {
+        self.check_pos(at)?;
+        place.point = at.clamp(place.begv, place.zv);
+        Ok(())
     }
 
-    /// The accessible part (narrowing), bytes.
-    pub fn accessible(&self) -> Range<usize> {
-        self.begv..self.zv
+    /// Park PLACE under KEY while its buffer is not current and other
+    /// buffers edit the text: point, BEGV and ZV become anchors (left, left,
+    /// right) that edits move. Only a text with more than one buffer parks.
+    pub fn park(&mut self, key: u32, place: &Place) {
+        let markers = Arc::make_mut(&mut self.markers);
+        for (k, (pos, bias)) in parked(place).into_iter().enumerate() {
+            markers.create(parked_id(key, k), pos, bias);
+        }
+    }
+
+    /// The place parked under KEY, unparked; None when none is.
+    pub fn unpark(&mut self, key: u32) -> Option<Place> {
+        let markers = Arc::make_mut(&mut self.markers);
+        let ids = [0, 1, 2].map(|k| parked_id(key, k));
+        let [point, begv, zv] = ids.map(|id| markers.resolve(id));
+        for id in ids {
+            markers.remove(id);
+        }
+        Some(Place {
+            point: point?,
+            begv: begv?,
+            zv: zv?,
+        })
     }
 
     /// This version's number: one per applied op.
+    #[must_use]
     pub fn version(&self) -> u64 {
         self.version
     }
 
     /// Whether the buffer changed since it was last marked saved.
+    #[must_use]
     pub fn modified(&self) -> bool {
         self.modiff > self.save_modiff
     }
 
     /// Text and property changes so far (GNU's `buffer-modified-tick`).
+    /// A tick, not a version: the VM may set it (`restore-buffer-modified-p`).
+    #[must_use]
     pub fn modiff(&self) -> u64 {
         self.modiff
     }
 
+    /// The tick of the last text change (`buffer-chars-modified-tick`).
+    #[must_use]
+    pub fn chars_modiff(&self) -> u64 {
+        self.chars_modiff
+    }
+
     /// The ops applied after version V, oldest first; None when the log no
     /// longer reaches back to V.
+    #[must_use]
     pub fn since(&self, v: u64) -> Option<Vec<&Op<V>>> {
         if v > self.version {
             return None;
@@ -163,36 +232,29 @@ impl<V: Value> Buffer<V> {
         Some(self.since(v)?.into_iter().filter_map(Op::change).collect())
     }
 
-    /// Mark the buffer saved (`set-buffer-modified-p` nil), with the
-    /// visited file's modification time MODTIME for undo's (t . TIME).
-    pub fn mark_saved(&mut self, modtime: Option<V>) {
+    /// Mark the buffer saved (`set-buffer-modified-p` nil).
+    pub fn mark_saved(&mut self) {
         self.save_modiff = self.modiff;
-        self.modtime = modtime;
     }
 
-    /// Start a command: undo records POINT (a byte) before its first
-    /// change (GNU's `point_before_last_command_or_undo`).
-    pub fn begin_command(&mut self) {
-        self.command_point = Some(self.text.char_of_byte(self.point));
-    }
-
-    /// An insertion of PIECE at point, as GNU's `insert` makes it: the
-    /// text's own runs PROPS (none: no properties), or, when INHERIT, the
+    /// An insertion of PIECE at PLACE's point, as GNU's `insert` makes it: the
+    /// text's own runs PROPS (none: no properties), or, when INHERIT gives
+    /// `text-property-default-nonsticky` (a buffer-local the VM reads), the
     /// sticky properties around point merged under them
     /// (`insert-and-inherit`).
+    #[must_use]
     pub fn insert_op(
         &self,
         piece: Piece,
         props: Option<Vec<(usize, PropSet<V>)>>,
-        inherit: bool,
-        rank: u64,
+        inherit: Option<&DefaultNonsticky>,
+        place: &Place,
     ) -> Op<V> {
-        let at = self.point;
+        let at = place.point;
         let own = props.unwrap_or_else(|| vec![(piece.len(), PropSet::default())]);
-        let props = if inherit {
-            self.inherited(at, own)
-        } else {
-            own
+        let props = match inherit {
+            Some(defaults) => self.inherited(at, own, defaults),
+            None => own,
         };
         Op::Insert(Insert {
             at,
@@ -200,26 +262,30 @@ impl<V: Value> Buffer<V> {
             props,
             before_markers: false,
             moves_point: true,
-            rank,
         })
     }
 
-    fn inherited(&self, at: usize, own: Vec<(usize, PropSet<V>)>) -> Vec<(usize, PropSet<V>)> {
-        let left = if at > self.begv {
+    fn inherited(
+        &self,
+        at: usize,
+        own: Vec<(usize, PropSet<V>)>,
+        defaults: &DefaultNonsticky,
+    ) -> Vec<(usize, PropSet<V>)> {
+        // The neighbours in the whole text: GNU inherits from text hidden by
+        // the narrowing too (review S8).
+        let left = if at > 0 {
             self.props_at(at - 1)
         } else {
             PropSet::default()
         };
-        let right = if at < self.zv {
-            self.props_at(at)
+        let right = self.props_at(at);
+        // Inside a run GNU extends the interval: the text takes its set
+        // whole, stickiness properties included.
+        let sticky = if at > 0 && left == right {
+            left
         } else {
-            PropSet::default()
+            props::inherit(&left, &right, defaults)
         };
-        let defaults = self
-            .locals
-            .default_nonsticky()
-            .unwrap_or_else(|| Arc::from([]));
-        let sticky = props::inherit(&left, &right, &defaults);
         own.into_iter()
             .map(|(len, set)| {
                 let merged = set
@@ -240,6 +306,32 @@ impl<V: Value> Buffer<V> {
         }
     }
 
+    /// AT is a boundary inside PLACE's accessible part, ends included
+    /// (GNU's insertion signals `args-out-of-range` outside it).
+    pub(crate) fn check_visible_pos(&self, at: usize, place: &Place) -> Result<(), Error> {
+        self.check_pos(at)?;
+        if (place.begv..=place.zv).contains(&at) {
+            Ok(())
+        } else {
+            Err(Error::Position(at))
+        }
+    }
+
+    /// RANGE lies on boundaries inside PLACE's accessible part (GNU's
+    /// `validate_region` for deletions and `put-text-property`).
+    pub(crate) fn check_visible_range(
+        &self,
+        range: &Range<usize>,
+        place: &Place,
+    ) -> Result<(), Error> {
+        self.check_range(range)?;
+        if place.begv <= range.start && range.end <= place.zv {
+            Ok(())
+        } else {
+            Err(Error::Range(range.clone()))
+        }
+    }
+
     pub(crate) fn check_range(&self, range: &Range<usize>) -> Result<(), Error> {
         let ok = range.start <= range.end
             && range.end <= self.text.len_bytes()
@@ -252,18 +344,39 @@ impl<V: Value> Buffer<V> {
         }
     }
 
-    /// Apply OP: change this version into the next one.
+    /// Apply OP through PLACE, the current buffer's (it is shifted, and
+    /// bounds the edit): change this version into the next one, whose number
+    /// names the op, and give what it changed. No transaction is involved.
     ///
     /// # Errors
-    /// An op naming positions or ids the buffer does not hold; nothing
-    /// changes then.
-    pub fn apply(&mut self, op: Op<V>) -> Result<(), Error> {
-        self.apply_op(&op)?;
+    /// An op naming positions or ids the text does not hold, or an edit
+    /// outside PLACE's narrowing; nothing changes then.
+    pub fn apply(&mut self, op: Op<V>, place: &mut Place) -> Result<Delta<V>, Error> {
+        let delta = self.apply_op(&op, place)?;
         self.version += 1;
         self.log.push((self.version, op));
         if self.log.len() > 2 * LOG_KEEP {
             self.log.truncate(LOG_KEEP);
         }
-        Ok(())
+        Ok(delta)
+    }
+}
+
+/// A parked place's anchors: point and BEGV stay before an insertion there,
+/// ZV goes after it.
+fn parked(place: &Place) -> [(usize, Bias); 3] {
+    [
+        (place.point, Bias::Left),
+        (place.begv, Bias::Left),
+        (place.zv, Bias::Right),
+    ]
+}
+
+/// The anchor of the Kth position of the place parked under KEY.
+fn parked_id(key: u32, k: usize) -> AnchorId {
+    let k = u32::try_from(k).unwrap_or(0);
+    AnchorId {
+        origin: PARKED,
+        serial: key.wrapping_mul(3).wrapping_add(k),
     }
 }
