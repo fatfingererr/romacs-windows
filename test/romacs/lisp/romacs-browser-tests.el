@@ -29,9 +29,9 @@
 
 (defun romacs-browser-tests--cef-helper ()
   "The real helper to test, or nil."
-  (let ((helper (or (getenv "ROMACS_BROWSER_TEST_HELPER")
-                    (expand-file-name "romacs-browser" invocation-directory))))
-    (and (file-executable-p helper) helper)))
+  (let* ((named (getenv "ROMACS_BROWSER_TEST_HELPER"))
+         (helper (if (member named '(nil "")) (expand-file-name "romacs-browser" invocation-directory) named)))
+    (and (file-regular-p helper) (file-executable-p helper) helper)))
 
 (defun romacs-browser-tests--fake-cef (dir &rest marks)
   "Make DIR look like a CEF runtime, with the stand-in's MARKS in it."
@@ -111,8 +111,11 @@ in the buffer that owns the page; nothing is dispatched once drained."
           (should (member (list page 'state "Second" buffer) seen))
           (should (assq 'load-finished (mapcar #'cdr seen)))
           (should (equal (plist-get (buffer-local-value 'romacs-browser-state buffer) :title) "Second"))
-          (setq seen nil)
-          (romacs--idle-round nil)
+          ;; CEF may report `loading' nil after the load's event: once the
+          ;; page is quiet, a round delivers nothing.
+          (let ((until (+ (float-time) 10)))
+            (while (progn (setq seen nil) (romacs--idle-round nil) (and seen (< (float-time) until)))
+              (sleep-for 0.1)))
           (should-not seen))
       (kill-buffer buffer))))
 
