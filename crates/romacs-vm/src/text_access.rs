@@ -140,6 +140,18 @@ impl<'a> TextMut<'a> {
         let r = self.read().accessible();
         self.set_point(at.clamp(r.start, r.end));
     }
+    /// Narrow to R, byte offsets within the text, clipping point to it.
+    pub(crate) fn narrow(&mut self, r: Range<ByteOffset>) -> Result<()> {
+        match self {
+            Self::Multibyte(b) => b.narrow(r),
+            Self::Unibyte(b) if r.start > r.end || r.end.0 > b.bytes.len() => Err("index out of range".into()),
+            Self::Unibyte(b) => {
+                b.point = b.point.clamp(r.start, r.end);
+                b.restriction = r;
+                Ok(())
+            }
+        }
+    }
     /// Remove the narrowing: the whole text is accessible.
     pub(crate) fn widen(&mut self) {
         match self {
@@ -197,9 +209,29 @@ mod tests {
             (set-window-buffer (selected-window) (current-buffer))
             (let ((p (window-point)))
               (widen)
-              (list p (point) (point-min) (point-max)))))
+              (list enable-multibyte-characters p (point) (point-min) (point-max)))))
         '(t nil))";
-        assert_eq!(eval(form), "((3 3 1 5) (3 3 1 5))");
+        assert_eq!(eval(form), "((t 3 3 1 5) (nil 3 3 1 5))");
+    }
+
+    /// Narrowing, point clipping, the motion edges, `save-restriction`,
+    /// skipping and searching move point the same in both kinds.
+    #[test]
+    fn narrowing_and_motion_agree_across_kinds() {
+        let form = "(mapcar (lambda (multi)
+          (with-temp-buffer
+            (set-buffer-multibyte multi)
+            (insert (if multi \"aéλz\" (unibyte-string 97 233 255 122)))
+            (list enable-multibyte-characters
+                  (progn (narrow-to-region 4 2) (list (point) (point-min) (point-max)))
+                  (progn (goto-char 1) (point))
+                  (condition-case e (forward-char 5) (error (car e))) (point)
+                  (save-restriction (widen) (list (point-min) (point-max)))
+                  (list (point-min) (point-max))
+                  (progn (goto-char 2) (skip-chars-forward \"^z\") (point))
+                  (progn (widen) (goto-char 1) (re-search-forward \"z\" nil t) (point)))))
+        '(t nil))";
+        assert_eq!(eval(form), "((t (4 2 4) 2 end-of-buffer 4 (1 5) (2 4) 4 5) (nil (4 2 4) 2 end-of-buffer 4 (1 5) (2 4) 4 5))");
     }
 
     /// Point, markers and narrowing through `save-excursion`, the motion

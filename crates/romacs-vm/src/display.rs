@@ -3776,10 +3776,10 @@ impl Vm {
         let start = self.marker_position_value(self.window(window)?.start)?.integer_value().unwrap_or(1) as usize;
         // A buffer the window does not show (`format-mode-line' BUFFER)
         // stands at its own point.
-        let point = match self.object(buffer)? {
-            Object::Buffer(b) if self.window(window)?.buffer != buffer => b.char_of_byte(b.point)?.0 + 1,
-            Object::ByteBuffer(b) if self.window(window)?.buffer != buffer => b.point.0 + 1,
-            _ => self.window_point_value(window)?.as_integer()? as usize,
+        let point = if self.window(window)?.buffer == buffer {
+            self.window_point_value(window)?.as_integer()? as usize
+        } else {
+            self.buffer_point_position(buffer)? as usize
         };
         let rule = self.width_rule()?;
         let (_, displayed) = self.window_rows(text_height);

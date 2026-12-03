@@ -156,11 +156,11 @@ impl Vm {
     /// `save_restriction_save_1`.
     fn saved_restriction(&mut self, index: usize) -> Result<Value> {
         let buffer = self.buffer_cell();
-        let bounds = match &self.objects[index] {
-            Object::Buffer(t) if t.accessible() != (ByteOffset(0)..ByteOffset(t.len_bytes())) => t.accessible(),
-            Object::ByteBuffer(b) if b.restriction != (ByteOffset(0)..ByteOffset(b.bytes.len())) => b.restriction.clone(),
-            _ => return Ok(buffer),
-        };
+        let text = self.text_at(index)?;
+        let bounds = text.accessible();
+        if bounds == (ByteOffset(0)..ByteOffset(text.len_bytes())) {
+            return Ok(buffer);
+        }
         let tree = self.marker_anchors_mut(buffer)?;
         let beg = tree.create(bounds.start.0 as u32, Bias::Left).expect("restriction anchor");
         let end = tree.create(bounds.end.0 as u32, Bias::Right).expect("restriction anchor");
@@ -196,14 +196,7 @@ impl Vm {
         let buffer = self.marker(car)?.buffer;
         if let (Some(beg), Some(end)) = (self.marker_byte(self.marker(car)?)?, self.marker_byte(self.marker(cdr)?)?) {
             let bounds = ByteOffset(beg.min(end))..ByteOffset(beg.max(end));
-            match self.object_mut(buffer)? {
-                Object::Buffer(t) => t.narrow(bounds)?,
-                Object::ByteBuffer(b) => {
-                    b.point = b.point.clamp(bounds.start, bounds.end);
-                    b.restriction = bounds;
-                }
-                _ => unreachable!(),
-            }
+            self.text_mut(buffer)?.narrow(bounds)?;
             self.display_state.version += 1;
         }
         for marker in [car, cdr] { self.set_marker_object(marker, Value::NIL, Value::NIL)?; }

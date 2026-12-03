@@ -1111,16 +1111,10 @@ impl Vm {
             self.buffer_index()?
         };
         // A labeled restriction bounds narrowing and widening
-        // (prim/leaf/labeled_restrictions.rs).
-        let (p, n, args) = if matches!(p, Narrow | Widen) {
-            let (p, args) = self.labeled_bounds_call(index, p, args)?;
-            (p, args.len(), args)
-        } else {
-            (p, n, args)
-        };
-        if p == Widen {
-            self.text_at_mut(index)?.widen();
-            return Ok(Value::NIL);
+        // (prim/leaf/labeled_restrictions.rs): a labeled `widen` narrows.
+        if matches!(p, Narrow | Widen) {
+            let (_, args) = self.labeled_bounds_call(index, p, args)?;
+            return self.set_restriction(index, &args);
         }
         if matches!(p, Insert | DeleteRegion) {
             self.ensure_buffer_writable()?;
@@ -1173,12 +1167,6 @@ impl Vm {
                 let string = data::LispString::from_bytes(t.internal(r)?.into_owned(), true);
                 let object = self.string_object(string);
                 Ok(self.allocate_object(object))
-            }
-            Narrow => {
-                let a = t.byte_of_char(position(args[0])?)?;
-                let b = t.byte_of_char(position(args[1])?)?;
-                t.narrow(a.min(b)..a.max(b))?;
-                Ok(Value::NIL)
             }
             CharToByte | ByteToChar => {
                 let value = args[0].as_integer()?;
@@ -1510,6 +1498,20 @@ impl Vm {
             _ => Err("string required".into()),
         }
     }
+    /// `narrow-to-region` with ARGS, its two positions, or `widen` with
+    /// none, on the buffer at object INDEX.
+    fn set_restriction(&mut self, index: usize, args: &[Value]) -> Result<Value> {
+        let mut text = self.text_at_mut(index)?;
+        if let [start, end] = args {
+            let a = text.read().byte_of_char(position(*start)?)?;
+            let b = text.read().byte_of_char(position(*end)?)?;
+            text.narrow(a.min(b)..a.max(b))?;
+        } else {
+            text.widen();
+        }
+        Ok(Value::NIL)
+    }
+
     fn byte_buffer_primitive(
         &mut self,
         p: Primitive,
@@ -1575,17 +1577,6 @@ impl Vm {
                 let r = region(args[0], args[1])?;
                 let bytes = b.bytes[r.start.0..r.end.0].to_vec();
                 Ok(self.allocate_object(data::unibyte_object(bytes)))
-            }
-            Narrow => {
-                let a = pos(args[0])?;
-                let z = pos(args[1])?;
-                let r = a.min(z)..a.max(z);
-                if r.end.0 > b.bytes.len() {
-                    return Err("index out of range".into());
-                }
-                b.point = b.point.clamp(r.start, r.end);
-                b.restriction = r;
-                Ok(Value::NIL)
             }
             CharToByte | ByteToChar => {
                 let p = args[0].as_integer()?;

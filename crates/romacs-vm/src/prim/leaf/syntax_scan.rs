@@ -680,23 +680,21 @@ impl Leaf<'_> {
     }
     /// The buffer's (BEGV, ZV, point) as engine positions.
     fn syntax_bounds(&self, index: usize) -> std::result::Result<(Pos, Pos, Pos), Fault> {
-        match &self.vm.objects[index] {
-            data::Object::Buffer(b) => {
-                // The text's own ends are known without a search for them,
-                // which would also displace the one position it remembers.
-                let at = |byte: ByteOffset| -> std::result::Result<Pos, Fault> {
-                    let before = if byte.0 == 0 { 0 } else if byte.0 == b.len_bytes() { b.len_chars() } else { b.char_of_byte(byte).map_err(Fault::Error)?.0 };
-                    Ok(Pos { char: before as i64 + 1, byte: byte.0 })
-                };
-                let range = b.accessible();
-                Ok((at(range.start)?, at(range.end)?, at(b.point)?))
-            }
-            data::Object::ByteBuffer(b) => {
-                let at = |byte: ByteOffset| Pos { char: byte.0 as i64 + 1, byte: byte.0 };
-                Ok((at(b.restriction.start), at(b.restriction.end), at(b.point)))
-            }
-            _ => Err(Fault::Error("buffer required".into())),
-        }
+        let text = self.vm.text_at(index).map_err(Fault::Error)?;
+        // The text's own ends are known without a search for them,
+        // which would also displace the one position it remembers.
+        let at = |byte: ByteOffset| -> std::result::Result<Pos, Fault> {
+            let before = if byte.0 == 0 {
+                0
+            } else if byte.0 == text.len_bytes() {
+                text.len_chars()
+            } else {
+                text.char_of_byte(byte).map_err(Fault::Error)?.0
+            };
+            Ok(Pos { char: before as i64 + 1, byte: byte.0 })
+        };
+        let range = text.accessible();
+        Ok((at(range.start)?, at(range.end)?, at(text.point())?))
     }
     fn state_at(&self, index: usize) -> &crate::bytes::BufferState {
         match &self.vm.objects[index] {
