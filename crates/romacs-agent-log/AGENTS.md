@@ -14,28 +14,28 @@ reads files. Claude Code's project transcript is the one harness so far.
 
 ## Contracts
 
-- `Transcript::open` reads one byte of each log, the one before its end
-  (given, or its file's), and gives one hole over them all.
+- `Transcript::open` reads one byte per log, before its end, and gives
+  one hole over them all.
 - The hole's token is the caller's, given to `open`, and stays: `fill`
-  returns the page's items in the file's order, and what is left of the
-  hole under that token, before them reading up, after them reading down.
-  Every fill takes a line or frames one further, so it makes headway,
-  though a page may show nothing.
+  returns the page's items in the file's order and what is left of the
+  hole under that token. Every fill takes or frames a line: headway.
 - A page shows user and assistant lines, not meta or sidechain. It ends
   at a turn's start once it shows `Budget::lines`, else past twice as
   many, `Budget::bytes` shown or `Budget::scan` read, never between a call
   and its result in one turn. No fill reads past `Budget::cap`, prefetch
-  included, with no exception; `Page::unpaired` counts the pairs it cut.
-- A record longer than the cap is never read whole: framing it resumes
-  across fills, then a 4 KiB head tells its kind. A hidden kind is
-  dropped; the rest are one `Item::Large` row each.
-- `SeamKind::Earlier` comes before a conversation line, no tool's result,
-  whose `parentUuid` is none of the last non-result link and the results
-  and progress lines since; it claims nothing of what the user did. A
-  compaction's boundary is a `SeamKind::Summarized` row. A seam sits at
-  its line's offset; none is told across logs or past an unread record.
-- A log's last line with no newline is passed over: `Page::writing` for the
-  session's last log, `Page::torn` for an earlier one.
+  included, and the cap is at least `Transcript::LARGE` + `HEAD`.
+- A record longer than `Transcript::LARGE` (4 MiB), at any budget, is
+  framed across fills; a 4 KiB head tells its kind: hidden, dropped; any
+  other, one `Item::Large` row.
+- `SeamKind::Earlier` comes before a conversation line, no result or
+  progress, whose `parentUuid` is outside its window: the last link
+  before it that begins one, and the results and progress lines since,
+  held as a set. It claims nothing of what the user did. A compaction's
+  boundary is a `SeamKind::Summarized` row. A seam sits at its line's
+  offset, which places it; none is told across logs or past an unread
+  record.
+- A log's last line with no newline is passed over: `Page::torn` for an
+  earlier log; `Page::writing` on every fill whose hole ends in it.
 
 ## Tests
 
@@ -48,8 +48,8 @@ reads files. Claude Code's project transcript is the one harness so far.
 
 - Results name their call's line, in any order; old logs name `progress`.
 - Reading up cannot see the line above a page's top: the hole keeps its
-  check, and an Up page never ends with one held below a row (the cap
-  drops it then, never moves it).
+  check. An Up page ends with one held below a row only at the cap; a
+  later fill tells it by offset, below rows already given.
 
 ## Decisions
 

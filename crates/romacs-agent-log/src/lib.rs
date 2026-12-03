@@ -14,8 +14,11 @@
 //!
 //! What is not read yet is a hole, named by a `u64` token: the chat shows a
 //! line for it, and fills it from either side (`Transcript::fill`).  No fill
-//! reads past its budget's cap (`Budget::cap`); a record longer than that is
-//! framed across fills and shown, if at all, as one `Item::Large` row.
+//! reads past its budget's cap (`Budget::cap`).  A record longer than
+//! `Transcript::LARGE`, whatever the budget, is framed across fills and
+//! shown, if at all, as one `Item::Large` row.  The caller places every
+//! item by its offset: a seam a later fill decides may sit below rows an
+//! earlier page gave.
 
 mod claude;
 mod lines;

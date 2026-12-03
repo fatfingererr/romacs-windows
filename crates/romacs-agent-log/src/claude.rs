@@ -11,8 +11,10 @@ use serde_json::Value;
 pub(crate) enum Kind {
     User,
     Assistant,
-    /// A tool's or hook's progress: never a link in the conversation (the
-    /// installed CLI's `isChainParticipant` is `type !== "progress"`).
+    /// A tool's or hook's progress: never the line a conversation goes on
+    /// from (the installed CLI's `isChainParticipant` is `type !==
+    /// "progress"`), but older logs name it as a parent, so it joins the
+    /// window as a tool's result does.
     Progress,
     /// A compaction's boundary (`system`, `compact_boundary`): what is
     /// above it was summarized.
@@ -98,31 +100,24 @@ impl Record {
         matches!(self.kind, Kind::User | Kind::Assistant) && !self.meta && !self.sidechain
     }
 
-    /// Whether it returns a tool's result: results name the line that made
-    /// their call, whatever was written between.
-    fn result(&self) -> bool {
-        !self.results.is_empty()
+    /// Whether it joins the window of the link before it rather than
+    /// begins one: a tool's result (results name the line that made their
+    /// call, whatever was written between) or progress.
+    fn joins(&self) -> bool {
+        !self.results.is_empty() || self.kind == Kind::Progress
     }
 
-    /// The line's uuid when it is a link of the session's own conversation,
-    /// and whether it is a tool's result.
+    /// The line's uuid when it is in the session's own conversation's
+    /// window (`Hole::above`), and whether it joins the window before it.
     pub fn link(&self) -> Option<(&str, bool)> {
-        let uuid = self.uuid.as_deref().filter(|_| !self.sidechain && self.kind != Kind::Progress)?;
-        Some((uuid, self.result()))
+        let uuid = self.uuid.as_deref().filter(|_| !self.sidechain)?;
+        Some((uuid, self.joins()))
     }
 
     /// The parent a seam is told by: that of a line of the session's own
-    /// conversation that is no tool's result.
+    /// conversation that begins a window.
     pub fn checked_parent(&self) -> Option<&str> {
-        let own = !self.sidechain && self.kind != Kind::Progress && !self.result();
-        self.parent.as_deref().filter(|_| own)
-    }
-
-    /// A progress line's uuid and parent: older logs name it as a line's
-    /// parent, for the line it hangs from.
-    pub fn alias(&self) -> Option<(&str, Option<&str>)> {
-        let uuid = self.uuid.as_deref().filter(|_| self.kind == Kind::Progress && !self.sidechain)?;
-        Some((uuid, self.parent.as_deref()))
+        self.parent.as_deref().filter(|_| !self.sidechain && !self.joins())
     }
 }
 
@@ -340,8 +335,7 @@ mod tests {
         .unwrap();
         assert_eq!((result.checked_parent(), result.link()), (None, Some(("r", true))));
         let progress = Record::parse(br#"{"type":"progress","uuid":"g","parentUuid":"a"}"#).unwrap();
-        assert_eq!((progress.link(), progress.checked_parent(), progress.shown()), (None, None, false));
-        assert_eq!(progress.alias(), Some(("g", Some("a"))));
+        assert_eq!((progress.link(), progress.checked_parent(), progress.shown()), (Some(("g", true)), None, false));
         let side = Record::parse(br#"{"type":"user","uuid":"s","parentUuid":"x","isSidechain":true,"message":{"content":"x"}}"#).unwrap();
         assert_eq!((side.link(), side.checked_parent()), (None, None));
         let boundary = Record::parse(
