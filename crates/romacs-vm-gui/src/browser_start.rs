@@ -253,9 +253,17 @@ fn exited_within(child: &spawn::Child, limit: Duration) -> bool { exits_within(&
 
 /// Whether the process PIDFD names has exited within LIMIT, reaping nothing.
 pub(crate) fn exits_within(pidfd: &std::os::fd::OwnedFd, limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
     let mut fds = [rustix::event::PollFd::new(pidfd, rustix::event::PollFlags::IN)];
-    let timeout = rustix::event::Timespec::try_from(limit).ok();
-    rustix::event::poll(&mut fds, timeout.as_ref()).is_ok_and(|n| n > 0)
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let timeout = rustix::event::Timespec::try_from(left).ok();
+        match rustix::event::poll(&mut fds, timeout.as_ref()) {
+            Ok(n) => return n > 0,
+            Err(rustix::io::Errno::INTR) if Instant::now() < deadline => {}
+            Err(_) => return false,
+        }
+    }
 }
 
 #[cfg(test)]
