@@ -960,11 +960,15 @@ impl Leaf<'_> {
             let data::Object::Buffer(buffer) = self.vm.objects.entry_mut(index) else { unreachable!("a multibyte buffer") };
             buffer.sync_syntax_properties();
         }
+        let properties = options.propertize_done.is_some();
+        // A `syntax-table' property may name any table, whose writes only
+        // the process's count of them sees.
+        let writes = self.vm.char_table_versions(table) ^ if properties { crate::char_table::writes().rotate_left(32) } else { 0 };
         let context = Context {
             table: self.vm.char_table_serial(table),
-            writes: crate::char_table::writes(),
+            writes,
             escaped_ends: options.comment_end_can_be_escaped,
-            properties: options.propertize_done.is_some(),
+            properties,
         };
         Served { context, check }
     }
@@ -1475,7 +1479,7 @@ mod tests {
         vm.flatten_table(table);
         let view = super::View::new(&vm, index, table, false, true);
         let super::Body::Multibyte(text, _) = &view.body else { panic!("a multibyte buffer") };
-        let context = crate::syntax_index::Context { table: vm.char_table_serial(table), writes: crate::char_table::writes(),
+        let context = crate::syntax_index::Context { table: vm.char_table_serial(table), writes: vm.char_table_versions(table),
                                                      escaped_ends: false, properties: false };
         let (begv, zv) = (scan::Text::pos(&view, 1), scan::Text::pos(&view, i64::MAX));
         let mut scanner = Scanner { text: &view, begv, zv, options: scan::Options::default(), ppss: &super::UNANSWERED, defun_start: None, modiff: 0 };

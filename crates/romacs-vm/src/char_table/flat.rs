@@ -5,14 +5,13 @@
 //! table's own value, its default for nil, a parent's where it has none.
 //! Its ASCII row is read when it is made, a page of 256 characters when one
 //! of them is first read. The VM keeps a few (`VIEWS`), the tables read
-//! last, and they hold while no char table is written (`writes`): a write
-//! to any table drops them all, and so does a collection, since they hold
-//! Values. A table's own count of writes would not do: a write to a parent,
-//! or to a node another table shares (`set-char-table-range` with a
-//! sub-char-table), changes what a table reads without counting there. A
-//! view is made by the first read under its table, so a table set for one
-//! call costs its row then, and nothing before.
-use super::{CharTable, CharTableNode, CharTableNodeHandle, CharTableSlot, Result, Value, Vm, data, row_read, writes};
+//! last. A view holds while each table it read, the table and its parents,
+//! is the version it read (`CharTable::edits`, which every write renews):
+//! nodes are immutable, so no write elsewhere changes what a table holds.
+//! A collection drops them all, since they hold Values. A view is made by
+//! the first read under its table, so a table set for one call costs its
+//! row then, and nothing before.
+use super::{CharTable, CharTableNode, CharTableSlot, Result, Value, Version, Vm, data, row_read};
 use std::cell::{Cell, OnceCell};
 
 /// The characters a page holds.
@@ -31,6 +30,9 @@ const PAGES: usize = 64;
 pub(crate) struct FlatTable {
     /// The table read; the VM's views do not outlive a collection.
     table: Value,
+    /// The versions it read: each table of the chain's, TABLE's first, and
+    /// what each was then.
+    chain: Box<[(Version, u64)]>,
     ascii: [Value; 128],
     // CELL(Passing): A char table's view, filled under a shared borrow with copies of the table's
     // entries; the VM drops its views as every collection starts (`clear_collection_caches`), so
@@ -71,16 +73,15 @@ impl FlatTable {
     }
 }
 
-/// The views a VM keeps, all read under one count of char-table writes:
-/// at most `VIEWS`, each where it was made. Dropping them, at a write or
-/// a collection, costs those few, whatever number of tables were read
-/// before.
+/// The views a VM keeps: at most `VIEWS`, each where it was made.
+/// Dropping them at a collection costs those few, whatever number of
+/// tables were read before.
 #[derive(Default)]
 pub(crate) struct FlatTables {
-    writes: u64,
     /// Counts the times a view was made current.
     clock: u64,
     /// The view found last: the one a run of reads asks for again.
+    // CELL(Plain)
     last: Cell<usize>,
     views: Vec<FlatTable>,
 }
@@ -93,15 +94,18 @@ impl FlatTables {
     pub(crate) fn is_empty(&self) -> bool {
         self.views.is_empty()
     }
-    /// Where TABLE's view is, when it has one and no char table has been
-    /// written since the views were read. Between collections a table
-    /// keeps its Value and no other object takes it.
+    /// Where TABLE's view is, when it has one and each table it read is
+    /// still the version it read. Between collections a table keeps its
+    /// Value and no other object takes it.
+    #[inline]
     fn place(&self, table: Value) -> Option<usize> {
-        if self.writes != writes() { return None; }
-        if self.views.get(self.last.get()).is_some_and(|view| view.table == table) { return Some(self.last.get()); }
+        let current = |view: &FlatTable| view.chain.iter().all(|(version, read)| version.get() == *read);
+        if let Some(view) = self.views.get(self.last.get()).filter(|view| view.table == table) {
+            return current(view).then(|| self.last.get());
+        }
         let place = self.views.iter().position(|view| view.table == table)?;
         self.last.set(place);
-        Some(place)
+        current(&self.views[place]).then_some(place)
     }
 }
 
@@ -130,22 +134,21 @@ impl CharTableNode {
     fn leaf_values(&self, from: usize, out: &mut [Value]) -> Option<()> {
         let slots = self.slots.get(from.checked_sub(self.min_char)?..)?.get(..out.len())?;
         for (value, slot) in out.iter_mut().zip(slots) {
-            let CharTableSlot::Value(own) = slot else { return None };
-            *value = *own;
+            *value = slot.get()?;
         }
         Some(())
     }
 
-    /// The raw values of the characters from FROM into OUT under HANDLE,
+    /// The raw values of the characters from FROM into OUT under this node,
     /// which is to be the node at DEPTH whose characters start at `min_char`:
     /// `checked_span`'s values and refusals, a node's slots read together.
-    fn read(handle: &CharTableNodeHandle, depth: usize, min_char: usize, from: usize, out: &mut [Value]) -> Result<()> {
+    fn read(&self, depth: usize, min_char: usize, from: usize, out: &mut [Value]) -> Result<()> {
         const GEOMETRY: &str = "invalid sub-char-table geometry";
         let width = *Self::WIDTHS.get(depth).ok_or(GEOMETRY)?;
         let whole = |node: &Self| node.depth == depth && node.min_char == min_char;
+        if !whole(self) { return Err(GEOMETRY.into()); }
         if width == 1 {
-            let node = handle.lock().unwrap();
-            return whole(&node).then(|| node.leaf_values(from, out)).flatten().ok_or_else(|| GEOMETRY.into());
+            return self.leaf_values(from, out).ok_or_else(|| GEOMETRY.into());
         }
         let end = from + out.len();
         let mut at = from;
@@ -153,16 +156,10 @@ impl CharTableNode {
             let index = at.checked_sub(min_char).ok_or(GEOMETRY)? / width;
             let start = min_char + index * width;
             let stop = (start + width).min(end);
-            // A slot may hold any node: this one's lock is not held over it.
-            let slot = {
-                let node = handle.lock().unwrap();
-                if !whole(&node) { return Err(GEOMETRY.into()); }
-                node.slots.get(index).cloned().ok_or(GEOMETRY)?
-            };
             let part = &mut out[at - from..stop - from];
-            match slot {
-                CharTableSlot::Value(value) => part.fill(value),
-                CharTableSlot::Node(child) => Self::read(&child, depth + 1, start, at, part)?,
+            match self.slots.get(index).ok_or(GEOMETRY)? {
+                CharTableSlot::Value(value) => part.fill(value.get()),
+                CharTableSlot::Node(child) => child.read(depth + 1, start, at, part)?,
             }
             at = stop;
         }
@@ -181,14 +178,13 @@ impl CharTable {
         let (low, high) = out.split_at_mut(128usize.saturating_sub(from).min(out.len()));
         match &self.ascii {
             _ if low.is_empty() => {}
-            CharTableSlot::Value(value) => low.fill(*value),
+            CharTableSlot::Value(value) => low.fill(value.get()),
             CharTableSlot::Node(node) => {
-                let node = node.lock().unwrap();
                 (node.depth == 3 && node.min_char == 0).then(|| node.leaf_values(from, low)).flatten()
                     .ok_or("invalid ASCII sub-char-table")?;
             }
         }
-        CharTableNode::read(&self.root, 0, 0, from + low.len(), high)?;
+        self.root.read(0, 0, from + low.len(), high)?;
         for value in out {
             if *value == Value::NIL { *value = self.default; }
         }
@@ -257,8 +253,8 @@ impl Vm {
         flat.place(table).map(|place| &flat.views[place])
     }
 
-    /// Make TABLE's view current: read its ASCII row unless it has one
-    /// read since the last write to a char table. Whether it had one.
+    /// Make TABLE's view current: read its ASCII row unless it has one of
+    /// the versions it reads now. Whether it had one.
     /// No view is made of what does not read flat
     /// (`char_table_flattens`), which is read node by node.
     pub(crate) fn flatten_table(&mut self, table: Value) -> bool {
@@ -268,18 +264,23 @@ impl Vm {
             self.flat_tables.views[place].used = used;
             return true;
         }
-        let now = writes();
-        if self.flat_tables.writes != now {
-            self.flat_tables.forget();
-            self.flat_tables.writes = now;
-        }
         let mut ascii = [Value::NIL; 128];
-        if !self.char_table_flattens(table) || self.char_table_fill(table, 0, &mut ascii).is_err() { return false; }
+        if !self.char_table_flattens(table) || self.char_table_fill(table, 0, &mut ascii).is_err() {
+            self.flat_tables.views.retain(|view| view.table != table);
+            return false;
+        }
+        let mut chain = Vec::new();
+        let mut at = table;
+        while let Some(data::Object::CharTable(t)) = self.object_if(at) {
+            chain.push((t.edits.share(), t.edits.get()));
+            at = t.parent();
+        }
         let planes = [const { OnceCell::new() }; CharTable::LEN >> 16];
-        let view = FlatTable { table, ascii, planes, pages: Cell::new(0), used };
+        let view = FlatTable { table, chain: chain.into_boxed_slice(), ascii, planes, pages: Cell::new(0), used };
         let views = &mut self.flat_tables.views;
-        match views.iter().enumerate().min_by_key(|(_, view)| view.used) {
-            Some((oldest, _)) if views.len() == VIEWS => views[oldest] = view,
+        let stale = views.iter().position(|view| view.table == table);
+        match stale.or_else(|| views.iter().enumerate().min_by_key(|(_, view)| view.used).map(|(oldest, _)| oldest)) {
+            Some(place) if stale.is_some() || views.len() == VIEWS => views[place] = view,
             _ => views.push(view),
         }
         false
@@ -295,18 +296,11 @@ impl Vm {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::char_table::{reads, writes_here};
+    use crate::char_table::reads;
 
-    /// CHECK's value from a run during which no other thread wrote a char
-    /// table: the count of writes is the process's, and another test's VM
-    /// on another thread drops this one's views with each of its own.
+    /// CHECK's value: a view depends on its own VM's tables alone.
     fn undisturbed<T>(vm: &mut Vm, mut check: impl FnMut(&mut Vm) -> T) -> T {
-        loop {
-            let before = (writes(), writes_here());
-            let value = check(vm);
-            if writes() - before.0 == u64::try_from(writes_here() - before.1).unwrap() { return value; }
-            std::thread::yield_now();
-        }
+        check(vm)
     }
 
     /// Whether each of TABLES has a view once each was to be given one.
@@ -475,16 +469,22 @@ mod tests {
 
     /// A write to any char table, and a collection, leave no view to read.
     #[test]
-    fn a_write_or_a_collection_drops_the_views() {
+    fn a_write_drops_the_views_that_read_the_table_and_a_collection_all() {
         let mut vm = Vm::new();
-        vm.eval_source_raw("(setq flat-a (make-char-table nil 1) flat-b (make-char-table nil 2))").unwrap();
+        vm.eval_source_raw("(setq flat-a (make-char-table nil 1) flat-b (make-char-table nil 2) flat-c (make-char-table nil))
+              (set-char-table-parent flat-c flat-b)").unwrap();
         let table = |vm: &Vm, name: &str| vm.var(vm.names[name]);
-        let (a, b) = (table(&vm, "flat-a"), table(&vm, "flat-b"));
-        assert_eq!(flattened(&mut vm, &[a, b]), [true, true]);
+        let (a, b, c) = (table(&vm, "flat-a"), table(&vm, "flat-b"), table(&vm, "flat-c"));
+        assert_eq!(flattened(&mut vm, &[a, b, c]), [true, true, true]);
         vm.eval_source_raw("(aset flat-b 65 3)").unwrap();
-        assert!(vm.flat_table(a).is_none() && vm.flat_table(b).is_none(), "a write to one table drops every view");
-        assert_eq!(flattened(&mut vm, &[a]), [true]);
+        assert!(vm.flat_table(a).is_some(), "a write to another table keeps a view");
+        assert!(vm.flat_table(b).is_none() && vm.flat_table(c).is_none(), "a write drops the table's view and its children's");
+        assert_eq!(flattened(&mut vm, &[c]), [true]);
+        assert_eq!(vm.char_table_reader(c).get(65).unwrap().integer_value(), Some(3));
         assert!(vm.flat_table(b).is_none(), "a view is made by a read, not by a write");
+        assert_eq!(vm.flat_tables.views.iter().filter(|view| view.table == c).count(), 1, "a view made again replaces its stale one");
+        vm.eval_source_raw("(set-char-table-parent flat-c nil)").unwrap();
+        assert!(vm.flat_table(c).is_none(), "a new parent drops the view");
         vm.collect(&mut []);
         let a = table(&vm, "flat-a");
         assert!(vm.flat_table(a).is_none(), "a collection drops the views");

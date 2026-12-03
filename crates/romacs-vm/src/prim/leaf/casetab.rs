@@ -227,9 +227,7 @@ impl Leaf<'_> {
 
     pub(crate) fn native_case_mapping(&self, table: Value, kind: usize) -> bool {
         let Some(Object::CharTable(table)) = self.vm.object_if(table) else { return false };
-        // The Weak keeps the root's allocation, so no other node can have
-        // its address: comparing addresses needs no upgrade.
-        std::ptr::eq(self.vm.native_case_roots[kind].as_ptr(), std::sync::Arc::as_ptr(table.root()))
+        self.vm.native_case_serials[kind] == table.edits().0
     }
 
     /// The current buffer's downcase (DOWN) or upcase table to read a
@@ -273,7 +271,6 @@ impl Leaf<'_> {
     // four-million-character scan for sparse Unicode tables.
     fn case_ranges(&self, table: Value) -> std::result::Result<Vec<(usize, usize, Value)>, Fault> {
         fn boundaries(node: &CharTableNodeHandle, out: &mut Vec<usize>) {
-            let node = node.lock().unwrap();
             let width = CharTableNode::WIDTHS[node.depth()];
             for (i, slot) in node.slots().iter().enumerate() {
                 out.push(node.min_char() + i * width);

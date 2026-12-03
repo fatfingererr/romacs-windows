@@ -35,7 +35,7 @@ fn literal_validation_order_and_exact_messages() {
     assert_eq!(vm.sub_char_table_from_literal(&fields).unwrap_err(), "Invalid minimum character in sub-char-table");
     fields[1] = integer(17); // GNU accepts unaligned minima.
     let value = vm.sub_char_table_from_literal(&fields).unwrap();
-    assert_eq!(node(&vm, value).lock().unwrap().min_char, 17);
+    assert_eq!(node(&vm, value).min_char, 17);
 }
 
 #[test]
@@ -51,8 +51,11 @@ fn literal_ascii_is_explicit_and_single_writes_preserve_detached_identity() {
     t.set(65, integer(10)).unwrap();
     assert_eq!(t.get(65).unwrap(), integer(10));
     assert_eq!(t.get(66).unwrap(), integer(7));
-    assert_eq!(CharTableNode::get(&node(&vm, leaf), 65), integer(10));
-    assert!(matches!(table(&vm, value).root.lock().unwrap().slots[0], CharTableSlot::Value(v) if v == integer(9)));
+    // GNU writes the shared sub-char-table in place; nodes here are
+    // immutable, and the literal's own node keeps what it was read with.
+    assert_eq!(CharTableNode::get(&node(&vm, leaf), 65), integer(7));
+    assert_eq!(CharTableNode::get(&node(&vm, leaf), 66), integer(7));
+    assert_eq!(table(&vm, value).root.slots[0].get(), Some(integer(9)));
 }
 
 #[test]
@@ -70,12 +73,9 @@ fn literal_shared_ascii_and_tree_print_and_copy() {
     assert!(text.contains("#1#"));
     let copy = table(&vm, value).clone();
     let CharTableSlot::Node(copy_ascii) = copy.ascii else { panic!() };
-    assert!(!Arc::ptr_eq(&copy_ascii, &ascii));
-    let root = copy.root.lock().unwrap();
-    let CharTableSlot::Node(one) = &root.slots[0] else { panic!() };
-    let one = one.lock().unwrap();
+    assert!(Arc::ptr_eq(&copy_ascii, &ascii), "a copy shares the nodes");
+    let CharTableSlot::Node(one) = &copy.root.slots[0] else { panic!() };
     let CharTableSlot::Node(two) = &one.slots[0] else { panic!() };
-    let two = two.lock().unwrap();
     let CharTableSlot::Node(three) = &two.slots[0] else { panic!() };
     assert!(Arc::ptr_eq(&copy_ascii, three));
 }
@@ -156,7 +156,7 @@ fn a_refused_write_changes_nothing() {
     assert_eq!(t.set(4200, integer(9)).unwrap_err(), "invalid sub-char-table geometry");
     assert_eq!(super::tests::WROTE.with(std::cell::Cell::get), writes);
     assert_eq!(t.get(200).unwrap(), integer(7));
-    assert!(matches!(node(&vm, middle).lock().unwrap().slots[0], CharTableSlot::Value(v) if v == integer(7)));
+    assert_eq!(node(&vm, middle).slots[0].get(), Some(integer(7)));
 }
 
 #[test]
@@ -208,13 +208,16 @@ fn review_subtable_type_and_copy_sequence_contract() {
 fn review_subtable_writes_use_native_nodes() {
     let mut vm = Vm::new();
     let leaf = sub(&mut vm, 3, 0, integer(7));
-    let two = sub(&mut vm, 2, 0, Value::NIL);
-    node(&vm, two).lock().unwrap().slots[0] = CharTableSlot::Node(node(&vm, leaf));
-    let one = sub(&mut vm, 1, 0, Value::NIL);
-    node(&vm, one).lock().unwrap().slots[0] = CharTableSlot::Node(node(&vm, two));
+    let first = |vm: &mut Vm, depth: usize, child: Value| {
+        let mut fields = vec![integer(depth), integer(0), child];
+        fields.extend(std::iter::repeat_n(Value::NIL, CharTableNode::SIZES[depth] - 1));
+        vm.sub_char_table_from_literal(&fields).unwrap()
+    };
+    let two = first(&mut vm, 2, leaf);
+    let one = first(&mut vm, 1, two);
     bind(&mut vm, "review-sub", one);
     let value = vm.eval_source_raw("(setq review-table (make-char-table nil)) (set-char-table-range review-table '(0 . 65535) review-sub) review-table").unwrap();
-    assert!(matches!(table(&vm, value).root.lock().unwrap().slots[0], CharTableSlot::Node(_)));
+    assert!(matches!(table(&vm, value).root.slots[0], CharTableSlot::Node(_)));
     assert_eq!(vm.char_table_get(value, 65).unwrap(), integer(7));
     // Defaults are Lisp values, not contents-tree edges.
     let answer = vm.eval_source_raw("(set-char-table-range review-table nil review-sub) (eq (aref review-table 65536) review-sub)").unwrap();
@@ -224,12 +227,12 @@ fn review_subtable_writes_use_native_nodes() {
     vm.eval_source_raw("(aset review-table 128 review-leaf)").unwrap();
     assert!(table(&vm, value).get(128).is_err(), "an unsafe depth-three edge must not become a scalar wrapper");
     let initialized = vm.eval_source_raw("(make-char-table nil review-leaf)").unwrap();
-    assert!(matches!(table(&vm, initialized).root.lock().unwrap().slots[0], CharTableSlot::Node(_)));
+    assert!(matches!(table(&vm, initialized).root.slots[0], CharTableSlot::Node(_)));
     let filled = vm.eval_source_raw("(let ((ct (make-char-table nil))) (set-char-table-range ct t review-leaf) ct)").unwrap();
-    assert!(matches!(table(&vm, filled).root.lock().unwrap().slots[63], CharTableSlot::Node(_)));
+    assert!(matches!(table(&vm, filled).root.slots[63], CharTableSlot::Node(_)));
     vm.eval_source_raw("(aset review-table 65 review-leaf)").unwrap();
     let CharTableSlot::Node(ascii) = &table(&vm, value).ascii else { panic!() };
-    assert!(matches!(ascii.lock().unwrap().slots[65], CharTableSlot::Node(_)));
+    assert!(matches!(ascii.slots[65], CharTableSlot::Node(_)));
 }
 
 #[test]

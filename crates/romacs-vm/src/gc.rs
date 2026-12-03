@@ -3031,11 +3031,12 @@ mod tests {
         vm.collect(&mut []);
     }
 
-    /// A char-table node two old holders share, written through the table,
-    /// which then lets the node go: the sub table, which nothing stored
-    /// into, holds the young value alone, and the counted write reads it.
+    /// A char-table node two old holders share, written through the table:
+    /// the write makes the table new nodes, which a minor reads through the
+    /// table's store, and the sub table, whose node nothing writes, keeps
+    /// what it held.
     #[test]
-    fn a_minor_keeps_what_a_shared_node_was_given() {
+    fn a_minor_keeps_what_a_write_through_a_shared_node_gave() {
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
         vm.set_gc_verify(true);
@@ -3044,14 +3045,12 @@ mod tests {
           (set-char-table-range shared-table '(0 . 127) shared-sub)")).unwrap();
         vm.collect(&mut []);
         assert!(vm.collect_minor(&[]));
-        vm.eval_source_raw("(aset shared-table ?a (list 'young)) (set-char-table-range shared-table '(0 . 127) nil)").unwrap();
-        let table = vm.eval_source_raw("shared-table").unwrap().index(0).unwrap() - 1;
-        vm.objects.forget_store(table);
+        vm.eval_source_raw("(aset shared-table ?a (list 'young))").unwrap();
         assert!(vm.collect_minor(&[]));
         vm.eval_source_raw("(dotimes (i 2000) (setq shared-junk (list i i)))").unwrap();
         assert!(vm.collect_minor(&[]));
-        let kept = vm.eval_source_raw("(and (string-search \"(young)\" (format \"%S\" shared-sub)) t)").unwrap();
-        assert_eq!(kept, Value::TRUE, "the sub table still holds what the shared node was given");
+        let kept = vm.eval_source_raw("(list (aref shared-table ?a) (and (string-search \"(young)\" (format \"%S\" shared-sub)) t))").unwrap();
+        assert_eq!(vm.display(kept).unwrap(), "((young) nil)", "the table holds what it was given; the sub table, what it held");
         vm.collect(&mut []);
     }
 
