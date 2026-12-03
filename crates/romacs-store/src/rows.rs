@@ -2,11 +2,12 @@
 //!
 //! A row is a line with its property runs; a hole is one short line that
 //! stands for a part of the log not read yet, carrying a `Typed::Hole`
-//! with the adapter's opaque token. The writer appends rows at the tail and
+//! with the adapter's opaque token. The writer appends rows at the tail,
 //! replaces a hole with a page (which may hold smaller holes) when the
-//! adapter has read it; readers `load` the latest published text and never
-//! wait. A hole's position is a right-biased anchor, so text inserted just
-//! above it stays above it.
+//! adapter has read it, and rewrites or grows a row it named with a token;
+//! readers `load` the latest published text and never wait. A named item's
+//! ends are left-biased anchors: nothing but the item's own edits inserts
+//! at them.
 
 use crate::anchors::{AnchorId, Bias};
 use crate::buffer::{Buffer, Error, Place};
@@ -15,14 +16,17 @@ use crate::props::{Key, PropSet, Typed, Value};
 use crate::text::Piece;
 use arc_swap::ArcSwap;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::ops::Range;
 use std::sync::Arc;
 
-/// One line: its text (no newline) and its property runs, as (length,
-/// set) from its start; text past the runs is plain.
+/// One line: its text (a newline is added) and its property runs, as
+/// (length, set) from its start; text past the runs is plain. A token lets
+/// the writer `replace` or `extend` it later.
 #[derive(Clone, Debug)]
 pub struct Row<V> {
     pub text: String,
     pub runs: Vec<(usize, PropSet<V>)>,
+    pub token: Option<u64>,
 }
 
 /// What a page holds, in order.
@@ -33,12 +37,14 @@ pub enum Item<V> {
     Hole(u64),
 }
 
-/// Why a page did not land. Nothing past the refused op changed.
+/// Why an edit did not land. Nothing past the refused op changed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RowError {
-    /// No hole has that token.
-    NoHole(u64),
-    /// A page names a hole whose token is live elsewhere, or twice.
+    /// No live item has that token.
+    NoToken(u64),
+    /// `extend` named a hole.
+    NotARow(u64),
+    /// A page names a token live elsewhere, or one twice.
     LiveToken(u64),
     /// The text refused an op: the writer is not its only one.
     Refused(Error),
@@ -50,12 +56,20 @@ impl From<Error> for RowError {
     }
 }
 
-/// A page as one insertion: its text, its runs, and each hole's token and
-/// offset in it.
+/// A named item's extent, its newline included, and whether it is a hole.
+#[derive(Clone, Copy)]
+struct Named {
+    start: AnchorId,
+    end: AnchorId,
+    hole: bool,
+}
+
+/// A page as one insertion: its text, its runs, and each named item's
+/// token, extent in it, and whether it is a hole.
 struct Page<V> {
     text: String,
     props: Vec<(usize, PropSet<V>)>,
-    holes: Vec<(u64, usize)>,
+    named: Vec<(u64, Range<usize>, bool)>,
 }
 
 /// Where the writer publishes, and readers load from.
@@ -97,8 +111,29 @@ pub fn follow<V: Value>(text: &Buffer<V>, from: u64, pos: usize) -> Option<usize
 /// A hole's line.
 const HOLE: &str = "\u{22ef}\n";
 
-/// The anchor maker holes use, apart from markers' and parked places'.
+/// The anchor maker named items use, apart from markers' and parked places'.
 const ROWS: u32 = u32::MAX - 1;
+
+/// TEXT's RUNS, clipped to it, then the rest plain and EXTRA plain bytes.
+fn runs_over<V>(text: &str, runs: &[(usize, PropSet<V>)], extra: usize) -> Vec<(usize, PropSet<V>)>
+where
+    V: Clone,
+{
+    let mut out = Vec::with_capacity(runs.len() + 1);
+    let mut covered = 0;
+    for (len, set) in runs {
+        let len = (*len).min(text.len() - covered);
+        if len > 0 {
+            out.push((len, set.clone()));
+        }
+        covered += len;
+    }
+    let rest = text.len() - covered + extra;
+    if rest > 0 {
+        out.push((rest, PropSet::default()));
+    }
+    out
+}
 
 /// The single writer of a text of rows and holes.
 pub struct Rows<V> {
@@ -106,7 +141,7 @@ pub struct Rows<V> {
     place: Place,
     slot: Slot<V>,
     hole_key: Key,
-    holes: FxHashMap<u64, AnchorId>,
+    named: FxHashMap<u64, Named>,
     serial: u32,
 }
 
@@ -116,7 +151,8 @@ impl<V: Value> Rows<V> {
     ///
     /// # Errors
     ///
-    /// `Refused` when the text refuses the first page.
+    /// `LiveToken` when ITEMS name a token twice, `Refused` when the text
+    /// refuses the first page.
     pub fn open(hole_key: Key, items: &[Item<V>]) -> Result<Self, RowError> {
         let head = Buffer::new(&Piece::plain(""), true);
         let slot = Arc::new(ArcSwap::from_pointee(head.clone()));
@@ -125,7 +161,7 @@ impl<V: Value> Rows<V> {
             head,
             slot,
             hole_key,
-            holes: FxHashMap::default(),
+            named: FxHashMap::default(),
             serial: 0,
         };
         rows.insert(0, items)?;
@@ -149,40 +185,75 @@ impl<V: Value> Rows<V> {
     ///
     /// # Errors
     ///
-    /// `LiveToken` when ITEMS name a live hole's token or one twice,
-    /// `Refused` when the text refuses the insertion.
+    /// `LiveToken` when ITEMS name a live token or one twice, `Refused` when
+    /// the text refuses the insertion.
     pub fn append(&mut self, items: &[Item<V>]) -> Result<(), RowError> {
         self.insert(self.head.text().len_bytes(), items).map(|_| ())
     }
 
-    /// The hole named HOLE replaced by ITEMS, which may hold smaller holes,
-    /// HOLE's token among them.
+    /// The hole or row named TOKEN replaced by ITEMS: a page read into a
+    /// hole (which may leave a smaller hole, TOKEN again), or a row
+    /// rewritten (a tool row from started to ended).
     ///
     /// # Errors
     ///
-    /// `NoHole` when no hole has that token, `LiveToken` when the page names
-    /// another live hole's, `Refused` when the text refuses an edit.
-    pub fn replace(&mut self, hole: u64, items: &[Item<V>]) -> Result<(), RowError> {
-        let id = *self.holes.get(&hole).ok_or(RowError::NoHole(hole))?;
-        let at = self
-            .head
-            .markers()
-            .resolve(id)
-            .ok_or(RowError::NoHole(hole))?;
-        // The page may name this token again, for the part it left unread.
-        self.holes.remove(&hole);
-        // The page goes in before the hole goes out, so a reader's offset
-        // at the hole's start stays on the page's first row, and one after
-        // the hole stays on its text.
-        let start = at
-            + self.insert(at, items).inspect_err(|_| {
-                self.holes.insert(hole, id);
-            })?;
+    /// `NoToken` when no live item has TOKEN, `LiveToken` when ITEMS name
+    /// another live token, `Refused` when the text refuses an edit.
+    pub fn replace(&mut self, token: u64, items: &[Item<V>]) -> Result<(), RowError> {
+        let named = *self.named.get(&token).ok_or(RowError::NoToken(token))?;
+        let at = self.resolve(named.start, token)?;
+        // ITEMS may name TOKEN again.
+        self.named.remove(&token);
+        // The page goes in before the item goes out, so a reader's offset
+        // at the item's start stays on the page's first row, and one after
+        // the item stays on its text.
+        let len = self.insert(at, items).inspect_err(|_| {
+            self.named.insert(token, named);
+        })?;
+        let end = self.resolve(named.end, token)?;
         self.apply(Op::Delete {
-            range: start..start + HOLE.len(),
+            range: at + len..end,
             keep: false,
         })?;
-        self.apply(Op::Marker { id, at: None })?;
+        self.apply(Op::Marker {
+            id: named.start,
+            at: None,
+        })?;
+        self.apply(Op::Marker {
+            id: named.end,
+            at: None,
+        })?;
+        Ok(())
+    }
+
+    /// TEXT with its RUNS (as a row's) added to the end of the row named
+    /// TOKEN, before its newline: a streaming message's delta.
+    ///
+    /// # Errors
+    ///
+    /// `NoToken` when no live item has TOKEN, `NotARow` when it is a hole,
+    /// `Refused` when the text refuses the insertion.
+    pub fn extend(
+        &mut self,
+        token: u64,
+        text: &str,
+        runs: &[(usize, PropSet<V>)],
+    ) -> Result<(), RowError> {
+        let named = *self.named.get(&token).ok_or(RowError::NoToken(token))?;
+        if named.hole {
+            return Err(RowError::NotARow(token));
+        }
+        if text.is_empty() {
+            return Ok(());
+        }
+        let end = self.resolve(named.end, token)?;
+        self.apply(Op::Insert(Insert {
+            at: end - 1,
+            piece: Piece::plain(text),
+            props: runs_over(text, runs, 0),
+            before_markers: false,
+            moves_point: false,
+        }))?;
         Ok(())
     }
 
@@ -191,14 +262,21 @@ impl<V: Value> Rows<V> {
         self.slot.store(Arc::new(self.head.clone()));
     }
 
+    fn resolve(&self, id: AnchorId, token: u64) -> Result<usize, RowError> {
+        self.head
+            .markers()
+            .resolve(id)
+            .ok_or(RowError::NoToken(token))
+    }
+
     /// ITEMS inserted at AT; how many bytes they took.
     fn insert(&mut self, at: usize, items: &[Item<V>]) -> Result<usize, RowError> {
         let page = self.page(items);
         let mut tokens = FxHashSet::default();
-        if let Some(&(token, _)) = page
-            .holes
+        if let Some(&(token, ..)) = page
+            .named
             .iter()
-            .find(|(t, _)| self.holes.contains_key(t) || !tokens.insert(*t))
+            .find(|(t, ..)| self.named.contains_key(t) || !tokens.insert(*t))
         {
             return Err(RowError::LiveToken(token));
         }
@@ -213,50 +291,52 @@ impl<V: Value> Rows<V> {
             before_markers: false,
             moves_point: false,
         }))?;
-        for (token, offset) in page.holes {
-            let id = AnchorId {
-                origin: ROWS,
-                serial: self.serial,
-            };
-            self.serial = self.serial.wrapping_add(1);
-            self.apply(Op::Marker {
-                id,
-                at: Some((at + offset, Bias::Right)),
-            })?;
-            self.holes.insert(token, id);
+        for (token, range, hole) in page.named {
+            let start = self.anchor(at + range.start)?;
+            let end = self.anchor(at + range.end)?;
+            self.named.insert(token, Named { start, end, hole });
         }
         Ok(len)
+    }
+
+    fn anchor(&mut self, pos: usize) -> Result<AnchorId, Error> {
+        let id = AnchorId {
+            origin: ROWS,
+            serial: self.serial,
+        };
+        self.serial = self.serial.wrapping_add(1);
+        self.apply(Op::Marker {
+            id,
+            at: Some((pos, Bias::Left)),
+        })?;
+        Ok(id)
     }
 
     fn page(&self, items: &[Item<V>]) -> Page<V> {
         let mut page = Page {
             text: String::new(),
             props: Vec::new(),
-            holes: Vec::new(),
+            named: Vec::new(),
         };
         for item in items {
-            match item {
+            let start = page.text.len();
+            let token = match item {
                 Item::Row(row) => {
-                    let mut covered = 0;
-                    for (len, set) in &row.runs {
-                        let len = (*len).min(row.text.len() - covered);
-                        if len > 0 {
-                            page.props.push((len, set.clone()));
-                        }
-                        covered += len;
-                    }
-                    page.props
-                        .push((row.text.len() - covered + 1, PropSet::default()));
+                    page.props.extend(runs_over(&row.text, &row.runs, 1));
                     page.text.push_str(&row.text);
                     page.text.push('\n');
+                    row.token.map(|t| (t, false))
                 }
                 Item::Hole(token) => {
-                    page.holes.push((*token, page.text.len()));
                     let typed = Typed::Hole(*token);
                     let set = PropSet::default().put(self.hole_key, &V::fixnum(*token), &typed);
                     page.props.push((HOLE.len(), set));
                     page.text.push_str(HOLE);
+                    Some((*token, true))
                 }
+            };
+            if let Some((token, hole)) = token {
+                page.named.push((token, start..page.text.len(), hole));
             }
         }
         page
@@ -281,6 +361,7 @@ mod tests {
         Item::Row(Row {
             text: text.to_owned(),
             runs: vec![(1, face)],
+            token: None,
         })
     }
 
@@ -300,7 +381,7 @@ mod tests {
         rows.replace(1, &[row("a"), Item::Hole(2)]).expect("hole 1");
         assert_eq!(text(rows.head()), "a\n\u{22ef}\nb\nc\n");
         assert_eq!(hole_at(rows.head(), 2), Some(2));
-        assert_eq!(rows.replace(1, &[]), Err(RowError::NoHole(1)));
+        assert_eq!(rows.replace(1, &[]), Err(RowError::NoToken(1)));
         rows.replace(2, &[row("a2")]).expect("hole 2");
         assert_eq!(text(rows.head()), "a\na2\nb\nc\n");
         assert_eq!(rows.head().markers().len(), 0);
@@ -357,5 +438,34 @@ mod tests {
         let seen = rows.head().version();
         rows.replace(1, &[]).expect("hole 1");
         assert_eq!(follow(rows.head(), seen, 3), Some(0));
+    }
+
+    fn named(text: &str, token: u64) -> Item<V> {
+        Item::Row(Row {
+            text: text.to_owned(),
+            runs: vec![],
+            token: Some(token),
+        })
+    }
+
+    #[test]
+    fn a_named_row_is_rewritten_and_grown_in_place() {
+        let mut rows =
+            Rows::open(HOLE_KEY, &[Item::Hole(1), named("", 7), row("next")]).expect("opens");
+        let seen = rows.head().version();
+        let below = text(rows.head()).find("next").expect("there");
+        rows.extend(7, "Hel", &[]).expect("row 7");
+        rows.extend(7, "lo", &[]).expect("row 7");
+        assert_eq!(text(rows.head()), "\u{22ef}\nHello\nnext\n");
+        rows.replace(7, &[named("tool: ended", 7)]).expect("row 7");
+        rows.extend(7, "!", &[]).expect("still named");
+        assert_eq!(text(rows.head()), "\u{22ef}\ntool: ended!\nnext\n");
+        let now = follow(rows.head(), seen, below).expect("in the log");
+        assert_eq!(&text(rows.head())[now..], "next\n");
+        assert_eq!(rows.extend(1, "x", &[]), Err(RowError::NotARow(1)));
+        assert_eq!(rows.extend(8, "x", &[]), Err(RowError::NoToken(8)));
+        rows.replace(1, &[named("old", 8)]).expect("hole 1");
+        rows.extend(8, " turn", &[]).expect("row 8");
+        assert_eq!(text(rows.head()), "old turn\ntool: ended!\nnext\n");
     }
 }
