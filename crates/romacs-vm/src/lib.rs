@@ -38,6 +38,7 @@ mod names;
 mod command_set;
 mod command;
 mod command_loop;
+mod owner_turn;
 mod interpreted_closure;
 use interpreted_closure::{CaptureBinding, CaptureLayout, CaptureSlot};
 mod cell_pairs;
@@ -81,7 +82,7 @@ mod user_db;
 mod locale_info;
 pub use command::{CommandEvent, CommandOutcome, CommandSignal, PointerAction, PointerEvent};
 pub use command_loop::IdleRound;
-pub use host_input::{HostEvent, HostFrame, HostInput, NativeWindow, QUIT_CHAR};
+pub use host_input::{HostEvent, HostFrame, HostInput, NativeWindow, PendingInput, QUIT_CHAR};
 pub use subprocess::{ProcessWatch, ready_now};
 pub use layout_host::LayoutHost;
 pub use owner::display::{OwnerDisplay, cursor_colour, placed_animations};
@@ -1488,6 +1489,9 @@ pub struct Vm {
     /// parked activations and lowered code (`mutator.rs`).
     #[snapshot(at_rest)]
     pub(crate) mutator_rest: mutator::MutatorRest,
+    #[snapshot(at_rest)]
+    // GC_CLASS(Root)
+    owner_turns: owner_turn::Turns,
     /// Compiled tree-sitter queries by grammar and text (`treesit::query_memo`).
     #[snapshot(at_rest)]
     // Compiled tree-sitter queries by grammar and text: no Value (`treesit::query_memo`).
@@ -2031,6 +2035,7 @@ impl Vm {
             buffer_resolutions: 0,
             mutator: mutator::Mutator::new(),
             mutator_rest: mutator::MutatorRest::default(),
+            owner_turns: Default::default(),
             treesit_queries: treesit::query_memo::Memo::default(),
             flat_tables: char_table::FlatTables::default(),
             shared_holders: None,
