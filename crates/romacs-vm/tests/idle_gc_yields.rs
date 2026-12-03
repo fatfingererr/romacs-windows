@@ -2,9 +2,9 @@
 //! the first, one in its mark or the last before its sweep, ends it at once;
 //! and on a big heap of conses or vectors its mark looks within a frame of
 //! the evaluator's CPU time (CPU time, so load on the host does not count).
-//! A single object is traced whole, so one big hash table, a weak table's
-//! rounds or a buffer's properties go between two looks unbroken: those
-//! shapes are printed, not held to the frame.
+//! A weak table's rounds look too. A single object is traced whole, so one
+//! big hash table or a buffer's properties go between two looks unbroken:
+//! those shapes are printed, not held to the frame.
 use romacs_vm::{HostEvent, HostFrame, HostInput, Vm, WindowEnd};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -53,7 +53,7 @@ fn key_served(setup: &str, threads: usize, at: usize) -> Duration {
     let mut vm = big_heap(setup, threads);
     let came = Rc::new(RefCell::new(None));
     vm.set_host_input(Some(Box::new(KeyAt { looks: 0, at, came: came.clone() })));
-    assert!(!vm.collect_garbage_until_key(), "a key ends it");
+    assert!(!vm.collect_garbage_until_key(), "a key at look {at} ends it: {:.30}", setup);
     let end = romacs_vm::host::thread_cpu_time();
     vm.set_host_input(None);
     let came = came.borrow().expect("it looked");
@@ -78,8 +78,9 @@ fn idle_collection(setup: &str, threads: usize) -> (Duration, Duration, usize) {
     (mark.iter().copied().max().unwrap_or_default(), *tail, gaps.len())
 }
 
-/// The shapes whose mark is many small objects, which a look comes between.
-const BROKEN_UP: [&str; 2] = ["list", "vector"];
+/// The shapes whose mark a look comes between: many small objects, or a
+/// weak table's rounds.
+const BROKEN_UP: [&str; 3] = ["list", "vector", "weak"];
 
 /// A frame at 120 Hz.
 const FRAME: Duration = Duration::from_millis(8);
@@ -112,10 +113,12 @@ fn an_idle_collection_looks_for_a_key_within_a_frame() {
 fn a_key_during_an_idle_collection_ends_it_at_once() {
     for threads in [1, 4] {
         for (name, setup) in SHAPES {
-            // Its last look before the sweep, the one before the record's:
-            // the same in each run on one thread, which looks only as its
-            // work comes, and not on more, whose coordinator looks as it waits.
-            let mut ats = vec![1, 100];
+            // One in its mark, early enough that every run comes to it: on
+            // more threads the coordinator looks as it waits, so a buffer
+            // can take as few as fifty. Its last look before the sweep, the
+            // one before the record's: the same in each run on one thread,
+            // which looks only as its work comes.
+            let mut ats = vec![1, 20];
             if threads == 1 { ats.push(idle_collection(setup, threads).2 - 1); }
             for at in ats {
                 let served = key_served(setup, threads, at);
