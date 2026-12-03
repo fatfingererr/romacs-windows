@@ -1550,7 +1550,7 @@ Prefix args ::
   (let ((current-completion-source cmpl-source-file-parsing))
     (cond ((memq major-mode '(emacs-lisp-mode lisp-mode))
 	   (add-completions-from-lisp-buffer))
-	  ((memq major-mode '(c-mode))
+	  ((derived-mode-p 'c-mode)
 	   (add-completions-from-c-buffer))
 	  (t
 	   (error "Cannot parse completions in %s buffers"
@@ -1562,7 +1562,7 @@ Prefix args ::
 	 (cond ((and (memq major-mode '(emacs-lisp-mode lisp-mode))
 		     (memq 'lisp completions-merging-modes))
 		(add-completions-from-buffer))
-	       ((and (memq major-mode '(c-mode))
+	       ((and (derived-mode-p 'c-mode)
 		     (memq 'c completions-merging-modes))
 		(add-completions-from-buffer))))))
 
