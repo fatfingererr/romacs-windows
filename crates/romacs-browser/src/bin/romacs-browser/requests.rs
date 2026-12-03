@@ -102,12 +102,18 @@ fn open(page: u64, url: &str, viewport: Viewport, hidden: bool, load: u32) {
         host.was_hidden(1);
     }
     let observer = host.add_dev_tools_message_observer(Some(&mut client::observer(page)));
+    // A page closed while its browser was made keeps no entry: its
+    // handles stay out here, to be closed and dropped outside the borrow.
+    let mut handles = Some((made, observer));
     state::with(|helper| {
         if let Some(entry) = helper.pages.get_mut(&page) {
-            (entry.browser, entry.observer) = (made, observer);
+            if let Some((made, observer)) = handles.take() { (entry.browser, entry.observer) = (made, observer); }
+            helper.flush_page(page);
         }
-        helper.flush_page(page);
     });
+    if handles.is_some() {
+        host.close_browser(1);
+    }
 }
 
 /// A page's window and settings: a framed one paints into shared textures,
