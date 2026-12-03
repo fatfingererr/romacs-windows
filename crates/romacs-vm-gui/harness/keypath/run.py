@@ -53,7 +53,8 @@ def args_for(argv=None):
     parser.add_argument("--runtime", type=Path, default=os.environ.get("ROMACS_RUNTIME_ROOT", HERE.parents[3]))
     parser.add_argument("--lisp", type=Path, default=os.environ.get("ROMACS_LISP_DIR"))
     parser.add_argument("--agent-bin-dir", type=Path, help="agent host and MCP companions for chat")
-    parser.add_argument("--grammars", type=Path, help="Emacs tree-sitter grammar directory")
+    parser.add_argument("--grammars", type=Path,
+                        help="Emacs tree-sitter grammar directory (default: the grammars Romacs links, built)")
     parser.add_argument("--native", type=Path, required=True, help="directory from build-native.sh")
     parser.add_argument("--output", type=Path, default=Path.home() / ".cache/romacs/keypath")
     args = parser.parse_args(argv)
@@ -374,6 +375,10 @@ def report(data):
     for app, identity in data["versions"].items():
         version = identity.get("version") or identity.get("error") or identity.get("path")
         lines.append(f"- {app} — {str(version).splitlines()[0]}")
+    for app, grammar in data.get("c_grammar", {}).items():
+        lines.append(f"- {app} C grammar — {grammar}")
+    lines += ["", "c-ts compares the Emacsen like for like: c-ts-mode on the grammars above. "
+              "cc-mode-reference is GNU cc-mode (reference), what most GNU users run; Romacs's c-mode is c-ts-mode."]
     for row in data["sessions"]:
         if gfx := row.get("graphics"):
             cadence = row.get("refresh", {})
@@ -413,10 +418,12 @@ def write(run, data):
 def main():
     args = args_for()
     signal.signal(signal.SIGTERM, exit_on_signal)
+    args.output.mkdir(parents=True, exist_ok=True)
+    if args.grammars is None:
+        args.grammars = apps.pinned_grammars(args)
     specs = list(plan(args))
     if not specs:
         raise SystemExit("no app/fixture sessions selected")
-    args.output.mkdir(parents=True, exist_ok=True)
     run = Path(mkdtemp(prefix=f"{args.mode}-{args.refresh}-", dir=args.output))
     env = private_env(run / "versions")
     versions = {app: apps.lookup(getattr(args, "romacs" if app == "romacs-term" else app))
@@ -427,6 +434,8 @@ def main():
     data = dict(label=args.mode.upper(), refresh=args.refresh, seed=args.seed, load_before=os.getloadavg(),
                 versions={app: apps.version(path, app, env, args) for app, path in versions.items()},
                 compositor=apps.version(args.compositor, "compositor", env, args),
+                c_grammar={app: apps.c_grammar(path, app, env, args) for app, path in versions.items()
+                           if app in ("gnu", "romacs")},
                 runtime=str(args.runtime), grammars=str(args.grammars) if args.grammars else None,
                 installed=str(staged) if staged else None, planned_sessions=len(specs), sessions=[])
     print(f"{data['label']} {run}", flush=True)

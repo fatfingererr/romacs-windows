@@ -2700,11 +2700,11 @@ impl Vm {
         let (buffer, start, shows) = (w.buffer, w.start, w.shows);
         let start = self.marker_position_value(start)?.integer_value().unwrap_or(1);
         let modiff = self.buffer_state(buffer)?.modiff;
-        let accessible = match self.object(buffer)? {
-            Object::Buffer(b) => { let region = b.accessible(); (region.start.0, region.end.0) }
-            Object::ByteBuffer(b) => (b.restriction.start.0, b.restriction.end.0),
-            _ => (0, 0),
-        };
+        let object = self.object(buffer)?;
+        let accessible = crate::text_access::TextRef::of(object).map_or((0, 0), |text| {
+            let r = text.accessible();
+            (r.start.0, r.end.0)
+        });
         let selected = self.selected_window_value()?;
         Ok(KeyHead {
             collections: self.gc_stats.collections,
@@ -3126,9 +3126,12 @@ impl Vm {
         let Ok(b) = self.shown_text(buffer) else {
             return Err("Unicode display buffer required".into());
         };
-        let saved_point = b.char_of_byte(b.point)?;
         let begv = b.char_of_byte(b.accessible().start)?.0 + 1;
         let zv = b.char_of_byte(b.accessible().end)?.0 + 1;
+        // The buffer's own point, as GNU saves PT: a unibyte buffer's display
+        // mirror shows a point past ZV clipped, which must not come back.
+        let text = self.text(buffer)?;
+        let saved_point = text.char_of_byte(text.point())?;
         let real_selected = self.selected_window_value()?;
         if self.var(root) != real_selected {
             let point = self.window_point_value(self.var(root))?.as_integer()?;
@@ -3150,26 +3153,21 @@ impl Vm {
         self.frame_mut(self.frame_value_peek())?.selected = self.var(saved);
         self.set_var(saved, Value::UNBOUND);
         // Resolve the traced buffer again after collecting :eval, restoring
-        // by character position if Lisp changed its text. As in GNU's restore,
-        // a saved point beyond the new ZV falls back to the buffer's true end.
+        // by character position if Lisp changed its text. As GNU's restore
+        // (xdisp.c redisplay_window) does in either kind of buffer, a saved
+        // point before BEGV goes to BEGV and one beyond ZV to the true end, Z.
         let buffer = self.var(buffer_slot);
-        if let Object::ByteBuffer(b) = self.object_mut(buffer)? {
-            b.point = ByteOffset(saved_point.0.clamp(b.restriction.start.0, b.restriction.end.0));
-            return outcome;
-        }
-        let Object::Buffer(b) = self.object_mut(buffer)? else {
-            return Err("Unicode display buffer required".into());
-        };
-        let accessible = b.accessible();
-        let begv = b.char_of_byte(accessible.start)?;
-        let zv = b.char_of_byte(accessible.end)?;
-        b.point = if saved_point < begv {
+        let mut text = self.text_mut(buffer)?;
+        let read = text.read();
+        let accessible = read.accessible();
+        let point = if saved_point < read.char_of_byte(accessible.start)? {
             accessible.start
-        } else if saved_point > zv {
-            b.byte_of_char(crate::coordinates::CharOffset(b.len_chars()))?
+        } else if saved_point > read.char_of_byte(accessible.end)? {
+            ByteOffset(read.len_bytes())
         } else {
-            b.byte_of_char(saved_point)?
+            read.byte_of_char(saved_point)?
         };
+        text.set_point(point);
         // snapshot_window_inner chooses the band face after restoration,
         // using the real selection, not the temporary evaluation context.
         outcome
@@ -3808,10 +3806,10 @@ impl Vm {
         let start = self.marker_position_value(self.window(window)?.start)?.integer_value().unwrap_or(1) as usize;
         // A buffer the window does not show (`format-mode-line' BUFFER)
         // stands at its own point.
-        let point = match self.object(buffer)? {
-            Object::Buffer(b) if self.window(window)?.buffer != buffer => b.char_of_byte(b.point)?.0 + 1,
-            Object::ByteBuffer(b) if self.window(window)?.buffer != buffer => b.point.0 + 1,
-            _ => self.window_point_value(window)?.as_integer()? as usize,
+        let point = if self.window(window)?.buffer == buffer {
+            self.window_point_value(window)?.as_integer()? as usize
+        } else {
+            self.buffer_point_position(buffer)? as usize
         };
         let rule = self.width_rule()?;
         let (_, displayed) = self.window_rows(text_height);

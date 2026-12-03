@@ -767,7 +767,6 @@ For instance, if mode is #o700, then it produces `rwx------'."
   "R"      #'tar-rename-entry
   "u"      #'tar-unflag
   "v"      #'tar-view
-  "w"      #'woman-tar-extract-file
   "x"      #'tar-expunge
   "DEL"    #'tar-unflag-backwards
   "E"      #'tar-extract-other-window
@@ -788,8 +787,7 @@ For instance, if mode is #o700, then it produces `rwx------'."
     ["Find This File" tar-extract]
     ["Find in Other Window" tar-extract-other-window]
     ["Display in Other Window" tar-display-other-window]
-    ["View This File" tar-view]
-    ["Read Man Page (WoMan)" woman-tar-extract-file]))
+    ["View This File" tar-view]))
 
 (easy-menu-define tar-mode-mark-menu tar-mode-map
   "Mark menu for Tar mode."
@@ -880,9 +878,6 @@ See also: variables `tar-update-datestamp' and `tar-anal-blocksize'.
      ;; revert to fundamental-mode.
      (fundamental-mode)
      (signal err))))
-
-(autoload 'woman-tar-extract-file "woman"
-  "In tar mode, run the WoMan man-page browser on this file." t)
 
 (define-minor-mode tar-subfile-mode
   "Minor mode for editing an element of a tar-file.

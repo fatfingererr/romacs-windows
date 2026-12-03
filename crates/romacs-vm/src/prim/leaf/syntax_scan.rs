@@ -680,23 +680,21 @@ impl Leaf<'_> {
     }
     /// The buffer's (BEGV, ZV, point) as engine positions.
     fn syntax_bounds(&self, index: usize) -> std::result::Result<(Pos, Pos, Pos), Fault> {
-        match &self.vm.objects[index] {
-            data::Object::Buffer(b) => {
-                // The text's own ends are known without a search for them,
-                // which would also displace the one position it remembers.
-                let at = |byte: ByteOffset| -> std::result::Result<Pos, Fault> {
-                    let before = if byte.0 == 0 { 0 } else if byte.0 == b.len_bytes() { b.len_chars() } else { b.char_of_byte(byte).map_err(Fault::Error)?.0 };
-                    Ok(Pos { char: before as i64 + 1, byte: byte.0 })
-                };
-                let range = b.accessible();
-                Ok((at(range.start)?, at(range.end)?, at(b.point)?))
-            }
-            data::Object::ByteBuffer(b) => {
-                let at = |byte: ByteOffset| Pos { char: byte.0 as i64 + 1, byte: byte.0 };
-                Ok((at(b.restriction.start), at(b.restriction.end), at(b.point)))
-            }
-            _ => Err(Fault::Error("buffer required".into())),
-        }
+        let text = self.vm.text_at(index).map_err(Fault::Error)?;
+        // The text's own ends are known without a search for them,
+        // which would also displace the one position it remembers.
+        let at = |byte: ByteOffset| -> std::result::Result<Pos, Fault> {
+            let before = if byte.0 == 0 {
+                0
+            } else if byte.0 == text.len_bytes() {
+                text.len_chars()
+            } else {
+                text.char_of_byte(byte).map_err(Fault::Error)?.0
+            };
+            Ok(Pos { char: before as i64 + 1, byte: byte.0 })
+        };
+        let range = text.accessible();
+        Ok((at(range.start)?, at(range.end)?, at(text.point())?))
     }
     fn state_at(&self, index: usize) -> &crate::bytes::BufferState {
         match &self.vm.objects[index] {
@@ -719,11 +717,12 @@ impl Leaf<'_> {
     }
     pub(crate) fn syntax_set_point(&mut self, charpos: i64) -> std::result::Result<(), Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        match self.vm.objects.entry_mut(index) {
-            data::Object::Buffer(b) => b.point = b.byte_of_char(CharOffset(charpos as usize - 1)).map_err(Fault::Error)?,
-            data::Object::ByteBuffer(b) => b.point = ByteOffset(charpos as usize - 1),
-            _ => unreachable!("buffer_index validates"),
-        }
+        let at = self
+            .vm
+            .text_at(index)
+            .and_then(|text| text.byte_of_char(CharOffset(charpos as usize - 1)))
+            .map_err(Fault::Error)?;
+        self.vm.text_at_mut(index).map_err(Fault::Error)?.set_point(at);
         Ok(())
     }
     /// paren.el's paren near point (`crate::syntax_scan::near_paren`) in the
@@ -953,10 +952,10 @@ impl Leaf<'_> {
     }
 
     fn finish_syntax_scan(&mut self, index: usize, result: Result_) -> std::result::Result<Outcome, Fault> {
-        let set_point = |leaf: &mut Self, at: Pos| match leaf.vm.objects.entry_mut(index) {
-            data::Object::Buffer(b) => b.point = ByteOffset(at.byte),
-            data::Object::ByteBuffer(b) => b.point = ByteOffset(at.byte),
-            _ => unreachable!("buffer_index validates"),
+        let set_point = |leaf: &mut Self, at: Pos| {
+            if let Ok(mut text) = leaf.vm.text_at_mut(index) {
+                text.set_point(ByteOffset(at.byte));
+            }
         };
         Ok(Outcome::Done(match result {
             Result_::Comment(at, found) => {
@@ -1017,9 +1016,9 @@ impl Leaf<'_> {
             buffer.sync_syntax_properties();
         }
         let properties = options.propertize_done.is_some();
-        // A `syntax-table' property may name any table, whose writes only
-        // the process's count of them sees.
-        let writes = self.vm.char_table_versions(table) ^ if properties { crate::char_table::writes().rotate_left(32) } else { 0 };
+        // A `syntax-table' property may name any of the VM's tables, whose
+        // writes only its count of them sees.
+        let writes = self.vm.char_table_versions(table) ^ if properties { self.vm.char_table_writes().rotate_left(32) } else { 0 };
         let context = Context {
             table: self.vm.char_table_serial(table),
             writes,
@@ -1212,7 +1211,7 @@ impl Leaf<'_> {
             ("context-evictions", int(stats.context_evictions)), ("context-invalidations", int(stats.context_invalidations)),
             ("unsafe-cuts", unsafe_cuts),
             ("log-overflows", int(stats.log_overflows)),
-            ("bytes", int(bytes as u64)), ("char-table-writes", int(crate::char_table::writes())),
+            ("bytes", int(bytes as u64)), ("char-table-writes", int(self.vm.char_table_writes())),
         ];
         let mut plist = Value::NIL;
         for (key, value) in items.into_iter().rev() {

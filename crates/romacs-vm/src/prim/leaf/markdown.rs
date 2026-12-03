@@ -460,58 +460,71 @@ impl Leaf<'_> {
     /// each (KIND START END . PLIST), in document order. KIND is
     /// `heading', `code', `table', `item', `quote', `rule' or `html'; PLIST
     /// has `:depth' (nesting in lists and quotes), and `:level' for a
-    /// heading, `:language' and `:body' (START . END) for code, `:ordered'
-    /// for an item.
+    /// heading, `:language', `:body' (START . END) and `:lines' (list of
+    /// (START . END) per line of code content) for code, `:ordered' for an
+    /// item.
     pub(crate) fn markdown_blocks(&mut self, beg: Value, end: Value) -> R<Value> {
         let (beg, end) = self.validate_region(beg, end)?;
         let text = self.markdown_text(beg, end)?;
         let blocks = markdown::blocks(&text);
-        // Every offset a block names, ascending, converted at once.
-        let mut offsets: Vec<usize> = blocks.iter().flat_map(|b| {
-            let body = match &b.kind { BlockKind::Code { body, .. } => body.clone(), _ => b.range.clone() };
-            [b.range.start, b.range.end, body.start, body.end]
-        }).collect();
-        offsets.sort_unstable();
-        offsets.dedup();
-        let chars = char_offsets(&text, &offsets);
-        let position = |offset: usize| -> R<Value> {
-            let i = offsets.binary_search(&offset).map_err(|_| Fault::Error("romacs-markdown: lost offset".into()))?;
-            at(beg, chars[i])
-        };
+        let mut offsets = Vec::with_capacity(blocks.len() * 4);
+        for b in &blocks {
+            offsets.extend([b.range.start, b.range.end]);
+            if let BlockKind::Code { body, lines, .. } = &b.kind {
+                offsets.extend([body.start, body.end]);
+                offsets.extend(lines.iter().flat_map(|r| [r.start, r.end]));
+            }
+        }
+        let positions = Positions::new(&text, offsets, beg);
         let mut out = Vec::with_capacity(blocks.len());
         for block in &blocks {
-            let depth = Value::integer(i64::from(block.depth)).map_err(Fault::Error)?;
-            let mut plist = vec![self.intern(":depth"), depth];
-            let kind = match &block.kind {
-                BlockKind::Heading(level) => {
-                    plist.extend([self.intern(":level"), Value::integer(i64::from(*level)).map_err(Fault::Error)?]);
-                    "heading"
-                }
-                BlockKind::Code { language, body } => {
-                    let language = match language {
-                        Some(name) => self.make_string(name.clone().into_bytes(), true),
-                        None => Value::NIL,
-                    };
-                    let body = self.cons(position(body.start)?, position(body.end)?);
-                    plist.extend([self.intern(":language"), language, self.intern(":body"), body]);
-                    "code"
-                }
-                BlockKind::Table => "table",
-                BlockKind::Item { ordered } => {
-                    plist.extend([self.intern(":ordered"), if *ordered { Value::TRUE } else { Value::NIL }]);
-                    "item"
-                }
-                BlockKind::Quote => "quote",
-                BlockKind::Rule => "rule",
-                BlockKind::Html => "html",
-            };
+            let (kind, plist) = self.markdown_block_entry(block, &positions)?;
             let tail = plist.iter().rev().fold(Value::NIL, |list, &v| self.cons(v, list));
-            let tail = self.cons(position(block.range.end)?, tail);
-            let tail = self.cons(position(block.range.start)?, tail);
+            let tail = self.cons(positions.at(block.range.end)?, tail);
+            let tail = self.cons(positions.at(block.range.start)?, tail);
             let kind = self.intern(kind);
             out.push(self.cons(kind, tail));
         }
         Ok(out.iter().rev().fold(Value::NIL, |list, &v| self.cons(v, list)))
+    }
+
+    /// The kind name and plist entries of BLOCK, using POSITIONS for offsets.
+    fn markdown_block_entry(&mut self, block: &markdown::Block, positions: &Positions) -> R<(&'static str, Vec<Value>)> {
+        let depth = Value::integer(i64::from(block.depth)).map_err(Fault::Error)?;
+        let mut plist = vec![self.intern(":depth"), depth];
+        let kind = match &block.kind {
+            BlockKind::Heading(level) => {
+                plist.extend([self.intern(":level"), Value::integer(i64::from(*level)).map_err(Fault::Error)?]);
+                "heading"
+            }
+            BlockKind::Code { language, body, lines } => {
+                let language = match language {
+                    Some(name) => self.make_string(name.clone().into_bytes(), true),
+                    None => Value::NIL,
+                };
+                let body = self.cons(positions.at(body.start)?, positions.at(body.end)?);
+                let mut line_list = Value::NIL;
+                for line in lines.iter().rev() {
+                    let pair = self.cons(positions.at(line.start)?, positions.at(line.end)?);
+                    line_list = self.cons(pair, line_list);
+                }
+                plist.extend([
+                    self.intern(":language"), language,
+                    self.intern(":body"), body,
+                    self.intern(":lines"), line_list,
+                ]);
+                "code"
+            }
+            BlockKind::Table => "table",
+            BlockKind::Item { ordered } => {
+                plist.extend([self.intern(":ordered"), if *ordered { Value::TRUE } else { Value::NIL }]);
+                "item"
+            }
+            BlockKind::Quote => "quote",
+            BlockKind::Rule => "rule",
+            BlockKind::Html => "html",
+        };
+        Ok((kind, plist))
     }
 }
 

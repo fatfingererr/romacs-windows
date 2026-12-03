@@ -91,10 +91,7 @@ impl Leaf<'_> {
 
     /// TABLE, checked, for writing; a frozen table refuses (`frozen.rs`).
     pub(crate) fn category_table(&mut self, table: Value) -> std::result::Result<&mut crate::char_table::CharTable, Fault> {
-        match self.object_mut(table)? {
-            data::Object::CharTable(t) => Ok(t),
-            _ => unreachable!("checked category table"),
-        }
+        self.char_table_mut(table)
     }
 
     pub(crate) fn category_docstring(&mut self, table: Value, category: usize) -> super::super::Out {

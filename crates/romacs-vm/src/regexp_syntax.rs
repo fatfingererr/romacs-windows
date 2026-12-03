@@ -540,11 +540,7 @@ impl Vm {
     pub(super) fn regexp_syntax_of(&mut self, index: usize, subject: Option<Value>) -> SearchResult<SyntaxSource> {
         self.regexp_standard_syntax();
         let current = self.buffer_syntax_table(index);
-        let start = |object: &Object| match object {
-            Object::Buffer(t) => t.accessible().start.0,
-            Object::ByteBuffer(t) => t.restriction.start.0,
-            _ => 0,
-        };
+        let start = |object: &Object| crate::text_access::TextRef::of(object).map_or(0, |t| t.accessible().start.0);
         let (object, base) = match subject {
             Some(subject) => (subject, self.object_if(subject).map_or(0, start)),
             None => (self.buffer_cell(), start(&self.objects[index])),
@@ -655,10 +651,7 @@ impl Vm {
                 let entry = parsed.map_or(Value::NIL, |(code, matching)| {
                     self.regexp_syntax_entry(code, matching.map_or(Value::NIL, |c| Value::integer(i64::from(c)).unwrap()))
                 });
-                let Object::CharTable(table) = self.object_mut(table)? else {
-                    unreachable!()
-                };
-                table.set_range(from as usize, to as usize, entry)?;
+                self.char_table_mut(table)?.set_range(from as usize, to as usize, entry)?;
                 Ok(Value::NIL)
             }
             _ => unreachable!("syntax dispatch"),

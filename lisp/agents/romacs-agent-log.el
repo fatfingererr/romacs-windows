@@ -49,6 +49,7 @@
 (require 'romacs-agent-log-images)
 (require 'romacs-agent-log-activity)
 (require 'romacs-agent-composer)
+(require 'romacs-markdown-code)
 
 ;; The actions the chat's menu offers on its session are the chat's of
 ;; before (romacs-agent-ui.el), which read the session from here too.
@@ -2722,20 +2723,41 @@ When MODE is one of those symbols, set it directly."
              (romacs-agent-display (current-buffer)))))
         (t (user-error "Nothing to open here"))))
 
-(defun romacs-agent-log-copy ()
-  "Copy the entry at point."
-  (interactive nil romacs-agent-log-mode)
-  (let* ((start (if (get-text-property (point) 'romacs-agent-log-entry) (point)
+(defun romacs-agent-log--entry-at (pos)
+  "The transcript entry holding POS, as (START . END)."
+  (let* ((start (if (get-text-property pos 'romacs-agent-log-entry) pos
                   ;; The change is after the entry's marked first character.
-                  (let ((after (previous-single-property-change (point) 'romacs-agent-log-entry)))
+                  (let ((after (previous-single-property-change pos 'romacs-agent-log-entry)))
                     (cond ((null after) (point-min))
                           ((and (> after (point-min)) (get-text-property (1- after) 'romacs-agent-log-entry)) (1- after))
                           (t after)))))
          (end (or (next-single-property-change (1+ start) 'romacs-agent-log-entry) romacs-agent-log--end)))
-    ;; Its text, its bars and other decoration left out.
-    (kill-new (string-trim (substring-no-properties
-                            (romacs-agent-log--undecorated (buffer-substring start (min end romacs-agent-log--end))))))
-    (message "Copied")))
+    (cons start (min end romacs-agent-log--end))))
+
+(defun romacs-agent-log--code-at (pos)
+  "The fenced code block of the entry at POS that holds POS, as
+`romacs-markdown-code-at' gives it, or nil."
+  (when (< pos romacs-agent-log--end)
+    (pcase-let ((`(,start . ,end) (romacs-agent-log--entry-at pos)))
+      (romacs-markdown-code-at pos start end))))
+
+(defun romacs-agent-log-copy ()
+  "Copy the code of the code block at point, without its fences; else
+the entry at point."
+  (interactive nil romacs-agent-log-mode)
+  (if-let* ((code (romacs-agent-log--code-at (point))))
+      (progn (kill-new (romacs-markdown-code-text code))
+             (message "Copied the code"))
+    (pcase-let ((`(,start . ,end) (romacs-agent-log--entry-at (point))))
+      ;; Its text, its bars and other decoration left out.
+      (kill-new (string-trim (substring-no-properties (romacs-agent-log--undecorated (buffer-substring start end)))))
+      (message "Copied"))))
+
+(defun romacs-agent-log-open-code ()
+  "Open the code of the code block at point in a new buffer of its
+language's mode: a copy to work on, never written back to the chat."
+  (interactive nil romacs-agent-log-mode)
+  (romacs-markdown-code-open (or (romacs-agent-log--code-at (point)) (user-error "No code block at point"))))
 
 (defun romacs-agent-log-type (n)
   "Type the key's character N times into the composer.
@@ -2877,6 +2899,7 @@ A character typed on it goes to the composer."
   "TAB" #'forward-button
   "C-c C-u" #'romacs-agent-log-copy-job-unit
   "w" #'romacs-agent-log-copy
+  "C-c '" #'romacs-agent-log-open-code
   "T" #'romacs-agent-log-toggle-thinking
   "e" #'romacs-agent-log-earlier
   "u" #'romacs-agent-chat-rollback

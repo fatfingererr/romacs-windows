@@ -1295,14 +1295,9 @@ impl Vm {
         if from > to { std::mem::swap(&mut from, &mut to); }
         // validate_interval_range: BEGV..ZV of a buffer, 0..length of a string.
         let (low, high) = if let Some(string) = self.str_view(object) { (0, string.len() as i64) } else {
-            match self.object_if(object) {
-                Some(Object::Buffer(b)) => {
-                    let r = b.accessible();
-                    (b.char_of_byte(r.start).map_err(Fault::Error)?.0 as i64 + 1, b.char_of_byte(r.end).map_err(Fault::Error)?.0 as i64 + 1)
-                }
-                Some(Object::ByteBuffer(b)) => (b.restriction.start.0 as i64 + 1, b.restriction.end.0 as i64 + 1),
-                _ => return Err(Fault::Wrong("buffer-or-string-p", object)),
-            }
+            let text = self.object_if(object).and_then(|o| crate::text_access::TextRef::of(o).ok());
+            let text = text.ok_or(Fault::Wrong("buffer-or-string-p", object))?;
+            text.bounds().map_err(Fault::Error)?
         };
         if from < low || to > high { return Err(Fault::Range(start, end)); }
         // No text or no property intervals: GNU consults no plist at all,
@@ -1795,29 +1790,13 @@ impl Vm {
                 string.len() as i64,
             ));
         }
-        match self.object_if(object).unwrap() {
-            Object::Buffer(buffer) => {
-                let range = buffer.accessible();
-                let min = buffer.char_of_byte(range.start).map_err(Fault::Error)?.0 as i64 + 1;
-                let max = buffer.char_of_byte(range.end).map_err(Fault::Error)?.0 as i64 + 1;
-                if number < min || number > max {
-                    return Err(error());
-                }
-                let byte = buffer
-                    .byte_of_char(CharOffset(number as usize - 1))
-                    .map_err(Fault::Error)?;
-                Ok((number, byte..range.end, max))
-            }
-            Object::ByteBuffer(buffer) => {
-                let range = buffer.restriction.clone();
-                let (min, max) = (range.start.0 as i64 + 1, range.end.0 as i64 + 1);
-                if number < min || number > max {
-                    return Err(error());
-                }
-                Ok((number, ByteOffset(number as usize - 1)..range.end, max))
-            }
-            _ => unreachable!(),
+        let text = self.text(object).map_err(Fault::Error)?;
+        let (min, max) = text.bounds().map_err(Fault::Error)?;
+        if number < min || number > max {
+            return Err(error());
         }
+        let byte = text.byte_of_char(CharOffset(number as usize - 1)).map_err(Fault::Error)?;
+        Ok((number, byte..text.accessible().end, max))
     }
 
     /// The first byte after AT, at most END, where OBJECT's text properties
@@ -1837,14 +1816,11 @@ impl Vm {
     }
     /// OBJECT's accessible start, as a byte and a position.
     fn property_text_start(&self, object: Value) -> std::result::Result<(ByteOffset, i64), crate::prim::Fault> {
-        match self.object_if(object) {
-            Some(Object::Buffer(b)) => {
-                let r = b.accessible();
-                Ok((r.start, b.char_of_byte(r.start).map_err(crate::prim::Fault::Error)?.0 as i64 + 1))
-            }
-            Some(Object::ByteBuffer(b)) => Ok((b.restriction.start, b.restriction.start.0 as i64 + 1)),
-            _ => Ok((ByteOffset(0), 0)),
-        }
+        let Some(Ok(text)) = self.object_if(object).map(crate::text_access::TextRef::of) else {
+            return Ok((ByteOffset(0), 0));
+        };
+        let start = text.accessible().start;
+        Ok((start, text.position(start).map_err(crate::prim::Fault::Error)?))
     }
     /// The last byte before AT, at least START, where OBJECT's text
     /// properties change.

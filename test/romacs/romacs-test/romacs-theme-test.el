@@ -196,6 +196,16 @@
       (dolist (face romacs-theme-test-coverage)
         (romacs-should (memq face faces))))))
 
+(romacs-deftest romacs-theme-a-markdown-code-block-is-org-s-band ()
+  ;; On the band of an Org src block, to the window's edge.
+  (dolist (palette (list romacs-theme-test-dark romacs-theme-test-light))
+    (let ((faces (romacs-theme-faces (romacs-theme-resolve palette))))
+      (romacs-should (romacs-theme-test--hex-p (romacs-theme-test--attribute faces 'romacs-markdown-code-block :background)))
+      (romacs-should (equal (romacs-theme-test--attribute faces 'romacs-markdown-code-block :background)
+                            (romacs-theme-test--attribute faces 'org-block :background)))
+      (romacs-should (eq (romacs-theme-test--attribute faces 'romacs-markdown-code-block :extend) t))
+      (romacs-should (eq (romacs-theme-test--attribute faces 'romacs-markdown-code-block :inherit) 'fixed-pitch)))))
+
 (defconst romacs-theme-test-dim
   '(shadow line-number mode-line-inactive font-lock-comment-face romacs-comment completions-annotations org-done)
   "Faces whose text is de-emphasised: floored at 3:1, not 4.5:1.")

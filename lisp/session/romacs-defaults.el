@@ -12,7 +12,8 @@
 ;; programming buffers, tree-sitter modes for the languages whose
 ;; grammars Romacs ships, backups and auto-saves kept out of the
 ;; directories being edited and no lock files written there, VC logs of the whole history, which
-;; C-g stops while they arrive, and secrets from the password store.
+;; C-g stops while they arrive, secrets from the password store, and a
+;; notmuch hello refreshed on demand only.
 ;; `romacs-defaults-settings' lists them.  ledger/divergences VM2-OOB-DEFAULTS.
 ;;
 ;; One switch, `romacs-defaults-mode', turns them all on or off.  An
@@ -76,6 +77,12 @@
   "Non-nil means entering Org mode sets `truncate-lines' (org.el's option).")
 (put 'org-startup-truncated 'standard-value '(t))
 (put 'org-startup-truncated 'custom-type 'boolean)
+;; notmuch is the user's package (site-lisp or a clone); its option is
+;; declared likewise.
+(defvar notmuch-hello-auto-refresh t
+  "Non-nil means refresh the hello when returning to it (notmuch-hello.el's option).")
+(put 'notmuch-hello-auto-refresh 'standard-value '(t))
+(put 'notmuch-hello-auto-refresh 'custom-type 'boolean)
 (require 'romacs-omarchy)
 
 (defconst romacs-defaults--session-options '(savehist-file save-place-file recentf-save-file)
@@ -154,7 +161,11 @@
     (vc-log-show-limit 0)
     ;; Secrets come from the password store first (romacs-pass.el), so the
     ;; packages that ask auth-source need no configuration (VM-PASS1).
-    (auth-sources '(password-store "~/.authinfo" "~/.authinfo.gpg" "~/.netrc")))
+    (auth-sources '(password-store "~/.authinfo" "~/.authinfo.gpg" "~/.netrc"))
+    ;; The hello's counts refresh on `g' and when it is opened, not each time
+    ;; its window shows it again: that rebuild runs every count through the
+    ;; notmuch CLI while the keys meant for the hello wait.
+    (notmuch-hello-auto-refresh nil))
   "Romacs's defaults, each (OPTION FORM [idle]): FORM is OPTION's standard value.
 They are set in this order while `romacs-defaults-mode' is on.  An `idle'
 setting, a mode the first frame does not need, is set at the session's
@@ -303,6 +314,10 @@ on before the user's init, unless started with -Q."
 (with-eval-after-load 'org
   ;; Likewise.
   (when romacs-defaults-mode (put 'org-startup-truncated 'standard-value '(nil))))
+
+(with-eval-after-load 'notmuch-hello
+  ;; Likewise.
+  (when romacs-defaults-mode (put 'notmuch-hello-auto-refresh 'standard-value '(nil))))
 
 (defun romacs-defaults-start (quick)
   "Start this session's defaults; the GUI calls this before the user's init.

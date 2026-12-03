@@ -32,6 +32,7 @@ frozen snapshots.
 | Garbage collection | `crates/romacs-vm/src/gc.rs`, `gc_mark.rs`; rooting types in `crates/romacs-brand` |
 | Primitives (`defsubr!`) | `crates/romacs-vm/src/prims/`, one file per subject |
 | Buffers, text and insertion | `crates/romacs-vm/src/buffer.rs`, `text.rs`, `insdel.rs` |
+| The buffer store: versioned text, markers, properties, overlays, undo, transactions (not yet wired to the VM) | `crates/romacs-store` (no evaluator) |
 | Windows, frames, the mode line | `crates/romacs-vm/src/window.rs`, `frame.rs`, `mode_line.rs` |
 | Keymaps and the command loop | `crates/romacs-vm/src/keymap.rs`, `command.rs` |
 | Regular expressions | `crates/romacs-regex` (GNU's regex-emacs.c, no evaluator) |
@@ -74,7 +75,8 @@ Each top-level entry, and what it holds:
   Romacs's and GNU's Lisp; `etc/`: runtime data; `assets/`: fonts, icons,
   branding; `test/`: the test suites; `tools/`: commands and their modules;
   `ledger/`: decisions checks enforce; `doc/`: documentation; `nix/`:
-  packaging.
+  packaging; `lean/`: the Lake project for the Lean specs, whose sources sit
+  beside their crate (`crates/romacs-store/lean/`).
 - `Cargo.toml` and `Cargo.lock`: the workspace; `.cargo/`: Cargo and
   cargo-deny configuration; `.config/`: nextest; `rust-toolchain.toml`.
 - `flake.nix` and `flake.lock`: the toolchain and packages.

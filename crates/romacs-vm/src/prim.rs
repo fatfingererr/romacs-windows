@@ -601,12 +601,7 @@ mod leaf {
         }
         /// Point of the current buffer as a 1-based character position.
         pub(crate) fn point(&mut self) -> std::result::Result<i64, Fault> {
-            let index = self.vm.buffer_index().map_err(|e| Fault::Error(e.to_string()))?;
-            match &self.vm.objects[index] {
-                data::Object::Buffer(t) => Ok(t.char_of_byte(t.point).map_err(|e| Fault::Error(e.to_string()))?.0 as i64 + 1),
-                data::Object::ByteBuffer(b) => Ok(b.point.0 as i64 + 1),
-                _ => Err(Fault::Error("buffer required".into())),
-            }
+            self.vm.current_text().and_then(crate::text_access::TextRef::pt).map_err(Fault::Error)
         }
         /// The interactive spec a compiled closure was created with (GNU's
         /// CLOSURE_INTERACTIVE slot), as `(SPEC . THUNK)`: THUNK evaluates a
@@ -1854,6 +1849,11 @@ mod leaf {
             let i = self.writable_object(v)?;
             Ok(self.vm.objects.entry_mut(i))
         }
+        /// The char table V names, to write (`Vm::char_table_at_mut`).
+        pub(crate) fn char_table_mut(&mut self, v: Value) -> std::result::Result<&mut char_table::CharTable, Fault> {
+            let i = self.writable_object(v)?;
+            Ok(self.vm.char_table_at_mut(i).expect("a checked char-table"))
+        }
         /// As `object_mut`, the object's index, for a store that names its slot.
         pub(crate) fn writable_object(&mut self, v: Value) -> std::result::Result<usize, Fault> {
             if Vm::image_value(v) { return Err(self.read_only(v)); }
@@ -2022,10 +2022,8 @@ mod leaf {
                 self.vm.native_case_serials[i] = table.serial();
                 values[i] = self.vm.allocate_object(data::Object::CharTable(Box::new(table)));
             }
-            let data::Object::CharTable(down) = self.vm.objects.entry_mut(values[0].index(0).unwrap() - 1) else { unreachable!() };
-            down.set_extras(&values[1..]);
-            let data::Object::CharTable(canon) = self.vm.objects.entry_mut(values[2].index(0).unwrap() - 1) else { unreachable!() };
-            canon.set_extra(2, values[3]);
+            self.vm.char_table_at_mut(values[0].index(0).unwrap() - 1).expect("made").set_extras(&values[1..]);
+            self.vm.char_table_at_mut(values[2].index(0).unwrap() - 1).expect("made").set_extra(2, values[3]);
             self.vm.standard_case_tables = values;
             Ok(values[0])
         }
@@ -2138,8 +2136,7 @@ mod leaf {
             if i < 0 || i as usize >= t.extras().len() { return Err(Fault::Range(table, n)); }
             let old = t.extras()[i as usize];
             if let Some(value) = set {
-                let data::Object::CharTable(t) = self.object_mut(table)? else { unreachable!() };
-                t.set_extra(i as usize, value);
+                self.char_table_mut(table)?.set_extra(i as usize, value);
                 Ok(value)
             } else { Ok(old) }
         }
@@ -2164,8 +2161,7 @@ mod leaf {
                     if next == table || !seen.insert(next.0) { return Err(Fault::Error("Attempt to make a chartable be its own parent".into())); }
                     next = t.parent();
                 }
-                let data::Object::CharTable(t) = self.object_mut(table)? else { unreachable!() };
-                t.set_parent(parent);
+                self.char_table_mut(table)?.set_parent(parent);
                 Ok(parent)
             } else { Ok(old) }
         }
@@ -2183,7 +2179,7 @@ mod leaf {
                 Some((character(from)?, character(to)?))
             } else { return Err(Fault::Error("Invalid RANGE argument to ‘set-char-table-range’".into())); };
             let slot = self.vm.literal_table_slot(value);
-            let data::Object::CharTable(t) = self.object_mut(table)? else { unreachable!() };
+            let t = self.char_table_mut(table)?;
             if let Some((from, to)) = bounds { t.set_range_slot(from, to, slot).map_err(Fault::Error)?; }
             else { t.set_default(value); }
             Ok(value)
