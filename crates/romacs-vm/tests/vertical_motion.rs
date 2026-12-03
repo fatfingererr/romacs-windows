@@ -126,3 +126,15 @@ fn vertical_motion_over_a_long_word_wrapped_line_matches_the_port() {
     let port = batch_vm(true).eval_source(&source).unwrap().display().unwrap();
     assert_eq!(rows, port);
 }
+
+/// A newline that ends no row starts no line: one a display string
+/// replaces, and one the display table shows as glyphs holding no
+/// newline, so text on either side of it shares a row.
+#[test]
+fn a_newline_that_ends_no_row_starts_no_line() {
+    let mut vm = batch_vm(false);
+    let ask = |vm: &mut Vm, case: &str| vm.eval_source(&format!(
+        "(progn (set-buffer (get-buffer-create \"vm\")) (erase-buffer) (set-window-buffer nil (current-buffer)) {case})")).unwrap().display().unwrap();
+    assert_eq!(ask(&mut vm, "(insert \"a\\nB\") (put-text-property 2 3 'display \"\") (goto-char 3) (list (vertical-motion 0) (point))"), "(0 1)");
+    assert_eq!(ask(&mut vm, "(insert \"a\\nB\\nc\") (put 'display-table 'char-table-extra-slots 18) (setq buffer-display-table (make-char-table 'display-table)) (aset buffer-display-table ?\\n [?$]) (goto-char 4) (list (vertical-motion 0) (point) (vertical-motion 1) (point))"), "(0 1 0 6)");
+}
