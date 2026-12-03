@@ -141,7 +141,8 @@ fn t2_primitive_origin_and_callback_are_real_frames() {
 
 /// A leaf runs with no activation, and has one the moment it fails: what a
 /// signal hook sees is GNU's frame, through a compiled call, `funcall' and
-/// `apply', whose own frame is recorded then too. Its spread has two
+/// `apply', whose own frame is recorded then too: the site remembers its
+/// leaf from a first call, so the next runs with no activation. Its spread has two
 /// elements: GNU writes a one-element spread over `apply''s own arguments.
 #[test]
 fn a_failing_leaf_shows_its_frame() {
@@ -164,6 +165,7 @@ fn a_failing_leaf_shows_its_frame() {
           (error nil)))))
       (bt-drive 'bt-leaf 1)
       (bt-drive 'bt-through 1)
+      (bt-spread '(3 1))
       (bt-drive 'bt-spread '(1 a))
       (bt-drive 'bt-spread '(1 . 2))
       (list bt-seen (length (bt-leaf 'ok)) (length (bt-through 'ok)) (bt-spread '(3 1))))"#,
