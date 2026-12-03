@@ -503,9 +503,8 @@ fn evaluate() {
             }
         }
     }
-    if let Some((out, _)) = &world_out {
-        world::finish(&mut vm, out);
-    }
+    // A world's trace ends the process (`world::finish`).
+    if let Some((out, _)) = &world_out { world::finish(&mut vm, out) }
     attach_cells(&mut vm);
     if let Some(audit) = &args.audit {
         match catch_unwind(AssertUnwindSafe(|| vm.load_file(audit).map(|_| ()))) {

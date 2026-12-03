@@ -15,7 +15,7 @@ use romacs_vm::world::store::{self, Launch, World};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 #[path = "cells.rs"]
-mod cells;
+pub mod cells;
 
 /// GNU batch's VM after the loadup bootstrap, with each file of THEN (a
 /// path under the checkout) loaded after it.

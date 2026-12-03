@@ -465,6 +465,7 @@ impl Walk<'_> {
     }
 
     /// The row from STANDING on: `Walked`.
+    // SMELL(long-function): one row of the frame-at-once loop, kept in its order; a question's goal stops it in place.
     #[allow(clippy::too_many_lines, reason = "one row of the frame-at-once loop, kept in its order")]
     #[expect(clippy::float_cmp, reason = "layout coordinates are whole pixels, compared as the frame-at-once loop compared them")]
     pub(crate) fn row(&mut self, from: &Standing, restart: &Restart, mut ask: Ask) -> Walked {

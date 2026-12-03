@@ -322,13 +322,12 @@ impl Leaf<'_> {
         if interactive && cur_col != Value::NIL { number(self, cur_col)?; }
         let goal = self.motion_goal(&area, cols.filter(|_| interactive))?.map(|x| x as f32);
         let (buffer, pt) = (self.current_buffer_value()?, self.point_position()?);
-        let moved = match self.vm.has_layout_host() && self.vm.shown_text(buffer).is_ok() {
-            true => {
-                let byte = self.byte_of(buffer, pt)?;
-                let moved = self.vm.showing(area.window, buffer, |vm| vm.rows_vertical_motion(area.window, byte, lines, goal));
-                moved.map_err(|error| self.rows_fault(error))?.map(|(byte, moved)| self.position_of(buffer, byte).map(|at| (at, moved))).transpose()?
-            }
-            false => None,
+        let moved = if self.vm.has_layout_host() && self.vm.shown_text(buffer).is_ok() {
+            let byte = self.byte_of(buffer, pt)?;
+            let moved = self.vm.showing(area.window, buffer, |vm| vm.rows_vertical_motion(area.window, byte, lines, goal));
+            moved.map_err(|error| self.rows_fault(error))?.map(|(byte, moved)| self.position_of(buffer, byte).map(|at| (at, moved))).transpose()?
+        } else {
+            None
         };
         let (at, moved) = match moved { Some(moved) => moved, None => self.buffer_line_motion(pt, lines)? };
         self.goto_char_position(at)?;
@@ -468,8 +467,8 @@ impl Leaf<'_> {
         // Past a truncated row's edge the cursor stands on the edge, left
         // of where the position is: point shows there, as paint draws it.
         if let (true, Some(place)) = (at.is_some() && charpos != point, end.point) {
-            let shift = self.vm.window_hscroll_px(w, buffer).map_err(Fault::Error)?.point_row as f32;
-            if place.truncated_right && place.line_x - shift > place.x + 0.5 { return Ok(None); }
+            let shift = f64::from(self.vm.window_hscroll_px(w, buffer).map_err(Fault::Error)?.point_row);
+            if place.truncated_right && f64::from(place.line_x) - shift > f64::from(place.x) + 0.5 { return Ok(None); }
         }
         let body = end.body_height;
         let (rect, byte) = match (at, answer.cursor) {

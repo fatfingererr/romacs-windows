@@ -325,6 +325,10 @@ impl LayoutEngine {
     }
     /// FRAME's one window laid out as `lay_out` lays it out, and QUESTION
     /// answered (`romacs_layout_input::Answer`).
+    ///
+    /// # Errors
+    ///
+    /// For a frame of other than one window, or as `lay_out`.
     pub fn ask(&mut self, frame: &FrameSnapshot, columns: &dyn Columns, question: Question) -> Result<(WindowEnd, Answer), String> {
         let store = &mut self.store;
         store.rules(frame.font_selection, &frame.font_alternatives, &frame.fontsets, &frame.no_font);

@@ -8,6 +8,13 @@ use crate::display::{Ask, Span, SpanRow};
 use crate::known::Known;
 use crate::{Result, Value, Vm};
 
+/// A step of rows motion: the byte reached and the first its row shows,
+/// the rows moved, and whether another step is due.
+type MotionStep = ((usize, usize), i64, bool);
+
+/// A span laid out as a question asked (`Vm::lay_out_asking`).
+type Laid = (romacs_layout_input::WindowEnd, romacs_layout_input::Answer, crate::display::ShownText);
+
 /// The rows a motion goes between polls, at least.
 const MOTION_STEP: usize = 1024;
 
@@ -70,7 +77,7 @@ impl Vm {
     /// PT, laid out from PT when ROW_START, a row's start a step reached:
     /// the byte reached and the first its row shows, the rows moved, and
     /// whether another step is due.
-    fn rows_motion_step(&mut self, window: Value, buffer: Value, pt: usize, lines: i64, row_start: bool) -> Result<Option<((usize, usize), i64, bool)>> {
+    fn rows_motion_step(&mut self, window: Value, buffer: Value, pt: usize, lines: i64, row_start: bool) -> Result<Option<MotionStep>> {
         let start = self.window(window)?.start;
         // A window shown another buffer for the question has no start there.
         let start = if self.marker(start)?.buffer != buffer { 1 } else { usize::try_from(self.marker_position_value(start)?.integer_value().unwrap_or(1)).unwrap_or(1).max(1) };
@@ -441,7 +448,7 @@ impl Vm {
             let Some(body) = vm.window_text_area_height(window)? else { return Ok(None) };
             let start = vm.shown_text(buffer)?.byte_of_char(crate::coordinates::CharOffset(start - 1))?.0;
             // The lines the text area can show, a frame line each at least.
-            let lines = ((body + vscroll as f32) / vm.window_state.line.max(1) as f32).ceil() as usize;
+            let lines = ((f64::from(body) + f64::from(vscroll)) / f64::from(vm.window_state.line.max(1))).ceil() as usize;
             let cut = vm.cut_span(window, buffer, Cut { from: start, to: None, lines, top: -(vscroll as f32), limit: body, at, width: None })?;
             Ok(cut.map(|(rows, _)| CutRows { body, ..rows }))
         })
@@ -456,41 +463,17 @@ impl Vm {
         let end = end.map_or(zv, |end| end.min(zv));
         // ZV is in the last line read, on the row after a newline there.
         let holds = |at: usize, from: usize, to: usize| (from..to).contains(&at) || at == to && to == zv;
-        let bounds: Vec<(usize, usize)> = {
-            let b = self.shown_text(buffer)?;
-            let mut from = start.min(end);
-            let line = b.line_of_byte(ByteOffset(from))?;
-            let mut bounds = vec![];
-            for n in 1..=lines {
-                if from >= end && !bounds.is_empty() { break; }
-                let to = b.byte_of_line(line + n).map_or(end, |next| next.0.min(end));
-                bounds.push((from, to));
-                from = to;
-            }
-            bounds
-        };
+        let bounds = line_bounds(self.shown_text(buffer)?, start.min(end), end, lines)?;
         let long = |&(from, to): &(usize, usize)| to - from > budget;
         let Some(&(_, last)) = bounds.last() else { return Ok(None) };
         if !bounds.iter().any(long) || !self.rows_are_lines(window, buffer, bounds[0].0..last)? { return Ok(None); }
-        let mut y = top;
-        let (mut rows, mut cursor, mut past, mut widest) = (vec![], None, false, 0.0f32);
+        let (mut y, mut rows, mut cursor, mut past, mut widest) = (top, vec![], None, false, 0.0f32);
         let mut k = 0;
         while k < bounds.len() && y < limit {
             let (from, line_end) = bounds[k];
             let (to, asked) = if long(&bounds[k]) {
                 k += 1;
-                // Read twice the row's columns, more where its glyphs
-                // are narrow, until the row is truncated.
-                let mut read = budget;
-                let (to, asked) = loop {
-                    let to = boundary(self.shown_text(buffer)?, from.saturating_add(read), line_end);
-                    // Unasked, the cursor stands at the end read: its
-                    // row says whether that was truncated.
-                    let Some(asked) = self.lay_out_asking(window, Span::Upto(from, to), Ask { width, ..Ask::default() })? else { return Ok(None) };
-                    if to >= line_end || asked.0.point.is_some_and(|place| place.truncated_right) { break (to, asked); }
-                    self.native_poll_text()?;
-                    read = read.saturating_mul(2);
-                };
+                let Some((to, asked)) = self.read_truncated(window, buffer, (from, line_end), budget, width)? else { return Ok(None) };
                 match at.filter(|&at| holds(at, from, line_end)) {
                     Some(at) => {
                         past |= at > to;
@@ -514,8 +497,8 @@ impl Vm {
                 cursor = Some([x, y + row_top, w, h]);
                 // Past a truncated row's edge the cursor stands on the
                 // edge, left of where the byte is.
-                let shift = self.window_hscroll_px(window, buffer)?.point_row as f32;
-                past |= laid_end.point.is_some_and(|place| place.truncated_right && place.line_x - shift > place.x + 0.5);
+                let shift = f64::from(self.window_hscroll_px(window, buffer)?.point_row);
+                past |= laid_end.point.is_some_and(|place| place.truncated_right && f64::from(place.line_x) - shift > f64::from(place.x) + 0.5);
             }
             // A long line's row, or the lines' rows but the one after
             // their last newline, which the next lines start (at ZV, it
@@ -530,6 +513,24 @@ impl Vm {
             y += laid.last().map_or(0.0, |row| row.y + row.height);
         }
         Ok(Some((CutRows { rows, cursor, past, body: limit }, widest)))
+    }
+
+    /// The long line FROM..LINE_END of WINDOW's BUFFER laid out from FROM
+    /// as far as its row shows: twice the row's columns (BUDGET bytes)
+    /// read, more where its glyphs are narrow, until the row is truncated.
+    /// The end read, and its layout.
+    fn read_truncated(&mut self, window: Value, buffer: Value, (from, line_end): (usize, usize), budget: usize, width: Option<u32>)
+                      -> Result<Option<(usize, Laid)>> {
+        let mut read = budget;
+        loop {
+            let to = boundary(self.shown_text(buffer)?, from.saturating_add(read), line_end);
+            // Unasked, the cursor stands at the end read: its row says
+            // whether that was truncated.
+            let Some(asked) = self.lay_out_asking(window, Span::Upto(from, to), Ask { width, ..Ask::default() })? else { return Ok(None) };
+            if to >= line_end || asked.0.point.is_some_and(|place| place.truncated_right) { return Ok(Some((to, asked))); }
+            self.native_poll_text()?;
+            read = read.saturating_mul(2);
+        }
     }
 }
 
@@ -563,6 +564,19 @@ impl Start {
 }
 
 /// The start of the character holding byte AT of TEXT, or ZV past it.
+/// Each line's bytes, FROM's line's first, up to LINES lines and END.
+fn line_bounds(text: &TextBody, mut from: usize, end: usize, lines: usize) -> Result<Vec<(usize, usize)>> {
+    let line = text.line_of_byte(ByteOffset(from))?;
+    let mut bounds = vec![];
+    for n in 1..=lines {
+        if from >= end && !bounds.is_empty() { break; }
+        let to = text.byte_of_line(line + n).map_or(end, |next| next.0.min(end));
+        bounds.push((from, to));
+        from = to;
+    }
+    Ok(bounds)
+}
+
 fn boundary(text: &TextBody, at: usize, zv: usize) -> usize {
     if at >= zv { zv } else { text.char_start_before(at + 1) }
 }

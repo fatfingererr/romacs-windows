@@ -76,9 +76,9 @@ impl Glyphs {
     /// # Panics
     ///
     /// Past the end, as a slice's index.
-    #[must_use]
     pub fn range(&self, range: std::ops::Range<usize>) -> Range<'_> {
-        self.get_range(range).expect("glyph range in range")
+        assert!(range.start <= range.end && range.end <= self.len(), "glyph range {range:?} past {}", self.len());
+        self.iter().skip(range.start).take(range.end - range.start)
     }
 
     pub fn get_mut(&mut self, index: usize) -> Option<&mut FrameGlyph> {
@@ -96,7 +96,6 @@ impl Glyphs {
         self.bars.last().or_else(|| self.body.last())
     }
 
-    #[must_use]
     pub fn iter(&self) -> Iter<'_> {
         self.body.iter().chain(self.bars.iter())
     }
@@ -161,13 +160,15 @@ impl std::fmt::Debug for Glyphs {
 impl std::ops::Index<usize> for Glyphs {
     type Output = FrameGlyph;
     fn index(&self, index: usize) -> &FrameGlyph {
-        self.get(index).expect("glyph index in range")
+        let body = self.body.len();
+        if index < body { &self.body[index] } else { &self.bars[index - body] }
     }
 }
 
 impl std::ops::IndexMut<usize> for Glyphs {
     fn index_mut(&mut self, index: usize) -> &mut FrameGlyph {
-        self.get_mut(index).expect("glyph index in range")
+        let body = self.body.len();
+        if index < body { &mut Arc::make_mut(&mut self.body)[index] } else { &mut Arc::make_mut(&mut self.bars)[index - body] }
     }
 }
 

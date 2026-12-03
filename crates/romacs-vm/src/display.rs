@@ -658,6 +658,7 @@ impl DisplayState {
 }
 /// Whether every byte of CHUNK shows as itself: printable ASCII, a
 /// newline or a TAB. Branch-free, so that it vectorizes.
+#[expect(clippy::needless_bitwise_bool, reason = "a lazy `||` branches per byte and keeps the scan from vectorizing")]
 fn plain_bytes(chunk: &[u8]) -> bool {
     !chunk.iter().fold(false, |odd, &c| odd | ((c < 0x20) & (c != b'\n') & (c != b'\t')) | (c >= 0x7f))
 }
@@ -2328,9 +2329,9 @@ impl Vm {
         let table = self.window_faces(window)?;
         let chrome = self.window_chrome(window, &table, false)?;
         let band_stretches = BandStretches { header_line: header_stretches, mode_line: mode_stretches };
-        let faces = match shown.as_deref() {
-            Some(shown) => shown.faces.published(self.face_table(&shown.table)),
-            None => { let t = self.face_table(&table); WindowFaces::new(t).published(t) }
+        let faces = if let Some(shown) = shown.as_deref() { shown.faces.published(self.face_table(&shown.table)) } else {
+            let t = self.face_table(&table);
+            WindowFaces::new(t).published(t)
         };
         let (start_byte, point_byte) = shown.as_deref().map_or((0, 0), |shown| (shown.start_byte, shown.point_byte));
         let empty = || TextSlice { extends: vec![], utf8: String::new(), face_runs: vec![], raw: vec![] };

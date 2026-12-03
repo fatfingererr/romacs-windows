@@ -43,6 +43,6 @@ impl Vm {
     /// it, and QUESTION answered.
     pub(crate) fn host_ask(&mut self, frame: &FrameSnapshot, buffer: Value, question: Question) -> crate::Result<(WindowEnd, Answer)> {
         let columns = self.buffer_width_rule(buffer)?;
-        Ok(self.ui(|ui| ui.layout_host.as_mut().map(|host| host.ask(frame, &columns, question))).flatten().ok_or("no layout host")??)
+        self.ui(|ui| ui.layout_host.as_mut().map(|host| host.ask(frame, &columns, question))).flatten().ok_or("no layout host")?
     }
 }

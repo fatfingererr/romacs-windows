@@ -6,10 +6,9 @@
 //! expression per line.
 use romacs_vm::Vm;
 use std::path::Path;
-#[path = "support/gnu_ert_vm.rs"]
-mod gnu_ert_vm;
 #[path = "support/gui_probe.rs"]
 mod gui_probe;
+use gui_probe::gnu_ert_vm;
 
 const SETUP: &str = r#"(progn (let ((ignore-window-parameters t)) (delete-other-windows)) (setq truncate-partial-width-windows 50) (dolist (b (quote ("*w*" "*side*"))) (when (get-buffer b) (kill-buffer b))) (set-buffer (get-buffer-create "*w*")) (set-window-buffer nil (current-buffer)))"#;
 

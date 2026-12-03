@@ -4,8 +4,6 @@
 use romacs_vm::Vm;
 #[path = "gnu_ert_vm.rs"]
 pub mod gnu_ert_vm;
-#[path = "cells.rs"]
-mod cells;
 
 /// A window system that answers nothing about fonts.
 pub struct Pgtk;
@@ -23,7 +21,7 @@ pub fn gnu_session() -> Vm {
     let mut vm = gnu_ert_vm::bootstrapped();
     vm.set_frame_geometry(1216, 876, 25, 10).unwrap();
     // Laid out in those cells.
-    cells::attach(&mut vm);
+    gnu_ert_vm::gnu_lisp::cells::attach(&mut vm);
     vm.set_display_host(Some(Box::new(Pgtk)));
     assert!(vm.open_display());
     vm.eval_source("(set-buffer \"*scratch*\")").unwrap();

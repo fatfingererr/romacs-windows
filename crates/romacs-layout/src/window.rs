@@ -253,6 +253,9 @@ pub(crate) fn ask_window(snapshot: &WindowSnapshot, kept: &mut Kept, (ox, oy): (
     lay_out_window(snapshot, None, kept, (ox, oy), None, Paint::No, question)
 }
 
+/// SNAPSHOT's window laid out, painted as PAINT says, and QUESTION
+/// answered.
+// SMELL(long-function): the window's one pass, from its inputs to its paint, kept in its order (it was `append_window`).
 fn lay_out_window(snapshot: &WindowSnapshot, mut frame: Option<&mut FrameGlyphBuffer>, kept: &mut Kept, (ox, oy): (f32, f32),
                   cursor: Option<(bool, Color)>, paint: Paint, question: Question) -> Result<(WindowEnd, Answer), String> {
     // A body width of zero is legal: an empty body paints nothing and
@@ -712,6 +715,7 @@ fn row_is_above(held: &Wrapped, at: usize) -> bool { held.end == at && held.cont
 
 /// The rows SNAPSHOT's window shows from its start, in the window's
 /// inputs FRAME; with their glyphs when PAINT.
+// SMELL(long-function): the frame-at-once loop's view of the rows, kept in its order; it notes a question's widest row and goal as it goes.
 #[allow(clippy::too_many_lines, reason = "the frame-at-once loop's view of the rows, kept in its order")]
 fn rows(snapshot: &WindowSnapshot, frame: &Frame, pass: &mut Pass, numbers_cell: f32, default: Metrics, paint: bool, goal_x: Option<f32>, kept: &mut Kept) -> Result<View, String> {
     let text_len = snapshot.text.utf8.len();
