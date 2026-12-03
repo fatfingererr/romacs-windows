@@ -569,7 +569,7 @@ impl Item for Chunk {
     }
 }
 
-/// Position mapper passed into [`scan_chunks`] during `Recode::Decode`.
+/// Position mapper passed into [`scan_sources`] during `Recode::Decode`.
 pub(crate) struct Mapper<'a> {
     wanted: &'a [usize],
     out: Vec<usize>,
