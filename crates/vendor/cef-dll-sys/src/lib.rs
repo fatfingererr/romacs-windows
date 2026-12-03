@@ -1,0 +1,14 @@
+#![doc = include_str!("../README.md")]
+
+#[allow(
+    non_snake_case,
+    non_camel_case_types,
+    non_upper_case_globals,
+    dead_code,
+    clippy::all
+)]
+mod bindings;
+pub use bindings::*;
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+compile_error!("Romacs carries the CEF bindings for x86-64 Linux only");

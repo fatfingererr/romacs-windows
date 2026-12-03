@@ -111,6 +111,12 @@ fn allowlist() -> BTreeMap<&'static str, &'static str> {
              max_texture_dimension_2d (page_refusal) and evicted by \
              DocumentStore to at most KEPT_PICTURES beyond shown pages.",
         ),
+        (
+            "src/renderer/external_surfaces.rs",
+            "One texture per bound browser page, sized to the page's \
+             viewport as its paints come, refused by the import thread above \
+             the device's max_texture_dimension_2d, and freed with the binding.",
+        ),
     ])
 }
 

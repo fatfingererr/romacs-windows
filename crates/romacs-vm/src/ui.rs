@@ -29,6 +29,8 @@ pub(crate) struct Ui {
     /// The window system, closed until the session opens it.
     pub(crate) display: Option<Display>,
     pub(crate) terminal_host: Option<Box<dyn TerminalHost>>,
+    /// The browser service (`browser_host.rs`).
+    pub(crate) browser: Option<crate::browser_host::Browser>,
     /// An owner's display and the windows it laid out (owner/display.rs).
     pub(crate) owner: Option<OwnerUi>,
     /// The embedder's keyboard while one is attached (host_input.rs).
@@ -41,6 +43,7 @@ impl Ui {
     /// Whether no host is attached.
     fn is_empty(&self) -> bool {
         self.layout_host.is_none() && self.session_host.is_none() && self.display.is_none() && self.terminal_host.is_none()
+            && self.browser.is_none()
             && self.owner.is_none() && self.host_input.is_none() && self.host_wait.is_none()
     }
 }
