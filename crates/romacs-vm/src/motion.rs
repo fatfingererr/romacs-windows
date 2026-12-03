@@ -436,7 +436,7 @@ pub(crate) struct CutRow { pub start: usize, pub y: f32, pub height: f32, pub en
 /// area's bottom cuts; the cursor at the byte asked about, if it shows;
 /// whether that byte lies past what its row read (the cursor then stands
 /// on the row's edge); and the text area's height.
-pub(crate) struct CutRows { pub rows: Vec<CutRow>, pub cursor: Option<[f32; 4]>, pub past: bool, pub body: f32 }
+pub(crate) struct CutRows { pub rows: Vec<CutRow>, pub cursor: Option<[f32; 4]>, pub past: bool, pub left: bool, pub body: f32 }
 
 /// What `Vm::cut_span` lays out: from byte FROM, a line's start or the
 /// window's, to byte TO (else ZV), LINES lines at most, the first row at
@@ -486,7 +486,7 @@ impl Vm {
         let long = |&(from, to): &(usize, usize)| to - from > budget;
         let Some(&(_, last)) = bounds.last() else { return Ok(None) };
         if !bounds.iter().any(long) || !self.rows_are_lines(window, buffer, bounds[0].0..last)? { return Ok(None); }
-        let (mut y, mut rows, mut cursor, mut past, mut widest) = (top, vec![], None, false, 0.0f32);
+        let (mut y, mut rows, mut cursor, mut past, mut left, mut widest) = (top, vec![], None, false, false, 0.0f32);
         let mut k = 0;
         while k < bounds.len() && y < limit {
             self.native_poll_text()?;
@@ -517,10 +517,11 @@ impl Vm {
             widest = widest.max(answer.widest);
             if mine && let Some([x, row_top, w, h]) = answer.cursor {
                 let shift = f64::from(self.window_hscroll_px(window, buffer)?.point_row);
-                if !laid_end.point.is_some_and(|place| place_truncated_left(place, shift)) {
-                    cursor = Some([x, y + row_top, w, h]);
-                    past |= laid_end.point.is_some_and(|place| place_truncated_right(place, shift));
-                }
+                let left_at = laid_end.point.filter(|&place| place_truncated_left(place, shift));
+                let cx = left_at.map_or(x, |place| (f64::from(place.line_x) - shift) as f32);
+                cursor = Some([cx, y + row_top, w, h]);
+                left |= left_at.is_some();
+                past |= laid_end.point.is_some_and(|place| place_truncated_right(place, shift));
             }
             // Keep the trailing row at ZV, or at TO for the final chunk of an explicit span.
             let keep_end = to >= zv || cut.to.is_some() && k == bounds.len() && to == end;
@@ -529,7 +530,7 @@ impl Vm {
                 rows.push(CutRow { start: end, y, height: 0.0, end });
             }
         }
-        Ok(Some((CutRows { rows, cursor, past, body: limit }, widest)))
+        Ok(Some((CutRows { rows, cursor, past, left, body: limit }, widest)))
     }
 
     /// The long line FROM..LINE_END of WINDOW's BUFFER laid out from FROM

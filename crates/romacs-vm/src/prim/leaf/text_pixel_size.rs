@@ -438,6 +438,7 @@ impl Leaf<'_> {
         let window = if window == Value::NIL { self.vm.selected_window_value().map_err(Fault::Error)? } else { window };
         let Some((w, charpos, _)) = self.windows().pos_visible(pos, window, caller)? else { return Ok(Value::NIL) };
         let Some(p) = self.placed(w, charpos)? else { return Ok(Value::NIL) };
+        if p.left_hidden { return Ok(Value::NIL); }
         let area = self.windows().text_area(w, caller)?;
         // The size of the cursor painted there.
         let [x, y, width, height] = p.rect;
@@ -467,29 +468,31 @@ impl Leaf<'_> {
         if let Some(cut) = self.vm.cut_rows(w, at).map_err(|error| self.rows_fault(error))? { return self.placed_on(buffer, charpos, at, point, &cut); }
         let laid = self.vm.lay_out_asking(w, Span::Window, Ask { at, ..Ask::default() }).map_err(|error| self.rows_fault(error))?;
         let Some((end, answer, shown)) = laid else { return Ok(None) };
+        let (mut left_hidden, mut cursor) = (false, answer.cursor);
         if let (Some(_), Some(place)) = (at, end.point) {
             let shift = f64::from(self.vm.window_hscroll_px(w, buffer).map_err(Fault::Error)?.point_row);
-            if crate::motion::place_truncated_left(place, shift)
-                || charpos != point && crate::motion::place_truncated_right(place, shift) {
+            left_hidden = crate::motion::place_truncated_left(place, shift);
+            if charpos != point && (left_hidden || crate::motion::place_truncated_right(place, shift)) {
                 return Ok(None);
             }
+            if left_hidden && let Some(rect) = cursor.as_mut() { rect[0] = (f64::from(place.line_x) - shift) as f32; }
         }
         let target = at.map(|_| shown.point_byte);
-        let Some((vpos, row, rect, byte)) = select_row(&end.rows, end.body_height, target, answer.cursor, |r| (r.start, r.y, r.height)) else { return Ok(None) };
+        let Some((vpos, row, rect, byte)) = select_row(&end.rows, end.body_height, target, cursor, |r| (r.start, r.y, r.height)) else { return Ok(None) };
         let pos = if charpos < 0 { self.position_of(buffer, shown.buffer_byte(row.0))? } else { charpos };
         let col = shown.text.utf8.get(row.0..byte).map_or(0, |s| s.chars().count() as i64);
-        Ok(Some(Placed::from_px(pos, rect, (row.1, row.2), vpos as i64, col, end.body_height)))
+        Ok(Some(Placed::from_px(pos, rect, (row.1, row.2), vpos as i64, col, end.body_height, left_hidden)))
     }
 
     /// `placed` over CUT, a window's rows where long lines were read only
     /// as far as their rows show (`Vm::cut_rows`): COL counts the buffer's
     /// characters from the row's start.
     fn placed_on(&mut self, buffer: Value, charpos: i64, at: Option<usize>, point: i64, cut: &crate::motion::CutRows) -> std::result::Result<Option<Placed>, Fault> {
-        if cut.past && charpos != point { return Ok(None); }
+        if (cut.past || cut.left) && charpos != point { return Ok(None); }
         let Some((vpos, row, rect, byte)) = select_row(&cut.rows, cut.body, at, cut.cursor, |r| (r.start, r.y, r.height)) else { return Ok(None) };
         let pos = if charpos < 0 { self.position_of(buffer, row.0)? } else { charpos };
         let col = self.position_of(buffer, byte.max(row.0))? - self.position_of(buffer, row.0)?;
-        Ok(Some(Placed::from_px(pos, rect, (row.1, row.2), vpos as i64, col, cut.body)))
+        Ok(Some(Placed::from_px(pos, rect, (row.1, row.2), vpos as i64, col, cut.body, cut.left)))
     }
 
 
@@ -813,12 +816,12 @@ impl Leaf<'_> {
 /// glyph (x y width height) from the text area's top left, its row's top
 /// and height, the row, the characters before it on the row, and the
 /// text area's height.
-struct Placed { pos: i64, rect: [i64; 4], row: (i64, i64), vpos: i64, col: i64, body: i64 }
+struct Placed { pos: i64, rect: [i64; 4], row: (i64, i64), vpos: i64, col: i64, body: i64, left_hidden: bool }
 
 impl Placed {
-    fn from_px(pos: i64, rect: [f32; 4], row: (f32, f32), vpos: i64, col: i64, body: f32) -> Self {
+    fn from_px(pos: i64, rect: [f32; 4], row: (f32, f32), vpos: i64, col: i64, body: f32, left_hidden: bool) -> Self {
         let px = |v: f32| v.round() as i64;
-        Self { pos, rect: rect.map(px), row: (px(row.0), px(row.1)), vpos, col, body: px(body) }
+        Self { pos, rect: rect.map(px), row: (px(row.0), px(row.1)), vpos, col, body: px(body), left_hidden }
     }
 }
 

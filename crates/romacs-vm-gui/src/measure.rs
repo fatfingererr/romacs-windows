@@ -1626,7 +1626,7 @@ mod tests {
               (set-window-hscroll nil 50))"#));
             h.paint();
             assert_eq!(h.eval("(list (posn-at-point 5) (pos-visible-in-window-p 5 nil t))"), "(nil nil)", "len={len} non-point");
-            assert_eq!(h.eval("(progn (goto-char 5) (list (posn-at-point) (pos-visible-in-window-p 5)))"), "(nil nil)", "len={len} point");
+            assert_eq!(h.eval("(progn (goto-char 5) (list (posn-at-point) (pos-visible-in-window-p 5) (< (car (pos-visible-in-window-p 5 nil t)) 0)))"), "(nil t t)", "len={len} point");
             assert_eq!(h.eval("(list (and (posn-at-point 55) t) (and (pos-visible-in-window-p 55 nil t) t))"), "(t t)", "len={len} visible");
         }
     }

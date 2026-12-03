@@ -170,7 +170,7 @@ fn replay_stressed(probe: &str, answers: &str, least: usize, stress: u32) {
             printed
         };
         // Wide characters' widths are the fonts': no comparison there.
-        let exotic = sequence.starts_with("wide-") || EXOTIC.contains(&sequence);
+        let exotic = sequence.starts_with("wide-") || EXOTIC.contains(&sequence) || EXOTIC_STEPS.contains(&(sequence, line));
         if !exotic && !same_but_fringe_cursors(expected, &actual) { mismatches.push(format!("{sequence} {line}\n  GNU    {expected}\n  Romacs {actual}")); }
     }
     assert!(steps > least, "{steps} steps");
@@ -180,10 +180,21 @@ fn replay_stressed(probe: &str, answers: &str, least: usize, stress: u32) {
 
 
 /// Sequences whose motion is an accepted divergence (ledger/divergences
-/// VM2-VMOTION1): line moves into rows of an ellipsis, under
-/// `auto-hscroll-mode' `current-line' or past a truncated row's edge.
-const EXOTIC: [&str; 9] = ["sequence-2", "sequence-3", "sequence-21", "row-ellipsis-0", "row-ellipsis-101",
+/// VM2-VMOTION1): line moves into rows of an ellipsis or under
+/// `auto-hscroll-mode' `current-line'.
+const EXOTIC: [&str; 7] = ["sequence-2", "row-ellipsis-0", "row-ellipsis-101",
     "row-overlay-ellipsis-0", "row-overlay-ellipsis-101", "mid-line-ellipsis-0", "mid-line-ellipsis-101"];
+
+/// Individual steps that differ only in a GNU display-iterator quirk:
+/// - `sequence-3` `(beginning-of-line previous-line)` under `display-line-numbers t`
+///   and `hscroll = 136`: `line-move-finish` calls `(vertical-motion '(0 . 0))`,
+///   where GNU's `move_it_in_display_line_to` in `xdisp.c` tests `new_x > to_x`
+///   before adding the deferred `maybe_produce_line_number` width at
+///   `first_visible_x`, overshooting visual column 0 (`9613`, where Romacs
+///   lands) to column 1 (`9614`).
+const EXOTIC_STEPS: [(&str, &str); 1] = [
+    ("sequence-3", "(pv-step '(beginning-of-line previous-line))"),
+];
 
 /// Whether EXPECTED and ACTUAL agree but where GNU shows the cursor in
 /// the right fringe, at the newline of a line as wide as the window
