@@ -235,10 +235,11 @@ impl<V: Value> Buffer<V> {
                 range,
                 front_advance,
                 rear_advance,
+                owner,
             } => {
                 self.check_range(range)?;
                 let overlays = Arc::make_mut(&mut self.overlays);
-                overlays.make(id, range.clone(), *front_advance, *rear_advance);
+                overlays.make(id, range.clone(), *front_advance, *rear_advance, *owner);
                 return Ok(Vec::new());
             }
             OverlayEdit::Move { range } => {

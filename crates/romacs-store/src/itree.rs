@@ -1,0 +1,511 @@
+//! The overlays' interval tree: GNU's itree (itree.c) as a treap. Nodes
+//! are ordered by start and carry their end and the largest end below them
+//! (`limit`), all three shifted by one pending offset (`lazy`, applied to
+//! descendants, not the node). An edit visits only the subtrees whose limit
+//! reaches it and shifts the rest in one tag, so it costs O(log o + k) for
+//! the k overlays spanning it; queries prune by start and limit alike.
+//! Nodes live in a chunked arena and ids in a hash trie (`persist`), so a
+//! snapshot shares them. Positions are below 4 GiB, as the anchors'.
+
+use crate::anchors::AnchorId;
+use crate::overlays::Overlay;
+use crate::persist::{PMap, PVec};
+
+const NIL: u32 = u32::MAX;
+
+#[derive(Clone, Copy)]
+struct Node {
+    l: u32,
+    r: u32,
+    p: u32,
+    begin: u32,
+    end: u32,
+    limit: u32,
+    lazy: u32,
+    /// None for a free slot, whose `l` is the next free one.
+    id: Option<AnchorId>,
+    ov: Overlay,
+}
+
+fn prio(i: u32) -> u32 {
+    let mut x = i.wrapping_mul(0x9E37_79B9) ^ 0x85EB_CA6B;
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7FEB_352D);
+    x ^ (x >> 15)
+}
+
+pub(crate) fn narrow(pos: usize) -> u32 {
+    u32::try_from(pos).unwrap_or(u32::MAX - 1)
+}
+
+fn wide(pos: u32) -> usize {
+    pos as usize
+}
+
+/// An overlay as a query sees it.
+pub(crate) struct Hit<'a> {
+    pub id: AnchorId,
+    pub begin: usize,
+    pub end: usize,
+    pub ov: &'a Overlay,
+}
+
+/// The overlays of one text, by start.
+#[derive(Clone)]
+pub(crate) struct Itree {
+    arena: PVec<Node>,
+    slots: PMap<AnchorId, u32>,
+    root: u32,
+    free: u32,
+}
+
+impl Default for Itree {
+    fn default() -> Self {
+        Self {
+            arena: PVec::default(),
+            slots: PMap::default(),
+            root: NIL,
+            free: NIL,
+        }
+    }
+}
+
+impl Itree {
+    fn n(&self, t: u32) -> &Node {
+        self.arena.get(t as usize)
+    }
+
+    fn n_mut(&mut self, t: u32) -> &mut Node {
+        self.arena.get_mut(t as usize)
+    }
+
+    fn apply(&mut self, t: u32, d: u32) {
+        if t != NIL && d != 0 {
+            let n = self.n_mut(t);
+            n.begin = n.begin.wrapping_add(d);
+            n.end = n.end.wrapping_add(d);
+            n.limit = n.limit.wrapping_add(d);
+            n.lazy = n.lazy.wrapping_add(d);
+        }
+    }
+
+    fn push(&mut self, t: u32) {
+        let Node { l, r, lazy, .. } = *self.n(t);
+        if lazy != 0 {
+            self.apply(l, lazy);
+            self.apply(r, lazy);
+            self.n_mut(t).lazy = 0;
+        }
+    }
+
+    /// T's limit from its end and its children's (T pushed).
+    fn fix(&mut self, t: u32) {
+        let Node { l, r, end, .. } = *self.n(t);
+        let mut limit = end;
+        for c in [l, r] {
+            if c != NIL {
+                limit = limit.max(self.n(c).limit);
+            }
+        }
+        if self.n(t).limit != limit {
+            self.n_mut(t).limit = limit;
+        }
+    }
+
+    fn set_parent(&mut self, child: u32, parent: u32) {
+        if child != NIL && self.n(child).p != parent {
+            self.n_mut(child).p = parent;
+        }
+    }
+
+    /// T split into the overlays starting before KEY and the rest.
+    fn split(&mut self, t: u32, key: u32) -> (u32, u32) {
+        if t == NIL {
+            return (NIL, NIL);
+        }
+        self.push(t);
+        let Node { l, r, begin, .. } = *self.n(t);
+        let out = if begin < key {
+            let (a, b) = self.split(r, key);
+            self.n_mut(t).r = a;
+            self.set_parent(a, t);
+            (t, b)
+        } else {
+            let (a, b) = self.split(l, key);
+            self.n_mut(t).l = b;
+            self.set_parent(b, t);
+            (a, t)
+        };
+        self.fix(t);
+        out
+    }
+
+    fn merge(&mut self, a: u32, b: u32) -> u32 {
+        if a == NIL {
+            return b;
+        }
+        if b == NIL {
+            return a;
+        }
+        let top = if prio(a) > prio(b) {
+            self.push(a);
+            let m = self.merge(self.n(a).r, b);
+            self.n_mut(a).r = m;
+            self.set_parent(m, a);
+            a
+        } else {
+            self.push(b);
+            let m = self.merge(a, self.n(b).l);
+            self.n_mut(b).l = m;
+            self.set_parent(m, b);
+            b
+        };
+        self.fix(top);
+        top
+    }
+
+    fn link_root(&mut self, t: u32) {
+        self.root = t;
+        self.set_parent(t, NIL);
+    }
+
+    fn place(&mut self, slot: u32) {
+        let begin = self.n(slot).begin;
+        let (before, after) = self.split(self.root, begin);
+        let joined = self.merge(before, slot);
+        let root = self.merge(joined, after);
+        self.link_root(root);
+    }
+
+    fn push_ancestors(&mut self, i: u32) {
+        let p = self.n(i).p;
+        if p != NIL {
+            self.push_ancestors(p);
+            self.push(p);
+        }
+    }
+
+    /// Takes I out of the tree, its position kept (absolute) in the node.
+    fn detach(&mut self, i: u32) {
+        self.push_ancestors(i);
+        self.push(i);
+        let Node { l, r, p, .. } = *self.n(i);
+        self.set_parent(l, NIL);
+        self.set_parent(r, NIL);
+        let sub = self.merge(l, r);
+        if p == NIL {
+            self.link_root(sub);
+        } else {
+            let n = self.n_mut(p);
+            if n.l == i {
+                n.l = sub;
+            } else {
+                n.r = sub;
+            }
+            self.set_parent(sub, p);
+            let mut x = p;
+            while x != NIL {
+                self.fix(x);
+                x = self.n(x).p;
+            }
+        }
+        let n = self.n_mut(i);
+        (n.l, n.r, n.p, n.lazy) = (NIL, NIL, NIL, 0);
+    }
+
+    fn slot(&self, id: AnchorId) -> Option<u32> {
+        self.slots.get(&id).copied()
+    }
+}
+
+impl Itree {
+    pub(crate) fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    pub(crate) fn get(&self, id: AnchorId) -> Option<&Overlay> {
+        Some(&self.n(self.slot(id)?).ov)
+    }
+
+    pub(crate) fn get_mut(&mut self, id: AnchorId) -> Option<&mut Overlay> {
+        let slot = self.slot(id)?;
+        Some(&mut self.n_mut(slot).ov)
+    }
+
+    /// ID's start and end.
+    pub(crate) fn range(&self, id: AnchorId) -> Option<(usize, usize)> {
+        let slot = self.slot(id)?;
+        let Node { begin, end, .. } = *self.n(slot);
+        let (mut b, mut e, mut x) = (begin, end, self.n(slot).p);
+        while x != NIL {
+            let n = self.n(x);
+            (b, e, x) = (b.wrapping_add(n.lazy), e.wrapping_add(n.lazy), n.p);
+        }
+        Some((wide(b), wide(e)))
+    }
+
+    /// Puts ID over BEGIN..END, as new or moved.
+    pub(crate) fn set(&mut self, id: AnchorId, begin: usize, end: usize, ov: Overlay) {
+        let (begin, end) = (narrow(begin), narrow(end.max(begin)));
+        if let Some(slot) = self.slot(id) {
+            self.detach(slot);
+            let n = self.n_mut(slot);
+            (n.begin, n.end, n.limit, n.ov) = (begin, end, end, ov);
+            self.place(slot);
+            return;
+        }
+        let node = Node {
+            l: NIL,
+            r: NIL,
+            p: NIL,
+            begin,
+            end,
+            limit: end,
+            lazy: 0,
+            id: Some(id),
+            ov,
+        };
+        let slot = if self.free == NIL {
+            self.arena.push(node);
+            narrow(self.arena.len() - 1)
+        } else {
+            let slot = self.free;
+            self.free = self.n(slot).l;
+            *self.n_mut(slot) = node;
+            slot
+        };
+        self.slots.insert(id, slot);
+        self.place(slot);
+    }
+
+    /// Drops ID; its record.
+    pub(crate) fn remove(&mut self, id: AnchorId) -> Option<Overlay> {
+        let slot = self.slots.remove(&id)?;
+        self.detach(slot);
+        let free = self.free;
+        let n = self.n_mut(slot);
+        (n.id, n.l) = (None, free);
+        let ov = n.ov;
+        self.free = slot;
+        Some(ov)
+    }
+
+    /// LEN bytes inserted at POS (GNU's `itree_insert_gap`).
+    pub(crate) fn insert_gap(&mut self, pos: usize, len: usize, before_markers: bool) {
+        let (pos, len) = (narrow(pos), narrow(len));
+        let mut moved = Vec::new();
+        if !before_markers {
+            self.front_at(self.root, 0, pos, &mut moved);
+        }
+        for &slot in &moved {
+            self.detach(slot);
+        }
+        self.gap_in(self.root, pos, len, before_markers);
+        for slot in moved {
+            let n = self.n_mut(slot);
+            n.begin = n.begin.wrapping_add(len);
+            n.end = n.end.wrapping_add(len);
+            n.limit = n.end;
+            self.place(slot);
+        }
+    }
+
+    /// Nodes starting at POS that advance there and would pass a
+    /// neighbour that does not: they leave and come back at their new start.
+    fn front_at(&self, t: u32, off: u32, pos: u32, out: &mut Vec<u32>) {
+        if t == NIL {
+            return;
+        }
+        let n = self.n(t);
+        if n.limit.wrapping_add(off) < pos {
+            return;
+        }
+        let (b, e, child) = (
+            n.begin.wrapping_add(off),
+            n.end.wrapping_add(off),
+            off.wrapping_add(n.lazy),
+        );
+        if b >= pos {
+            self.front_at(n.l, child, pos, out);
+        }
+        if b == pos && n.ov.front_advance && (b != e || n.ov.rear_advance) {
+            out.push(t);
+        }
+        if b <= pos {
+            self.front_at(n.r, child, pos, out);
+        }
+    }
+
+    fn gap_in(&mut self, t: u32, pos: u32, len: u32, bm: bool) {
+        if t == NIL {
+            return;
+        }
+        self.push(t);
+        let Node {
+            l,
+            r,
+            begin,
+            end,
+            limit,
+            ..
+        } = *self.n(t);
+        if limit < pos {
+            return;
+        }
+        if begin > pos || (bm && begin >= pos) {
+            self.apply(r, len);
+        } else {
+            self.gap_in(r, pos, len, bm);
+        }
+        self.gap_in(l, pos, len, bm);
+        let n = self.n_mut(t);
+        if begin > pos || (bm && begin == pos) {
+            n.begin = begin.wrapping_add(len);
+        }
+        if end > pos || (end == pos && (bm || n.ov.rear_advance)) {
+            n.end = end.wrapping_add(len);
+        }
+        self.fix(t);
+    }
+
+    /// POS..POS+LEN deleted (GNU's `itree_delete_gap`); the overlays it
+    /// emptied that evaporate.
+    pub(crate) fn delete_gap(&mut self, pos: usize, len: usize) -> Vec<AnchorId> {
+        let mut emptied = Vec::new();
+        self.del_in(self.root, narrow(pos), narrow(len), &mut emptied);
+        emptied
+    }
+
+    fn del_in(&mut self, t: u32, pos: u32, len: u32, out: &mut Vec<AnchorId>) {
+        if t == NIL {
+            return;
+        }
+        self.push(t);
+        let Node {
+            l,
+            r,
+            begin,
+            end,
+            limit,
+            ..
+        } = *self.n(t);
+        if limit < pos {
+            return;
+        }
+        if begin > pos.saturating_add(len) {
+            self.apply(r, len.wrapping_neg());
+        } else {
+            self.del_in(r, pos, len, out);
+        }
+        self.del_in(l, pos, len, out);
+        let n = self.n_mut(t);
+        if pos < begin {
+            n.begin = pos.max(begin.saturating_sub(len));
+        }
+        if end > pos {
+            n.end = pos.max(end.saturating_sub(len));
+            if n.begin == n.end && n.ov.evaporate {
+                out.extend(n.id);
+            }
+        }
+        self.fix(t);
+    }
+
+    /// Calls `f` on each overlay of the subtrees whose limit `keep` admits,
+    /// skipping the right side of a node whose start `go_right` refuses:
+    /// the walk under every query, which `f` then filters exactly.
+    pub(crate) fn walk<'a>(
+        &'a self,
+        keep: &impl Fn(usize) -> bool,
+        go_right: &impl Fn(usize) -> bool,
+        f: &mut impl FnMut(Hit<'a>),
+    ) {
+        self.walk_in(self.root, 0, keep, go_right, f);
+    }
+
+    fn walk_in<'a>(
+        &'a self,
+        t: u32,
+        off: u32,
+        keep: &impl Fn(usize) -> bool,
+        go_right: &impl Fn(usize) -> bool,
+        f: &mut impl FnMut(Hit<'a>),
+    ) {
+        if t == NIL {
+            return;
+        }
+        #[cfg(test)]
+        tests::VISITS.with(|v| v.set(v.get() + 1));
+        let n = self.n(t);
+        let (begin, limit) = (
+            wide(n.begin.wrapping_add(off)),
+            wide(n.limit.wrapping_add(off)),
+        );
+        if !keep(limit) {
+            return;
+        }
+        let child = off.wrapping_add(n.lazy);
+        self.walk_in(n.l, child, keep, go_right, f);
+        if let Some(id) = n.id {
+            let end = wide(n.end.wrapping_add(off));
+            f(Hit {
+                id,
+                begin,
+                end,
+                ov: &n.ov,
+            });
+        }
+        if go_right(begin) {
+            self.walk_in(n.r, child, keep, go_right, f);
+        }
+    }
+
+    /// The last start or end before POS, a subtree whose ends all lie
+    /// below POS answered by its limit (no start lies past its end).
+    pub(crate) fn last_before(&self, pos: usize) -> Option<usize> {
+        let mut best = None;
+        self.before_in(self.root, 0, narrow(pos), &mut best);
+        best.map(wide)
+    }
+
+    fn before_in(&self, t: u32, off: u32, pos: u32, best: &mut Option<u32>) {
+        if t == NIL {
+            return;
+        }
+        let n = self.n(t);
+        let (begin, end, limit) = (
+            n.begin.wrapping_add(off),
+            n.end.wrapping_add(off),
+            n.limit.wrapping_add(off),
+        );
+        if limit < pos {
+            *best = (*best).max(Some(limit));
+            return;
+        }
+        let child = off.wrapping_add(n.lazy);
+        if begin < pos {
+            *best = (*best).max(Some(begin));
+            if end < pos {
+                *best = (*best).max(Some(end));
+            }
+            self.before_in(n.r, child, pos, best);
+        }
+        self.before_in(n.l, child, pos, best);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::Itree;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Nodes the walks on this thread visited.
+        pub(crate) static VISITS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Chunks of A's arena not shared with B's.
+    pub(crate) fn unshared(a: &Itree, b: &Itree) -> usize {
+        a.arena.unshared(&b.arena)
+    }
+}

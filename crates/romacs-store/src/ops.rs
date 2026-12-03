@@ -41,6 +41,8 @@ pub enum OverlayEdit {
         range: Range<usize>,
         front_advance: bool,
         rear_advance: bool,
+        /// The buffer it belongs to, as the VM names it.
+        owner: u32,
     },
     Move {
         range: Range<usize>,

@@ -12,6 +12,7 @@ pub mod anchors;
 pub mod apply;
 pub mod buffer;
 pub mod internal;
+mod itree;
 pub mod ops;
 pub mod overlays;
 mod persist;

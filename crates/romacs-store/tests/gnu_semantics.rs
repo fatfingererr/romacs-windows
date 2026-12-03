@@ -117,6 +117,7 @@ fn overlay_advance_evaporation_and_order() {
         range,
         front_advance,
         rear_advance,
+        owner: 0,
     };
     b.ok(Op::Overlay {
         id: id(1),
@@ -130,7 +131,7 @@ fn overlay_advance_evaporation_and_order() {
     b.ok(insert(6, "b"));
     assert_eq!(b.overlays().range(id(1)), Some(2..7));
     assert_eq!(b.overlays().range(id(2)), Some(3..10));
-    assert_eq!(b.overlays().overlays_in(0, 12, 12), vec![id(1), id(2)]);
+    assert_eq!(b.overlays().overlays_in(0, 0, 12, 12), vec![id(1), id(2)]);
     b.ok(Op::Overlay {
         id: id(1),
         edit: OverlayEdit::Evaporate(true),
@@ -155,6 +156,7 @@ fn an_empty_overlay_evaporates_when_set_and_when_moved_empty() {
         range,
         front_advance: false,
         rear_advance: false,
+        owner: 0,
     };
     b.ok(Op::Overlay {
         id: id(1),

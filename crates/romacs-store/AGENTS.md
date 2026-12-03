@@ -29,7 +29,8 @@ data, edited by serializable ops and transactions.
 - Edits and property changes stay inside the place's narrowing (GNU
   signals `args-out-of-range`); markers and overlays may lie outside it.
 - Overlays are geometry plus typed fields (`evaporate`, `invisible`) the VM
-  lowers from its plists; an empty evaporating overlay goes at once.
+  lowers from its plists, in GNU's itree as a treap, one per owner (buffer):
+  O(log o + k) a query or edit. An empty evaporating overlay goes at once.
 - Undo and locals stay in the VM; step 2's undo view reads the op log.
 - `Rows` is its text's one writer: rows go at the tail, a page replaces a
   hole or named row, a named row grows, and `publish` swaps the slot readers
@@ -42,8 +43,8 @@ data, edited by serializable ops and transactions.
 
 ## Traps
 
-- Overlay queries scan every overlay, and a snapshot's first write copies
-  their table (O(o)): an interval index is owed. Anchors copy m/64 pointers.
+- A snapshot copies a pointer per 64 anchors or overlays; then each edit
+  copies the chunks its paths touch.
 
 ## Decisions
 

@@ -82,10 +82,10 @@ pub trait LineView {
 
 impl<V: Value> Buffer<V> {
     /// Whether AT is hidden under SPEC, and with an ellipsis.
-    fn hidden_at(&self, at: usize, spec: &InvisibilitySpec) -> Option<Ellipsis> {
+    fn hidden_at(&self, owner: u32, at: usize, spec: &InvisibilitySpec) -> Option<Ellipsis> {
         let from_overlay = self
             .overlays()
-            .overlays_at(at)
+            .overlays_at(owner, at)
             .into_iter()
             .find_map(|id| self.overlays().get(id)?.invisible);
         let key = from_overlay.or_else(|| self.props_at(at).invisible())?;
@@ -93,14 +93,12 @@ impl<V: Value> Buffer<V> {
     }
 
     /// The boundaries in RANGE where invisibility may change.
-    fn visibility_breaks(&self, range: &Range<usize>) -> Vec<usize> {
+    fn visibility_breaks(&self, owner: u32, range: &Range<usize>) -> Vec<usize> {
         let mut breaks: Vec<usize> = self
             .prop_runs(range.clone())
             .map(|(r, _)| r.start)
             .collect();
-        for (_, r) in self.overlays().all() {
-            breaks.extend([r.start, r.end].into_iter().filter(|p| range.contains(p)));
-        }
+        breaks.extend(self.overlays().ends_in(owner, range.clone()));
         breaks.push(range.start);
         breaks.sort_unstable();
         breaks.dedup();
@@ -146,12 +144,14 @@ impl<V: Value> Buffer<V> {
     }
 }
 
-/// A text as one buffer shows it: the text's version and the buffer's
-/// place (its narrowing bounds what layout reads).
+/// A text as one buffer shows it: the text's version, the buffer's place
+/// (its narrowing bounds what layout reads), and the buffer as overlays
+/// name their owner.
 #[derive(Clone, Copy)]
 pub struct Shown<'a, V> {
     pub text: &'a Buffer<V>,
     pub place: Place,
+    pub owner: u32,
 }
 
 impl<V: Value> LineView for Shown<'_, V> {
@@ -211,11 +211,11 @@ impl<V: Value> LineView for Shown<'_, V> {
         range: Range<usize>,
         spec: &InvisibilitySpec,
     ) -> Vec<(Range<usize>, Ellipsis)> {
-        let breaks = self.text.visibility_breaks(&range);
+        let breaks = self.text.visibility_breaks(self.owner, &range);
         let mut out: Vec<(Range<usize>, Ellipsis)> = Vec::new();
         for (i, &start) in breaks.iter().enumerate() {
             let end = breaks.get(i + 1).copied().unwrap_or(range.end);
-            let Some(ellipsis) = self.text.hidden_at(start, spec) else {
+            let Some(ellipsis) = self.text.hidden_at(self.owner, start, spec) else {
                 continue;
             };
             match out.last_mut() {
@@ -231,21 +231,21 @@ impl<V: Value> LineView for Shown<'_, V> {
         at: usize,
         spec: &InvisibilitySpec,
     ) -> Option<(Range<usize>, Ellipsis)> {
-        let ellipsis = self.text.hidden_at(at, spec)?;
+        let ellipsis = self.text.hidden_at(self.owner, at, spec)?;
         let mut start = at;
-        while start > 0 && self.text.hidden_at(start - 1, spec) == Some(ellipsis) {
+        while start > 0 && self.text.hidden_at(self.owner, start - 1, spec) == Some(ellipsis) {
             start = self
                 .text
                 .previous_prop_change(start, 0)
-                .max(self.text.overlays().previous_change(start, 0));
+                .max(self.text.overlays().previous_change(self.owner, start, 0));
         }
         let len = self.text.text().len_bytes();
         let mut end = at;
-        while end < len && self.text.hidden_at(end, spec) == Some(ellipsis) {
+        while end < len && self.text.hidden_at(self.owner, end, spec) == Some(ellipsis) {
             end = self
                 .text
                 .next_prop_change(end, len)
-                .min(self.text.overlays().next_change(end, len));
+                .min(self.text.overlays().next_change(self.owner, end, len));
         }
         Some((start..end, ellipsis))
     }
@@ -301,11 +301,19 @@ mod tests {
         let mut p = b.whole();
         let v = b.version();
         assert!(b.apply(insert(0, "zero\n"), &mut p).is_ok());
-        let shown = Shown { text: &b, place: p };
+        let shown = Shown {
+            text: &b,
+            place: p,
+            owner: 0,
+        };
         assert_eq!(shown.map_range(v, 4..8), Some(9..13));
         assert!(!shown.changed_since(v, 9..13));
         assert!(b.apply(insert(11, "X"), &mut p).is_ok());
-        let shown = Shown { text: &b, place: p };
+        let shown = Shown {
+            text: &b,
+            place: p,
+            owner: 0,
+        };
         assert_eq!(shown.map_range(v, 4..8), None);
         assert!(shown.changed_since(v, 9..14));
         assert!(!shown.changed_since(v, 14..20));
@@ -325,7 +333,11 @@ mod tests {
         };
         assert!(b.apply(hide(2..4), &mut p).is_ok());
         assert!(b.apply(hide(4..6), &mut p).is_ok());
-        let b = Shown { text: &b, place: p };
+        let b = Shown {
+            text: &b,
+            place: p,
+            owner: 0,
+        };
         let spec = InvisibilitySpec {
             all: false,
             keys: Arc::new([(InvisibleKey(1), true)].into_iter().collect()),
