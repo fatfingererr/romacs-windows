@@ -66,14 +66,15 @@ project it was run, or nil."
     (when cwd
       (list :harness 'claude :id (file-name-base path) :cwd cwd :title title))))
 
-(defun romacs-agent-claude-history--turn-start (content mode)
-  "Events beginning a turn from CONTENT in MODE, or nil."
+(defun romacs-agent-claude-history--turn-start (content mode &optional uuid)
+  "Events beginning a turn from CONTENT in MODE, tagged with UUID, or nil."
   (unless (romacs-agent-claude-history--tool-result-p content)
-    (if-let* ((incoming (romacs-agent--claude-incoming (romacs-agent--text-of content))))
-        (mapcar (lambda (note) (append (list :type 'arrival) note)) incoming)
-      (when-let* ((prompt (romacs-agent-claude-history--prompt content)))
-        (list (list :type 'meta :permission-mode mode)
-              (list :type 'input :text prompt))))))
+    (let ((extra (and (stringp uuid) (list :uuid uuid))))
+      (if-let* ((incoming (romacs-agent--claude-incoming (romacs-agent--text-of content))))
+          (mapcar (lambda (note) (append (list :type 'arrival) note extra)) incoming)
+        (when-let* ((prompt (romacs-agent-claude-history--prompt content)))
+          (list (list :type 'meta :permission-mode mode)
+                (append (list :type 'input :text prompt) extra)))))))
 
 (defun romacs-agent-claude-history--events (objects &optional above below)
   "A Claude Code transcript's OBJECTS as chat events: each a line's hash
@@ -102,16 +103,9 @@ when it goes on after them, so their last turn has not ended."
                (emit (list :type 'compacted :text (romacs-agent--text-of (gethash "content" (gethash "message" line)))) at))
               ("user"
                (let* ((content (gethash "content" (gethash "message" line)))
-                      (uuid (romacs-agent--value (gethash "uuid" line)))
-                      (begun (romacs-agent-claude-history--turn-start content (gethash "permissionMode" line))))
-                 (cond (begun
-                        (close)
-                        (setq turn (gethash "timestamp" line))
-                        (dolist (event begun)
-                          (emit (if (and (stringp uuid) (memq (plist-get event :type) '(input arrival)))
-                                    (append event (list :uuid uuid))
-                                  event)
-                                at)))
+                      (begun (romacs-agent-claude-history--turn-start
+                              content (gethash "permissionMode" line) (romacs-agent--value (gethash "uuid" line)))))
+                 (cond (begun (close) (setq turn (gethash "timestamp" line)) (dolist (event begun) (emit event at)))
                        ((vectorp content)
                         (dolist (event (romacs-agent--claude-user-events line (romacs-agent--value (gethash "parent_tool_use_id" line)) nil))
                           (when (eq (plist-get event :type) 'tool) (emit event at)))))))
