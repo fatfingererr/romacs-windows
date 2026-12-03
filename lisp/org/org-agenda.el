@@ -3668,20 +3668,8 @@ wish to overrule other, higher priority settings."
 	      (write-file file)
 	      (kill-buffer (current-buffer))
 	      (message "HTML written to %s" file))
-	     ((string= "ps" extension)
-	      (require 'ps-print)
-	      (ps-print-buffer-with-faces file)
-	      (message "Postscript written to %s" file))
-	     ((string= "pdf" extension)
-	      (require 'ps-print)
-	      (ps-print-buffer-with-faces
-	       (concat (file-name-sans-extension file) ".ps"))
-	      (call-process "ps2pdf" nil nil nil
-			    (expand-file-name
-			     (concat (file-name-sans-extension file) ".ps"))
-			    (expand-file-name file))
-	      (delete-file (concat (file-name-sans-extension file) ".ps"))
-	      (message "PDF written to %s" file))
+	     ((or (string= "ps" extension) (string= "pdf" extension))
+	      (user-error "PostScript/PDF agenda export requires ps-print, which is not included"))
 	     ((string= "ics" extension)
 	      (require 'ox-icalendar)
 	      (declare-function org-icalendar-export-current-agenda
