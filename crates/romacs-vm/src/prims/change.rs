@@ -520,10 +520,13 @@ pub(crate) fn after(cx: &mut Leaf<'_>, beg: i64, end: i64, length: i64, behind: 
     let mut saved = cx.step_vec(&[fixnum(if deferred { DEFER } else { DRAIN }), resume.code(),
                                   fixnum(beg), fixnum(end), fixnum(length), behind, in_front, overlays]);
     saved.extend_from_slice(caller);
-    Ok(match after_run(cx, &mut saved)? {
+    let entered = match after_run(cx, &mut saved)? {
         Some(step) => Entered::Called(step),
-        None => { cx.give_step_vec(saved); Entered::Done(Value::NIL, Value::NIL) }
-    })
+        None => Entered::Done(Value::NIL, Value::NIL),
+    };
+    // Emptied when a Call took it; still ours when the hooks ran in place.
+    cx.give_step_vec(saved);
+    Ok(entered)
 }
 
 /// The after entry's phases from SAVED's on: a Lisp call to make, or None
