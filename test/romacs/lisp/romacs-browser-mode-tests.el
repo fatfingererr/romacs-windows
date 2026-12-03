@@ -162,7 +162,11 @@ that fits, so none is a prefix of another."
       (should (<= (length (delete-dups (mapcar #'length labels))) 1))
       (when labels
         (should (= (length (car labels)) (cond ((<= count 9) 1) ((<= count 81) 2) (t 3)))))))
-  (should (equal (romacs-browser-hint-labels 3 "ab") '("aa" "ab" "ba"))))
+  (should (equal (romacs-browser-hint-labels 3 "ab") '("aa" "ab" "ba")))
+  (should (equal (romacs-browser-hint-labels 3 "aab") '("aa" "ab" "ba")))
+  (should (equal (romacs-browser-hint-labels 1 "a") '("a")))
+  (should-error (romacs-browser-hint-labels 2 "aa") :type 'user-error)
+  (should-error (romacs-browser-hint-labels 1 "") :type 'user-error))
 
 (ert-deftest romacs-browser-hint-step-reads-keys ()
   "A hint character extends the typed text, DEL drops one, C-g and ESC
@@ -552,6 +556,48 @@ without acting; a two-key label narrows on its first key."
         (let ((romacs-browser-hint-chars "ab") (unread-command-events (list ?a ?b)))
           (should (equal (plist-get (romacs-browser-hint 'all 'follow) :role) "button")))
         (should (romacs-browser-tests--until (lambda () (equal (romacs-browser-tests--js "document.title") "clicked")))))
+      (kill-buffer buffer))))
+
+(defun romacs-browser-tests--hint-with (during key)
+  "Run a `links' follow hint whose first key read calls DURING, then
+reads KEY; the hint's result and the seconds it took: (RESULT . SECONDS)."
+  (let ((start (float-time)))
+    (cl-letf (((symbol-function 'read-key) (lambda (&rest _) (funcall during) key)))
+      (cons (romacs-browser-hint 'links 'follow) (- (float-time) start)))))
+
+(ert-deftest romacs-browser-hint-world-follows-the-document-cef ()
+  "A fragment change under the labels keeps their world, so cancelling
+removes them; a navigation under them ends the hint without acting; a
+page that does not answer holds the cancel a fraction of a second, and
+its labels go once it answers."
+  (romacs-browser-tests--with-cef
+    (let* ((second (romacs-browser-tests--file dir "b.html" "<!doctype html><title>Second</title><p>2"))
+           (buffer (romacs-browser-tests--open
+                    (romacs-browser-tests--file dir "a.html" (format romacs-browser-tests--links second))))
+           (popovers "document.querySelectorAll('[popover]').length"))
+      (with-current-buffer buffer
+        (let ((page romacs-browser-page))
+          (should-not (car (romacs-browser-tests--hint-with
+                            (lambda ()
+                              (romacs-browser-tests--js "location.hash = 'moved', true")
+                              (should (romacs-browser-tests--until
+                                       (lambda () (string-suffix-p "#moved" (plist-get (romacs-browser-page-state page) :url))))))
+                            ?\C-g)))
+          (should (equal (romacs-browser-tests--js popovers) 0))
+          (let ((hung (romacs-browser-tests--hint-with
+                       (lambda () (romacs-browser-tests--js "setTimeout(() => { const t = Date.now(); while (Date.now() - t < 3000); }, 0), true")
+                         (sleep-for 0.2))
+                       ?\C-g)))
+            (should-not (car hung))
+            (should (< (cdr hung) 1.5)))
+          (should (romacs-browser-tests--until (lambda () (equal (romacs-browser-tests--js popovers) 0)) 15))
+          (should-not (car (romacs-browser-tests--hint-with
+                            (lambda ()
+                              (romacs-browser-tests--js (format "location.href = %S, true" second))
+                              (should (romacs-browser-tests--until
+                                       (lambda () (equal (plist-get (romacs-browser-page-state page) :title) "Second")))))
+                            ?a)))
+          (should (equal (romacs-browser-tests--js "document.title") "Second"))))
       (kill-buffer buffer))))
 
 (ert-deftest romacs-browser-hint-to-a-field-enters-insert-cef ()
