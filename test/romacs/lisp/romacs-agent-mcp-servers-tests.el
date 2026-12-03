@@ -40,6 +40,7 @@
                                                                          ("tracker" :command "/shadowed"))
                                                           :note "A Lean project.")))
                (lambda (_dir) (error "Broken"))
+               (lambda (_dir) (list :mcp-servers "not a list"))
                #'ignore))
         (session (romacs-agent--make :cwd "/p/")))
     (romacs-agent-mcp-servers-tests--with '(("tracker" :command "/t/tracker"))

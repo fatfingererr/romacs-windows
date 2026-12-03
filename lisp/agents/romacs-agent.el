@@ -253,7 +253,8 @@ each part checked: the ones not of its shape, one named romacs, and a
 second of one name left out."
   (let (servers)
     (dolist (entry (append romacs-agent-extra-mcp-servers
-                           (apply #'append (romacs-agent--directory-extras session :mcp-servers)))
+                           (apply #'append (seq-filter #'proper-list-p
+                                                       (romacs-agent--directory-extras session :mcp-servers))))
                    (nreverse servers))
       (let* ((name (car-safe entry)) (spec (cdr-safe entry))
              (command (and (proper-list-p spec) (plist-get spec :command)))
