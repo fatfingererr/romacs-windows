@@ -127,11 +127,10 @@ fn stretch_width(shape: Shape) -> Option<StretchWidth> {
 /// on a window-system frame: THIN_SPACE_WIDTH, its columns of the face's
 /// base width for an empty box, or the wider of its code's (or acronym's)
 /// two halves in `glyphless-char', with the box's bars and spaces, and no
-/// less than the base width. Without a host, or in a batch session's
-/// cells, its columns.
+/// less than the base width. Without a host, its columns.
 fn glyphless_pixels(source: &mut Source<'_, '_>, e: &Elem) -> R<i64> {
     let Shape::Glyphless { width, c, how } = e.shape else { return Ok(0) };
-    if !source.leaf().vm.redisplays() {
+    if !source.leaf().vm.has_layout_host() {
         let column = source.leaf().vm.window_state.column as i64;
         return Ok(width * column);
     }

@@ -278,15 +278,11 @@ fn first_display_and_margin_changes_scroll_without_point_moving() {
 
 /// `window-line-height' answers nil while the window's display is out of
 /// date, as GNU's does, so callers ask `pos-visible-in-window-p'.
-/// A newline the display table shows as a space ends no row and starts no
-/// line (VM2-VMOTION1), so moving up counts the rows paint shows from the
-/// text's start, and cannot add a line's rows to those below it. Five
-/// lines of 70 characters run on across the 100 columns: one row up from
-/// the sixth line's start, on the fourth row, stands at the third row's
-/// start, inside the third line. The iterator port, which passes back
-/// over no such newline, laid out from the fourth line and answered its
-/// start, 214, inside that same third row; pinned GNU -nw, 100 columns of
-/// text, answers (0 214) while its display starts the third row at 201.
+/// A newline the display table shows as a space does not end its row, so
+/// moving up cannot add a line's rows to those below it: it counts from the
+/// origin, and stops at the first with enough. Five lines of 70 characters
+/// run on across the 100 columns; one row up from the sixth line's start
+/// stops at the fourth's, not somewhere in the second.
 #[test]
 fn rows_over_newlines_shown_as_spaces_do_not_add_up_by_line() {
     let mut s = session();
@@ -298,7 +294,7 @@ fn rows_over_newlines_shown_as_spaces_do_not_add_up_by_line() {
         (aset buffer-display-table ?\\n [32])
         (goto-char 356)
         (list (vertical-motion -1) (point)))").and_then(|v| v.display());
-    assert_eq!(found.as_deref(), Ok("(-1 201)"));
+    assert_eq!(found.as_deref(), Ok("(-1 214)"));
 }
 
 /// An overlay string can make a walk count past where it stops, so moving
@@ -420,14 +416,13 @@ fn the_old_points_insertion_type_is_the_windows_buffers() {
     assert_eq!(eval(&mut s, r#"(progn (setq-local window-point-insertion-type t) (set-window-buffer nil (current-buffer) t) (save-excursion (goto-char 50) (insert "y")) (window-old-point))"#), "51");
 }
 
-/// `line-pixel-height` measures point's row as its window shows it: with
-/// that buffer's `buffer-invisibility-spec` whichever buffer is current,
-/// and past a newline a display string replaces, which ends no row, so
-/// the row holding a tall B is as tall from either side of it.
+/// `line-pixel-height` measures point's row as its window shows it, with
+/// that buffer's `buffer-invisibility-spec` whichever buffer is current:
+/// x and a tall Y joined by a newline the window's buffer hides.
 #[test]
-fn line_pixel_height_reads_the_rows_its_window_shows() {
+fn line_pixel_height_reads_its_windows_buffer() {
     let mut s = session();
-    let found = s.vm.eval_source("(let ((a (get-buffer-create \"lph-a\")) (b (get-buffer-create \"lph-b\")))
+    let found = eval(&mut s, "(let ((a (get-buffer-create \"lph-a\")) (b (get-buffer-create \"lph-b\")))
         (with-current-buffer a
           (insert \"x\\n\" (propertize \"Y\" 'face '(:height 3.0)))
           (put-text-property 2 3 'invisible 'fold)
@@ -436,15 +431,8 @@ fn line_pixel_height_reads_the_rows_its_window_shows() {
         (switch-to-buffer a)
         (with-current-buffer b (setq-local buffer-invisibility-spec nil))
         (list (= (with-current-buffer b (line-pixel-height)) (line-pixel-height))
-              (> (line-pixel-height) (default-line-height))
-              (progn (switch-to-buffer (get-buffer-create \"lph-c\"))
-                     (insert \"a\\n\" (propertize \"B\" 'face '(:height 3.0)))
-                     (put-text-property 2 3 'display \"\")
-                     (goto-char 1)
-                     (let ((before (line-pixel-height)))
-                       (goto-char 3)
-                       (list (= before (line-pixel-height)) (> before (default-line-height)))))))").and_then(romacs_vm::Local::display);
-    assert_eq!(found.as_deref(), Ok("(t t (t t))"));
+              (> (line-pixel-height) (default-line-height))))");
+    assert_eq!(found, "(t t)");
 }
 
 /// `window-end` with UPDATE counts the rows a vscroll hides above the

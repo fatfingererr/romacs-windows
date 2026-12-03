@@ -2328,12 +2328,6 @@ pub(crate) fn window_shown_elements(vm: &mut Vm, window: Value, from: i64, to: i
     Leaf::new(vm).window_shown_elements(window, from, to)
 }
 
-/// Where the text begins that hides the newline at POS of WINDOW's buffer,
-/// when it ends no row there (`Leaf::window_newline_hidden`).
-pub(crate) fn window_newline_hidden(vm: &mut Vm, window: Value, pos: i64) -> std::result::Result<Option<i64>, Fault> {
-    Leaf::new(vm).window_newline_hidden(window, pos)
-}
-
 /// What `type-of` names V, for Rust with no leaf of its own (a seed's
 /// refusals, `frozen/seed.rs`); a record by its kind alone.
 pub(crate) fn type_name(vm: &mut Vm, v: Value) -> &'static str {

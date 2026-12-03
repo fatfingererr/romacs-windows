@@ -291,25 +291,6 @@ impl<'l, 'a> Source<'l, 'a> {
         };
         Ok(Some((start.max(self.view.begv), string)))
     }
-    /// Where the text begins that hides the newline at POS or shows in its
-    /// place, when that newline ends no row: an `invisible` run, a
-    /// replacing `display`, or POS itself where the display table shows a
-    /// newline as glyphs holding none. `selective-display` is not read
-    /// (VM2-VMOTION1).
-    pub(super) fn hidden_newline(&mut self, pos: i64) -> R<Option<i64>> {
-        let begv = self.view.begv;
-        let invisible = self.property(pos, self.syms.invisible)?.0;
-        if self.leaf.invisible_kind(invisible)? != 0 {
-            let (after, low) = (Value::integer(pos + 1).map_err(Fault::Error)?, Value::integer(begv).map_err(Fault::Error)?);
-            let start = self.leaf.vm.previous_single_char_property_change_values(after, self.syms.invisible, self.view.buffer, low)?;
-            return Ok(Some(start.integer_value().unwrap_or(begv).max(begv)));
-        }
-        if let Some((start, _)) = self.replacing_display(pos)? { return Ok(Some(start)); }
-        let Some(table) = self.look.display_table else { return Ok(None) };
-        let entry = self.leaf.vm.char_table_get(table, 0x0a).map_err(Fault::Error)?;
-        let Ok(glyphs) = self.leaf.vector_values(entry) else { return Ok(None) };
-        Ok(glyphs.into_iter().all(|glyph| self.glyph_char(glyph) != 0x0a).then_some(pos))
-    }
     /// Whether a row starts at POS: the character before it is a newline
     /// that is visible and not replaced, so no text before POS can reach
     /// POS's row.

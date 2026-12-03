@@ -797,11 +797,11 @@ impl Walk<'_> {
     /// box when no font has it. An escape's glyphs are ASCII.
     fn glyph_of(&mut self, slot: u16, c: char) -> (f32, Option<Rc<crate::glyphless::Glyph>>) {
         let real = &self.line.faces[slot as usize];
-        // A batch session's cells are their columns, an icon's too.
-        if c.is_ascii() || self.fonts.cells().is_some() { return (real.advance(c, self.faces, self.fonts), None); }
+        if c.is_ascii() { return (real.advance(c, self.faces, self.fonts), None); }
         let cell = real.metrics.2;
         match real.bound(c, self.faces, self.fonts) {
             _ if crate::is_icon(c) => (cell, real.boxed_char(c, self.faces, self.fonts)),
+            // A cell is its columns in a batch session's cells.
             Bound::Cell => (real.advance(c, self.faces, self.fonts), None),
             Bound::Font(glyph, _) => (glyph.advance_px, None),
             Bound::Glyphless(glyph, _, boxed) => (glyph.advance_px, Some(boxed)),

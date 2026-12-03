@@ -266,19 +266,6 @@ impl Leaf<'_> {
         })
     }
 
-    /// Where the text begins that hides the newline at POS of WINDOW's
-    /// buffer or shows in its place, when it ends no row there
-    /// (`Source::hidden_newline`).
-    pub(crate) fn window_newline_hidden(&mut self, window: Value, pos: i64) -> std::result::Result<Option<i64>, Fault> {
-        let mut area = self.windows().text_area(window, "redisplay")?;
-        area.hosted = true;
-        let buffer = area.buffer;
-        self.with_buffer(buffer, |leaf| {
-            let (begv, zv) = leaf.accessible_positions(buffer)?;
-            Source::new(leaf, Self::view(&area, buffer, begv, zv, None), pos)?.hidden_newline(pos)
-        })
-    }
-
     pub(crate) fn vm_selected_window(&mut self) -> std::result::Result<Value, Fault> {
         self.vm.selected_window_value().map_err(Fault::Error)
     }

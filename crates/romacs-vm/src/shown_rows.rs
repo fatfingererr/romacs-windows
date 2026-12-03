@@ -326,7 +326,7 @@ impl Vm {
     /// poll took (C-g, `debug-on-event') and an escape leave the question,
     /// behind [`crate::quit::ESCAPED`] (`Leaf::rows_fault` raises them
     /// again); redisplay's polls quit nothing.
-    pub(crate) fn iterator_refused(&mut self, fault: &crate::prim::Fault) -> Result<()> {
+    fn iterator_refused(&mut self, fault: &crate::prim::Fault) -> Result<()> {
         if !self.mutator.native_quit { return Ok(()); }
         match fault {
             crate::prim::Fault::Escape => {}
