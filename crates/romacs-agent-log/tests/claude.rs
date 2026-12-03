@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use romacs_agent_log::{Budget, Direction, Error, Item, Log, Page, Transcript};
 use serde_json::{Value, json};
 
-const WIDE: Budget = Budget { bytes: u64::MAX / 8, lines: usize::MAX };
+const WIDE: Budget = Budget { lines: usize::MAX / 4, bytes: u64::MAX / 8, scan: u64::MAX / 8 };
 
 fn line(kind: &str, uuid: &str, parent: Option<&str>, message: &Value) -> Value {
     json!({"type": kind, "uuid": uuid, "parentUuid": parent, "isSidechain": false,
@@ -108,11 +108,11 @@ fn the_end_comes_first_from_a_turn_start() {
     let (lines, ids) = turns("", 30, None);
     let path = write(dir.path(), "s.jsonl", &lines);
     let (mut transcript, token) = open(std::slice::from_ref(&path));
-    let page = transcript.fill(token, Direction::Up, Budget { bytes: 1 << 20, lines: 5 }).unwrap();
+    let page = transcript.fill(token, Direction::Up, Budget { lines: 5, bytes: 1 << 20, scan: 1 << 20 }).unwrap();
     assert!(matches!(page.items[0], Item::Hole(_)));
     assert_eq!(uuids(&page), ["p28", "a28", "r28", "p29", "a29", "r29"]);
     assert_eq!(transcript.holes(), vec![hole(&page).unwrap()]);
-    let (rest, last) = read_up(&mut transcript, hole(&page).unwrap(), Budget { bytes: 600, lines: 4 });
+    let (rest, last) = read_up(&mut transcript, hole(&page).unwrap(), Budget { lines: 4, bytes: 600, scan: 600 });
     assert_eq!([rest, uuids(&page)].concat(), ids);
     assert_eq!((last.off_chain, last.lost, last.unpaired), (0, false, 0));
     assert!(transcript.holes().is_empty());
@@ -183,13 +183,13 @@ fn a_cut_keeps_a_result_with_its_call() {
     let lines = [prompt("p1", None), reply("a1", "p1", "m1", &["A"]), result("r1", "a1", "A", &"x".repeat(2000))];
     let path = write(dir.path(), "s.jsonl", &lines);
     let (mut transcript, token) = open(std::slice::from_ref(&path));
-    let page = transcript.fill(token, Direction::Up, Budget { bytes: 100, lines: 1 }).unwrap();
+    let page = transcript.fill(token, Direction::Up, Budget { lines: 1, bytes: 100, scan: 100 }).unwrap();
     assert_eq!((uuids(&page), page.unpaired), (vec!["a1".to_owned(), "r1".to_owned()], 0));
     // Far past its bytes a page ends anyway, and says what it cut.
     let long = line("assistant", "big", Some("a1"), &json!({"id": "m2", "content": [{"type": "text", "text": "z".repeat(5000)}]}));
     let lines = [prompt("p1", None), reply("a1", "p1", "m1", &["A"]), long, result("r1", "big", "A", "x")];
     let (mut transcript, token) = open(&[write(dir.path(), "far.jsonl", &lines)]);
-    let cut = transcript.fill(token, Direction::Up, Budget { bytes: 10, lines: 1 }).unwrap();
+    let cut = transcript.fill(token, Direction::Up, Budget { lines: 1, bytes: 10, scan: 10 }).unwrap();
     assert_eq!((uuids(&cut), cut.unpaired), (vec!["big".to_owned(), "r1".to_owned()], 1));
 }
 
@@ -201,9 +201,9 @@ fn a_line_longer_than_the_budget_still_comes() {
                  reply("a2", "p2", "m2", &[]), line("user", "big", Some("a2"), &json!({"role": "user", "content": [{"type": "text", "text": huge}]}))];
     let path = write(dir.path(), "s.jsonl", &lines);
     let (mut transcript, token) = open(std::slice::from_ref(&path));
-    let page = transcript.fill(token, Direction::Up, Budget { bytes: 1000, lines: 1 }).unwrap();
+    let page = transcript.fill(token, Direction::Up, Budget { lines: 1, bytes: 1000, scan: 1000 }).unwrap();
     assert_eq!(uuids(&page), ["big"]);
-    let (rest, _) = read_up(&mut transcript, hole(&page).unwrap(), Budget { bytes: 1000, lines: 1 });
+    let (rest, _) = read_up(&mut transcript, hole(&page).unwrap(), Budget { lines: 1, bytes: 1000, scan: 1000 });
     assert_eq!(rest, ["p1", "a1", "p2", "a2"]);
 }
 
@@ -229,10 +229,10 @@ fn reading_down_from_the_start_meets_reading_up() {
     let (lines, ids) = turns("", 20, None);
     let path = write(dir.path(), "s.jsonl", &lines);
     let (mut transcript, token) = open(std::slice::from_ref(&path));
-    let head = transcript.fill(token, Direction::Down, Budget { bytes: 1 << 20, lines: 5 }).unwrap();
+    let head = transcript.fill(token, Direction::Down, Budget { lines: 5, bytes: 1 << 20, scan: 1 << 20 }).unwrap();
     assert_eq!(uuids(&head), ["p0", "a0", "r0", "p1", "a1", "r1"]);
     assert!(matches!(head.items.last(), Some(Item::Hole(_))) && !head.forked);
-    let (rest, _) = read_up(&mut transcript, hole(&head).unwrap(), Budget { bytes: 500, lines: 3 });
+    let (rest, _) = read_up(&mut transcript, hole(&head).unwrap(), Budget { lines: 3, bytes: 500, scan: 500 });
     assert_eq!([uuids(&head), rest].concat(), ids);
 }
 
@@ -257,9 +257,34 @@ fn logs_follow_one_another() {
         assert_eq!(shown, ["p1", "a1", "p2", "a2"]);
         assert!(!page.lost);
         let (mut transcript, token) = open(&[first.clone(), empty.clone(), write(dir.path(), "5.jsonl", &[prompt("p3", Some("a1"))])]);
-        let (shown, _) = read_up(&mut transcript, token, Budget { bytes: 1, lines: 1 });
+        let (shown, _) = read_up(&mut transcript, token, Budget { lines: 1, bytes: 1, scan: 1 });
         assert_eq!(shown, ["p1", "a1", "p3"]);
     }
+}
+
+#[test]
+fn a_line_naming_itself_ends_the_walk_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let lines = [prompt("p1", None), reply("a1", "p1", "m1", &[]), prompt("p2", Some("p2")), reply("a2", "p2", "m2", &[])];
+    let (shown, last) = whole(&[write(dir.path(), "s.jsonl", &lines)]);
+    assert_eq!(shown, ["p1", "a1", "p2", "a2"]);
+    assert_eq!((last.lost, last.off_chain), (false, 0));
+}
+
+#[test]
+fn lines_end_a_page_with_no_turn_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lines = vec![prompt("p", None)];
+    let mut parent = "p".to_owned();
+    for i in 0..30 {
+        lines.push(reply(&format!("a{i}"), &parent, &format!("m{i}"), &[]));
+        parent = format!("a{i}");
+    }
+    let (mut transcript, token) = open(&[write(dir.path(), "s.jsonl", &lines)]);
+    let page = transcript.fill(token, Direction::Up, Budget { lines: 4, bytes: 1 << 20, scan: 1 << 20 }).unwrap();
+    assert_eq!(uuids(&page), ["a22", "a23", "a24", "a25", "a26", "a27", "a28", "a29"]);
+    let page = transcript.fill(hole(&page).unwrap(), Direction::Up, Budget { lines: 100, bytes: 300, scan: 1 << 20 }).unwrap();
+    assert_eq!(uuids(&page).len(), 2, "shown bytes end it");
 }
 
 #[test]
@@ -282,7 +307,7 @@ fn a_long_abandoned_branch_takes_pages_that_show_nothing() {
     }
     lines.extend([prompt("p2", Some("a1")), reply("a2", "p2", "m2", &[])]);
     let (mut transcript, token) = open(&[write(dir.path(), "s.jsonl", &lines)]);
-    let budget = Budget { bytes: 300, lines: 1 };
+    let budget = Budget { lines: 1, bytes: 300, scan: 300 };
     let (shown, last) = read_up(&mut transcript, token, budget);
     assert_eq!(shown, ["p1", "a1", "p2", "a2"]);
     assert_eq!(last.off_chain, 41);
@@ -292,7 +317,7 @@ fn a_long_abandoned_branch_takes_pages_that_show_nothing() {
 fn a_spent_token_names_no_hole() {
     let dir = tempfile::tempdir().unwrap();
     let (mut transcript, token) = open(&[write(dir.path(), "s.jsonl", &turns("", 3, None).0)]);
-    transcript.fill(token, Direction::Up, Budget { bytes: 10, lines: 1 }).unwrap();
+    transcript.fill(token, Direction::Up, Budget { lines: 1, bytes: 10, scan: 10 }).unwrap();
     assert_eq!(transcript.fill(token, Direction::Up, WIDE).unwrap_err(), Error::NoHole(token));
     assert_eq!(transcript.fill(77, Direction::Down, WIDE).unwrap_err(), Error::NoHole(77));
 }
@@ -318,7 +343,7 @@ fn any_order_of_fills_shows_the_same_lines() {
             let Item::Hole(token) = pages[i] else { unreachable!() };
             seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
             let direction = if seed >> 63 == 0 { Direction::Up } else { Direction::Down };
-            let budget = Budget { bytes: 50 + (seed >> 40) % 3000, lines: 1 + (seed >> 20) as usize % 6 };
+            let budget = Budget { lines: 1 + (seed >> 20) as usize % 6, bytes: 50 + (seed >> 40) % 3000, scan: 50 + (seed >> 30) % 5000 };
             let page = transcript.fill(token, direction, budget).unwrap();
             pages.splice(i..=i, page.items);
         }

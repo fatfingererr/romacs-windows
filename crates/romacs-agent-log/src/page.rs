@@ -19,13 +19,17 @@ pub struct Log {
     pub end: Option<u64>,
 }
 
-/// How much one page reads.
+/// How much one page shows and reads.  Past any of its limits a page ends
+/// at the next place it may.
 #[derive(Clone, Copy, Debug)]
 pub struct Budget {
-    /// Bytes read, after which the page ends at the next place it may.
-    pub bytes: u64,
-    /// Lines shown, after which the page ends at the next turn's start.
+    /// Lines shown, after which the page ends at the next turn's start, and
+    /// at twice as many wherever it may.
     pub lines: usize,
+    /// Bytes of the lines shown: what the chat draws, on its main thread.
+    pub bytes: u64,
+    /// Bytes read, shown or passed over: the reader's own work.
+    pub scan: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,8 +89,9 @@ impl From<io::Error> for Error {
     }
 }
 
-/// Past this many times its byte budget, a page ends even while a line it
-/// shows still wants its pair (a result its call, a call its result).
+/// Past a limit, a page reads at most this many times its `bytes` more
+/// while a line it read still wants its pair (a result its call, a call its
+/// result); then it ends anyway.
 const PAIR_SLACK: u64 = 4;
 
 /// A place between lines: a segment and an offset in it.
@@ -258,14 +263,15 @@ fn shown_line(pos: Pos, bytes: Vec<u8>) -> Option<Item> {
 
 /// Where a page may end, read either way: before a line, never before its
 /// first, never between a call and its result or between two lines of one
-/// message, and once past its bytes only so far.
+/// message, and once past a limit only so far.
 struct Edge {
     budget: Budget,
     scanned: u64,
-    /// What it had read when it passed its bytes.
-    crossed: Option<u64>,
-    /// Lines shown.
+    /// Lines shown, and their bytes.
     shown: usize,
+    shown_bytes: u64,
+    /// What it had read when it passed a limit.
+    crossed: Option<u64>,
     /// The ids of the calls whose other half is still to be read: a call's
     /// result reading up, a result's call reading down.
     open: HashSet<String>,
@@ -275,7 +281,7 @@ struct Edge {
 
 impl Edge {
     fn new(budget: Budget) -> Edge {
-        Edge { budget, scanned: 0, crossed: None, shown: 0, open: HashSet::new(), message: None }
+        Edge { budget, scanned: 0, shown: 0, shown_bytes: 0, crossed: None, open: HashSet::new(), message: None }
     }
 
     /// Whether the page ends before REC, the next line (None when it is
@@ -289,19 +295,27 @@ impl Edge {
             return true;
         }
         let same_message = self.message.is_some() && rec.and_then(|rec| rec.message.as_ref()) == self.message.as_ref();
-        self.open.is_empty()
-            && !same_message
-            && ((turn && self.shown >= self.budget.lines) || self.scanned >= self.budget.bytes)
+        self.open.is_empty() && !same_message && ((turn && self.shown >= self.budget.lines) || self.past())
     }
 
-    /// Count a line of BYTES read, with REC: of it SHOWN lines; WANTS, the
-    /// ids its other halves are; MEETS, the ids it is the other half of.
-    fn read(&mut self, bytes: u64, rec: Option<&Record>, shown: usize, wants: &[String], meets: &[String]) {
+    /// Whether it is past a limit but the turn's: twice its lines, its
+    /// bytes shown or its bytes read.
+    fn past(&self) -> bool {
+        self.shown >= self.budget.lines.saturating_mul(2)
+            || self.shown_bytes >= self.budget.bytes
+            || self.scanned >= self.budget.scan
+    }
+
+    /// Count a line of BYTES read, with REC: SHOWN, the lines it shows and
+    /// their bytes; WANTS, the ids its other halves are; MEETS, the ids it
+    /// is the other half of.
+    fn read(&mut self, bytes: u64, rec: Option<&Record>, shown: (usize, u64), wants: &[String], meets: &[String]) {
         self.scanned += bytes;
-        if self.crossed.is_none() && self.scanned >= self.budget.bytes {
+        self.shown += shown.0;
+        self.shown_bytes += shown.1;
+        if self.crossed.is_none() && (self.shown >= self.budget.lines || self.past()) {
             self.crossed = Some(self.scanned);
         }
-        self.shown += shown;
         self.message = rec.and_then(|rec| rec.message.clone());
         for id in meets {
             self.open.remove(id);
@@ -337,14 +351,15 @@ impl Up {
     fn take(&mut self, line: RawLine, rec: Option<Record>, segment: usize) {
         let bytes = line.end() - line.start;
         let Some(rec) = rec else {
-            self.edge.read(bytes, None, 0, &[], &[]);
+            self.edge.read(bytes, None, (0, 0), &[], &[]);
             self.turn = false;
             return;
         };
         let pos = Pos { segment, offset: line.start, len: line.bytes.len() as u64 };
         let step = self.walk.step(&rec, pos);
         let own = step.on && rec.shown();
-        let shown = usize::from(own) + step.claimed.len();
+        let own_bytes = if own { pos.len } else { 0 };
+        let shown = (usize::from(own) + step.claimed.len(), own_bytes + step.claimed.iter().map(|p| p.len).sum::<u64>());
         let (wants, meets) = if rec.shown() { (&rec.results[..], &rec.calls[..]) } else { (&[][..], &[][..]) };
         self.edge.read(bytes, Some(&rec), shown, wants, meets);
         self.turn = own && rec.prompt;
@@ -372,7 +387,7 @@ impl Down {
     fn take(&mut self, line: RawLine, rec: Option<Record>, segment: usize) {
         let bytes = line.end() - line.start;
         let Some(rec) = rec.filter(Record::shown) else {
-            self.edge.read(bytes, None, 0, &[], &[]);
+            self.edge.read(bytes, None, (0, 0), &[], &[]);
             return;
         };
         // A result names its call's line: a parent of two then is no rewind.
@@ -381,7 +396,7 @@ impl Down {
         {
             self.page.forked |= !self.parents.insert(parent.clone());
         }
-        self.edge.read(bytes, Some(&rec), 1, &rec.calls, &rec.results);
+        self.edge.read(bytes, Some(&rec), (1, line.bytes.len() as u64), &rec.calls, &rec.results);
         let pos = Pos { segment, offset: line.start, len: line.bytes.len() as u64 };
         self.page.items.extend(shown_line(pos, line.bytes));
     }

@@ -90,7 +90,10 @@ impl Walk {
             Want::Uuid(wanted) => wanted == uuid,
         };
         if on {
-            self.want = rec.parent.clone().map_or(Want::Leaf, Want::Uuid);
+            // A line naming itself (the CLI writes one, and logs it as
+            // `tengu_chain_self_reference_write`) ends the walk: the line read
+            // next is the nearest earlier one, as Claude Code falls back by time.
+            self.want = rec.parent.clone().filter(|parent| parent != uuid).map_or(Want::Leaf, Want::Uuid);
             let mut step = self.claim(Some(uuid), rec.message.as_deref(), &rec.calls);
             step.on = true;
             step

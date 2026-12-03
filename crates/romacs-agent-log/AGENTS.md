@@ -21,9 +21,11 @@ reads files. Claude Code's project transcript is the one harness so far.
   reading down. Every fill reads a line, so a hole always shrinks, but a
   page may show none (a long abandoned branch).
 - A page ends only before a line: never between a call and its result,
-  never between two lines of one message, at a turn's start once it shows
-  `Budget::lines`, else past `Budget::bytes`; four times past it, anyway,
-  and `Page::unpaired` says so.
+  never between two lines of one message. It ends at a turn's start once it
+  shows `Budget::lines`, else at twice as many, or past `Budget::bytes`
+  shown (the chat's main-thread draw) or `Budget::scan` read (off main).
+  Four times `bytes` past a limit it ends anyway, and `Page::unpaired`
+  counts the pairs it cut.
 - Reading up shows the conversation: the walk back through every line with
   a uuid (`parentUuid`, a compaction's `logicalParentUuid`), shown or not.
   Reading down shows the file's order and sets `Page::forked` at a rewind.
@@ -32,9 +34,8 @@ reads files. Claude Code's project transcript is the one harness so far.
 
 - `cargo test -p romacs-agent-log` covers lines, records, the walk and
   pages; every log in it is made by the test.
-- `crates/romacs-agent-log/examples/first_page.rs` times a log's first page
-  and says what it read (`cargo run --release -p romacs-agent-log --example
-  first_page LOG`).
+- `crates/romacs-agent-log/examples/first_page.rs` times a log's first
+  page and says what it read.
 
 ## Traps
 
@@ -42,7 +43,10 @@ reads files. Claude Code's project transcript is the one harness so far.
   before it (the installed CLI's own writer), so it is off the walk. Claude
   Code's resume puts such lines back by message and call id
   (`tengu_chain_parallel_tr_recovered`); `chain.rs` does the same, and a
-  page keeps a result with its call so the claim lands in order.
+  page keeps a result with its call so the claim lands in order, unless
+  the hard limit cut them (`Page::unpaired`).
+- A line naming itself as its parent ends the walk there, and the walk goes
+  on from the nearest line before it; Claude Code falls back by time.
 - A uuid the walk wants that no line has is only known at the first log's
   start: everything passed over until then is not shown, and the page says
   `lost`. Claude Code instead takes the nearest line by time.
