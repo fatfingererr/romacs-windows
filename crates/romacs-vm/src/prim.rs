@@ -669,13 +669,14 @@ mod leaf {
             let marker = self.vm.save_excursion_data().map_err(Fault::Error)?;
             // The excursion is its caller's: not this primitive's own
             // activation, when the call recorded one.
-            let frames = &self.vm.mutator.backtrace.frames;
-            let own = frames.last().is_some_and(|frame| crate::prim::name(frame.function) == Some("romacs--save-excursion"));
-            let frames = frames.len() - usize::from(own);
+            let natives = &self.vm.mutator.backtrace.frames;
+            let own = natives.last().is_some_and(|native| crate::prim::name(native.function) == Some("romacs--save-excursion"));
+            let mut at = self.vm.backtrace_top();
+            if own { at = self.vm.backtrace_step(at).map_or(at, |(_, below)| below); }
             let dynamic = self.vm.mutator.dynamic.len();
             // Only `backtrace-eval` reads it: a frame without windows records none.
             let window = self.vm.excursion_window().unwrap_or(Value::NIL);
-            self.vm.mutator.backtrace.excursion_begin(marker, window, frames, dynamic);
+            self.vm.mutator.backtrace.excursion_begin(marker, window, at, dynamic);
             Ok(marker)
         }
         pub(crate) fn restore_excursion_data(&mut self, data: Value) -> std::result::Result<Value, Fault> {

@@ -419,8 +419,12 @@ pub(crate) fn shares_nodes(object: &data::Object) -> bool {
     matches!(object, data::Object::CharTable(_) | data::Object::SubCharTable(_) | data::Object::MapKeymapCursor(_))
 }
 /// Values an idle collection marks between its looks for a key press
-/// (`Vm::collect_marked'): a millisecond or two of marking.
-const KEY_POLL: usize = 16_384;
+/// (`Vm::collect_marked'): well under a millisecond of marking in memory,
+/// and few enough page faults where the system swapped the heap out.
+const KEY_POLL: usize = 2_048;
+/// Pages of a table an idle collection reads between its looks for a key
+/// press before its sweep (`Vm::fault_in_sweep').
+const FAULT_POLL: usize = 64;
 /// `gc-cons-percentage' P as traced heaps to wait for, in proportion up to
 /// MAX_DEFERRAL; a negative or NaN P leaves only the threshold, as GNU's does.
 pub(crate) fn deferral(p: f64) -> f64 {
@@ -617,6 +621,8 @@ impl Vm {
         self.macro_record.restore(&mark.macro_record);
         // Outside any engine, these are all at rest.
         self.mutator_rest.suspended.clear();
+        // Frames point into the files `reset` drops.
+        self.drop_frames(0);
         self.mutator.stack.reset();
         self.mutator.running_engines = 0;
         self.mutator.unwinding = 0;
@@ -1104,19 +1110,22 @@ impl Vm {
     /// is reached: a chain of weak tables costs its length. LISTS stays an
     /// ephemeron table, since a collection reads it only by a live list.
     /// Marking only grows, so the rounds reach a fixpoint; weak tables
-    /// reached by the new marks join the next round. True when anything was
-    /// pushed.
+    /// reached by the new marks join the next round. Whether anything was
+    /// pushed, or None when KEY_PRESSED, asked every `KEY_POLL` entries,
+    /// ended it.
     fn weak_round(
         &self,
         state: &mut MarkState,
         lists: &mut std::collections::HashMap<u64, source_cache::LambdaList>,
         keep_all: bool,
         pending: &mut Vec<Value>,
-    ) -> bool {
+        key_pressed: &mut dyn FnMut() -> bool,
+    ) -> Option<bool> {
         #[cfg(test)]
         { state.last_mark.0 += 1; }
         let (symbols, regions) = (&state.obarray_symbols_live, &state.region_marks);
         let from = if keep_all { state.weak_kept } else { 0 };
+        let mut seen = 0usize;
         for &t in &state.weak_tables[from..] {
             let data::Object::HashTable(table) = &self.objects[t] else {
                 unreachable!("weak table index");
@@ -1124,6 +1133,8 @@ impl Vm {
             #[cfg(test)]
             { state.weak_visits += 1; }
             for (_, key, value) in table.entries() {
+                seen += 1;
+                if seen % KEY_POLL == 0 && key_pressed() { return None; }
                 let (k, v) = (self.survives(symbols, regions, key), self.survives(symbols, regions, value));
                 if keep_all || table.weakness.keep(k, v) {
                     if !k {
@@ -1148,7 +1159,7 @@ impl Vm {
             }
             !live
         });
-        !pending.is_empty()
+        Some(!pending.is_empty())
     }
     /// Allocated heap accounting; unreachable objects are included until collection.
     /// After collection these are retained/live counts, excluding compiler and image.
@@ -1449,6 +1460,27 @@ impl Vm {
         }
         self.keymap_cons(Value::integer(dropped as i64).expect("a count fits fixnum"), result)
     }
+    /// Read every page of the tables a sweep writes, looking for a key press
+    /// every `FAULT_POLL` pages: what the system swapped out while Romacs
+    /// was idle comes back while an idle collection can still give way to a
+    /// key, not in the sweep, which cannot. Whether no key came.
+    fn fault_in_sweep(&mut self) -> bool {
+        for table in 0..4 {
+            let mut at = 0;
+            loop {
+                let (next, len) = match table {
+                    0 => (self.conses.fault_in(at, FAULT_POLL, |pair| pair.0 == Value::NIL), self.conses.len()),
+                    1 => (self.closures.fault_in(at, FAULT_POLL, |c| c.captures.is_empty()), self.closures.len()),
+                    2 => (self.cells.fault_in(at, FAULT_POLL, |v| *v == Value::NIL), self.cells.len()),
+                    _ => (self.objects.fault_in(at, FAULT_POLL, |o| matches!(o, data::Object::Free)), self.objects.len()),
+                };
+                if next >= len { break; }
+                if self.host_key_pending() { return false; }
+                at = next;
+            }
+        }
+        true
+    }
     /// Whether the host has a key press queued (`HostInput::key_pending').
     pub(super) fn host_key_pending(&mut self) -> bool {
         self.with_host_input(|host| host.key_pending()).unwrap_or(false)
@@ -1508,8 +1540,9 @@ impl Vm {
         let n = gc_mark::threads(self.gc_stress.threads);
         let Some(mut marked) = self.mark_heap(roots, &in_obarray, MarkFor::Collection { until_key }, n, &mut lap) else { return false };
         // From here the collection changes the heap: the last point a key
-        // press ends it.
-        if until_key && self.host_key_pending() { return false; }
+        // press ends it. The pages its sweep writes come in first, while a
+        // key can still end it.
+        if until_key && (!self.fault_in_sweep() || self.host_key_pending()) { return false; }
         if self.gc_stress.verify && n > 1 {
             marked = self.verify_mark(marked, n, roots, &in_obarray);
         }
@@ -2216,7 +2249,9 @@ impl Vm {
                     marking.add(&mut own, &mut pending);
                     continue;
                 }
-                if this.weak_round(&mut state, &mut lists, keep_weak, &mut pending) {
+                let Some(more) = this.weak_round(&mut state, &mut lists, keep_weak, &mut pending,
+                    &mut || host.as_mut().is_some_and(|host| host.key_pending())) else { return false };
+                if more {
                     marking.add(&mut own, &mut pending);
                     continue;
                 }
@@ -2430,8 +2465,11 @@ impl Vm {
             data::Object::Marker(m) => m.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
             data::Object::Overlay(o) => o.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
             data::Object::String(s) | data::Object::RawString(s) => s.properties.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
-            data::Object::HashTable(t) if t.weakness == hash::Weakness::None => t.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
-            data::Object::HashTable(_) => state.weak_tables.push(i),
+            // A strong table the workers trace (`gc_mark::Seen::Table`).
+            data::Object::HashTable(t) => {
+                debug_assert!(t.weakness != hash::Weakness::None, "a strong table handed over");
+                state.weak_tables.push(i);
+            }
             _ => unreachable!("a kind the workers trace"),
         }
     }

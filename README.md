@@ -55,9 +55,8 @@ Full results, losses included: [doc/benchmarks.md](doc/benchmarks.md).
 curl -fsSL https://thanosapollo.org/romacs/install.sh | bash
 ```
 
-Romacs runs on x86_64 Linux with an x86-64-v2 CPU (2009 or later) and glibc
-2.39 or newer, such as Ubuntu 24.04, Debian 13 and Arch, in a Wayland or X11
-session with a Vulkan driver.  The installer
+Romacs runs on x86_64 Linux with glibc 2.39 or newer, such as Ubuntu 24.04,
+Debian 13 and Arch, in a Wayland or X11 session with a Vulkan driver.  The installer
 checks the download against its `SHA256SUMS`, installs under `~/.local`, and
 asks before using `sudo`, only to add missing system libraries.
 

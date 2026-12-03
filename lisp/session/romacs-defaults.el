@@ -142,15 +142,8 @@
     (save-interprogram-paste-before-kill t)
     (kill-do-not-save-duplicates t)
     (read-extended-command-predicate #'command-completion-default-include-p)
-    ;; Tree-sitter modes in place of the regex modes, for the languages
-    ;; whose grammars Romacs ships (`romacs-treesit-bundled-grammars'):
-    ;; GNU's :set remaps each mode to its ts mode.  Markdown is
-    ;; `romacs-markdown-mode''s, not a ts mode's.
-    (treesit-enabled-modes
-     '(bash-ts-mode c-ts-mode c++-ts-mode c-or-c++-ts-mode css-ts-mode go-ts-mode
-       java-ts-mode js-ts-mode json-ts-mode kotlin-ts-mode mhtml-ts-mode
-       python-ts-mode rust-ts-mode toml-ts-mode tsx-ts-mode typescript-ts-mode
-       yaml-ts-mode))
+    ;; The tree-sitter modes are the modes for the shipped grammars
+    ;; whatever this switch says: lisp/progmodes/romacs-ts-modes.el.
     ;; A search shows its matches in a floater (lisp/ui/romacs-search.el).
     (romacs-search-mode t)
     (imenu-auto-rescan t)
