@@ -1,0 +1,137 @@
+;;; romacs-browser.el --- Web pages through the browser helper  -*- lexical-binding: t; -*-
+
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Commentary:
+
+;; The session's web pages, the low level: open a page, read its state,
+;; wait for its load, call the browser's DevTools protocol on it, and hear
+;; its events.  One helper process (`romacs-browser', which loads the CEF
+;; the system provides) hosts every page; it starts at the first page and
+;; runs headless until pages are shown.
+;;
+;; A call to a page waits for its answer with nothing else running, and
+;; C-g quits it.  A page's events reach Lisp between commands: the idle
+;; round calls `romacs--browser-dispatch' only when events are pending,
+;; which updates the state of the buffer that owns the page and runs
+;; `romacs-browser-page-functions'.
+
+;;; Code:
+
+(declare-function romacs-browser--open "prims/browser.rs" (url width height scale hidden plist))
+(declare-function romacs-browser--navigate "prims/browser.rs" (id url))
+(declare-function romacs-browser--close "prims/browser.rs" (id))
+(declare-function romacs-browser--call "prims/browser.rs" (id method params &optional timeout))
+(declare-function romacs-browser--wait "prims/browser.rs" (id &optional timeout))
+(declare-function romacs-browser--take-events "prims/browser.rs" ())
+(declare-function romacs-browser--shutdown "prims/browser.rs" ())
+
+(defgroup romacs-browser nil
+  "Web pages in Romacs, through the CEF the system provides."
+  :group 'applications
+  :prefix "romacs-browser-")
+
+(defcustom romacs-browser-cef-path '("/usr/lib/cef" "/usr/lib64/cef" "/usr/local/lib/cef")
+  "Directories to look for a CEF runtime in, in order.
+Each holds `libcef.so' beside `icudtl.dat', or CEF's own `Release/' and
+`Resources/' directories.  The first whose helper starts is used."
+  :type '(repeat directory))
+
+(defcustom romacs-browser-profile-directory (locate-user-emacs-file "browser/")
+  "Directory of the browser's persistent profile: cookies, storage, cache.
+A session that finds it in use by another uses a temporary profile, as
+`--batch' sessions always do."
+  :type 'directory)
+
+(defcustom romacs-browser-helper-program nil
+  "The browser helper program, or nil for `romacs-browser' beside Romacs."
+  :type '(choice (const :tag "Beside Romacs" nil) file))
+
+(defvar romacs-browser-page-functions nil
+  "Functions called with (PAGE TYPE PLIST) for each page event.
+TYPE is `state' (PLIST is the page's state, as `romacs-browser-page-state'
+gives it), `load-finished', `load-failed', `crashed', `dead' or `closed'
+\(PLIST is (:status N)).  They run between commands, with the buffer that
+owns PAGE current when it has one.")
+
+(defvar romacs-browser--buffers (make-hash-table)
+  "The buffer that owns each page, by page id.")
+
+(defvar-local romacs-browser-page nil
+  "The page this buffer shows, or nil.")
+
+(defvar-local romacs-browser-state nil
+  "This buffer's page's state as its last event gave it.")
+
+(defun romacs-browser--open-plist ()
+  "The options `romacs-browser--open' starts the helper with.
+A `--batch' session uses a temporary profile."
+  (list :cef-path (mapcar #'expand-file-name romacs-browser-cef-path)
+        :profile (unless noninteractive (expand-file-name romacs-browser-profile-directory))
+        :helper (and romacs-browser-helper-program (expand-file-name romacs-browser-helper-program))))
+
+;;;###autoload
+(defun romacs-browser-open-page (url &optional buffer width height)
+  "Open URL in a new page owned by BUFFER, and return the page's id.
+The page is WIDTH x HEIGHT pixels (1280 x 800 by default).  BUFFER, when
+non-nil, gets the page's state as it changes.  Signals an error saying
+what to do when no browser can start."
+  (let ((page (romacs-browser--open url (or width 1280) (or height 800) 1.0 nil
+                                    (romacs-browser--open-plist))))
+    (when buffer
+      (puthash page buffer romacs-browser--buffers)
+      (with-current-buffer buffer (setq romacs-browser-page page)))
+    page))
+
+(defun romacs-browser-navigate (page url)
+  "Load URL in PAGE."
+  (romacs-browser--navigate page url))
+
+(defun romacs-browser-close-page (page)
+  "Close PAGE; its `closed' event follows."
+  (romacs-browser--close page))
+
+(defun romacs-browser-wait-load (page &optional timeout)
+  "Wait until PAGE's current load ends, and return its state.
+Waits at most TIMEOUT seconds when non-nil; C-g quits the wait."
+  (romacs-browser--wait page timeout))
+
+(defun romacs-browser-call (page method &optional params timeout)
+  "Call the DevTools METHOD on PAGE with PARAMS and return its result.
+PARAMS is a plist with keyword keys, or nil; the result is one too.
+Waits at most TIMEOUT seconds when non-nil; C-g quits the wait.  Signals
+an error with the browser's message when the call fails."
+  (let ((json (romacs-browser--call page method
+                                    (if params (json-serialize params) "{}")
+                                    timeout)))
+    (json-parse-string json :object-type 'plist :null-object nil :false-object nil)))
+
+;;;###autoload
+(defun romacs-browser-shutdown ()
+  "End the browser helper and every page it hosts.
+Each page gets a `dead' event; the next page opened starts a new helper."
+  (interactive)
+  (romacs-browser--shutdown))
+
+(defun romacs-browser--deliver (page type plist)
+  "Record PAGE's event TYPE with PLIST in its buffer and run the hook.
+A page with no live buffer only runs `romacs-browser-page-functions'."
+  (let ((buffer (gethash page romacs-browser--buffers)))
+    (when (eq type 'closed) (remhash page romacs-browser--buffers))
+    (if (buffer-live-p buffer)
+        (with-current-buffer buffer
+          (when (eq type 'state) (setq romacs-browser-state plist))
+          (run-hook-with-args 'romacs-browser-page-functions page type plist))
+      (run-hook-with-args 'romacs-browser-page-functions page type plist))))
+
+(defun romacs--browser-dispatch ()
+  "Deliver the page events queued since the last call.
+The idle round calls it only when events are pending.  Returns non-nil
+when it delivered any."
+  (let ((events (romacs-browser--take-events)))
+    (dolist (event events)
+      (romacs-browser--deliver (car event) (cadr event) (cddr event)))
+    (and events t)))
+
+(provide 'romacs-browser)
+;;; romacs-browser.el ends here

@@ -84,8 +84,15 @@ fn run_emacs(args: Vec<String>, quick: bool, store: Option<PathBuf>) -> Result<(
         // A flight recording or replay (ROMACS_FLIGHT) covers the boot too.
         romacs_vm::flight::start_from_environment()?;
         let mut vm = boot(store, false)?;
-        vm.set_session_host(Some(Box::new(|code| {
+        // Pages for agents and tests, headless; the helper starts at the
+        // first page. The session ends by `exit', which drops nothing, so
+        // its hook ends the helper.
+        let browser = romacs_vm_gui::browser_service::Service::new(std::sync::Arc::new(|| {}));
+        let browser_end = browser.shutdown_handle();
+        vm.set_browser_host(Some(Box::new(browser)));
+        vm.set_session_host(Some(Box::new(move |code| {
             use std::io::Write;
+            browser_end.run();
             romacs_vm::flight::finish();
             let _ = std::io::stdout().flush();
             let _ = std::io::stderr().flush();

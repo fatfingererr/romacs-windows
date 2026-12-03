@@ -3815,6 +3815,7 @@ dependencies = [
  "crossbeam-channel",
  "libc",
  "png",
+ "romacs-browser-proto",
  "romacs-display-protocol",
  "romacs-display-runtime",
  "romacs-documents",

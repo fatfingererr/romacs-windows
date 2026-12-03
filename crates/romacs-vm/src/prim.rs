@@ -2240,6 +2240,10 @@ mod leaf {
     mod load_progress;
     mod model;
     mod document;
+    mod browser;
+    mod browser_wait;
+    pub(crate) use browser::page_id as browser_page;
+    pub(crate) use browser_wait::{browser_call, browser_wait};
     mod effects;
     mod clipboard;
     mod keyboard;
