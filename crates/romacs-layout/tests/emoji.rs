@@ -32,7 +32,7 @@ fn lay_out_in(text: TextSlice, point_byte: usize, width: u32, faces: Vec<Face>) 
 
 fn measured(text: &str) -> Vec<u32> {
     let input = MeasureInput { font_selection: Default::default(), font_alternatives: Default::default(), fontsets: Default::default(), faces: vec![face()], text: slice(text), no_font: Default::default() };
-    LayoutEngine::new().unwrap().measure(&input).unwrap().glyphs.iter().map(|g| g.0).collect()
+    LayoutEngine::new().unwrap().measure(&input, &romacs_layout_input::OneColumn).unwrap().glyphs.iter().map(|g| g.0).collect()
 }
 
 /// Each text character glyph: its character, composed text, x and width.

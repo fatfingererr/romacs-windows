@@ -371,12 +371,12 @@ fn casing_two_letters_far_apart_shows_before_its_parse() {
 /// Rows of 25 pixels, cells of 10.
 struct Cells;
 impl romacs_vm::LayoutHost for Cells {
-    fn measure(&mut self, input: &romacs_layout_input::MeasureInput) -> Result<romacs_layout_input::Measured, String> {
+    fn measure(&mut self, input: &romacs_layout_input::MeasureInput, _: &dyn romacs_layout_input::Columns) -> Result<romacs_layout_input::Measured, String> {
         let chars = input.text.utf8.chars().count();
         let heights = vec![25; input.faces.len()];
         Ok(romacs_layout_input::Measured { glyphs: vec![(10, 25); chars], ascents: vec![20; chars], face_ascents: vec![20; heights.len()], face_heights: heights, fallback: vec![false; chars] })
     }
-    fn lay_out(&mut self, frame: &romacs_layout_input::FrameSnapshot) -> Result<Vec<romacs_vm::WindowEnd>, String> {
+    fn lay_out(&mut self, frame: &romacs_layout_input::FrameSnapshot, _: &dyn romacs_layout_input::Columns) -> Result<Vec<romacs_vm::WindowEnd>, String> {
         Ok(frame.windows.iter().map(|w| {
             let len = w.snapshot.text.utf8.len();
             romacs_vm::WindowEnd { id: w.snapshot.id, end: len, visible_end: len, body_height: w.snapshot.height as f32, rows: vec![], origin_y: 0.0, point: None }

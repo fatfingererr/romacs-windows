@@ -9,14 +9,14 @@ pub struct Host {
 }
 
 impl romacs_vm::LayoutHost for Host {
-    fn measure(&mut self, input: &romacs_layout_input::MeasureInput) -> Result<romacs_layout_input::Measured, String> {
+    fn measure(&mut self, input: &romacs_layout_input::MeasureInput, columns: &dyn romacs_layout_input::Columns) -> Result<romacs_layout_input::Measured, String> {
         // Lisp runs only between paints, never inside one.
         let mut engine = self.engine.try_borrow_mut().map_err(|_| "the layout engine is painting".to_owned())?;
-        engine.measure(input)
+        engine.measure(input, columns)
     }
-    fn lay_out(&mut self, frame: &romacs_layout_input::FrameSnapshot) -> Result<Vec<romacs_vm::WindowEnd>, String> {
+    fn lay_out(&mut self, frame: &romacs_layout_input::FrameSnapshot, columns: &dyn romacs_layout_input::Columns) -> Result<Vec<romacs_vm::WindowEnd>, String> {
         let mut engine = self.engine.try_borrow_mut().map_err(|_| "the layout engine is painting".to_owned())?;
-        engine.lay_out(frame)
+        engine.lay_out(frame, columns)
     }
 }
 
@@ -367,12 +367,12 @@ mod tests {
     /// The engine that paints, counting the elements it is asked to measure.
     struct Counting { host: Host, measured: Rc<std::cell::Cell<usize>> }
     impl romacs_vm::LayoutHost for Counting {
-        fn measure(&mut self, input: &romacs_layout_input::MeasureInput) -> Result<romacs_layout_input::Measured, String> {
+        fn measure(&mut self, input: &romacs_layout_input::MeasureInput, columns: &dyn romacs_layout_input::Columns) -> Result<romacs_layout_input::Measured, String> {
             self.measured.set(self.measured.get() + input.text.utf8.chars().count());
-            romacs_vm::LayoutHost::measure(&mut self.host, input)
+            romacs_vm::LayoutHost::measure(&mut self.host, input, columns)
         }
-        fn lay_out(&mut self, frame: &romacs_layout_input::FrameSnapshot) -> Result<Vec<romacs_vm::WindowEnd>, String> {
-            romacs_vm::LayoutHost::lay_out(&mut self.host, frame)
+        fn lay_out(&mut self, frame: &romacs_layout_input::FrameSnapshot, columns: &dyn romacs_layout_input::Columns) -> Result<Vec<romacs_vm::WindowEnd>, String> {
+            romacs_vm::LayoutHost::lay_out(&mut self.host, frame, columns)
         }
     }
 

@@ -1353,6 +1353,9 @@ impl Vm {
         self.ensure_windows()?;
         self.set_top_frame_geometry(self.selected_top_frame(), width, height, line_height, column_width)
     }
+    /// The canonical character cell: its height (the frame's line) and
+    /// width (its column), in pixels.
+    pub fn canonical_cell(&self) -> (u32, u32) { (self.window_state.line, self.window_state.column) }
     /// Lay top-level frame ROOT out again at its own native size and the
     /// canonical characters.
     pub(super) fn relayout_top_frame(&mut self, root: Value) -> Result<()> {
