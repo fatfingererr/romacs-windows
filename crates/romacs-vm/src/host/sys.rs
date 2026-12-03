@@ -187,7 +187,7 @@ pub(super) fn self_usage() -> io::Result<(Duration, Duration)> {
 /// The CPU-time clock of the thread that made it, readable from any thread
 /// (pthread_getcpuclockid).
 #[derive(Clone, Copy)]
-pub(super) struct ThreadCpuClock(libc::clockid_t);
+pub(super) struct ThreadCpuClock(pub(super) libc::clockid_t);
 
 impl ThreadCpuClock {
     pub(super) fn of_this_thread() -> io::Result<Self> {

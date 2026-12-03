@@ -242,6 +242,7 @@ mod text_access;
 mod backtrace;
 mod binding_exchange;
 mod inspect;
+pub mod stall_sample;
 mod profiler;
 mod threaded;
 

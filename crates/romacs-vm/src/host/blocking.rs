@@ -34,6 +34,12 @@ pub fn set_span(stamp: u64) {
     SPAN.store(stamp, Relaxed);
 }
 
+/// The evaluator's current span stamp (`0` between spans).
+#[must_use]
+pub fn current_span() -> u64 {
+    SPAN.load(Relaxed)
+}
+
 /// The evaluator's ended calls of one API and class: how many, and the
 /// nanoseconds they took together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
