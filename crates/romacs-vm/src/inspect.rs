@@ -82,12 +82,14 @@ fn object_kind(object: &Object) -> &'static str {
 
 /// The frames by name, for a poll inside a native loop that holds other
 /// parts of the VM: only what never changes while it runs, with no values.
-pub(crate) fn snapshot_names(backtrace: &backtrace::Backtrace, symbols: &[String], place: &str) -> String {
-    let frames = &backtrace.frames;
+pub(crate) fn snapshot_names(backtrace: &backtrace::Backtrace, frames: &[crate::threaded::Frame], symbols: &[String], place: &str) -> String {
     let mut out = String::from(r#"{"frames":["#);
-    for (at, frame) in frames.iter().rev().take(FRAMES).enumerate() {
-        if at > 0 { out.push(','); }
-        let symbol = frame.function.index_if(7).and_then(|n| n.checked_sub(1)).and_then(|n| symbols.get(n));
+    let mut depth = 0;
+    for function in backtrace::functions(&backtrace.frames, frames) {
+        depth += 1;
+        if depth > FRAMES { continue; }
+        if depth > 1 { out.push(','); }
+        let symbol = function.index_if(7).and_then(|n| n.checked_sub(1)).and_then(|n| symbols.get(n));
         out.push_str(r#"{"fn":"#);
         match symbol {
             Some(symbol) => name(&mut out, symbol),
@@ -95,7 +97,7 @@ pub(crate) fn snapshot_names(backtrace: &backtrace::Backtrace, symbols: &[String
         }
         out.push_str(r#","args":"unavailable: in native"}"#);
     }
-    out.push_str(&format!(r#"],"depth":{},"in":"#, frames.len()));
+    out.push_str(&format!(r#"],"depth":{depth},"in":"#));
     json_string(&mut out, place);
     out.push('}');
     out
@@ -167,15 +169,15 @@ impl Vm {
             None => out.push_str(r#"{"type":"unknown"}"#),
         }
     }
-    fn inspect_frame(&self, index: usize, out: &mut String) {
-        let function = self.mutator.backtrace.frames[index].function;
+    fn inspect_frame(&self, entry: backtrace::Entry, out: &mut String) {
+        let function = self.backtrace_function(entry);
         let symbol = self.inspect_symbol(function);
         out.push_str(r#"{"fn":"#);
         match symbol {
             Some(symbol) => name(out, symbol),
             None => self.inspect_value(function, 0, &mut 1, out),
         }
-        let args = self.backtrace_arguments_if(index).unwrap_or(&[]);
+        let args = self.backtrace_arguments_if(entry).unwrap_or(&[]);
         out.push_str(&format!(r#","argc":{}"#, args.len()));
         // Past the scan budget a name counts as sensitive, as a string does.
         if symbol.is_some_and(|symbol| symbol.len() > SCAN_BYTES || sensitive(symbol.as_bytes())) {
@@ -192,13 +194,13 @@ impl Vm {
     }
     /// The call stack as JSON, innermost frame first.
     pub(crate) fn inspect_snapshot(&self) -> String {
-        let total = self.mutator.backtrace.frames.len();
         let mut out = String::from(r#"{"frames":["#);
-        let mut shown = 0;
-        for index in (0..total).rev().take(FRAMES) {
-            if out.len() > BYTES { break; }
+        let (mut total, mut shown) = (0, 0);
+        for entry in self.backtrace_entries() {
+            total += 1;
+            if total > FRAMES || out.len() > BYTES { continue; }
             if shown > 0 { out.push(','); }
-            self.inspect_frame(index, &mut out);
+            self.inspect_frame(entry, &mut out);
             shown += 1;
         }
         out.push_str(&format!(r#"],"depth":{total},"shown":{shown}"#));
@@ -224,13 +226,13 @@ impl Vm {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// One process, one inspection target: these tests take turns at it.
     static INSPECTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    fn inspection() -> std::sync::MutexGuard<'static, ()> {
+    pub(crate) fn inspection() -> std::sync::MutexGuard<'static, ()> {
         INSPECTION.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
@@ -349,6 +351,138 @@ mod tests {
         assert_eq!(count(), left, "the writer pruned after the stop");
         assert!(left > 1_000, "the stop waited for the whole prune: {left} files left");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A native stretch that never polls, then Lisp that polls often: an
+    /// inspection asked during the stretch is answered at the next poll, in
+    /// the Lisp after it, while `stall_sample::current_native()` names the
+    /// stuck primitive immediately (for both named calls and direct primitive
+    /// objects via `funcall`).
+    #[test]
+    fn a_stall_sample_blames_the_loop_a_poll_would_miss() {
+        let _turn = inspection();
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        let probe_iters = 500u64;
+        let t0 = std::time::Instant::now();
+        vm.eval_source(&format!("(romacs-pbkdf2-hmac 'sha256 \"p\" \"s\" {probe_iters})")).unwrap();
+        let probe_us = (t0.elapsed().as_micros() as u64).max(1);
+        let iters = (probe_iters.saturating_mul(400_000) / probe_us).max(1_000);
+        vm.eval_source(&format!("(progn
+          (defun burn () (funcall (symbol-function 'romacs-pbkdf2-hmac) 'sha256 \"p\" \"s\" {iters}))
+          (defun poll-often () (let ((i 0)) (while (< i 50000) (setq i (1+ i)))))
+          (defun repro () (burn) (poll-often))
+          (garbage-collect))")).unwrap();
+        crate::host::inspect_target();
+        crate::host::stall_sample_watch().unwrap();
+        let sampler = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            let generation = crate::host::inspect_raise();
+            let state = crate::host::stall_sample_state();
+            let native = crate::stall_sample::current_native();
+            (generation, state, native)
+        });
+        vm.eval_source("(repro)").unwrap();
+        let (generation, state, native) = sampler.join().unwrap();
+        crate::host::stall_sample_unwatch();
+        let polled = crate::host::inspect_answer_since(generation).expect("the poll's answer");
+        let polled: serde_json::Value = serde_json::from_str(&polled.json).unwrap();
+        assert_eq!(polled["frames"][0]["fn"], "poll-often", "the poll blamed {polled}");
+        assert_eq!(state.as_ref().map(|(c, _)| *c), Some('R'), "evaluator state was {state:?}");
+        assert_eq!(native, Some("romacs-pbkdf2-hmac"), "direct sample blamed {native:?}");
+    }
+
+    /// A blocked evaluator thread reports state `S` and a kernel `wchan`.
+    #[test]
+    fn a_blocked_evaluator_reports_waiting_state() {
+        let _turn = inspection();
+        crate::host::stall_sample_watch().unwrap();
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let sampler = {
+            let done = done.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(60));
+                let state = crate::host::stall_sample_state();
+                done.store(true, std::sync::atomic::Ordering::Release);
+                state
+            })
+        };
+        while !done.load(std::sync::atomic::Ordering::Acquire) {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+        }
+        let state = sampler.join().unwrap();
+        crate::host::stall_sample_unwatch();
+        assert!(matches!(state, Some(('S', _))), "expected state S, got {state:?}");
+    }
+
+    /// A `Step::Call` primitive (`romacs--write-region-body`) clears
+    /// `ACTIVE_NATIVE` while its Lisp callback runs and restores its own
+    /// primitive id while its resumed Rust continuation (`write_locked`) stalls.
+    #[test]
+    fn a_resumed_step_continuation_publishes_its_primitive() {
+        use std::io::Read as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let _turn = inspection();
+        let dir = std::env::temp_dir().join(format!("romacs-s1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("slow.fifo");
+        rustix::fs::mknodat(rustix::fs::CWD, &fifo, rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR, 0).unwrap();
+        let reader_fd = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&fifo).unwrap();
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        let flag = dir.join("in-lock");
+        let saw_in_cb = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let saw_in_write = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (cb_s, wr_s, d_s, flag_s) = (saw_in_cb.clone(), saw_in_write.clone(), done.clone(), flag.clone());
+        let worker = std::thread::spawn(move || {
+            let mut reader = reader_fd;
+            while !flag_s.exists() && !d_s.load(std::sync::atomic::Ordering::Acquire) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            for _ in 0..4 {
+                cb_s.lock().unwrap().push(crate::stall_sample::current_native());
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            while flag_s.exists() && !d_s.load(std::sync::atomic::Ordering::Acquire) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            for _ in 0..6 {
+                wr_s.lock().unwrap().push(crate::stall_sample::current_native());
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            let mut buf = [0u8; 8192];
+            while !d_s.load(std::sync::atomic::Ordering::Acquire) {
+                match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
+                }
+            }
+        });
+        let form = format!(
+            "(let ((write-region-inhibit-fsync t))
+               (defun lock-file (_f)
+                 (make-directory-internal {:?})
+                 (let ((end (+ (float-time) 0.12))) (while (< (float-time) end)))
+                 (delete-directory-internal {:?})
+                 nil)
+               (defun unlock-file (_f) nil)
+               (write-region (make-string 262144 ?x) nil {:?} nil 'quiet))",
+            flag.to_str().unwrap(), flag.to_str().unwrap(), fifo.to_str().unwrap()
+        );
+        vm.eval_source(&form).unwrap();
+        done.store(true, std::sync::atomic::Ordering::Release);
+        worker.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let cb = saw_in_cb.lock().unwrap();
+        let wr = saw_in_write.lock().unwrap();
+        assert!(cb.contains(&None), "expected ACTIVE_NATIVE cleared during Lisp callback, saw {cb:?}");
+        assert!(wr.contains(&Some("romacs--write-region-body")),
+            "expected ACTIVE_NATIVE to blame romacs--write-region-body in resumed continuation, saw {wr:?}");
     }
 
     /// A display span's end is found past every other run inside it: the walk

@@ -235,6 +235,9 @@ fn subr_intspec(subr: Value) -> Option<Option<&'static str>> {
         "make-local-variable" => "vMake Local Variable: ",
         "kill-local-variable" => "vKill Local Variable: ",
         "forward-word" => "^p",
+        // Lisp in GNU (window.el), with a native twin here.
+        "other-window" => "p\ni\np", "keyboard-quit" => "",
+        "scroll-up-command" | "scroll-down-command" => "^P",
         "upcase-word" | "downcase-word" | "capitalize-word" => "p",
         "search-backward" => "MSearch backward: ",
         "posix-search-forward" => "sPosix search: ",
@@ -252,8 +255,8 @@ fn subr_intspec(subr: Value) -> Option<Option<&'static str>> {
         "make-symbolic-link" => "FMake symbolic link to file: \nGMake symbolic link to file %s: \np",
         "set-file-modes" => "(let ((file (read-file-name \"File: \"))) (list file (read-file-modes nil file)))",
         "write-region" => "r\nFWrite region to file: \ni\ni\ni\np",
-        // Lisp in GNU: (interactive) with no spec.
-        "emacs-lisp-mode" => return Some(None),
+        // Lisp in GNU (elisp-mode.el, subr.el): (interactive) with no spec.
+        "emacs-lisp-mode" | "ignore" => return Some(None),
         _ => return None,
     }))
 }

@@ -304,8 +304,7 @@ impl Vm {
         if properties.is_empty() { return self.make_lisp_string(bytes, multibyte); }
         let mut string = crate::data::LispString::from_bytes(bytes, multibyte);
         string.properties.set(properties);
-        let object = if string.is_utf8() { crate::data::Object::String(Box::new(string)) }
-            else { crate::data::Object::RawString(Box::new(string)) };
+        let object = self.string_object(string);
         self.allocate_object(object)
     }
 }

@@ -12,8 +12,11 @@
 ;; Harness files are only ever read.  Listing is directory metadata; the
 ;; newest `romacs-agent-history-limit' transcripts of a directory are
 ;; described from a bounded head of each, cached by size and time, so a
-;; redraw reads nothing new.  A view renders the end of a transcript, at
-;; most `romacs-agent-history-view-bytes' of it.
+;; redraw reads nothing new.  A view renders the end of a transcript: a
+;; page of it (`romacs-agent-history-page') where its harness reads it a
+;; page at a time, through `romacs--harness-log-open', pages above it read as
+;; the view asks for them; at most `romacs-agent-history-view-bytes' of it
+;; otherwise.
 
 ;;; Code:
 
@@ -31,8 +34,20 @@
   :type 'integer :group 'romacs-agent)
 
 (defcustom romacs-agent-history-view-bytes (* 2 1024 1024)
-  "How much of a transcript's end its view renders, in bytes."
+  "How much of a transcript's end its view renders, in bytes, where its
+harness reads it whole: the most of it a handoff reads."
   :type 'integer :group 'romacs-agent)
+
+(defcustom romacs-agent-history-page '(40 262144 4194304)
+  "How much of a transcript a view draws at a time, where its harness reads
+it a page at a time: about LINES of its lines and BYTES of their text, no
+more than SCAN bytes of it read (`romacs--harness-log-fill')."
+  :type '(list (natnum :tag "Lines") (natnum :tag "Bytes") (natnum :tag "Bytes read"))
+  :group 'romacs-agent)
+
+(declare-function romacs--harness-log-open "crates/romacs-vm/src/prims/agent_log.rs" (logs))
+(declare-function romacs--harness-log-fill "crates/romacs-vm/src/prims/agent_log.rs" (handle direction lines bytes scan))
+(declare-function romacs--harness-log-close "crates/romacs-vm/src/prims/agent_log.rs" (handle))
 
 (defconst romacs-agent-history--heads '(131072 524288 1048576)
   "The heads read, in turn, until one names its transcript: Codex writes
@@ -328,12 +343,51 @@ by HARNESS's history, or nil."
                                  (romacs-agent-transcript-read path 0 end (romacs-agent-history--get harness :keep)))
                  :key (lambda (event) (plist-get event :type)))))))
 
-(defun romacs-agent-history-events (harness imported)
-  "The events of the transcript IMPORTED names (:path, and :size, how much
-of it was the harness's before Romacs went on with it), read by HARNESS's
-history: its last `romacs-agent-history-view-bytes', from a prompt on.
-Return (EVENTS . CUT), CUT whether earlier turns were left out; nil when
-the file is gone."
+(defun romacs-agent-history--called (events)
+  "EVENTS but a result whose call is not among them: it shows nothing."
+  (let ((started (make-hash-table :test #'equal)))
+    (seq-filter (lambda (event)
+                  (or (not (eq (plist-get event :type) 'tool))
+                      (if (eq (plist-get event :state) 'started) (puthash (plist-get event :id) t started)
+                        (gethash (plist-get event :id) started))))
+                events)))
+
+(defun romacs-agent-history-paged-p (harness)
+  "Whether HARNESS's history reads its transcripts a page at a time."
+  (and (romacs-agent-history--get harness :page-events) t))
+
+(defun romacs-agent-history-page (harness handle &optional budget below)
+  "The page above what is drawn of HANDLE's transcript, read by HARNESS's
+history within BUDGET (`romacs-agent-history-page' by default), BELOW
+when the transcript's lines below it are drawn: (EVENTS . MORE), MORE
+whether some of it is unread still."
+  (let* ((page (apply #'romacs--harness-log-fill handle 'up (or budget romacs-agent-history-page)))
+         (more (plist-get page :hole)))
+    (cons (funcall (romacs-agent-history--get harness :page-events) (plist-get page :items) more below)
+          more)))
+
+(defun romacs-agent-history-open-page (harness imported &optional budget)
+  "The last page of the transcript IMPORTED names (:path, and :size, how
+much of it was the harness's before Romacs went on with it), read by
+HARNESS's history within BUDGET: (EVENTS . HANDLE), HANDLE naming the
+rest of it, for `romacs-agent-history-page' and then
+`romacs--harness-log-close', nil when it was read whole; nil when the file
+is gone."
+  (let ((path (plist-get imported :path)))
+    (when (file-readable-p path)
+      (if-let* ((handle (romacs--harness-log-open (list (cons path (plist-get imported :size))))))
+          (let ((keep nil))
+            (unwind-protect
+                (let ((page (romacs-agent-history-page harness handle budget)))
+                  (setq keep (and (cdr page) handle))
+                  (cons (car page) keep))
+              (unless keep (romacs--harness-log-close handle))))
+        (list nil)))))
+
+(defun romacs-agent-history--window (harness imported)
+  "The transcript IMPORTED names read whole by HARNESS's history: its last
+`romacs-agent-history-view-bytes', from a prompt on.  Return (EVENTS .
+CUT), CUT whether earlier turns were left out; nil when the file is gone."
   (let* ((path (plist-get imported :path))
          (end (or (plist-get imported :size) (file-attribute-size (file-attributes path)) 0))
          (beg (max 0 (- end romacs-agent-history-view-bytes))))
@@ -343,14 +397,22 @@ the file is gone."
         ;; Cut: from the first prompt on.
         (when (> beg 0)
           (while (and events (not (memq (plist-get (car events) :type) '(input arrival)))) (pop events)))
-        ;; A result whose call the cut left out shows nothing.
-        (let ((started (make-hash-table :test #'equal)))
-          (setq events (seq-filter (lambda (event)
-                                     (or (not (eq (plist-get event :type) 'tool))
-                                         (if (eq (plist-get event :state) 'started) (puthash (plist-get event :id) t started)
-                                           (gethash (plist-get event :id) started))))
-                                   events)))
-        (cons events (> beg 0))))))
+        (cons (romacs-agent-history--called events) (> beg 0))))))
+
+(defun romacs-agent-history-events (harness imported)
+  "The events of the transcript IMPORTED names (:path, and :size, how much
+of it was the harness's before Romacs went on with it), read by HARNESS's
+history: its last `romacs-agent-history-view-bytes', from a prompt on
+where HARNESS reads it whole, its page of that many bytes otherwise.
+Return (EVENTS . CUT), CUT whether earlier turns were left out; nil when
+the file is gone."
+  (if (romacs-agent-history-paged-p harness)
+      (when-let* ((read (romacs-agent-history-open-page
+                         harness imported
+                         (list most-positive-fixnum romacs-agent-history-view-bytes romacs-agent-history-view-bytes))))
+        (unwind-protect (cons (car read) (and (cdr read) t))
+          (when (cdr read) (romacs--harness-log-close (cdr read)))))
+    (romacs-agent-history--window harness imported)))
 
 (defun romacs-agent-history-draw (session imported)
   "Draw the transcript IMPORTED names (:path, and :size, how much of it
@@ -370,7 +432,6 @@ for SESSION: its end, from a prompt on."
   "<remap> <self-insert-command>" #'undefined
   "?" #'describe-mode
   "g" #'undefined
-  "e" #'undefined
   "u" #'undefined
   "D" #'undefined
   "q" #'quit-window
@@ -400,24 +461,30 @@ as `romacs-agent-display' does with ACTION."
                                                     (plist-get item :path)))
                             (buffer-list))))
     (unless buffer
-      (setq buffer (generate-new-buffer (format "*history: %s*" (plist-get item :title))))
-      (with-current-buffer buffer
-        (romacs-agent-history-mode)
-        (setq romacs-agent-history--item item
-              romacs-agent-log--session (romacs-agent--make
-                                         :id (plist-get item :id) :harness (plist-get item :harness)
-                                         :provider (plist-get item :provider) :config-dir (plist-get item :config-dir)
-                                         :cwd (plist-get item :cwd) :title (plist-get item :title) :state 'history
-                                         :tools (make-hash-table :test #'equal) :streamed (make-hash-table :test #'equal))
-              romacs-agent-ui--session romacs-agent-log--session
-              ;; No composer: the transcript is the whole buffer.
-              romacs-agent-log--end (point-max-marker))
-        (set-marker-insertion-type romacs-agent-log--end t))
-      ;; Shown first: its rules fit its window.
-      (romacs-agent-display buffer action)
-      (with-current-buffer buffer
-        (romacs-agent-history-draw romacs-agent-log--session (list :path (plist-get item :path)))
-        (romacs-agent-log--header-show)))
+      (let ((ready nil))
+        (setq buffer (generate-new-buffer (format "*history: %s*" (plist-get item :title))))
+        (unwind-protect
+            (progn
+              (with-current-buffer buffer
+                (romacs-agent-history-mode)
+                (setq romacs-agent-history--item item
+                      romacs-agent-log--session (romacs-agent--make
+                                                 :id (plist-get item :id) :harness (plist-get item :harness)
+                                                 :provider (plist-get item :provider) :config-dir (plist-get item :config-dir)
+                                                 :cwd (plist-get item :cwd) :title (plist-get item :title) :state 'history
+                                                 :tools (make-hash-table :test #'equal) :streamed (make-hash-table :test #'equal))
+                      romacs-agent-ui--session romacs-agent-log--session
+                      ;; No composer: the transcript is the whole buffer.
+                      romacs-agent-log--end (point-max-marker))
+                (set-marker-insertion-type romacs-agent-log--end t))
+              ;; Shown first: its rules fit its window.
+              (romacs-agent-display buffer action)
+              (with-current-buffer buffer
+                (romacs-agent-history-draw romacs-agent-log--session (list :path (plist-get item :path)))
+                (romacs-agent-log--header-show))
+              (setq ready t))
+          (unless ready
+            (when (buffer-live-p buffer) (kill-buffer buffer))))))
     (romacs-agent-display buffer action)
     ;; On its last entry, its end in view: nothing here is typed at.
     (goto-char (point-max))

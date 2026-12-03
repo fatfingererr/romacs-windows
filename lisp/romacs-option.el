@@ -3,13 +3,16 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; A thin registry over what GNU's Custom already keeps on symbols: search,
-;; describe, check, set and save a user option.  It stores nothing of its
-;; own but one cache.  A value is checked by GNU's own `:match', the check
-;; `setopt' makes, and set and saved by `customize-set-variable' and
-;; `customize-save-variable', so a `:set' function runs as it would in GNU.
-;; Unlike those, `romacs-option-set' and `romacs-option-save' refuse a value
-;; that does not fit `:type'.  `setopt' and friends keep GNU's leniency.
+;; A thin registry over what `defcustom' keeps on symbols: search,
+;; describe, check and set a user option.  It stores nothing of its own
+;; but one cache.  A value is checked by GNU's own `:match', the check
+;; `setopt' makes, and set by `customize-set-variable', so a `:set'
+;; function runs as it would in GNU.  Unlike `setopt',
+;; `romacs-option-set' and `romacs-option-save' refuse a value that does
+;; not fit `:type'.
+;;
+;; Nothing here writes a file.  The live image keeps what is set: a
+;; value meant to outlive an image reset goes in the init, by its owner.
 ;;
 ;; An option here is a variable whose `defcustom' has run.  An autoloaded
 ;; one that has not is outside search until its library loads; setting it
@@ -207,17 +210,13 @@ no printed form, or too long to carry, is nil."
     (romacs-option--outcome option previous)))
 
 (defun romacs-option-save (symbol value)
-  "As `romacs-option-set', and keep VALUE for future sessions.
-Refuses before changing anything when there is no file to save to, and
-says so if saving this very option took that file away."
-  (unless (custom-file t)
-    (user-error "Saving is unavailable: no file for saved settings"))
+  "As `romacs-option-set', and mark VALUE saved: it persists in the live image.
+Nothing is written.  The answer says so with :persists \"image\": a value
+meant to outlive an image reset goes in the init, by its owner."
   (let* ((option (romacs-option--writable symbol value))
          (previous (romacs-option--printed option)))
     (customize-save-variable option value)
-    (unless (custom-file t)
-      (user-error "Set for this session only: no file for saved settings"))
-    (romacs-option--outcome option previous)))
+    (append (romacs-option--outcome option previous) (list :persists "image"))))
 
 (provide 'romacs-option)
 ;;; romacs-option.el ends here

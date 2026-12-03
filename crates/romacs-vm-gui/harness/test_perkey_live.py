@@ -97,6 +97,13 @@ class Delivery(unittest.TestCase):
         self.assertTrue(pk.invalid({'valid': True, 'problems': ['1 command replies for 1 keys'], 'phases': {}}))
         self.assertTrue(pk.invalid({'valid': True, 'problems': [], 'phases': {}, 'idle': [(1e6, 10), (5e7, 10)]}))
 
+    def test_a_wayland_error_is_a_typing_failure_even_when_wtype_exits_0(self):
+        self.assertIsNone(pk.typing_failure(0, ''))
+        self.assertIsNone(pk.typing_failure(0, '\n'))
+        self.assertEqual(pk.typing_failure(0, 'wl_display#1: error 2: no memory\n'),
+                         'wtype exited 0: wl_display#1: error 2: no memory')
+        self.assertEqual(pk.typing_failure(1, ''), 'wtype exited 1')
+
 
 class Latency(unittest.TestCase):
     def sample(self, sequence, rendered=5_000_000, unchanged=False):

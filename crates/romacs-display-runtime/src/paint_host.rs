@@ -40,6 +40,7 @@ pub struct PaintSender {
     /// The render thread's pane mailbox.
     panes: std::sync::Arc<crate::pane_mailbox::PaneMailbox>,
     busy_completion_watch: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    input_cutoff: std::sync::Arc<crate::thread_comm::InputCutoff>,
 }
 
 /// The pane mailbox as the ownership side posts to it: each post wakes the
@@ -95,9 +96,15 @@ impl PaintHost {
             .ready(InitialWindowSize { width, height })
             .ok_or("initial window receiver closed")?;
         let (EmacsComms { cmd_tx, input_rx, facts_rx }, mut render) = ThreadComms::new().split();
+        let input_cutoff = std::sync::Arc::new(crate::thread_comm::InputCutoff::default());
         // The evaluator reads the render thread's events through its bridge.
-        let (facts, input_rx) = crate::input_bridge::spawn(input_rx, facts_rx, crate::thread_comm::INPUT_CHANNEL_CAPACITY)
-            .map_err(|error| format!("input bridge: {error}"))?;
+        let (facts, input_rx) = crate::input_bridge::spawn(
+            input_rx,
+            facts_rx,
+            crate::thread_comm::INPUT_CHANNEL_CAPACITY,
+            input_cutoff.clone(),
+        )
+        .map_err(|error| format!("input bridge: {error}"))?;
         render.keep_alive_without_frames = server;
         render.pixel_policy = display.pixel_policy();
         if !server {
@@ -126,6 +133,7 @@ impl PaintHost {
                 requests: std::sync::atomic::AtomicU64::new(0),
                 panes,
                 busy_completion_watch,
+                input_cutoff,
             },
         ))
     }
@@ -465,6 +473,51 @@ impl PaintSender {
         self.send_asset(crate::thread_comm::AssetCommand::ModelFree { id })
     }
 
+    /// The browser helper's frame socket: the display reads its paints
+    /// from now on, and the last socket's thread ends. False while the
+    /// channel is full.
+    ///
+    /// # Errors
+    /// The render thread is gone.
+    #[cfg(target_os = "linux")]
+    pub fn attach_browser_frames(&self, stream: std::os::unix::net::UnixStream) -> Result<bool, String> {
+        romacs_display_protocol::call_count::count("sender.attach_browser_frames");
+        self.send_asset(crate::thread_comm::AssetCommand::BrowserFramesAttach { stream })
+    }
+
+    /// Paints of browser PAGE draw as SURFACE, from the next one on. False
+    /// while the channel is full.
+    ///
+    /// # Errors
+    /// The render thread is gone.
+    pub fn bind_browser_surface(&self, page: u64, surface: u32) -> Result<bool, String> {
+        romacs_display_protocol::call_count::count("sender.bind_browser_surface");
+        self.send_asset(crate::thread_comm::AssetCommand::BrowserBind { page, surface })
+    }
+
+    /// Browser PAGE's paints are dropped and its surface freed. False while
+    /// the channel is full.
+    ///
+    /// # Errors
+    /// The render thread is gone.
+    pub fn unbind_browser_surface(&self, page: u64) -> Result<bool, String> {
+        romacs_display_protocol::call_count::count("sender.unbind_browser_surface");
+        self.send_asset(crate::thread_comm::AssetCommand::BrowserUnbind { page })
+    }
+
+    /// The renderer device's DRM render node and the DMA-BUF (fourcc,
+    /// modifier) pairs it imports, for the browser helper's
+    /// `Request::Display`. It never waits: the render thread tells it as
+    /// each device is made, and until then, or on a device that cannot
+    /// import (another backend, a driver without the extensions), it is
+    /// `None`. A caller starting the helper early waits for the window's
+    /// first render (`wait_for_render`), by which the device exists.
+    #[must_use]
+    pub fn browser_display(&self) -> Option<(u64, Vec<(u32, u64)>)> {
+        romacs_display_protocol::call_count::count("sender.browser_display");
+        self.facts.browser_display()
+    }
+
     /// Send Lisp's model request COMMAND within `MODEL_REQUEST_ROOM`: false
     /// once that many commands wait, so requests never fill the channel a
     /// frame needs.
@@ -608,6 +661,25 @@ impl PaintSender {
     pub fn input(&self) -> &crossbeam_channel::Receiver<crate::thread_comm::InputEvent> {
         romacs_display_protocol::call_count::count("sender.input");
         &self.input
+    }
+
+    /// Advance the input ingress discard cutoff (`discard-input`), dropping
+    /// user input stamped at or before now across the bridge and evaluator.
+    pub fn discard_input(&self) -> u64 {
+        romacs_display_protocol::call_count::count("sender.discard_input");
+        self.input_cutoff.discard_now()
+    }
+
+    /// Whether EVENT was stamped at or before the current `discard-input` cutoff.
+    #[must_use]
+    pub fn input_discarded(&self, event: &crate::thread_comm::InputEvent) -> bool {
+        self.input_cutoff.is_discarded(event)
+    }
+
+    /// Shared ingress discard cutoff, for filtering reads off `self.input()`.
+    #[must_use]
+    pub fn input_cutoff(&self) -> &std::sync::Arc<crate::thread_comm::InputCutoff> {
+        &self.input_cutoff
     }
 
     pub fn shutdown(&self) -> Result<(), String> {

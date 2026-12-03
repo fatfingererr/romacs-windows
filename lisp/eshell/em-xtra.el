@@ -42,6 +42,8 @@ naturally accessible within Emacs."
 
 (defun eshell/expr (&rest args)
   "Implementation of expr, using the calc package."
+  (unless (fboundp 'calc-eval)
+    (user-error "eshell/expr requires the calc package"))
   (calc-eval (eshell-flatten-and-stringify args)))
 
 (defun eshell/substitute (new old seq &rest args)

@@ -254,8 +254,6 @@ struct MarkState {
     /// once, by the round that finds its list live, and those left at the
     /// fixpoint are the dead lists.
     untraced_lists: Vec<u64>,
-    /// The holders of char-table nodes (`shares_nodes`) the mark met.
-    shared_seen: Vec<u32>,
     /// Weak tables looked through, one per table per round (`MarkedSet`).
     #[cfg(test)]
     weak_visits: usize,
@@ -419,8 +417,12 @@ pub(crate) fn shares_nodes(object: &data::Object) -> bool {
     matches!(object, data::Object::CharTable(_) | data::Object::SubCharTable(_) | data::Object::MapKeymapCursor(_))
 }
 /// Values an idle collection marks between its looks for a key press
-/// (`Vm::collect_marked'): a millisecond or two of marking.
-const KEY_POLL: usize = 16_384;
+/// (`Vm::collect_marked'): well under a millisecond of marking in memory,
+/// and few enough page faults where the system swapped the heap out.
+const KEY_POLL: usize = 2_048;
+/// Pages of a table an idle collection reads between its looks for a key
+/// press before its sweep (`Vm::fault_in_sweep').
+const FAULT_POLL: usize = 64;
 /// `gc-cons-percentage' P as traced heaps to wait for, in proportion up to
 /// MAX_DEFERRAL; a negative or NaN P leaves only the threshold, as GNU's does.
 pub(crate) fn deferral(p: f64) -> f64 {
@@ -617,6 +619,8 @@ impl Vm {
         self.macro_record.restore(&mark.macro_record);
         // Outside any engine, these are all at rest.
         self.mutator_rest.suspended.clear();
+        // Frames point into the files `reset` drops.
+        self.drop_frames(0);
         self.mutator.stack.reset();
         self.mutator.running_engines = 0;
         self.mutator.unwinding = 0;
@@ -706,6 +710,12 @@ impl Vm {
     }
     /// What still holds the VM on this turn at a proposed lend, if anything.
     pub(super) fn may_switch(&mut self) -> std::result::Result<(), &'static str> {
+        // A nested turn could rewrite a buffer this turn is part way through
+        // changing, so lends wait for `romacs-owner-turns'.
+        let enabled = self.slot("romacs-owner-turns");
+        if self.variable_value(enabled).map_or(true, |value| matches!(value, Value::NIL | Value::UNBOUND)) {
+            return Err("owner-turns-off");
+        }
         if self.mutator.gc_holds != 0 { return Err("gc-hold"); }
         if !self.mutator.deferred_writes.is_empty() { return Err("deferred-writes"); }
         if self.mutator.running_engines != self.mutator_rest.suspended.len() { return Err("running-engine"); }
@@ -1098,19 +1108,22 @@ impl Vm {
     /// is reached: a chain of weak tables costs its length. LISTS stays an
     /// ephemeron table, since a collection reads it only by a live list.
     /// Marking only grows, so the rounds reach a fixpoint; weak tables
-    /// reached by the new marks join the next round. True when anything was
-    /// pushed.
+    /// reached by the new marks join the next round. Whether anything was
+    /// pushed, or None when KEY_PRESSED, asked every `KEY_POLL` entries,
+    /// ended it.
     fn weak_round(
         &self,
         state: &mut MarkState,
         lists: &mut std::collections::HashMap<u64, source_cache::LambdaList>,
         keep_all: bool,
         pending: &mut Vec<Value>,
-    ) -> bool {
+        key_pressed: &mut dyn FnMut() -> bool,
+    ) -> Option<bool> {
         #[cfg(test)]
         { state.last_mark.0 += 1; }
         let (symbols, regions) = (&state.obarray_symbols_live, &state.region_marks);
         let from = if keep_all { state.weak_kept } else { 0 };
+        let mut seen = 0usize;
         for &t in &state.weak_tables[from..] {
             let data::Object::HashTable(table) = &self.objects[t] else {
                 unreachable!("weak table index");
@@ -1118,6 +1131,8 @@ impl Vm {
             #[cfg(test)]
             { state.weak_visits += 1; }
             for (_, key, value) in table.entries() {
+                seen += 1;
+                if seen % KEY_POLL == 0 && key_pressed() { return None; }
                 let (k, v) = (self.survives(symbols, regions, key), self.survives(symbols, regions, value));
                 if keep_all || table.weakness.keep(k, v) {
                     if !k {
@@ -1142,7 +1157,7 @@ impl Vm {
             }
             !live
         });
-        !pending.is_empty()
+        Some(!pending.is_empty())
     }
     /// Allocated heap accounting; unreachable objects are included until collection.
     /// After collection these are retained/live counts, excluding compiler and image.
@@ -1293,9 +1308,7 @@ impl Vm {
     /// its log empty, without collecting: what a world image holds, since to
     /// the process that restores it the image is the old generation.
     pub(crate) fn settle_generations(&mut self) {
-        // What becomes old here was not met by a minor, and every cache's
-        // target is old.
-        self.shared_holders = None;
+        // Every cache's target is old.
         self.caches_filled.clear();
         self.names_added.clear();
         self.conditions.settle();
@@ -1443,6 +1456,27 @@ impl Vm {
         }
         self.keymap_cons(Value::integer(dropped as i64).expect("a count fits fixnum"), result)
     }
+    /// Read every page of the tables a sweep writes, looking for a key press
+    /// every `FAULT_POLL` pages: what the system swapped out while Romacs
+    /// was idle comes back while an idle collection can still give way to a
+    /// key, not in the sweep, which cannot. Whether no key came.
+    fn fault_in_sweep(&mut self) -> bool {
+        for table in 0..4 {
+            let mut at = 0;
+            loop {
+                let (next, len) = match table {
+                    0 => (self.conses.fault_in(at, FAULT_POLL, |pair| pair.0 == Value::NIL), self.conses.len()),
+                    1 => (self.closures.fault_in(at, FAULT_POLL, |c| c.captures.is_empty()), self.closures.len()),
+                    2 => (self.cells.fault_in(at, FAULT_POLL, |v| *v == Value::NIL), self.cells.len()),
+                    _ => (self.objects.fault_in(at, FAULT_POLL, |o| matches!(o, data::Object::Free)), self.objects.len()),
+                };
+                if next >= len { break; }
+                if self.host_key_pending() { return false; }
+                at = next;
+            }
+        }
+        true
+    }
     /// Whether the host has a key press queued (`HostInput::key_pending').
     pub(super) fn host_key_pending(&mut self) -> bool {
         self.with_host_input(|host| host.key_pending()).unwrap_or(false)
@@ -1481,6 +1515,7 @@ impl Vm {
     /// local marks, and an undo list's cut waits for the end of the mark).
     /// Whether it collected.
     pub(super) fn collect_at_wait(&mut self, roots: &mut [Value], until_key: bool) -> bool {
+        let _native = crate::stall_sample::NativeGuard::enter(crate::stall_sample::GC);
         crate::gap_probe::within(self, move || "(gc)", |vm| vm.collect_marked(roots, until_key))
     }
     fn collect_marked(&mut self, roots: &mut [Value], until_key: bool) -> bool {
@@ -1502,8 +1537,9 @@ impl Vm {
         let n = gc_mark::threads(self.gc_stress.threads);
         let Some(mut marked) = self.mark_heap(roots, &in_obarray, MarkFor::Collection { until_key }, n, &mut lap) else { return false };
         // From here the collection changes the heap: the last point a key
-        // press ends it.
-        if until_key && self.host_key_pending() { return false; }
+        // press ends it. The pages its sweep writes come in first, while a
+        // key can still end it.
+        if until_key && (!self.fault_in_sweep() || self.host_key_pending()) { return false; }
         if self.gc_stress.verify && n > 1 {
             marked = self.verify_mark(marked, n, roots, &in_obarray);
         }
@@ -1513,7 +1549,7 @@ impl Vm {
             self.check_reachable(roots, &marked.code_marks, &marked.state.region_marks, &marked.state.obarray_symbols_live.reached);
         }
         let Marked { marking, own, doomed, code_marks, census, payload: _, state } = marked;
-        let MarkState { mut native_nodes, reading: _, weak_tables, weak_kept: _, live_obarrays, obarray_symbols_live, region_marks, untraced_lists, undo_owners: _, undo: _, undo_strong: _, mut shared_seen, #[cfg(test)] weak_visits: _, #[cfg(test)] holders_read: _, #[cfg(test)] last_mark } = state;
+        let MarkState { mut native_nodes, reading: _, weak_tables, weak_kept: _, live_obarrays, obarray_symbols_live, region_marks, untraced_lists, undo_owners: _, undo: _, undo_strong: _, #[cfg(test)] weak_visits: _, #[cfg(test)] holders_read: _, #[cfg(test)] last_mark } = state;
         #[cfg(test)]
         { self.gc_stress.last_mark = last_mark; }
         lap.lap(&mut self.gc_times, Phase::Mark);
@@ -1565,11 +1601,6 @@ impl Vm {
             self.shrink_tables();
             lap.lap(&mut self.gc_times, Phase::Shrink);
             self.settle_collection(before);
-            // Every live holder was met, the image's remembered ones as
-            // roots, and none moved: the next minor's reads, in index order,
-            // so it asks no object its kind.
-            shared_seen.sort_unstable();
-            self.shared_holders = Some(shared_seen);
             lap.lap(&mut self.gc_times, Phase::Settle);
             if self.gc_stress.verify { self.check_settled(); }
             return true;
@@ -1865,6 +1896,7 @@ impl Vm {
         let cells = &self.cells;
         self.cell_pairs.retain(|i| cells.marked(i));
         let verify = self.gc_stress.verify;
+        own.keep_strings(self.string_pool_room());
         let gc_mark::Swept { tables: swept, dead } = marking.sweep(self, &mut own, runs);
         // The dead with side effects, still where they were, end here, on
         // this thread, before the books may cut a table's dead tail: markers
@@ -1880,6 +1912,8 @@ impl Vm {
         self.closures.swept(swept[1], verify, &runs[1]);
         self.cells.swept(swept[2], verify, &runs[2]);
         self.objects.swept(swept[3], verify, &runs[3]);
+        let kept = own.kept_strings();
+        self.keep_strings(kept);
         marking.finish(own);
         #[cfg(test)]
         { self.gc_stress.buried += marking.buried.load(std::sync::atomic::Ordering::Acquire); }
@@ -1901,6 +1935,7 @@ impl Vm {
     /// promotes everything instead.
     /// Whether it collected.
     pub(crate) fn collect_minor(&mut self, roots: &[Value]) -> bool {
+        let _native = crate::stall_sample::NativeGuard::enter(crate::stall_sample::GC);
         crate::gap_probe::within(self, move || "(gc minor)", |vm| vm.collect_minor_probed(roots))
     }
     fn collect_minor_probed(&mut self, roots: &[Value]) -> bool {
@@ -1946,15 +1981,11 @@ impl Vm {
         }
         let mut again: Vec<Value> = roots.to_vec();
         // The set cards, found once: what is read again and swept.
-        let mut runs = [self.conses.touched(), self.closures.touched(), self.cells.touched(), self.objects.touched()];
+        let runs = [self.conses.touched(), self.closures.touched(), self.cells.touched(), self.objects.touched()];
         again.extend(self.conses.read_again(&runs[0]).into_iter().map(|i| Value::reference(i, 3)));
         again.extend(self.closures.read_again(&runs[1]).into_iter().map(|i| Value::reference(i, 4)));
         again.extend(self.cells.read_again(&runs[2]).into_iter().map(|i| Value::reference(i, 5)));
-        let mut objects = self.objects.read_again(&runs[3]);
-        let (read, holders) = self.node_holders();
-        // Holders read again set cards of their own, for the sweep to meet.
-        if !read.is_empty() { runs[3] = self.objects.touched(); }
-        objects.extend(read);
+        let objects = self.objects.read_again(&runs[3]);
         // Old, and marked as the young are: what they hold is no growth.
         let old_payload: usize = objects.iter().map(|&i| data::payload_bytes(&self.objects[i])).sum();
         again.extend(objects.into_iter().map(|i| Value::reference(i + 1, 0)));
@@ -1987,7 +2018,7 @@ impl Vm {
         let Marked { marking, own, doomed, payload: marked_payload, state, .. } = marked;
         #[cfg(test)]
         { self.gc_stress.minor_holders_read = state.holders_read; }
-        let MarkState { weak_tables, untraced_lists, obarray_symbols_live: symbols, region_marks: regions, mut shared_seen, .. } = state;
+        let MarkState { weak_tables, untraced_lists, obarray_symbols_live: symbols, region_marks: regions, .. } = state;
         self.settle_cell_pairs();
         self.doom(&doomed);
         self.drop_weak(&weak_tables, untraced_lists, &symbols, &regions);
@@ -2005,58 +2036,13 @@ impl Vm {
         lap.lap(&mut self.gc_times, Phase::Sweep);
         self.gc_times.marked = [self.conses.live(), self.closures.live(), self.cells.live(), self.objects.live()];
         if self.gc_stress.verify { self.check_settled(); }
-        // Every live holder is old now: one passed over unread, or met (read
-        // again as old, or young and reached). In index order, for the next
-        // minor's reads.
-        shared_seen.extend(holders);
-        shared_seen.sort_unstable();
-        shared_seen.dedup();
-        self.shared_holders = Some(shared_seen);
         self.settle_minor();
-    }
-    /// A minor's start, for the holders of char-table nodes (`shares_nodes`):
-    /// those it reads again, made young, and those it passes over unread,
-    /// which stay old and are listed for the next minor. Every node write
-    /// counts in `char_table::writes`: while none was made since the last
-    /// collection, no node names a young value, and none is read. The old
-    /// holders are those the last collection met: a later one is young, so
-    /// met if it lives, and one that took the kind in place was stored into.
-    /// Unknown (after a compaction, a restore or a promote-all), every object
-    /// is asked its kind.
-    fn node_holders(&mut self) -> (Vec<usize>, Vec<u32>) {
-        let mut holders = self.shared_holders.take().unwrap_or_else(|| self.objects.iter().enumerate()
-            .filter(|&(_, object)| shares_nodes(object)).map(|(i, _)| i as u32).collect());
-        if self.gc_stress.verify {
-            self.check_holders(&holders);
-        }
-        if crate::char_table::writes() != self.node_writes {
-            return (self.objects.read_again_at(&holders, &shares_nodes), Vec::new());
-        }
-        // The young the mark lists again as it meets them.
-        holders.retain(|&i| (i as usize) < self.objects.len() && self.objects.old(i as usize));
-        if self.gc_stress.verify {
-            self.check_nodes_unwritten(&holders);
-        }
-        (Vec::new(), holders)
-    }
-    /// Under verify, at a minor's start: HOLDERS, what it reads for nodes
-    /// written past the entries, holds every old object in use that may
-    /// hold such nodes (`shares_nodes`). One a list missed would keep a
-    /// young value the minor then frees.
-    fn check_holders(&self, holders: &[u32]) {
-        for (i, object) in self.objects.iter().enumerate() {
-            if shares_nodes(object) && self.objects.old(i) && !self.objects.is_free(i) {
-                assert!(u32::try_from(i).is_ok_and(|i| holders.binary_search(&i).is_ok()), "old holder {i} is not among a minor's holders");
-            }
-        }
     }
     /// The end of a collection, or of a promotion, to what records writes
     /// past the entries: the epoch storage is stamped against from now on
-    /// (`crate::epoch`), and the char-table writes so far
-    /// (`Vm::node_holders`).
+    /// (`crate::epoch`).
     fn commit_epoch(&mut self) {
         self.allocation.since = crate::epoch::commit_point();
-        self.node_writes = crate::char_table::writes();
     }
     /// A minor's books: the young start again from here, and no poll is
     /// pending. What the last full kept stays the base a full is paced
@@ -2077,8 +2063,6 @@ impl Vm {
     }
     /// A collection's books, BEFORE being the objects it found.
     fn settle_collection(&mut self, before: usize) {
-        // A compaction moved them; a sweep in place gives its own after this.
-        self.shared_holders = None;
         self.names_added.clear();
         self.conditions.settle();
         self.functions.settle();
@@ -2207,7 +2191,9 @@ impl Vm {
                     marking.add(&mut own, &mut pending);
                     continue;
                 }
-                if this.weak_round(&mut state, &mut lists, keep_weak, &mut pending) {
+                let Some(more) = this.weak_round(&mut state, &mut lists, keep_weak, &mut pending,
+                    &mut || host.as_mut().is_some_and(|host| host.key_pending())) else { return false };
+                if more {
                     marking.add(&mut own, &mut pending);
                     continue;
                 }
@@ -2387,7 +2373,6 @@ impl Vm {
         }
         let i = v.payload() as usize - 1;
         let object = handed.object();
-        if shares_nodes(object) { state.shared_seen.push(i as u32); }
         #[cfg(test)]
         { state.holders_read[usize::from(shares_nodes(object))] += usize::from(shares_storage(object)); }
         let native_nodes = &mut state.native_nodes;
@@ -2421,8 +2406,11 @@ impl Vm {
             data::Object::Marker(m) => m.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
             data::Object::Overlay(o) => o.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
             data::Object::String(s) | data::Object::RawString(s) => s.properties.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
-            data::Object::HashTable(t) if t.weakness == hash::Weakness::None => t.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
-            data::Object::HashTable(_) => state.weak_tables.push(i),
+            // A strong table the workers trace (`gc_mark::Seen::Table`).
+            data::Object::HashTable(t) => {
+                debug_assert!(t.weakness != hash::Weakness::None, "a strong table handed over");
+                state.weak_tables.push(i);
+            }
             _ => unreachable!("a kind the workers trace"),
         }
     }
@@ -2841,7 +2829,7 @@ mod tests {
     /// young. What is stored into each holder of storage written past its
     /// entry afterwards survives the next minor, its oracle agreeing.
     #[test]
-    fn a_minor_reads_the_holders_the_last_minor_met() {
+    fn a_minor_keeps_what_each_holder_was_given() {
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
         vm.set_gc_verify(true);
@@ -2851,11 +2839,7 @@ mod tests {
           (set-buffer minor-buffer) (setq buffer-undo-list t) (insert \"hello world\")
           (setq minor-indirect (make-indirect-buffer minor-buffer \"minor-listed-indirect\")) (set-buffer minor-indirect)").unwrap();
         vm.collect(&mut []);
-        // A full that compacted nothing leaves the holders it met, so no
-        // minor asks every object its kind.
-        assert!(vm.shared_holders.is_some(), "the full left its list");
         assert!(vm.collect_minor(&[]));
-        assert!(vm.shared_holders.is_some(), "the minor left its list");
         // Through the indirect buffer: the base's text is written, and
         // nothing of the base's entry.
         vm.eval_source_raw("(put-text-property 1 4 'minor (list 31))
@@ -3031,11 +3015,10 @@ mod tests {
         vm.eval_source_raw("(put-text-property 5 8 'face (list 'italic) untouched-indirect)").unwrap();
         assert!(vm.collect_minor(&[]));
         assert_eq!(vm.gc_stress.minor_holders_read[0], 1, "the indirect buffer stored through, alone");
+        // A char-table write stores into the table's entry, as any write does.
         vm.eval_source_raw("(aset untouched-table ?a (list 'young))").unwrap();
-        let table = vm.eval_source_raw("untouched-table").unwrap().index(0).unwrap() - 1;
-        vm.objects.forget_store(table);
         assert!(vm.collect_minor(&[]));
-        assert!(vm.gc_stress.minor_holders_read[1] > 0, "a char-table write reads the holders of nodes");
+        assert!(vm.gc_stress.minor_holders_read[1] > 0, "a char-table write reads the table");
         vm.eval_source_raw(young).unwrap();
         assert!(vm.collect_minor(&[]));
         assert_eq!(vm.gc_stress.minor_holders_read[0], 0);
@@ -3103,11 +3086,12 @@ mod tests {
         vm.collect(&mut []);
     }
 
-    /// A char-table node two old holders share, written through the table,
-    /// which then lets the node go: the sub table, which nothing stored
-    /// into, holds the young value alone, and the counted write reads it.
+    /// A char-table node two old holders share, written through the table:
+    /// the write makes the table new nodes, which a minor reads through the
+    /// table's store, and the sub table, whose node nothing writes, keeps
+    /// what it held.
     #[test]
-    fn a_minor_keeps_what_a_shared_node_was_given() {
+    fn a_minor_keeps_what_a_write_through_a_shared_node_gave() {
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
         vm.set_gc_verify(true);
@@ -3116,14 +3100,12 @@ mod tests {
           (set-char-table-range shared-table '(0 . 127) shared-sub)")).unwrap();
         vm.collect(&mut []);
         assert!(vm.collect_minor(&[]));
-        vm.eval_source_raw("(aset shared-table ?a (list 'young)) (set-char-table-range shared-table '(0 . 127) nil)").unwrap();
-        let table = vm.eval_source_raw("shared-table").unwrap().index(0).unwrap() - 1;
-        vm.objects.forget_store(table);
+        vm.eval_source_raw("(aset shared-table ?a (list 'young))").unwrap();
         assert!(vm.collect_minor(&[]));
         vm.eval_source_raw("(dotimes (i 2000) (setq shared-junk (list i i)))").unwrap();
         assert!(vm.collect_minor(&[]));
-        let kept = vm.eval_source_raw("(and (string-search \"(young)\" (format \"%S\" shared-sub)) t)").unwrap();
-        assert_eq!(kept, Value::TRUE, "the sub table still holds what the shared node was given");
+        let kept = vm.eval_source_raw("(list (aref shared-table ?a) (and (string-search \"(young)\" (format \"%S\" shared-sub)) t))").unwrap();
+        assert_eq!(vm.display(kept).unwrap(), "((young) nil)", "the table holds what it was given; the sub table, what it held");
         vm.collect(&mut []);
     }
 

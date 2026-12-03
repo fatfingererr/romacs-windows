@@ -9,6 +9,9 @@ mod mode_line;
 /// (`Vm::status_bar_line`, `status_bar_target`).
 #[derive(Clone)]
 pub(crate) struct BarLine(mode_line::Band);
+/// The pieces of the status bar's last line, and the key they were
+/// expanded under less what only `%'-specs read (`BarKey::stable').
+pub(crate) struct BarPieces(status_bar::BarKey, Vec<mode_line::Piece>);
 #[path = "status_bar.rs"]
 mod status_bar;
 #[path = "mini_window.rs"]
@@ -2753,11 +2756,11 @@ impl Vm {
         let (buffer, start, shows) = (w.buffer, w.start, w.shows);
         let start = self.marker_position_value(start)?.integer_value().unwrap_or(1);
         let modiff = self.buffer_state(buffer)?.modiff;
-        let accessible = match self.object(buffer)? {
-            Object::Buffer(b) => { let region = b.accessible(); (region.start.0, region.end.0) }
-            Object::ByteBuffer(b) => (b.restriction.start.0, b.restriction.end.0),
-            _ => (0, 0),
-        };
+        let object = self.object(buffer)?;
+        let accessible = crate::text_access::TextRef::of(object).map_or((0, 0), |text| {
+            let r = text.accessible();
+            (r.start.0, r.end.0)
+        });
         let selected = self.selected_window_value()?;
         Ok(KeyHead {
             collections: self.gc_stats.collections,
@@ -3179,9 +3182,12 @@ impl Vm {
         let Ok(b) = self.shown_text(buffer) else {
             return Err("Unicode display buffer required".into());
         };
-        let saved_point = b.char_of_byte(b.point)?;
         let begv = b.char_of_byte(b.accessible().start)?.0 + 1;
         let zv = b.char_of_byte(b.accessible().end)?.0 + 1;
+        // The buffer's own point, as GNU saves PT: a unibyte buffer's display
+        // mirror shows a point past ZV clipped, which must not come back.
+        let text = self.text(buffer)?;
+        let saved_point = text.char_of_byte(text.point())?;
         let real_selected = self.selected_window_value()?;
         if self.var(root) != real_selected {
             let point = self.window_point_value(self.var(root))?.as_integer()?;
@@ -3203,26 +3209,21 @@ impl Vm {
         self.frame_mut(self.frame_value_peek())?.selected = self.var(saved);
         self.set_var(saved, Value::UNBOUND);
         // Resolve the traced buffer again after collecting :eval, restoring
-        // by character position if Lisp changed its text. As in GNU's restore,
-        // a saved point beyond the new ZV falls back to the buffer's true end.
+        // by character position if Lisp changed its text. As GNU's restore
+        // (xdisp.c redisplay_window) does in either kind of buffer, a saved
+        // point before BEGV goes to BEGV and one beyond ZV to the true end, Z.
         let buffer = self.var(buffer_slot);
-        if let Object::ByteBuffer(b) = self.object_mut(buffer)? {
-            b.point = ByteOffset(saved_point.0.clamp(b.restriction.start.0, b.restriction.end.0));
-            return outcome;
-        }
-        let Object::Buffer(b) = self.object_mut(buffer)? else {
-            return Err("Unicode display buffer required".into());
-        };
-        let accessible = b.accessible();
-        let begv = b.char_of_byte(accessible.start)?;
-        let zv = b.char_of_byte(accessible.end)?;
-        b.point = if saved_point < begv {
+        let mut text = self.text_mut(buffer)?;
+        let read = text.read();
+        let accessible = read.accessible();
+        let point = if saved_point < read.char_of_byte(accessible.start)? {
             accessible.start
-        } else if saved_point > zv {
-            b.byte_of_char(crate::coordinates::CharOffset(b.len_chars()))?
+        } else if saved_point > read.char_of_byte(accessible.end)? {
+            ByteOffset(read.len_bytes())
         } else {
-            b.byte_of_char(saved_point)?
+            read.byte_of_char(saved_point)?
         };
+        text.set_point(point);
         // snapshot_window_inner chooses the band face after restoration,
         // using the real selection, not the temporary evaluation context.
         outcome
@@ -3271,11 +3272,21 @@ impl Vm {
         match plan {
             None | Some(Plain::Kept) => return Ok(true),
             Some(Plain::First) => {
-                self.treesit_stopgap(root, text_height)?;
-                return Ok(true);
+                let Some(view) = self.treesit_view_tree(root, buffer_slot, text_height)? else {
+                    self.treesit_stopgap(root, text_height)?;
+                    return Ok(true);
+                };
+                let shown = self.redisplay_window_fontify_range(root, buffer_slot, text_height, Ahead::Not);
+                Vm::treesit_view_end(view);
+                return shown;
             }
             Some(Plain::No) => {}
         }
+        self.redisplay_window_fontify_range(root, buffer_slot, text_height, ahead)
+    }
+    /// Fontify the rows the window in ROOT shows, the walk
+    /// `redisplay_window_fontify' describes.
+    fn redisplay_window_fontify_range(&mut self, root: usize, buffer_slot: usize, text_height: u32, ahead: Ahead) -> Result<bool> {
         let mut range = self.displayed_range(self.var(root), text_height)?;
         if let (Ahead::Done { start, end, state }, Some((from, to))) = (ahead, range)
             && from == start && self.window_text_state(root)? == state {
@@ -3361,6 +3372,21 @@ impl Vm {
         if switched || (after.1, after.2) != (before.1, before.2) { return Ok(Ahead::Not); }
         Ok(Ahead::Done { start, end, state: after })
     }
+    /// The view tree the window in ROOT fontifies from while its buffer's
+    /// first whole parse runs (`treesit::view`): none when the rows it
+    /// shows are fontified already, or its parsers can take none.
+    fn treesit_view_tree(&mut self, root: usize, buffer_slot: usize, text_height: u32) -> Result<Option<crate::treesit::view::View>> {
+        let window = self.var(root);
+        let Some((start, end)) = self.displayed_range(window, text_height)? else { return Ok(None) };
+        let at = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
+        if !matches!(crate::prim::fontify_next(self, window, at(start), at(end), false), Ok(Some(_))) {
+            return Ok(None);
+        }
+        let buffer = self.var(buffer_slot);
+        let Ok(b) = self.shown_text(buffer) else { return Ok(None) };
+        let (from, to) = (b.byte_of_char(crate::coordinates::CharOffset(start - 1))?.0, b.byte_of_char(crate::coordinates::CharOffset(end - 1))?.0);
+        self.treesit_view_begin(buffer, from, to)
+    }
     /// The window in ROOT, waiting for its first parse, takes the stopgap
     /// faces of the rows it shows (`romacs-treesit--stopgap`,
     /// `lisp/romacs-treesit.el`): lexical faces from the syntax table
@@ -3421,11 +3447,15 @@ impl Vm {
         let Some(text) = self.treesit_text_of(buffer)? else { return Ok(Plain::No) };
         text.unshown.fontified();
         if self.process_jobs.wake().is_none() {
+            self.treesit_view_landed(buffer)?;
             return Ok(Plain::No);
         }
         let pending = self.treesit_early_pending(buffer)?;
         if pending && !self.treesit_plain.contains(&id) {
             self.treesit_plain.push(id);
+        }
+        if !pending {
+            self.treesit_view_landed(buffer)?;
         }
         Ok(if pending { Plain::First } else { Plain::No })
     }
@@ -3832,10 +3862,10 @@ impl Vm {
         let start = self.marker_position_value(self.window(window)?.start)?.integer_value().unwrap_or(1) as usize;
         // A buffer the window does not show (`format-mode-line' BUFFER)
         // stands at its own point.
-        let point = match self.object(buffer)? {
-            Object::Buffer(b) if self.window(window)?.buffer != buffer => b.char_of_byte(b.point)?.0 + 1,
-            Object::ByteBuffer(b) if self.window(window)?.buffer != buffer => b.point.0 + 1,
-            _ => self.window_point_value(window)?.as_integer()? as usize,
+        let point = if self.window(window)?.buffer == buffer {
+            self.window_point_value(window)?.as_integer()? as usize
+        } else {
+            self.buffer_point_position(buffer)? as usize
         };
         let rule = self.width_rule()?;
         let (_, displayed) = self.window_rows(text_height);

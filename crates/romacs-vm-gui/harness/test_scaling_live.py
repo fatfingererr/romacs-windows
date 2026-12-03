@@ -60,6 +60,20 @@ class Verdict(unittest.TestCase):
         self.assertEqual(deep['status'], 'FAIL')
         self.assertIn('native stack', deep['reason'])
 
+    def test_bytes_gate_requires_equal_positive_reads_even_with_known(self):
+        probe = {**PROBE, 'bytes': True, 'slope': 20.0, 'known': 'ticket'}
+        same = s.verdict(probe, {'instructions': 10**7, 'bytes': 524288}, {'instructions': 10**7, 'bytes': 524288})
+        grew = s.verdict(probe, {'instructions': 10**7, 'bytes': 524288}, {'instructions': 10**7, 'bytes': 1048576})
+        none = s.verdict(probe, {'instructions': 10**7, 'bytes': None}, {'instructions': 10**7, 'bytes': 524288})
+        self.assertEqual((same['status'], same['bytes_n'], same['bytes_kn']), ('PASS', 524288, 524288))
+        self.assertIn('bytes 524288 vs 524288', s.table([same]))
+        self.assertEqual(grew['status'], 'FAIL')
+        self.assertIn('bytes read grew from 524288 at N to 1048576 at K*N', grew['reason'])
+        self.assertEqual(none['status'], 'FAIL')
+        self.assertIn('no bytes read recorded', none['reason'])
+        self.assertTrue(s.probe_entry({'name': 'a', 'n': 3, 'bytes': True})['bytes'])
+        self.assertFalse(s.probe_entry({'name': 'a', 'n': 3})['bytes'])
+
     def test_idle_steps_set_aside_for_a_paint_are_on_the_row(self):
         probe = {**PROBE, 'gui': True, 'idle': True}
         r = s.verdict(probe, {'instructions': 10**7, 'disturbed': 1}, {'instructions': 10**7, 'disturbed': 0})

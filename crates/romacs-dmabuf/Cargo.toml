@@ -1,0 +1,26 @@
+[package]
+name = "romacs-dmabuf"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "DMA-BUF interop for the renderer's wgpu device: the interop device, the formats it samples, and importing a buffer to copy it out"
+
+[features]
+default = []
+# Exporting a DMA-BUF from a device of its own, for other crates' tests.
+testing = []
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ash = "0.38"
+rustix = { workspace = true, features = ["fs"] }
+wgpu.workspace = true
+wgpu-hal.workspace = true
+
+[dev-dependencies]
+pollster.workspace = true
+romacs-dmabuf = { path = ".", features = ["testing"] }
+
+[lints]
+workspace = true

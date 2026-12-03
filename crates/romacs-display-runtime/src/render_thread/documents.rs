@@ -10,7 +10,8 @@ use std::sync::Arc;
 
 use romacs_display_protocol::document::{DocumentChange, DocumentEvent, PageRect};
 use romacs_documents::{DocId, Engine, Priority, RenderJob, Target};
-use romacs_renderer_wgpu::document::{DocumentGpuHost, Message, Opened, PageKey, PageSource, Pending, Picture};
+use romacs_renderer_wgpu::document::{DocumentGpuHost, Message, Opened, Opening, PageKey, PageSource, Pending, Picture};
+use romacs_renderer_wgpu::document::store::MAX_PICTURE;
 
 use super::RenderApp;
 
@@ -35,7 +36,7 @@ impl PageSource for Source {
     fn render(&self, key: PageKey, ahead: bool, done: Box<dyn FnOnce(Result<Picture, String>) + Send>) -> Box<dyn Pending> {
         let priority = if ahead { Priority::Ahead } else { Priority::Visible };
         let job = RenderJob { doc: self.doc, page: key.page, width: key.width, invert: key.invert, priority };
-        Box::new(Job(self.engine.render(job, Box::new(move |pixels| {
+        Box::new(Job(self.engine.render_with_limit(job, Some(MAX_PICTURE), Box::new(move |pixels| {
             done(pixels.map(|p| Picture { width: p.width, height: p.height, rgba: p.rgba }).map_err(|e| e.to_string()));
         }))))
     }
@@ -53,6 +54,10 @@ impl PageSource for Source {
         let selection = self.engine.select(self.doc, page, from, to).map_err(|e| e.to_string())?;
         Ok((selection.text, selection.rects))
     }
+
+    fn page_sizes(&self) -> Result<Vec<(f32, f32)>, String> {
+        Ok(self.engine.page_sizes(self.doc).map_err(|e| e.to_string())?.as_ref().clone())
+    }
 }
 
 /// Whether ERROR says the document needs a (better) password.
@@ -60,12 +65,12 @@ fn needs_password(error: &romacs_documents::Error) -> bool {
     matches!(error, romacs_documents::Error::NeedsPassword)
 }
 
-/// Open PATH with the engine: its source and page sizes, or why not.
+/// Open PATH with the engine: its source, page count and first page's
+/// size, or why not. Every page's size is asked for later, by the store.
 fn open(path: &std::path::Path, password: Option<&str>) -> Opened {
     let engine = Engine::global();
     let info = engine.open(path, password).map_err(|e| (e.to_string(), needs_password(&e)))?;
-    let sizes = engine.page_sizes(info.id).map_err(|e| (e.to_string(), false))?;
-    Ok((Arc::new(Source { engine, doc: info.id }), sizes.as_ref().clone()))
+    Ok(Opening { source: Arc::new(Source { engine, doc: info.id }), pages: info.pages, first_page: info.first_page })
 }
 
 impl RenderApp {
@@ -110,13 +115,15 @@ impl RenderApp {
         let scale = self.frame_windows.windows.values().filter(|w| w.window().is_some())
             .map(|w| w.scale_factor() as f32).fold(0.0f32, f32::max);
         self.documents.set_scale(scale);
+        // A view drawn is a surface written: the windows showing it redraw
+        // (`redraw_written_surfaces`), and a scroll still moving keeps the
+        // loop awake (`documents_busy`).
         let mut documents = std::mem::take(&mut self.documents);
-        let ticked = self.document_host().map(|host| documents.tick(now, host));
+        if let Some(host) = self.document_host() {
+            documents.tick(now, host);
+        }
         self.documents = documents;
         self.flush_document_events();
-        if ticked.is_some_and(|t| t.moving || t.redrawn) {
-            self.request_documents_redraw();
-        }
     }
 
     /// Whether a view needs the loop again soon: a scroll still moving, or

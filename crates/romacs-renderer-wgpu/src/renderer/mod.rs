@@ -24,6 +24,7 @@ mod cursor_presentation;
 mod draw;
 mod documents;
 mod dynamic_buffer;
+pub mod external_surfaces;
 mod frame_submission;
 mod paint;
 mod panes;

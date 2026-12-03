@@ -71,17 +71,19 @@ one before where it last ended written again; keep why, should it fail."
     (condition-case err
         (romacs-agent-log--writing
           (let* ((read-from (or romacs-agent-log-faces--current start))
+                 (face-end (if (eq (char-after end) ?\n) (1+ end) end))
                  (from (if romacs-agent-log-faces--whole
                            ;; Read whole: a definition reaches back as well.
-                           (progn (romacs-markdown-fontify-region start end nil (or romacs-agent-log-faces--end t)) start)
-                         (romacs-markdown-fontify-region read-from end romacs-agent-log-faces--end t))))
+                           (progn (romacs-markdown-fontify-region start face-end nil (or romacs-agent-log-faces--end t)) start)
+                         (romacs-markdown-fontify-region read-from face-end romacs-agent-log-faces--end t))))
             ;; A definition just read: whole from now on, and now.
             (when (and (not romacs-agent-log-faces--whole)
-                       (romacs-agent-log-faces--defines-p read-from end))
+                       (romacs-agent-log-faces--defines-p read-from face-end))
               (setq romacs-agent-log-faces--whole t
                     ;; Its grids back to their Markdown, read with the rest.
-                    end (romacs-agent-log-tables-restore start end))
-              (romacs-markdown-fontify-region start end nil t)
+                    end (romacs-agent-log-tables-restore start end)
+                    face-end (if (eq (char-after end) ?\n) (1+ end) end))
+              (romacs-markdown-fontify-region start face-end nil t)
               (setq from start))
             (setq romacs-agent-log-faces--current (set-marker (or romacs-agent-log-faces--current (make-marker)) from)
                   romacs-agent-log-faces--end (set-marker (or romacs-agent-log-faces--end (make-marker)) end))))

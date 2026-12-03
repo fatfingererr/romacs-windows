@@ -453,11 +453,8 @@ impl Vm {
         let marker = self.window(v)?.point;
         self.set_marker_object(marker, pos, buffer)?;
         let pos = self.marker_position_value(marker)?.as_integer()?;
-        match self.object_mut(buffer)? {
-            Object::Buffer(b) => b.point = b.byte_of_char(coordinates::CharOffset((pos - 1) as usize))?,
-            Object::ByteBuffer(b) => b.point = crate::coordinates::ByteOffset((pos - 1) as usize),
-            _ => return Err("buffer required".into()),
-        }
+        let at = self.text(buffer)?.byte_of_char(coordinates::CharOffset((pos - 1) as usize))?;
+        self.text_mut(buffer)?.set_point(at);
         Ok(())
     }
     /// GNU window_discard_buffer_from_window (ALL false): BUFFER leaves
@@ -510,13 +507,7 @@ impl Vm {
             // 32.0.50, assigning a buffer whose point is 7 leaves
             // window-point at 7 and selecting the window puts point
             // at 7.
-            let pos = {
-                match self.object(buffer)? {
-                    Object::Buffer(buf) => Value::integer((buf.char_of_byte(buf.point)?.0 + 1) as i64)?,
-                    Object::ByteBuffer(buf) => Value::integer(buf.point.0 as i64 + 1)?,
-                    _ => return Err("buffer required".into()),
-                }
-            };
+            let pos = Value::integer(self.buffer_point_position(buffer)?)?;
             self.set_marker_object(point, pos, buffer)?;
             // GNU restores `b->last_window_start` here; VM2 keeps no
             // per-buffer last window start, so it starts at 1. See
@@ -1585,6 +1576,17 @@ impl Vm {
         }
         Ok(())
     }
+    /// Fset_window_start on live window V: its start marker to POSITION,
+    /// its end stale, and unless NOFORCE redisplay held to that start.
+    /// POSITION, answered.
+    pub(crate) fn set_window_start(&mut self, v: Value, position: Value, noforce: bool) -> Result<Value> {
+        self.set_marker_object(self.window(v)?.start, position, self.window(v)?.buffer)?;
+        let w = self.window_mut(v)?;
+        w.end_valid = false;
+        // NOFORCE lets redisplay move the start to keep point visible.
+        if !noforce { w.force_start = true; }
+        Ok(position)
+    }
     pub(super) fn window_primitive(
         &mut self,
         p: Primitive,
@@ -1696,16 +1698,7 @@ impl Vm {
                 }
             }
             WindowStart => self.marker_position_value(self.window(v)?.start)?,
-            SetWindowStart => {
-                self.set_marker_object(self.window(v)?.start, b, self.window(v)?.buffer)?;
-                let w = self.window_mut(v)?;
-                w.end_valid = false;
-                // NOFORCE lets redisplay move the start to keep point visible.
-                if c == Value::NIL {
-                    w.force_start = true;
-                }
-                b
-            }
+            SetWindowStart => self.set_window_start(v, b, c != Value::NIL)?,
             WindowParent => self.window(v)?.parent,
             WindowChild => self
                 .window(v)?
@@ -2191,11 +2184,12 @@ impl<'a> Windows<'a> {
         } else if pos == Value::NIL && w == self.vm.window_root(SELECTED) {
             // PT: the current buffer's point, whichever buffer W shows.
             let index = self.vm.buffer_index().map_err(internal)?;
-            Some(match &self.vm.objects[index] {
-                Object::Buffer(b) => b.char_of_byte(b.point).map_err(internal)?.0 as i64 + 1,
-                Object::ByteBuffer(b) => b.point.0 as i64 + 1,
-                _ => return Err(internal("buffer required".into())),
-            })
+            Some(
+                self.vm
+                    .text_at(index)
+                    .and_then(crate::text_access::TextRef::pt)
+                    .map_err(internal)?,
+            )
         } else if pos == Value::NIL {
             let point = self.get(w)?.point;
             Some(self.vm.marker_position_value(point).map_err(internal)?.as_integer().map_err(internal)?)
@@ -2213,15 +2207,11 @@ impl<'a> Windows<'a> {
         let (start, buffer) = { let x = self.get(w)?; (x.start, x.buffer) };
         let top = self.vm.marker_position_value(start).map_err(internal)?.as_integer().map_err(internal)?;
         // A unibyte buffer's positions are its bytes'.
-        let (begv, zv) = match self.vm.object(buffer).map_err(internal)? {
-            Object::Buffer(b) => {
-                let accessible = b.accessible();
-                let char_at = |byte| b.char_of_byte(byte).map(|c| c.0 as i64 + 1).map_err(internal);
-                (char_at(accessible.start)?, char_at(accessible.end)?)
-            }
-            Object::ByteBuffer(b) => (b.restriction.start.0 as i64 + 1, b.restriction.end.0 as i64 + 1),
-            _ => return Err(internal("buffer required".into())),
-        };
+        let (begv, zv) = self
+            .vm
+            .text(buffer)
+            .and_then(crate::text_access::TextRef::bounds)
+            .map_err(internal)?;
         if posint.is_some_and(|p| p < top || p > zv) || top < begv || top > zv || !self.vm.display_state.hosted {
             return Ok(None);
         }
@@ -2941,6 +2931,23 @@ impl<'a> Windows<'a> {
     }
     pub(crate) fn selected_window(&mut self) -> Out {
         self.vm.selected_window_value().map_err(Fault::Error)
+    }
+    /// The buffer live WINDOW shows.
+    pub(crate) fn buffer(&mut self, window: Value) -> Out {
+        let window = self.live(window)?;
+        Ok(self.get(window)?.buffer)
+    }
+    /// `set-window-start' of live WINDOW to POSITION, forced.
+    pub(crate) fn set_start(&mut self, window: Value, position: i64) -> std::result::Result<(), Fault> {
+        let window = self.live(window)?;
+        let position = Value::integer(position).map_err(Fault::Error)?;
+        self.vm.set_window_start(window, position, false).map_err(Fault::Error)?;
+        Ok(())
+    }
+    /// `window-parameter' of WINDOW, a window, for KEY: nil when unset.
+    pub(crate) fn parameter(&mut self, window: Value, key: Value) -> Out {
+        let window = self.vm.window(window).map_err(Fault::Error)?;
+        Ok(window.parameters.iter().find(|(k, _)| *k == key).map_or(Value::NIL, |(_, v)| *v))
     }
     /// Whether live WINDOW's point is at its old point.
     pub(crate) fn old_point_is_point(&mut self, window: Value) -> std::result::Result<bool, Fault> {

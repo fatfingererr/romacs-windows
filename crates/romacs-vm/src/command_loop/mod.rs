@@ -34,6 +34,7 @@ mod reader_tests;
 
 pub(crate) use keyseq::{read_key_sequence, read_key_sequence_vs};
 pub(crate) use idle::idle_round;
+pub(crate) use dispatch::native as native_command;
 pub use idle::IdleRound;
 pub(crate) use read_char::read_filtered_event;
 pub(crate) use idle::special as special_host_key;
@@ -398,6 +399,20 @@ impl Args {
     pub(super) fn two(a: Value, b: Value) -> Self {
         Self { values: [a, b], count: 2 }
     }
+}
+
+/// Run BODY in a fresh non-command busy scope (first `C-g` queues as key 7;
+/// a second while still running force-quits), saving and restoring the outer
+/// `BusyState` (including its `defer_first` flag) on every exit.
+pub(crate) fn non_command_scope<'b, T>(
+    m: &mut M<'_, 'b>,
+    gc: Gc<'_, 'b>,
+    body: impl FnOnce(&mut M<'_, 'b>, Gc<'_, 'b>) -> T,
+) -> T {
+    let saved = m.leaf((), |vm, ()| vm.enter_non_command_scope().as_u8());
+    let outcome = body(m, gc);
+    m.leaf(saved, |vm, saved| vm.restore_busy_state(crate::quit::BusyState::from_u8(saved)));
+    outcome
 }
 
 /// The function NAME called on the arguments ARGS gives, its value dropped.

@@ -172,6 +172,7 @@ fn content_digest(file: &std::fs::File, len: u64) -> std::io::Result<[u8; 32]> {
             let mut digest = sha2::Sha256::new();
             while at < end {
                 let n = (end - at).min(buffer.len() as u64) as usize;
+                // HOST(pure): a positional read of the world store's file, to hash it
                 file.read_exact_at(&mut buffer[..n], at)?;
                 digest.update(&buffer[..n]);
                 at += n as u64;

@@ -1,6 +1,7 @@
-//! What a c-mode buffer's locals store into tables every buffer shares,
+//! What a CC Mode buffer's locals store into tables every buffer shares,
 //! none: the declaration tables (`romacs_vm::declaration_stores`), counted over
-//! one buffer's c-mode setup and over its kill, at steady state. GNU keeps
+//! one buffer's `objc-mode` setup and over its kill, at steady state (CC
+//! Mode, whose setup makes over 200 locals; `c-mode` is `c-ts-mode` now). GNU keeps
 //! a buffer's locals in the buffer (`local_var_alist`), where neither
 //! stores into anything but that buffer.
 #[path = "support/gnu_lisp.rs"]
@@ -18,22 +19,22 @@ fn stores(vm: &mut Vm, source: &str) -> (u64, String) {
 }
 
 #[test]
-fn a_c_mode_buffers_locals_store_into_no_shared_table() {
+fn a_cc_mode_buffers_locals_store_into_no_shared_table() {
     let (setup, kill, locals) = std::thread::Builder::new().stack_size(256 << 20).spawn(|| {
         let mut vm = gnu_lisp(&[]);
         // Warm: cc-mode loaded and one buffer set up, as every later one finds it.
-        vm.eval_source(&format!("(progn (require 'cc-mode) (with-temp-buffer (insert {TEXT}) (c-mode)) t)")).unwrap();
+        vm.eval_source(&format!("(progn (require 'cc-mode) (with-temp-buffer (insert {TEXT}) (objc-mode)) t)")).unwrap();
         let (setup, locals) = stores(&mut vm, &format!(
             "(progn (setq cc-buffer (generate-new-buffer \"cc\"))
-                    (with-current-buffer cc-buffer (insert {TEXT}) (c-mode))
+                    (with-current-buffer cc-buffer (insert {TEXT}) (objc-mode))
                     (length (buffer-local-variables cc-buffer)))"));
         let (kill, _) = stores(&mut vm, "(kill-buffer cc-buffer)");
         (setup, kill, locals.parse::<u64>().unwrap())
     }).unwrap().join().unwrap();
-    eprintln!("c-mode: {locals} locals, {setup} shared stores in setup, {kill} in the kill");
+    eprintln!("objc-mode: {locals} locals, {setup} shared stores in setup, {kill} in the kill");
     // A buffer's locals live in the buffer: neither the setup nor the
     // kill stores a local into a shared table.
-    assert!(locals >= 200, "c-mode's locals: {locals}");
+    assert!(locals >= 200, "objc-mode's locals: {locals}");
     assert_eq!(setup, 0, "setup's shared stores for {locals} locals");
     assert_eq!(kill, 0, "kill's shared stores for {locals} locals");
 }

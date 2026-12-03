@@ -12,11 +12,16 @@ import sys
 from lab import private_env
 
 HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[3]
+sys.path.insert(0, str(REPO / "tools/lib"))
+import treesit_grammars  # noqa: E402
 FONT = "Iosevka"
 FG, BG, CARET = "#e0e0e0", "#181818", "#ff00ff"
 TERMINALS = ("romacs-term", "ghostty", "alacritty")
 APPS = ("romacs", "gnu", "zed", *TERMINALS)
 INIT = HERE / "init.el"
+# The composer fixtures: CHATS[name] synthetic sessions stream beside it.
+CHATS = {"chat": 0, "chat-streams": 3}
 LINE = 51
 GAP = 32  # blank cells between the caret and the line's existing text
 
@@ -42,7 +47,9 @@ FIXTURES = {
     "markdown": Fixture("md", "markdown-mode", "Paragraph **{i}** and `code`.", column=0),
     "elisp": Fixture("el", "emacs-lisp-mode", '(message "fixture {i}")'),
     "c-ts": Fixture("c", "c-ts-mode", "int value_{i} = {i};", explicit=True),
-    "c-classic": Fixture("c", "c-mode", "int value_{i} = {i};", explicit=True),
+    # GNU's CC Mode, a reference: most GNU users run it. Romacs's c-mode is
+    # c-ts-mode, measured by "c-ts", the comparison.
+    "cc-mode-reference": Fixture("c", "c-mode", "int value_{i} = {i};", explicit=True),
     "rust": Fixture("rs", "rust-ts-mode", "const VALUE_{i}: u32 = {i};", explicit=True),
     "python": Fixture("py", "python-mode", "value_{i} = {i}"),
     "org": Fixture("org", "org-mode", "* Heading {i}"),
@@ -63,7 +70,7 @@ def make_fixture(root, name):
     # its existing text. The Emacs fixture computes its own indentation.
     body = {
         "c-ts": ("void keypath_fixture(void)", "{", "/* sentence */", "}"),
-        "c-classic": ("void keypath_fixture(void)", "{", "/* sentence */", "}"),
+        "cc-mode-reference": ("void keypath_fixture(void)", "{", "/* sentence */", "}"),
         "rust": ("fn keypath_fixture() {", "    // fixture body", "// sentence", "}"),
         "python": ("def keypath_fixture():", "    value = 0", "# sentence", ""),
         "elisp": ("(progn", "  (ignore)", ";; sentence", ")"),
@@ -86,9 +93,11 @@ def lookup(command):
 
 
 def row_availability(app, fixture):
-    if app == "zed" and fixture in ("elisp", "org", "c-classic"):
+    if fixture == "cc-mode-reference" and app != "gnu":
+        return "n/a", "GNU cc-mode (reference); Romacs's c-mode is c-ts-mode, the c-ts row"
+    if app == "zed" and fixture in ("elisp", "org"):
         return "n/a", "Zed has no corresponding bundled mode"
-    if fixture == "chat" and app != "romacs":
+    if fixture in CHATS and app != "romacs":
         return "n/a", "Romacs agent composer"
     return None
 
@@ -186,17 +195,28 @@ def prepare(root, app, fixture, binary, wayland, args):
             return [binary, "-v", "--config-file", config, "-e", *pty], env
         env["ROMACS_PRESENT_TRACE"] = str(root / "present.jsonl")
         return emacs_command(app, binary, env, args), env
-    if fixture == "chat":
+    if fixture in CHATS:
         if args.agent_bin_dir:
             env["PATH"] = f"{args.agent_bin_dir}{os.pathsep}{env.get('PATH', '')}"
         (root / "provider").mkdir()
+        (root / "claude").mkdir()  # init.el's Claude provider's config directory
         env["KEYPATH_PROVIDER"] = str(HERE / "fake_codex.py")
+        if CHATS[fixture]:
+            env.update(KEYPATH_STREAMS=str(CHATS[fixture]), KEYPATH_HARNESS=str(HERE.parent / "fake_harness.py"))
+        if args.usage_log:
+            # The evaluator's `main' records, which init.el flushes each second.
+            env["ROMACS_USAGE_LOG"] = str(root / "usage.jsonl")
         return emacs_command(app, binary, env, args), env
     path = make_fixture(root, fixture)
     if app == "zed":
         data = make_zed(root)
         return [binary, "--foreground", "--user-data-dir", data, f"{path}:{LINE}:{FIXTURES[fixture].column+1}"], env
     env.update(KEYPATH_FILE=str(path), KEYPATH_MODE=FIXTURES[fixture].mode)
+    if app == "romacs" and getattr(args, "agent_stream", None):
+        env.update(KEYPATH_AGENT_STREAM=str(args.agent_stream), KEYPATH_AGENT_STREAM_PACE=args.agent_stream_pace,
+                   KEYPATH_AGENT_STREAM_EL=str(HERE.parent / "agent_stream/stream.el"))
+        if args.usage_log:
+            env["ROMACS_USAGE_LOG"] = str(root / "usage.jsonl")
     if FIXTURES[fixture].explicit:
         env["KEYPATH_EXPLICIT"] = "1"
     if FIXTURES[fixture].column == 0:
@@ -225,6 +245,35 @@ def version(binary, app, env, args):
         return dict(path=binary, sha256=digest, version=description, exit=result.returncode)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return dict(path=binary, sha256=digest, error=str(exc))
+
+
+def pinned_grammars(args):
+    """The grammars Romacs links for the C and Rust rows, built for GNU
+    under --output; None where they cannot be built."""
+    try:
+        directory, args.grammar_commits = treesit_grammars.pinned(REPO, args.output / "grammars", ["c", "rust"])
+        return directory
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        print(f"keypath: no pinned grammars for GNU ({exc}); GNU loads its own", file=sys.stderr)
+        return None
+
+
+def c_grammar(binary, app, env, args):
+    """The C grammar APP loads with init.el's grammar directory."""
+    if not binary:
+        return "executable unavailable"
+    if app.startswith("romacs"):
+        env = romacs_env(env.copy(), args)
+    argv = [binary, "-Q", "--batch"]
+    if args.grammars:
+        argv += ["--eval", f"(push {json.dumps(str(args.grammars))} treesit-extra-load-path)"]
+    argv += ["--eval", treesit_grammars.PROBE.format(language="c")]
+    try:
+        out = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        out = str(exc)
+    commits = getattr(args, "grammar_commits", {})
+    return treesit_grammars.describe(out, "c", args.grammars if commits else None, commits.get("c"))
 
 
 def graphics(root, app):

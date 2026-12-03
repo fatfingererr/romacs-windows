@@ -55,7 +55,7 @@ impl Vm {
     }
     /// Why this VM cannot be captured, or Ok when it can.
     pub fn world_quiescent(&self) -> Result<(), String> {
-        let checks: [(&str, bool); 44] = [
+        let checks: [(&str, bool); 40] = [
             ("stack", self.mutator.stack.is_empty()),
             ("site_leaf", self.mutator_rest.site_leaf == (0, 0)),
             ("images", self.images.is_empty()),
@@ -64,6 +64,7 @@ impl Vm {
             ("entries", self.mutator.entries == 0),
             ("external_roots", self.mutator.external_roots.is_empty()),
             ("suspended", self.mutator_rest.suspended.is_empty()),
+            ("frames", self.mutator_rest.frames.is_empty()),
             ("owner_turns", self.owner_turns.parked.is_empty() && self.owner_turns.spare.is_empty()),
             ("signal_handlers", self.mutator.signal_handlers.is_empty()),
             ("propagated_escape", self.mutator.propagated_escape.is_none()),
@@ -86,11 +87,6 @@ impl Vm {
             ("rooted", self.rooted.is_empty()),
             ("execution", self.mutator_rest.execution.holds_nothing()),
             ("spare_programs", self.mutator_rest.spare_programs.is_empty()),
-            ("regexp_cache", self.mutator_rest.regexp_cache.is_empty()),
-            ("treesit_queries", self.treesit_queries.is_empty()),
-            ("flat_tables", self.flat_tables.is_empty()),
-            ("mode_line_forms", self.mode_line_forms.is_empty()),
-            ("lambda_lists", self.lambda_lists.is_empty()),
             ("status_bar_line", self.status_bar_line.is_none()),
             ("idle_since", self.idle_since.is_none()),
             ("profiler", self.profiler.is_idle()),
@@ -112,7 +108,24 @@ impl Vm {
         if let Some((field, _)) = checks.iter().find(|(_, ok)| !ok) {
             return Err(format!("no world captured: {field} is not at rest"));
         }
+        self.caches_quiescent()?;
         self.no_foreign_resource()
+    }
+    /// Derived caches `world_normalize` clears before capture.
+    fn caches_quiescent(&self) -> Result<(), String> {
+        let checks = [
+            ("regexp_cache", self.mutator_rest.regexp_cache.is_empty()),
+            ("file_name_patterns", self.file_name_patterns.is_empty()),
+            ("treesit_queries", self.treesit_queries.is_empty()),
+            ("flat_tables", self.flat_tables.is_empty()),
+            ("string_pool", self.string_pool_empty()),
+            ("mode_line_forms", self.mode_line_forms.is_empty()),
+            ("lambda_lists", self.lambda_lists.is_empty()),
+        ];
+        if let Some((field, _)) = checks.iter().find(|(_, ok)| !ok) {
+            return Err(format!("no world captured: {field} is not at rest"));
+        }
+        Ok(())
     }
     /// Why an object of this VM cannot be captured: a resource of this
     /// process (`Object::foreign_resource`).
@@ -229,8 +242,7 @@ fn settled_root<T: super::safe::SnapshotSafe + super::safe::Schema>(mut vm: AtRe
 /// VM, at rest, and CARRY boxed as an image's root for KEY: the fields to
 /// write it with.
 fn image_fields<T: super::safe::SnapshotSafe + super::safe::Schema>(vm: AtRest, carry: T, key: [u8; 32]) -> ImageFields {
-    let [serials, writes] = crate::char_table::image_counters();
-    let counters = [crate::expand::next_generated(), serials, writes, 0];
+    let counters = [crate::expand::next_generated(), crate::char_table::image_serials(), 0, 0];
     let root = image_root(vm, carry);
     ImageFields { len: 0, root, counters, executable: arena::executable_base(), key, carry: carry_tag::<T>(),
                   carry_name: carry_name::<T>() }
@@ -367,7 +379,7 @@ pub fn restore<T: super::safe::SnapshotSafe + 'static>(key: &[u8; 32]) -> Result
         return Err("restored already".into());
     }
     crate::expand::raise_generated(fields.counters[0]);
-    crate::char_table::restore_counters([fields.counters[1], fields.counters[2]]);
+    crate::char_table::restore_serials(fields.counters[1]);
     // UNSAFE(an image's root is a Box another process leaked: no type carries it across)
     // SAFETY: the image was made by this binary (KEY binds it) and carried a
     // T (its carry tag and name checked above), so its root is the
@@ -377,6 +389,9 @@ pub fn restore<T: super::safe::SnapshotSafe + 'static>(key: &[u8; 32]) -> Result
     // The at-rest fields are this process's to make, before anything runs.
     // Only the VM, the image's root, has them (`#[snapshot(root)]`).
     root.0.renew();
+    // Profiler is `#[snapshot(at_rest)]`, so a live image captured with
+    // profiling on restores with an idle profiler: recompute `call_flags`.
+    root.0.sync_call_flags();
     // To this process the image is a generation no collection frees, and of
     // which a full reads only what may name the rest.
     root.0.make_image_permanent();

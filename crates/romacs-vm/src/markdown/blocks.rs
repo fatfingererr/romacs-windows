@@ -9,8 +9,8 @@ pub(crate) enum BlockKind {
     /// An ATX or setext heading of this level.
     Heading(u8),
     /// A code block, with its fence's language (None when indented or
-    /// unnamed) and its text's range.
-    Code { language: Option<String>, body: Range<usize> },
+    /// unnamed), its text's range, and each line's content range.
+    Code { language: Option<String>, body: Range<usize>, lines: Vec<Range<usize>> },
     Table,
     /// A list item, ordered or not.
     Item { ordered: bool },
@@ -60,15 +60,17 @@ pub(crate) fn blocks(text: &str) -> Vec<Block> {
             }
             Event::Rule => out.push(Block { kind: BlockKind::Rule, range, depth }),
             Event::Text(_) => {
-                // A code block's text: its body runs from its first text to its last.
+                // A code block's text: its body runs from its first text to its last,
+                // and each line keeps its parser-derived content range.
                 if let Some(&(Some(index), _)) = open.last()
-                    && let BlockKind::Code { body, .. } = &mut out[index].kind
+                    && let BlockKind::Code { body, lines, .. } = &mut out[index].kind
                 {
                     if body.start == body.end {
                         *body = range.clone();
                     }
                     body.end = body.end.max(range.end);
                     body.start = body.start.min(range.start);
+                    record_code_lines(text, lines, range);
                 }
             }
             _ => {}
@@ -96,8 +98,26 @@ fn code(text: &str, kind: &CodeBlockKind<'_>, range: &Range<usize>) -> BlockKind
         CodeBlockKind::Fenced(info) => {
             let language = info.split_whitespace().next().filter(|l| !l.is_empty()).map(str::to_owned);
             let first = line_end(text, range.start).min(range.end);
-            BlockKind::Code { language, body: first..first }
+            BlockKind::Code { language, body: first..first, lines: Vec::new() }
         }
-        CodeBlockKind::Indented => BlockKind::Code { language: None, body: range.start..range.start },
+        CodeBlockKind::Indented => BlockKind::Code { language: None, body: range.start..range.start, lines: Vec::new() },
+    }
+}
+
+/// Append RANGE's physical line segments to LINES, merging chunks on the same line.
+fn record_code_lines(text: &str, lines: &mut Vec<Range<usize>>, range: Range<usize>) {
+    let mut at = range.start;
+    while at < range.end {
+        let piece_end = text[at..range.end].find('\n').map_or(range.end, |i| at + i + 1);
+        if let Some(last) = lines.last_mut()
+            && !text[last.clone()].ends_with('\n')
+            && (at <= last.end || !text[last.end..at].contains('\n'))
+        {
+            last.start = last.start.min(at);
+            last.end = last.end.max(piece_end);
+        } else {
+            lines.push(at..piece_end);
+        }
+        at = piece_end;
     }
 }

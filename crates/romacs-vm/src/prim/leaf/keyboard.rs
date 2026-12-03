@@ -8,6 +8,11 @@ impl Leaf<'_> {
         let value = self.vm.variable_value(slot).map_err(Fault::Error)?;
         Ok((value != Value::UNBOUND).then_some(value))
     }
+    /// The native twin the command loop calls for COMMAND in place of its
+    /// Lisp now (`command_loop::native_command'), or nil.
+    pub(crate) fn native_command(&mut self, command: Value) -> Value {
+        crate::command_loop::native_command(self.vm, command).unwrap_or(Value::NIL)
+    }
     /// Whether this is its process's own mutator, which takes the
     /// process's OS signals (`Mutator::process_signals`).
     pub(crate) fn process_signals(&self) -> bool {
@@ -27,6 +32,11 @@ impl Leaf<'_> {
     /// holds input not yet read. No Lisp runs.
     pub(crate) fn host_input_pending(&mut self) -> bool {
         self.vm.quit_input_pending() || self.vm.host_input_pending()
+    }
+
+    /// Drop queued host input (keyboard.c `Fdiscard_input`).
+    pub(crate) fn discard_host_input(&mut self) {
+        self.vm.discard_host_input();
     }
 
     /// `romacs--take-key-repeats`: (REPEATS AFTER-PRESS LONGEST-HOLD-MS)

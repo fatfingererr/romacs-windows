@@ -159,6 +159,7 @@ fn render_frame_window_contents_to_surface(
         compositor_only_hint,
     )?;
     window_state.render.child_opacity_src = targets.picture;
+    renderer.collect_referenced_surfaces();
     let result = render_frame_window_contents_reserved(
         renderer,
         window_state,
@@ -174,6 +175,10 @@ fn render_frame_window_contents_to_surface(
         models,
     );
     window_state.render.child_opacity_src = None;
+    let referenced = renderer.take_referenced_surfaces();
+    if result.is_ok() {
+        window_state.render.compositor.note_shown_surfaces(referenced);
+    }
     result
 }
 

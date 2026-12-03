@@ -1,0 +1,16 @@
+//! The browser helper's parts that need no libcef, so they build and test
+//! anywhere: its argument contract ([`args`]), the ABI it checks for
+//! ([`abi`]), its control channel ([`control`]), the CDP messages it frames
+//! ([`cdp`]), its input hold ([`hold`]), its viewport arithmetic ([`view`]),
+//! the display a framed helper's Chromium draws for ([`display`]) and the
+//! socket its paints go out on ([`frames`]). The binary (`src/bin/romacs-browser`)
+//! is what links libcef and drives it.
+
+pub mod abi;
+pub mod args;
+pub mod cdp;
+pub mod control;
+pub mod display;
+pub mod frames;
+pub mod hold;
+pub mod view;

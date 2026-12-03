@@ -95,7 +95,7 @@ class LengthTest(unittest.TestCase):
 class ScopeTest(unittest.TestCase):
     def test_own_lisp_is_the_subsystems_and_romacs_files_never_a_package(self):
         own = [p for p in ('lisp/agents/x.el', 'lisp/vm/y.el', 'lisp/romacs-z.el', 'lisp/net/romacs-w.el',
-                           'lisp/simple.el', 'lisp/net/eww.el', 'lisp/packages/p/romacs-p.el', 'lisp/ui/x.txt',
+                           'lisp/simple.el', 'lisp/net/shr.el', 'lisp/packages/p/romacs-p.el', 'lisp/ui/x.txt',
                            'crates/a/romacs-t.el') if lf.own(LAYOUT, p)]
         self.assertEqual(own, ['lisp/agents/x.el', 'lisp/vm/y.el', 'lisp/romacs-z.el', 'lisp/net/romacs-w.el'])
 

@@ -193,6 +193,14 @@ pub trait DisplayHost {
     fn create_document(&mut self, _id: u32, _document: DocumentCreate) -> Result<(), String> {
         Err(NO_MODELS.into())
     }
+    /// Draw browser PAGE's paints as surface ID, from its next paint on.
+    /// # Errors
+    /// The display's refusal (no renderer, or busy); nothing was bound.
+    fn bind_browser_surface(&mut self, _page: u64, _id: u32) -> Result<(), String> {
+        Err(NO_MODELS.into())
+    }
+    /// Drop browser PAGE's paints and free its surface.
+    fn unbind_browser_surface(&mut self, _page: u64) {}
     /// Lisp's request for document view ID.
     /// # Errors
     /// The display's refusal (no renderer, or busy); nothing was sent.

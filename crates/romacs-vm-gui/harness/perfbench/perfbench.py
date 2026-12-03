@@ -31,9 +31,12 @@ Areas:
               the syntax rows' key and font-lock-ensure, and Org's ORG-NEWS.
   syntax      syntax-ppss after an edit, scan-lists, forward-comment, a key in
               the middle, font-lock-ensure: subr.el in emacs-lisp-mode, fileio.c
-              and xdisp.c in c-mode and c-ts-mode (the syntax-ppss lane's rig).
-              xdisp.c's c-mode font-lock-ensure is left out: fileio.c's says
-              the same at a fraction of the time.
+              and xdisp.c in c-ts-mode (the syntax-ppss lane's rig), both
+              engines on the C grammar Romacs links.  The "GNU cc-mode
+              (reference)" rows call c-mode: CC Mode in GNU, c-ts-mode in
+              Romacs, which has no CC Mode C mode.  xdisp.c's font-lock-ensure
+              there is left out: fileio.c's says the same at a fraction of the
+              time.
   lisp        the call path (named and closure calls, mapcar, dolist + funcall),
               uncompiled Lisp, core primitives, and three members of GNU ELPA's
               elisp-benchmarks.
@@ -117,7 +120,14 @@ can point to local Git mirrors, defaulting to ~/Projects/emacs-lisp copies
 when no adjacent checkout exists. The harness verifies the pins and uses no
 network to prepare the chat rows.
 
-usage: perfbench.py --romacs BIN [--runtime DIR] [--commit SHA] [--only AREA|ROW ...] [--list]
+--romacs-env KEY=VALUE adds to Romacs's environment.  With ROMACS_USAGE_LOG
+named there, each Romacs session logs its usage to that file, and every
+counted act of a session row is put on it between two flushes, noted
+`perfbench' with the act's name: the `main' record that follows the note is
+what the act cost the evaluator's thread (romacs-usage-log.el).  The
+scoreboard (../scoreboard.py) reads them.
+
+usage: perfbench.py --romacs BIN [--runtime DIR] [--commit SHA] [--only AREA|ROW ...] [--list] [--romacs-env KEY=VALUE]
                     [--runs 3] [--max-load 8] [--out ~/.cache/romacs/perf-bench (ROMACS_PERFBENCH_OUT)]
                     [--previous RESULTS.json] [--romacs-source] [--neomacs BIN [--neomacs-commit SHA]]
 A binary installed beside its runtime (share/romacs beside its
@@ -147,11 +157,14 @@ HARNESS = HERE.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HARNESS))
 sys.path.insert(0, str(HARNESS / 'bench'))
+REPO = HERE.parents[3]
+sys.path.insert(0, str(REPO / 'tools/lib'))
 import headline  # noqa: E402
 import headline_counters  # noqa: E402
 import parity_live  # noqa: E402
 import readme  # noqa: E402
 import real_init  # noqa: E402
+import treesit_grammars  # noqa: E402
 
 PIN = '45b0f7699df36b3849edc3bdef37d4cb9e75b9ea'
 # Upstream master: the whole-history row counts GNU's commits and no others,
@@ -182,8 +195,12 @@ BATCH = [('startup -Q --batch', 'startup', ('startup',)),
          ('describe-function find-file', 'describe-function', ('commands',)),
          ('shell-command 20 runs', 'shell-command', ('commands',)),
          ('font-lock-ensure ORG-NEWS', 'font-lock-org-news', ('font-lock', 'org'))]
+# The C rows that call c-mode: GNU's CC Mode, which most GNU users run, against
+# Romacs's c-mode, which is c-ts-mode.  A reference; c-ts-mode compares.
+CC_REFERENCE = 'GNU cc-mode (reference)'
 # The syntax-ppss lane's rig: (file, its path in the tree, mode); each
-# operation's row is named `OPERATION FILE MODE'.
+# operation's row is named `OPERATION FILE MODE', c-mode's `OPERATION FILE
+# CC_REFERENCE'.
 SYNTAX_FILES = [('subr.el', 'lisp/subr.el', 'emacs-lisp-mode'),
                 ('fileio.c', 'src/fileio.c', 'c-mode'), ('xdisp.c', 'src/xdisp.c', 'c-mode'),
                 ('fileio.c', 'src/fileio.c', 'c-ts-mode'), ('xdisp.c', 'src/xdisp.c', 'c-ts-mode')]
@@ -200,7 +217,8 @@ SYNTAX_LEFT_OUT = {('font-lock-ensure', 'xdisp.c', 'c-mode')}
 
 def syntax_rows():
     """(row, file, path, mode, operation, areas, what) of every syntax row."""
-    return [(f'{prefix} {name} {mode}', name, path, mode, op, (*areas, mode, name), what)
+    return [(f'{prefix} {name} {CC_REFERENCE if mode == "c-mode" else mode}', name, path, mode, op,
+             (*areas, mode, name), what)
             for name, path, mode in SYNTAX_FILES for op, prefix, areas, what in SYNTAX_OPS
             if (op, name, mode) not in SYNTAX_LEFT_OUT]
 
@@ -777,9 +795,15 @@ def prepare_headline(ctx, pins, wanted):
 
 # --- the installation ---------------------------------------------------------
 
+# The programs a release puts beside romacs-vm-gui (tools/package-release),
+# found there by a session (its keeper, its agents' supervisor and relay).
+COMPANIONS = ('romacs-keeper', 'romacs-mcp', 'romacs-agent-host')
+
+
 def stage_install(cache, binary, runtime):
-    """BINARY as an installer leaves it, RUNTIME's trees beside it and its
-    Lisp compiled ahead of use: (the staged binary, the compile's summary).
+    """BINARY as an installer leaves it, with the COMPANIONS built beside
+    it, RUNTIME's trees beside it and its Lisp compiled ahead of use: (the
+    staged binary, the compile's summary).
     Cached per binary and runtime; a staged installation of any other goes,
     each being a few hundred MB.  A live installation's store is never
     written, nor is this done while anything is measured."""
@@ -789,6 +813,9 @@ def stage_install(cache, binary, runtime):
     if missing := [tree for tree, source in trees.items() if not source.is_dir()]:
         raise SystemExit(f'{runtime} is no runtime tree: it has no {", ".join(missing)}')
     digest = hashlib.sha256(binary.read_bytes())
+    companions = [path for name in COMPANIONS if (path := binary.with_name(name)).is_file()]
+    for path in companions:
+        digest.update(path.name.encode() + path.read_bytes())
     for tree, source in trees.items():
         for path in sorted(p for p in source.rglob('*') if p.is_file()):
             digest.update(f'{tree}/{path.relative_to(source)}'.encode() + path.read_bytes())
@@ -805,6 +832,8 @@ def stage_install(cache, binary, runtime):
         (root / tree).parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(['cp', '-a', '--reflink=auto', str(source), str(root / tree)], check=True, timeout=600)
     shutil.copy2(binary, staged)
+    for path in companions:
+        shutil.copy2(path, root / path.name)
     home = root / 'home'
     home.mkdir()
     started = time.time()
@@ -1401,7 +1430,7 @@ def session_command(session, name, rate, rounds, timeout=120):
             session.engine.keys(['-k', 'F5'])
             parity_live.wait(done.exists, timeout, f'{name} result', session.engine.process, .01)
         cpu = tree_cpu(session.engine.process.pid)
-        instructions, elapsed = session.counted(act, timeout)
+        instructions, elapsed = session.counted(act, timeout, label=name)
         cpu = tree_cpu(session.engine.process.pid) - cpu
         seconds, block, first, key, keys = parity_live.read_sexp(done.read_text())
         samples.append({'wall': seconds, 'block': block, 'first': first, 'key': key, 'keys': keys,
@@ -1558,6 +1587,8 @@ def launch_samples(ctx, engine):
 class Session:
     """One engine's GUI session on the probe, measuring key phases."""
 
+    usage_log = False
+
     def __init__(self, ctx, engine, shipped=False):
         root, home, env = parity_live.private_tree(engine, ctx.work, ctx.tools)
         env.update(ctx.engine_env[engine])
@@ -1568,6 +1599,10 @@ class Session:
         self.ctx, self.marks, self.stopped = ctx, ctx.store_marks(), None
         self.engine = start(root, home, env, init, None, 120, ctx.tools)
         self.root = root
+        # With a usage log (--romacs-env ROMACS_USAGE_LOG=FILE), each counted
+        # act is bracketed by flushes, so the log's `main' record after a
+        # `perfbench' note is that act's evaluator-thread work.
+        self.usage_log = engine == 'romacs' and bool(env.get('ROMACS_USAGE_LOG'))
 
     def romacs_note(self):
         """What this session shows of the compiled store."""
@@ -1576,10 +1611,22 @@ class Session:
     def ask(self, form, timeout=60):
         return self.engine.ask(form, timeout)
 
-    def counted(self, act, seconds, *, extra_pids=()):
+    def counted(self, act, seconds, *, extra_pids=(), label='act'):
         """Instructions and seconds over ACT, which takes about SECONDS, the
         probe paused: every thread but llvmpipe's, the software GL that
-        stands in for the GPU on the headless compositor."""
+        stands in for the GPU on the headless compositor.  With a usage log,
+        the act is also put on it as LABEL (`usage_log')."""
+        if self.usage_log:
+            self.ask('(progn (romacs-usage-log-flush) t)')
+        try:
+            return self.counted_alone(act, seconds, extra_pids)
+        finally:
+            if self.usage_log:
+                self.ask(f'(progn (romacs-usage-log-note "perfbench" :act {parity_live.lisp_string(label)})'
+                         ' (romacs-usage-log-flush) t)')
+
+    def counted_alone(self, act, seconds, extra_pids):
+        """`counted' with no usage log."""
         self.ask(f'(perfbench-gui-pause {seconds + 1.5})')
         started = time.time()
         pids = ','.join(map(str, (self.engine.process.pid, *extra_pids)))
@@ -1598,7 +1645,7 @@ class Session:
         return thread_instructions(err, extra_pids), elapsed
 
     def idle_rate(self, seconds=3, *, extra_pids=()):
-        instructions, elapsed = self.counted(lambda: time.sleep(seconds), seconds, extra_pids=extra_pids)
+        instructions, elapsed = self.counted(lambda: time.sleep(seconds), seconds, extra_pids=extra_pids, label='idle')
         if instructions is None:
             raise Refused('idle counter not scheduled the whole time')
         return instructions / elapsed
@@ -1981,6 +2028,7 @@ def table(results):
              f'{meta.get("seconds", 0) // 60:.0f} min {meta.get("seconds", 0) % 60:.0f} s; '
              f'load {meta["load_start"]:.1f} at start, {meta["load_end"]:.1f} at end, walls refused above '
              f'{meta["max_load"]}.  Change: against the newest earlier run with the row (newest {meta["previous"] or "none"}).  Romacs Lisp: {meta["romacs_lisp"]}.', '',
+             *grammar_note(meta),
              '| workload | per | GNU instr | Romacs instr | R/G | Δ instr | GNU wall | Romacs wall | R/G | Δ wall | note |',
              '|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|']
     for r in results['rows']:
@@ -1998,6 +2046,16 @@ def table(results):
     if results['meta'].get('timings'):
         lines.append('\nTime per runner: ' + ', '.join(f'{label} {seconds:.0f} s' for label, seconds in results['meta']['timings']))
     return '\n'.join(lines) + '\n'
+
+
+def grammar_note(meta):
+    """The header's C grammar line, for runs that recorded it."""
+    if not meta.get('c_grammar'):
+        return []
+    grammar = meta['c_grammar']
+    return [f'C grammar: GNU {grammar["gnu"]}; Romacs {grammar["romacs"]}.  c-ts-mode rows compare like for like; '
+            f'"{CC_REFERENCE}" rows run GNU\'s CC Mode against Romacs\'s c-mode (c-ts-mode: Romacs has no CC Mode), '
+            'a reference for what most GNU users run.', '']
 
 
 def session_table(results):
@@ -2147,6 +2205,31 @@ def previous_results(out_root, explicit, current, romacs_lisp):
                   key=lambda r: r['meta']['started'], reverse=True)
 
 
+def c_grammar(cache):
+    """The C grammar Romacs links, built for GNU under CACHE, and its commit;
+    (None, {}) where it cannot be built, and GNU loads its own."""
+    try:
+        return treesit_grammars.pinned(REPO, cache / 'grammars', ['c'])
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f'perfbench: no pinned C grammar for GNU ({error}); GNU loads its own', file=sys.stderr)
+        return None, {}
+
+
+def grammar_versions(ctx):
+    """{engine: the C grammar it loads, as the rows see it}."""
+    versions = {}
+    for engine in ('gnu', 'romacs'):
+        env = private_env(ctx.work, f'grammar-{engine}', ctx.engine_env[engine])
+        argv = [ctx.engines[engine], '-Q', '--batch', '-l', str(LOADED_LISP),
+                '--eval', treesit_grammars.PROBE.format(language='c')]
+        try:
+            out = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=60).stdout
+        except (OSError, subprocess.TimeoutExpired) as error:
+            out = str(error)
+        versions[engine] = treesit_grammars.describe(out, 'c', ctx.grammars, ctx.grammar_commits.get('c'))
+    return versions
+
+
 # --- main -----------------------------------------------------------------------
 
 class Context:
@@ -2169,7 +2252,11 @@ class Context:
         self.work = Path(tempfile.mkdtemp(dir=cache.parent / 'w'))
         if len(str(self.work)) > 75:  # + /romacs-XXXXXXXX/wayland-NN
             raise SystemExit(f'{self.work}: too long for socket paths; give a shorter --out')
+        self.engine_env['romacs'].update(entry.split('=', 1) for entry in args.romacs_env)
         self.engine_env = {name: self.engine_env[name] for name in self.engines}
+        self.grammars, self.grammar_commits = c_grammar(cache)
+        if self.grammars and 'gnu' in self.engine_env:
+            self.engine_env['gnu']['PERFBENCH_GRAMMARS'] = str(self.grammars)
         self.skipped = []
         self.elb_native = None
         self.header_bytes = None
@@ -2303,6 +2390,8 @@ def main():
     parser.add_argument('--keep', action='store_true', help='keep the private trees')
     parser.add_argument('--neomacs', help='add neomacs as a third engine, as this program installs')
     parser.add_argument('--neomacs-commit', help='the commit --neomacs was built from, recorded with its build')
+    parser.add_argument('--romacs-env', action='append', default=[], metavar='KEY=VALUE',
+                        help="add to Romacs's environment; ROMACS_USAGE_LOG=FILE also puts each counted act on that log")
     parser.add_argument('--romacs-source', action='store_true',
                         help='measure Romacs from source, with no compiled store or world, not as an installation runs')
     args = parser.parse_args()
@@ -2341,7 +2430,7 @@ def main():
             'neomacs': neomacs_build(args) if args.neomacs else None,
             'romacs_sha256': hashlib.sha256(Path(args.romacs).read_bytes()).hexdigest(), 'runtime': str(runtime),
             'gnu': args.gnu, 'gnu_build': ctx.gnu_build, 'runs': args.runs, 'only': args.only, 'max_load': args.max_load,
-            'load_start': load(), 'fixtures': pins, 'cpus': os.cpu_count()}
+            'load_start': load(), 'fixtures': pins, 'cpus': os.cpu_count(), 'c_grammar': grammar_versions(ctx)}
     meta['romacs_profile'] = profile_of(args.romacs, meta['romacs_sha256'], args.romacs_profile)
     print(f'perfbench {commit[:12]} -> {run_dir}; load {meta["load_start"]:.1f}', flush=True)
     rows, timings, began = [], [], time.time()

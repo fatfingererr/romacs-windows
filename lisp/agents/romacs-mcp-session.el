@@ -288,7 +288,7 @@ PROCESSES is the set of buffers a process has."
     (cond ((or (derived-mode-p 'romacs-agent-log-mode 'romacs-agent-board-mode)
                (string-match-p "\\`\\*\\(agent\\|subagent\\|history\\): " (buffer-name)))
            "agent")
-          ((or (derived-mode-p 'jabber-chat-mode 'jabber-roster-mode 'erc-mode 'rcirc-mode)
+          ((or (derived-mode-p 'jabber-chat-mode 'jabber-roster-mode 'erc-mode)
                (string-prefix-p "*-jabber-" (buffer-name)))
            "chat")
           ((or (derived-mode-p 'message-mode 'mail-mode 'notmuch-show-mode 'notmuch-search-mode 'notmuch-tree-mode

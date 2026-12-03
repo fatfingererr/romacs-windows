@@ -1,6 +1,6 @@
 //! keyboard.c `read_char`'s wait for the host keyboard and the GUI's idle
 //! pass, as one round of checks in Rust: background callbacks, special
-//! events, process output, isolate messages, timers, auto-save and idle
+//! events, process output, isolate messages, page events, timers, auto-save and idle
 //! collection. Each check is a read here first; Lisp runs only for the work
 //! it finds (a callback, an event's binding, output, a ripe timer, a save).
 //! The round never blocks: it answers when the next thing is due, and its
@@ -38,9 +38,11 @@ fn frame(vm: &mut Vm) -> RootFrame {
 /// (a C-g typed meanwhile is the read's key, keyboard.c
 /// `quit_throw_to_read_char`, not a `quit` through the read's caller).
 fn call_quiet<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, own: &RootFrame, name: Known, quiet: bool) -> Done<()> {
-    if !quiet { return call_into(m, gc, own, name, (), |_, ()| Args::none()); }
-    let values = m.leaf((), |vm, ()| vm.root_frame(&[Value::TRUE]));
-    bound(m, gc, &["inhibit-quit"], values, |m, gc| call_into(m, gc, own, name, (), |_, ()| Args::none()))
+    super::non_command_scope(m, gc, |m, gc| {
+        if !quiet { return call_into(m, gc, own, name, (), |_, ()| Args::none()); }
+        let values = m.leaf((), |vm, ()| vm.root_frame(&[Value::TRUE]));
+        bound(m, gc, &["inhibit-quit"], values, |m, gc| call_into(m, gc, own, name, (), |_, ()| Args::none()))
+    })
 }
 
 /// NAME called on what ARGS gives, its value in OWN's `VALUE`.
@@ -83,6 +85,11 @@ fn dispatch<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, read: bo
     if m.leaf((), |vm, ()| (var(vm, Known::RomacsIsolates) != Value::NIL || var(vm, Known::RomacsIsolateWaiting) != Value::NIL)
         && fboundp_at(vm, Known::RomacsIsolateIdle)) {
         call_quiet(m, gc.by_ref(), own, Known::RomacsIsolateIdle, read)?;
+        dispatched |= answered(m, own);
+    }
+    // Page events (browser_host.rs): one atomic load when none wait.
+    if m.leaf((), |vm, ()| vm.browser_events_pending() && fboundp_at(vm, Known::RomacsBrowserDispatch)) {
+        call_quiet(m, gc.by_ref(), own, Known::RomacsBrowserDispatch, read)?;
         dispatched |= answered(m, own);
     }
     Ok(Output { dispatched })
@@ -551,6 +558,9 @@ fn event<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, limit: Opti
             vm.set_rooted(own, EVENT, event);
         });
     }
+    if m.leaf((), |vm, ()| vm.mutator.quit.forced()) {
+        m.leaf((), |vm, ()| vm.poll_quit().map_err(|error| escape(vm, error)))?;
+    }
     Ok(())
 }
 
@@ -569,7 +579,9 @@ pub(crate) fn special(vm: &mut Vm, event: Value) -> bool {
 
 fn dispatch_host_special<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, own: &RootFrame) -> Done<bool> {
     if !m.leaf(own, |vm, own| special(vm, vm.rooted(own, EVENT))) { return Ok(false); }
-    call_into(m, gc, own, Known::RomacsSpecialEvent, own, |vm, own| Args::one(vm.rooted(own, EVENT)))?;
+    super::non_command_scope(m, gc, |m, gc| {
+        call_into(m, gc, own, Known::RomacsSpecialEvent, own, |vm, own| Args::one(vm.rooted(own, EVENT)))
+    })?;
     m.leaf(own, |vm, own| vm.set_rooted(own, EVENT, Value::NIL));
     Ok(true)
 }
@@ -657,7 +669,7 @@ mod tests {
               (let* ((s (1- (float-time))) (whole (floor s)))
                 (vector nil (/ whole 65536) (% whole 65536) 0 nil function nil nil 0 nil)))
             (dolist (f '(romacs--auto-save romacs--collect-idle romacs--process-idle romacs--isolate-idle
-                         romacs--file-notify-idle romacs--safepoint))
+                         romacs--file-notify-idle romacs--safepoint romacs--browser-dispatch))
               (fset f `(lambda (&rest _) (push ',f calls) nil)))
             nil)");
         vm
@@ -688,5 +700,49 @@ mod tests {
             (let ((round (romacs--idle-round nil)))
               (list (car round) (reverse ran) (mapcar (lambda (timer) (aref timer 0)) timer-list) calls)))");
         assert_eq!(got, "(t (outer inner t) (t) nil)");
+    }
+
+    /// A browser host with no pages, whose pending flag the test sets.
+    struct Pages(std::sync::Arc<std::sync::atomic::AtomicBool>);
+    impl crate::BrowserHost for Pages {
+        fn open(&mut self, _: &crate::BrowserOpen) -> Result<u64, String> { Err("none".into()) }
+        fn navigate(&mut self, _: u64, _: &str) -> Result<(), String> { Err("none".into()) }
+        fn go(&mut self, _: u64, _: crate::BrowserGo) -> Result<(), String> { Err("none".into()) }
+        fn resize(&mut self, _: u64, _: u32, _: u32, _: f32) -> Result<(), String> { Err("none".into()) }
+        fn set_hidden(&mut self, _: u64, _: bool) -> Result<(), String> { Err("none".into()) }
+        fn focus(&mut self, _: u64, _: bool) -> Result<(), String> { Err("none".into()) }
+        fn key(&mut self, _: u64, _: &crate::BrowserKey) -> Result<(), String> { Err("none".into()) }
+        fn mouse(&mut self, _: u64, _: &crate::BrowserMouse) -> Result<(), String> { Err("none".into()) }
+        fn text(&mut self, _: u64, _: &str) -> Result<(), String> { Err("none".into()) }
+        fn close(&mut self, _: u64) -> Result<(), String> { Err("none".into()) }
+        fn page_state(&mut self, _: u64) -> Result<crate::BrowserPageState, String> { Err("none".into()) }
+        fn settled(&mut self, _: u64) -> Result<bool, String> { Err("none".into()) }
+        fn call(&mut self, _: u64, _: &str, _: &str) -> Result<crate::BrowserTicket, String> { Err("none".into()) }
+        fn take_reply(&mut self, _: u64) -> Option<Result<String, String>> { None }
+        fn cancel(&mut self, _: u64) {}
+        fn watch(&mut self, _: u64) -> Result<crate::BrowserTicket, String> { Err("none".into()) }
+        fn unwatch(&mut self, _: u64) {}
+        fn take_events(&mut self) -> Vec<crate::BrowserEvent> { Vec::new() }
+        fn status(&mut self) -> crate::BrowserStatus { crate::BrowserStatus::default() }
+        fn cef_runtime(&mut self, _: &[std::path::PathBuf]) -> Option<std::path::PathBuf> { None }
+        fn shutdown(&mut self) {}
+        fn pending_flag(&mut self) -> std::sync::Arc<std::sync::atomic::AtomicBool> { self.0.clone() }
+    }
+
+    /// Bar 3 of the browser's first slice: with a browser attached and no
+    /// page event pending, a round calls no Lisp; with one pending, it
+    /// calls `romacs--browser-dispatch` once.
+    #[test]
+    fn page_events_reach_lisp_only_when_pending() {
+        use std::sync::atomic::Ordering;
+        let mut vm = logging_vm();
+        let pending = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        vm.set_browser_host(Some(Box::new(Pages(pending.clone()))));
+        assert_eq!(shown(&mut vm, "(list (car (romacs--idle-round nil)) calls)"), "(nil nil)");
+        pending.store(true, Ordering::Release);
+        assert_eq!(shown(&mut vm, "(list (car (romacs--idle-round nil)) calls)"), "(nil (romacs--browser-dispatch))");
+        pending.store(false, Ordering::Release);
+        assert_eq!(shown(&mut vm, "(progn (setq calls nil) (list (car (romacs--idle-round nil)) calls))"), "(nil nil)");
+        vm.set_browser_host(None);
     }
 }

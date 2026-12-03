@@ -1,0 +1,31 @@
+# cef 151.0.0+151.3.11 as Romacs carries it: ROMACS.md.
+[package]
+edition = "2021"
+name = "cef"
+version = "151.0.0+151.3.11"
+authors = [
+    "Wu Yu Wei <yuweiwu@pm.me>",
+    "Bill Avery <wravery@gmail.com>",
+    "csmoe <csmoe@msn.com>",
+]
+description = "Use cef in Rust"
+readme = "README.md"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/tauri-apps/cef-rs"
+build = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+
+[features]
+default = ["sandbox"]
+# Chooses message_router's process-message path; links nothing.
+sandbox = []
+
+[lib]
+name = "cef"
+path = "src/lib.rs"
+
+[dependencies.cef-dll-sys]
+version = "151.0.0"

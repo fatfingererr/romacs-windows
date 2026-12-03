@@ -120,6 +120,8 @@ impl Engine<'_> {
         // Down to its top, if a collection cleared above it meanwhile.
         self.stack_used = record.stack_used;
         self.spread_end = record.spread_end;
+        self.sync_call_flags();
+        self.sync_used_limit();
     }
     /// The current frame's offset in the register stack.
     #[inline(always)]
@@ -185,9 +187,13 @@ pub(crate) fn run_function<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: G
     m.request(&EngineKey, gc, |vm| vm.execute_raw(function), b, then)
 }
 /// Compile FORM as a request: the function that runs it.
-pub(crate) fn compile_form<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, form: &Form) -> Result<usize> {
-    // REENTRY(compile_request, held): an open compiler builder holds collection; FORM's objects are rooted
-    m.request(&EngineKey, gc, |vm| vm.compile_request(form).map(|(function, _)| function), (), |_, (), compiled| compiled)
+/// Compile the form rooted at FRAME's slot I as it is, a datum.
+pub(crate) fn compile_rooted<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, (frame, i): (&RootFrame, usize)) -> Result<usize> {
+    m.request(&EngineKey, gc, |vm| {
+        let form = vm.rooted(frame, i);
+        // REENTRY(compile_request, held): an open compiler builder holds collection; the form is FRAME's
+        vm.compile_request(crate::node::Node::V(form)).map(|(function, _)| function)
+    }, (), |_, (), compiled| compiled)
 }
 /// Replace the top-level form rooted at FRAME's slot I by its macro
 /// expansion, a macro's autoload loaded first: false when it has none
@@ -497,6 +503,7 @@ pub(super) fn read<'a, 'b, B: Plain, R: Plain>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<
     let e = m.raw(&EngineKey);
     let step = e.code_suspended(|vm| {
         let index = vm.reading_primitive(target.get(), argc)?;
+        let _native = crate::stall_sample::NativeGuard::enter(target.get().0);
         crate::gap_probe::enter(vm, move || prim::generated(target.get()).map_or("(reader)", |d| d.name));
         let out = vm.root_frame(&[Value::NIL; 3]);
         let signalled = over_vm(vm, gc, (index, start, argc, &out), |mut m, gc, (index, start, argc, out)| {

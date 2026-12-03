@@ -1249,14 +1249,18 @@ impl Vm {
 /// A top-level form that is no `progn`: evaluated directly when it can be, else
 /// compiled and run.
 fn eval_one_form<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, form: TopForm<'_>, source: bool, out: Out<'_>) -> Result<()> {
-    // The one conversion to the compiler's tree: as source for the reader's
-    // datum, else as an expansion, whose objects are carried as they are.
-    let form = m.leaf((form, source), |vm, ((frame, i), source)| {
+    // The compiler takes the datum as it is. A short call of constants and
+    // variables, which the direct tier may run with no compiling, converts.
+    let direct = m.leaf((form, source), |vm, ((frame, i), source)| {
         let value = vm.rooted(frame, i);
-        if source { vm.source_form(value, 0) } else { vm.expansion_form(value, 0) }
+        if !vm.direct_candidate(value) {
+            return Ok(None);
+        }
+        if source { vm.source_form(value, 0) } else { vm.expansion_form(value, 0) }.map(Some)
     })?;
-    let form = &form;
-    if let Some(done) = m.leaf((form, out), |vm, (form, out)| vm.direct_form(form).map(|value| stored(vm, out, value))) {
+    if let Some(direct) = &direct
+        && let Some(done) = m.leaf((direct, out), |vm, (form, out)| vm.direct_form(form).map(|value| stored(vm, out, value)))
+    {
         return done;
     }
     let mark = m.leaf((), |vm, ()| {
@@ -1264,7 +1268,7 @@ fn eval_one_form<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, form: TopForm<'
         vm.mutator.file_level_request = true;
         vm.enter_load_expansion()
     });
-    let compiled = crate::threaded::compile_form(m, gc.by_ref(), form);
+    let compiled = crate::threaded::compile_rooted(m, gc.by_ref(), form);
     m.leaf(mark, |vm, mark| {
         vm.leave_load_expansion(mark);
         vm.mutator.seed_file_specials = false;

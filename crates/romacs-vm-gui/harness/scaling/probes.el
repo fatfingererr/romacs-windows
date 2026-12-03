@@ -37,6 +37,10 @@
 ;;           refused unless every step paints.
 ;;   :stack  also report how much native stack the body keeps
 ;;           (`romacs-native-stack-room' at `scaling-stack-mark' calls).
+;;   :bytes  also report the bytes read recorded by the body
+;;           (`scaling-bytes-add'): N and K*N must read the same positive
+;;           byte count.
+;;   :cleanup optional form run uncounted after :body with `n' and `it' bound.
 ;;
 ;; This file provides the probe macro, shared helpers, and runner.
 ;; Each probe lives in probes/NAME.el.
@@ -53,14 +57,16 @@
   "The probes, newest first: (NAME . PLIST).")
 
 (defmacro scaling-probe (name &rest plist)
-  "Define probe NAME from PLIST, its :setup, :body and :ready forms made functions."
-  (let ((setup (plist-get plist :setup)) (body (plist-get plist :body)) (ready (plist-get plist :ready)))
+  "Define probe NAME from PLIST, its :setup, :body, :ready and :cleanup forms made functions."
+  (let ((setup (plist-get plist :setup)) (body (plist-get plist :body))
+        (ready (plist-get plist :ready)) (cleanup (plist-get plist :cleanup)))
     `(setf (alist-get ',name scaling-probes)
            (list ,@(cl-loop for (key value) on plist by #'cddr
-                            unless (memq key '(:setup :body :ready)) append (list key value))
+                            unless (memq key '(:setup :body :ready :cleanup)) append (list key value))
                  :setup (lambda (n) (ignore n) ,setup)
                  :body (lambda (n it &optional i) (ignore n it i) ,body)
-                 ,@(and ready `(:ready (lambda () ,ready)))))))
+                 ,@(and ready `(:ready (lambda () ,ready)))
+                 ,@(and cleanup `(:cleanup (lambda (n it) (ignore n it) ,cleanup)))))))
 
 (defvar scaling-stack-marks nil
   "`romacs-native-stack-room' at each `scaling-stack-mark' of a body.")
@@ -68,6 +74,13 @@
 (defun scaling-stack-mark ()
   "Record the native stack room here, for a :stack probe."
   (push (romacs-native-stack-room) scaling-stack-marks))
+
+(defvar scaling-bytes nil
+  "Total bytes read recorded by `scaling-bytes-add' during a :bytes probe, or nil.")
+
+(defun scaling-bytes-add (bytes)
+  "Add BYTES read during a :bytes probe's body."
+  (setq scaling-bytes (+ (or scaling-bytes 0) bytes)))
 
 (defun scaling--names (prefix n)
   "N strings PREFIX-0 ... PREFIX-(N-1)."
@@ -129,12 +142,6 @@ thousandth a stack mark."
               (custom-declare-variable option 0 "A scaling option." :type 'integer :group 'scaling-options)
               option))
           (scaling--names prefix n)))
-
-(defun scaling--saving-session ()
-  "Give this batch session an init and a directory, as a session has."
-  (let ((directory (file-name-as-directory (make-temp-file "scaling-custom" t))))
-    (setq user-emacs-directory directory custom-file nil
-          user-init-file (expand-file-name "init.el" directory))))
 
 ;;;; Faces
 
@@ -600,6 +607,7 @@ closures over a mutable variable (each a closure and a cell)."
                             :slope (plist-get plist :slope)
                             :known (or (plist-get plist :known) nil) :gui (if (plist-get plist :gui) t :json-false)
                             :steps (or (plist-get plist :steps) 1) :stack (if (plist-get plist :stack) t :json-false)
+                            :bytes (if (plist-get plist :bytes) t :json-false)
                             :idle (if (plist-get plist :idle) t :json-false))))))
 
 (defun scaling--perf (command)
@@ -625,18 +633,24 @@ objects landed."
   (let* ((plist (scaling--probe name))
          (it (funcall (plist-get plist :setup) n))
          (body (plist-get plist :body))
+         (cleanup (plist-get plist :cleanup))
          (start nil) (end nil))
-    (garbage-collect)
-    (setq scaling-stack-marks nil)
-    (scaling--perf "enable")
-    (let ((gc-cons-threshold most-positive-fixnum) (gc-cons-percentage 1.0))
-      (setq start (romacs-instructions))
-      (funcall body n it)
-      (setq end (romacs-instructions)))
-    (scaling--perf "disable")
-    (scaling--print (list :name (symbol-name name) :n n
-                          :instructions (if (and start end) (- end start) nil)
-                          :stack (vconcat (nreverse scaling-stack-marks))))))
+    (unwind-protect
+        (progn
+          (garbage-collect)
+          (setq scaling-stack-marks nil
+                scaling-bytes nil)
+          (scaling--perf "enable")
+          (let ((gc-cons-threshold most-positive-fixnum) (gc-cons-percentage 1.0))
+            (setq start (romacs-instructions))
+            (funcall body n it)
+            (setq end (romacs-instructions)))
+          (scaling--perf "disable")
+          (scaling--print (list :name (symbol-name name) :n n
+                                :instructions (if (and start end) (- end start) nil)
+                                :stack (vconcat (nreverse scaling-stack-marks))
+                                :bytes scaling-bytes)))
+      (when cleanup (funcall cleanup n it)))))
 
 (defun scaling--quiet ()
   "Hide the toasts start-up left (the startup message's): one hides

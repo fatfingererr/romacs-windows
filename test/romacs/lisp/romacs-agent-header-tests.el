@@ -267,6 +267,30 @@ string, an overlay."
       (raise :type 'selection :from '(:model "claude-fable-5-2") :to '(:model "claude-sonnet-5-5"))
       (should (shows " sonnet-5-5 · high")))))
 
+(ert-deftest romacs-agent-header-follows-the-state-through-a-stream ()
+  ;; A stream's increments move no state: its session's summary, which
+  ;; says the header's state, is not made again for them, and the header
+  ;; says the state the event after them moves at once.
+  (let ((romacs-agent--summaries (make-hash-table :test #'equal)))
+    (romacs-agent-header-tests--with
+      (cl-flet ((raise (&rest event) (romacs-agent--raise session event))
+                (shows (text) (string-search text (romacs-agent-header-tests--header))))
+        ;; Its state as its summary says it, as a loaded session's chat reads it.
+        (setq romacs-agent-log--session-id romacs-agent-header-tests--id)
+        (raise :type 'input :text "go" :time 1.0 :seq 2)
+        (should (shows "Working  "))
+        (let ((made 0) (of (symbol-function 'romacs-agent-summary--of)))
+          (cl-letf (((symbol-function 'romacs-agent-summary--of)
+                     (lambda (&rest args) (cl-incf made) (apply of args))))
+            (dotimes (i 5)
+              (raise :type 'delta :text "word " :message "m1" :seq (+ 3 i) :time (+ 2.0 i)))
+            (raise :type 'thinking :text "hm" :seq 8 :time 8.0)
+            (should (shows "Working  "))
+            (should (= made 0))
+            (raise :type 'done :text "over" :seq 9 :time 9.0)
+            (should (shows "Completed  "))
+            (should (> made 0))))))))
+
 (ert-deftest romacs-agent-header-follows-what-no-event-says ()
   (romacs-agent-header-tests--with
     (cl-flet ((shows (text) (string-search text (romacs-agent-header-tests--header))))

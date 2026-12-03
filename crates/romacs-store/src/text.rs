@@ -1,0 +1,965 @@
+//! A buffer's text: a persistent treap of bounded immutable shared chunks.
+//!
+//! Positions are GNU internal byte offsets (`crate::internal`). In a unibyte
+//! buffer every byte has GNU width 1; in a multibyte buffer raw bytes above
+//! 127 have GNU width 2 (`#x3FFF00 + b`).
+
+use crate::buffer::Error;
+use crate::chunk::{
+    CHUNK_BYTES, Chunk, Encoding, ScanMode, Slice, TextSummary, chunks_from_raw_iter,
+    chunks_from_string, decode_raw_multibyte, scan_owned_chunks,
+};
+use crate::internal::{self, Unheld};
+use crate::ops::Insert;
+use crate::props::PropSet;
+use crate::tree::{Iter, Summarized, Summary, Tree};
+use std::any::Any;
+use std::borrow::Cow;
+use std::fmt;
+use std::ops::Range;
+use std::sync::{Arc, Weak};
+
+/// An immutable list of bounded shared chunks: what an insertion carries and a
+/// deletion gives back. Cloning is O(1) and shares the chunk allocations; every
+/// insertion into a [`Text`] builds fresh treap priorities.
+#[derive(Clone)]
+pub struct Piece {
+    chunks: Arc<[Chunk]>,
+    summary: TextSummary,
+    multibyte: bool,
+}
+
+impl Default for Piece {
+    fn default() -> Self {
+        Self::empty(true)
+    }
+}
+
+impl fmt::Debug for Piece {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Piece")
+            .field("len", &self.len())
+            .field("chars", &self.len_chars())
+            .field("multibyte", &self.multibyte)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for Piece {
+    fn eq(&self, other: &Self) -> bool {
+        self.multibyte == other.multibyte
+            && self.len() == other.len()
+            && self.len_chars() == other.len_chars()
+            && self.to_internal().as_ref() == other.to_internal().as_ref()
+    }
+}
+
+impl Eq for Piece {}
+
+impl Piece {
+    fn empty(multibyte: bool) -> Self {
+        Self {
+            chunks: Arc::from([]),
+            summary: TextSummary::default(),
+            multibyte,
+        }
+    }
+
+    pub(crate) fn from_chunks(chunks: Vec<Chunk>, multibyte: bool) -> Self {
+        let summary = chunks
+            .iter()
+            .fold(TextSummary::default(), |acc, c| acc.add(c.summary()));
+        Self {
+            chunks: Arc::from(chunks),
+            summary,
+            multibyte,
+        }
+    }
+
+    /// Plain Unicode text.
+    #[must_use]
+    pub fn plain(text: &str) -> Self {
+        Self::from_string(text.to_owned())
+    }
+
+    /// Owned UTF-8 text (zero copy when `<= 32 KiB`, bounded chunks otherwise).
+    #[must_use]
+    pub fn from_string(text: String) -> Self {
+        Self::from_chunks(chunks_from_string(text), true)
+    }
+
+    /// Sequence of chunk-sized raw byte buffers (zero copy for each `<= 32 KiB` buffer).
+    #[must_use]
+    pub fn from_raw_chunks(chunks: impl IntoIterator<Item = Vec<u8>>, multibyte: bool) -> Self {
+        Self::from_chunks(chunks_from_raw_iter(chunks, multibyte), multibyte)
+    }
+
+    /// Sequence of chunk-sized GNU internal byte buffers (zero copy for each
+    /// `<= 32 KiB` buffer, with a bounded cross-chunk carry).
+    ///
+    /// # Errors
+    /// `Unheld` for a five-byte character or bytes that are not internal form.
+    pub fn from_internal_chunks(
+        chunks: impl IntoIterator<Item = Vec<u8>>,
+    ) -> Result<Self, Unheld> {
+        Ok(Self::from_chunks(
+            scan_owned_chunks(chunks, ScanMode::Internal)?,
+            true,
+        ))
+    }
+
+    /// Sequence of chunk-sized buffers: UTF-8/raw mixed when `multibyte`,
+    /// unibyte raw otherwise (zero copy for each `<= 32 KiB` buffer).
+    #[must_use]
+    pub fn from_bytes_chunks(chunks: impl IntoIterator<Item = Vec<u8>>, multibyte: bool) -> Self {
+        if multibyte {
+            let chunks = scan_owned_chunks(chunks, ScanMode::Mixed).unwrap_or_default();
+            Self::from_chunks(chunks, true)
+        } else {
+            Self::from_raw_chunks(chunks, false)
+        }
+    }
+
+    /// Owned raw bytes (copied once into bounded `<= 32 KiB` chunk buffers when larger).
+    #[must_use]
+    pub fn from_raw(bytes: Vec<u8>, multibyte: bool) -> Self {
+        Self::from_raw_chunks([bytes], multibyte)
+    }
+
+    /// Owned bytes: UTF-8/raw mixed when `multibyte`, unibyte raw otherwise.
+    #[must_use]
+    pub fn from_bytes(bytes: Vec<u8>, multibyte: bool) -> Self {
+        Self::from_bytes_chunks([bytes], multibyte)
+    }
+
+    /// Owned GNU internal multibyte bytes.
+    ///
+    /// # Errors
+    /// `Unheld` for a five-byte character or bytes that are not internal form.
+    pub fn from_internal(bytes: Vec<u8>) -> Result<Self, Unheld> {
+        Self::from_internal_chunks([bytes])
+    }
+
+    /// GNU internal multibyte bytes.
+    ///
+    /// # Errors
+    /// `Unheld` for text a buffer cannot hold.
+    pub fn internal(bytes: &[u8]) -> Result<Self, Unheld> {
+        Self::from_internal(bytes.to_vec())
+    }
+
+    /// Unibyte octets: every byte has GNU width 1.
+    #[must_use]
+    pub fn octets(octets: &[u8]) -> Self {
+        Self::from_raw(octets.to_vec(), false)
+    }
+
+    /// Multibyte raw octets: bytes `>= 0x80` have GNU width 2 (`#x3FFF00 + b`).
+    #[must_use]
+    pub fn raw_multibyte(octets: &[u8]) -> Self {
+        Self::from_raw(octets.to_vec(), true)
+    }
+
+    /// GNU byte length of the piece.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.summary.bytes
+    }
+
+    /// Character count of the piece.
+    #[must_use]
+    pub fn len_chars(&self) -> usize {
+        self.summary.chars
+    }
+
+    /// Whether the piece holds nothing.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.chunks.is_empty()
+    }
+
+    /// Whether the piece carries any raw (non-UTF-8) bytes.
+    #[must_use]
+    pub fn has_raw(&self) -> bool {
+        self.summary.has_raw
+    }
+
+    /// Weak handles to each chunk's backing allocation, for retention tests.
+    #[must_use]
+    pub fn weak_backings(&self) -> Vec<Weak<dyn Any + Send + Sync>> {
+        self.chunks
+            .iter()
+            .map(|c| Arc::downgrade(&c.buf) as Weak<dyn Any + Send + Sync>)
+            .collect()
+    }
+
+    /// GNU's internal byte form of the piece.
+    #[must_use]
+    pub fn to_internal(&self) -> Cow<'_, [u8]> {
+        if self.is_empty() {
+            return Cow::Borrowed(&[]);
+        }
+        if let [only] = self.chunks.as_ref()
+            && !only.is_expanded_raw()
+        {
+            return Cow::Borrowed(only.raw_slice());
+        }
+        let mut out = Vec::with_capacity(self.len());
+        for c in self.chunks.iter() {
+            c.append_internal(0..c.gnu_len(), &mut out);
+        }
+        Cow::Owned(out)
+    }
+
+    pub(crate) fn needs_lower(&self, multibyte: bool) -> bool {
+        self.multibyte != multibyte && self.summary.non_ascii
+    }
+
+    /// Lower this piece to the destination buffer's multibyte mode, as GNU's
+    /// `insert` converts cross-mode strings (unibyte high bytes become 2-byte
+    /// raw chars; multibyte chars map to `code & 0xFF` bytes in unibyte).
+    pub(crate) fn lower(&self, multibyte: bool) -> Self {
+        if !self.needs_lower(multibyte) {
+            return Self {
+                multibyte,
+                ..self.clone()
+            };
+        }
+        if multibyte {
+            let chunks = self
+                .chunks
+                .iter()
+                .map(|c| c.with_raw_multibyte(true))
+                .collect();
+            return Self::from_chunks(chunks, true);
+        }
+        let mut bufs: Vec<Vec<u8>> = Vec::new();
+        let mut cur: Vec<u8> = Vec::with_capacity(self.len_chars().min(CHUNK_BYTES));
+        for c in self.chunks.iter() {
+            let bytes = c.raw_slice();
+            let mut pos = 0;
+            while pos < bytes.len() {
+                let (code, w) = match c.enc {
+                    Encoding::Internal { .. } => {
+                        internal::decode(&bytes[pos..]).unwrap_or((u32::from(bytes[pos]), 1))
+                    }
+                    Encoding::Raw { .. } => (u32::from(bytes[pos]), 1),
+                };
+                if cur.len() == CHUNK_BYTES {
+                    bufs.push(std::mem::replace(&mut cur, Vec::with_capacity(CHUNK_BYTES)));
+                }
+                cur.push(u8::try_from(code & 0xFF).unwrap_or(0));
+                pos += w;
+            }
+        }
+        if !cur.is_empty() {
+            bufs.push(cur);
+        }
+        Self::from_raw_chunks(bufs, false)
+    }
+
+    /// Build a fresh-priority treap sharing this piece's bounded chunk backings.
+    pub(crate) fn to_tree(&self) -> Tree<Chunk> {
+        Tree::from_items(self.chunks.iter().cloned())
+    }
+}
+
+/// Lower an insertion's payload and property-run boundaries once to the
+/// destination buffer's mode before apply or logging.
+pub(crate) fn lower_insert<V: Clone>(ins: &mut Insert<V>, multibyte: bool) {
+    if !ins.piece.needs_lower(multibyte) {
+        ins.piece.multibyte = multibyte;
+        return;
+    }
+    let old_text = Text::from_tree(ins.piece.to_tree(), ins.piece.multibyte);
+    let new_piece = ins.piece.lower(multibyte);
+    let new_text = Text::from_tree(new_piece.to_tree(), multibyte);
+    let old_len = old_text.len_bytes();
+    if !ins.props.is_empty()
+        && ins.props.iter().map(|(l, _)| l).sum::<usize>() == old_len
+    {
+        let mut remapped: Vec<(usize, PropSet<V>)> = Vec::with_capacity(ins.props.len());
+        let mut src = 0usize;
+        let mut dst_prev = 0usize;
+        for (len, set) in ins.props.iter() {
+            src += *len;
+            let dst = new_text.byte_of_char(old_text.char_of_byte(src));
+            if dst > dst_prev {
+                remapped.push((dst - dst_prev, set.clone()));
+                dst_prev = dst;
+            }
+        }
+        ins.props = remapped.into();
+    }
+    ins.piece = new_piece;
+}
+
+/// The characters of a buffer, backed by a persistent treap of chunks.
+#[derive(Clone)]
+pub struct Text {
+    tree: Tree<Chunk>,
+    multibyte: bool,
+}
+
+impl Default for Text {
+    fn default() -> Self {
+        Self {
+            tree: Tree::default(),
+            multibyte: true,
+        }
+    }
+}
+
+impl Text {
+    /// A text of PIECE, lowered to MULTIBYTE when needed.
+    #[must_use]
+    pub fn new(piece: &Piece, multibyte: bool) -> Self {
+        let tree = if piece.needs_lower(multibyte) {
+            piece.lower(multibyte).to_tree()
+        } else {
+            piece.to_tree()
+        };
+        Self { tree, multibyte }
+    }
+
+    pub(crate) fn from_tree(tree: Tree<Chunk>, multibyte: bool) -> Self {
+        Self { tree, multibyte }
+    }
+
+    pub(crate) fn tree(&self) -> &Tree<Chunk> {
+        &self.tree
+    }
+
+    #[must_use]
+    pub fn len_bytes(&self) -> usize {
+        self.tree.len()
+    }
+
+    #[must_use]
+    pub fn len_chars(&self) -> usize {
+        self.tree.summary().chars
+    }
+
+    /// Lines: newlines plus one.
+    #[must_use]
+    pub fn len_lines(&self) -> usize {
+        self.tree.summary().newlines + 1
+    }
+
+    /// Whether characters above 255 may be held (GNU's
+    /// `enable-multibyte-characters`).
+    #[must_use]
+    pub fn is_multibyte(&self) -> bool {
+        self.multibyte
+    }
+
+    /// Whether every character is ASCII (`< 0x80`).
+    #[must_use]
+    pub fn is_ascii(&self) -> bool {
+        !self.tree.summary().non_ascii
+    }
+
+    /// Whether any chunk holds raw bytes (`>= 0x80`).
+    #[must_use]
+    pub fn has_raw(&self) -> bool {
+        self.tree.summary().has_raw
+    }
+
+    /// Whether byte B starts a character (the end included).
+    #[must_use]
+    pub fn is_boundary(&self, b: usize) -> bool {
+        let len = self.len_bytes();
+        if b == len {
+            return true;
+        }
+        if b > len {
+            return false;
+        }
+        self.tree
+            .seek(b)
+            .is_some_and(|(chunk, start)| chunk.is_boundary(b - start))
+    }
+
+    fn check_range(&self, range: &Range<usize>) -> Result<(), Error> {
+        if range.start <= range.end
+            && range.end <= self.len_bytes()
+            && self.is_boundary(range.start)
+            && self.is_boundary(range.end)
+        {
+            Ok(())
+        } else {
+            Err(Error::Range(range.clone()))
+        }
+    }
+
+    /// The character holding byte B (the count at the end).
+    #[must_use]
+    pub fn char_of_byte(&self, b: usize) -> usize {
+        let b = b.min(self.len_bytes());
+        if b == self.len_bytes() {
+            return self.len_chars();
+        }
+        self.tree.seek_by(|s| b < s.bytes).map_or(0, |(c, before)| {
+            before.chars + c.char_of_byte(b - before.bytes)
+        })
+    }
+
+    /// The byte where character C starts (the length at the end).
+    #[must_use]
+    pub fn byte_of_char(&self, c: usize) -> usize {
+        let c = c.min(self.len_chars());
+        if c == self.len_chars() {
+            return self.len_bytes();
+        }
+        self.tree
+            .seek_by(|s| c < s.chars)
+            .map_or(0, |(chunk, before)| {
+                before.bytes + chunk.byte_of_char(c - before.chars)
+            })
+    }
+
+    /// The line holding byte B, from 0.
+    #[must_use]
+    pub fn line_of_byte(&self, b: usize) -> usize {
+        let b = b.min(self.len_bytes());
+        if b == self.len_bytes() {
+            return self.tree.summary().newlines;
+        }
+        self.tree.seek_by(|s| b < s.bytes).map_or(0, |(c, before)| {
+            before.newlines + c.line_of_byte(b - before.bytes)
+        })
+    }
+
+    /// Where line LINE starts; past the last line, the end.
+    #[must_use]
+    pub fn byte_of_line(&self, line: usize) -> usize {
+        if line == 0 {
+            return 0;
+        }
+        if line > self.tree.summary().newlines {
+            return self.len_bytes();
+        }
+        let k = line - 1;
+        self.tree
+            .seek_by(|s| k < s.newlines)
+            .map_or(self.len_bytes(), |(c, before)| {
+                before.bytes + c.byte_after_newline(k - before.newlines)
+            })
+    }
+
+    /// GNU's code of the character at B, None at the end or inside a char.
+    #[must_use]
+    pub fn code_at(&self, b: usize) -> Option<u32> {
+        if b >= self.len_bytes() {
+            return None;
+        }
+        let (chunk, start) = self.tree.seek(b)?;
+        chunk.char_at(b - start).map(|(code, _)| code)
+    }
+
+    fn range_chunks(
+        &self,
+        start: usize,
+        end: usize,
+    ) -> impl Iterator<Item = (&Chunk, Range<usize>, usize)> {
+        self.tree.iter_from(start).map_while(move |(chunk, at)| {
+            if start >= end || at >= end {
+                return None;
+            }
+            let lo = start.saturating_sub(at);
+            let hi = chunk.gnu_len().min(end - at);
+            (lo < hi).then_some((chunk, lo..hi, at + lo))
+        })
+    }
+
+    /// The chunks of RANGE, each clipped to it, tagged by kind, with start byte.
+    ///
+    /// # Errors
+    /// `Error::Range` when RANGE is out of bounds, reversed, or off a character boundary.
+    pub fn chunks(
+        &self,
+        range: Range<usize>,
+    ) -> Result<impl Iterator<Item = (Slice<'_>, usize)>, Error> {
+        self.check_range(&range)?;
+        Ok(self
+            .range_chunks(range.start, range.end)
+            .map(|(c, r, at)| (c.slice_gnu(r), at)))
+    }
+
+    /// RANGE as one UTF-8 string when every chunk in RANGE is `Utf8`;
+    /// borrowed when one chunk holds it, `Ok(None)` when any chunk is non-UTF-8.
+    ///
+    /// # Errors
+    /// `Error::Range` when RANGE is out of bounds, reversed, or off a character boundary.
+    pub fn contiguous(&self, range: Range<usize>) -> Result<Option<Cow<'_, str>>, Error> {
+        self.check_range(&range)?;
+        let mut parts = Vec::new();
+        for (chunk, r, _) in self.range_chunks(range.start, range.end) {
+            let Slice::Utf8(s) = chunk.slice_gnu(r) else {
+                return Ok(None);
+            };
+            parts.push(s);
+        }
+        Ok(match parts.as_slice() {
+            [] => Some(Cow::Borrowed("")),
+            [only] => Some(Cow::Borrowed(only)),
+            _ => {
+                let mut out = String::with_capacity(range.end - range.start);
+                for s in parts {
+                    out.push_str(s);
+                }
+                Some(Cow::Owned(out))
+            }
+        })
+    }
+
+    /// Arbitrary byte RANGE in GNU's internal bytes (clipped exactly through
+    /// expanded raw bytes), borrowed when one non-expanded chunk holds it.
+    #[must_use]
+    pub fn bytes(&self, range: Range<usize>) -> Cow<'_, [u8]> {
+        let end = range.end.min(self.len_bytes());
+        let start = range.start.min(end);
+        if start == end {
+            return Cow::Borrowed(&[]);
+        }
+        if let Some((chunk, at)) = self.tree.seek(start)
+            && at + chunk.gnu_len() >= end
+            && !chunk.is_expanded_raw()
+        {
+            return Cow::Borrowed(&chunk.raw_slice()[start - at..end - at]);
+        }
+        Cow::Owned(self.internal(start..end))
+    }
+
+    /// Arbitrary byte RANGE in GNU's internal form (exact byte clipping).
+    #[must_use]
+    pub fn internal(&self, range: Range<usize>) -> Vec<u8> {
+        let end = range.end.min(self.len_bytes());
+        let start = range.start.min(end);
+        let mut out = Vec::with_capacity(end - start);
+        for (chunk, r, _) in self.range_chunks(start, end) {
+            chunk.append_internal(r, &mut out);
+        }
+        out
+    }
+
+    /// Checked RANGE as a shared piece without copying bytes.
+    ///
+    /// # Errors
+    /// `Error::Range` when RANGE is out of bounds, reversed, or off a character boundary.
+    pub fn piece(&self, range: Range<usize>) -> Result<Piece, Error> {
+        self.check_range(&range)?;
+        if range.is_empty() {
+            return Ok(Piece::empty(self.multibyte));
+        }
+        let out = self
+            .range_chunks(range.start, range.end)
+            .map(|(c, r, _)| c.slice_chunk(r))
+            .collect();
+        Ok(Piece::from_chunks(out, self.multibyte))
+    }
+
+    /// GNU character codes of checked RANGE, decoding `Raw` as the byte value
+    /// in unibyte or `0x3FFF00 + byte` above 127 in multibyte.
+    ///
+    /// # Errors
+    /// `Error::Range` when RANGE is out of bounds, reversed, or off a character boundary.
+    pub fn chars(&self, range: Range<usize>) -> Result<Chars<'_>, Error> {
+        self.check_range(&range)?;
+        let (start, end) = (range.start, range.end);
+        Ok(Chars {
+            iter: self.tree.iter_from(start),
+            start,
+            end,
+            chunk: None,
+            pos: 0,
+            chunk_end: 0,
+        })
+    }
+
+    /// The first newline at or after AT and before LIMIT, in O(log n).
+    #[must_use]
+    pub fn newline_after(&self, at: usize, limit: usize) -> Option<usize> {
+        let limit = limit.min(self.len_bytes());
+        if at >= limit {
+            return None;
+        }
+        let line = self.line_of_byte(at);
+        if line >= self.tree.summary().newlines {
+            return None;
+        }
+        let nl = self.byte_of_line(line + 1) - 1;
+        (nl < limit).then_some(nl)
+    }
+
+    /// The last newline before AT and at or after LIMIT, in O(log n).
+    #[must_use]
+    pub fn newline_before(&self, at: usize, limit: usize) -> Option<usize> {
+        if at <= limit || at == 0 {
+            return None;
+        }
+        let prev = at - 1;
+        if self
+            .tree
+            .seek(prev)
+            .is_some_and(|(chunk, start)| chunk.is_newline_at(prev - start))
+        {
+            return Some(prev);
+        }
+        let start = self.byte_of_line(self.line_of_byte(prev));
+        (start > limit).then(|| start - 1)
+    }
+
+    /// A reader's cursor over the text: sequential forward and backward reads
+    /// are O(1) per character, including inside mixed-width raw chunks.
+    #[must_use]
+    pub fn cursor(&self) -> Cursor<'_> {
+        Cursor {
+            text: self,
+            chunk: None,
+            start: usize::MAX,
+            end: 0,
+            local_gnu: 0,
+            local_raw: 0,
+        }
+    }
+
+    /// Flip the multibyte flag on an all-ASCII text (no positions change).
+    pub(crate) fn set_multibyte(&mut self, on: bool) {
+        self.multibyte = on;
+    }
+
+    /// Insert PIECE at byte AT (a character boundary) with fresh node priorities.
+    pub(crate) fn insert(&mut self, at: usize, piece: &Piece) {
+        if piece.is_empty() {
+            return;
+        }
+        let mid = if piece.needs_lower(self.multibyte) {
+            piece.lower(self.multibyte).to_tree()
+        } else {
+            piece.to_tree()
+        };
+        let rest = self.tree.split_off(at);
+        self.tree.append(mid);
+        self.tree.append(rest);
+    }
+
+    /// Remove RANGE (on checked character boundaries), returning it when KEEP.
+    pub(crate) fn remove(&mut self, range: Range<usize>, keep: bool) -> Option<Piece> {
+        let mut mid = self.tree.split_off(range.start);
+        let rest = mid.split_off(range.end - range.start);
+        self.tree.append(rest);
+        keep.then(|| Piece::from_chunks(mid.items().cloned().collect(), self.multibyte))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn depth(&self) -> usize {
+        self.tree.depth()
+    }
+}
+
+/// Iterator over GNU character codes (`u32`) in a checked character-boundary range.
+pub struct Chars<'a> {
+    iter: Iter<'a, Chunk>,
+    start: usize,
+    end: usize,
+    chunk: Option<&'a Chunk>,
+    pos: usize,
+    chunk_end: usize,
+}
+
+impl Iterator for Chars<'_> {
+    type Item = u32;
+
+    fn next(&mut self) -> Option<u32> {
+        loop {
+            if let Some(chunk) = self.chunk
+                && self.pos < self.chunk_end
+            {
+                let bytes = chunk.raw_slice();
+                let code = match chunk.enc {
+                    Encoding::Raw { multibyte: false } => {
+                        let b = bytes[self.pos];
+                        self.pos += 1;
+                        u32::from(b)
+                    }
+                    Encoding::Raw { multibyte: true } => {
+                        let b = bytes[self.pos];
+                        self.pos += 1;
+                        decode_raw_multibyte(b).0
+                    }
+                    Encoding::Internal { .. } => {
+                        let (code, w) = internal::decode(&bytes[self.pos..self.chunk_end])?;
+                        self.pos += w;
+                        code
+                    }
+                };
+                return Some(code);
+            }
+            if self.start >= self.end {
+                return None;
+            }
+            let (chunk, at) = self.iter.next()?;
+            if at >= self.end {
+                return None;
+            }
+            let lo = self.start.saturating_sub(at);
+            let hi = chunk.gnu_len().min(self.end - at);
+            let (raw_lo, raw_hi) = chunk.raw_range_of_gnu(lo..hi);
+            self.chunk = Some(chunk);
+            self.pos = raw_lo;
+            self.chunk_end = raw_hi;
+        }
+    }
+}
+
+/// A position cursor a reader holds: caches the active chunk and its
+/// `(local_gnu, local_raw)` offsets so sequential forward and backward reads
+/// cost O(1) per character without mutating the text.
+pub struct Cursor<'a> {
+    text: &'a Text,
+    chunk: Option<&'a Chunk>,
+    start: usize,
+    end: usize,
+    local_gnu: usize,
+    local_raw: usize,
+}
+
+impl<'a> Cursor<'a> {
+    fn seek(&mut self, b: usize, from_end: bool) -> bool {
+        if b < self.start || b >= self.end {
+            let Some((chunk, start)) = self.text.tree.seek(b) else {
+                return false;
+            };
+            let end = start + chunk.gnu_len();
+            if b >= end {
+                return false;
+            }
+            self.chunk = Some(chunk);
+            self.start = start;
+            self.end = end;
+            if from_end {
+                self.local_gnu = chunk.gnu_len();
+                self.local_raw = chunk.raw_len();
+            } else {
+                self.local_gnu = 0;
+                self.local_raw = 0;
+            }
+        }
+        true
+    }
+
+    /// Position `(local_gnu, local_raw)` to `target` inside an expanded raw chunk,
+    /// walking from whichever of `0`, `local_gnu`, or `gnu_len` is closest.
+    fn position_raw(&mut self, target: usize) -> (usize, bool) {
+        let Some(chunk) = self.chunk else {
+            return (0, false);
+        };
+        let bytes = chunk.raw_slice();
+        let gnu_len = chunk.gnu_len();
+        if target == 0 {
+            (self.local_gnu, self.local_raw) = (0, 0);
+            return (0, true);
+        }
+        if target >= gnu_len {
+            (self.local_gnu, self.local_raw) = (gnu_len, bytes.len());
+            return (bytes.len(), target == gnu_len);
+        }
+        let d_cur = target.abs_diff(self.local_gnu);
+        let d_end = gnu_len - target;
+        if target < d_cur && target <= d_end {
+            (self.local_gnu, self.local_raw) = (0, 0);
+        } else if d_end < d_cur {
+            (self.local_gnu, self.local_raw) = (gnu_len, bytes.len());
+        }
+        while self.local_gnu < target {
+            let w = 1 + usize::from(bytes[self.local_raw] >= 0x80);
+            if self.local_gnu + w > target {
+                return (self.local_raw, false);
+            }
+            self.local_gnu += w;
+            self.local_raw += 1;
+        }
+        while self.local_gnu > target {
+            self.local_raw -= 1;
+            let w = 1 + usize::from(bytes[self.local_raw] >= 0x80);
+            self.local_gnu -= w;
+            if self.local_gnu < target {
+                return (self.local_raw, false);
+            }
+        }
+        (self.local_raw, true)
+    }
+
+    /// Borrow the chunk holding byte B as a tagged [`Slice`] with its start offset.
+    pub fn slice_at(&mut self, b: usize) -> Option<(Slice<'a>, usize)> {
+        if !self.seek(b, false) {
+            return None;
+        }
+        Some((self.chunk?.as_slice(), self.start))
+    }
+
+    /// GNU's code of the character at B and its width; None at the end or off-boundary.
+    pub fn char_at(&mut self, b: usize) -> Option<(u32, usize)> {
+        if b >= self.text.len_bytes() || !self.seek(b, false) {
+            return None;
+        }
+        let chunk = self.chunk?;
+        let local = b - self.start;
+        if chunk.is_expanded_raw() {
+            let (idx, true) = self.position_raw(local) else {
+                return None;
+            };
+            let (code, w) = decode_raw_multibyte(chunk.raw_slice()[idx]);
+            self.local_raw = idx + 1;
+            self.local_gnu = local + w;
+            Some((code, w))
+        } else {
+            chunk.char_at(local)
+        }
+    }
+
+    /// GNU's code of the character before B and its width; None at 0 or off-boundary.
+    pub fn char_before(&mut self, b: usize) -> Option<(u32, usize)> {
+        if b == 0 || b > self.text.len_bytes() || !self.seek(b - 1, true) {
+            return None;
+        }
+        let chunk = self.chunk?;
+        let local = b - self.start;
+        if chunk.is_expanded_raw() {
+            let (idx, true) = self.position_raw(local) else {
+                return None;
+            };
+            if idx == 0 {
+                return None;
+            }
+            let (code, w) = decode_raw_multibyte(chunk.raw_slice()[idx - 1]);
+            self.local_raw = idx - 1;
+            self.local_gnu = local - w;
+            Some((code, w))
+        } else {
+            chunk.char_before(local)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn positions_lines_and_raw_bytes() {
+        let mut bytes = b"ab\n".to_vec();
+        bytes.extend(internal::encode(0x3F_FF80).expect("raw"));
+        bytes.extend("é\nz".as_bytes());
+        let text = Text::new(&Piece::internal(&bytes).expect("held"), true);
+        assert_eq!(text.len_bytes(), bytes.len());
+        assert_eq!(text.len_chars(), 7);
+        assert_eq!(text.code_at(3), Some(0x3F_FF80));
+        assert_eq!(text.code_at(5), Some(0xE9));
+        assert!(text.has_raw());
+        assert_eq!(text.internal(0..text.len_bytes()), bytes);
+        assert_eq!(text.line_of_byte(4), 1);
+        assert_eq!(text.byte_of_line(2), 8);
+        assert_eq!(text.newline_after(0, 9), Some(2));
+        assert_eq!(text.newline_after(2, 9), Some(2));
+        assert_eq!(text.newline_after(3, 9), Some(7));
+        assert_eq!(text.newline_before(8, 0), Some(7));
+        assert_eq!(text.newline_before(3, 0), Some(2));
+        assert_eq!(text.newline_before(2, 0), None);
+        let codes: Vec<u32> = text.chars(0..text.len_bytes()).expect("valid").collect();
+        assert_eq!(
+            codes,
+            vec![
+                u32::from('a'),
+                u32::from('b'),
+                u32::from('\n'),
+                0x3F_FF80,
+                0xE9,
+                u32::from('\n'),
+                u32::from('z')
+            ]
+        );
+    }
+
+    #[test]
+    fn edits_keep_raw_bytes_in_place() {
+        let mut text = Text::new(&Piece::plain("hello"), true);
+        text.insert(2, &Piece::raw_multibyte(b"\xff"));
+        assert_eq!(text.code_at(2), Some(0x3F_FFFF));
+        assert_eq!(text.code_at(4), Some(u32::from('l')));
+        assert_eq!(text.contiguous(0..text.len_bytes()), Ok(None));
+        let gone = text.remove(1..4, true).expect("kept");
+        assert!(gone.has_raw());
+        assert_eq!(gone.to_internal().as_ref(), b"e\xc1\xbf");
+        assert!(!text.has_raw());
+        assert_eq!(
+            text.contiguous(0..text.len_bytes())
+                .expect("valid")
+                .as_deref(),
+            Some("hllo")
+        );
+    }
+
+    #[test]
+    fn partial_byte_reads_clip_and_checked_reads_refuse_mid_char() {
+        let single = Text::new(&Piece::raw_multibyte(&[0xFF]), true);
+        assert_eq!(single.piece(0..1), Err(Error::Range(0..1)));
+        assert_eq!(single.bytes(0..1).as_ref(), &[0xC1]);
+        assert_eq!(single.bytes(1..2).as_ref(), &[0xBF]);
+        assert_eq!(single.bytes(1..1).as_ref(), &[]);
+        assert_eq!(single.chunks(0..1).err(), Some(Error::Range(0..1)));
+
+        let mixed = Text::new(&Piece::from_bytes(b"\xc3\xa9\xff".to_vec(), true), true);
+        assert_eq!(mixed.bytes(2..3).as_ref(), &[0xC1]);
+        assert_eq!(mixed.bytes(3..4).as_ref(), &[0xBF]);
+        assert_eq!(mixed.internal(1..3), vec![0xA9, 0xC1]);
+        assert_eq!(mixed.contiguous(0..1), Err(Error::Range(0..1)));
+        assert_eq!(mixed.chunks(2..2).expect("empty boundary").count(), 0);
+        assert_eq!(
+            mixed.contiguous(2..2).expect("empty boundary").as_deref(),
+            Some("")
+        );
+    }
+
+    #[test]
+    fn cursor_walks_forward_and_backward_across_mixed_raw_and_chunk_boundary() {
+        let mut a = vec![b'a', 0x80, b'b', 0xFF];
+        let mut b = vec![0xFE, b'c', 0x81, b'd'];
+        a.resize(CHUNK_BYTES, 0x90);
+        b.resize(64, b'z');
+        let piece = Piece::from_raw_chunks([a, b], true);
+        let text = Text::new(&piece, true);
+        let expected: Vec<u32> = text.chars(0..text.len_bytes()).expect("valid").collect();
+        let mut cursor = text.cursor();
+        let mut forward = Vec::with_capacity(expected.len());
+        let mut pos = 0;
+        while let Some((code, w)) = cursor.char_at(pos) {
+            forward.push(code);
+            pos += w;
+        }
+        assert_eq!(pos, text.len_bytes());
+        assert_eq!(forward, expected);
+
+        let mut backward = Vec::with_capacity(expected.len());
+        while let Some((code, w)) = cursor.char_before(pos) {
+            backward.push(code);
+            pos -= w;
+        }
+        assert_eq!(pos, 0);
+        backward.reverse();
+        assert_eq!(backward, expected);
+    }
+
+    #[test]
+    fn repeated_paste_of_one_piece_stays_balanced() {
+        let piece = Piece::plain(&"x".repeat(513));
+        let mut text = Text::default();
+        for _ in 0..4_096 {
+            let at = text.len_bytes();
+            text.insert(at, &piece);
+        }
+        assert_eq!(text.len_bytes(), 513 * 4_096);
+        assert!(text.depth() < 60, "depth {}", text.depth());
+    }
+}

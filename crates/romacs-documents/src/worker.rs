@@ -60,10 +60,6 @@ pub(crate) struct Handles {
 }
 
 impl Handles {
-    pub(crate) fn registry(&self) -> &Registry {
-        &self.registry
-    }
-
     /// This worker's handle on `id`, opened now if it has none.
     pub(crate) fn document(&mut self, id: DocId) -> Result<&Document, Error> {
         if !self.docs.contains_key(&id) {
@@ -71,10 +67,6 @@ impl Handles {
             self.docs.insert(id, mupdf_doc::open(&source)?);
         }
         self.docs.get(&id).ok_or(Error::NotOpen(id))
-    }
-
-    pub(crate) fn adopt(&mut self, id: DocId, doc: Document) {
-        self.docs.insert(id, doc);
     }
 
     /// Runs `f`, turning a panic into an error and dropping `id`'s handle,

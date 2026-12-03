@@ -17,6 +17,26 @@ fn own(vm: &mut Vm, name: Known) -> bool {
     !cell.written_since_restore && cell.function != Value::UNBOUND && cell.function != Value::NIL
 }
 
+/// The commands with a native twin, a subr under the command's name that
+/// the loop calls in place of its Lisp (prims/command_twins.rs), each
+/// with the functions that Lisp calls and the twin does not (it calls the
+/// rest, `message' for one, by name): the twin does what they would.
+const NATIVE: &[(Known, &str, &[Known])] = &[
+    (Known::OtherWindow, "other-window",
+     &[Known::WindowNoOtherP, Known::NextWindow, Known::PreviousWindow, Known::WindowParameter, Known::SelectWindow]),
+    (Known::KeyboardQuit, "keyboard-quit", &[]),
+    (Known::ScrollUpCommand, "scroll-up-command", &[Known::ScrollUp, Known::ScrollCommandGotoGoalColumn]),
+    (Known::ScrollDownCommand, "scroll-down-command", &[Known::ScrollDown, Known::ScrollCommandGotoGoalColumn]),
+];
+
+/// The native twin to call for COMMAND, a symbol: its subr while COMMAND
+/// and every function its Lisp calls are the world's own, so a redefined
+/// or advised one runs its Lisp; else None.
+pub(crate) fn native(vm: &mut Vm, command: Value) -> Option<Value> {
+    let &(name, subr, calls) = NATIVE.iter().find(|&&(name, _, _)| vm.known_symbol(name) == command)?;
+    (own(vm, name) && calls.iter().all(|&call| own(vm, call))).then(|| crate::prim::subr_named(subr)).flatten()
+}
+
 /// Whether the loop's write of the variable NAME is the plain store a
 /// Lisp `setq' would make: no watcher hears it, none waits before it.
 fn plain(vm: &mut Vm, name: Known) -> bool {

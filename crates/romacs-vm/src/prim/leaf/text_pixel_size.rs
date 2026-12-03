@@ -744,11 +744,8 @@ impl Leaf<'_> {
     }
     /// The current buffer's point.
     fn point_position(&mut self) -> std::result::Result<i64, Fault> {
-        match self.vm.object_if(self.vm.buffer_cell()) {
-            Some(Object::Buffer(b)) => Ok(b.char_of_byte(b.point).map_err(Fault::Error)?.0 as i64 + 1),
-            Some(Object::ByteBuffer(b)) => Ok(b.point.0 as i64 + 1),
-            _ => Err(unsupported("in a unibyte buffer")),
-        }
+        let text = self.vm.text(self.vm.buffer_cell()).map_err(|_| unsupported("in a unibyte buffer"))?;
+        text.pt().map_err(Fault::Error)
     }
     /// The number of lines before POS's in the accessible text.
     pub(super) fn line_index(&mut self, pos: i64) -> std::result::Result<i64, Fault> {

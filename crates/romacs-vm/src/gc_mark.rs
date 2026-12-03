@@ -105,6 +105,19 @@ pub(super) fn trim_after_graves(asked: usize) {
     });
 }
 
+/// A VM's last field: once the VM's other fields are dropped, the arena's
+/// free memory goes back to the system (`world::arena::settle`), on the
+/// graves' thread, behind any graves the VM left.
+#[derive(Default, romacs_snapshot::Snapshot)]
+pub(crate) struct ArenaSettle;
+
+impl Drop for ArenaSettle {
+    fn drop(&mut self) {
+        // HOST(pure): schedules work on the graves' Rayon pool of this process, no outside resource (rule 5)
+        undertaker().spawn(crate::world::arena::settle);
+    }
+}
+
 fn threads_named(name: &'static str, n: usize) -> rayon::ThreadPool {
     let pool = crate::host::with_signals_blocked(|| rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(move |i| format!("{name}-{i}")).build());
     pool.expect("collector threads")
@@ -118,6 +131,8 @@ enum Seen<'a> {
     Float,
     /// A vector or record: its slots, and its spare capacity.
     Values(&'a [Value], usize),
+    /// A strong hash table: its keys and its values (`HashTable::strong_slots`).
+    Table(&'a [Value], &'a [Value]),
     /// A string: its bytes, and whether it has properties to hand over.
     Text { bytes: usize, properties: bool },
     /// A bignum, bytes, a bool vector: memory, and no Values, its payload.
@@ -137,13 +152,30 @@ impl RawTable<data::Object> {
     /// an object is a `&mut` visitor holding a `Handed` for it, and an object is
     /// handed over only after its one claim, by the worker that claimed it and
     /// has called this for it already. So a call here and a `Handed` never meet
-    /// on one entry: a vector or record is read only through shared views (its
-    /// `VectorPart`s go to whichever worker adopts them) and is never handed to
-    /// a `&mut` visitor, and the scan for the dead runs after the mark.
+    /// on one entry: a vector, record or strong hash table is read only through
+    /// shared views (its `VectorPart`s or `TablePart`s go to whichever worker
+    /// adopts them) and is never handed to a `&mut` visitor, and the scan for
+    /// the dead runs after the mark.
     fn seen(&self, i: usize) -> Seen<'_> {
         // SAFETY: as above, no `Handed` exists for I, and only plain data is read below.
         Seen::of(unsafe { self.get_unsync(i) })
     }
+}
+
+/// The kinds of entry no visitor writes during a mark: conses, closures and
+/// cells. Only an object has a `&mut` visitor (`Handed`).
+trait UnwrittenInMark {}
+impl UnwrittenInMark for (Value, Value) {}
+impl UnwrittenInMark for Closure {}
+impl UnwrittenInMark for Value {}
+
+/// Entry I of TABLE, read by the mark. Private to this file, whose every
+/// call is in a mark, after the entry's claim.
+fn marked<T: UnwrittenInMark + Sync>(table: &RawTable<T>, i: usize) -> &T {
+    // SAFETY: nothing writes a cons, closure or cell during a mark (a lexical
+    // pair's cell takes its value after it), and T: Sync lets any of its
+    // threads read one.
+    unsafe { table.get(i) }
 }
 
 impl<'a> Seen<'a> {
@@ -156,12 +188,13 @@ impl<'a> Seen<'a> {
             Vector(values) | Record(values) => Seen::Values(values, values.capacity() - values.len()),
             String(s) | RawString(s) => Seen::Text { bytes: s.bytes().len(), properties: !s.properties.is_empty() },
             Bignum(_) | Bytes(..) | BoolVector(_) => Seen::Memory(data::payload_bytes(object)),
+            HashTable(t) => t.strong_slots().map_or(Seen::Other, |(keys, values)| Seen::Table(keys, values)),
             SyntaxTable(_) | Sqlite(_) | Thread | Backing(_) => Seen::Inert,
             Finalizer(function) => Seen::Finalizer(*function),
             Buffer(_) | ByteBuffer(_) => Seen::Buffer,
             // Each kind is named, so a new one is classified before it compiles.
             Window(_) | Frame(_) | Terminal(_) | WindowConfiguration(_) | Treesit(_) | Process(_) | CharTable(_)
-            | SubCharTable(_) | MapKeymapCursor(_) | Marker(_) | Overlay(_) | HashTable(_) | Obarray(_) => Seen::Other,
+            | SubCharTable(_) | MapKeymapCursor(_) | Marker(_) | Overlay(_) | Obarray(_) => Seen::Other,
         }
     }
 }
@@ -174,7 +207,7 @@ pub(super) fn census_of(object: &data::Object) -> crate::gc::Census {
         Seen::Text { bytes, .. } => (census.strings, census.string_bytes) = (1, bytes),
         Seen::Float => census.floats = 1,
         Seen::Buffer => census.buffers = 1,
-        Seen::Free | Seen::Memory(_) | Seen::Inert | Seen::Finalizer(_) | Seen::Other => {}
+        Seen::Free | Seen::Memory(_) | Seen::Table(..) | Seen::Inert | Seen::Finalizer(_) | Seen::Other => {}
     }
     census
 }
@@ -279,6 +312,19 @@ enum Work {
     Registers(usize, Range<usize>),
     /// Part of a claimed vector or record too long to trace in one go.
     VectorPart(usize, Range<usize>),
+    /// Part of a claimed strong hash table too big to trace in one go.
+    TablePart(usize, Range<usize>),
+}
+
+/// The parts, of `RANGE` slots, that LEN slots are traced in.
+fn parts(len: usize) -> impl Iterator<Item = Range<usize>> {
+    (0..len).step_by(RANGE).map(move |from| from..(from + RANGE).min(len))
+}
+
+/// What the slots KEYS and VALUES of a strong hash table hold: each used
+/// slot's key and value.
+fn table_entries<'a>(keys: &'a [Value], values: &'a [Value]) -> impl Iterator<Item = Value> + 'a {
+    keys.iter().zip(values).filter(|(k, _)| **k != crate::hash::UNUSED).flat_map(|(&k, &v)| [k, v])
 }
 
 /// One thread's state.
@@ -292,6 +338,22 @@ pub(super) struct Worker {
     /// The payload (`data::payload_bytes`) of what this thread marked.
     payload: usize,
     graves: Vec<Grave>,
+    /// Dead strings' boxes kept for the VM's pool (`Vm::string_pool`), at
+    /// most `string_room`: the collecting thread's alone, whose room the
+    /// VM gives it before the sweep.
+    strings: data::KeptStrings,
+    string_room: usize,
+}
+
+impl Worker {
+    /// Keep up to ROOM dead strings' boxes for the VM's pool.
+    pub(super) fn keep_strings(&mut self, room: usize) {
+        self.string_room = room;
+    }
+    /// The boxes kept.
+    pub(super) fn kept_strings(&mut self) -> data::KeptStrings {
+        std::mem::take(&mut self.strings)
+    }
 }
 
 /// What a sweep did: each table's figures (`RangeSwept`), and the dead
@@ -598,6 +660,13 @@ impl Marking {
                 }
                 units
             }
+            Work::TablePart(i, range) => {
+                let units = range.len();
+                if let Seen::Table(keys, values) = self.objects.seen(i) {
+                    w.stack.extend(table_entries(&keys[range.clone()], &values[range]).filter(keep));
+                }
+                units
+            }
         }
     }
     /// Give the coordinator what W claimed for it.
@@ -735,7 +804,14 @@ impl Marking {
                 1 => self.closures.sweep_range(range, self.verify, |_, c| *c = Closure { function: usize::MAX, captures: vec![], metadata: vec![], document: dead }),
                 2 => self.cells.sweep_range(range, self.verify, |_, cell| *cell = dead),
                 _ => self.objects.sweep_range(range, self.verify, |i, object| {
-                    if !Grave::takes(object) { return kept.push(i as u32); }
+                    let keep = match &*object {
+                        data::Object::String(s) | data::Object::RawString(s) => w.strings.len() < w.string_room && s.reusable(),
+                        other if !Grave::takes(other) => return kept.push(i as u32),
+                        _ => false,
+                    };
+                    if keep && let data::Object::String(s) | data::Object::RawString(s) = std::mem::replace(object, data::Object::Free) {
+                        return w.strings.push(s);
+                    }
                     if let Some(grave) = Grave::of(std::mem::replace(object, data::Object::Free)) && defer {
                         w.graves.push(grave);
                     }
@@ -787,8 +863,7 @@ impl Marking {
                     if self.verify && self.conses.is_free(i) { self.refuse_stale("cons", i); }
                     break;
                 }
-                // SAFETY: nothing writes a cons during a mark.
-                let (a, b) = *unsafe { self.conses.get(i) };
+                let (a, b) = *marked(&self.conses, i);
                 if keep(&a) {
                     w.stack.push(a);
                     if w.stack.len() > 2 * CHUNK { self.share(w); }
@@ -825,9 +900,15 @@ impl Marking {
                             } else {
                                 // In parts, which threads share and a key poll
                                 // comes between.
-                                for from in (0..values.len()).step_by(RANGE) {
-                                    self.publish(Work::VectorPart(i, from..(from + RANGE).min(values.len())));
-                                }
+                                for part in parts(values.len()) { self.publish(Work::VectorPart(i, part)); }
+                            }
+                        }
+                        Seen::Table(keys, values) => {
+                            if keys.len() <= RANGE {
+                                limit = limit.saturating_sub(keys.len());
+                                w.stack.extend(table_entries(keys, values).filter(keep));
+                            } else {
+                                for part in parts(keys.len()) { self.publish(Work::TablePart(i, part)); }
                             }
                         }
                         Seen::Text { bytes, properties } => {
@@ -858,8 +939,7 @@ impl Marking {
                         if self.verify && self.closures.is_free(i) { self.refuse_stale("closure", i); }
                         continue;
                     }
-                    // SAFETY: as for an object.
-                    let closure = unsafe { self.closures.get(i) };
+                    let closure = marked(&self.closures, i);
                     w.stack.extend(closure.captures.iter().copied().filter(keep));
                     w.stack.extend_from_slice(&closure.metadata);
                     w.stack.push(closure.document);
@@ -871,9 +951,9 @@ impl Marking {
                         if self.verify && self.cells.is_free(i) { self.refuse_stale("cell", i); }
                         continue;
                     }
-                    // SAFETY: as for an object. A cell of a lexical pair reads
-                    // the pair, and takes its value after the mark.
-                    w.stack.push(view.cell_pairs.get(i).unwrap_or(*unsafe { self.cells.get(i) }));
+                    // A cell of a lexical pair reads the pair, and takes its
+                    // value after the mark.
+                    w.stack.push(view.cell_pairs.get(i).unwrap_or(*marked(&self.cells, i)));
                 }
                 _ => {}
             }

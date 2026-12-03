@@ -411,7 +411,10 @@ The possible settings for `align-region-separate' are:
                     (if font-lock-mode
                         (eq (get-text-property (point) 'face)
                             'font-lock-comment-face)
-                      (eq (caar (c-guess-basic-syntax)) 'c)))))))
+                      ;; In a comment, asked of any mode: `c-mode' is
+                      ;; `c-ts-mode' in Romacs, which CC Mode's
+                      ;; `c-guess-basic-syntax' cannot read.
+                      (nth 4 (syntax-ppss))))))))
 
     (c-assignment
      (regexp   . ,(concat "[^-=!^&*+<>/| \t\n]\\(\\s-*[-=!^&*+<>/|]*\\)"

@@ -42,6 +42,14 @@
   "Commands allowed to run in a buffer with a parked owner turn.
 Other keys wait until the owner turn ends.")
 
+(defvar romacs-owner-turns nil
+  "Non-nil lets a waiting or long command lend the editor to other buffers.
+While a command waits on a process or computes past its budget, keys
+then run as nested turns in buffers it does not own.  Nil, the default,
+keeps every command atomic, as GNU does: a nested turn could change a
+buffer the waiting command is part way through changing, and the
+waiting command would then write on top of it.")
+
 ;; BOOTSTRAP STAND-INS (ledger/divergences VM2-KBD1). The command loop calls
 ;; `command-execute' (simple.el) and `undefined' (subr.el), which a bare VM
 ;; has not loaded. These minimal copies are installed only where nothing is

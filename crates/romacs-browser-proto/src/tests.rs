@@ -1,0 +1,158 @@
+use super::*;
+
+fn viewport() -> Viewport { Viewport { width: 1280, height: 720, scale: 1.5 } }
+
+#[test]
+fn every_request_reads_back() {
+    let requests = [
+        Request::Open { page: 1, url: "https://example.org/".into(), viewport: viewport(), hidden: true, load: 1 },
+        Request::Navigate { page: 2, url: "about:blank".into(), load: 2 },
+        Request::Go { page: 3, go: Go::Reload, load: 3 },
+        Request::Resize { page: 4, viewport: viewport() },
+        Request::Hidden { page: 5, hidden: false },
+        Request::Focus { page: 6, focused: true },
+        Request::Call { page: 7, request: 9, method: "Runtime.evaluate".into(), params: r#"{"expression":"1"}"#.into() },
+        Request::Close { page: 8 },
+        Request::Shutdown,
+        Request::Display { render_node: 0xe280, formats: vec![(0x3432_5241, 0), (0x3432_5258, 0x0200_0000_1876_7b03)] },
+        Request::Key { page: 9, key: 0x41, mods: modifier::SHIFT | modifier::CONTROL, text: String::new(), commands: vec![] },
+        Request::Key { page: 9, key: 0x41, mods: modifier::CONTROL, text: String::new(), commands: vec!["moveToBeginningOfLine".into()] },
+        Request::Key { page: 9, key: 0, mods: 0, text: "λ".into(), commands: vec![] },
+        Request::Text { page: 10, text: "naïve 🙂".into() },
+        Request::Mouse { page: 11, action: Mouse::Move, x: -3, y: 40, mods: 0 },
+        Request::Mouse { page: 11, action: Mouse::Down { button: Button::Left, clicks: 2 }, x: 5, y: 6, mods: modifier::SHIFT },
+        Request::Mouse { page: 11, action: Mouse::Up { button: Button::Right, clicks: 1 }, x: 5, y: 6, mods: 0 },
+        Request::Mouse { page: 11, action: Mouse::Wheel { dx: 0, dy: -120 }, x: 1, y: 2, mods: modifier::CONTROL },
+        Request::Mouse { page: 11, action: Mouse::Leave, x: 0, y: 0, mods: 0 },
+    ];
+    for request in requests {
+        let (kind, payload) = request.encode();
+        assert_eq!(Request::decode(kind, &payload), Ok(Some(request)));
+    }
+}
+
+#[test]
+fn every_push_reads_back() {
+    let state = PageState { url: "https://example.org/".into(), title: "Example".into(), loading: true, progress: 0.5, can_go_back: true, can_go_forward: false, editable_focus: true };
+    let pushes = [
+        Push::Ready { cef: "158.0.6".into(), chromium: "158.0.8127.89".into(), api: 15100 },
+        Push::State { page: 1, state },
+        Push::Event { page: 1, event: PageEvent::LoadFinished, status: 200, load: 4 },
+        Push::Reply { request: 4, ok: false, result: "no such node".into() },
+        Push::Closed { page: 1 },
+    ];
+    for push in pushes {
+        let (kind, payload) = push.encode();
+        assert_eq!(Push::decode(kind, &payload), Ok(Some(push)));
+    }
+}
+
+#[test]
+fn an_unknown_kind_is_skipped_and_a_short_one_is_an_error() {
+    assert_eq!(Request::decode(99, &[]), Ok(None));
+    assert_eq!(Push::decode(99, &[]), Ok(None));
+    let (kind, payload) = Request::Navigate { page: 2, url: "about:blank".into(), load: 2 }.encode();
+    assert_eq!(Request::decode(kind, &payload[..payload.len() - 1]), Err(Error::Truncated));
+}
+
+#[test]
+fn a_paint_reads_back_and_refuses_too_many_planes() {
+    let paint = frame::Paint {
+        page: 3,
+        seq: 41,
+        width: 1920,
+        height: 1080,
+        format: 0x3432_5241,
+        modifier: 0x0200_0000_1234_5678,
+        planes: vec![frame::Plane { stride: 7680, offset: 0, size: 8_294_400 }, frame::Plane { stride: 256, offset: 8_294_400, size: 65_536 }],
+    };
+    assert_eq!(frame::Paint::decode(&paint.encode()), Ok(paint.clone()));
+    let mut bytes = paint.encode();
+    bytes[36] = 5;
+    assert_eq!(frame::Paint::decode(&bytes), Err(Error::Truncated));
+    assert_eq!(frame::read_ack(&frame::ack(3, 41)), Ok((3, 41)));
+}
+
+mod stage {
+    use crate::stage::{HELPER, Runtime, find, stage};
+    use std::path::Path;
+
+    fn touch(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"x").unwrap();
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("romacs-browser-stage-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn both_layouts_are_found_and_others_skipped() {
+        let root = scratch("find");
+        let (flat, split, empty) = (root.join("flat"), root.join("split"), root.join("empty"));
+        touch(&flat.join("libcef.so"));
+        touch(&flat.join("icudtl.dat"));
+        touch(&split.join("Release/libcef.so"));
+        touch(&split.join("Resources/icudtl.dat"));
+        std::fs::create_dir_all(&empty).unwrap();
+        let found = find(&[empty, flat.clone(), split.clone(), root.join("missing")]);
+        assert_eq!(found, vec![Runtime::Flat(flat), Runtime::Split { release: split.join("Release"), resources: split.join("Resources") }]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_split_runtime_stages_flat_beside_a_copy_of_the_helper() {
+        let root = scratch("stage");
+        let split = root.join("cef");
+        touch(&split.join("Release/libcef.so"));
+        touch(&split.join("Release/v8_context_snapshot.bin"));
+        touch(&split.join("Resources/icudtl.dat"));
+        touch(&split.join("Resources/locales/en-US.pak"));
+        let helper = root.join("bin").join(HELPER);
+        touch(&helper);
+        let runtime = Runtime::at(&split).unwrap();
+        let staged = stage(&runtime, &helper, &root.join("stage")).unwrap();
+        for name in ["libcef.so", "v8_context_snapshot.bin", "icudtl.dat", "locales"] {
+            assert!(staged.join(name).symlink_metadata().unwrap().file_type().is_symlink(), "{name} is a symlink");
+        }
+        let copied = staged.join(HELPER).symlink_metadata().unwrap();
+        assert!(copied.file_type().is_file(), "the helper is a copy, not a link");
+        assert_eq!(stage(&runtime, &helper, &root.join("stage")).unwrap(), staged, "a second call reuses it");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_runtime_that_gains_a_file_is_staged_again() {
+        let root = scratch("upgrade");
+        let flat = root.join("cef");
+        touch(&flat.join("libcef.so"));
+        touch(&flat.join("icudtl.dat"));
+        let helper = root.join("bin").join(HELPER);
+        touch(&helper);
+        let runtime = Runtime::at(&flat).unwrap();
+        let before = stage(&runtime, &helper, &root.join("stage")).unwrap();
+        touch(&flat.join("chrome_100_percent.pak"));
+        let after = stage(&runtime, &helper, &root.join("stage")).unwrap();
+        assert_ne!(after, before, "the new file gets a new stage");
+        assert!(after.join("chrome_100_percent.pak").symlink_metadata().is_ok(), "and is linked in it");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_dangling_release_link_shadows_a_resource_of_its_name() {
+        let root = scratch("dangling");
+        let split = root.join("cef");
+        touch(&split.join("Release/libcef.so"));
+        touch(&split.join("Resources/icudtl.dat"));
+        touch(&split.join("Resources/extra.pak"));
+        std::os::unix::fs::symlink(root.join("nowhere"), split.join("Release/extra.pak")).unwrap();
+        let helper = root.join("bin").join(HELPER);
+        touch(&helper);
+        let staged = stage(&Runtime::at(&split).unwrap(), &helper, &root.join("stage")).unwrap();
+        assert_eq!(std::fs::read_link(staged.join("extra.pak")).unwrap(), split.join("Release/extra.pak"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

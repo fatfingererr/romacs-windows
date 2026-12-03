@@ -617,15 +617,15 @@ differs, the conflict glyph in the error colour where it conflicts."
     (c-mode . c) (c-ts-mode . c) (c++-mode . c) (c++-ts-mode . c) (python-mode . python) (python-ts-mode . python)
     (js-mode . javascript) (js-ts-mode . javascript) (typescript-ts-mode . typescript) (tsx-ts-mode . typescript)
     (go-mode . go) (go-ts-mode . go) (java-mode . java) (java-ts-mode . java) (nix-mode . nix) (nix-ts-mode . nix)
-    (haskell-mode . haskell) (json-mode . json) (json-ts-mode . json) (js-json-mode . json)
+    (haskell-mode . haskell) (json-mode . json) (json-ts-mode . json)
     (html-mode . html) (mhtml-mode . html) (css-mode . css) (css-ts-mode . css) (lua-mode . lua) (lua-ts-mode . lua)
     (conf-mode . conf) (yaml-ts-mode . data) (toml-ts-mode . conf) (sql-mode . database)
     (sh-mode . shell) (bash-ts-mode . shell) (org-mode . org) (org-agenda-mode . calendar) (calendar-mode . calendar)
     (romacs-markdown-mode . markdown) (markdown-mode . markdown) (gfm-mode . markdown) (dired-mode . dired)
-    (eshell-mode . shell) (shell-mode . shell) (term-mode . term) (romacs-term-mode . term) (eww-mode . web)
+    (eshell-mode . shell) (shell-mode . shell) (term-mode . term) (romacs-term-mode . term) (romacs-browser-mode . web)
     (image-mode . image) (help-mode . help) (helpful-mode . help) (Info-mode . info) (Man-mode . info)
     (message-mode . mail) (notmuch-search-mode . mail) (notmuch-show-mode . mail) (notmuch-tree-mode . mail)
-    (jabber-chat-mode . chat) (erc-mode . chat) (rcirc-mode . chat)
+    (jabber-chat-mode . chat) (erc-mode . chat)
     (lisp-interaction-mode . scratch) (text-mode . text))
   "Each major mode's icon, found for a mode through its parents.  A mode
 with none (fundamental, special and dashboard buffers, a language with

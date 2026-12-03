@@ -31,9 +31,6 @@
 ;; This is referenced by some code below; it is defined in uniquify.el
 (defvar uniquify-buffer-name-style)
 
-;; From emulation/cua-base.el; used below
-(defvar cua-enable-cua-keys)
-
 
 ;; Don't clobber an existing menu-bar keymap, to preserve any menu-bar key
 ;; definitions made in loaddefs.el.
@@ -51,24 +48,6 @@
 
 (defvar menu-bar-print-menu
   (let ((menu (make-sparse-keymap "Print")))
-    (define-key menu [ps-print-region]
-      '(menu-item "PostScript Print Region (B+W)" ps-print-region
-                  :enable mark-active
-                  :help "Pretty-print marked region in black and white to PostScript printer"))
-    (define-key menu [ps-print-buffer]
-      '(menu-item "PostScript Print Buffer (B+W)" ps-print-buffer
-                  :enable (menu-bar-menu-frame-live-and-visible-p)
-                  :help "Pretty-print current buffer in black and white to PostScript printer"))
-    (define-key menu [ps-print-region-faces]
-      '(menu-item "PostScript Print Region"
-                  ps-print-region-with-faces
-                  :enable mark-active
-                  :help "Pretty-print marked region to PostScript printer"))
-    (define-key menu [ps-print-buffer-faces]
-      '(menu-item "PostScript Print Buffer"
-                  ps-print-buffer-with-faces
-                  :enable (menu-bar-menu-frame-live-and-visible-p)
-                  :help "Pretty-print current buffer to PostScript printer"))
     (define-key menu [print-region]
       '(menu-item "Print Region" print-region
                   :enable mark-active
@@ -564,10 +543,7 @@ in the tool bar will close the current window where possible."
                                          (cdr yank-menu)
                                        kill-ring)))))
                   :help "Paste (yank) text most recently cut/copied"
-                  :keys ,(lambda ()
-                           (if cua-mode
-                               "\\[cua-paste]"
-                             "\\[yank]"))))
+                  :keys "\\[yank]"))
     (define-key menu [copy]
       ;; ns-win.el said: Substitute a Copy function that works better
       ;; under X (for GNUstep).
@@ -576,23 +552,15 @@ in the tool bar will close the current window where possible."
                             'kill-ring-save)
                   :enable mark-active
                   :help "Copy text in region between mark and current position"
-                  :keys ,(lambda ()
-                           (cond
-                            ((featurep 'ns)
-                             "\\[ns-copy-including-secondary]")
-                            ((and cua-mode mark-active)
-                             "\\[cua-copy-handler]")
-                            (t
-                             "\\[kill-ring-save]")))))
+                  :keys ,(if (featurep 'ns)
+                             "\\[ns-copy-including-secondary]"
+                           "\\[kill-ring-save]")))
     (define-key menu [cut]
       `(menu-item "Cut" kill-region
                   :enable (and mark-active (not buffer-read-only))
                   :help
                   "Cut (kill) text in region between mark and current position"
-                  :keys ,(lambda ()
-                           (if (and cua-mode mark-active)
-                               "\\[cua-cut-handler]"
-                             "\\[kill-region]"))))
+                  :keys "\\[kill-region]"))
     ;; ns-win.el said: Separate undo from cut/paste section.
     (if (featurep 'ns)
         (define-key menu [separator-undo] menu-bar-separator))
@@ -668,47 +636,33 @@ Do the same for the keys of the same name."
 ;; The "Options" menu items
 
 (defvar menu-bar-custom-menu
-  (let ((menu (make-sparse-keymap "Customize")))
+  (let ((menu (make-sparse-keymap "Options")))
 
     (define-key menu [customize-apropos-faces]
       '(menu-item "Faces Matching..." customize-apropos-faces
-                  :help "Browse faces matching a regexp or word list"))
+                  :help "List faces matching a regexp"))
     (define-key menu [customize-apropos-options]
       '(menu-item "Options Matching..." customize-apropos-options
-                  :help "Browse options matching a regexp or word list"))
-    (define-key menu [customize-apropos]
-      '(menu-item "All Settings Matching..." customize-apropos
-                  :help "Browse customizable settings matching a regexp or word list"))
+                  :help "List options matching a regexp or word list"))
     (define-key menu [separator-1]
       menu-bar-separator)
     (define-key menu [customize-group]
       '(menu-item "Specific Group..." customize-group
-                  :help "Customize settings of specific group"))
+                  :help "Describe the options of a specific group"))
     (define-key menu [customize-face]
       '(menu-item "Specific Face..." customize-face
-                  :help "Customize attributes of specific face"))
+                  :help "Describe a specific face"))
     (define-key menu [customize-option]
       '(menu-item "Specific Option..." customize-option
-                  :help "Customize value of specific option"))
+                  :help "Describe a specific option"))
     (define-key menu [separator-2]
       menu-bar-separator)
-    (define-key menu [customize-changed]
-      '(menu-item "New Options..." customize-changed
-                  :help "Options and faces added or changed in recent Emacs versions"))
-    (define-key menu [customize-saved]
-      '(menu-item "Saved Options" customize-saved
-                  :help "Customize previously saved options"))
-    (define-key menu [separator-3]
-      menu-bar-separator)
-    (define-key menu [customize-browse]
-      '(menu-item "Browse Customization Groups" customize-browse
-                  :help "Tree-like browser of all the groups of customizable options"))
     (define-key menu [customize]
-      '(menu-item "Top-level Emacs Customization Group" customize
-                  :help "Top-level groups of customizable options, and their descriptions"))
+      '(menu-item "Top-level Emacs Group" customize
+                  :help "Top-level groups of options, and their descriptions"))
     (define-key menu [customize-themes]
-      '(menu-item "Custom Themes" customize-themes
-                  :help "Choose a pre-defined customization theme"))
+      '(menu-item "Themes..." customize-themes
+                  :help "Choose a theme to load"))
     menu))
 ;(defvar-keymap menu-bar-preferences-menu :name "Preferences")
 
@@ -797,56 +751,6 @@ The selected font will be the default on both the existing and future frames."
 		      (x-select-font)
 		    (mouse-select-font))
 		  nil t))
-
-(defun menu-bar-options-save ()
-  "Save current values of Options menu items using Custom."
-  (interactive)
-  (let ((need-save nil))
-    ;; These are set with menu-bar-make-mm-toggle, which does not
-    ;; put on a customized-value property.
-    (dolist (elt '(global-display-line-numbers-mode display-line-numbers-type
-		   line-number-mode column-number-mode size-indication-mode
-		   cua-mode show-paren-mode transient-mark-mode
-		   blink-cursor-mode display-time-mode display-battery-mode
-		   ;; These are set by other functions that don't set
-		   ;; the customized state.  Having them here has the
-		   ;; side-effect that turning them off via X
-		   ;; resources acts like having customized them, but
-		   ;; that seems harmless.
-		   menu-bar-mode tab-bar-mode tool-bar-mode))
-      ;; FIXME ? It's a little annoying that running this command
-      ;; always loads cua-base, paren, time, and battery, even if they
-      ;; have not been customized in any way.  (Due to custom-load-symbol.)
-      (and (customize-mark-to-save elt)
-	   (setq need-save t)))
-    ;; These are set with `customize-set-variable'.
-    (dolist (elt '(scroll-bar-mode
-		   debug-on-quit debug-on-error
-		   ;; Somehow this works, when tool-bar and menu-bar don't.
-                   desktop-save-mode
-		   tooltip-mode window-divider-mode
-		   save-place-mode uniquify-buffer-name-style fringe-mode
-		   indicate-empty-lines indicate-buffer-boundaries
-		   case-fold-search font-use-system-font
-		   current-language-environment default-input-method
-		   ;; Saving `text-mode-hook' is somewhat questionable,
-		   ;; as we might get more than we bargain for, if
-		   ;; other code may has added hooks as well.
-		   ;; Nonetheless, not saving it would like be confuse
-		   ;; more often.
-		   ;; -- Per Abrahamsen <abraham@dina.kvl.dk> 2002-02-11.
-		   text-mode-hook tool-bar-position))
-      (and (get elt 'customized-value)
-	   (customize-mark-to-save elt)
-	   (setq need-save t)))
-    (when (get 'default 'customized-face)
-      (put 'default 'saved-face (get 'default 'customized-face))
-      (put 'default 'customized-face nil)
-      (setq need-save t))
-    ;; Save if we changed anything.
-    (when need-save
-      (custom-save-all))))
-
 
 ;;; Assemble all the top-level items of the "Options" menu
 
@@ -1537,15 +1441,11 @@ mail status in mode line"))
 (defvar menu-bar-options-menu
   (let ((menu (make-sparse-keymap "Options")))
     (define-key menu [customize]
-      `(menu-item "Customize Emacs" ,menu-bar-custom-menu))
+      `(menu-item "Describe Options" ,menu-bar-custom-menu))
 
     (define-key menu [package]
       '(menu-item "Manage Emacs Packages" package-list-packages
         :help "Install or uninstall additional Emacs packages"))
-
-    (define-key menu [save]
-      '(menu-item "Save Options" menu-bar-options-save
-                  :help "Save options set from the menu above"))
 
     (define-key menu [custom-separator]
       menu-bar-separator)
@@ -1641,22 +1541,6 @@ mail status in mode line"))
 
     (define-key menu [edit-options-separator]
       menu-bar-separator)
-    (define-key menu [cua-mode]
-      (menu-bar-make-mm-toggle
-       cua-mode
-       "Cut/Paste with C-x/C-c/C-v (CUA Mode)"
-       "Use C-z/C-x/C-c/C-v keys for undo/cut/copy/paste"
-       (:visible (or (not (boundp 'cua-enable-cua-keys))
-		     cua-enable-cua-keys))))
-
-    (define-key menu [cua-emulation-mode]
-      (menu-bar-make-mm-toggle
-       cua-mode
-       "CUA Mode (without C-x/C-c/C-v)"
-       "Enable CUA Mode without rebinding C-x/C-c/C-v keys"
-       (:visible (and (boundp 'cua-enable-cua-keys)
-		      (not cua-enable-cua-keys)))))
-
     (define-key menu [search-options]
       `(menu-item "Default Search Options"
 		  ,menu-bar-search-options-menu))
@@ -1677,56 +1561,11 @@ mail status in mode line"))
       (menu-bar-make-mm-toggle
        transient-mark-mode
        "Highlight Active Region"
-       "Make text in active region stand out in color (Transient Mark mode)"
-       (:enable (not cua-mode))))
+       "Make text in active region stand out in color (Transient Mark mode)"))
     menu))
 
 
 ;; The "Tools" menu items
-
-(defvar menu-bar-games-menu
-  (let ((menu (make-sparse-keymap "Games")))
-
-    (define-key menu [zone]
-      '(menu-item "Zone Out" zone
-                  :help "Play tricks with Emacs display when Emacs is idle"))
-    (define-key menu [tetris]
-      '(menu-item "Tetris" tetris
-                  :help "Falling blocks game"))
-    (define-key menu [solitaire]
-      '(menu-item "Solitaire" solitaire
-                  :help "Get rid of all the stones"))
-    (define-key menu [snake]
-      '(menu-item "Snake" snake
-                  :help "Move snake around avoiding collisions"))
-    (define-key menu [pong]
-      '(menu-item "Pong" pong
-                  :help "Bounce the ball to your opponent"))
-    (define-key menu [mult]
-      '(menu-item "Multiplication Puzzle"  mpuz
-                  :help "Exercise brain with multiplication"))
-    (define-key menu [life]
-      '(menu-item "Life"  life
-                  :help "Watch how John Conway's cellular automaton evolves"))
-    (define-key menu [hanoi]
-      '(menu-item "Towers of Hanoi" hanoi
-                  :help "Watch Towers-of-Hanoi puzzle solved by Emacs"))
-    (define-key menu [gomoku]
-      '(menu-item "Gomoku"  gomoku
-                  :help "Mark 5 contiguous squares (like tic-tac-toe)"))
-    (define-key menu [bubbles]
-      '(menu-item "Bubbles" bubbles
-                  :help "Remove all bubbles using the fewest moves"))
-    (define-key menu [black-box]
-      '(menu-item "Blackbox"  blackbox
-                  :help "Find balls in a black box by shooting rays"))
-    (define-key menu [adventure]
-      '(menu-item "Adventure"  dunnet
-                  :help "Dunnet, a text Adventure game for Emacs"))
-    (define-key menu [5x5]
-      '(menu-item "5x5" 5x5
-                  :help "Fill in all the squares on a 5x5 board"))
-    menu))
 
 (defvar menu-bar-encryption-decryption-menu
   (let ((menu (make-sparse-keymap "Encryption/Decryption")))
@@ -1852,11 +1691,6 @@ mail status in mode line"))
 (defvar menu-bar-tools-menu
   (let ((menu (make-sparse-keymap "Tools")))
 
-    (define-key menu [games]
-      `(menu-item "Games" ,menu-bar-games-menu))
-
-    (define-key menu [separator-games]
-      menu-bar-separator)
 
     (define-key menu [encryption-decryption]
       `(menu-item "Encryption/Decryption"
@@ -1868,9 +1702,6 @@ mail status in mode line"))
     (define-key menu [simple-calculator]
       '(menu-item "Simple Calculator" calculator
                   :help "Invoke the Emacs built-in quick calculator"))
-    (define-key menu [calc]
-      '(menu-item "Programmable Calculator" calc
-                  :help "Invoke the Emacs built-in full scientific calculator"))
     (define-key menu [calendar]
       '(menu-item "Calendar" calendar
                   :help "Invoke the Emacs built-in calendar"))
@@ -1891,10 +1722,6 @@ mail status in mode line"))
                   :visible (and read-mail-command
                                 (not (eq read-mail-command 'ignore)))
                   :help "Read your mail"))
-
-    (define-key menu [gnus]
-      '(menu-item "Read Net News" gnus
-                  :help "Read network news groups"))
 
     (define-key menu [separator-vc]
       menu-bar-separator)
@@ -1919,18 +1746,6 @@ mail status in mode line"))
 
     (define-key menu [separator-prog]
       menu-bar-separator)
-
-    (define-key menu [semantic]
-      '(menu-item "Source Code Parsers (Semantic)"
-                  semantic-mode
-                  :help "Toggle automatic parsing in source code buffers (Semantic mode)"
-                  :button (:toggle . (bound-and-true-p semantic-mode))))
-
-    (define-key menu [ede]
-      '(menu-item "Project Support (EDE)"
-                  global-ede-mode
-                  :help "Toggle the Emacs Development Environment (Global EDE mode)"
-                  :button (:toggle . (bound-and-true-p global-ede-mode))))
 
     (define-key menu [eglot]
       '(menu-item "Language Server Support (Eglot)" eglot
@@ -2158,9 +1973,6 @@ key, a click, or a menu-item"))
       `(menu-item "Search Documentation" ,menu-bar-search-documentation-menu))
     (define-key menu [sep1]
       menu-bar-separator)
-    (define-key menu [emacs-psychotherapist]
-      '(menu-item "Emacs Psychotherapist" doctor
-                  :help "Our doctor will help you feel better"))
     (define-key menu [send-emacs-bug-report]
       '(menu-item "Send Bug Report..." report-emacs-bug
                   :help "Report a bug in Romacs"))

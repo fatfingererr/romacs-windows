@@ -86,6 +86,22 @@ fn a_long_nreverse_quits() {
     assert_eq!(quit, "quit");
 }
 
+/// `mapc` of a leaf over a long list: the callee makes no frame, so only
+/// the mapping loop's back edge (`MapNext`) can poll. C-g ends it within
+/// 100 ms.
+#[test]
+fn a_long_mapc_of_a_leaf_quits() {
+    let (mut vm, signal) = busy_vm();
+    let marker = std::env::temp_dir().join(format!("quit-async-mapc-{}.ran", std::process::id()));
+    let _cleanup = Cleanup([marker.clone()]);
+    eval(&mut vm, "(defvar quit-async-m (make-list 3000000 nil))");
+    let quit = quit_after_marker(&mut vm, &signal, &format!(
+        "(condition-case nil (progn (write-region \"\" nil {:?}) (dotimes (_ 600) (mapc #'car quit-async-m)) 'done) (quit 'quit))",
+        marker.display().to_string()), &marker);
+    assert_eq!(quit, "quit");
+    assert_eq!(eval(&mut vm, "(length (mapcar #'car '((1) (2))))"), "2");
+}
+
 #[test]
 fn a_tight_loop_and_a_calling_loop_quit() {
     let (mut vm, signal) = busy_vm();
@@ -127,10 +143,10 @@ fn a_buffer_completion_regexp_quits() {
     assert_eq!(eval(&mut vm, r#"(internal-complete-buffer "a" nil t)"#), expected);
 }
 
-/// The Lisp a read's wait runs quits as any other, and its caller sees `quit',
-/// which the read's wait (`command_loop::idle`) takes for the read's key, rather than an error
-/// named after one. A press stops a loop at a safepoint and a regexp in its
-/// matcher: two routes out.
+/// The Lisp a read's wait runs (`show_before_read`) executes in a `NonCommand`
+/// scope: the first C-g queues as key 7, and a second stops both a loop at a
+/// safepoint and a regexp in its matcher, raising `quit' (rather than an
+/// error named after one).
 #[test]
 fn a_quit_in_a_reads_wait_stays_a_quit() {
     let pattern = r#""\\(a*\\)*\\1b""#;
@@ -140,7 +156,23 @@ fn a_quit_in_a_reads_wait_stays_a_quit() {
         vm.set_host_input(Some(Box::new(Arriving(Arc::new(AtomicBool::new(false)), vec![]))));
         eval(&mut vm, &format!("(defun romacs--wait-state () {body})"));
         let read = "(condition-case err (romacs--read-host-event 1) (quit (list 'quit err)) (error (list 'error err)))";
-        assert_eq!(quit_into(&mut vm, &signal, read), "(quit (quit))", "{body}");
+        let presser = {
+            let signal = signal.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(120));
+                let first = signal.interrupt();
+                std::thread::sleep(Duration::from_millis(50));
+                let second = signal.interrupt();
+                (first, second, Instant::now())
+            })
+        };
+        let value = eval(&mut vm, read);
+        let ended = Instant::now();
+        let (first, second, pressed) = presser.join().unwrap();
+        assert!(!first, "{body}: first C-g queues during non-command wait Lisp");
+        assert!(second, "{body}: second C-g stops non-command wait Lisp");
+        assert!(ended.saturating_duration_since(pressed) < Duration::from_millis(200), "{body}: quit took too long");
+        assert_eq!(value, "(quit (quit))", "{body}");
     }
 }
 
@@ -752,4 +784,196 @@ fn a_quit_in_a_long_spread_sees_apply() {
                                              (if (eq f 'apply) (setq quit-async-seen t))))))
                   (quit (list 'quit quit-async-seen)))";
     assert_eq!(eval(&mut vm, source), "(quit t)");
+}
+
+/// Non-command work (timers, filters) queues the first C-g and force-quits
+/// on the second even when `inhibit-quit' is bound to t (as GNU's
+/// `timer-event-handler' binds it).
+#[test]
+fn non_command_runaway_quits_on_second_press_even_with_inhibit_quit() {
+    let (mut vm, signal) = busy_vm();
+    vm.enter_non_command_busy();
+    let presser = {
+        let signal = signal.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            let first = signal.interrupt_from_host();
+            std::thread::sleep(Duration::from_millis(60));
+            let second = signal.interrupt_from_host();
+            (first, second)
+        })
+    };
+    let unwound = vm.eval_as_wait("(let ((inhibit-quit t)) (while t))").unwrap().is_none();
+    let (first, second) = presser.join().unwrap();
+    vm.leave_busy();
+    assert!(!first, "first C-g queues as an ordinary key");
+    assert!(second, "second C-g force-quits the runaway non-command work");
+    assert!(unwound, "the runaway loop unwound via quit");
+    assert!(vm.take_quit_key(), "the quit is reported to the next read");
+    assert_eq!(eval(&mut vm, "inhibit-quit"), "nil", "unwinding restored inhibit-quit");
+}
+
+/// While `read-key-sequence-vector' runs key-read hooks between keys, the
+/// evaluator is not marked busy, so a C-g pressed then queues as key 7
+/// instead of aborting the sequence read.
+#[test]
+fn key_read_hook_is_not_busy_for_cg() {
+    let (mut vm, signal) = busy_vm();
+    vm.install_lisp_prelude().unwrap();
+    eval(&mut vm, "(progn (use-local-map (make-sparse-keymap)) (define-key (current-local-map) [3 7] 'done) nil)");
+    let saw_taken = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let presser = {
+        let signal = signal.clone();
+        let saw_taken = saw_taken.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            saw_taken.store(signal.interrupt_from_host(), std::sync::atomic::Ordering::Release);
+        })
+    };
+    let got = eval(&mut vm, "(let ((romacs--key-read-functions (list (lambda (k) (when (eq k 3) (let ((end (+ (float-time) 0.2))) (while (< (float-time) end))))))) (unread-command-events '(3 7))) (read-key-sequence-vector nil))");
+    presser.join().unwrap();
+    assert!(!saw_taken.load(std::sync::atomic::Ordering::Acquire), "C-g during key-read hook must queue, not interrupt");
+    assert_eq!(got, "[3 7]");
+    assert!(signal.busy_for().is_some(), "outer busy state restored after keyseq read");
+}
+
+/// S2: a looping `romacs--key-read-functions` hook runs in a `NonCommand`
+/// scope: the first C-g queues as key 7 and a second C-g force-quits it.
+#[test]
+fn looping_key_read_hook_quits_on_second_press() {
+    let (mut vm, signal) = busy_vm();
+    vm.install_lisp_prelude().unwrap();
+    vm.leave_busy();
+    eval(&mut vm, "(progn (use-local-map (make-sparse-keymap)) (define-key (current-local-map) [3 7] 'done) nil)");
+    let presser = {
+        let signal = signal.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            let first = signal.interrupt_from_host();
+            std::thread::sleep(Duration::from_millis(60));
+            let second = signal.interrupt_from_host();
+            (first, second)
+        })
+    };
+    let got = eval(&mut vm, "(condition-case nil
+        (let ((romacs--key-read-functions (list (lambda (k) (when (eq k 3) (while t)))))
+              (unread-command-events '(3)))
+          (read-key-sequence-vector nil))
+      (quit 'hook-quitted))");
+    let (first, second) = presser.join().unwrap();
+    assert!(!first, "first C-g queues during key-read hook");
+    assert!(second, "second C-g force-quits looping key-read hook");
+    assert_eq!(got, "hook-quitted");
+    assert!(signal.busy_for().is_none(), "idle state restored after keyseq read");
+}
+
+/// S3: a timer running inside `(read-event)` during a busy command runs in a
+/// `NonCommand` scope (not `Command`), so the first C-g queues instead of
+/// aborting the timer, and outer `Command` mode is restored afterward.
+#[test]
+fn timer_inside_read_event_during_command_defers_first_cg() {
+    struct TimedOut(Arc<std::sync::Mutex<std::collections::VecDeque<i64>>>);
+    impl HostInput for TimedOut {
+        fn input_pending(&mut self) -> bool { !self.0.lock().unwrap().is_empty() }
+        fn redisplay(&mut self, _: HostFrame) -> Result<Vec<WindowEnd>, String> { Ok(vec![]) }
+        fn next_event(&mut self, _: Option<Duration>) -> Result<HostEvent, String> {
+            Ok(match self.0.lock().unwrap().pop_front() {
+                Some(k) => HostEvent::Key(CommandEvent::Character(k)),
+                None => HostEvent::Timeout,
+            })
+        }
+    }
+    let (mut vm, signal) = busy_vm();
+    vm.install_lisp_prelude().unwrap();
+    vm.set_frame_geometry(800, 600, 20, 10).unwrap();
+    let keys = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
+    vm.set_host_input(Some(Box::new(TimedOut(keys.clone()))));
+    eval(&mut vm, "(progn
+        (defvar timer-list nil) (defvar timer-idle-list nil) (defvar s3-done nil)
+        (defun timer-event-handler (timer) (apply (aref timer 5) (aref timer 6)))
+        (let* ((s (1- (float-time))) (whole (floor s)))
+          (setq timer-list (list (vector nil (/ whole 65536) (% whole 65536) 0 nil
+            (lambda () (let ((end (+ (float-time) 0.18))) (while (< (float-time) end))) (setq s3-done t))
+            nil nil 0 nil))))
+        nil)");
+    let presser = {
+        let signal = signal.clone();
+        let keys = keys.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            let taken = signal.interrupt_from_host();
+            if !taken { keys.lock().unwrap().push_back(7); }
+            taken
+        })
+    };
+    let got = eval(&mut vm, "(list (condition-case nil (read-event) (quit 'read-quit)) s3-done)");
+    let taken = presser.join().unwrap();
+    assert!(!taken, "first C-g during timer inside read-event must queue, not interrupt");
+    assert_eq!(got, "(read-quit t)");
+    assert!(signal.busy_for().is_some(), "outer command busy state restored");
+}
+
+/// S4: a runaway non-command loop that repeatedly calls `(read-event nil nil 0)`
+/// preserves its cleared `defer_first` state across nested reads so the second
+/// C-g still force-quits it.
+#[test]
+fn non_command_loop_with_nested_read_still_quits_on_second_press() {
+    struct NoInput;
+    impl HostInput for NoInput {
+        fn input_pending(&mut self) -> bool { false }
+        fn redisplay(&mut self, _: HostFrame) -> Result<Vec<WindowEnd>, String> { Ok(vec![]) }
+        fn next_event(&mut self, _: Option<Duration>) -> Result<HostEvent, String> { Ok(HostEvent::Timeout) }
+    }
+    let (mut vm, signal) = busy_vm();
+    vm.install_lisp_prelude().unwrap();
+    vm.set_frame_geometry(800, 600, 20, 10).unwrap();
+    vm.set_host_input(Some(Box::new(NoInput)));
+    vm.enter_non_command_busy();
+    let presser = {
+        let signal = signal.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            let first = signal.interrupt_from_host();
+            std::thread::sleep(Duration::from_millis(60));
+            let second = signal.interrupt_from_host();
+            (first, second)
+        })
+    };
+    let unwound = vm.eval_as_wait("(let ((inhibit-quit t)) (while t (read-event nil nil 0)))").unwrap().is_none();
+    let (first, second) = presser.join().unwrap();
+    vm.leave_busy();
+    assert!(!first, "first C-g queues");
+    assert!(second, "second C-g force-quits despite repeated nested reads");
+    assert!(unwound, "runaway non-command loop with nested reads unwound");
+}
+
+/// S4 boundary: when the second C-g lands right as a timer callback enters
+/// `next_event` (`watch_processes` -> `pause_busy`) under `inhibit-quit`,
+/// `pause_busy` preserves `FORCE_QUIT` so the evaluator unwinds instead of
+/// returning key 7 to the callback.
+#[test]
+fn forced_quit_entering_read_event_unwinds_under_inhibit_quit() {
+    let (mut vm, signal) = busy_vm();
+    vm.install_lisp_prelude().unwrap();
+    vm.set_frame_geometry(800, 600, 20, 10).unwrap();
+    let fired = Arc::new(AtomicBool::new(false));
+    struct InterruptAtPause(Arc<QuitSignal>, Arc<AtomicBool>);
+    impl HostInput for InterruptAtPause {
+        fn input_pending(&mut self) -> bool { false }
+        fn redisplay(&mut self, _: HostFrame) -> Result<Vec<WindowEnd>, String> { Ok(vec![]) }
+        fn watch_processes(&mut self, _: &[(std::os::fd::RawFd, i16)]) {
+            if !self.1.swap(true, Ordering::AcqRel) {
+                assert!(!self.0.interrupt(), "first C-g defers");
+                assert!(self.0.interrupt(), "second C-g sets FORCE_QUIT right before pause_busy");
+            }
+        }
+        fn next_event(&mut self, _: Option<Duration>) -> Result<HostEvent, String> { Ok(HostEvent::Timeout) }
+    }
+    vm.set_host_input(Some(Box::new(InterruptAtPause(signal, fired.clone()))));
+    vm.enter_non_command_busy();
+    let unwound = vm.eval_as_wait("(let ((inhibit-quit t)) (read-event nil nil 0.05) 'kept-running)").unwrap().is_none();
+    vm.leave_busy();
+    assert!(fired.load(Ordering::Acquire), "watch_processes ran before pause_busy");
+    assert!(unwound, "forced quit at pause_busy must unwind instead of returning key 7 under inhibit-quit");
+    assert_eq!(eval(&mut vm, "inhibit-quit"), "nil");
 }

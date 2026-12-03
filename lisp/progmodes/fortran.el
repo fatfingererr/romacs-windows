@@ -2143,17 +2143,6 @@ arg DO-SPACE prevents stripping the whitespace."
         (with-no-warnings (defvar features))
         (let ((features (cons 'fortran features)))
           (custom-menu-create 'fortran)))
-     ;; FIXME useless?
-     ["Set"  Custom-set :active t
-      :help "Set current value of all edited settings in the buffer"]
-     ["Save" Custom-save :active t
-      :help "Set and save all edited settings"]
-     ["Reset to Current" Custom-reset-current :active t
-      :help "Reset all edited settings to current"]
-     ["Reset to Saved" Custom-reset-saved :active t
-      :help "Reset all edited or set settings to saved"]
-     ["Reset to Standard Settings" Custom-reset-standard :active t
-      :help "Erase all customizations in buffer"]
      )
     "--"
     ["Comment Region" fortran-comment-region mark-active]

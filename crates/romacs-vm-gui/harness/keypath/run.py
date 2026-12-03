@@ -22,7 +22,7 @@ from score import held_summary, latency_summary, refresh_summary
 from trials import PHASES, Row, calibrate, observe_refresh, phase, warmup
 
 HERE = Path(__file__).resolve().parent
-FIXTURES = (*apps.FIXTURES, "chat", "terminal")
+FIXTURES = (*apps.FIXTURES, *apps.CHATS, "terminal")
 # A timed session that starts or ends with the 1-minute load average above
 # this is labelled SMOKE: its latencies are not a quiet host's.
 SMOKE_LOAD = 8
@@ -48,12 +48,19 @@ def args_for(argv=None):
         parser.add_argument(f"--{app}", default="zeditor" if app == "zed" else app)
     parser.add_argument("--compositor", default=os.environ.get("ROMACS_KEYPATH_LABWC"))
     parser.add_argument("--randr", default=os.environ.get("ROMACS_KEYPATH_RANDR", "wlr-randr"))
-    parser.add_argument("--mesa", type=Path, default=os.environ.get("ROMACS_KEYPATH_MESA"))
+    parser.add_argument("--mesa", type=Path, default=os.environ.get("ROMACS_DISPLAY_MESA"))
     parser.add_argument("--render-node", type=Path)
     parser.add_argument("--runtime", type=Path, default=os.environ.get("ROMACS_RUNTIME_ROOT", HERE.parents[3]))
     parser.add_argument("--lisp", type=Path, default=os.environ.get("ROMACS_LISP_DIR"))
     parser.add_argument("--agent-bin-dir", type=Path, help="agent host and MCP companions for chat")
-    parser.add_argument("--grammars", type=Path, help="Emacs tree-sitter grammar directory")
+    parser.add_argument("--agent-stream", type=Path, metavar="JOURNAL",
+                        help="in Romacs editor fixtures, agent_stream/'s chat streams JOURNAL beside the typed buffer")
+    parser.add_argument("--agent-stream-pace", choices=("real", "fast", "none"), default="real",
+                        help="its feed's pace from the first key; none shows the chat idle (the control)")
+    parser.add_argument("--usage-log", action="store_true",
+                        help="in the chat fixtures, Romacs logs its usage to app/usage.jsonl, flushed each second")
+    parser.add_argument("--grammars", type=Path,
+                        help="Emacs tree-sitter grammar directory (default: the grammars Romacs links, built)")
     parser.add_argument("--native", type=Path, required=True, help="directory from build-native.sh")
     parser.add_argument("--output", type=Path, default=Path.home() / ".cache/romacs/keypath")
     args = parser.parse_args(argv)
@@ -67,7 +74,8 @@ def args_for(argv=None):
         if command is None:
             parser.error(f"supply --{attr} with an executable path")
         setattr(args, attr, command)
-    for attr in ("native", "output", "runtime", "lisp", "mesa", "grammars", "lisp_share_classifier", "agent_bin_dir"):
+    for attr in ("native", "output", "runtime", "lisp", "mesa", "grammars", "lisp_share_classifier", "agent_bin_dir",
+                 "agent_stream"):
         value = getattr(args, attr)
         if value is not None:
             setattr(args, attr, value.expanduser().resolve())
@@ -101,7 +109,7 @@ def workloads(spec, selection="all"):
     if spec.fixture == "wrap":
         rows = motion.DOWN
     else:
-        rows = PHASES if spec.fixture == "chat" else PHASES + motion.PHASES
+        rows = PHASES if spec.fixture in apps.CHATS else PHASES + motion.PHASES
     keep = {"all": PHASES + motion.PHASES, "letters": PHASES, "motion": motion.PHASES}[selection]
     return tuple(name for name in rows if name in keep)
 
@@ -161,12 +169,12 @@ def open_session(result, root, spec, args, binary):
         if spec.app == "gnu" and (app_root / "display").read_text().strip() != "window-system=pgtk":
             yield "refused", "GNU oracle did not open a native pgtk Wayland frame"
             return
-        if spec.fixture == "chat":
+        if spec.fixture in apps.CHATS:
             wait((app_root / "provider" / "provider-ready").is_file, "synthetic Codex handshake", 40, app)
         log = root / "compositor.stderr"
         wait(lambda: "[map] identifier=" in log.read_text(errors="replace"), "mapped application surface", 55, app)
         result["startup_ready_ms"] = (time.monotonic_ns() - started)/1e6
-        marker = calibrate(lab, app, app_root, spec.terminal, centered=not spec.terminal and spec.fixture != "chat")
+        marker = calibrate(lab, app, app_root, spec.terminal, centered=not spec.terminal and spec.fixture not in apps.CHATS)
         warmup(lab, marker, app, app_root, spec)
         result["startup_through_calibration_ms"] = (time.monotonic_ns() - started)/1e6
         result["marker"] = dict(caret=marker.caret, pitch=marker.pitch, roi=marker.roi)
@@ -374,6 +382,10 @@ def report(data):
     for app, identity in data["versions"].items():
         version = identity.get("version") or identity.get("error") or identity.get("path")
         lines.append(f"- {app} — {str(version).splitlines()[0]}")
+    for app, grammar in data.get("c_grammar", {}).items():
+        lines.append(f"- {app} C grammar — {grammar}")
+    lines += ["", "c-ts compares the Emacsen like for like: c-ts-mode on the grammars above. "
+              "cc-mode-reference is GNU cc-mode (reference), what most GNU users run; Romacs's c-mode is c-ts-mode."]
     for row in data["sessions"]:
         if gfx := row.get("graphics"):
             cadence = row.get("refresh", {})
@@ -413,10 +425,12 @@ def write(run, data):
 def main():
     args = args_for()
     signal.signal(signal.SIGTERM, exit_on_signal)
+    args.output.mkdir(parents=True, exist_ok=True)
+    if args.grammars is None:
+        args.grammars = apps.pinned_grammars(args)
     specs = list(plan(args))
     if not specs:
         raise SystemExit("no app/fixture sessions selected")
-    args.output.mkdir(parents=True, exist_ok=True)
     run = Path(mkdtemp(prefix=f"{args.mode}-{args.refresh}-", dir=args.output))
     env = private_env(run / "versions")
     versions = {app: apps.lookup(getattr(args, "romacs" if app == "romacs-term" else app))
@@ -427,6 +441,8 @@ def main():
     data = dict(label=args.mode.upper(), refresh=args.refresh, seed=args.seed, load_before=os.getloadavg(),
                 versions={app: apps.version(path, app, env, args) for app, path in versions.items()},
                 compositor=apps.version(args.compositor, "compositor", env, args),
+                c_grammar={app: apps.c_grammar(path, app, env, args) for app, path in versions.items()
+                           if app in ("gnu", "romacs")},
                 runtime=str(args.runtime), grammars=str(args.grammars) if args.grammars else None,
                 installed=str(staged) if staged else None, planned_sessions=len(specs), sessions=[])
     print(f"{data['label']} {run}", flush=True)

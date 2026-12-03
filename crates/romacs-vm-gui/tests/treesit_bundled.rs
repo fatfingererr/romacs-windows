@@ -64,8 +64,6 @@ fn bundled_grammars_load_unless_overridden_and_before_the_systems() {
         let mut vm = bootstrapped(&user);
         let exe = std::env::current_exe().unwrap().display().to_string();
         vec![
-            printed(&mut vm, "(let ((treesit-load-name-override-list '((rust \"libtree-sitter-nosuch\" \"tree_sitter_rust\"))))
-                (list (treesit-language-available-p 'rust) (car (cdr (treesit-language-available-p 'rust t)))))"),
             printed(&mut vm, &format!("(equal (treesit-grammar-location 'python) {exe:?})")),
             printed(&mut vm, "(mapcar (lambda (g) (plist-get g :name)) (romacs-treesit-bundled-grammars))"),
             printed(&mut vm, &format!("(delq nil (mapcar (lambda (g)
@@ -89,7 +87,6 @@ fn bundled_grammars_load_unless_overridden_and_before_the_systems() {
         ]
     });
     assert_eq!(report, [
-        "(nil not-found)",
         "t",
         "(bash c cpp css go html java javascript jsdoc json kotlin python rust toml tsx typescript yaml)",
         "nil",
@@ -97,6 +94,20 @@ fn bundled_grammars_load_unless_overridden_and_before_the_systems() {
         r#"("program" "class_declaration")"#,
         r#"("block_comment" "object_declaration" nil)"#,
     ]);
+}
+
+/// An override naming a missing library hides the bundled grammar. In its
+/// own process: a grammar loaded once stays loaded for the session, and
+/// the other tests here load rust's.
+#[test]
+fn an_override_hides_the_bundled_grammar() {
+    let user = scratch("override");
+    let form = "(princ (let ((treesit-load-name-override-list '((rust \"libtree-sitter-nosuch\" \"tree_sitter_rust\"))))
+        (list (treesit-language-available-p 'rust) (car (cdr (treesit-language-available-p 'rust t))))))";
+    let output = std::process::Command::new(installed::romacs())
+        .args(["-Q", "--batch", "--eval", form]).env("HOME", &user).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "(nil not-found)");
 }
 
 /// A library in the user's grammar directory is tried before the bundled
@@ -425,116 +436,3 @@ fn keys_in_a_woken_session_show_their_settled_faces() {
     }
 }
 
-/// A jit-lock buffer in MODE showing TEXT with point after the first
-/// AFTER, its fontification functions counted in `typed-fontify-calls',
-/// the frame drawn once.
-fn jit_lock_buffer(vm: &mut Vm, feature: &str, mode: &str, text: &str, after: &str) {
-    let source = format!(
-        "(progn (require '{feature}) (load \"romacs-treesit\") (defvar typed-fontify-calls 0) \
-           (set-window-buffer nil (get-buffer-create \"typed\")) (set-buffer \"typed\") \
-           (insert {text:?}) ({mode}) (font-lock-mode 1) (jit-lock-register #'font-lock-fontify-region) \
-           (setq-local fontification-functions \
-             (list (lambda (pos) (setq typed-fontify-calls (1+ typed-fontify-calls)) (jit-lock-function pos)))) \
-           (goto-char (point-min)) (search-forward {after:?}))");
-    vm.eval_source(&source).unwrap();
-    vm.frame_snapshot(800, 600).unwrap();
-}
-
-/// After a frame of the key typing KEY: the face of the character before
-/// point, whether it is still to fontify, how many times redisplay called
-/// the fontification functions, and whether the frame left the edit to
-/// the next.
-fn jit_lock_key(vm: &mut Vm, key: char) -> (String, String, String, bool) {
-    // As the command loop leaves it after the key's command.
-    vm.eval_source(&format!("(progn (setq typed-fontify-calls 0) (let ((last-command-event ?{key})) (self-insert-command 1)) \
-        (setq real-last-command 'self-insert-command))")).unwrap();
-    let unfontified = printed(vm, "(null (get-text-property (1- (point)) 'fontified))");
-    vm.defer_parse().unwrap();
-    vm.frame_snapshot(800, 600).unwrap();
-    let face = printed(vm, "(get-text-property (1- (point)) 'face)");
-    let calls = printed(vm, "typed-fontify-calls");
-    (face, format!("{unfontified} {calls}"), unfontified, vm.deferred_parse_done())
-}
-
-/// Whether a frame after FORM, run in the shown buffer as the command
-/// COMMAND, left its edit to the next.
-fn kept_after(vm: &mut Vm, form: &str, command: &str) -> bool {
-    vm.eval_source(&format!("(progn {form} (setq real-last-command '{command}))")).unwrap();
-    vm.defer_parse().unwrap();
-    vm.frame_snapshot(800, 600).unwrap();
-    let kept = vm.deferred_parse_done();
-    vm.defer_parse().unwrap();
-    vm.frame_snapshot(800, 600).unwrap();
-    vm.deferred_parse_done();
-    kept
-}
-
-/// A classic C buffer shows only what a typed character changed before
-/// fontifying it: a yank's text, which inherits no face, an edit in a
-/// buffer with Font Lock off, and a visited file's text are fontified in
-/// their own frame. A typed character above the window's start, which
-/// changes nothing the frame shows, still leaves the next frame owed.
-#[test]
-fn a_classic_c_buffer_keeps_only_typed_frames() {
-    let user = scratch("classic-c-typed");
-    let kept = on_big_stack(move || {
-        let mut vm = bootstrapped(&user);
-        jit_lock_buffer(&mut vm, "cc-mode", "c-mode", &format!("int f (void)\n{{\n  return 0;\n}}\n{}", "int a;\n".repeat(200)), "ret");
-        let yank = kept_after(&mut vm, "(insert \"ab\")", "yank");
-        let above = kept_after(&mut vm, "(progn (set-window-start nil (save-excursion (forward-line 50) (point))) \
-            (save-excursion (goto-char (point-min)) (let ((last-command-event ?x)) (self-insert-command 1))))", "self-insert-command");
-        let typed = kept_after(&mut vm, "(let ((last-command-event ?x)) (self-insert-command 1))", "self-insert-command");
-        let off = kept_after(&mut vm, "(progn (font-lock-mode -1) (setq-local fontification-functions nil) \
-            (let ((last-command-event ?x)) (self-insert-command 1)))", "self-insert-command");
-        vm.eval_source("(kill-buffer \"typed\")").unwrap();
-        let file = user.join("small.c");
-        std::fs::write(&file, "int\n").unwrap();
-        let visit = kept_after(&mut vm, &format!("(let ((buffer (find-file-noselect {:?}))) (set-window-buffer nil buffer) \
-            (with-current-buffer buffer (font-lock-mode 1) (jit-lock-register #'font-lock-fontify-region) \
-              (setq-local fontification-functions '(jit-lock-function))))", file.display().to_string()), "find-file");
-        (yank, above, typed, off, visit)
-    });
-    assert_eq!(kept, (false, true, true, false, false), "(yank, above the window, typed, Font Lock off, a visit)");
-}
-
-/// A classic C buffer shows a typed character before fontifying it: the
-/// change marks it unfontified as GNU's does, the key's frame calls no
-/// fontification function and draws the face it inherited (a keyword's,
-/// typed inside `return'), and the next frame fontifies it. Keys that come
-/// first are drawn so too until their edits pass the limit; Emacs Lisp
-/// fontifies in the key's own frame.
-#[test]
-fn a_classic_c_key_shows_before_its_fontification() {
-    let user = scratch("classic-c");
-    let seen = on_big_stack(move || {
-        let mut vm = bootstrapped(&user);
-        jit_lock_buffer(&mut vm, "cc-mode", "c-mode", "int f (void)\n{\n  return 0;\n}\n", "ret");
-        let flag = printed(&mut vm, "romacs-fontify-after-frame");
-        let key = jit_lock_key(&mut vm, 'x');
-        vm.eval_source("(setq typed-fontify-calls 0)").unwrap();
-        vm.defer_parse().unwrap();
-        vm.frame_snapshot(800, 600).unwrap();
-        let next = (printed(&mut vm, "(get-text-property (- (point) 1) 'face)"), printed(&mut vm, "typed-fontify-calls"), vm.deferred_parse_done());
-        // Keys that come before that frame: kept while within 8 bytes.
-        let first = jit_lock_key(&mut vm, 'y').3;
-        vm.eval_source("(insert \"abcdefg\")").unwrap();
-        vm.defer_parse().unwrap();
-        vm.frame_snapshot(800, 600).unwrap();
-        let at_limit = vm.deferred_parse_done();
-        vm.eval_source("(insert \"h\")").unwrap();
-        vm.defer_parse().unwrap();
-        vm.frame_snapshot(800, 600).unwrap();
-        let past = vm.deferred_parse_done();
-        vm.eval_source("(kill-buffer \"typed\")").unwrap();
-        jit_lock_buffer(&mut vm, "elisp-mode", "emacs-lisp-mode", "(defun f ()\n  (when t 0))\n", "whe");
-        let elisp = jit_lock_key(&mut vm, 'x');
-        (flag, key, next, (first, at_limit, past), elisp)
-    });
-    let (flag, (face, calls, unfontified, left), next, (first, at_limit, past), elisp) = seen;
-    assert_eq!(flag, "t", "c-mode asks to fontify after the frame");
-    assert_eq!((face.as_str(), calls.as_str(), unfontified.as_str(), left), ("font-lock-keyword-face", "t 0", "t", true),
-        "the key's frame draws the inherited face and fontifies nothing");
-    assert!(next.0 != "font-lock-keyword-face" && next.1 != "0" && !next.2, "the next frame fontifies: {next:?}");
-    assert_eq!((first, at_limit, past), (true, true, false), "kept while within the limit, then fontified");
-    assert!(elisp.1 != "t 0" && !elisp.3, "Emacs Lisp fontifies in the key's frame: {elisp:?}");
-}

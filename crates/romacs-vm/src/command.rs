@@ -196,31 +196,21 @@ impl Vm {
         } else {
             body
         };
-        let mut doc_register = None;
         // `(:documentation FORM)': GNU evaluates FORM when the closure is
         // made (eval_sub, eval.c:594-600) and takes it out of the body. VM2
         // retains the resulting object in CLOSURE_DOC_STRING, as it does a
         // string docstring taken from the body below.
-        let (owned, body): (Vec<Form>, &[Form]) = if head_is(body.first(), ":documentation") {
-            let doc = match &body[0] {
-                // Fcar (XCDR (docstring)): a dotted tail after FORM is ignored.
-                Form::List(items) | Form::Dotted(items, _) if items.len() >= 2 => items[1].clone(),
-                Form::List(_) => sym("nil"),
-                // `(:documentation . X)': Fcar of the atom X signals as GNU's does.
-                other => call("car", vec![call("cdr", vec![quote(other.clone())])]),
-            };
-            doc_register = Some(self.expr(builder, &doc)?);
-            (body[1..].to_vec(), &[])
+        let (mut doc_register, body) = if head_is(body.first(), ":documentation") {
+            (Some(self.closure_documentation(builder, &body[0])?), &body[1..])
         } else {
-            (Vec::new(), body)
+            (None, body)
         };
-        let documented = body.is_empty();
-        let body: &[Form] = if documented { &owned } else { body };
+        let documented = doc_register.is_some();
         let i = match body.first() {
             Some(form) if self.form_is_string(form) && !documented && body.len() > 1 => 1,
             _ => 0,
         };
-        if i == 1 && doc_register.is_none() {
+        if i == 1 {
             let doc = self.literal(&body[0])?;
             let register = builder.reg();
             builder.emit(Op::Const(register, doc));
@@ -231,14 +221,41 @@ impl Vm {
         // body, all that compiling, a lazy body and the closure's key see.
         let interactive = head_is(body.get(i), "interactive");
         let executable = executable_forms(&body[i + usize::from(interactive)..]);
-        if !interactive {
-            let result = self.lambda_with_metadata(builder, params, &executable, exposed)?;
+        let iform = interactive.then(|| &body[i]);
+        self.closure_tail(builder, params, doc_register, iform, &crate::node::form_nodes(&executable), exposed)
+    }
+    /// The register of the docstring a `(:documentation FORM)' element
+    /// DOCUMENTATION makes: FORM evaluated.
+    pub(super) fn closure_documentation(&mut self, builder: &mut Builder, documentation: &Form) -> Result<usize> {
+        let doc = match documentation {
+            // Fcar (XCDR (docstring)): a dotted tail after FORM is ignored.
+            Form::List(items) | Form::Dotted(items, _) if items.len() >= 2 => items[1].clone(),
+            Form::List(_) => sym("nil"),
+            // `(:documentation . X)': Fcar of the atom X signals as GNU's does.
+            other => call("car", vec![call("cdr", vec![quote(other.clone())])]),
+        };
+        self.expr(builder, &doc)
+    }
+    /// A closure of PARAMS and its EXECUTABLE body, its metadata parsed
+    /// (`closure'): the docstring in DOC_REGISTER, the interactive form
+    /// IFORM.
+    pub(super) fn closure_tail(
+        &mut self,
+        builder: &mut Builder,
+        params: &[Form],
+        doc_register: Option<usize>,
+        iform: Option<&Form>,
+        executable: &[crate::node::Node<'_>],
+        exposed: bool,
+    ) -> Result<usize> {
+        let Some(iform) = iform else {
+            let result = self.lambda_with_metadata(builder, params, executable, exposed)?;
             return Ok(if let Some(doc) = doc_register { self.closure_native_call(builder, Primitive::ClosureDocument, &[result, doc]) } else { result });
-        }
+        };
         // make-interpreted-closure (eval.c:539-544): the spec is (car (cdr
         // IFORM)); a non-nil cdr after it is MODES, kept with it as
         // [SPEC MODES]; `(interactive . X)' with X not a list signals `listp'.
-        let (spec, modes) = match &body[i] {
+        let (spec, modes) = match iform {
             Form::List(items) => (
                 items.get(1).cloned().unwrap_or_else(|| sym("nil")),
                 (items.len() > 2).then(|| Form::List(items[2..].to_vec())),
@@ -276,14 +293,14 @@ impl Vm {
         };
         let saved_captures = std::mem::replace(&mut self.mutator.keep_captures, exposed);
         self.mutator.closure_key_extra = key_extra;
-        let parts = self.lambda(builder, params, &executable)
+        let parts = self.lambda(builder, params, executable)
             .and_then(|closure| Ok((closure, self.expr(builder, &thunk)?)));
         self.mutator.closure_key_extra.clear();
         self.mutator.keep_captures = saved_captures;
         let (closure, thunk) = parts?;
         let register = crate::prim::subr_named("#:vm2-set-interactive-form").expect("registration subr");
         let result = Self::native_call(builder, register, &[closure, spec_reg, thunk]);
-        let result = if exposed { self.expose_closure(builder, params, &executable, result)? } else { result };
+        let result = if exposed { self.expose_closure(builder, params, executable, result)? } else { result };
         let doc = match doc_register { Some(doc) => doc, None => { let doc = builder.reg(); builder.emit(Op::Const(doc, Value::NIL)); doc } };
         Ok(self.closure_native_call(builder, Primitive::ClosureDocument, &[result, doc, spec_reg]))
     }

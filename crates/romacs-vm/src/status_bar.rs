@@ -16,6 +16,16 @@ pub(crate) struct BarKey {
     line: LineKey,
 }
 
+impl BarKey {
+    /// This key less what only the line's `%'-specs read, which each
+    /// piece's read set holds (`Vm::mode_line_spliced'): its window's point
+    /// and start, and its buffer's tick, modified flag and narrowing.
+    fn stable(&self) -> BarKey {
+        let line = LineKey { point: 0, start: 0, modiff: 0, modified: false, accessible: (0, 0), ..self.line.clone() };
+        BarKey { line, ..self.clone() }
+    }
+}
+
 /// What the owner's line depends on (`Vm::line_key').
 #[derive(Clone, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) struct LineKey {
@@ -94,7 +104,7 @@ impl Vm {
         // bar's faces as it would the window's own mode line.
         let table = self.window_faces(owner)?;
         let modified = matches!(self.object(buffer)?, Object::Buffer(b) if b.state.modified());
-        let band = self.status_bar_band(owner, columns)?;
+        let band = self.status_bar_band(owner, columns, key.stable())?;
         // Kept for a click, which reads it as a string (`status_bar_target').
         self.status_bar_line = band.clone().map(super::BarLine);
         let ft = self.face_table(&table);
@@ -146,11 +156,36 @@ impl Vm {
     pub(crate) fn status_bar_expanded(&self) -> Option<BarKey> {
         self.display_state.bar_cache.as_ref().map(|(key, _)| key.clone())
     }
-    /// The window title's format, and what a format of `%b' depends on
-    /// (`romacs--title-format-static-p'): the selected window's buffer, its
-    /// name, and what moves mode lines.  Not point, so a key that only
-    /// moves it pays nothing.
-    pub fn frame_title_key(&mut self) -> Result<(u64, u64)> {
+    /// Structural hash of `frame-title-format' (up to BUDGET nodes), invariant
+    /// across garbage collections so GC never forces a title recomputation.
+    fn hash_title_format(&self, value: Value, budget: &mut usize, hasher: &mut impl std::hash::Hasher) -> bool {
+        use std::hash::Hash;
+        if *budget == 0 { return false; }
+        *budget -= 1;
+        if value == Value::NIL { 0u8.hash(hasher); return true; }
+        if value == Value::TRUE { 1u8.hash(hasher); return true; }
+        if let Some(n) = value.integer_value() { (2u8, n).hash(hasher); return true; }
+        if let Some(slot) = value.index_if(7).and_then(|i| i.checked_sub(1)) {
+            (3u8, slot, self.symbol_names.get(slot)).hash(hasher);
+            return true;
+        }
+        if let Some(view) = self.str_view(value) {
+            (4u8, view.is_multibyte(), view.bytes()).hash(hasher);
+            return true;
+        }
+        if let Ok((car, cdr)) = self.cons_pair(value) {
+            5u8.hash(hasher);
+            return self.hash_title_format(car, budget, hasher)
+                && self.hash_title_format(cdr, budget, hasher);
+        }
+        false
+    }
+    /// The window title's format hash (when structural), and what a format of
+    /// `%b' depends on (`romacs--title-format-static-p'): the selected
+    /// window's buffer name, `frame-title-format''s content, `multiple-frames',
+    /// and what moves mode lines.  Not point or `gc_stats.collections', so
+    /// neither cursor motion nor GC recomputes the title.
+    pub fn frame_title_key(&mut self) -> Result<(Option<u64>, u64)> {
         use std::hash::{Hash, Hasher};
         let window = self.selected_window_value()?;
         let buffer = self.window(window)?.buffer;
@@ -160,10 +195,16 @@ impl Vm {
             _ => return Err("buffer required".into()),
         };
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        (buffer.0, &state.name).hash(&mut hasher);
-        let format = self.slot("frame-title-format");
-        let format = self.variable_value(format)?.0;
-        (format, self.display_state.mode_line_epoch, self.gc_stats.collections).hash(&mut hasher);
+        state.name.hash(&mut hasher);
+        let format_slot = self.slot("frame-title-format");
+        let format_val = self.variable_value(format_slot)?;
+        let multi_slot = self.slot("multiple-frames");
+        let multi = self.variable_value(multi_slot)? != Value::NIL;
+        let mut fmt_hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut budget = 64;
+        let format = self.hash_title_format(format_val, &mut budget, &mut fmt_hasher)
+            .then(|| fmt_hasher.finish());
+        (format, multi, self.display_state.mode_line_epoch).hash(&mut hasher);
         Ok((format, hasher.finish()))
     }
     /// What the bar's line shows depends on, as GNU's redisplay decides when
@@ -191,11 +232,8 @@ impl Vm {
         let (id, buffer, size, start) = (w.id, w.buffer, (w.width, w.height), w.start);
         let start = self.marker_position_value(start)?.integer_value().unwrap_or(1);
         let point = self.window_point_value(window)?.integer_value().unwrap_or(1);
-        let (state, accessible) = match self.object(buffer)? {
-            Object::Buffer(b) => (&b.state, b.accessible()),
-            Object::ByteBuffer(b) => (&b.state, b.restriction.clone()),
-            _ => return Err("buffer required".into()),
-        };
+        let text = self.text(buffer)?;
+        let (state, accessible) = (text.state(), text.accessible());
         // Its name too: `rename-buffer' changes `%b' without a modification.
         Ok(LineKey { id, buffer: buffer.0, name: state.name.clone(), format, modiff: state.modiff, modified: state.modified(),
                      point, start, size, accessible: (accessible.start.0, accessible.end.0) })
@@ -400,10 +438,19 @@ impl Vm {
     /// The bar's band (VM2-STATUS-BAR): OWNER's line at COLUMNS, fitted
     /// there, and the click map of what it shows recorded. None when it has
     /// no line. Only OWNER's: another window's own format, a terminal's or
-    /// a popup's, describes a buffer the bar does not.
-    fn status_bar_band(&mut self, owner: Value, columns: usize) -> Result<Option<mode_line::Band>> {
+    /// a popup's, describes a buffer the bar does not. The line's pieces
+    /// are kept under STABLE (`BarKey::stable'), and the last ones reused
+    /// when they were kept under it too.
+    fn status_bar_band(&mut self, owner: Value, columns: usize, stable: BarKey) -> Result<Option<mode_line::Band>> {
         let id = self.window(owner)?.id;
-        let mut band = self.window_line(owner, columns)?;
+        let last = match self.status_bar_pieces.take() {
+            Some(super::BarPieces(known, pieces)) if known == stable => pieces,
+            _ => vec![],
+        };
+        let mut band = self.window_line(owner, columns, last)?.map(|(band, pieces)| {
+            self.status_bar_pieces = Some(super::BarPieces(stable, pieces));
+            band
+        });
         if let Some(band) = band.as_mut() { self.fit_band(band, columns)?; }
         self.display_state.bar_line = band.as_ref().map(|band| (band.text.chars().count(), id));
         Ok(band)
@@ -413,7 +460,9 @@ impl Vm {
     /// display_mode_lines selects it (frame-local, without select-window's
     /// point effects, restored), reading its own point and start. Unlike
     /// GNU's, no window's point is installed in its buffer: nothing moves.
-    fn window_line(&mut self, window: Value, columns: usize) -> Result<Option<mode_line::Band>> {
+    /// Spliced from LAST, the pieces of its last expansion
+    /// (`Vm::mode_line_spliced'), and its pieces now beside it.
+    fn window_line(&mut self, window: Value, columns: usize, last: Vec<mode_line::Piece>) -> Result<Option<(mode_line::Band, Vec<mode_line::Piece>)>> {
         let Some(format) = self.window_mode_line_format(window)? else { return Ok(None) };
         let format = self.band_format_form(format);
         let [root, buffer_slot, saved, selection] = ["#:vm2-status-bar-window", "#:vm2-status-bar-buffer", "#:vm2-status-bar-current", "#:vm2-status-bar-selected"].map(|name| self.slot(name));
@@ -433,7 +482,10 @@ impl Vm {
             let selected = self.frame(frame)?.selected;
             self.set_var(selection, selected);
             self.frame_mut(frame)?.selected = window;
-            let band = self.mode_line_band(&format, &state);
+            let band = self.mode_line_spliced(&format, &state, last).and_then(|(band, pieces)| {
+                if !pieces.is_empty() && self.display_check() { self.check_splice(&band, &format, &state)?; }
+                Ok((band, pieces))
+            });
             let frame = self.frame_value_peek();
             self.frame_mut(frame)?.selected = self.var(selection);
             band
@@ -525,5 +577,43 @@ impl crate::window::Windows<'_> {
     pub(crate) fn status_bar_text(&mut self) -> std::result::Result<Value, crate::prim::Fault> {
         let text = self.vm.status_bar_shown_text().map_err(crate::prim::Fault::Error)?;
         Ok(text.map_or(Value::NIL, |text| self.vm.make_lisp_string(text.into_bytes(), true)))
+    }
+}
+
+#[cfg(test)]
+mod frame_title_tests {
+    use crate::Vm;
+
+    #[test]
+    fn frame_title_key_survives_gc_and_detects_format_mutations() {
+        let mut vm = Vm::new();
+        vm.eval_source(r#"(setq frame-title-format (list "%b" " - Romacs"))"#).unwrap();
+        let k1 = vm.frame_title_key().unwrap();
+        assert!(k1.0.is_some());
+        vm.eval_source("(garbage-collect)").unwrap();
+        let k2 = vm.frame_title_key().unwrap();
+        assert_eq!(k1, k2, "GC must not invalidate frame_title_key");
+
+        vm.eval_source(r#"(setcar frame-title-format "%b!")"#).unwrap();
+        let k3 = vm.frame_title_key().unwrap();
+        assert_ne!(k2, k3, "in-place format edit must move frame_title_key");
+
+        vm.eval_source(r#"(setq frame-title-format "custom %b")"#).unwrap();
+        let k4 = vm.frame_title_key().unwrap();
+        assert_ne!(k3, k4, "setq format must move frame_title_key");
+
+        vm.eval_source(r#"(rename-buffer "renamed")"#).unwrap();
+        let k5 = vm.frame_title_key().unwrap();
+        assert_ne!(k4.1, k5.1, "buffer rename must move frame_title_key");
+    }
+
+    #[test]
+    fn local_as_str_reads_utf8_and_rejects_raw_bytes() {
+        let mut vm = Vm::new();
+        assert_eq!(vm.eval_source(r#""plain ascii""#).unwrap().as_str(), Some("plain ascii"));
+        assert_eq!(vm.eval_source(r#"(propertize "title → ok" 'face 'bold)"#).unwrap().as_str(), Some("title → ok"));
+        assert_eq!(vm.eval_source(r#"(unibyte-string ?a 255)"#).unwrap().as_str(), None);
+        assert_eq!(vm.eval_source(r#"(string-to-multibyte (unibyte-string ?a 255))"#).unwrap().as_str(), None);
+        assert_eq!(vm.eval_source("42").unwrap().as_str(), None);
     }
 }

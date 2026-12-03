@@ -95,8 +95,15 @@ fn run_emacs(args: Vec<String>, quick: bool, store: Option<PathBuf>) -> Result<(
         romacs_vm::flight::start_from_environment()?;
         let mut vm = boot(store, false)?;
         attach_cells(&mut vm);
-        vm.set_session_host(Some(Box::new(|code| {
+        // Pages for agents and tests, headless; the helper starts at the
+        // first page. The session ends by `exit', which drops nothing, so
+        // its hook ends the helper.
+        let browser = romacs_vm_gui::browser_service::Service::new(std::sync::Arc::new(|| {}));
+        let browser_end = browser.shutdown_handle();
+        vm.set_browser_host(Some(Box::new(browser)));
+        vm.set_session_host(Some(Box::new(move |code| {
             use std::io::Write;
+            browser_end.run();
             romacs_vm::flight::finish();
             let _ = std::io::stdout().flush();
             let _ = std::io::stderr().flush();
@@ -531,10 +538,10 @@ fn world(store: Option<PathBuf>, dir: &Path) -> Option<World> {
 /// by 25 lines of 1x1 characters (ledger/divergences VM2-WIN5).
 const GEOMETRY: &str = "geometry 80 25 1 1";
 
-fn recipe(dir: &Path) -> Vec<String> {
+pub(crate) fn recipe(dir: &Path) -> Vec<String> {
     let exe = std::env::current_exe().map_or_else(|e| e.to_string(), |p| p.display().to_string());
     vec!["consumer romacs-vm-gui".into(), "launch batch".into(), format!("exe {exe}"), GEOMETRY.into(),
-         format!("lisp {}", dir.display())]
+         format!("lisp {}", dir.display()), crate::startup::lisp_subdirs_recipe(dir)]
 }
 
 /// A builder's arguments for WORLD: its store, absolute, then `--batch'.

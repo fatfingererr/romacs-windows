@@ -221,6 +221,29 @@ impl RenderApp {
         self.refresh_monitor_snapshot(event_loop, false);
     }
 
+    /// The loop wake's work for the surfaces other threads feed: models,
+    /// documents and the browser's frames; then a frame for each window
+    /// showing a surface they wrote.
+    fn service_surfaces(&mut self, now: romacs_display_protocol::frame_time::EventTime) {
+        self.service_models(now);
+        self.render_dirty_documents(now.into_instant());
+        #[cfg(target_os = "linux")]
+        self.service_browser_frames();
+        self.redraw_written_surfaces();
+    }
+
+    /// Mark dirty and redraw each top-level window whose last picture
+    /// showed a surface installed, written or freed since the last call;
+    /// the rest keep their scene and their retained raster.
+    pub(super) fn redraw_written_surfaces(&mut self) {
+        let Some(renderer) = self.renderer.as_mut() else { return };
+        let written = renderer.take_written_surfaces();
+        if written.is_empty() {
+            return;
+        }
+        self.frame_windows.redraw_windows_showing(&written);
+    }
+
     pub(super) fn handle_about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
         // One observation for the whole pass. Everything this pass ages,
         // schedules or services is dated to the same instant, so two windows
@@ -320,8 +343,7 @@ impl RenderApp {
             event_loop.set_control_flow(self.startup_control_flow());
             return;
         }
-        self.service_models(now);
-        self.render_dirty_documents(now.into_instant());
+        self.service_surfaces(now);
         self.refresh_monitor_snapshot(event_loop, true);
         self.complete_pending_scale_changes();
         self.presentation_observer.dispatch_pending();
@@ -804,8 +826,11 @@ impl RenderApp {
             Err("display is shutting down".to_owned()),
         ));
 
+        // The browser's import thread ends, and its textures go, before the device.
+        #[cfg(target_os = "linux")]
+        self.shutdown_browser_frames();
         drop(self.renderer.take());
-        self.note_models_renderer_lost();
+        self.note_renderer_lost();
         // Drop adopted primary state (surface holds wl_surface proxy if on Wayland)
         drop(self.frame_windows.take_primary_window());
         // Drop multi-window state (secondary surfaces)

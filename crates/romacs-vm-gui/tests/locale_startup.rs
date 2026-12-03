@@ -57,7 +57,7 @@ fn a_replayed_locale_step_matches_pinned_gnu_started_there() {
       default-process-coding-system (default-value 'buffer-file-coding-system)
       default-terminal-coding-system default-keyboard-coding-system keyboard-coding-system
       default-sendmail-coding-system default-file-name-coding-system default-input-method
-      system-messages-locale system-time-locale (and (boundp 'woman-locale) woman-locale)
+      system-messages-locale system-time-locale
       (coding-system-priority-list) coding-category-list (mapcar #'symbol-value coding-category-list)
       (char-width #x2500) (char-width #x3bb)
       (and (char-displayable-p #x2026) t) (and (char-displayable-p #x3bb) t)

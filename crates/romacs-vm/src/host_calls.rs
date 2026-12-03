@@ -1,5 +1,5 @@
 //! The calls the evaluator makes out of the VM, counted by name and by
-//! side (`romacs--host-calls`): each method of the four host traits, each
+//! side (`romacs--host-calls`): each method of the five host traits, each
 //! host.rs result the flight recorder's funnels see, and each call the
 //! evaluator's thread makes on the paint sender (romacs-display-runtime
 //! counts those, in romacs-display-protocol's `call_count`).
@@ -50,6 +50,7 @@ const SIDES: &[(&str, Side)] = &[
     // fonts.rs: native models and document views go to the renderer through the paint sender.
     ("display.model_available", Through), ("display.create_model", Through), ("display.update_model", Through),
     ("display.create_document", Through), ("display.update_document", Through),
+    ("display.bind_browser_surface", Through), ("display.unbind_browser_surface", Through),
     // fonts.rs: noted in the evaluator's own residency list; the command
     // goes later, as `sender.free_surface`.
     ("display.free_surface", Own),
@@ -69,6 +70,7 @@ const SIDES: &[(&str, Side)] = &[
     ("input.clipboard_text", Through), ("input.set_clipboard_text", Through), ("input.display_animates", Through),
     ("input.native_window", Through), ("input.pointer", Through), ("input.take_key_repeats", Through),
     ("input.top_level_frames", Through), ("input.focus_frame", Through), ("input.event_frame", Through),
+    ("input.discard_input", Through),
     // prompt.rs: a list kept for the next wait, and the images' own flag;
     // the keys' latency records, a diagnostic written only under
     // --trace-latency.
@@ -80,6 +82,14 @@ const SIDES: &[(&str, Side)] = &[
     ("terminal.input_state", Cross), ("terminal.changed_sessions", Cross), ("terminal.snapshot", Cross),
     ("terminal.close", Cross), ("terminal.transport_counts", Cross), ("terminal.helper_version", Cross),
     ("terminal.publication", Cross), ("terminal.published", Cross),
+    // browser_service.rs: the pages' mirror is locked against the thread
+    // that reads the helper's pushes, and requests go down its socket.
+    ("browser.open", Cross), ("browser.navigate", Cross), ("browser.go", Cross), ("browser.resize", Cross),
+    ("browser.set_hidden", Cross), ("browser.focus", Cross), ("browser.key", Cross), ("browser.text", Cross), ("browser.mouse", Cross),
+    ("browser.close", Cross), ("browser.page_state", Cross),
+    ("browser.settled", Cross), ("browser.call", Cross), ("browser.take_reply", Cross), ("browser.cancel", Cross),
+    ("browser.watch", Cross), ("browser.unwatch", Cross), ("browser.take_events", Cross), ("browser.status", Cross), ("browser.cef_runtime", Cross), ("browser.shutdown", Cross),
+    ("browser.pending_flag", Own),
     // paint_host.rs, one-way commands queued for the render thread:
     ("sender.submit_scene", Cross), ("sender.load_image", Cross), ("sender.retire_image", Cross),
     ("sender.debug_lose_device", Cross), ("sender.set_frame_alpha", Cross), ("sender.set_title", Cross),
@@ -94,10 +104,15 @@ const SIDES: &[(&str, Side)] = &[
     // render thread's events (romacs-display-runtime `input_bridge'): the
     // queue of the rest, the latest rendered presentation, the lost images,
     // the adapter, the pointer, key-repeat timing and the model renderer.
-    ("sender.input", Own), ("sender.render_poll", Own), ("sender.take_lost_images", Own),
+    ("sender.input", Own), ("sender.discard_input", Own), ("sender.render_poll", Own), ("sender.take_lost_images", Own),
     ("sender.images_reset_pending", Own), ("sender.software_adapter", Own), ("sender.pointer", Own),
     ("sender.take_key_repeats", Own),
     ("sender.model_renderer_live", Own),
+    // The browser's frames: the render node and formats the input bridge
+    // keeps from the render thread are read here; the frame socket and the
+    // page bindings are handed to the render thread.
+    ("sender.browser_display", Own),
+    ("sender.attach_browser_frames", Cross), ("sender.bind_browser_surface", Cross), ("sender.unbind_browser_surface", Cross),
 ];
 
 /// The host.rs results that are the process's own: its clocks, counters,
@@ -190,6 +205,8 @@ impl DisplayHost for Counted<Box<dyn DisplayHost>> {
         fn free_surface(&mut self, id: u32);
         fn create_document(&mut self, id: u32, document: crate::DocumentCreate) -> Result<(), String>;
         fn update_document(&mut self, id: u32, change: romacs_display_protocol::document::DocumentChange) -> Result<(), String>;
+        fn bind_browser_surface(&mut self, page: u64, id: u32) -> Result<(), String>;
+        fn unbind_browser_surface(&mut self, page: u64);
     }
 }
 
@@ -214,6 +231,7 @@ impl HostInput for Counted<Box<dyn HostInput>> {
         fn top_level_frames(&mut self) -> bool;
         fn event_frame(&mut self) -> Option<u64>;
         fn focus_frame(&mut self, frame: u64);
+        fn discard_input(&mut self);
     }
 }
 
@@ -235,6 +253,33 @@ impl TerminalHost for Counted<Box<dyn TerminalHost>> {
     }
 }
 
+impl crate::BrowserHost for Counted<Box<dyn crate::BrowserHost>> {
+    counted! { "browser";
+        fn open(&mut self, open: &crate::BrowserOpen) -> Result<u64, String>;
+        fn navigate(&mut self, page: u64, url: &str) -> Result<(), String>;
+        fn go(&mut self, page: u64, go: crate::BrowserGo) -> Result<(), String>;
+        fn resize(&mut self, page: u64, width: u32, height: u32, scale: f32) -> Result<(), String>;
+        fn set_hidden(&mut self, page: u64, hidden: bool) -> Result<(), String>;
+        fn focus(&mut self, page: u64, focused: bool) -> Result<(), String>;
+        fn key(&mut self, page: u64, key: &crate::BrowserKey) -> Result<(), String>;
+        fn mouse(&mut self, page: u64, mouse: &crate::BrowserMouse) -> Result<(), String>;
+        fn text(&mut self, page: u64, text: &str) -> Result<(), String>;
+        fn close(&mut self, page: u64) -> Result<(), String>;
+        fn page_state(&mut self, page: u64) -> Result<crate::BrowserPageState, String>;
+        fn settled(&mut self, page: u64) -> Result<bool, String>;
+        fn call(&mut self, page: u64, method: &str, params: &str) -> Result<crate::BrowserTicket, String>;
+        fn take_reply(&mut self, id: u64) -> Option<Result<String, String>>;
+        fn cancel(&mut self, id: u64);
+        fn watch(&mut self, page: u64) -> Result<crate::BrowserTicket, String>;
+        fn unwatch(&mut self, id: u64);
+        fn take_events(&mut self) -> Vec<crate::BrowserEvent>;
+        fn status(&mut self) -> crate::BrowserStatus;
+        fn cef_runtime(&mut self, dirs: &[std::path::PathBuf]) -> Option<std::path::PathBuf>;
+        fn shutdown(&mut self);
+        fn pending_flag(&mut self) -> std::sync::Arc<std::sync::atomic::AtomicBool>;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,7 +294,8 @@ mod tests {
     #[test]
     fn every_trait_method_is_counted() {
         let traits = [("LayoutHost", "layout", include_str!("layout_host.rs")), ("DisplayHost", "display", include_str!("display_host.rs")),
-                      ("HostInput", "input", include_str!("host_input.rs")), ("TerminalHost", "terminal", include_str!("terminal_host.rs"))];
+                      ("HostInput", "input", include_str!("host_input.rs")), ("TerminalHost", "terminal", include_str!("terminal_host.rs")),
+                      ("BrowserHost", "browser", include_str!("browser_host.rs"))];
         let wrappers = include_str!("host_calls.rs");
         for (name, prefix, source) in traits {
             let methods = trait_methods(source, name);
@@ -279,5 +325,6 @@ mod tests {
         assert_eq!((host.changed_sessions(), host.changed_sessions()), (vec![7], vec![7]));
         assert_eq!(counted("terminal.changed_sessions"), was + 2);
         assert_eq!((side("layout.ask"), side("clock"), side("read-file"), side("input.redisplay"), side("sender.wait_for_render")), (Own, Own, Cross, Through, Cross));
+        assert_eq!((side("sender.browser_display"), side("sender.bind_browser_surface")), (Own, Cross));
     }
 }

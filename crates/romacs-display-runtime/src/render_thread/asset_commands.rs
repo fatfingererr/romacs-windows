@@ -78,6 +78,14 @@ impl RenderApp {
             }
             AssetCommand::DocumentUpdate { id, change } => self.handle_document_update(id, change),
             AssetCommand::OwnerDied { owner, slot } => self.bury(owner, slot),
+            #[cfg(target_os = "linux")]
+            AssetCommand::BrowserFramesAttach { stream } => self.handle_browser_frames_attach(stream),
+            #[cfg(target_os = "linux")]
+            AssetCommand::BrowserBind { page, surface } => self.handle_browser_bind(page, surface),
+            #[cfg(target_os = "linux")]
+            AssetCommand::BrowserUnbind { page } => self.handle_browser_unbind(page),
+            #[cfg(not(target_os = "linux"))]
+            AssetCommand::BrowserBind { .. } | AssetCommand::BrowserUnbind { .. } => {}
             AssetCommand::DebugSimulateDeviceLoss => {
                 tracing::warn!(
                     "simulating wgpu device loss (debug): rebuilding GPU state on the next pass"

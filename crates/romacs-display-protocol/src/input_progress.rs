@@ -15,7 +15,7 @@ pub struct InputReceipt(Arc<AtomicBool>);
 
 /// The queued event's half: dropping its last copy marks the receipt taken.
 #[derive(Clone, Debug)]
-pub struct InputDelivery(Arc<Delivery>, Option<EventTime>);
+pub struct InputDelivery(Arc<Delivery>, Option<EventTime>, u64);
 
 #[derive(Debug)]
 struct Delivery(Arc<AtomicBool>);
@@ -35,7 +35,20 @@ impl InputDelivery {
     /// The delivery of a native key, with its platform arrival when known.
     #[must_use]
     pub fn with_ingress(ingress: Option<EventTime>) -> Self {
-        Self(Arc::new(Delivery(Arc::default())), ingress)
+        Self(Arc::new(Delivery(Arc::default())), ingress, 0)
+    }
+
+    /// Tag this delivery with its ingress discard generation (1-based; 0 when untagged).
+    #[must_use]
+    pub fn with_generation(mut self, generation: u64) -> Self {
+        self.2 = generation;
+        self
+    }
+
+    /// The discard generation stamped at input ingress (0 when untagged).
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.2
     }
 
     /// When the platform delivered the key press, stamped on the render
@@ -95,9 +108,11 @@ mod tests {
     #[test]
     fn cloned_delivery_carries_the_same_ingress() {
         let at = crate::frame_time::observe_platform_now();
-        let delivery = InputDelivery::with_ingress(Some(at));
+        let delivery = InputDelivery::with_ingress(Some(at)).with_generation(42);
         assert_eq!(delivery.clone().ingress(), Some(at));
+        assert_eq!(delivery.clone().generation(), 42);
         assert_eq!(InputDelivery::new().ingress(), None);
+        assert_eq!(InputDelivery::new().generation(), 0);
     }
 
     #[test]

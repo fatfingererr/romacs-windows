@@ -55,6 +55,10 @@ romacs-documents = { path = "../romacs-documents" }
 romacs-scene.workspace = true
 kurbo.workspace = true
 
+[features]
+# The browser import thread for tests outside this crate (browser_frames/testing.rs).
+browser-testing = ["romacs-renderer-wgpu/test-gpu"]
+
 [dev-dependencies]
 romacs-renderer-wgpu = { workspace = true, features = ["test-gpu"] }
 romacs-infra.workspace = true
@@ -62,6 +66,7 @@ png.workspace = true
 # Pane pictures laid out as an owner lays them out (render_pass/tests/panes_test.rs).
 romacs-layout = { path = "../romacs-layout" }
 romacs-layout-input = { path = "../romacs-layout-input" }
+romacs-dmabuf = { workspace = true, features = ["testing"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 smithay-clipboard.workspace = true
@@ -69,6 +74,9 @@ rustix = { workspace = true, features = ["time"] }
 wayland-backend.workspace = true
 wayland-client.workspace = true
 wayland-protocols.workspace = true
+romacs-browser-proto = { path = "../romacs-browser-proto" }
+romacs-dmabuf.workspace = true
+romacs-record = { path = "../romacs-record" }
 
 [lints]
 workspace = true

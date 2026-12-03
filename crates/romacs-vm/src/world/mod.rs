@@ -155,11 +155,13 @@ impl Vm {
         // Compiled patterns' SIMD searchers hold function pointers; each is
         // compiled again at its first search.
         self.mutator_rest.regexp_cache = Default::default();
+        self.file_name_patterns = crate::regexp::FileNamePatterns::default();
         // Compiled queries are plain Rust data (`query::Program`), but the
         // memo is keyed by each grammar's `TSLanguage` address, which moves
         // with each process; each is compiled again at first use.
         self.treesit_queries = crate::treesit::query_memo::Memo::default();
         self.flat_tables.forget();
+        self.string_pool.clear();
         self.mode_line_forms.clear();
         self.lambda_lists.clear();
         // An escape deferred in the builder is that session's own.
@@ -232,6 +234,7 @@ impl Vm {
                 }
             }
             self.mutator.backtrace.observe();
+            self.set_call_flag(crate::CALL_OBSERVING, true);
         } else {
             self.end_startup();
         }
@@ -259,6 +262,7 @@ impl Vm {
 
     fn end_startup(&mut self) {
         let calls = self.mutator.backtrace.observed();
+        self.set_call_flag(crate::CALL_OBSERVING, false);
         let tracking = self.tracking_mut();
         tracking.observing = false;
         let observed: Vec<usize> = tracking.cells.iter().filter(|(_, cell)| cell.root == Root::Observed).map(|(&slot, _)| slot).collect();
@@ -462,13 +466,13 @@ impl Vm {
     /// The functions of the innermost COUNT Lisp calls, innermost first,
     /// for a reader of what was not captured to find the code that made it.
     pub(super) fn innermost_calls(&self, count: usize) -> Vec<String> {
-        self.mutator.backtrace.frames.iter().rev().take(count).filter_map(|frame| self.symbol_name_of(frame.function)).collect()
+        self.backtrace_functions().take(count).filter_map(|function| self.symbol_name_of(function)).collect()
     }
 
     /// The function the innermost Lisp call is in, for the reader of what
     /// was not captured: the site names the top-level form, this the code under it.
     pub(super) fn innermost_function(&self) -> Option<String> {
-        self.mutator.backtrace.frames.last().and_then(|frame| self.symbol_name_of(frame.function))
+        self.backtrace_functions().next().and_then(|function| self.symbol_name_of(function))
     }
 
     /// ACCESS to the value a `let` saved in dynamic entry AT, by

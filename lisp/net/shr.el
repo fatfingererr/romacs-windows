@@ -330,10 +330,10 @@ every slice."
 
 (defvar shr-external-rendering-functions nil
   "Alist of tag/function pairs used to alter how shr renders certain tags.
-For instance, eww uses this to alter rendering of title, forms
-and other things:
-\((title . eww-tag-title)
- (form . eww-tag-form)
+For instance, a browser built on shr can alter how titles, forms
+and other things render:
+\((title . my-browser-tag-title)
+ (form . my-browser-tag-form)
  ...)")
 
 ;;; Internal variables.

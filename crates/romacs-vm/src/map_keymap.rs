@@ -18,7 +18,6 @@ enum Phase {
 }
 #[derive(Clone, romacs_snapshot::Snapshot)]
 struct Frame {
-    // CELL(Held)
     node: CharTableNodeHandle,
     top: Value,
     from: usize,
@@ -26,12 +25,13 @@ struct Frame {
     index: usize,
     phase: Phase,
     decoder: bool,
+    /// Whether a write replaced the slot this walk came down through: the
+    /// walk keeps the node, as GNU's keeps a detached sub-table.
+    detached: bool,
 }
 impl Frame {
     fn new(node: CharTableNodeHandle, top: Value, from: usize, to: i64) -> Self {
-        let n = node.lock().unwrap();
-        let index = from.saturating_sub(n.min_char()) / CharTableNode::WIDTHS[n.depth()];
-        drop(n);
+        let index = from.saturating_sub(node.min_char()) / CharTableNode::WIDTHS[node.depth()];
         Self {
             node,
             top,
@@ -40,6 +40,7 @@ impl Frame {
             index,
             phase: Phase::Read,
             decoder: false,
+            detached: false,
         }
     }
 }
@@ -93,12 +94,41 @@ impl Chartab {
             .push(self.frame(cx, cx.map_table_root(parent), parent, self.from, to));
         Ok(true)
     }
+    /// GNU's walk holds the sub-tables it is in, which a callback's write
+    /// changes in place, so it reads what the callback wrote ahead of it.
+    /// A write here makes new nodes and a new root: each frame takes the
+    /// node now where it came down, while that is still a node of its
+    /// place. One a whole-slot write replaced stays the walk's.
+    fn follow_writes(&mut self, cx: &Leaf<'_>) {
+        for k in 0..self.frames.len() {
+            let now = if k == 0 || self.frames[k].top != self.frames[k - 1].top {
+                cx.map_table_root(self.frames[k].top)
+            } else {
+                let parent = &self.frames[k - 1];
+                match parent.node.slots().get(parent.index) {
+                    Some(CharTableSlot::Node(node)) if !parent.detached => Arc::clone(node),
+                    _ => {
+                        self.frames[k].detached = true;
+                        continue;
+                    }
+                }
+            };
+            let frame = &mut self.frames[k];
+            if frame.detached || Arc::ptr_eq(&now, &frame.node) { continue; }
+            if now.depth() == frame.node.depth() && now.min_char() == frame.node.min_char() {
+                frame.node = now;
+            } else {
+                frame.detached = true;
+            }
+        }
+    }
     fn next(&mut self, cx: &mut Leaf<'_>) -> std::result::Result<Option<(Value, Value)>, Fault> {
+        self.follow_writes(cx);
         // Callbacks may mutate the table between resumptions. A node keeps its
         // geometry for life and was checked when the walk entered it, so only
         // the slot counts the index arithmetic relies on are rechecked.
         for frame in &self.frames {
-            let n = frame.node.lock().unwrap();
+            let n = &frame.node;
             if n.depth() > 3 || n.slots().len() != CharTableNode::SIZES[n.depth()] {
                 return Err(Fault::Error("invalid sub-char-table geometry".into()));
             }
@@ -124,7 +154,7 @@ impl Chartab {
             let n = self.frames.len() - 1;
             let f = &self.frames[n];
             let (c, width, len) = {
-                let node = f.node.lock().unwrap();
+                let node = &f.node;
                 let width = CharTableNode::WIDTHS[node.depth()];
                 (node.min_char() + f.index * width, width, node.slots().len())
             };
@@ -161,7 +191,7 @@ impl Chartab {
                     )?;
                     match slot {
                         CharTableSlot::Node(node) => {
-                            let depth = self.frames[n].node.lock().unwrap().depth() + 1;
+                            let depth = self.frames[n].node.depth() + 1;
                             CharTableNode::validate_node(&node, depth, c).map_err(Fault::Error)?;
                             if self.frames[n].to >= (c + width) as i64 {
                                 self.to = (c + width) as i64 - 1;
@@ -175,7 +205,8 @@ impl Chartab {
                                 self.to,
                             ));
                         }
-                        CharTableSlot::Value(mut this) => {
+                        CharTableSlot::Value(this) => {
+                            let mut this = this.get();
                             if this == Value::NIL {
                                 this = cx.map_table_default(self.frames[n].top);
                             }

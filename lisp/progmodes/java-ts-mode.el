@@ -217,12 +217,10 @@ PARENT and BOL are the as in other matchers."
 (defun java-ts-mode--string-highlight-helper ()
   "Return, for strings, a query based on what is supported by
 the available version of Tree-sitter for Java."
-  (condition-case nil
-      (progn (treesit-query-capture 'java '((text_block) @font-lock-string-face))
-	     `((string_literal) @font-lock-string-face
-	       (text_block) @font-lock-string-face))
-    (error
-     `((string_literal) @font-lock-string-face))))
+  (if (treesit-query-valid-p 'java '((text_block) @font-lock-string-face))
+      `((string_literal) @font-lock-string-face
+        (text_block) @font-lock-string-face)
+    `((string_literal) @font-lock-string-face)))
 
 (defun java-ts-mode--fontify-constant (node override start end &rest _)
   "Fontify a Java constant.
@@ -533,6 +531,11 @@ Return nil if there is no name or if NODE is not a defun node."
   (treesit-major-mode-setup))
 
 (derived-mode-add-parents 'java-ts-mode '(java-mode))
+
+;; Romacs deleted CC Mode's `java-mode': its name is this mode's.
+;;;###autoload
+(defalias 'java-mode #'java-ts-mode)
+(defvaralias 'java-mode-map 'java-ts-mode-map)
 
 ;;;###autoload
 (when (boundp 'treesit-major-mode-remap-alist)

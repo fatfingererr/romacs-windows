@@ -576,7 +576,7 @@ the session, the view."
   :group "View"
   "T" (#'romacs-agent-menu--thinking-label romacs-agent-log-toggle-thinking)
   "e" ("Earlier turns" romacs-agent-log-earlier)
-  "w" ("Copy the entry at point" romacs-agent-log-copy))
+  "w" ("Copy the code block or entry at point" romacs-agent-log-copy))
 
 (put 'romacs-agent-menu-map-popup 'command-modes '(romacs-agent-log-mode))
 

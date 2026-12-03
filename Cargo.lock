@@ -206,6 +206,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "arc-swap"
+version = "1.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c049c0be4daef0b145cb3555416b3b8ef5b7888a38aea1a3a155801fe7b0810b"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "arg_enum_proc_macro"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -538,6 +547,17 @@ dependencies = [
  "libc",
  "shlex 2.0.1",
 ]
+
+[[package]]
+name = "cef"
+version = "151.0.0+151.3.11"
+dependencies = [
+ "cef-dll-sys",
+]
+
+[[package]]
+name = "cef-dll-sys"
+version = "151.0.0+151.3.11"
 
 [[package]]
 name = "cexpr"
@@ -2157,8 +2177,6 @@ dependencies = [
 [[package]]
 name = "mupdf"
 version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "185fb74927a40c569b7152c01c73f4c0206059b8b3d37c7eb007cc3f63453b64"
 dependencies = [
  "bitflags",
  "mupdf-sys",
@@ -3276,8 +3294,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "romacs-agent-log"
+version = "0.0.22"
+dependencies = [
+ "memchr",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "romacs-allocator"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "libc",
  "rustix",
@@ -3287,7 +3315,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-attach"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "base64",
  "image",
@@ -3301,14 +3329,38 @@ dependencies = [
 
 [[package]]
 name = "romacs-brand"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "trybuild",
 ]
 
 [[package]]
+name = "romacs-browser"
+version = "0.0.22"
+dependencies = [
+ "ash",
+ "cc",
+ "cef",
+ "romacs-browser-proto",
+ "romacs-infra",
+ "romacs-record",
+ "rustix",
+ "serde_json",
+ "wayland-protocols",
+ "wayland-server",
+]
+
+[[package]]
+name = "romacs-browser-proto"
+version = "0.0.22"
+dependencies = [
+ "romacs-record",
+ "rustix",
+]
+
+[[package]]
 name = "romacs-display-protocol"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "bitflags",
  "crossbeam-channel",
@@ -3329,7 +3381,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-display-runtime"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "arboard",
  "bitflags",
@@ -3348,12 +3400,15 @@ dependencies = [
  "pollster",
  "raw-window-handle",
  "resvg",
+ "romacs-browser-proto",
  "romacs-display-protocol",
+ "romacs-dmabuf",
  "romacs-documents",
  "romacs-infra",
  "romacs-layout",
  "romacs-layout-input",
  "romacs-logo",
+ "romacs-record",
  "romacs-renderer-wgpu",
  "romacs-scene",
  "rustc-hash 2.1.3",
@@ -3375,15 +3430,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "romacs-dmabuf"
+version = "0.0.22"
+dependencies = [
+ "ash",
+ "pollster",
+ "romacs-dmabuf",
+ "rustix",
+ "wgpu",
+ "wgpu-hal",
+]
+
+[[package]]
 name = "romacs-documents"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "mupdf",
 ]
 
 [[package]]
 name = "romacs-face"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "romacs-snapshot",
  "rustc-hash 2.1.3",
@@ -3393,7 +3460,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-font"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "cosmic-text",
  "fontconfig",
@@ -3414,7 +3481,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-font-materializer"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "allsorts",
  "cosmic-text",
@@ -3443,7 +3510,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-grammars"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "tree-sitter-bash",
  "tree-sitter-c",
@@ -3466,7 +3533,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-gui-oracle"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "freetype-rs",
  "png",
@@ -3476,7 +3543,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-gui-tests"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "core-foundation",
  "image",
@@ -3498,16 +3565,18 @@ dependencies = [
 
 [[package]]
 name = "romacs-icon-font"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "allsorts",
  "kurbo",
+ "serde_json",
+ "sha2",
  "svgtypes",
 ]
 
 [[package]]
 name = "romacs-imaging"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "enum_dispatch",
  "flate2",
@@ -3527,22 +3596,23 @@ dependencies = [
 
 [[package]]
 name = "romacs-infra"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "getrandom 0.4.3",
+ "rustix",
  "tempfile",
 ]
 
 [[package]]
 name = "romacs-json"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "romacs-keeper"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "libc",
  "romacs-record",
@@ -3551,7 +3621,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-layout"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "romacs-display-protocol",
  "romacs-font",
@@ -3563,7 +3633,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-layout-input"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "romacs-snapshot",
 ]
@@ -3577,7 +3647,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-mcp"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "romacs-json",
  "rusqlite",
@@ -3586,7 +3656,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-record"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "memmap2",
  "rustix",
@@ -3594,7 +3664,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-regex"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "libc",
  "memchr",
@@ -3612,7 +3682,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-relay"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "httparse",
  "rustls",
@@ -3623,7 +3693,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-renderer-wgpu"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "bytemuck",
  "cosmic-text",
@@ -3642,6 +3712,7 @@ dependencies = [
  "pollster",
  "resvg",
  "romacs-display-protocol",
+ "romacs-dmabuf",
  "romacs-font",
  "romacs-font-materializer",
  "romacs-imaging",
@@ -3668,7 +3739,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-scene"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "kurbo",
  "proptest",
@@ -3678,7 +3749,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-snapshot"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "foldhash",
  "num-bigint",
@@ -3690,7 +3761,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-snapshot-derive"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3698,8 +3769,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "romacs-store"
+version = "0.0.22"
+dependencies = [
+ "arc-swap",
+ "memchr",
+ "rustc-hash 2.1.3",
+ "simdutf8",
+]
+
+[[package]]
 name = "romacs-test-fonts"
-version = "0.0.21"
+version = "0.0.22"
 
 [[package]]
 name = "romacs-vm"
@@ -3724,11 +3805,13 @@ dependencies = [
  "num-integer",
  "pulldown-cmark",
  "rayon",
+ "romacs-agent-log",
  "romacs-allocator",
  "romacs-brand",
  "romacs-display-protocol",
  "romacs-face",
  "romacs-grammars",
+ "romacs-icon-font",
  "romacs-json",
  "romacs-keeper",
  "romacs-layout",
@@ -3761,12 +3844,13 @@ dependencies = [
 
 [[package]]
 name = "romacs-vm-gui"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "alacritty_terminal",
  "crossbeam-channel",
  "libc",
  "png",
+ "romacs-browser-proto",
  "romacs-display-protocol",
  "romacs-display-runtime",
  "romacs-documents",
@@ -3795,11 +3879,11 @@ dependencies = [
 
 [[package]]
 name = "romacs-vm-gui-test-build"
-version = "0.0.21"
+version = "0.0.22"
 
 [[package]]
 name = "romacs-vm-test-build"
-version = "0.0.21"
+version = "0.0.22"
 
 [[package]]
 name = "ropey"
@@ -5337,6 +5421,7 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-scanner",
+ "wayland-server",
 ]
 
 [[package]]
@@ -5413,6 +5498,19 @@ dependencies = [
  "proc-macro2",
  "quick-xml",
  "quote",
+]
+
+[[package]]
+name = "wayland-server"
+version = "0.31.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0dde9c29be0f723a573977de51ee455bf3dfa03652730a74f9dd3b337e374d75"
+dependencies = [
+ "bitflags",
+ "downcast-rs",
+ "rustix",
+ "wayland-backend",
+ "wayland-scanner",
 ]
 
 [[package]]

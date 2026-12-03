@@ -203,8 +203,25 @@ fn modified_tick(vm: &mut Vm) -> Done<i64> {
 
 /// The command's turn: keyboard.c `command_loop_1` from `this-command` to
 /// the macro's keys, the last command rotated and the keys cleared on the
-/// way.
-fn run<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, state: &RootFrame, tick: i64) -> Done<()> {
+/// way. The evaluator is busy (quittable on one `C-g`) only while this runs,
+/// not during key-sequence reads or hooks between keys.
+fn run<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, state: &RootFrame, tick: i64) -> Done<()> {
+    let prev = m.leaf((), |vm, ()| {
+        let prev = vm.mutator.quit.busy_state();
+        if prev != crate::quit::BusyState::Command { vm.enter_busy(); }
+        prev.as_u8()
+    });
+    let outcome = run_body(m, gc, state, tick);
+    if prev != crate::quit::BusyState::Command.as_u8() {
+        m.leaf(prev, |vm, prev| {
+            let state = crate::quit::BusyState::from_u8(prev);
+            if state == crate::quit::BusyState::Idle { vm.leave_busy(); } else { vm.restore_busy_state(state); }
+        });
+    }
+    outcome
+}
+
+fn run_body<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, state: &RootFrame, tick: i64) -> Done<()> {
     m.leaf(state, |vm, state| {
         let command = vm.rooted(state, COMMAND);
         vm.record_recent_value(command, true);
@@ -253,7 +270,11 @@ fn command<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>) -> Done<()> {
     // REENTRY(execute, clean): dispatch::execute decides on the command's symbol and plist in a leaf, writing debug-on-next-call and the prefix variables only when no watcher sees them and both functions are Romacs's own (`ready`): no Lisp; nothing heap is used after
     if m.leaf((), |vm, ()| super::dispatch::execute(vm))? {
         let mark = m.leaf((), |vm, ()| super::dispatch::enter_command_execute(vm));
-        let called = call_named(m, gc, Known::CallInteractively, (), |vm, ()| Args::one(get(vm, Known::ThisCommand)));
+        // A command with a native twin runs it in place of its Lisp.
+        let called = call_named(m, gc, Known::CallInteractively, (), |vm, ()| {
+            let command = get(vm, Known::ThisCommand);
+            Args::one(super::dispatch::native(vm, command).unwrap_or(command))
+        });
         m.leaf(mark, |vm, mark| vm.mutator.backtrace.leave(mark));
         return called;
     }

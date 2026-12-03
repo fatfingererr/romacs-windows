@@ -569,13 +569,18 @@ fn long_line_optimizations_p(_cx) {
 // buffer-list-update-hook unless the buffer inhibits its hooks.
 defsubr! { name = "select-window", gnu = "window.c:604", effect = Global,
 fn select_window(cx, window: Value; optional norecord: Value) -> Step {
-    let (window, buffer) = cx.windows().select_window(window, norecord != Value::NIL)?;
-    if norecord != Value::NIL || cx.buffer_state(buffer).is_none_or(|s| s.inhibit_buffer_hooks) {
-        return Ok(Step::Done(window));
+    select(cx, window, norecord != Value::NIL, None)
+}}
+/// Fselect_window of WINDOW, answering VALUE, or else the window selected.
+pub(super) fn select(cx: &mut Leaf<'_>, window: Value, norecord: bool, value: Option<Value>) -> Next {
+    let (window, buffer) = cx.windows().select_window(window, norecord)?;
+    let value = value.unwrap_or(window);
+    if norecord || cx.buffer_state(buffer).is_none_or(|s| s.inhibit_buffer_hooks) {
+        return Ok(Step::Done(value));
     }
     let hook = cx.intern("buffer-list-update-hook");
-    Ok(Step::Call { f: cx.intern("run-hooks"), args: vec![hook], then: selected, saved: vec![window] })
-}}
+    Ok(Step::Call { f: cx.intern("run-hooks"), args: vec![hook], then: selected, saved: vec![value] })
+}
 fn selected(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next { Ok(Step::Done(saved[0])) }
 
 defsubr! { name = "window-end", gnu = "window.c:1782", effect = Reads,

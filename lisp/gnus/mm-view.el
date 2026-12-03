@@ -31,14 +31,11 @@
 (require 'mml-smime)
 
 (autoload 'gnus-completing-read "gnus-util")
-(autoload 'gnus-article-prepare-display "gnus-art")
 (autoload 'vcard-parse-string "vcard")
 (autoload 'vcard-format-string "vcard")
 (autoload 'fill-flowed "flow-fill")
-(autoload 'html2text "html2text" nil t)
 
 (defvar gnus-article-mime-handles)
-(defvar gnus-newsgroup-charset)
 (defvar smime-keys)
 (defvar w3m-cid-retrieve-function-alist)
 (defvar w3m-current-buffer)
@@ -49,11 +46,9 @@
   '((shr . mm-shr)
     (w3m . mm-inline-text-html-render-with-w3m)
     (w3m-standalone . mm-inline-text-html-render-with-w3m-standalone)
-    (gnus-w3m . gnus-article-html)
     (links . mm-inline-render-with-links)
     (lynx mm-inline-render-with-stdin nil
-	  "lynx" "-dump" "-force_html" "-stdin" "-nolist")
-    (html2text mm-inline-render-with-function html2text))
+	  "lynx" "-dump" "-force_html" "-stdin" "-nolist"))
   "The attributes of renderer types for text/html.")
 
 (defcustom mm-fill-flowed t
@@ -437,15 +432,6 @@ This is only used if `mm-inline-large-images' is set to
 
 (defun mm-view-message ()
   (mm-enable-multibyte)
-  (let (handles)
-    (let (gnus-article-mime-handles)
-      ;; Double decode problem may happen.  See mm-inline-message.
-      (run-hooks 'gnus-article-decode-hook)
-      (gnus-article-prepare-display)
-      (setq handles gnus-article-mime-handles))
-    (when handles
-      (setq gnus-article-mime-handles
-	    (mm-merge-handles gnus-article-mime-handles handles))))
   (fundamental-mode)
   (goto-char (point-min)))
 
@@ -530,7 +516,7 @@ If MODE is not set, try to find mode automatically."
                 ;;(switch-to-buffer (current-buffer))
 	        (funcall mode))
 	    (let ((auto-mode-alist
-		   (delq (rassq 'doc-view-mode-maybe auto-mode-alist)
+		   (delq (rassq 'documents-mode auto-mode-alist)
 			 (copy-sequence auto-mode-alist))))
 	      ;; Don't run hooks that might assume buffer-file-name
 	      ;; really associates buffer with a file (bug#39190).

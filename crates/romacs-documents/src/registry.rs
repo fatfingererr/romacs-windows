@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
+use crate::mupdf_doc::Summary;
 use crate::{DocId, DocInfo, Error};
 
 /// The path, revision and password a document was opened with: also its
@@ -66,8 +67,7 @@ impl Registry {
     pub(crate) fn register(
         &self,
         source: Source,
-        pages: u32,
-        title: Option<String>,
+        summary: Summary,
     ) -> (DocInfo, bool) {
         let mut table = lock(&self.table);
         if let Some(entry) = table.by_source.get(&source).and_then(|id| table.entries.get(id)) {
@@ -76,8 +76,9 @@ impl Registry {
         table.next += 1;
         let info = DocInfo {
             id: DocId(table.next),
-            pages,
-            title,
+            pages: summary.pages,
+            title: summary.title,
+            first_page: summary.first_page,
         };
         let entry = Entry {
             source: source.clone(),
@@ -110,19 +111,27 @@ mod tests {
         }
     }
 
+    fn summary() -> Summary {
+        Summary {
+            pages: 3,
+            title: None,
+            first_page: (1.0, 1.0),
+        }
+    }
+
     #[test]
     fn the_same_source_keeps_its_id_until_forgotten() {
         let registry = Registry::default();
-        let (first, made) = registry.register(source("/a.pdf"), 3, None);
+        let (first, made) = registry.register(source("/a.pdf"), summary());
         assert!(made);
-        let (again, made) = registry.register(source("/a.pdf"), 3, None);
+        let (again, made) = registry.register(source("/a.pdf"), summary());
         assert!(!made);
         assert_eq!(first.id, again.id);
         assert_eq!(registry.find(&source("/a.pdf")), Some(first.clone()));
         registry.forget(first.id);
         assert!(!registry.is_open(first.id));
         assert_eq!(registry.find(&source("/a.pdf")), None);
-        let (reopened, _) = registry.register(source("/a.pdf"), 3, None);
+        let (reopened, _) = registry.register(source("/a.pdf"), summary());
         assert_ne!(reopened.id, first.id);
     }
 }

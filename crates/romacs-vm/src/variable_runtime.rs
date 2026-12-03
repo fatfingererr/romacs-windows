@@ -361,7 +361,10 @@ impl Vm {
         }
         self.variable_redirects.resize(self.variable_redirects.len().max(slot + 1), None);
         if let Some(VariableRedirect::Forwarded(fwd @ (forwarded::Fwd::Bool(_) | forwarded::Fwd::Int(_) | forwarded::Fwd::Obj(_)))) = self.variable_redirects[slot] {
-            if fwd == forwarded::Fwd::Int(self.forwarded.eval_limit_index as u16) { self.forwarded.eval_limit_symbol = slot; }
+            if fwd == forwarded::Fwd::Int(self.forwarded.eval_limit_index as u16) {
+                self.forwarded.eval_limit_symbol = slot;
+                self.forwarded.eval_limit_fast = 0;
+            }
             self.variable_redirects[slot] = Some(VariableRedirect::LocalizedForwarded(fwd));
         } else if !matches!(self.variable_redirects[slot], Some(VariableRedirect::Forwarded(_) | VariableRedirect::LocalizedForwarded(_) | VariableRedirect::Alias(_) | VariableRedirect::Localized)) {
             self.variable_redirects[slot] = Some(VariableRedirect::Localized);
