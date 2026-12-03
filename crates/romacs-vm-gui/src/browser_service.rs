@@ -371,7 +371,15 @@ impl BrowserHost for Service {
 
     fn focus(&mut self, page: u64, focused: bool) -> Result<(), String> { self.send(Request::Focus { page: self.page(page)?, focused }) }
 
-    fn close(&mut self, page: u64) -> Result<(), String> { self.send(Request::Close { page: self.page(page)? }) }
+    fn close(&mut self, page: u64) -> Result<(), String> {
+        let mut mirror = self.shared.mirror();
+        if mirror.close_orphan(page)? {
+            self.shared.publish(&mirror);
+            return Ok(());
+        }
+        drop(mirror);
+        self.send(Request::Close { page })
+    }
 
     fn page_state(&mut self, page: u64) -> Result<BrowserPageState, String> { self.shared.mirror().state(page) }
 
@@ -412,10 +420,10 @@ impl BrowserHost for Service {
     }
 
     fn status(&mut self) -> BrowserStatus {
-        let gone = self.shared.mirror().gone.is_some();
+        let (gone, (pages, _, _)) = { let mirror = self.shared.mirror(); (mirror.gone.is_some(), mirror.sizes()) };
         let owned = self.owned();
         let running = match &owned.link { Link::Running(connection) if !gone => Some(connection), _ => None };
-        BrowserStatus { running: running.is_some(), starting: matches!(owned.link, Link::Starting(_)),
+        BrowserStatus { pages, running: running.is_some(), starting: matches!(owned.link, Link::Starting(_)),
                         cef_dir: running.map(|c| c.cef_dir.display().to_string()), cef_version: running.map(|c| c.cef_version.clone()),
                         note: running.and_then(|c| c.note.clone()), error: owned.error.clone() }
     }

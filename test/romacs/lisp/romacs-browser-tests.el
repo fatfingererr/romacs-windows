@@ -14,6 +14,7 @@
 
 (require 'ert)
 (require 'seq)
+(require 'cl-lib)
 (require 'romacs-browser)
 
 (declare-function romacs-browser-status "prims/browser.rs" ())
@@ -67,10 +68,17 @@ BODY sees `dir', a temporary directory."
        (unless (file-exists-p "/usr/lib/cef/libcef.so") (ert-skip "no CEF at /usr/lib/cef"))
        (unless romacs-browser-helper-program (ert-skip "no browser helper (ROMACS_BROWSER_TEST_HELPER)")))
      (romacs-browser-shutdown)
-     (unwind-protect (progn ,@body)
-       (romacs-browser-shutdown)
-       (romacs-browser--take-events)
-       (delete-directory dir t))))
+     (let ((opened nil))
+       (unwind-protect
+           (cl-letf* ((open (symbol-function 'romacs-browser--open))
+                      ((symbol-function 'romacs-browser--open)
+                       (lambda (&rest args) (car (push (apply open args) opened)))))
+             ,@body)
+         ;; Its pages, dead now, leave as the test found the session.
+         (romacs-browser-shutdown)
+         (dolist (page opened) (ignore-errors (romacs-browser--close page)))
+         (romacs--browser-dispatch)
+         (delete-directory dir t)))))
 
 (defmacro romacs-browser-tests--deftest (name doc &rest body)
   "Define NAME-stub and NAME-cef, each with DOC, running BODY on that browser."
@@ -264,6 +272,46 @@ dead with a `dead' event, and the next page starts a new helper."
       (let ((next (romacs-browser-open-page (romacs-browser-tests--page dir "b.html" "B"))))
         (should (equal (plist-get (romacs-browser-wait-load next 30) :title) "B"))
         (should (plist-get (romacs-browser-status) :running))))))
+
+(defun romacs-browser-tests--close-all (pages)
+  "Close PAGES, each owned by a buffer, and deliver events until each is closed."
+  (let* ((open (copy-sequence pages))
+         (romacs-browser-page-functions
+          (list (lambda (page type _) (when (eq type 'closed) (setq open (delq page open))))))
+         (until (+ (float-time) 30)))
+    (mapc #'romacs-browser-close-page pages)
+    (while (and open (< (float-time) until))
+      (sleep-for 0.02)
+      (romacs--browser-dispatch))
+    (should-not open)))
+
+(ert-deftest romacs-browser-closed-pages-leave ()
+  "Closed pages leave the session's tables, live ones and dead ones (their
+helper gone, or none started) alike; a dead page stays until closed."
+  (romacs-browser-tests--with 'stub
+    (let* ((buffer (generate-new-buffer " *pages*"))
+           (open (lambda (n) (cl-loop for i below n
+                                      collect (romacs-browser-open-page
+                                               (romacs-browser-tests--page dir (format "p%d.html" i) "P")
+                                               buffer)))))
+      (unwind-protect
+          (progn
+            (romacs-browser-tests--close-all (funcall open 50))
+            (should (= (plist-get (romacs-browser-status) :pages) 0))
+            (should (= (hash-table-count romacs-browser--buffers) 0))
+            (let ((dead (funcall open 20)))
+              (romacs-browser-wait-load (car (last dead)) 30)
+              (romacs-browser-shutdown)
+              (should (= (plist-get (romacs-browser-status) :pages) 20))
+              (should (plist-get (romacs-browser-page-state (car dead)) :dead))
+              (romacs-browser-tests--close-all dead))
+            (let* ((romacs-browser-cef-path (list (expand-file-name "not-cef" dir)))
+                   (failed (funcall open 5)))
+              (romacs-browser-wait-load (car (last failed)) 30)
+              (romacs-browser-tests--close-all failed))
+            (should (= (plist-get (romacs-browser-status) :pages) 0))
+            (should (= (hash-table-count romacs-browser--buffers) 0)))
+        (kill-buffer buffer)))))
 
 (provide 'romacs-browser-tests)
 ;;; romacs-browser-tests.el ends here

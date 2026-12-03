@@ -107,6 +107,8 @@ pub struct BrowserStatus {
     pub running: bool,
     /// A helper is being started.
     pub starting: bool,
+    /// The pages the session holds, live or dead and not yet closed.
+    pub pages: usize,
     /// The CEF directory the helper runs from, and its version.
     pub cef_dir: Option<String>,
     pub cef_version: Option<String>,
@@ -138,6 +140,8 @@ pub trait BrowserHost {
     fn resize(&mut self, page: u64, width: u32, height: u32, scale: f32) -> Result<(), String>;
     fn set_hidden(&mut self, page: u64, hidden: bool) -> Result<(), String>;
     fn focus(&mut self, page: u64, focused: bool) -> Result<(), String>;
+    /// Close PAGE: a `Closed` event follows, and the page leaves. A dead
+    /// page stays, with its last state, until it is closed.
     fn close(&mut self, page: u64) -> Result<(), String>;
     /// PAGE's state from the mirror; never waits.
     fn page_state(&mut self, page: u64) -> Result<BrowserPageState, String>;

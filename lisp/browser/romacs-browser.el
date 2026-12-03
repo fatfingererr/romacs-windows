@@ -91,7 +91,8 @@ the page is dead and its `start-failed' event says what to do."
   (romacs-browser--navigate page url))
 
 (defun romacs-browser-close-page (page)
-  "Close PAGE; its `closed' event follows."
+  "Close PAGE; its `closed' event follows, and the page is forgotten.
+A dead page keeps its last state until it is closed."
   (romacs-browser--close page))
 
 (defun romacs-browser-wait-load (page &optional timeout)

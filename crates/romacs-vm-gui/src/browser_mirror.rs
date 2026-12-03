@@ -22,6 +22,9 @@ struct Page {
     /// latest load has settled once that reaches it.
     load: u32,
     ended: u32,
+    /// No helper hosts it any more (it died, or none started): closing it
+    /// is the mirror's alone.
+    orphan: bool,
     /// Its state changed since Lisp last took events.
     changed: bool,
 }
@@ -62,7 +65,7 @@ impl Mirror {
     /// A page opened at URL, loading: its load serial, 1.
     pub(crate) fn open(&mut self, page: u64, url: &str) -> u32 {
         let state = BrowserPageState { url: url.to_owned(), loading: true, ..BrowserPageState::default() };
-        self.pages.insert(page, Page { state, load: 1, ended: 0, changed: false });
+        self.pages.insert(page, Page { state, load: 1, ended: 0, orphan: false, changed: false });
         1
     }
 
@@ -92,13 +95,26 @@ impl Mirror {
             Push::State { page, state } => self.set_state(page, &state),
             Push::Event { page, event, status, load } => self.edge(page, event, status, load),
             Push::Reply { request, ok, result } => self.answer(request, if ok { Ok(result) } else { Err(result) }),
-            Push::Closed { page } => {
-                self.pages.remove(&page);
-                self.changed.retain(|&p| p != page);
-                self.push_edge(page, BrowserEventKind::Closed, 0);
-            }
+            Push::Closed { page } => self.forget(page),
         }
     }
+
+    /// PAGE is gone: it leaves, and Lisp hears `closed`.
+    fn forget(&mut self, page: u64) {
+        if self.pages.remove(&page).is_none() { return }
+        self.changed.retain(|&p| p != page);
+        self.push_edge(page, BrowserEventKind::Closed, 0);
+    }
+
+    /// Close PAGE here when no helper hosts it: whether it was such a page.
+    pub(crate) fn close_orphan(&mut self, page: u64) -> Result<bool, String> {
+        let orphan = self.pages.get(&page).ok_or_else(|| format!("No browser page {page}"))?.orphan;
+        if orphan { self.forget(page); }
+        Ok(orphan)
+    }
+
+    /// How many pages, requests and watches the mirror holds.
+    pub(crate) fn sizes(&self) -> (usize, usize, usize) { (self.pages.len(), self.replies.len(), self.watchers.len()) }
 
     fn set_state(&mut self, id: u64, state: &PageState) {
         let Some(page) = self.pages.get_mut(&id) else { return };
@@ -163,6 +179,7 @@ impl Mirror {
         ids.sort_unstable();
         for id in ids {
             let Some(page) = self.pages.get_mut(&id) else { continue };
+            page.orphan = true;
             if page.state.dead { continue }
             (page.state.dead, page.state.loading) = (true, false);
             self.mark_changed(id);
@@ -310,6 +327,23 @@ mod tests {
         assert!(mirror.state(1).is_ok_and(|s| s.dead) && mirror.settled(2) == Ok(true));
         let kinds: Vec<_> = mirror.take_events().iter().map(|e| (e.page, e.kind)).collect();
         assert_eq!(kinds, [(1, BrowserEventKind::State), (2, BrowserEventKind::State), (1, BrowserEventKind::Dead), (2, BrowserEventKind::Dead)]);
+    }
+
+    #[test]
+    fn closed_and_orphaned_pages_leave_and_say_so() {
+        let mut mirror = Mirror::default();
+        for page in 1..=3 { mirror.open(page, "file:///a"); }
+        mirror.apply(Push::Event { page: 2, event: PageEvent::Crashed, status: 9, load: 1 });
+        assert_eq!(mirror.close_orphan(2), Ok(false), "a crashed page's helper still hosts it");
+        mirror.apply(Push::Closed { page: 2 });
+        mirror.die();
+        assert_eq!(mirror.close_orphan(1), Ok(true));
+        assert_eq!(mirror.close_orphan(3), Ok(true));
+        assert!(mirror.close_orphan(3).is_err(), "gone");
+        let closed: Vec<_> = mirror.take_events().iter().filter(|e| e.kind == BrowserEventKind::Closed).map(|e| e.page).collect();
+        assert_eq!(closed, [2, 1, 3]);
+        assert_eq!(mirror.sizes(), (0, 0, 0));
+        assert!(!mirror.pending());
     }
 
     #[test]

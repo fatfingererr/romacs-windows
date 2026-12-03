@@ -130,14 +130,14 @@ impl Leaf<'_> {
     }
 
     /// `romacs-browser-status`: the helper as the session knows it.
-    #[expect(clippy::unnecessary_wraps, reason = "a primitive's body, whose caller takes an Out")]
     pub(crate) fn browser_status(&mut self) -> Out {
         let status = self.vm.with_browser_host(crate::BrowserHost::status)
             .unwrap_or_else(|error| BrowserStatus { error: Some(error), ..BrowserStatus::default() });
         let mut text = |value: &Option<String>| value.as_deref().map_or(Value::NIL, |text| self.browser_text(text));
         let (dir, version, note, error) = (text(&status.cef_dir), text(&status.cef_version), text(&status.note), text(&status.error));
         let flag = |on: bool| if on { Value::TRUE } else { Value::NIL };
-        Ok(self.browser_plist(vec![(":running", flag(status.running)), (":starting", flag(status.starting)), (":cef-dir", dir),
-                                   (":cef-version", version), (":note", note), (":error", error)]))
+        let pages = Value::integer(i64::try_from(status.pages).unwrap_or(i64::MAX)).map_err(Fault::Error)?;
+        Ok(self.browser_plist(vec![(":running", flag(status.running)), (":starting", flag(status.starting)), (":pages", pages),
+                                   (":cef-dir", dir), (":cef-version", version), (":note", note), (":error", error)]))
     }
 }
