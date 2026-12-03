@@ -47,6 +47,15 @@ class InkEndpoint(unittest.TestCase):
         faint = bytes((0x35, 0x15, 0x35, 255))
         self.assertEqual(ink(glow + faint + WHITE + GREEN), bytes((0, 0, 1, 1)))
 
+    def test_a_fringe_beside_a_glowing_caret_is_measured_from_its_lit_paper(self):
+        # An open-sided glyph's fringe beside a soft bar caret (a "c" before
+        # it): the glow tints it past the threshold from bare paper, so it
+        # flickered as ink while the caret stood beside it.
+        lit, fringe = bytes((0x36, 0x15, 0x36, 255)), bytes((0x36, 0x1e, 0x49, 255))
+        cell = PAPER + lit + WHITE + fringe + PAPER + lit
+        self.assertEqual(ink(cell)[3], 1)
+        self.assertEqual(ink(cell, 2), bytes((0, 0, 1, 0, 0, 0)))
+
     def test_caret_detection_stays_on_pixel_boundaries(self):
         green_then_caret = bytes((24, 255, 0, 255)) + CARET
         frame = Frame(0, 0, 0, (7, 3, 2, 1), green_then_caret)

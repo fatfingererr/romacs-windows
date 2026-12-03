@@ -40,8 +40,24 @@ def caret_light(rgb) -> bool:
     return 0 <= share <= 1 and near(rgb, [b + share*(c - b) for b, c in zip(BG, CURSOR)])
 
 
-def ink(cell: bytes) -> bytes:
-    return bytes(max(abs(a - b) for a, b in zip(cell[i:i+3], BG)) > INK_DELTA
+def lit_paper(cell: bytes, width: int) -> list[tuple[int, ...]]:
+    """Each column's paper as the caret's glow lights it: the column's most
+    lit paper pixel short of the caret itself, else the background. A bar's
+    glow is even down its height, so a glyph's fringe beside the caret is
+    tinted as the paper above and below it is."""
+    paper = [BG] * width
+    for i in range(0, len(cell), 4):
+        rgb, column = tuple(cell[i:i+3]), (i // 4) % width
+        if caret_light(rgb) and not near(rgb, CURSOR) and rgb[0] > paper[column][0]:
+            paper[column] = rgb
+    return paper
+
+
+def ink(cell: bytes, width: int | None = None) -> bytes:
+    """Which pixels of CELL are a glyph's: far from their paper and not
+    caret light. Given the cell's WIDTH, the paper is lit by the caret's glow."""
+    paper = lit_paper(cell, width) if width else None
+    return bytes(max(abs(a - b) for a, b in zip(cell[i:i+3], paper[(i // 4) % width] if paper else BG)) > INK_DELTA
                  and not caret_light(cell[i:i+3]) for i in range(0, len(cell), 4))
 
 
@@ -161,12 +177,12 @@ def key_record(frames: list[Frame], t0: int, cell: Box, *, blank=False, settle_b
     cells = [crop(frame, cell) for frame in after]
     if baseline is None or len(cells) < 2 or any(value is None for value in cells[-2:]):
         return record | dict(reason="missing baseline, settle frames or cell pixels")
-    masks = [ink(value) if value is not None else None for value in cells]
+    masks = [ink(value, cell[2]) if value is not None else None for value in cells]
     changed = next((f.ns for f, value in zip(after, cells) if value is not None and value != baseline), None)
     stamps = [f.ns for f in after]
     # An electric pair's closer can stand in the cell before the key; the
     # key moves it on, and its own settled ink is what the cell must show.
-    prior = ink(baseline)
+    prior = ink(baseline, cell[2])
     window = settled_window(after, masks, None if blank else settle_by)
     after, masks = after[:window], masks[:window]
     final = masks[-1]
