@@ -25,6 +25,7 @@
 (declare-function romacs-browser--wait "prims/browser.rs" (id &optional timeout))
 (declare-function romacs-browser--take-events "prims/browser.rs" ())
 (declare-function romacs-browser--shutdown "prims/browser.rs" ())
+(declare-function romacs-browser--cef-runtime "prims/browser.rs" (dirs))
 
 (defgroup romacs-browser nil
   "Web pages in Romacs, through the CEF the system provides."
@@ -65,6 +66,11 @@ has one.")
 (defvar-local romacs-browser-state nil
   "This buffer's page's state as its last event gave it.")
 
+(defun romacs-browser-cef-runtime ()
+  "The directory of the CEF runtime a start would try first: the first of
+`romacs-browser-cef-path' that holds one, or nil.  Starts no helper."
+  (romacs-browser--cef-runtime (mapcar #'expand-file-name romacs-browser-cef-path)))
+
 (defun romacs-browser--open-plist ()
   "The options `romacs-browser--open' starts the helper with.
 A `--batch' session uses a temporary profile."
@@ -73,13 +79,14 @@ A `--batch' session uses a temporary profile."
         :helper (and romacs-browser-helper-program (expand-file-name romacs-browser-helper-program))))
 
 ;;;###autoload
-(defun romacs-browser-open-page (url &optional buffer width height)
+(defun romacs-browser-open-page (url &optional buffer width height scale)
   "Open URL in a new page owned by BUFFER, and return the page's id.
-The page is WIDTH x HEIGHT pixels (1280 x 800 by default).  BUFFER, when
-non-nil, gets the page's state as it changes.  Returns at once: the first
-page starts the browser in the background.  When no browser can start,
-the page is dead and its `start-failed' event says what to do."
-  (let ((page (romacs-browser--open url (or width 1280) (or height 800) 1.0 nil
+The page is WIDTH x HEIGHT device pixels (1280 x 800 by default) at
+SCALE device pixels per CSS pixel (1 by default).  BUFFER, when non-nil,
+gets the page's state as it changes.  Returns at once: the first page
+starts the browser in the background.  When no browser can start, the
+page is dead and its `start-failed' event says what to do."
+  (let ((page (romacs-browser--open url (or width 1280) (or height 800) (or scale 1.0) nil
                                     (romacs-browser--open-plist))))
     (when buffer
       (puthash page buffer romacs-browser--buffers)

@@ -43,7 +43,7 @@ impl Boot {
         vec!["romacs-vm-gui unit tests".into(), format!("launch {:?}", self.launch),
              format!("geometry {width} {height} {line} {column}"), format!("floor {:?}", self.floor),
              format!("echo-area {}", self.echo_area), format!("lisp {}", dir.display()),
-             crate::loadup::lisp_subdirs_recipe(dir)]
+             startup::lisp_subdirs_recipe(dir)]
     }
 }
 

@@ -42,6 +42,39 @@ fn romacs_browser_focus(cx, id: Value, flag: Value) {
     cx.browser_do(|host| host.focus(page, flag != Value::NIL))
 }}
 
+// Press the key of EVENT, a Lisp input event, on page ID: down, the text it
+// types, up.  A character is the US-layout key that types it, Meta is
+// Alt, and a control character is its letter with Control.  When EDITING
+// is non-nil (Insert in a focused field), Emacs editing chords carry their
+// Chromium editing commands.  A key with Emacs's Alt (A-), Super or Hyper
+// is not sent.  A symbol that names no key (a mouse event's) signals an
+// error.
+defsubr! { name = "romacs-browser--key", gnu = "romacs:browser", effect = Global,
+fn romacs_browser_key(cx, id: Value, event: Value; optional editing: Value) { cx.browser_key(id, event, editing) }}
+
+// Type STRING into page ID's focused element at once, as an input method
+// commits text.
+defsubr! { name = "romacs-browser--text", gnu = "romacs:browser", effect = Global,
+fn romacs_browser_text(cx, id: Value, string: Value) { cx.browser_type_text(id, string) }}
+
+// Do the pointer's ACTION on page ID at (X, Y) of its view, in CSS pixels,
+// with MODS, a list of `shift', `control' and `meta': ACTION is `move',
+// `leave', (down BUTTON CLICKS), (up BUTTON CLICKS), BUTTON 1, 2 or 3, or
+// (wheel DX DY), positive DY scrolling up.
+defsubr! { name = "romacs-browser--mouse", gnu = "romacs:browser", effect = Global,
+fn romacs_browser_mouse(cx, id: Value, action: Value, x: Value, y: Value, mods: Value) { cx.browser_mouse(id, action, (x, y), mods) }}
+
+// Draw page ID's paints in a fresh surface on the open display, and
+// return its id for a `(surface :id ID ...)' display object; nil when
+// the session has no display (`--batch').
+defsubr! { name = "romacs-browser--bind-surface", gnu = "romacs:browser", effect = Global,
+fn romacs_browser_bind_surface(cx, id: Value) { cx.browser_bind_surface(id) }}
+
+// Drop page ID's paints and free SURFACE, which `romacs-browser--bind-surface'
+// gave it.  Nil.
+defsubr! { name = "romacs-browser--unbind-surface", gnu = "romacs:browser", effect = Global,
+fn romacs_browser_unbind_surface(cx, id: Value, surface: Value) { cx.browser_unbind_surface(id, surface) }}
+
 // Close page ID.
 defsubr! { name = "romacs-browser--close", gnu = "romacs:browser", effect = Global,
 fn romacs_browser_close(cx, id: Value) {
@@ -80,14 +113,24 @@ fn romacs_browser_wait(call, id: Value; optional timeout: Value) -> Reader {
 defsubr! { name = "romacs-browser--take-events", gnu = "romacs:browser", effect = Global,
 fn romacs_browser_take_events(cx) { cx.browser_take_events() }}
 
+// The directory of the first CEF runtime among DIRS, a list of directory
+// names, found as a start finds it, or nil.  No helper starts.
+defsubr! { name = "romacs-browser--cef-runtime", gnu = "romacs:browser", effect = Global,
+fn romacs_browser_cef_runtime(cx, dirs: Value) { cx.browser_cef_runtime(dirs) }}
+
 // End the browser helper: every page is dead, each with a `dead' event,
 // and the next page starts another.
 defsubr! { name = "romacs-browser--shutdown", gnu = "romacs:browser", effect = Global,
 fn romacs_browser_shutdown(cx) { cx.browser_do(|host| { host.shutdown(); Ok(()) }) }}
 
 // The browser helper: (:running BOOL :starting BOOL :pages N :cef-dir DIR
-// :cef-version VERSION :note TEXT :error TEXT).  :starting says a helper
-// is being started, :pages counts the pages held, live or dead and not
-// yet closed, and :error says why the last start failed.
+// :cef-version VERSION :note TEXT :headless TEXT :paints N :paints-dropped N
+// :error TEXT).  :starting says a helper is being started, :pages counts
+// the pages held, live or dead and not yet closed, :note tells of a
+// temporary profile, :headless says why a window's helper paints nothing
+// the window shows, :paints and :paints-dropped count the paints delivered
+// into bound page surfaces and those dropped (unbound, no GPU, stale
+// binding, or import error) since the session started (two samples give
+// the paints per second), and :error says why the last start failed.
 defsubr! { name = "romacs-browser-status", gnu = "romacs:browser", effect = Global,
 fn romacs_browser_status(cx) { cx.browser_status() }}

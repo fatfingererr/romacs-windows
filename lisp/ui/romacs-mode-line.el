@@ -622,7 +622,7 @@ differs, the conflict glyph in the error colour where it conflicts."
     (conf-mode . conf) (yaml-ts-mode . data) (toml-ts-mode . conf) (sql-mode . database)
     (sh-mode . shell) (bash-ts-mode . shell) (org-mode . org) (org-agenda-mode . calendar) (calendar-mode . calendar)
     (romacs-markdown-mode . markdown) (markdown-mode . markdown) (gfm-mode . markdown) (dired-mode . dired)
-    (eshell-mode . shell) (shell-mode . shell) (term-mode . term) (romacs-term-mode . term) (eww-mode . web)
+    (eshell-mode . shell) (shell-mode . shell) (term-mode . term) (romacs-term-mode . term) (romacs-browser-mode . web)
     (image-mode . image) (help-mode . help) (helpful-mode . help) (Info-mode . info) (Man-mode . info)
     (message-mode . mail) (notmuch-search-mode . mail) (notmuch-show-mode . mail) (notmuch-tree-mode . mail)
     (jabber-chat-mode . chat) (erc-mode . chat)

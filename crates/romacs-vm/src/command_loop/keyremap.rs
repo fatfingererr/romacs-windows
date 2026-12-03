@@ -125,7 +125,9 @@ fn remap_step<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize, which: us
         };
         let args = |vm: &mut Vm, (depth, _): (usize, usize)| Ok(vec![vm.reads.act(depth).result, Value::NIL]);
         // The function is rooted in the call's frame, its value in `result`.
-        call_bound(m, gc.by_ref(), depth, names, (depth, which), bind, args)?;
+        super::non_command_scope(m, gc.by_ref(), |m, gc| {
+            call_bound(m, gc, depth, names, (depth, which), bind, args)
+        })?;
         let valid = m.leaf(depth, |vm, depth| {
             let next = vm.reads.act(depth).result;
             next == Value::NIL || matches!(Leaf::new(vm).kind(next), Kind::Vector | Kind::String | Kind::Bytes)

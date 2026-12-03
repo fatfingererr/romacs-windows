@@ -957,7 +957,7 @@ fn run() -> Result<Option<exit::Exit>, String> {
     if live && geometry.is_none() && display.wayland_socket().is_none() { host.maximize_primary(); }
     // A live session's C-g quits a busy evaluator out of band (quit.rs).
     let quit = live.then(|| std::sync::Arc::new(romacs_vm::QuitSignal::new()));
-    if let Some(quit) = &quit { host.set_input_interrupt(std::sync::Arc::new(quit::QuitHook(quit.clone()))); }
+    if let Some(quit) = &quit { host.set_input_interrupt(std::sync::Arc::new(quit::QuitHook(quit.clone(), sender.input_cutoff().clone()))); }
     if let Some(phases) = &mut phases { phases.mark("window"); }
     let (result_tx, result_rx) = std::sync::mpsc::channel();
     let start = phases.as_ref().map(startup::Phases::start);
@@ -1599,8 +1599,8 @@ fn evaluate(
     // SIGTERM and SIGHUP end the session through `kill-emacs' (terminate):
     // the signal wakes the same wait.
     if live { romacs_vm::host::catch_termination_signals(terminal_service.waker()).map_err(|e| e.to_string())?; }
-    // Pages' events wake the same wait as a terminal; their helper starts at the first page.
-    if live { vm.set_browser_host(Some(Box::new(browser_service::Service::new(terminal_service.waker())))); vm.set_terminal_host(Some(Box::new(terminal_service)))?; }
+    // Pages' events wake the same wait as a terminal; their helper starts at the first page, painting for the window.
+    if live { vm.set_browser_host(Some(Box::new(browser_service::Service::new(terminal_service.waker()).with_frames(sender.clone())))); vm.set_terminal_host(Some(Box::new(terminal_service)))?; }
     // The window shows an echo area: printing to `t' goes there, as on GNU's terminal.
     if live { vm.set_echo_area_host(true); }
     if let Some(floor) = floor {
@@ -1801,6 +1801,7 @@ fn evaluate(
             let lent = Lent { live: &mut live_presentation, width: &mut width, height: &mut height };
             let (native, closed) = lent.run(&host, |_| service_native(&mut vm));
             let native = native?;
+            if native.ran { sender.evaluator_idle(); }
             if native.shown || native.ran { trigger.after_lisp(&mut vm, native.shown, &mut live_presentation, &previous, sender, &host)?; }
             if closed && close_window(&mut vm, &host, Lent { live: &mut live_presentation, width: &mut width, height: &mut height })? {
                 return shutdown_editor(&mut vm, sender, exit::Exit::new("window-close", "", 0));
@@ -1810,7 +1811,7 @@ fn evaluate(
         // inside it took from the channel; later input waits for the next.
         let available = sender.input().len();
         romacs_vm_gui::watchdog::input_taken();
-        presentation::admit(&mut queue(&host), sender.input().try_iter(), available);
+        presentation::admit(&mut queue(&host), sender.input().try_iter().take(available).filter(|event| !sender.input_discarded(event)), available);
         loop {
             // read_char returns the quit character for a quit still pending
             // (keyboard.c:4102), ahead of the keys typed meanwhile.
@@ -1914,7 +1915,6 @@ fn evaluate(
                 trigger.command();
                 let outcome = if live {
                     let lent = Lent { live: &mut live_presentation, width: &mut width, height: &mut height };
-                    vm.enter_busy();
                     let (outcome, closed) = lent.run(&host, |live| live.host_command(&mut vm, first.as_ref()));
                     leave_evaluator_busy(&mut vm, sender);
                     if closed && close_window(&mut vm, &host, Lent { live: &mut live_presentation, width: &mut width, height: &mut height })? {
@@ -2049,10 +2049,11 @@ fn evaluate(
                 let auto_save = retired || live_presentation.in_flight().is_none()
                     || live_presentation.stalled(presentation::render_stall());
                 let lent = Lent { live: &mut live_presentation, width: &mut width, height: &mut height };
-                // Timers run Lisp as commands do (an agent's tool call is one):
-                // busy, so C-g and a call's deadline reach it.
+                // Timers run non-command Lisp: the first C-g queues as an
+                // ordinary key (like GNU's inhibit-quit), and a second C-g
+                // while the same pass is still running force-quits it.
                 let (idle, closed) = lent.run(&host, |_| {
-                    vm.enter_busy();
+                    vm.enter_non_command_busy();
                     let idle = timers::idle(&mut vm, auto_save);
                     leave_evaluator_busy(&mut vm, sender);
                     idle
@@ -2088,7 +2089,7 @@ fn evaluate(
                 if vm.take_quit_key() { queue(&host).push_back(quit::quit_key(romacs_display_runtime::paint_host::INITIAL_FRAME)); continue; }
                 // A live image's pass steps here first, while nothing else is due.
                 match live_image::wait(&mut vm, sender.input(), &terminal_ready, timers::sooner(live_presentation.wait(presentation::render_stall()), idle.delay), &processes) {
-                    terminal_wait::Wake::Input(event) => queue(&host).push_back(event),
+                    terminal_wait::Wake::Input(event) => if !sender.input_discarded(&event) { queue(&host).push_back(event); },
                     terminal_wait::Wake::Closed => return Ok(exit::Exit::new("host-input-closed", "", 1)),
                     terminal_wait::Wake::Terminal | terminal_wait::Wake::Process | terminal_wait::Wake::Timeout => {},
                 }
@@ -2150,7 +2151,7 @@ fn run_surface_event(
     sender: &PaintSender,
 ) -> Result<bool, String> {
     let Lent { live, width, height } = lent;
-    vm.enter_busy();
+    vm.enter_non_command_busy();
     let (result, closed) = Lent { live, width, height }.run(host, |_| match event {
         InputEvent::Model { id, event } => vm.run_model_event(*id, event),
         InputEvent::Document { id, event } => vm.run_document_event(*id, event),
@@ -2247,8 +2248,12 @@ fn service_native(vm: &mut Vm) -> Result<Native, String> {
     let mut native = Native { shown: vm.poll_terminal_output()?, ran: false };
     if vm.background_processes_ready() {
         native.ran = true;
-        match vm.eval_source("(if (fboundp 'romacs-process-dispatch-ready) (romacs-process-dispatch-ready) (progn (romacs--process-ready) nil))") {
-            Ok(value) => native.shown |= !value.is_nil(),
+        vm.enter_non_command_busy();
+        let outcome = vm.eval_source("(if (fboundp 'romacs-process-dispatch-ready) (romacs-process-dispatch-ready) (progn (romacs--process-ready) nil))")
+            .map(|value| !value.is_nil());
+        vm.leave_busy();
+        match outcome {
+            Ok(shown) => native.shown |= shown,
             Err(error) => { echo::show(vm, &format!("Background command: {error}"))?; native.shown = true; },
         }
     }

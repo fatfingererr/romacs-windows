@@ -5551,10 +5551,17 @@ when it decides whether to split the window horizontally or vertically."
   (interactive nil dired-mode)
   (info (dired-get-file-for-visit)))
 
-(defun dired-do-eww ()
-  "In Dired, visit file in EWW."
+(defvar browse-url-default-handlers) ; from browse-url.el
+(declare-function browse-url-of-file "browse-url" (&optional file))
+
+(defun dired-do-browse ()
+  "In Dired, open this line's file in a web browser via `browse-url-of-file'."
   (interactive nil dired-mode)
-  (eww-open-file (dired-get-file-for-visit)))
+  (require 'browse-url)
+  (let ((browse-url-default-handlers nil))
+    (browse-url-of-file (dired-get-file-for-visit))))
+
+(define-obsolete-function-alias 'dired-do-eww #'dired-do-browse "0.0.23")
 
 
 ;;; Click-To-Select mode

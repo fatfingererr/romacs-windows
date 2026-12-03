@@ -18,7 +18,10 @@
 mod client;
 mod ffi;
 mod gui;
+mod keys;
 mod paint;
+mod pointer;
+mod render;
 mod requests;
 mod state;
 
@@ -44,7 +47,8 @@ fn main() {
         eprintln!("romacs-browser: {error}");
         std::process::exit(exit::USAGE);
     });
-    let code = cef::execute_process(Some(CefArgs::new(invocation.cef.clone()).get()), None, null_mut());
+    // A render process takes the app for its focus messages (`render`).
+    let code = cef::execute_process(Some(CefArgs::new(invocation.cef.clone()).get()), Some(&mut HelperApp::new()), null_mut());
     if code >= 0 {
         std::process::exit(code);
     }
@@ -171,7 +175,17 @@ impl CefArgs {
 wrap_app! {
     struct HelperApp;
     impl App {
+        /// Pages scroll without animation: Chromium drops a keyboard scroll
+        /// that arrives as the last one's smooth-scroll animation ends, so
+        /// End then Home lost the Home.
+        fn on_before_command_line_processing(&self, process_type: Option<&CefString>, command_line: Option<&mut CommandLine>) {
+            let browser = process_type.is_none_or(|kind| kind.to_string().is_empty());
+            if let (true, Some(command_line)) = (browser, command_line) {
+                command_line.append_switch(Some(&CefString::from("disable-smooth-scrolling")));
+            }
+        }
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> { Some(Process::new()) }
+        fn render_process_handler(&self) -> Option<RenderProcessHandler> { Some(render::handler()) }
     }
 }
 

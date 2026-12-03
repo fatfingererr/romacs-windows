@@ -1515,6 +1515,7 @@ impl Vm {
     /// local marks, and an undo list's cut waits for the end of the mark).
     /// Whether it collected.
     pub(super) fn collect_at_wait(&mut self, roots: &mut [Value], until_key: bool) -> bool {
+        let _native = crate::stall_sample::NativeGuard::enter(crate::stall_sample::GC);
         crate::gap_probe::within(self, move || "(gc)", |vm| vm.collect_marked(roots, until_key))
     }
     fn collect_marked(&mut self, roots: &mut [Value], until_key: bool) -> bool {
@@ -1934,6 +1935,7 @@ impl Vm {
     /// promotes everything instead.
     /// Whether it collected.
     pub(crate) fn collect_minor(&mut self, roots: &[Value]) -> bool {
+        let _native = crate::stall_sample::NativeGuard::enter(crate::stall_sample::GC);
         crate::gap_probe::within(self, move || "(gc minor)", |vm| vm.collect_minor_probed(roots))
     }
     fn collect_minor_probed(&mut self, roots: &[Value]) -> bool {

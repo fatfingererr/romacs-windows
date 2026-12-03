@@ -324,10 +324,94 @@ impl From<FrameRef> for u64 {
 /// Whether EVENT may be dropped when its queue is full: pointer motion,
 /// whose next motion replaces it.  Every other input event is lossless.
 pub(crate) fn is_lossy_input_event(event: &InputEvent) -> bool {
-    matches!(
-        event,
-        InputEvent::PositionedPointer(PositionedPointerInput { action: PointerAction::Move { .. }, .. })
-    )
+    match event {
+        InputEvent::Tracked { event, .. } => is_lossy_input_event(event),
+        InputEvent::PositionedPointer(PositionedPointerInput { action: PointerAction::Move { .. }, .. }) => true,
+        _ => false,
+    }
+}
+
+/// Whether `discard-input` drops EVENT: user key, pointer, menu and file-drop
+/// events are discardable; window, focus, resize, monitor, image, surface,
+/// model, document and presentation notifications stay queued.
+#[must_use]
+pub fn is_discardable_user_input(event: &InputEvent) -> bool {
+    match event {
+        InputEvent::Tracked { event, .. } => is_discardable_user_input(event),
+        InputEvent::Key { .. }
+        | InputEvent::PositionedPointer(_)
+        | InputEvent::PresentedPointer { .. }
+        | InputEvent::ToolBarClick { .. }
+        | InputEvent::MenuBarClick { .. }
+        | InputEvent::MenuSelection { .. }
+        | InputEvent::FileDrop { .. } => true,
+        InputEvent::WindowResize { .. }
+        | InputEvent::WindowClose { .. }
+        | InputEvent::WindowFocus { .. }
+        | InputEvent::MonitorsChanged { .. }
+        | InputEvent::ImageStateChanged { .. }
+        | InputEvent::SurfaceCreateFailed { .. }
+        | InputEvent::Document { .. }
+        | InputEvent::Model { .. }
+        | InputEvent::FrameShaderFailed { .. }
+        | InputEvent::PresentationActivated { .. }
+        | InputEvent::PresentationDiscarded { .. }
+        | InputEvent::PresentationRetired { .. } => false,
+    }
+}
+
+/// The discard generation carried by EVENT, or 0 when untagged.
+#[must_use]
+pub fn input_generation(event: &InputEvent) -> u64 {
+    match event {
+        InputEvent::Tracked { delivery, .. } => delivery.generation(),
+        _ => 0,
+    }
+}
+
+/// Shared `discard-input` generation across the render thread, input bridge
+/// and evaluator: read at ingress (one Acquire load, no RMW) and incremented
+/// only on `discard-input`. User input from an earlier generation drops
+/// wherever it sits in the pipeline, while system events and later input pass.
+#[derive(Debug)]
+pub struct InputCutoff {
+    generation: std::sync::atomic::AtomicU64,
+}
+
+impl Default for InputCutoff {
+    fn default() -> Self {
+        Self { generation: std::sync::atomic::AtomicU64::new(1) }
+    }
+}
+
+impl InputCutoff {
+    /// Current discard generation read at input ingress (1-based; 0 = untagged).
+    #[must_use]
+    pub fn current(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Advance the discard generation so user input stamped earlier drops.
+    pub fn discard_now(&self) -> u64 {
+        self.generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1
+    }
+
+    /// Whether EVENT was stamped in an earlier generation than `current()`.
+    #[must_use]
+    pub fn is_discarded(&self, event: &InputEvent) -> bool {
+        let generation = input_generation(event);
+        generation != 0 && is_discardable_user_input(event) && generation < self.current()
+    }
+
+    /// Whether EVENT already queued at `discard-input` time drops at GENERATION:
+    /// untagged synthetic user input (`generation == 0`) drops too, while
+    /// current/later generations (`generation >= GENERATION`) and system events stay.
+    #[must_use]
+    pub fn is_discarded_at(event: &InputEvent, generation: u64) -> bool {
+        if !is_discardable_user_input(event) { return false; }
+        let event_gen = input_generation(event);
+        event_gen == 0 || event_gen < generation
+    }
 }
 
 /// Whether EVENT is a pointer's button or wheel, whose click count reads
@@ -620,6 +704,8 @@ pub trait InputInterrupt: Send + Sync {
     fn interrupt(&self, event: &InputEvent) -> bool;
     /// A physical key was published to the evaluator's input queue.
     fn key_queued(&self) {}
+    /// Current `discard-input` generation read at ingress (0 when unused).
+    fn input_generation(&self) -> u64 { 0 }
     /// The last native window requested a close.
     fn window_closed(&self) {}
     /// How long the evaluator has been busy, while it is: since it last
@@ -766,6 +852,17 @@ impl RenderComms {
         receipt
     }
 
+    fn stamp_delivery(
+        &self,
+        event: &InputEvent,
+        delivery: Option<romacs_display_protocol::input_progress::InputDelivery>,
+    ) -> Option<romacs_display_protocol::input_progress::InputDelivery> {
+        let delivery = delivery?;
+        if !is_discardable_user_input(event) { return Some(delivery); }
+        let generation = self.input_interrupt.as_ref().map_or(0, |hook| hook.input_generation());
+        Some(if generation != 0 { delivery.with_generation(generation) } else { delivery })
+    }
+
     fn queue_input(
         &self,
         event: InputEvent,
@@ -777,7 +874,7 @@ impl RenderComms {
             self.tell(Fact::FrameClosed(emacs_frame_id));
         }
         Self::trace_input_received(&event);
-        let event = match delivery {
+        let event = match self.stamp_delivery(&event, delivery) {
             Some(delivery) => InputEvent::Tracked { delivery, event: Box::new(event) },
             None => event,
         };
