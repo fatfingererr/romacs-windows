@@ -732,6 +732,10 @@ fn next_event(vm: &mut Vm, (): ()) -> Result<(Option<(Option<u64>, u32, u32)>, b
     if busy != crate::quit::BusyState::Idle {
         vm.pause_busy();
     }
+    if vm.mutator.quit.forced() {
+        if busy != crate::quit::BusyState::Idle { vm.mutator.quit.set_busy_state(busy); }
+        return Ok((None, ended(vm, HostEvent::Timeout)));
+    }
     // A key a `switch-frame' event went before is read next.
     let (event, frame) = match (vm.read_quit_event(), vm.deferred_event.take()) {
         (Some(event), deferred) => { vm.deferred_event = deferred; (Ok(event), None) }

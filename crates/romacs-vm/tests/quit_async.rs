@@ -946,3 +946,34 @@ fn non_command_loop_with_nested_read_still_quits_on_second_press() {
     assert!(second, "second C-g force-quits despite repeated nested reads");
     assert!(unwound, "runaway non-command loop with nested reads unwound");
 }
+
+/// S4 boundary: when the second C-g lands right as a timer callback enters
+/// `next_event` (`watch_processes` -> `pause_busy`) under `inhibit-quit`,
+/// `pause_busy` preserves `FORCE_QUIT` so the evaluator unwinds instead of
+/// returning key 7 to the callback.
+#[test]
+fn forced_quit_entering_read_event_unwinds_under_inhibit_quit() {
+    let (mut vm, signal) = busy_vm();
+    vm.install_lisp_prelude().unwrap();
+    vm.set_frame_geometry(800, 600, 20, 10).unwrap();
+    let fired = Arc::new(AtomicBool::new(false));
+    struct InterruptAtPause(Arc<QuitSignal>, Arc<AtomicBool>);
+    impl HostInput for InterruptAtPause {
+        fn input_pending(&mut self) -> bool { false }
+        fn redisplay(&mut self, _: HostFrame) -> Result<Vec<WindowEnd>, String> { Ok(vec![]) }
+        fn watch_processes(&mut self, _: &[(std::os::fd::RawFd, i16)]) {
+            if !self.1.swap(true, Ordering::AcqRel) {
+                assert!(!self.0.interrupt(), "first C-g defers");
+                assert!(self.0.interrupt(), "second C-g sets FORCE_QUIT right before pause_busy");
+            }
+        }
+        fn next_event(&mut self, _: Option<Duration>) -> Result<HostEvent, String> { Ok(HostEvent::Timeout) }
+    }
+    vm.set_host_input(Some(Box::new(InterruptAtPause(signal, fired.clone()))));
+    vm.enter_non_command_busy();
+    let unwound = vm.eval_as_wait("(let ((inhibit-quit t)) (read-event nil nil 0.05) 'kept-running)").unwrap().is_none();
+    vm.leave_busy();
+    assert!(fired.load(Ordering::Acquire), "watch_processes ran before pause_busy");
+    assert!(unwound, "forced quit at pause_busy must unwind instead of returning key 7 under inhibit-quit");
+    assert_eq!(eval(&mut vm, "inhibit-quit"), "nil");
+}

@@ -360,59 +360,57 @@ pub fn is_discardable_user_input(event: &InputEvent) -> bool {
     }
 }
 
-/// The ingress sequence carried by EVENT, or 0 when untagged.
+/// The discard generation carried by EVENT, or 0 when untagged.
 #[must_use]
-pub fn input_sequence(event: &InputEvent) -> u64 {
+pub fn input_generation(event: &InputEvent) -> u64 {
     match event {
-        InputEvent::Tracked { delivery, .. } => delivery.sequence(),
+        InputEvent::Tracked { delivery, .. } => delivery.generation(),
         _ => 0,
     }
 }
 
-/// Shared ingress counter and `discard-input` cutoff across the render thread,
-/// input bridge and evaluator: user input stamped at or before the cutoff is
-/// dropped wherever it sits in the pipeline, while system events and later
-/// input pass through.
-#[derive(Debug, Default)]
+/// Shared `discard-input` generation across the render thread, input bridge
+/// and evaluator: read at ingress (one Acquire load, no RMW) and incremented
+/// only on `discard-input`. User input from an earlier generation drops
+/// wherever it sits in the pipeline, while system events and later input pass.
+#[derive(Debug)]
 pub struct InputCutoff {
-    next: std::sync::atomic::AtomicU64,
-    cutoff: std::sync::atomic::AtomicU64,
+    generation: std::sync::atomic::AtomicU64,
+}
+
+impl Default for InputCutoff {
+    fn default() -> Self {
+        Self { generation: std::sync::atomic::AtomicU64::new(1) }
+    }
 }
 
 impl InputCutoff {
-    /// Assign a strictly increasing ingress sequence to a discardable user input event.
+    /// Current discard generation read at input ingress (1-based; 0 = untagged).
     #[must_use]
-    pub fn stamp(&self) -> u64 {
-        self.next.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1
+    pub fn current(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::Acquire)
     }
 
-    /// Advance the discard cutoff to cover every user input stamped so far.
+    /// Advance the discard generation so user input stamped earlier drops.
     pub fn discard_now(&self) -> u64 {
-        let now = self.next.load(std::sync::atomic::Ordering::Acquire);
-        self.cutoff.fetch_max(now, std::sync::atomic::Ordering::AcqRel).max(now)
+        self.generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1
     }
 
-    /// Current discard cutoff (0 before any discard).
-    #[must_use]
-    pub fn cutoff(&self) -> u64 {
-        self.cutoff.load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    /// Whether EVENT was stamped at or before the current discard cutoff.
+    /// Whether EVENT was stamped in an earlier generation than `current()`.
     #[must_use]
     pub fn is_discarded(&self, event: &InputEvent) -> bool {
-        let seq = input_sequence(event);
-        seq != 0 && is_discardable_user_input(event) && seq <= self.cutoff()
+        let generation = input_generation(event);
+        generation != 0 && is_discardable_user_input(event) && generation < self.current()
     }
 
-    /// Whether EVENT already queued at `discard-input` time drops at CUTOFF:
-    /// untagged synthetic user input (`seq == 0`) drops too, while post-cutoff
-    /// input (`seq > cutoff`) and system events stay.
+    /// Whether EVENT already queued at `discard-input` time drops at GENERATION:
+    /// untagged synthetic user input (`generation == 0`) drops too, while
+    /// current/later generations (`generation >= GENERATION`) and system events stay.
     #[must_use]
-    pub fn is_discarded_at(event: &InputEvent, cutoff: u64) -> bool {
+    pub fn is_discarded_at(event: &InputEvent, generation: u64) -> bool {
         if !is_discardable_user_input(event) { return false; }
-        let seq = input_sequence(event);
-        seq == 0 || seq <= cutoff
+        let event_gen = input_generation(event);
+        event_gen == 0 || event_gen < generation
     }
 }
 
@@ -706,8 +704,8 @@ pub trait InputInterrupt: Send + Sync {
     fn interrupt(&self, event: &InputEvent) -> bool;
     /// A physical key was published to the evaluator's input queue.
     fn key_queued(&self) {}
-    /// Assign an ingress sequence for a discardable user input event (0 when unused).
-    fn stamp_input(&self) -> u64 { 0 }
+    /// Current `discard-input` generation read at ingress (0 when unused).
+    fn input_generation(&self) -> u64 { 0 }
     /// The last native window requested a close.
     fn window_closed(&self) {}
     /// How long the evaluator has been busy, while it is: since it last
@@ -859,10 +857,10 @@ impl RenderComms {
         event: &InputEvent,
         delivery: Option<romacs_display_protocol::input_progress::InputDelivery>,
     ) -> Option<romacs_display_protocol::input_progress::InputDelivery> {
-        if !is_discardable_user_input(event) || is_lossy_input_event(event) { return delivery; }
-        let seq = self.input_interrupt.as_ref().map_or(0, |hook| hook.stamp_input());
-        if seq == 0 { return delivery; }
-        Some(delivery.unwrap_or_else(romacs_display_protocol::input_progress::InputDelivery::new).with_sequence(seq))
+        let delivery = delivery?;
+        if !is_discardable_user_input(event) { return Some(delivery); }
+        let generation = self.input_interrupt.as_ref().map_or(0, |hook| hook.input_generation());
+        Some(if generation != 0 { delivery.with_generation(generation) } else { delivery })
     }
 
     fn queue_input(

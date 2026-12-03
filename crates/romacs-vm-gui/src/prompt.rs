@@ -663,11 +663,11 @@ mod tests {
         let mut shared = Shared::default();
         let cutoff = InputCutoff::default();
         let cc = InputEvent::Tracked {
-            delivery: InputDelivery::new().with_sequence(cutoff.stamp()),
+            delivery: InputDelivery::new().with_generation(cutoff.current()),
             event: Box::new(InputEvent::Key { key: FrontendKey::Character('c'), modifiers: 2, pressed: true, emacs_frame_id: 1 }),
         };
         let late_cc = InputEvent::Tracked {
-            delivery: InputDelivery::new().with_sequence(cutoff.stamp()),
+            delivery: InputDelivery::new().with_generation(cutoff.current()),
             event: Box::new(InputEvent::Key { key: FrontendKey::Character('c'), modifiers: 2, pressed: true, emacs_frame_id: 1 }),
         };
         let click = InputEvent::PositionedPointer(PositionedPointerInput {
@@ -680,7 +680,7 @@ mod tests {
         sender.send(InputEvent::WindowFocus { focused: true, emacs_frame_id: 1 }).unwrap();
         let cut = cutoff.discard_now();
         let post_x = InputEvent::Tracked {
-            delivery: InputDelivery::new().with_sequence(cutoff.stamp()),
+            delivery: InputDelivery::new().with_generation(cutoff.current()),
             event: Box::new(InputEvent::Key { key: FrontendKey::Character('x'), modifiers: 0, pressed: true, emacs_frame_id: 1 }),
         };
         sender.send(post_x).unwrap();

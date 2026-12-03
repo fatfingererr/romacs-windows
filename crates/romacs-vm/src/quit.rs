@@ -140,7 +140,8 @@ const NON_COMMAND: u32 = 1 << 24;
 /// A second `C-g' arrived during the same non-command span: clear
 /// `inhibit-quit' and quit at the next safepoint.
 const FORCE_QUIT: u32 = 1 << 23;
-const BUSY_BITS: u32 = BUSY | DEFER_FIRST_QUIT | NON_COMMAND | FORCE_QUIT;
+const BUSY_MODE_BITS: u32 = BUSY | DEFER_FIRST_QUIT | NON_COMMAND;
+const BUSY_BITS: u32 = BUSY_MODE_BITS | FORCE_QUIT;
 pub(super) const TURN_ATTENTION: u32 = INPUT_PENDING | TURN_EXIT | TURN_CLOSED;
 const PRESSES: u32 = 0xffff;
 
@@ -349,13 +350,17 @@ impl QuitSignal {
         let current = self.word.load(Ordering::Relaxed);
         let busy = state != BusyState::Idle;
         if !busy {
-            let clear = if keep_input { BUSY_BITS | PRESSES } else { BUSY_BITS | PRESSES | INPUT_PENDING };
+            let clear = if keep_input {
+                if current & FORCE_QUIT != 0 { BUSY_MODE_BITS } else { BUSY_MODE_BITS | PRESSES }
+            } else {
+                BUSY_BITS | PRESSES | INPUT_PENDING
+            };
             if current & clear == 0 {
                 return 0;
             }
         } else {
             let bits = state.to_bits();
-            if current & BUSY_BITS == bits {
+            if current & BUSY_MODE_BITS == bits {
                 return 0;
             }
             if current & BUSY == 0 {
@@ -364,12 +369,19 @@ impl QuitSignal {
         }
         // Pair the idle publication with the host's completion-watch load.
         let order = if busy { Ordering::AcqRel } else { Ordering::SeqCst };
-        let idle_keep = DEADLINE | TURN_EXIT | TURN_PARKED | TURN_CLOSED | if keep_input { INPUT_PENDING } else { 0 };
         let bits = state.to_bits();
         let previous = self.word.fetch_update(order, Ordering::Acquire, |word| {
-            Some(if busy { (word & !BUSY_BITS) | bits } else { word & idle_keep })
+            Some(if busy {
+                (word & !BUSY_MODE_BITS) | bits
+            } else if keep_input {
+                let keep = DEADLINE | TURN_EXIT | TURN_PARKED | TURN_CLOSED | INPUT_PENDING
+                    | if word & FORCE_QUIT != 0 { FORCE_QUIT | PRESSES } else { 0 };
+                word & keep
+            } else {
+                word & (DEADLINE | TURN_EXIT | TURN_PARKED | TURN_CLOSED)
+            })
         }).expect("the update always answers");
-        if busy { 0 } else { previous & PRESSES }
+        if busy || (keep_input && previous & FORCE_QUIT != 0) { 0 } else { previous & PRESSES }
     }
 
     #[inline(always)]
@@ -834,6 +846,9 @@ impl Vm {
     /// When `quit-flag' is `throw-on-input''s tag the read returns nothing
     /// and leaves it for the next safepoint, which throws.
     pub(crate) fn take_read_quit(&mut self) -> ReadQuit {
+        if self.mutator.quit.forced() {
+            return ReadQuit::None;
+        }
         for _ in 0..self.mutator.quit.take() {
             self.handle_interrupt();
         }

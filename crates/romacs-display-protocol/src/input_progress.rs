@@ -38,16 +38,16 @@ impl InputDelivery {
         Self(Arc::new(Delivery(Arc::default())), ingress, 0)
     }
 
-    /// Tag this delivery with its ingress sequence for `discard-input` cutoff.
+    /// Tag this delivery with its ingress discard generation (1-based; 0 when untagged).
     #[must_use]
-    pub fn with_sequence(mut self, sequence: u64) -> Self {
-        self.2 = sequence;
+    pub fn with_generation(mut self, generation: u64) -> Self {
+        self.2 = generation;
         self
     }
 
-    /// The ingress sequence stamped when the event entered the queue (0 when untagged).
+    /// The discard generation stamped at input ingress (0 when untagged).
     #[must_use]
-    pub fn sequence(&self) -> u64 {
+    pub fn generation(&self) -> u64 {
         self.2
     }
 
@@ -108,11 +108,11 @@ mod tests {
     #[test]
     fn cloned_delivery_carries_the_same_ingress() {
         let at = crate::frame_time::observe_platform_now();
-        let delivery = InputDelivery::with_ingress(Some(at)).with_sequence(42);
+        let delivery = InputDelivery::with_ingress(Some(at)).with_generation(42);
         assert_eq!(delivery.clone().ingress(), Some(at));
-        assert_eq!(delivery.clone().sequence(), 42);
+        assert_eq!(delivery.clone().generation(), 42);
         assert_eq!(InputDelivery::new().ingress(), None);
-        assert_eq!(InputDelivery::new().sequence(), 0);
+        assert_eq!(InputDelivery::new().generation(), 0);
     }
 
     #[test]

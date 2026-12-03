@@ -558,6 +558,9 @@ fn event<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, limit: Opti
             vm.set_rooted(own, EVENT, event);
         });
     }
+    if m.leaf((), |vm, ()| vm.mutator.quit.forced()) {
+        m.leaf((), |vm, ()| vm.poll_quit().map_err(|error| escape(vm, error)))?;
+    }
     Ok(())
 }
 

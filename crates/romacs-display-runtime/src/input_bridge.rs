@@ -221,10 +221,10 @@ pub(crate) fn spawn(
 /// fills and holds it back; facts and replies are read throughout.
 const HELD: usize = 4096;
 
-fn purge_discarded(held: &mut std::collections::VecDeque<InputEvent>, cutoff: &InputCutoff, last_cut: &mut u64) {
-    let cut = cutoff.cutoff();
-    if cut != *last_cut {
-        *last_cut = cut;
+fn purge_discarded(held: &mut std::collections::VecDeque<InputEvent>, cutoff: &InputCutoff, last_gen: &mut u64) {
+    let generation = cutoff.current();
+    if generation != *last_gen {
+        *last_gen = generation;
         held.retain(|event| !cutoff.is_discarded(event));
     }
 }
@@ -259,9 +259,9 @@ fn run(
 ) {
     let mut held: std::collections::VecDeque<InputEvent> = std::collections::VecDeque::new();
     let (mut input_open, mut facts_open) = (true, true);
-    let mut last_cut = 0u64;
+    let mut last_gen = cutoff.current();
     while input_open || !held.is_empty() {
-        purge_discarded(&mut held, cutoff, &mut last_cut);
+        purge_discarded(&mut held, cutoff, &mut last_gen);
         if !input_open && held.is_empty() { break; }
         let mut select = crossbeam_channel::Select::new();
         let tell = facts_open.then(|| select.recv(facts));
@@ -449,7 +449,7 @@ mod tests {
         use romacs_display_protocol::input_progress::InputDelivery;
         let (input, _facts, _kept, out, cutoff) = bridge_with_cutoff(1);
         let stamped = |ch: char| {
-            let delivery = InputDelivery::new().with_sequence(cutoff.stamp());
+            let delivery = InputDelivery::new().with_generation(cutoff.current());
             let receipt = delivery.receipt();
             let event = InputEvent::Tracked {
                 delivery,
@@ -469,9 +469,9 @@ mod tests {
         while out.is_empty() && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
-        // Advance the discard cutoff before draining `out`, then send a post-cutoff key.
-        let cut = cutoff.discard_now();
-        assert_eq!(cut, 2);
+        // Advance the discard generation before draining `out`, then send a post-cutoff key.
+        let generation = cutoff.discard_now();
+        assert_eq!(generation, 2);
         let (post_x, _) = stamped('x');
         input.send(post_x).unwrap();
         drop(input);
