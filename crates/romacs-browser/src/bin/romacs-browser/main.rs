@@ -5,16 +5,20 @@
 //!
 //! In every process the first call into libcef checks its ABI
 //! ([`romacs_browser::abi`]); then CEF's `execute_process` runs a
-//! subprocess to its end. The browser process greets the session,
-//! initialises CEF windowless with the profile and the sandbox, says it is
-//! ready, and runs CEF's message loop on its main thread (CEF's UI thread)
-//! until the session asks it to end or goes away. A reader thread posts the
-//! session's requests to that loop.
+//! subprocess to its end. The browser process greets the session; a framed
+//! one then reads the display it draws for and serves its Wayland endpoint
+//! ([`gui`]), a headless one draws nowhere. It initialises CEF windowless
+//! with the profile and the sandbox, says it is ready, and runs CEF's
+//! message loop on its main thread (CEF's UI thread) until the session asks
+//! it to end or goes away. A reader thread posts the session's requests to
+//! that loop.
 
 #![expect(clippy::transmute_ptr_to_ptr, reason = "cef-rs's wrap macros transmute the reference to their base")]
 
 mod client;
 mod ffi;
+mod gui;
+mod paint;
 mod requests;
 mod state;
 
@@ -26,6 +30,7 @@ use std::ptr::null_mut;
 
 // cef-rs's wrap macros name its traits and types unqualified.
 use cef::*;
+use romacs_browser::args::Mode;
 use romacs_browser::{abi, args, control};
 use romacs_browser_proto::{Push, Request, exit};
 
@@ -39,48 +44,70 @@ fn main() {
         eprintln!("romacs-browser: {error}");
         std::process::exit(exit::USAGE);
     });
-    let mut cef_argv = invocation.cef;
-    if invocation.ours.as_ref().is_some_and(|ours| ours.headless) {
-        cef_argv.extend(args::HEADLESS.map(OsString::from));
-    }
-    let main_args = CefArgs::new(cef_argv);
-    let code = cef::execute_process(Some(main_args.get()), None, null_mut());
+    let code = cef::execute_process(Some(CefArgs::new(invocation.cef.clone()).get()), None, null_mut());
     if code >= 0 {
         std::process::exit(code);
     }
     let Some(ours) = invocation.ours else {
-        eprintln!("romacs-browser: usage: romacs-browser --control-fd N --profile DIR [--headless]");
+        eprintln!("romacs-browser: usage: romacs-browser --control-fd N --profile DIR (--headless | --frames-fd M)");
         std::process::exit(exit::USAGE);
     };
-    std::process::exit(browser(&ours, &main_args));
+    std::process::exit(browser(&ours, invocation.cef));
 }
 
-/// The browser process, to its exit status.
-fn browser(ours: &args::Args, main_args: &CefArgs) -> i32 {
+/// The browser process, to its exit status. `cef_argv` is CEF's part of
+/// its command line.
+fn browser(ours: &args::Args, mut cef_argv: Vec<OsString>) -> i32 {
     // The helper ends with the session that started it.
     let _ = rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::TERM));
     let channel = ffi::adopt(ours.control_fd).map(UnixStream::from).map_err(|error| format!("no control socket at {}: {error}", ours.control_fd))
         .and_then(control::hello);
-    let (sender, receiver) = match channel {
+    let (sender, mut receiver) = match channel {
         Ok(channel) => channel,
         Err(error) => {
             eprintln!("romacs-browser: {error}");
             return exit::USAGE;
         }
     };
-    let settings = settings(&ours.profile);
-    if cef::initialize(Some(main_args.get()), Some(&settings), Some(&mut HelperApp::new()), null_mut()) != 1 {
+    let gui = match ours.mode {
+        Mode::Headless => None,
+        Mode::Frames(fd) => match gui::start(fd, &mut receiver) {
+            Ok(gui) => Some(gui),
+            Err(error) => {
+                eprintln!("{error}");
+                return exit::INIT;
+            }
+        },
+    };
+    match &gui {
+        Some(gui) => cef_argv.extend(gui.switches.iter().map(OsString::from)),
+        None => cef_argv.extend(args::HEADLESS.map(OsString::from)),
+    }
+    let (frames, endpoint) = gui.map(|gui| (gui.frames, gui.endpoint)).unzip();
+    let main_args = CefArgs::new(cef_argv);
+    if cef::initialize(Some(main_args.get()), Some(&settings(&ours.profile)), Some(&mut HelperApp::new()), null_mut()) != 1 {
         eprintln!("{}", init_failure(cef::get_exit_code(), &ours.profile));
         return exit::INIT;
     }
-    state::install(sender);
+    run(sender, frames, receiver);
+    drop(endpoint);
+    0
+}
+
+/// Run CEF's loop with the helper's state until the helper ends, then shut
+/// CEF down.
+fn run(sender: control::Sender, frames: Option<romacs_browser::frames::Frames>, receiver: control::Receiver) {
+    state::install(sender, frames);
     let (cef_version, chromium) = abi::versions(ffi::version_info());
     state::with(|helper| helper.push(&Push::Ready { cef: cef_version, chromium, api: abi::API.unsigned_abs() }));
     std::thread::spawn(move || read(receiver));
     cef::run_message_loop();
-    drop(state::remove());
+    let helper = state::remove();
+    if let Some(counts) = helper.as_ref().and_then(|helper| helper.frames.as_ref()).map(|frames| frames.counts) {
+        eprintln!("frames: sent={} acked={} dropped={}", counts.sent, counts.acked, counts.dropped);
+    }
+    drop(helper);
     cef::shutdown();
-    0
 }
 
 /// Post each of the session's requests to the UI thread, until it asks the

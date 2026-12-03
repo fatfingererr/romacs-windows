@@ -1,5 +1,5 @@
-//! What the helper holds on CEF's UI thread: its end of the control socket,
-//! the pages and the CDP calls in flight.
+//! What the helper holds on CEF's UI thread: its end of the control socket
+//! and of the frame socket, the pages and the CDP calls in flight.
 //!
 //! Everything here runs on the UI thread (the main thread, where CEF was
 //! initialised), so the state is one thread-local. [`with`] borrows it
@@ -11,6 +11,7 @@ use std::collections::HashMap;
 
 use cef::{Browser, Registration};
 use romacs_browser::control::Sender;
+use romacs_browser::frames::Frames;
 use romacs_browser_proto::{PageEvent, PageState, Push, Viewport};
 
 /// One page the session opened.
@@ -27,6 +28,8 @@ pub struct Page {
 
 pub struct Helper {
     control: Sender,
+    /// The frame socket, in a framed helper; a headless one paints nowhere.
+    pub frames: Option<Frames>,
     pub pages: HashMap<u64, Page>,
     /// CDP message id → (page, the session's request id).
     pub calls: HashMap<i32, (u64, u64)>,
@@ -42,8 +45,8 @@ thread_local! {
 }
 
 /// Install the UI thread's state.
-pub fn install(control: Sender) {
-    let helper = Helper { control, pages: HashMap::new(), calls: HashMap::new(), next_call: 0, flush_posted: false, ending: false };
+pub fn install(control: Sender, frames: Option<Frames>) {
+    let helper = Helper { control, frames, pages: HashMap::new(), calls: HashMap::new(), next_call: 0, flush_posted: false, ending: false };
     HELPER.with(|cell| *cell.borrow_mut() = Some(helper));
 }
 
