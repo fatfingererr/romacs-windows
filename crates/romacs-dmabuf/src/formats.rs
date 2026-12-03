@@ -100,6 +100,11 @@ pub(crate) fn modifiers(instance: &ash::Instance, physical: vk::PhysicalDevice, 
     // PHYSICAL is one of INSTANCE's; the chain points at the live local
     // `list`, whose array is null, so Vulkan writes only the count.
     unsafe { instance.get_physical_device_format_properties2(physical, format, &mut properties) };
+    if list.drm_format_modifier_count == 0 {
+        // No second call with an empty array: Vulkan would get a dangling
+        // non-null pointer for it.
+        return Vec::new();
+    }
     let mut entries = vec![vk::DrmFormatModifierPropertiesEXT::default(); list.drm_format_modifier_count as usize];
     let mut list = vk::DrmFormatModifierPropertiesListEXT::default().drm_format_modifier_properties(&mut entries);
     let mut properties = vk::FormatProperties2::default().push_next(&mut list);

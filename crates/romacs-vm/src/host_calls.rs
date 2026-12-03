@@ -104,6 +104,11 @@ const SIDES: &[(&str, Side)] = &[
     ("sender.images_reset_pending", Own), ("sender.software_adapter", Own), ("sender.pointer", Own),
     ("sender.take_key_repeats", Own),
     ("sender.model_renderer_live", Own),
+    // The browser's frames: the render node and formats the input bridge
+    // keeps from the render thread are read here; the frame socket and the
+    // page bindings are handed to the render thread.
+    ("sender.browser_display", Own),
+    ("sender.attach_browser_frames", Cross), ("sender.bind_browser_surface", Cross), ("sender.unbind_browser_surface", Cross),
 ];
 
 /// The host.rs results that are the process's own: its clocks, counters,
@@ -306,5 +311,6 @@ mod tests {
         assert_eq!((host.changed_sessions(), host.changed_sessions()), (vec![7], vec![7]));
         assert_eq!(counted("terminal.changed_sessions"), was + 2);
         assert_eq!((side("layout.lay_out"), side("clock"), side("read-file"), side("input.redisplay"), side("sender.wait_for_render")), (Own, Own, Cross, Through, Cross));
+        assert_eq!((side("sender.browser_display"), side("sender.bind_browser_surface")), (Own, Cross));
     }
 }
