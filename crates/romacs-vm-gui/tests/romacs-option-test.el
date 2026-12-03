@@ -71,22 +71,17 @@ types, choices and hooks.")
       (romacs-should (= (symbol-value option) 1))
       (romacs-should (equal (symbol-plist option) before)))))
 
-(romacs-deftest romacs-option-save-saves-beside-the-init-or-refuses ()
+(romacs-deftest romacs-option-save-keeps-it-in-the-image-and-writes-nothing ()
   (romacs-option-test--with-option option 'integer
     (let* ((dir (file-name-as-directory (make-temp-file "romacs-option" t)))
-           (user-emacs-directory dir) (custom-file nil)
+           (user-emacs-directory dir) (custom-file (expand-file-name "custom.el" dir))
            (user-init-file (expand-file-name "init.el" dir)))
       (unwind-protect
-          (progn
-            (write-region "; mine\n" nil user-init-file nil 'silent)
-            (romacs-should (eq (plist-get (romacs-option-save option 7) :state) 'saved))
-            (romacs-should (string-search (format "(%s 7)" option)
-                                          (with-temp-buffer (insert-file-contents (expand-file-name "custom.el" dir))
-                                                            (buffer-string))))
-            (romacs-should (equal (with-temp-buffer (insert-file-contents user-init-file) (buffer-string)) "; mine\n"))
-            (let ((user-init-file nil))
-              (romacs-should-error (romacs-option-save option 9) :type 'user-error))
-            (romacs-should (= (symbol-value option) 7)))
+          (let ((outcome (romacs-option-save option 7)))
+            (romacs-should (eq (plist-get outcome :state) 'saved))
+            (romacs-should (equal (plist-get outcome :persists) "image"))
+            (romacs-should (= (symbol-value option) 7))
+            (romacs-should-not (directory-files dir nil "\\`[^.]")))
         (delete-directory dir t)))))
 
 (romacs-deftest romacs-option-describes-what-custom-keeps ()
@@ -199,21 +194,6 @@ types, choices and hooks.")
   (let ((option (intern (format "romacs-option-test-%d" (cl-incf romacs-option-test--counter)))))
     (custom-declare-variable option ''(a b) "Quoted." :type '(repeat symbol) :group 'romacs-option-test)
     (romacs-should (equal (plist-get (romacs-option-describe option) :standard) "(a b)"))))
-
-(romacs-deftest romacs-option-save-says-when-it-lost-its-file ()
-  ;; Saving `custom-file' itself as nil, with the default linked to the init.
-  (let* ((dir (file-name-as-directory (make-temp-file "romacs-option" t)))
-         (user-emacs-directory dir)
-         (user-init-file (expand-file-name "init.el" dir))
-         (custom-file (expand-file-name "mine.el" dir)))
-    (unwind-protect
-        (progn
-          (write-region "; mine\n" nil user-init-file nil 'silent)
-          (make-symbolic-link user-init-file (expand-file-name "custom.el" dir))
-          (romacs-should-error (romacs-option-save 'custom-file nil) :type 'user-error)
-          (romacs-should (equal (with-temp-buffer (insert-file-contents user-init-file) (buffer-string))
-                                "; mine\n")))
-      (delete-directory dir t))))
 
 (romacs-deftest romacs-option-search-leaves-out-the-obsolete ()
   (romacs-option-test--with-option option 'integer

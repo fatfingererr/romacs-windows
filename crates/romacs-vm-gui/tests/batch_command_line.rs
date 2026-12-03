@@ -153,9 +153,9 @@ fn a_batch_workspace_fails_on_a_lisp_file_that_signals() {
     assert!(last.contains("sources/romacs-dired.el: line ") && last.contains("broken on purpose"), "{stderr}");
 }
 
-/// A batch program's settings stay out of an init, as a session's do
-/// (lisp/session/romacs-saved-settings.el, in the chain): `disable-command' creates no
-/// ~/.emacs, and with an init named, both writers save beside it.
+/// A batch program writes no settings, as a session writes none (lisp/cus-edit.el,
+/// lisp/novice.el): `disable-command' creates no ~/.emacs, and with an init named,
+/// neither GNU writer touches it or makes a custom.el.
 #[test]
 fn batch_writers_leave_the_init_alone() {
     let romacs = installed::romacs();
@@ -172,8 +172,7 @@ fn batch_writers_leave_the_init_alone() {
     assert_eq!(status, Some(0), "{stdout}{stderr}");
     assert!(!dir.join(".emacs").exists(), "a batch program made ~/.emacs");
     assert_eq!(std::fs::read_to_string(&init).unwrap(), INIT);
-    let saved = std::fs::read_to_string(dir.join("custom.el")).unwrap();
-    assert!(saved.contains("kill-ring-max 123") && saved.contains("'backward-word 'disabled t"), "{saved}");
+    assert!(!dir.join("custom.el").exists(), "a batch program wrote custom.el");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -2888,12 +2888,12 @@ A value is null when it has no printed form or is past 8 KB. A setter that waits
 
 (romacs-mcp-register-tool
  "romacs_option_save"
- "As romacs_option_set, and keep the value for future sessions, in the user's saved settings, never their init. \
-A later saved value replaces this one; the entry itself stays."
+ "As romacs_option_set, and mark the value saved: it persists in the live image, the source of truth, and the \
+answer says persists \"image\". Nothing is written to any file. A value meant to survive an image reset belongs \
+in the user's init.el, which only its owner writes: propose that edit to the user as code."
  (romacs-mcp--schema '(("instance" . "string") ("name" . "string") ("value" . "string") ("budgetMs" . "integer"))
                      '("name" "value"))
- (lambda (arguments) (romacs-agent-tools--option-write #'romacs-option-save "saved" arguments))
- (romacs-mcp--object "destructiveHint" t))
+ (lambda (arguments) (romacs-agent-tools--option-write #'romacs-option-save "saved" arguments)))
 
 (romacs-mcp-enable-editor-tools)
 ;; Gnosis's agent API, when gnosis is installed (it loads at a tool's first call).

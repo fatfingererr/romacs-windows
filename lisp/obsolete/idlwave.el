@@ -8990,12 +8990,7 @@ Assumes that point is at the beginning of the unit as found by
    '("IDLWAVE") "Customize"
    `(["Browse IDLWAVE group" idlwave-customize t]
      "--"
-     ,(customize-menu-create 'idlwave)
-     ["Set" Custom-set t]
-     ["Save" Custom-save t]
-     ["Reset to Current" Custom-reset-current t]
-     ["Reset to Saved" Custom-reset-saved t]
-     ["Reset to Standard Settings" Custom-reset-standard t]))
+     ,(customize-menu-create 'idlwave)))
   (message "\"IDLWAVE\"-menu now contains full customization menu"))
 
 (defun idlwave-show-commentary ()
