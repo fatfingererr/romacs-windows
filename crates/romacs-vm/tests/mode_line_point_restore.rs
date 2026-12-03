@@ -1,8 +1,9 @@
 //! Redisplay restores the shown buffer's point after a mode line's `:eval`
 //! narrows the buffer, as GNU's `redisplay_window` does: point saved beyond
 //! the new ZV goes to the true end, Z, in a unibyte buffer as in a
-//! multibyte one. GNU runs `redisplay_window` only on a live display, so the
-//! oracle is the pinned GNU on a text terminal (`-nw`) in a pseudo-terminal.
+//! multibyte one, and stays there through a second redisplay. GNU runs
+//! `redisplay_window` only on a live display, so the oracle is the pinned
+//! GNU on a text terminal (`-nw`) in a pseudo-terminal.
 use romacs_vm::Vm;
 
 /// The buffer of kind MULTI shown in the selected window, point at its end,
@@ -18,11 +19,17 @@ fn scene(multi: &str) -> String {
 
 const READ: &str = "(list enable-multibyte-characters (point) (point-min) (point-max))";
 
+/// The buffer after a first redisplay, then after a forced mode-line update
+/// and a second one of the same size.
 fn romacs(multi: &str) -> String {
     let mut vm = Vm::new();
     vm.eval_source(&scene(multi)).unwrap();
     vm.display_snapshot(400, 300).unwrap();
-    vm.eval_source(READ).unwrap().display().unwrap()
+    let first = vm.eval_source(READ).unwrap().display().unwrap();
+    vm.eval_source("(force-mode-line-update t)").unwrap();
+    vm.display_snapshot(400, 300).unwrap();
+    let second = vm.eval_source(READ).unwrap().display().unwrap();
+    format!("({first} {second})")
 }
 
 /// The pinned GNU's answer for both kinds, from one `-nw` session.
@@ -31,7 +38,9 @@ fn gnu() -> String {
     let dir = std::env::temp_dir().join(format!("mode-line-point-restore-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let out = dir.join("out");
-    let probe = |multi: &str| format!("(progn {} (redisplay t) {READ})", scene(multi));
+    let probe = |multi: &str| {
+        format!("(progn {} (redisplay t) (list {READ} (progn (force-mode-line-update t) (redisplay t) {READ})))", scene(multi))
+    };
     let script = format!(
         "(let ((r (list {} {}))) (with-temp-file {:?} (prin1 r (current-buffer))) (kill-emacs 0))",
         probe("t"),
@@ -69,6 +78,6 @@ sys.exit(p.wait(timeout=60))";
 #[test]
 fn point_past_a_mode_line_narrowing_goes_to_z_in_both_kinds() {
     let ours = format!("({} {})", romacs("t"), romacs("nil"));
-    assert_eq!(ours, "((t 5 1 2) (nil 5 1 2))");
+    assert_eq!(ours, "(((t 5 1 2) (t 5 1 2)) ((nil 5 1 2) (nil 5 1 2)))");
     assert_eq!(gnu(), ours);
 }

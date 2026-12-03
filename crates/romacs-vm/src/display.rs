@@ -3126,9 +3126,12 @@ impl Vm {
         let Ok(b) = self.shown_text(buffer) else {
             return Err("Unicode display buffer required".into());
         };
-        let saved_point = b.char_of_byte(b.point)?;
         let begv = b.char_of_byte(b.accessible().start)?.0 + 1;
         let zv = b.char_of_byte(b.accessible().end)?.0 + 1;
+        // The buffer's own point, as GNU saves PT: a unibyte buffer's display
+        // mirror shows a point past ZV clipped, which must not come back.
+        let text = self.text(buffer)?;
+        let saved_point = text.char_of_byte(text.point())?;
         let real_selected = self.selected_window_value()?;
         if self.var(root) != real_selected {
             let point = self.window_point_value(self.var(root))?.as_integer()?;
