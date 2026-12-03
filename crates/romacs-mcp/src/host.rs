@@ -354,7 +354,7 @@ impl Store {
         }
     }
 
-    fn chat_snapshot(&self) -> Option<(Vec<String>, Json)> {
+    fn chat_snapshot(&mut self) -> Option<(Vec<String>, Json)> {
         match self {
             Store::Ring(ring) => Some(ring.chat_snapshot()),
             _ => None,
@@ -1915,7 +1915,7 @@ mod tests {
         assert_eq!(snap[2]["ring"], true);
         assert_eq!(snap[2]["state"], "running");
         assert_eq!(snap[2]["turnSeq"], 3);
-        assert_eq!(snap[2]["turnLog"], 16);
+        assert_eq!(snap[2]["logEnd"], 16);
         assert_eq!(snap[2]["gap"], false);
         assert_eq!(shared.lock().unwrap().attached.as_ref().map(|(id, _)| *id), Some(1));
 
