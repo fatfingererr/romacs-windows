@@ -942,3 +942,22 @@ matched sentence ingress-to-drawn windows. Supply
 output line in both reports. The classifier owns the interpreter-leaf
 share and the on-stack upper bound. With only `--lisp-share`, the rows
 show the captured counts and periods.
+
+# Compatibility journeys: one build against another
+
+`compat/` holds the journeys of the compatibility bar that `tools/compat`
+runs (`tools/compat --help`): `journeys.py` (about 60 of the familiar
+interface: keys, the minibuffer and completion, help, windows, kill and
+yank, undo, the mark, keyboard macros, Customize, search) and `packages.py`
+(dired, notmuch over `notmuch_fixture.py`'s store, an offline jabber chat,
+a gnosis review over a fresh database, romacs-agent on the stand-in
+harnesses, romacs-term, a vc-plus log over a fixed repository).
+`journeys_live.py` runs each one in a fresh session on Wayland (labwc,
+wtype) or X11 (Xvfb, XTest), the keys through the compositor, waiting as
+`parity_live.Engine.press` does, and records `compat-capture.el`'s end
+state: buffers (text hash and head, point, mark), the window tree, the
+kill ring's head, the echo area, the minibuffer and the files under the
+private HOME.  States are compared, never pixels; each journey runs twice,
+so a flake is told from a difference.  To write a journey, trace it:
+
+    python3 crates/romacs-vm-gui/harness/compat/journeys_live.py trace BINARY NAME [--display x11] [--units FILE]
