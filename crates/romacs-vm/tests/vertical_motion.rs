@@ -127,6 +127,31 @@ fn vertical_motion_over_a_long_word_wrapped_line_matches_the_port() {
     assert_eq!(rows, port);
 }
 
+/// A motion longer than a step that stands among a display string's rows,
+/// each starting at the string's position, between its steps moves on
+/// from the row it reached, down and up (VM2-VMOTION1): x lines, then a
+/// line Z whose string shows rows R0..., then A. GNU's batch vmotion
+/// counts no string rows, so paint's rows are the answer.
+#[test]
+fn vertical_motion_steps_through_a_display_strings_rows() {
+    let mut vm = batch_vm(false);
+    let setup = |xs: usize, rows: usize| format!(
+        "(set-buffer (get-buffer-create \"vm\")) (erase-buffer) (set-window-buffer nil (current-buffer)) \
+         (dotimes (_ {xs}) (insert \"x\\n\")) (setq z (point)) (insert \"Z\\nA\\n\") \
+         (let (rows) (dotimes (i {rows}) (push (format \"R%d\" i) rows)) (put-text-property z (1+ z) 'display (mapconcat #'identity (nreverse rows) \"\\n\")))");
+    let ask = |vm: &mut Vm, setup: &str, motions: &str| vm.eval_source(&format!("(progn {setup} (list {motions}))")).unwrap().display().unwrap();
+    let from = |at: &str, n: i64| format!("(progn (goto-char {at}) (list (vertical-motion {n}) (point)))");
+    // 1023 x rows, R0..R3 at 2047 (rows 1023-1026), A at 2049.
+    let neon = setup(1023, 4);
+    let motions = [from("1", 1025), from("1", 1027), from("2049", -1028), from("2049", -2)].join(" ");
+    assert_eq!(ask(&mut vm, &neon, &motions), "((1025 2047) (1027 2049) (-1027 1) (-2 2047))");
+    // 1100 x rows, R0..R1499 at 2201 (rows 1100-2599), A at 2203 (row
+    // 2600), the empty last line at 2205 (row 2601).
+    let long = setup(1100, 1500);
+    let motions = [from("1", 2000), from("1", 2600), from("1", 3000), from("2205", -2000), from("2205", -1000), from("2205", -3000)].join(" ");
+    assert_eq!(ask(&mut vm, &long, &motions), "((2000 2201) (2600 2203) (2601 2205) (-2000 1203) (-1000 2201) (-2601 1))");
+}
+
 /// A newline that ends no row starts no line: one a display string
 /// replaces, and one the display table shows as glyphs holding no
 /// newline, so text on either side of it shares a row.

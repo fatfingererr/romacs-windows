@@ -411,9 +411,20 @@ pub(super) struct DisplayState {
 /// `Send`, as a `Vm` moving to another thread needs its display state to be.
 const _: fn() = || { fn send<T: Send>() {} send::<DisplayState>(); };
 
-/// A row a row question answers (`Vm::rows_of_span`): the buffer byte it
-/// starts at, its height, and the first byte it shows.
-pub(crate) type SpanRow = (usize, f32, usize);
+/// A row a row question answers (`Vm::rows_of_span`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SpanRow {
+    /// The buffer byte it starts at.
+    pub(crate) start: usize,
+    pub(crate) height: f32,
+    /// The first buffer byte it shows.
+    pub(crate) shown: usize,
+    /// It lays out alone from START as it shows here: the span's first
+    /// row, a row after a buffer newline, or one whose first character
+    /// does not go on from the row before it (a display string's or a
+    /// character's glyphs that row began).
+    pub(crate) fresh: bool,
+}
 
 /// What a row question lays out of a window (`Vm::lay_out_rows`).
 #[derive(Clone, Copy, Debug)]
@@ -2398,8 +2409,8 @@ impl Vm {
     /// buffer newline just after it, where GNU's motion by lines puts it,
     /// even where invisible text follows; its first shown byte is past that
     /// text, where motion by pixels puts it.
-    pub(crate) fn rows_between(&mut self, window: Value, from: usize, to: usize) -> Result<Option<Vec<SpanRow>>> {
-        Ok(self.rows_of_span(window, Span::Lines(from, to))?.map(|(rows, _)| rows))
+    pub(crate) fn rows_between(&mut self, window: Value, from: usize, to: usize) -> Result<Option<Vec<(usize, f32, usize)>>> {
+        Ok(self.rows_of_span(window, Span::Lines(from, to))?.map(|(rows, _)| rows.into_iter().map(|row| (row.start, row.height, row.shown)).collect()))
     }
     /// `rows_between` of SPAN, a span of lines, and the window end's point.
     pub(crate) fn rows_of_span(&mut self, window: Value, span: Span) -> Result<Option<(Vec<SpanRow>, Option<romacs_layout_input::PointPlace>)>> {
@@ -2407,12 +2418,20 @@ impl Vm {
         let Some((end, shown)) = self.lay_out_rows(window, span)? else { return Ok(None) };
         let Ok(b) = self.shown_text(self.window(window)?.buffer) else { return Ok(None) };
         let shown_text = shown.text.utf8.as_bytes();
-        let start = |at: usize| match at.checked_sub(1).filter(|&i| shown_text.get(i) == Some(&b'\n')).map(|i| shown.buffer_byte(i)) {
-            Some(newline) if b.newline_at(newline) => newline + 1,
-            None if at == 0 => from,
-            _ => shown.buffer_byte(at),
+        // Where a row starts, and whether it is fresh (`SpanRow::fresh`).
+        let start = |at: usize| match at.checked_sub(1) {
+            None => (from, true),
+            Some(i) if shown_text.get(i) == Some(&b'\n') && b.newline_at(shown.buffer_byte(i)) => (shown.buffer_byte(i) + 1, true),
+            Some(i) => {
+                let byte = shown.buffer_byte(at);
+                (byte, shown.buffer_byte(i) < byte)
+            }
         };
-        Ok(Some((end.rows.iter().map(|row| (start(row.start), row.height, shown.buffer_byte(row.start))).collect(), end.point)))
+        let rows = end.rows.iter().map(|row| {
+            let (start, fresh) = start(row.start);
+            SpanRow { start, height: row.height, shown: shown.buffer_byte(row.start), fresh }
+        });
+        Ok(Some((rows.collect(), end.point)))
     }
     /// Where point shows on its line in WINDOW, laid out as painting lays
     /// it out (GNU's cursor on its row, which hscroll_window_tree reads).
