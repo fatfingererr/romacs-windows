@@ -5,7 +5,7 @@ mod support;
 use romacs_store::internal::{Unheld, encode};
 use romacs_store::ops::{OverlayEdit, PropEdit};
 use romacs_store::props::{FaceKey, Sticky, Typed};
-use romacs_store::view::{LineView, Shown as View};
+use romacs_store::view::Shown as View;
 use romacs_store::{
     AnchorId, Bias, Buffer, CommitError, Delta, Error, Inherit, Insert, Key, Op, Piece, Place,
     Recode, Store, TextId,
@@ -446,7 +446,10 @@ fn unibyte(octets: &[u8]) -> Shown {
 /// The text's GNU internal bytes and character codes, to compare two texts whole.
 fn whole(b: &Buffer<V>) -> (Vec<u8>, Vec<u32>) {
     let len = b.text().len_bytes();
-    (b.text().internal(0..len), b.text().chars(0..len).collect())
+    (
+        b.text().internal(0..len),
+        b.text().chars(0..len).expect("whole range").collect(),
+    )
 }
 
 #[test]
@@ -860,14 +863,18 @@ fn raw_chunks_in_both_buffer_kinds_split_mixed_and_line_view() {
     assert_eq!(b.text().code_at(3), Some(u32::from('X')));
     assert_eq!(b.text().code_at(4), Some(0x3F_FFFF));
 
-    // Mixed UTF-8 + raw input exposed by kind through LineView.
+    // Mixed UTF-8 + raw input exposed by kind through Shown::content.
     let mixed: Buffer<V> = Buffer::new(&Piece::from_bytes(b"ok \xc3\xa9\xff!".to_vec(), true), true);
     let view = View {
         text: &mixed,
         place: mixed.whole(),
         owner: 0,
     };
-    let slices: Vec<_> = view.chunks(0..mixed.text().len_bytes()).collect();
+    let slices: Vec<_> = view
+        .content()
+        .chunks(0..mixed.text().len_bytes())
+        .expect("valid")
+        .collect();
     assert_eq!(
         slices,
         vec![
@@ -876,7 +883,161 @@ fn raw_chunks_in_both_buffer_kinds_split_mixed_and_line_view() {
             (Slice::Utf8("!"), 7),
         ]
     );
-    assert_eq!(view.contiguous(0..5).as_deref(), Some("ok é"));
-    assert_eq!(view.contiguous(0..8), None);
-    assert_eq!(view.bytes(0..8).as_ref(), b"ok \xc3\xa9\xc1\xbf!");
+    assert_eq!(
+        view.content().contiguous(0..5).expect("valid").as_deref(),
+        Some("ok é")
+    );
+    assert_eq!(view.content().contiguous(0..8), Ok(None));
+    assert_eq!(view.content().bytes(0..8).as_ref(), b"ok \xc3\xa9\xc1\xbf!");
+}
+
+#[test]
+fn cross_mode_insert_lowers_payload_properties_and_log_as_gnu() {
+    use romacs_store::ops::Change;
+    use romacs_store::PropSet;
+
+    // Direction 1: unibyte 0xFF inserted after "x" in a multibyte buffer (RAW-01).
+    let mut mb = buffer("x");
+    mb.goto(1);
+    mb.ok(Op::Marker {
+        id: id(1),
+        at: Some((1, Bias::Right)),
+    });
+    mb.ok(Op::Overlay {
+        id: id(2),
+        edit: OverlayEdit::Make {
+            range: 0..1,
+            front_advance: false,
+            rear_advance: true,
+            owner: 0,
+        },
+    });
+    let v0 = mb.version();
+    let prop = PropSet::default().put(FACE, &V::N(7), &Typed::Face(FaceKey(7)));
+    let op = mb.b.insert_op(
+        Piece::octets(&[0xFF]),
+        Some(vec![(1, prop)]),
+        None,
+        &mb.p,
+    );
+    let delta = mb.apply(op).expect("applies");
+    assert_eq!(delta.new_len, 2);
+    assert_eq!(mb.text().len_bytes(), 3);
+    assert_eq!(mb.p.point, 3);
+    assert_eq!(mb.p.zv, 3);
+    assert_eq!(mb.markers().resolve(id(1)), Some(3));
+    assert_eq!(mb.overlays().range(id(2)), Some(0..3));
+    assert_eq!(mb.props_at(1).face(), Some(FaceKey(7)));
+    assert_eq!(
+        mb.changes_since(v0),
+        Some(vec![Change::Ins { at: 1, len: 2 }])
+    );
+    assert_eq!(romacs_store::rows::follow(&mb.b, v0, 1), Some(1));
+    // Consecutive insert at point succeeds at byte 3.
+    let op2 = mb.b.insert_op(Piece::plain("!"), None, None, &mb.p);
+    mb.ok(op2);
+    assert_eq!(mb.text().len_bytes(), 4);
+    assert_eq!(mb.text().code_at(1), Some(0x3F_FFFF));
+    assert_eq!(mb.text().code_at(3), Some(u32::from('!')));
+
+    // Direction 2: multibyte "é日" inserted into a unibyte buffer becomes [0xE9, 0xE5].
+    let mut uni = unibyte(b"x");
+    uni.goto(1);
+    uni.ok(Op::Marker {
+        id: id(3),
+        at: Some((1, Bias::Right)),
+    });
+    uni.ok(Op::Overlay {
+        id: id(4),
+        edit: OverlayEdit::Make {
+            range: 0..1,
+            front_advance: false,
+            rear_advance: true,
+            owner: 0,
+        },
+    });
+    let vu = uni.version();
+    let p1 = PropSet::default().put(FACE, &V::N(1), &Typed::Face(FaceKey(1)));
+    let p2 = PropSet::default().put(FACE, &V::N(2), &Typed::Face(FaceKey(2)));
+    let op = uni.b.insert_op(
+        Piece::plain("é日"),
+        Some(vec![(2, p1), (3, p2)]),
+        None,
+        &uni.p,
+    );
+    let delta = uni.apply(op).expect("applies");
+    assert_eq!(delta.new_len, 2);
+    assert_eq!(uni.text().len_bytes(), 3);
+    assert_eq!(uni.text().len_chars(), 3);
+    assert_eq!(uni.p.point, 3);
+    assert_eq!(uni.markers().resolve(id(3)), Some(3));
+    assert_eq!(uni.overlays().range(id(4)), Some(0..3));
+    assert_eq!(uni.text().internal(0..3), vec![b'x', 0xE9, 0xE5]);
+    assert_eq!(uni.props_at(1).face(), Some(FaceKey(1)));
+    assert_eq!(uni.props_at(2).face(), Some(FaceKey(2)));
+    assert_eq!(
+        uni.changes_since(vu),
+        Some(vec![Change::Ins { at: 1, len: 2 }])
+    );
+    let op2 = uni.b.insert_op(Piece::octets(b"!"), None, None, &uni.p);
+    uni.ok(op2);
+    assert_eq!(uni.text().internal(0..4), vec![b'x', 0xE9, 0xE5, b'!']);
+}
+
+#[test]
+fn deleting_all_but_one_byte_releases_other_chunk_backings_after_log_trim() {
+    // RAW-03 acceptance: 16 MiB chunked insert, delete all but byte 0, trim log.
+    let chunk_size = 32 * 1024;
+    let total_chunks = (16 * 1024 * 1024) / chunk_size;
+    let raw_chunks: Vec<Vec<u8>> = (0..total_chunks)
+        .map(|i| vec![u8::try_from(i & 0xFF).unwrap_or(0) | 0x80; chunk_size])
+        .collect();
+    let piece = Piece::from_raw_chunks(raw_chunks, false);
+    let backings = piece.weak_backings();
+    assert_eq!(backings.len(), total_chunks);
+
+    let mut b = Shown {
+        b: Buffer::new(&Piece::octets(b""), false),
+        p: Place::whole(0),
+    };
+    let op = b.b.insert_op(piece, None, None, &b.p);
+    b.ok(op);
+    let len = b.text().len_bytes();
+    assert_eq!(len, 16 * 1024 * 1024);
+    b.ok(Op::Delete {
+        range: 1..len,
+        keep: false,
+    });
+    for _ in 0..4_200 {
+        b.ok(Op::Marker {
+            id: id(1),
+            at: Some((0, Bias::Left)),
+        });
+    }
+    let alive = backings.iter().filter(|w| w.strong_count() > 0).count();
+    assert_eq!(alive, 1, "only the 1 surviving 32 KiB chunk may stay alive");
+
+    let gone = b
+        .apply(Op::Delete {
+            range: 0..1,
+            keep: true,
+        })
+        .expect("delete")
+        .removed
+        .expect("kept")
+        .0;
+    let op = b.b.insert_op(gone, None, None, &b.p);
+    b.ok(op);
+    b.ok(Op::Delete {
+        range: 0..1,
+        keep: false,
+    });
+    for _ in 0..4_200 {
+        b.ok(Op::Marker {
+            id: id(1),
+            at: Some((0, Bias::Left)),
+        });
+    }
+    let alive_after = backings.iter().filter(|w| w.strong_count() > 0).count();
+    assert_eq!(alive_after, 0, "all chunk backings must be released");
 }

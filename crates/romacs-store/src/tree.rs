@@ -25,49 +25,57 @@ impl Summary for usize {
     }
 }
 
-/// An item of a [`Tree`]: it covers `len()` bytes, never zero, and can be
-/// cut in two inside that length.
-pub(crate) trait Item: Clone {
+/// An item with a cached monoidal summary (no `Clone` bound so holders of
+/// [`Tree`] need not bound their value type).
+pub(crate) trait Summarized {
     type Summary: Summary;
-
     fn summary(&self) -> Self::Summary;
-
-    fn len(&self) -> usize {
-        self.summary().len()
-    }
-
-    /// The item cut at AT, 0 < AT < `len()`: the part before and after.
-    fn split(&self, at: usize) -> (Self, Self);
-
-    /// Add BY to the item's length.
-    fn grow(&mut self, by: usize);
 }
 
-#[derive(Clone)]
-struct Node<T, S> {
+/// A splittable, cloneable item of a [`Tree`]: it covers `summary().len()`
+/// bytes, never zero, and can be cut in two inside that length.
+pub(crate) trait Item: Summarized + Clone {
+    /// The item cut at AT, 0 < AT < `summary().len()`: before and after.
+    fn split(&self, at: usize) -> (Self, Self);
+}
+
+struct Node<T: Summarized> {
     item: T,
     prio: u32,
-    summary: S,
+    summary: T::Summary,
     count: usize,
-    left: Link<T, S>,
-    right: Link<T, S>,
+    left: Link<T>,
+    right: Link<T>,
 }
 
-type Link<T, S> = Option<Arc<Node<T, S>>>;
-
-fn summary_of<T, S: Summary>(link: Option<&Arc<Node<T, S>>>) -> S {
-    link.map_or_else(S::default, |n| n.summary)
+impl<T: Summarized + Clone> Clone for Node<T> {
+    fn clone(&self) -> Self {
+        Self {
+            item: self.item.clone(),
+            prio: self.prio,
+            summary: self.summary,
+            count: self.count,
+            left: self.left.clone(),
+            right: self.right.clone(),
+        }
+    }
 }
 
-fn total<T, S: Summary>(link: Option<&Arc<Node<T, S>>>) -> usize {
+type Link<T> = Option<Arc<Node<T>>>;
+
+fn summary_of<T: Summarized>(link: Option<&Arc<Node<T>>>) -> T::Summary {
+    link.map_or_else(T::Summary::default, |n| n.summary)
+}
+
+fn total<T: Summarized>(link: Option<&Arc<Node<T>>>) -> usize {
     summary_of(link).len()
 }
 
-fn count<T, S>(link: Option<&Arc<Node<T, S>>>) -> usize {
+fn count<T: Summarized>(link: Option<&Arc<Node<T>>>) -> usize {
     link.map_or(0, |n| n.count)
 }
 
-impl<T: Item> Node<T, T::Summary> {
+impl<T: Summarized> Node<T> {
     fn fix(&mut self) {
         self.summary = summary_of(self.left.as_ref())
             .add(self.item.summary())
@@ -76,7 +84,7 @@ impl<T: Item> Node<T, T::Summary> {
     }
 }
 
-fn single<T: Item>(item: T, prio: u32) -> Arc<Node<T, T::Summary>> {
+fn single<T: Summarized>(item: T, prio: u32) -> Arc<Node<T>> {
     let summary = item.summary();
     Arc::new(Node {
         item,
@@ -88,7 +96,7 @@ fn single<T: Item>(item: T, prio: u32) -> Arc<Node<T, T::Summary>> {
     })
 }
 
-fn merge<T: Item>(a: Link<T, T::Summary>, b: Link<T, T::Summary>) -> Link<T, T::Summary> {
+fn merge<T: Item>(a: Link<T>, b: Link<T>) -> Link<T> {
     match (a, b) {
         (None, b) => b,
         (a, None) => a,
@@ -122,13 +130,13 @@ fn next_prio() -> u32 {
     x ^ (x >> 15)
 }
 
-fn split<T: Item>(link: Link<T, T::Summary>, at: usize) -> (Link<T, T::Summary>, Link<T, T::Summary>) {
+fn split<T: Item>(link: Link<T>, at: usize) -> (Link<T>, Link<T>) {
     let Some(mut node) = link else {
         return (None, None);
     };
     let n = Arc::make_mut(&mut node);
     let before = total(n.left.as_ref());
-    let len = n.item.len();
+    let len = n.item.summary().len();
     if at <= before {
         let (a, b) = split(n.left.take(), at);
         n.left = b;
@@ -147,63 +155,29 @@ fn split<T: Item>(link: Link<T, T::Summary>, at: usize) -> (Link<T, T::Summary>,
     }
 }
 
-/// Add BY to the item holding offset AT (its end included when it is last).
-fn grow<T: Item>(link: &mut Link<T, T::Summary>, at: usize, by: usize) {
+/// Mutate the item holding offset AT (its end included when it is last).
+fn update_at<T: Item>(link: &mut Link<T>, at: usize, f: impl FnOnce(&mut T)) {
     let Some(node) = link else { return };
     let n = Arc::make_mut(node);
     let before = total(n.left.as_ref());
+    let len = n.item.summary().len();
     if at < before {
-        grow(&mut n.left, at, by);
-    } else if at < before + n.item.len() || n.right.is_none() {
-        n.item.grow(by);
+        update_at(&mut n.left, at, f);
+    } else if at < before + len || n.right.is_none() {
+        f(&mut n.item);
     } else {
-        grow(&mut n.right, at - before - n.item.len(), by);
+        update_at(&mut n.right, at - before - len, f);
     }
     n.fix();
 }
 
-fn pop_first<T: Item>(link: Link<T, T::Summary>) -> (Option<T>, Link<T, T::Summary>) {
-    let Some(mut node) = link else {
-        return (None, None);
-    };
-    if node.left.is_none() {
-        let n = Arc::make_mut(&mut node);
-        let right = n.right.take();
-        return (Some(n.item.clone()), right);
-    }
-    let n = Arc::make_mut(&mut node);
-    let (item, rest) = pop_first(n.left.take());
-    n.left = rest;
-    n.fix();
-    (item, Some(node))
-}
-
-fn pop_last<T: Item>(link: Link<T, T::Summary>) -> (Link<T, T::Summary>, Option<T>) {
-    let Some(mut node) = link else {
-        return (None, None);
-    };
-    if node.right.is_none() {
-        let n = Arc::make_mut(&mut node);
-        let left = n.left.take();
-        return (left, Some(n.item.clone()));
-    }
-    let n = Arc::make_mut(&mut node);
-    let (rest, item) = pop_last(n.right.take());
-    n.right = rest;
-    n.fix();
-    (Some(node), item)
-}
-
-struct BuildNode<T, S> {
+struct BuildNode<T: Summarized> {
     item: T,
     prio: u32,
-    left: Link<T, S>,
+    left: Link<T>,
 }
 
-fn finish_node<T: Item>(
-    b: BuildNode<T, T::Summary>,
-    right: Link<T, T::Summary>,
-) -> Arc<Node<T, T::Summary>> {
+fn finish_node<T: Summarized>(b: BuildNode<T>, right: Link<T>) -> Arc<Node<T>> {
     let mut node = Node {
         summary: b.item.summary(),
         item: b.item,
@@ -217,7 +191,7 @@ fn finish_node<T: Item>(
 }
 
 #[cfg(test)]
-fn walk_new<T, S>(link: Option<&Arc<Node<T, S>>>, seen: &mut Seen, f: &mut impl FnMut(&T)) {
+fn walk_new<T: Summarized>(link: Option<&Arc<Node<T>>>, seen: &mut Seen, f: &mut impl FnMut(&T)) {
     let Some(n) = link else { return };
     if seen.first(Arc::as_ptr(n)) {
         walk_new(n.left.as_ref(), seen, f);
@@ -227,32 +201,39 @@ fn walk_new<T, S>(link: Option<&Arc<Node<T, S>>>, seen: &mut Seen, f: &mut impl 
 }
 
 /// A persistent sequence of items, addressed by offset or summary.
-#[derive(Clone)]
-pub(crate) struct Tree<T, S = usize> {
-    root: Link<T, S>,
+pub(crate) struct Tree<T: Summarized> {
+    root: Link<T>,
 }
 
-impl<T, S> Default for Tree<T, S> {
+impl<T: Summarized> Clone for Tree<T> {
+    fn clone(&self) -> Self {
+        Self {
+            root: self.root.clone(),
+        }
+    }
+}
+
+impl<T: Summarized> Default for Tree<T> {
     fn default() -> Self {
         Self { root: None }
     }
 }
 
-impl<T: Item> Tree<T, T::Summary> {
+impl<T: Item> Tree<T> {
     /// Calls F on the items of the nodes SEEN has not met, in order,
-    /// skipping a subtree whose root it has: one shared whole with a
-    /// version walked before.
+    /// skipping a subtree whose root it has.
     #[cfg(test)]
     pub(crate) fn walk_new(&self, seen: &mut Seen, f: &mut impl FnMut(&T)) {
         walk_new(self.root.as_ref(), seen, f);
     }
 
-    /// A tree of ITEMS in order, built in O(k) via a Cartesian stack.
+    /// A tree of ITEMS in order, built in O(k) via a Cartesian stack with
+    /// fresh priorities for every node.
     pub(crate) fn from_items(items: impl IntoIterator<Item = T>) -> Self {
-        let mut stack: Vec<BuildNode<T, T::Summary>> = Vec::new();
+        let mut stack: Vec<BuildNode<T>> = Vec::new();
         for item in items {
             let prio = next_prio();
-            let mut last: Link<T, T::Summary> = None;
+            let mut last: Link<T> = None;
             while stack.last().is_some_and(|top| top.prio < prio) {
                 if let Some(top) = stack.pop() {
                     last = Some(finish_node(top, last));
@@ -264,7 +245,7 @@ impl<T: Item> Tree<T, T::Summary> {
                 left: last,
             });
         }
-        let mut root: Link<T, T::Summary> = None;
+        let mut root: Link<T> = None;
         while let Some(top) = stack.pop() {
             root = Some(finish_node(top, root));
         }
@@ -279,14 +260,10 @@ impl<T: Item> Tree<T, T::Summary> {
         self.summary().len()
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        self.root.is_none()
-    }
-
     /// The longest path from the root, in nodes.
     #[cfg(test)]
     pub(crate) fn depth(&self) -> usize {
-        fn depth<T, S>(link: Option<&Arc<Node<T, S>>>) -> usize {
+        fn depth<T: Summarized>(link: Option<&Arc<Node<T>>>) -> usize {
             link.map_or(0, |n| {
                 1 + depth(n.left.as_ref()).max(depth(n.right.as_ref()))
             })
@@ -298,42 +275,9 @@ impl<T: Item> Tree<T, T::Summary> {
         count(self.root.as_ref())
     }
 
-    /// Append ITEM.
+    /// Append ITEM with a fresh priority.
     pub(crate) fn push(&mut self, item: T) {
-        let prio = next_prio();
-        self.root = merge(self.root.take(), Some(single(item, prio)));
-    }
-
-    /// The first item, without mutating.
-    pub(crate) fn first(&self) -> Option<&T> {
-        let mut node = self.root.as_deref()?;
-        while let Some(left) = node.left.as_deref() {
-            node = left;
-        }
-        Some(&node.item)
-    }
-
-    /// The last item, without mutating.
-    pub(crate) fn last(&self) -> Option<&T> {
-        let mut node = self.root.as_deref()?;
-        while let Some(right) = node.right.as_deref() {
-            node = right;
-        }
-        Some(&node.item)
-    }
-
-    /// Remove and return the first item.
-    pub(crate) fn pop_first(&mut self) -> Option<T> {
-        let (item, rest) = pop_first(self.root.take());
-        self.root = rest;
-        item
-    }
-
-    /// Remove and return the last item.
-    pub(crate) fn pop_last(&mut self) -> Option<T> {
-        let (rest, item) = pop_last(self.root.take());
-        self.root = rest;
-        item
+        self.root = merge(self.root.take(), Some(single(item, next_prio())));
     }
 
     /// The tree cut at AT: this keeps what is before AT, the result the rest.
@@ -348,9 +292,9 @@ impl<T: Item> Tree<T, T::Summary> {
         self.root = merge(self.root.take(), other.root);
     }
 
-    /// Add BY to the length of the item holding AT.
-    pub(crate) fn grow(&mut self, at: usize, by: usize) {
-        grow(&mut self.root, at, by);
+    /// Mutate the item holding offset AT and refresh its path summaries.
+    pub(crate) fn update_at(&mut self, at: usize, f: impl FnOnce(&mut T)) {
+        update_at(&mut self.root, at, f);
     }
 
     /// The first item whose cumulative summary satisfies `reached` (or the
@@ -384,20 +328,21 @@ impl<T: Item> Tree<T, T::Summary> {
     }
 
     /// The items from the one holding AT on, each with its start.
-    pub(crate) fn iter_from(&self, at: usize) -> Iter<'_, T, T::Summary> {
+    pub(crate) fn iter_from(&self, at: usize) -> Iter<'_, T> {
         let mut iter = Iter { stack: Vec::new() };
         let mut link = &self.root;
         let mut base = 0;
         while let Some(n) = link {
             let start = base + total(n.left.as_ref());
+            let len = n.item.summary().len();
             if at < start {
                 iter.stack.push((n, start));
                 link = &n.left;
-            } else if at < start + n.item.len() {
+            } else if at < start + len {
                 iter.stack.push((n, start));
                 break;
             } else {
-                base = start + n.item.len();
+                base = start + len;
                 link = &n.right;
             }
         }
@@ -411,17 +356,17 @@ impl<T: Item> Tree<T, T::Summary> {
 }
 
 /// An in-order walk from an offset.
-pub(crate) struct Iter<'a, T, S> {
-    stack: Vec<(&'a Node<T, S>, usize)>,
+pub(crate) struct Iter<'a, T: Summarized> {
+    stack: Vec<(&'a Node<T>, usize)>,
 }
 
-impl<'a, T: Item> Iterator for Iter<'a, T, T::Summary> {
+impl<'a, T: Summarized> Iterator for Iter<'a, T> {
     type Item = (&'a T, usize);
 
     fn next(&mut self) -> Option<Self::Item> {
         let (node, start) = self.stack.pop()?;
         let mut link = &node.right;
-        let base = start + node.item.len();
+        let base = start + node.item.summary().len();
         while let Some(n) = link {
             self.stack.push((n, base + total(n.left.as_ref())));
             link = &n.left;
@@ -436,16 +381,15 @@ mod tests {
 
     #[derive(Clone, Debug, PartialEq)]
     struct Span(usize, char);
-    impl Item for Span {
+    impl Summarized for Span {
         type Summary = usize;
         fn summary(&self) -> usize {
             self.0
         }
+    }
+    impl Item for Span {
         fn split(&self, at: usize) -> (Self, Self) {
             (Span(at, self.1), Span(self.0 - at, self.1))
-        }
-        fn grow(&mut self, by: usize) {
-            self.0 += by;
         }
     }
 
@@ -460,8 +404,7 @@ mod tests {
         assert_eq!(spans(&t), vec![(3, 'a'), (2, 'b')]);
         assert_eq!(spans(&rest), vec![(2, 'b'), (2, 'c')]);
         t.append(rest);
-        assert_eq!(t.len(), 9);
-        assert_eq!(t.count(), 4);
+        assert_eq!((t.len(), t.count()), (9, 4));
     }
 
     #[test]
@@ -469,7 +412,7 @@ mod tests {
         let mut t = Tree::from_items((0..100).map(|i| Span(i % 7 + 1, 'x')));
         let snapshot = t.clone();
         let before = spans(&t);
-        t.grow(50, 10);
+        t.update_at(50, |s| s.0 += 10);
         let _ = t.split_off(30);
         assert_eq!(spans(&snapshot), before);
         assert_eq!(t.len(), 30);
@@ -492,15 +435,5 @@ mod tests {
         let t = Tree::from_items(items);
         assert_eq!(spans(&t), expected);
         assert!(t.depth() < 60, "depth {}", t.depth());
-    }
-
-    #[test]
-    fn pop_ends_preserve_snapshots() {
-        let mut t = Tree::from_items([Span(2, 'a'), Span(3, 'b'), Span(4, 'c')]);
-        let snap = t.clone();
-        assert_eq!(t.pop_first(), Some(Span(2, 'a')));
-        assert_eq!(t.pop_last(), Some(Span(4, 'c')));
-        assert_eq!(spans(&t), vec![(3, 'b')]);
-        assert_eq!(spans(&snap), vec![(2, 'a'), (3, 'b'), (4, 'c')]);
     }
 }

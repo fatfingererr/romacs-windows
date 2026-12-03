@@ -395,6 +395,7 @@ mod tests {
     fn text(b: &Buffer<V>) -> String {
         b.text()
             .contiguous(0..b.text().len_bytes())
+            .expect("valid range")
             .expect("utf8")
             .into_owned()
     }

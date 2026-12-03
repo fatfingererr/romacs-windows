@@ -1,66 +1,29 @@
-//! Immutable shared text chunks and their SIMD-friendly metric scans.
+//! Immutable shared text chunks, bounded backing allocations, and the shared
+//! SIMD-assisted ingest/decode scanner.
 //!
-//! Each chunk slices an immutable `Arc`-backed allocation (`String` or
-//! `Vec<u8>`, transferred with zero copy) and caches its character, newline
-//! and high-byte counts so tree aggregates and `set-buffer-multibyte`
-//! stay fast without rescanning bytes.
+//! Every chunk slices an immutable `Arc`-backed allocation of at most
+//! [`CHUNK_BYTES`] bytes so one surviving byte pins at most one chunk. Two
+//! storage encodings cover all text: GNU internal bytes (`Internal { utf8 }`)
+//! and raw octets (`Raw { multibyte }`).
 
 use crate::internal::{self, BYTE8_OFFSET, Unheld};
-use crate::tree::{Item, Summary};
+use crate::tree::{Item, Summarized, Summary};
 use std::ops::Range;
 use std::sync::Arc;
 
-/// Target raw-byte size when cutting an inserted buffer into chunks.
+/// Target raw-byte size (and allocation ceiling) per chunk: L1D-sized knee
+/// from 4–64 KiB measurements on 150 MiB fixtures.
 pub(crate) const CHUNK_BYTES: usize = 32 * 1024;
 
-/// Maximum combined raw bytes for coalescing adjacent small typed chunks.
-pub(crate) const SMALL_MERGE: usize = 512;
-
-/// Immutable shared byte backing: owns a `String` or `Vec<u8>` with zero copy.
-#[derive(Clone)]
-pub(crate) enum SharedBuf {
-    Str(Arc<String>),
-    Bytes(Arc<Vec<u8>>),
-}
-
-impl SharedBuf {
-    pub(crate) fn from_string(s: String) -> Self {
-        Self::Str(Arc::new(s))
-    }
-
-    pub(crate) fn from_vec(v: Vec<u8>) -> Self {
-        Self::Bytes(Arc::new(v))
-    }
-
-    pub(crate) fn as_bytes(&self) -> &[u8] {
-        match self {
-            Self::Str(s) => s.as_bytes(),
-            Self::Bytes(v) => v.as_slice(),
-        }
-    }
-
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Str(a), Self::Str(b)) => Arc::ptr_eq(a, b),
-            (Self::Bytes(a), Self::Bytes(b)) => Arc::ptr_eq(a, b),
-            _ => false,
-        }
-    }
-
-    fn as_str_range(&self, range: Range<usize>) -> Option<&str> {
-        match self {
-            Self::Str(s) => s.get(range),
-            Self::Bytes(v) => simdutf8::basic::from_utf8(v.get(range)?).ok(),
-        }
-    }
-}
+/// Immutable shared byte backing, always at most [`CHUNK_BYTES`] bytes.
+pub(crate) type SharedBuf = Arc<Vec<u8>>;
 
 /// A borrowed slice of a text's bytes, tagged by its kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slice<'a> {
     /// Valid UTF-8 (equal to GNU's internal bytes).
     Utf8(&'a str),
-    /// Raw bytes: width 1 (code `b`) in a unibyte buffer; in a multibyte
+    /// Raw octets: width 1 (code `b`) in a unibyte buffer; in a multibyte
     /// buffer `< 0x80` has width 1 and `>= 0x80` has width 2 (`0x3FFF00 + b`).
     Raw(&'a [u8]),
     /// Verbatim GNU internal multibyte bytes for non-Unicode characters
@@ -94,13 +57,13 @@ impl<'a> Slice<'a> {
     }
 }
 
-/// The storage kind of a [`Chunk`].
+/// The two storage encodings of a [`Chunk`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ChunkKind {
-    Utf8,
-    RawUnibyte,
-    RawMultibyte,
-    Verbatim,
+pub(crate) enum Encoding {
+    /// GNU internal bytes; `utf8` is true when every char is a Unicode scalar.
+    Internal { utf8: bool },
+    /// Raw octets containing at least one byte `>= 0x80`.
+    Raw { multibyte: bool },
 }
 
 /// Monoidal aggregate cached on each treap node of a [`crate::Text`].
@@ -129,32 +92,53 @@ impl Summary for TextSummary {
     }
 }
 
-/// One non-empty slice of a shared byte allocation, with cached metrics.
+/// One non-empty slice of a bounded shared byte allocation, with cached metrics.
 #[derive(Clone)]
 pub(crate) struct Chunk {
     pub(crate) buf: SharedBuf,
     pub(crate) start: usize,
     pub(crate) end: usize,
-    pub(crate) kind: ChunkKind,
+    pub(crate) enc: Encoding,
     pub(crate) chars: usize,
     pub(crate) newlines: usize,
     pub(crate) high_bytes: usize,
 }
 
 #[inline]
+fn sum_u8_64(lanes: [u8; 64]) -> usize {
+    let mut s = [0u16; 16];
+    for i in 0..16 {
+        s[i] = u16::from(lanes[i])
+            + u16::from(lanes[i + 16])
+            + u16::from(lanes[i + 32])
+            + u16::from(lanes[i + 48]);
+    }
+    s.into_iter().map(usize::from).sum()
+}
+
+#[inline]
 fn count_with_nl(bytes: &[u8], pred: impl Fn(u8) -> bool) -> (usize, usize) {
     let (mut hit, mut nl) = (0usize, 0usize);
     let (chunks, rem) = bytes.as_chunks::<64>();
-    for group in chunks.chunks(255) {
+    for group in chunks.chunks(252) {
         let (mut h, mut n) = ([0u8; 64], [0u8; 64]);
-        for lane in group {
+        let (quads, tail) = group.as_chunks::<4>();
+        for quad in quads {
+            for lane in quad {
+                for i in 0..64 {
+                    h[i] += u8::from(pred(lane[i]));
+                    n[i] += u8::from(lane[i] == b'\n');
+                }
+            }
+        }
+        for lane in tail {
             for i in 0..64 {
                 h[i] += u8::from(pred(lane[i]));
                 n[i] += u8::from(lane[i] == b'\n');
             }
         }
-        hit += h.into_iter().map(usize::from).sum::<usize>();
-        nl += n.into_iter().map(usize::from).sum::<usize>();
+        hit += sum_u8_64(h);
+        nl += sum_u8_64(n);
     }
     for &b in rem {
         hit += usize::from(pred(b));
@@ -163,61 +147,31 @@ fn count_with_nl(bytes: &[u8], pred: impl Fn(u8) -> bool) -> (usize, usize) {
     (hit, nl)
 }
 
-#[inline]
-fn count_pred(bytes: &[u8], pred: impl Fn(u8) -> bool) -> usize {
-    let mut hit = 0usize;
-    let (chunks, rem) = bytes.as_chunks::<64>();
-    for group in chunks.chunks(255) {
-        let mut h = [0u8; 64];
-        for lane in group {
-            for i in 0..64 {
-                h[i] += u8::from(pred(lane[i]));
-            }
-        }
-        hit += h.into_iter().map(usize::from).sum::<usize>();
-    }
-    for &b in rem {
-        hit += usize::from(pred(b));
-    }
-    hit
-}
-
 pub(crate) fn count_raw_metrics(bytes: &[u8]) -> (usize, usize) {
     count_with_nl(bytes, |b| b.cast_signed() < 0)
 }
 
-pub(crate) fn count_utf8_metrics(bytes: &[u8]) -> (usize, usize) {
+pub(crate) fn count_internal_metrics(bytes: &[u8]) -> (usize, usize) {
     let (cont, nl) = count_with_nl(bytes, |b| b.cast_signed() < -64);
     (bytes.len() - cont, nl)
 }
 
-pub(crate) fn count_high_bytes(bytes: &[u8]) -> usize {
-    count_pred(bytes, |b| b.cast_signed() < 0)
-}
-
-pub(crate) fn count_utf8_chars(bytes: &[u8]) -> usize {
-    bytes.len() - count_pred(bytes, |b| b.cast_signed() < -64)
-}
-
-fn boundary_cut(bytes: &[u8], limit: usize) -> usize {
-    if bytes.len() <= limit {
-        return bytes.len();
+pub(crate) fn decode_raw_multibyte(b: u8) -> (u32, usize) {
+    if b < 0x80 {
+        (u32::from(b), 1)
+    } else {
+        (BYTE8_OFFSET + u32::from(b), 2)
     }
-    let mut cut = limit;
-    while cut > 0 && (bytes[cut] & 0xC0) == 0x80 {
-        cut -= 1;
-    }
-    if cut == 0 { limit } else { cut }
 }
 
 impl Chunk {
-    pub(crate) fn new_utf8(buf: SharedBuf, start: usize, end: usize) -> Self {
-        let (chars, newlines) = count_utf8_metrics(&buf.as_bytes()[start..end]);
+    pub(crate) fn new_internal(buf: SharedBuf, start: usize, end: usize, utf8: bool) -> Self {
+        let (chars, newlines) = count_internal_metrics(&buf[start..end]);
         Self {
             buf,
             start,
             end,
-            kind: ChunkKind::Utf8,
+            enc: Encoding::Internal { utf8 },
             chars,
             newlines,
             high_bytes: 0,
@@ -225,40 +179,25 @@ impl Chunk {
     }
 
     pub(crate) fn new_raw(buf: SharedBuf, start: usize, end: usize, multibyte: bool) -> Self {
-        let (high_bytes, newlines) = count_raw_metrics(&buf.as_bytes()[start..end]);
-        let kind = if high_bytes == 0 {
-            ChunkKind::Utf8
-        } else if multibyte {
-            ChunkKind::RawMultibyte
+        let (high_bytes, newlines) = count_raw_metrics(&buf[start..end]);
+        let enc = if high_bytes == 0 {
+            Encoding::Internal { utf8: true }
         } else {
-            ChunkKind::RawUnibyte
+            Encoding::Raw { multibyte }
         };
         Self {
             buf,
             start,
             end,
-            kind,
+            enc,
             chars: end - start,
             newlines,
             high_bytes,
         }
     }
 
-    pub(crate) fn new_verbatim(buf: SharedBuf, start: usize, end: usize) -> Self {
-        let (chars, newlines) = count_utf8_metrics(&buf.as_bytes()[start..end]);
-        Self {
-            buf,
-            start,
-            end,
-            kind: ChunkKind::Verbatim,
-            chars,
-            newlines,
-            high_bytes: 0,
-        }
-    }
-
     pub(crate) fn raw_slice(&self) -> &[u8] {
-        &self.buf.as_bytes()[self.start..self.end]
+        &self.buf[self.start..self.end]
     }
 
     pub(crate) fn raw_len(&self) -> usize {
@@ -266,9 +205,9 @@ impl Chunk {
     }
 
     pub(crate) fn gnu_len(&self) -> usize {
-        match self.kind {
-            ChunkKind::RawMultibyte => self.raw_len() + self.high_bytes,
-            ChunkKind::Utf8 | ChunkKind::RawUnibyte | ChunkKind::Verbatim => self.raw_len(),
+        match self.enc {
+            Encoding::Raw { multibyte: true } => self.raw_len() + self.high_bytes,
+            Encoding::Internal { .. } | Encoding::Raw { multibyte: false } => self.raw_len(),
         }
     }
 
@@ -276,90 +215,67 @@ impl Chunk {
         !self.summary().non_ascii
     }
 
+    pub(crate) fn is_expanded_raw(&self) -> bool {
+        self.enc == Encoding::Raw { multibyte: true }
+    }
+
     pub(crate) fn with_raw_multibyte(&self, multibyte: bool) -> Self {
-        let kind = match self.kind {
-            ChunkKind::RawUnibyte if multibyte => ChunkKind::RawMultibyte,
-            ChunkKind::RawMultibyte if !multibyte => ChunkKind::RawUnibyte,
-            other => other,
+        let enc = match self.enc {
+            Encoding::Raw { .. } => Encoding::Raw { multibyte },
+            other @ Encoding::Internal { .. } => other,
         };
         Self {
-            kind,
+            enc,
             ..self.clone()
         }
     }
 
     pub(crate) fn to_unibyte(&self) -> Self {
-        match self.kind {
-            ChunkKind::Utf8 if self.is_ascii() => self.clone(),
-            ChunkKind::RawUnibyte => self.clone(),
-            ChunkKind::RawMultibyte => Self {
-                kind: ChunkKind::RawUnibyte,
+        match self.enc {
+            Encoding::Internal { .. } if self.is_ascii() => self.clone(),
+            Encoding::Raw { .. } => Self {
+                enc: Encoding::Raw { multibyte: false },
                 ..self.clone()
             },
-            ChunkKind::Utf8 | ChunkKind::Verbatim => Self {
+            Encoding::Internal { .. } => Self {
                 buf: self.buf.clone(),
                 start: self.start,
                 end: self.end,
-                kind: ChunkKind::RawUnibyte,
+                enc: Encoding::Raw { multibyte: false },
                 chars: self.raw_len(),
                 newlines: self.newlines,
-                high_bytes: count_high_bytes(self.raw_slice()),
+                high_bytes: count_raw_metrics(self.raw_slice()).0,
             },
         }
-    }
-
-    pub(crate) fn try_merge(a: &Self, b: &Self) -> Option<Self> {
-        let total = a.raw_len() + b.raw_len();
-        if a.kind != b.kind || total > SMALL_MERGE || a.kind == ChunkKind::Verbatim {
-            return None;
-        }
-        let buf = if a.kind == ChunkKind::Utf8 {
-            let mut s = String::with_capacity(total);
-            s.push_str(a.buf.as_str_range(a.start..a.end)?);
-            s.push_str(b.buf.as_str_range(b.start..b.end)?);
-            SharedBuf::from_string(s)
-        } else {
-            let mut v = Vec::with_capacity(total);
-            v.extend_from_slice(a.raw_slice());
-            v.extend_from_slice(b.raw_slice());
-            SharedBuf::from_vec(v)
-        };
-        Some(Self {
-            buf,
-            start: 0,
-            end: total,
-            kind: a.kind,
-            chars: a.chars + b.chars,
-            newlines: a.newlines + b.newlines,
-            high_bytes: a.high_bytes + b.high_bytes,
-        })
     }
 
     pub(crate) fn as_slice(&self) -> Slice<'_> {
         self.slice_gnu(0..self.gnu_len())
     }
 
+    /// Borrow a checked character-boundary GNU-byte subrange as a [`Slice`].
     pub(crate) fn slice_gnu(&self, local: Range<usize>) -> Slice<'_> {
         let (lo, hi) = self.raw_range_of_gnu(local);
-        let abs = self.start + lo..self.start + hi;
-        match self.kind {
-            ChunkKind::Utf8 => Slice::Utf8(self.buf.as_str_range(abs).unwrap_or("")),
-            ChunkKind::RawUnibyte | ChunkKind::RawMultibyte => {
-                Slice::Raw(&self.buf.as_bytes()[abs])
+        let bytes = &self.buf[self.start + lo..self.start + hi];
+        match self.enc {
+            Encoding::Internal { utf8: true } => {
+                Slice::Utf8(simdutf8::basic::from_utf8(bytes).unwrap_or(""))
             }
-            ChunkKind::Verbatim => Slice::Verbatim(&self.buf.as_bytes()[abs]),
+            Encoding::Internal { utf8: false } => Slice::Verbatim(bytes),
+            Encoding::Raw { .. } => Slice::Raw(bytes),
         }
     }
 
     pub(crate) fn raw_range_of_gnu(&self, local: Range<usize>) -> (usize, usize) {
         let end = local.end.min(self.gnu_len());
         let start = local.start.min(end);
-        match self.kind {
-            ChunkKind::RawMultibyte => (
+        if self.is_expanded_raw() {
+            (
                 self.raw_multibyte_pos(start).0,
                 self.raw_multibyte_pos(end).0,
-            ),
-            ChunkKind::Utf8 | ChunkKind::RawUnibyte | ChunkKind::Verbatim => (start, end),
+            )
+        } else {
+            (start, end)
         }
     }
 
@@ -391,10 +307,10 @@ impl Chunk {
         if local > self.gnu_len() {
             return false;
         }
-        match self.kind {
-            ChunkKind::Utf8 | ChunkKind::Verbatim => (self.raw_slice()[local] & 0xC0) != 0x80,
-            ChunkKind::RawUnibyte => true,
-            ChunkKind::RawMultibyte => self.raw_multibyte_pos(local).1,
+        match self.enc {
+            Encoding::Internal { .. } => (self.raw_slice()[local] & 0xC0) != 0x80,
+            Encoding::Raw { multibyte: false } => true,
+            Encoding::Raw { multibyte: true } => self.raw_multibyte_pos(local).1,
         }
     }
 
@@ -402,12 +318,11 @@ impl Chunk {
         if local >= self.gnu_len() {
             return false;
         }
-        match self.kind {
-            ChunkKind::RawMultibyte => {
-                let (idx, is_b) = self.raw_multibyte_pos(local);
-                is_b && self.raw_slice().get(idx) == Some(&b'\n')
-            }
-            _ => self.raw_slice().get(local) == Some(&b'\n'),
+        if self.is_expanded_raw() {
+            let (idx, is_b) = self.raw_multibyte_pos(local);
+            is_b && self.raw_slice().get(idx) == Some(&b'\n')
+        } else {
+            self.raw_slice().get(local) == Some(&b'\n')
         }
     }
 
@@ -416,16 +331,16 @@ impl Chunk {
         if local == self.gnu_len() {
             return self.chars;
         }
-        match self.kind {
-            ChunkKind::Utf8 | ChunkKind::Verbatim => {
+        match self.enc {
+            Encoding::Internal { .. } => {
                 let mut idx = local;
                 while idx > 0 && (self.raw_slice()[idx] & 0xC0) == 0x80 {
                     idx -= 1;
                 }
-                count_utf8_chars(&self.raw_slice()[..idx])
+                count_internal_metrics(&self.raw_slice()[..idx]).0
             }
-            ChunkKind::RawUnibyte => local,
-            ChunkKind::RawMultibyte => self.raw_multibyte_pos(local).0,
+            Encoding::Raw { multibyte: false } => local,
+            Encoding::Raw { multibyte: true } => self.raw_multibyte_pos(local).0,
         }
     }
 
@@ -437,11 +352,11 @@ impl Chunk {
             return self.gnu_len();
         }
         let bytes = self.raw_slice();
-        match self.kind {
-            ChunkKind::RawUnibyte => c,
-            ChunkKind::RawMultibyte => c + count_high_bytes(&bytes[..c]),
-            ChunkKind::Utf8 if self.is_ascii() => c,
-            ChunkKind::Utf8 | ChunkKind::Verbatim => {
+        match self.enc {
+            Encoding::Raw { multibyte: false } => c,
+            Encoding::Raw { multibyte: true } => c + count_raw_metrics(&bytes[..c]).0,
+            Encoding::Internal { .. } if self.is_ascii() => c,
+            Encoding::Internal { .. } => {
                 let mut seen = 0usize;
                 for (i, &b) in bytes.iter().enumerate() {
                     if (b & 0xC0) != 0x80 {
@@ -461,9 +376,10 @@ impl Chunk {
         if local == self.gnu_len() {
             return self.newlines;
         }
-        let raw_end = match self.kind {
-            ChunkKind::RawMultibyte => self.raw_multibyte_pos(local).0,
-            _ => local,
+        let raw_end = if self.is_expanded_raw() {
+            self.raw_multibyte_pos(local).0
+        } else {
+            local
         };
         memchr::memchr_iter(b'\n', &self.raw_slice()[..raw_end]).count()
     }
@@ -473,9 +389,10 @@ impl Chunk {
         let Some(raw_nl) = memchr::memchr_iter(b'\n', bytes).nth(k) else {
             return self.gnu_len();
         };
-        match self.kind {
-            ChunkKind::RawMultibyte => raw_nl + 1 + count_high_bytes(&bytes[..raw_nl]),
-            _ => raw_nl + 1,
+        if self.is_expanded_raw() {
+            raw_nl + 1 + count_raw_metrics(&bytes[..raw_nl]).0
+        } else {
+            raw_nl + 1
         }
     }
 
@@ -484,13 +401,13 @@ impl Chunk {
             return None;
         }
         let bytes = self.raw_slice();
-        match self.kind {
-            ChunkKind::Utf8 | ChunkKind::Verbatim if (bytes[local] & 0xC0) != 0x80 => {
+        match self.enc {
+            Encoding::Internal { .. } if (bytes[local] & 0xC0) != 0x80 => {
                 internal::decode(&bytes[local..])
             }
-            ChunkKind::Utf8 | ChunkKind::Verbatim => None,
-            ChunkKind::RawUnibyte => Some((u32::from(bytes[local]), 1)),
-            ChunkKind::RawMultibyte => {
+            Encoding::Internal { .. } => None,
+            Encoding::Raw { multibyte: false } => Some((u32::from(bytes[local]), 1)),
+            Encoding::Raw { multibyte: true } => {
                 let (idx, true) = self.raw_multibyte_pos(local) else {
                     return None;
                 };
@@ -504,8 +421,8 @@ impl Chunk {
             return None;
         }
         let bytes = self.raw_slice();
-        match self.kind {
-            ChunkKind::Utf8 | ChunkKind::Verbatim => {
+        match self.enc {
+            Encoding::Internal { .. } => {
                 if local < bytes.len() && (bytes[local] & 0xC0) == 0x80 {
                     return None;
                 }
@@ -516,8 +433,8 @@ impl Chunk {
                 let (code, w) = internal::decode(&bytes[pos..local])?;
                 (pos + w == local).then_some((code, w))
             }
-            ChunkKind::RawUnibyte => Some((u32::from(bytes[local - 1]), 1)),
-            ChunkKind::RawMultibyte => {
+            Encoding::Raw { multibyte: false } => Some((u32::from(bytes[local - 1]), 1)),
+            Encoding::Raw { multibyte: true } => {
                 let (idx, true) = self.raw_multibyte_pos(local) else {
                     return None;
                 };
@@ -526,21 +443,58 @@ impl Chunk {
         }
     }
 
+    /// Append exact GNU internal bytes for arbitrary byte range `local`,
+    /// clipping cleanly through expanded 2-byte raw characters.
     pub(crate) fn append_internal(&self, local: Range<usize>, out: &mut Vec<u8>) {
-        let (lo, hi) = self.raw_range_of_gnu(local);
-        let slice = &self.raw_slice()[lo..hi];
-        if self.kind == ChunkKind::RawMultibyte {
-            for &b in slice {
-                if b < 0x80 {
-                    out.push(b);
-                } else {
-                    out.push(0xC0 | ((b >> 6) & 1));
+        let end = local.end.min(self.gnu_len());
+        let start = local.start.min(end);
+        if start == end {
+            return;
+        }
+        if !self.is_expanded_raw() {
+            out.extend_from_slice(&self.raw_slice()[start..end]);
+            return;
+        }
+        let (mut idx, start_boundary) = self.raw_multibyte_pos(start);
+        let mut gnu = start;
+        let bytes = self.raw_slice();
+        if !start_boundary {
+            out.push(0x80 | (bytes[idx] & 0x3F));
+            gnu += 1;
+            idx += 1;
+        }
+        while gnu < end && idx < bytes.len() {
+            let b = bytes[idx];
+            if b < 0x80 {
+                out.push(b);
+                gnu += 1;
+            } else {
+                out.push(0xC0 | ((b >> 6) & 1));
+                gnu += 1;
+                if gnu < end {
                     out.push(0x80 | (b & 0x3F));
+                    gnu += 1;
                 }
             }
-        } else {
-            out.extend_from_slice(slice);
+            idx += 1;
         }
+    }
+
+    /// Slice this chunk to a checked non-empty interior character-boundary GNU range.
+    pub(crate) fn slice_chunk(&self, local: Range<usize>) -> Self {
+        let (lo, hi) = self.raw_range_of_gnu(local);
+        if lo == 0 && hi == self.raw_len() {
+            return self.clone();
+        }
+        let mut chunk = self.clone();
+        if lo > 0 {
+            chunk = chunk.split_at_raw(lo).1;
+        }
+        let keep = hi - lo;
+        if keep < chunk.raw_len() {
+            chunk = chunk.split_at_raw(keep).0;
+        }
+        chunk
     }
 
     fn split_at_raw(&self, mid: usize) -> (Self, Self) {
@@ -550,53 +504,43 @@ impl Chunk {
         } else {
             &self.raw_slice()[mid..]
         };
-        let (l_chars, l_nl, l_high) = match self.kind {
-            ChunkKind::RawUnibyte | ChunkKind::RawMultibyte => {
+        let (l_chars, l_nl, l_high) = match self.enc {
+            Encoding::Raw { .. } => {
                 let (h, n) = count_raw_metrics(small);
-                if small_left {
-                    (mid, n, h)
-                } else {
-                    (mid, self.newlines - n, self.high_bytes - h)
-                }
+                if small_left { (mid, n, h) } else { (mid, self.newlines - n, self.high_bytes - h) }
             }
-            ChunkKind::Utf8 | ChunkKind::Verbatim => {
-                let (c, n) = count_utf8_metrics(small);
-                if small_left {
-                    (c, n, 0)
-                } else {
-                    (self.chars - c, self.newlines - n, 0)
-                }
+            Encoding::Internal { .. } => {
+                let (c, n) = count_internal_metrics(small);
+                if small_left { (c, n, 0) } else { (self.chars - c, self.newlines - n, 0) }
             }
         };
-        let kind_for = |high: usize| match self.kind {
-            ChunkKind::RawUnibyte | ChunkKind::RawMultibyte if high == 0 => ChunkKind::Utf8,
-            other => other,
+        let part = |start, end, chars, newlines, high_bytes| Self {
+            buf: self.buf.clone(),
+            start,
+            end,
+            enc: match self.enc {
+                Encoding::Raw { .. } if high_bytes == 0 => Encoding::Internal { utf8: true },
+                other => other,
+            },
+            chars,
+            newlines,
+            high_bytes,
         };
         let abs_mid = self.start + mid;
         (
-            Self {
-                buf: self.buf.clone(),
-                start: self.start,
-                end: abs_mid,
-                kind: kind_for(l_high),
-                chars: l_chars,
-                newlines: l_nl,
-                high_bytes: l_high,
-            },
-            Self {
-                buf: self.buf.clone(),
-                start: abs_mid,
-                end: self.end,
-                kind: kind_for(self.high_bytes - l_high),
-                chars: self.chars - l_chars,
-                newlines: self.newlines - l_nl,
-                high_bytes: self.high_bytes - l_high,
-            },
+            part(self.start, abs_mid, l_chars, l_nl, l_high),
+            part(
+                abs_mid,
+                self.end,
+                self.chars - l_chars,
+                self.newlines - l_nl,
+                self.high_bytes - l_high,
+            ),
         )
     }
 }
 
-impl Item for Chunk {
+impl Summarized for Chunk {
     type Summary = TextSummary;
 
     fn summary(&self) -> TextSummary {
@@ -604,197 +548,387 @@ impl Item for Chunk {
             bytes: self.gnu_len(),
             chars: self.chars,
             newlines: self.newlines,
-            non_ascii: match self.kind {
-                ChunkKind::Utf8 => self.chars != self.raw_len(),
-                ChunkKind::RawUnibyte | ChunkKind::RawMultibyte => self.high_bytes > 0,
-                ChunkKind::Verbatim => true,
+            non_ascii: match self.enc {
+                Encoding::Internal { utf8: true } => self.chars != self.raw_len(),
+                Encoding::Internal { utf8: false } => true,
+                Encoding::Raw { .. } => self.high_bytes > 0,
             },
-            has_raw: matches!(self.kind, ChunkKind::RawUnibyte | ChunkKind::RawMultibyte)
-                && self.high_bytes > 0,
+            has_raw: matches!(self.enc, Encoding::Raw { .. }) && self.high_bytes > 0,
         }
     }
+}
 
+impl Item for Chunk {
     fn split(&self, at: usize) -> (Self, Self) {
-        let mid = match self.kind {
-            ChunkKind::RawMultibyte => self.raw_multibyte_pos(at).0,
-            _ => at,
+        let mid = if self.is_expanded_raw() {
+            self.raw_multibyte_pos(at).0
+        } else {
+            at
         };
         self.split_at_raw(mid.clamp(1, self.raw_len() - 1))
     }
-
-    fn grow(&mut self, _by: usize) {}
 }
 
-pub(crate) fn decode_raw_multibyte(b: u8) -> (u32, usize) {
-    if b < 0x80 {
-        (u32::from(b), 1)
-    } else {
-        (BYTE8_OFFSET + u32::from(b), 2)
+/// Position mapper passed into [`scan_chunks`] during `Recode::Decode`.
+pub(crate) struct Mapper<'a> {
+    wanted: &'a [usize],
+    out: Vec<usize>,
+    old: usize,
+    new: usize,
+}
+
+impl<'a> Mapper<'a> {
+    pub(crate) fn new(wanted: &'a [usize]) -> Self {
+        Self {
+            wanted,
+            out: Vec::with_capacity(wanted.len()),
+            old: 0,
+            new: 0,
+        }
+    }
+
+    pub(crate) fn unit(&mut self, old: usize, new: usize) {
+        let end = self.old + old;
+        while let Some(&p) = self.wanted.get(self.out.len())
+            && p < end
+        {
+            self.out.push(if p <= self.old {
+                self.new
+            } else {
+                self.new + new
+            });
+        }
+        (self.old, self.new) = (end, self.new + new);
+    }
+
+    pub(crate) fn skip(&mut self, len: usize) {
+        let end = self.old + len;
+        while let Some(&p) = self.wanted.get(self.out.len())
+            && p < end
+        {
+            self.out.push(self.new + (p - self.old));
+        }
+        (self.old, self.new) = (end, self.new + len);
+    }
+
+    fn has_none_inside(&self, len: usize) -> bool {
+        self.wanted
+            .get(self.out.len())
+            .is_none_or(|&p| p >= self.old + len)
+    }
+
+    pub(crate) fn finish(mut self) -> Vec<usize> {
+        let (old, new) = (self.old, self.new);
+        let rest = self.wanted[self.out.len()..]
+            .iter()
+            .map(|p| new + (p - old));
+        self.out.extend(rest);
+        self.out
     }
 }
 
+/// Scanning rule for the shared bounded-carry ingest/decode pipeline.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScanMode {
+    Internal,
+    Mixed,
+    Decode,
+}
+
+/// Cut an owned `String` into bounded `<= CHUNK_BYTES` `Internal { utf8: true }` chunks.
 pub(crate) fn chunks_from_string(s: String) -> Vec<Chunk> {
-    let len = s.len();
-    if len == 0 {
+    if s.is_empty() {
         return Vec::new();
     }
-    let buf = SharedBuf::from_string(s);
-    let mut out = Vec::with_capacity(len.div_ceil(CHUNK_BYTES));
+    if s.len() <= CHUNK_BYTES {
+        let len = s.len();
+        return vec![Chunk::new_internal(Arc::new(s.into_bytes()), 0, len, true)];
+    }
+    let mut out = Vec::with_capacity(s.len().div_ceil(CHUNK_BYTES));
     let mut at = 0;
-    while at < len {
-        let cut = at + boundary_cut(&buf.as_bytes()[at..], CHUNK_BYTES);
-        out.push(Chunk::new_utf8(buf.clone(), at, cut));
-        at = cut;
-    }
-    out
-}
-
-pub(crate) fn chunks_from_raw(bytes: Vec<u8>, multibyte: bool) -> Vec<Chunk> {
-    let len = bytes.len();
-    if len == 0 {
-        return Vec::new();
-    }
-    let buf = SharedBuf::from_vec(bytes);
-    let mut out = Vec::with_capacity(len.div_ceil(CHUNK_BYTES));
-    let mut at = 0;
-    while at < len {
-        let cut = (at + CHUNK_BYTES).min(len);
-        out.push(Chunk::new_raw(buf.clone(), at, cut, multibyte));
-        at = cut;
-    }
-    out
-}
-
-pub(crate) fn chunks_from_mixed(bytes: Vec<u8>) -> Vec<Chunk> {
-    let len = bytes.len();
-    if len == 0 {
-        return Vec::new();
-    }
-    let buf = SharedBuf::from_vec(bytes);
-    let mut out = Vec::with_capacity(len.div_ceil(CHUNK_BYTES));
-    let mut at = 0;
-    while at < len {
-        let limit = (at + CHUNK_BYTES).min(len);
-        let cut = if limit == len {
-            len
-        } else {
-            at + boundary_cut(&buf.as_bytes()[at..], CHUNK_BYTES)
-        };
-        if simdutf8::basic::from_utf8(&buf.as_bytes()[at..cut]).is_ok() {
-            out.push(Chunk::new_utf8(buf.clone(), at, cut));
-            at = cut;
-        } else {
-            at = push_mixed_window(&buf, at, limit, &mut out);
+    while at < s.len() {
+        let mut cut = (at + CHUNK_BYTES).min(s.len());
+        while cut > at && !s.is_char_boundary(cut) {
+            cut -= 1;
         }
+        let part = s.as_bytes()[at..cut].to_vec();
+        let len = part.len();
+        out.push(Chunk::new_internal(Arc::new(part), 0, len, true));
+        at = cut;
     }
     out
 }
 
-fn push_mixed_window(buf: &SharedBuf, start: usize, limit: usize, out: &mut Vec<Chunk>) -> usize {
-    let all = buf.as_bytes();
-    let mut at = start;
-    while at < limit {
-        match simdutf8::compat::from_utf8(&all[at..limit]) {
-            Ok(_) => {
-                out.push(Chunk::new_utf8(buf.clone(), at, limit));
-                return limit;
-            }
-            Err(err) => {
-                if err.valid_up_to() > 0 {
-                    out.push(Chunk::new_utf8(buf.clone(), at, at + err.valid_up_to()));
-                    at += err.valid_up_to();
-                }
-                if err.error_len().is_none() && limit < all.len() && at > start {
-                    return at;
-                }
-                let raw_start = at;
-                while at < limit {
-                    match simdutf8::compat::from_utf8(&all[at..limit]) {
-                        Ok(_) => break,
-                        Err(e) if e.valid_up_to() > 0 => break,
-                        Err(e) if e.error_len().is_none() && limit < all.len() => break,
-                        Err(e) => at += e.error_len().unwrap_or(limit - at).max(1),
-                    }
-                }
-                out.push(Chunk::new_raw(buf.clone(), raw_start, at, true));
+/// Cut raw `Vec<u8>` chunks into bounded `Raw`/`Internal(utf8)` chunks, zero-copy for `<= CHUNK_BYTES`.
+pub(crate) fn chunks_from_raw_iter(
+    chunks: impl IntoIterator<Item = Vec<u8>>,
+    multibyte: bool,
+) -> Vec<Chunk> {
+    let mut out = Vec::new();
+    for v in chunks {
+        if v.is_empty() {
+            continue;
+        }
+        if v.len() <= CHUNK_BYTES {
+            let len = v.len();
+            out.push(Chunk::new_raw(Arc::new(v), 0, len, multibyte));
+        } else {
+            for part in v.chunks(CHUNK_BYTES) {
+                let len = part.len();
+                out.push(Chunk::new_raw(Arc::new(part.to_vec()), 0, len, multibyte));
             }
         }
     }
-    at
+    out
 }
 
-pub(crate) fn chunks_from_internal(bytes: Vec<u8>) -> Result<Vec<Chunk>, Unheld> {
-    let len = bytes.len();
-    if len == 0 {
-        return Ok(Vec::new());
-    }
-    let buf = SharedBuf::from_vec(bytes);
-    let mut out = Vec::with_capacity(len.div_ceil(CHUNK_BYTES));
-    let (mut at, mut chars) = (0, 0);
-    while at < len {
-        let cut = at + boundary_cut(&buf.as_bytes()[at..], CHUNK_BYTES);
-        if simdutf8::basic::from_utf8(&buf.as_bytes()[at..cut]).is_ok() {
-            let chunk = Chunk::new_utf8(buf.clone(), at, cut);
-            chars += chunk.chars;
-            out.push(chunk);
-        } else {
-            chars = push_internal_window(&buf, at, cut, chars, &mut out)?;
+/// Ingest owned `Vec<u8>` chunks with a bounded (`<= 4` B) cross-chunk carry.
+pub(crate) fn scan_owned_chunks(
+    chunks: impl IntoIterator<Item = Vec<u8>>,
+    mode: ScanMode,
+) -> Result<Vec<Chunk>, Unheld> {
+    let mut scanner = Scanner::new(mode, None);
+    for v in chunks {
+        if v.is_empty() {
+            continue;
         }
-        at = cut;
+        if v.len() <= CHUNK_BYTES {
+            let len = v.len();
+            scanner.feed(&Arc::new(v), 0, len)?;
+        } else {
+            for part in v.chunks(CHUNK_BYTES) {
+                let len = part.len();
+                scanner.feed(&Arc::new(part.to_vec()), 0, len)?;
+            }
+        }
     }
-    Ok(out)
+    scanner.finish()
 }
 
-fn is_canonical_verbatim(code: u32, width: usize) -> bool {
-    (width == 3 && (0xD800..=0xDFFF).contains(&code))
-        || (width == 4 && (0x11_0000..=0x1F_FFFF).contains(&code))
+/// Shared bounded-carry scanner over `(SharedBuf, start, end)` slices (each `<= CHUNK_BYTES`).
+pub(crate) fn scan_sources(
+    sources: impl IntoIterator<Item = (SharedBuf, usize, usize)>,
+    mode: ScanMode,
+    map: Option<&mut Mapper<'_>>,
+) -> Result<Vec<Chunk>, Unheld> {
+    let mut scanner = Scanner::new(mode, map);
+    for (buf, start, end) in sources {
+        if start < end {
+            scanner.feed(&buf, start, end)?;
+        }
+    }
+    scanner.finish()
 }
 
-fn push_internal_window(
+struct Scanner<'a, 'm> {
+    mode: ScanMode,
+    carry: Vec<u8>,
+    chars: usize,
+    map: Option<&'a mut Mapper<'m>>,
+    out: Vec<Chunk>,
+}
+
+impl<'a, 'm> Scanner<'a, 'm> {
+    fn new(mode: ScanMode, map: Option<&'a mut Mapper<'m>>) -> Self {
+        Self {
+            mode,
+            carry: Vec::new(),
+            chars: 0,
+            map,
+            out: Vec::new(),
+        }
+    }
+
+    fn feed(&mut self, buf: &SharedBuf, mut start: usize, end: usize) -> Result<(), Unheld> {
+        if !self.carry.is_empty() {
+            while start < end && self.carry.len() < 5 && (buf[start] & 0xC0) == 0x80 {
+                self.carry.push(buf[start]);
+                start += 1;
+            }
+            if start == end && trailing_incomplete(&self.carry) == self.carry.len() {
+                return Ok(());
+            }
+            let cbuf = Arc::new(std::mem::take(&mut self.carry));
+            let clen = cbuf.len();
+            self.scan_slice(&cbuf, 0, clen)?;
+        }
+        if start < end {
+            let tail = trailing_incomplete(&buf[start..end]);
+            let body_end = end - tail;
+            if tail > 0 {
+                self.carry.extend_from_slice(&buf[body_end..end]);
+            }
+            if start < body_end {
+                self.scan_slice(buf, start, body_end)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<Vec<Chunk>, Unheld> {
+        if !self.carry.is_empty() {
+            let cbuf = Arc::new(std::mem::take(&mut self.carry));
+            let len = cbuf.len();
+            self.scan_slice(&cbuf, 0, len)?;
+        }
+        Ok(self.out)
+    }
+
+    fn scan_slice(&mut self, buf: &SharedBuf, start: usize, end: usize) -> Result<(), Unheld> {
+        let slice = &buf[start..end];
+        let can_fast = self
+            .map
+            .as_deref()
+            .is_none_or(|m| m.has_none_inside(slice.len()));
+        if can_fast && simdutf8::basic::from_utf8(slice).is_ok() {
+            let chunk = Chunk::new_internal(buf.clone(), start, end, true);
+            self.chars += chunk.chars;
+            if let Some(m) = self.map.as_deref_mut() {
+                m.skip(slice.len());
+            }
+            self.out.push(chunk);
+            return Ok(());
+        }
+        scan_slow(
+            buf,
+            start,
+            end,
+            self.mode,
+            &mut self.chars,
+            self.map.as_deref_mut(),
+            &mut self.out,
+        )
+    }
+}
+
+/// Trailing bytes (`0..=4`) at the end of `bytes` that form an incomplete sequence.
+fn trailing_incomplete(bytes: &[u8]) -> usize {
+    let len = bytes.len();
+    if len == 0 || bytes[len - 1] < 0x80 {
+        return 0;
+    }
+    let lo = len.saturating_sub(4);
+    let mut pos = len - 1;
+    while pos > lo && (bytes[pos] & 0xC0) == 0x80 {
+        pos -= 1;
+    }
+    let expected = match bytes[pos] {
+        0xC0..0xE0 => 2,
+        0xE0..0xF0 => 3,
+        0xF0..0xF8 => 4,
+        0xF8 => 5,
+        _ => 1,
+    };
+    let rem = len - pos;
+    if rem < expected && bytes[pos + 1..].iter().all(|&b| (b & 0xC0) == 0x80) {
+        rem
+    } else {
+        0
+    }
+}
+
+fn flush_run(
+    buf: &SharedBuf,
+    enc: Encoding,
+    start: usize,
+    end: usize,
+    raw_bytes: &mut Vec<u8>,
+    out: &mut Vec<Chunk>,
+) {
+    if !raw_bytes.is_empty() {
+        let raw = std::mem::take(raw_bytes);
+        let len = raw.len();
+        out.push(Chunk::new_raw(Arc::new(raw), 0, len, true));
+    } else if start < end {
+        out.push(match enc {
+            Encoding::Internal { utf8 } => Chunk::new_internal(buf.clone(), start, end, utf8),
+            Encoding::Raw { multibyte } => Chunk::new_raw(buf.clone(), start, end, multibyte),
+        });
+    }
+}
+
+fn classify_step(
+    rest: &[u8],
+    mode: ScanMode,
+    chars: usize,
+) -> Result<(Encoding, usize, usize, Option<u8>), Unheld> {
+    match mode {
+        ScanMode::Internal => {
+            let (code, w) = internal::decode(rest).ok_or(Unheld::Malformed)?;
+            if char::from_u32(code).is_some() {
+                simdutf8::basic::from_utf8(&rest[..w]).map_err(|_| Unheld::Malformed)?;
+                Ok((Encoding::Internal { utf8: true }, w, w, None))
+            } else if w == 2 && code > 0x3F_FF7F {
+                let raw = u8::try_from(code - BYTE8_OFFSET).map_err(|_| Unheld::Malformed)?;
+                Ok((Encoding::Raw { multibyte: true }, w, w, Some(raw)))
+            } else if (w == 3 && (0xD800..=0xDFFF).contains(&code))
+                || (w == 4 && (0x11_0000..=0x1F_FFFF).contains(&code))
+            {
+                Ok((Encoding::Internal { utf8: false }, w, w, None))
+            } else if w == 5 && (0x20_0000..=0x3F_FF7F).contains(&code) {
+                Err(Unheld::FiveByte { code, chars })
+            } else {
+                Err(Unheld::Malformed)
+            }
+        }
+        ScanMode::Mixed => {
+            let w = internal::sequence_len(rest);
+            if w >= 1 && simdutf8::basic::from_utf8(&rest[..w]).is_ok() {
+                Ok((Encoding::Internal { utf8: true }, w, w, None))
+            } else {
+                Ok((Encoding::Raw { multibyte: true }, 1, 2, None))
+            }
+        }
+        ScanMode::Decode => {
+            let w = internal::sequence_len(rest);
+            if w == 5 {
+                let code = internal::decode(rest).map_or(0, |(c, _)| c);
+                return Err(Unheld::FiveByte { code, chars });
+            }
+            if w >= 1 {
+                let utf8 = w == 1
+                    || internal::decode(rest).is_some_and(|(c, _)| char::from_u32(c).is_some());
+                Ok((Encoding::Internal { utf8 }, w, w, None))
+            } else {
+                Ok((Encoding::Raw { multibyte: true }, 1, 2, None))
+            }
+        }
+    }
+}
+
+fn scan_slow(
     buf: &SharedBuf,
     start: usize,
     end: usize,
-    mut chars: usize,
+    mode: ScanMode,
+    chars: &mut usize,
+    mut map: Option<&mut Mapper<'_>>,
     out: &mut Vec<Chunk>,
-) -> Result<usize, Unheld> {
-    let slice = &buf.as_bytes()[start..end];
-    let mut at = 0;
+) -> Result<(), Unheld> {
+    let slice = &buf[start..end];
+    let (mut at, mut run_enc, mut run_start) = (0usize, None, 0usize);
+    let mut raw_buf: Vec<u8> = Vec::new();
     while at < slice.len() {
-        let (code, width) = internal::decode(&slice[at..]).ok_or(Unheld::Malformed)?;
-        if char::from_u32(code).is_some() {
-            let run = at;
-            while let Some((c, w)) = internal::decode(&slice[at..])
-                && char::from_u32(c).is_some()
-            {
-                (at, chars) = (at + w, chars + 1);
+        let (enc, old_w, new_w, decoded_raw) = classify_step(&slice[at..], mode, *chars)?;
+        if run_enc != Some(enc) {
+            if let Some(e) = run_enc {
+                flush_run(buf, e, start + run_start, start + at, &mut raw_buf, out);
             }
-            simdutf8::basic::from_utf8(&slice[run..at]).map_err(|_| Unheld::Malformed)?;
-            out.push(Chunk::new_utf8(buf.clone(), start + run, start + at));
-        } else if code > 0x3F_FF7F {
-            let mut raw = Vec::new();
-            while let Some((c, w)) = internal::decode(&slice[at..])
-                && c > 0x3F_FF7F
-            {
-                raw.push(u8::try_from(c - BYTE8_OFFSET).map_err(|_| Unheld::Malformed)?);
-                (at, chars) = (at + w, chars + 1);
-            }
-            let len = raw.len();
-            out.push(Chunk::new_raw(SharedBuf::from_vec(raw), 0, len, true));
-        } else if is_canonical_verbatim(code, width) {
-            let run = at;
-            while let Some((c, w)) = internal::decode(&slice[at..])
-                && is_canonical_verbatim(c, w)
-            {
-                (at, chars) = (at + w, chars + 1);
-            }
-            out.push(Chunk::new_verbatim(buf.clone(), start + run, start + at));
-        } else if (0x20_0000..=0x3F_FF7F).contains(&code) && width == 5 {
-            return Err(Unheld::FiveByte { code, chars });
-        } else {
-            return Err(Unheld::Malformed);
+            (run_enc, run_start) = (Some(enc), at);
         }
+        if let Some(b) = decoded_raw {
+            raw_buf.push(b);
+        }
+        if let Some(m) = map.as_deref_mut() {
+            m.unit(old_w, new_w);
+        }
+        at += old_w;
+        *chars += 1;
     }
-    Ok(chars)
+    if let Some(e) = run_enc {
+        flush_run(buf, e, start + run_start, end, &mut raw_buf, out);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -803,7 +937,7 @@ mod tests {
 
     #[test]
     fn split_inside_raw_multibyte_chunk_at_gnu_positions() {
-        let c = Chunk::new_raw(SharedBuf::from_vec(b"a\x80\n\xffz".to_vec()), 0, 5, true);
+        let c = Chunk::new_raw(Arc::new(b"a\x80\n\xffz".to_vec()), 0, 5, true);
         assert_eq!((c.gnu_len(), c.chars), (7, 5));
         assert!(c.is_boundary(0) && c.is_boundary(1) && !c.is_boundary(2) && c.is_boundary(3));
         assert!(c.is_boundary(4) && !c.is_boundary(5) && c.is_boundary(6) && c.is_boundary(7));
@@ -819,12 +953,19 @@ mod tests {
         assert_eq!(right.char_at(2), Some((u32::from('z'), 1)));
 
         let (r_left, r_right) = right.split(2);
-        assert_eq!((r_left.kind, r_right.kind), (ChunkKind::RawMultibyte, ChunkKind::Utf8));
+        assert_eq!(
+            (r_left.enc, r_right.enc),
+            (
+                Encoding::Raw { multibyte: true },
+                Encoding::Internal { utf8: true }
+            )
+        );
     }
 
     #[test]
     fn mixed_input_splits_into_utf8_and_raw_chunks() {
-        let chunks = chunks_from_mixed(b"hello \xc3\xa9 \xff\xfe world".to_vec());
+        let chunks = scan_owned_chunks([b"hello \xc3\xa9 \xff\xfe world".to_vec()], ScanMode::Mixed)
+            .expect("mixed");
         let slices: Vec<_> = chunks.iter().map(Chunk::as_slice).collect();
         assert_eq!(
             slices,
@@ -834,5 +975,16 @@ mod tests {
                 Slice::Utf8(" world"),
             ]
         );
+    }
+
+    #[test]
+    fn cross_chunk_carry_joins_split_multibyte_sequences() {
+        let chunks = scan_owned_chunks([b"hi \xc3".to_vec(), b"\xa9!".to_vec()], ScanMode::Internal)
+            .expect("internal");
+        let joined: String = chunks
+            .iter()
+            .map(|c| c.as_slice().as_str().expect("utf8"))
+            .collect();
+        assert_eq!(joined, "hi é!");
     }
 }

@@ -5,7 +5,7 @@
 
 #[cfg(test)]
 use crate::live::Seen;
-use crate::tree::{Item, Tree};
+use crate::tree::{Item, Summarized, Tree};
 use std::ops::Range;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -14,11 +14,14 @@ struct Run<V> {
     value: V,
 }
 
-impl<V: Clone> Item for Run<V> {
+impl<V> Summarized for Run<V> {
     type Summary = usize;
     fn summary(&self) -> usize {
         self.len
     }
+}
+
+impl<V: Clone> Item for Run<V> {
     fn split(&self, at: usize) -> (Self, Self) {
         (
             Run {
@@ -30,9 +33,6 @@ impl<V: Clone> Item for Run<V> {
                 value: self.value.clone(),
             },
         )
-    }
-    fn grow(&mut self, by: usize) {
-        self.len += by;
     }
 }
 
@@ -69,7 +69,7 @@ impl<V: Clone + PartialEq> Runs<V> {
         }
         let end = self.len();
         if end > 0 && self.at(end - 1).is_some_and(|(v, _)| *v == value) {
-            self.tree.grow(end - 1, len);
+            self.tree.update_at(end - 1, |r| r.len += len);
         } else {
             self.tree.push(Run { len, value });
         }
@@ -113,9 +113,9 @@ impl<V: Clone + PartialEq> Runs<V> {
             return;
         }
         if at > 0 && self.at(at - 1).is_some_and(|(v, _)| *v == value) {
-            self.tree.grow(at - 1, len);
+            self.tree.update_at(at - 1, |r| r.len += len);
         } else if self.at(at).is_some_and(|(v, _)| *v == value) {
-            self.tree.grow(at, len);
+            self.tree.update_at(at, |r| r.len += len);
         } else {
             self.splice(at..at, Runs::new(len, value));
         }
