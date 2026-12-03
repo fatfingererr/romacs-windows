@@ -3556,6 +3556,8 @@ version = "0.0.22"
 dependencies = [
  "allsorts",
  "kurbo",
+ "serde_json",
+ "sha2",
  "svgtypes",
 ]
 
@@ -3794,6 +3796,7 @@ dependencies = [
  "romacs-display-protocol",
  "romacs-face",
  "romacs-grammars",
+ "romacs-icon-font",
  "romacs-json",
  "romacs-keeper",
  "romacs-layout",

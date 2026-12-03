@@ -1179,11 +1179,9 @@ Calls `indent-region' for whole buffer."
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; electrifications
 
-(defvar hippie-expand-only-buffers)
-
 (defun vera-electric-tab (&optional prefix)
   "Do what I mean (indent, expand, tab, change indent, etc..).
-If preceding character is part of a word or a paren then `hippie-expand',
+If preceding character is part of a word or a paren then `dabbrev-expand',
 else if right of non whitespace on line then `tab-to-tab-stop',
 else if last command was a tab or return then dedent one step or if a comment
 toggle between normal indent and inline comment indent,
@@ -1196,11 +1194,7 @@ If `vera-intelligent-tab' is nil, always indent line."
 	       (vera-indent-region (region-beginning) (region-end) nil))
 	      ((memq (char-syntax (preceding-char)) '(?w ?_))
 	       (let ((case-fold-search t)
-		     (case-replace nil)
-		     (hippie-expand-only-buffers
-		      (or (and (boundp 'hippie-expand-only-buffers)
-			       hippie-expand-only-buffers)
-			  '(vera-mode))))
+		     (case-replace nil))
 		 (vera-expand-abbrev prefix)))
 	      ((> (current-column) (current-indentation))
 	       (tab-to-tab-stop))
@@ -1298,52 +1292,8 @@ If `vera-intelligent-tab' is nil, always indent line."
 	  (list nil) vera-rvm-constants)
   "Predefined abbreviations for Vera.")
 
-(defvar vera-expand-upper-case nil)
-
-(eval-when-compile (require 'hippie-exp))
-(declare-function he-init-string "hippie-exp" (beg end))
-(declare-function he-dabbrev-beg "hippie-exp" ())
-(declare-function he-string-member "hippie-exp" (str lst &optional trans-case))
-(declare-function he-reset-string "hippie-exp" ())
-(declare-function he-substitute-string "hippie-exp" (str &optional trans-case))
-
-(defun vera-try-expand-abbrev (old)
-  "Try expanding abbreviations from `vera-abbrev-list'."
-  (unless old
-    (he-init-string (he-dabbrev-beg) (point))
-    (setq he-expand-list
-	  (let ((abbrev-list vera-abbrev-list)
-		(sel-abbrev-list '()))
-	    (while abbrev-list
-	      (when (or (not (stringp (car abbrev-list)))
-			(string-match
-			 (concat "^" he-search-string) (car abbrev-list)))
-		(setq sel-abbrev-list
-		      (cons (car abbrev-list) sel-abbrev-list)))
-	      (setq abbrev-list (cdr abbrev-list)))
-	    (nreverse sel-abbrev-list))))
-  (while (and he-expand-list
-	      (or (not (stringp (car he-expand-list)))
-		  (he-string-member (car he-expand-list) he-tried-table t)))
-    (unless (stringp (car he-expand-list))
-      (setq vera-expand-upper-case (car he-expand-list)))
-    (setq he-expand-list (cdr he-expand-list)))
-  (if (null he-expand-list)
-      (progn (when old (he-reset-string))
-	     nil)
-    (he-substitute-string
-     (if vera-expand-upper-case
-	 (upcase (car he-expand-list))
-       (car he-expand-list))
-     t)
-    (setq he-expand-list (cdr he-expand-list))
-    t))
-
 ;; function for expanding abbrevs and dabbrevs
-(defalias 'vera-expand-abbrev
-  (make-hippie-expand-function '(try-expand-dabbrev
-				 try-expand-dabbrev-all-buffers
-				 vera-try-expand-abbrev)))
+(defalias 'vera-expand-abbrev #'dabbrev-expand)
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Comments

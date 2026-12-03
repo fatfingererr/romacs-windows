@@ -791,7 +791,7 @@ defined in org-duration.el.")
     (require 'org-element)
     (org-element-cache-reset 'all)))
 
-(defcustom org-modules '(ol-doi ol-w3m ol-bbdb ol-bibtex ol-docview ol-info ol-irc ol-eww)
+(defcustom org-modules '(ol-doi ol-bibtex ol-docview ol-info ol-irc ol-eww)
   "Modules that should always be loaded together with org.el.
 
 If a description starts with <C>, the file is not part of Emacs and Org mode,
@@ -3979,7 +3979,6 @@ This is needed for font-lock setup.")
 (defvar mark-active)
 
 ;; Various packages
-(declare-function calc-eval "calc" (str &optional separator &rest args))
 (declare-function calendar-forward-day "cal-move" (arg))
 (declare-function calendar-goto-date "cal-move" (date))
 (declare-function calendar-goto-today "cal-move" ())
@@ -17892,7 +17891,7 @@ this numeric value."
       (setq nap (buffer-substring-no-properties
 		 (+ pos beg) (+ pos beg end)))
       (delete-region (+ pos beg) (+ pos beg end))
-      (insert (calc-eval (concat (number-to-string inc) "+" nap))))
+      (insert (number-to-string (+ inc (string-to-number nap)))))
     (when (org-at-table-p)
       (org-table-align)
       (org-table-end-of-field 1))))

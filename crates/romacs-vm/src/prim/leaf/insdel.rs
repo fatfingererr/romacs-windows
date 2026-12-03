@@ -208,11 +208,7 @@ impl Leaf<'_> {
     pub(crate) fn widen_current(&mut self) -> std::result::Result<(), Fault> {
         self.drop_labeled()?;
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        match self.vm.objects.entry_mut(index) {
-            data::Object::Buffer(b) => b.widen(),
-            data::Object::ByteBuffer(b) => b.restriction = crate::coordinates::ByteOffset(0)..crate::coordinates::ByteOffset(b.bytes.len()),
-            _ => return Err(Fault::Error("buffer required".into())),
-        }
+        self.vm.text_at_mut(index).map_err(Fault::Error)?.widen();
         self.vm.display_state.version += 1;
         Ok(())
     }
