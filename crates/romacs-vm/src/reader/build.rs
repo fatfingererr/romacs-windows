@@ -74,11 +74,7 @@ impl Vm {
             Ok((m.buffer, at, true))
         } else {
             self.require_live_buffer(source)?;
-            let at = match self.object(source)? {
-                Object::Buffer(b) => b.point.0,
-                Object::ByteBuffer(b) => b.point.0,
-                _ => unreachable!(),
-            };
+            let at = self.text(source)?.point().0;
             Ok((source, at, false))
         }
     }
@@ -98,11 +94,7 @@ impl Vm {
                 return Err("invalid marker anchor".into());
             }
         } else {
-            match self.object_mut(buffer)? {
-                Object::Buffer(b) => b.point = ByteOffset(at),
-                Object::ByteBuffer(b) => b.point = ByteOffset(at),
-                _ => unreachable!(),
-            }
+            self.text_mut(buffer)?.set_point(ByteOffset(at));
         }
         Ok(())
     }

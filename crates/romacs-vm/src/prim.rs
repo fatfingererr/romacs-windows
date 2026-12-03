@@ -250,6 +250,7 @@ pub(crate) struct PrimDesc {
 /// otherwise see `prim`'s private fields): a leaf body cannot name `Vm`, so it
 /// cannot call `collect`, `execute` or `load`. Proven by compile-fail probe.
 pub(crate) use leaf::graphics::{IMAGE_ERROR_LOG, ImageEnv};
+pub(crate) use leaf::agent_log::AgentLogs;
 mod leaf {
     use super::super::*;
     use super::Fault;
@@ -600,12 +601,7 @@ mod leaf {
         }
         /// Point of the current buffer as a 1-based character position.
         pub(crate) fn point(&mut self) -> std::result::Result<i64, Fault> {
-            let index = self.vm.buffer_index().map_err(|e| Fault::Error(e.to_string()))?;
-            match &self.vm.objects[index] {
-                data::Object::Buffer(t) => Ok(t.char_of_byte(t.point).map_err(|e| Fault::Error(e.to_string()))?.0 as i64 + 1),
-                data::Object::ByteBuffer(b) => Ok(b.point.0 as i64 + 1),
-                _ => Err(Fault::Error("buffer required".into())),
-            }
+            self.vm.current_text().and_then(crate::text_access::TextRef::pt).map_err(Fault::Error)
         }
         /// The interactive spec a compiled closure was created with (GNU's
         /// CLOSURE_INTERACTIVE slot), as `(SPEC . THUNK)`: THUNK evaluates a
@@ -896,6 +892,9 @@ mod leaf {
         }
         pub fn make_string(&mut self, bytes: impl Into<data::StrBytes>, multibyte: bool) -> Value {
             self.vm.make_lisp_string(bytes, multibyte)
+        }
+        pub fn make_multibyte_string(&mut self, bytes: impl Into<data::StrBytes>, chars: usize, utf8: bool) -> Value {
+            self.vm.make_multibyte_lisp_string(bytes, chars, utf8)
         }
         pub fn byte_string(&mut self, bytes: &[u8]) -> Value {
             self.vm.byte_string(bytes)
@@ -2314,6 +2313,7 @@ mod leaf {
     mod foreign;
     pub(crate) mod treesit;
     pub(crate) mod inotify;
+    pub(crate) mod agent_log;
     mod process;
     mod process_output;
     mod process_wait;

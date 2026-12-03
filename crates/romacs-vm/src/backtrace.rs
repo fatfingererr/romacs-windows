@@ -138,9 +138,6 @@ pub(super) struct Backtrace {
     /// counter's overflow path, which records the symbol called through.
     /// Symbols are stable slot IDs, so the record needs no tracing.
     observed: Option<(usize, Vec<usize>)>,
-    /// The only symbols an observation records, sorted (`observe_only`);
-    /// empty records every one.
-    only: Vec<usize>,
 }
 impl Backtrace {
     /// Continue the VM's activation sequence in the next active turn.
@@ -153,6 +150,13 @@ impl Backtrace {
     #[inline(always)]
     pub fn has_room(&self) -> bool {
         self.next_token != usize::MAX && self.frames.len() < self.frames.capacity()
+    }
+    /// Advance the call counter for a derived Lisp call while startup is not
+    /// observed (`Vm::call_flags` has `CALL_OBSERVING` clear).
+    #[inline(always)]
+    pub fn bump_derived_token(&mut self) {
+        debug_assert_ne!(self.next_token, usize::MAX);
+        self.next_token += 1;
     }
     /// A Lisp call that records no activation, its frame being its entry
     /// (`threaded::Frame::derived`): its token, and the count of native
@@ -215,8 +219,7 @@ impl Backtrace {
     fn observed_call(&mut self, function: Value) -> usize {
         let (counter, calls) = self.observed.as_mut().expect("backtrace token exhausted");
         *counter = counter.checked_add(1).expect("backtrace token exhausted");
-        let only = &self.only;
-        calls.extend(function.index_if(7).and_then(|i| i.checked_sub(1)).filter(|slot| only.is_empty() || only.binary_search(slot).is_ok()));
+        calls.extend(function.index_if(7).and_then(|i| i.checked_sub(1)));
         *counter
     }
     /// Every call entered so far, observed or not.
@@ -227,15 +230,8 @@ impl Backtrace {
     pub fn observing(&self) -> bool {
         self.observed.is_some()
     }
-    /// Record the calls through ONLY's symbols, from now until `observed`.
-    pub fn observe_only(&mut self, mut only: Vec<usize>) {
-        only.sort_unstable();
-        self.observe();
-        self.only = only;
-    }
     /// Record the functions every call names, from now until `observed`.
     pub fn observe(&mut self) {
-        self.only.clear();
         self.observed = Some((std::mem::replace(&mut self.next_token, usize::MAX), Vec::new()));
     }
     /// The symbols called through since `observe`, in call order, and the
@@ -243,7 +239,6 @@ impl Backtrace {
     pub fn observed(&mut self) -> Vec<usize> {
         let (counter, calls) = self.observed.take().expect("observing calls");
         self.next_token = counter;
-        self.only.clear();
         calls
     }
     pub fn leave(&mut self, mark: usize) {

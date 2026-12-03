@@ -2344,6 +2344,37 @@ buffers which are visiting a file."
 		   '((filename . ".*"))) t))
 
 ;;;###autoload
+(defalias 'list-buffers #'ibuffer)
+;;;###autoload
+(defalias 'buffer-menu #'ibuffer)
+;;;###autoload
+(defalias 'buffer-menu-other-window #'ibuffer-other-window)
+
+;;;###autoload
+(defun list-buffers-noselect (&optional files-only buffer-list)
+  "Create and return an Ibuffer buffer listing buffers without selecting it.
+If FILES-ONLY is non-nil, list only file-visiting buffers.
+If BUFFER-LIST is non-nil (a list of buffers or a function returning one),
+restrict the listing to those buffers."
+  (let* ((buf (get-buffer-create "*Buffer List*"))
+	 (qualifiers
+	  (delq nil
+		(list (when files-only '(filename . ".*"))
+		      (when buffer-list
+			`(predicate . (memq (current-buffer)
+					    ,(if (functionp buffer-list)
+						 `(funcall ',buffer-list)
+					       `',buffer-list))))))))
+    (with-current-buffer buf
+      (unless (derived-mode-p 'ibuffer-mode)
+	(ibuffer-mode))
+      (when qualifiers
+	(require 'ibuf-ext)
+	(setq ibuffer-filtering-qualifiers qualifiers))
+      (ibuffer-update nil t))
+    buf))
+
+;;;###autoload
 (defun ibuffer-other-window (&optional files-only)
   "Like `ibuffer', but displayed in another window by default.
 If optional argument FILES-ONLY is non-nil, then add a filter for

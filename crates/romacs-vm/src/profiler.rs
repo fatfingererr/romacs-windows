@@ -177,6 +177,11 @@ impl Vm {
             self.debug_hooks_changed();
         }
     }
+    /// Recompute `profiler.active` and mirror it into `Vm::call_flags`.
+    fn update_profiler_active(&mut self) {
+        self.profiler.update_active();
+        self.set_call_flag(CALL_PROFILER, self.profiler.active);
+    }
     /// Rearm the call hooks after `debug-on-next-call' or a debug-on-exit
     /// flag changed. Arming the next call bumps the world version: no
     /// speculative inline body, which has no frame, hides that call.
@@ -187,7 +192,7 @@ impl Vm {
         }
         self.profiler.next_call = next_call;
         self.profiler.exit_flags = self.mutator.backtrace.has_exit_flags() || self.mutator_rest.flagged_frames != 0;
-        self.profiler.update_active();
+        self.update_profiler_active();
     }
     /// Charge what the meters took since the last boundary to the stack.
     #[cold]
@@ -268,13 +273,13 @@ impl Vm {
             self.profiler.cpu_log = Some(self.profiler_log());
         }
         self.profiler.cpu = Some(Cpu { interval, ticks, _sampler: sampler });
-        self.profiler.update_active();
+        self.update_profiler_active();
         Ok(())
     }
     /// Fprofiler_cpu_stop: whether it was running. The log stays.
     pub(super) fn profiler_cpu_stop(&mut self) -> bool {
         let was = self.profiler.cpu.take().is_some();
-        self.profiler.update_active();
+        self.update_profiler_active();
         was
     }
     pub(super) fn profiler_cpu_running(&self) -> bool {
@@ -301,13 +306,13 @@ impl Vm {
             self.profiler.memory_log = Some(self.profiler_log());
         }
         self.profiler.memory = Some(self.heap_mark());
-        self.profiler.update_active();
+        self.update_profiler_active();
         Ok(())
     }
     /// Fprofiler_memory_stop: whether it was running. The log stays.
     pub(super) fn profiler_memory_stop(&mut self) -> bool {
         let was = self.profiler.memory.take().is_some();
-        self.profiler.update_active();
+        self.update_profiler_active();
         was
     }
     pub(super) fn profiler_memory_running(&self) -> bool {

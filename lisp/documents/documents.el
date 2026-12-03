@@ -41,9 +41,16 @@
 
 (defgroup documents nil "Viewing documents." :group 'files :prefix "documents-")
 
-(defcustom documents-extensions '("pdf" "epub" "xps" "cbz" "fb2" "mobi" "oxps")
+;;;###autoload
+(defcustom documents-extensions
+  '("pdf" "xps" "oxps" "epub" "fb2" "mobi" "cbz")
   "The extensions of files Romacs views as documents."
   :type '(repeat string))
+
+;;;###autoload
+(defconst documents-unviewable-extensions
+  '("djvu" "dvi" "odt" "ods" "odp" "odg" "odf" "docx" "xlsx" "pptx" "hwpx")
+  "Document formats Romacs visits as plain files rather than in the viewer.")
 
 (defcustom documents-fit 'width
   "How large pages are shown at first: to the window's width, whole, or a scale."
@@ -592,36 +599,28 @@ CENTER shows Y a third of the way down the window rather than at its top."
 (declare-function org-link-store-props "ol" (&rest plist))
 (declare-function org-link-set-parameters "ol" (type &rest parameters))
 (declare-function org-open-file "org" (path &optional in-emacs line search))
-(declare-function org-docview-open "ol-docview" (link _))
-(declare-function org-docview-store-link "ol-docview" (&optional interactive?))
 (declare-function org-store-link "ol" (arg &optional interactive?))
 
 ;;;###autoload
-(defun documents-store-link (&optional interactive)
-  "Store an Org link to the page shown; in doc-view, GNU's, for INTERACTIVE."
-  (cond ((derived-mode-p 'documents-mode)
-         (pcase-let ((`(,link . ,description) (documents-citation)))
-           (org-link-store-props :type "docview" :link link :description description)))
-        ((derived-mode-p 'doc-view-mode) (org-docview-store-link interactive))))
+(defun documents-store-link (&optional _interactive)
+  "Store an Org link to the page shown."
+  (when (derived-mode-p 'documents-mode)
+    (pcase-let ((`(,link . ,description) (documents-citation)))
+      (org-link-store-props :type "docview" :link link :description description))))
 
 ;;;###autoload
-(defun documents-open-link (path &optional argument)
-  "Open PATH: FILE, FILE::PAGE or FILE::PAGE++HEIGHT.
-A file Romacs does not view goes to `org-docview-open', with ARGUMENT."
+(defun documents-open-link (path &optional _argument)
+  "Open PATH: FILE, FILE::PAGE or FILE::PAGE++HEIGHT."
   (string-match "\\`\\(.*?\\)\\(?:::\\([0-9]+\\)\\(?:\\+\\+.*\\)?\\)?\\'" path)
   (let ((file (match-string 1 path)) (page (match-string 2 path)))
-    (if (not (documents-viewable-p (expand-file-name file)))
-        (progn (require 'ol-docview) (org-docview-open path argument))
-      (org-open-file file 1)
-      (when (and page (derived-mode-p 'documents-mode)) (documents-goto-page (string-to-number page))))))
+    (unless (file-exists-p file) (user-error "No such file: %s" file))
+    (org-open-file file 1)
+    (when (and page (derived-mode-p 'documents-mode)) (documents-goto-page (string-to-number page)))))
 
 ;;;###autoload
 (with-eval-after-load 'ol
   (org-link-set-parameters "pdfview" :follow #'documents-open-link))
 
-;;;###autoload
-(with-eval-after-load 'ol-docview
-  (org-link-set-parameters "docview" :follow #'documents-open-link :store #'documents-store-link))
 
 ;;;; Saved sessions
 
@@ -771,12 +770,25 @@ A file Romacs does not view goes to `org-docview-open', with ARGUMENT."
         (current-buffer)))))
 
 ;;;###autoload
+(defun documents-unviewable-mode ()
+  "Visit a document Romacs does not view as the plain file it is, saying so."
+  (fundamental-mode)
+  (message "Romacs does not view %s files; this is the file as it is"
+           (upcase (or (file-name-extension (or buffer-file-name "")) "such"))))
+
+;;;###autoload
 (autoload 'documents-mode "documents" "View a document.")
 ;;;###autoload
-(add-hook 'find-file-viewer-functions #'documents-visit)
-;; What runs `normal-mode' on a document's buffer keeps its mode.
+(defalias 'doc-view-mode #'documents-mode)
 ;;;###autoload
-(add-to-list 'auto-mode-alist '("\\.\\(?:[pP][dD][fF]\\|[eE][pP][uU][bB]\\|[cC][bB][zZ]\\|[xX][pP][sS]\\)\\'" . documents-mode))
+(add-hook 'find-file-viewer-functions #'documents-visit)
+;; What runs `normal-mode' on a document's buffer keeps its mode.  The
+;; matching ignores case (`auto-mode-case-fold').
+;;;###autoload
+(add-to-list 'auto-mode-alist (cons (concat "\\." (regexp-opt documents-extensions) "\\'") 'documents-mode))
+;;;###autoload
+(add-to-list 'auto-mode-alist (cons (concat "\\." (regexp-opt documents-unviewable-extensions) "\\'")
+                                    'documents-unviewable-mode))
 
 (provide 'documents)
 ;;; documents.el ends here

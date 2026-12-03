@@ -186,7 +186,7 @@ fn start(text: &str, tag: &Tag<'_>, range: &Range<usize>, depth: u32, open: &mut
             Frame::Around(kind)
         }
         Tag::CodeBlock(kind) => {
-            spans.push(element(Kind::CodeBlock));
+            spans.push(code_block(text, kind, range, depth));
             if matches!(kind, CodeBlockKind::Fenced(_)) { Frame::Fenced } else { Frame::Indented }
         }
         Tag::BlockQuote(_) => {
@@ -231,6 +231,21 @@ fn start(text: &str, tag: &Tag<'_>, range: &Range<usize>, depth: u32, open: &mut
         }
         _ => Frame::Plain,
     }
+}
+
+/// A code block's span: a fenced one's through its closing fence's line
+/// break, so a band that extends to the window's edge (`:extend') reaches
+/// it on that line too.
+fn code_block(text: &str, kind: &CodeBlockKind<'_>, range: &Range<usize>, depth: u32) -> Span {
+    let rest = &text[range.end..];
+    let line_break = if !matches!(kind, CodeBlockKind::Fenced(_)) || text[range.clone()].ends_with('\n') {
+        0
+    } else if rest.starts_with("\r\n") {
+        2
+    } else {
+        usize::from(rest.starts_with('\n'))
+    };
+    Span { start: range.start, end: range.end + line_break, kind: Kind::CodeBlock, depth }
 }
 
 /// The innermost table open.

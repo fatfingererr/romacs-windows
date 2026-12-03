@@ -16,8 +16,12 @@ romacs-face = { path = "../romacs-face" }
 romacs-regex = { path = "../romacs-regex" }
 romacs-snapshot = { path = "../romacs-snapshot" }
 romacs-json = { path = "../romacs-json" }
+# Agent harnesses' own logs read a page at a time (src/prims/agent_log.rs).
+romacs-agent-log = { path = "../romacs-agent-log" }
 romacs-allocator.workspace = true
 romacs-logo = { path = "../romacs-logo" }
+# Romacs Icons' glyph names (prims/icons.rs).
+romacs-icon-font = { path = "../romacs-icon-font" }
 str_indices = "=0.4.4"
 serde_json = "1"
 num-bigint = "0.4"

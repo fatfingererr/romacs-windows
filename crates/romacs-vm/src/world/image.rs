@@ -55,7 +55,7 @@ impl Vm {
     }
     /// Why this VM cannot be captured, or Ok when it can.
     pub fn world_quiescent(&self) -> Result<(), String> {
-        let checks: [(&str, bool); 45] = [
+        let checks: [(&str, bool); 39] = [
             ("stack", self.mutator.stack.is_empty()),
             ("site_leaf", self.mutator_rest.site_leaf == (0, 0)),
             ("images", self.images.is_empty()),
@@ -86,12 +86,6 @@ impl Vm {
             ("rooted", self.rooted.is_empty()),
             ("execution", self.mutator_rest.execution.holds_nothing()),
             ("spare_programs", self.mutator_rest.spare_programs.is_empty()),
-            ("regexp_cache", self.mutator_rest.regexp_cache.is_empty()),
-            ("treesit_queries", self.treesit_queries.is_empty()),
-            ("flat_tables", self.flat_tables.is_empty()),
-            ("string_pool", self.string_pool_empty()),
-            ("mode_line_forms", self.mode_line_forms.is_empty()),
-            ("lambda_lists", self.lambda_lists.is_empty()),
             ("status_bar_line", self.status_bar_line.is_none()),
             ("idle_since", self.idle_since.is_none()),
             ("profiler", self.profiler.is_idle()),
@@ -113,7 +107,24 @@ impl Vm {
         if let Some((field, _)) = checks.iter().find(|(_, ok)| !ok) {
             return Err(format!("no world captured: {field} is not at rest"));
         }
+        self.caches_quiescent()?;
         self.no_foreign_resource()
+    }
+    /// Derived caches `world_normalize` clears before capture.
+    fn caches_quiescent(&self) -> Result<(), String> {
+        let checks = [
+            ("regexp_cache", self.mutator_rest.regexp_cache.is_empty()),
+            ("file_name_patterns", self.file_name_patterns.is_empty()),
+            ("treesit_queries", self.treesit_queries.is_empty()),
+            ("flat_tables", self.flat_tables.is_empty()),
+            ("string_pool", self.string_pool_empty()),
+            ("mode_line_forms", self.mode_line_forms.is_empty()),
+            ("lambda_lists", self.lambda_lists.is_empty()),
+        ];
+        if let Some((field, _)) = checks.iter().find(|(_, ok)| !ok) {
+            return Err(format!("no world captured: {field} is not at rest"));
+        }
+        Ok(())
     }
     /// Why an object of this VM cannot be captured: a resource of this
     /// process (`Object::foreign_resource`).
@@ -377,6 +388,9 @@ pub fn restore<T: super::safe::SnapshotSafe + 'static>(key: &[u8; 32]) -> Result
     // The at-rest fields are this process's to make, before anything runs.
     // Only the VM, the image's root, has them (`#[snapshot(root)]`).
     root.0.renew();
+    // Profiler is `#[snapshot(at_rest)]`, so a live image captured with
+    // profiling on restores with an idle profiler: recompute `call_flags`.
+    root.0.sync_call_flags();
     // To this process the image is a generation no collection frees, and of
     // which a full reads only what may name the rest.
     root.0.make_image_permanent();

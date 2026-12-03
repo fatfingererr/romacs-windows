@@ -231,6 +231,7 @@ mod local_vars;
 mod intervals;
 mod properties;
 pub mod text;
+mod text_access;
 mod backtrace;
 mod binding_exchange;
 mod inspect;
@@ -1422,6 +1423,11 @@ pub(crate) const ATTEND_REGION_COLLECT: u8 = 1;
 // The image's root (`#[snapshot(root)]`), not itself SnapshotSafe: a VM
 // enters an image only as the primary, which `world::image::capture`
 // validates, never inside a carry, where nothing would.
+/// `Vm::call_flags` bit: profiler, debug-on-next-call, or debug-on-exit is active.
+pub(crate) const CALL_PROFILER: u8 = 1 << 0;
+/// `Vm::call_flags` bit: startup call observation is active (`Backtrace::observe`).
+pub(crate) const CALL_OBSERVING: u8 = 1 << 1;
+
 #[derive(romacs_snapshot::Snapshot)]
 #[snapshot(root)]
 pub struct Vm {
@@ -1455,6 +1461,10 @@ pub struct Vm {
     window_state: window::WindowState,
     // GC_CLASS(Free)
     world_version: u64,
+    /// Nonzero while a rare VM-wide call hook is active (`CALL_PROFILER`,
+    /// `CALL_OBSERVING`), tested once with `Engine::call_flags` on frame entry.
+    // GC_CLASS(Free)
+    call_flags: u8,
     // CELL(Plain)
     #[cfg(test)]
     // GC_CLASS(Free)
@@ -1509,6 +1519,11 @@ pub struct Vm {
     // Compiled tree-sitter queries by grammar and text: no Value (`treesit::query_memo`).
     // GC_CLASS(Free)
     treesit_queries: treesit::query_memo::Memo,
+    /// The compiled `file-name-handler-alist` patterns (`regexp_plain.rs`).
+    #[snapshot(at_rest)]
+    // Compiled file-name patterns: no Value, so no collection drops them.
+    // GC_CLASS(Free)
+    file_name_patterns: regexp::FileNamePatterns,
     /// The char tables read as flat rows (`char_table::flat`).
     #[snapshot(at_rest)]
     // Copies of char tables' entries, dropped at every collection
@@ -1715,6 +1730,11 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     inotify: Option<std::os::fd::OwnedFd>,
+    /// The harness logs open for paging, by handle (`prim/leaf/agent_log.rs`):
+    /// this process's files.
+    #[snapshot(at_rest)]
+    // GC_CLASS(Free)
+    agent_logs: prim::AgentLogs,
     // GC_CLASS(Free)
     buffer_slot: usize,
     /// The internal variable whose bindings are an edit's holds (`change_hold.rs`).
@@ -1973,6 +1993,11 @@ pub struct Vm {
     #[snapshot(fresh)]
     // GC_CLASS(Root)
     rooted: handle::RootSet,
+    /// Gives the arena's free memory back once the fields above are
+    /// dropped (`gc_mark::ArenaSettle`): last, so that it drops last.
+    #[snapshot(fresh)]
+    // GC_CLASS(Free)
+    settle: gc_mark::ArenaSettle,
 }
 impl Default for Vm {
     fn default() -> Self {
@@ -2023,6 +2048,7 @@ impl Vm {
             display_state: display::DisplayState::new(),
             window_state: window::WindowState::default(),
             world_version: 1,
+            call_flags: 0,
             #[cfg(test)]
             variable_read_probes: std::cell::Cell::new(0),
             #[cfg(test)]
@@ -2049,6 +2075,7 @@ impl Vm {
             mutator_rest: mutator::MutatorRest::default(),
             owner_turns: Default::default(),
             treesit_queries: treesit::query_memo::Memo::default(),
+            file_name_patterns: regexp::FileNamePatterns::default(),
             flat_tables: char_table::FlatTables::default(),
             string_pool: Default::default(),
             caches_filled: Vec::new(),
@@ -2094,6 +2121,7 @@ impl Vm {
             keeper: None,
             live_image: world::save::Saver::default(),
             inotify: None,
+            agent_logs: prim::AgentLogs::default(),
             buffer_slot: 0,
             hold_slot: 0,
             multibyte_slot: 0,
@@ -2166,6 +2194,7 @@ impl Vm {
             undo_offers_due: false,
             conditions: conditions::Registry::default(),
             rooted: handle::RootSet::default(),
+            settle: gc_mark::ArenaSettle,
         };
         // The built-in property keys are the first symbols, each at its
         // place among them: Rust names them as constants.
@@ -2311,6 +2340,17 @@ impl Vm {
             self.known_slot(k);
         }
         for k in crate::prim::prims::process_wait::WAIT_NAMES { self.known_slot(k); }
+    }
+    /// Update one bit of `Vm::call_flags`, keeping the call fast-path summary in sync.
+    #[inline]
+    pub(crate) fn set_call_flag(&mut self, bit: u8, on: bool) {
+        if on { self.call_flags |= bit; } else { self.call_flags &= !bit; }
+    }
+    /// Recompute `Vm::call_flags` from `profiler` and `backtrace` after restoring
+    /// a snapshot whose `#[snapshot(at_rest)]` profiler was renewed idle.
+    pub(crate) fn sync_call_flags(&mut self) {
+        self.call_flags = (u8::from(self.profiler.active) * CALL_PROFILER)
+            | (u8::from(self.mutator.backtrace.observing()) * CALL_OBSERVING);
     }
     /// Publish a semantic function-cell write atomically with both invalidators.
     /// Slot stamps retain precise source-macro dependencies; the world epoch
