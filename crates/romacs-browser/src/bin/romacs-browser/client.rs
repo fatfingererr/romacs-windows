@@ -120,6 +120,15 @@ wrap_render_handler! {
             info.available_rect = info.rect.clone();
             1
         }
+        /// Paints come as shared textures, and only to a framed helper.
+        fn on_accelerated_paint(&self, _browser: Option<&mut Browser>, type_: PaintElementType,
+                                _dirty_rects: Option<&[Rect]>, info: Option<&AcceleratedPaintInfo>) {
+            if *type_.as_ref() != sys::cef_paint_element_type_t::PET_VIEW {
+                crate::paint::popup();
+            } else if let Some(info) = info {
+                crate::paint::send(self.page, info);
+            }
+        }
         fn on_virtual_keyboard_requested(&self, _browser: Option<&mut Browser>, input_mode: TextInputMode) {
             let editable = *input_mode.as_ref() != sys::cef_text_input_mode_t::CEF_TEXT_INPUT_MODE_NONE;
             update(self.page, |state| state.editable_focus = editable);

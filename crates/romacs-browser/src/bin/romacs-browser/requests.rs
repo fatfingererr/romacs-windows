@@ -14,6 +14,10 @@ use crate::state::{self, Page};
 /// How long the helper waits for its pages to close once asked to end.
 const END_GRACE_MS: i64 = 5000;
 
+/// The most paints a second a framed page makes: a display's rate, and
+/// what the frame socket is measured at.
+const FRAME_RATE: i32 = 120;
+
 wrap_task! {
     struct Carry { request: Request }
     impl Task {
@@ -78,14 +82,12 @@ fn open(page: u64, url: &str, viewport: Viewport, hidden: bool) {
             let state = PageState { url: url.to_owned(), loading: true, ..PageState::default() };
             helper.pages.insert(page, Page { browser: None, viewport, state, dirty: true, observer: None });
         }
-        fresh
-    });
-    if fresh != Some(true) {
-        return;
-    }
-    let window = WindowInfo::default().set_as_windowless(0);
+        fresh.then_some(helper.frames.is_some())
+    }).flatten();
+    let Some(framed) = fresh else { return };
+    let (window, settings) = windowless(framed);
     let made = cef::browser_host_create_browser_sync(
-        Some(&window), Some(&mut client::client(page)), Some(&CefString::from(url)), Some(&BrowserSettings::default()), None, None,
+        Some(&window), Some(&mut client::client(page)), Some(&CefString::from(url)), Some(&settings), None, None,
     );
     let Some(host) = made.as_ref().and_then(ImplBrowser::host) else {
         let gone = state::with(|helper| helper.closed(page));
@@ -102,6 +104,18 @@ fn open(page: u64, url: &str, viewport: Viewport, hidden: bool) {
         }
         helper.flush_page(page);
     });
+}
+
+/// A page's window and settings: a framed one paints into shared textures,
+/// at most [`FRAME_RATE`] a second.
+fn windowless(framed: bool) -> (WindowInfo, BrowserSettings) {
+    let mut window = WindowInfo::default().set_as_windowless(0);
+    let mut settings = BrowserSettings::default();
+    if framed {
+        window.shared_texture_enabled = 1;
+        settings.windowless_frame_rate = FRAME_RATE;
+    }
+    (window, settings)
 }
 
 fn go_to(page: u64, go: Go) {

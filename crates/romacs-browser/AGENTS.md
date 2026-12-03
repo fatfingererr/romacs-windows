@@ -9,22 +9,29 @@ Chromium runs it again as each subprocess.
   symbol: only the binary links, against the build's stub.
 - The records are `crates/romacs-browser-proto`'s; staging is its `stage`.
 - The bindings are `crates/vendor/cef` and `crates/vendor/cef-dll-sys`.
-- Without `--headless` Chromium takes the session's display; until a
-  private one exists, sessions pass `--headless`.
+- No GPU code: a framed helper's Wayland endpoint
+  (`crates/romacs-browser/src/display.rs`) advertises the render node and
+  formats the session's `Display` names.
 
 ## Contracts
-- `romacs-browser --control-fd N --profile DIR [--headless]`; anything else
-  is CEF's. Exits: `romacs_browser_proto::exit`. A locked profile's stderr
-  line starts `profile-locked:`, other refusals `init-failed:`.
+- `romacs-browser --control-fd N --profile DIR` and one of `--headless`,
+  `--frames-fd M`; anything else is CEF's. Exits:
+  `romacs_browser_proto::exit`. Stderr lines start `profile-locked:`,
+  `init-failed:`, `display-missing:` (a framed helper's first request was
+  no `Display`), `display-failed:`, or `frames-closed:`.
 - The first libcef call in every process is `cef_api_hash(15100, 0)`.
 - A reply over a record's size is sent as a failed call saying so.
 - A page's pending state is pushed before each of its events, and changed
   state at most once per loop turn.
+- A framed page paints at most 120 a second; each paint waits 50 ms at
+  most for its ack, else is dropped. A frame socket that fails is closed
+  for good. At exit a framed helper prints `frames: sent= acked= dropped=`.
 
 ## Tests
 - `cargo test --offline -p romacs-browser`: the library's units, and the
   helper run staged (`crates/romacs-browser/tests/helper.rs`). Without
-  `/usr/lib/cef` the page and profile tests print `skipped:`.
+  `/usr/lib/cef`, a GPU Vulkan samples DMA-BUFs on, or an Xvfb
+  (`ROMACS_TEST_XVFB`), a test that needs it prints `skipped:`.
 
 ## Traps
 - libcef must come before libc in the binary's needed list (`ffi.rs`'s
@@ -35,8 +42,13 @@ Chromium runs it again as each subprocess.
   with ETXTBSY: stage and spawn under one lock.
 - `PR_SET_PDEATHSIG` fires when the spawning thread ends: spawn the helper
   from a thread that lives as long as the session.
+- Chromium on Ozone Wayland waits forever without `wl_compositor` and a
+  `wl_output` whose `done` came, and paints nothing without DMA-BUF feedback.
 
 ## Decisions
 - 2026-12-03: headless is `--ozone-platform=headless --use-angle=swiftshader`;
   without the second the GPU process fails on a missing X display, retried.
-- 2026-12-03: popups are refused until they can be pages of their own.
+- 2026-12-03: popups are refused until they can be pages of their own; a
+  popup widget's paint is not sent, and said once on stderr.
+- 2026-12-03: `WAYLAND_DISPLAY` is set before any thread runs: it alone
+  points Chromium at the endpoint. `DISPLAY` and the session bus stay.

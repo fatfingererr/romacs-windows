@@ -2,8 +2,13 @@
 //! runtime, with a control socket.
 //!
 //! What needs a real CEF runs when `/usr/lib/cef/libcef.so` exists and says
-//! `skipped:` otherwise. The ABI and loader refusals run everywhere: their
-//! libcef is the build's stub, or none.
+//! `skipped:` otherwise; a framed helper needs a GPU Vulkan samples
+//! DMA-BUFs on as well, and its X11 run an `Xvfb` (`ROMACS_TEST_XVFB` or on
+//! `PATH`). The ABI and loader refusals run everywhere: their libcef is the
+//! build's stub, or none.
+
+#[path = "support/formats.rs"]
+mod formats;
 
 use std::io::{Read, Write};
 use std::os::fd::AsFd;
@@ -11,11 +16,12 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use romacs_browser_proto::stage::{self, Runtime};
-use romacs_browser_proto::{PageEvent, PageState, Push, Request, Viewport, exit};
+use romacs_browser_proto::{FRAME_CLASS, PageEvent, PageState, Push, Request, Viewport, exit, frame};
 use romacs_record::{Decoder, Hello};
 
 const CEF: &str = "/usr/lib/cef";
@@ -56,28 +62,53 @@ fn staged(runtime: &Runtime, root: &Path) -> PathBuf {
     stage::stage(runtime, helper(), root).expect("staged")
 }
 
+/// How a test starts the helper: headless by default.
+#[derive(Default)]
+struct Launch {
+    /// Framed, with a frame socket the test plays the display on.
+    frames: bool,
+    /// An X display to leave it, as an X11 session would.
+    x_display: Option<String>,
+}
+
 /// The helper staged in DIR, run on PROFILE with a control socket, headless,
 /// in a process group of its own, away from any display.
 fn spawn(dir: &Path, profile: &Path) -> (Child, Session) {
+    let (child, session, _) = spawn_with(dir, profile, &Launch::default());
+    (child, session)
+}
+
+/// The session's end of a new socket pair, and the helper's, inheritable
+/// as a number. Call it holding [`SPAWN`].
+fn inheritable_pair() -> (UnixStream, UnixStream, String) {
     let (ours, theirs) = UnixStream::pair().expect("socket pair");
-    let guard = SPAWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     rustix::io::fcntl_setfd(theirs.as_fd(), rustix::io::FdFlags::empty()).expect("inheritable");
     let fd = std::os::fd::AsRawFd::as_raw_fd(&theirs).to_string();
-    let child = Command::new(dir.join(stage::HELPER))
-        .args(["--control-fd", &fd, "--profile"])
-        .arg(profile)
-        .arg("--headless")
-        .env_remove("DISPLAY")
-        .env_remove("WAYLAND_DISPLAY")
-        .env_remove("WAYLAND_SOCKET")
-        .process_group(0)
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn the helper");
-    drop(theirs);
-    drop(guard);
-    (child, Session::new(ours))
+    (ours, theirs, fd)
+}
+
+/// As [`spawn`], as LAUNCH says; and the test's end of the frame socket.
+fn spawn_with(dir: &Path, profile: &Path, launch: &Launch) -> (Child, Session, Option<UnixStream>) {
+    let guard = SPAWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (ours, theirs, fd) = inheritable_pair();
+    let mut command = Command::new(dir.join(stage::HELPER));
+    command.args(["--control-fd", &fd, "--profile"]).arg(profile);
+    for name in ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_SESSION_TYPE"] {
+        command.env_remove(name);
+    }
+    if let Some(display) = &launch.x_display {
+        command.env("DISPLAY", display).env("XDG_SESSION_TYPE", "x11");
+    }
+    let frames = launch.frames.then(inheritable_pair);
+    match &frames {
+        Some((_, _, frames_fd)) => command.args(["--frames-fd", frames_fd]),
+        None => command.arg("--headless"),
+    };
+    let child = command.process_group(0).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().expect("spawn the helper");
+    // The helper's ends close here, before another child can inherit them.
+    let display = frames.map(|(display, _, _)| display);
+    drop((theirs, guard));
+    (child, Session::new(ours), display)
 }
 
 /// The test's side of the control socket.
@@ -298,4 +329,230 @@ fn a_second_helper_on_a_profile_in_use_is_refused() {
     assert!(stderr.contains("profile-locked:") && stderr.contains(&profile.display().to_string()), "{stderr}");
     session.send(&Request::Shutdown);
     assert_eq!(wait(&mut first).0, Some(0));
+}
+
+/// The test's side of a frame socket: it plays the display runtime, keeps
+/// each paint and when it came, and acks them while `ack` holds.
+struct Display {
+    paints: Arc<Mutex<Vec<(Instant, frame::Paint)>>>,
+    /// Descriptors that came beside the paints.
+    fds: Arc<Mutex<usize>>,
+    ack: Arc<AtomicBool>,
+}
+
+impl Display {
+    fn play(stream: UnixStream) -> Self {
+        let display = Self { paints: Arc::default(), fds: Arc::default(), ack: Arc::new(AtomicBool::new(true)) };
+        let (paints, fds, ack) = (display.paints.clone(), display.fds.clone(), display.ack.clone());
+        let mut bytes = Vec::new();
+        Hello { epoch: 0, pid: std::process::id(), classes: vec![romacs_browser_proto::frame_class()] }.record().encode_into(&mut bytes);
+        (&stream).write_all(&bytes).expect("the display's hello");
+        std::thread::spawn(move || {
+            let (mut decoder, mut buffer) = (Decoder::default(), vec![0u8; 16 << 10]);
+            loop {
+                let mut arrived = Vec::new();
+                match romacs_record::channel::receive(&stream, &mut buffer, &mut arrived) {
+                    Ok(0) | Err(_) => return,
+                    Ok(count) => decoder.push(&buffer[..count]),
+                }
+                *fds.lock().expect("fds") += arrived.len();
+                while let Some(record) = decoder.pop().expect("well-formed frames") {
+                    if record.class != FRAME_CLASS || record.kind != frame::PAINT {
+                        continue;
+                    }
+                    let paint = frame::Paint::decode(&record.payload).expect("a paint");
+                    if ack.load(Ordering::SeqCst) {
+                        let mut bytes = Vec::new();
+                        romacs_record::record::encode(paint.seq, FRAME_CLASS, frame::ACK, &frame::ack(paint.page, paint.seq), &mut bytes);
+                        let _ = (&stream).write_all(&bytes);
+                    }
+                    paints.lock().expect("paints").push((Instant::now(), paint));
+                }
+            }
+        });
+        display
+    }
+
+    fn count(&self) -> usize { self.paints.lock().expect("paints").len() }
+
+    /// The paints that came over the next SPAN.
+    fn over(&self, span: Duration) -> u32 {
+        let before = self.count();
+        std::thread::sleep(span);
+        u32::try_from(self.count() - before).unwrap_or(u32::MAX)
+    }
+
+    /// Wait, within the bound, for a paint after the COUNT-th.
+    fn after(&self, count: usize) {
+        let deadline = Instant::now() + BOUND;
+        while self.count() <= count {
+            assert!(Instant::now() < deadline, "no paint within {BOUND:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Say what the paints were, and check each is a DMA-BUF with an
+    /// explicit modifier in a fourcc the display named.
+    fn check(&self, formats: &[(u32, u64)]) {
+        let paints = self.paints.lock().expect("paints");
+        let first = &paints.first().expect("a paint").1;
+        let fourcc = String::from_utf8_lossy(&first.format.to_le_bytes()).into_owned();
+        println!("paint: {}x{} {fourcc} modifier {:#018x} planes {:?}", first.width, first.height, first.modifier, first.planes);
+        let planes: usize = paints.iter().map(|(_, paint)| paint.planes.len()).sum();
+        assert_eq!(*self.fds.lock().expect("fds"), planes, "a descriptor beside each plane");
+        for (_, paint) in paints.iter() {
+            assert_ne!(paint.modifier, formats::MOD_INVALID, "{paint:?}");
+            assert!(formats.contains(&(paint.format, paint.modifier)), "a format the display did not name: {paint:?}");
+            assert!(!paint.planes.is_empty() && paint.width > 0 && paint.height > 0, "{paint:?}");
+        }
+    }
+}
+
+/// The GPU the display side names, or a visible skip.
+fn gpu() -> Option<(u64, Vec<(u32, u64)>)> {
+    let found = formats::display();
+    if found.is_none() {
+        let _ = writeln!(std::io::stderr(), "skipped: no render node Vulkan samples DMA-BUFs on");
+    }
+    found
+}
+
+/// A page whose square slides back and forth while its URL ends in `#anim`.
+fn animation(dir: &Path) -> String {
+    let path = dir.join("anim.html");
+    let html = "<!doctype html><title>Animation</title><style>body{margin:0;background:white}\
+                #anim{position:absolute;left:20px;top:20px;width:80px;height:80px;background:#004080}\
+                #anim:target{animation:slide 1s linear infinite alternate}@keyframes slide{to{transform:translateX(400px)}}</style>\
+                <div id=anim></div>";
+    std::fs::write(&path, html).expect("fixture");
+    format!("file://{}#anim", path.display())
+}
+
+/// A framed helper staged in DIR, its display told of NODE and FORMATS, and
+/// ready; LAUNCH says which display it is left beside.
+fn framed(dir: &Path, runtime: &Runtime, (node, formats): &(u64, Vec<(u32, u64)>), x_display: Option<String>) -> (Child, Session, Display) {
+    let staged = staged(runtime, &dir.join("staged"));
+    let (child, mut session, frames) = spawn_with(&staged, &dir.join("profile"), &Launch { frames: true, x_display });
+    let display = Display::play(frames.expect("a frame socket"));
+    session.send(&Request::Display { render_node: *node, formats: formats.clone() });
+    session.until("Ready", |push| matches!(push, Push::Ready { .. }));
+    (child, session, display)
+}
+
+/// The count after `dropped=` in the helper's last words.
+fn dropped(stderr: &str) -> u64 {
+    stderr.lines().find_map(|line| line.strip_prefix("frames: ")).and_then(|line| line.split_once("dropped=")).and_then(|(_, n)| n.trim().parse().ok())
+        .unwrap_or_else(|| panic!("no frame counts in: {stderr}"))
+}
+
+#[test]
+fn a_framed_page_paints_at_its_rate_only_while_it_changes_and_shows() {
+    let (Some(runtime), Some(gpu)) = (cef(), gpu()) else { return };
+    let dir = scratch("framed");
+    let (mut child, mut session, display) = framed(&dir, &runtime, &gpu, None);
+    let moving = animation(&dir);
+    session.send(&Request::Open { page: 1, url: moving.clone(), viewport: viewport(), hidden: false });
+    display.after(0);
+    let rate = f64::from(display.over(Duration::from_secs(5))) / 5.0;
+    println!("animated: {rate:.2} paints/s at 120");
+    assert!(rate >= 30.0, "an animated page painted {rate:.2} a second");
+    display.check(&gpu.1);
+
+    session.send(&Request::Navigate { page: 1, url: fixture(&dir, "still.html", "Still") });
+    session.until("the still load", |push| matches!(push, Push::Event { page: 1, event: PageEvent::LoadFinished, .. }));
+    std::thread::sleep(Duration::from_secs(1));
+    let still = display.over(Duration::from_secs(5));
+    println!("still: {still} paints over 5 s");
+    assert_eq!(still, 0);
+
+    session.send(&Request::Navigate { page: 1, url: moving });
+    display.after(display.count());
+    session.send(&Request::Hidden { page: 1, hidden: true });
+    std::thread::sleep(Duration::from_millis(500));
+    let hidden = display.over(Duration::from_secs(5));
+    println!("hidden: {hidden} paints over 5 s");
+    assert_eq!(hidden, 0);
+
+    // Unacked, each paint waits out the bound and is dropped, and CEF goes on.
+    display.ack.store(false, Ordering::SeqCst);
+    session.send(&Request::Hidden { page: 1, hidden: false });
+    display.after(display.count());
+    let unacked = display.over(Duration::from_secs(3));
+    println!("unacked: {unacked} paints over 3 s");
+    assert!(unacked >= 10, "CEF stopped painting without acks: {unacked} in 3 s");
+    session.send(&Request::Shutdown);
+    let (code, stderr) = wait(&mut child);
+    println!("exit {code:?}: {stderr}");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(dropped(&stderr) >= u64::from(unacked), "{stderr}");
+}
+
+#[test]
+fn a_framed_page_paints_beside_an_x_display() {
+    let (Some(runtime), Some(gpu)) = (cef(), gpu()) else { return };
+    let Some(mut xvfb) = Xvfb::start() else { return };
+    let dir = scratch("framed-x11");
+    let (mut child, mut session, display) = framed(&dir, &runtime, &gpu, Some(xvfb.display.clone()));
+    session.send(&Request::Open { page: 1, url: animation(&dir), viewport: viewport(), hidden: false });
+    display.after(0);
+    let rate = f64::from(display.over(Duration::from_secs(2))) / 2.0;
+    println!("beside X display {}: {rate:.2} paints/s", xvfb.display);
+    display.check(&gpu.1);
+    session.send(&Request::Shutdown);
+    let (code, stderr) = wait(&mut child);
+    println!("exit {code:?}: {stderr}");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(rate >= 30.0, "{rate:.2} paints a second");
+    xvfb.stop();
+}
+
+#[test]
+fn a_framed_helper_needs_its_display_first() {
+    let Some(runtime) = cef() else { return };
+    let dir = scratch("framed-display-first");
+    let staged = staged(&runtime, &dir.join("staged"));
+    let (mut child, mut session, _frames) = spawn_with(&staged, &dir.join("profile"), &Launch { frames: true, x_display: None });
+    session.send(&Request::Open { page: 1, url: "about:blank".into(), viewport: viewport(), hidden: false });
+    let (code, stderr) = wait(&mut child);
+    println!("exit {code:?}: {stderr}");
+    assert_eq!(code, Some(exit::INIT), "{stderr}");
+    assert!(stderr.contains("display-missing:"), "{stderr}");
+}
+
+/// A private X server, no TCP, its display number from `-displayfd`.
+struct Xvfb {
+    child: Child,
+    display: String,
+}
+
+impl Xvfb {
+    fn start() -> Option<Self> {
+        let program = std::env::var_os("ROMACS_TEST_XVFB").map(PathBuf::from)
+            .or_else(|| std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join("Xvfb")).find(|path| path.exists()));
+        let Some(program) = program else {
+            let _ = writeln!(std::io::stderr(), "skipped: no Xvfb (ROMACS_TEST_XVFB or PATH)");
+            return None;
+        };
+        let guard = SPAWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mut ours, theirs, fd) = inheritable_pair();
+        let child = Command::new(program).args(["-displayfd", &fd, "-screen", "0", "1920x1080x24", "-nolisten", "tcp"])
+            .process_group(0).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("spawn Xvfb");
+        drop((theirs, guard));
+        let mut number = String::new();
+        ours.set_read_timeout(Some(BOUND)).expect("timeout");
+        let mut byte = [0u8];
+        while ours.read(&mut byte).expect("Xvfb's display number") == 1 && byte[0] != b'\n' {
+            number.push(char::from(byte[0]));
+        }
+        Some(Self { child, display: format!(":{}", number.trim()) })
+    }
+
+    fn stop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Drop for Xvfb {
+    fn drop(&mut self) { self.stop(); }
 }
