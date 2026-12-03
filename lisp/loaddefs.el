@@ -4899,89 +4899,6 @@ on what is seen near point.
 (register-definition-prefixes "css-mode" '("css-" "scss-"))
 
 
-;;; Generated autoloads from emulation/cua-base.el
-
-(defvar cua-mode nil
-"Non-nil if Cua mode is enabled.
-See the `cua-mode' command
-for a description of this minor mode.
-Setting this variable directly does not take effect;
-either customize it (see the info node `Easy Customization')
-or call the function `cua-mode'.")
-(custom-autoload 'cua-mode "cua-base" nil)
-(autoload 'cua-mode "cua-base"
-"Toggle Common User Access style editing (CUA mode).
-
-CUA mode is a global minor mode.  When enabled, typed text
-replaces the active selection, and you can use C-z, C-x, C-c, and
-C-v to undo, cut, copy, and paste in addition to the normal Emacs
-bindings.  The C-x and C-c keys only do cut and copy when the
-region is active, so in most cases, they do not conflict with the
-normal function of these prefix keys.
-
-If you really need to perform a command which starts with one of
-the prefix keys even when the region is active, you have three
-options:
-- press the prefix key twice very quickly (within 0.2 seconds),
-- press the prefix key and the following key within 0.2 seconds, or
-- use the SHIFT key with the prefix key, i.e. C-S-x or C-S-c.
-
-You can customize `cua-enable-cua-keys' to completely disable the
-CUA bindings, or `cua-prefix-override-inhibit-delay' to change
-the prefix fallback behavior.
-
-This is a global minor mode.  If called interactively, toggle the `Cua
-mode' mode.  If the prefix argument is positive, enable the mode, and if
-it is zero or negative, disable the mode.
-
-If called from Lisp, toggle the mode if ARG is `toggle'.  Enable the
-mode if ARG is nil, omitted, or is a positive number.  Disable the mode
-if ARG is a negative number.
-
-To check whether the minor mode is enabled in the current buffer,
-evaluate `(default-value \\='cua-mode)'.
-
-The mode's hook is called both when the mode is enabled and when it is
-disabled.
-
-(fn &optional ARG)" t)
-(autoload 'cua-selection-mode "cua-base"
-"Enable CUA selection mode without the C-z/C-x/C-c/C-v bindings.
-
-(fn ARG)" t)
-(register-definition-prefixes "cua-base" '("cua-"))
-
-
-;;; Generated autoloads from emulation/cua-gmrk.el
-
-(register-definition-prefixes "cua-gmrk" '("cua-"))
-
-
-;;; Generated autoloads from emulation/cua-rect.el
-
-(autoload 'cua-rectangle-mark-mode "cua-rect"
-"Toggle the region as rectangular.
-
-Activates the region if needed.  Only lasts until the region is deactivated.
-
-This is a minor mode.  If called interactively, toggle the
-`Cua-Rectangle-Mark mode' mode.  If the prefix argument is positive,
-enable the mode, and if it is zero or negative, disable the mode.
-
-If called from Lisp, toggle the mode if ARG is `toggle'.  Enable the
-mode if ARG is nil, omitted, or is a positive number.  Disable the mode
-if ARG is a negative number.
-
-To check whether the minor mode is enabled in the current buffer,
-evaluate the variable `cua-rectangle-mark-mode'.
-
-The mode's hook is called both when the mode is enabled and when it is
-disabled.
-
-(fn &optional ARG)" t)
-(register-definition-prefixes "cua-rect" '("cua-"))
-
-
 ;;; Generated autoloads from emacs-lisp/cursor-sensor.el
 
 (defvar cursor-sensor-inhibit nil
@@ -8085,39 +8002,6 @@ or nil, use a compact 80-column format.
 
 (fn &optional MACRO VERBOSE)")
 (register-definition-prefixes "edmacro" '("edmacro-"))
-
-
-;;; Generated autoloads from emulation/edt.el
-
-(autoload 'edt-set-scroll-margins "edt"
-"Set scroll margins.
-Argument TOP is the top margin in number of lines or percent of window.
-Argument BOTTOM is the bottom margin in number of lines or percent of window.
-
-(fn TOP BOTTOM)" t)
-(autoload 'edt-emulation-on "edt"
-"Turn on EDT Emulation." t)
-(register-definition-prefixes "edt" '("edt-"))
-
-
-;;; Generated autoloads from emulation/edt-lk201.el
-
-(register-definition-prefixes "edt-lk201" '("*EDT-keys*"))
-
-
-;;; Generated autoloads from emulation/edt-mapper.el
-
-(register-definition-prefixes "edt-mapper" '("edt-"))
-
-
-;;; Generated autoloads from emulation/edt-pc.el
-
-(register-definition-prefixes "edt-pc" '("*EDT-keys*"))
-
-
-;;; Generated autoloads from emulation/edt-vt100.el
-
-(register-definition-prefixes "edt-vt100" '("edt-set-term-width-"))
 
 
 ;;; Generated autoloads from progmodes/eglot.el
@@ -16824,51 +16708,6 @@ penultimate step during initialization.
 
 (push '(jsonrpc 1 0 29) package--builtin-versions)
 (register-definition-prefixes "jsonrpc" '("jsonrpc-"))
-
-
-;;; Generated autoloads from emulation/keypad.el
-
-(defvar keypad-setup nil
-"Specifies the keypad setup for unshifted keypad keys when NumLock is off.
-When selecting the plain numeric keypad setup, the character returned by the
-decimal key must be specified.")
-(custom-autoload 'keypad-setup "keypad" nil)
-(defvar keypad-numlock-setup nil
-"Specifies the keypad setup for unshifted keypad keys when NumLock is on.
-When selecting the plain numeric keypad setup, the character returned by the
-decimal key must be specified.")
-(custom-autoload 'keypad-numlock-setup "keypad" nil)
-(defvar keypad-shifted-setup nil
-"Specifies the keypad setup for shifted keypad keys when NumLock is off.
-When selecting the plain numeric keypad setup, the character returned by the
-decimal key must be specified.")
-(custom-autoload 'keypad-shifted-setup "keypad" nil)
-(defvar keypad-numlock-shifted-setup nil
-"Specifies the keypad setup for shifted keypad keys when NumLock is off.
-When selecting the plain numeric keypad setup, the character returned by the
-decimal key must be specified.")
-(custom-autoload 'keypad-numlock-shifted-setup "keypad" nil)
-(autoload 'keypad-setup "keypad"
-"Set keypad bindings in `function-key-map' according to SETUP.
-If optional second argument NUMLOCK is non-nil, the NumLock On bindings
-are changed.  Otherwise, the NumLock Off bindings are changed.
-If optional third argument SHIFT is non-nil, the shifted keypad
-keys are bound.
-
- Setup      Binding
- -------------------------------------------------------------
- `prefix'   Command prefix argument, i.e.  M-0 .. M-9 and M--
- `S-cursor' Bind shifted keypad keys to the shifted cursor movement keys.
- `cursor'   Bind keypad keys to the cursor movement keys.
- `numeric'  Plain numeric keypad, i.e. 0 .. 9 and .  (or DECIMAL arg)
- `none'     Removes all bindings for keypad keys in `function-key-map';
-            this enables any user-defined bindings for the keypad keys
-            in the global and local keymaps.
-
-If SETUP is `numeric' and the optional fourth argument DECIMAL is non-nil,
-the decimal key on the keypad is mapped to DECIMAL instead of `.'
-
-(fn SETUP &optional NUMLOCK SHIFT DECIMAL)")
 
 
 ;;; Generated autoloads from international/kinsoku.el
@@ -33708,52 +33547,6 @@ This function runs the normal hook `view-mode-hook'.
 (autoload 'View-exit-and-edit "view"
 "Exit View mode and make the current buffer editable." t)
 (register-definition-prefixes "view" '("View-" "view-"))
-
-
-;;; Generated autoloads from emulation/viper.el
-
-(push '(viper 3 14 2) package--builtin-versions)
-(autoload 'toggle-viper-mode "viper"
-"Toggle Viper on/off.
-If Viper is enabled, turn it off.  Otherwise, turn it on." t)
-(autoload 'viper-mode "viper"
-"Turn on Viper emulation of Vi in Emacs.  See Info node `(viper)Top'." t)
-(register-definition-prefixes "viper" '("viper-"))
-
-
-;;; Generated autoloads from emulation/viper-cmd.el
-
-(register-definition-prefixes "viper-cmd" '("viper-"))
-
-
-;;; Generated autoloads from emulation/viper-ex.el
-
-(register-definition-prefixes "viper-ex" '("ex-" "viper-"))
-
-
-;;; Generated autoloads from emulation/viper-init.el
-
-(register-definition-prefixes "viper-init" '("viper-"))
-
-
-;;; Generated autoloads from emulation/viper-keym.el
-
-(register-definition-prefixes "viper-keym" '("viper-"))
-
-
-;;; Generated autoloads from emulation/viper-macs.el
-
-(register-definition-prefixes "viper-macs" '("ex-" "viper-"))
-
-
-;;; Generated autoloads from emulation/viper-mous.el
-
-(register-definition-prefixes "viper-mous" '("viper-"))
-
-
-;;; Generated autoloads from emulation/viper-util.el
-
-(register-definition-prefixes "viper-util" '("viper"))
 
 
 ;;; Generated autoloads from leim/quail/viqr.el

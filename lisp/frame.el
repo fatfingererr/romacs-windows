@@ -2950,8 +2950,7 @@ If DISPLAY is omitted or nil, it defaults to the selected frame's display."
       (x-display-planes display))
      ((eq frame-type 'pc)
       4)
-     (t
-      (logb (length (tty-color-alist)))))))
+     (t 0))))
 
 (declare-function x-display-color-cells "xfns.c" (&optional terminal))
 

@@ -31,9 +31,6 @@
 ;; This is referenced by some code below; it is defined in uniquify.el
 (defvar uniquify-buffer-name-style)
 
-;; From emulation/cua-base.el; used below
-(defvar cua-enable-cua-keys)
-
 
 ;; Don't clobber an existing menu-bar keymap, to preserve any menu-bar key
 ;; definitions made in loaddefs.el.
@@ -564,10 +561,7 @@ in the tool bar will close the current window where possible."
                                          (cdr yank-menu)
                                        kill-ring)))))
                   :help "Paste (yank) text most recently cut/copied"
-                  :keys ,(lambda ()
-                           (if cua-mode
-                               "\\[cua-paste]"
-                             "\\[yank]"))))
+                  :keys "\\[yank]"))
     (define-key menu [copy]
       ;; ns-win.el said: Substitute a Copy function that works better
       ;; under X (for GNUstep).
@@ -576,23 +570,15 @@ in the tool bar will close the current window where possible."
                             'kill-ring-save)
                   :enable mark-active
                   :help "Copy text in region between mark and current position"
-                  :keys ,(lambda ()
-                           (cond
-                            ((featurep 'ns)
-                             "\\[ns-copy-including-secondary]")
-                            ((and cua-mode mark-active)
-                             "\\[cua-copy-handler]")
-                            (t
-                             "\\[kill-ring-save]")))))
+                  :keys ,(if (featurep 'ns)
+                             "\\[ns-copy-including-secondary]"
+                           "\\[kill-ring-save]")))
     (define-key menu [cut]
       `(menu-item "Cut" kill-region
                   :enable (and mark-active (not buffer-read-only))
                   :help
                   "Cut (kill) text in region between mark and current position"
-                  :keys ,(lambda ()
-                           (if (and cua-mode mark-active)
-                               "\\[cua-cut-handler]"
-                             "\\[kill-region]"))))
+                  :keys "\\[kill-region]"))
     ;; ns-win.el said: Separate undo from cut/paste section.
     (if (featurep 'ns)
         (define-key menu [separator-undo] menu-bar-separator))
@@ -1573,22 +1559,6 @@ mail status in mode line"))
 
     (define-key menu [edit-options-separator]
       menu-bar-separator)
-    (define-key menu [cua-mode]
-      (menu-bar-make-mm-toggle
-       cua-mode
-       "Cut/Paste with C-x/C-c/C-v (CUA Mode)"
-       "Use C-z/C-x/C-c/C-v keys for undo/cut/copy/paste"
-       (:visible (or (not (boundp 'cua-enable-cua-keys))
-		     cua-enable-cua-keys))))
-
-    (define-key menu [cua-emulation-mode]
-      (menu-bar-make-mm-toggle
-       cua-mode
-       "CUA Mode (without C-x/C-c/C-v)"
-       "Enable CUA Mode without rebinding C-x/C-c/C-v keys"
-       (:visible (and (boundp 'cua-enable-cua-keys)
-		      (not cua-enable-cua-keys)))))
-
     (define-key menu [search-options]
       `(menu-item "Default Search Options"
 		  ,menu-bar-search-options-menu))
@@ -1609,8 +1579,7 @@ mail status in mode line"))
       (menu-bar-make-mm-toggle
        transient-mark-mode
        "Highlight Active Region"
-       "Make text in active region stand out in color (Transient Mark mode)"
-       (:enable (not cua-mode))))
+       "Make text in active region stand out in color (Transient Mark mode)"))
     menu))
 
 
