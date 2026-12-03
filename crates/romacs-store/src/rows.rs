@@ -520,9 +520,12 @@ mod tests {
     }
 
     /// Sol's probe (S1): one named row and one publish a frame. A flat
-    /// directory copied a pointer per 64 anchors a frame (Θ(n²) over n
-    /// frames); the trie copies its top level and the paths a frame
-    /// writes, at most 3 × 32 pointers whatever the transcript's size.
+    /// directory copied a pointer per 64 anchors a frame, so doubling the
+    /// frames quadrupled the copies; the trie copies its top level and 32
+    /// pointers a node on the paths a frame writes (O(log n) nodes), so
+    /// doubling them about doubles the copies (2.0x at these sizes). Below
+    /// 32 chunks the top level is the whole directory, which is why the
+    /// probe runs past 4,096 anchors.
     #[test]
     fn frame_writes_do_not_copy_the_whole_anchor_directory() {
         use crate::persist::tests::take_copied_refs;
@@ -535,10 +538,11 @@ mod tests {
             }
             take_copied_refs()
         }
-        for frames in [64, 128, 4_096, 16_384] {
-            let copied = copies(frames);
-            assert!(copied <= frames * 3 * 32, "{frames} frames copied {copied}");
-        }
+        let (small, large) = (copies(16_384), copies(32_768));
+        assert!(
+            large <= 3 * small,
+            "{small} for 16,384 frames, {large} for 32,768"
+        );
     }
 
     /// Sol's S2, at a limit a test can reach: an edit past it is refused

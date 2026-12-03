@@ -155,3 +155,27 @@ fn decode(octets: &[u8], map: &mut Mapper) -> Result<Piece, Unheld> {
     }
     Piece::internal(&out)
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::buffer::{Buffer, Error, MAX_LEN, TEST_MAX_LEN};
+    use crate::ops::Op;
+    use crate::props::tests::V;
+    use crate::recode::Recode;
+    use crate::text::Piece;
+
+    #[test]
+    fn a_recode_past_the_limit_is_refused_and_changes_nothing() {
+        TEST_MAX_LEN.with(|l| l.set(12));
+        let mut b: Buffer<V> = Buffer::new(&Piece::plain("éééé"), true);
+        let mut place = b.whole();
+        let refused = b.apply(Op::SetMultibyte(Recode::Unibyte), &mut place).err();
+        TEST_MAX_LEN.with(|l| l.set(MAX_LEN));
+        assert_eq!(refused, Some(Error::TooLong(16)));
+        assert!(b.text().is_multibyte());
+        assert_eq!(
+            (b.text().len_bytes(), b.version(), place),
+            (8, 0, b.whole())
+        );
+    }
+}
