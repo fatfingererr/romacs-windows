@@ -15,7 +15,7 @@ use romacs_display_protocol::frame_glyphs::GlyphRowRole;
 use romacs_display_protocol::{Color, DisplayWindowId, FaceId, FrameGlyph, FrameGlyphBuffer, Rect};
 use std::ops::Not;
 use crate::faces::Fonts;
-use romacs_layout_input::{FaceHandle, LineWrap, PointPlace, Row, TextSlice, WindowEnd, WindowSnapshot};
+use romacs_layout_input::{Answer, FaceHandle, LineWrap, PointPlace, Question, Row, TextSlice, WindowEnd, WindowSnapshot};
 
 /// What a layout works with beside its snapshot: the lines kept, the
 /// faces realised, and the fonts.
@@ -159,13 +159,15 @@ struct Placed {
 }
 
 /// What a window's rows come to: the journal, each row's marks, the rows
-/// to paint, the cursor's rectangle, and whether the text's end was reached.
+/// to paint, the cursor's rectangle, whether the text's end was reached,
+/// and what a question asked.
 struct View {
     end: WindowEnd,
     marks: Vec<RowMarks>,
     placed: Vec<Placed>,
     cursor: Option<CursorRect>,
     reached_end: bool,
+    answer: Answer,
 }
 
 /// The window's own inputs, read once.
@@ -241,12 +243,25 @@ pub(crate) enum Paint { No, Whole, Cursor }
 /// Lay SNAPSHOT's window out and report its rows (`WindowEnd`); with a
 /// FRAME, paint it there at OX, OY, or as PAINT says only its cursor, with
 /// CURSOR where it owns one.
-pub(crate) fn append_window(snapshot: &WindowSnapshot, mut frame: Option<&mut FrameGlyphBuffer>, kept: &mut Kept, ox: f32, oy: f32,
+pub(crate) fn append_window(snapshot: &WindowSnapshot, frame: Option<&mut FrameGlyphBuffer>, kept: &mut Kept, ox: f32, oy: f32,
                             cursor: Option<(bool, Color)>, paint: Paint) -> Result<WindowEnd, String> {
+    Ok(lay_out_window(snapshot, frame, kept, (ox, oy), cursor, paint, Question::default())?.0)
+}
+
+/// `append_window` with no frame, and QUESTION answered.
+pub(crate) fn ask_window(snapshot: &WindowSnapshot, kept: &mut Kept, (ox, oy): (f32, f32), question: Question) -> Result<(WindowEnd, Answer), String> {
+    lay_out_window(snapshot, None, kept, (ox, oy), None, Paint::No, question)
+}
+
+/// SNAPSHOT's window laid out, painted as PAINT says, and QUESTION
+/// answered.
+// SMELL(long-function): the window's one pass, from its inputs to its paint, kept in its order (it was `append_window`).
+fn lay_out_window(snapshot: &WindowSnapshot, mut frame: Option<&mut FrameGlyphBuffer>, kept: &mut Kept, (ox, oy): (f32, f32),
+                  cursor: Option<(bool, Color)>, paint: Paint, question: Question) -> Result<(WindowEnd, Answer), String> {
     // A body width of zero is legal: an empty body paints nothing and
     // displays nothing, which makes window-end equal window-start.
     if validate(snapshot)? {
-        return Ok(WindowEnd { id: snapshot.id, end: snapshot.start_byte, visible_end: snapshot.start_byte, body_height: 0.0, rows: vec![], origin_y: 0.0, point: None });
+        return Ok((WindowEnd { id: snapshot.id, end: snapshot.start_byte, visible_end: snapshot.start_byte, body_height: 0.0, rows: vec![], origin_y: 0.0, point: None }, Answer::default()));
     }
     let text = &snapshot.text.utf8;
     let line_start = text[..snapshot.start_byte].rfind('\n').map_or(0, |at| at + 1);
@@ -306,12 +321,12 @@ pub(crate) fn append_window(snapshot: &WindowSnapshot, mut frame: Option<&mut Fr
         Some(numbers) => window_metrics(&mut pass, numbers.face.0 as usize, published.as_ref().map(|p| &p.0[..]), kept)?.2,
         None => 0.0,
     };
-    let mut view = rows(snapshot, &window_frame, &mut pass, numbers_cell, metrics0, paint == Paint::Whole, kept)?;
+    let mut view = rows(snapshot, &window_frame, &mut pass, numbers_cell, metrics0, paint == Paint::Whole, question.goal, kept)?;
     view.end.origin_y = oy;
-    let Some(frame) = frame else { return Ok(view.end) };
+    let Some(frame) = frame else { return Ok((view.end, view.answer)) };
     if paint == Paint::Cursor {
         add_cursor(frame, snapshot, (ox, oy, body_height), cursor, view.cursor);
-        return Ok(view.end);
+        return Ok((view.end, view.answer));
     }
     let (metrics, glyphless) = published.expect("a paint published its faces");
     let ids = Ids { base: face_base, len: u32::try_from(snapshot.faces.len()).map_err(|e| e.to_string())? };
@@ -362,7 +377,7 @@ pub(crate) fn append_window(snapshot: &WindowSnapshot, mut frame: Option<&mut Fr
         let stretches = (&snapshot.band_stretches.mode_line[..], px::of(left));
         crate::paint_band(frame, snapshot, band, snapshot.mode_line_face, bounds, stretches, GlyphRowRole::ModeLine, (face_base, copy), (&metrics, &glyphless))?;
     }
-    Ok(view.end)
+    Ok((view.end, view.answer))
 }
 
 /// The window's cursor at RECT, CURSOR saying whether the window is
@@ -588,6 +603,18 @@ impl Shown {
         })
     }
 
+    /// The byte of the line at GOAL on ROW: where the glyph that reaches past
+    /// GOAL starts, else the last character on ROW when continued, or ROW's
+    /// end (the newline or text end).
+    fn goal(&self, kept: &mut Kept, row: &Wrapped, goal: romacs_layout_input::Goal) -> usize {
+        self.walk(kept, |walk| match walk.row(&walk.standing(&row.restart, false), &row.restart, Ask { goal: Some(goal), ..Ask::default() }) {
+            Walked::At(standing) => standing.at,
+            Walked::Row { .. } if row.continued && row.end > row.restart.at =>
+                walk.line.text[..row.end].char_indices().next_back().map_or(row.restart.at, |(at, _)| at),
+            Walked::Row { .. } => row.end,
+        })
+    }
+
     /// The row after a loose one that left NEXT: the line's own again when
     /// one of them starts there in that state.
     fn after(&self, kept: &mut Kept, next: Option<Restart>) -> Next {
@@ -690,8 +717,9 @@ fn row_is_above(held: &Wrapped, at: usize) -> bool { held.end == at && held.cont
 
 /// The rows SNAPSHOT's window shows from its start, in the window's
 /// inputs FRAME; with their glyphs when PAINT.
+// SMELL(long-function): the frame-at-once loop's view of the rows, kept in its order; it notes a question's widest row and goal as it goes.
 #[allow(clippy::too_many_lines, reason = "the frame-at-once loop's view of the rows, kept in its order")]
-fn rows(snapshot: &WindowSnapshot, frame: &Frame, pass: &mut Pass, numbers_cell: f32, default: Metrics, paint: bool, kept: &mut Kept) -> Result<View, String> {
+fn rows(snapshot: &WindowSnapshot, frame: &Frame, pass: &mut Pass, numbers_cell: f32, default: Metrics, paint: bool, goal_ask: Option<romacs_layout_input::Goal>, kept: &mut Kept) -> Result<View, String> {
     let text_len = snapshot.text.utf8.len();
     let body = frame.body_height;
     let top = -px::of(snapshot.vscroll_px);
@@ -701,6 +729,7 @@ fn rows(snapshot: &WindowSnapshot, frame: &Frame, pass: &mut Pass, numbers_cell:
     let fully_visible = |y: f32, height: f32| y >= 0.0 && y + height <= body;
     let (mut rows, mut marks, mut placed) = (vec![], vec![], vec![]);
     let (mut place, mut cursor): (Option<PointPlace>, Option<CursorRect>) = (None, None);
+    let (mut widest, mut goal) = (0.0f32, None);
     let mut n = 0;
     let reached_end = 'lines: loop {
         let Some(seen) = pass.line(n, kept)? else { break 'lines end_byte == text_len };
@@ -750,6 +779,8 @@ fn rows(snapshot: &WindowSnapshot, frame: &Frame, pass: &mut Pass, numbers_cell:
             };
             let Got { row, pointed, next: after } = got;
             next = after;
+            widest = widest.max(row.pen);
+            if let Some(ask) = goal_ask && goal.is_none() { goal = Some(seen.start + shown.goal(kept, &row, ask)); }
             let last = !row.continued;
             let ends_text = last && !seen.newline;
             let row_end = if !last { seen.start + row.end } else if seen.newline { seen.end + 1 } else { text_len };
@@ -787,7 +818,8 @@ fn rows(snapshot: &WindowSnapshot, frame: &Frame, pass: &mut Pass, numbers_cell:
         }
         count(kept, wrapped);
     };
-    Ok(View { end: WindowEnd { id: snapshot.id, end: end_byte, visible_end, body_height: body, rows, origin_y: 0.0, point: place }, marks, placed, cursor, reached_end })
+    let answer = Answer { cursor: cursor.map(|(x, y, width, height, _)| [x, y, width, height]), widest, goal };
+    Ok(View { end: WindowEnd { id: snapshot.id, end: end_byte, visible_end, body_height: body, rows, origin_y: 0.0, point: place }, marks, placed, cursor, reached_end, answer })
 }
 
 /// The advance of a scrolled row's left truncation glyph.

@@ -331,6 +331,24 @@ fn run_real(vm: &mut Vm, args: &Args, file: &str) -> ! {
     }
 }
 
+/// Paint's layout in the batch frame's character cells, as a batch
+/// session lays its windows out (`crates/romacs-vm-gui/src/batch.rs`).
+struct Cells(romacs_layout::LayoutEngine);
+
+impl romacs_vm::LayoutHost for Cells {
+    fn measure(&mut self, input: &romacs_layout_input::MeasureInput, columns: &dyn romacs_layout_input::Columns) -> Result<romacs_layout_input::Measured, String> {
+        self.0.measure(input, columns)
+    }
+    fn ask(&mut self, frame: &romacs_layout_input::FrameSnapshot, columns: &dyn romacs_layout_input::Columns, question: romacs_layout_input::Question) -> Result<(romacs_vm::WindowEnd, romacs_layout_input::Answer), String> {
+        self.0.ask(frame, columns, question)
+    }
+}
+
+fn attach_cells(vm: &mut Vm) {
+    let (line, column) = vm.canonical_cell();
+    vm.set_layout_host(Some(Box::new(Cells(romacs_layout::LayoutEngine::cells(line, column)))));
+}
+
 /// The VM the chain starts in: made, in batch mode on GNU's batch frame,
 /// with the load path and the prelude. A failure exits with status 3.
 fn fresh_vm(args: &Args) -> Vm {
@@ -485,9 +503,9 @@ fn evaluate() {
             }
         }
     }
-    if let Some((out, _)) = &world_out {
-        world::finish(&mut vm, out);
-    }
+    // A world's trace ends the process (`world::finish`).
+    if let Some((out, _)) = &world_out { world::finish(&mut vm, out) }
+    attach_cells(&mut vm);
     if let Some(audit) = &args.audit {
         match catch_unwind(AssertUnwindSafe(|| vm.load_file(audit).map(|_| ()))) {
             Ok(Ok(_)) => emit(json!({"event": "audit", "ok": true, "file": audit})),

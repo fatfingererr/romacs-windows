@@ -232,7 +232,7 @@ impl PanePicture {
             background: laid.background,
             char_width: laid.char_width,
             char_height: laid.char_height,
-            glyphs: std::mem::take(&mut laid.glyphs),
+            glyphs: std::mem::take(&mut laid.glyphs).into_vec(),
             cursor,
             faces: std::mem::take(&mut laid.faces),
             fonts: std::mem::take(&mut laid.fonts),

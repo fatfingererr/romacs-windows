@@ -36,7 +36,7 @@ use romacs_display_protocol::{
     PresentationId, PresentedFramePlacement, Rect,
 };
 use romacs_font::{FontRequest, FontResolver, publish_face_text};
-use romacs_layout_input::{Columns, NoFont, ChildFrameSnapshot, PlacedWindowSnapshot, STATUS_BAR_ACCENT, STATUS_BAR_PAD, StatusBarSnapshot, TabBarSnapshot, TextSlice, WindowSnapshot, FrameSnapshot, Face, FaceHandle, MeasureInput, Measured, LineWrap, PointPlace, Row, WindowEnd, StretchWidth, stretch_advance, tab_advance};
+use romacs_layout_input::{Answer, Question, Columns, NoFont, ChildFrameSnapshot, PlacedWindowSnapshot, STATUS_BAR_ACCENT, STATUS_BAR_PAD, StatusBarSnapshot, TabBarSnapshot, TextSlice, WindowSnapshot, FrameSnapshot, Face, FaceHandle, MeasureInput, Measured, LineWrap, PointPlace, Row, WindowEnd, StretchWidth, stretch_advance, tab_advance};
 
 /// Resolve the actual default monospace geometry before window sizing.
 pub fn frame_metrics(face: &Face) -> Result<(u32, u32), String> {
@@ -207,11 +207,10 @@ struct Laid {
 }
 
 /// What a frame held when its windows were laid out and its bars were
-/// not yet: its glyphs, its rounded fills, the first face id after its
-/// windows' faces, and its fonts.
+/// not yet: its rounded fills, the first face id after its windows' faces,
+/// and its fonts. Its bars' glyphs are their own (`Glyphs::begin_bars`).
 #[derive(Clone)]
 struct Bars {
-    glyphs: usize,
     fills: usize,
     faces: u32,
     fonts: Vec<romacs_display_protocol::font::ResolvedFontId>,
@@ -219,13 +218,13 @@ struct Bars {
 
 impl Bars {
     fn of(frame: &FrameGlyphBuffer) -> Self {
-        Bars { glyphs: frame.glyphs.len(), fills: frame.rounded_fills.len(),
+        Bars { fills: frame.rounded_fills.len(),
             faces: frame.faces.keys().map(|id| id.get() + 1).max().unwrap_or(0), fonts: frame.fonts.keys().copied().collect() }
     }
 
     /// FRAME as it was before its bars were painted.
     fn undo(&self, frame: &mut FrameGlyphBuffer) {
-        frame.glyphs.truncate(self.glyphs);
+        frame.glyphs.drop_bars();
         frame.rounded_fills.truncate(self.fills);
         let first = self.faces;
         frame.faces.retain(|id, _| id.get() < first);
@@ -274,7 +273,9 @@ impl LayoutEngine {
             && last.snapshot.windows.iter().zip(&snapshot.windows).all(|(a, b)| a.snapshot.faces.len() == b.snapshot.faces.len()));
         if moved && let Some(last) = self.last.as_mut() {
             let bars = last.snapshot.tab_bar != snapshot.tab_bar || last.snapshot.status_bar != snapshot.status_bar;
-            last.ends = cursors_moved(snapshot, &mut last.frame, &last.bars, cursor, &mut self.store)?;
+            // Bars alone changed: the windows' cursors and ends stay.
+            let points = !last.snapshot.windows_lay_out_like(snapshot, true);
+            cursors_moved(snapshot, &mut last.frame, bars.then_some(&last.bars), cursor, points.then_some(&mut last.ends), &mut self.store)?;
             // Only cursors moved: the same layout. Bars painted again: another.
             if bars { last.frame.layout_identity = next_layout_identity(); }
             if self.store.check {
@@ -323,6 +324,21 @@ impl LayoutEngine {
         let ends = placed_windows(snapshot).map(|placed| placed.and_then(|placed| store.window(&placed.snapshot, None, (px::of(placed.x), px::of(placed.y)), None, &snapshot.no_font, columns))).collect();
         store.cache.finish();
         ends
+    }
+    /// FRAME's one window laid out as `lay_out` lays it out, and QUESTION
+    /// answered (`romacs_layout_input::Answer`).
+    ///
+    /// # Errors
+    ///
+    /// For a frame of other than one window, or as `lay_out`.
+    pub fn ask(&mut self, frame: &FrameSnapshot, columns: &dyn Columns, question: Question) -> Result<(WindowEnd, Answer), String> {
+        let store = &mut self.store;
+        store.rules(frame.font_selection, &frame.font_alternatives, &frame.fontsets, &frame.no_font);
+        let [placed] = &frame.windows[..] else { return Err("a question asks one window".into()) };
+        store.cache.begin();
+        let asked = store.kept(columns, |kept| window::ask_window(&placed.snapshot, kept, (px::of(placed.x), px::of(placed.y)), question));
+        store.cache.finish();
+        asked
     }
     /// What the layouts so far did (`Counts`), and how often a layout
     /// checked against the whole one differed from it.
@@ -394,21 +410,25 @@ pub fn layout_frame_with_cursors(snapshot: &FrameSnapshot, presentation: u64, se
 
 /// SNAPSHOT laid out in FRAME, laid out from a snapshot whose windows
 /// differ only in where point is: its windows' glyphs as they are (FRAME
-/// before BARS), their cursors placed anew, its bars painted again.
-fn cursors_moved(snapshot: &FrameSnapshot, frame: &mut FrameGlyphBuffer, bars: &Bars, cursor: Option<(u64, Color)>, store: &mut Store) -> Result<Vec<WindowEnd>, String> {
+/// before BARS), their cursors placed anew where a point moved (into
+/// ENDS; none walks its window where none did), and its bars painted again
+/// only when BARS is Some.
+fn cursors_moved(snapshot: &FrameSnapshot, frame: &mut FrameGlyphBuffer, bars: Option<&Bars>, cursor: Option<(u64, Color)>, ends: Option<&mut Vec<WindowEnd>>, store: &mut Store) -> Result<(), String> {
     store.rules(snapshot.font_selection, &snapshot.font_alternatives, &snapshot.fontsets, &snapshot.no_font);
-    bars.undo(frame);
-    frame.window_cursors.clear();
-    let mut ends = Vec::with_capacity(snapshot.windows.len());
-    store.cache.begin();
-    for placed in &snapshot.windows {
-        let owns = |&(id, _): &(u64, Color)| placed.snapshot.mode_line.is_some() || id == placed.snapshot.id;
-        let cursor = cursor.filter(owns).map(|(id, color)| (id == placed.snapshot.id, color));
-        ends.push(store.kept(&romacs_layout_input::OneColumn, |kept| window::append_window(&placed.snapshot, Some(frame), kept, px::of(placed.x), px::of(placed.y), cursor, window::Paint::Cursor))?);
+    if let Some(bars) = bars { bars.undo(frame); }
+    if let Some(ends) = ends {
+        frame.window_cursors.clear();
+        ends.clear();
+        store.cache.begin();
+        for placed in &snapshot.windows {
+            let owns = |&(id, _): &(u64, Color)| placed.snapshot.mode_line.is_some() || id == placed.snapshot.id;
+            let cursor = cursor.filter(owns).map(|(id, color)| (id == placed.snapshot.id, color));
+            ends.push(store.kept(&romacs_layout_input::OneColumn, |kept| window::append_window(&placed.snapshot, Some(frame), kept, px::of(placed.x), px::of(placed.y), cursor, window::Paint::Cursor))?);
+        }
+        store.cache.finish();
     }
-    store.cache.finish();
-    paint_bars(frame, snapshot, store.resolver()?)?;
-    Ok(ends)
+    if bars.is_some() { paint_bars(frame, snapshot, store.resolver()?)?; }
+    Ok(())
 }
 
 /// No cursor in a window of SNAPSHOT whose cursor `internal-show-cursor`
@@ -469,8 +489,11 @@ fn place_busy_logo(frame: &mut FrameGlyphBuffer, snapshot: &FrameSnapshot, ends:
 
 /// SNAPSHOT's tab bar, status bar and panes over its windows in FRAME.
 fn paint_bars(frame: &mut FrameGlyphBuffer, snapshot: &FrameSnapshot, resolver: &mut FontResolver) -> Result<(), String> {
-    if let Some(tab_bar) = &snapshot.tab_bar { paint_tab_bar(frame, tab_bar, snapshot.width as f32, resolver, &snapshot.no_font)?; }
-    if let Some(bar) = &snapshot.status_bar { paint_status_bar(frame, bar, snapshot.chrome.focus, resolver, &snapshot.no_font)?; }
+    if snapshot.tab_bar.is_some() || snapshot.status_bar.is_some() {
+        frame.glyphs.begin_bars();
+        if let Some(tab_bar) = &snapshot.tab_bar { paint_tab_bar(frame, tab_bar, snapshot.width as f32, resolver, &snapshot.no_font)?; }
+        if let Some(bar) = &snapshot.status_bar { paint_status_bar(frame, bar, snapshot.chrome.focus, resolver, &snapshot.no_font)?; }
+    }
     frame.panes = panes(snapshot);
     Ok(())
 }
@@ -570,9 +593,10 @@ fn paint_tab_bar(frame: &mut FrameGlyphBuffer, tab_bar: &TabBarSnapshot, width: 
 }
 
 /// The tab bar's characters as FRAME paints them: each one's left edge
-/// and width, in its text's order.
+/// and width, in its text's order. Only the bars are read, not every
+/// glyph of the frame's windows.
 pub fn tab_bar_extents(frame: &FrameGlyphBuffer) -> Vec<(f32, f32)> {
-    frame.glyphs.iter().filter_map(|glyph| match glyph {
+    frame.glyphs.bars().iter().filter_map(|glyph| match glyph {
         romacs_display_protocol::FrameGlyph::Char { row_role: GlyphRowRole::TabBar, x, width, .. } => Some((*x, *width)),
         _ => None,
     }).collect()
@@ -1089,7 +1113,7 @@ fn settle_row(frame: &mut FrameGlyphBuffer, from: usize, top: f32, height: f32, 
             _ => None,
         },
     };
-    let row_ascent = frame.glyphs[from..].iter().enumerate().filter_map(|(k, g)| ascent_of(from + k, g)).fold(0.0f32, f32::max);
+    let row_ascent = frame.glyphs.range(from..frame.glyphs.len()).enumerate().filter_map(|(k, g)| ascent_of(from + k, g)).fold(0.0f32, f32::max);
     let mut bottom = height;
     for k in from..frame.glyphs.len() {
         let Some(own) = ascent_of(k, &frame.glyphs[k]) else { continue };

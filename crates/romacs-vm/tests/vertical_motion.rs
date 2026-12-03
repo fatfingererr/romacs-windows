@@ -25,12 +25,12 @@ const CASES: &str = r###"
 "###;
 
 /// A VM as GNU's batch shows text: the initial 80-column terminal frame,
-/// laid out in its cells unless BARE.
-fn batch_vm(bare: bool) -> Vm {
+/// laid out in its cells.
+fn batch_vm() -> Vm {
     let mut vm = Vm::new();
     vm.eval_source("(setq noninteractive t)").unwrap();
     vm.set_frame_geometry(80, 25, 1, 1).unwrap();
-    if !bare { cells::attach(&mut vm); }
+    cells::attach(&mut vm);
     vm.install_lisp_prelude().unwrap();
     vm
 }
@@ -55,7 +55,7 @@ fn differ_from_gnu(vm: &mut Vm, cases: &[String]) -> Vec<String> {
 
 #[test]
 fn vertical_motion_matches_pinned_gnu_in_batch() {
-    let mut vm = batch_vm(false);
+    let mut vm = batch_vm();
     let cases: Vec<String> = CASES.lines().filter(|line| !line.is_empty()).map(str::to_owned).collect();
     let failures = differ_from_gnu(&mut vm, &cases);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -81,7 +81,7 @@ fn vertical_motion_over_long_lines_matches_pinned_gnu() {
         "(insert (make-string 30000 ?n) \"\\nmid\\n\" (make-string 30000 ?m)) (narrow-to-region 200 50000)",
     ];
     let cases: Vec<String> = setups.iter().map(|setup| motions(setup)).collect();
-    let failures = differ_from_gnu(&mut batch_vm(false), &cases);
+    let failures = differ_from_gnu(&mut batch_vm(), &cases);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -97,19 +97,6 @@ fn vertical_motion_over_hidden_starts_matches_pinned_gnu() {
         "(insert \"\\n\\nx\\ny\") (put-text-property 1 3 'invisible t)",
     ];
     let cases: Vec<String> = setups.iter().map(|setup| motions(setup)).collect();
-    let failures = differ_from_gnu(&mut batch_vm(false), &cases);
+    let failures = differ_from_gnu(&mut batch_vm(), &cases);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-/// A word-wrapped line longer than a row question first reads of it
-/// moves over paint's rows (a cell host attached) as the iterator port
-/// moves in the frame's characters (no host): GNU's batch vmotion wraps
-/// no words.
-#[test]
-fn vertical_motion_over_a_long_word_wrapped_line_matches_the_port() {
-    let setup = "(setq word-wrap t) (dotimes (i 6000) (insert (format \"w%d \" (% (* i 7) 1000)))) (insert \"\\nend\")";
-    let source = format!("(progn (set-buffer (get-buffer-create \"vm\")) (set-window-buffer nil (current-buffer)) {})", motions(setup));
-    let rows = batch_vm(false).eval_source(&source).unwrap().display().unwrap();
-    let port = batch_vm(true).eval_source(&source).unwrap().display().unwrap();
-    assert_eq!(rows, port);
 }

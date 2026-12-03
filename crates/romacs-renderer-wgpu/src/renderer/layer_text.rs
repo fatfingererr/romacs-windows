@@ -177,7 +177,7 @@ impl WgpuRenderer {
 }
 
 /// The text rows of one pass: runs of its glyphs on one window's row.
-fn text_rows(glyphs: &[FrameGlyph], want_overlay: bool) -> usize {
+fn text_rows<'a>(glyphs: impl IntoIterator<Item = &'a FrameGlyph>, want_overlay: bool) -> usize {
     let mut last = None;
     let mut rows = 0;
     for glyph in glyphs {

@@ -1,14 +1,16 @@
-//! xdisp.c window-text-pixel-size and buffer-text-pixel-size on the
-//! initial terminal frame batch has: the display iterator over the
-//! window's buffer (display_elements.rs) and its motion
-//! (display_motion.rs), measured in the frame's characters. A window a
-//! host lays out is measured by the same motion in the host's pixels
-//! (display_hosted.rs), as are pos-visible-in-window-p and posn-at-point.
+//! The pixel questions Lisp asks of a window's display
+//! (window-text-pixel-size, buffer-text-pixel-size, vertical-motion,
+//! line-pixel-height, pos-visible-in-window-p, posn-at-point and
+//! posn-at-x-y), answered by paint's layout of the rows they touch
+//! (`Vm::lay_out_asking`; ledger/divergences VM2-WTPS1, VM2-VMOTION1): in
+//! the GUI's fonts, in a batch session's character cells. With no layout
+//! host, a window moves and measures by its buffer's lines.
 use super::*;
 use super::display_elements::{Source, View};
-use super::display_hosted::{Hosted, refused};
-use super::display_motion::{self as motion, Ctx, Elements, It, Measure, Op, Wrap};
 use crate::data::Object;
+use crate::coordinates::ByteOffset;
+use crate::display::{Ask, Span};
+use crate::motion::Cut;
 use crate::window::TextArea;
 
 const INT_MAX: i64 = i32::MAX as i64;
@@ -45,7 +47,7 @@ impl Leaf<'_> {
     pub(crate) fn window_text_pixel_size(&mut self, window: Value, args: TextSizeArgs) -> super::super::Out {
         let area = self.windows().text_area(window, "window-text-pixel-size")?;
         let buffer = area.buffer;
-        self.with_buffer(buffer, |leaf| leaf.approximate_text_pixel_size(&area, buffer, &args))
+        self.with_buffer(buffer, |leaf| leaf.text_pixel_size(&area, buffer, &args))
     }
 
     /// Fbuffer_text_pixel_size (xdisp.c:12158): BUFFER-OR-NAME's text as
@@ -54,59 +56,9 @@ impl Leaf<'_> {
         let area = self.windows().text_area(window, "buffer-text-pixel-size")?;
         let buffer = if buffer_or_name == Value::NIL { self.current_buffer_value()? } else { self.live_buffer_named(buffer_or_name)? };
         let args = TextSizeArgs { from, to, x_limit, y_limit, mode_lines: Value::NIL, ignore_line_at_end: Value::NIL };
-        self.with_buffer(buffer, |leaf| leaf.approximate_text_pixel_size(&area, buffer, &args))
+        self.with_buffer(buffer, |leaf| leaf.text_pixel_size(&area, buffer, &args))
     }
 
-    /// Interactive use never signals a layout refusal (VM2-WTPS1): where a
-    /// displayed window's measurement refuses, the refusal is counted
-    /// (`count_refusal') and APPROXIMATE answers; batch signals it.
-    fn or_approximate<T>(&mut self, outcome: std::result::Result<T, Fault>,
-                         approximate: impl FnOnce(&mut Self) -> std::result::Result<T, Fault>) -> std::result::Result<T, Fault> {
-        match outcome {
-            Err(fault) if refused(&fault) && self.vm.display_state.hosted => { self.count_refusal(&fault); approximate(self) }
-            other => other,
-        }
-    }
-
-    /// Count FAULT, a refusal, by its message and the current buffer's
-    /// major mode, for the usage log (`romacs--layout-refusals').
-    fn count_refusal(&mut self, fault: &Fault) {
-        let Fault::Error(class) = fault else { return };
-        let symbol = self.intern("major-mode");
-        let mode = self.variable_value(symbol).ok().flatten().and_then(|m| self.symbol_name(m).ok()).unwrap_or_default();
-        let refusals = &mut self.vm.display_state.refusals;
-        match refusals.iter_mut().find(|r| r.class == *class && r.mode == mode) {
-            Some(r) => r.n += 1,
-            None => refusals.push(crate::display::LayoutRefusal { class: class.clone(), mode, n: 1 }),
-        }
-    }
-
-    /// The refusals counted since the last call, as (CLASS MODE N) lists,
-    /// and none counted after.
-    pub(crate) fn take_layout_refusals(&mut self) -> super::super::Out {
-        let refusals = std::mem::take(&mut self.vm.display_state.refusals);
-        let mut items = Vec::with_capacity(refusals.len());
-        for r in refusals {
-            let class = self.string(&r.class);
-            let mode = self.string(&r.mode);
-            let n = Value::integer(r.n as i64).map_err(Fault::Error)?;
-            items.push(self.vm.list_value(&[class, mode, n]));
-        }
-        Ok(self.vm.list_value(&items))
-    }
-
-    /// window-text-pixel-size over AREA, or where the host's layout
-    /// refuses, the frame's character cells, else BUFFER's lines.
-    fn approximate_text_pixel_size(&mut self, area: &TextArea, buffer: Value, args: &TextSizeArgs) -> super::super::Out {
-        let outcome = self.text_pixel_size(area, buffer, args);
-        self.or_approximate(outcome, |leaf| {
-            let cells = TextArea { hosted: false, ..area.clone() };
-            match leaf.text_pixel_size(&cells, buffer, args) {
-                Err(fault) if refused(&fault) => leaf.line_text_size(area, buffer, args),
-                other => other,
-            }
-        })
-    }
 
     /// BUFFER's text from FROM to TO measured by its lines, each line a
     /// row and each character a column of AREA's frame, no wider than its
@@ -169,68 +121,75 @@ impl Leaf<'_> {
         self.vm.named_buffer(&name).ok_or_else(|| Fault::Wrong("bufferp", Value::NIL))
     }
 
+    /// window_text_pixel_size (xdisp.c:11742) over the rows painting lays
+    /// BUFFER's text out in from FROM to TO, in AREA's window as wide as
+    /// X-LIMIT when given: the widest row, capped there or at the text
+    /// area's width, and the rows' height, less the row holding TO's with
+    /// IGNORE-LINE-AT-END. FROM's vertical offset is not applied
+    /// (VM2-WTPS1). With no layout host, its lines (`line_text_size`).
     fn text_pixel_size(&mut self, area: &TextArea, buffer: Value, args: &TextSizeArgs) -> super::super::Out {
-        let (begv, zv) = match self.vm.shown_text(buffer).ok() {
-            Some(b) => {
-                let r = b.accessible();
-                let pos = |byte| b.char_of_byte(byte).map(|c| c.0 as i64 + 1).map_err(Fault::Error);
-                (pos(r.start)?, pos(r.end)?)
-            }
-            _ => return Err(unsupported("in a unibyte buffer")),
-        };
+        self.vm.mirror_shown(buffer).map_err(Fault::Error)?;
+        let Ok((begv, zv)) = self.accessible_positions(buffer) else { return self.line_text_size(area, buffer, args) };
         let (start, vertical_offset) = self.measure_from(args.from, begv, zv)?;
-        let end = self.measure_to(args.to, start, zv)?;
+        // TO t may end before FROM: nothing between.
+        let end = self.measure_to(args.to, start, zv)?.max(start);
         let (max_x, max_y) = limits(args);
-        let cx = self.iterator_context(area, zv, start)?;
-        let view = Self::view(area, buffer, begv, zv, cx.lnum);
-        let (column, line) = if area.hosted { (1, 1) } else { (area.column, area.line) };
-        let mut source = Source::new(self, view, begv)?;
-        // Its passes use the window's limit, then X-LIMIT.
-        source.walk_tails();
-        let measure = |start, start_on_newline| Measure { start, end, begv, start_on_newline, x_limit: max_x.map(|x| x / column),
-            max_y: max_y / line, ignore_line_at_end: args.ignore_line_at_end != Value::NIL };
-        let (x, start_x, y, start) = if area.hosted {
-            if vertical_offset != 0 { return Err(unsupported("from a vertical offset in a displayed window")); }
-            let mut hosted = Hosted::new(source);
-            let cx = hosted_context(&mut hosted, cx, area)?;
-            // GNU starts at the previous visible line start and moves to
-            // START (window-text-pixel-size, xdisp.c); a row starts at START
-            // when a plain newline precedes it, so the text before cannot
-            // change it.
-            let origin = if hosted.source().starts_row(start)? { start } else { hosted.source().visible_line_start(start)? };
-            hosted.reset(origin)?;
-            let it = motion::screen_line_start(&mut hosted, &cx, start)?;
-            let on_newline = hosted.source().char_after(start)? == Some(0x0a);
-            let (x, start_x, y) = motion::text_size(&mut hosted, &cx, it, &measure(start, on_newline))?;
-            (x, start_x, y, start)
-        } else {
-            let (it, start) = start_line(&mut source, &cx, start, vertical_offset, line)?;
-            let on_newline = source.char_after(start)? == Some(0x0a);
-            let (x, start_x, y) = motion::text_size(&mut source, &cx, it, &measure(start, on_newline))?;
-            (x, start_x, y, start)
+        let (begv_byte, from, to) = (self.byte_of(buffer, begv)?, self.byte_of(buffer, start)?, self.byte_of(buffer, end)?);
+        // GNU's last_visible_x: a frame without a right fringe keeps a
+        // column for the continuation glyph, and X-LIMIT is all text.
+        let glyph = if area.right_fringe == 0 { area.column } else { 0 };
+        let ask = Ask { width: max_x.map(|x| u32::try_from(x + glyph).unwrap_or(u32::MAX).max(1)), height: u32::try_from(max_y).ok().filter(|&y| y < 1 << 24).map(|y| y.max(1)), ..Ask::default() };
+        // Rows as (start, top, height), and the widest: a long truncated
+        // line read only as far as its row shows (`Vm::cut_span`).
+        let lines = { let b = self.vm.shown_text(buffer).map_err(Fault::Error)?; b.line_of_byte(ByteOffset(to)).map_err(Fault::Error)? - b.line_of_byte(ByteOffset(from)).map_err(Fault::Error)? + 1 };
+        let lines = ask.height.map_or(lines, |h| {
+            let floor = self.vm.display_faces_for(area.window, buffer).map_or(1, |t| self.vm.row_floor_of(&t)).max(1);
+            lines.min((h.div_ceil(floor) as usize).saturating_add(1))
+        });
+        let cut = Cut { from, to: Some(to), lines, top: 0.0, limit: max_y as f32, at: None, width: ask.width };
+        let laid = self.vm.showing(area.window, buffer, |vm| vm.cut_span(area.window, buffer, cut)).map_err(|error| self.rows_fault(error))?;
+        let (rows, widest): (Vec<(usize, f32, f32)>, f32) = match laid {
+            Some((cut, widest)) => (cut.rows.iter().map(|row| (row.start, row.y, row.height)).collect(), widest),
+            None => {
+                let laid = self.vm.showing(area.window, buffer, |vm| vm.lay_out_asking(area.window, Span::Upto(from, to), ask)).map_err(|error| self.rows_fault(error))?;
+                let Some((end, answer, shown)) = laid else { return self.line_text_size(area, buffer, args) };
+                (end.rows.iter().map(|row| (shown.buffer_byte(row.start), row.y, row.height)).collect(), answer.widest)
+            }
         };
-        let x = max_x.map_or(x * column, |m| (x * column).min(m)) - start_x * column;
-        let y = (y * line).min(max_y) + self.mode_line_heights(area, args.mode_lines)?;
+        // TO's row counts once it shows a glyph before TO, from its start:
+        // GNU's walk starts at FROM's line start.
+        let mid_line = from > begv_byte && !self.vm.shown_text(buffer).map_err(Fault::Error)?.newline_at(from - 1);
+        let counts = |row: &(usize, f32, f32)| row.0 < to || mid_line && row.1 == rows[0].1;
+        let last = rows.last().filter(|row| args.ignore_line_at_end == Value::NIL && counts(row)).map_or(0.0, |row| row.2);
+        let height = rows.first().zip(rows.last()).map_or(0.0, |(first, row)| row.1 - first.1 + last);
+        // Nothing fits in no height.
+        let x = if max_y == 0 { 0 } else { (widest.ceil() as i64).min(max_x.unwrap_or((area.body_width - glyph).max(0))) };
+        let y = (height.ceil() as i64).min(max_y) + self.mode_line_heights(area, args.mode_lines)?;
         let (x, y) = (Value::integer(x).map_err(Fault::Error)?, Value::integer(y).map_err(Fault::Error)?);
         if vertical_offset == 0 { return Ok(self.cons(x, y)); }
         let start = Value::integer(start).map_err(Fault::Error)?;
-        let tail = self.cons(start, Value::NIL);
-        let tail = self.cons(y, tail);
-        Ok(self.cons(x, tail))
+        Ok(self.vm.list_value(&[x, y, start]))
     }
 
-    /// What AREA's window shows of BUFFER: in columns on the terminal
-    /// frame, in the host's pixels once it lays the window out.
+    /// The byte of BUFFER's position POS.
+    fn byte_of(&self, buffer: Value, pos: i64) -> std::result::Result<usize, Fault> {
+        let b = self.vm.shown_text(buffer).map_err(Fault::Error)?;
+        Ok(b.byte_of_char(crate::coordinates::CharOffset(usize::try_from(pos - 1).unwrap_or(0))).map_err(Fault::Error)?.0)
+    }
+    /// The position of BUFFER's byte BYTE.
+    fn position_of(&self, buffer: Value, byte: usize) -> std::result::Result<i64, Fault> {
+        let b = self.vm.shown_text(buffer).map_err(Fault::Error)?;
+        Ok(i64::try_from(b.char_of_byte(crate::coordinates::ByteOffset(byte)).map_err(Fault::Error)?.0).unwrap_or(i64::MAX).saturating_add(1))
+    }
+
+
+    /// What AREA's window shows of BUFFER, in the host's pixels.
     fn view(area: &TextArea, buffer: Value, begv: i64, zv: i64, lnum: Option<LineLabels>) -> View {
         let column = area.column;
         // A display specification counts the label of the estimated width.
         let lnum = lnum.map_or(0, |l| (l.width + 2) * l.x);
-        if area.hosted {
-            return View { window: area.window, buffer, begv, zv, column, box_width: area.body_width,
-                left_margin: area.left_margin * column, right_margin: area.right_margin * column, pixels: true, lnum };
-        }
-        View { window: area.window, buffer, begv, zv, column,
-            box_width: area.columns - area.left_margin - area.right_margin, left_margin: area.left_margin, right_margin: area.right_margin, pixels: false, lnum }
+        View { window: area.window, buffer, begv, zv, column, box_width: area.body_width,
+            left_margin: area.left_margin * column, right_margin: area.right_margin * column, lnum }
     }
 
     /// The stretch each of SPECS, a list of `(space ...)' display
@@ -338,10 +297,11 @@ impl Leaf<'_> {
 
     /// Fvertical_motion (indent.c:2207): move point LINES screen lines (or,
     /// for (COLS . LINES), to column COLS of that line) as WINDOW (default
-    /// the selected one) would show the current buffer; the screen lines
-    /// moved. A window a host lays out moves over the host's layout. CUR-COL
-    /// is checked, then the motion scans from the start of point's line, as
-    /// GNU does without it.
+    /// the selected one) shows the current buffer, over paint's rows
+    /// (`Vm::rows_vertical_motion`); the screen lines moved. A window
+    /// showing another buffer shows the current one for it. CUR-COL is
+    /// checked, then the motion starts from point's row, as GNU's does
+    /// without it. With no layout host, by the buffer's lines.
     pub(crate) fn vertical_motion(&mut self, lines: Value, window: Value, cur_col: Value) -> super::super::Out {
         let number = |leaf: &Self, v: Value| -> std::result::Result<f64, Fault> {
             v.integer_value().map(|n| n as f64).or_else(|| match leaf.vm.object_if(v) {
@@ -357,61 +317,31 @@ impl Leaf<'_> {
         let area = self.windows().text_area(window, "vertical-motion")?;
         // Batch runs vmotion, which moves by lines only and reads no
         // CUR-COL (indent.c:2283).
-        let noninteractive = self.intern("noninteractive");
+        let noninteractive = self.vm.known_symbol(crate::known::Known::Noninteractive);
         let interactive = self.variable_value(noninteractive)?.is_none_or(|v| v == Value::NIL);
         if interactive && cur_col != Value::NIL { number(self, cur_col)?; }
-        let cols = cols.filter(|_| interactive);
-        let buffer = self.current_buffer_value()?;
-        let (begv, zv, pt) = match self.vm.shown_text(buffer).ok() {
-            Some(b) => {
-                let r = b.accessible();
-                let pos = |byte| b.char_of_byte(byte).map(|c| c.0 as i64 + 1).map_err(Fault::Error);
-                (pos(r.start)?, pos(r.end)?, pos(b.point)?)
-            }
-            _ => return Err(unsupported("in a unibyte buffer")),
+        let goal = self.motion_goal(&area, cols.filter(|_| interactive))?.map(|x| x as f32);
+        let (buffer, pt) = (self.current_buffer_value()?, self.point_position()?);
+        self.vm.mirror_shown(buffer).map_err(Fault::Error)?;
+        let moved = if self.vm.has_layout_host() && self.vm.shown_text(buffer).is_ok() {
+            let byte = self.byte_of(buffer, pt)?;
+            let moved = self.vm.showing(area.window, buffer, |vm| vm.rows_vertical_motion(area.window, byte, lines, goal));
+            moved.map_err(|error| self.rows_fault(error))?.map(|(byte, moved)| self.position_of(buffer, byte).map(|at| (at, moved))).transpose()?
+        } else {
+            None
         };
-        if cols.is_none() && let Some(moved) = self.motion_over_rows(area.window, buffer, pt, lines)? {
-            return Value::integer(moved).map_err(Fault::Error);
-        }
-        let motion = |leaf: &mut Self, area: &TextArea| -> std::result::Result<(i64, i64), Fault> {
-            let x = leaf.motion_goal(area, cols)?;
-            let cx = leaf.iterator_context(area, zv, pt)?;
-            let view = Self::view(area, buffer, begv, zv, cx.lnum);
-            let source = Source::new(leaf, view, begv)?;
-            if area.hosted {
-                let mut hosted = Hosted::new(source);
-                let cx = hosted_context(&mut hosted, cx, area)?;
-                motion::vertical_motion(&mut hosted, &cx, pt, lines, x)
-            } else {
-                let mut source = source;
-                motion::vertical_motion(&mut source, &cx, pt, lines, x.map(|x| x / area.column))
-            }
-        };
-        // What the host's layout cannot measure moves as a terminal frame
-        // would, by the frame's character cells (GNU's line-based paths);
-        // what the iterator cannot follow at all, by the buffer's lines:
-        // motion, and the scrolling and recentering built on it, never
-        // fails for a measurement it lacks.
-        let (at, vpos) = match motion(self, &area) {
-            Err(fault) if refused(&fault) && area.hosted => {
-                self.count_refusal(&fault);
-                match motion(self, &TextArea { hosted: false, ..area.clone() }) {
-                    Err(fault) if refused(&fault) => self.buffer_line_motion(pt, lines)?,
-                    other => other?,
-                }
-            }
-            Err(fault) if refused(&fault) => self.buffer_line_motion(pt, lines)?,
-            other => other?,
-        };
+        let (at, moved) = match moved { Some(moved) => moved, None => self.buffer_line_motion(pt, lines)? };
         self.goto_char_position(at)?;
-        Value::integer(vpos).map_err(Fault::Error)
+        Value::integer(moved).map_err(Fault::Error)
     }
+
 
     /// The x `vertical-motion` aims for in AREA's rows given COLS, its
     /// canonical columns and the value they came from: GNU's
-    /// `window_column_x`, COLS in pixels rounded, counted from after the line
-    /// number and, in a horizontally scrolled window, added to the scrolled
-    /// columns (`first_x + to_x`). None without COLS.
+    /// `window_column_x`, COLS in pixels rounded, counted from the text's
+    /// left edge (after any line-number gutter) and, in a horizontally
+    /// scrolled window, added to the scrolled columns (`first_x + to_x`).
+    /// None without COLS.
     fn motion_goal(&mut self, area: &TextArea, cols: Option<(f64, Value)>) -> std::result::Result<Option<i64>, Fault> {
         let Some((cols, value)) = cols else { return Ok(None) };
         let x = cols * area.column as f64 + 0.5;
@@ -419,8 +349,7 @@ impl Leaf<'_> {
             let condition = self.intern("args-out-of-range");
             return Err(Fault::Signal(condition, self.vm.list_value(&[area.window, value])));
         }
-        let lnum = if area.hosted { self.line_number_widths(area)?.1 } else { 0 };
-        Ok(Some(x as i64 + lnum + area.first_visible * area.column))
+        Ok(Some(x as i64 + area.first_visible * area.column))
     }
 
     /// A quittable row question's ERROR as this primitive's fault: the quit
@@ -435,18 +364,6 @@ impl Leaf<'_> {
         }
     }
 
-    /// Vertical motion over paint's rows (`Vm::rows_vertical_motion`) from
-    /// position PT of BUFFER, which WINDOW shows: point moved and the rows
-    /// moved; None with no layout host or where WINDOW shows another buffer.
-    fn motion_over_rows(&mut self, window: Value, buffer: Value, pt: i64, lines: i64) -> std::result::Result<Option<i64>, Fault> {
-        if !self.vm.has_layout_host() || self.vm.window(window).map_err(Fault::Error)?.buffer != buffer { return Ok(None); }
-        let pt = usize::try_from(pt - 1).unwrap_or(0);
-        let pt = self.vm.shown_text(buffer).map_err(Fault::Error)?.byte_of_char(crate::coordinates::CharOffset(pt)).map_err(Fault::Error)?.0;
-        let Some((byte, moved)) = self.vm.rows_vertical_motion(window, pt, lines).map_err(|error| self.rows_fault(error))? else { return Ok(None) };
-        let at = self.vm.shown_text(buffer).map_err(Fault::Error)?.char_of_byte(crate::coordinates::ByteOffset(byte)).map_err(Fault::Error)?.0;
-        self.goto_char_position(i64::try_from(at).unwrap_or(i64::MAX).saturating_add(1))?;
-        Ok(Some(moved))
-    }
 
     /// The start of the buffer line LINES lines from PT's, within the
     /// accessible text (its end past the last line), and the lines moved:
@@ -454,58 +371,18 @@ impl Leaf<'_> {
     /// (`Vm::line_motion`).
     fn buffer_line_motion(&mut self, pt: i64, lines: i64) -> std::result::Result<(i64, i64), Fault> {
         let buffer = self.vm.buffer_cell();
-        let Ok(b) = self.vm.shown_text(buffer) else {
-            return Err(unsupported("in a unibyte buffer"));
-        };
-        let at = b.byte_of_char(crate::coordinates::CharOffset(usize::try_from(pt - 1).unwrap_or(0))).map_err(Fault::Error)?.0;
-        let (byte, moved) = self.vm.line_motion(buffer, at, lines).map_err(Fault::Error)?;
-        let at = self.vm.shown_text(buffer).map_err(Fault::Error)?.char_of_byte(crate::coordinates::ByteOffset(byte)).map_err(Fault::Error)?.0;
-        Ok((i64::try_from(at).unwrap_or(i64::MAX).saturating_add(1), moved))
+        if self.vm.shown_text(buffer).is_err() { return Err(unsupported("in a unibyte buffer")); }
+        let (byte, moved) = self.vm.line_motion(buffer, self.byte_of(buffer, pt)?, lines).map_err(Fault::Error)?;
+        Ok((self.position_of(buffer, byte)?, moved))
     }
 
     /// Fline_pixel_height (xdisp.c:1545): the height of the screen line
-    /// showing point in the selected window's buffer, the default
-    /// character's at the end of the buffer.
+    /// showing point in the selected window's buffer over paint's rows
+    /// (`Vm::rows_line_height`); with no layout host, the frame's line.
     pub(crate) fn line_pixel_height(&mut self) -> super::super::Out {
         let window = self.vm.selected_window_value().map_err(Fault::Error)?;
         let area = self.windows().text_area(window, "line-pixel-height")?;
-        let buffer = area.buffer;
-        if let Some(height) = self.vm.rows_line_height(window).map_err(|error| self.rows_fault(error))? {
-            return Value::integer(i64::from(height)).map_err(Fault::Error);
-        }
-        let height = self.with_buffer(buffer, |leaf| {
-            let (begv, zv, pt) = match leaf.vm.shown_text(buffer).ok() {
-                Some(b) => {
-                    let r = b.accessible();
-                    let pos = |byte| b.char_of_byte(byte).map(|c| c.0 as i64 + 1).map_err(Fault::Error);
-                    (pos(r.start)?, pos(r.end)?, pos(b.point)?)
-                }
-                _ => return Err(unsupported("in a unibyte buffer")),
-            };
-            let measured = |leaf: &mut Self| -> std::result::Result<i64, Fault> {
-                let cx = leaf.iterator_context(&area, zv, pt)?;
-                let view = Self::view(&area, buffer, begv, zv, cx.lnum);
-                let source = Source::new(leaf, view, begv)?;
-                if area.hosted {
-                    let mut hosted = Hosted::new(source);
-                    let cx = hosted_context(&mut hosted, cx, &area)?;
-                    let height = row_height(&mut hosted, &cx, pt)?;
-                    Ok(if height > 0 { height } else { hosted.default_advance(' ')?.1 })
-                } else {
-                    let mut source = source;
-                    Ok(row_height(&mut source, &cx, pt)?.max(1) * area.line)
-                }
-            };
-            // A row the iterator or the host's layout cannot measure is a
-            // character row.
-            match measured(leaf) {
-                Err(fault) if refused(&fault) => {
-                    if area.hosted { leaf.count_refusal(&fault); }
-                    Ok(area.line)
-                }
-                other => other,
-            }
-        })?;
+        let height = self.vm.rows_line_height(window).map_err(|error| self.rows_fault(error))?.map_or(area.line, i64::from);
         Value::integer(height).map_err(Fault::Error)
     }
 
@@ -513,15 +390,23 @@ impl Leaf<'_> {
     /// (X Y), or (X Y RTOP RBOT ROWH VPOS) for a partly visible row.
     pub(crate) fn pos_visible_in_window_p(&mut self, pos: Value, window: Value, partially: Value) -> super::super::Out {
         let caller = "pos-visible-in-window-p";
-        let Some((w, charpos, top)) = self.windows().pos_visible(pos, window, caller)? else { return Ok(Value::NIL) };
-        let Some(v) = self.visible_or_approximate(w, charpos, top, caller)? else { return Ok(Value::NIL) };
-        let fully = v.rtop == 0 && v.rbot == 0;
+        let Some((w, charpos, _)) = self.windows().pos_visible(pos, window, caller)? else { return Ok(Value::NIL) };
+        let Some(p) = self.placed(w, charpos)? else { return Ok(Value::NIL) };
+        if p.left_hidden && charpos != self.vm.window_point_value(w).map_err(Fault::Error)?.as_integer().map_err(Fault::Error)? {
+            return Ok(Value::NIL);
+        }
+        let header = self.windows().text_area(w, caller)?.header_line;
+        let (top, bottom) = (p.row.0, p.row.0 + p.row.1);
+        let (rtop, rbot) = ((-top).max(0), (bottom - p.body).max(0));
+        let fully = rtop == 0 && rbot == 0;
         if partially == Value::NIL { return Ok(if fully { Value::TRUE } else { Value::NIL }); }
-        let mut items = vec![v.x, v.y];
-        if !fully { items.extend([v.rtop, v.rbot, v.rowh, v.vpos]); }
+        // Y counts from the window's top, above its header line.
+        let mut items = vec![p.rect[0], header + p.rect[1]];
+        if !fully { items.extend([rtop, rbot, bottom.min(p.body) - top.max(0), p.vpos]); }
         let items = items.into_iter().map(|n| Value::integer(n).map_err(Fault::Error)).collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(self.vm.list_value(&items))
     }
+
 
     /// Fwindow_end (window.c:1782). With UPDATE, a window a host lays out
     /// answers over paint's rows from its start (`Vm::rows_window_end`), as
@@ -547,38 +432,76 @@ impl Leaf<'_> {
         Value::integer(recorded.clamp(top.min(zv), zv)).map_err(Fault::Error)
     }
 
-    /// Fposn_at_point (keyboard.c:13054): pos-visible-in-window-p with
-    /// PARTIALLY t, then posn-at-x-y at the coordinates it reports. The
-    /// initial frame shows nothing, so the answer there is nil.
+
+    /// Fposn_at_point (keyboard.c:13054): where WINDOW shows POS
+    /// (`Leaf::placed`), as posn-at-x-y would name it there. The initial
+    /// frame shows nothing, so the answer there is nil.
     pub(crate) fn posn_at_point(&mut self, pos: Value, window: Value) -> super::super::Out {
         let caller = "posn-at-point";
         let window = if window == Value::NIL { self.vm.selected_window_value().map_err(Fault::Error)? } else { window };
-        let Some((w, charpos, top)) = self.windows().pos_visible(pos, window, caller)? else { return Ok(Value::NIL) };
-        let Some(v) = self.visible_or_approximate(w, charpos, top, caller)? else { return Ok(Value::NIL) };
-        // Point scrolled out on the left shows nowhere.
-        if v.x < -1 { return Ok(Value::NIL); }
+        let Some((w, charpos, _)) = self.windows().pos_visible(pos, window, caller)? else { return Ok(Value::NIL) };
+        let Some(p) = self.placed(w, charpos)? else { return Ok(Value::NIL) };
+        if p.left_hidden { return Ok(Value::NIL); }
         let area = self.windows().text_area(w, caller)?;
-        let buffer = area.buffer;
-        // posn-at-x-y's Y counts from the window's top, above its header line.
-        let p = self.with_buffer(buffer, |leaf| {
-            let measured = leaf.hosted_posn(&area, top, v.x, v.y - area.header_line);
-            // Where the host's layout refuses, the cell V's coordinates fall in.
-            leaf.or_approximate(measured, |_| Ok(Posn { pos: charpos, col: v.x / area.column.max(1), row: v.vpos, dx: 0, dy: 0,
-                                                       width: area.column, height: area.line, string: None, image: None }))
-        })?;
+        // The size of the cursor painted there.
+        let [x, y, width, height] = p.rect;
+        let mut posn = Posn { pos: p.pos, col: p.col, row: p.vpos, dx: 0, dy: 0, width, height, object: None };
         // At the text area's right edge, as past a truncated row's last
         // glyph, X is on the right fringe (coordinates_in_window): its
         // posn counts X from the window's left edge, column 0, DX from the
         // fringe (make_lispy_position).
         let [left_fringe, _] = self.vm.window_fringe_widths(w).map_err(Fault::Error)?.map(i64::from);
-        let fringe = area.right_fringe > 0 && v.x >= area.body_width && v.x < area.body_width + area.right_fringe;
-        let y = v.y - area.header_line;
-        if fringe {
-            let wx = v.x + left_fringe + area.left_margin * area.column;
-            return self.lispy_position(w, Some("right-fringe"), (wx, y), &Posn { col: 0, dx: v.x - area.body_width, ..p });
+        if area.right_fringe > 0 && x >= area.body_width && x < area.body_width + area.right_fringe {
+            let wx = x + left_fringe + area.left_margin * area.column;
+            return self.lispy_position(w, Some("right-fringe"), (wx, y), &Posn { col: 0, dx: x - area.body_width, ..posn });
         }
-        self.lispy_position(w, None, (v.x, y), &p)
+        posn.object = self.display_object(w, area.buffer, p.pos)?.map(|object| match object {
+            DisplayObject::Image(spec) => PosnObject::Image(spec),
+            DisplayObject::String(string) => PosnObject::String(string, 0),
+        });
+        self.lispy_position(w, None, (x, y), &posn)
     }
+
+    /// Where window W shows CHARPOS as painting lays it out (pos_visible_p),
+    /// or for -1 the start of the last row the text area holds any of.
+    /// None where it does not show (past a truncated row's right edge except
+    /// for point, which shows on the edge), or no host lays W out; a
+    /// left-scrolled position returns Some with `left_hidden` set.
+    fn placed(&mut self, w: Value, charpos: i64) -> std::result::Result<Option<Placed>, Fault> {
+        let buffer = self.vm.window(w).map_err(Fault::Error)?.buffer;
+        self.vm.mirror_shown(buffer).map_err(Fault::Error)?;
+        let at = if charpos < 0 { None } else { Some(self.byte_of(buffer, charpos)?) };
+        let point = self.vm.window_point_value(w).map_err(Fault::Error)?.as_integer().map_err(Fault::Error)?;
+        if let Some(cut) = self.vm.cut_rows(w, at).map_err(|error| self.rows_fault(error))? { return self.placed_on(buffer, charpos, at, point, &cut); }
+        let laid = self.vm.lay_out_asking(w, Span::Window, Ask { at, ..Ask::default() }).map_err(|error| self.rows_fault(error))?;
+        let Some((end, answer, shown)) = laid else { return Ok(None) };
+        let (mut left_hidden, mut cursor) = (false, answer.cursor);
+        if let (Some(_), Some(place)) = (at, end.point) {
+            let shift = f64::from(self.vm.window_hscroll_px(w, buffer).map_err(Fault::Error)?.point_row);
+            left_hidden = crate::motion::place_truncated_left(place, shift);
+            if charpos != point && crate::motion::place_truncated_right(place, shift) {
+                return Ok(None);
+            }
+            if left_hidden && let Some(rect) = cursor.as_mut() { rect[0] = (f64::from(place.line_x) - shift) as f32; }
+        }
+        let target = at.map(|_| shown.point_byte);
+        let Some(sel) = select_row(&end.rows, end.body_height, target, cursor, |r| (r.start, r.y, r.height)) else { return Ok(None) };
+        let pos = if charpos < 0 { self.position_of(buffer, shown.buffer_byte(sel.start))? } else { charpos };
+        let col = shown.text.utf8.get(sel.start..sel.byte).map_or(0, |s| s.chars().count() as i64);
+        Ok(Some(Placed::from_px(pos, sel.rect, (sel.y, sel.height), sel.vpos as i64, col, end.body_height, left_hidden)))
+    }
+
+    /// `placed` over CUT, a window's rows where long lines were read only
+    /// as far as their rows show (`Vm::cut_rows`): COL counts the buffer's
+    /// characters from the row's start.
+    fn placed_on(&mut self, buffer: Value, charpos: i64, at: Option<usize>, point: i64, cut: &crate::motion::CutRows) -> std::result::Result<Option<Placed>, Fault> {
+        if cut.past && charpos != point { return Ok(None); }
+        let Some(sel) = select_row(&cut.rows, cut.body, at, cut.cursor, |r| (r.start, r.y, r.height)) else { return Ok(None) };
+        let pos = if charpos < 0 { self.position_of(buffer, sel.start)? } else { charpos };
+        let col = self.position_of(buffer, sel.byte.max(sel.start))? - self.position_of(buffer, sel.start)?;
+        Ok(Some(Placed::from_px(pos, sel.rect, (sel.y, sel.height), sel.vpos as i64, col, cut.body, cut.left)))
+    }
+
 
     /// make_lispy_position's list for a place of window W: its PART's
     /// symbol, or the buffer position in the text area, at (X . Y), with
@@ -593,10 +516,13 @@ impl Leaf<'_> {
         let col_row = { let (c, r) = (int(p.col)?, int(p.row)?); self.cons(c, r) };
         let offset = { let (dx, dy) = (int(p.dx)?, int(p.dy)?); self.cons(dx, dy) };
         let size = { let (wd, ht) = (int(p.width)?, int(p.height)?); self.cons(wd, ht) };
-        // A string's glyph names the string and its position there.
-        let object = match p.string { Some((string, at)) => { let at = int(at as i64)?; self.cons(string, at) } None => Value::NIL };
+        let (string, image) = match p.object {
+            Some(PosnObject::String(value, at)) => { let at = int(at as i64)?; (self.cons(value, at), Value::NIL) }
+            Some(PosnObject::Image(spec)) => (Value::NIL, spec),
+            None => (Value::NIL, Value::NIL),
+        };
         let place = match part { Some(part) => self.intern(part), None => pos };
-        Ok(self.vm.list_value(&[w, place, xy, zero, object, pos, col_row, p.image.unwrap_or(Value::NIL), offset, size]))
+        Ok(self.vm.list_value(&[w, place, xy, zero, string, pos, col_row, image, offset, size]))
     }
 
     /// Fposn_at_x_y (keyboard.c:13012): make_lispy_position at pixel X, Y
@@ -621,13 +547,13 @@ impl Leaf<'_> {
         self.position_at(&place, caller)
     }
 
-    /// The position at PLACE: in the text area and its fringes, where the
-    /// host's layout puts the glyph there; elsewhere only its part.
+
+    /// The position at PLACE: in the text area and its fringes, the glyph
+    /// paint's layout puts there (`Leaf::posn_at`); elsewhere only its part.
     fn position_at(&mut self, place: &crate::window::Place, caller: &str) -> super::super::Out {
         use crate::window::Part;
         let w = place.window;
         let area = self.windows().text_area(w, caller)?;
-        let top = self.windows().start_position(w)?;
         let [left_fringe, _] = self.vm.window_fringe_widths(w).map_err(Fault::Error)?.map(i64::from);
         let text_x = place.x - left_fringe - area.left_margin * area.column;
         let y = place.y - area.header_line;
@@ -639,12 +565,7 @@ impl Leaf<'_> {
             _ => text_x,
         };
         if matches!(place.part, Part::Text | Part::LeftFringe | Part::RightFringe | Part::LeftMargin | Part::RightMargin) {
-            let buffer = area.buffer;
-            let mut p = self.with_buffer(buffer, |leaf| {
-                // The rows start VSCROLL pixels above the text area.
-                let measured = leaf.hosted_posn(&area, top, x, y + area.vscroll);
-                leaf.or_approximate(measured, |leaf| leaf.cell_posn(&area, top, x, y + area.vscroll))
-            })?;
+            let mut p = self.posn_at(w, x, y)?;
             if part.is_none() { return self.lispy_position(w, None, (text_x, y), &p); }
             // From the fringe's or margin's own edge, in the margin's columns.
             let right = matches!(place.part, Part::RightFringe | Part::RightMargin);
@@ -652,176 +573,95 @@ impl Leaf<'_> {
             let from = place.x - self.windows().side_edges(w, &area)?[usize::from(right)][usize::from(margin)];
             (p.col, p.dx) = if margin { (from / area.column.max(1), from % area.column.max(1)) } else { (0, from) };
             if !margin { p.dy = y; }
+            p.object = None;
             return self.lispy_position(w, part, (place.x, y), &p);
         }
         // GNU's column and row of a band: the window's cell.
         let p = Posn { pos: 0, col: place.x / area.column.max(1), row: place.y / area.line.max(1), dx: place.x, dy: y, width: area.column, height: area.line,
-                       string: None, image: None };
+                       object: None };
         self.lispy_position(w, part, (place.x, place.y), &p)
     }
 
-    /// The buffer position at cell X, Y of AREA's window from its start
-    /// TOP, every character one cell: what a host that can't measure the
-    /// text falls back on, as `line_visible' does for the other way.
-    fn cell_posn(&mut self, area: &TextArea, top: i64, x: i64, y: i64) -> std::result::Result<Posn, Fault> {
-        let (_, zv, _) = self.text_between(area.buffer, 0, 0)?;
-        let width = area.body_width.max(area.column);
-        let (col, row) = ((x.max(0) / area.column.max(1)), (y.max(0) / area.line.max(1)));
-        // Only the rows down to Y are read, and a long line's first part.
-        let reach = ((row + 1) * (width / area.column.max(1) + 1)).max(1 << 16);
-        let (_, _, text) = self.text_between(area.buffer, top, zv.min(top + reach))?;
-        let (mut at, mut left, mut pos) = (0, row, top);
-        for line in text.split('\n') {
-            let cells = line.chars().count() as i64;
-            let rows = 1 + (cells * area.column).saturating_sub(1).max(0) / width;
-            if left < rows {
-                let n = (left * (width / area.column.max(1)) + col).min(cells);
-                at = n;
-                break;
+    /// buffer_posn_from_coords (dispnew.c:6260) at text-area pixel X, Y of
+    /// window W as painting lays it out: the row at Y (below the rows, the
+    /// last), the glyph on it at X (past its end, its last position), and
+    /// that glyph's place (`Leaf::placed`). Where no host lays W out, its
+    /// start.
+    fn posn_at(&mut self, w: Value, x: i64, y: i64) -> std::result::Result<Posn, Fault> {
+        let buffer = self.vm.window(w).map_err(Fault::Error)?.buffer;
+        // A row's text: through its line's end, or what a long one's row read.
+        let (row, span) = match self.vm.cut_rows(w, None).map_err(|error| self.rows_fault(error))? {
+            Some(cut) => {
+                let row = cut.rows.iter().rev().find(|row| row.y <= y as f32).or(cut.rows.first());
+                (row.map(|row| row.start), row.map(|row| Span::Upto(row.start, row.end)))
             }
-            left -= rows;
-            pos += cells + 1;
-        }
-        Ok(Posn { pos: (pos + at).min(zv), col, row, dx: 0, dy: 0, width: area.column, height: area.line, string: None, image: None })
-    }
-
-    /// hosted_pos_visible, or where the host's layout refuses, CHARPOS's
-    /// place counted in W's buffer lines and frame cells from TOP.
-    fn visible_or_approximate(&mut self, w: Value, charpos: i64, top: i64, caller: &str) -> std::result::Result<Option<Visible>, Fault> {
-        let measured = self.hosted_pos_visible(w, charpos, top, caller);
-        if measured.is_ok() { return measured; }
-        // Counted with W's buffer current, for its major mode.
-        let area = self.windows().text_area(w, caller)?;
-        self.with_buffer(area.buffer, |leaf| leaf.or_approximate(measured, |leaf| leaf.line_visible(&area, charpos, top)))
-    }
-
-    /// CHARPOS's place in AREA's window from its start TOP when every
-    /// character is a cell of the frame: each buffer line its rows, as
-    /// many as its cells fill when lines continue, from the window's
-    /// hscroll when they are truncated, and the rows less the window's
-    /// vscroll; nil before TOP, where its row is not wholly in the text
-    /// area, or left or right of it on a truncated line.
-    fn line_visible(&mut self, area: &TextArea, charpos: i64, top: i64) -> std::result::Result<Option<Visible>, Fault> {
-        let (_, zv, _) = self.text_between(area.buffer, 0, 0)?;
-        let charpos = if charpos < 0 { zv } else { charpos };
-        if charpos < top { return Ok(None); }
-        let (_, _, text) = self.text_between(area.buffer, top, charpos)?;
-        let continued = area.hscroll == 0
-            && self.vm.line_wrap(area.full_width, area.columns).map_err(Fault::Error)? != romacs_layout_input::LineWrap::Truncate;
-        let width = area.body_width.max(area.column);
-        let cells = |line: &str| line.chars().count() as i64 * area.column;
-        let mut lines = text.split('\n').collect::<Vec<_>>();
-        let last = cells(lines.pop().unwrap_or(""));
-        let rows = |px: i64| if continued { 1 + px.saturating_sub(1) / width } else { 1 };
-        let row = lines.iter().map(|line| rows(cells(line))).sum::<i64>() + if continued { last / width } else { 0 };
-        let x = if continued { last % width } else { last - area.first_visible * area.column };
-        let y = area.header_line + row * area.line - area.vscroll;
-        if y < area.header_line || y + area.line > area.header_line + area.body_height || !(0..area.body_width).contains(&x) { return Ok(None); }
-        Ok(Some(Visible { x, y, rtop: 0, rbot: 0, rowh: area.line, vpos: row }))
-    }
-
-    /// pos_visible_p (xdisp.c:1693) for CHARPOS in window W from its start
-    /// TOP, over the host's layout. The host draws a row's glyphs from its
-    /// top, so a glyph's Y is its row's, and a row is as tall as the host
-    /// makes it. W's text is GNU's for the host only where no row breaks.
-    fn hosted_pos_visible(&mut self, w: Value, charpos: i64, top: i64, caller: &str) -> std::result::Result<Option<Visible>, Fault> {
-        let area = self.windows().text_area(w, caller)?;
-        if area.vscroll != 0 { return Err(unsupported("of a vertically scrolled displayed window")); }
-        let buffer = area.buffer;
-        self.with_buffer(buffer, |leaf| {
-            let (mut hosted, cx, mut it) = leaf.hosted_from(&area, top)?;
-            let src = &mut hosted;
-            let top_it = it;
-            let last_y = area.body_height;
-            if charpos < 0 {
-                // The window end: the start of the row at the text area's
-                // bottom, or the text's end above it.
-                motion::move_to(src, &cx, &mut it, -1, -1, last_y - 1, -1, Op { y: true, ..Op::default() })?;
-                let mut rest = it;
-                motion::move_in_line(src, &cx, &mut rest, -1, -1, Op::default())?;
-                let height = if rest.max_h.height() > 0 { rest.max_h.height() } else { src.default_height };
-                let bottom = it.current_y + height;
-                return Ok(Some(Visible { x: it.current_x - area.hscroll * area.column, y: area.header_line + it.current_y, rtop: 0,
-                    rbot: (bottom - last_y).max(0), rowh: bottom.min(last_y) - it.current_y, vpos: it.vpos }));
+            None => {
+                let laid = self.vm.lay_out_asking(w, Span::Window, Ask::default()).map_err(|error| self.rows_fault(error))?;
+                let row = laid.and_then(|(end, _, shown)| end.rows.iter().rev().find(|row| row.y <= y as f32).or(end.rows.first()).map(|row| shown.buffer_byte(row.start)));
+                (row, row.map(|row| Span::Lines(row, row)))
             }
-            motion::move_to(src, &cx, &mut it, charpos, -1, last_y - 1, -1, Op { pos: true, y: true, ..Op::default() })?;
-            if motion::charpos(src, &it)? < charpos {
-                // Stopped by the window's bottom: CHARPOS may still be in
-                // the row the bottom cuts, the last one laid out.
-                let row = it.vpos;
-                motion::move_to(src, &cx, &mut it, charpos, -1, -1, row + 1, Op { pos: true, vpos: true, ..Op::default() })?;
-                if it.vpos != row || motion::charpos(src, &it)? < charpos { return Ok(None); }
-            }
-            if it.current_y >= last_y { return Ok(None); }
-            let mut rest = it;
-            motion::move_in_line(src, &cx, &mut rest, -1, -1, Op::default())?;
-            let height = if rest.max_h.height() > 0 { rest.max_h.height() } else { src.default_height };
-            let bottom = it.current_y + height;
-            let (mut x, mut y) = (it.current_x, it.current_y);
-            // Stopped at CHARPOS, at or past the first visible x, before its
-            // row produced its line number.  pos_visible_p: the last width
-            // produced, else the first row's.
-            if let Some(lnum) = cx.lnum && it.lnum_x == 0 && it.current_x >= cx.first_visible_x && motion::charpos(src, &it)? == charpos {
-                x += if it.lnum_last > 0 { it.lnum_last } else { lnum.prefix(src.line_at(top_it.index)?).1 };
-            }
-            if motion::loaded(src, &it)?.is_some_and(|e| matches!(e.method, motion::Method::Vector { .. })) {
-                // Stopped on a display vector's last glyph (an ellipsis):
-                // where the character before CHARPOS ends, past any vector
-                // showing it.
-                (x, y) = (0, it.current_y);
-                if charpos >= 2 && top < charpos {
-                    let mut before = top_it;
-                    motion::move_to(src, &cx, &mut before, charpos - 1, -1, -1, -1, Op { pos: true, ..Op::default() })?;
-                    let (end, eol) = if motion::charpos(src, &before)? != charpos - 1 { (before, false) }
-                        else { motion::past_vector(src, &cx, &mut before, charpos)? };
-                    if !eol && end.current_x <= cx.last_visible_x { (x, y) = (end.current_x, end.current_y); }
-                }
-            } else if motion::charpos(src, &it)? != charpos {
-                // Past CHARPOS: it is hidden, or a display replaces it.
-                if let Some((start, string)) = src.source().replacing_display(charpos)? {
-                    (x, y) = display_start(src, &cx, top_it, top, charpos, start, string, it.lnum_x)?;
-                }
-            }
-            // X counts from the text area's left edge, scrolled
-            // (window_hscroll_limited); Y from the window's top: the text
-            // starts below the header line (window_top_y).
-            let x = x - area.hscroll * area.column;
-            // pos_visible_p: the glyph's top, the row's ascent so far less its own below the row's.
-            let y = y + it.max_h.drop(it.h);
-            Ok(Some(Visible { x, y: area.header_line + y, rtop: 0, rbot: (bottom - last_y).max(0),
-                rowh: bottom.min(last_y) - it.current_y, vpos: it.vpos }))
-        })
-    }
-
-    /// buffer_posn_from_coords (dispnew.c:6260) at text-area pixel X, Y:
-    /// the glyph there, from the window start TOP.
-    fn hosted_posn(&mut self, area: &TextArea, top: i64, x: i64, y: i64) -> std::result::Result<Posn, Fault> {
-        let (mut hosted, cx, mut it) = self.hosted_from(area, top)?;
-        motion::move_to(&mut hosted, &cx, &mut it, -1, 0, y, -1, Op { x: true, y: true, ..Op::default() })?;
-        // Iterator positions include the hscroll.
-        let x = x + area.first_visible * area.column;
-        motion::move_in_line(&mut hosted, &cx, &mut it, cx.zv, x, Op { x: true, ..Op::default() })?;
-        let pos = motion::charpos(&mut hosted, &it)?;
-        // The glyph under X, else the space glyph GNU appends after a
-        // line's end and at ZV, in the default face.
-        let glyph = if it.loaded { hosted.slot(it.index)?.elem } else { None };
-        let (width, height) = match glyph.map(|e| (e, e.shape)) {
-            Some((_, motion::Shape::Pixel { c, .. })) if c != 0x0a => hosted.glyph(it.index)?,
-            Some((_, motion::Shape::PixelTab { space, .. })) => (motion::pixel_tab(&cx, &it, space), hosted.glyph(it.index)?.1),
-            Some((_, motion::Shape::Image { width, ascent, descent, .. })) => (width, ascent + descent),
-            Some((e, motion::Shape::PixelStretch { width, unnumbered, .. })) => {
-                let width = if it.lnum_x > 0 { width } else { unnumbered.unwrap_or(width) };
-                (motion::pixel_stretch(&cx, &it, &e, width), hosted.glyph(it.index)?.1)
-            }
-            _ => hosted.default_advance(' ')?,
         };
-        let string = glyph.filter(|e| e.object != Value::NIL).and_then(|e| Some((e.object, e.strpos?)));
-        let image = glyph.and_then(|e| if let motion::Shape::Image { at, .. } = e.shape { Some(hosted.source().image(at).1) } else { None });
-        // DY from the glyph's top, which sits the row's ascent less its own
-        // below the row's (pos_visible_p).
-        let rise = it.max_h.drop(it.h);
-        Ok(Posn { pos, col: it.hpos, row: it.vpos, dx: x - it.current_x, dy: y - it.current_y - rise, width, height, string, image })
+        let Some(row) = row else {
+            let area = self.windows().text_area(w, "posn-at-x-y")?;
+            return Ok(Posn { pos: self.windows().start_position(w)?, col: 0, row: 0, dx: x, dy: y, width: area.column, height: area.line, object: None });
+        };
+        // The rows' x is unscrolled.
+        let shift = self.vm.window_hscroll_px(w, buffer).map_err(Fault::Error)?.rows;
+        let ask = Ask { goal: Some(romacs_layout_input::Goal::Window(x as f32 + shift as f32)), ..Ask::default() };
+        let laid = self.vm.lay_out_asking(w, span.unwrap_or(Span::Lines(row, row)), ask).map_err(|error| self.rows_fault(error))?;
+        let hit = laid.as_ref().and_then(|(_, answer, shown)| answer.goal.map(|display| (display, shown.buffer_byte(display), shown)));
+        let pos = self.position_of(buffer, hit.map_or(row, |(_, byte, _)| byte))?;
+        let Some(p) = self.placed(w, pos)? else {
+            return Ok(Posn { pos, col: 0, row: 0, dx: 0, dy: 0, width: 0, height: 0, object: None });
+        };
+        let (dx, dy) = (if p.left_hidden { x } else { x - p.rect[0] }, y - p.rect[1]);
+        let object = if !p.left_hidden && dx >= 0 && y >= p.row.0 && y < p.row.0 + p.row.1 {
+            self.posn_object(w, buffer, pos, dx < p.rect[2], hit)?
+        } else {
+            None
+        };
+        Ok(Posn { pos, col: p.col, row: p.vpos, dx, dy, width: p.rect[2], height: p.rect[3], object })
     }
+
+    /// The `display' object at buffer position POS for a click on its row,
+    /// using `laid`'s HIT `(display_byte, buffer_byte, shown)`.
+    fn posn_object(
+        &mut self, w: Value, buffer: Value, pos: i64, in_glyph: bool,
+        hit: Option<(usize, usize, &crate::display::ShownText)>,
+    ) -> std::result::Result<Option<PosnObject>, Fault> {
+        match self.display_object(w, buffer, pos)? {
+            Some(DisplayObject::Image(spec)) if in_glyph => Ok(Some(PosnObject::Image(spec))),
+            Some(DisplayObject::String(string)) => {
+                let at = hit.and_then(|(display, byte, shown)| {
+                    let text = self.vm.str_view(string).and_then(|v| v.as_str())?;
+                    shown.string_offset(display, byte, text)
+                });
+                Ok(at.map(|at| PosnObject::String(string, at)))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// The `display' image, surface, or non-empty string at buffer position
+    /// POS in window W, via one `get-char-property'-style lookup on BUFFER.
+    fn display_object(&mut self, w: Value, buffer: Value, pos: i64) -> std::result::Result<Option<DisplayObject>, Fault> {
+        let Ok(text) = self.vm.shown_text(buffer) else { return Ok(None) };
+        let range = text.accessible();
+        let Ok(byte) = self.byte_of(buffer, pos) else { return Ok(None) };
+        if byte < range.start.0 || byte >= range.end.0 { return Ok(None); }
+        let display = self.vm.known_symbol(crate::known::Known::Display);
+        let spec = self.with_buffer(buffer, |leaf| leaf.vm.char_property_at_byte(buffer, byte, display, Some(w)).map_err(Fault::Error))?.0;
+        if self.vm.str_view(spec).is_some_and(|view| view.chars > 0) {
+            return Ok(Some(DisplayObject::String(spec)));
+        }
+        if !self.vm.window_system_open() { return Ok(None); }
+        let Some((head, _)) = self.pair(spec) else { return Ok(None) };
+        let (image, surface) = (self.intern("image"), self.intern("surface"));
+        let ok = (head == image && self.image_spec(spec)?.is_some())
+            || (head == surface && self.surface_glyph(spec).is_some());
+        Ok(ok.then_some(DisplayObject::Image(spec)))
+    }
+
 
     /// FROM: nil, t (the first non-blank line), a position, or
     /// (POSITION . VERTICAL-OFFSET).
@@ -895,10 +735,10 @@ impl Leaf<'_> {
         let mode = var(self, "display-line-numbers")?;
         if mode == Value::NIL || self.vm.window(area.window).map_err(Fault::Error)?.mini { return Ok(None); }
         let (relative, visual) = (self.intern("relative"), self.intern("visual"));
-        if mode == visual { return Err(unsupported("with visual line numbers")); }
+        if mode == visual { return Ok(None); }
         if var(self, "display-line-numbers-offset")?.integer_value().is_some_and(|n| n != 0)
             || var(self, "display-line-numbers-widen")? != Value::NIL {
-            return Err(unsupported("with widened or offset line numbers"));
+            return Ok(None);
         }
         // The first row's line, past text its start hides (handle_stop).
         let this_line = self.shown_line(area, first)?;
@@ -932,7 +772,7 @@ impl Leaf<'_> {
         for (face, c) in [("line-number", '0'), ("line-number", ' '), ("line-number-current-line", '0'), ("line-number-current-line", ' ')] {
             let (advance, height) = self.vm.host_face_advance_in(window, face, c).or_else(|_| self.vm.host_face_advance_in(window, "default", c)).map_err(Fault::Error)?;
             if *digit.get_or_insert(advance) != advance || height > line_height {
-                return Err(unsupported("with a line-number face of its own widths or height"));
+                return Ok(None);
             }
         }
         let digit = i64::from(digit.unwrap_or(0));
@@ -978,7 +818,7 @@ impl Leaf<'_> {
     pub(crate) fn window_line_numbers(&mut self, window: Value, first: i64) -> std::result::Result<Option<LineLabels>, Fault> {
         // Most windows show none: say so before measuring the window.
         let buffer = self.vm.window(window).map_err(Fault::Error)?.buffer;
-        let mode = self.intern("display-line-numbers");
+        let mode = self.vm.known_symbol(crate::known::Known::DisplayLineNumbers);
         if self.with_buffer(buffer, |leaf| leaf.variable_value(mode))?.is_none_or(|v| v == Value::NIL) { return Ok(None); }
         let area = self.windows().text_area(window, "redisplay")?;
         self.with_buffer(area.buffer, |leaf| {
@@ -1018,91 +858,6 @@ impl Leaf<'_> {
         })
     }
 
-    /// init_iterator's line wrap and last visible x on a terminal frame,
-    /// with line numbers for an iterator whose first row shows FIRST.
-    fn iterator_context(&mut self, area: &TextArea, zv: i64, first: i64) -> std::result::Result<Ctx, Fault> {
-        let var = |leaf: &mut Self, name: &str| -> std::result::Result<Value, Fault> {
-            let symbol = leaf.intern(name);
-            Ok(leaf.variable_value(symbol)?.unwrap_or(Value::NIL))
-        };
-        if var(self, "selective-display")? != Value::NIL { return Err(unsupported("with `selective-display'")); }
-        let point = self.point_position()?;
-        let lnum = self.line_numbers(area, first, point)?;
-        // GNU's initial terminal frame counts line numbers in their width
-        // but not in the iterator's x (no glyph row to copy them from).
-        if lnum.is_some() && !area.hosted { return Err(unsupported("with line numbers")); }
-        // A horizontally scrolled window truncates its lines (init_iterator).
-        let wrap = if area.hscroll != 0 { Wrap::Truncate } else { self.vm.line_wrap(area.full_width, area.columns).map_err(Fault::Error)? };
-        if wrap == Wrap::Word && var(self, "word-wrap-by-category")? != Value::NIL {
-            return Err(unsupported("with `word-wrap-by-category'"));
-        }
-        let slot = if wrap == Wrap::Truncate { 0 } else { 1 };
-        let glyph = self.special_glyph_width(slot)?;
-        let border = i64::from(!area.rightmost);
-        let zv_after_newline = match self.vm.object_if(self.vm.buffer_cell()) {
-            Some(Object::Buffer(b)) => b.accessible().end.0 > 0 && b.newline_at(b.accessible().end.0 - 1),
-            Some(Object::ByteBuffer(b)) => b.restriction.end.0 > 0 && b.bytes[b.restriction.end.0 - 1] == b'\n',
-            _ => false,
-        };
-        // The host paints a display table's glyphs for characters and its
-        // escape and control glyphs as the elements publish them, and its
-        // truncation and continuation glyphs when they are characters
-        // without a face.
-        if area.hosted && let Some(table) = self.display_table()? && !self.host_line_glyphs(table) {
-            return Err(unsupported("with a display table's faced truncation or continuation glyphs in a displayed window"));
-        }
-        Ok(Ctx {
-            first_visible_x: area.first_visible,
-            last_visible_x: area.first_visible + area.columns - area.left_margin - area.right_margin - glyph - border,
-            wrap,
-            tab_width: self.tab_width()? as i64,
-            zv,
-            zv_after_newline,
-            lnum,
-        })
-    }
-
-    /// Whether the display table TABLE's truncation and continuation glyphs
-    /// (slots 0 and 1) are unset or characters without a face, which the
-    /// host draws.
-    fn host_line_glyphs(&mut self, table: Value) -> bool {
-        self.vm.display_table_line_slots(table)
-            .is_some_and(|slots| slots.iter().all(|&g| g == Value::NIL || self.vm.plain_glyph(g).is_some()))
-    }
-
-    /// The character the host shows for the truncation (SLOT 0) or
-    /// continuation (SLOT 1) glyph: the display table's, else `$' or `\'.
-    pub(super) fn host_line_glyph(&mut self, slot: usize) -> std::result::Result<char, Fault> {
-        let glyph = self.special_glyph(slot)?;
-        Ok(self.vm.plain_glyph(glyph).unwrap_or(if slot == 0 { '$' } else { '\\' }))
-    }
-
-    /// The truncation (SLOT 0) or continuation (SLOT 1) glyph's columns:
-    /// the display table's glyph, else `$' or `\'.
-    fn special_glyph_width(&mut self, slot: usize) -> std::result::Result<i64, Fault> {
-        let glyph = self.special_glyph(slot)?;
-        let c = match self.pair(glyph) {
-            Some((c, _)) => c.integer_value(),
-            None => glyph.integer_value().filter(|&g| g >= 0).map(|g| g & 0x3fffff),
-        };
-        match c {
-            Some(c) if (0x20..0x7f).contains(&c) || c < 0 => Ok(1),
-            Some(c) => self.character_width(c as u32),
-            None => Ok(1),
-        }
-    }
-
-    /// The display table's glyph in SLOT, nil without one.
-    fn special_glyph(&mut self, slot: usize) -> std::result::Result<Value, Fault> {
-        Ok(match self.display_table()? {
-            Some(table) => match self.vm.object_if(table) {
-                Some(Object::CharTable(t)) => t.extras().get(slot).copied().unwrap_or(Value::NIL),
-                _ => Value::NIL,
-            },
-            None => Value::NIL,
-        })
-    }
-
     /// The tab, header and mode lines MODE-LINES asks for. VM2 draws no
     /// tab line (ledger/divergences VM2-WIN3).
     fn mode_line_heights(&mut self, area: &TextArea, mode_lines: Value) -> std::result::Result<i64, Fault> {
@@ -1113,49 +868,46 @@ impl Leaf<'_> {
     }
 }
 
-impl<'a> Leaf<'a> {
-    /// The host-measured elements of AREA's window in its current buffer,
-    /// their context, and the iterator at its start TOP, which may begin a
-    /// continuation line (start_display).
-    fn hosted_from(&mut self, area: &TextArea, top: i64) -> std::result::Result<(Hosted<'_, 'a>, Ctx, It), Fault> {
-        let buffer = self.vm.buffer_cell();
-        let (begv, zv) = match self.vm.shown_text(buffer).ok() {
-            Some(b) => {
-                let r = b.accessible();
-                let pos = |byte| b.char_of_byte(byte).map(|c| c.0 as i64 + 1).map_err(Fault::Error);
-                (pos(r.start)?, pos(r.end)?)
-            }
-            _ => return Err(unsupported("in a unibyte buffer")),
-        };
-        let cx = self.iterator_context(area, zv, top)?;
-        let view = Self::view(area, buffer, begv, zv, cx.lnum);
-        let mut hosted = Hosted::new(Source::new(self, view, begv)?);
-        let cx = hosted_context(&mut hosted, cx, area)?;
-        let mut it = It::default();
-        if top > begv && !hosted.source().after_newline(top)? {
-            let origin = hosted.source().visible_line_start(top)?;
-            hosted.reset(origin)?;
-            it = motion::screen_line_start(&mut hosted, &cx, top)?;
-            if motion::charpos(&mut hosted, &it)? != top {
-                return Err(unsupported("of a displayed window that starts inside a screen line"));
-            }
-        } else {
-            hosted.reset(top)?;
-        }
-        Ok((hosted, cx, it))
-    }
+/// Where a window shows a position (`Leaf::placed`): the position, its
+/// glyph (x y width height) from the text area's top left, its row's top
+/// and height, the row, the characters before it on the row, and the
+/// text area's height.
+struct Placed { pos: i64, rect: [i64; 4], row: (i64, i64), vpos: i64, col: i64, body: i64, left_hidden: bool }
 
+impl Placed {
+    fn from_px(pos: i64, rect: [f32; 4], row: (f32, f32), vpos: i64, col: i64, body: f32, left_hidden: bool) -> Self {
+        let px = |v: f32| v.round() as i64;
+        Self { pos, rect: rect.map(px), row: (px(row.0), px(row.1)), vpos, col, body: px(body), left_hidden }
+    }
 }
 
-/// pos_visible_p's answer: the glyph's text-area pixel position, the
-/// pixels of its row above and below the text area, its visible height,
-/// and the row.
-struct Visible { x: i64, y: i64, rtop: i64, rbot: i64, rowh: i64, vpos: i64 }
+struct SelectedRow { vpos: usize, start: usize, y: f32, height: f32, rect: [f32; 4], byte: usize }
+
+/// Select the row and cursor rect for AT (or the last visible row when AT is
+/// None) from ROWS in a text area BODY pixels tall.
+fn select_row<R>(rows: &[R], body: f32, at: Option<usize>, cursor: Option<[f32; 4]>,
+                 row_of: impl Fn(&R) -> (usize, f32, f32)) -> Option<SelectedRow> {
+    let (rect, byte) = match (at, cursor) {
+        (Some(at), Some(rect)) => (rect, at),
+        (Some(_), None) => return None,
+        (None, _) => {
+            let (start, y, height) = rows.iter().rev().map(&row_of).find(|&(_, y, _)| y < body)?;
+            ([0.0, y, 0.0, height], start)
+        }
+    };
+    let vpos = rows.iter().rposition(|row| row_of(row).1 <= rect[1])?;
+    let (start, y, height) = row_of(&rows[vpos]);
+    (y < body).then_some(SelectedRow { vpos, start, y, height, rect, byte })
+}
+
+/// A text-area `display' object at a position.
+enum DisplayObject { Image(Value), String(Value) }
+
+/// The object carried in a `Posn': an image/surface spec or `(STRING . POS)'.
+enum PosnObject { Image(Value), String(Value, usize) }
 
 /// buffer_posn_from_coords's answer.
-struct Posn { pos: i64, col: i64, row: i64, dx: i64, dy: i64, width: i64, height: i64, string: Option<(Value, usize)>,
-    /// The image spec whose glyph is there.
-    image: Option<Value> }
+struct Posn { pos: i64, col: i64, row: i64, dx: i64, dy: i64, width: i64, height: i64, object: Option<PosnObject> }
 
 /// window_text_pixel_size's X-LIMIT and Y-LIMIT: the widest x (nil none,
 /// anything but a natural number INT_MAX) and the tallest y (nil INT_MAX,
@@ -1168,103 +920,4 @@ fn limits(args: &TextSizeArgs) -> (Option<i64>, i64) {
     };
     let max_y = if args.y_limit == Value::NIL { INT_MAX } else { args.y_limit.integer_value().filter(|n| (0..=INT_MAX).contains(n)).unwrap_or(0) };
     (max_x, max_y)
-}
-
-/// init_iterator's last visible x on a window-system frame, in the
-/// host's pixels: the text area, less the truncation or continuation
-/// glyph's advance in the default face when there is no right fringe to
-/// show its indicator in (xdisp.c:3510-3518). The host continues,
-/// truncates and word-wraps rows as GNU does (romacs-layout `WordBreaks').
-fn hosted_context(hosted: &mut Hosted<'_, '_>, mut cx: Ctx, area: &TextArea) -> std::result::Result<Ctx, Fault> {
-    let glyph = hosted.source().leaf().host_line_glyph(usize::from(cx.wrap != Wrap::Truncate))?;
-    let advance = if area.right_fringe > 0 { 0 } else { hosted.default_advance(glyph)?.0 };
-    // Iterator x counts from the line's start, the hidden columns too.
-    cx.first_visible_x = area.first_visible * area.column;
-    cx.last_visible_x = cx.first_visible_x + area.body_width - advance;
-    Ok(cx)
-}
-
-/// pos_visible_p's place for CHARPOS, which a display replacing the text
-/// from START covers, STRING (or nil) showing there, from the window
-/// start TOP at TOP_IT: as the cursor shows there, on the display line
-/// where the display begins, at the first element at or after CHARPOS;
-/// ROW_LNUM the line number CHARPOS's row produced.
-#[allow(clippy::too_many_arguments)]
-fn display_start(src: &mut Hosted<'_, '_>, cx: &Ctx, top_it: It, top: i64, charpos: i64, start: i64, string: Value, row_lnum: i64) -> std::result::Result<(i64, i64), Fault> {
-    let mut it = top_it;
-    if start > top { motion::move_to(src, cx, &mut it, start - 1, -1, -1, -1, Op { pos: true, ..Op::default() })?; }
-    let (buffer, at) = motion::position(src, &it)?;
-    let newline = buffer && (motion::loaded(src, &it)?.is_some_and(|e| matches!(e.shape, motion::Shape::Pixel { c: 10, .. }))
-        || src.source().char_after(at)? == Some(0x0a));
-    let next_line = newline || {
-        let to_x = it.current_x + it.pixel_width;
-        motion::move_in_line(src, cx, &mut it, -1, to_x, Op { x: true, ..Op::default() })? == motion::Move::LineContinued
-    };
-    if next_line { let vpos = it.vpos + 1; motion::move_to(src, cx, &mut it, -1, -1, -1, vpos, Op { vpos: true, ..Op::default() })?; }
-    let top_y = it.current_y;
-    let mut it = top_it;
-    motion::move_to(src, cx, &mut it, -1, 0, top_y, -1, Op { x: true, y: true, ..Op::default() })?;
-    let (mut x, stopped_in_string, mut before) = motion::x_at_or_after(src, cx, &mut it, charpos, string)?;
-    // The walk produced no line number: add the row's own, as produced.
-    if cx.lnum.is_some() && it.lnum_x == 0 { (x, before) = (x + row_lnum, before + row_lnum); }
-    let newline_in_string = src.source().leaf().vm.str_view(string).is_some_and(|v| v.bytes().contains(&b'\n'));
-    Ok((if newline_in_string && stopped_in_string { before } else { x }, top_y))
-}
-
-/// line_bottom_y from the start of the screen line showing POS: its
-/// height, 0 for the empty line at the end of the buffer.
-fn row_height<E: motion::Lines>(src: &mut E, cx: &Ctx, pos: i64) -> std::result::Result<i64, Fault> {
-    let mut it = motion::lines_up(src, cx, pos, 0)?;
-    motion::move_in_line(src, cx, &mut it, -1, -1, Op::default())?;
-    Ok(it.max_h.height())
-}
-
-/// The start of the screen line window_text_pixel_size measures from,
-/// and the position measuring starts at: START's own screen line, or the
-/// one VERTICAL-OFFSET pixels of LINE-high rows above or below it.
-fn start_line(source: &mut Source<'_, '_>, cx: &Ctx, start: i64, vertical_offset: i64, line: i64) -> std::result::Result<(motion::It, i64), Fault> {
-    let mut origin = source.visible_line_start(start)?;
-    let rows_up = if vertical_offset < 0 { (-vertical_offset + line - 1) / line } else { 0 };
-    for _ in 0..rows_up {
-        if origin <= source.begv() { break; }
-        origin = source.visible_line_start(origin)?;
-    }
-    source.reset(origin)?;
-    let mut it = motion::screen_line_start(source, cx, start)?;
-    if vertical_offset == 0 { return Ok((it, start)); }
-    if vertical_offset < 0 {
-        let row = motion::screen_row(source, cx, start)?;
-        it = motion::row_start(source, cx, (row - rows_up).max(0))?;
-    } else {
-        let rows = vertical_offset / line;
-        motion::move_to(source, cx, &mut it, cx.zv, -1, rows, -1, motion::Op { pos: true, y: true, ..Default::default() })?;
-        if motion::charpos(source, &it)? == cx.zv && cx.zv > source.begv() && !source.after_newline(cx.zv)? {
-            it = motion::screen_line_start(source, cx, cx.zv)?;
-        }
-    }
-    it.current_y = 0;
-    let at = motion::charpos(source, &it)?.clamp(source.begv(), cx.zv);
-    Ok((it, at))
-}
-
-#[cfg(test)]
-impl Vm {
-    pub(crate) fn probe_restored_truncation_iterator(&mut self) -> (i64, i64, i64) {
-        let mut leaf = Leaf { vm: self };
-        let area = leaf.windows().text_area(Value::NIL, "saved iterator test").ok().expect("text area");
-        let (mut host, cx, mut it) = leaf.hosted_from(&area, 1).ok().expect("hosted iterator");
-        let row = Op { vpos: true, ..Op::default() };
-        let column = Op { x: true, ..Op::default() };
-        motion::move_to(&mut host, &cx, &mut it, -1, -1, -1, 1, row).ok().expect("reach truncated row");
-        motion::move_in_line(&mut host, &cx, &mut it, cx.zv, 200, column).ok().expect("move within truncated row");
-        let saved = it;
-        let before = motion::charpos(&mut host, &saved).ok().expect("saved position");
-        motion::move_to(&mut host, &cx, &mut it, -1, -1, -1, 2, row).ok().expect("cross truncated row");
-        let below = motion::charpos(&mut host, &it).ok().expect("iterator position");
-        assert!(below > before);
-        it = saved;
-        assert_eq!(motion::charpos(&mut host, &it).ok().expect("iterator position"), before);
-        motion::move_in_line(&mut host, &cx, &mut it, cx.zv, 1500, column).ok().expect("move past right edge");
-        (before, below, motion::charpos(&mut host, &it).ok().expect("iterator position"))
-    }
 }
