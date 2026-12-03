@@ -124,17 +124,20 @@ fn text_or_error(vm: &mut Vm, source: &str) -> String {
 fn an_apply_of_a_symbol_skips_resolving_it_again() {
     let mut vm = Vm::new();
     text(&mut vm, RUN);
-    let result = text(
-        &mut vm,
-        "(defun apply-sum (&rest xs) (apply #'+ xs))
-         (let ((i 0) (v nil))
-           (while (< i 1000)
-             (setq v (list (apply-run 'apply-sum '(3)) (apply-run '+ '(3)) (apply-run 'cons nil)))
-             (setq i (1+ i)))
-           v)",
-    );
-    assert_eq!(result, "(6 6 (1 . 2))");
-    assert!(vm.symbol_entry_hits >= 2900, "only {} spreads skipped resolving", vm.symbol_entry_hits);
+    // A closure, a legacy primitive and a site leaf, each in a loop of its own.
+    for (symbol, value) in [("apply-sum", "6"), ("+", "6"), ("cons", "(1 . 2)")] {
+        let before = vm.symbol_entry_hits;
+        let result = text(
+            &mut vm,
+            &format!(
+                "(defun apply-sum (&rest xs) (let ((n 0)) (while xs (setq n (+ n (car xs)) xs (cdr xs))) n))
+                 (let ((i 0) (v nil)) (while (< i 1000) (setq v (apply-run '{symbol} (if (eq '{symbol} 'cons) nil '(3)))) (setq i (1+ i))) v)"
+            ),
+        );
+        assert_eq!(result, value, "{symbol}");
+        let hits = vm.symbol_entry_hits - before;
+        assert!(hits >= 999, "only {hits} spreads of {symbol} skipped resolving");
+    }
 }
 
 #[test]
