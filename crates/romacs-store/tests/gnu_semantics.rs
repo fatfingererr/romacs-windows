@@ -721,11 +721,35 @@ fn a_five_byte_character_is_refused_and_nothing_changes() {
     assert_eq!((whole(&b), b.version()), (before, 0));
 }
 
+/// Unibyte OCTETS with property N over each (FROM, TO, N) in characters,
+/// decoded: each character's one property, if any.
+fn decoded(octets: &[u8], props: &[(usize, usize, u32)]) -> Vec<Option<u32>> {
+    let mut b = unibyte(octets);
+    for &(from, to, n) in props {
+        let range = b.text().byte_of_char(from)..b.text().byte_of_char(to);
+        let edit = PropEdit::Put {
+            key: Key(n),
+            value: V::N(n),
+            typed: Typed::None,
+        };
+        b.ok(Op::Props { range, edit });
+    }
+    b.ok(Op::SetMultibyte(Recode::Decode));
+    (0..b.text().len_chars())
+        .map(|c| {
+            let set = b.props_at(b.text().byte_of_char(c));
+            let [prop] = set.props() else { return None };
+            assert_eq!(prop.value, V::N(prop.key.0));
+            Some(prop.key.0)
+        })
+        .collect()
+}
+
 /// A unibyte text whose properties split characters that decoding joins:
-/// each character keeps the properties of its first byte, as the pinned
-/// GNU gives (`set-buffer-multibyte` t, then `text-properties-at` on each
-/// character; its answers are below). GNU rounds interval boundaries
-/// forward and drops an interval left empty, as the store does.
+/// each character keeps the properties of its first byte. The pinned GNU
+/// gives these answers (`set-buffer-multibyte` t, then
+/// `text-properties-at` on each character); for other texts it differs,
+/// in `a_decoded_characters_continuation_properties_do_not_leak`.
 #[test]
 fn decoding_keeps_the_properties_of_a_characters_first_byte() {
     type Case = (
@@ -733,7 +757,7 @@ fn decoding_keeps_the_properties_of_a_characters_first_byte() {
         &'static [(usize, usize, u32)],
         &'static [Option<u32>],
     );
-    let cases: [Case; 5] = [
+    let cases: [Case; 7] = [
         (b"\xc3\xa9", &[(0, 1, 1), (1, 2, 2)], &[Some(1)]),
         (
             b"x\xc3\xa9y",
@@ -751,27 +775,43 @@ fn decoding_keeps_the_properties_of_a_characters_first_byte() {
             &[(0, 1, 1), (1, 2, 2), (2, 3, 3)],
             &[Some(1), Some(2)],
         ),
+        (b"\xc3\xa9x", &[(0, 1, 1), (1, 2, 2)], &[Some(1), None]),
+        (
+            b"abcdefgh\xe3\x81\x82x",
+            &[(0, 9, 1), (9, 11, 2)],
+            &[
+                Some(1),
+                Some(1),
+                Some(1),
+                Some(1),
+                Some(1),
+                Some(1),
+                Some(1),
+                Some(1),
+                Some(1),
+                None,
+            ],
+        ),
     ];
     for (octets, props, want) in cases {
-        let mut b = unibyte(octets);
-        for &(from, to, n) in props {
-            let range = b.text().byte_of_char(from)..b.text().byte_of_char(to);
-            let edit = PropEdit::Put {
-                key: Key(n),
-                value: V::N(n),
-                typed: Typed::None,
-            };
-            b.ok(Op::Props { range, edit });
-        }
-        b.ok(Op::SetMultibyte(Recode::Decode));
-        let got: Vec<Option<u32>> = (0..b.text().len_chars())
-            .map(|c| {
-                let set = b.props_at(b.text().byte_of_char(c));
-                let [prop] = set.props() else { return None };
-                assert_eq!(prop.value, V::N(prop.key.0));
-                Some(prop.key.0)
-            })
-            .collect();
-        assert_eq!(got, want, "{octets:x?}");
+        assert_eq!(decoded(octets, props), want, "{octets:x?}");
     }
+}
+
+/// Divergence STORE-RECODE-PROPS: the store's rule holds where GNU's does
+/// not. GNU merges an interval decoding leaves empty with a child's plist
+/// (intervals.c's `set_intervals_multibyte_1`), so in `01234\xc3\xa9x`
+/// and `ab\xc3\xa9xy` the pinned GNU gives `x` the continuation byte's
+/// property (`(1 1 1 1 1 1 2)` and `(1 1 1 2 nil)`); the store gives it
+/// none, as `x` never had one.
+#[test]
+fn a_decoded_characters_continuation_properties_do_not_leak() {
+    let lead_then_continuation = |lead: usize| [(0, lead, 1), (lead, lead + 1, 2)];
+    let got = decoded(b"01234\xc3\xa9x", &lead_then_continuation(6));
+    assert_eq!(
+        got,
+        [Some(1); 6].into_iter().chain([None]).collect::<Vec<_>>()
+    );
+    let got = decoded(b"ab\xc3\xa9xy", &lead_then_continuation(3));
+    assert_eq!(got, vec![Some(1), Some(1), Some(1), None, None]);
 }
