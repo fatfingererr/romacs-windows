@@ -358,6 +358,10 @@ mod leaf {
         pub(crate) fn step_vec(&mut self, values: &[Value]) -> Vec<Value> {
             self.vm.mutator_rest.step_vecs.take(values)
         }
+        /// Hand back a `step_vec` no step took, for the next to reuse.
+        pub(crate) fn give_step_vec(&mut self, used: Vec<Value>) {
+            self.vm.mutator_rest.step_vecs.give(used);
+        }
         /// The input stream's command keys (`command_loop::Streams`).
         pub(crate) fn command_keys(&self) -> &[Value] {
             self.vm.streams().keys(self.vm.stream())
