@@ -14,54 +14,6 @@
 
 
 
-;;; Generated autoloads from play/5x5.el
-
-(autoload '5x5 "5x5"
-"Play 5x5.
-
-The object of 5x5 is very simple, by moving around the grid and flipping
-squares you must fill the grid.
-
-5x5 keyboard bindings are:
-\\<5x5-mode-map>
-Flip                        \\[5x5-flip-current]
-Move up                     \\[5x5-up]
-Move down                   \\[5x5-down]
-Move left                   \\[5x5-left]
-Move right                  \\[5x5-right]
-Start new game              \\[5x5-new-game]
-New game with random grid   \\[5x5-randomize]
-Random cracker              \\[5x5-crack-randomly]
-Mutate current cracker      \\[5x5-crack-mutating-current]
-Mutate best cracker         \\[5x5-crack-mutating-best]
-Mutate xor cracker          \\[5x5-crack-xor-mutate]
-Solve with Calc             \\[5x5-solve-suggest]
-Rotate left Calc Solutions  \\[5x5-solve-rotate-left]
-Rotate right Calc Solutions \\[5x5-solve-rotate-right]
-Quit current game           \\[5x5-quit-game]
-
-(fn &optional SIZE)" t)
-(autoload '5x5-crack-randomly "5x5"
-"Attempt to crack 5x5 using random solutions." t)
-(autoload '5x5-crack-mutating-current "5x5"
-"Attempt to crack 5x5 by mutating the current solution." t)
-(autoload '5x5-crack-mutating-best "5x5"
-"Attempt to crack 5x5 by mutating the best solution." t)
-(autoload '5x5-crack-xor-mutate "5x5"
-"Attempt to crack 5x5 by xoring the current and best solution.
-Mutate the result." t)
-(autoload '5x5-crack "5x5"
-"Attempt to find a solution for 5x5.
-
-`5x5-crack' takes the argument BREEDER which should be a function that takes
-two parameters, the first will be a grid vector array that is the current
-solution and the second will be the best solution so far.  The function
-should return a grid vector array that is the new solution.
-
-(fn BREEDER)" t)
-(register-definition-prefixes "5x5" '("5x5-"))
-
-
 ;;; Generated autoloads from vc/add-log.el
 
 (put 'change-log-default-name 'safe-local-variable #'string-or-null-p)
@@ -2090,124 +2042,6 @@ If HEADER-ONLY is non-nil only decode header and return filename.
 (register-definition-prefixes "binhex" '("binhex-"))
 
 
-;;; Generated autoloads from play/blackbox.el
-
-(autoload 'blackbox "blackbox"
-"Play blackbox.
-Optional prefix argument is the number of balls; the default is 4.
-
-What is blackbox?
-
-Blackbox is a game of hide and seek played on an 8 by 8 grid (the
-Blackbox).  Your opponent (Emacs, in this case) has hidden several
-balls (usually 4) within this box.  By shooting rays into the box and
-observing where they emerge it is possible to deduce the positions of
-the hidden balls.  The fewer rays you use to find the balls, the lower
-your score.
-
-Overview of play:
-
-\\<blackbox-mode-map>To play blackbox, type \\[blackbox].  An optional prefix argument
-specifies the number of balls to be hidden in the box; the default is
-four.
-
-The cursor can be moved around the box with the standard cursor
-movement keys.
-
-To shoot a ray, move the cursor to the edge of the box and press SPC.
-The result will be determined and the playfield updated.
-
-You may place or remove balls in the box by moving the cursor into the
-box and pressing \\[bb-romp].
-
-When you think the configuration of balls you have placed is correct,
-press \\[bb-done].  You will be informed whether you are correct or
-not, and be given your score.  Your score is the number of letters and
-numbers around the outside of the box plus five for each incorrectly
-placed ball.  If you placed any balls incorrectly, they will be
-indicated with `x', and their actual positions indicated with `o'.
-
-Details:
-
-There are three possible outcomes for each ray you send into the box:
-
-	Detour: the ray is deflected and emerges somewhere other than
-		where you sent it in.  On the playfield, detours are
-		denoted by matching pairs of numbers -- one where the
-		ray went in, and the other where it came out.
-
-	Reflection: the ray is reflected and emerges in the same place
-		it was sent in.  On the playfield, reflections are
-		denoted by the letter `R'.
-
-	Hit:	the ray strikes a ball directly and is absorbed.  It does
-		not emerge from the box.  On the playfield, hits are
-		denoted by the letter `H'.
-
-The rules for how balls deflect rays are simple and are best shown by
-example.
-
-As a ray approaches a ball it is deflected ninety degrees.  Rays can
-be deflected multiple times.  In the diagrams below, the dashes
-represent empty box locations and the letter `O' represents a ball.
-The entrance and exit points of each ray are marked with numbers as
-described under \"Detour\" above.  Note that the entrance and exit
-points are always interchangeable.  `*' denotes the path taken by the
-ray.
-
-Note carefully the relative positions of the ball and the ninety
-degree deflection it causes.
-
-    1
-  - * - - - - - -         - - - - - - - -         - - - - - - - -
-  - * - - - - - -         - - - - - - - -         - - - - - - - -
-1 * * - - - - - -         - - - - - - - -         - O - - - - O -
-  - - O - - - - -         - - O - - - - -         - - * * * * - -
-  - - - - - - - -         - - - * * * * * 2     3 * * * - - * - -
-  - - - - - - - -         - - - * - - - -         - - - O - * - -
-  - - - - - - - -         - - - * - - - -         - - - - * * - -
-  - - - - - - - -         - - - * - - - -         - - - - * - O -
-                                2                         3
-
-As mentioned above, a reflection occurs when a ray emerges from the same point
-it was sent in.  This can happen in several ways:
-
-
-  - - - - - - - -         - - - - - - - -          - - - - - - - -
-  - - - - O - - -         - - O - O - - -          - - - - - - - -
-R * * * * - - - -         - - - * - - - -          O - - - - - - -
-  - - - - O - - -         - - - * - - - -        R - - - - - - - -
-  - - - - - - - -         - - - * - - - -          - - - - - - - -
-  - - - - - - - -         - - - * - - - -          - - - - - - - -
-  - - - - - - - -       R * * * * - - - -          - - - - - - - -
-  - - - - - - - -         - - - - O - - -          - - - - - - - -
-
-In the first example, the ray is deflected downwards by the upper
-ball, then left by the lower ball, and finally retraces its path to
-its point of origin.  The second example is similar.  The third
-example is a bit anomalous but can be rationalized by realizing the
-ray never gets a chance to get into the box.  Alternatively, the ray
-can be thought of as being deflected downwards and immediately
-emerging from the box.
-
-A hit occurs when a ray runs straight into a ball:
-
-  - - - - - - - -         - - - - - - - -          - - - - - - - -
-  - - - - - - - -         - - - - - - - -          - - - - O - - -
-  - - - - - - - -         - - - - O - - -        H * * * * - - - -
-  - - - - - - - -       H * * * * O - - -          - - - * - - - -
-  - - - - - - - -         - - - - O - - -          - - - O - - - -
-H * * * O - - - -         - - - - - - - -          - - - - - - - -
-  - - - - - - - -         - - - - - - - -          - - - - - - - -
-  - - - - - - - -         - - - - - - - -          - - - - - - - -
-
-Be sure to compare the second example of a hit with the first example of
-a reflection.
-
-(fn NUM)" t)
-(register-definition-prefixes "blackbox" '("bb-" "blackbox-"))
-
-
 ;;; Generated autoloads from bookmark.el
 
  (keymap-set ctl-x-r-map "b" #'bookmark-jump)
@@ -2744,24 +2578,6 @@ name of buffer configuration.
 (register-definition-prefixes "bs" '("bs-"))
 
 
-;;; Generated autoloads from play/bubbles.el
-
-(autoload 'bubbles "bubbles"
-"Play Bubbles game.
-\\<bubbles-mode-map>
-The goal is to remove all bubbles with as few moves as possible.
-\\[bubbles-plop] on a bubble removes that bubble and all
-connected bubbles of the same color.  Unsupported bubbles fall
-down, and columns that do not contain any bubbles suck the
-columns on its right towards the left.
-
-\\[bubbles-set-game-easy] sets the difficulty to easy.
-\\[bubbles-set-game-medium] sets the difficulty to medium.
-\\[bubbles-set-game-difficult] sets the difficulty to difficult.
-\\[bubbles-set-game-hard] sets the difficulty to hard." t)
-(register-definition-prefixes "bubbles" '("bubbles-"))
-
-
 ;;; Generated autoloads from progmodes/bug-reference.el
 
 (put 'bug-reference-url-format 'safe-local-variable (lambda (s) (or (stringp s) (and (symbolp s) (get s 'bug-reference-url-format)))))
@@ -2974,6 +2790,7 @@ run, this mode runs the hook `c-ts-mode-hook', as the final or
 penultimate step during initialization.
 
 \\{c-ts-mode-map}" t)
+(defalias 'c-mode #'c-ts-mode)
 (autoload 'c++-ts-mode "c-ts-mode"
 "Major mode for editing C++, powered by tree-sitter.
 
@@ -2999,6 +2816,7 @@ run, this mode runs the hook `c++-ts-mode-hook', as the final or
 penultimate step during initialization.
 
 \\{c++-ts-mode-map}" t)
+(defalias 'c++-mode #'c++-ts-mode)
 (autoload 'c-or-c++-ts-mode "c-ts-mode"
 "Analyze buffer and enable either C or C++ mode.
 
@@ -3010,9 +2828,9 @@ should be used.
 This function attempts to use file contents to determine whether
 the code is C or C++, and based on that chooses whether to enable
 `c-ts-mode' or `c++-ts-mode'." t)
-(make-obsolete 'c-or-c++-ts-mode 'c-or-c++-mode "30.1")
+(defalias 'c-or-c++-mode #'c-or-c++-ts-mode)
 (when (boundp 'treesit-major-mode-remap-alist) (add-to-list 'treesit-major-mode-remap-alist '(c-mode . c-ts-mode)) (add-to-list 'treesit-major-mode-remap-alist '(c++-mode . c++-ts-mode)) (add-to-list 'treesit-major-mode-remap-alist '(c-or-c++-mode . c-or-c++-ts-mode)))
-(register-definition-prefixes "c-ts-mode" '("c-ts-"))
+(register-definition-prefixes "c-ts-mode" '("c++-mode-map" "c-"))
 
 
 ;;; Generated autoloads from calendar/cal-bahai.el
@@ -3621,47 +3439,6 @@ control).  See \"cc-mode.el\" for more info.
  (add-to-list 'auto-mode-alist '("\\.lex\\'" . c-mode))
  (add-to-list 'auto-mode-alist '("\\.i\\'" . c-mode))
  (add-to-list 'auto-mode-alist '("\\.ii\\'" . c++-mode))
-(autoload 'c-mode "cc-mode"
-"Major mode for editing C code.
-
-To submit a problem report, enter `\\[c-submit-bug-report]' from a
-`c-mode' buffer.  This automatically sets up a mail buffer with version
-information already added.  You just need to add a description of the
-problem, including a reproducible test case, and send the message.
-
-To see what version of CC Mode you are running, enter `\\[c-version]'.
-
-The hook `c-mode-common-hook' is run with no args at mode
-initialization, then `c-mode-hook'.
-
-Key bindings:
-\\{c-mode-map}" t)
-(autoload 'c-or-c++-mode "cc-mode"
-"Analyze buffer and enable either C or C++ mode.
-
-Some people and projects use .h extension for C++ header files
-which is also the one used for C header files.  This makes
-matching on file name insufficient for detecting major mode that
-should be used.
-
-This function attempts to use file contents to determine whether
-the code is C or C++ and based on that chooses whether to enable
-`c-mode' or `c++-mode'." t)
-(autoload 'c++-mode "cc-mode"
-"Major mode for editing C++ code.
-To submit a problem report, enter `\\[c-submit-bug-report]' from a
-c++-mode buffer.  This automatically sets up a mail buffer with
-version information already added.  You just need to add a description
-of the problem, including a reproducible test case, and send the
-message.
-
-To see what version of CC Mode you are running, enter `\\[c-version]'.
-
-The hook `c-mode-common-hook' is run with no args at mode
-initialization, then `c++-mode-hook'.
-
-Key bindings:
-\\{c++-mode-map}" t)
  (add-to-list 'auto-mode-alist '("\\.m\\'" . objc-mode))
 (autoload 'objc-mode "cc-mode"
 "Major mode for editing Objective C code.
@@ -3679,21 +3456,6 @@ initialization, then `objc-mode-hook'.
 Key bindings:
 \\{objc-mode-map}" t)
  (add-to-list 'auto-mode-alist '("\\.java\\'" . java-mode))
-(autoload 'java-mode "cc-mode"
-"Major mode for editing Java code.
-To submit a problem report, enter `\\[c-submit-bug-report]' from a
-`java-mode' buffer.  This automatically sets up a mail buffer with
-version information already added.  You just need to add a description
-of the problem, including a reproducible test case, and send the
-message.
-
-To see what version of CC Mode you are running, enter `\\[c-version]'.
-
-The hook `c-mode-common-hook' is run with no args at mode
-initialization, then `java-mode-hook'.
-
-Key bindings:
-\\{java-mode-map}" t)
  (add-to-list 'auto-mode-alist '("\\.idl\\'" . idl-mode))
 (autoload 'idl-mode "cc-mode"
 "Major mode for editing CORBA's IDL, PSDL and CIDL code.
@@ -3746,7 +3508,7 @@ initialization, then `awk-mode-hook'.
 
 Key bindings:
 \\{awk-mode-map}" t)
-(register-definition-prefixes "cc-mode" '("awk-mode-map" "c++-mode-" "c-" "idl-mode-" "java-mode-" "objc-mode-" "pike-mode-"))
+(register-definition-prefixes "cc-mode" '("awk-mode-map" "c++-mode-syntax-table" "c-" "idl-mode-" "java-mode-syntax-table" "objc-mode-" "pike-mode-"))
 
 
 ;;; Generated autoloads from progmodes/cc-styles.el
@@ -5275,8 +5037,6 @@ evaluate the variable `compilation-shell-minor-mode'.
 The mode's hook is called both when the mode is enabled and when it is
 disabled.
 
-\\{compilation-shell-minor-mode-map}
-
 (fn &optional ARG)" t)
 (autoload 'compilation-minor-mode "compile"
 "Toggle Compilation minor mode.
@@ -5298,8 +5058,6 @@ evaluate the variable `compilation-minor-mode'.
 
 The mode's hook is called both when the mode is enabled and when it is
 disabled.
-
-\\{compilation-minor-mode-map}
 
 (fn &optional ARG)" t)
 (autoload 'compilation-next-error-function "compile"
@@ -5728,19 +5486,6 @@ For details see `conf-mode'.  Example:
 In addition to any hooks its parent mode `conf-colon-mode' might have
 run, this mode runs the hook `conf-xdefaults-mode-hook', as the final
 or penultimate step during initialization." t)
-(autoload 'conf-toml-mode "conf-mode"
-"Conf Mode starter for TOML files.
-Comments start with `#' and \"assignments\" are with `='.
-For details see `conf-mode'.  Example:
-
-# Conf mode font-locks this right with \\[conf-toml-mode]
-
-[entry]
-value = \"some string\"
-
-In addition to any hooks its parent mode might have run, this mode
-runs the hook `conf-toml-mode-hook', as the final or penultimate step
-during initialization." t)
 (autoload 'conf-desktop-mode "conf-mode"
 "Conf Mode started for freedesktop.org Desktop files.
 Comments start with `#' and \"assignments\" are with `='.
@@ -5777,31 +5522,6 @@ during initialization.
 ;;; Generated autoloads from cedet/ede/config.el
 
 (register-definition-prefixes "ede/config" '("ede-"))
-
-
-;;; Generated autoloads from play/cookie1.el
-
-(autoload 'cookie "cookie1"
-"Return a random phrase from PHRASE-FILE.
-When the phrase file is read in, display STARTMSG at the beginning
-of load, ENDMSG at the end.
-Interactively, PHRASE-FILE defaults to `cookie-file', unless that
-is nil or a prefix argument is used.
-
-(fn PHRASE-FILE &optional STARTMSG ENDMSG)" t)
-(autoload 'cookie-insert "cookie1"
-"Insert random phrases from PHRASE-FILE; COUNT of them.
-When the phrase file is read in, display STARTMSG at the beginning
-of load, ENDMSG at the end.
-
-(fn PHRASE-FILE &optional COUNT STARTMSG ENDMSG)")
-(autoload 'cookie-snarf "cookie1"
-"Read the PHRASE-FILE, return it as a vector of strings.
-Emit STARTMSG and ENDMSG before and after.  Cache the result; second
-and subsequent calls on the same file won't go to disk.
-
-(fn PHRASE-FILE &optional STARTMSG ENDMSG)")
-(register-definition-prefixes "cookie1" '("cookie"))
 
 
 ;;; Generated autoloads from emacs-lisp/copyright.el
@@ -6334,15 +6054,6 @@ disabled.
 
 ;;; Generated autoloads from cus-edit.el
 
-(defvar custom-browse-sort-alphabetically nil
-"If non-nil, sort customization group alphabetically in `custom-browse'.")
-(custom-autoload 'custom-browse-sort-alphabetically "cus-edit" t)
-(defvar custom-buffer-sort-alphabetically t
-"Whether to sort customization groups alphabetically in Custom buffer.")
-(custom-autoload 'custom-buffer-sort-alphabetically "cus-edit" t)
-(defvar custom-menu-sort-alphabetically nil
-"If non-nil, sort each customization group alphabetically in menus.")
-(custom-autoload 'custom-menu-sort-alphabetically "cus-edit" t)
 (autoload 'customize-set-value "cus-edit"
 "Set VARIABLE to VALUE, and return VALUE.  VALUE is a Lisp object.
 
@@ -6371,20 +6082,9 @@ If VARIABLE has a `custom-type' property, it must be a widget and the
 If given a prefix (or a COMMENT argument), also prompt for a comment.
 
 (fn VARIABLE VALUE &optional COMMENT)" t)
-(autoload 'setopt "cus-edit"
-"Set VARIABLE/VALUE pairs, and return the final VALUE.
-This is like `setq', but is meant for user options instead of
-plain variables.  This means that `setopt' will execute any
-`custom-set' form associated with VARIABLE.
-
-Note that `setopt' will emit a warning if the type of a VALUE
-does not match the type of the corresponding VARIABLE as
-declared by `defcustom'.  (VARIABLE will be assigned the value
-even if it doesn't match the type.)
-
-(fn [VARIABLE VALUE]...)" nil t)
 (autoload 'setopt--set "cus-edit"
-"
+"Set VARIABLE to VALUE through its `:set'.
+Warn when VALUE does not fit its `:type'.
 
 (fn VARIABLE VALUE)")
 (defvar setopt-local-type-mismatch nil
@@ -6418,68 +6118,27 @@ Consult `setopt-local-type-mismatch'.
 
 (fn VARIABLE VALUE)")
 (autoload 'customize-save-variable "cus-edit"
-"Set the default for VARIABLE to VALUE, and save it for future sessions.
-Return VALUE.
-
-If VARIABLE has a `custom-set' property, that is used for setting
-VARIABLE, otherwise `set-default' is used.
-
-If VARIABLE has a `variable-interactive' property, that is used as if
-it were the arg to `interactive' (which see) to interactively read the value.
-
-If VARIABLE has a `custom-type' property, it must be a widget and the
-`:prompt-value' property of that widget will be used for reading the value.
-
-If given a prefix (or a COMMENT argument), also prompt for a comment.
+"Set the default for VARIABLE to VALUE, as `customize-set-variable' does.
+Return VALUE.  Nothing is written: the live image keeps the value, and
+a value meant to outlive the image goes in the init, by its owner.
+VARIABLE is marked saved, as GNU marks it, with COMMENT as its comment.
 
 (fn VARIABLE VALUE &optional COMMENT)" t)
 (autoload 'customize-push-and-save "cus-edit"
-"Add ELTS to LIST-VAR and save for future sessions, safely.
-ELTS should be a list.  This function adds each entry to the
-value of LIST-VAR using `add-to-list'.
-
-If Emacs is initialized, call `customize-save-variable' to save
-the resulting list value now.  Otherwise, add an entry to
-`after-init-hook' to save it after initialization.
+"Add ELTS to LIST-VAR with `add-to-list', then `customize-save-variable' it.
+Nothing is written to a file.
 
 (fn LIST-VAR ELTS)")
-(autoload 'customize "cus-edit"
-"Select a customization buffer which you can use to set user options.
-User options are structured into \"groups\".
-Initially the top-level group `Emacs' and its immediate subgroups
-are shown; the contents of those subgroups are initially hidden." t)
-(autoload 'customize-mode "cus-edit"
-"Customize options related to a major or minor mode.
-By default the current major mode is used.  With a prefix
-argument or if the current major mode has no known group, prompt
-for the MODE to customize.
-
-(fn MODE)" t)
-(autoload 'customize-group "cus-edit"
-"Customize GROUP, which must be a customization group.
-If OTHER-WINDOW is non-nil, display in another window.
-
-(fn &optional GROUP OTHER-WINDOW)" t)
-(autoload 'customize-group-other-window "cus-edit"
-"Customize GROUP, which must be a customization group, in another window.
-
-(fn &optional GROUP)" t)
-(defalias 'customize-variable 'customize-option)
-(autoload 'customize-option "cus-edit"
-"Customize SYMBOL, which must be a user option.
-
-(fn SYMBOL)" t)
+(autoload 'custom-save-all "cus-edit"
+"Do nothing: settings live in the image, and the init is its owner's.
+Kept for packages that call it after setting options.")
+(autoload 'customize-save-customized "cus-edit"
+"Do nothing, as `custom-save-all': the image keeps what was set." t)
 (autoload 'customize-toggle-option "cus-edit"
 "Toggle the value of boolean option SYMBOL for this session.
 
 (fn SYMBOL)" t)
 (defalias 'toggle-option #'customize-toggle-option)
-(defalias 'customize-variable-other-window 'customize-option-other-window)
-(autoload 'customize-option-other-window "cus-edit"
-"Customize SYMBOL, which must be a user option.
-Show the buffer in another window, but don't select it.
-
-(fn SYMBOL)" t)
 (defvar customize-package-emacs-version-alist nil
 "Alist mapping versions of a package to Emacs versions.
 We use this for packages that have their own names, but are released
@@ -6510,147 +6169,12 @@ The value of PACKAGE needs to be unique and it needs to match the
 PACKAGE value appearing in the :package-version keyword.  Since
 the user might see the value in an error message, a good choice is
 the official name of the package, such as MH-E or Gnus.")
-(define-obsolete-function-alias 'customize-changed-options #'customize-changed "28.1")
-(autoload 'customize-changed "cus-edit"
-"Customize all settings whose meanings have changed in Emacs itself.
-This includes new user options and faces, and new customization
-groups, as well as older options and faces whose meanings or
-default values have changed since the previous major Emacs
-release.
+(autoload 'custom-theme-set-icons "cus-edit"
+"Apply a list of icon specs associated with THEME.
+THEME should be a symbol, and SPECS are icon name/spec pairs.
+See `define-icon' for details.
 
-With argument SINCE-VERSION (a string), customize all settings
-that were added or redefined since that version.
-
-(fn &optional SINCE-VERSION)" t)
-(autoload 'customize-face "cus-edit"
-"Customize FACE, which should be a face name or nil.
-If FACE is nil, customize all faces.  If FACE is actually a
-face-alias, customize the face it is aliased to.
-
-If OTHER-WINDOW is non-nil, display in another window.
-
-Interactively, when point is on text which has a face specified,
-suggest to customize that face, if it's customizable.
-
-(fn &optional FACE OTHER-WINDOW)" t)
-(autoload 'customize-face-other-window "cus-edit"
-"Show customization buffer for face FACE in other window.
-If FACE is actually a face-alias, customize the face it is aliased to.
-
-Interactively, when point is on text which has a face specified,
-suggest to customize that face, if it's customizable.
-
-(fn &optional FACE)" t)
-(autoload 'customize-unsaved "cus-edit"
-"Customize all options and faces set in this session but not saved." t)
-(autoload 'customize-rogue "cus-edit"
-"Customize all user variables modified outside customize." t)
-(autoload 'customize-saved "cus-edit"
-"Customize all saved options and faces." t)
-(autoload 'customize-apropos "cus-edit"
-"Customize loaded options, faces and groups matching PATTERN.
-PATTERN can be a word, a list of words (separated by spaces),
-or a regexp (using some regexp special characters).  If it is a word,
-search for matches for that word as a substring.  If it is a list of
-words, search for matches for any two (or more) of those words.
-
-If TYPE is `options', include only options.
-If TYPE is `faces', include only faces.
-If TYPE is `groups', include only groups.
-
-(fn PATTERN &optional TYPE)" t)
-(autoload 'customize-apropos-options "cus-edit"
-"Customize all loaded customizable options matching REGEXP.
-
-(fn REGEXP &optional IGNORED)" t)
-(autoload 'customize-apropos-faces "cus-edit"
-"Customize all loaded faces matching REGEXP.
-
-(fn REGEXP)" t)
-(autoload 'customize-apropos-groups "cus-edit"
-"Customize all loaded groups matching REGEXP.
-
-(fn REGEXP)" t)
-(autoload 'custom-prompt-customize-unsaved-options "cus-edit"
-"Prompt user to customize any unsaved customization options.
-Return nil if user chooses to customize, for use in
-`kill-emacs-query-functions'.")
-(autoload 'custom-buffer-create "cus-edit"
-"Create a buffer containing OPTIONS.
-Optional NAME is the name of the buffer.
-OPTIONS should be an alist of the form ((SYMBOL WIDGET)...), where
-SYMBOL is a customization option, and WIDGET is a widget for editing
-that option.
-DESCRIPTION is unused.
-
-(fn OPTIONS &optional NAME DESCRIPTION)")
-(autoload 'custom-buffer-create-other-window "cus-edit"
-"Create a buffer containing OPTIONS, and display it in another window.
-The result includes selecting that window.
-Optional NAME is the name of the buffer.
-OPTIONS should be an alist of the form ((SYMBOL WIDGET)...), where
-SYMBOL is a customization option, and WIDGET is a widget for editing
-that option.
-DESCRIPTION is unused.
-
-(fn OPTIONS &optional NAME DESCRIPTION)")
-(autoload 'customize-browse "cus-edit"
-"Create a tree browser for the customize hierarchy.
-
-(fn &optional GROUP)" t)
-(defvar custom-file nil
-"File used for storing customization information.
-The default is nil, which means to use your init file
-as specified by `user-init-file'.  If the value is not nil,
-it should be an absolute file name.
-
-You can set this option through Custom, if you carefully read the
-last paragraph below.  However, usually it is simpler to write
-something like the following in your init file:
-
-(setq custom-file \"~/.config/emacs-custom.el\")
-(load custom-file)
-
-Note that both lines are necessary: the first line tells Custom to
-save all customizations in this file, but does not load it.
-
-When you change this variable outside Custom, look in the
-previous custom file (usually your init file) for the
-forms `(custom-set-variables ...)'  and `(custom-set-faces ...)',
-and copy them (whichever ones you find) to the new custom file.
-This will preserve your existing customizations.
-
-If you save this option using Custom, Custom will write all
-currently saved customizations, including the new one for this
-option itself, into the file you specify, overwriting any
-`custom-set-variables' and `custom-set-faces' forms already
-present in that file.  It will not delete any customizations from
-the old custom file.  You should do that manually if that is what you
-want.  You also have to put something like (load \"CUSTOM-FILE\")
-in your init file, where CUSTOM-FILE is the actual name of the
-file.  Otherwise, Emacs will not load the file when it starts up,
-and hence will not set `custom-file' to that file either.")
-(custom-autoload 'custom-file "cus-edit" t)
-(autoload 'custom-save-all "cus-edit"
-"Save all customizations in `custom-file'.")
-(autoload 'customize-save-customized "cus-edit"
-"Save all user options which have been set in this session." t)
-(autoload 'custom-menu-create "cus-edit"
-"Create menu for customization group SYMBOL.
-The menu is in a format applicable to `easy-menu-define'.
-
-(fn SYMBOL)")
-(autoload 'customize-menu-create "cus-edit"
-"Return a customize menu for customization group SYMBOL.
-If optional NAME is given, use that as the name of the menu.
-Otherwise the menu will be named `Customize'.
-The format is suitable for use with `easy-menu-define'.
-
-(fn SYMBOL &optional NAME)")
-(autoload 'customize-icon "cus-edit"
-"Customize ICON.
-
-(fn ICON)" t)
+(fn THEME &rest SPECS)")
 (autoload 'custom-set-icons "cus-edit"
 "Install user customizations of icon specs specified in ARGS.
 These settings are registered as theme `user'.
@@ -6661,16 +6185,84 @@ The arguments should each be a list of the form:
 This stores EXP (without evaluating it) as the saved spec for SYMBOL.
 
 (fn &rest ARGS)")
-(autoload 'custom-save-icons "cus-edit"
-"Save all customized icons in `custom-file'.")
-(autoload 'customize-dirlocals "cus-edit"
-"Customize Directory Local Variables in the current directory.
+(defvar custom-file nil
+"A file of settings that a session may load at startup.
+Nothing writes it: settings live in the image, and the ones meant to
+outlive it go in the init.  A file named here holds what the user put
+there, usually `custom-set-variables' and `custom-set-faces' forms.")
+(custom-autoload 'custom-file "cus-edit" t)
+(autoload 'customize-group "cus-edit"
+"Describe GROUP: its documentation, and its members as help buttons.
+GROUP is a symbol or its name; it defaults to `emacs'.
 
-With optional argument FILENAME non-nil, customize the `.dir-locals.el' file
-that FILENAME specifies.
+(fn &optional GROUP OTHER-WINDOW)" t)
+(autoload 'customize-group-other-window "cus-edit"
+"Describe GROUP, as `customize-group' does.
+
+(fn &optional GROUP)" t)
+(autoload 'customize "cus-edit"
+"Describe the root group, `emacs'." t)
+(defalias 'customize-browse #'customize)
+(autoload 'customize-mode "cus-edit"
+"Describe the group of options of MODE, the current major mode by default.
+
+(fn MODE)" t)
+(autoload 'customize-option "cus-edit"
+"Describe the user option SYMBOL.
+
+(fn SYMBOL)" t)
+(defalias 'customize-variable #'customize-option)
+(defalias 'customize-option-other-window #'customize-option)
+(defalias 'customize-variable-other-window #'customize-option)
+(autoload 'customize-face "cus-edit"
+"Describe FACE, or the face at point.
+
+(fn &optional FACE OTHER-WINDOW)" t)
+(defalias 'customize-face-other-window #'customize-face)
+(autoload 'customize-icon "cus-edit"
+"Describe ICON.
+
+(fn ICON &optional OTHER-WINDOW)" t)
+(autoload 'customize-apropos "cus-edit"
+"List the user options whose names match PATTERN, as `apropos-user-option' does.
+
+(fn PATTERN &optional TYPE)" t)
+(defalias 'customize-apropos-options #'customize-apropos)
+(defalias 'customize-apropos-groups #'customize-apropos)
+(autoload 'customize-apropos-faces "cus-edit"
+"List the faces whose names match PATTERN, as `list-faces-display' does.
+
+(fn PATTERN)" t)
+(autoload 'custom-buffer-create "cus-edit"
+"Describe OPTIONS, a list of (SYMBOL KIND), in a help buffer titled NAME.
+
+(fn OPTIONS &optional NAME DESCRIPTION)")
+(defalias 'custom-buffer-create-other-window #'custom-buffer-create)
+(autoload 'customize-menu-create "cus-edit"
+"A menu, named NAME or \"Customize\", whose one item describes the group SYMBOL.
+
+(fn SYMBOL &optional NAME)")
+(autoload 'custom-menu-create "cus-edit"
+"A menu named after the group SYMBOL, whose one item describes it.
+
+(fn SYMBOL)")
+(autoload 'customize-changed "cus-edit"
+"Say that listing options by version is gone: settings live in the image.
+
+(fn &optional SINCE-VERSION)" t)
+(autoload 'customize-saved "cus-edit"
+"Say that listing saved options is gone: settings live in the image." t)
+(autoload 'customize-unsaved "cus-edit"
+"Say that listing unsaved options is gone: settings live in the image." t)
+(autoload 'customize-rogue "cus-edit"
+"Say that listing rogue options is gone: settings live in the image." t)
+(autoload 'customize-dirlocals "cus-edit"
+"Say that customize for directory variables is gone: settings live in the image.
 
 (fn &optional FILENAME)" t)
-(register-definition-prefixes "cus-edit" '("Custom-" "cus" "widget-"))
+(defalias 'customize-changed-options #'customize-changed)
+(defalias 'customize-customized #'customize-unsaved)
+(register-definition-prefixes "cus-edit" '("custom" "help-customize-group" "setopt--local-accept-p" "widget-f"))
 
 
 ;;; Generated autoloads from cus-start.el
@@ -6680,31 +6272,19 @@ that FILENAME specifies.
 
 ;;; Generated autoloads from cus-theme.el
 
-(autoload 'customize-create-theme "cus-theme"
-"Create or edit a custom theme.
-THEME, if non-nil, should be an existing theme to edit.  If THEME
-is `user', the resulting *Custom Theme* buffer also contains a
-checkbox for removing the theme settings specified in the buffer
-from the Custom save file.
-BUFFER, if non-nil, should be a buffer to use; the default is
-named *Custom Theme*.
-
-(fn &optional THEME BUFFER)" t)
-(autoload 'custom-theme-visit-theme "cus-theme"
-"Set up a Custom buffer to edit custom theme THEME.
-
-(fn THEME)" t)
 (autoload 'describe-theme "cus-theme"
 "Display a description of the Custom theme THEME (a symbol).
 
 (fn THEME)" t)
 (autoload 'customize-themes "cus-theme"
-"Display a selectable list of Custom themes.
-When called from Lisp, BUFFER should be the buffer to use; if
-omitted, a buffer named *Custom Themes* is used.
+"Choose a theme to load, as `load-theme' does.
 
 (fn &optional BUFFER)" t)
-(register-definition-prefixes "cus-theme" '("custom-" "describe-theme-"))
+(autoload 'customize-create-theme "cus-theme"
+"Say that the theme editor is gone, and how a theme is written.
+
+(fn &optional THEME BUFFER)" t)
+(register-definition-prefixes "cus-theme" '("describe-theme-"))
 
 
 ;;; Generated autoloads from cedet/ede/custom.el
@@ -7142,31 +6722,6 @@ To specify a nil argument interactively, exit with an empty minibuffer.
 ;;; Generated autoloads from cedet/semantic/debug.el
 
 (register-definition-prefixes "semantic/debug" '("semantic-debug-"))
-
-
-;;; Generated autoloads from play/decipher.el
-
-(autoload 'decipher "decipher"
-"Format a buffer of ciphertext for cryptanalysis and enter Decipher mode." t)
-(autoload 'decipher-mode "decipher"
-"Major mode for decrypting monoalphabetic substitution ciphers.
-Lower-case letters enter plaintext.
-Upper-case letters are commands.
-
-The buffer is made read-only so that normal Emacs commands cannot
-modify it.
-
-The most useful commands are:
-\\<decipher-mode-map>
-\\[decipher-digram-list]  Display a list of all digrams & their frequency
-\\[decipher-frequency-count]  Display the frequency of each ciphertext letter
-\\[decipher-adjacency-list]  Show adjacency list for current letter (lists letters appearing next to it)
-\\[decipher-make-checkpoint]  Save the current cipher alphabet (checkpoint)
-\\[decipher-restore-checkpoint]  Restore a saved cipher alphabet (checkpoint)
-
-This mode runs the hook `decipher-mode-hook', as the final or
-penultimate step during initialization." t)
-(register-definition-prefixes "decipher" '("decipher-"))
 
 
 ;;; Generated autoloads from cedet/semantic/decorate.el
@@ -7907,7 +7462,7 @@ the word at mouse click.
 
 ;;; Generated autoloads from vc/diff.el
 
-(defvar diff-switches "-u"
+(defvar diff-switches '("-u" "-r")
 "A string or list of strings specifying switches to be passed to diff.
 
 This variable is also used in the `vc-diff' command (and related
@@ -8649,20 +8204,6 @@ disabled.
 (register-definition-prefixes "display-line-numbers" '("display-line-numbers-" "header-line-indent--"))
 
 
-;;; Generated autoloads from play/dissociate.el
-
-(autoload 'dissociated-press "dissociate"
-"Dissociate the text of the current buffer.
-Output goes in buffer named *Dissociation*,
-which is redisplayed each time text is added to it.
-Every so often the user must say whether to continue.
-If ARG is positive, require ARG chars of continuity.
-If ARG is negative, require -ARG words of continuity.
-Default is 2.
-
-(fn &optional ARG)" t)
-
-
 ;;; Generated autoloads from dnd.el
 
 (defvar dnd-protocol-alist '(("^file:///" . dnd-open-local-file) ("^file://[^/]" . dnd-open-file) ("^file:/[^/]" . dnd-open-local-file) ("^file:[^/]" . dnd-open-local-file) ("^\\(https?\\|ftp\\|nfs\\)://" . dnd-open-file))
@@ -8784,13 +8325,6 @@ is t or contains the mode name.")
 (register-definition-prefixes "dockerfile-ts-mode" '("dockerfile-ts-mode--"))
 
 
-;;; Generated autoloads from play/doctor.el
-
-(autoload 'doctor "doctor"
-"Switch to *doctor* buffer and start giving psychotherapy." t)
-(register-definition-prefixes "doctor" '("doc"))
-
-
 ;;; Generated autoloads from cedet/srecode/document.el
 
 (register-definition-prefixes "srecode/document" '("srecode-document-"))
@@ -8799,21 +8333,6 @@ is t or contains the mode name.")
 ;;; Generated autoloads from dom.el
 
 (register-definition-prefixes "dom" '("dom-"))
-
-
-;;; Generated autoloads from dos-fns.el
-
-(register-definition-prefixes "dos-fns" '("dos"))
-
-
-;;; Generated autoloads from dos-vars.el
-
-(register-definition-prefixes "dos-vars" '("dos-codepage-setup-hook" "msdos-shells"))
-
-
-;;; Generated autoloads from dos-w32.el
-
-(register-definition-prefixes "dos-w32" '("file-name-buffer-file-type-alist" "find-" "w32-"))
 
 
 ;;; Generated autoloads from double.el
@@ -8840,13 +8359,6 @@ disabled.
 
 (fn &optional ARG)" t)
 (register-definition-prefixes "double" '("double-"))
-
-
-;;; Generated autoloads from play/dunnet.el
-
-(autoload 'dunnet "dunnet"
-"Switch to *dungeon* buffer and start game." t)
-(register-definition-prefixes "dunnet" '("dun" "obj-special"))
 
 
 ;;; Generated autoloads from dynamic-setting.el
@@ -10699,13 +10211,13 @@ or penultimate step during initialization.
 
 ;;; Generated autoloads from mail/emacsbug.el
 
+(autoload 'report-emacs-bug-where "emacsbug"
+"Say in the echo area where to report a Romacs bug: `romacs-project-url'." t)
 (autoload 'report-emacs-bug "emacsbug"
-"Report a bug in GNU Emacs.
+"Report a bug by mail to `report-emacs-bug-address'.
 Prompts for bug subject.  Leaves you in a mail buffer.
-
-Already submitted bugs can be found in the Emacs bug tracker:
-
-  https://debbugs.gnu.org/cgi/pkgreport.cgi?package=emacs;max-bugs=100;base-order=1;bug-rev=1
+Romacs has no bug mailing list, so while that address is empty
+this only says where to report: `romacs-project-url'.
 
 (fn TOPIC &optional UNUSED)" t)
 (set-advertised-calling-convention 'report-emacs-bug '(topic) '"24.5")
@@ -10716,6 +10228,8 @@ Already submitted bugs can be found in the Emacs bug tracker:
 Interactively, you will be prompted for SUBJECT and a patch FILE
 name (which will be attached to the mail).  You will end up in a
 Message buffer where you can explain more about the patch.
+While `report-emacs-bug-address' is empty, as in Romacs, this only
+says where to report: `romacs-project-url'.
 
 (fn SUBJECT FILE)" t)
 (register-definition-prefixes "emacsbug" '("report-emacs-bug-" "submit-emacs-patch-excluded-maintainers"))
@@ -14400,55 +13914,6 @@ with no args, if that value is non-nil." t)
 (register-definition-prefixes "fortran" '("fortran-"))
 
 
-;;; Generated autoloads from play/fortune.el
-
-(autoload 'fortune-add-fortune "fortune"
-"Add STRING to a fortune file FILE.
-
-Interactively, if called with a prefix argument,
-read the file name to use.  Otherwise use the value of `fortune-file'.
-
-(fn STRING FILE)" t)
-(autoload 'fortune-from-region "fortune"
-"Append the current region to a local fortune-like data file.
-
-Interactively, if called with a prefix argument,
-read the file name to use.  Otherwise use the value of `fortune-file'.
-
-(fn BEG END FILE)" t)
-(autoload 'fortune-compile "fortune"
-"Compile fortune file.
-
-If called with a prefix asks for the FILE to compile, otherwise uses
-the value of `fortune-file'.  This currently cannot handle directories.
-
-(fn &optional FILE)" t)
-(autoload 'fortune-to-signature "fortune"
-"Create signature from output of the fortune program.
-
-If called with a prefix asks for the FILE to choose the fortune from,
-otherwise uses the value of `fortune-file'.  If you want to have fortune
-choose from a set of files in a directory, call interactively with prefix
-and choose the directory as the fortune-file.
-
-(fn &optional FILE)" t)
-(autoload 'fortune-message "fortune"
-"Display a fortune cookie to the mini-buffer.
-If called with a prefix, it has the same behavior as `fortune'.
-Optional FILE is a fortune file from which a cookie will be selected.
-
-(fn &optional FILE)" t)
-(autoload 'fortune "fortune"
-"Display a fortune cookie.
-If called with a prefix asks for the FILE to choose the fortune from,
-otherwise uses the value of `fortune-file'.  If you want to have fortune
-choose from a set of files in a directory, call interactively with prefix
-and choose the directory as the fortune-file.
-
-(fn &optional FILE)" t)
-(register-definition-prefixes "fortune" '("fortune-"))
-
-
 ;;; Generated autoloads from frameset.el
 
 (defvar frameset-session-filter-alist (append '((left . frameset-filter-iconified) (minibuffer . frameset-filter-minibuffer) (top . frameset-filter-iconified)) (mapcar (lambda (p) (cons p :never)) frame-internal-parameters))
@@ -14634,16 +14099,6 @@ If BITMAP already exists, the existing definition is replaced."))
 ;;; Generated autoloads from cedet/semantic/fw.el
 
 (register-definition-prefixes "semantic/fw" '("semantic"))
-
-
-;;; Generated autoloads from play/gamegrid.el
-
-(register-definition-prefixes "gamegrid" '("gamegrid-"))
-
-
-;;; Generated autoloads from play/gametree.el
-
-(register-definition-prefixes "gametree" '("gametree-"))
 
 
 ;;; Generated autoloads from cedet/semantic/bovine/gcc.el
@@ -15741,31 +15196,6 @@ is t or contains the mode name.")
 (register-definition-prefixes "go-ts-mode" '("go-"))
 
 
-;;; Generated autoloads from play/gomoku.el
-
-(autoload 'gomoku "gomoku"
-"Start a Gomoku game between you and Emacs.
-
-If a game is in progress, this command allows you to resume it.
-If optional arguments N and M are given, an N by M board is used.
-If prefix arg is given for N, M is prompted for.
-
-You and Emacs play in turn by marking a free square.  You mark it with X
-and Emacs marks it with O.  The winner is the first to get five contiguous
-marks horizontally, vertically or in diagonal.
-
-You play by moving the cursor over the square you choose and hitting
-\\<gomoku-mode-map>\\[gomoku-human-plays].
-
-This program actually plays a simplified or archaic version of the
-Gomoku game, and ought to be upgraded to use the full modern rules.
-
-Use \\[describe-mode] for more info.
-
-(fn &optional N M)" t)
-(register-definition-prefixes "gomoku" '("gomoku-"))
-
-
 ;;; Generated autoloads from net/goto-addr.el
 
 (autoload 'goto-address-at-point "goto-addr"
@@ -16370,20 +15800,6 @@ binding mode.
 (register-definition-prefixes "gv" '("gv-" "make-obsolete-generalized-variable"))
 
 
-;;; Generated autoloads from play/handwrite.el
-
-(autoload 'handwrite "handwrite"
-"Turn the buffer into a \"handwritten\" document.
-The functions `handwrite-10pt', `handwrite-11pt', `handwrite-12pt'
-and `handwrite-13pt' set up for various sizes of output.
-
-Variables: `handwrite-linespace'     (default 12)
-           `handwrite-fontsize'      (default 11)
-           `handwrite-numlines'      (default 60)
-           `handwrite-pagenumbering' (default nil)" t)
-(register-definition-prefixes "handwrite" '("handwrite-" "menu-bar-handwrite-map"))
-
-
 ;;; Generated autoloads from leim/quail/hangul.el
 
 (autoload 'hangul-input-method-activate "quail/hangul"
@@ -16398,23 +15814,6 @@ HELP-TEXT is a text set in `hangul-input-method-help-text'.
 ;;; Generated autoloads from language/hanja-util.el
 
 (register-definition-prefixes "hanja-util" '("han"))
-
-
-;;; Generated autoloads from play/hanoi.el
-
-(autoload 'hanoi "hanoi"
-"Towers of Hanoi diversion.  Use NRINGS rings.
-
-(fn NRINGS)" t)
-(autoload 'hanoi-unix "hanoi"
-"Towers of Hanoi, 32-bit UNIX doomsday version.
-Display 32-ring towers that have been progressing at one move per
-second since 1970-01-01 00:00:00 UTC.
-
-Repent before ring 31 moves." t)
-(autoload 'hanoi-unix-64 "hanoi"
-"Like `hanoi-unix', but with a 64-bit clock." t)
-(register-definition-prefixes "hanoi" '("hanoi-"))
 
 
 ;;; Generated autoloads from progmodes/heex-ts-mode.el
@@ -18088,10 +17487,6 @@ The mode's hook is called both when the mode is enabled and when it is
 disabled.
 
 (fn &optional ARG)" t)
-(when (locate-library "obsolete/iswitchb")
- (autoload 'iswitchb-mode "iswitchb" "Toggle Iswitchb mode." t)
- (make-obsolete 'iswitchb-mode
-   "use `icomplete-mode' or `ido-mode' instead." "24.4"))
 (register-definition-prefixes "icomplete" '("icomplete-"))
 
 
@@ -19621,17 +19016,6 @@ macro to define a function that should not be inlined.
 (register-definition-prefixes "isearch-x" '("isearch-"))
 
 
-;;; Generated autoloads from isearchb.el
-
-(push '(isearchb 1 5) package--builtin-versions)
-(autoload 'isearchb-activate "isearchb"
-"Active isearchb mode for subsequent alphanumeric keystrokes.
-Executing this command again will terminate the search; or, if
-the search has not yet begun, will toggle to the last buffer
-accessed via isearchb." t)
-(register-definition-prefixes "isearchb" '("isearchb"))
-
-
 ;;; Generated autoloads from international/iso-ascii.el
 
 (register-definition-prefixes "iso-ascii" '("iso-ascii-"))
@@ -20037,8 +19421,9 @@ this mode runs the hook `java-ts-mode-hook', as the final or
 penultimate step during initialization.
 
 \\{java-ts-mode-map}" t)
+(defalias 'java-mode #'java-ts-mode)
 (when (boundp 'treesit-major-mode-remap-alist) (add-to-list 'treesit-major-mode-remap-alist '(java-mode . java-ts-mode)))
-(register-definition-prefixes "java-ts-mode" '("java-ts-"))
+(register-definition-prefixes "java-ts-mode" '("java-"))
 
 
 ;;; Generated autoloads from cedet/semantic/wisent/javascript.el
@@ -20078,14 +19463,6 @@ this mode runs the hook `js-base-mode-hook', as the final or
 penultimate step during initialization.
 
 \\{js-base-mode-map}" t)
-(autoload 'js-mode "js"
-"Major mode for editing JavaScript.
-
-In addition to any hooks its parent mode `js-base-mode' might have
-run, this mode runs the hook `js-mode-hook', as the final or
-penultimate step during initialization.
-
-\\{js-mode-map}" t)
 (autoload 'js-ts-mode "js"
 "Major mode for editing JavaScript.
 
@@ -20096,40 +19473,9 @@ run, this mode runs the hook `js-ts-mode-hook', as the final or
 penultimate step during initialization.
 
 \\{js-ts-mode-map}" t)
+(defalias 'js-mode #'js-ts-mode)
+(defalias 'js-jsx-mode #'js-ts-mode)
 (when (boundp 'treesit-major-mode-remap-alist) (add-to-list 'treesit-major-mode-remap-alist '(javascript-mode . js-ts-mode)))
-(autoload 'js-json-mode "js"
-"Major mode derived from `prog-mode' by `define-derived-mode'.
-It inherits all of the parent's attributes, but has its own keymap,
-abbrev table and syntax table:
-
-  `js-json-mode-map', `js-json-mode-abbrev-table' and
-`js-mode-syntax-table'
-
-which more-or-less shadow prog-mode's corresponding tables.
-
-In addition to any hooks its parent mode might have run, this mode
-runs the hook `js-json-mode-hook', as the final or penultimate step
-during initialization.
-
-\\{js-json-mode-map}" t)
-(autoload 'js-jsx-mode "js"
-"Major mode for editing JavaScript+JSX.
-
-Simply makes `js-jsx-syntax' buffer-local and sets it to t.
-
-`js-mode' may detect and enable support for JSX automatically if
-it appears to be used in a JavaScript file.  You could also
-customize `js-jsx-regexps' to improve that detection; or, you
-could set `js-jsx-syntax' to t in your init file, or in a
-.dir-locals.el file, or using file variables; or, you could call
-`js-jsx-enable' in `js-mode-hook'.  You may be better served by
-one of the aforementioned options instead of using this mode.
-
-In addition to any hooks its parent mode might have run, this mode
-runs the hook `js-jsx-mode-hook', as the final or penultimate step
-during initialization.
-
-\\{js-jsx-mode-map}" t)
  (defalias 'javascript-mode 'js-mode)
 (dolist (name (list "node" "nodejs" "gjs" "rhino")) (add-to-list 'interpreter-mode-alist (cons name 'js-mode)))
 (register-definition-prefixes "js" '("js-"))
@@ -20151,6 +19497,7 @@ this mode runs the hook `json-ts-mode-hook', as the final or
 penultimate step during initialization.
 
 \\{json-ts-mode-map}" t)
+(defalias 'js-json-mode #'json-ts-mode)
 (when (boundp 'treesit-major-mode-remap-alist) (add-to-list 'treesit-major-mode-remap-alist '(js-json-mode . json-ts-mode)))
 (register-definition-prefixes "json-ts-mode" '("json-ts-"))
 
@@ -20380,6 +19727,24 @@ Such a \"function\" cannot be called from Lisp, but it is a valid editor command
 (register-definition-prefixes "korea-util" '("exit-korean-environment" "isearch-" "korean-key-bindings" "quail-hangul-switch-" "toggle-korean-input-method"))
 
 
+;;; Generated autoloads from progmodes/kotlin-ts-mode.el
+
+(autoload 'kotlin-ts-mode "kotlin-ts-mode"
+"Major mode for editing Kotlin using tree-sitter.
+
+In addition to any hooks its parent mode `prog-mode' might have run,
+this mode runs the hook `kotlin-ts-mode-hook', as the final or
+penultimate step during initialization.
+
+\\{kotlin-ts-mode-map}" t)
+(autoload 'kotlin-ts-mode-maybe "kotlin-ts-mode"
+"Enable `kotlin-ts-mode' when its grammar is available.
+Also offer to install the grammar when `treesit-enabled-modes' enables
+the mode, subject to `treesit-auto-install-grammar'.")
+(when (boundp 'treesit-major-mode-remap-alist) (add-to-list 'auto-mode-alist '("\\.kts?\\'" . kotlin-ts-mode-maybe)))
+(register-definition-prefixes "kotlin-ts-mode" '("kotlin-ts-mode-"))
+
+
 ;;; Generated autoloads from leim/quail/lao.el
 
 (register-definition-prefixes "quail/lao" '("lao-" "quail-lao-update-translation"))
@@ -20586,22 +19951,6 @@ the following form evaluates to nil:
 ;;; Generated autoloads from cedet/semantic/lex-spp.el
 
 (register-definition-prefixes "semantic/lex-spp" '("define-lex-spp-" "semantic-lex-"))
-
-
-;;; Generated autoloads from play/life.el
-
-(autoload 'life "life"
-"Run Conway's Life simulation.
-The starting pattern is randomly selected from `life-patterns'.
-
-Prefix arg is the number of tenths of a second to sleep between
-generations (the default is `life-step-time').
-
-When called from Lisp, optional argument STEP-TIME is the time to
-sleep in seconds.
-
-(fn &optional STEP-TIME)" t)
-(register-definition-prefixes "life" '("life-"))
 
 
 ;;; Generated autoloads from cedet/ede/linux.el
@@ -21532,275 +20881,6 @@ for the current invocation.
 (register-definition-prefixes "srecode/map" '("srecode-"))
 
 
-;;; Generated autoloads from textmodes/markdown-ts-mode.el
-
-(push '(markdown-ts-mode 1 0) package--builtin-versions)
-(autoload 'markdown-ts-mode "markdown-ts-mode"
-"Major mode for editing Markdown using tree-sitter grammar.
-NOTE: See `markdown-ts--set-up-inline'.
-
-In addition to any hooks its parent mode `text-mode' might have run,
-this mode runs the hook `markdown-ts-mode-hook', as the final or
-penultimate step during initialization.
-
-\\{markdown-ts-mode-map}" t)
-(autoload 'markdown-ts-view-mode "markdown-ts-mode"
-"Major mode for read-only viewing Markdown using tree-sitter grammar.
-
-This mode runs the hook `markdown-ts-view-mode-hook', as the final or
-penultimate step during initialization.
-
-\\{markdown-ts-view-mode-map}" t)
-(autoload 'markdown-ts-buffer-string "markdown-ts-mode"
-"Like `buffer-string', and convert overlay properties to text properties.")
-(autoload 'markdown-ts-mode-maybe "markdown-ts-mode"
-"Enable `markdown-ts-mode' when its grammars are available.
-Also propose to install the grammars when `treesit-enabled-modes'
-is t or contains the mode name.")
-(when (boundp 'treesit-major-mode-remap-alist) (add-to-list 'auto-mode-alist '("\\.md\\'" . markdown-ts-mode-maybe)) (add-to-list 'auto-mode-alist '("\\.markdown\\'" . markdown-ts-mode-maybe)) (add-to-list 'auto-mode-alist '("\\.mdx\\'" . markdown-ts-mode-maybe)) (add-to-list 'treesit-major-mode-remap-alist '(markdown-mode . markdown-ts-mode)))
-(register-definition-prefixes "markdown-ts-mode" '("markdown-ts-"))
-
-
-;;; Generated autoloads from textmodes/markdown-ts-mode-x.el
-
-(push '(markdown-ts-mode-x 1 0) package--builtin-versions)
-(autoload 'markdown-ts-convert-file "markdown-ts-mode-x"
-"Convert Markdown INPUT-FILE to FORMAT.
-If optional DISPLAY is non-nil, show the output file in a buffer, if
-possible, using the function `markdown-ts-convert-display-function'.
-
-With a prefix argument, DISPLAY will be non-nil.
-
-Optional FORMAT is a format/converter pair specified as a cons
-\\='(format . converter) for example \\='(html . pandoc).  See
-`markdown-ts-converters'.  If nil, prompt for the format and converter.
-
-If optional OVERWRITE is non-nil, silently overwrite OUTPUT-FILE if it
-exists.
-
-If QUIET is non-nil, inhibit showing conversion warnings or errors.
-
-The external executable specified by a converter must be installed and
-found; see the variable `exec-path'.
-
-(fn INPUT-FILE &optional FORMAT OUTPUT-FILE DISPLAY OVERWRITE QUIET)" t)
-(autoload 'markdown-ts-convert "markdown-ts-mode-x"
-"Convert a `markdown-ts-mode' buffer or file to FORMAT.
-Convert INPUT-FILE to OUTPUT-FILE.
-
-If INPUT-FILE is nil, use the current buffer.
-
-If OUTPUT-FILE is nil, prompt for an output file.
-
-Optional FORMAT is a format/converter pair specified as a cons
-\\='(format . converter) for example \\='(html . pandoc).  See
-`markdown-ts-converters'.  If nil, prompt for the format and converter.
-
-If optional DISPLAY is non-nil, show the output file in a buffer, if
-possible, using the function `markdown-ts-convert-display-function'.
-
-With a prefix argument, DISPLAY will be non-nil.
-
-If optional OVERWRITE is non-nil, silently overwrite OUTPUT-FILE if it
-exists.
-
-If QUIET is non-nil, inhibit showing conversion warnings or errors.
-
-The external executable specified by a converter must be installed and
-found; see the variable `exec-path'.
-
-(fn &optional INPUT-FILE OUTPUT-FILE FORMAT DISPLAY OVERWRITE QUIET)" t)
-(autoload 'markdown-ts-toc-update-before-save-mode "markdown-ts-mode-x"
-"If enabled, update `markdown-ts-mode' tables of contents before saving.
-
-This is a minor mode.  If called interactively, toggle the
-`Markdown-Ts-Toc-Update-Before-Save mode' mode.  If the prefix argument
-is positive, enable the mode, and if it is zero or negative, disable the
-mode.
-
-If called from Lisp, toggle the mode if ARG is `toggle'.  Enable the
-mode if ARG is nil, omitted, or is a positive number.  Disable the mode
-if ARG is a negative number.
-
-To check whether the minor mode is enabled in the current buffer,
-evaluate the variable `markdown-ts-toc-update-before-save-mode'.
-
-The mode's hook is called both when the mode is enabled and when it is
-disabled.
-
-(fn &optional ARG)" t)
-(autoload 'markdown-ts-toc-clear-and-remove "markdown-ts-mode-x"
-"Remove `markdown-ts-mode' table of contents bodies and templates.
-Operate on the active region BEG to END, otherwise operate on the
-buffer, which may be narrowed.
-
-(fn &optional BEG END)" t)
-(autoload 'markdown-ts-toc-clear "markdown-ts-mode-x"
-"Clear `markdown-ts-mode' table of contents bodies.
-Operate on the active region BEG to END, otherwise operate on the
-buffer, which may be narrowed.
-If optional REMOVE is non-nil, remove tables including their templates.
-
-(fn &optional BEG END REMOVE)" t)
-(autoload 'markdown-ts-toc-insert-template "markdown-ts-mode-x"
-"Insert a `markdown-ts-mode` table of contents template at point.
-
-CHAR is the template type \"b\" for basic, \"c\" for complete.  If CHAR
-is nil and the command is run interactively, prompt for a template.
-
-The basic template uses all defaults and is likely the best choice for
-most uses.  The complete template illustrates all parameters set to
-their defaults and is useful as a starting point to customize a table.
-
-(fn &optional CHAR)" t)
-(autoload 'markdown-ts-toc-generate "markdown-ts-mode-x"
-"Generate tables of contents in the current buffer.
-`markdown-ts-mode' uses Markdown HTML comment elements to identify table
-of contents (aka toc) insertion boundaries and the parameters for each
-table.  Derive table content from the Markdown elements in the current
-buffer which are usually headings but can also be list items, setext
-headers, named code blocks.
-
-Operate on the active region BEG to END, otherwise operate on the
-buffer, which may be narrowed.
-
-Each time you run this command, existing tables of contents are cleared
-and refreshed with new content.  So don't place toc elements around
-important text.
-
-The buffer can have one or more tocs.  By default, populate each toc
-with elements that appear in the buffer below the toc.  Therefore, the
-easiest way to insert a complete table of contents, is to put the toc
-template near the top of your buffer.
-
-A basic empty toc template looks like this:
-
-Header text you want here.
-
-<!-- markdown-ts-toc: -->
-Contents inserted between these elements.
-<!-- markdown-ts-toc-end: -->
-
-Footer text you want here.
-
-Use the command `markdown-ts-toc-insert-template' to insert a table of
-contents template.
-
-Use the command `markdown-ts-toc-clear' to clear table content, and the
-command `markdown-ts-toc-clear-and-remove' to both clear and remove
-table content and templates.
-
-By default, a toc includes headers at all levels below the toc which are
-presented as list items with links.
-
-To ignore a Markdown element that would otherwise be included in the
-toc, add a toc ignore element:
-
-## Ignore Me <!-- markdown-ts-toc-ignore: -->
-
-The starting toc element accepts parameters in the syntax of Emacs file
-variables.
-
-For example, if you want to generate a table of contents limited to
-headings two levels deep:
-
-<!-- markdown-ts-toc: -*- max-depth: 2; -*- -->
-<!-- markdown-ts-toc-end: -->
-
-Or use only headings two and three levels deep.
-
-<!-- markdown-ts-toc: -*- min-depth: 2; max-depth: 3; -*- -->
-<!-- markdown-ts-toc-end: -->
-
-These are the supported parameters which are optional.  They each list
-their defaults.
-
-  min-depth: 1          ; an integer
-  max-depth: nil        ; an integer
-  candidates: (heading) ; a list
-  from: below           ; a symbol
-  style: item           ; a symbol
-  indent: 1             ; a number
-  no-link: nil          ; a boolean
-  relative-depth: nil   ; a boolean
-  ignore: nil           ; a boolean
-
-`min-depth' and `max-depth' both default to using all candidates at
-every level.  Use `min-depth' to ignore level 1 headings like \"#
-Heading\", by using 2.  Use `max-depth' to control how deep into the
-heading hierarchy you need your toc to go.  Use 3 to stop at level three
-headings.
-
-Headings dictate the level of their children even if headings are
-excluded from candidates.  Other element types inherit the level of
-their preceding heading.
-
-`candidates' is a list and can contain any of the following Markdown
-element shortcut names.  You can mix higher-level grouping symbols and
-lower level symbols.
-
-  all (includes everything)
-  heading (includes the below)
-    h1 h2 h3 h4 h5 h6
-  setext (includes the below)
-    sh1 sh2
-  item (includes the below)
-    minus plus star
-  numbered-item (includes the below)
-    dot paren
-  code (named code blocks)
-
-`from' controls the direction and scope from which candidates are
-selected.  Typically, a toc is placed at the beginning of a buffer and
-`from' is `below' to capture entry candidates after the toc.  If you set
-`from' to `above', candidates are selected from above the toc.  Use
-`all' to capture every entry candidate.  This is useful to create a
-complete toc at the end of your buffer.
-
-The `style' parameter can be nil, `item', `number' or `number.'.  Under
-nil, entries have no decorations.  If `item', entries are prefixed with
-\"-\".  If `bullet', prefix with \"*\".  If `number', numeric prefixes
-are generated, for example 1, 1.1, 2, 2.1, 2.1.1, 2.1.2.  Use `number.'
-to add a period to each entry's number.
-
-`indent' is an integer between 0 and 10.  0 means nothing should be
-indented.  Otherwise, each entry is indented by the number of spaces of
-its Markdown level multiplied by this value.  Candidates that have no
-native level such as list items inherit the base indentation level of
-its preceding header.  List item hierarchies and code blocks indent
-under that base.
-
-Set `no-link' to t if you do not want your entries to have header links.
-By default, each entry derived from a heading is presented as a link to
-its source heading.  NOTE: The elements represented by `setext', `item',
-`numbered-item', `code' do not support links.
-
-Use `relative-depth' to create a toc underneath a heading, limiting the
-toc to heading depths underneath the preceding header and specify the
-levels relative to that header.  More concretely, if the preceding
-header is a level 1 \"#\" header, `min-depth' 1 and `max-depth' 2 will
-be interpreted to be 2 and 3.  If you demote the header to level 2
-\"##\" they will be interpreted as 3 and 4.  This is useful to avoid
-fussing with toc configurations under headers when you change their
-levels.
-
-For example:
-
-<!-- markdown-ts-toc: -*- relative-depth: t; min-depth: 1; max-depth: 2; -*- -->
-<!-- markdown-ts-toc-end: -->
-
-Finally, if `ignore' is t, you can keep a toc element in place and skip
-it.
-
-INTERACTIVE will be non-nil if this command was invoked interactively.
-
-See `markdown-ts-toc-generate-warn-if-none' to configure warnings about
-tables not being processed when this function is called.
-
-(fn &optional INTERACTIVE BEG END)" t)
-(register-definition-prefixes "markdown-ts-mode-x" '("markdown-ts-"))
-
-
 ;;; Generated autoloads from master.el
 
 (autoload 'master-mode "master"
@@ -22297,23 +21377,6 @@ perform the operation on all messages in that region.
 (register-definition-prefixes "mh-xface" '("mh-"))
 
 
-;;; Generated autoloads from textmodes/mhtml-mode.el
-
-(autoload 'mhtml-mode "mhtml-mode"
-"Major mode based on `html-mode', but works with embedded JS and CSS.
-
-Code inside a <script> element is indented using the rules from
-`js-mode'; and code inside a <style> element is indented using
-the rules from `css-mode'.
-
-In addition to any hooks its parent mode might have run, this mode
-runs the hook `mhtml-mode-hook', as the final or penultimate step
-during initialization.
-
-\\{mhtml-mode-map}" t)
-(register-definition-prefixes "mhtml-mode" '("mhtml-"))
-
-
 ;;; Generated autoloads from textmodes/mhtml-ts-mode.el
 
 (autoload 'mhtml-ts-mode "mhtml-ts-mode"
@@ -22325,6 +21388,7 @@ run, this mode runs the hook `mhtml-ts-mode-hook', as the final or
 penultimate step during initialization.
 
 \\{mhtml-ts-mode-map}" t)
+(defalias 'mhtml-mode #'mhtml-ts-mode)
 (when (boundp 'treesit-major-mode-remap-alist) (add-to-list 'treesit-major-mode-remap-alist '(mhtml-mode . mhtml-ts-mode)))
 (register-definition-prefixes "mhtml-ts-mode" '("mhtml-ts-"))
 
@@ -22913,13 +21977,6 @@ To test this function, evaluate:
 (register-definition-prefixes "mpc" '("mpc-"))
 
 
-;;; Generated autoloads from play/mpuz.el
-
-(autoload 'mpuz "mpuz"
-"Multiplication puzzle with GNU Emacs." t)
-(register-definition-prefixes "mpuz" '("mpuz-"))
-
-
 ;;; Generated autoloads from cedet/semantic/mru-bookmark.el
 
 (register-definition-prefixes "semantic/mru-bookmark" '("global-semantic-mru-bookmark-mode" "semantic-"))
@@ -23497,63 +22554,6 @@ gnutls-boot (as returned by `gnutls-boot-parameters').
 (register-definition-prefixes "network-stream" '("network-stream-"))
 
 
-;;; Generated autoloads from net/newst-backend.el
-
-(autoload 'newsticker-running-p "newst-backend"
-"Check whether newsticker is running.
-Return t if newsticker is running, nil otherwise.  Newsticker is
-considered to be running if the newsticker timer list is not empty.")
-(autoload 'newsticker-start "newst-backend"
-"Start the newsticker.
-Start the timers for display and retrieval.  If the newsticker, i.e. the
-timers, are running already a warning message is printed unless
-DO-NOT-COMPLAIN-IF-RUNNING is not nil.
-Run `newsticker-start-hook' if newsticker was not running already.
-
-(fn &optional DO-NOT-COMPLAIN-IF-RUNNING)" t)
-(register-definition-prefixes "newst-backend" '("newsticker-"))
-
-
-;;; Generated autoloads from net/newst-plainview.el
-
-(autoload 'newsticker-plainview "newst-plainview"
-"Start newsticker plainview." t)
-(register-definition-prefixes "newst-plainview" '("newsticker-"))
-
-
-;;; Generated autoloads from net/newst-reader.el
-
-(autoload 'newsticker-show-news "newst-reader"
-"Start reading news.  You may want to bind this to a key." t)
-(register-definition-prefixes "newst-reader" '("newsticker-"))
-
-
-;;; Generated autoloads from net/newst-ticker.el
-
-(autoload 'newsticker-ticker-running-p "newst-ticker"
-"Check whether newsticker's actual ticker is running.
-Return t if ticker is running, nil otherwise.  Newsticker is
-considered to be running if the newsticker timer list is not
-empty.")
-(autoload 'newsticker-start-ticker "newst-ticker"
-"Start newsticker's ticker (but not the news retrieval).
-Start display timer for the actual ticker if wanted and not
-running already." t)
-(register-definition-prefixes "newst-ticker" '("newsticker-"))
-
-
-;;; Generated autoloads from net/newst-treeview.el
-
-(autoload 'newsticker-treeview "newst-treeview"
-"Start newsticker treeview." t)
-(register-definition-prefixes "newst-treeview" '("newsticker-"))
-
-
-;;; Generated autoloads from net/newsticker.el
-
-(register-definition-prefixes "newsticker" '("newsticker-version"))
-
-
 ;;; Generated autoloads from gnus/nnagent.el
 
 (register-definition-prefixes "nnagent" '("nnagent-"))
@@ -23729,16 +22729,14 @@ If nil, the feature is disabled, i.e., all commands work normally.")
 (fn &optional CMD KEYS)")
 (autoload 'enable-command "novice"
 "Allow COMMAND to be executed without special confirmation from now on.
-COMMAND must be a symbol.
-This command alters the user's .emacs file so that this will apply
-to future sessions.
+COMMAND must be a symbol.  To keep this past an image reset, put
+=`(put ='COMMAND ='disabled nil)' in your init.
 
 (fn COMMAND)" t)
 (autoload 'disable-command "novice"
 "Require special confirmation to execute COMMAND from now on.
-COMMAND must be a symbol.
-This command alters your init file so that this choice applies to
-future sessions.
+COMMAND must be a symbol.  To keep this past an image reset, put
+=`(put ='COMMAND ='disabled t)' in your init.
 
 (fn COMMAND)" t)
 (register-definition-prefixes "novice" '("en/disable-command"))
@@ -25064,14 +24062,13 @@ Install it with
 
 (fn &optional BOUND MOVE BACKWARD LOOKING-AT)")
 (put 'outline-comment-regexp 'safe-local-variable 'stringp)
-(autoload 'outline-xref "outline"
-"Navigate the current buffer's outline using Xref.
+(autoload 'outline-find-headings "outline"
+"Find all outline headings in the current buffer.
 Display an Xref buffer with the outline headings found in the current
-buffer.  You can use Xref commands in that Xref buffer to navigate and edit
-the outline.
+buffer.  You can use that Xref buffer to navigate and edit the outline.
 
 If `outline-search-function' is non-nil, it is used to find the outline
-headings.  Otherwise, the `outline-regexp' variable is used." t)
+headings.  Otherwise, `outline-regexp' is used." t)
 (register-definition-prefixes "outline" '("outline-"))
 
 
@@ -26582,19 +25579,6 @@ Called through `file-coding-system-alist', before the file is visited for real.
 (register-definition-prefixes "po" '("po-"))
 
 
-;;; Generated autoloads from play/pong.el
-
-(autoload 'pong "pong"
-"Play pong and waste time.
-This is an implementation of the classical game pong.
-Move left and right bats and try to bounce the ball to your opponent.
-
-pong-mode keybindings:\\<pong-mode-map>
-
-\\{pong-mode-map}" t)
-(register-definition-prefixes "pong" '("pong-"))
-
-
 ;;; Generated autoloads from net/pop3.el
 
 (autoload 'pop3-movemail "pop3"
@@ -27924,14 +26908,6 @@ this mode runs the hook `python-base-mode-hook', as the final or
 penultimate step during initialization.
 
 \\{python-base-mode-map}" t)
-(autoload 'python-mode "python"
-"Major mode for editing Python files.
-
-\\{python-mode-map}
-
-In addition to any hooks its parent mode `python-base-mode' might have
-run, this mode runs the hook `python-mode-hook', as the final or
-penultimate step during initialization." t)
 (autoload 'python-ts-mode "python"
 "Major mode for editing Python files, using tree-sitter library.
 
@@ -27940,6 +26916,7 @@ penultimate step during initialization." t)
 In addition to any hooks its parent mode `python-base-mode' might have
 run, this mode runs the hook `python-ts-mode-hook', as the final or
 penultimate step during initialization." t)
+(defalias 'python-mode #'python-ts-mode)
 (when (boundp 'treesit-major-mode-remap-alist) (add-to-list 'treesit-major-mode-remap-alist '(python-mode . python-ts-mode)))
 (add-to-list 'auto-mode-alist '("/\\(?:Pipfile\\|\\.?flake8\\)\\'" . conf-mode))
 (register-definition-prefixes "python" '("inferior-python-mode" "python-" "run-python-internal" "subword-mode"))
@@ -31050,6 +30027,11 @@ If SAME-WINDOW, don't pop to a new window.
 (register-definition-prefixes "shortdoc" '("shortdoc-"))
 
 
+;;; Generated autoloads from emacs-lisp/shortdoc-doc.el
+
+(register-definition-prefixes "shortdoc-doc" '("shortdoc--loading-doc"))
+
+
 ;;; Generated autoloads from net/shr.el
 
 (autoload 'shr-render-region "shr"
@@ -31368,26 +30350,6 @@ interactively.  If there's no argument, do it at the current buffer.
 (register-definition-prefixes "smtpmail" '("smtpmail-"))
 
 
-;;; Generated autoloads from play/snake.el
-
-(autoload 'snake "snake"
-"Play the Snake game.
-Move the snake around without colliding with its tail or with the border.
-
-Eating dots causes the snake to get longer.
-
-Snake mode keybindings:
-   \\<snake-mode-map>
-\\[snake-start-game]	Starts a new game of Snake
-\\[snake-end-game]	Terminates the current game
-\\[snake-pause-game]	Pauses (or resumes) the current game
-\\[snake-move-left]	Makes the snake move left
-\\[snake-move-right]	Makes the snake move right
-\\[snake-move-up]	Makes the snake move up
-\\[snake-move-down]	Makes the snake move down" t)
-(register-definition-prefixes "snake" '("snake-"))
-
-
 ;;; Generated autoloads from net/snmp-mode.el
 
 (autoload 'snmp-mode "snmp-mode"
@@ -31563,80 +30525,6 @@ This function is suitable for execution in an init file.
 
 (fn &optional ARG)" t)
 (register-definition-prefixes "solar" '("calendar-" "diary-sunrise-sunset" "solar-"))
-
-
-;;; Generated autoloads from play/solitaire.el
-
-(autoload 'solitaire "solitaire"
-"Play Solitaire.
-
-To play Solitaire, type \\[solitaire].
-\\<solitaire-mode-map>
-Move around the board using the cursor keys.
-Move stones using \\[solitaire-move] followed by a direction key.
-Undo moves using \\[solitaire-undo].
-Check for possible moves using \\[solitaire-do-check].
-(The variable `solitaire-auto-eval' controls whether to automatically
-check after each move or undo.)
-
-What is Solitaire?
-
-I don't know who invented this game, but it seems to be rather old and
-its origin seems to be northern Africa.  Here's how to play:
-Initially, the board will look similar to this:
-
-	Le Solitaire
-	============
-
-		o   o   o
-
-		o   o   o
-
-	o   o   o   o   o   o   o
-
-	o   o   o   .   o   o   o
-
-	o   o   o   o   o   o   o
-
-		o   o   o
-
-		o   o   o
-
-Let's call the o's stones and the .'s holes.  One stone fits into one
-hole.  As you can see, all holes but one are occupied by stones.  The
-aim of the game is to get rid of all but one stone, leaving that last
-one in the middle of the board if you're cool.
-
-A stone can be moved if there is another stone next to it, and a hole
-after that one.  Thus there must be three fields in a row, either
-horizontally or vertically, up, down, left or right, which look like
-this:  o  o  .
-
-Then the first stone is moved to the hole, jumping over the second,
-which therefore is taken away.  The above thus `evaluates' to:  .  .  o
-
-That's all.  Here's the board after two moves:
-
-		o   o   o
-
-		.   o   o
-
-	o   o   .   o   o   o   o
-
-	o   .   o   o   o   o   o
-
-	o   o   o   o   o   o   o
-
-		o   o   o
-
-		o   o   o
-
-Pick your favorite shortcuts:
-
-\\{solitaire-mode-map}
-
-(fn ARG)" t)
-(register-definition-prefixes "solitaire" '("solitaire-"))
 
 
 ;;; Generated autoloads from cedet/semantic/sort.el
@@ -31922,15 +30810,6 @@ no such frame exists, create it.  If `speedbar-prefer-window' is
 non-nil, select the speedbar window; if no such window exists,
 create it." t)
 (register-definition-prefixes "speedbar" '("speedbar-"))
-
-
-;;; Generated autoloads from play/spook.el
-
-(autoload 'spook "spook"
-"Add that special touch of class to your outgoing mail." t)
-(autoload 'snarf-spooks "spook"
-"Return a vector containing the lines from `spook-phrases-file'.")
-(register-definition-prefixes "spook" '("spook-phrase"))
 
 
 ;;; Generated autoloads from progmodes/sql.el
@@ -32597,20 +31476,6 @@ Optional FORCE non-nil will ignore the buffer's read-only status.
 (register-definition-prefixes "strokes" '("strokes-"))
 
 
-;;; Generated autoloads from play/studly.el
-
-(autoload 'studlify-region "studly"
-"Studlify-case the region.
-
-(fn BEGIN END)" t)
-(autoload 'studlify-word "studly"
-"Studlify-case the current word, or COUNT words if given an argument.
-
-(fn COUNT)" t)
-(autoload 'studlify-buffer "studly"
-"Studlify-case the current buffer." t)
-
-
 ;;; Generated autoloads from emacs-lisp/subr-x.el
 
 (defsubst string-join (strings &optional separator)
@@ -33029,46 +31894,6 @@ disabled.
 
 (fn &optional ARG)" t)
 (register-definition-prefixes "system-taskbar" '("system-taskbar-"))
-
-
-;;; Generated autoloads from t-mouse.el
-
-(defvar gpm-mouse-mode t
-"Non-nil if Gpm-Mouse mode is enabled.
-See the `gpm-mouse-mode' command
-for a description of this minor mode.
-Setting this variable directly does not take effect;
-either customize it (see the info node `Easy Customization')
-or call the function `gpm-mouse-mode'.")
-(custom-autoload 'gpm-mouse-mode "t-mouse" nil)
-(when (bound-and-true-p gpm-mouse-mode) (add-to-list 'global-minor-modes 'gpm-mouse-mode))
-(autoload 'gpm-mouse-mode "t-mouse"
-"Toggle mouse support in GNU/Linux consoles (GPM Mouse mode).
-
-This allows the use of the mouse when operating on a GNU/Linux console,
-in the same way as you can use the mouse under X11.
-It relies on the `gpm' daemon being activated.
-
-Note that when `gpm-mouse-mode' is enabled, you cannot use the
-mouse to transfer text between Emacs and other programs which use
-GPM.  This is due to limitations in GPM and the Linux kernel.
-
-This is a global minor mode.  If called interactively, toggle the
-`Gpm-Mouse mode' mode.  If the prefix argument is positive, enable the
-mode, and if it is zero or negative, disable the mode.
-
-If called from Lisp, toggle the mode if ARG is `toggle'.  Enable the
-mode if ARG is nil, omitted, or is a positive number.  Disable the mode
-if ARG is a negative number.
-
-To check whether the minor mode is enabled in the current buffer,
-evaluate `(default-value \\='gpm-mouse-mode)'.
-
-The mode's hook is called both when the mode is enabled and when it is
-disabled.
-
-(fn &optional ARG)" t)
-(register-definition-prefixes "t-mouse" '("gpm-mouse-"))
 
 
 ;;; Generated autoloads from tab-line.el
@@ -33903,27 +32728,6 @@ If BYTE-COMPILE is non-nil, byte compile each function after instrumenting.
 (register-definition-prefixes "testcover" '("testcover-"))
 
 
-;;; Generated autoloads from play/tetris.el
-
-(autoload 'tetris "tetris"
-"Play the Tetris game.
-Shapes drop from the top of the screen, and the user has to move and
-rotate the shape to fit in with those at the bottom of the screen so
-as to form complete rows.
-
-`tetris-mode' keybindings:
-\\<tetris-mode-map>
-\\[tetris-start-game]	Start a new game of Tetris
-\\[tetris-end-game]	Terminate the current game
-\\[tetris-pause-game]	Pause (or resume) the current game
-\\[tetris-move-left]	Move the shape one square to the left
-\\[tetris-move-right]	Move the shape one square to the right
-\\[tetris-rotate-prev]	Rotate the shape clockwise
-\\[tetris-rotate-next]	Rotate the shape anticlockwise
-\\[tetris-move-bottom]	Drop the shape to the bottom of the playing area" t)
-(register-definition-prefixes "tetris" '("tetris-"))
-
-
 ;;; Generated autoloads from textmodes/tex-mode.el
 
 (defvar tex-shell-file-name nil
@@ -34505,16 +33309,14 @@ The returned string has no composition information.
 (fn BEG END)" t)
 (autoload 'tibetan-decompose-region "tibet-util"
 "Decompose Tibetan text in the region FROM and TO.
-This is different from `decompose-region' because precomposed
-Tibetan characters are decomposed into normal Tibetan character
-sequences.
+Romacs keeps Tibetan text in Unicode, with no precomposed glyphs, so
+this removes the compositions `decompose-region' removes.
 
 (fn FROM TO)" t)
 (autoload 'tibetan-decompose-string "tibet-util"
 "Decompose Tibetan string STR.
-This is different from `decompose-string' because precomposed
-Tibetan characters are decomposed into normal Tibetan character
-sequences.
+Romacs keeps Tibetan text in Unicode, with no precomposed glyphs, so
+this is STR's characters without their compositions.
 
 (fn STR)")
 (autoload 'tibetan-decompose-buffer "tibet-util"
@@ -35150,6 +33952,7 @@ this mode runs the hook `toml-ts-mode-hook', as the final or
 penultimate step during initialization.
 
 \\{toml-ts-mode-map}" t)
+(defalias 'conf-toml-mode #'toml-ts-mode)
 (when (boundp 'treesit-major-mode-remap-alist) (add-to-list 'treesit-major-mode-remap-alist '(conf-toml-mode . toml-ts-mode)))
 (register-definition-prefixes "toml-ts-mode" '("toml-ts-"))
 
@@ -35504,7 +34307,7 @@ Interactively, with a prefix argument, prompt for a different method." t)
 
 ;;; Generated autoloads from net/tramp-compat.el
 
-(register-definition-prefixes "tramp-compat" '("tramp-"))
+(register-definition-prefixes "tramp-compat" '("tramp-compat-"))
 
 
 ;;; Generated autoloads from net/tramp-container.el
@@ -35574,7 +34377,7 @@ Interactively, with a prefix argument, prompt for a different method." t)
 
 ;;; Generated autoloads from net/trampver.el
 
-(push '(tramp 2 8 3 -1) package--builtin-versions)
+(push '(tramp 2 9 0 -1) package--builtin-versions)
 (register-definition-prefixes "trampver" '("tramp-"))
 
 
@@ -35669,37 +34472,6 @@ of `define-treesit-generic-mode'.
 
 (fn LANG)")
 (register-definition-prefixes "treesit-x" '("alpinejs-generic-ts-" "gitattributes-generic-ts-mode" "liquid-generic-ts-mode" "treesit-generic-mode-font-lock-"))
-
-
-;;; Generated autoloads from tty-tip.el
-
-(defvar tty-tip-mode nil
-"Non-nil if Tty-Tip mode is enabled.
-See the `tty-tip-mode' command
-for a description of this minor mode.
-Setting this variable directly does not take effect;
-either customize it (see the info node `Easy Customization')
-or call the function `tty-tip-mode'.")
-(custom-autoload 'tty-tip-mode "tty-tip" nil)
-(autoload 'tty-tip-mode "tty-tip"
-"Global minor mode for displaying help in tty child frames.
-
-This is a global minor mode.  If called interactively, toggle the
-`Tty-Tip mode' mode.  If the prefix argument is positive, enable the
-mode, and if it is zero or negative, disable the mode.
-
-If called from Lisp, toggle the mode if ARG is `toggle'.  Enable the
-mode if ARG is nil, omitted, or is a positive number.  Disable the mode
-if ARG is a negative number.
-
-To check whether the minor mode is enabled in the current buffer,
-evaluate `(default-value \\='tty-tip-mode)'.
-
-The mode's hook is called both when the mode is enabled and when it is
-disabled.
-
-(fn &optional ARG)" t)
-(register-definition-prefixes "tty-tip" '("tty-tip-"))
 
 
 ;;; Generated autoloads from tutorial.el
@@ -36836,6 +35608,10 @@ Usage:
 "
 
 (fn NAME KEYWORD ARGS)")
+(autoload 'use-package-ensure-installed "use-package-ensure"
+"
+
+(fn PACKAGE)")
 (autoload 'use-package-handler/:ensure "use-package-ensure"
 "
 
@@ -39317,16 +38093,6 @@ Visual-Wrap-Prefix mode.
 (register-definition-prefixes "vtable" '("vtable"))
 
 
-;;; Generated autoloads from w32-fns.el
-
-(register-definition-prefixes "w32-fns" '("w32-"))
-
-
-;;; Generated autoloads from w32-vars.el
-
-(register-definition-prefixes "w32-vars" '("w32-"))
-
-
 ;;; Generated autoloads from image/wallpaper.el
 
 (put 'wallpaper-setter-create 'lisp-indent-function 1)
@@ -41032,49 +39798,6 @@ to control which program to use when looking for matches.
 (register-definition-prefixes "xsd-regexp" '("xsdre-"))
 
 
-;;; Generated autoloads from xt-mouse.el
-
-(defvar xterm-mouse-mode-called nil
-"If `xterm-mouse-mode' has been called already.
-This can be used to detect if xterm-mouse-mode was explicitly set.")
-(defvar xterm-mouse-mode nil
-"Non-nil if Xterm-Mouse mode is enabled.
-See the `xterm-mouse-mode' command
-for a description of this minor mode.
-Setting this variable directly does not take effect;
-either customize it (see the info node `Easy Customization')
-or call the function `xterm-mouse-mode'.")
-(custom-autoload 'xterm-mouse-mode "xt-mouse" nil)
-(autoload 'xterm-mouse-mode "xt-mouse"
-"Toggle XTerm mouse mode.
-
-Turn it on to use Emacs mouse commands, and off to use xterm mouse
-commands.  This works in terminal emulators compatible with xterm.  When
-turned on, the normal xterm mouse functionality for such clicks is still
-available by holding down the SHIFT key while pressing the mouse button.
-
-On text terminals that Emacs knows are compatible with the mouse as well
-as other critical editing functionality, this is automatically turned on
-at startup.  See Info node `(elisp)Terminal-Specific' and `xterm--init'.
-
-This is a global minor mode.  If called interactively, toggle the
-`Xterm-Mouse mode' mode.  If the prefix argument is positive, enable the
-mode, and if it is zero or negative, disable the mode.
-
-If called from Lisp, toggle the mode if ARG is `toggle'.  Enable the
-mode if ARG is nil, omitted, or is a positive number.  Disable the mode
-if ARG is a negative number.
-
-To check whether the minor mode is enabled in the current buffer,
-evaluate `(default-value \\='xterm-mouse-mode)'.
-
-The mode's hook is called both when the mode is enabled and when it is
-disabled.
-
-(fn &optional ARG)" t)
-(register-definition-prefixes "xt-mouse" '("turn-o" "xt-mouse-epoch" "xterm-mouse-"))
-
-
 ;;; Generated autoloads from xwidget.el
 
 (autoload 'xwidget-webkit-browse-url "xwidget"
@@ -41152,19 +39875,6 @@ data (a string).
 ;;; Generated autoloads from net/zeroconf.el
 
 (register-definition-prefixes "zeroconf" '("zeroconf-"))
-
-
-;;; Generated autoloads from play/zone.el
-
-(autoload 'zone "zone"
-"Zone out, completely.
-With a prefix argument the user is prompted for a program to run.
-When called from Lisp the optional argument PGM can be used to
-run a specific program.  The program must be a member of
-`zone-programs'.
-
-(fn &optional PGM)" t)
-(register-definition-prefixes "zone" '("zone-"))
 
 ;;; End of scraped data
 
