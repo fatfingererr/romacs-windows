@@ -1,0 +1,222 @@
+//! The import thread over a socketpair standing in for the browser helper,
+//! with buffers exported from a second device on this machine's GPU. Each
+//! test says `skipped:` without a GPU that imports DMA-BUFs.
+
+use std::os::fd::AsFd;
+use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use romacs_browser_proto::FRAME_CLASS;
+use romacs_browser_proto::frame::{self, Paint, Plane};
+use romacs_dmabuf::testing::{Exported, Tiling, export, read_back, verdict};
+use romacs_record::Decoder;
+use romacs_renderer_wgpu::gpu_policy::test_gpu;
+
+use super::{Gpu, Shared, run};
+
+const AR24: u32 = u32::from_le_bytes(*b"AR24");
+
+/// The renderer's device, and a producer's on the same GPU.
+fn devices() -> Option<(Gpu, (wgpu::Device, wgpu::Queue))> {
+    let Some((device, queue)) = test_gpu::renderer_device("Romacs Browser Frames Test").filter(|(device, _)| romacs_dmabuf::device_has_interop(device)) else {
+        println!("skipped: no GPU that imports DMA-BUFs");
+        return None;
+    };
+    let producer = romacs_dmabuf::open_interop_device(test_gpu::adapter()?, &wgpu::DeviceDescriptor::default()).ok()?;
+    Some((Gpu { device, queue, generation: 1 }, producer))
+}
+
+/// The helper's end: sends paints and reads acks.
+struct Helper {
+    socket: UnixStream,
+    decoder: Decoder,
+    seq: u64,
+}
+
+impl Helper {
+    fn paint(&mut self, page: u64, buffer: &Exported) -> u64 {
+        self.seq += 1;
+        let planes = buffer.layouts.iter().map(|&(offset, stride)| Plane { stride, offset, size: 0 }).collect();
+        let paint = Paint { page, seq: self.seq, width: buffer.width, height: buffer.height, format: buffer.fourcc, modifier: buffer.modifier, planes };
+        let mut bytes = Vec::new();
+        romacs_record::record::encode(self.seq, FRAME_CLASS, frame::PAINT, &paint.encode(), &mut bytes);
+        let fds: Vec<_> = buffer.fds.iter().map(AsFd::as_fd).collect();
+        romacs_record::channel::send_all(&self.socket, &bytes, &fds).expect("the paint went");
+        self.seq
+    }
+
+    fn ack(&mut self) -> (u64, u64) {
+        loop {
+            if let Some(record) = self.decoder.pop().expect("a record") {
+                assert_eq!((record.class, record.kind), (FRAME_CLASS, frame::ACK));
+                return frame::read_ack(&record.payload).expect("an ack");
+            }
+            let mut buffer = [0u8; 256];
+            let count = romacs_record::channel::receive(&self.socket, &mut buffer, &mut Vec::new()).expect("read");
+            assert!(count > 0, "the import thread hung up");
+            self.decoder.push(&buffer[..count]);
+        }
+    }
+}
+
+/// An import thread on GPU reading one end of a socketpair; the helper's
+/// end, the shared state and the count of wakes.
+fn start(gpu: Gpu) -> (Helper, Arc<Shared>, Arc<AtomicUsize>, std::thread::JoinHandle<()>) {
+    let (ours, theirs) = UnixStream::pair().expect("a socketpair");
+    let shared = Arc::new(Shared::default());
+    shared.set_gpu(Some(gpu));
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let (thread_shared, thread_wakes) = (Arc::clone(&shared), Arc::clone(&wakes));
+    let thread = std::thread::spawn(move || run(&theirs, thread_shared, move || { thread_wakes.fetch_add(1, Ordering::Relaxed); }));
+    (Helper { socket: ours, decoder: Decoder::default(), seq: 0 }, shared, wakes, thread)
+}
+
+#[test]
+fn a_bound_pages_paint_lands_in_its_surface_and_is_acked() {
+    let Some((gpu, (producer, producer_queue))) = devices() else { return };
+    let (device, queue) = (gpu.device.clone(), gpu.queue.clone());
+    let (mut helper, shared, wakes, thread) = start(gpu);
+    shared.bind(7, 40);
+    let colour = [0x30, 0x60, 0x90, 0xff];
+    let buffer = export(&producer, &producer_queue, (320, 200), AR24, Tiling::Driver, colour).expect("exported");
+    let seq = helper.paint(7, &buffer);
+    assert_eq!(helper.ack(), (7, seq));
+    let mail = shared.take_mail();
+    assert_eq!(mail.installs.len(), 1, "a new page's texture goes to the render thread");
+    let install = &mail.installs[0];
+    assert_eq!((install.surface, install.generation), (40, 1));
+    assert!(verdict("surface 40", colour, &read_back(&device, &queue, &install.texture).expect("read back")));
+
+    let again = export(&producer, &producer_queue, (320, 200), AR24, Tiling::Driver, [1, 2, 3, 0xff]).expect("exported");
+    let seq = helper.paint(7, &again);
+    assert_eq!(helper.ack(), (7, seq));
+    let mail = shared.take_mail();
+    assert!(mail.installs.is_empty() && mail.painted, "the same size is written in place");
+    assert!(verdict("surface 40 again", [1, 2, 3, 0xff], &read_back(&device, &queue, &install.texture).expect("read back")));
+    assert_eq!(wakes.load(Ordering::Relaxed), 2);
+    drop(helper);
+    thread.join().expect("the thread ends when the helper hangs up");
+}
+
+#[test]
+fn an_unbound_pages_paint_is_acked_and_dropped() {
+    let Some((gpu, (producer, producer_queue))) = devices() else { return };
+    let (mut helper, shared, wakes, thread) = start(gpu);
+    let buffer = export(&producer, &producer_queue, (64, 64), AR24, Tiling::Linear, [9; 4]).expect("exported");
+    let seq = helper.paint(3, &buffer);
+    assert_eq!(helper.ack(), (3, seq));
+    let mail = shared.take_mail();
+    assert!(mail.installs.is_empty() && !mail.painted);
+    assert_eq!(wakes.load(Ordering::Relaxed), 0);
+    drop(helper);
+    thread.join().expect("ended");
+}
+
+#[test]
+fn without_a_device_a_paint_is_acked_and_dropped() {
+    let Some((gpu, (producer, producer_queue))) = devices() else { return };
+    let (mut helper, shared, _, thread) = start(gpu);
+    shared.bind(3, 9);
+    shared.set_gpu(None);
+    let buffer = export(&producer, &producer_queue, (64, 64), AR24, Tiling::Linear, [9; 4]).expect("exported");
+    let seq = helper.paint(3, &buffer);
+    assert_eq!(helper.ack(), (3, seq));
+    assert!(shared.take_mail().installs.is_empty());
+    drop(helper);
+    thread.join().expect("ended");
+}
+
+#[test]
+fn a_closed_socket_ends_the_thread() {
+    let (ours, theirs) = UnixStream::pair().expect("a socketpair");
+    let thread = std::thread::spawn(move || run(&theirs, Arc::new(Shared::default()), || {}));
+    drop(ours);
+    thread.join().expect("ended");
+}
+
+#[test]
+fn a_paint_short_of_descriptors_ends_the_thread() {
+    let (ours, theirs) = UnixStream::pair().expect("a socketpair");
+    let thread = std::thread::spawn(move || run(&theirs, Arc::new(Shared::default()), || {}));
+    let paint = Paint { page: 1, seq: 1, width: 4, height: 4, format: AR24, modifier: 0, planes: vec![Plane { stride: 16, offset: 0, size: 64 }] };
+    let mut bytes = Vec::new();
+    romacs_record::record::encode(1, FRAME_CLASS, frame::PAINT, &paint.encode(), &mut bytes);
+    romacs_record::channel::send_all(&ours, &bytes, &[]).expect("sent");
+    thread.join().expect("ended");
+    let mut buffer = [0u8; 8];
+    assert_eq!(romacs_record::channel::receive(&ours, &mut buffer, &mut Vec::new()).expect("read"), 0, "no ack, the thread hung up");
+}
+
+/// Bar 2: callback → ack at 1080p and 4K, measured on the helper's side
+/// from before its send to after its ack read (an upper bound on the
+/// import thread's socket read → ack write). One buffer, painted again
+/// each time, as CEF's pool reuses its buffers. Run with `--ignored`.
+#[test]
+#[ignore = "a measurement: run alone with --ignored --nocapture"]
+fn bar_2_paint_to_ack() {
+    let Some((gpu, (producer, producer_queue))) = devices() else { return };
+    for (width, height) in [(1920, 1080), (3840, 2160)] {
+        let (mut helper, shared, _, thread) = start(gpu.clone());
+        shared.bind(1, 1);
+        let buffer = export(&producer, &producer_queue, (width, height), AR24, Tiling::Driver, [0x40; 4]).expect("exported");
+        let render = submitter(gpu.clone());
+        let mut took: Vec<Duration> = (0..330)
+            .map(|_| {
+                // CLOCK: a stopwatch around one paint's round trip.
+                let start = Instant::now();
+                helper.paint(1, &buffer);
+                helper.ack();
+                start.elapsed()
+            })
+            .skip(30)
+            .collect();
+        took.sort();
+        let at = |percent: usize| took[(took.len() - 1) * percent / 100].as_secs_f64() * 1e3;
+        println!("bar 2 {width}x{height} modifier {:#x}: {} paints, p50 {:.2} ms, p99 {:.2} ms, max {:.2} ms, load {}", buffer.modifier, took.len(), at(50), at(99), at(100), load());
+        let mut submits = render.finish();
+        submits.sort();
+        let at = |percent: usize| submits[(submits.len() - 1) * percent / 100].as_secs_f64() * 1e3;
+        println!("  a render thread's submit meanwhile: {} submits, p50 {:.3} ms, p99 {:.3} ms, max {:.3} ms", submits.len(), at(50), at(99), at(100));
+        drop(helper);
+        thread.join().expect("ended");
+    }
+}
+
+/// A thread standing in for the render thread: it submits a small command
+/// buffer on the same queue every 4 ms and times each submit, to see
+/// whether the import thread's wait holds it up.
+struct Submitter {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: std::thread::JoinHandle<Vec<Duration>>,
+}
+
+fn submitter(gpu: Gpu) -> Submitter {
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopped = Arc::clone(&stop);
+    let thread = std::thread::spawn(move || {
+        let mut took = Vec::new();
+        while !stopped.load(Ordering::Relaxed) {
+            let encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            // CLOCK: a stopwatch around one submit.
+            let start = Instant::now();
+            gpu.queue.submit([encoder.finish()]);
+            took.push(start.elapsed());
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        took
+    });
+    Submitter { stop, thread }
+}
+
+impl Submitter {
+    fn finish(self) -> Vec<Duration> {
+        self.stop.store(true, Ordering::Relaxed);
+        self.thread.join().expect("the submitter ended")
+    }
+}
+
+fn load() -> String {
+    std::fs::read_to_string("/proc/loadavg").unwrap_or_default().split(' ').next().unwrap_or("?").to_owned()
+}
