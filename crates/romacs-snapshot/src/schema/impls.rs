@@ -28,7 +28,8 @@ macro_rules! leaves {
 }
 leaves!(u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize, f32, f64, bool, char, (),
         std::time::Duration, std::time::SystemTime, std::num::NonZeroU32, std::num::NonZeroU64, std::num::NonZeroUsize,
-        std::hash::RandomState, rustc_hash::FxBuildHasher, foldhash::fast::FixedState);
+        std::hash::RandomState, rustc_hash::FxBuildHasher, foldhash::fast::FixedState,
+        romacs_store::Key, romacs_store::AnchorId);
 
 /// Atomics: leaves, copied by their value now.
 macro_rules! atomics {

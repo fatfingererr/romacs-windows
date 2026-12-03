@@ -238,6 +238,7 @@ mod local_vars;
 mod intervals;
 mod properties;
 pub mod text;
+mod store_val;
 mod text_access;
 mod backtrace;
 mod binding_exchange;
@@ -1888,6 +1889,9 @@ pub struct Vm {
     // a full reading the map; emptied at every collection.
     // GC_CLASS(Root)
     names_added: Vec<Value>,
+    /// Counted-handle pool for Lisp values stored inside `romacs-store`.
+    // GC_CLASS(Root)
+    pub(crate) store_pool: store_val::StorePool,
     // GC_CLASS(Free)
     obarray_free_slots: Vec<usize>,
     // GC_CLASS(Free)
@@ -2094,6 +2098,7 @@ impl Vm {
             string_pool: Default::default(),
             caches_filled: Vec::new(),
             names_added: Vec::new(),
+            store_pool: store_val::StorePool::default(),
             payload_settled: 0,
             mode_line_forms: Default::default(),
             images: Default::default(),

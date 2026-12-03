@@ -144,6 +144,7 @@ impl Vm {
         values.extend_from_slice(&self.standard_case_tables);
         values.push(self.command_point.1);
         self.charsets.trace(values);
+        self.store_pool.trace_all_live(values);
     }
     /// The reference walk, from ROOTS and the VM's own roots.
     fn reference_walk(&mut self, roots: &[Value]) -> Reached {
