@@ -146,6 +146,13 @@ def verdict(probe, small, large):
             problems.append('no stack marks at K*N')
         elif row['stack_growth'] > STACK_SLACK:
             problems.append(f"native stack room varies by {row['stack_growth']} bytes over the body")
+    if probe.get('bytes'):
+        bytes_n, bytes_kn = small.get('bytes'), large.get('bytes')
+        row.update(bytes_n=bytes_n, bytes_kn=bytes_kn)
+        if not (isinstance(bytes_n, int) and bytes_n > 0 and isinstance(bytes_kn, int) and bytes_kn > 0):
+            problems.append(f"no bytes read recorded ({bytes_n} vs {bytes_kn})")
+        elif bytes_n != bytes_kn:
+            problems.append(f"bytes read grew from {bytes_n} at N to {bytes_kn} at K*N")
     if not problems:
         stale = {'reason': 'within budget: its known override can go'} if probe.get('known') else {}
         return {**row, 'status': 'PASS', **stale}
@@ -169,6 +176,9 @@ def table(rows):
             note = f"{note}; known: {r['known']}" if note else f"known: {r['known']}"
         if 'stack_growth' in r:
             note = f"{note}; stack spread {r['stack_growth']} B" if note else f"stack spread {r['stack_growth']} B"
+        if 'bytes_n' in r:
+            io = f"bytes {r['bytes_n']} vs {r['bytes_kn']}"
+            note = f'{note}; {io}' if note else io
         if 'slope' in r:
             held = f"slope {r['slope']} a unit of N a step"
             note = f'{note}; {held}' if note else held
@@ -235,6 +245,7 @@ def probe_entry(raw):
     return {'name': raw['name'], 'n': int(raw['n']), 'k': int(raw.get('k') or 4),
             'budget': float(raw.get('budget') or DEFAULT_BUDGET), 'known': raw.get('known') or None,
             'gui': raw.get('gui') is True, 'steps': int(raw.get('steps') or 1), 'stack': raw.get('stack') is True,
+            'bytes': raw.get('bytes') is True,
             'idle': raw.get('idle') is True, 'slope': None if raw.get('slope') is None else float(raw['slope'])}
 
 

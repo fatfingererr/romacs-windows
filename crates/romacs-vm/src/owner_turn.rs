@@ -204,8 +204,8 @@ impl Vm {
         self.turn_input_signal().clear_input();
     }
 
-    fn turn_input_signal(&self) -> &crate::QuitSignal {
-        self.owner_turns.input_signal.as_deref().unwrap_or(&self.mutator.quit)
+    pub(crate) fn turn_input_signal(&self) -> &std::sync::Arc<crate::QuitSignal> {
+        self.owner_turns.input_signal.as_ref().unwrap_or(&self.mutator.quit)
     }
 
     #[inline(always)]

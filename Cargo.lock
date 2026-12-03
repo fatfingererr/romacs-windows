@@ -3294,6 +3294,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "romacs-agent-log"
+version = "0.0.22"
+dependencies = [
+ "memchr",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "romacs-allocator"
 version = "0.0.22"
 dependencies = [
@@ -3791,6 +3801,7 @@ dependencies = [
  "num-integer",
  "pulldown-cmark",
  "rayon",
+ "romacs-agent-log",
  "romacs-allocator",
  "romacs-brand",
  "romacs-display-protocol",

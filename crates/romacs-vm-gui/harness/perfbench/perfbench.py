@@ -120,7 +120,14 @@ can point to local Git mirrors, defaulting to ~/Projects/emacs-lisp copies
 when no adjacent checkout exists. The harness verifies the pins and uses no
 network to prepare the chat rows.
 
-usage: perfbench.py --romacs BIN [--runtime DIR] [--commit SHA] [--only AREA|ROW ...] [--list]
+--romacs-env KEY=VALUE adds to Romacs's environment.  With ROMACS_USAGE_LOG
+named there, each Romacs session logs its usage to that file, and every
+counted act of a session row is put on it between two flushes, noted
+`perfbench' with the act's name: the `main' record that follows the note is
+what the act cost the evaluator's thread (romacs-usage-log.el).  The
+scoreboard (../scoreboard.py) reads them.
+
+usage: perfbench.py --romacs BIN [--runtime DIR] [--commit SHA] [--only AREA|ROW ...] [--list] [--romacs-env KEY=VALUE]
                     [--runs 3] [--max-load 8] [--out ~/.cache/romacs/perf-bench (ROMACS_PERFBENCH_OUT)]
                     [--previous RESULTS.json] [--romacs-source] [--neomacs BIN [--neomacs-commit SHA]]
 A binary installed beside its runtime (share/romacs beside its
@@ -788,9 +795,15 @@ def prepare_headline(ctx, pins, wanted):
 
 # --- the installation ---------------------------------------------------------
 
+# The programs a release puts beside romacs-vm-gui (tools/package-release),
+# found there by a session (its keeper, its agents' supervisor and relay).
+COMPANIONS = ('romacs-keeper', 'romacs-mcp', 'romacs-agent-host')
+
+
 def stage_install(cache, binary, runtime):
-    """BINARY as an installer leaves it, RUNTIME's trees beside it and its
-    Lisp compiled ahead of use: (the staged binary, the compile's summary).
+    """BINARY as an installer leaves it, with the COMPANIONS built beside
+    it, RUNTIME's trees beside it and its Lisp compiled ahead of use: (the
+    staged binary, the compile's summary).
     Cached per binary and runtime; a staged installation of any other goes,
     each being a few hundred MB.  A live installation's store is never
     written, nor is this done while anything is measured."""
@@ -800,6 +813,9 @@ def stage_install(cache, binary, runtime):
     if missing := [tree for tree, source in trees.items() if not source.is_dir()]:
         raise SystemExit(f'{runtime} is no runtime tree: it has no {", ".join(missing)}')
     digest = hashlib.sha256(binary.read_bytes())
+    companions = [path for name in COMPANIONS if (path := binary.with_name(name)).is_file()]
+    for path in companions:
+        digest.update(path.name.encode() + path.read_bytes())
     for tree, source in trees.items():
         for path in sorted(p for p in source.rglob('*') if p.is_file()):
             digest.update(f'{tree}/{path.relative_to(source)}'.encode() + path.read_bytes())
@@ -816,6 +832,8 @@ def stage_install(cache, binary, runtime):
         (root / tree).parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(['cp', '-a', '--reflink=auto', str(source), str(root / tree)], check=True, timeout=600)
     shutil.copy2(binary, staged)
+    for path in companions:
+        shutil.copy2(path, root / path.name)
     home = root / 'home'
     home.mkdir()
     started = time.time()
@@ -1412,7 +1430,7 @@ def session_command(session, name, rate, rounds, timeout=120):
             session.engine.keys(['-k', 'F5'])
             parity_live.wait(done.exists, timeout, f'{name} result', session.engine.process, .01)
         cpu = tree_cpu(session.engine.process.pid)
-        instructions, elapsed = session.counted(act, timeout)
+        instructions, elapsed = session.counted(act, timeout, label=name)
         cpu = tree_cpu(session.engine.process.pid) - cpu
         seconds, block, first, key, keys = parity_live.read_sexp(done.read_text())
         samples.append({'wall': seconds, 'block': block, 'first': first, 'key': key, 'keys': keys,
@@ -1569,6 +1587,8 @@ def launch_samples(ctx, engine):
 class Session:
     """One engine's GUI session on the probe, measuring key phases."""
 
+    usage_log = False
+
     def __init__(self, ctx, engine, shipped=False):
         root, home, env = parity_live.private_tree(engine, ctx.work, ctx.tools)
         env.update(ctx.engine_env[engine])
@@ -1579,6 +1599,10 @@ class Session:
         self.ctx, self.marks, self.stopped = ctx, ctx.store_marks(), None
         self.engine = start(root, home, env, init, None, 120, ctx.tools)
         self.root = root
+        # With a usage log (--romacs-env ROMACS_USAGE_LOG=FILE), each counted
+        # act is bracketed by flushes, so the log's `main' record after a
+        # `perfbench' note is that act's evaluator-thread work.
+        self.usage_log = engine == 'romacs' and bool(env.get('ROMACS_USAGE_LOG'))
 
     def romacs_note(self):
         """What this session shows of the compiled store."""
@@ -1587,10 +1611,22 @@ class Session:
     def ask(self, form, timeout=60):
         return self.engine.ask(form, timeout)
 
-    def counted(self, act, seconds, *, extra_pids=()):
+    def counted(self, act, seconds, *, extra_pids=(), label='act'):
         """Instructions and seconds over ACT, which takes about SECONDS, the
         probe paused: every thread but llvmpipe's, the software GL that
-        stands in for the GPU on the headless compositor."""
+        stands in for the GPU on the headless compositor.  With a usage log,
+        the act is also put on it as LABEL (`usage_log')."""
+        if self.usage_log:
+            self.ask('(progn (romacs-usage-log-flush) t)')
+        try:
+            return self.counted_alone(act, seconds, extra_pids)
+        finally:
+            if self.usage_log:
+                self.ask(f'(progn (romacs-usage-log-note "perfbench" :act {parity_live.lisp_string(label)})'
+                         ' (romacs-usage-log-flush) t)')
+
+    def counted_alone(self, act, seconds, extra_pids):
+        """`counted' with no usage log."""
         self.ask(f'(perfbench-gui-pause {seconds + 1.5})')
         started = time.time()
         pids = ','.join(map(str, (self.engine.process.pid, *extra_pids)))
@@ -1609,7 +1645,7 @@ class Session:
         return thread_instructions(err, extra_pids), elapsed
 
     def idle_rate(self, seconds=3, *, extra_pids=()):
-        instructions, elapsed = self.counted(lambda: time.sleep(seconds), seconds, extra_pids=extra_pids)
+        instructions, elapsed = self.counted(lambda: time.sleep(seconds), seconds, extra_pids=extra_pids, label='idle')
         if instructions is None:
             raise Refused('idle counter not scheduled the whole time')
         return instructions / elapsed
@@ -2216,6 +2252,7 @@ class Context:
         self.work = Path(tempfile.mkdtemp(dir=cache.parent / 'w'))
         if len(str(self.work)) > 75:  # + /romacs-XXXXXXXX/wayland-NN
             raise SystemExit(f'{self.work}: too long for socket paths; give a shorter --out')
+        self.engine_env['romacs'].update(entry.split('=', 1) for entry in args.romacs_env)
         self.engine_env = {name: self.engine_env[name] for name in self.engines}
         self.grammars, self.grammar_commits = c_grammar(cache)
         if self.grammars and 'gnu' in self.engine_env:
@@ -2353,6 +2390,8 @@ def main():
     parser.add_argument('--keep', action='store_true', help='keep the private trees')
     parser.add_argument('--neomacs', help='add neomacs as a third engine, as this program installs')
     parser.add_argument('--neomacs-commit', help='the commit --neomacs was built from, recorded with its build')
+    parser.add_argument('--romacs-env', action='append', default=[], metavar='KEY=VALUE',
+                        help="add to Romacs's environment; ROMACS_USAGE_LOG=FILE also puts each counted act on that log")
     parser.add_argument('--romacs-source', action='store_true',
                         help='measure Romacs from source, with no compiled store or world, not as an installation runs')
     args = parser.parse_args()

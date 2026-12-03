@@ -31,8 +31,13 @@ use std::time::{Instant, SystemTime};
 pub use std::fs::OpenOptions;
 pub use sys::Passwd;
 
+mod blocking;
 mod runtime_epoch;
 mod sys;
+
+pub use blocking::{Blocking, Since, Tally, blocked, blocking, blocking_now, set_span, take_blocked_by};
+#[cfg(test)]
+pub(crate) use blocking::tests::as_evaluator;
 
 /// rustix's error, as std's.
 fn os(error: rustix::io::Errno) -> io::Error {
@@ -994,7 +999,7 @@ pub fn read_file(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
 /// `read_file` past its count: for a host function that counts its own.
 fn read_path(path: &Path) -> io::Result<Vec<u8>> {
     credential_in_build(path)?;
-    let result = crate::flight::checked("read-file", || bytes(path), || std::fs::read(path), |r| crate::flight::outcome(r, |b| crate::flight::digest(b)));
+    let result = crate::flight::checked("read-file", || bytes(path), || blocking("read-file", "block", || std::fs::read(path)), |r| crate::flight::outcome(r, |b| crate::flight::digest(b)));
     if building() {
         file_read(path, &result);
     }
@@ -1004,7 +1009,7 @@ fn read_path(path: &Path) -> io::Result<Vec<u8>> {
 // HOST(block): reads by path: a FIFO, socket or device can block
 pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
     credential_in_build(path.as_ref())?;
-    let result = crate::flight::checked("read-file", || bytes(path.as_ref()), || std::fs::read_to_string(&path), |r| crate::flight::outcome(r, |b| crate::flight::digest(b.as_bytes())));
+    let result = crate::flight::checked("read-file", || bytes(path.as_ref()), || blocking("read-file", "block", || std::fs::read_to_string(&path)), |r| crate::flight::outcome(r, |b| crate::flight::digest(b.as_bytes())));
     if building() {
         file_read(path.as_ref(), &result);
     }
@@ -1131,7 +1136,7 @@ impl Captured {
 pub fn open_input(path: impl AsRef<Path>, flags: i32) -> io::Result<Input> {
     use std::os::unix::fs::OpenOptionsExt;
     credential_in_build(path.as_ref())?;
-    let result = crate::flight::checked("open", || bytes(path.as_ref()), || OpenOptions::new().read(true).custom_flags(flags).open(&path), |r| crate::flight::outcome(r, |_| 0));
+    let result = crate::flight::checked("open", || bytes(path.as_ref()), || blocking("open", "block", || OpenOptions::new().read(true).custom_flags(flags).open(&path)), |r| crate::flight::outcome(r, |_| 0));
     if !building() {
         return result.map(|file| Input(file, None, None, Source::file(path.as_ref())));
     }
@@ -1212,7 +1217,7 @@ impl Input {
     /// end. An error from either discards what was read.
     // HOST(block): reads what open_input opened: blocks on a FIFO, socket or device, pure on a regular file
     pub fn read_range(&mut self, offset: u64, limit: u64) -> io::Result<Vec<u8>> {
-        let read = self.live_read_range(offset, limit);
+        let read = blocking("read-range", "block", || self.live_read_range(offset, limit));
         crate::flight::checked("read-range", || self.3.what(), || (), |()| crate::flight::outcome(&read, |b| crate::flight::digest(b)));
         read
     }
@@ -1244,7 +1249,7 @@ impl Input {
             buffer[..n].copy_from_slice(&bytes.0[..n]);
             return Ok(n);
         }
-        let read = self.live_read(buffer);
+        let read = blocking("read", "block", || self.live_read(buffer));
         crate::flight::checked("read", || self.3.what(), || (), |()| crate::flight::outcome(&read, |&n| crate::flight::digest(&buffer[..n])));
         read
     }
@@ -1267,7 +1272,7 @@ impl Input {
             buffer.copy_from_slice(&bytes.0);
             return Ok(());
         }
-        let read = self.live_read_exact(buffer);
+        let read = blocking("read-exact", "block", || self.live_read_exact(buffer));
         crate::flight::checked("read-exact", || self.3.what(), || (), |()| crate::flight::outcome(&read, |()| crate::flight::digest(buffer)));
         read
     }
@@ -1849,14 +1854,14 @@ pub fn egid() -> u32 {
 
 // HOST(block): an NSS lookup, which can wait on sssd or LDAP
 pub fn user_by_uid(uid: u32, buffer: usize) -> Result<Passwd, i32> {
-    let result = sys::passwd(Ok(uid), buffer);
+    let result = blocking("getpwuid", "block", || sys::passwd(Ok(uid), buffer));
     user_db(json!({"uid": uid}), &result);
     result
 }
 
 // HOST(block): an NSS lookup, which can wait on sssd or LDAP
 pub fn user_by_name(name: &CStr, buffer: usize) -> Result<Passwd, i32> {
-    let result = sys::passwd(Err(name), buffer);
+    let result = blocking("getpwnam", "block", || sys::passwd(Err(name), buffer));
     user_db(json!({"name": encoded(name.to_bytes())}), &result);
     result
 }
@@ -1877,7 +1882,7 @@ fn user_db(key: Json, result: &Result<Passwd, i32>) {
 /// when there is none.
 // HOST(block): an NSS lookup, which can wait on sssd or LDAP
 pub fn group_by_gid(gid: u32, buffer: usize) -> Result<Vec<u8>, i32> {
-    let result = sys::group(Ok(gid), buffer).and_then(|(name, _)| name.ok_or(0));
+    let result = blocking("getgrgid", "block", || sys::group(Ok(gid), buffer)).and_then(|(name, _)| name.ok_or(0));
     if building() {
         let observed = match &result { Ok(name) => encoded(name), Err(status) => json!({"status": status}) };
         record("user-db", json!({"key": {"gid": gid}, "result": observed}));
@@ -1888,7 +1893,7 @@ pub fn group_by_gid(gid: u32, buffer: usize) -> Result<Vec<u8>, i32> {
 /// The group NAME names: its gid.
 // HOST(block): an NSS lookup, which can wait on sssd or LDAP
 pub fn group_by_name(name: &CStr, buffer: usize) -> Result<u32, i32> {
-    let result = sys::group(Err(name), buffer).map(|(_, gid)| gid);
+    let result = blocking("getgrnam", "block", || sys::group(Err(name), buffer)).map(|(_, gid)| gid);
     if building() {
         let observed = match &result { Ok(gid) => json!(gid), Err(status) => json!({"status": status}) };
         record("user-db", json!({"key": {"group": encoded(name.to_bytes())}, "result": observed}));
@@ -1904,7 +1909,7 @@ pub fn group_by_name(name: &CStr, buffer: usize) -> Result<u32, i32> {
 pub fn account_names(groups: bool) -> Vec<Vec<u8>> {
     static WALK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _walk = WALK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let names = sys::account_names(groups);
+    let names = blocking("account-names", "block", || sys::account_names(groups));
     if building() {
         record("user-db", json!({"key": if groups { "groups" } else { "users" }, "result": sha256(&names.join(&0))}));
     }
@@ -2054,6 +2059,30 @@ thread_local! {
     /// The calling thread's own `schedstat`, once opened (None inside:
     /// none).  Its name is resolved at its opening.
     static RUN_DELAY_FILE: std::cell::RefCell<Option<Option<std::fs::File>>> = const { std::cell::RefCell::new(None) };
+    /// The calling thread's own `stat`, as `RUN_DELAY_FILE`.
+    static STAT_FILE: std::cell::RefCell<Option<Option<std::fs::File>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The calling thread's major page faults, ever: the pages it waited for
+/// the disk to bring in (`majflt`, the twelfth field of
+/// `/proc/thread-self/stat`).  A meter, as [`thread_run_delay`] is.  None
+/// where the file cannot be read.
+// HOST(pure): a clock, a meter or entropy: a query
+#[must_use]
+pub fn thread_major_faults() -> Option<u64> {
+    STAT_FILE.with(|file| {
+        let mut file = file.borrow_mut();
+        let opened = file.get_or_insert_with(|| std::fs::File::open("/proc/thread-self/stat").ok()).as_ref()?;
+        let mut text = [0u8; 512];
+        let length = std::os::unix::fs::FileExt::read_at(opened, &mut text, 0).ok()?;
+        major_faults(std::str::from_utf8(&text[..length]).ok()?)
+    })
+}
+
+/// `majflt` in a `stat` file's TEXT: the tenth figure after the command's
+/// closing parenthesis (a command can hold spaces and parentheses).
+fn major_faults(text: &str) -> Option<u64> {
+    text.rsplit_once(')')?.1.split_whitespace().nth(9)?.parse().ok()
 }
 
 thread_local! {
@@ -2432,7 +2461,7 @@ pub fn spawn_child(argv: &[Vec<u8>], env: &[Vec<u8>], dir: &[u8], fds: [std::os:
 /// fact of a build.
 // HOST(block): a bare open by path, with no O_NONBLOCK: a FIFO there blocks; a regular file is pure
 pub fn open_world_file(path: impl AsRef<Path>) -> io::Result<File> {
-    File::open(path)
+    blocking("open", "block", || File::open(path))
 }
 
 /// How `open_store_file` opens a world store's file.
@@ -2683,6 +2712,18 @@ pub fn read_sealed(file: &File) -> io::Result<Vec<u8>> {
     let mut bytes = vec![0; len];
     file.read_exact_at(&mut bytes, 0)?;
     Ok(bytes)
+}
+
+/// Whether harness logs may be read (`prim/leaf/agent_log.rs`): the
+/// `romacs-agent-log` crate opens and reads them itself, a page at a time,
+/// an effect a build does not perform.
+///
+/// # Errors
+///
+/// `PermissionDenied` in a world build.
+// HOST(acquisition): stands for the crate's opens of harness logs: descriptors made
+pub fn agent_log_gate() -> io::Result<()> {
+    gate(|| "agent log".into())
 }
 
 // File notification (`prim/leaf/inotify.rs`): GNU inotify.c's one
@@ -3436,7 +3477,7 @@ pub fn open_tty(name: &[u8]) -> io::Result<OwnedFd> {
 pub fn resolve(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
     gate(|| format!("resolve {host}:{port}"))?;
     use std::net::ToSocketAddrs;
-    (host, port).to_socket_addrs().map(Iterator::collect)
+    blocking("resolve", "block", || (host, port).to_socket_addrs().map(Iterator::collect))
 }
 
 /// NAME's IP addresses as the C library's resolver gives them, one for each
@@ -3448,7 +3489,7 @@ pub fn resolve(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
 pub fn lookup_addresses(name: &str, family: i32, numeric: bool) -> Result<Vec<std::net::IpAddr>, String> {
     gate(|| format!("resolve {name}")).map_err(|e| e.to_string())?;
     let c_name = std::ffi::CString::new(name).map_err(|_| "Name contains a NUL".to_string())?;
-    sys::lookup_addresses(&c_name, family, numeric)
+    blocking("getaddrinfo", "block", || sys::lookup_addresses(&c_name, family, numeric))
 }
 
 // HOST(acquisition): a socket: a listener or a connection
@@ -3588,6 +3629,17 @@ mod tests {
         assert_eq!(run_delay("0 0 0\n"), None);
         let Some(first) = thread_run_delay() else { return };
         assert!(thread_run_delay() >= Some(first));
+    }
+
+    /// `majflt` is the tenth figure after the command, whatever the command
+    /// holds; a thread's own only grows.
+    #[test]
+    fn a_threads_major_faults_are_read() {
+        assert_eq!(major_faults("7 (a) b) S 1 7 7 0 -1 4194560 120 0 9 0 3"), Some(9));
+        assert_eq!(major_faults("7 (x) S 1"), None);
+        assert_eq!(major_faults(""), None);
+        let Some(first) = thread_major_faults() else { return };
+        assert!(thread_major_faults() >= Some(first));
     }
 
     /// A copy of a development build names its tree in a file beside it:
@@ -4122,23 +4174,27 @@ pub fn note_stall(line: String) {
     if stalls.0.len() < STALLS_KEPT { stalls.0.push(line); } else { stalls.1 += 1; }
 }
 /// What brings the stall records up to date at once (the watchdog's look),
-/// for a take while the session ends.
-static STALL_LOOK: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+/// for a take while the session ends, and what the evaluator's meters
+/// counted since the last take (the watchdog's `main' record).
+struct StallHooks { look: fn(), totals: fn() -> String }
+static STALL_LOOK: std::sync::OnceLock<StallHooks> = std::sync::OnceLock::new();
 /// Let LOOK bring the stall records up to date before the session's last
-/// take (`take_stalls').
-// HOST(pure): keeps the watchdog's look function: no host access
-pub fn on_stall_take(look: fn()) { let _ = STALL_LOOK.set(look); }
+/// take, and TOTALS make each take's `main' record (`take_stalls').
+// HOST(pure): keeps the watchdog's functions: no host access
+pub fn on_stall_take(look: fn(), totals: fn() -> String) { let _ = STALL_LOOK.set(StallHooks { look, totals }); }
 
 /// The stalls kept since the last call, oldest first, and, when the
 /// session is ENDING, the records brought up to date first and the stall
-/// still going last (it ends inside it), and how many were dropped
-/// meanwhile.
+/// still going last (it ends inside it); then, taken on the evaluator's
+/// thread, what its meters counted since the last take; and how many
+/// stalls were dropped meanwhile.
 // HOST(escape): drains stall records kept between threads; when ENDING, the watchdog's look may
 // print a stall to stderr
 pub fn take_stalls(ending: bool) -> (Vec<String>, u64) {
-    if ending && let Some(look) = STALL_LOOK.get() { look(); }
+    if ending && let Some(hooks) = STALL_LOOK.get() { (hooks.look)(); }
     let (mut lines, dropped) = std::mem::take(&mut *inspect_lock(&STALLS));
     if ending { lines.extend(inspect_lock(&ONGOING_STALL).take()); }
+    if blocking::evaluator_here() && let Some(hooks) = STALL_LOOK.get() { lines.push((hooks.totals)()); }
     (lines, dropped)
 }
 

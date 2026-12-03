@@ -120,6 +120,8 @@ impl Engine<'_> {
         // Down to its top, if a collection cleared above it meanwhile.
         self.stack_used = record.stack_used;
         self.spread_end = record.spread_end;
+        self.sync_call_flags();
+        self.sync_used_limit();
     }
     /// The current frame's offset in the register stack.
     #[inline(always)]
