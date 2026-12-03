@@ -260,11 +260,7 @@ impl Leaf<'_> {
         to: usize,
         value: Value,
     ) -> std::result::Result<(), Fault> {
-        let Object::CharTable(t) = self.object_mut(table)?
-        else {
-            unreachable!()
-        };
-        t.set_range(from, to, value).map_err(Fault::Error)
+        self.char_table_mut(table)?.set_range(from, to, value).map_err(Fault::Error)
     }
 
     // Collect effective ranges including default/parent fallback, without a
