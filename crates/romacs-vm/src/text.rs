@@ -144,7 +144,9 @@ impl TextBody {
         self.cursor.borrow_mut()
     }
     fn apply_store_replace(&mut self, r: Range<usize>, piece: Piece) -> Result<()> {
-        apply_store_replace(&mut self.store, r, piece)
+        apply_store_replace(&mut self.store, r, piece)?;
+        self.cursor.get_mut().reset();
+        Ok(())
     }
 }
 
@@ -1076,7 +1078,6 @@ impl TextBody {
         let piece = Piece::plain(s);
         self.apply_store_replace(end..end, piece)?;
         self.search.replace(end..end, || Cow::Borrowed(s.as_bytes()));
-        self.cursor.get_mut().reset();
         self.edit_derived(end_chars, end_chars, chars);
         Ok(())
     }
@@ -1095,7 +1096,6 @@ impl TextBody {
         }
         #[cfg(not(test))]
         let _ = property_work;
-        self.cursor.get_mut().reset();
         self.edit_derived(start, end, inserted);
         Ok(end - start + inserted)
     }
@@ -1108,7 +1108,6 @@ impl TextBody {
         self.search.replace(r.start.0..r.end.0, || piece.to_internal());
         self.apply_store_replace(r.start.0..r.end.0, piece)?;
         self.properties.resize_character(r, ins_bytes);
-        self.cursor.get_mut().reset();
         self.edit_derived(start, end, inserted);
         Ok(())
     }
@@ -1502,7 +1501,6 @@ impl TextBody {
         let inserted = piece.len_chars();
         self.search.overwrite(r.start.0..r.end.0, || piece.to_internal());
         self.apply_store_replace(r.start.0..r.end.0, piece)?;
-        self.cursor.get_mut().reset();
         self.edit_derived(start, end, inserted);
         Ok(())
     }
