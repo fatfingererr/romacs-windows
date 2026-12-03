@@ -381,6 +381,9 @@ impl romacs_vm::LayoutHost for Cells {
         let len = w.text.utf8.len();
         Ok((romacs_vm::WindowEnd { id: w.id, end: len, visible_end: len, body_height: w.height as f32, rows: vec![], origin_y: 0.0, point: None }, romacs_layout_input::Answer::default()))
     }
+    fn query(&mut self, view: &dyn romacs_layout_input::TextView, ctx: &romacs_layout_input::WindowCtx<'_>, columns: &dyn romacs_layout_input::Columns, query: romacs_layout_input::Query) -> Result<romacs_layout_input::Reply, String> {
+        romacs_layout::LayoutEngine::cells(25, 10).query(view, ctx, columns, query)
+    }
 }
 
 /// While a visit's first parse runs on its thread (lisp/romacs-treesit.el),

@@ -3,7 +3,7 @@
 //! text and faces, and the host answers with the geometry its own layout
 //! gives that input, presenting nothing. No Lisp runs in the host.
 use crate::{Value, Vm};
-use romacs_layout_input::{Answer, Columns, FrameSnapshot, MeasureInput, Measured, Question, WindowEnd};
+use romacs_layout_input::{Answer, Columns, FrameSnapshot, MeasureInput, Measured, Query, Question, Reply, TextView, WindowCtx, WindowEnd};
 
 /// The embedder's layout, asked synchronously. A host that lays out in
 /// character cells (a batch session's) counts a character's COLUMNS by
@@ -13,6 +13,8 @@ pub trait LayoutHost {
     /// What painting FRAME's one window would report, presenting nothing,
     /// and QUESTION answered.
     fn ask(&mut self, frame: &FrameSnapshot, columns: &dyn Columns, question: Question) -> Result<(WindowEnd, Answer), String>;
+    /// Answer pure layout QUERY over VIEW and CTX without building a snapshot.
+    fn query(&mut self, view: &dyn TextView, ctx: &WindowCtx<'_>, columns: &dyn Columns, query: Query) -> Result<Reply, String>;
 }
 
 impl Vm {

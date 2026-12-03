@@ -69,6 +69,9 @@ impl FaceTable {
     pub(crate) fn face(&self, handle: FaceHandle) -> Face {
         self.faces.borrow()[handle.0 as usize].clone()
     }
+    pub(crate) fn faces_borrow(&self) -> std::cell::Ref<'_, [Face]> {
+        std::cell::Ref::map(self.faces.borrow(), Vec::as_slice)
+    }
     pub(crate) fn len(&self) -> usize {
         self.faces.borrow().len()
     }
@@ -286,6 +289,14 @@ impl ShownText {
         (self.text.utf8.get(seg.display..seg.display + seg.len)? == text)
             .then(|| self.text.utf8[seg.display..display].chars().count())
     }
+    /// Borrow this `ShownText` as a `SliceView`.
+    pub(crate) fn view(&self) -> romacs_layout_input::SliceView<'_> {
+        romacs_layout_input::SliceView::with_elements(&self.text, &self.stretches, &self.images, &self.wrap_flips)
+    }
+    pub(crate) fn start_byte(&self) -> usize { self.start_byte }
+    pub(crate) fn line_numbers(&self) -> Option<&romacs_layout_input::LineNumbers> { self.line_numbers.as_ref() }
+    pub(crate) fn published_faces(&self, vm: &Vm) -> Vec<Face> { self.faces.published(vm.face_table(&self.table)) }
+    pub(crate) fn has_segments(&self) -> bool { self.segments.is_some() }
 }
 
 #[derive(romacs_snapshot::Snapshot)]
@@ -317,7 +328,7 @@ pub(super) struct DisplayState {
     /// The last face table's id.
     table_ids: u64,
     pub(super) font_selection_order: romacs_layout_input::FontSelectionState,
-    font_alternatives: romacs_layout_input::FontAlternativeState,
+    pub(crate) font_alternatives: romacs_layout_input::FontAlternativeState,
     /// The alternative families' alist as last found naming
     /// FONT_ALTERNATIVES' families (`Vm::font_alternatives_moved'): its
     /// value, and each cons of its spines with the car and cdr it then
@@ -1908,7 +1919,7 @@ impl Vm {
         wrap
     }
     /// BUFFER's `tab-width' as GNU's SANE_TAB_WIDTH: 1 to 1000, else 8.
-    fn buffer_tab_width(&mut self, buffer: Value) -> Result<u32> {
+    pub(crate) fn buffer_tab_width(&mut self, buffer: Value) -> Result<u32> {
         let width = self.buffer_known(buffer, crate::known::Known::TabWidth)?;
         Ok(width.integer_value().filter(|w| (1..=1000).contains(w)).unwrap_or(8) as u32)
     }
@@ -2546,7 +2557,7 @@ impl Vm {
     pub(crate) fn window_text_width(&self, window: Value) -> Result<u32> {
         Ok(self.window_body_size(window)?.0)
     }
-    fn window_body_size(&self, window: Value) -> Result<(u32, u32)> {
+    pub(crate) fn window_body_size(&self, window: Value) -> Result<(u32, u32)> {
         let [left, right] = self.window_text_insets(window)?;
         let [_, below] = self.window_dividers(window)?;
         let w = self.window(window)?;
@@ -2610,7 +2621,7 @@ impl Vm {
     /// `window_text`, its rows read from the walk the window keeps when
     /// KEPT (`shown_rows`), else converted afresh; its cursor at buffer
     /// byte AT when given, else at point.
-    fn window_text_kept(&mut self, window: Value, height: u32, span: Option<std::ops::Range<usize>>, kept: bool, at: Option<usize>) -> Result<ShownText> {
+    pub(crate) fn window_text_kept(&mut self, window: Value, height: u32, span: Option<std::ops::Range<usize>>, kept: bool, at: Option<usize>) -> Result<ShownText> {
         let asked = span.clone();
         let (mut question, rows, region, mini) = self.question(window, height, span, at)?;
         let buffer = self.window(window)?.buffer;

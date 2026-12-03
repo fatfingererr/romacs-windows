@@ -121,6 +121,15 @@ impl Vm {
         Some(f(&mut ui))
     }
 
+    /// Run a pure read-only layout host call without requiring `&mut Vm`, so
+    /// callers can borrow `TextBody` and `FaceTable` directly into `TextView`
+    /// and `WindowCtx`. Layout hosts run no Lisp and never reenter the VM.
+    pub(crate) fn ui_layout<R>(&self, f: impl FnOnce(&mut dyn LayoutHost) -> R) -> Option<R> {
+        let entry = self.ui_entry()?;
+        let mut ui = entry.borrow_mut();
+        ui.layout_host.as_mut().map(|host| f(&mut **host))
+    }
+
     /// F on this VM's UI for a read that runs no host code: read in place,
     /// under the map's borrow, as F reaches no other VM.
     pub(crate) fn ui_ref<R>(&self, f: impl FnOnce(&Ui) -> R) -> Option<R> {
@@ -205,6 +214,7 @@ mod tests {
     impl LayoutHost for NoLayout {
         fn measure(&mut self, _: &MeasureInput, _: &dyn romacs_layout_input::Columns) -> Result<Measured, String> { Err("none".into()) }
         fn ask(&mut self, _: &FrameSnapshot, _: &dyn romacs_layout_input::Columns, _: romacs_layout_input::Question) -> Result<(WindowEnd, romacs_layout_input::Answer), String> { Err("none".into()) }
+        fn query(&mut self, _: &dyn romacs_layout_input::TextView, _: &romacs_layout_input::WindowCtx<'_>, _: &dyn romacs_layout_input::Columns, _: romacs_layout_input::Query) -> Result<romacs_layout_input::Reply, String> { Err("none".into()) }
     }
 
     struct NoKeys;

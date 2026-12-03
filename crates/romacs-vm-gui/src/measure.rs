@@ -18,6 +18,10 @@ impl romacs_vm::LayoutHost for Host {
         let mut engine = self.engine.try_borrow_mut().map_err(|_| "the layout engine is painting".to_owned())?;
         engine.ask(frame, columns, question)
     }
+    fn query(&mut self, view: &dyn romacs_layout_input::TextView, ctx: &romacs_layout_input::WindowCtx<'_>, columns: &dyn romacs_layout_input::Columns, query: romacs_layout_input::Query) -> Result<romacs_layout_input::Reply, String> {
+        let mut engine = self.engine.try_borrow_mut().map_err(|_| "the layout engine is painting".to_owned())?;
+        engine.query(view, ctx, columns, query)
+    }
 }
 
 #[cfg(test)]
@@ -367,6 +371,28 @@ mod tests {
         }
     }
 
+    /// View wrapper that counts every byte read through `TextView::slices`.
+    struct CountingView<'a> {
+        inner: &'a dyn romacs_layout_input::TextView,
+        measured: &'a std::cell::Cell<usize>,
+    }
+    impl romacs_layout_input::TextView for CountingView<'_> {
+        fn bounds(&self) -> std::ops::Range<usize> { self.inner.bounds() }
+        fn slices<'a>(&'a self, range: std::ops::Range<usize>, out: &mut Vec<romacs_layout_input::Slice<'a>>) {
+            self.measured.set(self.measured.get() + range.end.saturating_sub(range.start));
+            self.inner.slices(range, out);
+        }
+        fn newline_after(&self, at: usize, limit: usize) -> Option<usize> { self.inner.newline_after(at, limit) }
+        fn newline_before(&self, at: usize, limit: usize) -> Option<usize> { self.inner.newline_before(at, limit) }
+        fn face_runs(&self, range: std::ops::Range<usize>, out: &mut Vec<romacs_layout_input::FaceRun>) { self.inner.face_runs(range, out); }
+        fn floor_char_boundary(&self, at: usize) -> usize { self.inner.floor_char_boundary(at) }
+        fn stretches(&self, range: std::ops::Range<usize>, out: &mut Vec<romacs_layout_input::Stretch>) { self.inner.stretches(range, out); }
+        fn images(&self, range: std::ops::Range<usize>, out: &mut Vec<romacs_layout_input::InlineImage>) { self.inner.images(range, out); }
+        fn wrap_flips(&self, range: std::ops::Range<usize>, out: &mut Vec<usize>) { self.inner.wrap_flips(range, out); }
+        fn invisible_run_at(&self, at: usize) -> Option<(std::ops::Range<usize>, bool)> { self.inner.invisible_run_at(at) }
+        fn invisible_spans(&self, range: std::ops::Range<usize>, out: &mut Vec<(std::ops::Range<usize>, bool)>) { self.inner.invisible_spans(range, out); }
+    }
+
     /// The engine that paints, counting the characters it measures and
     /// the text it lays out for a question.
     struct Counting { host: Host, measured: Rc<std::cell::Cell<usize>> }
@@ -379,6 +405,10 @@ mod tests {
             let text: usize = frame.windows.iter().map(|w| w.snapshot.text.utf8.chars().count()).sum();
             self.measured.set(self.measured.get() + text);
             romacs_vm::LayoutHost::ask(&mut self.host, frame, columns, question)
+        }
+        fn query(&mut self, view: &dyn romacs_layout_input::TextView, ctx: &romacs_layout_input::WindowCtx<'_>, columns: &dyn romacs_layout_input::Columns, query: romacs_layout_input::Query) -> Result<romacs_layout_input::Reply, String> {
+            let wrapped = CountingView { inner: view, measured: &self.measured };
+            romacs_vm::LayoutHost::query(&mut self.host, &wrapped, ctx, columns, query)
         }
     }
 
@@ -1732,6 +1762,12 @@ mod tests {
                 self.calls.set(n);
                 if n == 1 { self.signal.interrupt(); }
                 self.host.ask(frame, columns, question)
+            }
+            fn query(&mut self, view: &dyn romacs_layout_input::TextView, ctx: &romacs_layout_input::WindowCtx<'_>, columns: &dyn romacs_layout_input::Columns, query: romacs_layout_input::Query) -> Result<romacs_layout_input::Reply, String> {
+                let n = self.calls.get() + 1;
+                self.calls.set(n);
+                if n == 1 { self.signal.interrupt(); }
+                self.host.query(view, ctx, columns, query)
             }
         }
         let mut h = hosted();

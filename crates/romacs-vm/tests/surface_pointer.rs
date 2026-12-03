@@ -33,6 +33,9 @@ impl romacs_vm::LayoutHost for Engine {
     fn ask(&mut self, frame: &romacs_layout_input::FrameSnapshot, columns: &dyn romacs_layout_input::Columns, question: romacs_layout_input::Question) -> Result<(romacs_vm::WindowEnd, romacs_layout_input::Answer), String> {
         self.0.borrow_mut().ask(frame, columns, question)
     }
+    fn query(&mut self, view: &dyn romacs_layout_input::TextView, ctx: &romacs_layout_input::WindowCtx<'_>, columns: &dyn romacs_layout_input::Columns, query: romacs_layout_input::Query) -> Result<romacs_layout_input::Reply, String> {
+        self.0.borrow_mut().query(view, ctx, columns, query)
+    }
 }
 
 /// The pointer events a read is answered with, in order.
