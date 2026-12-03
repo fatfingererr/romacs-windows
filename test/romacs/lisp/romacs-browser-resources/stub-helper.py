@@ -24,7 +24,7 @@ import urllib.parse
 CLASS = 3
 OPEN, NAVIGATE, GO, RESIZE, HIDDEN, FOCUS, CALL, CLOSE, SHUTDOWN = range(1, 10)
 READY, STATE, EVENT, REPLY, CLOSED = range(20, 25)
-LOAD_FINISHED = 0
+LOAD_FINISHED, LOAD_FAILED = 0, 1
 
 
 def u8(v): return struct.pack('<B', v)
@@ -86,9 +86,27 @@ def state(sock, page, url, title, loading):
     record(sock, CLASS, STATE, u64(page) + text(url) + text(title) + struct.pack('<f', 1.0 if not loading else 0.1) + u8(flags))
 
 
+def failure(url):
+    """CEF's error code for a load of URL that fails before it commits:
+    a missing file, a refused connection, a name that does not resolve."""
+    if url.startswith('file://') and not os.path.exists(urllib.parse.unquote(url[7:])):
+        return -6
+    if url.startswith('http://127.0.0.1:1/'):
+        return -102
+    if '.invalid' in url:
+        return -105
+    return None
+
+
 def load(sock, page, url, serial):
     """Load URL in PAGE as the helper does: its states, the final one,
     then the end event echoing the load's SERIAL."""
+    code = failure(url)
+    if code is not None:
+        state(sock, page, url, '', True)
+        state(sock, page, url, '', False)
+        record(sock, CLASS, EVENT, u64(page) + u8(LOAD_FAILED) + i64(code) + u32(serial))
+        return
     state(sock, page, url, '', True)
     state(sock, page, url, title_of(url), True)
     state(sock, page, url, title_of(url), False)

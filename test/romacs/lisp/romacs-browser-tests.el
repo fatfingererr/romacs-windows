@@ -112,6 +112,38 @@ the blank page's end, which may come after it, does not end the wait."
       (should (equal (plist-get state :title) "Second"))
       (should-not (plist-get state :loading)))))
 
+(defun romacs-browser-tests--load-failed-p (page)
+  "Whether a `load-failed' event of PAGE is among the queued events."
+  (seq-find (lambda (event) (and (eql (car event) page) (eq (cadr event) 'load-failed)))
+            (romacs-browser--take-events)))
+
+(romacs-browser-tests--deftest romacs-browser-failed-load-settles
+  "A load that fails before it commits (a refused connection, a missing
+file) ends the wait with a `load-failed' event, done loading."
+  (dolist (url (list "http://127.0.0.1:1/" (concat "file://" (expand-file-name "missing.html" dir))))
+    (let* ((page (romacs-browser-open-page url))
+           (state (romacs-browser-wait-load page 30)))
+      (should-not (plist-get state :loading))
+      (should (romacs-browser-tests--load-failed-p page))
+      (let ((next (romacs-browser-tests--page dir "b.html" "B")))
+        (romacs-browser-navigate page url)
+        (romacs-browser-wait-load page 30)
+        (should (romacs-browser-tests--load-failed-p page))
+        (romacs-browser-navigate page next)
+        (should (equal (plist-get (romacs-browser-wait-load page 30) :title) "B"))))))
+
+(romacs-browser-tests--deftest romacs-browser-wait-follows-a-navigation-past-a-rewritten-url
+  "An open whose URL CEF rewrites (no trailing slash, a `./' in a file
+path), followed at once by a navigation, settles on the navigation."
+  (dolist (first (list "https://example.invalid"
+                       (concat "file://" dir "/./" (file-name-nondirectory (romacs-browser-tests--page dir "a.html" "A")))))
+    (let* ((url (romacs-browser-tests--page dir "b.html" "Second"))
+           (page (romacs-browser-open-page first)))
+      (romacs-browser-navigate page url)
+      (let ((state (romacs-browser-wait-load page 30)))
+        (should (equal (plist-get state :url) url))
+        (should (equal (plist-get state :title) "Second"))))))
+
 (romacs-browser-tests--deftest romacs-browser-call-evaluates
   "A DevTools call answers with its result as Lisp data."
   (let ((page (romacs-browser-open-page (romacs-browser-tests--page dir "a.html" "A"))))

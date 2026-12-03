@@ -84,7 +84,7 @@ fn open(page: u64, url: &str, viewport: Viewport, hidden: bool, load: u32) {
         let fresh = !helper.pages.contains_key(&page) && !helper.ending;
         if fresh {
             let state = PageState { url: url.to_owned(), loading: true, ..PageState::default() };
-            helper.pages.insert(page, Page { browser: None, viewport, state, dirty: true, observer: None, requested: vec![(load, Some(url.to_owned()))], latest: load, started: 0 });
+            helper.pages.insert(page, Page { browser: None, viewport, state, dirty: true, observer: None, requested: vec![(load, Some(url.to_owned()))], latest: load, started: 0, started_url: None, failed: None });
         }
         fresh.then_some(helper.frames.is_some())
     }).flatten();

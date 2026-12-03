@@ -32,6 +32,11 @@ pub struct Page {
     /// main frame started last: the one its end event echoes.
     pub latest: u32,
     pub started: u32,
+    /// The URL the main frame started its last load at.
+    pub started_url: Option<String>,
+    /// The last load that failed: its serial and URL. CEF commits an error
+    /// page at that URL after it, which is that load's, not a newer one's.
+    pub failed: Option<(u32, String)>,
 }
 
 pub struct Helper {
@@ -100,29 +105,82 @@ impl Helper {
     /// state the event ends, with the serial of the load it ends.
     pub fn event(&mut self, page: u64, event: PageEvent, status: i64) {
         let Some(load) = self.pages.get(&page).map(|entry| entry.started) else { return };
+        self.event_of(page, event, status, load);
+    }
+
+    /// Push EVENT of PAGE, after its state, for the load serial LOAD.
+    fn event_of(&mut self, page: u64, event: PageEvent, status: i64, load: u32) {
         self.flush_page(page);
         self.push(&Push::Event { page, event, status, load });
     }
 
     /// PAGE's main frame started a load at URL. CEF reports a start after
-    /// the fact: the load of an earlier request (the page's first, say) may
-    /// start after a later one was asked for. So the load is the latest
-    /// waiting request for URL (the same URL asked twice loads the same
-    /// page), else (a redirect, a URL CEF rewrote) the latest; a start the
-    /// session asked nothing for keeps the serial.
+    /// the fact, and only once the load commits: the load of an earlier
+    /// request (the page's first, say) may start after a later one was
+    /// asked for. Loads start in request order, and one a newer request
+    /// replaced is aborted before it commits. So the load is the oldest
+    /// waiting request for URL, else the error page of the load that just
+    /// failed at URL, else (a redirect, a URL CEF rewrote) the oldest
+    /// waiting; a start the session asked nothing for keeps the serial.
     pub fn load_started(&mut self, page: u64, url: &str) {
         let Some(entry) = self.pages.get_mut(&page) else { return };
-        let Some(last) = entry.requested.len().checked_sub(1) else { return };
-        let at = entry.requested.iter().rposition(|(_, asked)| asked.as_deref() == Some(url)).unwrap_or(last);
-        entry.started = entry.requested[at].0;
-        entry.requested.drain(..=at);
+        let asked = entry.requested.iter().position(|(_, asked)| asked.as_deref() == Some(url));
+        let error_page = entry.failed.as_ref().filter(|(_, failed)| failed == url).map(|(load, _)| *load);
+        match (asked, error_page) {
+            (None, Some(load)) => entry.started = load,
+            _ if entry.requested.is_empty() => return,
+            (at, _) => {
+                let at = at.unwrap_or(0);
+                entry.started = entry.requested[at].0;
+                entry.requested.drain(..=at);
+            }
+        }
+        entry.started_url = Some(url.to_owned());
     }
 
-    /// PAGE's main frame finished its load with STATUS. When no newer load
-    /// was asked for, the page is done loading, and the state pushed before
-    /// the event says so: CEF's own word comes after it.
-    pub fn load_finished(&mut self, page: u64, status: i64) {
-        if let Some(entry) = self.pages.get_mut(&page).filter(|entry| entry.requested.is_empty()) {
+    /// PAGE's main-frame load of URL failed with CODE, before it committed
+    /// (a waiting request: the one for URL, else the oldest) or after (the
+    /// started load). The end echoes that load's serial, and with nothing
+    /// left waiting the page is done loading. A request a newer one
+    /// replaced, aborted for it, ends nothing: no event; nor does an error
+    /// page's own load (CEF's `chrome-error:` URL), which a newer request
+    /// aborts.
+    pub fn load_failed(&mut self, page: u64, url: &str, code: i64, aborted: bool) {
+        let Some(entry) = self.pages.get_mut(&page) else { return };
+        if url.starts_with("chrome-error:") { return }
+        let waiting = entry.requested.iter().position(|(_, asked)| asked.as_deref() == Some(url))
+            .or_else(|| (!entry.requested.is_empty() && entry.started_url.as_deref() != Some(url)).then_some(0));
+        let load = match waiting {
+            Some(at) => {
+                let (load, _) = entry.requested.remove(at);
+                if aborted && at < entry.requested.len() { return }
+                load
+            }
+            None => entry.started,
+        };
+        entry.failed = Some((load, url.to_owned()));
+        if entry.requested.is_empty() {
+            entry.dirty |= std::mem::replace(&mut entry.state.loading, false);
+        }
+        self.event_of(page, PageEvent::LoadFailed, code, load);
+    }
+
+    /// PAGE's main frame finished its load at URL with STATUS. When no
+    /// newer load was asked for, the page is done loading, and the state
+    /// pushed before the event says so: CEF's own word comes after it. An
+    /// error page (its `chrome-error:` URL, or the failed URL where no
+    /// load started there) ends as the failed load, which may finish after
+    /// a newer load started: it settles nothing newer.
+    pub fn load_finished(&mut self, page: u64, url: &str, status: i64) {
+        let Some(entry) = self.pages.get_mut(&page) else { return };
+        let error_page = url.starts_with("chrome-error:")
+            || (entry.failed.as_ref().is_some_and(|(_, failed)| failed == url) && entry.started_url.as_deref() != Some(url));
+        if error_page {
+            let load = entry.failed.as_ref().map_or(0, |(load, _)| *load);
+            self.event_of(page, PageEvent::LoadFinished, status, load);
+            return;
+        }
+        if entry.requested.is_empty() {
             let before = entry.state.clone();
             (entry.state.loading, entry.state.progress) = (false, 1.0);
             entry.dirty |= entry.state != before;
