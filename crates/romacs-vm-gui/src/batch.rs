@@ -541,7 +541,7 @@ const GEOMETRY: &str = "geometry 80 25 1 1";
 pub(crate) fn recipe(dir: &Path) -> Vec<String> {
     let exe = std::env::current_exe().map_or_else(|e| e.to_string(), |p| p.display().to_string());
     vec!["consumer romacs-vm-gui".into(), "launch batch".into(), format!("exe {exe}"), GEOMETRY.into(),
-         format!("lisp {}", dir.display()), crate::loadup::lisp_subdirs_recipe(dir)]
+         format!("lisp {}", dir.display()), crate::startup::lisp_subdirs_recipe(dir)]
 }
 
 /// A builder's arguments for WORLD: its store, absolute, then `--batch'.
