@@ -81,9 +81,9 @@ mod control_tests {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn hot_handlers_are_fetch_aligned() {
         use audited::*;
-        let typed: [Handler; 19] = [
-            t_mov, t_mov_wide, t_constant, t_constant_wide, t_unless, t_unless_wide, t_jump, t_car, t_cdr,
-            t_add, t_sub, t_inc, t_dec, t_less, t_greater, t_equal, t_null, t_consp, t_eq,
+        let typed: [Handler; 21] = [
+            t_mov, t_mov_wide, t_constant, t_constant_wide, t_unless, t_unless_wide, t_jump, t_map_call, t_map_next,
+            t_car, t_cdr, t_add, t_sub, t_inc, t_dec, t_less, t_greater, t_equal, t_null, t_consp, t_eq,
         ];
         for handler in typed.into_iter().chain([mul as Handler]) {
             assert_eq!((handler as usize) % 64, 0);

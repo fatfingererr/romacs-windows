@@ -5,7 +5,7 @@
 //! frame (the argument, the tail and the count), so a collection inside the
 //! callee forwards them and its backtrace entry is an ordinary call's.
 use crate::node::Node;
-use crate::{Builder, Name, Op, Result, Value, Vm};
+use crate::{Builder, Op, Result, Value, Vm};
 
 impl Vm {
     /// `(romacs--map-list FUNCTION LIST COUNT RESULT BODY...)`: FUNCTION,
@@ -15,17 +15,24 @@ impl Vm {
     /// RESULT (dropped when RESULT is nil), then BODY run. The form's value
     /// is nil.
     pub(super) fn map_list(&mut self, b: &mut Builder, rest: &[Node<'_>]) -> Result<usize> {
-        let function = self.expr_node(b, rest[0])?;
+        let given = self.expr_node(b, rest[0])?;
         let list = self.expr_node(b, rest[1])?;
         let count = self.expr_node(b, rest[2])?;
         let result = self.node_name(rest[3])?;
+        if matches!(result.source(), Some("t")) || result.source().is_some_and(|name| name.starts_with(':')) {
+            return Err("cannot set a constant".into());
+        }
+        // FUNCTION's value, kept from BODY: a `setq' of its variable there
+        // does not change which function later turns call.
+        let function = b.reg();
+        b.emit(Op::Move(function, given));
         let start = b.reg();
         let (tail, left) = (b.reg(), b.reg());
         b.emit(Op::Move(tail, list));
         b.emit(Op::Move(left, count));
         let value = b.reg();
         let turn = b.emit(Op::MapCall(value, function, start, 0));
-        if !matches!(result, Name::Source(ref name) if name == "nil") {
+        if result.source() != Some("nil") {
             self.set_variable(b, &result, value);
         }
         self.progn_nodes(b, &rest[4..])?;
@@ -90,5 +97,15 @@ mod tests {
             "2"
         );
         assert_eq!(mapped(&mut vm, "#'identity", "(list 7 8)", "2"), "(7 8)");
+    }
+
+    #[test]
+    fn function_is_read_once_and_result_must_be_settable() {
+        let mut vm = Vm::new();
+        assert_eq!(
+            text(&mut vm, "(let ((f #'identity) (acc nil) (v nil)) (romacs--map-list f (list 1 2) 2 v (setq f #'car) (setq acc (cons v acc))) acc)"),
+            "(2 1)"
+        );
+        assert!(vm.eval_source_raw("(romacs--map-list #'identity (list 1) 1 t)").is_err());
     }
 }

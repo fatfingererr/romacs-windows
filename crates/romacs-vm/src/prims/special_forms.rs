@@ -111,5 +111,9 @@ fn special_unwind_protect(cx; rest _args) { called(cx, "unwind-protect") }}
 defsubr! { name = "while", gnu = "eval.c:1200", effect = Pure,
 fn special_while(cx; rest _args) { called(cx, "while") }}
 
-defsubr! { name = "romacs--map-list", gnu = "fns.c:3430", effect = Pure,
+// (romacs--map-list FUNCTION LIST COUNT RESULT BODY...): call FUNCTION on each
+// of at most COUNT elements of LIST, stopping at the first tail that is not a
+// cons; set each value to the variable RESULT (unless it is nil), then run
+// BODY.  Returns nil.  A special form the compiler handles (map_list.rs).
+defsubr! { name = "romacs--map-list", gnu = "romacs:map_list.rs", effect = Pure,
 fn special_map_list(cx; rest _args) { called(cx, "romacs--map-list") }}

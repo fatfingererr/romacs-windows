@@ -79,13 +79,14 @@ pub(super) fn t_map_call<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f,
 }
 /// `romacs--map-list`'s back edge: the tail to its cdr (a cons, as the turn
 /// checked) and the count one less, then the jump back, which spends the
-/// budget as any loop's does.
+/// budget as any loop's does. A count that is not a fixnum (code no
+/// `MapCall` checked) ends the walk rather than becoming another type.
 #[inline]
 pub(super) fn t_map_next<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Map>) -> Value {
     let tail = *r.slot(&mut e, pc.tail());
     *r.slot(&mut e, pc.tail()) = e.cons(tail).map_or(Value::NIL, |(_, cdr)| cdr);
     let count = r.slot(&mut e, pc.count());
-    *count = Value(count.0.wrapping_sub(4));
+    *count = if count.0 & 3 == 1 { Value(count.0.wrapping_sub(4)) } else { Value(1) };
     let to = pc.branch();
     if e.spend() {
         return poll(e, r, to);
