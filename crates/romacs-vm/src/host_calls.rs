@@ -69,6 +69,7 @@ const SIDES: &[(&str, Side)] = &[
     ("input.clipboard_text", Through), ("input.set_clipboard_text", Through), ("input.display_animates", Through),
     ("input.native_window", Through), ("input.pointer", Through), ("input.take_key_repeats", Through),
     ("input.top_level_frames", Through), ("input.focus_frame", Through), ("input.event_frame", Through),
+    ("input.discard_input", Through),
     // prompt.rs: a list kept for the next wait, and the images' own flag;
     // the keys' latency records, a diagnostic written only under
     // --trace-latency.
@@ -101,7 +102,7 @@ const SIDES: &[(&str, Side)] = &[
     // render thread's events (romacs-display-runtime `input_bridge'): the
     // queue of the rest, the latest rendered presentation, the lost images,
     // the adapter, the pointer, key-repeat timing and the model renderer.
-    ("sender.input", Own), ("sender.render_poll", Own), ("sender.take_lost_images", Own),
+    ("sender.input", Own), ("sender.discard_input", Own), ("sender.render_poll", Own), ("sender.take_lost_images", Own),
     ("sender.images_reset_pending", Own), ("sender.software_adapter", Own), ("sender.pointer", Own),
     ("sender.take_key_repeats", Own),
     ("sender.model_renderer_live", Own),
@@ -226,6 +227,7 @@ impl HostInput for Counted<Box<dyn HostInput>> {
         fn top_level_frames(&mut self) -> bool;
         fn event_frame(&mut self) -> Option<u64>;
         fn focus_frame(&mut self, frame: u64);
+        fn discard_input(&mut self);
     }
 }
 

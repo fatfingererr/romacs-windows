@@ -389,6 +389,9 @@ pub fn restore<T: super::safe::SnapshotSafe + 'static>(key: &[u8; 32]) -> Result
     // The at-rest fields are this process's to make, before anything runs.
     // Only the VM, the image's root, has them (`#[snapshot(root)]`).
     root.0.renew();
+    // Profiler is `#[snapshot(at_rest)]`, so a live image captured with
+    // profiling on restores with an idle profiler: recompute `call_flags`.
+    root.0.sync_call_flags();
     // To this process the image is a generation no collection frees, and of
     // which a full reads only what may name the rest.
     root.0.make_image_permanent();

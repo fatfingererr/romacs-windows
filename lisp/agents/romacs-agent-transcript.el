@@ -10,6 +10,13 @@
 (require 'subr-x)
 (declare-function romacs-agent--task-line "romacs-agent" (text))
 
+(defun romacs-agent-transcript-parse (text)
+  "TEXT, a transcript line's JSON, as a hash table, JSON's null and false
+as `:null' and `:false'; nil when TEXT is no JSON object."
+  (let ((object (ignore-errors
+                  (json-parse-string text :object-type 'hash-table :null-object :null :false-object :false))))
+    (and (hash-table-p object) object)))
+
 (defun romacs-agent-transcript-read (file beg end keep)
   "The JSON objects of FILE's complete lines between bytes BEG and END, in
 order, that KEEP (a function of a parsed object) accepts.  Each line is
@@ -30,11 +37,9 @@ newline when END is the file's end."
                (newline (search-forward "\n" nil t))
                (line-end (if newline (1- newline) (point-max))))
           (when (or newline whole-end)
-            (let ((object (ignore-errors
-                            (json-parse-string (decode-coding-string (buffer-substring-no-properties line-start line-end)
-                                                                     'utf-8)
-                                               :object-type 'hash-table :null-object :null :false-object :false))))
-              (when (and (hash-table-p object) (funcall keep object)) (push object objects))))
+            (let ((object (romacs-agent-transcript-parse
+                           (decode-coding-string (buffer-substring-no-properties line-start line-end) 'utf-8))))
+              (when (and object (funcall keep object)) (push object objects))))
           (goto-char (if newline newline (point-max)))))
       (nreverse objects))))
 

@@ -2714,6 +2714,18 @@ pub fn read_sealed(file: &File) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Whether harness logs may be read (`prim/leaf/agent_log.rs`): the
+/// `romacs-agent-log` crate opens and reads them itself, a page at a time,
+/// an effect a build does not perform.
+///
+/// # Errors
+///
+/// `PermissionDenied` in a world build.
+// HOST(acquisition): stands for the crate's opens of harness logs: descriptors made
+pub fn agent_log_gate() -> io::Result<()> {
+    gate(|| "agent log".into())
+}
+
 // File notification (`prim/leaf/inotify.rs`): GNU inotify.c's one
 // instance per Emacs, whose descriptor the keyboard waits poll.
 

@@ -401,6 +401,20 @@ impl Args {
     }
 }
 
+/// Run BODY in a fresh non-command busy scope (first `C-g` queues as key 7;
+/// a second while still running force-quits), saving and restoring the outer
+/// `BusyState` (including its `defer_first` flag) on every exit.
+pub(crate) fn non_command_scope<'b, T>(
+    m: &mut M<'_, 'b>,
+    gc: Gc<'_, 'b>,
+    body: impl FnOnce(&mut M<'_, 'b>, Gc<'_, 'b>) -> T,
+) -> T {
+    let saved = m.leaf((), |vm, ()| vm.enter_non_command_scope().as_u8());
+    let outcome = body(m, gc);
+    m.leaf(saved, |vm, saved| vm.restore_busy_state(crate::quit::BusyState::from_u8(saved)));
+    outcome
+}
+
 /// The function NAME called on the arguments ARGS gives, its value dropped.
 fn call_named<'b, A: crate::brand::Plain>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, name: Known, a: A,
     args: impl FnOnce(&mut Vm, A) -> Args + Copy + 'static) -> Done<()> {

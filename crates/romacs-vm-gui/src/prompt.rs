@@ -11,7 +11,7 @@
 //! held across a dispatch would panic the moment a prompt waits: a re-entry
 //! is loud, never silent.
 use romacs_display_runtime::paint_host::PaintSender;
-use romacs_display_runtime::thread_comm::InputEvent;
+use romacs_display_runtime::thread_comm::{InputCutoff, InputEvent};
 use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, PendingInput, PointerAction};
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -103,6 +103,18 @@ pub struct GuiHost {
     pub processes: Vec<(std::os::fd::RawFd, i16)>,
 }
 
+/// Drain the input channel and drop queued user input up to CUTOFF, keeping
+/// window/renderer notifications and any post-cutoff user input in order.
+fn discard_pending(
+    shared: &mut Shared,
+    input: &crossbeam_channel::Receiver<InputEvent>,
+    cutoff: &InputCutoff,
+    cut: u64,
+) {
+    take_arrivals(shared, input, Some(cutoff));
+    shared.pending.retain(|event| !InputCutoff::is_discarded_at(event, cut));
+}
+
 /// Whether EVENT closes the window.
 #[must_use]
 pub fn closes(event: &InputEvent) -> bool {
@@ -173,7 +185,7 @@ fn note(shared: &mut Shared, event: &HostEvent) {
 /// brings, a terminal's or a process's readiness, or the timeout.  Events a
 /// prompt ignores (releases, lone modifiers) go on waiting, on PROCESSES too.
 fn next_event(shared: &std::cell::RefCell<Shared>, input: &crossbeam_channel::Receiver<InputEvent>,
-              terminal: &crossbeam_channel::Receiver<()>, timeout: Option<Duration>,
+              cutoff: Option<&InputCutoff>, terminal: &crossbeam_channel::Receiver<()>, timeout: Option<Duration>,
               processes: &[(std::os::fd::RawFd, i16)]) -> Result<HostEvent, String> {
     let deadline = timeout.map(|timeout| std::time::Instant::now() + timeout);
     loop {
@@ -189,7 +201,10 @@ fn next_event(shared: &std::cell::RefCell<Shared>, input: &crossbeam_channel::Re
             Next::Wait => {
                 let left = deadline.map(|end| end.saturating_duration_since(std::time::Instant::now()));
                 match crate::terminal_wait::wait(input, terminal, left, processes) {
-                    crate::terminal_wait::Wake::Input(event) => event,
+                    crate::terminal_wait::Wake::Input(event) => {
+                        if cutoff.is_some_and(|c| c.is_discarded(&event)) { continue; }
+                        event
+                    }
                     // A termination signal ends the prompt as a closed frame
                     // does; the loop then runs `kill-emacs' (main.rs terminate).
                     crate::terminal_wait::Wake::Terminal if romacs_vm::host::termination_signal(true).is_some() => {
@@ -246,14 +261,17 @@ impl GuiHost {
     /// (releases, activations), and the loop takes the clicks on its bars
     /// that no read returns.
     fn drain(&mut self) {
-        take_arrivals(&mut self.shared.borrow_mut(), self.sender.input());
+        take_arrivals(&mut self.shared.borrow_mut(), self.sender.input(), Some(self.sender.input_cutoff()));
     }
 }
 
-/// The events INPUT holds now, queued in SHARED after those already there.
-fn take_arrivals(shared: &mut Shared, input: &crossbeam_channel::Receiver<InputEvent>) {
+/// The events INPUT holds now, queued in SHARED after those already there,
+/// skipping any user input already past CUTOFF.
+fn take_arrivals(shared: &mut Shared, input: &crossbeam_channel::Receiver<InputEvent>, cutoff: Option<&InputCutoff>) {
     let available = input.len();
-    shared.pending.extend(input.try_iter().take(available));
+    shared.pending.extend(
+        input.try_iter().take(available).filter(|event| !cutoff.is_some_and(|c| c.is_discarded(event))),
+    );
 }
 
 /// Whether SHARED's queue holds input a read returns: GNU's
@@ -362,6 +380,11 @@ impl HostInput for GuiHost {
         key_waits(&self.shared.borrow())
     }
 
+    fn discard_input(&mut self) {
+        let cut = self.sender.discard_input();
+        discard_pending(&mut self.shared.borrow_mut(), self.sender.input(), self.sender.input_cutoff(), cut);
+    }
+
     fn peek_input(&mut self) -> PendingInput {
         self.drain();
         let shared = self.shared.borrow();
@@ -440,7 +463,8 @@ impl HostInput for GuiHost {
     fn wait_turn_arrival(&mut self, timeout: Option<Duration>, fds: &[(std::os::fd::RawFd, i16)]) -> bool {
         use crate::terminal_wait::Wake;
         match crate::terminal_wait::wait(self.sender.input(), &self.terminal_ready, timeout, fds) {
-            Wake::Input(event) => self.shared.borrow_mut().pending.push_back(event),
+            Wake::Input(event) if !self.sender.input_discarded(&event) => self.shared.borrow_mut().pending.push_back(event),
+            Wake::Input(_) => (),
             Wake::Closed => self.shared.borrow_mut().closed = true,
             Wake::Terminal | Wake::Process | Wake::Timeout => (),
         }
@@ -455,7 +479,7 @@ impl HostInput for GuiHost {
         // work (`PaintSender::on_render'): each read settles it, so nothing
         // polls for it.
         self.settle_drawn();
-        next_event(&self.shared, self.sender.input(), &self.terminal_ready, timeout, &processes)
+        next_event(&self.shared, self.sender.input(), Some(self.sender.input_cutoff()), &self.terminal_ready, timeout, &processes)
     }
 
     /// A prompt's keys are recorded as they settle, not when it ends.
@@ -500,10 +524,10 @@ mod tests {
         let mut shared = Shared::default();
         sender.send(click).unwrap();
         sender.send(key(false)).unwrap();
-        take_arrivals(&mut shared, &input);
+        take_arrivals(&mut shared, &input, None);
         assert!(!input_waits(&shared) && !key_waits(&shared), "a click and a release are no input");
         sender.send(key(true)).unwrap();
-        take_arrivals(&mut shared, &input);
+        take_arrivals(&mut shared, &input, None);
         assert!(input_waits(&shared) && key_waits(&shared));
         let kinds: Vec<_> = shared.pending.iter().map(|event| match event {
             InputEvent::PositionedPointer(_) => "click",
@@ -544,7 +568,7 @@ mod tests {
             delivery: InputDelivery::with_ingress(Some(ingress)),
         }).unwrap();
         std::thread::sleep(Duration::from_millis(2));
-        let event = next_event(&RefCell::new(Shared::default()), &input, &crossbeam_channel::never(), Some(Duration::ZERO), &[]);
+        let event = next_event(&RefCell::new(Shared::default()), &input, None, &crossbeam_channel::never(), Some(Duration::ZERO), &[]);
         assert!(matches!(event, Ok(HostEvent::NativeKey(_, at)) if at == ingress), "{event:?}");
         let (lines, _) = romacs_vm::host::take_stalls(true);
         let line: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
@@ -581,7 +605,7 @@ mod tests {
         });
         let shared = RefCell::new(Shared::default());
         let start = std::time::Instant::now();
-        let event = next_event(&shared, &input, &terminal, Some(Duration::from_secs(3)), &[(reader.as_raw_fd(), POLLIN)]);
+        let event = next_event(&shared, &input, None, &terminal, Some(Duration::from_secs(3)), &[(reader.as_raw_fd(), POLLIN)]);
         assert!(matches!(event, Ok(HostEvent::Process)), "{event:?}");
         assert!(start.elapsed() < Duration::from_secs(1), "the read waited {:?}", start.elapsed());
         drop(wrote.join());
@@ -626,5 +650,52 @@ mod tests {
     fn model_events_reach_a_lisp_read() {
         let event = romacs_display_protocol::model::ModelEvent::Readiness { current: true, rev: 2, req: 1 };
         assert_eq!(classify(&InputEvent::Model { id: 3, event: event.clone() }, None, false), Some(HostEvent::Model { id: 3, event }));
+    }
+
+    /// `discard-input` drops queued keys and clicks at or before the cutoff
+    /// while preserving window notifications and post-cutoff user input in order.
+    #[test]
+    fn discard_pending_drops_user_input_and_keeps_system_events() {
+        use romacs_display_protocol::input_progress::InputDelivery;
+        use romacs_display_runtime::host_types::FrontendKey;
+        use romacs_display_runtime::thread_comm::{PointerAction, PointerPosition, PointerTarget, PositionedPointerInput};
+        let (sender, input) = crossbeam_channel::unbounded();
+        let mut shared = Shared::default();
+        let cutoff = InputCutoff::default();
+        let cc = InputEvent::Tracked {
+            delivery: InputDelivery::new().with_generation(cutoff.current()),
+            event: Box::new(InputEvent::Key { key: FrontendKey::Character('c'), modifiers: 2, pressed: true, emacs_frame_id: 1 }),
+        };
+        let late_cc = InputEvent::Tracked {
+            delivery: InputDelivery::new().with_generation(cutoff.current()),
+            event: Box::new(InputEvent::Key { key: FrontendKey::Character('c'), modifiers: 2, pressed: true, emacs_frame_id: 1 }),
+        };
+        let click = InputEvent::PositionedPointer(PositionedPointerInput {
+            position: PointerPosition { x: 10.0, y: 10.0, target_frame_id: 1 }, target: PointerTarget::Unpresented,
+            action: PointerAction::Button { button: 1, pressed: true, modifiers: 0 },
+        });
+        shared.pending.push_back(cc);
+        shared.pending.push_back(InputEvent::WindowResize { width: 800, height: 600, scale_factor: 1.0, emacs_frame_id: 1 });
+        sender.send(click).unwrap();
+        sender.send(InputEvent::WindowFocus { focused: true, emacs_frame_id: 1 }).unwrap();
+        let cut = cutoff.discard_now();
+        let post_x = InputEvent::Tracked {
+            delivery: InputDelivery::new().with_generation(cutoff.current()),
+            event: Box::new(InputEvent::Key { key: FrontendKey::Character('x'), modifiers: 0, pressed: true, emacs_frame_id: 1 }),
+        };
+        sender.send(post_x).unwrap();
+        sender.send(InputEvent::WindowClose { emacs_frame_id: 1 }).unwrap();
+        discard_pending(&mut shared, &input, &cutoff, cut);
+        // A stale pre-cutoff key arriving late off the channel is still dropped.
+        sender.send(late_cc).unwrap();
+        take_arrivals(&mut shared, &input, Some(&cutoff));
+        let kept: Vec<_> = shared.pending.iter().map(|e| match e {
+            InputEvent::WindowResize { .. } => "resize",
+            InputEvent::WindowFocus { .. } => "focus",
+            InputEvent::WindowClose { .. } => "close",
+            InputEvent::Tracked { event, .. } if matches!(&**event, InputEvent::Key { key: FrontendKey::Character('x'), .. }) => "post-x",
+            _ => "other",
+        }).collect();
+        assert_eq!(kept, ["resize", "focus", "post-x", "close"]);
     }
 }
