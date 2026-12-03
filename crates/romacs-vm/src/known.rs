@@ -287,6 +287,7 @@ known! {
     ElectricPairPsif1 = "electric--pair-psif-1",
     ElectricPairSyntaxInfo = "electric-pair-syntax-info",
     UseRegionP = "use-region-p",
+    RegionActiveP = "region-active-p",
     ElectricPairOpenNewlineBetweenPairsPsif = "electric-pair-open-newline-between-pairs-psif",
     ElectricIndentMode = "electric-indent-mode",
     ElectricIndentFunctions = "electric-indent-functions",

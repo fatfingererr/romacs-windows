@@ -14,7 +14,9 @@ its startup screen starts in the launch's directory,
 boot's.  So are its language and coding systems: with LANG
 unset, C or en_US.UTF-8 (which the world reads as keyed facts, so a
 changed one has it built again), a restored launch's are a source boot's
-and pinned GNU's (ROMACS_GNU_ORACLE, batch) under that LANG.  Each launch must reach its first frame. The binary's own lines say which:
+and pinned GNU's (ROMACS_GNU_ORACLE, batch) under that LANG.  A restored
+launch's editing Lisp is the world's own, so a key's command dispatches
+natively; a source boot's dispatches in Lisp.  Each launch must reach its first frame. The binary's own lines say which:
 `romacs-world: {"mode": ...}`, `{"event": "loading-frame"...}` (the launch
 screen, every launch), `{"event": "preparing"...}` (a world build, which the
 screen says), `{"event": "pruned"...}`.
@@ -94,6 +96,40 @@ def check_locale(launch, home, output):
                         and states['restored'] == states['source'] == states['gnu'])
         results.append(states)
     return results
+
+
+# A key's command, read by the host loop from `unread-command-events': whether
+# romacs-editing.el's selection policy has been written since the world was
+# restored, whether the dispatch ran in Lisp (`romacs--command-execute'
+# on the backtrace), and `transient-mark-mode', which the editing Lisp the
+# world now holds sets, a delayed variable startup sets again.  It carries a `delete-selection' property, as
+# `self-insert-command' does, with no region active.
+DISPATCH_INIT = """(defun world-live-dispatch ()
+  (interactive)
+  (let ((frames nil))
+    (mapbacktrace (lambda (_evald function _args _flags) (push function frames)))
+    (with-temp-file PART
+      (prin1 (list (romacs--written-p 'romacs-delete-selection-before-command)
+                   (and (memq 'romacs--command-execute frames) t)
+                   transient-mark-mode)
+             (current-buffer)))
+    (rename-file PART PATH t)))
+(put 'world-live-dispatch 'delete-selection t)
+(global-set-key [f12] #'world-live-dispatch)
+(run-with-timer 0.5 nil (lambda () (deactivate-mark) (setq unread-command-events (list 'f12))))
+"""
+
+
+def check_dispatch(launch, home, output):
+    """A key's dispatch in a restored launch and in a source boot."""
+    states = {}
+    for name, world in (('restored', {}), ('source', {'ROMACS_WORLD': 'off'})):
+        path = output / f'dispatch-{name}.state'
+        part = json.dumps(str(path) + '.part')
+        (home / 'config/romacs/init.el').write_text(DISPATCH_INIT.replace('PART', part).replace('PATH', json.dumps(str(path))))
+        entry = launch(f'dispatch-{name}', world, arguments=(), state=path)
+        states[name] = path.read_text() if (entry['world'] or {}).get('mode') == name else entry['world']
+    return states
 
 
 def main():
@@ -253,6 +289,9 @@ def main():
                 locale = check_locale(launch, home, output)
                 check('a restored launch takes its own locale, as a source boot and pinned GNU do there',
                       all(r['ok'] for r in locale), locale)
+                dispatch = check_dispatch(launch, home, output)
+                check('a restored launch\'s editing Lisp is the world\'s own and its keys dispatch natively; a source boot\'s, in Lisp',
+                      dispatch == {'restored': '(nil nil t)', 'source': '(t t t)'}, dispatch)
         report['status'] = 'PASS' if not report['failures'] else 'FAIL'
     except Exception as error:  # noqa: BLE001 - the report carries it
         report['error'] = repr(error)

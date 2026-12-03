@@ -36,9 +36,9 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
 /// Run after native command dispatch. Lisp slots keep request objects GC-rooted.
 pub fn after_command(vm: &mut Vm) -> Result<(), String> {
     // Not installed under --gnu-lisp: GNU's defun cannot make commands yet.
-    let request = vm.eval_source("(and (boundp 'romacs-eval-request) romacs-eval-request)")?;
+    if vm.variable_non_nil("romacs-eval-request") != Some(true) { return Ok(()); }
+    let request = vm.eval_source("romacs-eval-request")?;
     let request = request.display()?;
-    if request == "nil" { return Ok(()); }
     vm.eval_source("(setq romacs-eval-request nil)")?;
     let result = (|| -> Result<String, Failure> {
         // Not with-current-buffer: after loadup that is GNU's subr.el macro over

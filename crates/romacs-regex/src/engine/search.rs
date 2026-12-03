@@ -922,7 +922,24 @@ fn search_unchecked(
                     }
                     _ => None,
                 };
-                if let Some(scan @ (FoldedScan::Sparse(_) | FoldedScan::Table(_))) = folded {
+                let literal = if translate.is_none() && start <= text_len { pattern.backward_literal() } else { None };
+                if let Some(finder) = literal {
+                    // A match holds the literal at its start and ends by
+                    // `start`: the literal lies wholly in `end..start`.  Each
+                    // hit is tried from the nearest one down; the next lies
+                    // before this one's start.
+                    let mut upper = start;
+                    loop {
+                        let Some(idx) = finder.rfind(&text[end..upper]) else {
+                            break 'scan None;
+                        };
+                        let cand = end + idx;
+                        if let Some(result) = try_candidate!(cand, start) {
+                            break 'scan Some((cand, result.1));
+                        }
+                        upper = cand + finder.needle().len() - 1;
+                    }
+                } else if let Some(scan @ (FoldedScan::Sparse(_) | FoldedScan::Table(_))) = folded {
                     // Candidates descend from `start` to `end`: GNU's backward
                     // `re_search_2` tests one position per step.  The end of the
                     // text (no byte to test) is tried unconditionally, as the

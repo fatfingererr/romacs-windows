@@ -49,6 +49,12 @@ mod world_epoch_tests;
 #[path = "general_entry_tests.rs"]
 mod general_entry_tests;
 #[cfg(test)]
+#[path = "generated_entry_tests.rs"]
+mod generated_entry_tests;
+#[cfg(test)]
+#[path = "k_entry_tests.rs"]
+mod k_entry_tests;
+#[cfg(test)]
 #[path = "apply_site_tests.rs"]
 mod apply_site_tests;
 // The reading of machine code knows x86-64 alone.
@@ -213,6 +219,7 @@ mod control_tests {
             entries: vec![],
             inline_bodies: vec![],
             free_entries: vec![],
+            symbol_entries: [SymbolEntry::default(); SYMBOL_ENTRIES],
             #[cfg(debug_assertions)]
             resume: None,
         }
@@ -340,6 +347,7 @@ mod control_tests {
             entries: vec![],
             inline_bodies: vec![],
             free_entries: vec![],
+            symbol_entries: [SymbolEntry::default(); SYMBOL_ENTRIES],
             #[cfg(debug_assertions)]
             resume: None,
         };
@@ -1483,6 +1491,8 @@ pub(super) struct Engine<'a> {
     entries: Vec<EntryCache>,
     inline_bodies: Vec<Option<InlineBody>>,
     free_entries: Vec<usize>,
+    /// Symbols' resolutions, remembered (`SymbolEntry`).
+    symbol_entries: [SymbolEntry; SYMBOL_ENTRIES],
     #[cfg(debug_assertions)]
     resume: Option<(*mut Value, *const Inst)>,
 }
@@ -1793,6 +1803,7 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor
         entries: program.entries,
         inline_bodies: program.inline_bodies,
         free_entries: program.free_entries,
+        symbol_entries: [SymbolEntry::default(); SYMBOL_ENTRIES],
         #[cfg(debug_assertions)]
         resume: None,
     };
@@ -2413,7 +2424,7 @@ unsafe fn bind_late(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value
 unsafe fn unbind_late(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
-        if late_get(&e, r, (*pc).a) == Value::UNBOUND { return cold(e, r, pc); }
+        if !late_read(&e, *r.add((*pc).a)).is_some_and(|v| v != Value::UNBOUND) { return cold(e, r, pc); }
         advance(e, r, pc)
     }
 }
@@ -2424,9 +2435,10 @@ unsafe fn unbind_late(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
 unsafe fn read_late(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
-        let v = late_get(&e, r, (*pc).b);
-        if v == Value::UNBOUND { return cold(e, r, pc); }
-        *r.add((*pc).a) = v;
+        match late_read(&e, *r.add((*pc).b)) {
+            Some(v) if v != Value::UNBOUND => *r.add((*pc).a) = v,
+            _ => return cold(e, r, pc),
+        }
         advance(e, r, pc)
     }
 }
@@ -2661,22 +2673,58 @@ fn leave_call(e: &mut Engine<'_>, mark: usize) {
 fn leave_return(e: &mut Engine<'_>, mark: usize) {
     if mark != NO_MARK { e.vm.mutator.backtrace.leave(mark); }
 }
-#[inline(never)]
+/// The callee a call at PC names in its backtrace entry: the symbol of a
+/// named call, the value a `funcall` was given, else TARGET.
+///
 /// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn trace_call<const LISP: bool>(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst,
-    target: Value, start: usize, argc: usize) -> usize {
+/// As `trace_call`'s.
+#[inline(always)]
+// UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
+unsafe fn called_function(r: *mut Value, pc: *const Inst, target: Value) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
+    // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
     unsafe {
-        let function = if std::ptr::eq(pc, &K_CODE[0]) { *r.add(K_F) } else {
+        if std::ptr::eq(pc, &K_CODE[0]) { *r.add(K_F) } else {
             match (*pc).op {
                 Op::Direct(_, slot, ..) | Op::Sealed(_, slot, ..) => Value::reference(slot + 1, 7),
                 Op::Call(_, function, ..) => *r.add(function),
                 _ => target,
             }
-        };
+        }
+    }
+}
+/// A call's backtrace entry, the common case: its arguments in the caller's
+/// registers, no hook armed, room in the activations. It makes no call, so
+/// it saves no registers; any other case jumps to `trace_call_slow`.
+#[inline(never)]
+/// # Safety
+/// R is the running engine's current frame (`Engine::regs`) and PC an
+/// instruction of the function running in it: the registers and constants
+/// its operands name lie in that frame and code, as lowering checked.
+// UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
+unsafe fn trace_call<const LISP: bool>(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst,
+    target: Value, start: usize, argc: usize) -> usize {
+    // SAFETY: R and PC as the function's contract (`# Safety`).
+    // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
+    unsafe {
+        if e.apply_function.is_some() || e.vm.profiler.active || !e.vm.mutator.backtrace.has_room() {
+            return trace_call_slow::<LISP>(e, r, pc, target, start, argc);
+        }
+        let offset = r.add(start).offset_from(e.vm.mutator.stack.as_ptr()) as usize;
+        let args = backtrace::Arguments::Registers { stack: e.vm.mutator.stack.depth(), offset, count: argc };
+        e.vm.mutator.backtrace.enter_within(called_function(r, pc, target), args, e.vm.mutator.dynamic.len())
+    }
+}
+#[inline(never)]
+/// # Safety
+/// R is the running engine's current frame (`Engine::regs`) and PC an
+/// instruction of the function running in it: the registers and constants
+/// its operands name lie in that frame and code, as lowering checked.
+unsafe fn trace_call_slow<const LISP: bool>(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst,
+    target: Value, start: usize, argc: usize) -> usize {
+    // SAFETY: R and PC as the function's contract (`# Safety`).
+    unsafe {
+        let function = called_function(r, pc, target);
         // The spreader carries the final original function through nested
         // apply calls. Reading the outer call's first argument loses aliases
         // and can mislabel a real failing callee as apply itself.
@@ -2876,6 +2924,13 @@ unsafe fn direct(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
             if entry.simple_arity == PRIMITIVE_ENTRY {
                 return cached_primitive(e, r, pc, entry.target, i.d, argc);
             }
+            if entry.simple_arity == GENERATED_ENTRY {
+                #[cfg(test)]
+                {
+                    e.vm.generated_hits += 1;
+                }
+                return enter_generated(e, r, pc, entry.target, i.d, argc);
+            }
             if entry.simple_arity == GENERAL_ENTRY {
                 #[cfg(test)]
                 {
@@ -3017,8 +3072,24 @@ unsafe fn invoke(
                 if entry.simple_arity == LEAF_ENTRY + argc {
                     return leaf_call(e, r, pc, target, start, argc);
                 }
+                if entry.simple_arity == GENERATED_ENTRY {
+                    #[cfg(test)]
+                    {
+                        en.vm.generated_hits += 1;
+                    }
+                    return enter_generated(e, r, pc, target, start, argc);
+                }
             }
-            match remembered_closure(en.vm, &entry, target) { Some(closure) => closure, None => return resolve_entry(e, r, pc, target, start, argc) }
+            let Some(callee) = remembered_closure(en.vm, &entry, target) else {
+                return resolve_entry(e, r, pc, target, start, argc);
+            };
+            if entry.simple_arity == SYMBOL_LEAF_ENTRY + argc {
+                return leaf_call(e, r, pc, callee, start, argc);
+            }
+            if !callee.tag_is(4) {
+                return resolve_entry(e, r, pc, target, start, argc);
+            }
+            callee
         };
         let Some(closure) = en.vm.closures.get(target.payload() as usize) else {
             return fail(en, "invalid closure reference");
@@ -3098,6 +3169,11 @@ unsafe fn enter_closure(
         enter_frame_marked(e, r, pc, new, function, mark)
     }
 }
+/// The arity at which a call of F only copies its arguments
+/// (`enter_closure`): F's, when it has no captures, optionals or `&rest`.
+fn simple_arity(f: &Function) -> usize {
+    if f.captures == 0 && !f.rest && f.required == f.arity { f.arity } else { GENERAL_ENTRY }
+}
 /// Move N arguments from SRC to DST, which may overlap it (`apply`'s spread
 /// lies where a frame goes): the common counts read all before writing, so
 /// no call to `memmove`.
@@ -3158,8 +3234,7 @@ unsafe fn resolve_entry(
                     return Value::UNBOUND;
                 }
             }
-            let f = &en.vm.functions[function];
-            let simple_arity = if f.captures == 0 && !f.rest && f.required == f.arity { f.arity } else { GENERAL_ENTRY };
+            let simple_arity = simple_arity(&en.vm.functions[function]);
             let world_version = direct_site_version(en.vm, matches!((*pc).op, Op::Direct(..)), (*pc).b, target);
             if let Err(error) = lower_function(
                 en.vm,
@@ -3198,19 +3273,17 @@ unsafe fn resolve_entry(
             return invoke_out(e, r, pc, target, start, argc);
         }
         if let Some(d) = prim::generated(target) {
-            let Some(leaf) = prim::site_leaf(d, argc) else {
-                return enter_generated(e, r, pc, target, start, argc);
-            };
+            let leaf = prim::site_leaf(d, argc);
             en.inline_bodies[(*pc).site] = None;
             *en.entries.get_unchecked_mut((*pc).site) = EntryCache {
                 world_version: direct_site_version(en.vm, matches!((*pc).op, Op::Direct(..)), (*pc).b, target),
                 target,
-                function: leaf as usize,
+                function: leaf.map_or(0, |leaf| leaf as usize),
                 lowered: false,
-                simple_arity: LEAF_ENTRY + argc,
+                simple_arity: if leaf.is_some() { LEAF_ENTRY + argc } else { GENERATED_ENTRY },
                 primitive: None,
             };
-            return leaf_call(e, r, pc, target, start, argc);
+            return if leaf.is_some() { leaf_call(e, r, pc, target, start, argc) } else { enter_generated(e, r, pc, target, start, argc) };
         }
         if target.tag_is(6) {
             let Some(p) = prim::legacy(target) else {
@@ -3230,6 +3303,7 @@ unsafe fn resolve_entry(
                     | Primitive::ReadHostEvent
                     | Primitive::FormatModeLine
                     | Primitive::MakeInterpretedClosure
+                    | Primitive::EvalToplevel
             ) {
                 en.inline_bodies[(*pc).site] = None;
                 *en.entries.get_unchecked_mut((*pc).site) = EntryCache {
@@ -3277,14 +3351,18 @@ unsafe fn invoke_full(
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
         let function = target;
-        // Out of line: the alias walk's address-taken scratch would stop
-        // every tail dispatch below, so a funcall or apply in a loop grew
-        // the native stack.
-        let Some(target) = t2_resolve(&mut e, target) else {
+        // A remembered symbol's cell, else the alias walk out of line: its
+        // address-taken scratch would stop every tail dispatch below, so a
+        // funcall or apply in a loop grew the native stack.
+        let Some(target) = resolve_function(&mut e, target) else {
             return Value::UNBOUND;
         };
-        if target.tag_is(4) && symbol_entry(function) && matches!((*pc).op, Op::Call(..)) {
-            remember_symbol(&mut e, (*pc).site, function, target);
+        if symbol_entry(function) && matches!((*pc).op, Op::Call(..)) {
+            if target.tag_is(4) {
+                remember_symbol(&mut e, (*pc).site, function, target);
+            } else if remember_leaf(&mut e, (*pc).site, function, target, argc) {
+                return leaf_call(e, r, pc, target, start, argc);
+            }
         }
         if target == Value::reference(Primitive::Apply as usize, 6) {
             return apply(e, r, pc, start, argc);
@@ -3303,6 +3381,7 @@ unsafe fn invoke_full(
                 || target == Value::reference(Primitive::AutoloadDoLoad as usize, 6)
                 || target == Value::reference(Primitive::ReadHostEvent as usize, 6)
                 || target == Value::reference(Primitive::FormatModeLine as usize, 6)
+                || target == Value::reference(Primitive::EvalToplevel as usize, 6)
             {
                 return primitive(e, r, pc, target, start, argc);
             }
@@ -4150,13 +4229,107 @@ fn unprotect(e: &mut Engine<'_>) {
 /// R is the running engine's current frame (`Engine::regs`) and PC an
 /// instruction of the function running in it: the registers and constants
 /// its operands name lie in that frame and code, as lowering checked.
-unsafe fn t2_call(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
+unsafe fn t2_call(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
         let saved = k_count(*r.add(K_SAVED_N));
         let argc = k_count(*r.add(K_ARGS_N));
-        t2_dispatch(e, r, pc, *r.add(K_F), K_SAVED + saved, argc)
+        let target = *r.add(K_F);
+        if let Some((closure, function, simple_arity)) = k_remembered(&mut e, target) {
+            let width = K_SAVED + saved + argc;
+            return enter_closure(e, r, pc, closure, function, simple_arity, width, K_SAVED + saved, argc);
+        }
+        t2_dispatch(e, r, pc, target, K_SAVED + saved, argc)
     }
+}
+/// A symbol's resolution, remembered so the next call through it is one
+/// step: SLOT's own cell, no alias, macro or private obarray's symbol
+/// (`remember_symbol`'s terms), held what it resolved to at WORLD_VERSION;
+/// every function cell write advances the version, and a hit reads the
+/// cell again. Integers alone, so it holds no Value across a lend. When the
+/// cell held a closure of the lowered FUNCTION, a continuation's call
+/// (`t2_call`) enters it with SIMPLE_ARITY; else FUNCTION is `NO_FUNCTION`.
+#[derive(Clone, Copy, Default)]
+struct SymbolEntry {
+    slot: usize,
+    world_version: u64,
+    function: usize,
+    simple_arity: usize,
+}
+/// The `SymbolEntry`s an engine keeps: two for the symbols whose slot is
+/// the same modulo `SYMBOL_ENTRIES / 2`, so two that meet there both stay,
+/// as a hook's two members or an apply and the function it applies do.
+const SYMBOL_ENTRIES: usize = 16;
+/// A `SymbolEntry`'s FUNCTION when its cell held no lowered closure.
+const NO_FUNCTION: usize = usize::MAX;
+/// The slot of the symbol TARGET and its `SymbolEntry` when its resolution
+/// is remembered.
+#[inline(always)]
+fn remembered_slot(e: &Engine<'_>, target: Value) -> Option<(usize, SymbolEntry)> {
+    let slot = target.index_if(7)?.checked_sub(1)?;
+    let set = slot % (SYMBOL_ENTRIES / 2) * 2;
+    let current = |entry: &SymbolEntry| entry.slot == slot && entry.world_version == e.vm.world_version;
+    e.symbol_entries[set..set + 2].iter().find(|entry| current(entry)).map(|&entry| (slot, entry))
+}
+/// The closure TARGET's cell holds, its function and entry arity, when a
+/// `SymbolEntry` remembers them.
+#[inline(always)]
+fn k_remembered(e: &mut Engine<'_>, target: Value) -> Option<(Value, usize, usize)> {
+    let (slot, entry) = remembered_slot(e, target)?;
+    let closure = e.vm.slots.get(slot)?.function;
+    let function = closure.index_if(4).and_then(|i| e.vm.closures.get(i))?.function;
+    if function != entry.function {
+        return None;
+    }
+    #[cfg(test)]
+    {
+        e.vm.k_entry_hits += 1;
+    }
+    Some((closure, function, entry.simple_arity))
+}
+/// TARGET with its symbol function indirections followed: a remembered
+/// symbol's cell, else `t2_resolve`'s walk, remembered for the next call.
+/// `None` after recording the fault.
+#[inline(always)]
+fn resolve_function(e: &mut Engine<'_>, target: Value) -> Option<Value> {
+    if !symbol_entry(target) {
+        return Some(target);
+    }
+    let Some((slot, _)) = remembered_slot(e, target) else {
+        return resolve_and_remember(e, target);
+    };
+    #[cfg(test)]
+    {
+        e.vm.symbol_entry_hits += 1;
+    }
+    e.vm.slots.get(slot).map(|cell| cell.function)
+}
+/// `t2_resolve`, its answer remembered (`SymbolEntry`).
+#[inline(never)]
+fn resolve_and_remember(e: &mut Engine<'_>, target: Value) -> Option<Value> {
+    let resolved = t2_resolve(e, target)?;
+    remember_symbol_entry(e, target, resolved, NO_FUNCTION, 0);
+    Some(resolved)
+}
+/// Remember that SYMBOL's own cell holds RESOLVED, a closure of the lowered
+/// FUNCTION entered with SIMPLE_ARITY or `NO_FUNCTION` (`SymbolEntry`).
+/// Out of line: `HashSet::contains` takes its key's address, which would
+/// keep its caller's dispatch from being a tail call.
+#[inline(never)]
+fn remember_symbol_entry(e: &mut Engine<'_>, symbol: Value, resolved: Value, function: usize, simple_arity: usize) {
+    let Some(slot) = symbol.index_if(7).and_then(|i| i.checked_sub(1)) else { return };
+    if e.vm.slots.get(slot).is_none_or(|cell| cell.function != resolved)
+        || e.vm.macros.contains(&slot)
+        || e.vm.own_symbol_names.contains_key(&slot)
+    {
+        return;
+    }
+    // The set's newer entry, unless it is SLOT's own, becomes its older.
+    let set = slot % (SYMBOL_ENTRIES / 2) * 2;
+    if e.symbol_entries[set].slot != slot {
+        e.symbol_entries[set + 1] = e.symbol_entries[set];
+    }
+    e.symbol_entries[set] = SymbolEntry { slot, world_version: e.vm.world_version, function, simple_arity };
 }
 /// `K_CODE[1]`: run the continuation on `K_RES` and the saved registers;
 /// `K_CODE[3]` (`K_CAUGHT`): run a protected call's `caught` continuation
@@ -4200,7 +4373,7 @@ unsafe fn t2_dispatch(
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
         let function = target;
-        let Some(target) = t2_resolve(&mut e, target) else {
+        let Some(target) = resolve_function(&mut e, target) else {
             return Value::UNBOUND;
         };
         // A closure is neither an autoload nor a lambda list, `lend_target''s
@@ -4237,7 +4410,7 @@ unsafe fn t2_dispatch(
                 t2_dispatch(e, r, pc, target, offset - base, count)
             }
             // These use neither the site caches nor the caller's width.
-            Primitive::Throw | Primitive::Signal | Primitive::Load | Primitive::Require | Primitive::Eval | Primitive::Macroexpand | Primitive::AutoloadDoLoad | Primitive::ReadHostEvent | Primitive::FormatModeLine | Primitive::MakeInterpretedClosure => {
+            Primitive::Throw | Primitive::Signal | Primitive::Load | Primitive::Require | Primitive::Eval | Primitive::Macroexpand | Primitive::AutoloadDoLoad | Primitive::ReadHostEvent | Primitive::FormatModeLine | Primitive::MakeInterpretedClosure | Primitive::EvalToplevel => {
                 invoke_full(e, r, pc, target, start, argc)
             }
             _ => {
@@ -4297,6 +4470,34 @@ fn remember_symbol(e: &mut Engine<'_>, site: usize, symbol: Value, closure: Valu
     }
     e.entries[site].target = symbol;
     e.entries[site].world_version = e.vm.world_version;
+}
+/// Remember at the generic call SITE that SYMBOL's function is the leaf
+/// TARGET, which the site may run with ARGC arguments (`prim::site_leaf`), as
+/// `remember_symbol' remembers a closure and on the same terms: a `funcall'
+/// or `mapcar' of a primitive's symbol then calls its leaf without resolving
+/// the symbol again. Whether it did.
+#[inline(never)]
+fn remember_leaf(e: &mut Engine<'_>, site: usize, symbol: Value, target: Value, argc: usize) -> bool {
+    let Some(leaf) = prim::generated(target).and_then(|d| prim::site_leaf(d, argc)) else { return false };
+    let Some(slot) = symbol.index_if(7).and_then(|i| i.checked_sub(1)) else { return false };
+    if e.vm.profiler.next_call
+        || e.vm.slots.get(slot).is_none_or(|cell| cell.function != target)
+        || e.vm.macros.contains(&slot)
+        || e.vm.own_symbol_names.contains_key(&slot)
+        || site >= e.entries.len()
+    {
+        return false;
+    }
+    e.inline_bodies[site] = None;
+    e.entries[site] = EntryCache {
+        world_version: e.vm.world_version,
+        target: symbol,
+        function: leaf as usize,
+        lowered: false,
+        simple_arity: SYMBOL_LEAF_ENTRY + argc,
+        primitive: None,
+    };
+    true
 }
 /// Follow symbol function indirections; `None` after recording the fault.
 #[inline(never)]
@@ -4372,7 +4573,9 @@ fn t2_prepare_apply(
     }
 }
 /// A continuation's closure call: TARGET forced and lowered if need be, then
-/// entered as `invoke` enters one, its frame after the activation.
+/// entered as `invoke` enters one, its frame after the activation; the
+/// symbol the activation calls, `K_F`, remembered for the next (`SymbolEntry`)
+/// when its cell holds TARGET.
 #[inline(never)]
 /// # Safety
 /// R is the running engine's current frame (`Engine::regs`) and PC an
@@ -4414,8 +4617,10 @@ unsafe fn t2_enter_closure(
             en.error = Some(error);
             return Value::UNBOUND;
         }
+        let simple_arity = simple_arity(&en.vm.functions[function]);
+        remember_symbol_entry(en, *r.add(K_F), target, function, simple_arity);
         let width = k_width(*r.add(K_SAVED_N), *r.add(K_ARGS_N));
-        enter_closure(e, r, pc, target, function, GENERAL_ENTRY, width, start, argc)
+        enter_closure(e, r, pc, target, function, simple_arity, width, start, argc)
     }
 }
 // Resolve the ordinary primitive family once per call site. Each cached call
@@ -4467,7 +4672,7 @@ pub(crate) fn primitive_target(p: Primitive) -> PrimitiveCall {
         // The other loader primitives never come here: the engine lends them
         // (`loader_body`). These two run no Lisp.
         Provide | Featurep => feature_call,
-        Load | Require | Eval | Macroexpand | AutoloadDoLoad | ReadHostEvent | FormatModeLine => |_, _, _, _| {
+        Load | Require | Eval | Macroexpand | AutoloadDoLoad | ReadHostEvent | FormatModeLine | EvalToplevel => |_, _, _, _| {
             Err("a loader primitive is lent from its engine (`loader_body`), never called here".into())
         },
         Get | Put | RawPropertiesAt | GetCharProperty | BufferSubstring
@@ -4573,8 +4778,14 @@ fn primitive_value(
 /// `EntryCache::simple_arity' of a leaf site, plus its argument count; the
 /// leaf's body is in `function' (`prim::site_leaf').
 const LEAF_ENTRY: usize = usize::MAX / 2;
+/// `EntryCache::simple_arity' of a generic site that remembered its symbol's
+/// leaf (`remember_leaf'), plus its argument count.
+const SYMBOL_LEAF_ENTRY: usize = usize::MAX / 4;
 /// `EntryCache::simple_arity' of a legacy primitive's site.
 const PRIMITIVE_ENTRY: usize = usize::MAX - 1;
+/// `EntryCache::simple_arity' of a generated primitive's site with no site
+/// leaf (a T2 one, as `run-hook-with-args'): entered by `enter_generated'.
+const GENERATED_ENTRY: usize = usize::MAX - 2;
 /// `EntryCache::simple_arity' of a closure with captures, optionals or
 /// `&rest': at a direct site whose entry is current, `direct' enters the
 /// closure its symbol's cell holds by `enter_closure''s general path.
@@ -4757,10 +4968,24 @@ unsafe fn primitive(
         let base = r.offset_from(en.vm.mutator.stack.as_ptr()) as usize;
         let p = prim::legacy(target).expect("legacy primitive");
         debug_assert!(
-            matches!(p, Primitive::Load | Primitive::Require | Primitive::Eval | Primitive::Macroexpand | Primitive::AutoloadDoLoad | Primitive::ReadHostEvent | Primitive::FormatModeLine | Primitive::MakeInterpretedClosure),
+            matches!(p, Primitive::Load | Primitive::Require | Primitive::Eval | Primitive::Macroexpand | Primitive::AutoloadDoLoad | Primitive::ReadHostEvent | Primitive::FormatModeLine | Primitive::MakeInterpretedClosure | Primitive::EvalToplevel),
             "invoke_full sends only the primitives that run Lisp here"
         );
         debug_assert_eq!(r, en.regs, "a call runs in the current frame");
+        // Fautoload_do_load returns FUNDEF itself unless it is an autoload:
+        // `macroexpand-1` asks it of every head it expands, and none of
+        // them needs the lend.
+        if p == Primitive::AutoloadDoLoad && (1..=3).contains(&argc) {
+            let fundef = en.vm.mutator.stack[base + start];
+            if !en.vm.autoload_object(fundef) {
+                leave_native(en);
+                *r.add((*pc).a) = fundef;
+                if en.vm.mutator.deferred_writes.is_empty() {
+                    return advance(e, r, pc);
+                }
+                return drain_at(e, Pc::new(pc.add(1)));
+            }
+        }
         orchestrate(e, (Pc::new(pc), Box::new((p, base + start, argc))), loader_body, continue_at)
     }
 }
@@ -4933,6 +5158,14 @@ unsafe fn late_get(e: &Engine<'_>, r: *mut Value, reg: usize) -> Value {
         let v = *r.add(reg);
         if v.tag_is(5) { e.vm.read_capture_cell(v.payload() as usize) } else { v }
     }
+}
+/// `late_get` of the value V a late binding's register holds, without a
+/// call: V itself, or an unpaired cell's value; None for a paired cell,
+/// whose read is `cold`'s. The late handlers' common case, kept free of
+/// calls so it saves no registers.
+#[inline(always)]
+fn late_read(e: &Engine<'_>, v: Value) -> Option<Value> {
+    if v.tag_is(5) { e.vm.unpaired_cell(v.payload() as usize) } else { Some(v) }
 }
 /// `late_get` in the current frame, bounds-checked: for orchestration.
 fn late_value(e: &Engine<'_>, reg: usize) -> Value {

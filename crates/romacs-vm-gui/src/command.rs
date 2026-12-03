@@ -14,13 +14,6 @@ pub fn unwrap_event(event: InputEvent) -> InputEvent {
     }
 }
 
-/// Whether read_char has an event queued in Lisp: in
-/// `unread-post-input-method-events', `unread-command-events' or
-/// `unread-input-method-events'.
-pub fn unread_pending(vm: &mut Vm) -> Result<bool, String> {
-    Ok(!vm.eval_source("(or unread-post-input-method-events unread-command-events unread-input-method-events)")?.is_nil())
-}
-
 /// Keys one at a time, for tests without a host keyboard: a prefix waits
 /// for the rest of its sequence, which then runs as one command
 /// (`Vm::command_keys`). Whether a sequence is a prefix is its raw binding's
@@ -210,14 +203,14 @@ mod tests {
         let recent = |vm: &mut Vm| printed(vm, "(length (recent-keys))");
         let before = recent(&mut vm);
         vm.eval_source("(setq unread-command-events (list '(no-record . 120)))").unwrap();
-        assert!(unread_pending(&mut vm).unwrap());
+        assert!(vm.unread_pending());
         assert_eq!(vm.host_command().unwrap().command.as_deref(), Some("self-insert-command"));
         assert_eq!((printed(&mut vm, "(nthcdr 2 (car log))"), recent(&mut vm)), ("(120 [120])".into(), before.clone()));
         vm.eval_source("(setq unread-command-events (list '(t . 120)))").unwrap();
         vm.host_command().unwrap();
         assert_ne!(recent(&mut vm), before, "(t . EVENT) is recorded");
         vm.eval_source("(erase-buffer) (setq unread-input-method-events (list ?c) unread-command-events (list ?b) unread-post-input-method-events (list ?a))").unwrap();
-        while unread_pending(&mut vm).unwrap() { vm.host_command().unwrap(); }
+        while vm.unread_pending() { vm.host_command().unwrap(); }
         assert_eq!(printed(&mut vm, "(buffer-string)"), "\"abc\"");
     }
     /// The host's `return' is RET through `local-function-key-map' unless
