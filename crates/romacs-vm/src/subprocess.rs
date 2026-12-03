@@ -672,10 +672,19 @@ pub(crate) fn poll_retrying(fds: &[(RawFd, i16)], timeout: Option<std::time::Dur
 }
 
 /// FDS polled for at most TIMEOUT: a wait, which its caller runs in
-/// `Vm::wait` (or off the mutator). Retries EINTR until the deadline or a
-/// pending isolate interrupt (`host::interrupt_pending`).
+/// `Vm::wait` (or off the mutator). Returns zeroed events on EINTR so callers
+/// without a stop predicate can act on pending signals and debug-on-event
+/// immediately; wait owners that want EINTR retries call `poll_retrying`.
 pub(crate) fn poll(fds: &[(RawFd, i16)], timeout: Option<std::time::Duration>) -> io::Result<Vec<i16>> {
-    poll_retrying(fds, timeout, crate::host::interrupt_pending)
+    let millis = match timeout {
+        None => -1,
+        // Round up, so a wait never returns before its deadline.
+        Some(d) => i32::try_from(d.as_nanos().div_ceil(1_000_000)).unwrap_or(i32::MAX),
+    };
+    match poll_millis(fds, millis) {
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(vec![0; fds.len()]),
+        polled => polled,
+    }
 }
 
 /// FDS's events, polled for at most MILLIS (-1: no bound, 0: none, a
