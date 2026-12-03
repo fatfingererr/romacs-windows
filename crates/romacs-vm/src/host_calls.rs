@@ -1,5 +1,5 @@
 //! The calls the evaluator makes out of the VM, counted by name and by
-//! side (`romacs--host-calls`): each method of the four host traits, each
+//! side (`romacs--host-calls`): each method of the five host traits, each
 //! host.rs result the flight recorder's funnels see, and each call the
 //! evaluator's thread makes on the paint sender (romacs-display-runtime
 //! counts those, in romacs-display-protocol's `call_count`).
@@ -79,6 +79,13 @@ const SIDES: &[(&str, Side)] = &[
     ("terminal.input_state", Cross), ("terminal.changed_sessions", Cross), ("terminal.snapshot", Cross),
     ("terminal.close", Cross), ("terminal.transport_counts", Cross), ("terminal.helper_version", Cross),
     ("terminal.publication", Cross), ("terminal.published", Cross),
+    // browser_service.rs: the pages' mirror is locked against the thread
+    // that reads the helper's pushes, and requests go down its socket.
+    ("browser.open", Cross), ("browser.navigate", Cross), ("browser.go", Cross), ("browser.resize", Cross),
+    ("browser.set_hidden", Cross), ("browser.focus", Cross), ("browser.close", Cross), ("browser.page_state", Cross),
+    ("browser.settled", Cross), ("browser.call", Cross), ("browser.take_reply", Cross), ("browser.cancel", Cross),
+    ("browser.watch", Cross), ("browser.unwatch", Cross), ("browser.take_events", Cross), ("browser.status", Cross), ("browser.shutdown", Cross),
+    ("browser.pending_flag", Own),
     // paint_host.rs, one-way commands queued for the render thread:
     ("sender.submit_scene", Cross), ("sender.load_image", Cross), ("sender.retire_image", Cross),
     ("sender.debug_lose_device", Cross), ("sender.set_frame_alpha", Cross), ("sender.set_title", Cross),
@@ -231,6 +238,29 @@ impl TerminalHost for Counted<Box<dyn TerminalHost>> {
     }
 }
 
+impl crate::BrowserHost for Counted<Box<dyn crate::BrowserHost>> {
+    counted! { "browser";
+        fn open(&mut self, open: &crate::BrowserOpen) -> Result<u64, String>;
+        fn navigate(&mut self, page: u64, url: &str) -> Result<(), String>;
+        fn go(&mut self, page: u64, go: crate::BrowserGo) -> Result<(), String>;
+        fn resize(&mut self, page: u64, width: u32, height: u32, scale: f32) -> Result<(), String>;
+        fn set_hidden(&mut self, page: u64, hidden: bool) -> Result<(), String>;
+        fn focus(&mut self, page: u64, focused: bool) -> Result<(), String>;
+        fn close(&mut self, page: u64) -> Result<(), String>;
+        fn page_state(&mut self, page: u64) -> Result<crate::BrowserPageState, String>;
+        fn settled(&mut self, page: u64) -> Result<bool, String>;
+        fn call(&mut self, page: u64, method: &str, params: &str) -> Result<crate::BrowserTicket, String>;
+        fn take_reply(&mut self, id: u64) -> Option<Result<String, String>>;
+        fn cancel(&mut self, id: u64);
+        fn watch(&mut self, page: u64) -> Result<crate::BrowserTicket, String>;
+        fn unwatch(&mut self, id: u64);
+        fn take_events(&mut self) -> Vec<crate::BrowserEvent>;
+        fn status(&mut self) -> crate::BrowserStatus;
+        fn shutdown(&mut self);
+        fn pending_flag(&mut self) -> std::sync::Arc<std::sync::atomic::AtomicBool>;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,7 +275,8 @@ mod tests {
     #[test]
     fn every_trait_method_is_counted() {
         let traits = [("LayoutHost", "layout", include_str!("layout_host.rs")), ("DisplayHost", "display", include_str!("display_host.rs")),
-                      ("HostInput", "input", include_str!("host_input.rs")), ("TerminalHost", "terminal", include_str!("terminal_host.rs"))];
+                      ("HostInput", "input", include_str!("host_input.rs")), ("TerminalHost", "terminal", include_str!("terminal_host.rs")),
+                      ("BrowserHost", "browser", include_str!("browser_host.rs"))];
         let wrappers = include_str!("host_calls.rs");
         for (name, prefix, source) in traits {
             let methods = trait_methods(source, name);

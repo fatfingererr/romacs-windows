@@ -204,6 +204,7 @@ known! {
     RomacsInotifyWatchList = "romacs--inotify-watch-list",
     RomacsProcessIdle = "romacs--process-idle",
     RomacsIsolateIdle = "romacs--isolate-idle",
+    RomacsBrowserDispatch = "romacs--browser-dispatch",
     RomacsIsolates = "romacs--isolates",
     RomacsIsolateWaiting = "romacs--isolate-waiting",
     RomacsAutoSave = "romacs--auto-save",
