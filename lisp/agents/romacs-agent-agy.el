@@ -947,8 +947,15 @@ recorded prompt id) are ended.  EXISTING-IDS are recorded into
          (err (romacs-agent-driver-rpc-error object))
          (method (romacs-agent-driver-rpc-method id)))
     (pcase method
+      ;; A start request refused is a launch that failed, at once: not
+      ;; signed in, ACP's auth_required (-32000) answers `session/new'.
       ((guard (and err (member method '("initialize" "session/new" "session/resume"))))
-       (list (list :type 'error :text (format "Antigravity could not start: %s" err))))
+       (let ((auth (romacs-agent--agy-auth-error-p object)))
+         (list (list :type 'unstarted
+                     :text (if auth
+                               (format "Antigravity is not signed in (auth_required: %s): sign in, then stop and resume it" err)
+                             (format "Antigravity could not start: %s" err))
+                     :failure (and auth 'authentication)))))
       ("initialize" (list (list :type 'handshake :state (list :initialized t))))
       ((or "session/new" "session/resume") (romacs-agent--agy-answer-session context state result))
       ("session/set_config_option" (romacs-agent--agy-answer-config state id result err))
