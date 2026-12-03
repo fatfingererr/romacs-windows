@@ -405,6 +405,22 @@ fn select_a_and_show_b(vm: &mut Vm) {
 }
 
 #[test]
+fn a_resumed_command_keeps_its_last_command_event() {
+    let mut vm = bootstrap();
+    select_a_and_show_b(&mut vm);
+    text(&mut vm, r#"(global-set-key [f8] (lambda () (interactive)
+      (call-process "sleep" nil nil nil "0.12")
+      (push last-command-event s1-events)))"#);
+    vm.set_host_input(Some(Box::new(PeekKeyboard::new([
+        CommandEvent::Named("f8".into()), CommandEvent::Named("f9".into()), CommandEvent::Character(120),
+    ]))));
+    let outcome = vm.host_command().unwrap();
+    assert!(outcome.signal.is_none(), "{outcome:?}");
+    assert_eq!(text(&mut vm, r#"(list s1-events (with-current-buffer "turn-B" (buffer-string)))"#),
+        r#"((f8) "x")"#);
+}
+
+#[test]
 fn the_parked_callers_read_takes_raw_typeahead() {
     let mut vm = bootstrap();
     select_a_and_show_b(&mut vm);

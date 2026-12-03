@@ -42,7 +42,7 @@ pub(super) struct ParkedTurn {
     input: CommandKeys,
     typing: Vec<crate::typing::Active>,
     command_point: (i64, Value),
-    command_variables: [Value; 8],
+    command_variables: [Value; 9],
     owner: Option<Value>,
     owner_published: bool,
     current: Value,
@@ -78,7 +78,7 @@ impl Vm {
         }
     }
 
-    fn park_turn(&mut self, bindings: ParkedBindings, owner: Value, current: Value, command_variables: [Value; 8], wait: Option<&WaitRecord>) {
+    fn park_turn(&mut self, bindings: ParkedBindings, owner: Value, current: Value, command_variables: [Value; 9], wait: Option<&WaitRecord>) {
         let mut next = Mutator::new();
         let debug_events = self.debug_event_mask();
         next.process_signals = false;
@@ -118,7 +118,7 @@ impl Vm {
         self.set_var(self.buffer_slot, owner);
         self.set_var(self.known_captured(Known::QuitFlag), Value::NIL);
         let zero = Value::integer(0).unwrap_or(Value::NIL);
-        let reset = self.restore_turn_command_variables([Value::NIL, Value::NIL, zero, zero, Value::NIL, Value::NIL, Value::NIL, Value::NIL]);
+        let reset = self.restore_turn_command_variables([Value::NIL, Value::NIL, zero, zero, Value::NIL, Value::NIL, Value::NIL, Value::NIL, Value::NIL]);
         debug_assert!(reset.is_ok(), "a fresh turn's command context accepts its defaults");
         let slot = self.slot("#:vm2-match-buffer");
         self.set_var(slot, Value::NIL);

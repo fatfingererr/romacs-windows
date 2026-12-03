@@ -43,11 +43,11 @@ use stream::Act;
 
 impl Vm {
     /// The in-flight command variables parked with its keys.
-    pub(crate) fn turn_command_variables(&mut self) -> [Value; 8] {
+    pub(crate) fn turn_command_variables(&mut self) -> [Value; 9] {
         TURN_COMMAND_VARIABLES.map(|name| get(self, name))
     }
 
-    pub(crate) fn restore_turn_command_variables(&mut self, values: [Value; 8]) -> crate::Result<()> {
+    pub(crate) fn restore_turn_command_variables(&mut self, values: [Value; 9]) -> crate::Result<()> {
         for (name, value) in TURN_COMMAND_VARIABLES.into_iter().zip(values) {
             put_raw(self, name, value)?;
         }
@@ -173,9 +173,9 @@ fn var(vm: &mut Vm, name: impl Named) -> Value {
     }
 }
 
-const TURN_COMMAND_VARIABLES: [Known; 8] = [Known::DeactivateMark, Known::ThisCommandKeysShiftTranslated,
+const TURN_COMMAND_VARIABLES: [Known; 9] = [Known::DeactivateMark, Known::ThisCommandKeysShiftTranslated,
     Known::RomacsCommandLoopLevel, Known::RomacsMinibufLevel, Known::ThisCommand,
-    Known::RealThisCommand, Known::ThisOriginalCommand, Known::CurrentPrefixArg];
+    Known::RealThisCommand, Known::ThisOriginalCommand, Known::CurrentPrefixArg, Known::LastCommandEvent];
 
 /// The input-stream cell the variable at SLOT is, when its redirect is that
 /// cell's: not while a world build tracks it, nor before its first access
