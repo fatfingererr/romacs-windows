@@ -396,7 +396,9 @@ old helper's end never marks it dead."
 background."
   (romacs-browser-tests--with 'stub
     (let* ((profiles (expand-file-name "romacs/browser/profiles" (or (getenv "XDG_RUNTIME_DIR") temporary-file-directory)))
-           (count (lambda () (length (and (file-directory-p profiles) (directory-files profiles nil "\\`romacs-browser-")))))
+           ;; This session's only: another's may be ending beside it.
+           (mine (format "\\`romacs-browser-%d-" (emacs-pid)))
+           (count (lambda () (length (and (file-directory-p profiles) (directory-files profiles nil mine)))))
            (page (romacs-browser-open-page (romacs-browser-tests--page dir "a.html" "A"))))
       (romacs-browser-wait-load page 30)
       (should (= (funcall count) 1))
@@ -404,6 +406,29 @@ background."
       (let ((until (+ (float-time) 10)))
         (while (and (> (funcall count) 0) (< (float-time) until)) (sleep-for 0.05)))
       (should (= (funcall count) 0)))))
+
+;; A child session's exit right after `romacs-browser-shutdown', with
+;; the real helper: CEF writes its profile until it has exited.
+(ert-deftest romacs-browser-exit-after-shutdown-leaves-no-profile ()
+  "A session that shuts its browser down and exits at once leaves no
+temporary profile: its exit waits for the helper the shutdown let go of."
+  (romacs-browser-tests--with 'cef
+    (let* ((run (expand-file-name "run" dir))
+           (profiles (expand-file-name "romacs/browser/profiles" run))
+           (form `(progn (require 'romacs-browser)
+                         (setq romacs-browser-helper-program ,romacs-browser-helper-program
+                               romacs-browser-cef-path ',romacs-browser-cef-path)
+                         (romacs-browser-wait-load (romacs-browser-open-page ,(romacs-browser-tests--page dir "a.html" "A")) 30)
+                         (message "profiles: %S" (directory-files ,profiles nil "\\`romacs-browser-"))
+                         (romacs-browser-shutdown)))
+           (process-environment (cons (concat "XDG_RUNTIME_DIR=" run) process-environment)))
+      (with-temp-buffer
+        (should (eql 0 (call-process (expand-file-name invocation-name invocation-directory) nil t nil
+                                     "--batch" "--eval" (prin1-to-string form))))
+        ;; The child had a profile to remove.
+        (goto-char (point-min))
+        (should (re-search-forward "^profiles: (\"romacs-browser-" nil t)))
+      (should-not (directory-files profiles nil "\\`romacs-browser-")))))
 
 (defun romacs-browser-tests--kill-renderers ()
   "Kill this session's helper's renderers a second from now, as a crash
