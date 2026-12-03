@@ -42,6 +42,7 @@ fn main() {
     // spaced spelling and the spaces-collapsed one are keys: XPM colour values
     // and Lisp colour specs in the wild use either.
     let mut colors: BTreeMap<String, (u8, u8, u8)> = BTreeMap::new();
+    let mut names: Vec<String> = Vec::new();
     let mut entries = 0;
     for line in content.lines() {
         let line = line.trim();
@@ -62,6 +63,7 @@ fn main() {
             continue;
         }
         entries += 1;
+        names.push(name.clone());
         let lower = name.to_lowercase();
         let collapsed = lower.replace(' ', "");
         colors.entry(lower).or_insert((red, green, blue));
@@ -84,6 +86,12 @@ fn main() {
     code.push_str("        _ => None,\n");
     code.push_str("    }\n");
     code.push_str("}\n");
+    code.push_str("\n/// Every name of the X11 color database, as `etc/rgb.txt` spells it.\n");
+    code.push_str("pub const X11_COLOR_NAMES: &[&str] = &[\n");
+    for name in &names {
+        code.push_str(&format!("    {name:?},\n"));
+    }
+    code.push_str("];\n");
 
     // A table that came out short resolves names to nothing, which is the
     // failure this table exists to prevent (issue #545) -- so say so where
