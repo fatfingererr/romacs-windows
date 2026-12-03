@@ -92,6 +92,86 @@ of all, equal those made anew; each is kept again for the next change."
     (romacs-agent--raise lead '(:type usage :context-used 900 :seq 15))
     (romacs-agent-summary-cache-tests--same)))
 
+(defmacro romacs-agent-summary-cache-tests--counting (made &rest body)
+  "Run BODY counting in MADE each summary made (`romacs-agent-summary--of')."
+  (declare (indent 1))
+  `(let ((of (symbol-function 'romacs-agent-summary--of)))
+     (cl-letf (((symbol-function 'romacs-agent-summary--of)
+                (lambda (&rest args) (cl-incf ,made) (apply of args))))
+       ,@body)))
+
+(ert-deftest romacs-agent-summary-cache-keeps-it-through-a-stream ()
+  ;; A stream's increments change nothing a summary says but the time: the
+  ;; kept one says the new time and is not made again; the next other
+  ;; event makes it again.
+  (romacs-agent-summary-cache-tests--with
+    (let ((id (romacs-agent-id lead)) (made 0))
+      (romacs-agent--raise lead '(:type input :seq 11 :request "p11" :text "Go" :time 100.0))
+      (romacs-agent-summary id)
+      (romacs-agent-summary-cache-tests--counting made
+        (romacs-agent--raise lead '(:type delta :text "Hel" :message "m1" :seq 12 :time 101.0))
+        (romacs-agent--raise lead '(:type thinking :text "Hmm" :seq 13 :time 102.0))
+        (romacs-agent--raise lead '(:type tool-output :id "t1" :text "out\n" :seq 14 :time 103.0))
+        (should (eql (romacs-agent-summary-last-time (romacs-agent-summary id)) 103.0))
+        (should (= made 0))
+        (romacs-agent--raise lead '(:type done :seq 15 :time 104.0))
+        (romacs-agent-summary id)
+        (should (= made 1)))
+      (romacs-agent-summary-cache-tests--same))))
+
+(ert-deftest romacs-agent-summary-cache-drops-it-for-a-copy-s-stream ()
+  ;; Another record of the same id (a replay's copy) streaming says
+  ;; nothing of the session its summary was made from.
+  (romacs-agent-summary-cache-tests--with
+    (let* ((id (romacs-agent-id lead))
+           (copy (romacs-agent--make :id id :harness 'codex :provider "codex" :cwd "/p/cache/" :state 'running)))
+      (romacs-agent--raise lead '(:type input :seq 11 :request "p11" :text "Go" :time 100.0))
+      (romacs-agent-summary id)
+      (romacs-agent--raise copy '(:type delta :text "Old" :message "m0" :seq 3 :time 5.0))
+      (should (eql (romacs-agent-summary-last-time (romacs-agent-summary id)) 100.0))
+      (romacs-agent-summary-cache-tests--same))))
+
+(ert-deftest romacs-agent-summary-cache-keeps-it-through-a-streamed-line ()
+  ;; A harness's journal line of a stream's increment alone leaves the
+  ;; summary kept, retimed; a line with more makes it again.
+  (romacs-agent-summary-cache-tests--with
+    (let ((id (romacs-agent-id lead)) (made 0)
+          (line (lambda (seq out)
+                  (json-parse-string (format "{\"seq\":%d,\"t\":%d.5,\"out\":%s}" seq seq out)))))
+      (romacs-agent--raise lead '(:type input :seq 11 :request "p11" :text "Go" :time 100.0))
+      (romacs-agent-summary id)
+      (romacs-agent-summary-cache-tests--counting made
+        (romacs-agent--record
+         lead (funcall line 12 "{\"method\":\"item/agentMessage/delta\",\"params\":{\"itemId\":\"i1\",\"delta\":\"Hi\"}}"))
+        (should (eql (romacs-agent-summary-last-time (romacs-agent-summary id)) 12.5))
+        (should (= made 0))
+        (romacs-agent--record lead (funcall line 13 "\"not a message\""))
+        (romacs-agent-summary id)
+        (should (= made 1)))
+      (romacs-agent-summary-cache-tests--same))))
+
+(ert-deftest romacs-agent-summary-cache-reads-the-default-effort-once ()
+  ;; Its default effort is read again only when what it is read from
+  ;; changes: the models and the providers, seen at once.
+  (romacs-agent-summary-cache-tests--with
+    (let ((id (romacs-agent-id other)) (reads 0) (read (symbol-function 'romacs-agent-ui--default-effort))
+          (romacs-agent-models '((codex ("m" :default-effort "low" :efforts ("low" "high"))))))
+      (cl-letf (((symbol-function 'romacs-agent-ui--default-effort)
+                 (lambda (&rest args) (cl-incf reads) (apply read args))))
+        (setf (romacs-agent-model other) "m")
+        (romacs-agent--changed other)
+        (should (equal (romacs-agent-summary-default-effort (romacs-agent-summary id)) "low"))
+        (romacs-agent--changed other)
+        (should (equal (romacs-agent-summary-default-effort (romacs-agent-summary id)) "low"))
+        (should (= reads 1))
+        (setq romacs-agent-models '((codex ("m" :default-effort "high" :efforts ("low" "high")))))
+        (should (equal (romacs-agent-summary-default-effort (romacs-agent-summary id)) "high"))
+        (let ((romacs-agent-providers
+               (cons '("codex" :harness codex :models (("m" :default-effort "low" :efforts ("low"))))
+                     romacs-agent-providers)))
+          (should (equal (romacs-agent-summary-default-effort (romacs-agent-summary id)) "low")))
+        (should (= reads 3))))))
+
 (ert-deftest romacs-agent-summary-cache-follows-the-plan-offer ()
   (romacs-agent-summary-cache-tests--with
     (let ((event (car (romacs-agent--codex-item

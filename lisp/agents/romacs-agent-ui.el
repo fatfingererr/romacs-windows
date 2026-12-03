@@ -580,12 +580,12 @@ whole turn, and is seen now, as opening the task's chat sees it."
                  romacs-agent-ui--turn-starts)))))
 
 (defun romacs-agent-ui--on-event (session event)
-  "Follow SESSION's EVENT in what runs under it and above it, its header,
-and the views a changed state moves (the chat draws it itself)."
+  "Follow SESSION's EVENT in what runs under it and above it, and the
+views a changed state moves (the chat draws it, and its header, itself:
+`romacs-agent-log--on-event')."
   (romacs-agent-ui--see-failed-children session event)
-  (let ((moved (romacs-agent-ui--track-children session event)))
-    (romacs-agent-ui--header-refresh session)
-    (when moved (romacs-agent-ui--batch))))
+  (when (romacs-agent-ui--track-children session event)
+    (romacs-agent-ui--batch)))
 
 (add-hook 'romacs-agent-event-functions #'romacs-agent-ui--on-event)
 
@@ -839,21 +839,33 @@ nothing more."
         (romacs-agent--model-default-effort
          session (if model (plist-put (copy-sequence selection) :model model) selection)))))
 
-(defvar-local romacs-agent-ui--header-default-effort nil
-  "The chat's running model and catalogue state, with its default effort.")
+(defvar romacs-agent-ui--default-efforts (make-hash-table :test #'eq :weakness 'key)
+  "Each session's default effort as last read, by session: (KEY . EFFORT),
+KEY all it was read from (`romacs-agent-ui--kept-default-effort').")
+
+(defun romacs-agent-ui--kept-default-effort (session)
+  "SESSION's default effort for its own selection
+\(`romacs-agent-ui--default-effort'), read again only when what it is
+read from changed: the selection, the model SESSION runs, its harness,
+the effort it reported, its instance's models asked for, and
+`romacs-agent-models' and the providers as they are now, so a change to
+either is seen at once."
+  (let* ((selection (romacs-agent--selection session))
+         (key (list selection (romacs-agent-model session) (romacs-agent-harness session)
+                    (plist-get (romacs-agent-driver-state session) :reported-effort)
+                    (gethash (romacs-agent-provider session) romacs-agent--models-probes)
+                    romacs-agent-models (romacs-agent--providers)))
+         (kept (gethash session romacs-agent-ui--default-efforts)))
+    (if (equal key (car kept))
+        (cdr kept)
+      (cdr (puthash session (cons key (romacs-agent-ui--default-effort session selection))
+                    romacs-agent-ui--default-efforts)))))
 
 (defun romacs-agent-ui--current-effort (session)
-  "The effort to display for SESSION, without reading a catalogue per event."
+  "The effort to display for SESSION: its own, else its default as kept
+\(`romacs-agent-ui--kept-default-effort'), no catalogue read per event."
   (or (plist-get (romacs-agent-options session) :effort)
-      (let* ((selection (romacs-agent--selection session))
-             (key (list selection (romacs-agent-model session) (romacs-agent-harness session)
-                        (plist-get (romacs-agent-driver-state session) :reported-effort)
-                        (gethash (romacs-agent-provider session) romacs-agent--models-probes)
-                        romacs-agent-models (romacs-agent--providers))))
-        (unless (equal key (car romacs-agent-ui--header-default-effort))
-          (setq romacs-agent-ui--header-default-effort
-                (cons key (romacs-agent-ui--default-effort session selection))))
-        (cdr romacs-agent-ui--header-default-effort))))
+      (romacs-agent-ui--kept-default-effort session)))
 
 (defun romacs-agent-ui--header-inputs (session &optional summary)
   "All that SESSION's header reads of it, a plist, with whether glyphs
@@ -1038,13 +1050,14 @@ session is no recorded one."
         (romacs-agent-log--header-show)))))
 
 (defun romacs-agent-ui--models-reported (instance)
-  "Refresh the default effort in chats of INSTANCE."
+  "Read every session's default effort again, and refresh the header of
+the chats of INSTANCE."
+  (clrhash romacs-agent-ui--default-efforts)
   (let ((provider (plist-get instance :name)))
     (dolist (buffer (buffer-list))
       (when-let* ((session (buffer-local-value 'romacs-agent-log--session buffer))
                   ((equal (romacs-agent-provider session) provider)))
         (with-current-buffer buffer
-          (setq romacs-agent-ui--header-default-effort nil)
           (romacs-agent-log--header-show))))))
 
 (add-hook 'romacs-agent-models-changed-functions #'romacs-agent-ui--models-reported)

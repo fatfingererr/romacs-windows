@@ -348,6 +348,28 @@ next read.")
   "Session ID's summary no longer says it: made again when next read."
   (remhash id romacs-agent--summaries))
 
+(defconst romacs-agent--increments '(delta thinking tool-output)
+  "The events of a stream's increments, as they come: a reply's text, its
+reasoning's, a running tool's output.  Applying one changes no fact of its
+session a summary says (`romacs-agent-summary') but its last time, so
+raising one keeps the summary, retimed: an event function that writes such
+a fact on one drops the summary itself (`romacs-agent--summary-stale').")
+
+(declare-function romacs-agent-summary--retime "romacs-agent-summary" (session))
+
+(defun romacs-agent--increments-only-p (record cursor events)
+  "Whether journal RECORD, of driver CURSOR and decoded EVENTS, changes no
+fact a summary says, its time aside: a harness's line (its \"out\", no
+\"in\", no CURSOR) whose EVENTS are a stream's increments alone
+\(`romacs-agent--increments'), the parser's note of what streamed, or
+none at all."
+  (and (hash-table-p (gethash "out" record)) (eq (gethash "in" record :absent) :absent) (null cursor)
+       (cl-every (lambda (event)
+                   (let ((type (plist-get event :type)) (state (plist-get event :state)))
+                     (or (memq type romacs-agent--increments)
+                         (and (eq type 'record-state) (eq (car state) :streamed) (null (cddr state))))))
+                 events)))
+
 (defun romacs-agent--changed (session)
   "Tell SESSION's views its state changed where no harness event says so
 \(a turn launched, a selection armed or in effect, its options set, its
@@ -2557,12 +2579,15 @@ harness's, the one EVENT names when it does (`romacs-agent-switch-harness')."
   "Apply EVENT to SESSION's state and give it to the event functions.
 A usage report is no activity of SESSION's: a session asked its
 account's usage while idle stays as idle (its reaper, its place on the
-board)."
+board).  SESSION's summary is made again when next read, except after a
+stream's increment (`romacs-agent--increments'), which only retimes it."
   (when-let* ((time (plist-get event :time))
               ((not (eq (plist-get event :type) 'rate-limit))))
     (setf (romacs-agent-last-time session) time))
   (romacs-agent--apply-event session event)
-  (romacs-agent--summary-stale (romacs-agent-id session))
+  (if (memq (plist-get event :type) romacs-agent--increments)
+      (romacs-agent-summary--retime session)
+    (romacs-agent--summary-stale (romacs-agent-id session)))
   (romacs-agent--run-hook 'romacs-agent-event-functions session event))
 
 (defcustom romacs-agent-preambles
@@ -2902,19 +2927,23 @@ The original session acknowledges held notes during catch-up."
         ;; is none of its records'.
         (unless (eq harness (romacs-agent-harness session))
           (setf (romacs-agent-harness-session session) nil))
-        (setf (romacs-agent-harness session) harness (romacs-agent-driver session) nil)))
+        (setf (romacs-agent-harness session) harness (romacs-agent-driver session) nil)
+        (romacs-agent--summary-stale (romacs-agent-id session))))
     (when (and (integerp seq) (> seq (romacs-agent-seq session)))
       (setf (romacs-agent-seq session) seq)
-      (when-let* ((cursor (romacs-agent--record-cursor record)))
-        (romacs-agent--apply-driver-state session cursor))
-      (let ((input (gethash "in" record :absent)))
+      (let ((cursor (romacs-agent--record-cursor record))
+            (input (gethash "in" record :absent)))
+        (when cursor
+          (romacs-agent--apply-driver-state session cursor))
         (unless (eq input :absent)
           (romacs-agent--record-echo session input))
-        (let* ((events (romacs-agent--apply-record-events session (romacs-agent--record-events session record input)))
+        (let* ((decoded (romacs-agent--record-events session record input))
+               (events (romacs-agent--apply-record-events session decoded))
                (time (gethash "t" record))
                (ends (cl-some (lambda (event) (memq (plist-get event :type) '(done exit))) events)))
           ;; Its bookkeeping (a request withdrawn) raises no event.
-          (romacs-agent--summary-stale (romacs-agent-id session))
+          (unless (romacs-agent--increments-only-p record cursor decoded)
+            (romacs-agent--summary-stale (romacs-agent-id session)))
           (romacs-agent--deliver-record-events session events seq time)
           (romacs-agent--after-record session seq ends))))))
 

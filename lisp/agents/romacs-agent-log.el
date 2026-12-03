@@ -1842,16 +1842,20 @@ HISTORY says the chat shows a read-only transcript."
 ;;; Events
 
 (defun romacs-agent-log--on-event (session event)
-  "Draw SESSION's EVENT in its chat, once: a record drawn already is not."
+  "Draw SESSION's EVENT in its chat, once: a record drawn already is not.
+Its header says what SESSION says after it, drawn or not."
   (when-let* ((buffer (gethash (romacs-agent-id session) romacs-agent-log--chats))
-              ((buffer-live-p buffer))
-              ;; Not drawn yet: its fill will draw this.
-              ((buffer-local-value 'romacs-agent-log--filled buffer)))
-    (with-current-buffer buffer (romacs-agent-log--draw-live session event))))
+              ((buffer-live-p buffer)))
+    (with-current-buffer buffer
+      (cond (romacs-agent-log--filled (romacs-agent-log--draw-live session event))
+            ;; Not drawn yet: its fill will draw this.  A copy a journal
+            ;; is replayed into names the same chat, and says nothing here.
+            ((eq romacs-agent-log--session session) (romacs-agent-log--header-show))))))
 
 (defun romacs-agent-log--draw-live (session event)
   "Draw SESSION's live EVENT in the current chat, once: a record drawn
-already is not.  Each source's live events come here."
+already is not.  Each source's live events come here, and the header
+says what the chat's session says after each."
   (let ((seq (plist-get event :seq)))
     (when (or (null seq) (> seq romacs-agent-log--seq))
       (unless (and (eq session romacs-agent-log--session)
@@ -1863,8 +1867,8 @@ already is not.  Each source's live events come here."
       (when (and seq (plist-get event :last)) (setq romacs-agent-log--seq seq))
       (romacs-agent-composer-observe-event (current-buffer) session event)
       (romacs-agent-log--separator)
-      (when (eq (car romacs-agent-log--state) 'working) (romacs-agent-log--tick-start))
-      (romacs-agent-log--header-show))))
+      (when (eq (car romacs-agent-log--state) 'working) (romacs-agent-log--tick-start)))
+    (romacs-agent-log--header-show)))
 
 (add-hook 'romacs-agent-event-functions #'romacs-agent-log--on-event)
 

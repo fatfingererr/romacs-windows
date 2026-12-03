@@ -40,6 +40,7 @@
 (declare-function romacs-agent-ui--shown-key "romacs-agent-ui" (key parent done failed))
 (declare-function romacs-agent-ui--state-key "romacs-agent-ui" (session))
 (declare-function romacs-agent-ui--default-effort "romacs-agent-ui" (session selection))
+(declare-function romacs-agent-ui--kept-default-effort "romacs-agent-ui" (session))
 (declare-function romacs-agent-watch-unit "romacs-agent-watch" (session))
 
 (cl-defstruct (romacs-agent-summary (:type list) :named
@@ -197,10 +198,12 @@ it OFFERs to proceed with while that waits on the user
 sessions on one model share its catalogue's read.")
 
 (defun romacs-agent-summary--default-effort (session selection)
-  "SESSION's default effort for SELECTION (`romacs-agent-ui--default-effort'),
-read once a summary pass (`romacs-agent-summary--defaults')."
+  "SESSION's default effort for SELECTION, its own selection
+\(`romacs-agent-ui--default-effort'): as its chat's header keeps it
+\(`romacs-agent-ui--kept-default-effort'), else read once a summary pass
+of every session (`romacs-agent-summary--defaults')."
   (if (null romacs-agent-summary--defaults)
-      (romacs-agent-ui--default-effort session selection)
+      (romacs-agent-ui--kept-default-effort session)
     (let* ((key (list (romacs-agent-harness session) selection (romacs-agent-model session)
                       (plist-get (romacs-agent-driver-state session) :reported-effort)))
            (known (gethash key romacs-agent-summary--defaults 'unread)))
@@ -307,6 +310,22 @@ and kept, as (STAMP KNOWN . SUMMARY)."
         (cddr kept)
       (cddr (puthash id (cl-list* stamp known (romacs-agent-summary--of source (if make (funcall make) stamp) known))
                      romacs-agent--summaries)))))
+
+(defun romacs-agent-summary--retime (session)
+  "Make SESSION's kept summary, if any, say its last time, all else as it
+was: a stream's increment changes nothing more of what it says
+\(`romacs-agent--increments').  A copy of it is kept in its place, so the
+one a view may hold stays as it was, and none is made again
+\(`romacs-agent-summary--of').  One made from another record of its id (a
+replay's copy, a store row) is dropped instead, as any other event does."
+  (let* ((id (romacs-agent-id session)) (time (romacs-agent-last-time session))
+         (kept (gethash id romacs-agent--summaries)))
+    (cond ((null kept))
+          ((not (eq (car kept) session)) (romacs-agent--summary-stale id))
+          ((not (eql (romacs-agent-summary-last-time (cddr kept)) time))
+           (let ((summary (copy-sequence (cddr kept))))
+             (setf (romacs-agent-summary-last-time summary) time)
+             (puthash id (cl-list* session (cadr kept) summary) romacs-agent--summaries))))))
 
 (defun romacs-agent-summary-kept (id)
   "Session ID's summary as kept, not checked against what it was made
