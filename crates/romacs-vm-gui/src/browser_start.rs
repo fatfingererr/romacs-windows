@@ -90,6 +90,9 @@ pub(crate) fn start(start: &Start<'_>) -> Result<Helper, String> {
     if !start.helper.is_file() {
         return Err(format!("The browser helper {} is not installed.", start.helper.display()));
     }
+    for base in endpoint_bases(&helper_env(romacs_vm::host::inherited_env())) {
+        remove_stale_endpoints(&base);
+    }
     let runtimes = stage::find(start.cef_path);
     let mut tried = Vec::new();
     for runtime in &runtimes {
@@ -218,6 +221,26 @@ pub(crate) fn helper_env(env: Vec<(std::ffi::OsString, std::ffi::OsString)>) -> 
     }).collect()
 }
 
+/// Where a helper given ENV puts its display endpoint: its runtime
+/// directory, else (when the socket would not fit there) its temporary one.
+fn endpoint_bases(env: &[(std::ffi::OsString, std::ffi::OsString)]) -> Vec<PathBuf> {
+    let get = |key: &str| env.iter().find(|(name, _)| name == key).map(|(_, value)| PathBuf::from(value));
+    get("XDG_RUNTIME_DIR").into_iter().chain([get("TMPDIR").unwrap_or_else(|| "/tmp".into())]).collect()
+}
+
+/// Remove each `romacs-browser-PID` endpoint directory under BASE whose
+/// helper is dead: one killed by a signal leaves its own behind.
+fn remove_stale_endpoints(base: &Path) {
+    let Ok(entries) = std::fs::read_dir(base) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let pid = name.to_str().and_then(|name| name.strip_prefix("romacs-browser-")).and_then(|pid| pid.parse::<u32>().ok());
+        if pid.is_some_and(|pid| !Path::new(&format!("/proc/{pid}")).exists()) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 /// The helper's arguments and descriptors: its control socket at 3, and
 /// framed its frame socket at 4, else `--headless`.
 pub(crate) fn helper_argv(program: &Path, profile: &Path, framed: bool) -> (Vec<Vec<u8>>, Vec<(u32, End)>) {
@@ -329,6 +352,23 @@ mod tests {
         assert_eq!(helper_env(env(&long)), env("/tmp"));
         assert_eq!(helper_env(env("/run/user/1000/t")), env("/run/user/1000/t"));
         assert_eq!(helper_env(env(&long[..TMPDIR_MAX])), env(&long[..TMPDIR_MAX]));
+    }
+
+    /// A dead helper's endpoint directory goes; a live one's, and what is
+    /// named otherwise, stay.
+    #[test]
+    fn a_dead_helpers_endpoint_directory_goes() {
+        let base = std::env::temp_dir().join(format!("romacs-endpoints-test-{}", std::process::id()));
+        let mut gone = std::process::Command::new("true").spawn().expect("a child");
+        gone.wait().expect("it ends");
+        for name in [format!("romacs-browser-{}", gone.id()), format!("romacs-browser-{}", std::process::id()), "romacs-browser-frames-1".into()] {
+            std::fs::create_dir_all(base.join(name)).expect("a directory");
+        }
+        remove_stale_endpoints(&base);
+        assert!(!base.join(format!("romacs-browser-{}", gone.id())).exists());
+        assert!(base.join(format!("romacs-browser-{}", std::process::id())).exists());
+        assert!(base.join("romacs-browser-frames-1").exists());
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]
