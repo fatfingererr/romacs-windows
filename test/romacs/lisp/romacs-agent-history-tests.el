@@ -331,6 +331,50 @@ line going on from the one before."
                          (string-search "resumed ask" text))))))
       (delete-file file))))
 
+(ert-deftest romacs-agent-history-paging-a-resumed-chat-to-its-start-draws-its-transcript ()
+  ;; A chat drawn from its records' middle: paging up to their start draws
+  ;; the transcript it was imported from above them, as a fill at the
+  ;; start does, and paging on reaches the transcript's prompt.
+  (skip-unless (fboundp 'romacs--harness-log-open))
+  (let ((file (make-temp-file "romacs-history-calls" nil ".jsonl"))
+        (session (romacs-agent--make :id "resumed-long" :harness 'claude :state 'idle
+                                     :tools (make-hash-table :test #'equal) :streamed (make-hash-table :test #'equal))))
+    (unwind-protect
+        (progn
+          (romacs-agent-history-tests--delegated-calls file 30)
+          (setf (romacs-agent-imported session) (list :path file :size (file-attribute-size (file-attributes file))))
+          (with-temp-buffer
+            (romacs-agent-log-mode)
+            (setq romacs-agent-log--session session
+                  romacs-agent-log--end (point-min-marker) romacs-agent-log--input (point-min-marker))
+            (set-marker-insertion-type romacs-agent-log--end t)
+            ;; Two pages of records: the last from place 5, the first before it.
+            (cl-letf (((symbol-function 'romacs-agent-tail-start) (lambda (_s _turns _records &optional end) (if end nil 5)))
+                      ((symbol-function 'romacs-agent-log--sync-asks) #'ignore)
+                      ((symbol-function 'romacs-agent-log--replay)
+                       (lambda (s from _end)
+                         (let ((n (if from 2 1)))
+                           (dolist (event `((:type input :text ,(format "record ask %d" n) :request ,n)
+                                            (:type delta :text ,(format "record answer %d" n) :message ,(format "n%d" n))
+                                            (:type message-end :message ,(format "n%d" n)) (:type done)))
+                             (romacs-agent-log-draw s event))))))
+              (romacs-agent-log-source-fill romacs-agent-log-local session)
+              (should (eql romacs-agent-log--from 5))
+              (should-not (string-search "filler" (buffer-string)))
+              (romacs-agent-log-earlier)
+              (should (eq romacs-agent-log--from 'transcript))
+              (let ((text (buffer-substring-no-properties (point-min) romacs-agent-log--end)))
+                (should (< (string-search "filler 0030" text) (string-search "record ask 1" text)
+                           (string-search "record ask 2" text))))
+              (let ((pages 0))
+                (while (and romacs-agent-log--from (< (cl-incf pages) 100))
+                  (romacs-agent-log-earlier)))
+              (should-not romacs-agent-log--transcript)
+              (let ((text (buffer-substring-no-properties (point-min) romacs-agent-log--end)))
+                (should (< (string-search "the delegated brief" text) (string-search "filler 0001" text)
+                           (string-search "record ask 1" text)))))))
+      (delete-file file))))
+
 (ert-deftest romacs-agent-history-a-closed-view-lets-its-transcript-go ()
   (skip-unless (fboundp 'romacs--harness-log-open))
   (let ((file (make-temp-file "romacs-history-delegated" nil ".jsonl")) (buffer nil) (handle nil))
