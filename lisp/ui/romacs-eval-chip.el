@@ -192,13 +192,15 @@ another window."
        (romacs-eval-chip-hide)))))
 
 (defun romacs-eval-chip--claim-echo (text)
-  "Claim TEXT, the echo area's new message, when it is a chip's: the
-shown value's, or the report of a pending error, which shows its chip."
+  "Claim the echo area's TEXT for a visible value chip or a pending error.
+A matching error report shows its chip."
   (pcase (romacs-eval-chip--live-claim)
     (`(,want ,_ ,kind ,anchor ,_)
      (when (if (eq kind 'error) (string-suffix-p want text) (equal want text))
        (setq romacs-eval-chip--claim nil)
-       (or (eq kind 'value) (romacs-eval-chip--try want anchor t))))))
+       (if (eq kind 'value)
+           romacs-eval-chip--shown
+         (romacs-eval-chip--try want anchor t))))))
 
 (defun romacs-eval-chip--try (text anchor error)
   "Show TEXT's chip after ANCHOR, tinted when ERROR; non-nil when shown.

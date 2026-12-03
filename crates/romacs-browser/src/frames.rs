@@ -86,6 +86,8 @@ impl Frames {
             }
             Err(reason) => {
                 (self.closed, self.counts.dropped) = (true, self.counts.dropped + 1);
+                // The display sees its end now, not when the helper exits.
+                let _ = self.stream.shutdown(std::net::Shutdown::Both);
                 Outcome::Closed(reason)
             }
         }
@@ -231,5 +233,8 @@ mod tests {
         let mut frames = Frames::new(helper).expect("frames");
         let Outcome::Closed(reason) = frames.paint(paint(1), &[]) else { panic!("not closed") };
         assert!(reason.contains("browser-frames"), "{reason}");
+        theirs.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+        let mut rest = Vec::new();
+        (&theirs).read_to_end(&mut rest).expect("the display reads its end at once");
     }
 }

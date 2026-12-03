@@ -38,6 +38,8 @@ pub(crate) struct Helper {
     /// A note for `romacs-browser-status`: a temporary profile in place of
     /// a locked one.
     pub(crate) note: Option<String>,
+    /// The profile it runs on.
+    pub(crate) profile: PathBuf,
 }
 
 /// Why one runtime's helper did not start.
@@ -49,13 +51,18 @@ pub(crate) enum Failure {
 }
 
 /// What a start asks for: the runtimes' directories, the helper program,
-/// the profile, the staging root, and where a temporary profile goes.
+/// the profile, the staging root, where a temporary profile goes, who is
+/// told of each helper while it is not ready yet (Some), and once it no
+/// longer waits on it (None), so that a shutdown can end it, and whether
+/// the session still wants the start, asked before each runtime.
 pub(crate) struct Start<'a> {
     pub(crate) cef_path: &'a [PathBuf],
     pub(crate) helper: &'a Path,
     pub(crate) profile: &'a Path,
     pub(crate) stage_root: &'a Path,
     pub(crate) temporary: &'a dyn Fn() -> std::io::Result<PathBuf>,
+    pub(crate) waiting: &'a dyn Fn(Option<&spawn::Child>),
+    pub(crate) wanted: &'a dyn Fn() -> bool,
 }
 
 /// A ready helper, from the first runtime in START's path that gives one.
@@ -70,6 +77,7 @@ pub(crate) fn start(start: &Start<'_>) -> Result<Helper, String> {
     let runtimes = stage::find(start.cef_path);
     let mut tried = Vec::new();
     for runtime in &runtimes {
+        if !(start.wanted)() { return Err("The session gave up the browser's start.".into()); }
         let dir = runtime.library_dir().to_path_buf();
         match try_runtime(start, runtime) {
             Ok(helper) => return Ok(helper),
@@ -84,11 +92,11 @@ pub(crate) fn start(start: &Start<'_>) -> Result<Helper, String> {
 fn try_runtime(start: &Start<'_>, runtime: &stage::Runtime) -> Result<Helper, String> {
     let staged = stage::stage(runtime, start.helper, start.stage_root).map_err(|e| format!("cannot stage the helper: {e}"))?;
     let program = staged.join(stage::HELPER);
-    match attempt(&program, start.profile, runtime.library_dir()) {
+    match attempt(start, &program, start.profile, runtime.library_dir()) {
         Ok(helper) => Ok(helper),
         Err(Failure::Locked(why)) => {
             let profile = (start.temporary)().map_err(|e| format!("{why}; no temporary profile: {e}"))?;
-            let mut helper = attempt(&program, &profile, runtime.library_dir()).map_err(|f| match f { Failure::Locked(w) | Failure::Other(w) => w })?;
+            let mut helper = attempt(start, &program, &profile, runtime.library_dir()).map_err(|f| match f { Failure::Locked(w) | Failure::Other(w) => w })?;
             helper.note = Some(format!("The profile {} is in use by another session: this one uses a temporary profile.", start.profile.display()));
             Ok(helper)
         }
@@ -126,12 +134,15 @@ pub(crate) fn classify(status: Option<Status>, stderr: &str) -> Failure {
 }
 
 /// The helper PROGRAM started headless with PROFILE, ready.
-fn attempt(program: &Path, profile: &Path, cef_dir: &Path) -> Result<Helper, Failure> {
+fn attempt(start: &Start<'_>, program: &Path, profile: &Path, cef_dir: &Path) -> Result<Helper, Failure> {
     let mut child = spawn_helper(program, profile).map_err(|e| Failure::Other(format!("cannot start {}: {e}", program.display())))?;
     let stream = UnixStream::from(child.fds.remove(1));
     let stderr = drain(std::fs::File::from(child.fds.remove(0)));
-    match handshake(&stream) {
-        Ok((decoder, cef_version)) => Ok(Helper { child, stream, decoder, cef_dir: cef_dir.to_path_buf(), cef_version, note: None }),
+    (start.waiting)(Some(&child));
+    let ready = handshake(&stream);
+    (start.waiting)(None);
+    match ready {
+        Ok((decoder, cef_version)) => Ok(Helper { child, stream, decoder, cef_dir: cef_dir.to_path_buf(), cef_version, note: None, profile: profile.to_path_buf() }),
         Err(why) => {
             // Its own exit says why; one it would not make, the wait's error.
             let on_its_own = exited_within(&child, Duration::from_secs(2));
@@ -238,8 +249,11 @@ pub(crate) fn end(child: &spawn::Child, grace: Duration) -> Option<Status> {
 }
 
 /// Whether CHILD has exited within LIMIT, reaping nothing.
-fn exited_within(child: &spawn::Child, limit: Duration) -> bool {
-    let mut fds = [rustix::event::PollFd::new(&child.pidfd, rustix::event::PollFlags::IN)];
+fn exited_within(child: &spawn::Child, limit: Duration) -> bool { exits_within(&child.pidfd, limit) }
+
+/// Whether the process PIDFD names has exited within LIMIT, reaping nothing.
+pub(crate) fn exits_within(pidfd: &std::os::fd::OwnedFd, limit: Duration) -> bool {
+    let mut fds = [rustix::event::PollFd::new(pidfd, rustix::event::PollFlags::IN)];
     let timeout = rustix::event::Timespec::try_from(limit).ok();
     rustix::event::poll(&mut fds, timeout.as_ref()).is_ok_and(|n| n > 0)
 }

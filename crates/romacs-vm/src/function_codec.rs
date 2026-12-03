@@ -360,6 +360,7 @@ pub(crate) struct Symbols<'a> {
     pub(crate) names: &'a [usize],
     pub(crate) uninterned: &'a [usize],
     /// A load's last local specials list, over these NAMES (`SpecialsMemo`).
+    // CELL(Plain): a list's bytes and its symbols' slots, no Value.
     pub(crate) specials: Option<&'a std::cell::RefCell<SpecialsMemo>>,
 }
 

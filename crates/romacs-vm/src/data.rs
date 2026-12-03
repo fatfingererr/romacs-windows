@@ -205,14 +205,197 @@ impl romacs_snapshot::Disarm for Object {
         }
     }
 }
+/// The bytes a string holds inline, in its own block: most strings Lisp
+/// makes (names, keys, short messages) fit, and take no second allocation.
+pub(crate) const INLINE_BYTES: usize = 38;
+
+/// A string's bytes: inline when they fit, else on the heap.
+#[derive(Clone, romacs_snapshot::Snapshot)]
+pub(crate) enum StrBytes {
+    Inline(u8, [u8; INLINE_BYTES]),
+    Heap(Vec<u8>),
+}
+impl StrBytes {
+    #[inline]
+    pub(crate) fn new() -> Self { Self::Inline(0, [0; INLINE_BYTES]) }
+    /// Room for N bytes: inline when they fit.
+    #[inline]
+    pub(crate) fn with_capacity(n: usize) -> Self {
+        if n <= INLINE_BYTES { Self::new() } else { Self::Heap(Vec::with_capacity(n)) }
+    }
+    #[inline]
+    pub(crate) fn from_slice(bytes: &[u8]) -> Self {
+        let mut out = Self::with_capacity(bytes.len());
+        out.extend_from_slice(bytes);
+        out
+    }
+    /// BYTES, kept where they are unless they fit inline.
+    pub(crate) fn from_vec(bytes: Vec<u8>) -> Self {
+        if bytes.len() <= INLINE_BYTES { Self::from_slice(&bytes) } else { Self::Heap(bytes) }
+    }
+    pub(crate) fn into_vec(self) -> Vec<u8> {
+        match self {
+            Self::Inline(len, buf) => buf[..usize::from(len)].to_vec(),
+            Self::Heap(bytes) => bytes,
+        }
+    }
+    pub(crate) fn capacity(&self) -> usize {
+        match self { Self::Inline(..) => INLINE_BYTES, Self::Heap(bytes) => bytes.capacity() }
+    }
+    /// The heap vector, moving inline bytes there first: for an edit
+    /// that may grow them.
+    fn spill(&mut self) -> &mut Vec<u8> {
+        if let Self::Inline(len, buf) = self {
+            let mut bytes = Vec::with_capacity(usize::from(*len).max(INLINE_BYTES) * 2);
+            bytes.extend_from_slice(&buf[..usize::from(*len)]);
+            *self = Self::Heap(bytes);
+        }
+        let Self::Heap(bytes) = self else { unreachable!("spilled above") };
+        bytes
+    }
+    #[inline]
+    pub(crate) fn extend_from_slice(&mut self, more: &[u8]) {
+        if let Self::Inline(len, buf) = self {
+            let at = usize::from(*len);
+            if at + more.len() <= INLINE_BYTES {
+                buf[at..at + more.len()].copy_from_slice(more);
+                *len += more.len() as u8;
+                return;
+            }
+        }
+        self.spill().extend_from_slice(more);
+    }
+    pub(crate) fn push(&mut self, byte: u8) { self.extend_from_slice(&[byte]); }
+    /// Grow to N bytes, each new one BYTE.
+    pub(crate) fn resize(&mut self, n: usize, byte: u8) {
+        if let Self::Inline(len, buf) = self && n <= INLINE_BYTES {
+            let at = usize::from(*len);
+            if n > at { buf[at..n].fill(byte); }
+            *len = n as u8;
+            return;
+        }
+        self.spill().resize(n, byte);
+    }
+    pub(crate) fn splice(&mut self, range: std::ops::Range<usize>, with: &[u8]) {
+        if with.len() == range.len() {
+            self[range].copy_from_slice(with);
+        } else {
+            self.spill().splice(range, with.iter().copied());
+        }
+    }
+    /// Zero the storage, spare capacity included.
+    fn wipe(&mut self) {
+        match self {
+            Self::Inline(_, buf) => zeroize::Zeroize::zeroize(buf),
+            Self::Heap(bytes) => zeroize::Zeroize::zeroize(bytes),
+        }
+    }
+}
+impl std::ops::Deref for StrBytes {
+    type Target = [u8];
+    #[inline(always)]
+    fn deref(&self) -> &[u8] {
+        match self { Self::Inline(len, buf) => &buf[..usize::from(*len)], Self::Heap(bytes) => bytes }
+    }
+}
+impl std::ops::DerefMut for StrBytes {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut [u8] {
+        match self { Self::Inline(len, buf) => &mut buf[..usize::from(*len)], Self::Heap(bytes) => bytes }
+    }
+}
+impl std::fmt::Write for StrBytes {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        self.extend_from_slice(text.as_bytes());
+        Ok(())
+    }
+}
+impl From<Vec<u8>> for StrBytes {
+    fn from(bytes: Vec<u8>) -> Self { Self::from_vec(bytes) }
+}
+impl Extend<u8> for StrBytes {
+    fn extend<I: IntoIterator<Item = u8>>(&mut self, bytes: I) {
+        for byte in bytes { self.push(byte); }
+    }
+}
+
+/// A string's text properties, held only when it has some: a plain string
+/// holds none, and dropping it drops no map (an empty `BTreeMap`'s drop
+/// still walks an iterator). Inline, not boxed, so that a string with
+/// properties takes no second block.
+#[derive(Clone, Default, romacs_snapshot::Snapshot)]
+pub(crate) struct StringProperties(Option<crate::properties::Properties>);
+impl StringProperties {
+    /// The properties to change, made now when it has none.
+    pub(crate) fn make_mut(&mut self) -> &mut crate::properties::Properties {
+        self.0.get_or_insert_with(Default::default)
+    }
+    /// Whether no text has a property; answered without the shared empty map.
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool { self.0.as_ref().is_none_or(|p| p.is_empty()) }
+    /// Whether a property was ever put on the text (GNU's interval tree).
+    #[inline]
+    pub(crate) fn has_intervals(&self) -> bool { self.0.as_ref().is_some_and(|p| p.has_intervals()) }
+    /// The properties to change, when it has some: an edit of none changes nothing.
+    pub(crate) fn existing_mut(&mut self) -> Option<&mut crate::properties::Properties> {
+        self.0.as_mut()
+    }
+    /// Each Value its properties hold, for the collector: none without any.
+    pub(crate) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
+        if let Some(properties) = &mut self.0 { properties.visit_values(visit); }
+    }
+    /// PROPERTIES::put, made now when it has none.
+    pub(crate) fn put(&mut self, range: std::ops::Range<crate::coordinates::ByteOffset>, key: crate::properties::Key, value: Value) {
+        self.make_mut().put(range, key, value);
+    }
+    /// A character at RANGE now takes WIDTH bytes: its runs follow, when it has any.
+    pub(crate) fn resize_character(&mut self, range: std::ops::Range<crate::coordinates::ByteOffset>, width: usize) {
+        if let Some(properties) = &mut self.0 { properties.resize_character(range, width); }
+    }
+    /// PROPERTIES::clear over RANGE, when it has any.
+    pub(crate) fn clear(&mut self, range: std::ops::Range<crate::coordinates::ByteOffset>) {
+        if let Some(properties) = &mut self.0 { properties.clear(range); }
+    }
+    /// PROPERTIES::copy_into: FROM's runs at AT, made only when FROM has some.
+    pub(crate) fn copy_into(&mut self, at: crate::coordinates::ByteOffset, from: &crate::properties::Properties) {
+        if !from.is_empty() { self.make_mut().copy_into(at, from); }
+    }
+    /// The heap its properties take beyond the string's block: none without any.
+    #[inline]
+    pub(crate) fn storage_bytes(&self) -> usize {
+        self.0.as_ref().map_or(0, crate::properties::Properties::storage_bytes)
+    }
+    /// Hold PROPERTIES, or none when it is empty.
+    #[inline]
+    pub(crate) fn set(&mut self, properties: crate::properties::Properties) {
+        self.0 = (!properties.is_empty()).then_some(properties);
+    }
+}
+impl From<crate::properties::Properties> for StringProperties {
+    fn from(properties: crate::properties::Properties) -> Self {
+        let mut out = Self::default();
+        out.set(properties);
+        out
+    }
+}
+/// What a string without properties reads.
+static NO_PROPERTIES: crate::properties::Properties = crate::properties::Properties::new();
+impl std::ops::Deref for StringProperties {
+    type Target = crate::properties::Properties;
+    #[inline]
+    fn deref(&self) -> &crate::properties::Properties {
+        match &self.0 { Some(properties) => properties, None => &NO_PROPERTIES }
+    }
+}
+
 /// String slots contain valid UTF-8; RawString slots contain all other bytes.
 #[derive(Clone, romacs_snapshot::Snapshot)]
 // GC_PUBLIC: string accessors
 pub(super) struct LispString {
-    bytes: Vec<u8>,
+    bytes: StrBytes,
     chars: usize,
     flags: u8,
-    pub(crate) properties: crate::properties::Properties,
+    pub(crate) properties: StringProperties,
     // CELL(Plain)
     cursors: [std::cell::Cell<(usize, usize)>; 2],
     // CELL(Plain)
@@ -229,8 +412,9 @@ const UTF8: u8 = 4;
 /// `RawString` (a multibyte string with raw bytes).
 /// Unibyte text as an object: ASCII keeps the string slot, which every
 /// reader of text takes; only bytes above 127 are a byte string.
-pub(crate) fn unibyte_object(bytes: Vec<u8>) -> Object {
-    if bytes.is_ascii() { string_object(LispString::from_ascii(bytes, false)) } else { Object::Bytes(bytes) }
+pub(crate) fn unibyte_object(bytes: impl Into<StrBytes>) -> Object {
+    let bytes = bytes.into();
+    if bytes.is_ascii() { string_object(LispString::from_ascii(bytes, false)) } else { Object::Bytes(bytes.into_vec()) }
 }
 
 pub(crate) fn string_object(string: LispString) -> Object {
@@ -259,7 +443,7 @@ impl ArraySource<'_> {
         match self {
             Self::Vector(v) => Object::Vector(v[range].to_vec()),
             Self::String(s) => string_object(s.slice(range)),
-            Self::Plain(view) if !view.multibyte => unibyte_object(view.bytes[range].to_vec()),
+            Self::Plain(view) if !view.multibyte => unibyte_object(StrBytes::from_slice(&view.bytes[range])),
             Self::Plain(view) => {
                 // This is a UTF-8 executable-image literal with no cursor.
                 let mut offsets = view.bytes.iter().enumerate()
@@ -268,7 +452,7 @@ impl ArraySource<'_> {
                 let start = offsets.nth(range.start).unwrap_or(view.bytes.len());
                 let end = if range.is_empty() { start }
                     else { offsets.nth(range.len() - 1).unwrap_or(view.bytes.len()) };
-                string_object(LispString::from_multibyte(view.bytes[start..end].to_vec(), range.len(), true))
+                string_object(LispString::from_multibyte(StrBytes::from_slice(&view.bytes[start..end]), range.len(), true))
             }
         }
     }
@@ -278,9 +462,9 @@ impl LispString {
     pub fn new(s: &str) -> Self {
         let chars=s.chars().count();
         Self {
-            bytes:s.as_bytes().to_vec(), chars,
+            bytes: StrBytes::from_slice(s.as_bytes()), chars,
             flags: MULTIBYTE | UTF8 | if s.is_ascii() { ASCII } else { 0 },
-            properties: crate::properties::Properties::new(),
+            properties: StringProperties::default(),
             cursors:[std::cell::Cell::new((0,0)),std::cell::Cell::new((chars,s.len()))],
             #[cfg(test)]
             scanned: std::cell::Cell::new(0),
@@ -289,13 +473,16 @@ impl LispString {
         }
     }
     /// ASCII bytes validated by the caller, with their already-known metadata.
-    pub(super) fn from_ascii(bytes: Vec<u8>, multibyte: bool) -> Self {
+    #[inline]
+    pub(super) fn from_ascii(bytes: impl Into<StrBytes>, multibyte: bool) -> Self {
+        let bytes = bytes.into();
         let chars = bytes.len();
         Self::with_metadata(bytes, chars, ASCII | UTF8 | if multibyte { MULTIBYTE } else { 0 })
     }
 
     /// Internal multibyte BYTES with a known character count and UTF-8 flag.
-    pub(super) fn from_multibyte(bytes: Vec<u8>, chars: usize, utf8: bool) -> Self {
+    pub(super) fn from_multibyte(bytes: impl Into<StrBytes>, chars: usize, utf8: bool) -> Self {
+        let bytes = bytes.into();
         if bytes.len() == chars { return Self::from_ascii(bytes, true); }
         Self::with_metadata(bytes, chars, MULTIBYTE | if utf8 { UTF8 } else { 0 })
     }
@@ -309,7 +496,7 @@ impl LispString {
             (self.byte_offset(CharOffset(range.start)).expect("checked range"),
              self.byte_offset(CharOffset(range.end)).expect("checked range"))
         };
-        let bytes = self.bytes[from..to].to_vec();
+        let bytes = StrBytes::from_slice(&self.bytes[from..to]);
         let mut result = if self.is_ascii() {
             Self::from_ascii(bytes, self.is_multibyte())
         } else if self.is_multibyte() {
@@ -319,12 +506,13 @@ impl LispString {
             Self::from_bytes(bytes, false)
         };
         if self.properties.has_intervals() {
-            result.properties = self.properties.slice(ByteOffset(from)..ByteOffset(to));
+            result.properties.set(self.properties.slice(ByteOffset(from)..ByteOffset(to)));
         }
         result
     }
 
-    pub fn from_bytes(bytes: Vec<u8>, multibyte: bool) -> Self {
+    pub fn from_bytes(bytes: impl Into<StrBytes>, multibyte: bool) -> Self {
+        let bytes = bytes.into();
         let (chars, flags) = Self::measure_bytes(&bytes, multibyte);
         Self::with_metadata(bytes, chars, flags)
     }
@@ -346,13 +534,14 @@ impl LispString {
         (count, kind)
     }
 
-    fn with_metadata(bytes: Vec<u8>, chars: usize, flags: u8) -> Self {
+    #[inline]
+    fn with_metadata(bytes: StrBytes, chars: usize, flags: u8) -> Self {
         let byte_len = bytes.len();
         Self {
             bytes,
             chars,
             flags,
-            properties: crate::properties::Properties::new(),
+            properties: StringProperties::default(),
             cursors: [
                 std::cell::Cell::new((0, 0)),
                 std::cell::Cell::new((chars, byte_len)),
@@ -367,12 +556,13 @@ impl LispString {
     /// Keep the compact Bytes representation for an unpropertized unibyte result.
     pub(super) fn into_concat_object(self) -> Object {
         if !self.is_multibyte() && !self.is_ascii() && self.properties.is_empty() {
-            Object::Bytes(self.bytes)
+            Object::Bytes(self.bytes.into_vec())
         } else {
             string_object(self)
         }
     }
 
+    #[inline]
     pub fn as_str(&self) -> &str {
         assert!(self.is_utf8(), "String slot must contain UTF-8");
         // SAFETY: checked just above, and construction and every byte mutation
@@ -382,7 +572,7 @@ impl LispString {
         // it, with the flag.
         unsafe { std::str::from_utf8_unchecked(&self.bytes) }
     }
-    #[inline]
+    #[inline(always)]
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -496,7 +686,7 @@ impl LispString {
             coordinates::ByteOffset(b)..coordinates::ByteOffset(b + old_width),
             replacement.len(),
         );
-        self.bytes.splice(b..b + old_width, replacement.iter().copied());
+        self.bytes.splice(b..b + old_width, replacement);
         self.refresh_encoding_flags(old_code, code);
         self.cursors[0].set((c.0, b));
         self.cursors[1].set((self.chars, self.bytes.len()));
@@ -584,15 +774,16 @@ impl LispString {
     /// `clear-string` replaces the object afterwards, and dropping the old
     /// bytes unwiped would leave the text in freed memory.
     pub(crate) fn wipe(&mut self) {
-        zeroize::Zeroize::zeroize(&mut self.bytes);
+        self.bytes.wipe();
     }
+    #[inline]
     pub fn storage_bytes(&self, capacity: bool) -> usize {
         size_of::<Self>()
             + self.properties.storage_bytes()
-            + if capacity {
-                self.bytes.capacity()
-            } else {
-                self.bytes.len()
+            + match &self.bytes {
+                // Inline bytes are part of the block counted above.
+                StrBytes::Inline(..) => 0,
+                StrBytes::Heap(bytes) => if capacity { bytes.capacity() } else { bytes.len() },
             }
     }
 }
@@ -723,7 +914,8 @@ impl Vm {
         };
         Some(crate::lstring::StrView { bytes: &view.bytes[byte..], chars: view.chars - from, multibyte: view.multibyte })
     }
-    pub(crate) fn make_lisp_string(&mut self, bytes: Vec<u8>, multibyte: bool) -> Value {
+    pub(crate) fn make_lisp_string(&mut self, bytes: impl Into<StrBytes>, multibyte: bool) -> Value {
+        let bytes = bytes.into();
         if !multibyte {
             return self.allocate_object(unibyte_object(bytes));
         }
@@ -736,8 +928,20 @@ impl Vm {
     /// A new object: the lowest free entry of an open card of the table,
     /// else a new one (`table/open.rs'). Every object enters here.
     pub(super) fn allocate_object(&mut self, object: Object) -> Value {
-        self.charge_payload(payload_bytes(&object));
-        self.allocation.allocated += profiled_bytes(&object) as u64;
+        // A string, the most frequent object, is counted from one look at it,
+        // and names no buffer for the referrers to list.
+        if let Object::String(s) | Object::RawString(s) = &object {
+            let length = s.bytes.len();
+            let profiled = size_of::<Object>() + s.storage_bytes(false);
+            self.charge_payload(length);
+            self.allocation.allocated += profiled as u64;
+            self.allocation.consed.strings += 1;
+            self.allocation.consed.string_chars += length as u64;
+            return Value::reference(self.objects.alloc(object) + 1, 0);
+        }
+        let (payload, profiled) = (payload_bytes(&object), profiled_bytes(&object));
+        self.charge_payload(payload);
+        self.allocation.allocated += profiled as u64;
         self.allocation.consed.count(&object);
         let index = self.objects.alloc(object);
         if let Some(referrers) = &mut self.referrers { referrers.list(index, &self.objects[index]); }

@@ -42,6 +42,8 @@ pub enum BrowserEventKind {
     Crashed,
     /// The helper ended under the page.
     Dead,
+    /// No helper could start for the page; the event's message says why.
+    StartFailed,
     Closed,
 }
 
@@ -55,19 +57,22 @@ impl BrowserEventKind {
             BrowserEventKind::LoadFailed => "load-failed",
             BrowserEventKind::Crashed => "crashed",
             BrowserEventKind::Dead => "dead",
+            BrowserEventKind::StartFailed => "start-failed",
             BrowserEventKind::Closed => "closed",
         }
     }
 }
 
 /// One event of PAGE: a `State` carries the page's state, an edge its
-/// STATUS (an HTTP status, an error code, a termination status, or 0).
+/// STATUS (an HTTP status, an error code, a termination status, or 0), and
+/// a failed start the MESSAGE the user should read.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BrowserEvent {
     pub page: u64,
     pub kind: BrowserEventKind,
     pub status: i64,
     pub state: Option<BrowserPageState>,
+    pub message: Option<String>,
 }
 
 /// How a page moves through its history.
@@ -100,6 +105,10 @@ pub struct BrowserOpen {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BrowserStatus {
     pub running: bool,
+    /// A helper is being started.
+    pub starting: bool,
+    /// The pages the session holds, live or dead and not yet closed.
+    pub pages: usize,
     /// The CEF directory the helper runs from, and its version.
     pub cef_dir: Option<String>,
     pub cef_version: Option<String>,
@@ -122,17 +131,17 @@ pub struct BrowserTicket {
 /// Each failing call's error is the message Lisp signals.
 #[expect(clippy::missing_errors_doc, reason = "every error is the message Lisp signals, said once above")]
 pub trait BrowserHost {
-    /// Open a page, starting the helper first if none runs: its id.
-    ///
-    /// # Errors
-    /// No helper could start (the message says why and what to do), or the
-    /// helper is gone.
+    /// Open a page, and start a helper for it if none runs: its id, at
+    /// once. Its requests wait for the helper; a helper that cannot start
+    /// ends the page with a `StartFailed` event.
     fn open(&mut self, open: &BrowserOpen) -> Result<u64, String>;
     fn navigate(&mut self, page: u64, url: &str) -> Result<(), String>;
     fn go(&mut self, page: u64, go: BrowserGo) -> Result<(), String>;
     fn resize(&mut self, page: u64, width: u32, height: u32, scale: f32) -> Result<(), String>;
     fn set_hidden(&mut self, page: u64, hidden: bool) -> Result<(), String>;
     fn focus(&mut self, page: u64, focused: bool) -> Result<(), String>;
+    /// Close PAGE: a `Closed` event follows, and the page leaves. A dead
+    /// page stays, with its last state, until it is closed.
     fn close(&mut self, page: u64) -> Result<(), String>;
     /// PAGE's state from the mirror; never waits.
     fn page_state(&mut self, page: u64) -> Result<BrowserPageState, String>;

@@ -51,8 +51,10 @@ A session that finds it in use by another uses a temporary profile, as
   "Functions called with (PAGE TYPE PLIST) for each page event.
 TYPE is `state' (PLIST is the page's state, as `romacs-browser-page-state'
 gives it), `load-finished', `load-failed', `crashed', `dead' or `closed'
-\(PLIST is (:status N)).  They run between commands, with the buffer that
-owns PAGE current when it has one.")
+\(PLIST is (:status N)), or `start-failed' (PLIST is (:status 0 :message
+TEXT), TEXT saying why no browser could start and what to do).  They
+run between commands, with the buffer that owns PAGE current when it
+has one.")
 
 (defvar romacs-browser--buffers (make-hash-table)
   "The buffer that owns each page, by page id.")
@@ -74,8 +76,9 @@ A `--batch' session uses a temporary profile."
 (defun romacs-browser-open-page (url &optional buffer width height)
   "Open URL in a new page owned by BUFFER, and return the page's id.
 The page is WIDTH x HEIGHT pixels (1280 x 800 by default).  BUFFER, when
-non-nil, gets the page's state as it changes.  Signals an error saying
-what to do when no browser can start."
+non-nil, gets the page's state as it changes.  Returns at once: the first
+page starts the browser in the background.  When no browser can start,
+the page is dead and its `start-failed' event says what to do."
   (let ((page (romacs-browser--open url (or width 1280) (or height 800) 1.0 nil
                                     (romacs-browser--open-plist))))
     (when buffer
@@ -88,7 +91,8 @@ what to do when no browser can start."
   (romacs-browser--navigate page url))
 
 (defun romacs-browser-close-page (page)
-  "Close PAGE; its `closed' event follows."
+  "Close PAGE; its `closed' event follows, and the page is forgotten.
+A dead page keeps its last state until it is closed."
   (romacs-browser--close page))
 
 (defun romacs-browser-wait-load (page &optional timeout)

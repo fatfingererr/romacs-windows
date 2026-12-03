@@ -153,6 +153,19 @@ impl CaseReader<'_> {
         Ok(Some(mapped as u32))
     }
 
+    /// What casefiddle.c's case_character makes of CODE in a string or
+    /// buffer that is MULTIBYTE or not, final sigma aside: in multibyte
+    /// text the special casing first, then the table's mapping, else the
+    /// Unicode default.
+    fn case_mapping(&self, code: u32, multibyte: bool, down: bool) -> std::result::Result<CaseMapping, Fault> {
+        // No ASCII character cases to several (SpecialCasing has none).
+        if let Some(special) = (multibyte && code >= 128).then(|| special(code, down)).flatten() {
+            return Ok(special);
+        }
+        Ok(CaseMapping::One(self.mapped(byte_code(code, !multibyte))?
+            .unwrap_or_else(|| if multibyte || code < 128 { simple(code, down) } else { code })))
+    }
+
     /// buffer.h downcase or upcase of CODE.
     pub(crate) fn of(&self, code: u32) -> std::result::Result<u32, Fault> {
         Ok(self.mapped(code)?.unwrap_or_else(|| simple(code, self.down)))
@@ -216,13 +229,10 @@ impl Leaf<'_> {
             for (i, &code) in codes.iter().enumerate().skip(start).take(chunk) {
                 let was_inword = inword;
                 inword = words.get(i).is_some_and(|&word| word && (was_inword || !prefixes[i]));
-                // No ASCII character cases to several (SpecialCasing has none).
-                if let Some(special) = (multibyte && code >= 128).then(|| special(code, down)).flatten() {
-                    mappings.push(special);
-                    continue;
-                }
-                let cased = table.mapped(byte_code(code, !multibyte))?
-                    .unwrap_or_else(|| if multibyte || code < 128 { simple(code, down) } else { code });
+                let cased = match table.case_mapping(code, multibyte, down)? {
+                    CaseMapping::One(cased) => cased,
+                    expansion => { mappings.push(expansion); continue; }
+                };
                 let last = !words.get(i + 1).copied().unwrap_or(false);
                 mappings.push(CaseMapping::One(if was_inword && code == SIGMA && cased != code && last { 0x3c2 } else { cased }));
             }
@@ -243,33 +253,31 @@ impl Leaf<'_> {
         if !matches!(self.kind(value), Kind::String | Kind::Bytes) {
             return Err(Fault::Wrong("char-or-string-p", value));
         }
-        let source = self.string_view(value)?;
+        // A string short enough to case without a poll, and with no capital
+        // sigma, whose casing reads its neighbours' word syntax, is cased
+        // in one pass from where it lies into the result.
+        let chunk = super::quit_poll::POLL_STEPS as usize * 16;
+        let table = self.case_table(down)?;
+        let source = self.vm.str_view(value).ok_or_else(|| Fault::Wrong("char-or-string-p", value))?;
+        let multibyte = source.multibyte;
         if source.chars == 0 {
             return Ok(value);
         }
-        // A new string: polled anywhere.
-        let chunk = super::quit_poll::POLL_STEPS as usize * 16;
-        let mut codes = Vec::with_capacity(source.chars);
-        let mut chars = source.chars();
-        loop {
-            let before = codes.len();
-            codes.extend(chars.by_ref().take(chunk));
-            if codes.len() - before < chunk { break; }
-            self.native_poll()?;
-        }
-        let mappings = self.case_mappings(&codes, source.multibyte, down, false)?;
-        let mut bytes = Vec::with_capacity(source.bytes.len());
-        let mut pairs = codes.into_iter().zip(mappings);
-        while pairs.len() > 0 {
-            for (code, mapped) in pairs.by_ref().take(chunk) {
-                append_case_mapping(&mut bytes, mapped.as_slice(), code, source.multibyte, down);
+        const SIGMA_UTF8: [u8; 2] = [0xce, 0xa3];
+        let bytes = if source.chars <= chunk && !(multibyte && source.bytes.windows(2).any(|pair| pair == SIGMA_UTF8)) {
+            let table = table.reader(self.vm);
+            let mut bytes = data::StrBytes::with_capacity(source.bytes.len());
+            for code in source.chars() {
+                append_case_mapping(&mut bytes, table.case_mapping(code, multibyte, down)?.as_slice(), code, multibyte, down);
             }
-            if pairs.len() > 0 { self.native_poll()?; }
-        }
-        let mut result = data::LispString::from_bytes(bytes, source.multibyte);
+            bytes
+        } else {
+            self.case_convert_long(value, down)?
+        };
+        let mut result = data::LispString::from_bytes(bytes, multibyte);
         // GNU's multibyte case path constructs fresh unpropertied text; its
         // unibyte path copies the string, including all property identities.
-        if !source.multibyte {
+        if !multibyte {
             if let Some(data::Object::String(s) | data::Object::RawString(s)) =
                 self.vm.object_if(value)
             {
@@ -282,9 +290,34 @@ impl Leaf<'_> {
             data::Object::RawString(Box::new(result))
         }))
     }
+
+    /// `case_convert`'s bytes for string VALUE, polled between chunks:
+    /// a long string, or one whose capital sigmas read word syntax.
+    fn case_convert_long(&mut self, value: Value, down: bool) -> std::result::Result<data::StrBytes, Fault> {
+        let source = self.string_view(value)?;
+        let chunk = super::quit_poll::POLL_STEPS as usize * 16;
+        let mut codes = Vec::with_capacity(source.chars);
+        let mut chars = source.chars();
+        loop {
+            let before = codes.len();
+            codes.extend(chars.by_ref().take(chunk));
+            if codes.len() - before < chunk { break; }
+            self.native_poll()?;
+        }
+        let mappings = self.case_mappings(&codes, source.multibyte, down, false)?;
+        let mut bytes = data::StrBytes::with_capacity(source.bytes.len());
+        let mut pairs = codes.into_iter().zip(mappings);
+        while pairs.len() > 0 {
+            for (code, mapped) in pairs.by_ref().take(chunk) {
+                append_case_mapping(&mut bytes, mapped.as_slice(), code, source.multibyte, down);
+            }
+            if pairs.len() > 0 { self.native_poll()?; }
+        }
+        Ok(bytes)
+    }
 }
 
-fn append_case_mapping(bytes: &mut Vec<u8>, mapped: &[u32], original: u32, multibyte: bool, down: bool) {
+fn append_case_mapping(bytes: &mut data::StrBytes, mapped: &[u32], original: u32, multibyte: bool, down: bool) {
     for &code in mapped {
         if multibyte {
             let mut buf = [0; 5];

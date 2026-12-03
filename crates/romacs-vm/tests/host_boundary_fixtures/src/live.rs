@@ -28,6 +28,7 @@ fn planted(p: &Path, dir: &Path, file: &File) {
     std::process::id(); // expect: std::process::id
     SystemTime::now(); // expect: SystemTime::now
     std::time::Instant::now(); // expect: Instant::now
+    crate::quit::clock(); // expect: quit::clock
     std::thread::available_parallelism(); // expect: available_parallelism
     libc::getpwuid(0); // expect: libc::getpw*
     libc::getgrgid_r(0); // expect: libc::getgr*

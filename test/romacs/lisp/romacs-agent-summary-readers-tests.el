@@ -105,7 +105,8 @@
                                                           'annotation-function)))
                    (setq annotation (funcall annotate (buffer-name chat))))
                  (buffer-name chat))))
-      (romacs-agent-switch))
+      ;; Every chat, a delegated session's too: each fixture is annotated.
+      (romacs-agent-switch-all))
     (substring-no-properties annotation)))
 
 (defun romacs-agent-summary-readers--views (session source read)

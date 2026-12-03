@@ -134,7 +134,7 @@ fn wait_reading_process_output(cx, limit: Value, wait_proc: Value, just_wait_pro
     // the process the calling send writes: the wait is one round. Answer
     // GNU's got_some_output.
     let (kind, seconds) = wait_limit(cx, limit)?;
-    let just = just_wait_proc.integer_value().ok_or(Fault::Wrong("fixnump", just_wait_proc))?;
+    let just = just_wait_proc.integer_value().ok_or_else(|| Fault::Wrong("fixnump", just_wait_proc))?;
     let mut wait = Wait::new(cx, kind, seconds, wait_proc, just)?;
     wait.read_kbd = read_kbd != Value::NIL;
     wait.send_proc = send_proc;
@@ -146,7 +146,7 @@ fn wait_limit(cx: &Leaf<'_>, limit: Value) -> Faulty<(Limit, f64)> {
     for (slot, kind) in [(Known::Minimum, Limit::Minimum), (Known::Forever, Limit::Forever), (Known::Idle, Limit::Idle)] {
         if limit == cx.wait_symbol(slot) { return Ok((kind, 0.0)) }
     }
-    let seconds = super::process::select_seconds(cx, limit)?.ok_or(Fault::Wrong("numberp", limit))?;
+    let seconds = super::process::select_seconds(cx, limit)?.ok_or_else(|| Fault::Wrong("numberp", limit))?;
     Ok((Limit::Timeout, seconds))
 }
 
@@ -169,7 +169,7 @@ fn accept_process_output(cx; optional process: Value, seconds: Value, millisec: 
 /// SECONDS plus MILLISEC as seconds, None for no limit: each an integer
 /// when both are given.
 fn accept_seconds(cx: &Leaf<'_>, seconds: Value, millisec: Value) -> Faulty<Option<f64>> {
-    let integer = |v: Value| v.integer_value().ok_or(Fault::Wrong("fixnump", v));
+    let integer = |v: Value| v.integer_value().ok_or_else(|| Fault::Wrong("fixnump", v));
     #[expect(clippy::cast_precision_loss, reason = "milliseconds as Lisp's float seconds")]
     let to_seconds = |n: i64| n as f64;
     if millisec != Value::NIL {

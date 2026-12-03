@@ -87,16 +87,22 @@ wrap_load_handler! {
                 state.can_go_forward = can_go_forward != 0;
             });
         }
+        fn on_load_start(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _transition_type: TransitionType) {
+            let Some(frame) = frame.filter(|frame| frame.is_main() != 0) else { return };
+            let url = CefString::from(&frame.url()).to_string();
+            state::with(|helper| helper.load_started(self.page, &url));
+        }
         fn on_load_end(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, http_status_code: ::std::os::raw::c_int) {
-            if is_main(frame) {
-                state::with(|helper| helper.event(self.page, PageEvent::LoadFinished, i64::from(http_status_code)));
-            }
+            let Some(frame) = frame.filter(|frame| frame.is_main() != 0) else { return };
+            let url = CefString::from(&frame.url()).to_string();
+            state::with(|helper| helper.load_finished(self.page, &url, i64::from(http_status_code)));
         }
         fn on_load_error(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, error_code: Errorcode,
-                         _error_text: Option<&CefString>, _failed_url: Option<&CefString>) {
+                         _error_text: Option<&CefString>, failed_url: Option<&CefString>) {
             if is_main(frame) {
-                let code = i64::from(*error_code.as_ref() as i32);
-                state::with(|helper| helper.event(self.page, PageEvent::LoadFailed, code));
+                let code = *error_code.as_ref() as i32;
+                let (url, aborted) = (text(failed_url), code == sys::cef_errorcode_t::ERR_ABORTED as i32);
+                state::with(|helper| helper.load_failed(self.page, &url, i64::from(code), aborted));
             }
         }
     }
@@ -142,7 +148,10 @@ wrap_request_handler! {
         fn on_render_process_terminated(&self, _browser: Option<&mut Browser>, status: TerminationStatus,
                                         _error_code: ::std::os::raw::c_int, _error_string: Option<&CefString>) {
             let status = i64::from(*status.as_ref() as i32);
-            state::with(|helper| helper.event(self.page, PageEvent::Crashed, status));
+            state::with(|helper| {
+                helper.fail_calls(self.page, &format!("page {} crashed", self.page));
+                helper.event(self.page, PageEvent::Crashed, status);
+            });
         }
     }
 }
@@ -175,6 +184,11 @@ wrap_life_span_handler! {
 wrap_dev_tools_message_observer! {
     struct Observer { page: u64 }
     impl DevToolsMessageObserver {
+        /// The page's agent is gone (its renderer died, say): no answer
+        /// to a call in flight will come.
+        fn on_dev_tools_agent_detached(&self, _browser: Option<&mut Browser>) {
+            state::with(|helper| helper.fail_calls(self.page, &format!("page {}: its DevTools agent detached", self.page)));
+        }
         fn on_dev_tools_method_result(&self, _browser: Option<&mut Browser>, message_id: ::std::os::raw::c_int,
                                       success: ::std::os::raw::c_int, result: Option<&[u8]>) {
             let (ok, result) = romacs_browser::cdp::reply(success != 0, result.unwrap_or_default());

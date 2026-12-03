@@ -14,12 +14,20 @@ use std::os::fd::OwnedFd;
 use romacs_browser_proto::{PageEvent, PageState, Push};
 use romacs_vm::{BrowserEvent, BrowserEventKind, BrowserPageState};
 
+/// A page's first load serial: its open's.
+pub(crate) const FIRST_LOAD: u32 = 1;
+
 /// One page.
 struct Page {
     state: BrowserPageState,
-    /// Its last load (from its open, a navigation, a move in its history)
-    /// has ended.
-    settled: bool,
+    /// The serial of its latest load (its open, a navigation, a move in its
+    /// history), and the highest serial whose end the helper reported: the
+    /// latest load has settled once that reaches it.
+    load: u32,
+    ended: u32,
+    /// No helper hosts it any more (it died, or none started): closing it
+    /// is the mirror's alone.
+    orphan: bool,
     /// Its state changed since Lisp last took events.
     changed: bool,
 }
@@ -39,8 +47,9 @@ pub(crate) struct Mirror {
     replies: HashMap<u64, Reply>,
     /// Watches: the page each is on, and its descriptor.
     watchers: HashMap<u64, (u64, OwnedFd)>,
-    /// The helper is gone: every page is dead, every request failed.
-    pub(crate) dead: bool,
+    /// Why no helper serves the pages (it exited, or none could start):
+    /// every page is dead, and every request fails with this.
+    pub(crate) gone: Option<String>,
     /// Which helper the mirror follows: a reader thread of an earlier one
     /// changes nothing.
     pub(crate) generation: u64,
@@ -56,15 +65,18 @@ fn page_state(state: &PageState) -> BrowserPageState {
 }
 
 impl Mirror {
-    /// A page opened at URL, loading.
+    /// A page opened at URL, loading, its load serial [`FIRST_LOAD`].
     pub(crate) fn open(&mut self, page: u64, url: &str) {
         let state = BrowserPageState { url: url.to_owned(), loading: true, ..BrowserPageState::default() };
-        self.pages.insert(page, Page { state, settled: false, changed: false });
+        self.pages.insert(page, Page { state, load: FIRST_LOAD, ended: 0, orphan: false, changed: false });
     }
 
-    /// PAGE starts a load (SETTLED false) or stops one (true).
-    pub(crate) fn expect_load(&mut self, page: u64, settled: bool) {
-        if let Some(page) = self.pages.get_mut(&page) { page.settled = settled || page.state.dead; }
+    /// The serial for PAGE's next request: a new one when it starts a load
+    /// (LOADS), else its latest load's, which the request leaves as it is.
+    pub(crate) fn load_serial(&mut self, page: u64, loads: bool) -> Result<u32, String> {
+        let page = self.pages.get_mut(&page).ok_or_else(|| format!("No browser page {page}"))?;
+        if loads { page.load = page.load.wrapping_add(1); }
+        Ok(page.load)
     }
 
     pub(crate) fn state(&self, page: u64) -> Result<BrowserPageState, String> {
@@ -72,7 +84,7 @@ impl Mirror {
     }
 
     pub(crate) fn settled(&self, page: u64) -> Result<bool, String> {
-        self.pages.get(&page).map(|p| p.settled).ok_or_else(|| format!("No browser page {page}"))
+        self.pages.get(&page).map(|p| p.state.dead || p.ended >= p.load).ok_or_else(|| format!("No browser page {page}"))
     }
 
     /// Whether events wait for Lisp.
@@ -83,15 +95,28 @@ impl Mirror {
         match push {
             Push::Ready { .. } => {}
             Push::State { page, state } => self.set_state(page, &state),
-            Push::Event { page, event, status } => self.edge(page, event, status),
+            Push::Event { page, event, status, load } => self.edge(page, event, status, load),
             Push::Reply { request, ok, result } => self.answer(request, if ok { Ok(result) } else { Err(result) }),
-            Push::Closed { page } => {
-                self.pages.remove(&page);
-                self.changed.retain(|&p| p != page);
-                self.push_edge(page, BrowserEventKind::Closed, 0);
-            }
+            Push::Closed { page } => self.forget(page),
         }
     }
+
+    /// PAGE is gone: it leaves, and Lisp hears `closed`.
+    fn forget(&mut self, page: u64) {
+        if self.pages.remove(&page).is_none() { return }
+        self.changed.retain(|&p| p != page);
+        self.push_edge(page, BrowserEventKind::Closed, 0);
+    }
+
+    /// Close PAGE here when no helper hosts it: whether it was such a page.
+    pub(crate) fn close_orphan(&mut self, page: u64) -> Result<bool, String> {
+        let orphan = self.pages.get(&page).ok_or_else(|| format!("No browser page {page}"))?.orphan;
+        if orphan { self.forget(page); }
+        Ok(orphan)
+    }
+
+    /// How many pages, requests and watches the mirror holds.
+    pub(crate) fn sizes(&self) -> (usize, usize, usize) { (self.pages.len(), self.replies.len(), self.watchers.len()) }
 
     fn set_state(&mut self, id: u64, state: &PageState) {
         let Some(page) = self.pages.get_mut(&id) else { return };
@@ -106,12 +131,14 @@ impl Mirror {
         if let Some(page) = self.pages.get_mut(&id) && !std::mem::replace(&mut page.changed, true) { self.changed.push(id); }
     }
 
-    fn edge(&mut self, id: u64, event: PageEvent, status: i64) {
+    /// An edge of page ID: a load's end settles the loads up to its LOAD
+    /// serial; Lisp sees every one, older loads' too.
+    fn edge(&mut self, id: u64, event: PageEvent, status: i64, load: u32) {
         let Some(page) = self.pages.get_mut(&id) else { return };
-        page.settled = true;
+        let ends = |page: &mut Page| page.ended = page.ended.max(load);
         let kind = match event {
-            PageEvent::LoadFinished => BrowserEventKind::LoadFinished,
-            PageEvent::LoadFailed => BrowserEventKind::LoadFailed,
+            PageEvent::LoadFinished => { ends(page); BrowserEventKind::LoadFinished }
+            PageEvent::LoadFailed => { ends(page); BrowserEventKind::LoadFailed }
             PageEvent::Crashed => {
                 (page.state.dead, page.state.loading) = (true, false);
                 BrowserEventKind::Crashed
@@ -122,7 +149,7 @@ impl Mirror {
     }
 
     fn push_edge(&mut self, page: u64, kind: BrowserEventKind, status: i64) {
-        self.edges.push(BrowserEvent { page, kind, status, state: None });
+        self.edges.push(BrowserEvent { page, kind, status, state: None, message: None });
         self.wake_watchers(page);
     }
 
@@ -140,26 +167,37 @@ impl Mirror {
 
     /// The helper ended: every page dead and settled, each with a `dead`
     /// event, and every waiter woken, its request failed.
-    pub(crate) fn die(&mut self) {
-        self.dead = true;
+    pub(crate) fn die(&mut self) { self.end(BrowserEventKind::Dead, "browser helper exited"); }
+
+    /// No helper could start, for MESSAGE: every page waiting for it ends
+    /// with a `start-failed` event saying so.
+    pub(crate) fn fail_start(&mut self, message: &str) { self.end(BrowserEventKind::StartFailed, message); }
+
+    /// No helper serves the pages: each live one dies with a KIND event, and
+    /// each request fails, for WHY.
+    fn end(&mut self, kind: BrowserEventKind, why: &str) {
+        self.gone = Some(why.to_owned());
         let mut ids: Vec<u64> = self.pages.keys().copied().collect();
         ids.sort_unstable();
         for id in ids {
             let Some(page) = self.pages.get_mut(&id) else { continue };
+            page.orphan = true;
             if page.state.dead { continue }
-            (page.state.dead, page.state.loading, page.settled) = (true, false, true);
+            (page.state.dead, page.state.loading) = (true, false);
             self.mark_changed(id);
-            self.push_edge(id, BrowserEventKind::Dead, 0);
+            let message = (kind == BrowserEventKind::StartFailed).then(|| why.to_owned());
+            self.edges.push(BrowserEvent { page: id, kind, status: 0, state: None, message });
+            self.wake_watchers(id);
         }
         for reply in self.replies.values_mut().filter(|reply| reply.answer.is_none()) {
-            reply.answer = Some(Err("browser helper exited".into()));
+            reply.answer = Some(Err(why.to_owned()));
             signal(&reply.ready);
         }
     }
 
     /// Await request ID's answer on READY.
     pub(crate) fn expect_reply(&mut self, id: u64, ready: OwnedFd) {
-        let answer = self.dead.then(|| Err("browser helper exited".to_owned()));
+        let answer = self.gone.clone().map(Err);
         if answer.is_some() { signal(&ready); }
         self.replies.insert(id, Reply { ready, answer });
     }
@@ -184,7 +222,7 @@ impl Mirror {
         let states = changed.into_iter().filter_map(|id| {
             let page = self.pages.get_mut(&id)?;
             page.changed = false;
-            Some(BrowserEvent { page: id, kind: BrowserEventKind::State, status: 0, state: Some(page.state.clone()) })
+            Some(BrowserEvent { page: id, kind: BrowserEventKind::State, status: 0, state: Some(page.state.clone()), message: None })
         });
         states.collect::<Vec<_>>().into_iter().chain(std::mem::take(&mut self.edges)).collect()
     }
@@ -211,7 +249,7 @@ mod tests {
         mirror.open(1, "file:///a");
         assert!(!mirror.pending());
         for title in ["", "A", "B", "C"] { mirror.apply(state(title, true)); }
-        mirror.apply(Push::Event { page: 1, event: PageEvent::LoadFinished, status: 200 });
+        mirror.apply(Push::Event { page: 1, event: PageEvent::LoadFinished, status: 200, load: 1 });
         mirror.apply(state("C", false));
         assert!(mirror.pending());
         let events = mirror.take_events();
@@ -228,7 +266,7 @@ mod tests {
     fn a_crashed_page_says_so_and_stays_dead() {
         let mut mirror = Mirror::default();
         mirror.open(1, "file:///a");
-        mirror.apply(Push::Event { page: 1, event: PageEvent::Crashed, status: 9 });
+        mirror.apply(Push::Event { page: 1, event: PageEvent::Crashed, status: 9, load: 1 });
         mirror.apply(state("A", false));
         let events = mirror.take_events();
         assert_eq!(events.iter().map(|e| e.kind).collect::<Vec<_>>(), [BrowserEventKind::State, BrowserEventKind::Crashed]);
@@ -242,10 +280,24 @@ mod tests {
         mirror.open(1, "file:///a");
         mirror.apply(state("A", false));
         assert_eq!(mirror.settled(1), Ok(false));
-        mirror.apply(Push::Event { page: 1, event: PageEvent::LoadFailed, status: -3 });
+        mirror.apply(Push::Event { page: 1, event: PageEvent::LoadFailed, status: -3, load: 1 });
         assert_eq!(mirror.settled(1), Ok(true));
-        mirror.expect_load(1, false);
+        assert_eq!(mirror.load_serial(1, true), Ok(2));
         assert_eq!(mirror.settled(1), Ok(false));
+        assert_eq!(mirror.load_serial(1, false), Ok(2), "a request that loads nothing keeps the serial");
+    }
+
+    #[test]
+    fn an_older_loads_end_is_an_event_but_settles_nothing() {
+        let mut mirror = Mirror::default();
+        mirror.open(1, "about:blank");
+        assert_eq!(mirror.load_serial(1, true), Ok(2));
+        mirror.apply(Push::Event { page: 1, event: PageEvent::LoadFinished, status: 0, load: 1 });
+        assert_eq!(mirror.settled(1), Ok(false), "the blank page's end is not the navigation's");
+        mirror.apply(Push::Event { page: 1, event: PageEvent::LoadFinished, status: 200, load: 2 });
+        assert_eq!(mirror.settled(1), Ok(true));
+        let kinds: Vec<_> = mirror.take_events().iter().map(|e| (e.kind, e.status)).collect();
+        assert_eq!(kinds, [(BrowserEventKind::LoadFinished, 0), (BrowserEventKind::LoadFinished, 200)], "Lisp sees both");
     }
 
     #[test]
@@ -277,5 +329,36 @@ mod tests {
         assert!(mirror.state(1).is_ok_and(|s| s.dead) && mirror.settled(2) == Ok(true));
         let kinds: Vec<_> = mirror.take_events().iter().map(|e| (e.page, e.kind)).collect();
         assert_eq!(kinds, [(1, BrowserEventKind::State), (2, BrowserEventKind::State), (1, BrowserEventKind::Dead), (2, BrowserEventKind::Dead)]);
+    }
+
+    #[test]
+    fn closed_and_orphaned_pages_leave_and_say_so() {
+        let mut mirror = Mirror::default();
+        for page in 1..=3 { mirror.open(page, "file:///a"); }
+        mirror.apply(Push::Event { page: 2, event: PageEvent::Crashed, status: 9, load: 1 });
+        assert_eq!(mirror.close_orphan(2), Ok(false), "a crashed page's helper still hosts it");
+        mirror.apply(Push::Closed { page: 2 });
+        mirror.die();
+        assert_eq!(mirror.close_orphan(1), Ok(true));
+        assert_eq!(mirror.close_orphan(3), Ok(true));
+        assert!(mirror.close_orphan(3).is_err(), "gone");
+        let closed: Vec<_> = mirror.take_events().iter().filter(|e| e.kind == BrowserEventKind::Closed).map(|e| e.page).collect();
+        assert_eq!(closed, [2, 1, 3]);
+        assert_eq!(mirror.sizes(), (0, 0, 0));
+        assert!(!mirror.pending());
+    }
+
+    #[test]
+    fn a_failed_start_ends_its_pages_with_the_message() {
+        let mut mirror = Mirror::default();
+        mirror.open(1, "file:///a");
+        let reply = eventfd();
+        mirror.expect_reply(2, reply.try_clone().unwrap());
+        mirror.fail_start("The browser could not start.");
+        assert!(readable(&reply));
+        assert_eq!(mirror.take_reply(2), Some(Err("The browser could not start.".into())));
+        let edge = mirror.take_events().into_iter().find(|e| e.kind == BrowserEventKind::StartFailed);
+        assert_eq!(edge.and_then(|e| e.message).as_deref(), Some("The browser could not start."));
+        assert!(mirror.settled(1) == Ok(true) && mirror.state(1).is_ok_and(|s| s.dead));
     }
 }

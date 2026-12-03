@@ -22,7 +22,11 @@ Chromium runs it again as each subprocess.
 - The first libcef call in every process is `cef_api_hash(15100, 0)`.
 - A reply over a record's size is sent as a failed call saying so.
 - A page's pending state is pushed before each of its events, and changed
-  state at most once per loop turn.
+  state at most once per loop turn. A load's end echoes the serial of the
+  request it served, matched by URL at its start or its failure (else the
+  oldest waiting); an error page's start and end are its failed load's,
+  and a replaced request's abort ends nothing. When no newer load is
+  asked for, the state before the end says loading ended.
 - A framed page paints at most 120 a second; each paint waits 50 ms at
   most for its ack, else is dropped. A frame socket that fails is closed
   for good. At exit a framed helper prints `frames: sent= acked= dropped=`.

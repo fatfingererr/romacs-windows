@@ -38,6 +38,7 @@ mod names;
 mod command_set;
 mod command;
 mod command_loop;
+mod owner_turn;
 mod interpreted_closure;
 use interpreted_closure::{CaptureBinding, CaptureLayout, CaptureSlot};
 mod cell_pairs;
@@ -82,7 +83,7 @@ mod user_db;
 mod locale_info;
 pub use command::{CommandEvent, CommandOutcome, CommandSignal, PointerAction, PointerEvent};
 pub use command_loop::IdleRound;
-pub use host_input::{HostEvent, HostFrame, HostInput, NativeWindow, QUIT_CHAR};
+pub use host_input::{HostEvent, HostFrame, HostInput, NativeWindow, PendingInput, QUIT_CHAR};
 pub use subprocess::{ProcessWatch, ready_now};
 pub use layout_host::LayoutHost;
 pub use owner::display::{OwnerDisplay, cursor_colour, placed_animations};
@@ -218,6 +219,7 @@ mod lstring;
 mod let_forms;
 mod symkey;
 mod display;
+mod motion;
 mod display_stats;
 mod step_call;
 pub use display_stats::TriggerBracket;
@@ -258,6 +260,8 @@ pub use source_cache::{DIRECT_NODE_LIMIT, PreparedHandle, SourceCacheStats};
 mod bootstrap;
 mod capture;
 mod loader;
+mod local_specials;
+use local_specials::LocalSpecials;
 pub use loader::{Step as LoadStep, StepStatus as LoadStepStatus};
 mod autoload;
 mod eval_form;
@@ -1199,7 +1203,7 @@ struct LazyBody {
     /// binding each hides (`Binding::shadow').
     lates: Vec<bool>,
     shadows: Vec<Option<GeneratedName>>,
-    local_specials: NameSet<String>,
+    local_specials: LocalSpecials,
     pending_specials: NameSet<String>,
     dynamic_scope: bool,
     /// A form whose expansion failed and was deferred to its reach (GNU
@@ -1257,7 +1261,7 @@ struct Builder {
     next: usize,
     env: NameMap<Name, Binding>,
     sites: Vec<Vec<usize>>,
-    local_specials: NameSet<String>,
+    local_specials: LocalSpecials,
     /// GNU's loader order for an unbound head (its loader is its
     /// interpreter): a top-level request (`compile`) or a form deferred to
     /// its reach, never a lambda body nested in one.
@@ -1488,6 +1492,9 @@ pub struct Vm {
     /// parked activations and lowered code (`mutator.rs`).
     #[snapshot(at_rest)]
     pub(crate) mutator_rest: mutator::MutatorRest,
+    #[snapshot(at_rest)]
+    // GC_CLASS(Root)
+    owner_turns: owner_turn::Turns,
     /// Compiled tree-sitter queries by grammar and text (`treesit::query_memo`).
     #[snapshot(at_rest)]
     // Compiled tree-sitter queries by grammar and text: no Value (`treesit::query_memo`).
@@ -1860,6 +1867,9 @@ pub struct Vm {
     /// (`Vm::special_key'), for the late bindings' check at each `let'.
     // GC_CLASS(Free)
     special_cache: Vec<u64>,
+    /// `Vm::kept_specials`'s last answer (local_specials.rs).
+    // GC_CLASS(Free)
+    kept_memo: local_specials::KeptMemo,
     // Each function's ops hold constants, traced from the code that is live.
     // GC_CLASS(Root)
     functions: functions::Functions,
@@ -2028,6 +2038,7 @@ impl Vm {
             buffer_resolutions: 0,
             mutator: mutator::Mutator::new(),
             mutator_rest: mutator::MutatorRest::default(),
+            owner_turns: Default::default(),
             treesit_queries: treesit::query_memo::Memo::default(),
             flat_tables: char_table::FlatTables::default(),
             shared_holders: None,
@@ -2119,6 +2130,7 @@ impl Vm {
             specials: NameSet::default(),
             special_changes: 0,
             special_cache: Vec::new(),
+            kept_memo: Default::default(),
             functions: functions::Functions::default(),
             request_code: request_code::RequestCode::default(),
             reader_trampolines: Vec::new(),
@@ -2403,19 +2415,21 @@ impl Vm {
         self.set_var(i, value);
     }
     pub fn compile(&mut self, form: &Form) -> Result<usize> {
-        self.compile_entry(form, &NameMap::default(), NameSet::default()).map(|(id, _)| id)
+        self.compile_entry(form, &NameMap::default(), LocalSpecials::default()).map(|(id, _)| id)
     }
     fn compile_entry(
-        &mut self, form: &Form, outer: &NameMap<Name, Binding>, mut specials: NameSet<String>,
+        &mut self, form: &Form, outer: &NameMap<Name, Binding>, mut specials: LocalSpecials,
     ) -> Result<(usize, Vec<Name>)> {
         if self.mutator.compile_depth == 0 {
             self.mutator.pending_specials.clear();
             self.macro_record.expansions = 0;
-            self.mutator.expanded_symbols.clear();
+            if let Some(names) = &mut self.mutator.expanded_symbols {
+                names.clear();
+            }
         }
         self.mutator.compile_depth += 1;
         if std::mem::take(&mut self.mutator.seed_file_specials) {
-            specials.extend(self.mutator.file_specials.iter().cloned());
+            specials.union(&self.mutator.file_specials);
         }
         self.mutator.loader_order_request = true;
         let scope = self.open_request_scope();
@@ -2437,7 +2451,7 @@ impl Vm {
         args: &[Form],
         body: &[Form],
         outer: &NameMap<Name, Binding>,
-        local_specials: &NameSet<String>,
+        local_specials: &LocalSpecials,
     ) -> Result<(usize, Vec<Name>)> {
         self.mutator.gc_holds += 1;
         let scope = self.open_function_scope();
@@ -2451,7 +2465,7 @@ impl Vm {
         args: &[Form],
         body: &[Form],
         outer: &NameMap<Name, Binding>,
-        local_specials: &NameSet<String>,
+        local_specials: &LocalSpecials,
     ) -> Result<(usize, Vec<Name>)> {
         let keep_captures = std::mem::take(&mut self.mutator.keep_captures);
         let key_extra = std::mem::take(&mut self.mutator.closure_key_extra);
@@ -2594,6 +2608,8 @@ impl Vm {
         }
         let macros = self.function_record();
         let environment = self.capture_layout(&names, outer, local_specials, Some(&b.code));
+        let kept = self.kept_specials(local_specials);
+        let key = closure_key::of_forms(self, &closure_key::Context { dynamic: self.mutator.dynamic_scope, names: &names, specials: &kept }, args, body, &key_extra);
         let id = self.install_function(Function {
             capture_mutations,
             mapped_code: None,
@@ -2609,7 +2625,7 @@ impl Vm {
             pending: None,
             dynamic: Some(self.mutator.dynamic_scope),
             params: Some(args.to_vec()),
-            key: closure_key::of_forms(self, &closure_key::Context { dynamic: self.mutator.dynamic_scope, names: &names, specials: local_specials }, args, body, &key_extra),
+            key,
             macros,
         });
         Ok((id, names))
@@ -2698,6 +2714,8 @@ impl Vm {
         };
         let macros = self.lazy_record();
         let environment = self.capture_layout(&names, &b.env, &b.local_specials, None);
+        let kept = self.kept_specials(&b.local_specials);
+        let key = closure_key::of_forms(self, &closure_key::Context { dynamic: self.mutator.dynamic_scope, names: &names, specials: &kept }, args, body, &key_extra);
         let id = self.install_function(Function {
             capture_mutations: vec![true; names.len()],
             mapped_code: None,
@@ -2713,7 +2731,7 @@ impl Vm {
             lazy: Some(Arc::new(lazy)),
             pending: None,
             params: Some(args.to_vec()),
-            key: closure_key::of_forms(self, &closure_key::Context { dynamic: self.mutator.dynamic_scope, names: &names, specials: &b.local_specials }, args, body, &key_extra),
+            key,
             macros,
         });
         let regs = names.iter().map(|n| b.env[n].reg).collect();
@@ -2750,7 +2768,9 @@ impl Vm {
         let saved_interpreting = std::mem::replace(&mut self.mutator.interpreting_source, lazy.interpreting);
         if self.mutator.compile_depth == 0 {
             self.macro_record.expansions = 0;
-            self.mutator.expanded_symbols.clear();
+            if let Some(names) = &mut self.mutator.expanded_symbols {
+                names.clear();
+            }
         }
         self.mutator.compile_depth += 1;
         self.mutator.keep_captures = true;

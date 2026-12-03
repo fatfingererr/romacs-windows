@@ -307,8 +307,10 @@ impl Vm {
             let Ok(b) = self.shown_text(buffer) else { return Err("Unicode display buffer required".into()) };
             let pos = |byte: usize| b.char_of_byte(ByteOffset(byte)).map(|c| c.0 as i64 + 1);
             let (from, to) = (pos(shown.start)?, pos(shown.end)?);
-            let Ok(elements) = crate::prim::window_shown_elements(self, window, from, to) else { return Ok(None) };
-            Some(elements)
+            match crate::prim::window_shown_elements(self, window, from, to) {
+                Ok(elements) => Some(elements),
+                Err(fault) => return self.iterator_refused(&fault).map(|()| None),
+            }
         } else { None };
         let region_face = self.intern("region");
         let mut sources = ElementFaces::new(self, window, buffer, shown.clone())?;
@@ -317,6 +319,22 @@ impl Vm {
         // Only the lists are kept (`note_read'): a named face is free.
         for &face in &walk.faces { self.note_read(Value(face)); }
         Ok(Some(walk))
+    }
+
+    /// The display iterator's FAULT: Ok where it only refused the text,
+    /// which then shows as characters. Under a question Lisp asked, a quit its
+    /// poll took (C-g, `debug-on-event') and an escape leave the question,
+    /// behind [`crate::quit::ESCAPED`] (`Leaf::rows_fault` raises them
+    /// again); redisplay's polls quit nothing.
+    fn iterator_refused(&mut self, fault: &crate::prim::Fault) -> Result<()> {
+        if !self.mutator.native_quit { return Ok(()); }
+        match fault {
+            crate::prim::Fault::Escape => {}
+            &crate::prim::Fault::Signal(condition, data) if condition == self.intern("quit") =>
+                self.mutator.propagated_escape = Some(crate::threaded::Escape::Signal(condition, data)),
+            _ => return Ok(()),
+        }
+        Err(crate::quit::ESCAPED.into())
     }
 
     /// BUFFER's bytes SHOWN in TABLE's faces from SOURCES: as ELEMENTS,
@@ -496,8 +514,30 @@ impl Rows<'_> {
         let (mut face_runs, mut extends, mut rows): (Vec<FaceRun>, Vec<Extend>, Vec<(usize, usize)>) = (vec![], vec![], vec![]);
         let mut run = (base, FaceHandle(0));
         let default_lines = decorated(&self.faces.default);
-        for (offset, ch) in utf8.char_indices() {
+        let bytes = utf8.as_bytes();
+        let mut offset = 0;
+        while offset < bytes.len() {
             let at = base + offset;
+            // Within a face's run, the printable ASCII characters, tabs and
+            // newlines it shows as itself go at once in the run's face.
+            if plain && at < run.0 {
+                let newlines = run.1 == FaceHandle(0) && !default_lines;
+                let limit = (run.0 - base).min(bytes.len());
+                let stop = offset + bytes[offset..limit].iter()
+                    .position(|&c| !((0x20..0x7f).contains(&c) || c == b'\t' || (c == b'\n' && newlines))).unwrap_or(limit - offset);
+                if stop > offset {
+                    match face_runs.last_mut() {
+                        Some(last) if last.face == run.1 => last.bytes.end = stop,
+                        _ => face_runs.push(FaceRun { bytes: offset..stop, face: run.1 }),
+                    }
+                    if newlines {
+                        rows.extend(memchr::memchr_iter(b'\n', &bytes[offset..stop]).map(|i| (offset + i + 1, base + offset + i + 1)));
+                    }
+                    offset = stop;
+                    continue;
+                }
+            }
+            let Some(ch) = utf8[offset..].chars().next() else { break };
             let escaped = (ch.is_control() && ch != '\n' && ch != '\t') || b.is_raw_at(at);
             let face = if plain && at < run.0 && !escaped && (ch != '\n' || (run.1 == FaceHandle(0) && !default_lines)) { run.1 } else {
                 let (face, extend) = self.buffer_face(sources, at, ch)?;
@@ -511,6 +551,7 @@ impl Rows<'_> {
                 _ => face_runs.push(FaceRun { bytes: offset..end, face }),
             }
             if ch == '\n' { rows.push((end, base + end)); }
+            offset = end;
         }
         let open = utf8.ends_with('\n');
         Ok(Walk { key: None, table: self.table.clone(), elements: false, from: shown.start, to: shown.end, open, text: TextSlice { utf8, face_runs, raw, extends },
@@ -800,7 +841,7 @@ mod truncated_tail_tests {
     struct FixedCells;
 
     impl crate::LayoutHost for FixedCells {
-        fn measure(&mut self, input: &romacs_layout_input::MeasureInput) -> Result<romacs_layout_input::Measured, String> {
+        fn measure(&mut self, input: &romacs_layout_input::MeasureInput, _: &dyn romacs_layout_input::Columns) -> Result<romacs_layout_input::Measured, String> {
             let glyphs: Vec<_> = input.text.utf8.chars().map(|c| (if c == '\n' { 0 } else { 10 }, 20)).collect();
             Ok(romacs_layout_input::Measured {
                 ascents: vec![15; glyphs.len()],
@@ -811,8 +852,9 @@ mod truncated_tail_tests {
             })
         }
 
-        fn lay_out(&mut self, _: &romacs_layout_input::FrameSnapshot) -> Result<Vec<crate::WindowEnd>, String> {
-            Err("test only measures display motion".into())
+        /// Paint's layout in the fixture's cells, as a batch session's.
+        fn lay_out(&mut self, frame: &romacs_layout_input::FrameSnapshot, columns: &dyn romacs_layout_input::Columns) -> Result<Vec<crate::WindowEnd>, String> {
+            romacs_layout::LayoutEngine::cells(20, 10).lay_out(frame, columns)
         }
     }
 
@@ -879,7 +921,8 @@ mod truncated_tail_tests {
     fn truncated_tail_hosted_goal_columns() {
         let mut vm = hosted_tail_fixture();
         for (form, must_skip) in [
-            (CROSS, true),
+            // Over paint's layout (VM2-VMOTION1), which lays the line out.
+            (CROSS, false),
             ("(save-excursion (goto-char start) (list (vertical-motion '(150 . 0)) (point)))", false),
             ("(save-excursion (goto-char start) (list (vertical-motion '(150 . 1)) (point)))", true),
             ("(save-excursion (goto-char mid) (list (vertical-motion '(150 . 0)) (point)))", true),

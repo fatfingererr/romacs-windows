@@ -185,14 +185,17 @@ pub(crate) fn trace_gpu(phase: &str) {
     }
 }
 
+/// Take the renderer's subscription after publishing evaluator idleness.
+pub(crate) fn take_busy_completion_watch(watch: &std::sync::atomic::AtomicBool) -> bool {
+    use std::sync::atomic::Ordering::SeqCst;
+    watch.load(SeqCst) && watch.swap(false, SeqCst)
+}
+
 impl PaintSender {
     /// The evaluator finished its turn or is waiting for input. Wake the
     /// render loop if its busy mark can otherwise sleep until the next burst.
     pub fn evaluator_idle(&self) {
-        use std::sync::atomic::Ordering;
-        if self.busy_completion_watch.load(Ordering::Acquire)
-            && self.busy_completion_watch.swap(false, Ordering::AcqRel)
-        {
+        if take_busy_completion_watch(&self.busy_completion_watch) {
             self.proxy.wake_up();
         }
     }

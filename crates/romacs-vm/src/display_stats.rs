@@ -88,6 +88,8 @@ pub(crate) struct DisplayStats {
 }
 
 impl DisplayStats {
+    pub(crate) fn cycle_open(&self) -> bool { self.open.is_some() }
+
     fn begin(&mut self, conses: u64) {
         self.open = Some((crate::host::instruction_count(), conses));
     }
