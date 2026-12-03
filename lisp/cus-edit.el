@@ -551,7 +551,10 @@ Kept for packages that call it after setting options."
   nil)
 
 ;;;###autoload
-(defalias 'customize-save-customized #'custom-save-all)
+(defun customize-save-customized ()
+  "Do nothing, as `custom-save-all': the image keeps what was set."
+  (interactive)
+  (custom-save-all))
 
 ;;;###autoload
 (defun customize-toggle-option (symbol)
