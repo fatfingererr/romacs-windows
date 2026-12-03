@@ -325,7 +325,16 @@ impl Vm {
     /// verify_interval_modification for an insertion at POSITION (byte AT):
     /// read-only text refuses it by its stickiness, and the characters
     /// around it give the insert-behind and insert-in-front hooks.
+    /// Whether an insertion into BUFFER's text could find a property
+    /// `verify_insertion` reads: the text has one of them or a category,
+    /// or `textget` would reach one through an alias or a default.
+    fn insertion_reads_properties(&self, buffer: Value) -> bool {
+        let Some(Object::Buffer(b)) = self.object_if(buffer) else { return true };
+        let keys = [Key::READ_ONLY, Key::CATEGORY, Key::INSERT_BEHIND_HOOKS, Key::INSERT_IN_FRONT_HOOKS];
+        keys.iter().any(|&key| b.properties.has_key(key)) || self.textget_variables() != (Value::NIL, Value::NIL)
+    }
     fn verify_insertion(&mut self, buffer: Value, position: i64, at: ByteOffset) -> Faulty<(Value, Value)> {
+        if !self.insertion_reads_properties(buffer) { return Ok((Value::NIL, Value::NIL)); }
         let (_, begv, zv) = self.point_extent()?;
         let after = (position < zv).then(|| self.char_properties(buffer, at));
         let before = if position > begv {
@@ -653,13 +662,14 @@ impl Vm {
 
     /// `insert_change' of ARG, after its hooks, by the quiet kernel
     /// (`quiet_insert_utf8'), as a quiet insertion stores: only for a
-    /// character or a property-free multibyte string into a buffer whose
-    /// text has no intervals or overlays, is its own and lives;
-    /// BEFORE-MARKERS moving the markers at point past it. With no intervals
-    /// there is nothing to inherit or to refuse as read-only. True once the
-    /// text and its undo record are in; false, nothing done, for
-    /// `insert_change'.
-    pub(crate) fn insert_plain(&mut self, arg: Value, before_markers: bool) -> Faulty<bool> {
+    /// character or a property-free multibyte string into a buffer with no
+    /// overlays that is its own and lives; BEFORE-MARKERS moving the markers
+    /// at point past it. Text with properties takes the general kernel's
+    /// storage (`Text::replace`, which gives the new text none) when the
+    /// insertion neither INHERITs nor moves markers; its read-only checks
+    /// were the prepare's. True once the text and its undo record are in;
+    /// false, nothing done, for `insert_change'.
+    pub(crate) fn insert_plain(&mut self, arg: Value, inherit: bool, before_markers: bool) -> Faulty<bool> {
         // The text, copied out of its string: short on the stack.
         let (mut short, long): ([u8; 64], String);
         let text: &str = match self.object_if(arg) {
@@ -678,13 +688,16 @@ impl Vm {
         };
         let index = self.buffer_index().map_err(Fault::Error)?;
         let Object::Buffer(b) = &self.objects[index] else { return Ok(false) };
-        if b.properties.has_intervals() || !b.intervals.is_empty() || b.base != Value::NIL || !b.indirect.is_empty() || !b.state.live {
+        let propertied = b.properties.has_intervals();
+        if (propertied && (inherit || before_markers)) || !b.intervals.is_empty() || b.base != Value::NIL || !b.indirect.is_empty() || !b.state.live {
             return Ok(false);
         }
         let unmodified = !b.state.modified();
         let point = self.point_char()?;
         let Object::Buffer(b) = self.objects.entry_mut(index) else { return Ok(false) };
-        if !b.insert_utf8_at_point(text, before_markers) { return Ok(false); }
+        let at = b.point;
+        let stored = if propertied { b.replace(at..at, text.as_bytes()).is_ok() } else { b.insert_utf8_at_point(text, before_markers) };
+        if !stored { return Ok(false); }
         #[cfg(test)]
         PLAIN_INSERTS.with(|n| n.set(n.get() + 1));
         self.display_state.version += 1;

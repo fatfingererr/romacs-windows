@@ -189,10 +189,12 @@ pub(crate) fn compile_form<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, form: &Fo
     // REENTRY(compile_request, held): an open compiler builder holds collection; FORM's objects are rooted
     m.request(&EngineKey, gc, |vm| vm.compile_request(form).map(|(function, _)| function), (), |_, (), compiled| compiled)
 }
-/// FORM's macro expansion, a macro's autoload loaded first; None when it has none.
-pub(crate) fn expand_form<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, form: &Form) -> Result<Option<Form>> {
-    // REENTRY(expand_macro, clean): FORM's objects are rooted; the requester holds no Value and the expansion is a new form
-    m.request(&EngineKey, gc, |vm| vm.expand_macro(form), (), |_, (), expanded| expanded)
+/// Replace the top-level form rooted at FRAME's slot I by its macro
+/// expansion, a macro's autoload loaded first: false when it has none
+/// (`Vm::expand_rooted`).
+pub(crate) fn expand_toplevel<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, (frame, i): (&RootFrame, usize), source: bool) -> Result<bool> {
+    // REENTRY(expand_rooted, rooted): the form and its expansion are FRAME's; the requester holds no Value
+    m.request(&EngineKey, gc, |vm| vm.expand_rooted(frame, i, source), (), |_, (), expanded| expanded)
 }
 /// The function rooted first in FRAME, called on the rest, THEN consuming its
 /// value at once.
