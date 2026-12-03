@@ -1055,8 +1055,7 @@ impl Vm {
     #[inline(never)]
     fn aset_char_table(&mut self, i: usize, at: usize, value: Value) -> bool {
         let slot = self.literal_table_slot(value);
-        let Object::CharTable(table) = self.objects.entry_mut(i) else { return false };
-        table.set_range_slot(at, at, slot).is_ok()
+        self.char_table_at_mut(i).is_some_and(|table| table.set_range_slot(at, at, slot).is_ok())
     }
 
     // Keep the string work out of the vector and record store's register frame.
@@ -1680,7 +1679,11 @@ impl Vm {
                         if index >= v.len { return Err("index out of range".into()); }
                         v.set(index, value != Value::NIL);
                     }
-                    Object::CharTable(t) => t.set_range_slot(index, index, table_slot)?,
+                    Object::CharTable(t) => {
+                        // `char_table_at_mut`'s count, the entry already in hand.
+                        self.char_table_writes += 1;
+                        t.set_range_slot(index, index, table_slot)?;
+                    }
                     Object::Vector(_) | Object::Record(_) => unreachable!("stored above"),
                     Object::Bytes(v) => {
                         if index >= v.len() { return Err("index out of range".into()); }

@@ -32,6 +32,30 @@ mod tests {
         WROTE.with(std::cell::Cell::get) - before
     }
 
+    /// Every write to a table the VM holds is counted (`Vm::char_table_at_mut`):
+    /// what its flat views and syntax summaries stand on.
+    #[test]
+    fn every_write_to_a_held_table_moves_the_vms_count() {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        run(&mut vm, "(progn (defvar count-ct (make-char-table 'x)) (put 'x 'char-table-extra-slots 1)
+          (defvar count-ex (make-char-table 'x)) (defvar count-st (copy-syntax-table))
+          (defvar count-cat (copy-category-table)) (defvar count-map (make-keymap))
+          (define-category ?Z \"test\" count-cat))");
+        let writes = [
+            "(aset count-ct ?a 1)", "(aset count-ct ?é 1)", "(set-char-table-range count-ct '(#x3000 . #x23000) 'r)",
+            "(set-char-table-range count-ct nil 'd)", "(set-char-table-parent count-ct count-st)",
+            "(set-char-table-extra-slot count-ex 0 'e)", "(modify-syntax-entry ?é \"w\" count-st)",
+            "(modify-category-entry ?é ?Z count-cat)", "(define-key count-map \"a\" 'ignore)",
+            "(optimize-char-table count-ct)",
+        ];
+        for write in writes {
+            let before = vm.char_table_writes();
+            run(&mut vm, write);
+            assert!(vm.char_table_writes() > before, "{write} is not counted");
+        }
+    }
+
     /// A write in place to an old table's own nodes restamps them, so a
     /// minor reads the young values it gave them.
     #[test]
@@ -456,6 +480,24 @@ mod tests {
 
 
 impl Vm {
+    /// Entry I to write as the char table it is: every write to a table
+    /// this VM made goes through here or `char_table_mut`, and is counted.
+    pub(crate) fn char_table_at_mut(&mut self, i: usize) -> Option<&mut CharTable> {
+        self.char_table_writes += 1;
+        match self.objects.entry_mut(i) {
+            data::Object::CharTable(table) => Some(table),
+            _ => None,
+        }
+    }
+    /// `char_table_at_mut` of the char table TABLE names.
+    pub(crate) fn char_table_mut(&mut self, table: Value) -> Result<&mut CharTable> {
+        let i = self.writable_object(table)?;
+        self.char_table_at_mut(i).ok_or_else(|| "char-table required".into())
+    }
+    /// What `char_table_writes` stands at.
+    pub(crate) fn char_table_writes(&self) -> u64 {
+        self.char_table_writes
+    }
     pub(super) fn initialize_case_table_slot(&mut self, name: &str, slot: usize) {
         // The syms_of_* Fput (PURPOSE, Qchar_table_extra_slots, N) calls
         // (casetab.c, coding.c, character.c, xdisp.c).
@@ -907,11 +949,9 @@ fn optimize_node<E>(node: &CharTableNode, same: &mut impl FnMut(Value, Value) ->
     Ok(CharTableSlot::value(first))
 }
 
-/// A table's write, past its edits: for the collector's minor (`gc.rs`
-/// `node_holders`) until it reads tables by their entries alone.
+/// A table's write, for the tests to count.
 #[inline]
 fn wrote() {
-    WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     #[cfg(test)]
     tests::WROTE.with(|n| n.set(n.get() + 1));
 }
@@ -938,13 +978,6 @@ pub(crate) fn writes_here() -> usize {
 }
 
 use crate::epoch::born;
-/// The writes to char tables so far in this process, all tables counted
-/// together: what the collector's minor reads tables' nodes by, and a
-/// flat view's fast check that no table it reads was written.
-static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub(crate) fn writes() -> u64 {
-    WRITES.load(std::sync::atomic::Ordering::Relaxed)
-}
 
 /// The next table serial: one per table made, copied or read, never handed
 /// out twice in a process or across the world image it restores.
@@ -952,14 +985,13 @@ static SERIALS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new
 fn fresh_serial() -> u64 {
     SERIALS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
-/// The counters a world image records: the next serial and the writes.
-pub(crate) fn image_counters() -> [u64; 2] {
-    [SERIALS.load(std::sync::atomic::Ordering::Relaxed), writes()]
+/// The next table serial, as a world image records it.
+pub(crate) fn image_serials() -> u64 {
+    SERIALS.load(std::sync::atomic::Ordering::Relaxed)
 }
-/// Continue a restored world's COUNTERS: a table in it keeps its serial.
-pub(crate) fn restore_counters([serials, writes]: [u64; 2]) {
+/// Continue a restored world's SERIALS: a table in it keeps its serial.
+pub(crate) fn restore_serials(serials: u64) {
     SERIALS.fetch_max(serials, std::sync::atomic::Ordering::Relaxed);
-    WRITES.fetch_max(writes, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The collector's own visit of HANDLE's Values, which forwarding rewrites in
