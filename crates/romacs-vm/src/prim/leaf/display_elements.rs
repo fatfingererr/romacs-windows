@@ -292,9 +292,9 @@ impl<'l, 'a> Source<'l, 'a> {
         Ok(Some((start.max(self.view.begv), string)))
     }
     /// Where the text begins that hides the newline at POS or shows in its
-    /// place, when that newline ends no row: an `invisible' run, a
-    /// replacing `display', or POS itself where the display table shows a
-    /// newline as glyphs holding none. `selective-display' is not read
+    /// place, when that newline ends no row: an `invisible` run, a
+    /// replacing `display`, or POS itself where the display table shows a
+    /// newline as glyphs holding none. `selective-display` is not read
     /// (VM2-VMOTION1).
     pub(super) fn hidden_newline(&mut self, pos: i64) -> R<Option<i64>> {
         let begv = self.view.begv;

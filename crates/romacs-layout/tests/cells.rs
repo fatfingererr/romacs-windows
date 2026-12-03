@@ -54,7 +54,7 @@ fn cells_measure_each_character_by_the_rule() {
     assert_eq!(measured.face_heights, vec![20]);
 }
 
-/// ASCII control characters FOUR columns (`ctl-arrow' nil's \001) and
+/// ASCII control characters FOUR columns (`ctl-arrow` nil's \001) and
 /// icons (U+FE000..U+FE0FF) TWO, the rest one.
 struct Odd;
 impl Columns for Odd {

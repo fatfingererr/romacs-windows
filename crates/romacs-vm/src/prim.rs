@@ -2329,7 +2329,7 @@ pub(crate) fn window_shown_elements(vm: &mut Vm, window: Value, from: i64, to: i
 }
 
 /// Where the text begins that hides the newline at POS of WINDOW's buffer,
-/// when it ends no row there (Leaf::window_newline_hidden).
+/// when it ends no row there (`Leaf::window_newline_hidden`).
 pub(crate) fn window_newline_hidden(vm: &mut Vm, window: Value, pos: i64) -> std::result::Result<Option<i64>, Fault> {
     Leaf::new(vm).window_newline_hidden(window, pos)
 }

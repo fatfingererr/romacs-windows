@@ -32,7 +32,7 @@ impl Vm {
     ///
     /// A long motion goes in steps of [`MOTION_STEP`] lines or more, each
     /// laid out from where the last stood, and polls between them, so C-g,
-    /// `debug-on-event' and an inspection land within one step.
+    /// `debug-on-event` and an inspection land within one step.
     pub(crate) fn rows_vertical_motion(&mut self, window: Value, pt: usize, lines: i64) -> Result<Option<(usize, i64)>> {
         self.with_window_buffer(window, |vm, buffer| {
             let (mut at, mut stand, mut moved) = (pt, None, 0i64);
@@ -49,7 +49,7 @@ impl Vm {
     }
 
     /// RUN with WINDOW's buffer current, as a row question reads its
-    /// variables (`buffer-invisibility-spec', the display table) there.
+    /// variables (`buffer-invisibility-spec`, the display table) there.
     fn with_window_buffer<T>(&mut self, window: Value, run: impl FnOnce(&mut Self, Value) -> Result<T>) -> Result<T> {
         let buffer = self.window(window)?.buffer;
         let saved = self.replace_buffer_cell(buffer);
@@ -439,19 +439,20 @@ fn rows_down(rows: &[SpanRow], at: usize, settled: usize, (left, wanted): (usize
     (below >= wanted).then(|| step_to(rows, at + below, as_rows(below)))
 }
 
-/// Up from ROWS[AT], laid out from a line's start, AT_BEGV the text's:
+/// Up from ROWS[AT], laid out from a line's start, the text's when TOP:
 /// LEFT rows up; FIRST, the first row's start (or the text's end where it
 /// shows nothing), where they reach it or the text begins there; else a
 /// step's worth (WANTED rows or more), to the first row. None where the
 /// rows wanted are not there yet.
-fn rows_up(rows: &[SpanRow], at: usize, (left, wanted): (usize, usize), first: usize, at_begv: bool) -> Option<Step> {
+fn rows_up(rows: &[SpanRow], at: usize, (left, wanted): (usize, usize), first: usize, top: bool) -> Option<Step> {
     if at > left { return Some(step_to(rows, at - left, -as_rows(left))); }
-    if at == left || at_begv { return Some(Step { reached: first, moved: -as_rows(at), stand: None }); }
+    if at == left || top { return Some(Step { reached: first, moved: -as_rows(at), stand: None }); }
     (at >= wanted).then(|| step_to(rows, 0, -as_rows(at)))
 }
 
 /// Where a motion over rows starts in its buffer's accessible text, BEGV
 /// to ZV: byte PT, on the line starting at LINE, laid out from ANCHOR.
+#[derive(Clone, Copy)]
 struct Start { begv: usize, zv: usize, line: usize, anchor: usize, pt: usize }
 
 impl Start {

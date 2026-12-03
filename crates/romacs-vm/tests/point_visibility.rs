@@ -442,7 +442,7 @@ fn line_pixel_height_reads_the_rows_its_window_shows() {
                      (goto-char 1)
                      (let ((before (line-pixel-height)))
                        (goto-char 3)
-                       (list (= before (line-pixel-height)) (> before (default-line-height)))))))").and_then(|v| v.display());
+                       (list (= before (line-pixel-height)) (> before (default-line-height)))))))").and_then(romacs_vm::Local::display);
     assert_eq!(found.as_deref(), Ok("(t t (t t))"));
 }
 
