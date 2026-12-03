@@ -37887,50 +37887,6 @@ disabled.
 (register-definition-prefixes "winner" '("winner-"))
 
 
-;;; Generated autoloads from woman.el
-
-(defvar woman-locale nil
-"String specifying a manual page locale, or nil.
-If a manual page is available in the specified locale
-(e.g. \"sv_SE.ISO8859-1\"), it will be offered in preference to the
-default version.  Normally, `set-locale-environment' sets this at startup.")
-(custom-autoload 'woman-locale "woman" t)
-(autoload 'woman "woman"
-"Browse UN*X man page for TOPIC (Without using external Man program).
-The major browsing mode used is essentially the standard Man mode.
-Choose the filename for the man page using completion, based on the
-topic selected from the directories specified in `woman-manpath' and
-`woman-path'.  The directory expansions and topics are cached for
-speed.  With a prefix argument, force the caches to be
-updated (e.g. to re-interpret the current directory).
-
-Used non-interactively, arguments are optional: if given then TOPIC
-should be a topic string and non-nil RE-CACHE forces re-caching.
-
-Note that `M-x woman' doesn’t yet support the latest features of
-modern man pages, so we recommend using `M-x man' if that is
-available on your system.
-
-(fn &optional TOPIC RE-CACHE)" t)
-(autoload 'woman-dired-find-file "woman"
-"In Dired, run the WoMan man-page browser on this file." t)
-(autoload 'woman-find-file "woman"
-"Find, decode and browse a specific UN*X man-page source file FILE-NAME.
-Use existing buffer if possible; reformat only if prefix arg given.
-When called interactively, optional argument REFORMAT forces reformatting
-of an existing WoMan buffer formatted earlier.
-No external programs are used, except that `gunzip' will be used to
-decompress the file if appropriate.  See the documentation for the
-`woman' command for further details.
-
-(fn FILE-NAME &optional REFORMAT)" t)
-(autoload 'woman-bookmark-jump "woman"
-"Default bookmark handler for Woman buffers.
-
-(fn BOOKMARK)")
-(register-definition-prefixes "woman" '("WoMan-" "woman"))
-
-
 ;;; Generated autoloads from textmodes/word-wrap-mode.el
 
 (autoload 'word-wrap-whitespace-mode "word-wrap-mode"

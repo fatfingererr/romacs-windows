@@ -311,7 +311,7 @@ Custom delayed, gets its record's position as `variable-documentation'."
 ;; starts again from that state, as a fresh process starts from its dump's.
 (defconst romacs--locale-variables
   '(current-language-environment current-locale-environment current-iso639-language
-    system-messages-locale system-time-locale woman-locale locale-coding-system
+    system-messages-locale system-time-locale locale-coding-system
     default-sendmail-coding-system default-process-coding-system
     default-file-name-coding-system default-terminal-coding-system
     default-keyboard-coding-system keyboard-coding-system default-input-method
