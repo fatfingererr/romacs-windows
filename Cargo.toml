@@ -350,6 +350,8 @@ debug = true
 strip = "none"
 
 [patch.crates-io]
+# mupdf 0.8.0 with `PdfDocument::set_page_tree_cache`: crates/vendor/mupdf/ROMACS.md.
+mupdf = { path = "crates/vendor/mupdf" }
 # tree-sitter 0.27.0 as published, plus the commits listed in
 # crates/vendor/tree-sitter/ROMACS.md; tools/treesit-fuzz checks that its trees
 # equal the published runtime's.

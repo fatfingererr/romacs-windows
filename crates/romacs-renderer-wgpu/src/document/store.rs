@@ -51,17 +51,40 @@ pub trait PageSource: Send + Sync {
     /// # Errors
     /// Returns an error if the document engine fails to read the page.
     fn select(&self, page: u32, from: (f32, f32), to: (f32, f32)) -> Result<(String, Vec<PageRect>), String>;
+    /// Every page's size in points, which reads every page.
+    ///
+    /// # Errors
+    /// Returns an error if the document engine fails to read a page.
+    fn page_sizes(&self) -> Result<Vec<(f32, f32)>, String>;
 }
 
-/// What an open yields: the source and every page's size in points; or why
-/// it failed, and whether a password would open it.
-pub type Opened = Result<(Arc<dyn PageSource>, Vec<(f32, f32)>), (String, bool)>;
+/// A document just opened: its source, its page count, and page 1's size
+/// in points, at which every page is laid out until their own sizes come.
+pub struct Opening {
+    pub source: Arc<dyn PageSource>,
+    pub pages: u32,
+    pub first_page: (f32, f32),
+}
+
+/// What an open yields: the document; or why it failed, and whether a
+/// password would open it.
+pub type Opened = Result<Opening, (String, bool)>;
 
 /// What comes back from engine threads.
 pub enum Message {
     Opened(u32, Opened),
+    Sizes(u32, Result<Vec<(f32, f32)>, String>),
     Picture(u32, PageKey, Result<Picture, String>),
     Event(u32, DocumentEvent),
+}
+
+/// Where a view's page sizes come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sizes {
+    /// Every page laid out at page 1's size; asked for once a page is shown.
+    Estimated,
+    Asked,
+    Known,
 }
 
 /// A press on a page, and where the pointer is now (column logical pixels).
@@ -75,6 +98,7 @@ struct Drag {
 struct Doc {
     source: Option<Arc<dyn PageSource>>,
     sizes: Vec<(f32, f32)>,
+    sizes_from: Sizes,
     logical: (u32, u32),
     fit: DocumentFit,
     column: Column,
@@ -126,7 +150,7 @@ impl Doc {
     #[expect(clippy::cast_precision_loss, reason = "surface dimensions in logical pixels fit in f32")]
     fn new(logical: (u32, u32)) -> Self {
         Self {
-            source: None, sizes: Vec::new(), logical, fit: DocumentFit::Width, column: layout::column(&[], 1.0, logical.0 as f32),
+            source: None, sizes: Vec::new(), sizes_from: Sizes::Estimated, logical, fit: DocumentFit::Width, column: layout::column(&[], 1.0, logical.0 as f32),
             top: 0.0, target: 0.0, invert: false, background: [0.5, 0.5, 0.5], marks: Vec::new(), selection: None,
             drag: None, asked: HashMap::new(), held: Vec::new(), pending_goto: None, told: None, sized: false, dirty: true, failed: false, moving: false,
         }
@@ -137,13 +161,14 @@ impl Doc {
         (self.logical.0 as f32, self.logical.1 as f32)
     }
 
-    /// Lay the pages out again at the fit, keeping the page at the top where it was.
+    /// Lay the pages out again at the fit, keeping the point of the page at
+    /// the top where it was.
     fn relayout(&mut self) {
         let anchor = self.column.page_at(self.top);
         let scale = layout::fit_scale(self.fit, &self.sizes, self.surface());
         self.column = layout::column(&self.sizes, scale, self.surface().0);
         if let Some((page, y)) = anchor.filter(|_| !self.sizes.is_empty()) {
-            self.jump(self.column.height_of(page, y) - layout::GAP.min(y * scale));
+            self.jump(self.column.height_of(page, y));
         }
         self.dirty = true;
     }
@@ -333,6 +358,7 @@ impl DocumentStore {
         while let Ok(message) = self.receiver.try_recv() {
             match message {
                 Message::Opened(id, opened) => self.opened(id, opened),
+                Message::Sizes(id, sizes) => self.sized(id, sizes),
                 Message::Picture(id, key, picture) => self.pictured(id, key, picture, host),
                 Message::Event(id, event) => self.event(id, event),
             }
@@ -342,10 +368,9 @@ impl DocumentStore {
     fn opened(&mut self, id: u32, opened: Opened) {
         let Some(doc) = self.docs.get_mut(&id) else { return };
         match opened {
-            Ok((source, sizes)) => {
-                let pages = u32::try_from(sizes.len()).unwrap_or(u32::MAX);
+            Ok(Opening { source, pages, first_page }) => {
                 doc.source = Some(source);
-                doc.sizes = sizes;
+                doc.sizes = vec![first_page; pages as usize];
                 doc.relayout();
                 if let Some((page, y, center)) = doc.pending_goto.take() {
                     doc.goto(page, y, center);
@@ -371,6 +396,39 @@ impl DocumentStore {
                 doc.dirty = true;
             }
             Err(error) => tracing::warn!("document {id} page {}: {error}", key.page),
+        }
+        self.ask_sizes(id);
+    }
+
+    /// Once the view shows a page, ask for every page's size: reading them
+    /// all can take a cold disk a minute, which must not delay that page.
+    fn ask_sizes(&mut self, id: u32) {
+        let Some(doc) = self.docs.get_mut(&id) else { return };
+        let Some(source) = doc.source.clone().filter(|_| doc.sizes_from == Sizes::Estimated) else { return };
+        doc.sizes_from = Sizes::Asked;
+        let sender = self.sender.clone();
+        let answers = self.answers.clone();
+        answers.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        std::thread::spawn(move || {
+            let _ = sender.send(Message::Sizes(id, source.page_sizes()));
+            answers.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        });
+    }
+
+    /// Every page's size came: lay the pages out at them, the page at the
+    /// top kept in place.
+    fn sized(&mut self, id: u32, sizes: Result<Vec<(f32, f32)>, String>) {
+        let Some(doc) = self.docs.get_mut(&id) else { return };
+        match sizes {
+            Ok(sizes) if sizes.len() == doc.sizes.len() => {
+                doc.sizes_from = Sizes::Known;
+                if sizes != doc.sizes {
+                    doc.sizes = sizes;
+                    doc.relayout();
+                }
+            }
+            Ok(sizes) => tracing::warn!("document {id}: {} page sizes for {} pages", sizes.len(), doc.sizes.len()),
+            Err(error) => tracing::warn!("document {id} page sizes: {error}"),
         }
     }
 

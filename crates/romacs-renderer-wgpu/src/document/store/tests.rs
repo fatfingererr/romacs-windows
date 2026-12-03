@@ -39,15 +39,24 @@ impl Pending for NoPending {
     fn cancel(&self) {}
 }
 
-/// Renders every page at once, white, and remembers what was asked.
+/// Renders every page at once, white, and remembers what was asked, and
+/// in what order: `render PAGE` or `sizes`. Its pages are all 576 x 776
+/// points, but the second when `second` names its size.
 #[derive(Default)]
 struct Source {
     asked: Mutex<Vec<(PageKey, bool)>>,
+    calls: Mutex<Vec<String>>,
+    pages: usize,
+    second: Option<(f32, f32)>,
 }
+
+/// A second page narrower and shorter than the first.
+const SECOND: (f32, f32) = (300.0, 400.0);
 
 impl PageSource for Source {
     fn render(&self, key: PageKey, ahead: bool, done: Box<dyn FnOnce(Result<Picture, String>) + Send>) -> Box<dyn Pending> {
         self.asked.lock().unwrap().push((key, ahead));
+        self.calls.lock().unwrap().push(format!("render {}", key.page));
         done(Ok(Picture { width: key.width, height: 1, rgba: vec![255; key.width as usize * 4] }));
         Box::new(NoPending)
     }
@@ -57,13 +66,40 @@ impl PageSource for Source {
     fn select(&self, page: u32, _from: (f32, f32), _to: (f32, f32)) -> Result<(String, Vec<PageRect>), String> {
         Ok((format!("text of {page}"), vec![[0.0, 0.0, 10.0, 10.0]]))
     }
+    fn page_sizes(&self) -> Result<Vec<(f32, f32)>, String> {
+        self.calls.lock().unwrap().push("sizes".to_owned());
+        let mut sizes = vec![(576.0, 776.0); self.pages];
+        if let (Some(size), Some(second)) = (sizes.get_mut(1), self.second) {
+            *size = second;
+        }
+        Ok(sizes)
+    }
+}
+
+/// A document of PAGES pages, as an open of SOURCE yields it.
+fn opening(source: Arc<Source>, pages: u32) -> Opened {
+    Ok(Opening { source, pages, first_page: (576.0, 776.0) })
+}
+
+fn source(pages: usize) -> Arc<Source> {
+    Arc::new(Source { pages, ..Source::default() })
+}
+
+/// A view of a 10-page document whose second page is `SECOND`, opened and
+/// its first pages drawn.
+fn opened_uneven() -> (DocumentStore, Arc<Source>, Host, Instant) {
+    let mut store = DocumentStore::default();
+    let source = Arc::new(Source { pages: 10, second: Some(SECOND), ..Source::default() });
+    store.create(1, (600, 800));
+    store.sender().send(Message::Opened(1, opening(source.clone(), 10))).unwrap();
+    (store, source, Host::default(), Instant::now())
 }
 
 fn opened(pages: usize) -> (DocumentStore, Arc<Source>, Host, Instant) {
     let mut store = DocumentStore::default();
-    let source = Arc::new(Source::default());
+    let source = self::source(pages);
     store.create(1, (600, 800));
-    store.sender().send(Message::Opened(1, Ok((source.clone(), vec![(576.0, 776.0); pages])))).unwrap();
+    store.sender().send(Message::Opened(1, opening(source.clone(), u32::try_from(pages).unwrap()))).unwrap();
     let mut host = Host::default();
     let now = Instant::now();
     store.tick(now, &mut host);
@@ -82,6 +118,43 @@ fn opening_tells_lisp_and_draws_the_first_page() {
     let asked = source.asked.lock().unwrap();
     assert!(asked.iter().any(|(k, ahead)| k.page == 1 && !ahead));
     assert!(asked.iter().any(|(k, ahead)| k.page == 2 && *ahead));
+}
+
+/// Tick until view 1 knows every page's size, as the store's thread brings them.
+fn until_sized(store: &mut DocumentStore, host: &mut Host, now: Instant) {
+    for _ in 0..500 {
+        store.tick(now, host);
+        if store.docs[&1].sizes_from == Sizes::Known {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    panic!("the page sizes never came");
+}
+
+#[test]
+fn the_first_page_is_asked_for_before_every_page_size() {
+    let (mut store, source, mut host, now) = opened_uneven();
+    store.tick(now, &mut host);
+    assert!(store.take_events().contains(&(1, DocumentEvent::Ready { pages: 10 })), "ready at once, sizes unread");
+    assert_eq!(source.calls.lock().unwrap().first().map(String::as_str), Some("render 1"));
+    assert!(!source.calls.lock().unwrap().iter().any(|call| call == "sizes"), "no sizes before a page is shown");
+    until_sized(&mut store, &mut host, now);
+    let calls = source.calls.lock().unwrap().clone();
+    assert_eq!(calls.iter().filter(|call| *call == "sizes").count(), 1, "{calls:?}");
+    assert_eq!(store.docs[&1].sizes[1], SECOND, "the real sizes replace the estimate");
+}
+
+#[test]
+fn real_sizes_keep_the_page_shown() {
+    let (mut store, _, mut host, now) = opened_uneven();
+    store.update(1, DocumentChange::Goto { page: 7, y: Some(50.0), center: false });
+    store.tick(now, &mut host);
+    let (before, top) = (store.docs[&1].place().unwrap(), store.docs[&1].top);
+    until_sized(&mut store, &mut host, now);
+    let (after, moved) = (store.docs[&1].place().unwrap(), store.docs[&1].top);
+    assert!(moved < top - 100.0, "page 2 shrank, so page 7 moved up the column: {top} -> {moved}");
+    assert_eq!((after.page, after.top.round()), (before.page, before.top.round()));
 }
 
 #[test]
@@ -110,8 +183,7 @@ fn goto_before_opening_lands_once_open() {
     let mut store = DocumentStore::default();
     store.create(1, (600, 800));
     store.update(1, DocumentChange::Goto { page: 7, y: None, center: false });
-    let source = Arc::new(Source::default());
-    store.sender().send(Message::Opened(1, Ok((source, vec![(576.0, 776.0); 10])))).unwrap();
+    store.sender().send(Message::Opened(1, opening(source(10), 10))).unwrap();
     let mut host = Host::default();
     store.tick(Instant::now(), &mut host);
     let moved = store.take_events().into_iter().find_map(|(_, e)| match e { DocumentEvent::Moved(p) => Some(p), _ => None });
@@ -122,8 +194,7 @@ fn goto_before_opening_lands_once_open() {
 fn zoom_keeps_the_place_and_shows_the_old_picture_meanwhile() {
     let mut store = DocumentStore::default();
     store.create(1, (600, 800));
-    let source = Arc::new(Source::default());
-    store.sender().send(Message::Opened(1, Ok((source, vec![(576.0, 776.0); 10])))).unwrap();
+    store.sender().send(Message::Opened(1, opening(source(10), 10))).unwrap();
     let mut host = Host::default();
     store.tick(Instant::now(), &mut host);
     store.tick(Instant::now(), &mut host);

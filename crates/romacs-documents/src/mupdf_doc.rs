@@ -10,12 +10,18 @@ use crate::registry::Source;
 use crate::select::Glyph;
 use crate::{Error, Heading, Link, Rect, Target, Word};
 
-/// Opens `source`, authenticating with its password when the file is encrypted.
+/// Opens `source`, authenticating with its password when the file is
+/// encrypted. A PDF's handle looks pages up through the page tree: `MuPDF`'s
+/// default maps every page on the first lookup, reading every page object,
+/// which in a large book scattered over a cold disk takes a minute.
 pub(crate) fn open(source: &Source) -> Result<Document, Error> {
     let path = source.path.to_str().ok_or_else(|| {
         Error::MuPdf(format!("not a UTF-8 path: {}", source.path.display()))
     })?;
     let mut doc = Document::open(path)?;
+    if let Ok(mut pdf) = PdfDocument::try_from(doc.clone()) {
+        pdf.set_page_tree_cache(false);
+    }
     if doc.needs_password()? {
         let password = source.password.as_deref().ok_or(Error::NeedsPassword)?;
         if !doc.authenticate(password)? {
@@ -25,14 +31,39 @@ pub(crate) fn open(source: &Source) -> Result<Document, Error> {
     Ok(doc)
 }
 
-/// The page count and the title, if the document names one.
-pub(crate) fn summary(doc: &Document) -> Result<(u32, Option<String>), Error> {
+/// What an open learns of a document.
+pub(crate) struct Summary {
+    pub(crate) pages: u32,
+    pub(crate) title: Option<String>,
+    pub(crate) first_page: (f32, f32),
+}
+
+/// The page count, the title if the document names one, and page 1's size,
+/// which reads only the page tree's first branch.
+pub(crate) fn summary(doc: &Document) -> Result<Summary, Error> {
     let pages = page_count(doc)?;
     let title = doc
         .metadata(MetadataName::Title)
         .ok()
         .filter(|title| !title.trim().is_empty());
-    Ok((pages, title))
+    let first_page = if pages == 0 { LETTER_SIZE } else { page_size(doc, 1)? };
+    Ok(Summary { pages, title, first_page })
+}
+
+/// Page `page`'s (width, height) in points, read as `page_sizes` reads it.
+fn page_size(doc: &Document, page: u32) -> Result<(f32, f32), Error> {
+    match PdfDocument::try_from(doc.clone()) {
+        Ok(pdf) => pdf_page_size(&pdf, page - 1),
+        Err(_) => loaded_page_size(doc, page),
+    }
+}
+
+/// `doc` as a PDF that maps its page tree once, for work over every page:
+/// one walk instead of one from the root per page.
+fn mapped_pdf(doc: &Document) -> Option<PdfDocument> {
+    let mut pdf = PdfDocument::try_from(doc.clone()).ok()?;
+    pdf.set_page_tree_cache(true);
+    Some(pdf)
 }
 
 fn page_count(doc: &Document) -> Result<u32, Error> {
@@ -57,9 +88,9 @@ pub(crate) fn load_page(doc: &Document, page: u32) -> Result<Page, Error> {
 /// thousands of pages takes seconds.
 pub(crate) fn page_sizes(doc: &Document) -> Result<Vec<(f32, f32)>, Error> {
     let pages = page_count(doc)?;
-    match PdfDocument::try_from(doc.clone()) {
-        Ok(pdf) => (0..pages).map(|index| pdf_page_size(&pdf, index)).collect(),
-        Err(_) => (1..=pages).map(|page| loaded_page_size(doc, page)).collect(),
+    match mapped_pdf(doc) {
+        Some(pdf) => (0..pages).map(|index| pdf_page_size(&pdf, index)).collect(),
+        None => (1..=pages).map(|page| loaded_page_size(doc, page)).collect(),
     }
 }
 
@@ -85,6 +116,7 @@ fn pdf_page_size(pdf: &PdfDocument, index: u32) -> Result<(f32, f32), Error> {
 
 /// The default page when a PDF names no media box: US Letter.
 const LETTER: Rect = [0.0, 0.0, 612.0, 792.0];
+const LETTER_SIZE: (f32, f32) = (612.0, 792.0);
 
 /// A page box, normalised so x0 <= x1 and y0 <= y1.
 fn page_box(page: &PdfObject, key: &str) -> Result<Option<Rect>, Error> {
@@ -126,7 +158,7 @@ pub(crate) fn labels(doc: &Document) -> Result<Vec<Option<String>>, Error> {
 }
 
 fn labelled_pdf(doc: &Document) -> Result<Option<PdfDocument>, Error> {
-    let Ok(pdf) = PdfDocument::try_from(doc.clone()) else {
+    let Some(pdf) = mapped_pdf(doc) else {
         return Ok(None);
     };
     let has_labels = pdf.catalog()?.get_dict("PageLabels")?.is_some();
