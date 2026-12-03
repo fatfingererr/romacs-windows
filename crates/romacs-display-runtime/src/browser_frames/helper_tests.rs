@@ -55,7 +55,22 @@ struct Rig {
     display: romacs_dmabuf::Display,
 }
 
+/// The renderer's device, when it imports DMA-BUFs, or a visible skip.
+pub(crate) fn importing_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    let device = test_gpu::renderer_device("Romacs Browser Helper Test").filter(|(device, _)| romacs_dmabuf::device_has_interop(device));
+    if device.is_none() {
+        skip("no GPU that imports DMA-BUFs");
+    }
+    device
+}
+
 fn rig() -> Option<Rig> {
+    let (device, queue) = importing_device()?;
+    rig_on(Gpu { device, queue, generation: 1 })
+}
+
+/// A rig on GPU, or a visible skip.
+fn rig_on(gpu: Gpu) -> Option<Rig> {
     let Some(runtime) = Runtime::at(Path::new(CEF)) else {
         skip(&format!("no CEF at {CEF}"));
         return None;
@@ -64,16 +79,42 @@ fn rig() -> Option<Rig> {
         skip("no romacs-browser helper beside the test (cargo build -p romacs-browser, or ROMACS_BROWSER_HELPER)");
         return None;
     };
-    let device = test_gpu::renderer_device("Romacs Browser Helper Test").filter(|(device, _)| romacs_dmabuf::device_has_interop(device));
-    let Some((device, queue)) = device else {
-        skip("no GPU that imports DMA-BUFs");
-        return None;
-    };
-    let Some(display) = romacs_dmabuf::display(&device) else {
+    let Some(display) = romacs_dmabuf::display(&gpu.device) else {
         skip("the renderer's device names no render node or format");
         return None;
     };
-    Some(Rig { runtime, helper, gpu: Gpu { device, queue, generation: 1 }, display })
+    Some(Rig { runtime, helper, gpu, display })
+}
+
+/// The real helper, framed on GPU, painting an animated page 1 into the
+/// import thread over SHARED, which copies on GPU and must bind page 1; WATCH is called until SPAN
+/// has passed since the first paint arrived. The helper's frame counts
+/// (sent, acked, dropped); `None` after a visible skip.
+pub(crate) fn watch_an_animated_page(gpu: Gpu, shared: &Arc<Shared>, span: Duration, mut watch: impl FnMut()) -> Option<(u64, u64, u64)> {
+    let rig = rig_on(gpu)?;
+    let dir = scratch("watched");
+    shared.set_gpu(Some(rig.gpu.clone()));
+    let (mut child, mut session, frames) = spawn(&rig, &dir, None);
+    let thread_shared = Arc::clone(shared);
+    let import = std::thread::spawn(move || run(&frames, thread_shared, || {}));
+    session.send(&Request::Display { render_node: rig.display.render_node, formats: rig.display.formats.clone() });
+    session.until("Ready", |push| matches!(push, Push::Ready { .. }));
+    session.send(&Request::Open { page: 1, url: animation(&dir), viewport: Viewport { width: 800, height: 600, scale: 1.0 }, hidden: false });
+    let deadline = Instant::now() + BOUND;
+    while lock(&shared.copies).is_empty() {
+        assert!(Instant::now() < deadline, "no paint within {BOUND:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let end = Instant::now() + span;
+    while Instant::now() < end {
+        watch();
+    }
+    session.send(&Request::Shutdown);
+    let (code, stderr) = wait(&mut child);
+    import.join().expect("the import thread ends with the helper");
+    assert_eq!(code, Some(0), "{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+    Some(counts(&stderr))
 }
 
 fn scratch(test: &str) -> PathBuf {

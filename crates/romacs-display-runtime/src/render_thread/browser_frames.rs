@@ -69,11 +69,12 @@ impl RenderApp {
         }
     }
 
+    /// Free SURFACE; the windows showing it redraw
+    /// (`redraw_written_surfaces`).
     fn free_browser_surface(&mut self, surface: u32) {
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.free_surface(surface);
         }
-        self.redraw_browser_windows();
     }
 
     /// The renderer has a new device: the import thread copies on it, and
@@ -95,28 +96,27 @@ impl RenderApp {
         self.comms.tell(crate::thread_comm::Fact::BrowserDisplay(None));
     }
 
-    /// Install the textures the import thread made and redraw what it
-    /// painted.
+    /// Install the textures the import thread made and tell the renderer
+    /// which surfaces it painted: the windows showing them redraw
+    /// (`redraw_written_surfaces`).
     pub(super) fn service_browser_frames(&mut self) {
-        let mail = self.browser_frames.shared.take_mail();
-        let mut changed = mail.painted;
-        for install in self.current_installs(mail.installs) {
-            let Some(renderer) = self.renderer.as_mut() else { break };
-            match renderer.install_external_surface(install.surface, install.texture) {
-                Ok(()) => changed = true,
-                Err(error) => tracing::warn!(surface = install.surface, %error, "browser surface not installed"),
-            }
-        }
-        if changed {
-            self.redraw_browser_windows();
-        }
+        self.apply_browser_mail();
     }
 
-    /// Redraw every top-level window, past its retained cursorless scene:
-    /// a page's texture changed under it, and no scene change says so.
-    fn redraw_browser_windows(&mut self) {
-        self.frame_windows.for_each_top_level_window_mut(|window_state| window_state.render.compositor.retained_static = None);
-        self.request_documents_redraw();
+    /// Install the textures the import thread made for current bindings on
+    /// this device, and note the surfaces it painted as written.
+    fn apply_browser_mail(&mut self) {
+        let mail = self.browser_frames.shared.take_mail();
+        let installs = self.current_installs(mail.installs);
+        let Some(renderer) = self.renderer.as_mut() else { return };
+        for install in installs {
+            if let Err(error) = renderer.install_external_surface(install.surface, install.texture) {
+                tracing::warn!(surface = install.surface, %error, "browser surface not installed");
+            }
+        }
+        for surface in mail.painted {
+            renderer.external_surface_written(surface);
+        }
     }
 
     /// Of INSTALLS, those made on the renderer's device for a binding that

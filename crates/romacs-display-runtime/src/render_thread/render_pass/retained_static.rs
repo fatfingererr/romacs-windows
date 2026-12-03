@@ -84,7 +84,7 @@ pub(super) fn draw(
         Some(rs) if retained_scene_is_current(
             (rs.generation, rs.texture.size(), &rs.models),
             (generation, native_size, inputs.models),
-        )
+        ) && rs.models.surfaces_unwritten(|id| renderer.surface_revision(id))
     );
 
     if !retained_valid {
@@ -99,10 +99,11 @@ pub(super) fn draw(
             .clone();
         // Render the full cursorless static scene into the retained
         // texture (this runs the glyph pipeline once per generation), and
-        // record which models (root and child) it composited and which it
-        // referenced.
+        // record which models (root and child) it composited and which
+        // surfaces it referenced: the frame collects them
+        // (`render_frame_window_contents_to_surface`), and this is the
+        // frame's one glyph composite.
         let _ = renderer.take_drawn_surfaces();
-        renderer.collect_referenced_surfaces();
         super::render_frame_window_contents(
             renderer,
             native,
@@ -112,11 +113,9 @@ pub(super) fn draw(
             inputs,
             false,
         )?;
-        let models = RetainedModels::record(
-            renderer.take_drawn_surfaces(),
-            renderer.take_referenced_surfaces(),
-            inputs.models,
-        );
+        let referenced = renderer.referenced_surfaces().clone();
+        let models = RetainedModels::record(renderer.take_drawn_surfaces(), referenced, inputs.models)
+            .with_revisions(|id| renderer.surface_revision(id));
         if let Some(rs) = render.compositor.retained_static.as_mut() {
             rs.generation = generation;
             rs.models = models;
@@ -178,6 +177,10 @@ pub(in crate::render_thread) struct RetainedModels {
     /// uploads, the raster no longer pictures the scene (SOL-REVIEW-2
     /// MUST 3, OPUS-REVIEW MUST 1).
     depends_on: BTreeMap<u32, Option<Snapshot>>,
+    /// Every surface the raster referenced, at the content revision its
+    /// texture had then (`WgpuRenderer::surface_revision`): a page painted
+    /// or a document drawn since leaves the raster showing old pixels.
+    revisions: BTreeMap<u32, Option<u64>>,
 }
 
 impl RetainedModels {
@@ -198,7 +201,26 @@ impl RetainedModels {
         Self {
             picture,
             depends_on,
+            revisions: BTreeMap::new(),
         }
+    }
+
+    /// This record, with each surface it depends on at the revision
+    /// REVISION says it has now.
+    pub(in crate::render_thread) fn with_revisions(mut self, revision: impl Fn(u32) -> Option<u64>) -> Self {
+        self.revisions = self.depends_on.keys().map(|&id| (id, revision(id))).collect();
+        self
+    }
+
+    /// Whether no surface the raster referenced was written since, as
+    /// REVISION says each is now.
+    pub(in crate::render_thread) fn surfaces_unwritten(&self, revision: impl Fn(u32) -> Option<u64>) -> bool {
+        self.revisions.iter().all(|(&id, &then)| revision(id) == then)
+    }
+
+    /// The surfaces the raster referenced: what a window blitting it shows.
+    pub(in crate::render_thread) fn surfaces(&self) -> impl Iterator<Item = u32> + '_ {
+        self.depends_on.keys().copied()
     }
 }
 

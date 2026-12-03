@@ -368,7 +368,11 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn an_adapter_without_interop_gets_the_standard_device() {
-        let adapters = pollster::block_on(test_gpu::instance().enumerate_adapters(wgpu::Backends::all()));
+        // An instance of its own: a GL device here keeps its EGL context
+        // current on this thread, which the shared instance's other users
+        // on other threads would then fail to make current.
+        let instance = new_instance(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
         let Some(adapter) = adapters.into_iter().find(|adapter| !romacs_dmabuf::adapter_has_interop(adapter)) else {
             println!("skipped: every adapter here has the DMA-BUF extensions");
             return;

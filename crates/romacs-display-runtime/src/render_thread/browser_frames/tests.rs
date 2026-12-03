@@ -153,3 +153,57 @@ fn exiting_ends_the_import_thread() {
     }
     assert!(app.browser_frames.reading.is_none() && app.browser_frames.shared.kept_pages().is_empty());
 }
+
+/// Two top-level windows, frames A and B, neither dirty, each last showing
+/// the surface paired with it.
+fn two_frames(app: &mut RenderApp, (a, shown_a): (u64, u32), (b, shown_b): (u64, u32)) {
+    use crate::render_thread::frame_windows::{FrameKey, GuiFrameWindowManager};
+    let mut windows = GuiFrameWindowManager::new();
+    windows.prepare_primary(a, 800, 600, "a".into(), None);
+    let first = windows.windows.remove(&FrameKey::Adopted(a)).expect("frame A");
+    windows.prepare_primary(b, 800, 600, "b".into(), None);
+    let second = windows.windows.remove(&FrameKey::Pending).or_else(|| windows.windows.remove(&FrameKey::Adopted(b))).expect("frame B");
+    for (key, mut window, shown) in [(a, first, shown_a), (b, second, shown_b)] {
+        window.render.compositor.dirty = false;
+        window.render.compositor.note_shown_surfaces(std::collections::HashSet::from([shown]));
+        windows.windows.insert(FrameKey::Adopted(key), window);
+    }
+    app.frame_windows = windows;
+}
+
+/// Whether frame KEY was marked to draw again; the mark is cleared.
+fn take_dirty(app: &mut RenderApp, key: u64) -> bool {
+    let window = app.frame_windows.windows.get_mut(&crate::render_thread::frame_windows::FrameKey::Adopted(key)).expect("the frame");
+    std::mem::take(&mut window.render.compositor.dirty)
+}
+
+/// The narrowed redraw, measured: the real helper paints an animated page
+/// into surface 40, shown on frame A only; frame B shows surface 41. Each
+/// pass of the render thread's surface service is one loop wake. A is asked
+/// a frame at the page's rate, B never.
+#[test]
+fn a_page_painting_asks_frames_only_of_the_window_showing_it() {
+    const SPAN: Duration = Duration::from_secs(3);
+    let Some((device, queue)) = crate::browser_frames::helper_tests::importing_device() else { return };
+    let (mut app, _emacs) = app();
+    let renderer = romacs_renderer_wgpu::WgpuRenderer::offscreen(Arc::new(device.clone()), Arc::new(queue.clone()), 800, 600);
+    app.renderer = Some(renderer);
+    app.browser_frames.generation = 1;
+    two_frames(&mut app, (1, 40), (2, 41));
+    app.handle_browser_bind(1, 40);
+    let shared = Arc::clone(&app.browser_frames.shared);
+    let (mut asked_a, mut asked_b) = (0u32, 0u32);
+    let gpu = crate::browser_frames::Gpu { device, queue, generation: 1 };
+    let watched = crate::browser_frames::helper_tests::watch_an_animated_page(gpu, &shared, SPAN, || {
+        app.service_browser_frames();
+        app.redraw_written_surfaces();
+        asked_a += u32::from(take_dirty(&mut app, 1));
+        asked_b += u32::from(take_dirty(&mut app, 2));
+        std::thread::sleep(Duration::from_micros(500));
+    });
+    let Some((sent, acked, dropped)) = watched else { return };
+    let rate = |count: u32| f64::from(count) / SPAN.as_secs_f64();
+    println!("two frames, page on A: helper sent {sent} acked {acked} dropped {dropped}; frames asked: A {:.1}/s, B {:.1}/s", rate(asked_a), rate(asked_b));
+    assert!(asked_a > 0, "the window showing the page draws it");
+    assert_eq!(asked_b, 0, "the other window is never asked a frame");
+}

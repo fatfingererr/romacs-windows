@@ -96,7 +96,7 @@ fn a_bound_pages_paint_lands_in_its_surface_and_is_acked() {
     let seq = helper.paint(7, &again);
     assert_eq!(helper.ack(), (7, seq));
     let mail = shared.take_mail();
-    assert!(mail.installs.is_empty() && mail.painted, "the same size is written in place");
+    assert!(mail.installs.is_empty() && mail.painted.contains(&40), "the same size is written in place");
     assert!(verdict("surface 40 again", [1, 2, 3, 0xff], &read_back(&device, &queue, &install.texture).expect("read back")));
     assert_eq!(wakes.load(Ordering::Relaxed), 2);
     drop(helper);
@@ -111,7 +111,7 @@ fn an_unbound_pages_paint_is_acked_and_dropped() {
     let seq = helper.paint(3, &buffer);
     assert_eq!(helper.ack(), (3, seq));
     let mail = shared.take_mail();
-    assert!(mail.installs.is_empty() && !mail.painted);
+    assert!(mail.installs.is_empty() && mail.painted.is_empty());
     assert_eq!(wakes.load(Ordering::Relaxed), 0);
     drop(helper);
     thread.join().expect("ended");
@@ -256,7 +256,7 @@ fn a_copy_ending_after_its_unbind_is_never_delivered() {
     let texture = romacs_renderer_wgpu::renderer::external_surfaces::texture(&gpu.device, (8, 8), wgpu::TextureFormat::Bgra8UnormSrgb);
     assert!(!shared.deliver(7, super::PageTexture { binding: during, texture: texture.clone(), generation: 1 }, true));
     let mail = shared.take_mail();
-    assert!(mail.installs.is_empty() && !mail.painted, "nothing for the render thread");
+    assert!(mail.installs.is_empty() && mail.painted.is_empty(), "nothing for the render thread");
     assert!(shared.kept_pages().is_empty(), "no texture kept");
     shared.bind(7, 40);
     let again = shared.binding(7).expect("bound again");

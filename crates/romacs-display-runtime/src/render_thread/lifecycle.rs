@@ -222,12 +222,26 @@ impl RenderApp {
     }
 
     /// The loop wake's work for the surfaces other threads feed: models,
-    /// documents and the browser's frames.
+    /// documents and the browser's frames; then a frame for each window
+    /// showing a surface they wrote.
     fn service_surfaces(&mut self, now: romacs_display_protocol::frame_time::EventTime) {
         self.service_models(now);
         self.render_dirty_documents(now.into_instant());
         #[cfg(target_os = "linux")]
         self.service_browser_frames();
+        self.redraw_written_surfaces();
+    }
+
+    /// Mark dirty and redraw each top-level window whose last picture
+    /// showed a surface installed, written or freed since the last call;
+    /// the rest keep their scene and their retained raster.
+    pub(super) fn redraw_written_surfaces(&mut self) {
+        let Some(renderer) = self.renderer.as_mut() else { return };
+        let written = renderer.take_written_surfaces();
+        if written.is_empty() {
+            return;
+        }
+        self.frame_windows.redraw_windows_showing(&written);
     }
 
     pub(super) fn handle_about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {

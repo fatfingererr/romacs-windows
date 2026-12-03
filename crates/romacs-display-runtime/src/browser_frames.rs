@@ -112,4 +112,4 @@ fn copy(gpu: &Gpu, paint: &Paint, fds: &[OwnedFd], texture: &wgpu::Texture) -> R
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-mod helper_tests;
+pub(crate) mod helper_tests;

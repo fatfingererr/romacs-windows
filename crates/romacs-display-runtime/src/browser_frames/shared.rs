@@ -33,8 +33,8 @@ pub(crate) struct Install {
 #[derive(Default)]
 pub(crate) struct Mail {
     pub installs: Vec<Install>,
-    /// A texture already shown was written.
-    pub painted: bool,
+    /// The surfaces whose texture, already shown, was written.
+    pub painted: std::collections::HashSet<u32>,
 }
 
 /// Where a page's paints go: SURFACE, as bound at EPOCH.
@@ -149,7 +149,7 @@ impl Shared {
             let PageTexture { binding, ref texture, generation } = kept;
             mail.installs.push(Install { page, surface: binding.surface, epoch: binding.epoch, texture: texture.clone(), generation });
         } else {
-            mail.painted = true;
+            mail.painted.insert(kept.binding.surface);
         }
         drop(mail);
         lock(&self.textures).insert(page, kept);

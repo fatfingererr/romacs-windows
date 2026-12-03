@@ -162,3 +162,62 @@ fn a_retained_scene_is_stale_once_a_model_it_references_becomes_drawable() {
         (3, size, &loading)
     ));
 }
+
+/// A page painting into surface 40 on frame A, while frame B shows surface
+/// 41: A is marked dirty and redrawn, and its raster, which composited 40,
+/// is stale, so a cursor blink there rebuilds it with the new page. B is
+/// neither dirtied nor redrawn, and its raster stays current for its blinks.
+#[test]
+fn a_surface_written_on_one_frame_leaves_the_other_frames_raster_and_blink_alone() {
+    use crate::render_thread::frame_windows::{FrameKey, GuiFrameWindowManager};
+    use crate::render_thread::models::ModelPicture;
+    use std::collections::HashSet;
+    const A: u64 = 1;
+    const B: u64 = 2;
+    const PAGE: u32 = 40;
+    const OTHER: u32 = 41;
+    let revision = |page: u64| move |id: u32| match id {
+        PAGE => Some(page),
+        OTHER => Some(1),
+        _ => None,
+    };
+    let size = romacs_renderer_wgpu::SnapshotSize::new(800, 600).unwrap();
+    let none = ModelPicture::new();
+    let raster_a = record(&[PAGE], &[PAGE], &none).with_revisions(revision(1));
+    let raster_b = record(&[OTHER], &[OTHER], &none).with_revisions(revision(1));
+
+    let mut windows = GuiFrameWindowManager::new();
+    windows.prepare_primary(A, 800, 600, "a".into(), None);
+    let a = windows.windows.remove(&FrameKey::Adopted(A)).unwrap();
+    windows.prepare_primary(B, 800, 600, "b".into(), None);
+    let b = windows.windows.remove(&FrameKey::Pending).or_else(|| windows.windows.remove(&FrameKey::Adopted(B))).unwrap();
+    windows.windows.insert(FrameKey::Adopted(A), a);
+    windows.windows.insert(FrameKey::Adopted(B), b);
+    assert_eq!(windows.windows.len(), 2, "two top-level windows");
+    for (key, shown) in [(A, PAGE), (B, OTHER)] {
+        let compositor = &mut windows.windows.get_mut(&FrameKey::Adopted(key)).unwrap().render.compositor;
+        compositor.dirty = false;
+        compositor.note_shown_surfaces(HashSet::from([shown]));
+    }
+
+    windows.redraw_windows_showing(&HashSet::from([PAGE]));
+    let dirty = |key| windows.windows[&FrameKey::Adopted(key)].render.compositor.dirty;
+    assert!(dirty(A), "the frame showing the page draws again");
+    assert!(!dirty(B), "the frame not showing it is left alone");
+
+    // The blink after the paint (revision 2): A rebuilds, B blits.
+    assert!(raster_a.surfaces_unwritten(revision(1)));
+    assert!(!raster_a.surfaces_unwritten(revision(2)), "A's raster holds the old page");
+    assert!(raster_b.surfaces_unwritten(revision(2)), "B's raster never showed the page");
+    assert!(super::retained_scene_is_current((3, size, &raster_b), (3, size, &none)));
+}
+
+/// A raster that referenced a surface before its first install depends on
+/// its having none: the first paint makes it stale.
+#[test]
+fn a_raster_built_before_a_surfaces_first_paint_is_stale_after_it() {
+    let none = crate::render_thread::models::ModelPicture::new();
+    let raster = record(&[], &[40], &none).with_revisions(|_| None);
+    assert!(raster.surfaces_unwritten(|_| None));
+    assert!(!raster.surfaces_unwritten(|id| (id == 40).then_some(1)));
+}
