@@ -200,5 +200,33 @@ the status says so."
       (should (plist-get (romacs-browser-page-state page) :dead))
       (should (plist-get (romacs-browser-wait-load page 1) :dead)))))
 
+(romacs-browser-tests--deftest romacs-browser-timeout-ends-a-call
+  "TIMEOUT ends a call the page never answers with an error, inside
+`inhibit-quit' too, and the next call still works."
+  (let ((page (romacs-browser-open-page (romacs-browser-tests--page dir "a.html" "A")))
+        (never '(:expression "new Promise(()=>{})" :awaitPromise t)))
+    (romacs-browser-wait-load page 30)
+    (should (string-match-p "Timed out" (cadr (should-error (romacs-browser-call page "Runtime.evaluate" never 0.2)))))
+    (let ((inhibit-quit t))
+      (should (string-match-p "Timed out" (cadr (should-error (romacs-browser-call page "Runtime.evaluate" never 0.2))))))
+    (should (equal (plist-get (plist-get (romacs-browser-call page "Runtime.evaluate" '(:expression "1+1") 30) :result) :value) 2))))
+
+(ert-deftest romacs-browser-helper-dying-fails-calls-and-restarts ()
+  "When the helper dies under a waiting call, the call fails, the page is
+dead with a `dead' event, and the next page starts a new helper."
+  (romacs-browser-tests--with 'stub
+    (let* ((seen nil)
+           (romacs-browser-page-functions (list (lambda (page type _) (push (cons page type) seen))))
+           (page (romacs-browser-open-page (romacs-browser-tests--page dir "a.html" "A"))))
+      (romacs-browser-wait-load page 30)
+      (should (equal (cadr (should-error (romacs-browser-call page "Stub.exit" nil 30))) "browser helper exited"))
+      (romacs--browser-dispatch)
+      (should (member (cons page 'dead) seen))
+      (should (plist-get (romacs-browser-page-state page) :dead))
+      (should-not (plist-get (romacs-browser-status) :running))
+      (let ((next (romacs-browser-open-page (romacs-browser-tests--page dir "b.html" "B"))))
+        (should (equal (plist-get (romacs-browser-wait-load next 30) :title) "B"))
+        (should (plist-get (romacs-browser-status) :running))))))
+
 (provide 'romacs-browser-tests)
 ;;; romacs-browser-tests.el ends here

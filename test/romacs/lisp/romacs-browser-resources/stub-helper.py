@@ -4,7 +4,7 @@
 It speaks the control records of crates/romacs-browser-proto/src/lib.rs on
 the socket --control-fd names, with no CEF: a page's load reads a file://
 URL's <title>, `Runtime.evaluate' answers "1+1" with 2 and never answers a
-promise it is told to await.  Its hello is the session's own, echoed, so it
+promise it is told to await, and `Stub.exit' ends it at once, as a crash would.  Its hello is the session's own, echoed, so it
 needs no copy of the framing hash.
 
 What it finds in the directory it runs from (the staged runtime, whose files
@@ -90,6 +90,8 @@ def load(sock, page, url):
 
 
 def call(sock, request, method, params):
+    if method == 'Stub.exit':
+        os._exit(1)
     if method == 'Runtime.evaluate' and 'new Promise' in params:
         return
     if method == 'Runtime.evaluate' and '1+1' in params.replace(' ', ''):

@@ -95,9 +95,15 @@ impl Mirror {
 
     fn set_state(&mut self, id: u64, state: &PageState) {
         let Some(page) = self.pages.get_mut(&id) else { return };
-        page.state = page_state(state);
-        if !std::mem::replace(&mut page.changed, true) { self.changed.push(id); }
+        // A dead page stays dead whatever the helper says after.
+        page.state = BrowserPageState { dead: page.state.dead, ..page_state(state) };
+        self.mark_changed(id);
         self.wake_watchers(id);
+    }
+
+    /// PAGE's state changed since Lisp last took events.
+    fn mark_changed(&mut self, id: u64) {
+        if let Some(page) = self.pages.get_mut(&id) && !std::mem::replace(&mut page.changed, true) { self.changed.push(id); }
     }
 
     fn edge(&mut self, id: u64, event: PageEvent, status: i64) {
@@ -107,10 +113,11 @@ impl Mirror {
             PageEvent::LoadFinished => BrowserEventKind::LoadFinished,
             PageEvent::LoadFailed => BrowserEventKind::LoadFailed,
             PageEvent::Crashed => {
-                page.state.dead = true;
+                (page.state.dead, page.state.loading) = (true, false);
                 BrowserEventKind::Crashed
             }
         };
+        if kind == BrowserEventKind::Crashed { self.mark_changed(id); }
         self.push_edge(id, kind, status);
     }
 
@@ -141,7 +148,7 @@ impl Mirror {
             let Some(page) = self.pages.get_mut(&id) else { continue };
             if page.state.dead { continue }
             (page.state.dead, page.state.loading, page.settled) = (true, false, true);
-            if !std::mem::replace(&mut page.changed, true) { self.changed.push(id); }
+            self.mark_changed(id);
             self.push_edge(id, BrowserEventKind::Dead, 0);
         }
         for reply in self.replies.values_mut().filter(|reply| reply.answer.is_none()) {
@@ -215,6 +222,18 @@ mod tests {
         assert!(!mirror.pending() && mirror.take_events().is_empty());
         mirror.apply(state("D", false));
         assert_eq!(mirror.take_events().len(), 1, "a drained page reports its next change");
+    }
+
+    #[test]
+    fn a_crashed_page_says_so_and_stays_dead() {
+        let mut mirror = Mirror::default();
+        mirror.open(1, "file:///a");
+        mirror.apply(Push::Event { page: 1, event: PageEvent::Crashed, status: 9 });
+        mirror.apply(state("A", false));
+        let events = mirror.take_events();
+        assert_eq!(events.iter().map(|e| e.kind).collect::<Vec<_>>(), [BrowserEventKind::State, BrowserEventKind::Crashed]);
+        assert!(events[0].state.as_ref().is_some_and(|s| s.dead), "the state event carries :dead");
+        assert!(mirror.state(1).is_ok_and(|s| s.dead) && mirror.settled(1) == Ok(true));
     }
 
     #[test]

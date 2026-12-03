@@ -13,7 +13,7 @@ use crate::prim::{ReadCall, land};
 use crate::quit::{Quit, WaitRecord};
 use crate::{BrowserHost, Vm, threaded::block};
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 type R<T> = std::result::Result<T, Fault>;
 
@@ -36,7 +36,7 @@ enum Found {
 }
 
 /// TIMEOUT, nil or seconds, as a deadline.
-fn deadline(cx: &Leaf<'_>, timeout: Value) -> R<Option<Instant>> {
+fn deadline(cx: &Leaf<'_>, timeout: Value) -> R<Option<std::time::Instant>> {
     if timeout == Value::NIL { return Ok(None) }
     #[expect(clippy::cast_precision_loss, reason = "seconds of a timeout")]
     let seconds = timeout.integer_value().map(|n| n as f64).map_or_else(|| cx.float_value(timeout), Ok)?;
@@ -46,7 +46,7 @@ fn deadline(cx: &Leaf<'_>, timeout: Value) -> R<Option<Instant>> {
 
 /// The call's arguments in the registers from START, ARGC of them: what it
 /// asks (a `DevTools` call when CALL), and its deadline.
-fn ask(vm: &mut Vm, (start, argc): (usize, usize), call: bool) -> R<(Ask, Option<Instant>)> {
+fn ask(vm: &mut Vm, (start, argc): (usize, usize), call: bool) -> R<(Ask, Option<std::time::Instant>)> {
     let values: Vec<Value> = (0..4).map(|i| if i < argc { vm.mutator.stack[start + i] } else { Value::NIL }).collect();
     let cx = Leaf::new(vm);
     let page = super::browser::page_id(values[0])?;
@@ -89,7 +89,7 @@ fn retire(vm: &mut Vm, (_, call): &Ask, id: u64, cancel: bool) {
 /// A look, and what the wait does after it: the outcome, or the ticket to
 /// wait on and whether a press ends the wait. A quit or the deadline
 /// passed gives the request up.
-fn step(vm: &mut Vm, ask: &Ask, request: Option<Ticket>, deadline: Option<Instant>) -> std::result::Result<(Ticket, bool), crate::prim::Out> {
+fn step(vm: &mut Vm, ask: &Ask, request: Option<Ticket>, deadline: Option<std::time::Instant>) -> std::result::Result<(Ticket, bool), crate::prim::Out> {
     let found = vm.with_browser_host(|host| look(host, ask, request)).unwrap_or_else(Found::Failed);
     let ticket = match found {
         Found::Json(json) => {
@@ -108,8 +108,10 @@ fn step(vm: &mut Vm, ask: &Ask, request: Option<Ticket>, deadline: Option<Instan
         retire(vm, ask, ticket.0, true);
         return Err(Err(Fault::Error("Timed out waiting for the browser".into())));
     }
+    // A press ends the wait only where a quit can be taken: outside
+    // `inhibit-quit`, while the evaluator is busy (else it would spin).
     let [_, inhibit, _] = vm.quit_variables();
-    Ok((ticket, inhibit == Value::NIL))
+    Ok((ticket, inhibit == Value::NIL && vm.native_quit_reached()))
 }
 
 /// PAGE's state plist.

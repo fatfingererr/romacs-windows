@@ -175,22 +175,31 @@ fn default_helper() -> PathBuf {
     std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)).unwrap_or_default().join(proto::stage::HELPER)
 }
 
-/// Where staged runtimes go: the user's runtime directory, else the temporary one.
-fn stage_root() -> PathBuf {
-    let base = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
-    base.join("romacs/browser/stage")
+/// The session's browser files that live as long as it: under the user's
+/// runtime directory, else the temporary one.
+fn runtime_root() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from).join("romacs/browser")
 }
 
-/// A fresh, private profile directory, removed at shutdown.
+/// Where staged runtimes go.
+fn stage_root() -> PathBuf { runtime_root().join("stage") }
+
+/// A fresh, private profile directory, removed at shutdown: made here,
+/// never one that was already there.
 fn temporary_profile() -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let name = format!("romacs-browser-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-    let dir = std::env::temp_dir().join(name);
-    std::fs::DirBuilder::new().mode(0o700).recursive(true).create(&dir)?;
-    Ok(dir)
+    let parent = runtime_root().join("profiles");
+    std::fs::DirBuilder::new().mode(0o700).recursive(true).create(&parent)?;
+    loop {
+        let name = format!("romacs-browser-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let dir = parent.join(name);
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            made => return made.map(|()| dir),
+        }
+    }
 }
-
-use std::os::unix::fs::DirBuilderExt;
 
 /// Apply the helper's pushes on STREAM (DECODER holding what came after
 /// its `Ready`) until it ends; then every page is dead. GENERATION is the
