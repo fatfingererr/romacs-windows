@@ -1612,4 +1612,63 @@ mod tests {
         assert_eq!(h.eval("(progn (goto-char (+ 1 (* 69 11) 5)) (vertical-motion '(5.0 . 15)) (- (point) (line-beginning-position)))"), "5");
         assert_eq!(h.eval("(progn (vertical-motion '(5.0 . -15)) (- (point) (line-beginning-position)))"), "5");
     }
+
+    /// Positions scrolled off the left edge of a horizontally scrolled window
+    /// are not visible (`posn-at-point' and `pos-visible-in-window-p' are nil),
+    /// on both ordinary and cut long lines.
+    #[test]
+    fn positions_scrolled_off_left_edge_are_not_visible() {
+        let mut h = hosted();
+        for len in [200, 2000] {
+            h.eval(&format!(r#"(progn (erase-buffer) (kill-all-local-variables)
+              (setq truncate-lines t auto-hscroll-mode nil)
+              (insert (make-string {len} ?x) "\n") (goto-char 1) (set-window-start nil 1)
+              (set-window-hscroll nil 50))"#));
+            h.paint();
+            assert_eq!(h.eval("(list (posn-at-point 5) (pos-visible-in-window-p 5 nil t))"), "(nil nil)", "len={len} non-point");
+            assert_eq!(h.eval("(progn (goto-char 5) (list (posn-at-point) (pos-visible-in-window-p 5)))"), "(nil nil)", "len={len} point");
+            assert_eq!(h.eval("(list (and (posn-at-point 55) t) (and (pos-visible-in-window-p 55 nil t) t))"), "(t t)", "len={len} visible");
+        }
+    }
+
+    /// A window starting on invisible text (folded Org heading) still shows
+    /// `(window-start)' as visible at `(0 . 0)`.
+    #[test]
+    fn window_start_on_invisible_text_is_visible() {
+        let mut h = hosted();
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables)
+          (insert (propertize "**" 'invisible t) " Heading\n")
+          (goto-char 1) (set-window-start nil 1))"#);
+        h.paint();
+        assert_eq!(h.eval("(list (pos-visible-in-window-p 1) (pos-visible-in-window-p 1 nil t))"), "(t (0 0))");
+        assert_eq!(h.eval("(let ((p (posn-at-point 1))) (list (nth 1 p) (nth 2 p)))"), "(1 (0 . 0))");
+    }
+
+    /// Queries mirror unibyte buffers before reading, both for the window's
+    /// buffer (`pos-visible-in-window-p', `posn-at-point') and another buffer
+    /// (`vertical-motion', `buffer-text-pixel-size').
+    #[test]
+    fn unibyte_buffer_queries_mirror_before_reading() {
+        let mut h = hosted();
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables) (set-buffer-multibyte nil)
+          (insert "bytes\nline") (goto-char 1) (set-window-start nil 1))"#);
+        assert_eq!(h.eval("(list (pos-visible-in-window-p 3) (and (posn-at-point 3) t))"), "(t t)");
+        // Another unmirrored unibyte buffer (buffer != window's buffer).
+        assert_eq!(h.eval(r#"(let ((u (get-buffer-create "uni-other")))
+          (with-current-buffer u (erase-buffer) (set-buffer-multibyte nil) (insert "ab\ncd\n") (goto-char 1)
+            (list (vertical-motion 1) (point) (> (cdr (buffer-text-pixel-size u)) 0))))"#), "(1 4 t)");
+    }
+
+    /// `window-text-pixel-size' clamps its width cap at 0 when a zero-width
+    /// window has no right fringe.
+    #[test]
+    fn window_text_pixel_size_clamps_negative_width_at_zero() {
+        let mut h = hosted();
+        let half = h.width / 4;
+        h.eval(&format!(r#"(progn (erase-buffer) (kill-all-local-variables) (insert "abc\n")
+          (goto-char 1) (set-window-start nil 1) (set-window-fringes nil 0 0)
+          (set-window-margins nil 20 0) (set-window-new-pixel nil {half})
+          (split-window-internal nil {half} t 0.5))"#));
+        assert_eq!(h.eval("(window-text-pixel-size)"), "(0 . 0)");
+    }
 }

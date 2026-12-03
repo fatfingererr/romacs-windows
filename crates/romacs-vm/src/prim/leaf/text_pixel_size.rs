@@ -128,6 +128,7 @@ impl Leaf<'_> {
     /// IGNORE-LINE-AT-END. FROM's vertical offset is not applied
     /// (VM2-WTPS1). With no layout host, its lines (`line_text_size`).
     fn text_pixel_size(&mut self, area: &TextArea, buffer: Value, args: &TextSizeArgs) -> super::super::Out {
+        self.vm.mirror_shown(buffer).map_err(Fault::Error)?;
         let Ok((begv, zv)) = self.accessible_positions(buffer) else { return self.line_text_size(area, buffer, args) };
         let (start, vertical_offset) = self.measure_from(args.from, begv, zv)?;
         // TO t may end before FROM: nothing between.
@@ -158,7 +159,7 @@ impl Leaf<'_> {
         let last = rows.last().filter(|row| args.ignore_line_at_end == Value::NIL && counts(row)).map_or(0.0, |row| row.2);
         let height = rows.first().zip(rows.last()).map_or(0.0, |(first, row)| row.1 - first.1 + last);
         // Nothing fits in no height.
-        let x = if max_y == 0 { 0 } else { (widest.ceil() as i64).min(max_x.unwrap_or(area.body_width - glyph)) };
+        let x = if max_y == 0 { 0 } else { (widest.ceil() as i64).min(max_x.unwrap_or((area.body_width - glyph).max(0))) };
         let y = (height.ceil() as i64).min(max_y) + self.mode_line_heights(area, args.mode_lines)?;
         let (x, y) = (Value::integer(x).map_err(Fault::Error)?, Value::integer(y).map_err(Fault::Error)?);
         if vertical_offset == 0 { return Ok(self.cons(x, y)); }
@@ -322,6 +323,7 @@ impl Leaf<'_> {
         if interactive && cur_col != Value::NIL { number(self, cur_col)?; }
         let goal = self.motion_goal(&area, cols.filter(|_| interactive))?.map(|x| x as f32);
         let (buffer, pt) = (self.current_buffer_value()?, self.point_position()?);
+        self.vm.mirror_shown(buffer).map_err(Fault::Error)?;
         let moved = if self.vm.has_layout_host() && self.vm.shown_text(buffer).is_ok() {
             let byte = self.byte_of(buffer, pt)?;
             let moved = self.vm.showing(area.window, buffer, |vm| vm.rows_vertical_motion(area.window, byte, lines, goal));
@@ -455,37 +457,29 @@ impl Leaf<'_> {
 
     /// Where window W shows CHARPOS as painting lays it out (pos_visible_p),
     /// or for -1 the start of the last row the text area holds any of.
-    /// None where it does not show (past a truncated row's right edge too,
-    /// but for point, which shows on the edge), or no host lays W out.
+    /// None where it does not show (scrolled off the left edge, or past a
+    /// truncated row's right edge except for point, which shows on the edge),
+    /// or no host lays W out.
     fn placed(&mut self, w: Value, charpos: i64) -> std::result::Result<Option<Placed>, Fault> {
         let buffer = self.vm.window(w).map_err(Fault::Error)?.buffer;
+        self.vm.mirror_shown(buffer).map_err(Fault::Error)?;
         let at = if charpos < 0 { None } else { Some(self.byte_of(buffer, charpos)?) };
         let point = self.vm.window_point_value(w).map_err(Fault::Error)?.as_integer().map_err(Fault::Error)?;
         if let Some(cut) = self.vm.cut_rows(w, at).map_err(|error| self.rows_fault(error))? { return self.placed_on(buffer, charpos, at, point, &cut); }
         let laid = self.vm.lay_out_asking(w, Span::Window, Ask { at, ..Ask::default() }).map_err(|error| self.rows_fault(error))?;
         let Some((end, answer, shown)) = laid else { return Ok(None) };
-        // Past a truncated row's edge the cursor stands on the edge, left
-        // of where the position is: point shows there, as paint draws it.
-        if let (true, Some(place)) = (at.is_some() && charpos != point, end.point) {
+        if let (Some(_), Some(place)) = (at, end.point) {
             let shift = f64::from(self.vm.window_hscroll_px(w, buffer).map_err(Fault::Error)?.point_row);
-            if place.truncated_right && f64::from(place.line_x) - shift > f64::from(place.x) + 0.5 { return Ok(None); }
+            if crate::motion::place_truncated_left(place, shift)
+                || charpos != point && crate::motion::place_truncated_right(place, shift) {
+                return Ok(None);
+            }
         }
-        let body = end.body_height;
-        let (rect, byte) = match (at, answer.cursor) {
-            (Some(_), Some(rect)) => (rect, shown.point_byte),
-            (Some(_), None) => return Ok(None),
-            (None, _) => match end.rows.iter().rev().find(|row| row.y < body) {
-                Some(row) => ([0.0, row.y, 0.0, row.height], row.start),
-                None => return Ok(None),
-            },
-        };
-        let Some(vpos) = end.rows.iter().rposition(|row| row.y <= rect[1]) else { return Ok(None) };
-        let row = end.rows[vpos];
-        if row.y >= body { return Ok(None); }
-        let pos = if charpos < 0 { self.position_of(buffer, shown.buffer_byte(row.start))? } else { charpos };
-        let col = shown.text.utf8.get(row.start..byte).map_or(0, |s| s.chars().count() as i64);
-        let px = |v: f32| v.round() as i64;
-        Ok(Some(Placed { pos, rect: rect.map(px), row: (px(row.y), px(row.height)), vpos: vpos as i64, col, body: px(body) }))
+        let target = at.map(|_| shown.point_byte);
+        let Some((vpos, row, rect, byte)) = select_row(&end.rows, end.body_height, target, answer.cursor, |r| (r.start, r.y, r.height)) else { return Ok(None) };
+        let pos = if charpos < 0 { self.position_of(buffer, shown.buffer_byte(row.0))? } else { charpos };
+        let col = shown.text.utf8.get(row.0..byte).map_or(0, |s| s.chars().count() as i64);
+        Ok(Some(Placed::from_px(pos, rect, (row.1, row.2), vpos as i64, col, end.body_height)))
     }
 
     /// `placed` over CUT, a window's rows where long lines were read only
@@ -493,21 +487,10 @@ impl Leaf<'_> {
     /// characters from the row's start.
     fn placed_on(&mut self, buffer: Value, charpos: i64, at: Option<usize>, point: i64, cut: &crate::motion::CutRows) -> std::result::Result<Option<Placed>, Fault> {
         if cut.past && charpos != point { return Ok(None); }
-        let (rect, byte) = match (at, cut.cursor) {
-            (Some(at), Some(rect)) => (rect, at),
-            (Some(_), None) => return Ok(None),
-            (None, _) => match cut.rows.iter().rev().find(|row| row.y < cut.body) {
-                Some(row) => ([0.0, row.y, 0.0, row.height], row.start),
-                None => return Ok(None),
-            },
-        };
-        let Some(vpos) = cut.rows.iter().rposition(|row| row.y <= rect[1]) else { return Ok(None) };
-        let row = cut.rows[vpos];
-        if row.y >= cut.body { return Ok(None); }
-        let pos = if charpos < 0 { self.position_of(buffer, row.start)? } else { charpos };
-        let col = self.position_of(buffer, byte.max(row.start))? - self.position_of(buffer, row.start)?;
-        let px = |v: f32| v.round() as i64;
-        Ok(Some(Placed { pos, rect: rect.map(px), row: (px(row.y), px(row.height)), vpos: vpos as i64, col, body: px(cut.body) }))
+        let Some((vpos, row, rect, byte)) = select_row(&cut.rows, cut.body, at, cut.cursor, |r| (r.start, r.y, r.height)) else { return Ok(None) };
+        let pos = if charpos < 0 { self.position_of(buffer, row.0)? } else { charpos };
+        let col = self.position_of(buffer, byte.max(row.0))? - self.position_of(buffer, row.0)?;
+        Ok(Some(Placed::from_px(pos, rect, (row.1, row.2), vpos as i64, col, cut.body)))
     }
 
 
@@ -832,6 +815,30 @@ impl Leaf<'_> {
 /// and height, the row, the characters before it on the row, and the
 /// text area's height.
 struct Placed { pos: i64, rect: [i64; 4], row: (i64, i64), vpos: i64, col: i64, body: i64 }
+
+impl Placed {
+    fn from_px(pos: i64, rect: [f32; 4], row: (f32, f32), vpos: i64, col: i64, body: f32) -> Self {
+        let px = |v: f32| v.round() as i64;
+        Self { pos, rect: rect.map(px), row: (px(row.0), px(row.1)), vpos, col, body: px(body) }
+    }
+}
+
+/// Select the row and cursor rect for AT (or the last visible row when AT is
+/// None) from ROWS in a text area BODY pixels tall.
+fn select_row<R>(rows: &[R], body: f32, at: Option<usize>, cursor: Option<[f32; 4]>,
+                 row_of: impl Fn(&R) -> (usize, f32, f32)) -> Option<(usize, (usize, f32, f32), [f32; 4], usize)> {
+    let (rect, byte) = match (at, cursor) {
+        (Some(at), Some(rect)) => (rect, at),
+        (Some(_), None) => return None,
+        (None, _) => {
+            let (start, y, height) = rows.iter().rev().map(&row_of).find(|&(_, y, _)| y < body)?;
+            ([0.0, y, 0.0, height], start)
+        }
+    };
+    let vpos = rows.iter().rposition(|row| row_of(row).1 <= rect[1])?;
+    let row = row_of(&rows[vpos]);
+    (row.1 < body).then_some((vpos, row, rect, byte))
+}
 
 /// buffer_posn_from_coords's answer.
 struct Posn { pos: i64, col: i64, row: i64, dx: i64, dy: i64, width: i64, height: i64 }

@@ -150,6 +150,8 @@ pub(crate) struct ShownText {
     pub(crate) point_byte: usize,
     faces: WindowFaces,
     base: usize,
+    /// Buffer byte range published into TEXT (including leading/trailing invisible text).
+    pub(crate) range: std::ops::Range<usize>,
     /// TEXT reaches the end of the accessible text, not only the last row
     /// the window can show.
     pub(crate) at_zv: bool,
@@ -2084,7 +2086,7 @@ impl Vm {
         let mut shown = self.window_text(window, height, None)?;
         // The mini-window shows its overlay strings (icomplete's candidates).
         let segments = if mini { self.splice_mini_window(window, buffer, &mut shown)? } else { shown.segments.take() };
-        let ShownText { text: TextSlice { utf8, face_runs, raw, extends }, start_byte, point_byte, faces, base, at_zv, table, merged: _, segments: _, stretches, images, wrap_flips, line_numbers, marks } = shown;
+        let ShownText { text: TextSlice { utf8, face_runs, raw, extends }, start_byte, point_byte, faces, base, range: _, at_zv, table, merged: _, segments: _, stretches, images, wrap_flips, line_numbers, marks } = shown;
         self.display_state.bases.insert(id, base);
         match segments {
             Some(segments) => { self.display_state.segments.insert(id, segments); }
@@ -2291,7 +2293,7 @@ impl Vm {
                 (shown, Some(1 << 24))
             }
         };
-        let unshown = ask.at.is_some_and(|at| at < shown.buffer_byte(0) || at > shown.buffer_byte(shown.text.utf8.len()));
+        let unshown = ask.at.is_some_and(|at| at < shown.range.start || at > shown.range.end);
         let mut snapshot = self.alone_snapshot(window, Some(&mut shown), height)?;
         if let Some(width) = ask.width { snapshot.width = width; }
         if let Some(height) = ask.height { snapshot.height = height; }

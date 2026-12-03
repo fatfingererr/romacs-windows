@@ -511,11 +511,13 @@ impl Vm {
             let ((laid_end, answer, shown), mine) = asked;
             widest = widest.max(answer.widest);
             if mine && let Some([x, row_top, w, h]) = answer.cursor {
-                cursor = Some([x, y + row_top, w, h]);
-                // Past a truncated row's edge the cursor stands on the
-                // edge, left of where the byte is.
                 let shift = f64::from(self.window_hscroll_px(window, buffer)?.point_row);
-                past |= laid_end.point.is_some_and(|place| place.truncated_right && f64::from(place.line_x) - shift > f64::from(place.x) + 0.5);
+                if !laid_end.point.is_some_and(|place| place_truncated_left(place, shift)) {
+                    cursor = Some([x, y + row_top, w, h]);
+                    // Past a truncated row's edge the cursor stands on the
+                    // edge, left of where the byte is.
+                    past |= laid_end.point.is_some_and(|place| place_truncated_right(place, shift));
+                }
             }
             // A long line's row, or the lines' rows but the one after
             // their last newline, which the next lines start (at ZV, it
@@ -596,4 +598,16 @@ fn line_bounds(text: &TextBody, mut from: usize, end: usize, lines: usize) -> Re
 
 fn boundary(text: &TextBody, at: usize, zv: usize) -> usize {
     if at >= zv { zv } else { text.char_start_before(at + 1) }
+}
+
+/// Whether PLACE on a row scrolled by SHIFT pixels lies left of its text
+/// (scrolled off the left edge).
+pub(crate) fn place_truncated_left(place: romacs_layout_input::PointPlace, shift: f64) -> bool {
+    place.truncated_left && f64::from(place.line_x) - shift < f64::from(place.gutter) - 0.5
+}
+
+/// Whether PLACE on a row scrolled by SHIFT pixels lies past its truncated
+/// right edge.
+pub(crate) fn place_truncated_right(place: romacs_layout_input::PointPlace, shift: f64) -> bool {
+    place.truncated_right && f64::from(place.line_x) - shift > f64::from(place.x) + 0.5
 }
