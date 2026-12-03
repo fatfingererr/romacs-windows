@@ -410,7 +410,7 @@ impl BrowserHost for Service {
     fn key(&mut self, page: u64, key: &BrowserKey) -> Result<(), String> {
         let mods = [(key.shift, proto::modifier::SHIFT), (key.control, proto::modifier::CONTROL), (key.alt, proto::modifier::ALT)]
             .into_iter().filter(|(on, _)| *on).fold(0, |mods, (_, bit)| mods | bit);
-        self.send(&Request::Key { page: self.page(page)?, key: key.code, mods, text: key.text.clone() })
+        self.send(&Request::Key { page: self.page(page)?, key: key.code, mods, text: key.text.clone(), commands: key.commands.clone() })
     }
 
     fn text(&mut self, page: u64, text: &str) -> Result<(), String> { self.send(&Request::Text { page: self.page(page)?, text: text.to_owned() }) }

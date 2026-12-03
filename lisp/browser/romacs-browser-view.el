@@ -121,31 +121,47 @@ the buffer shows already, or once the page is gone."
 
 (defun romacs-browser--tell-view (page want)
   "Tell PAGE what of WANT (as `romacs-browser--view' says it) differs from
-what it was last told, redrawing the buffer when its size changed."
-  (pcase-let ((`(,size ,pixels ,scale ,hidden ,focused) want)
-              (`(,old-size ,old-pixels ,old-scale ,old-hidden ,old-focused) romacs-browser--view))
-    (setq romacs-browser--view want)
-    (unless (and (equal size old-size) (equal pixels old-pixels) (equal scale old-scale))
+what it was last told, then record WANT, redrawing the buffer when its
+size changed.  A call that fails records nothing, so the next try tells
+it all again."
+  (pcase-let* ((`(,size ,pixels ,scale ,hidden ,focused) want)
+               (`(,old-size ,old-pixels ,old-scale ,old-hidden ,old-focused) romacs-browser--view)
+               (resized (not (and (equal size old-size) (equal pixels old-pixels) (equal scale old-scale)))))
+    (when resized
       (let ((device (romacs-browser--device-size size pixels)))
-        (romacs-browser--resize page (car device) (cdr device) scale))
-      (romacs-browser--draw))
+        (romacs-browser--resize page (car device) (cdr device) scale)))
     (unless (eq hidden old-hidden) (romacs-browser--hidden page hidden))
-    (unless (eq focused old-focused) (romacs-browser--focus page focused))))
+    (unless (eq focused old-focused) (romacs-browser--focus page focused))
+    (setq romacs-browser--view want)
+    (when resized (romacs-browser--draw))))
 
 (defun romacs-browser--sync-views (&rest _)
-  "Fit each browser buffer's page to the windows showing it: its size,
-whether it is hidden, and whether it has the focus.  The window hooks
-call it; it tells a page only what changed."
+  "Fit each browser buffer's live page to the windows showing it: its
+size, whether it is hidden, and whether it has the focus.  The window
+hooks call it; it tells a page only what changed, skips a dead one whose
+death Lisp has not handled yet, and reports a failed call as a message,
+going on with the other pages."
   (maphash (lambda (page buffer)
              (when (buffer-live-p buffer)
                (with-current-buffer buffer
-                 (when (and romacs-browser--view (eq page romacs-browser-page))
-                   (romacs-browser--tell-view page (romacs-browser--want-view buffer))))))
+                 (when (and romacs-browser--view (eq page romacs-browser-page)
+                            (not (plist-get (romacs-browser-page-state page) :dead)))
+                   (with-demoted-errors "Browser view: %S"
+                     (romacs-browser--tell-view page (romacs-browser--want-view buffer)))))))
            romacs-browser--buffers))
+
+(defun romacs-browser--free-surface ()
+  "Unbind and free the surface of this buffer's page, if it has one."
+  (when (and romacs-browser-page romacs-browser--surface)
+    (ignore-errors (romacs-browser--unbind-surface romacs-browser-page romacs-browser--surface)))
+  (setq romacs-browser--surface nil))
 
 (defun romacs-browser-view-open (url)
   "Open URL as this buffer's page, sized to the window that will show it
-\(the selected one), bind its surface and draw it.  Returns the page."
+\(the selected one), bind its surface and draw it, after freeing the
+surface of the page it showed (a dead one whose death has not been
+handled yet).  Returns the page."
+  (romacs-browser--free-surface)
   (let* ((window (selected-window))
          (size (romacs-browser--window-size window))
          (pixels (romacs-browser--pixels window))
@@ -162,9 +178,8 @@ call it; it tells a page only what changed."
   "This buffer's page is gone: free its surface, stop following the
 windows, and make LINE, in `romacs-browser-gone' under its own faces,
 the buffer's text."
-  (when (and romacs-browser-page romacs-browser--surface)
-    (ignore-errors (romacs-browser--unbind-surface romacs-browser-page romacs-browser--surface)))
-  (setq romacs-browser--surface nil romacs-browser--view nil)
+  (romacs-browser--free-surface)
+  (setq romacs-browser--view nil)
   (let ((line (copy-sequence line)) (inhibit-read-only t))
     (add-face-text-property 0 (length line) 'romacs-browser-gone t line)
     (with-silent-modifications
@@ -174,9 +189,7 @@ the buffer's text."
 
 (defun romacs-browser-view-close ()
   "Free this buffer's surface and close its page."
-  (when (and romacs-browser-page romacs-browser--surface)
-    (romacs-browser--unbind-surface romacs-browser-page romacs-browser--surface))
-  (setq romacs-browser--surface nil)
+  (romacs-browser--free-surface)
   (when romacs-browser-page (romacs-browser-close-page romacs-browser-page)))
 
 (provide 'romacs-browser-view)

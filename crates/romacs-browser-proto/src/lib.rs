@@ -32,7 +32,7 @@ pub const NAME: &str = "browser";
 pub const FRAME_CLASS: u16 = 4;
 pub const FRAME_NAME: &str = "browser-frames";
 /// The version both sides built from this source speak.
-pub const VERSION: u16 = 3;
+pub const VERSION: u16 = 4;
 
 #[must_use]
 pub fn class() -> ClassRange { ClassRange::new(CLASS, NAME, VERSION..=VERSION) }
@@ -120,9 +120,11 @@ pub enum Request {
     /// private Wayland endpoint advertises exactly these.
     Display { render_node: u64, formats: Vec<(u32, u64)> },
     /// One press of a key on the page, down and up: KEY is its Windows
-    /// key code (Chromium's `VKEY_*`), MODS its [`modifier`] bits, and TEXT
-    /// what it types, empty for a key that types nothing.
-    Key { page: u64, key: u16, mods: u8, text: String },
+    /// key code (Chromium's `VKEY_*`), MODS its [`modifier`] bits, TEXT
+    /// what it types (empty for a key that types nothing), and COMMANDS
+    /// any Chromium editing commands the press runs (empty for a plain
+    /// key).
+    Key { page: u64, key: u16, mods: u8, text: String, commands: Vec<String> },
     /// TEXT typed into the page's focused element at once, as an input
     /// method commits it.
     Text { page: u64, text: String },
@@ -223,7 +225,7 @@ pub mod kind {
     pub const SHUTDOWN: u16 = 9;
     /// render node u64, count u32, then count × (fourcc u32, modifier u64).
     pub const DISPLAY: u16 = 10;
-    /// page u64, key u16, mods u8, text str.
+    /// page u64, key u16, mods u8, text str, count u8, then count × str.
     pub const KEY: u16 = 11;
     /// page u64, text str.
     pub const TEXT: u16 = 12;
@@ -264,7 +266,12 @@ impl Request {
                 let w = formats.iter().take(count as usize).fold(w.u64(*render_node).u32(count), |w, (fourcc, modifier)| w.u32(*fourcc).u64(*modifier));
                 (kind::DISPLAY, w)
             }
-            Request::Key { page, key, mods, text } => (kind::KEY, w.u64(*page).u16(*key).u8(*mods).str(text)),
+            Request::Key { page, key, mods, text, commands } => {
+                let count = u8::try_from(commands.len()).unwrap_or(u8::MAX);
+                let w = commands.iter().take(usize::from(count))
+                    .fold(w.u64(*page).u16(*key).u8(*mods).str(text).u8(count), |w, command| w.str(command));
+                (kind::KEY, w)
+            }
             Request::Text { page, text } => (kind::TEXT, w.u64(*page).str(text)),
             Request::Mouse { page, action, x, y, mods } => {
                 (kind::MOUSE, action.write(w.u64(*page)).u32(x.cast_unsigned()).u32(y.cast_unsigned()).u8(*mods))
@@ -299,7 +306,11 @@ impl Request {
                 let formats = (0..count).map(|_| Ok((r.u32()?, r.u64()?))).collect::<Result<_, Error>>()?;
                 Request::Display { render_node, formats }
             }
-            kind::KEY => Request::Key { page: r.u64()?, key: r.u16()?, mods: r.u8()?, text: r.str()?.to_owned() },
+            kind::KEY => {
+                let (page, key, mods, text, count) = (r.u64()?, r.u16()?, r.u8()?, r.str()?.to_owned(), r.u8()?);
+                let commands = (0..count).map(|_| Ok(r.str()?.to_owned())).collect::<Result<_, Error>>()?;
+                Request::Key { page, key, mods, text, commands }
+            }
             kind::TEXT => Request::Text { page: r.u64()?, text: r.str()?.to_owned() },
             kind::MOUSE => Request::Mouse {
                 page: r.u64()?, action: Mouse::read(&mut r)?, x: r.u32()?.cast_signed(), y: r.u32()?.cast_signed(), mods: r.u8()?,

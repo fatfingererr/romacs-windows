@@ -137,7 +137,8 @@ pub struct BrowserTicket {
 
 /// One press of a key on a page: its Windows key code (Chromium's
 /// `VKEY_*`, 0 for a key with none), its modifiers (Emacs's Meta is Alt),
-/// and the text it types, empty for none.
+/// the text it types (empty for none), and any Chromium editing commands
+/// the press runs (empty for a plain key).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BrowserKey {
     pub code: u16,
@@ -145,6 +146,7 @@ pub struct BrowserKey {
     pub control: bool,
     pub alt: bool,
     pub text: String,
+    pub commands: Vec<String>,
 }
 
 /// A mouse button: Emacs's 1, 2 and 3.

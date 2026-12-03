@@ -9,8 +9,8 @@
 ;;
 ;; - Normal: plain keys are commands (`romacs-browser-mode-map'): f follows
 ;;   a hint, o opens a URL, l and r go back and forward, n, p, SPC and DEL
-;;   scroll.  Other keys that type nothing (TAB, RET, the arrows) go to
-;;   the page; other printing keys do nothing.
+;;   scroll, and C-q sends the next key to the page as is.  Unbound keys
+;;   (printing or not) go to the page.
 ;; - Insert: keys go to the page, except C-g and ESC (back to Normal),
 ;;   C-x, M-x and C-h.  C-q sends the next key whatever it is.  The page
 ;;   focusing a text field enters it, leaving the field leaves it.
@@ -34,7 +34,7 @@
 (require 'romacs-browser-pointer)
 
 (declare-function romacs-browser--go "prims/browser.rs" (id how))
-(declare-function romacs-browser--key "prims/browser.rs" (id event))
+(declare-function romacs-browser--key "prims/browser.rs" (id event &optional editing))
 (declare-function romacs-browser--text "prims/browser.rs" (id string))
 (declare-function romacs-browser-page-state "prims/browser.rs" (id))
 (declare-function romacs-term-passthrough-keymap "romacs-term" (exceptions &optional command))
@@ -67,7 +67,6 @@
 
 (defvar romacs-browser-mode-map
   (let ((map (make-sparse-keymap)))
-    (suppress-keymap map)
     (dolist (binding
              '(("f" . romacs-browser-follow-hint) ("F" . romacs-browser-follow-hint-new-buffer)
                ("y" . romacs-browser-copy-hint-url) ("o" . romacs-browser-open)
@@ -79,25 +78,32 @@
                ("<backspace>" . romacs-browser-scroll-page-up)
                ("M-<" . romacs-browser-scroll-top) ("M->" . romacs-browser-scroll-bottom)
                ("/" . romacs-browser-find) ("C-s" . romacs-browser-find)
+               ("C-q" . romacs-browser-send-next-key)
                ("C-c C-j" . romacs-browser-passthrough)
+               ("<remap> <self-insert-command>" . romacs-browser-send-key)
                ("<remap> <scroll-up-command>" . romacs-browser-scroll-page-down)
                ("<remap> <scroll-down-command>" . romacs-browser-scroll-page-up)
                ("<remap> <beginning-of-buffer>" . romacs-browser-scroll-top)
                ("<remap> <end-of-buffer>" . romacs-browser-scroll-bottom)))
       (define-key map (kbd (car binding)) (cdr binding)))
-    (dolist (key '("TAB" "<tab>" "<backtab>" "RET" "<return>" "<up>" "<down>" "<left>" "<right>"
-                   "<prior>" "<next>" "<home>" "<end>" "<delete>"))
+    ;; Override `special-mode-map's non-browser page keys and forward
+    ;; unbound non-printing keys to the page.
+    (dolist (key '("0" "1" "2" "3" "4" "5" "6" "7" "8" "9" "-" "<" ">" "h" "?"
+                   "TAB" "<tab>" "<backtab>" "RET" "<return>" "<escape>"
+                   "<up>" "<down>" "<left>" "<right>"
+                   "S-<up>" "S-<down>" "S-<left>" "S-<right>"
+                   "<prior>" "<next>" "<home>" "<end>" "<delete>"
+                   "<f5>" "<f6>" "<f7>" "<f8>" "<f9>" "<f12>"))
       (define-key map (kbd key) 'romacs-browser-send-key))
     (romacs-browser-bind-pointer map))
-  "Keys of a browser buffer in Normal: plain keys are commands, keys that
-type nothing go to the page, and other printing keys do nothing.")
+  "Keys of a browser buffer in Normal: bound keys are commands, C-q sends
+the next key as is, and unbound keys go to the page.")
 
 (defvar romacs-browser-insert-map
   (let ((map (make-sparse-keymap)))
     (define-key map (kbd "C-g") 'romacs-browser-normal)
     (define-key map (kbd "<escape>") 'romacs-browser-normal)
     (define-key map (kbd "C-q") 'romacs-browser-send-next-key)
-    (define-key map (kbd "C-y") 'romacs-browser-yank)
     (romacs-browser-bind-pointer map))
   "Keys of a browser buffer in Insert that stay with Romacs, above the
 generated bindings that send every other key to the page.")
@@ -110,23 +116,47 @@ generated bindings that send every other key to the page.")
   "Keys of a browser buffer in Passthrough that stay with Romacs, above
 the generated bindings that send every other key to the page.")
 
+(defvar romacs-browser--route-maps nil
+  "The Insert and Passthrough keymaps, (INSERT . PASSTHROUGH), built on
+first use: each state's own map over generated bindings to the page.")
+
+(defun romacs-browser--set-exceptions (symbol value)
+  "Set exception list SYMBOL to VALUE, and drop the keymaps built from
+the old one (`romacs-browser--route-maps')."
+  (set-default symbol value)
+  (setq romacs-browser--route-maps nil))
+
 (defcustom romacs-browser-insert-exceptions '("C-x" "M-x" "C-h")
   "Keys that keep their Emacs bindings in Insert, as `kbd' strings.
-`romacs-browser-insert-map' binds C-g, ESC, C-q and C-y besides.  After
-changing this outside Customize, set `romacs-browser--route-maps' to nil."
+`romacs-browser-insert-map' binds C-g, ESC and C-q besides.  After
+a plain `setq' of it, set `romacs-browser--route-maps' to nil; Customize
+and `setopt' do that."
   :type '(repeat string)
+  :set #'romacs-browser--set-exceptions
   :group 'romacs-browser)
 
 (defcustom romacs-browser-passthrough-exceptions '("C-c" "C-x" "M-x" "C-g")
   "Keys that keep their Emacs bindings in Passthrough, as `kbd' strings.
-After changing this outside Customize, set `romacs-browser--route-maps'
-to nil."
+After a plain `setq' of it, set `romacs-browser--route-maps' to nil;
+Customize and `setopt' do that."
   :type '(repeat string)
+  :set #'romacs-browser--set-exceptions
   :group 'romacs-browser)
 
-(defvar romacs-browser--route-maps nil
-  "The Insert and Passthrough keymaps, (INSERT . PASSTHROUGH), built on
-first use: each state's own map over generated bindings to the page.")
+(defun romacs-browser--passthrough-keymap (exceptions)
+  "A keymap sending every page key not in EXCEPTIONS to `romacs-browser-send-key'.
+Built on `romacs-term-passthrough-keymap' so terminals and browser pages
+share one key-ownership model, plus Control chords on non-letter ASCII
+characters such as `C-/' that a terminal cannot encode."
+  (let ((map (romacs-term-passthrough-keymap exceptions 'romacs-browser-send-key))
+        (skip (mapcar (lambda (k) (key-description (kbd k))) exceptions)))
+    (dolist (code (number-sequence 33 126))
+      (unless (or (<= ?A code ?Z) (<= ?a code ?z) (memq code '(?@ ?\[ ?\\ ?\] ?^ ?_)))
+        (dolist (mod '(#x4000000 #xc000000))
+          (let ((key (vector (logior code mod))))
+            (unless (member (key-description key) skip)
+              (define-key map key 'romacs-browser-send-key))))))
+    map))
 
 (defun romacs-browser--route-maps ()
   "The Insert and Passthrough keymaps, built once from the exception lists
@@ -137,12 +167,10 @@ with romacs-term's generator, so the two share one key-ownership model."
         (setq romacs-browser--route-maps
               (cons (make-composed-keymap
                      (list romacs-browser-insert-map
-                           (romacs-term-passthrough-keymap romacs-browser-insert-exceptions
-                                                            'romacs-browser-send-key)))
+                           (romacs-browser--passthrough-keymap romacs-browser-insert-exceptions)))
                     (make-composed-keymap
                      (list romacs-browser-passthrough-map
-                           (romacs-term-passthrough-keymap romacs-browser-passthrough-exceptions
-                                                            'romacs-browser-send-key))))))))
+                           (romacs-browser--passthrough-keymap romacs-browser-passthrough-exceptions))))))))
 
 (defun romacs-browser--state-map (state)
   "The local keymap of key state STATE."
@@ -223,13 +251,20 @@ area too."
   (romacs-browser--set-key-state 'normal)
   (romacs-browser--use-state-map))
 
-(defun romacs-browser--on-event (_page type plist)
-  "React to this buffer's page event TYPE with PLIST: a state's title and
-focus edge and whether the page runs headless (`romacs-browser-status');
-a finished load's history entry, and outside Passthrough the
+(defun romacs-browser--on-event (page type plist)
+  "React to this buffer's PAGE's event TYPE with PLIST, unless the buffer
+shows another page since: a state's title and focus edge and whether the
+page runs headless (`romacs-browser-status'); a finished load's history
+entry, and outside Passthrough the
 key state the loaded page's focus calls for (Insert in a text field the
 page focused, such as an `autofocus' one, else Normal); a death's line
 in place of the page."
+  (when (eq page romacs-browser-page)
+    (romacs-browser--on-own-event type plist)))
+
+(defun romacs-browser--on-own-event (type plist)
+  "React to the event TYPE with PLIST of the page this buffer shows, as
+`romacs-browser--on-event' says."
   (pcase type
     ((or 'crashed 'dead 'start-failed) (romacs-browser--gone type plist))
     ('state (romacs-browser--retitle (plist-get plist :title))
@@ -371,6 +406,7 @@ start dies in turn, and the same key tries again."
          (url (plist-get (romacs-browser-page-state dead) :url)))
     (when (member url '(nil "")) (user-error "This buffer's page had no URL"))
     (romacs-browser-view-open url)
+    (setq romacs-browser--hint-context nil)
     (remhash dead romacs-browser--buffers)
     (ignore-errors (romacs-browser-close-page dead))
     (setq romacs-browser--editable-focus nil)))
@@ -397,12 +433,13 @@ last find."
 
 (defun romacs-browser-send-key ()
   "Send the key that ran this command to the page: an ESC before it (a
-meta key typed as ESC KEY) makes it a meta key."
+meta key typed as ESC KEY) makes it a meta key.  In Insert, Emacs
+editing chords carry their Chromium editing commands."
   (interactive nil romacs-browser-mode)
   (let ((keys (this-command-keys-vector)) (event last-command-event))
     (when (and (> (length keys) 1) (eq (aref keys (- (length keys) 2)) 27))
       (setq event (if (integerp event) (logior event #x8000000) (intern (concat "M-" (symbol-name event))))))
-    (romacs-browser--key (romacs-browser--page) event)))
+    (romacs-browser--key (romacs-browser--page) event (eq romacs-browser-key-state 'insert))))
 
 (defun romacs-browser-send-next-key ()
   "Read a key and send it to the page as it is, whatever Romacs binds it
@@ -491,8 +528,8 @@ field enters Insert."
     (when element
       (pcase action
         ((or 'follow 'focus)
-         ;; A focus a script makes is no user's: CEF reports no editable
-         ;; focus for it, so Insert is entered here.
+         ;; The page reports the focus too, but only after this command:
+         ;; Insert now, so the next key goes to the field.
          (when (eq (romacs-browser-hint-act page element action) 'editable)
            (romacs-browser--set-key-state 'insert)))
         ('new-buffer (if (plist-get element :href) (romacs-browser-open-url (plist-get element :href) t)

@@ -38,15 +38,12 @@ pub struct Page {
     /// URL. CEF shows an error page at that URL after it, which is that
     /// load's.
     pub failed: Option<(u32, String)>,
-    /// The page painted since its document was committed: Chromium drops
-    /// input to a document it has not painted yet.
-    pub painted: bool,
-    /// Keys, text and pointer input held until then, in order.
-    pub held: Vec<Request>,
-    /// Counts the holds begun, so a hold's deadline releases only its own.
-    pub holds: u64,
-    /// The session hid the page: it paints nothing until shown.
-    pub hidden: bool,
+    /// The URL of the error page CEF shows for the last failure, until its
+    /// end (status 0): CEF may report that end after a newer request's
+    /// load started at the same URL, where it ends nothing.
+    pub error_end: Option<String>,
+    /// Input held until the page's document paints, and what waits behind it.
+    pub hold: crate::hold::Hold,
     /// The mouse buttons down on the page, as CEF's event flags.
     pub buttons: u32,
 }
@@ -63,14 +60,6 @@ pub struct Helper {
     pub flush_posted: bool,
     /// The session asked the helper to end; it does once no page is left.
     pub ending: bool,
-}
-
-/// What the helper does with a page's input ([`Helper::input`]).
-pub enum Input {
-    Now(Request),
-    /// Held, and a hold with this number began.
-    Hold(u64),
-    Held,
 }
 
 thread_local! {
@@ -165,6 +154,7 @@ impl Helper {
         let (load, _) = entry.requested.remove(at);
         if aborted && at < entry.requested.len() { return }
         entry.failed = Some((load, url.to_owned()));
+        entry.error_end = Some(url.to_owned());
         if entry.requested.is_empty() {
             entry.dirty |= std::mem::replace(&mut entry.state.loading, false);
         }
@@ -173,18 +163,23 @@ impl Helper {
 
     /// PAGE's main frame finished its load at URL with STATUS. The error
     /// page of the last failure (its `chrome-error:` URL, or the failed
-    /// URL) ends as that load. An end at another URL than the last start's
+    /// URL) ends as that load; once a newer request came, its end (status
+    /// 0 at the failed URL, which CEF may report after the newer load's
+    /// start) ends nothing. An end at another URL than the last start's
     /// is an older load's (an error page shown after a newer request): it
     /// settles nothing. Else the started load ended, and when no newer load
     /// was asked for, the page is done loading: the state pushed before the
     /// event says so, as CEF's own word comes after it.
     pub fn load_finished(&mut self, page: u64, url: &str, status: i64) {
         let Some(entry) = self.pages.get_mut(&page) else { return };
-        let failed = entry.failed.as_ref().filter(|(_, failed)| failed == url || url.starts_with("chrome-error:"));
-        if let Some(&(load, _)) = failed {
+        let error_end = status == 0 && entry.error_end.as_deref() == Some(url);
+        let failed = entry.failed.as_ref().filter(|(_, failed)| failed == url || url.starts_with("chrome-error:")).map(|&(load, _)| load);
+        if error_end || failed.is_some() { entry.error_end = None; }
+        if let Some(load) = failed {
             self.event_of(page, PageEvent::LoadFinished, status, load);
             return;
         }
+        if error_end { return }
         if url.starts_with("chrome-error:") || entry.started_url.as_deref() != Some(url) { return }
         if entry.requested.is_empty() {
             let before = entry.state.clone();
@@ -236,33 +231,12 @@ impl Helper {
         }
     }
 
-    /// What to do with REQUEST, input to PAGE: carry it out now, or hold
-    /// it until the page paints its document, starting a hold (whose
-    /// number is given, for its deadline) when none was held.
-    pub fn input(&mut self, page: u64, request: Request) -> Input {
+    /// Offer REQUEST, input or a navigation, to PAGE's hold.
+    pub fn offer(&mut self, page: u64, request: Request) -> crate::hold::Offer {
         match self.pages.get_mut(&page) {
-            Some(entry) if !entry.painted => {
-                entry.held.push(request);
-                if entry.held.len() > 1 {
-                    return Input::Held;
-                }
-                entry.holds += 1;
-                Input::Hold(entry.holds)
-            }
-            _ => Input::Now(request),
+            Some(entry) => entry.hold.offer(request),
+            None => crate::hold::Offer::Now(request),
         }
-    }
-
-    /// PAGE painted, or hold HOLD's deadline passed (`None` for a paint):
-    /// the input held for it, to carry out in order. A deadline of an
-    /// earlier hold, or of a hidden page's, releases nothing.
-    pub fn release(&mut self, page: u64, hold: Option<u64>) -> Vec<Request> {
-        let Some(entry) = self.pages.get_mut(&page) else { return Vec::new() };
-        if hold.is_some_and(|hold| hold != entry.holds || entry.hidden) {
-            return Vec::new();
-        }
-        entry.painted = true;
-        std::mem::take(&mut entry.held)
     }
 
     /// The buttons down on PAGE before ACTION, now updated to after it.

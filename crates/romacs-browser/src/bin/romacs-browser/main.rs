@@ -18,6 +18,7 @@
 mod client;
 mod ffi;
 mod gui;
+mod hold;
 mod keys;
 mod paint;
 mod pointer;
@@ -175,6 +176,15 @@ impl CefArgs {
 wrap_app! {
     struct HelperApp;
     impl App {
+        /// Pages scroll without animation: Chromium drops a keyboard scroll
+        /// that arrives as the last one's smooth-scroll animation ends, so
+        /// End then Home lost the Home.
+        fn on_before_command_line_processing(&self, process_type: Option<&CefString>, command_line: Option<&mut CommandLine>) {
+            let browser = process_type.is_none_or(|kind| kind.to_string().is_empty());
+            if let (true, Some(command_line)) = (browser, command_line) {
+                command_line.append_switch(Some(&CefString::from("disable-smooth-scrolling")));
+            }
+        }
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> { Some(Process::new()) }
         fn render_process_handler(&self) -> Option<RenderProcessHandler> { Some(render::handler()) }
     }

@@ -16,7 +16,12 @@
 ;;   page's CSS cannot reach it, coloured from theme faces;
 ;; - the input: a `read-key' loop over prefix-free labels, which follows
 ;;   a label as soon as it is typed whole.  The overlay goes away however
-;;   the loop ends.
+;;   the loop ends, in a call bounded to a fraction of a second, which
+;;   C-g may cut short; a page that navigates under the loop ends it.
+;;
+;; The world lives as long as the page's document: a pushState or a
+;; fragment change keeps it, a navigation destroys it, and the next index
+;; makes another.
 
 ;;; Code:
 
@@ -74,6 +79,7 @@
       this.remove();
       host = document.createElement('div');
       host.setAttribute('popover', 'manual');
+      host.setAttribute('data-romacs-hints', '');
       host.style.cssText = 'all:initial !important; position:fixed !important; inset:0 !important; width:100vw !important; height:100vh !important; margin:0 !important; padding:0 !important; border:0 !important; background:transparent !important; overflow:visible !important; pointer-events:none !important; z-index:2147483647 !important; display:block !important;';
       const root = host.attachShadow({mode: 'closed'});
       const style = 'all:initial; position:fixed; font:bold 12px monospace; line-height:1; padding:1px 3px; border-radius:3px; box-shadow:0 1px 3px rgba(0,0,0,.4); white-space:pre;';
@@ -101,10 +107,10 @@
         l.typed.textContent = on ? prefix : '';
         l.rest.textContent = on ? l.label.slice(prefix.length) : l.label;
       }
-      return true;
+      return labels.length;
     },
     remove() {
-      if (host) host.remove();
+      for (const node of document.querySelectorAll('[data-romacs-hints]')) node.remove();
       host = null; labels = [];
       return true;
     },
@@ -122,8 +128,12 @@
 `window.__romacsHints': `index', `draw', `filter', `remove' and `act'.")
 
 (defvar-local romacs-browser--hint-context nil
-  "This buffer's hint world: (URL . CONTEXT-ID), CONTEXT-ID valid while
-the page shows URL's document.")
+  "This buffer's hint world, its execution context id: valid while the
+page shows the document it was made in, a pushState or fragment change
+included; a call in it fails once a navigation replaced that document.")
+
+(defconst romacs-browser--hint-cleanup-seconds 0.2
+  "How long removing the labels as a hint read ends may wait for the page.")
 
 ;;;; The element index (data)
 
@@ -138,71 +148,81 @@ installed, and return its execution context id."
     (romacs-browser--hint-eval page context romacs-browser--hint-world-script)
     context))
 
-(defun romacs-browser--hint-context (page)
-  "The hint world's context id in PAGE, made anew when its URL changed."
-  (let ((url (plist-get (romacs-browser-page-state page) :url)))
-    (if (equal (car romacs-browser--hint-context) url)
-        (cdr romacs-browser--hint-context)
-      (cdr (setq romacs-browser--hint-context (cons url (romacs-browser--hint-new-world page)))))))
-
-(defun romacs-browser--hint-eval (page context expression &optional gesture)
-  "Evaluate EXPRESSION in PAGE's world CONTEXT and return its value, as
-the user's own act when GESTURE: Chromium's back then stops at the page
-it left, as for a real click.  Signals an error with the page's message
-when it throws."
+(defun romacs-browser--hint-eval (page context expression &optional timeout gesture)
+  "Evaluate EXPRESSION in PAGE's world CONTEXT and return its value,
+waiting TIMEOUT seconds at most (10 when nil), as the user's own act
+when GESTURE: Chromium's back then stops at the page it left, as for a
+real click.  Signals an error with the page's message when it throws."
   (let* ((reply (romacs-browser-call page "Runtime.evaluate"
                                      (append (list :expression expression :contextId context :returnByValue t)
                                              (and gesture '(:userGesture t)))
-                                     10))
+                                     (or timeout 10)))
          (thrown (plist-get reply :exceptionDetails)))
     (when thrown
       (error "Page script failed: %s"
              (or (plist-get (plist-get thrown :exception) :description) (plist-get thrown :text))))
     (plist-get (plist-get reply :result) :value)))
 
+(defun romacs-browser--hint-expression (function args)
+  "The expression that calls the hint world's FUNCTION with ARGS, JSON values."
+  (format "__romacsHints.%s(%s)" function (mapconcat (lambda (arg) (json-serialize arg)) args ",")))
+
 (defun romacs-browser--hint-invoke (page gesture function args)
   "Call the hint world's FUNCTION in PAGE with ARGS, JSON values, as the
-user's own act when GESTURE, and return its value.  A world gone with
-its document is made again once."
-  (let ((expression (format "__romacsHints.%s(%s)" function
-                            (mapconcat (lambda (arg) (json-serialize arg)) args ","))))
-    (condition-case nil
-        (romacs-browser--hint-eval page (romacs-browser--hint-context page) expression gesture)
-      (error (setq romacs-browser--hint-context nil)
-             (romacs-browser--hint-eval page (romacs-browser--hint-context page) expression gesture)))))
+user's own act when GESTURE, and return its value.  Signals an error
+when PAGE has no hint world, or its document is gone."
+  (unless romacs-browser--hint-context (error "No hint world in this page"))
+  (romacs-browser--hint-eval page romacs-browser--hint-context (romacs-browser--hint-expression function args)
+                             nil gesture))
 
 (defun romacs-browser--hint-call (page function &rest args)
   "Call the hint world's FUNCTION in PAGE with ARGS, JSON values, and
-return its value."
+return its value (`romacs-browser--hint-invoke')."
   (romacs-browser--hint-invoke page nil function args))
 
 (defun romacs-browser-elements (page group)
   "The interactive elements of GROUP in PAGE's viewport, as plists
 \(:ref N :role R :name S :href URL :rect [X Y W H]), in document order.
 GROUP is `links', `inputs' or `all'.  Each :ref names its element in the
-hint world until the next index."
-  (append (romacs-browser--hint-call page "index" (symbol-name group)) nil))
+hint world until the next index.  A world gone with its document, or
+not made yet, is made first."
+  (let ((expression (romacs-browser--hint-expression "index" (list (symbol-name group)))))
+    (append (condition-case nil
+                (romacs-browser--hint-eval page (or romacs-browser--hint-context (error "No world")) expression)
+              (error (setq romacs-browser--hint-context (romacs-browser--hint-new-world page))
+                     (romacs-browser--hint-eval page romacs-browser--hint-context expression)))
+            nil)))
+
+(defun romacs-browser--hint-remove (page)
+  "Remove the labels from PAGE, waiting
+`romacs-browser--hint-cleanup-seconds' at most; C-g stops the wait, and
+a page that does not answer keeps its labels until its next hints."
+  (when romacs-browser--hint-context
+    (with-local-quit
+      (ignore-errors
+        (romacs-browser--hint-eval page romacs-browser--hint-context (romacs-browser--hint-expression "remove" nil)
+                                   romacs-browser--hint-cleanup-seconds)))))
 
 ;;;; Labels (pure)
 
 (defun romacs-browser-hint-labels (count chars)
-  "COUNT prefix-free labels over the characters of CHARS: all of one
-length, the shortest that has COUNT of them, in CHARS's order."
-  (let* ((base (length chars))
-         (width (if (< base 2) (max 1 count)
-                  (let ((width 1) (room base))
-                    (while (< room count) (setq width (1+ width) room (* room base)))
-                    width))))
-    (if (< base 2)
-        (make-list count (make-string width (if (zerop base) ?a (aref chars 0))))
-      (let ((labels nil))
-        (dotimes (n count)
-          (let ((label (make-string width ?\s)) (rest n))
-            (dotimes (i width)
-              (aset label (- width i 1) (aref chars (% rest base)))
-              (setq rest (/ rest base)))
-            (push label labels)))
-        (nreverse labels)))))
+  "COUNT distinct prefix-free labels over the distinct characters of
+CHARS: all of one length, the shortest that has COUNT of them, in CHARS's
+order.  A `user-error' when CHARS has too few characters to make them:
+none, or one for more than one label."
+  (let* ((chars (concat (seq-uniq chars)))
+         (base (length chars)))
+    (when (or (zerop base) (and (= base 1) (> count 1)))
+      (user-error "`romacs-browser-hint-chars' needs two different characters"))
+    (let ((width 1) (room base) (labels nil))
+      (while (< room count) (setq width (1+ width) room (* room base)))
+      (dotimes (n count)
+        (let ((label (make-string width ?\s)) (rest n))
+          (dotimes (i width)
+            (aset label (- width i 1) (aref chars (% rest base)))
+            (setq rest (/ rest base)))
+          (push label labels)))
+      (nreverse labels))))
 
 (defun romacs-browser--hint-matches (labels typed)
   "The LABELS that start with TYPED."
@@ -240,17 +260,26 @@ drops a character; a character of CHARS is added."
 
 ;;;; Input
 
+(defun romacs-browser--hint-filter (page typed)
+  "Show only the labels starting with TYPED in PAGE: whether its labels
+are still there (a navigation took them with their document)."
+  (let ((shown (ignore-errors (romacs-browser--hint-call page "filter" typed))))
+    (and (natnump shown) (> shown 0))))
+
 (defun romacs-browser--hint-read (page labels)
   "Read hint keys until one of LABELS is typed whole, and return it, or
-nil once cancelled.  The overlay in PAGE shows what was typed."
+nil once cancelled or once PAGE navigated away from the labels.  The
+overlay in PAGE shows what was typed."
   (let ((typed "") (chosen nil) (done nil))
     (while (not done)
       (let ((step (romacs-browser--hint-step typed (read-key (format "Hint: %s" typed)) romacs-browser-hint-chars)))
         (cond ((eq step 'cancel) (setq done t))
               ((null step))
               ((null (romacs-browser--hint-matches labels step)))
+              ((not (romacs-browser--hint-filter page step))
+               (message "The page changed; hints ended")
+               (setq done t))
               (t (setq typed step)
-                 (romacs-browser--hint-call page "filter" typed)
                  (when (member typed labels) (setq chosen typed done t))))))
     chosen))
 
@@ -265,7 +294,7 @@ The labels are removed however the read ends."
                  (progn (romacs-browser--hint-draw page elements labels)
                         (let ((label (romacs-browser--hint-read page labels)))
                           (and label (nth (seq-position labels label) elements))))
-               (ignore-errors (romacs-browser--hint-call page "remove")))))))
+               (romacs-browser--hint-remove page))))))
 
 (defun romacs-browser-hint-act (page element action)
   "Do ACTION to ELEMENT of PAGE: `follow' clicks it, `focus' focuses it,

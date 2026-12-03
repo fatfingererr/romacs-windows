@@ -37,6 +37,10 @@
     (should (equal (romacs-browser-url-from-input "emacs lisp") "https://duckduckgo.com/?q=emacs%20lisp"))
     (should (equal (romacs-browser-url-from-input "emacs") "https://duckduckgo.com/?q=emacs"))
     (should (equal (romacs-browser-url-from-input "x.y z") "https://duckduckgo.com/?q=x.y%20z"))
+    (dolist (query '("about: emacs" "javascript: closures" "node.js/express tutorial"
+                     "https://foo.com review" "cargo.toml? how to specify features"))
+      (should (equal (romacs-browser-url-from-input query)
+                     (concat "https://duckduckgo.com/?q=" (url-hexify-string query)))))
     (should-error (romacs-browser-url-from-input "  ") :type 'user-error)
     (let ((romacs-browser-default-search-engine "none"))
       (should-error (romacs-browser-url-from-input "emacs") :type 'user-error))))
@@ -49,6 +53,7 @@
   `(let* ((file (make-temp-file "romacs-browser-history"))
           (romacs-browser-history-file file)
           (romacs-browser--history nil)
+          (romacs-browser--history-cells (make-hash-table :test #'equal))
           (romacs-browser--history-loaded nil)
           (romacs-browser--history-lines 0))
      (unwind-protect (progn ,@body) (delete-file file))))
@@ -75,6 +80,26 @@ URL once, capped; about: and data: are not recorded."
     (let ((romacs-browser-history-max 1) (romacs-browser--history-loaded nil))
       (should (equal (romacs-browser-history) '(("https://c.example/" . "C")))))))
 
+(ert-deftest romacs-browser-history-url-stays-one-line ()
+  "A URL with a tab, newline or return is written as one line, those
+percent-encoded."
+  (romacs-browser-tests--with-history
+    (romacs-browser-history-add "https://a.example/x\ty\nz\r" "A")
+    (should (equal (romacs-browser-tests--lines file) '("https://a.example/x%09y%0Az%0D\tA")))))
+
+(ert-deftest romacs-browser-exceptions-set-rebuilds-the-route-maps ()
+  "Setting an exception list through Customize or `setopt' drops the
+keymaps built from the old one; an event of a page the buffer no longer
+shows is ignored."
+  (let ((romacs-browser--route-maps '(insert . passthrough))
+        (romacs-browser-insert-exceptions romacs-browser-insert-exceptions))
+    (customize-set-variable 'romacs-browser-insert-exceptions '("C-x"))
+    (should-not romacs-browser--route-maps))
+  (with-temp-buffer
+    (setq-local romacs-browser-page 2)
+    (cl-letf (((symbol-function 'romacs-browser--retitle) (lambda (&rest _) (error "Retitled"))))
+      (romacs-browser--on-event 1 'state '(:title "Old")))))
+
 (ert-deftest romacs-browser-history-compacts-past-twice-the-cap ()
   "A file of more than twice the cap is rewritten with the kept entries,
 oldest first; one within it is left as it is."
@@ -90,6 +115,40 @@ oldest first; one within it is left as it is."
       (romacs-browser-history-add "https://5.example/" "T5")
       (should (equal (romacs-browser-tests--lines file) '("https://4.example/\tT4" "https://5.example/\tT5"))))))
 
+(ert-deftest romacs-browser-history-compaction-keeps-other-sessions-visits ()
+  "Compaction rewrites the file from a fresh read, so a visit another
+session appended after this one read the file survives it, in the file
+and in this session's history; the file is replaced, not written in place."
+  (romacs-browser-tests--with-history
+    (let ((romacs-browser-history-max 3))
+      (romacs-browser-history-add "https://1.example/" "T1")
+      (should (equal (mapcar #'car (romacs-browser-history)) '("https://1.example/")))
+      (let ((inode (file-attribute-inode-number (file-attributes file))))
+        (dolist (n '(2 3 4 5)) (romacs-browser-history-add (format "https://%d.example/" n) (format "T%d" n)))
+        (write-region "https://other.example/\tOther\n" nil file 'append 'silent)
+        (dolist (n '(6 7)) (romacs-browser-history-add (format "https://%d.example/" n) (format "T%d" n)))
+        (should-not (equal inode (file-attribute-inode-number (file-attributes file)))))
+      (should (equal (romacs-browser-tests--lines file)
+                     '("https://other.example/\tOther" "https://6.example/\tT6" "https://7.example/\tT7")))
+      (should (equal (mapcar #'car (romacs-browser-history))
+                     '("https://7.example/" "https://6.example/" "https://other.example/"))))))
+
+(ert-deftest romacs-browser-history-visit-keeps-the-built-candidates ()
+  "A visit puts a new candidate in front and leaves the others as they
+were built; a URL visited again is offered once, at its newest place."
+  (romacs-browser-tests--with-history
+    (romacs-browser-history-add "https://a.example/" "A")
+    (romacs-browser-history-add "https://b.example/" "B")
+    (let* ((before (romacs-browser--history-candidates))
+           (b (car before)))
+      (romacs-browser-history-add "https://c.example/" "C")
+      (romacs-browser-history-add "https://a.example/" "A2")
+      (should (memq b (romacs-browser--history-candidates)))
+      (should (equal (romacs-browser-history)
+                     '(("https://a.example/" . "A2") ("https://c.example/" . "C") ("https://b.example/" . "B"))))
+      (should (equal (all-completions "" (romacs-browser--completion-table (romacs-browser--history-candidates)))
+                     '("https://a.example/  A2" "https://c.example/  C" "https://b.example/  B"))))))
+
 (ert-deftest romacs-browser-prompt-offers-bookmarks-then-history ()
   "The URL prompt's candidates are bookmarks then history, each with its
 group and title, and choosing one returns its URL."
@@ -103,6 +162,9 @@ group and title, and choosing one returns its URL."
       (should (equal (mapcar (lambda (c) (get-text-property 0 'romacs-browser-group c)) candidates) '("Bookmarks" "History")))
       (cl-letf (((symbol-function 'bookmark-maybe-load-default-file) #'ignore)
                 ((symbol-function 'completing-read) (lambda (&rest _) "https://h.example/  Hist")))
+        (should (equal (romacs-browser-read-url "Open: ") "https://h.example/")))
+      (cl-letf (((symbol-function 'bookmark-maybe-load-default-file) #'ignore)
+                ((symbol-function 'completing-read) (lambda (&rest _) "https://h.example/  An older title")))
         (should (equal (romacs-browser-read-url "Open: ") "https://h.example/")))
       (cl-letf (((symbol-function 'bookmark-maybe-load-default-file) #'ignore)
                 ((symbol-function 'completing-read) (lambda (&rest _) "gh romacs")))
@@ -120,7 +182,11 @@ that fits, so none is a prefix of another."
       (should (<= (length (delete-dups (mapcar #'length labels))) 1))
       (when labels
         (should (= (length (car labels)) (cond ((<= count 9) 1) ((<= count 81) 2) (t 3)))))))
-  (should (equal (romacs-browser-hint-labels 3 "ab") '("aa" "ab" "ba"))))
+  (should (equal (romacs-browser-hint-labels 3 "ab") '("aa" "ab" "ba")))
+  (should (equal (romacs-browser-hint-labels 3 "aab") '("aa" "ab" "ba")))
+  (should (equal (romacs-browser-hint-labels 1 "a") '("a")))
+  (should-error (romacs-browser-hint-labels 2 "aa") :type 'user-error)
+  (should-error (romacs-browser-hint-labels 1 "") :type 'user-error))
 
 (ert-deftest romacs-browser-hint-step-reads-keys ()
   "A hint character extends the typed text, DEL drops one, C-g and ESC
@@ -141,6 +207,7 @@ Passthrough ignores both; a load ends in the state its focus calls for.
 Each state has its map."
   (with-temp-buffer
     (romacs-browser-mode)
+    (setq romacs-browser-page 1)
     (cl-letf (((symbol-function 'romacs-browser-page-state) (lambda (_) '(:url "about:blank")))
               ((symbol-function 'romacs-browser-history-add) #'ignore))
       (should (eq romacs-browser-key-state 'normal))
@@ -192,22 +259,39 @@ page's line stays."
     (should-not cursor-type)))
 
 (ert-deftest romacs-browser-keymaps-route-keys ()
-  "Normal binds the command keys, sends keys that type nothing to the
-page and swallows other printing keys; Insert sends printing keys and
-keeps C-x, C-g and ESC; Passthrough sends ESC and keeps C-c C-j."
+  "Normal binds the command keys, C-q quotes one key and unbound keys go
+to the page; Insert sends printing and editing keys and keeps C-x, M-x,
+C-h, C-g, C-q and ESC; Passthrough sends ESC and keeps C-c C-j."
   (let ((insert (car (romacs-browser--route-maps)))
         (pass (cdr (romacs-browser--route-maps))))
     (should (eq (lookup-key romacs-browser-mode-map "f") 'romacs-browser-follow-hint))
     (should (eq (lookup-key romacs-browser-mode-map "o") 'romacs-browser-open))
+    (should (eq (lookup-key romacs-browser-mode-map (kbd "C-q")) 'romacs-browser-send-next-key))
     (should (eq (lookup-key romacs-browser-mode-map [tab]) 'romacs-browser-send-key))
     (should (eq (lookup-key romacs-browser-mode-map [down]) 'romacs-browser-send-key))
-    (should (eq (lookup-key romacs-browser-mode-map [remap self-insert-command]) 'undefined))
+    (should (eq (lookup-key romacs-browser-mode-map [escape]) 'romacs-browser-send-key))
+    (should (eq (lookup-key romacs-browser-mode-map "0") 'romacs-browser-send-key))
+    (should (eq (lookup-key romacs-browser-mode-map [remap self-insert-command]) 'romacs-browser-send-key))
+    (with-temp-buffer
+      (romacs-browser-mode)
+      (should (eq (key-binding "k") 'romacs-browser-send-key))
+      (should (eq (key-binding "j") 'romacs-browser-send-key))
+      (should (eq (key-binding "0") 'romacs-browser-send-key))
+      (should (eq (key-binding "?") 'romacs-browser-send-key))
+      (should (eq (key-binding "f") 'romacs-browser-follow-hint))
+      (should (eq (key-binding (kbd "C-q")) 'romacs-browser-send-next-key)))
     (should (eq (lookup-key insert "z") 'romacs-browser-send-key))
     (should (eq (lookup-key insert [down]) 'romacs-browser-send-key))
+    (should (eq (lookup-key insert (kbd "C-y")) 'romacs-browser-send-key))
+    (should (eq (lookup-key insert (kbd "C-/")) 'romacs-browser-send-key))
     (should-not (lookup-key insert (kbd "C-x")))
+    (should-not (lookup-key insert (kbd "M-x")))
+    (should-not (lookup-key insert (kbd "C-h")))
     (should (eq (lookup-key insert (kbd "C-g")) 'romacs-browser-normal))
+    (should (eq (lookup-key insert (kbd "C-q")) 'romacs-browser-send-next-key))
     (should (eq (lookup-key insert [escape]) 'romacs-browser-normal))
     (should (eq (lookup-key pass [escape]) 'romacs-browser-send-key))
+    (should (eq (lookup-key pass (kbd "C-/")) 'romacs-browser-send-key))
     (should (eq (lookup-key pass (kbd "C-c C-j")) 'romacs-browser-passthrough))))
 
 ;;;; The page in its buffer, on the stand-in helper
@@ -348,6 +432,49 @@ tries again."
             (kill-buffer buffer)
             (should (= (length freed) 4))))))))
 
+(ert-deftest romacs-browser-views-skip-a-page-dead-before-its-death-is-handled ()
+  "A window change after the browser was shut down, before the page's
+death reached Lisp, tells the dead page nothing and signals nothing."
+  (romacs-browser-tests--with-stub
+    (save-window-excursion
+      (delete-other-windows)
+      (let* ((buffer (romacs-browser-make-buffer (romacs-browser-tests--file dir "a.html" "<title>A</title>")))
+             (page (buffer-local-value 'romacs-browser-page buffer)))
+        (switch-to-buffer buffer)
+        (romacs-browser-wait-load page 30)
+        (cl-letf (((symbol-function 'romacs-browser--gone) #'ignore))
+          (romacs-browser-shutdown)
+          (should (romacs-browser-tests--until (lambda () (plist-get (romacs-browser-page-state page) :dead))))
+          (split-window-horizontally)
+          (romacs-browser--sync-views)
+          (should (car (with-current-buffer buffer romacs-browser--view))))
+        (kill-buffer buffer)))))
+
+(ert-deftest romacs-browser-reopen-before-the-death-is-handled-frees-the-surface ()
+  "`g' on a page that died before its death event reached Lisp frees the
+dead page's surface before the new page binds its own."
+  (romacs-browser-tests--with-stub
+    (let* ((freed nil) (surfaces 6)
+           (url (romacs-browser-tests--file dir "a.html" "<title>A</title>")))
+      (cl-letf (((symbol-function 'romacs-browser--bind-surface) (lambda (_page) (setq surfaces (1+ surfaces))))
+                ((symbol-function 'romacs-browser--unbind-surface) (lambda (page surface) (push (cons page surface) freed))))
+        (save-window-excursion
+          (let* ((buffer (romacs-browser-make-buffer url))
+                 (page (buffer-local-value 'romacs-browser-page buffer)))
+            (switch-to-buffer buffer)
+            (romacs-browser-wait-load page 30)
+            (cl-letf (((symbol-function 'romacs-browser--gone) #'ignore))
+              (ignore-errors (romacs-browser-call page "Stub.crash" nil 30))
+              (should (romacs-browser-tests--until
+                       (lambda () (plist-get (romacs-browser-page-state page) :dead)))))
+            (should (equal romacs-browser--surface 7))
+            (romacs-browser-reload)
+            (should (equal freed (list (cons page 7))))
+            (should (equal romacs-browser--surface 8))
+            (let ((next romacs-browser-page))
+              (kill-buffer buffer)
+              (should (equal (car freed) (cons next 8))))))))))
+
 (ert-deftest romacs-browser-pointer-goes-to-the-page-under-it ()
   "A wheel turn, press or drag over a window goes to the page that window
 shows, whichever window is selected, at the CSS pixel under the pointer;
@@ -379,12 +506,37 @@ a press selects the window."
 clicks and drags, and the wheel to the page."
   (dolist (state '(normal insert passthrough))
     (let ((map (romacs-browser--state-map state)))
-      (dolist (event '(down-mouse-1 double-down-mouse-1 S-down-mouse-3))
+      (dolist (event '(down-mouse-1 double-down-mouse-1 S-down-mouse-3 C-down-mouse-1 M-down-mouse-2))
         (should (eq (lookup-key map (vector event)) 'romacs-browser-mouse-down)))
       (dolist (event '(mouse-1 drag-mouse-1 double-mouse-1 triple-mouse-1 mouse-2 mouse-3))
         (should (eq (lookup-key map (vector event)) 'romacs-browser-mouse-up)))
-      (dolist (event '(wheel-up wheel-down wheel-left wheel-right))
+      (dolist (event '(wheel-up wheel-down wheel-left wheel-right C-wheel-up M-wheel-down))
         (should (eq (lookup-key map (vector event)) 'romacs-browser-mouse-wheel))))))
+
+(ert-deftest romacs-browser-drag-ends-in-its-own-window ()
+  "A drag that ends in another window, or outside any, moves and releases
+on the page it began on, in that page's window's coordinates, clamped to
+its body."
+  (romacs-browser-tests--with-stub
+    (save-window-excursion
+      (delete-other-windows)
+      (let* ((buffer (romacs-browser-make-buffer (romacs-browser-tests--file dir "a.html" "<title>A</title>")))
+             (page (buffer-local-value 'romacs-browser-page buffer))
+             (cell romacs-browser-text-cell))
+        (switch-to-buffer buffer)
+        (let* ((left (selected-window))
+               (right (split-window-right))
+               (at (lambda (window x y) (list window 1 (cons x y) 0 nil 1 (cons 0 0) nil (cons 0 0) cell))))
+          (set-window-buffer right (get-buffer-create "*scratch*"))
+          (pcase-let ((`(,l ,top ,r ,bottom) (window-body-pixel-edges left))
+                      (`(,rl ,rt) (window-body-pixel-edges right)))
+            (romacs-browser-mouse-up (list 'drag-mouse-1 (funcall at left 3 2) (funcall at right 1 1)))
+            (should (romacs-browser-tests--logged
+                     log (format "mouse %d up %d %d" page (* 8 (min (- r l 1) (- (+ rl 1) l)))
+                                 (* 16 (max 0 (min (- bottom top 1) (- (+ rt 1) top)))))))
+            (romacs-browser-mouse-up (list 'drag-mouse-1 (funcall at left 3 2) (list (selected-frame) nil (cons 2 9999) 0)))
+            (should (romacs-browser-tests--logged log (format "mouse %d up %d %d" page (* 8 (- 2 l)) (* 16 (- bottom top 1)))))))
+        (kill-buffer buffer)))))
 
 ;;;; Pages on the real helper
 
@@ -403,6 +555,7 @@ the history in it; skip without CEF."
           (romacs-browser-cef-path '("/usr/lib/cef"))
           (romacs-browser-history-file (expand-file-name "history" dir))
           (romacs-browser--history nil)
+          (romacs-browser--history-cells (make-hash-table :test #'equal))
           (romacs-browser--history-loaded nil))
      (unless (file-exists-p "/usr/lib/cef/libcef.so") (ert-skip "no CEF at /usr/lib/cef"))
      (unless romacs-browser-helper-program (ert-skip "no browser helper (ROMACS_BROWSER_TEST_HELPER)"))
@@ -492,10 +645,51 @@ without acting; a two-key label narrows on its first key."
         (should (romacs-browser-tests--until (lambda () (equal (romacs-browser-tests--js "document.title") "clicked")))))
       (kill-buffer buffer))))
 
+(defun romacs-browser-tests--hint-with (during key)
+  "Run a `links' follow hint whose first key read calls DURING, then
+reads KEY; the hint's result and the seconds it took: (RESULT . SECONDS)."
+  (let ((start (float-time)))
+    (cl-letf (((symbol-function 'read-key) (lambda (&rest _) (funcall during) key)))
+      (cons (romacs-browser-hint 'links 'follow) (- (float-time) start)))))
+
+(ert-deftest romacs-browser-hint-world-follows-the-document-cef ()
+  "A fragment change under the labels keeps their world, so cancelling
+removes them; a navigation under them ends the hint without acting; a
+page that does not answer holds the cancel a fraction of a second, and
+its labels go once it answers."
+  (romacs-browser-tests--with-cef
+    (let* ((second (romacs-browser-tests--file dir "b.html" "<!doctype html><title>Second</title><p>2"))
+           (buffer (romacs-browser-tests--open
+                    (romacs-browser-tests--file dir "a.html" (format romacs-browser-tests--links second))))
+           (popovers "document.querySelectorAll('[popover]').length"))
+      (with-current-buffer buffer
+        (let ((page romacs-browser-page))
+          (should-not (car (romacs-browser-tests--hint-with
+                            (lambda ()
+                              (romacs-browser-tests--js "location.hash = 'moved', true")
+                              (should (romacs-browser-tests--until
+                                       (lambda () (string-suffix-p "#moved" (plist-get (romacs-browser-page-state page) :url))))))
+                            ?\C-g)))
+          (should (equal (romacs-browser-tests--js popovers) 0))
+          (let ((hung (romacs-browser-tests--hint-with
+                       (lambda () (romacs-browser-tests--js "setTimeout(() => { const t = Date.now(); while (Date.now() - t < 3000); }, 0), true")
+                         (sleep-for 0.2))
+                       ?\C-g)))
+            (should-not (car hung))
+            (should (< (cdr hung) 1.5)))
+          (should (romacs-browser-tests--until (lambda () (equal (romacs-browser-tests--js popovers) 0)) 15))
+          (should-not (car (romacs-browser-tests--hint-with
+                            (lambda ()
+                              (romacs-browser-tests--js (format "location.href = %S, true" second))
+                              (should (romacs-browser-tests--until
+                                       (lambda () (equal (plist-get (romacs-browser-page-state page) :title) "Second")))))
+                            ?a)))
+          (should (equal (romacs-browser-tests--js "document.title") "Second"))))
+      (kill-buffer buffer))))
+
 (ert-deftest romacs-browser-hint-to-a-field-enters-insert-cef ()
   "Following a hint to a text field enters Insert, and C-g blurs the
-field and returns to Normal.  CEF reports no `:editable-focus' for a
-focus a script makes, which is what a hint does."
+field and returns to Normal."
   (romacs-browser-tests--with-cef
     (let ((buffer (romacs-browser-tests--open
                    (romacs-browser-tests--file dir "a.html" (format romacs-browser-tests--links "about:blank")))))
@@ -638,6 +832,30 @@ element index gives it, follows the link."
                  (lambda () (equal (plist-get (romacs-browser-page-state romacs-browser-page) :title) "Second")))))
       (kill-buffer buffer))))
 
+(ert-deftest romacs-browser-held-input-keeps-its-order-cef ()
+  "Keys, a click and a navigation sent before the page has painted reach
+it in the order they were sent."
+  (unless (fboundp 'romacs-browser--mouse) (ert-skip "no romacs-browser--mouse in this build"))
+  (romacs-browser-tests--with-cef
+    (let* ((url (romacs-browser-tests--file
+                 dir "order.html"
+                 "<!doctype html><title>Order</title><style>body{margin:0}</style>
+<script>var log=[];addEventListener('keydown',e=>log.push(e.key),true);addEventListener('hashchange',()=>log.push('hash'));</script>
+<input autofocus style='display:block;width:300px;height:40px'>
+<button style='display:block;width:300px;height:100px' onclick='log.push(\"click\")'>B</button>"))
+           (buffer (romacs-browser-make-buffer url)))
+      (save-window-excursion
+        (switch-to-buffer buffer)
+        (let ((page romacs-browser-page) (posn (romacs-browser-tests--posn 100 100)))
+          (romacs-browser--key page ?a)
+          (romacs-browser--key page ?b)
+          (romacs-browser-mouse-down (list 'down-mouse-1 posn))
+          (romacs-browser-mouse-up (list 'mouse-1 posn))
+          (romacs-browser-navigate page (concat url "#after"))
+          (should (romacs-browser-tests--until
+                   (lambda () (equal (ignore-errors (romacs-browser-tests--js "log.join(' ')")) "a b click hash"))))))
+      (kill-buffer buffer))))
+
 (ert-deftest romacs-browser-wheel-scrolls-the-page-cef ()
   "A wheel turn down scrolls the page under the pointer down, and one
 up scrolls it back."
@@ -652,6 +870,153 @@ up scrolls it back."
           (should (romacs-browser-tests--until (lambda () (>= (romacs-browser-tests--js "scrollY") 250))))
           (romacs-browser-mouse-wheel (list 'wheel-up posn 1 3))
           (should (romacs-browser-tests--until (lambda () (= (romacs-browser-tests--js "scrollY") 0))))))
+      (kill-buffer buffer))))
+
+(ert-deftest romacs-browser-insert-line-and-char-motion-cef ()
+  "In Insert, C-a, C-e, C-f, C-b, C-n and C-p move the caret in a focused
+field by line, character and row."
+  (unless (fboundp 'romacs-browser--key) (ert-skip "no romacs-browser--key in this build"))
+  (romacs-browser-tests--with-cef
+    (let ((buffer (romacs-browser-tests--open
+                   (romacs-browser-tests--file
+                    dir "motion.html"
+                    "<!doctype html><title>Motion</title><input id=i value='hello world'><textarea id=t>aa\nbb\ncc</textarea>"))))
+      (with-current-buffer buffer
+        (romacs-browser-tests--js "i.focus(); i.setSelectionRange(7,7)")
+        (romacs-browser--key romacs-browser-page ?\C-a t)
+        (should (romacs-browser-tests--until (lambda () (equal (romacs-browser-tests--js "[i.value, i.selectionStart]") ["hello world" 0]))))
+        (romacs-browser--key romacs-browser-page ?\C-f t)
+        (should (romacs-browser-tests--until (lambda () (= (romacs-browser-tests--js "i.selectionStart") 1))))
+        (romacs-browser--key romacs-browser-page ?\C-e t)
+        (should (romacs-browser-tests--until (lambda () (= (romacs-browser-tests--js "i.selectionStart") 11))))
+        (romacs-browser--key romacs-browser-page ?\C-b t)
+        (should (romacs-browser-tests--until (lambda () (= (romacs-browser-tests--js "i.selectionStart") 10))))
+        (romacs-browser-tests--js "t.focus(); t.setSelectionRange(1,1)")
+        (romacs-browser--key romacs-browser-page ?\C-n t)
+        (should (romacs-browser-tests--until (lambda () (= (romacs-browser-tests--js "t.selectionStart") 4))))
+        (romacs-browser--key romacs-browser-page ?\C-p t)
+        (should (romacs-browser-tests--until (lambda () (= (romacs-browser-tests--js "t.selectionStart") 1)))))
+      (kill-buffer buffer))))
+
+(ert-deftest romacs-browser-insert-word-motion-cef ()
+  "In Insert, M-f and M-b move the caret forward and backward by word."
+  (unless (fboundp 'romacs-browser--key) (ert-skip "no romacs-browser--key in this build"))
+  (romacs-browser-tests--with-cef
+    (let ((buffer (romacs-browser-tests--open
+                   (romacs-browser-tests--file
+                    dir "word.html"
+                    "<!doctype html><title>Word</title><input id=i value='hello world' autofocus>"))))
+      (with-current-buffer buffer
+        (romacs-browser-tests--js "i.focus(); i.setSelectionRange(0,0)")
+        (romacs-browser--key romacs-browser-page (aref (kbd "M-f") 0) t)
+        (should (romacs-browser-tests--until (lambda () (= (romacs-browser-tests--js "i.selectionStart") 5))))
+        (romacs-browser--key romacs-browser-page (aref (kbd "M-f") 0) t)
+        (should (romacs-browser-tests--until (lambda () (= (romacs-browser-tests--js "i.selectionStart") 11))))
+        (romacs-browser--key romacs-browser-page (aref (kbd "M-b") 0) t)
+        (should (romacs-browser-tests--until (lambda () (= (romacs-browser-tests--js "i.selectionStart") 6)))))
+      (kill-buffer buffer))))
+
+(ert-deftest romacs-browser-insert-deletion-chords-cef ()
+  "In Insert, C-d, M-d, M-DEL and C-k delete by character, word and line."
+  (unless (fboundp 'romacs-browser--key) (ert-skip "no romacs-browser--key in this build"))
+  (romacs-browser-tests--with-cef
+    (let ((buffer (romacs-browser-tests--open
+                   (romacs-browser-tests--file
+                    dir "del.html"
+                    "<!doctype html><title>Del</title><input id=i><textarea id=t></textarea>"))))
+      (with-current-buffer buffer
+        (romacs-browser-tests--js "i.focus(); i.value='hello'; i.setSelectionRange(1,1)")
+        (romacs-browser--key romacs-browser-page ?\C-d t)
+        (should (romacs-browser-tests--until (lambda () (equal (romacs-browser-tests--js "[i.value, i.selectionStart]") ["hllo" 1]))))
+        (romacs-browser-tests--js "i.value='hello world'; i.setSelectionRange(0,0)")
+        (romacs-browser--key romacs-browser-page (aref (kbd "M-d") 0) t)
+        (should (romacs-browser-tests--until (lambda () (equal (romacs-browser-tests--js "[i.value, i.selectionStart]") [" world" 0]))))
+        (romacs-browser-tests--js "i.value='hello world'; i.setSelectionRange(11,11)")
+        (romacs-browser--key romacs-browser-page (aref (kbd "M-DEL") 0) t)
+        (should (romacs-browser-tests--until (lambda () (equal (romacs-browser-tests--js "[i.value, i.selectionStart]") ["hello " 6]))))
+        (romacs-browser-tests--js "t.focus(); t.value='aa bb\\ncc'; t.setSelectionRange(2,2)")
+        (romacs-browser--key romacs-browser-page ?\C-k t)
+        (should (romacs-browser-tests--until (lambda () (equal (romacs-browser-tests--js "[t.value, t.selectionStart]") ["aa\ncc" 2])))))
+      (kill-buffer buffer))))
+
+(ert-deftest romacs-browser-insert-clipboard-and-undo-cef ()
+  "In Insert, M-w copies, C-w cuts, C-y pastes and C-/ undoes."
+  (unless (fboundp 'romacs-browser--key) (ert-skip "no romacs-browser--key in this build"))
+  (romacs-browser-tests--with-cef
+    (let ((buffer (romacs-browser-tests--open
+                   (romacs-browser-tests--file
+                    dir "clip.html"
+                    "<!doctype html><title>Clip</title><input id=i autofocus>"))))
+      (with-current-buffer buffer
+        (romacs-browser-tests--js "i.focus(); i.value='hello world'; i.setSelectionRange(0,5)")
+        (romacs-browser--key romacs-browser-page (aref (kbd "M-w") 0) t)
+        (romacs-browser--key romacs-browser-page ?\C-e t)
+        (romacs-browser--key romacs-browser-page ?\C-y t)
+        (should (romacs-browser-tests--until (lambda () (equal (romacs-browser-tests--js "[i.value, i.selectionStart]") ["hello worldhello" 16]))))
+        (romacs-browser-tests--js "i.value='hello world'; i.setSelectionRange(6,11)")
+        (romacs-browser--key romacs-browser-page ?\C-w t)
+        (should (romacs-browser-tests--until (lambda () (equal (romacs-browser-tests--js "[i.value, i.selectionStart]") ["hello " 6]))))
+        (romacs-browser--key romacs-browser-page ?\C-a t)
+        (romacs-browser--key romacs-browser-page ?\C-y t)
+        (should (romacs-browser-tests--until (lambda () (equal (romacs-browser-tests--js "[i.value, i.selectionStart]") ["worldhello " 5]))))
+        (romacs-browser-tests--js "i.value=''; i.setSelectionRange(0,0)")
+        (dolist (ev (list ?a ?b)) (romacs-browser--key romacs-browser-page ev t))
+        (should (romacs-browser-tests--until (lambda () (equal (romacs-browser-tests--js "i.value") "ab"))))
+        (romacs-browser--key romacs-browser-page (aref (kbd "C-/") 0) t)
+        (should (romacs-browser-tests--until (lambda () (equal (romacs-browser-tests--js "i.value") "")))))
+      (kill-buffer buffer))))
+
+(ert-deftest romacs-browser-insert-order-and-blur-cef ()
+  "Typing abc, C-a, X in Insert keeps order and reads Xabc; C-g leaves
+Insert and blurs the field."
+  (unless (fboundp 'romacs-browser--key) (ert-skip "no romacs-browser--key in this build"))
+  (romacs-browser-tests--with-cef
+    (let ((buffer (romacs-browser-tests--open
+                   (romacs-browser-tests--file
+                    dir "order-edit.html"
+                    "<!doctype html><title>Order</title><input id=i autofocus>"))))
+      (with-current-buffer buffer
+        (should (romacs-browser-tests--until (lambda () (eq romacs-browser-key-state 'insert))))
+        (romacs-browser--use-state-map)
+        (dolist (ev (list ?a ?b ?c ?\C-a ?X))
+          (let ((last-command-event ev))
+            (funcall (lookup-key (current-local-map) (vector ev)))))
+        (should (romacs-browser-tests--until
+                 (lambda () (equal (romacs-browser-tests--js "[i.value, i.selectionStart]") ["Xabc" 1]))))
+        (funcall (lookup-key (current-local-map) (kbd "C-g")))
+        (should (eq romacs-browser-key-state 'normal))
+        (should (romacs-browser-tests--until
+                 (lambda () (romacs-browser-tests--js "document.activeElement !== document.getElementById('i')")))))
+      (kill-buffer buffer))))
+
+(ert-deftest romacs-browser-normal-unbound-and-quote-cef ()
+  "In Normal, unbound k reaches a page keydown listener, bound f starts
+hints, and C-q f reaches the listener."
+  (unless (fboundp 'romacs-browser--key) (ert-skip "no romacs-browser--key in this build"))
+  (romacs-browser-tests--with-cef
+    (let ((buffer (romacs-browser-tests--open
+                   (romacs-browser-tests--file
+                    dir "normal.html"
+                    "<!doctype html><title>Normal</title>
+<a href='#ok' style='display:block;width:120px;height:40px'>Link</a>
+<script>window.seen=[];addEventListener('keydown',e=>seen.push(e.key),true)</script>"))))
+      (with-current-buffer buffer
+        (should (eq romacs-browser-key-state 'normal))
+        (romacs-browser--use-state-map)
+        (let ((last-command-event ?k))
+          (funcall (key-binding "k")))
+        (should (romacs-browser-tests--until (lambda () (equal (romacs-browser-tests--js "seen") ["k"]))))
+        (let ((saw-labels nil))
+          (cl-letf (((symbol-function 'read-key)
+                     (lambda (&rest _)
+                       (setq saw-labels (romacs-browser-tests--js "!!document.querySelector('[data-romacs-hints]')"))
+                       ?\C-g)))
+            (funcall (key-binding "f")))
+          (should saw-labels)
+          (should (equal (romacs-browser-tests--js "seen") ["k"])))
+        (cl-letf (((symbol-function 'read-event) (lambda (&rest _) ?f)))
+          (funcall (key-binding (kbd "C-q"))))
+        (should (romacs-browser-tests--until (lambda () (equal (romacs-browser-tests--js "seen") ["k" "f"])))))
       (kill-buffer buffer))))
 
 (provide 'romacs-browser-mode-tests)

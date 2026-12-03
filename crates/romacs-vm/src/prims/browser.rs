@@ -44,11 +44,13 @@ fn romacs_browser_focus(cx, id: Value, flag: Value) {
 
 // Press the key of EVENT, a Lisp input event, on page ID: down, the text it
 // types, up.  A character is the US-layout key that types it, Meta is
-// Alt, and a control character is its letter with Control.  A key with
-// Super or Hyper is not sent.  A symbol that names no key (a mouse
-// event's) signals an error.
+// Alt, and a control character is its letter with Control.  When EDITING
+// is non-nil (Insert in a focused field), Emacs editing chords carry their
+// Chromium editing commands.  A key with Emacs's Alt (A-), Super or Hyper
+// is not sent.  A symbol that names no key (a mouse event's) signals an
+// error.
 defsubr! { name = "romacs-browser--key", gnu = "romacs:browser", effect = Global,
-fn romacs_browser_key(cx, id: Value, event: Value) { cx.browser_key(id, event) }}
+fn romacs_browser_key(cx, id: Value, event: Value; optional editing: Value) { cx.browser_key(id, event, editing) }}
 
 // Type STRING into page ID's focused element at once, as an input method
 // commits text.

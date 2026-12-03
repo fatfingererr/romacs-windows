@@ -1,6 +1,8 @@
 //! A session's key press as CEF's key events: one logical press becomes
 //! RAWKEYDOWN, CHAR when it types text CEF can carry in one UTF-16 unit,
-//! and KEYUP; other text is committed as an input method's.
+//! and KEYUP; other text is committed as an input method's. A press
+//! carrying Chromium editing commands goes through CDP
+//! `Input.dispatchKeyEvent`.
 
 use cef::{BrowserHost, CefString, ImplBrowserHost, KeyEvent, KeyEventType, Range};
 use romacs_browser_proto::modifier;
@@ -55,6 +57,30 @@ pub fn press(host: &BrowserHost, key: u16, mods: u8, text: &str) {
     }
     event.type_ = KeyEventType::KEYUP;
     host.send_key_event(Some(&event));
+}
+
+/// CDP `Input.dispatchKeyEvent` modifier bits: Alt=1, Ctrl=2, Meta=4, Shift=8.
+fn cdp_modifiers(mods: u8) -> u8 {
+    let bit = |m: u8, cdp: u8| if mods & m != 0 { cdp } else { 0 };
+    bit(modifier::ALT, 1) | bit(modifier::CONTROL, 2) | bit(modifier::SHIFT, 8)
+}
+
+/// Press KEY with MODS on HOST carrying Blink editing COMMANDS, through
+/// CDP `Input.dispatchKeyEvent` (`rawKeyDown`, then `keyUp`).
+pub fn press_commands(host: &BrowserHost, ids: (i32, i32), key: u16, mods: u8, commands: &[String]) {
+    let (modifiers, native) = (cdp_modifiers(mods), native_code(key));
+    let down = serde_json::json!({
+        "id": ids.0, "method": "Input.dispatchKeyEvent",
+        "params": { "type": "rawKeyDown", "modifiers": modifiers, "windowsVirtualKeyCode": key,
+                    "nativeVirtualKeyCode": native, "commands": commands }
+    }).to_string();
+    let up = serde_json::json!({
+        "id": ids.1, "method": "Input.dispatchKeyEvent",
+        "params": { "type": "keyUp", "modifiers": modifiers, "windowsVirtualKeyCode": key,
+                    "nativeVirtualKeyCode": native }
+    }).to_string();
+    let _ = host.send_dev_tools_message(Some(down.as_bytes()));
+    let _ = host.send_dev_tools_message(Some(up.as_bytes()));
 }
 
 /// Type TEXT into HOST's focused element at once.

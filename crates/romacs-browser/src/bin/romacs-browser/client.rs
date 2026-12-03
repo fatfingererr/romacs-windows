@@ -101,7 +101,9 @@ wrap_load_handler! {
             state::with(|helper| {
                 helper.load_started(self.page, &url);
                 if let Some(entry) = helper.pages.get_mut(&self.page) {
-                    entry.painted = false;
+                    entry.hold.document_started();
+                    // The new document has focused nothing yet.
+                    entry.dirty |= std::mem::take(&mut entry.state.editable_focus);
                 }
             });
         }
@@ -171,6 +173,10 @@ wrap_request_handler! {
             let status = i64::from(*status.as_ref() as i32);
             state::with(|helper| {
                 helper.fail_calls(self.page, &format!("page {} crashed", self.page));
+                if let Some(entry) = helper.pages.get_mut(&self.page) {
+                    entry.hold.clear();
+                    entry.buttons = 0;
+                }
                 helper.event(self.page, PageEvent::Crashed, status);
             });
         }
