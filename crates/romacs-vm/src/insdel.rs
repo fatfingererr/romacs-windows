@@ -595,6 +595,8 @@ impl Vm {
         let Some(quiet) = self.quiet_insertion() else { return Ok(false) };
         let index = self.buffer_index().map_err(Fault::Error)?;
         let source = arg.index(0).map_err(Fault::Error)? - 1;
+        // A frozen region's string is past the private table: the general path.
+        if source >= self.objects.len() { return Ok(false); }
         let (Object::Buffer(text), Object::String(chars)) = self.objects.entry_mut_with(index, source) else { return Ok(false) };
         let length = chars.len();
         if !text.quiet_insert_utf8(chars.as_str(), before) { return Ok(false); }
