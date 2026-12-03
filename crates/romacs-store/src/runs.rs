@@ -15,7 +15,8 @@ struct Run<V> {
 }
 
 impl<V: Clone> Item for Run<V> {
-    fn len(&self) -> usize {
+    type Summary = usize;
+    fn summary(&self) -> usize {
         self.len
     }
     fn split(&self, at: usize) -> (Self, Self) {
