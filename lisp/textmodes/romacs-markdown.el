@@ -317,6 +317,7 @@ the spaces it stands for (a quote's `> ' stays)."
 `romacs-markdown-blocks' from START to STOP with PLIST."
   (let ((beg (save-excursion (goto-char start) (min (1+ (line-end-position)) (point-max)))))
     (list :language (plist-get plist :language) :start start :end stop
+          :depth (plist-get plist :depth)
           :body (cons beg (max beg (cdr (plist-get plist :body))))
           :lines (plist-get plist :lines)
           :prefix (romacs-markdown--fence-prefix start))))
@@ -327,11 +328,11 @@ included, or nil.  BEG..END is the document it is read in, by default
 the top-level block holding POS.  The block is a plist: `:language', its
 fence's language name or nil; `:start' and `:end', from its opening fence
 to the end of its closing one, or of the text when it is not closed;
-`:body', the lines of its code as written, (START . END), START at the
-line after the opening fence, or the text's end when there is none;
-`:lines', each code line's content range (START . END) as parsed;
-`:prefix', what each of those lines follows (a quote's `> ', a list
-item's indentation)."
+`:depth', its nesting depth in lists and quotes; `:body', the lines of
+its code as written, (START . END), START at the line after the opening
+fence, or the text's end when there is none; `:lines', each code line's
+content range (START . END) as parsed; `:prefix', what each of those
+lines follows (a quote's `> ', a list item's indentation)."
   (save-restriction
     (unless beg (widen))
     (pcase-let ((`(,beg . ,end) (if beg (cons beg end) (romacs-markdown--block-at pos))))

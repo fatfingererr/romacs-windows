@@ -177,9 +177,11 @@ column's widest on the side its delimiter row names."
 (defun romacs-markdown-ctrl-c-ctrl-c ()
   "Run the fenced code block at point, or align the table at point."
   (interactive "*" romacs-markdown-mode)
-  (cond ((romacs-markdown-code-at (point)) (romacs-markdown-execute-code))
-        ((romacs-markdown--table-at (point)) (romacs-markdown-align-table))
-        (t (user-error "No code block or table at point"))))
+  (if-let* ((code (romacs-markdown-code-at (point))))
+      (romacs-markdown-execute-code code)
+    (if (romacs-markdown--table-at (point))
+        (romacs-markdown-align-table)
+      (user-error "No code block or table at point"))))
 
 ;;; Modes
 

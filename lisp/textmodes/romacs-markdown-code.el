@@ -24,6 +24,8 @@
 
 (declare-function org-babel-merge-params "ob-core" (&rest plists))
 (declare-function org-babel-process-params "ob-core" (params))
+(declare-function org-babel-check-evaluate "ob-core" (info))
+(declare-function org-babel-confirm-evaluate "ob-core" (info))
 
 (defvar sh-set-shell-hook)
 (defvar org-babel-default-header-args)
@@ -42,21 +44,24 @@ PREFIX is the buffer text before the line's parsed content."
                 (cons prefix (or (string-empty-p content) (string= content "\n") (string= content "\r\n")))))
             (plist-get code :lines))))
 
+(defun romacs-markdown-code--trailing-spaces (string)
+  "Number of trailing space characters in STRING."
+  (if (string-match " *\\'" string) (- (match-end 0) (match-beginning 0)) 0))
+
 (defun romacs-markdown-code--line-prefix (line orig prefix)
   "The prefix to place before LINE (without newline) in a code block with
 canonical PREFIX, preserving ORIG=(ORIG-PREFIX . WAS-BLANK) when present."
-  (let ((base (if orig (car orig) prefix))
-        (was-blank (if orig (cdr orig) t)))
+  (let* ((base (if orig (car orig) prefix))
+         (was-blank (if orig (cdr orig) t))
+         (deficit (- (romacs-markdown-code--trailing-spaces prefix)
+                     (romacs-markdown-code--trailing-spaces base))))
     (cond
      ((string-empty-p line) (string-trim-right base))
      ((and (string-empty-p base) (not (string-empty-p prefix))) prefix)
-     ((and (string-suffix-p ">" base) (or was-blank (string-match-p "\\`[ \t]" line)))
-      (concat base " "))
-     ((and (string-match-p "\\` +\\'" base)
-           (string-match-p "\\` +\\'" prefix)
-           (< (length base) (length prefix))
-           (string-match-p "\\`[ \t]" line))
-      prefix)
+     ((and (> deficit 0)
+           (or (and was-blank (string-suffix-p ">" base))
+               (string-match-p "\\`[ \t]" line)))
+      (concat base (make-string deficit ?\s)))
      (t base))))
 
 (defun romacs-markdown-code--format-lines (text line-info prefix)
@@ -119,9 +124,9 @@ given per-line PREFIXES."
 
 (defvar-local romacs-markdown-code--source nil
   "Plist tracking the source Markdown block for this edit buffer:
-`:start', `:beg', `:end' markers, `:open' opening fence line and
-`:body-text' original raw body text.  Nil for a copy.  Outlives a
-change of major mode.")
+`:start', `:beg', `:end' markers, `:open' opening fence line, `:close'
+closing fence text, and `:body-text' original raw body text.  Nil for a
+copy.  Outlives a change of major mode.")
 (put 'romacs-markdown-code--source 'permanent-local t)
 
 (defun romacs-markdown-code--buffer (code)
@@ -222,6 +227,7 @@ read-only buffer opens as a copy (`romacs-markdown-code-open')."
                             :open (save-excursion
                                     (goto-char start)
                                     (buffer-substring-no-properties start (line-end-position)))
+                            :close (buffer-substring-no-properties (cdr body) (plist-get code :end))
                             :body-text (buffer-substring-no-properties (car body) (cdr body))))))
         ;; In the edit buffer, current as it is shown.
         (romacs-markdown-code-open code)
@@ -254,6 +260,8 @@ Signal a `user-error' if the block was deleted or modified since editing began."
                  (= (car cur-body) beg)
                  (= (cdr cur-body) end)
                  (string= cur-open (plist-get source :open))
+                 (string= (buffer-substring-no-properties end (plist-get current :end))
+                          (plist-get source :close))
                  (string= (buffer-substring-no-properties beg end) (plist-get source :body-text)))
       (user-error "The code block is gone or changed in its buffer"))
     current))
@@ -357,8 +365,10 @@ is there."
                     (when (fboundp fn) (cons lang fn))))
                 candidates))))
 
-(defun romacs-markdown-code--run-babel (lang fn body)
-  "Execute BODY with Org Babel executor FN for LANG and return result text."
+(defun romacs-markdown-code--run-babel (lang fn body start)
+  "Execute BODY at START with Org Babel executor FN for LANG.
+Consult `org-babel-check-evaluate' and `org-babel-confirm-evaluate';
+return result text, or nil when evaluation is disabled or declined."
   (require 'ob-core)
   (let* ((lang-defaults (intern-soft (concat "org-babel-default-header-args:" lang)))
          (params (org-babel-process-params
@@ -366,10 +376,13 @@ is there."
                    org-babel-default-header-args
                    (and lang-defaults (boundp lang-defaults) (symbol-value lang-defaults))
                    '((:results . "verbatim")))))
-         (result (save-excursion (funcall fn body params))))
-    (cond ((null result) "")
-          ((stringp result) result)
-          (t (format "%s" result)))))
+         (info (list lang body params nil nil start)))
+    (when (and (org-babel-check-evaluate info)
+               (org-babel-confirm-evaluate info))
+      (let ((result (save-excursion (funcall fn body params))))
+        (cond ((null result) "")
+              ((stringp result) result)
+              (t (format "%s" result)))))))
 
 (defun romacs-markdown-code--results-fence (output prefix)
   "Format OUTPUT as a `results' fenced code block with container PREFIX."
@@ -386,8 +399,8 @@ is there."
       "^[ \t]*$"
     (concat "^" (regexp-quote (string-trim-right prefix)) "[ \t]*$")))
 
-(defun romacs-markdown-code--next-results (after prefix)
-  "If the next non-blank block after AFTER is a `results' fence with PREFIX,
+(defun romacs-markdown-code--next-results (after prefix depth)
+  "If the next non-blank block after AFTER is a `results' fence at DEPTH,
 return (BEG . END) covering its lines; otherwise nil."
   (save-excursion
     (goto-char after)
@@ -399,22 +412,26 @@ return (BEG . END) covering its lines; otherwise nil."
         (skip-chars-forward " \t>")
         (when-let* ((next (romacs-markdown-code-at (point)))
                     ((equal (plist-get next :language) "results"))
-                    ((equal (plist-get next :prefix) prefix))
+                    ((equal (plist-get next :depth) depth))
                     ((= (save-excursion (goto-char (plist-get next :start)) (line-beginning-position))
                         line-bol)))
-          (goto-char (plist-get next :end))
-          (cons line-bol (min (1+ (line-end-position)) (point-max))))))))
+          (let ((stop (plist-get next :end)))
+            (goto-char stop)
+            (cons line-bol (if (and (> stop line-bol) (bolp))
+                               stop
+                             (min (1+ (line-end-position)) (point-max))))))))))
 
 (defun romacs-markdown-code--insert-results (code output)
   "Insert or replace the `results' fence after CODE with OUTPUT."
   (save-excursion
     (let* ((prefix (plist-get code :prefix))
+           (depth (plist-get code :depth))
            (fence-text (romacs-markdown-code--results-fence output prefix))
            (blank (if (string-empty-p prefix) "\n" (concat (string-trim-right prefix) "\n")))
            (eol (progn (goto-char (plist-get code :end)) (line-end-position)))
            (has-nl (< eol (point-max)))
            (after (if has-nl (1+ eol) eol))
-           (existing (and has-nl (romacs-markdown-code--next-results after prefix))))
+           (existing (and has-nl (romacs-markdown-code--next-results after prefix depth))))
       (if existing
           (replace-region-contents after (cdr existing) (concat blank fence-text))
         (let ((need-after (and (< after (point-max))
@@ -424,11 +441,12 @@ return (BEG . END) covering its lines; otherwise nil."
           (goto-char after)
           (insert (concat (unless has-nl "\n") blank fence-text (when need-after blank))))))))
 
-(defun romacs-markdown-execute-code ()
-  "Execute the fenced code block at point through Org Babel and write
-its output into a `results' fence right after the block."
-  (interactive "*" romacs-markdown-mode)
-  (let* ((code (or (romacs-markdown-code-at (point)) (user-error "No code block at point")))
+(defun romacs-markdown-execute-code (&optional code)
+  "Execute the fenced code block CODE (default at point) through Org Babel
+and write its output into a `results' fence right after the block."
+  (interactive nil romacs-markdown-mode)
+  (barf-if-buffer-read-only)
+  (let* ((code (or code (romacs-markdown-code-at (point)) (user-error "No code block at point")))
          (lang-name (plist-get code :language)))
     (unless (and lang-name (not (string-empty-p lang-name)))
       (user-error "Code block has no language"))
@@ -437,11 +455,10 @@ its output into a `results' fence right after the block."
     (let* ((exec (or (romacs-markdown-code--babel-executor lang-name)
                      (user-error "No executor for language: %s" lang-name)))
            (body (romacs-markdown-code-text code))
-           (start-marker (copy-marker (plist-get code :start)))
-           (output nil))
+           (start-marker (copy-marker (plist-get code :start))))
       (unwind-protect
-          (progn
-            (setq output (romacs-markdown-code--run-babel (car exec) (cdr exec) body))
+          (when-let* ((output (romacs-markdown-code--run-babel
+                               (car exec) (cdr exec) body (marker-position start-marker))))
             (save-restriction
               (widen)
               (let ((fresh (romacs-markdown-code-at (marker-position start-marker))))

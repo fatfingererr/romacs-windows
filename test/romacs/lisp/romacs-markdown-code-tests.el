@@ -273,6 +273,18 @@ killed after, should BODY not close it."
         (should-error (romacs-markdown-code-finish) :type 'user-error)
         (should (buffer-live-p edit))
         (should (equal (with-current-buffer source (buffer-string)) "```elisp\n(baz)\n```\n")))))
+  ;; Removing only the closing fence of the final block also refuses write-back.
+  (romacs-markdown-code-tests--with "```elisp\n(fo|o)\n```\n"
+    (let ((source (current-buffer)))
+      (romacs-markdown-code-tests--editing
+        (insert " bar")
+        (with-current-buffer source
+          (goto-char (point-min))
+          (search-forward "\n```\n")
+          (delete-region (1+ (match-beginning 0)) (match-end 0)))
+        (should-error (romacs-markdown-code-finish) :type 'user-error)
+        (should (buffer-live-p edit))
+        (should (equal (with-current-buffer source (buffer-string)) "```elisp\n(foo)\n")))))
   ;; Edits outside the block still write back cleanly.
   (romacs-markdown-code-tests--with "Before\n\n```elisp\n(fo|o)\n```\n"
     (let ((source (current-buffer)))
@@ -304,7 +316,12 @@ killed after, should BODY not close it."
   (romacs-markdown-code-tests--with "> ```elisp\n> (defun f ()\n > |(foo))\n> ```\n"
     (romacs-markdown-indent)
     (should (equal (buffer-string) "> ```elisp\n> (defun f ()\n >   (foo))\n> ```\n"))
-    (should (looking-at "(foo))"))))
+    (should (looking-at "(foo))")))
+  ;; A quoted fence with extra indentation preserves full language indentation.
+  (romacs-markdown-code-tests--with ">  ```python\n>  if True:\n> |pass\n>  ```\n"
+    (romacs-markdown-indent)
+    (should (equal (buffer-string) ">  ```python\n>  if True:\n>      pass\n>  ```\n"))
+    (should (equal (romacs-markdown-code-tests--code) '("python" "if True:\n    pass\n")))))
 
 (ert-deftest romacs-markdown-code-edit-lengthens-fence-on-backticks ()
   ;; Inserting a bare closing fence lengthens both fences on write-back as
@@ -416,37 +433,63 @@ killed after, should BODY not close it."
 
 ;;; Executing blocks
 
+(defvar org-confirm-babel-evaluate)
+(defvar org-babel-default-header-args)
+
 (ert-deftest romacs-markdown-code-execute-elisp-and-rerun ()
-  (romacs-markdown-code-tests--with "```elisp\n(+ 1| 2)\n```\n"
-    (should (eq (key-binding (kbd "C-c C-c")) #'romacs-markdown-ctrl-c-ctrl-c))
-    (romacs-markdown-ctrl-c-ctrl-c)
-    (should (equal (buffer-string) "```elisp\n(+ 1 2)\n```\n\n```results\n3\n```\n"))
-    ;; Point stayed in the source block.
-    (should (looking-at " 2)"))
-    ;; Edit and rerun replaces the next `results' fence.
-    (search-backward "1")
-    (replace-match "40")
-    (romacs-markdown-ctrl-c-ctrl-c)
-    (should (equal (buffer-string) "```elisp\n(+ 40 2)\n```\n\n```results\n42\n```\n")))
-  ;; A later `results' fence separated by prose is not replaced.
-  (romacs-markdown-code-tests--with "```elisp\n(+ |1 1)\n```\n\nProse.\n\n```results\nkeep\n```\n"
-    (romacs-markdown-ctrl-c-ctrl-c)
-    (should (equal (buffer-string)
-                   "```elisp\n(+ 1 1)\n```\n\n```results\n2\n```\n\nProse.\n\n```results\nkeep\n```\n")))
-  ;; Output containing a bare closing fence lengthens the `results' fence.
-  (romacs-markdown-code-tests--with "```elisp\n(format \"a\\n```\\nb\")|\n```\n"
-    (romacs-markdown-ctrl-c-ctrl-c)
-    (should (string-search "````results\n" (buffer-string)))))
+  (let ((org-confirm-babel-evaluate nil))
+    (romacs-markdown-code-tests--with "```elisp\n(+ 1| 2)\n```\n"
+      (should (eq (key-binding (kbd "C-c C-c")) #'romacs-markdown-ctrl-c-ctrl-c))
+      (romacs-markdown-ctrl-c-ctrl-c)
+      (should (equal (buffer-string) "```elisp\n(+ 1 2)\n```\n\n```results\n3\n```\n"))
+      ;; Point stayed in the source block.
+      (should (looking-at " 2)"))
+      ;; Edit and rerun replaces the next `results' fence.
+      (search-backward "1")
+      (replace-match "40")
+      (romacs-markdown-ctrl-c-ctrl-c)
+      (should (equal (buffer-string) "```elisp\n(+ 40 2)\n```\n\n```results\n42\n```\n")))
+    ;; A later `results' fence separated by prose is not replaced.
+    (romacs-markdown-code-tests--with "```elisp\n(+ |1 1)\n```\n\nProse.\n\n```results\nkeep\n```\n"
+      (romacs-markdown-ctrl-c-ctrl-c)
+      (should (equal (buffer-string)
+                     "```elisp\n(+ 1 1)\n```\n\n```results\n2\n```\n\nProse.\n\n```results\nkeep\n```\n")))
+    ;; An indented top-level `results' fence is replaced, not duplicated.
+    (romacs-markdown-code-tests--with "```elisp\n(+ |2 3)\n```\n\n  ```results\n  old\n  ```\n"
+      (romacs-markdown-ctrl-c-ctrl-c)
+      (should (equal (buffer-string) "```elisp\n(+ 2 3)\n```\n\n```results\n5\n```\n")))
+    ;; Rerunning before an unclosed quoted `results' fence preserves prose after the quote.
+    (romacs-markdown-code-tests--with "> ```elisp\n> (+ |2 3)\n> ```\n>\n> ```results\n> old\nProse after.\n"
+      (romacs-markdown-ctrl-c-ctrl-c)
+      (should (equal (buffer-string)
+                     "> ```elisp\n> (+ 2 3)\n> ```\n>\n> ```results\n> 5\n> ```\nProse after.\n")))
+    ;; Output containing a bare closing fence lengthens the `results' fence.
+    (romacs-markdown-code-tests--with "```elisp\n(format \"a\\n```\\nb\")|\n```\n"
+      (romacs-markdown-ctrl-c-ctrl-c)
+      (should (string-search "````results\n" (buffer-string))))))
 
 (ert-deftest romacs-markdown-code-execute-shell-and-rerun ()
-  (romacs-markdown-code-tests--with "```sh\necho |hello\n```\n"
-    (romacs-markdown-ctrl-c-ctrl-c)
-    (should (equal (buffer-string) "```sh\necho hello\n```\n\n```results\nhello\n```\n"))
-    (goto-char (point-min))
-    (search-forward "echo hello")
-    (replace-match "printf 'one\\ntwo\\n'" t t)
-    (romacs-markdown-ctrl-c-ctrl-c)
-    (should (equal (buffer-string) "```sh\nprintf 'one\\ntwo\\n'\n```\n\n```results\none\ntwo\n```\n"))))
+  (let ((org-confirm-babel-evaluate nil))
+    (romacs-markdown-code-tests--with "```sh\necho |hello\n```\n"
+      (romacs-markdown-ctrl-c-ctrl-c)
+      (should (equal (buffer-string) "```sh\necho hello\n```\n\n```results\nhello\n```\n"))
+      (goto-char (point-min))
+      (search-forward "echo hello")
+      (replace-match "printf 'one\\ntwo\\n'" t t)
+      (romacs-markdown-ctrl-c-ctrl-c)
+      (should (equal (buffer-string) "```sh\nprintf 'one\\ntwo\\n'\n```\n\n```results\none\ntwo\n```\n")))))
+
+(ert-deftest romacs-markdown-code-execute-respects-babel-policy ()
+  ;; Babel's :eval "never" and `org-confirm-babel-evaluate' are enforced.
+  (romacs-markdown-code-tests--with "```elisp\n(error \"should| not run\")\n```\n"
+    (let ((org-confirm-babel-evaluate nil)
+          (org-babel-default-header-args '((:eval . "never"))))
+      (romacs-markdown-ctrl-c-ctrl-c)
+      (should-not (string-search "```results" (buffer-string))))
+    (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) nil)))
+      (let ((org-confirm-babel-evaluate t))
+        (romacs-markdown-ctrl-c-ctrl-c)
+        (should-not (string-search "```results" (buffer-string)))))))
 
 (ert-deftest romacs-markdown-code-execute-no-executor-and-dispatch ()
   ;; Unknown language and untagged block give clear user-errors.
