@@ -1,0 +1,543 @@
+//! A text: one version of what every buffer sharing it sees (an indirect
+//! buffer shares its base's). A clone is a snapshot (O(1)); edits are
+//! [`Op`]s applied through [`Buffer::apply`],
+//! which logs the op under the next version: `(text, version)` names it.
+
+use crate::anchors::{AnchorId, Anchors, Bias};
+use crate::apply::Delta;
+use crate::internal::Unheld;
+use crate::oplog::{Chunk, OpLog};
+use crate::ops::{Change, Insert, Op};
+use crate::overlays::{OverlayId, Overlays};
+use crate::props::{self, Inherit, PropSet, Value};
+use crate::runs::Runs;
+use crate::text::{Piece, Text};
+use std::ops::Range;
+use std::sync::Arc;
+
+/// How many ops a buffer's log keeps for `since` at least: it trims a
+/// whole chunk of 64 at a time, so it holds at most `LOG_KEEP` + 64.
+pub const LOG_KEEP: usize = 4096;
+const _: () = assert!(LOG_KEEP.is_multiple_of(crate::oplog::CHUNK));
+
+/// The longest text, in bytes: the anchor and overlay trees hold positions
+/// as `u32`, and keep `u32::MAX` for none. An edit past it is refused
+/// (`Error::TooLong`); widening waits for a real file that needs it.
+pub const MAX_LEN: usize = u32::MAX as usize - 1;
+
+#[cfg(test)]
+thread_local! {
+    /// A lower limit a test sets, so no test builds a 4 GiB text.
+    pub(crate) static TEST_MAX_LEN: std::cell::Cell<usize> = const { std::cell::Cell::new(MAX_LEN) };
+}
+
+/// The longest text an edit may leave.
+fn max_len() -> usize {
+    #[cfg(test)]
+    return TEST_MAX_LEN.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    MAX_LEN
+}
+
+/// Why an op was refused. Nothing changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// A byte position outside the text or inside a character.
+    Position(usize),
+    /// A range outside the text, reversed, or off character boundaries.
+    Range(Range<usize>),
+    /// A marker or overlay the buffer does not hold.
+    Unknown(AnchorId),
+    /// Text the buffer cannot hold (a five-byte character).
+    Unheld(Unheld),
+    /// `set-buffer-multibyte` in a narrowed buffer (GNU signals an error).
+    Narrowed,
+    /// An edit that would make the text this long, past `MAX_LEN`.
+    TooLong(usize),
+}
+
+/// One Lisp buffer's place in a text: point and narrowing, plain byte
+/// offsets the VM keeps and reads in place. An edit shifts the place it is
+/// given; the places of the other buffers sharing the text are parked as
+/// anchors ([`Buffer::park`]), as GNU keeps `pt_marker`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub point: usize,
+    pub begv: usize,
+    pub zv: usize,
+}
+
+impl Place {
+    /// The whole of a text LEN bytes long, point at its start.
+    #[must_use]
+    pub fn whole(len: usize) -> Self {
+        Self {
+            point: 0,
+            begv: 0,
+            zv: len,
+        }
+    }
+
+    /// The accessible part (narrowing), bytes.
+    #[must_use]
+    pub fn accessible(&self) -> Range<usize> {
+        self.begv..self.zv
+    }
+}
+
+/// The anchor maker that parked places use, apart from markers'.
+const PARKED: u32 = u32::MAX;
+
+/// One version of a text, shared by the buffers that show it.
+#[derive(Clone)]
+pub struct Buffer<V> {
+    pub(crate) text: Text,
+    pub(crate) props: Runs<PropSet<V>>,
+    pub(crate) markers: Arc<Anchors>,
+    pub(crate) overlays: Arc<Overlays>,
+    pub(crate) log: OpLog<(u64, Op<V>)>,
+    /// What the trimmed ops touched, as steps (version, low), oldest first,
+    /// `low` rising: no trimmed op after the version before a step touched
+    /// a position below its `low`. Steps whose lows share a power of two
+    /// are merged (keeping the lower), so there are at most 65.
+    pub(crate) dropped: Arc<[(u64, usize)]>,
+    /// The newest version trimmed from the log.
+    pub(crate) dropped_upto: u64,
+    pub(crate) version: u64,
+    pub(crate) modiff: u64,
+    pub(crate) chars_modiff: u64,
+    pub(crate) save_modiff: u64,
+}
+
+impl<V: Value> Buffer<V> {
+    /// A text holding PIECE, unmodified. PIECE is at most `MAX_LEN` bytes:
+    /// the VM refuses a longer file before it makes one.
+    #[must_use]
+    pub fn new(piece: &Piece, multibyte: bool) -> Self {
+        let text = Text::new(piece, multibyte);
+        let len = text.len_bytes();
+        Self {
+            text,
+            props: Runs::new(len, PropSet::default()),
+            markers: Arc::default(),
+            overlays: Arc::default(),
+            log: OpLog::default(),
+            dropped: Arc::from([]),
+            dropped_upto: 0,
+            version: 0,
+            modiff: 0,
+            chars_modiff: 0,
+            save_modiff: 0,
+        }
+    }
+
+    #[must_use]
+    pub fn text(&self) -> &Text {
+        &self.text
+    }
+
+    /// The properties of the character at byte AT (empty past the end).
+    #[must_use]
+    pub fn props_at(&self, at: usize) -> PropSet<V> {
+        self.props
+            .at(at)
+            .map(|(p, _)| p.clone())
+            .unwrap_or_default()
+    }
+
+    /// The property runs meeting RANGE.
+    pub fn prop_runs(
+        &self,
+        range: Range<usize>,
+    ) -> impl Iterator<Item = (Range<usize>, &PropSet<V>)> {
+        self.props.iter(range)
+    }
+
+    /// GNU's `next-property-change` over every property.
+    #[must_use]
+    pub fn next_prop_change(&self, at: usize, limit: usize) -> usize {
+        self.props.next_change(at, limit)
+    }
+
+    /// GNU's `previous-property-change` over every property.
+    #[must_use]
+    pub fn previous_prop_change(&self, at: usize, limit: usize) -> usize {
+        self.props.previous_change(at, limit)
+    }
+
+    #[must_use]
+    pub fn markers(&self) -> &Anchors {
+        &self.markers
+    }
+
+    #[must_use]
+    pub fn overlays(&self) -> &Overlays {
+        &self.overlays
+    }
+
+    /// GNU's `overlays-in` for OWNER over RANGE: an empty overlay at its
+    /// end counts only at the text's end, wherever the narrowing is.
+    #[must_use]
+    pub fn overlays_in(&self, owner: u32, range: Range<usize>) -> Vec<OverlayId> {
+        let z = self.text.len_bytes();
+        self.overlays.overlays_in(owner, range.start, range.end, z)
+    }
+
+    /// The whole text as a place: point at its start, not narrowed.
+    #[must_use]
+    pub fn whole(&self) -> Place {
+        Place::whole(self.text.len_bytes())
+    }
+
+    /// Narrow PLACE to RANGE (`narrow-to-region`; the whole text widens),
+    /// keeping point inside it.
+    ///
+    /// # Errors
+    /// A range outside the text or off character boundaries.
+    pub fn narrow(&self, place: &mut Place, range: Range<usize>) -> Result<(), Error> {
+        self.check_range(&range)?;
+        place.point = place.point.clamp(range.start, range.end);
+        (place.begv, place.zv) = (range.start, range.end);
+        Ok(())
+    }
+
+    /// Move PLACE's point to AT, kept inside its narrowing (`goto-char`).
+    ///
+    /// # Errors
+    /// A position outside the text or inside a character.
+    pub fn goto(&self, place: &mut Place, at: usize) -> Result<(), Error> {
+        self.check_pos(at)?;
+        place.point = at.clamp(place.begv, place.zv);
+        Ok(())
+    }
+
+    /// Park PLACE under KEY while its buffer is not current and other
+    /// buffers edit the text: point, BEGV and ZV become anchors (left, left,
+    /// right) that edits move. Only a text with more than one buffer parks.
+    pub fn park(&mut self, key: u32, place: &Place) {
+        let markers = Arc::make_mut(&mut self.markers);
+        for (k, (pos, bias)) in parked(place).into_iter().enumerate() {
+            markers.create(parked_id(key, k), pos, bias);
+        }
+    }
+
+    /// The place parked under KEY, unparked; None when none is.
+    pub fn unpark(&mut self, key: u32) -> Option<Place> {
+        let markers = Arc::make_mut(&mut self.markers);
+        let ids = [0, 1, 2].map(|k| parked_id(key, k));
+        let [point, begv, zv] = ids.map(|id| markers.resolve(id));
+        for id in ids {
+            markers.remove(id);
+        }
+        Some(Place {
+            point: point?,
+            begv: begv?,
+            zv: zv?,
+        })
+    }
+
+    /// This version's number: one per applied op.
+    #[must_use]
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Whether the buffer changed since it was last marked saved.
+    #[must_use]
+    pub fn modified(&self) -> bool {
+        self.modiff > self.save_modiff
+    }
+
+    /// Text and property changes so far (GNU's `buffer-modified-tick`).
+    /// A tick, not a version: the VM may set it (`restore-buffer-modified-p`).
+    #[must_use]
+    pub fn modiff(&self) -> u64 {
+        self.modiff
+    }
+
+    /// The tick of the last text change (`buffer-chars-modified-tick`).
+    #[must_use]
+    pub fn chars_modiff(&self) -> u64 {
+        self.chars_modiff
+    }
+
+    /// The ops applied after version V, oldest first; None when the log no
+    /// longer reaches back to V.
+    #[must_use]
+    pub fn since(&self, v: u64) -> Option<Vec<&Op<V>>> {
+        if v > self.version {
+            return None;
+        }
+        let wanted = usize::try_from(self.version - v).ok()?;
+        let ops: Vec<&Op<V>> = self.log.iter().take(wanted).map(|(_, op)| op).collect();
+        (ops.len() == wanted).then(|| ops.into_iter().rev().collect())
+    }
+
+    /// The text changes after version V, oldest first.
+    pub fn changes_since(&self, v: u64) -> Option<Vec<Change>> {
+        Some(self.since(v)?.into_iter().filter_map(Op::change).collect())
+    }
+
+    /// When the log no longer holds every op after version V: no position
+    /// below the first returned moved in the trimmed ops after V, and the
+    /// log holds every op after the second. A bound, never an overestimate.
+    #[must_use]
+    pub fn dropped_since(&self, v: u64) -> Option<(usize, u64)> {
+        if v >= self.dropped_upto {
+            return None;
+        }
+        let low = self
+            .dropped
+            .iter()
+            .find(|&&(upto, _)| upto > v)
+            .map_or(usize::MAX, |&(_, low)| low);
+        Some((low, self.dropped_upto))
+    }
+
+    /// The ops of GONE, the chunk the log let go, folded into the steps:
+    /// O(`CHUNK` + steps), whatever the log holds.
+    fn fold_dropped(&mut self, gone: &Chunk<(u64, Op<V>)>) {
+        let touched: Vec<(u64, usize)> = gone
+            .items()
+            .filter_map(|(v, op)| match op.change()? {
+                Change::Ins { at, .. } | Change::Del { at, .. } => Some((*v, at)),
+                Change::Recode => Some((*v, 0)),
+            })
+            .collect();
+        if let Some((v, _)) = gone.items().last() {
+            self.dropped_upto = *v;
+        }
+        self.dropped = Arc::from(fold_steps(&self.dropped, touched));
+    }
+
+    /// Mark the buffer saved (`set-buffer-modified-p` nil).
+    pub fn mark_saved(&mut self) {
+        self.save_modiff = self.modiff;
+    }
+
+    /// An insertion of PIECE at PLACE's point, as GNU's `insert` makes it: the
+    /// text's own runs PROPS (none: no properties), or, given INHERIT
+    /// (`insert-and-inherit`), the sticky properties around point merged
+    /// under them.
+    #[must_use]
+    pub fn insert_op(
+        &self,
+        piece: Piece,
+        props: Option<Vec<(usize, PropSet<V>)>>,
+        inherit: Option<&Inherit<V>>,
+        place: &Place,
+    ) -> Op<V> {
+        let at = place.point;
+        let own = props.unwrap_or_else(|| vec![(piece.len(), PropSet::default())]);
+        let props = match inherit {
+            Some(how) => self.inherited(at, own, how),
+            None => own,
+        };
+        Op::Insert(Insert {
+            at,
+            piece,
+            props: props.into(),
+            before_markers: false,
+            moves_point: true,
+        })
+    }
+
+    fn inherited(
+        &self,
+        at: usize,
+        own: Vec<(usize, PropSet<V>)>,
+        how: &Inherit<V>,
+    ) -> Vec<(usize, PropSet<V>)> {
+        // The neighbours in the whole text: GNU inherits from text hidden by
+        // the narrowing too (review S8).
+        let left = if at > 0 {
+            self.props_at(at - 1)
+        } else {
+            PropSet::default()
+        };
+        let right = self.props_at(at);
+        // Inside a run GNU extends the interval: the text takes its set
+        // whole, stickiness properties included.
+        let sticky = if at > 0 && left == right {
+            left
+        } else {
+            props::inherit(&left, &right, how)
+        };
+        own.into_iter()
+            .map(|(len, set)| {
+                let merged = set
+                    .props()
+                    .iter()
+                    .rev()
+                    .fold(sticky.clone(), |acc, p| acc.put(p.key, &p.value, &p.typed));
+                (len, merged)
+            })
+            .collect()
+    }
+
+    /// A text LEN bytes long may be held.
+    pub(crate) fn check_len(len: usize) -> Result<(), Error> {
+        if len <= max_len() {
+            Ok(())
+        } else {
+            Err(Error::TooLong(len))
+        }
+    }
+
+    pub(crate) fn check_pos(&self, at: usize) -> Result<(), Error> {
+        if at <= self.text.len_bytes() && self.text.is_boundary(at) {
+            Ok(())
+        } else {
+            Err(Error::Position(at))
+        }
+    }
+
+    /// AT is a boundary inside PLACE's accessible part, ends included
+    /// (GNU's insertion signals `args-out-of-range` outside it).
+    pub(crate) fn check_visible_pos(&self, at: usize, place: &Place) -> Result<(), Error> {
+        self.check_pos(at)?;
+        if (place.begv..=place.zv).contains(&at) {
+            Ok(())
+        } else {
+            Err(Error::Position(at))
+        }
+    }
+
+    /// RANGE lies on boundaries inside PLACE's accessible part (GNU's
+    /// `validate_region` for deletions and `put-text-property`).
+    pub(crate) fn check_visible_range(
+        &self,
+        range: &Range<usize>,
+        place: &Place,
+    ) -> Result<(), Error> {
+        self.check_range(range)?;
+        if place.begv <= range.start && range.end <= place.zv {
+            Ok(())
+        } else {
+            Err(Error::Range(range.clone()))
+        }
+    }
+
+    pub(crate) fn check_range(&self, range: &Range<usize>) -> Result<(), Error> {
+        let ok = range.start <= range.end
+            && range.end <= self.text.len_bytes()
+            && self.text.is_boundary(range.start)
+            && self.text.is_boundary(range.end);
+        if ok {
+            Ok(())
+        } else {
+            Err(Error::Range(range.clone()))
+        }
+    }
+
+    /// Apply OP through PLACE, the current buffer's (it is shifted, and
+    /// bounds the edit): change this version into the next one, whose number
+    /// names the op, and give what it changed. No transaction is involved.
+    ///
+    /// # Errors
+    /// An op naming positions or ids the text does not hold, or an edit
+    /// outside PLACE's narrowing; nothing changes then.
+    pub fn apply(&mut self, op: Op<V>, place: &mut Place) -> Result<Delta<V>, Error> {
+        if let Op::SetMultibyte(how) = &op
+            && how.multibyte() == self.text.is_multibyte()
+        {
+            return Ok(Delta::none());
+        }
+        let delta = self.apply_op(&op, place)?;
+        self.version += 1;
+        if let Some(gone) = self.log.push((self.version, op), LOG_KEEP) {
+            self.fold_dropped(&gone);
+        }
+        Ok(delta)
+    }
+}
+
+/// A parked place's anchors: point and BEGV stay before an insertion there,
+/// ZV goes after it.
+fn parked(place: &Place) -> [(usize, Bias); 3] {
+    [
+        (place.point, Bias::Left),
+        (place.begv, Bias::Left),
+        (place.zv, Bias::Right),
+    ]
+}
+
+/// The anchor of the Kth position of the place parked under KEY.
+fn parked_id(key: u32, k: usize) -> AnchorId {
+    let k = u32::try_from(k).unwrap_or(0);
+    AnchorId {
+        origin: PARKED,
+        serial: key.wrapping_mul(3).wrapping_add(k),
+    }
+}
+
+/// STEPS with TOUCHED (version, position), oldest first, folded in: each
+/// later position lowers the steps above it to itself, then steps whose
+/// lows share a power of two merge, keeping the lower.
+fn fold_steps(steps: &[(u64, usize)], touched: Vec<(u64, usize)>) -> Vec<(u64, usize)> {
+    let band = |low: usize| low.checked_add(1).map_or(usize::BITS, usize::ilog2);
+    let mut out: Vec<(u64, usize)> = steps.to_vec();
+    for (v, at) in touched {
+        while out.last().is_some_and(|&(_, low)| low >= at) {
+            out.pop();
+        }
+        out.push((v, at));
+    }
+    let mut merged: Vec<(u64, usize)> = Vec::with_capacity(out.len().min(65));
+    for (v, low) in out {
+        match merged.last_mut() {
+            Some(last) if band(last.1) == band(low) => last.0 = v,
+            _ => merged.push((v, low)),
+        }
+    }
+    merged
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fold_steps;
+
+    #[test]
+    fn steps_never_claim_more_than_the_lowest_touch_since() {
+        let mut seed = 7_u64;
+        let mut next = |n: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            usize::try_from(seed >> 40).unwrap_or(0) % n
+        };
+        let (mut steps, mut all, mut v) = (Vec::new(), Vec::new(), 0_u64);
+        for _ in 0..50 {
+            let batch: Vec<(u64, usize)> = (0..200)
+                .map(|_| {
+                    v += 1 + next(3) as u64;
+                    (
+                        v,
+                        if next(5) == 0 {
+                            next(50)
+                        } else {
+                            1_000 + next(1 << 20)
+                        },
+                    )
+                })
+                .collect();
+            all.extend(batch.iter().copied());
+            steps = fold_steps(&steps, batch);
+            assert!(steps.len() <= 65);
+            let mut truth = vec![usize::MAX; all.len() + 1];
+            for i in (0..all.len()).rev() {
+                truth[i] = truth[i + 1].min(all[i].1);
+            }
+            for since in 0..v {
+                let first = all.partition_point(|&(u, _)| u <= since);
+                let bound = steps
+                    .iter()
+                    .find(|(u, _)| *u > since)
+                    .map_or(usize::MAX, |&(_, low)| low);
+                assert!(
+                    bound <= truth[first],
+                    "since {since}: {bound} > {}",
+                    truth[first]
+                );
+            }
+        }
+    }
+}
