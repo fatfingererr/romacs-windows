@@ -5,8 +5,8 @@ data, edited by serializable ops and transactions.
 
 ## Boundary
 
-- No dependency on the VM. A Lisp value is the generic `V: Value` the VM
-  roots by what `live_handles` on `Store`, `Txn` and `Rows` reports.
+- No dependency on the VM. A Lisp value is `V: Value`, a counted handle the
+  VM roots while a copy lives; `Value` says when the store clones one.
 - A Lisp marker or overlay is a handle to an `AnchorId`. The VM keeps the
   handle; the position lives here.
 - Readers (snapshots, `LineView`) never mutate a node; a write copies its path.
@@ -27,9 +27,9 @@ data, edited by serializable ops and transactions.
 - Edits and property changes stay inside the place's narrowing (GNU
   signals `args-out-of-range`); markers and overlays may lie outside it.
 - Overlays: geometry and typed fields (`evaporate`, `invisible`) the VM
-  lowers, a treap per owner (gone with its last overlay). A query costs
-  O(log o + k log k), an edit O(log o + k) and O(log o) a front-advancing
-  hit it moves; an empty evaporating overlay goes at once.
+  lowers, a treap per owner (gone with its last overlay). A query or edit
+  costs O((1 + k) log o) for the k overlays it finds or that reach its
+  position (as GNU's); an empty evaporating overlay goes at once.
 - `set-buffer-multibyte`: O(1) keeping bytes, else O(n + m log m); no `follow`.
 - Undo and locals stay in the VM; step 2's undo view reads the op log.
 - `Rows` is its text's one writer: rows go at the tail, a page replaces a

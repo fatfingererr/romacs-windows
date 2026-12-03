@@ -191,7 +191,7 @@ impl Overlays {
         }
     }
 
-    /// HITS by start, then creation order: O(k log k).
+    /// HITS by start, then creation order.
     fn sorted(mut hits: Vec<(usize, u64, OverlayId)>) -> Vec<OverlayId> {
         hits.sort_unstable();
         hits.into_iter().map(|(.., id)| id).collect()
@@ -199,9 +199,9 @@ impl Overlays {
 
     /// GNU's `overlays-in` for OWNER: overlapping BEG..END, or empty at
     /// BEG, or at END when END is the text's end Z (not a narrowed end, as
-    /// buffer.c's `overlays_in`). O(log o + k log k) for k found, besides
-    /// the non-empty overlays starting at BEG when BEG is END (GNU walks
-    /// those too).
+    /// buffer.c's `overlays_in`). O((1 + k) log o) for k found (the paths
+    /// to them, and their sort), besides the non-empty overlays starting
+    /// at BEG when BEG is END (GNU walks those too).
     #[must_use]
     pub(crate) fn overlays_in(
         &self,

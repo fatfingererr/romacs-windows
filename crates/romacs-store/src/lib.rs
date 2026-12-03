@@ -6,7 +6,9 @@
 //! clone never show in another. A [`Store`] holds each buffer's head; Lisp
 //! turns edit through [`Txn`]s that commit when nothing landed since their
 //! base, and are refused as a conflict otherwise. Lisp values
-//! are opaque handles ([`Value`]), held and compared, never interpreted.
+//! are opaque handles ([`Value`]), held and compared, never interpreted:
+//! the VM roots a handle while a copy of it lives, by counting clones and
+//! drops, so the store keeps no registry of what it holds.
 //!
 //! A text holds at most [`buffer::MAX_LEN`] bytes (4 GiB less 2): marker
 //! and overlay positions are `u32`. An edit past it is refused before it
@@ -17,7 +19,8 @@ pub mod apply;
 pub mod buffer;
 pub mod internal;
 mod itree;
-pub mod live;
+#[cfg(test)]
+mod live;
 pub mod ops;
 pub mod overlays;
 mod persist;
@@ -34,7 +37,6 @@ pub mod view;
 pub use anchors::{AnchorId, Bias};
 pub use apply::{Delta, PropChange, Removed};
 pub use buffer::{Buffer, Error, Place};
-pub use live::LiveWalk;
 pub use ops::{Insert, Op, OverlayEdit, PropEdit};
 pub use props::{Inherit, Key, PropSet, Typed, Value};
 pub use recode::Recode;
