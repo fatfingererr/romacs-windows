@@ -5,6 +5,7 @@
 use crate::coordinates::ByteOffset;
 use crate::text::{Newlines, TextBody};
 use crate::display::{Span, SpanRow};
+use crate::known::Known;
 use crate::{Result, Value, Vm};
 
 /// The rows a motion goes between polls, at least.
@@ -293,7 +294,7 @@ impl Vm {
     /// Whether the newline at byte AT of BUFFER, the current buffer, is
     /// hidden as WINDOW shows it: `invisible-p` of it.
     fn hides_newline(&mut self, window: Value, buffer: Value, at: usize) -> Result<bool> {
-        let invisible = self.intern("invisible");
+        let invisible = self.known_symbol(Known::Invisible);
         if self.char_property_absent(buffer, invisible, at..at + 1) { return Ok(false); }
         let property = self.char_property_at_byte(buffer, at, invisible, Some(window))?.0;
         Ok(crate::prim::Leaf::new(self).invisible_kind(property).map_err(crate::watchers::fault_text)? != 0)
@@ -308,7 +309,7 @@ impl Vm {
             let pos = |byte: usize| -> Result<Value> { Value::integer(i64::try_from(b.char_of_byte(ByteOffset(byte))?.0).unwrap_or(i64::MAX).saturating_add(1)) };
             (pos(at + 1)?, pos(b.accessible().start.0)?)
         };
-        let invisible = self.intern("invisible");
+        let invisible = self.known_symbol(Known::Invisible);
         let found = self.previous_single_char_property_change_values(after, invisible, buffer, begv).map_err(crate::watchers::fault_text)?;
         let found = usize::try_from(found.integer_value().unwrap_or(1).saturating_sub(1)).unwrap_or(0);
         Ok(self.shown_text(buffer)?.byte_of_char(crate::coordinates::CharOffset(found))?.0)
@@ -321,10 +322,10 @@ impl Vm {
     fn rows_are_lines(&mut self, window: Value, buffer: Value, at: std::ops::Range<usize>) -> Result<bool> {
         if self.window_line_wrap(window, buffer)? != romacs_layout_input::LineWrap::Truncate { return Ok(false); }
         if self.window(window)?.display_table != Value::NIL { return Ok(false); }
-        for name in ["selective-display", "buffer-display-table", "standard-display-table"] {
-            if !matches!(self.buffer_variable(buffer, name)?, Value::NIL | Value::UNBOUND) { return Ok(false); }
+        for k in [Known::SelectiveDisplay, Known::BufferDisplayTable, Known::StandardDisplayTable] {
+            if !matches!(self.buffer_known(buffer, k)?, Value::NIL | Value::UNBOUND) { return Ok(false); }
         }
-        self.char_properties_absent(buffer, &["display", "invisible", "before-string", "after-string"], at)
+        self.char_properties_absent(buffer, &[Known::Display, Known::Invisible, Known::BeforeString, Known::AfterString], at)
     }
 
     /// Whether no property NAMES names, of text or an overlay, is on
@@ -332,14 +333,14 @@ impl Vm {
     /// ending at the first shows its after-string there, one starting at
     /// the last newline its before-string, and the newline before AT ends
     /// the line it starts, or does not when it is hidden.
-    fn char_properties_absent(&mut self, buffer: Value, names: &[&str], at: std::ops::Range<usize>) -> Result<bool> {
+    fn char_properties_absent(&mut self, buffer: Value, names: &[Known], at: std::ops::Range<usize>) -> Result<bool> {
         let around = {
             let b = self.shown_text(buffer)?;
             let r = b.accessible();
             let high = b.byte_at(at.end).map_or(at.end, |lead| at.end + crate::display::utf8_width(lead));
             b.char_start_before(at.start).max(r.start.0)..high.min(r.end.0)
         };
-        let keys: Vec<Value> = names.iter().map(|name| self.intern(name)).collect();
+        let keys: Vec<Value> = names.iter().map(|&k| self.known_symbol(k)).collect();
         Ok(keys.into_iter().all(|key| self.char_property_absent(buffer, key, around.clone())))
     }
 

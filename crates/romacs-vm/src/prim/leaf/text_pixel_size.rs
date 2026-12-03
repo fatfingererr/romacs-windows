@@ -357,7 +357,7 @@ impl Leaf<'_> {
         let area = self.windows().text_area(window, "vertical-motion")?;
         // Batch runs vmotion, which moves by lines only and reads no
         // CUR-COL (indent.c:2283).
-        let noninteractive = self.intern("noninteractive");
+        let noninteractive = self.vm.known_symbol(crate::known::Known::Noninteractive);
         let interactive = self.variable_value(noninteractive)?.is_none_or(|v| v == Value::NIL);
         if interactive && cur_col != Value::NIL { number(self, cur_col)?; }
         let cols = cols.filter(|_| interactive);
@@ -981,7 +981,7 @@ impl Leaf<'_> {
     pub(crate) fn window_line_numbers(&mut self, window: Value, first: i64) -> std::result::Result<Option<LineLabels>, Fault> {
         // Most windows show none: say so before measuring the window.
         let buffer = self.vm.window(window).map_err(Fault::Error)?.buffer;
-        let mode = self.intern("display-line-numbers");
+        let mode = self.vm.known_symbol(crate::known::Known::DisplayLineNumbers);
         if self.with_buffer(buffer, |leaf| leaf.variable_value(mode))?.is_none_or(|v| v == Value::NIL) { return Ok(None); }
         let area = self.windows().text_area(window, "redisplay")?;
         self.with_buffer(area.buffer, |leaf| {

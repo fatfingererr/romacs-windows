@@ -55,9 +55,10 @@ impl FontSelectionState {
 /// Owned publication of GNU's alternative-font family alist. Validation and
 /// family interning belong to the evaluator before publication.
 /// Empty rows, duplicates and entry order are preserved, not normalized.
+/// Shared: each frame a layout is asked about carries it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub struct FontAlternativeState {
-    family_alist: Vec<Vec<String>>,
+    family_alist: std::sync::Arc<Vec<Vec<String>>>,
     revision: u64,
 }
 
@@ -67,7 +68,7 @@ impl FontAlternativeState {
 
     /// Every successful GNU setter frees realized faces, even for equal input.
     pub fn set_family_alist(&mut self, rows: Vec<Vec<String>>) {
-        self.family_alist = rows;
+        self.family_alist = std::sync::Arc::new(rows);
         self.revision = self.revision.wrapping_add(1);
     }
 }

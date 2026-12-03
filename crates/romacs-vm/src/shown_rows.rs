@@ -312,7 +312,7 @@ impl Vm {
                 Err(fault) => return self.iterator_refused(&fault).map(|()| None),
             }
         } else { None };
-        let region_face = self.intern("region");
+        let region_face = self.known_symbol(crate::known::Known::Region);
         let mut sources = ElementFaces::new(self, window, buffer, shown.clone())?;
         if let Some(range) = region { sources.add_region(range.clone(), region_face); }
         let walk = self.rows_in(buffer, table, shown, elements, region, sources)?;

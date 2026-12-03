@@ -90,7 +90,7 @@ impl Vm {
         let point_byte = b.byte_of_char(CharOffset((point.max(1) - 1) as usize))?.0.clamp(accessible.start.0, accessible.end.0);
         let line = published.and_then(|(snapshot, at)| point_line_snapshot(snapshot, at));
         let place = match line {
-            Some(line) if self.has_layout_host() => self.lay_out_alone(line, buffer)?.point,
+            Some(line) if self.has_layout_host() => self.lay_out_alone(line, buffer)?.0.point,
             // The window's own layout placed point already, as painting
             // will; else point's line alone is laid out.
             _ => match self.laid_point(window, point_byte)? {
