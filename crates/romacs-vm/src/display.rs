@@ -3845,7 +3845,6 @@ impl Vm {
             frame_cols,
             command_loop_level,
             clip: None,
-            marks: false,
             point: char_at(point_byte)?,
         })
     }

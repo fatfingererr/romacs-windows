@@ -37,8 +37,6 @@ impl Band {
         self.runs.extend(piece.runs.iter().map(|(range, face)| (shift(range), face.clone())));
         self.props.extend(piece.props.iter().map(|(range, projected)| (shift(range), projected.clone())));
         self.element_starts.extend(piece.element_starts.iter().map(|start| start + at));
-        self.width += piece.width;
-        self.clipped |= piece.clipped;
     }
     /// TEXT as a band of its own, with no face or property.
     pub(in super::super) fn plain(text: &str, rule: crate::width_rule::WidthRule) -> Band {

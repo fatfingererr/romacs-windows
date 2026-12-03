@@ -217,18 +217,6 @@ impl Vm {
         let Some(bar) = self.status_bar_snapshot(self.frame(top)?.id)? else { return Ok(None) };
         let column = self.window_state.column.max(1) as f32;
         let advances: Vec<f32> = if self.display_state.hosted && self.has_layout_host() {
-            // The characters as painted: an icon in place of the one it marks.
-            let mut shown = String::new();
-            let mut map = vec![];
-            let mut icons = bar.marks.icons.iter().peekable();
-            for (byte, ch) in bar.text.utf8.char_indices() {
-                while icons.peek().is_some_and(|(at, _)| *at < byte) { icons.next(); }
-                map.push((byte, shown.len()));
-                shown.push(icons.peek().filter(|(at, _)| *at == byte).map_or(ch, |&&(_, icon)| icon));
-            }
-            map.push((bar.text.utf8.len(), shown.len()));
-            let at = |byte: usize| map[map.partition_point(|(b, _)| *b < byte)].1;
-            let face_runs = bar.text.face_runs.iter().map(|run| FaceRun { bytes: at(run.bytes.start)..at(run.bytes.end), face: run.face }).collect();
             let background = bar.faces[bar.face.0 as usize].background;
             let input = romacs_layout_input::MeasureInput {
                 font_selection: self.display_state.font_selection_order,
@@ -236,7 +224,7 @@ impl Vm {
                 fontsets: self.fontset_state(),
                 no_font: self.no_font_display(),
                 faces: bar.faces.iter().map(|f| romacs_layout_input::Face { background, ..f.clone() }).collect(),
-                text: TextSlice { extends: vec![], utf8: shown, face_runs, raw: vec![] },
+                text: bar.text.clone(),
             };
             self.host_layout(&input)?.glyphs.iter().map(|(advance, _)| *advance as f32).collect()
         } else {
@@ -281,7 +269,6 @@ impl Vm {
             let text_height = self.window(window)?.height.saturating_sub(below);
             let mut state = self.mode_line_state(root, buffer_slot, text_height)?;
             state.clip = Some(columns);
-            state.marks = true;
             let frame = self.frame_value_peek();
             let selected = self.frame(frame)?.selected;
             self.set_var(selection, selected);

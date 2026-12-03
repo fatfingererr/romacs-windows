@@ -153,7 +153,8 @@ impl Vm {
     /// moved. Any other format is read and expanded whole every time, as a
     /// package may change it in place.
     pub(super) fn bar_drawn(&mut self, format: Value, state: &SpecState, columns: usize, stable: BarKey, modiff: u64) -> Result<Drawn> {
-        let own = format != Value::NIL && self.var(self.known_slot(Known::RomacsModeLineFormat)) == format;
+        let slot = self.known_slot(Known::RomacsModeLineFormat);
+        let own = format != Value::NIL && self.var(slot) == format;
         let mut parts = match self.status_bar_parts.take() {
             Some(super::super::BarParts(parts)) if own && self.plan_holds(&parts, format.0)? => parts,
             _ => self.bar_plan(format)?,

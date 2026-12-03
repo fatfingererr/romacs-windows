@@ -83,12 +83,6 @@ pub(super) struct Band {
     max_cols: usize,
     /// How many columns a character takes (width_rule.rs), read once.
     pub(super) rule: WidthRule,
-    /// The columns built in all, which `cols' restarts at an aligned
-    /// zone, and whether anything was cut at `max_cols': a piece of the
-    /// status bar spliced beside others is the band's only if nothing was
-    /// (`pieces').
-    width: usize,
-    clipped: bool,
     /// While a piece of the status bar is expanded, what it reads.
     reads: Option<Vec<Read>>,
 }
@@ -111,9 +105,6 @@ pub(super) struct SpecState {
     /// The status bar's columns, which its `%-' fills; a painted band is
     /// clipped at four times them, or at `4 * frame_cols'.
     pub clip: Option<usize>,
-    /// Whether a painted band is the status bar's: it projects the
-    /// properties a click reads (`local-map', `keymap', `help-echo').
-    pub marks: bool,
     /// Point, as a 1-based character position.
     pub point: usize,
 }
@@ -278,7 +269,7 @@ impl Band {
     /// An empty band for TARGET, projecting PROJECTED, at most MAX_COLS wide.
     fn new(target: Target, projected: &'static [&'static str], max_cols: usize, rule: WidthRule) -> Band {
         Band { text: String::new(), runs: vec![], props: vec![], projected, target, elt: 0, elts: vec![],
-               element_starts: vec![], cols: 0, max_cols, rule, width: 0, clipped: false, reads: None }
+               element_starts: vec![], cols: 0, max_cols, rule, reads: None }
     }
     /// Note READ while a piece is expanded.
     fn note(&mut self, read: Read) {
@@ -288,7 +279,6 @@ impl Band {
     fn pad(&mut self, n: i64, face: Option<&String>) {
         let n = usize::try_from(n).unwrap_or(0);
         let room = self.max_cols.saturating_sub(self.cols);
-        if n > room { self.clipped = true; }
         self.push(&" ".repeat(n.min(room)), face, None);
     }
 
@@ -342,11 +332,9 @@ impl Band {
             };
             if self.cols + w > self.max_cols {
                 self.cols = self.max_cols;
-                self.clipped = true;
                 break;
             }
             self.cols += w;
-            self.width += w;
             self.text.extend(shown.into_iter().flatten());
         }
     }
@@ -529,7 +517,6 @@ impl Vm {
         let max_cols = if target == Target::Display { 4 * state.clip.unwrap_or(state.frame_cols) } else { usize::MAX };
         let projected: &'static [&'static str] = match target {
             Target::String => &PROJECTED,
-            Target::Display if state.marks => &PROJECTED,
             Target::Display => &BAND,
             Target::NoProp => &[],
         };
