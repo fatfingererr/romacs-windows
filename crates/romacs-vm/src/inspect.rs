@@ -82,12 +82,14 @@ fn object_kind(object: &Object) -> &'static str {
 
 /// The frames by name, for a poll inside a native loop that holds other
 /// parts of the VM: only what never changes while it runs, with no values.
-pub(crate) fn snapshot_names(backtrace: &backtrace::Backtrace, symbols: &[String], place: &str) -> String {
-    let frames = &backtrace.frames;
+pub(crate) fn snapshot_names(backtrace: &backtrace::Backtrace, frames: &[crate::threaded::Frame], symbols: &[String], place: &str) -> String {
     let mut out = String::from(r#"{"frames":["#);
-    for (at, frame) in frames.iter().rev().take(FRAMES).enumerate() {
-        if at > 0 { out.push(','); }
-        let symbol = frame.function.index_if(7).and_then(|n| n.checked_sub(1)).and_then(|n| symbols.get(n));
+    let mut depth = 0;
+    for function in backtrace::functions(&backtrace.frames, frames) {
+        depth += 1;
+        if depth > FRAMES { continue; }
+        if depth > 1 { out.push(','); }
+        let symbol = function.index_if(7).and_then(|n| n.checked_sub(1)).and_then(|n| symbols.get(n));
         out.push_str(r#"{"fn":"#);
         match symbol {
             Some(symbol) => name(&mut out, symbol),
@@ -95,7 +97,7 @@ pub(crate) fn snapshot_names(backtrace: &backtrace::Backtrace, symbols: &[String
         }
         out.push_str(r#","args":"unavailable: in native"}"#);
     }
-    out.push_str(&format!(r#"],"depth":{},"in":"#, frames.len()));
+    out.push_str(&format!(r#"],"depth":{depth},"in":"#));
     json_string(&mut out, place);
     out.push('}');
     out
@@ -167,15 +169,15 @@ impl Vm {
             None => out.push_str(r#"{"type":"unknown"}"#),
         }
     }
-    fn inspect_frame(&self, index: usize, out: &mut String) {
-        let function = self.mutator.backtrace.frames[index].function;
+    fn inspect_frame(&self, entry: backtrace::Entry, out: &mut String) {
+        let function = self.backtrace_function(entry);
         let symbol = self.inspect_symbol(function);
         out.push_str(r#"{"fn":"#);
         match symbol {
             Some(symbol) => name(out, symbol),
             None => self.inspect_value(function, 0, &mut 1, out),
         }
-        let args = self.backtrace_arguments_if(index).unwrap_or(&[]);
+        let args = self.backtrace_arguments_if(entry).unwrap_or(&[]);
         out.push_str(&format!(r#","argc":{}"#, args.len()));
         // Past the scan budget a name counts as sensitive, as a string does.
         if symbol.is_some_and(|symbol| symbol.len() > SCAN_BYTES || sensitive(symbol.as_bytes())) {
@@ -192,13 +194,13 @@ impl Vm {
     }
     /// The call stack as JSON, innermost frame first.
     pub(crate) fn inspect_snapshot(&self) -> String {
-        let total = self.mutator.backtrace.frames.len();
         let mut out = String::from(r#"{"frames":["#);
-        let mut shown = 0;
-        for index in (0..total).rev().take(FRAMES) {
-            if out.len() > BYTES { break; }
+        let (mut total, mut shown) = (0, 0);
+        for entry in self.backtrace_entries() {
+            total += 1;
+            if total > FRAMES || out.len() > BYTES { continue; }
             if shown > 0 { out.push(','); }
-            self.inspect_frame(index, &mut out);
+            self.inspect_frame(entry, &mut out);
             shown += 1;
         }
         out.push_str(&format!(r#"],"depth":{total},"shown":{shown}"#));

@@ -463,13 +463,13 @@ impl Vm {
     /// The functions of the innermost COUNT Lisp calls, innermost first,
     /// for a reader of what was not captured to find the code that made it.
     pub(super) fn innermost_calls(&self, count: usize) -> Vec<String> {
-        self.mutator.backtrace.frames.iter().rev().take(count).filter_map(|frame| self.symbol_name_of(frame.function)).collect()
+        self.backtrace_functions().take(count).filter_map(|function| self.symbol_name_of(function)).collect()
     }
 
     /// The function the innermost Lisp call is in, for the reader of what
     /// was not captured: the site names the top-level form, this the code under it.
     pub(super) fn innermost_function(&self) -> Option<String> {
-        self.mutator.backtrace.frames.last().and_then(|frame| self.symbol_name_of(frame.function))
+        self.backtrace_functions().next().and_then(|function| self.symbol_name_of(function))
     }
 
     /// ACCESS to the value a `let` saved in dynamic entry AT, by

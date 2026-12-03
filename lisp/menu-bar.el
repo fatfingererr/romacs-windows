@@ -668,47 +668,33 @@ Do the same for the keys of the same name."
 ;; The "Options" menu items
 
 (defvar menu-bar-custom-menu
-  (let ((menu (make-sparse-keymap "Customize")))
+  (let ((menu (make-sparse-keymap "Options")))
 
     (define-key menu [customize-apropos-faces]
       '(menu-item "Faces Matching..." customize-apropos-faces
-                  :help "Browse faces matching a regexp or word list"))
+                  :help "List faces matching a regexp"))
     (define-key menu [customize-apropos-options]
       '(menu-item "Options Matching..." customize-apropos-options
-                  :help "Browse options matching a regexp or word list"))
-    (define-key menu [customize-apropos]
-      '(menu-item "All Settings Matching..." customize-apropos
-                  :help "Browse customizable settings matching a regexp or word list"))
+                  :help "List options matching a regexp or word list"))
     (define-key menu [separator-1]
       menu-bar-separator)
     (define-key menu [customize-group]
       '(menu-item "Specific Group..." customize-group
-                  :help "Customize settings of specific group"))
+                  :help "Describe the options of a specific group"))
     (define-key menu [customize-face]
       '(menu-item "Specific Face..." customize-face
-                  :help "Customize attributes of specific face"))
+                  :help "Describe a specific face"))
     (define-key menu [customize-option]
       '(menu-item "Specific Option..." customize-option
-                  :help "Customize value of specific option"))
+                  :help "Describe a specific option"))
     (define-key menu [separator-2]
       menu-bar-separator)
-    (define-key menu [customize-changed]
-      '(menu-item "New Options..." customize-changed
-                  :help "Options and faces added or changed in recent Emacs versions"))
-    (define-key menu [customize-saved]
-      '(menu-item "Saved Options" customize-saved
-                  :help "Customize previously saved options"))
-    (define-key menu [separator-3]
-      menu-bar-separator)
-    (define-key menu [customize-browse]
-      '(menu-item "Browse Customization Groups" customize-browse
-                  :help "Tree-like browser of all the groups of customizable options"))
     (define-key menu [customize]
-      '(menu-item "Top-level Emacs Customization Group" customize
-                  :help "Top-level groups of customizable options, and their descriptions"))
+      '(menu-item "Top-level Emacs Group" customize
+                  :help "Top-level groups of options, and their descriptions"))
     (define-key menu [customize-themes]
-      '(menu-item "Custom Themes" customize-themes
-                  :help "Choose a pre-defined customization theme"))
+      '(menu-item "Themes..." customize-themes
+                  :help "Choose a theme to load"))
     menu))
 ;(defvar-keymap menu-bar-preferences-menu :name "Preferences")
 
@@ -797,56 +783,6 @@ The selected font will be the default on both the existing and future frames."
 		      (x-select-font)
 		    (mouse-select-font))
 		  nil t))
-
-(defun menu-bar-options-save ()
-  "Save current values of Options menu items using Custom."
-  (interactive)
-  (let ((need-save nil))
-    ;; These are set with menu-bar-make-mm-toggle, which does not
-    ;; put on a customized-value property.
-    (dolist (elt '(global-display-line-numbers-mode display-line-numbers-type
-		   line-number-mode column-number-mode size-indication-mode
-		   cua-mode show-paren-mode transient-mark-mode
-		   blink-cursor-mode display-time-mode display-battery-mode
-		   ;; These are set by other functions that don't set
-		   ;; the customized state.  Having them here has the
-		   ;; side-effect that turning them off via X
-		   ;; resources acts like having customized them, but
-		   ;; that seems harmless.
-		   menu-bar-mode tab-bar-mode tool-bar-mode))
-      ;; FIXME ? It's a little annoying that running this command
-      ;; always loads cua-base, paren, time, and battery, even if they
-      ;; have not been customized in any way.  (Due to custom-load-symbol.)
-      (and (customize-mark-to-save elt)
-	   (setq need-save t)))
-    ;; These are set with `customize-set-variable'.
-    (dolist (elt '(scroll-bar-mode
-		   debug-on-quit debug-on-error
-		   ;; Somehow this works, when tool-bar and menu-bar don't.
-                   desktop-save-mode
-		   tooltip-mode window-divider-mode
-		   save-place-mode uniquify-buffer-name-style fringe-mode
-		   indicate-empty-lines indicate-buffer-boundaries
-		   case-fold-search font-use-system-font
-		   current-language-environment default-input-method
-		   ;; Saving `text-mode-hook' is somewhat questionable,
-		   ;; as we might get more than we bargain for, if
-		   ;; other code may has added hooks as well.
-		   ;; Nonetheless, not saving it would like be confuse
-		   ;; more often.
-		   ;; -- Per Abrahamsen <abraham@dina.kvl.dk> 2002-02-11.
-		   text-mode-hook tool-bar-position))
-      (and (get elt 'customized-value)
-	   (customize-mark-to-save elt)
-	   (setq need-save t)))
-    (when (get 'default 'customized-face)
-      (put 'default 'saved-face (get 'default 'customized-face))
-      (put 'default 'customized-face nil)
-      (setq need-save t))
-    ;; Save if we changed anything.
-    (when need-save
-      (custom-save-all))))
-
 
 ;;; Assemble all the top-level items of the "Options" menu
 
@@ -1537,15 +1473,11 @@ mail status in mode line"))
 (defvar menu-bar-options-menu
   (let ((menu (make-sparse-keymap "Options")))
     (define-key menu [customize]
-      `(menu-item "Customize Emacs" ,menu-bar-custom-menu))
+      `(menu-item "Describe Options" ,menu-bar-custom-menu))
 
     (define-key menu [package]
       '(menu-item "Manage Emacs Packages" package-list-packages
         :help "Install or uninstall additional Emacs packages"))
-
-    (define-key menu [save]
-      '(menu-item "Save Options" menu-bar-options-save
-                  :help "Save options set from the menu above"))
 
     (define-key menu [custom-separator]
       menu-bar-separator)

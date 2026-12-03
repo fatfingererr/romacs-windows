@@ -326,9 +326,8 @@ fn use_package_forms_are_in_imenu() {
 }
 
 /// Files of the languages whose grammars Romacs ships open in their
-/// tree-sitter modes (`treesit-enabled-modes'); the switch gives the regex
-/// modes back, except where `*-ts-mode-maybe' picks the ts mode whenever
-/// its grammar is available (Rust and Kotlin).
+/// tree-sitter modes, with or without Romacs's defaults
+/// (lisp/progmodes/romacs-ts-modes.el), and the regex mode's hook runs.
 #[test]
 fn files_of_bundled_languages_open_in_their_ts_modes() {
     let report = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
@@ -345,14 +344,15 @@ fn files_of_bundled_languages_open_in_their_ts_modes() {
             (list {}))", files.join(" "));
         let mut report = vec![printed(&mut vm, &visit)];
         vm.eval_source("(romacs-defaults-mode -1)").unwrap();
-        report.push(printed(&mut vm, "(list treesit-enabled-modes (rassq 'python-ts-mode major-mode-remap-alist))"));
         report.push(printed(&mut vm, &visit));
+        report.push(printed(&mut vm, &format!("(let (ran) (add-hook 'python-mode-hook (lambda () (push major-mode ran)))
+            (kill-buffer (find-file-noselect {})) ran)", files[1])));
         report
     }).unwrap().join().unwrap();
     assert_eq!(report, [
         r#"(("rs" rust-ts-mode (rust)) ("py" python-ts-mode (python)) ("c" c-ts-mode (c)) ("json" json-ts-mode (json)) ("java" java-ts-mode (java)) ("kt" kotlin-ts-mode (kotlin)) ("kts" kotlin-ts-mode (kotlin)))"#,
-        "(nil nil)",
-        r#"(("rs" rust-ts-mode (rust)) ("py" python-mode nil) ("c" c-mode nil) ("json" js-json-mode nil) ("java" java-mode nil) ("kt" kotlin-ts-mode (kotlin)) ("kts" kotlin-ts-mode (kotlin)))"#,
+        r#"(("rs" rust-ts-mode (rust)) ("py" python-ts-mode (python)) ("c" c-ts-mode (c)) ("json" json-ts-mode (json)) ("java" java-ts-mode (java)) ("kt" kotlin-ts-mode (kotlin)) ("kts" kotlin-ts-mode (kotlin)))"#,
+        "(python-ts-mode)",
     ]);
 }
 
