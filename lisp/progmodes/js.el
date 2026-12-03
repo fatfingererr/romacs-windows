@@ -45,7 +45,6 @@
 
 ;;; Code:
 
-(require 'cc-mode)                      ; `c-populate-syntax-table'.
 (require 'newcomment)
 (require 'imenu)
 (require 'json)
@@ -99,7 +98,18 @@ then the \".\"s will be lined up:
 
 (defvar js-mode-syntax-table
   (let ((table (make-syntax-table)))
-    (c-populate-syntax-table table)
+    ;; CC Mode's `c-populate-syntax-table', which alone needed all of
+    ;; cc-mode loaded for a js-ts-mode buffer.
+    (modify-syntax-entry ?_  "_"      table)
+    (modify-syntax-entry ?\\ "\\"     table)
+    (dolist (c '(?+ ?- ?= ?% ?< ?> ?& ?|))
+      (modify-syntax-entry c "." table))
+    (modify-syntax-entry ?\' "\""     table)
+    (modify-syntax-entry ?\240 " "    table)
+    (modify-syntax-entry ?/  ". 124b" table)
+    (modify-syntax-entry ?*  ". 23"   table)
+    (modify-syntax-entry ?\n "> b"    table)
+    (modify-syntax-entry ?\^m "> b"   table)
     (modify-syntax-entry ?$ "_" table)
     (modify-syntax-entry ?` "\"" table)
     table)
@@ -136,33 +146,29 @@ then the \".\"s will be lined up:
   "Font lock helper, to handle different releases of tree-sitter-javascript.
 Check if a node type is available, then return the right font lock rules
 for \"definition\" feature."
-  (condition-case nil
-      (progn (treesit-query-capture 'javascript '((function_expression) @cap))
-             ;; Starting from version 0.20.2 of the grammar.
-             '((function_expression
-                name: (identifier) @font-lock-function-name-face)
-               (variable_declarator
-                name: (identifier) @font-lock-function-name-face
-                value: [(function_expression) (arrow_function)])))
-    (error
-     ;; An older version of the grammar.
-     '((function
-        name: (identifier) @font-lock-function-name-face)
-       (variable_declarator
-        name: (identifier) @font-lock-function-name-face
-        value: [(function) (arrow_function)])))))
+  (if (treesit-query-valid-p 'javascript '((function_expression) @cap))
+      ;; Starting from version 0.20.2 of the grammar.
+      '((function_expression
+         name: (identifier) @font-lock-function-name-face)
+        (variable_declarator
+         name: (identifier) @font-lock-function-name-face
+         value: [(function_expression) (arrow_function)]))
+    ;; An older version of the grammar.
+    '((function
+       name: (identifier) @font-lock-function-name-face)
+      (variable_declarator
+       name: (identifier) @font-lock-function-name-face
+       value: [(function) (arrow_function)]))))
 
 (defun js-jsx--treesit-indent-compatibility-bb1f97b ()
   "Indent rules helper, to handle different releases of tree-sitter-javascript.
 Check if a node type is available, then return the right indent rules."
   ;; handle commit bb1f97b
-  (condition-case nil
-      (progn (treesit-query-capture 'javascript '((jsx_fragment) @capture))
-             `(((match "<" "jsx_fragment") parent 0)
-               ((parent-is "jsx_fragment") parent js-indent-level)))
-    (error
-     `(((match "<" "jsx_text") parent 0)
-       ((parent-is "jsx_text") parent-bol js-indent-level)))))
+  (if (treesit-query-valid-p 'javascript '((jsx_fragment) @capture))
+      `(((match "<" "jsx_fragment") parent 0)
+        ((parent-is "jsx_fragment") parent js-indent-level))
+    `(((match "<" "jsx_text") parent 0)
+      ((parent-is "jsx_text") parent-bol js-indent-level))))
 
 (defun js--treesit-switch-body-helper (_node parent _bol &rest _args)
   "Anchor helper for the switch body..

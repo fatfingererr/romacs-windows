@@ -2973,6 +2973,7 @@ run, this mode runs the hook `c-ts-mode-hook', as the final or
 penultimate step during initialization.
 
 \\{c-ts-mode-map}" t)
+(defalias 'c-mode #'c-ts-mode)
 (autoload 'c++-ts-mode "c-ts-mode"
 "Major mode for editing C++, powered by tree-sitter.
 
@@ -2998,6 +2999,7 @@ run, this mode runs the hook `c++-ts-mode-hook', as the final or
 penultimate step during initialization.
 
 \\{c++-ts-mode-map}" t)
+(defalias 'c++-mode #'c++-ts-mode)
 (autoload 'c-or-c++-ts-mode "c-ts-mode"
 "Analyze buffer and enable either C or C++ mode.
 
@@ -3009,9 +3011,9 @@ should be used.
 This function attempts to use file contents to determine whether
 the code is C or C++, and based on that chooses whether to enable
 `c-ts-mode' or `c++-ts-mode'." t)
-(make-obsolete 'c-or-c++-ts-mode 'c-or-c++-mode "30.1")
+(defalias 'c-or-c++-mode #'c-or-c++-ts-mode)
 (when (boundp 'treesit-major-mode-remap-alist) (add-to-list 'treesit-major-mode-remap-alist '(c-mode . c-ts-mode)) (add-to-list 'treesit-major-mode-remap-alist '(c++-mode . c++-ts-mode)) (add-to-list 'treesit-major-mode-remap-alist '(c-or-c++-mode . c-or-c++-ts-mode)))
-(register-definition-prefixes "c-ts-mode" '("c-ts-"))
+(register-definition-prefixes "c-ts-mode" '("c++-mode-map" "c-"))
 
 
 ;;; Generated autoloads from calendar/cal-bahai.el
@@ -3620,47 +3622,6 @@ control).  See \"cc-mode.el\" for more info.
  (add-to-list 'auto-mode-alist '("\\.lex\\'" . c-mode))
  (add-to-list 'auto-mode-alist '("\\.i\\'" . c-mode))
  (add-to-list 'auto-mode-alist '("\\.ii\\'" . c++-mode))
-(autoload 'c-mode "cc-mode"
-"Major mode for editing C code.
-
-To submit a problem report, enter `\\[c-submit-bug-report]' from a
-`c-mode' buffer.  This automatically sets up a mail buffer with version
-information already added.  You just need to add a description of the
-problem, including a reproducible test case, and send the message.
-
-To see what version of CC Mode you are running, enter `\\[c-version]'.
-
-The hook `c-mode-common-hook' is run with no args at mode
-initialization, then `c-mode-hook'.
-
-Key bindings:
-\\{c-mode-map}" t)
-(autoload 'c-or-c++-mode "cc-mode"
-"Analyze buffer and enable either C or C++ mode.
-
-Some people and projects use .h extension for C++ header files
-which is also the one used for C header files.  This makes
-matching on file name insufficient for detecting major mode that
-should be used.
-
-This function attempts to use file contents to determine whether
-the code is C or C++ and based on that chooses whether to enable
-`c-mode' or `c++-mode'." t)
-(autoload 'c++-mode "cc-mode"
-"Major mode for editing C++ code.
-To submit a problem report, enter `\\[c-submit-bug-report]' from a
-c++-mode buffer.  This automatically sets up a mail buffer with
-version information already added.  You just need to add a description
-of the problem, including a reproducible test case, and send the
-message.
-
-To see what version of CC Mode you are running, enter `\\[c-version]'.
-
-The hook `c-mode-common-hook' is run with no args at mode
-initialization, then `c++-mode-hook'.
-
-Key bindings:
-\\{c++-mode-map}" t)
  (add-to-list 'auto-mode-alist '("\\.m\\'" . objc-mode))
 (autoload 'objc-mode "cc-mode"
 "Major mode for editing Objective C code.
@@ -3678,21 +3639,6 @@ initialization, then `objc-mode-hook'.
 Key bindings:
 \\{objc-mode-map}" t)
  (add-to-list 'auto-mode-alist '("\\.java\\'" . java-mode))
-(autoload 'java-mode "cc-mode"
-"Major mode for editing Java code.
-To submit a problem report, enter `\\[c-submit-bug-report]' from a
-`java-mode' buffer.  This automatically sets up a mail buffer with
-version information already added.  You just need to add a description
-of the problem, including a reproducible test case, and send the
-message.
-
-To see what version of CC Mode you are running, enter `\\[c-version]'.
-
-The hook `c-mode-common-hook' is run with no args at mode
-initialization, then `java-mode-hook'.
-
-Key bindings:
-\\{java-mode-map}" t)
  (add-to-list 'auto-mode-alist '("\\.idl\\'" . idl-mode))
 (autoload 'idl-mode "cc-mode"
 "Major mode for editing CORBA's IDL, PSDL and CIDL code.
@@ -3745,7 +3691,7 @@ initialization, then `awk-mode-hook'.
 
 Key bindings:
 \\{awk-mode-map}" t)
-(register-definition-prefixes "cc-mode" '("awk-mode-map" "c++-mode-" "c-" "idl-mode-" "java-mode-" "objc-mode-" "pike-mode-"))
+(register-definition-prefixes "cc-mode" '("awk-mode-map" "c++-mode-syntax-table" "c-" "idl-mode-" "java-mode-syntax-table" "objc-mode-" "pike-mode-"))
 
 
 ;;; Generated autoloads from progmodes/cc-styles.el
@@ -19881,8 +19827,9 @@ this mode runs the hook `java-ts-mode-hook', as the final or
 penultimate step during initialization.
 
 \\{java-ts-mode-map}" t)
+(defalias 'java-mode #'java-ts-mode)
 (when (boundp 'treesit-major-mode-remap-alist) (add-to-list 'treesit-major-mode-remap-alist '(java-mode . java-ts-mode)))
-(register-definition-prefixes "java-ts-mode" '("java-ts-"))
+(register-definition-prefixes "java-ts-mode" '("java-"))
 
 
 ;;; Generated autoloads from cedet/semantic/wisent/javascript.el

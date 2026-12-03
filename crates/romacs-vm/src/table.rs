@@ -936,7 +936,7 @@ impl<T> Table<T> {
     }
     /// A minor's start. To its mark every old entry counts as reached
     /// (`raw`), but those it must read again, here the ones stored into
-    /// since the last collection (and `read_again_at`'s). Each of those is
+    /// since the last collection. Each of those is
     /// made young for this collection and returned, for the mark to claim
     /// and read as it does the young; being roots, all survive, and the
     /// sweep leaves them old again. No other colour is written. A minor that
@@ -1007,21 +1007,6 @@ impl<T> Table<T> {
         self.colors.iter().zip(&self.entries).enumerate()
             .filter(|&(i, (&color, entry))| unreached(color, self.sticky) && !self.reached_as_image(i) && wanted(entry))
             .map(|(i, _)| i as u32).collect()
-    }
-    /// As `read_again`, of the entries AT alone: the old ones WHOLE asks for.
-    pub(crate) fn read_again_at(&mut self, at: &[u32], whole: &dyn Fn(&T) -> bool) -> Vec<usize> {
-        let mut again = Vec::new();
-        let (colors, entries) = (&mut self.colors, &self.entries);
-        for i in at.iter().map(|&i| i as usize) {
-            let (Some(color), Some(entry)) = (colors.get_mut(i), entries.get(i)) else { continue };
-            if *color & (IN_USE | OLD) == (IN_USE | OLD) && whole(entry) {
-                *color &= !OLD;
-                // Young for this collection: its sweep must meet it.
-                self.cards.set(i / CARD, STORED);
-                again.push(i);
-            }
-        }
-        again
     }
     /// Every entry in use becomes old, as a sweep would leave it, and the log
     /// is empty: what a world image holds, whose every entry is old to the

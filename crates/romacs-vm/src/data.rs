@@ -1043,8 +1043,19 @@ impl Vm {
         match self.update_element(i, at, value) {
             Ok(()) => true,
             Err(crate::table::SlotFault::OutOfRange) => false,
-            Err(crate::table::SlotFault::NotSlots) => self.aset_string_in_place(i, at, value),
+            Err(crate::table::SlotFault::NotSlots) => match self.objects[i] {
+                Object::CharTable(_) => self.aset_char_table(i, at, value),
+                _ => self.aset_string_in_place(i, at, value),
+            },
         }
+    }
+
+    /// `aset` of a char table, as the generic path's: a write it refuses
+    /// changes nothing, so that path raises its error.
+    #[inline(never)]
+    fn aset_char_table(&mut self, i: usize, at: usize, value: Value) -> bool {
+        let slot = self.literal_table_slot(value);
+        self.char_table_at_mut(i).is_some_and(|table| table.set_range_slot(at, at, slot).is_ok())
     }
 
     // Keep the string work out of the vector and record store's register frame.
@@ -1668,7 +1679,11 @@ impl Vm {
                         if index >= v.len { return Err("index out of range".into()); }
                         v.set(index, value != Value::NIL);
                     }
-                    Object::CharTable(t) => t.set_range_slot(index, index, table_slot)?,
+                    Object::CharTable(t) => {
+                        // `char_table_at_mut`'s count, the entry already in hand.
+                        self.char_table_writes += 1;
+                        t.set_range_slot(index, index, table_slot)?;
+                    }
                     Object::Vector(_) | Object::Record(_) => unreachable!("stored above"),
                     Object::Bytes(v) => {
                         if index >= v.len() { return Err("index out of range".into()); }

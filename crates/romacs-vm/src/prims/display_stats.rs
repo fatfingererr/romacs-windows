@@ -17,8 +17,9 @@ use crate::Value;
 // later question of the same redisplay extends is not another), and
 // `window-text-bytes', the buffer bytes every conversion asked for, those
 // extending one and those the display iterator refused included; and
-// `check-mismatches', the reused windows `romacs-display-check' found to differ from a full
-// build.  That check's own builds are in every count
+// `check-mismatches', the reused windows and status bar lines `romacs-display-check' found
+// to differ from a full build; `band-pieces-reused', the elements of the status bar's format
+// a rebuild spliced in without expanding them again.  That check's own builds are in every count
 // they add to.  RESET non-nil starts every count over after reading it.
 defsubr! { name = "romacs--display-stats", gnu = "romacs:display", effect = Global,
 fn display_stats(cx; optional reset: Value) {
