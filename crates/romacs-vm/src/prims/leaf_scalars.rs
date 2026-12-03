@@ -32,6 +32,12 @@ fn exp(cx, arg: Value) {
 
 defsubr! { name = "number-to-string", gnu = "data.c:3067", effect = Reads,
 fn number_to_string(cx, arg: Value) {
+    // A fixnum's digits written straight into the string's own bytes.
+    if let Some(n) = arg.integer_value() {
+        let mut bytes = crate::data::StrBytes::new();
+        std::fmt::Write::write_fmt(&mut bytes, format_args!("{n}")).expect("a string takes any digits");
+        return Ok(cx.make_string(bytes, false));
+    }
     let text = if let Some(n) = cx.bigint_value(arg) { n.to_string() } else {
         let n = cx.float_value(arg).map_err(|_| Fault::Wrong("numberp", arg))?;
         let symbol = cx.intern("float-output-format");
