@@ -204,11 +204,12 @@ Normal enters Insert on the way in, Insert leaves on the way out."
           ((and (not editable) (eq romacs-browser-key-state 'insert)) (romacs-browser--set-key-state 'normal)))))
 
 (defun romacs-browser--gone-line (type plist)
-  "The line a buffer shows for its page's death by event TYPE with PLIST:
-what happened, and the key that opens the page again."
+  "The text a buffer shows for its page's death by event TYPE with PLIST:
+what happened (for a failed start, its whole message, the reason
+included), and the key that opens the page again."
   (concat (pcase type
             ('crashed "The page crashed.")
-            ('start-failed (car (split-string (or (plist-get plist :message) "The browser could not start.") "\n")))
+            ('start-failed (string-trim (or (plist-get plist :message) "The browser could not start.")))
             (_ "The page is gone: the browser ended."))
           (substitute-command-keys "  \\<romacs-browser-mode-map>\\[romacs-browser-reload] opens it again.")))
 

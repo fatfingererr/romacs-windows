@@ -337,7 +337,9 @@ tries again."
               (let ((failed romacs-browser-page))
                 (should-not (eq failed next))
                 (should (romacs-browser-tests--until
-                         (lambda () (romacs-browser-tests--gone "The browser could not start.  g opens it again."))))
+                         (lambda () (romacs-browser-tests--gone
+                                     (concat (plist-get (romacs-browser-status) :error) "  g opens it again.")))))
+                (should (string-match-p (concat "\\`The browser could not start\\.\n" (regexp-quote bad) ": ") (buffer-string)))
                 (should (equal (car freed) (cons failed 9)))
                 (romacs-browser-reload)
                 (should-not (eq romacs-browser-page failed))
