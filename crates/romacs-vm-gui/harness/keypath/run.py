@@ -22,7 +22,7 @@ from score import held_summary, latency_summary, refresh_summary
 from trials import PHASES, Row, calibrate, observe_refresh, phase, warmup
 
 HERE = Path(__file__).resolve().parent
-FIXTURES = (*apps.FIXTURES, "chat", "terminal")
+FIXTURES = (*apps.FIXTURES, *apps.CHATS, "terminal")
 # A timed session that starts or ends with the 1-minute load average above
 # this is labelled SMOKE: its latencies are not a quiet host's.
 SMOKE_LOAD = 8
@@ -53,6 +53,12 @@ def args_for(argv=None):
     parser.add_argument("--runtime", type=Path, default=os.environ.get("ROMACS_RUNTIME_ROOT", HERE.parents[3]))
     parser.add_argument("--lisp", type=Path, default=os.environ.get("ROMACS_LISP_DIR"))
     parser.add_argument("--agent-bin-dir", type=Path, help="agent host and MCP companions for chat")
+    parser.add_argument("--agent-stream", type=Path, metavar="JOURNAL",
+                        help="in Romacs editor fixtures, agent_stream/'s chat streams JOURNAL beside the typed buffer")
+    parser.add_argument("--agent-stream-pace", choices=("real", "fast", "none"), default="real",
+                        help="its feed's pace from the first key; none shows the chat idle (the control)")
+    parser.add_argument("--usage-log", action="store_true",
+                        help="in the chat fixtures, Romacs logs its usage to app/usage.jsonl, flushed each second")
     parser.add_argument("--grammars", type=Path,
                         help="Emacs tree-sitter grammar directory (default: the grammars Romacs links, built)")
     parser.add_argument("--native", type=Path, required=True, help="directory from build-native.sh")
@@ -68,7 +74,8 @@ def args_for(argv=None):
         if command is None:
             parser.error(f"supply --{attr} with an executable path")
         setattr(args, attr, command)
-    for attr in ("native", "output", "runtime", "lisp", "mesa", "grammars", "lisp_share_classifier", "agent_bin_dir"):
+    for attr in ("native", "output", "runtime", "lisp", "mesa", "grammars", "lisp_share_classifier", "agent_bin_dir",
+                 "agent_stream"):
         value = getattr(args, attr)
         if value is not None:
             setattr(args, attr, value.expanduser().resolve())
@@ -102,7 +109,7 @@ def workloads(spec, selection="all"):
     if spec.fixture == "wrap":
         rows = motion.DOWN
     else:
-        rows = PHASES if spec.fixture == "chat" else PHASES + motion.PHASES
+        rows = PHASES if spec.fixture in apps.CHATS else PHASES + motion.PHASES
     keep = {"all": PHASES + motion.PHASES, "letters": PHASES, "motion": motion.PHASES}[selection]
     return tuple(name for name in rows if name in keep)
 
@@ -162,12 +169,12 @@ def open_session(result, root, spec, args, binary):
         if spec.app == "gnu" and (app_root / "display").read_text().strip() != "window-system=pgtk":
             yield "refused", "GNU oracle did not open a native pgtk Wayland frame"
             return
-        if spec.fixture == "chat":
+        if spec.fixture in apps.CHATS:
             wait((app_root / "provider" / "provider-ready").is_file, "synthetic Codex handshake", 40, app)
         log = root / "compositor.stderr"
         wait(lambda: "[map] identifier=" in log.read_text(errors="replace"), "mapped application surface", 55, app)
         result["startup_ready_ms"] = (time.monotonic_ns() - started)/1e6
-        marker = calibrate(lab, app, app_root, spec.terminal, centered=not spec.terminal and spec.fixture != "chat")
+        marker = calibrate(lab, app, app_root, spec.terminal, centered=not spec.terminal and spec.fixture not in apps.CHATS)
         warmup(lab, marker, app, app_root, spec)
         result["startup_through_calibration_ms"] = (time.monotonic_ns() - started)/1e6
         result["marker"] = dict(caret=marker.caret, pitch=marker.pitch, roi=marker.roi)
