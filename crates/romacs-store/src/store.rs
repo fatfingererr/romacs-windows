@@ -41,7 +41,8 @@ impl<V> Default for Store<V> {
 }
 
 /// A Lisp turn's edits to one buffer: its reads see the snapshot it began
-/// from plus its own edits; its ops commit together.
+/// from plus its own edits; its ops commit together. What it pushes is its
+/// own until then (`oplog`), so dropping it frees all of that.
 pub struct Txn<V> {
     id: TextId,
     base: u64,
@@ -151,7 +152,8 @@ impl<V: Value> Store<V> {
     }
 
     /// Commit TXN and give the head's new version: its edits become the
-    /// head when the head is still its base.
+    /// head when the head is still its base; one with none leaves the head
+    /// as it was, writing on in place.
     ///
     /// # Errors
     /// `NoText`, or `Conflict` when something landed since the base;
@@ -167,7 +169,9 @@ impl<V: Value> Store<V> {
                 head: head.version(),
             });
         }
-        *head = txn.working;
+        if !txn.ops.is_empty() {
+            *head = txn.working;
+        }
         Ok(head.version())
     }
 }

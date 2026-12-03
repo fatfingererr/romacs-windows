@@ -511,7 +511,9 @@ mod tests {
     fn a_trim_copies_no_retained_page() {
         let empty = || Op::Props {
             range: 0..0,
-            edit: PropEdit::Remove { keys: vec![] },
+            edit: PropEdit::Remove {
+                keys: Arc::from([]),
+            },
         };
         for n in [1_000_usize, 100_000] {
             let shared = set(1);

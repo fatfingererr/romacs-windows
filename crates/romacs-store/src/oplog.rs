@@ -1,12 +1,13 @@
 //! A buffer's op log: the newest ops, in chunks of `CHUNK` slots each
-//! written once. Cloning it (a snapshot) shares every chunk. A push writes
-//! the open chunk's next slot, which no clone has read, so it copies and
-//! clones nothing; only two clones pushing at the same slot (a transaction
-//! and the head it began from) copy that chunk's prefix, once. A full
-//! chunk is sealed by moving it, and a trim drops the oldest whole chunk:
-//! no kept op is copied, cloned or freed. An op a clone set past this
-//! log's length (an abandoned transaction's) lives, unread, until the
-//! open chunk goes: this log's next push forks it.
+//! written once. Cloning it (a snapshot, a transaction's base) shares
+//! every chunk. The log cloned from writes on into its open chunk's next
+//! slot, which no clone reads, so a push copies and clones nothing. A clone
+//! never writes a chunk it shares: its first push, unless it seals, forks
+//! the open chunk, copying its prefix once (O(1) a clone, as ops share
+//! their payloads). So what a transaction pushes is its own until it
+//! commits, and an abandoned one frees it all. A full chunk is sealed by
+//! moving it, and a trim drops the oldest whole chunk: no kept op is
+//! copied, cloned or freed.
 
 #[cfg(test)]
 use crate::live::Seen;
@@ -34,8 +35,11 @@ impl<T> Chunk<T> {
 pub(crate) struct OpLog<T> {
     sealed: Arc<VecDeque<Arc<Chunk<T>>>>,
     open: Arc<Chunk<T>>,
-    /// The open chunk's slots this log holds; a clone may have set more.
+    /// The open chunk's slots this log holds; the log it was cloned from
+    /// may have set more.
     open_len: usize,
+    /// Whether this log is a clone that has not forked the open chunk.
+    shared_open: bool,
 }
 
 impl<T> Clone for OpLog<T> {
@@ -44,6 +48,7 @@ impl<T> Clone for OpLog<T> {
             sealed: Arc::clone(&self.sealed),
             open: Arc::clone(&self.open),
             open_len: self.open_len,
+            shared_open: true,
         }
     }
 }
@@ -54,6 +59,7 @@ impl<T> Default for OpLog<T> {
             sealed: Arc::default(),
             open: Arc::new(Chunk::new()),
             open_len: 0,
+            shared_open: false,
         }
     }
 }
@@ -87,9 +93,13 @@ impl<T: Clone> OpLog<T> {
             if (sealed.len() - 1) * CHUNK >= keep {
                 gone = sealed.pop_front();
             }
-            self.open_len = 0;
+            (self.open_len, self.shared_open) = (0, false);
+        }
+        if self.shared_open {
+            self.fork();
         }
         if let Err(item) = self.open.0[self.open_len].set(item) {
+            // Only a clone could have set it, and clones fork first.
             self.fork();
             let _ = self.open.0[self.open_len].set(item);
         }
@@ -97,19 +107,19 @@ impl<T: Clone> OpLog<T> {
         gone
     }
 
-    /// A fresh open chunk holding this log's prefix of the shared one,
-    /// which a clone has pushed past.
+    /// A fresh open chunk of its own holding this log's prefix of the
+    /// shared one.
     fn fork(&mut self) {
         let fresh = Chunk::new();
         for (slot, item) in fresh.0.iter().zip(self.open.items().take(self.open_len)) {
             let _ = slot.set(item.clone());
         }
-        self.open = Arc::new(fresh);
+        (self.open, self.shared_open) = (Arc::new(fresh), false);
     }
 
     /// Calls F on the items whose slot SEEN has not met, newest first:
-    /// every set slot of the chunks it holds, those a clone set past its
-    /// length too, since they live as long.
+    /// every set slot of the chunks it holds, those the log it was cloned
+    /// from set past its length too, since they live as long.
     #[cfg(test)]
     pub(crate) fn walk_new(&self, seen: &mut Seen, f: &mut impl FnMut(&T)) {
         let open = self.open.0.iter().rev();
@@ -149,7 +159,7 @@ mod tests {
     }
 
     #[test]
-    fn a_clone_shares_chunks_and_a_second_push_at_a_slot_forks_it() {
+    fn a_clone_forks_before_it_writes_and_the_log_it_came_from_writes_in_place() {
         let mut head = OpLog::default();
         for i in 0..70 {
             let _ = head.push(i, 1_000);
@@ -157,16 +167,30 @@ mod tests {
         let snap = head.clone();
         let mut txn = head.clone();
         let _ = txn.push(100, 1_000);
+        assert!(
+            snap.open.0[6].get().is_none(),
+            "the clone wrote a shared slot"
+        );
         let _ = head.push(200, 1_000);
         assert!(Arc::ptr_eq(&snap.sealed, &head.sealed));
         assert!(
-            Arc::ptr_eq(&snap.open, &txn.open),
-            "the first push wrote in place"
+            Arc::ptr_eq(&snap.open, &head.open),
+            "the head wrote in place"
         );
-        assert!(!Arc::ptr_eq(&snap.open, &head.open), "the second forked");
+        assert!(!Arc::ptr_eq(&snap.open, &txn.open), "the clone forked");
         assert_eq!(items(&txn)[..2], [100, 69]);
         assert_eq!(items(&head)[..2], [200, 69]);
         assert_eq!(items(&snap)[0], 69);
         assert_eq!((snap.len(), txn.len(), head.len()), (70, 71, 71));
+        let mut full = head.clone();
+        for i in 0..57 {
+            let _ = full.push(300 + i, 1_000);
+        }
+        let mut sealing = full.clone();
+        let _ = sealing.push(400, 1_000);
+        assert!(
+            Arc::ptr_eq(sealing.sealed.back().expect("sealed"), &full.open),
+            "a seal copies nothing"
+        );
     }
 }
