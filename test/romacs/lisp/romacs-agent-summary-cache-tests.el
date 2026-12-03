@@ -15,6 +15,7 @@
   (require 'romacs-agent-test-stored))
 (require 'romacs-agent-summary)
 (require 'romacs-agent-board)
+(require 'romacs-agent-menu)
 (require 'romacs-agent-watch)
 (require 'romacs-agent-codex)
 
@@ -91,6 +92,113 @@ of all, equal those made anew; each is kept again for the next change."
     (romacs-agent-summary-cache-tests--same)
     (romacs-agent--raise lead '(:type usage :context-used 900 :seq 15))
     (romacs-agent-summary-cache-tests--same)))
+
+(defmacro romacs-agent-summary-cache-tests--counting (made &rest body)
+  "Run BODY counting in MADE each summary made (`romacs-agent-summary--of')."
+  (declare (indent 1))
+  `(let ((of (symbol-function 'romacs-agent-summary--of)))
+     (cl-letf (((symbol-function 'romacs-agent-summary--of)
+                (lambda (&rest args) (cl-incf ,made) (apply of args))))
+       ,@body)))
+
+(ert-deftest romacs-agent-summary-cache-keeps-it-through-a-stream ()
+  ;; A stream's increments change nothing a summary says but the time: the
+  ;; kept one says the new time and is not made again; the next other
+  ;; event makes it again.
+  (romacs-agent-summary-cache-tests--with
+    (let ((id (romacs-agent-id lead)) (made 0))
+      (romacs-agent--raise lead '(:type input :seq 11 :request "p11" :text "Go" :time 100.0))
+      (romacs-agent-summary id)
+      (romacs-agent-summary-cache-tests--counting made
+        (romacs-agent--raise lead '(:type delta :text "Hel" :message "m1" :seq 12 :time 101.0))
+        (romacs-agent--raise lead '(:type thinking :text "Hmm" :seq 13 :time 102.0))
+        (romacs-agent--raise lead '(:type tool-output :id "t1" :text "out\n" :seq 14 :time 103.0))
+        (should (eql (romacs-agent-summary-last-time (romacs-agent-summary id)) 103.0))
+        (should (= made 0))
+        (romacs-agent--raise lead '(:type done :seq 15 :time 104.0))
+        (romacs-agent-summary id)
+        (should (= made 1)))
+      (romacs-agent-summary-cache-tests--same))))
+
+(ert-deftest romacs-agent-summary-cache-drops-it-for-a-copy-s-stream ()
+  ;; Another record of the same id (a replay's copy) streaming says
+  ;; nothing of the session its summary was made from.
+  (romacs-agent-summary-cache-tests--with
+    (let* ((id (romacs-agent-id lead))
+           (copy (romacs-agent--make :id id :harness 'codex :provider "codex" :cwd "/p/cache/" :state 'running)))
+      (romacs-agent--raise lead '(:type input :seq 11 :request "p11" :text "Go" :time 100.0))
+      (romacs-agent-summary id)
+      (romacs-agent--raise copy '(:type delta :text "Old" :message "m0" :seq 3 :time 5.0))
+      (should (eql (romacs-agent-summary-last-time (romacs-agent-summary id)) 100.0))
+      (romacs-agent-summary-cache-tests--same))))
+
+(ert-deftest romacs-agent-summary-cache-keeps-it-through-a-streamed-line ()
+  ;; A harness's journal line of a stream's increment alone leaves the
+  ;; summary kept, retimed; a line with more makes it again.
+  (romacs-agent-summary-cache-tests--with
+    (let ((id (romacs-agent-id lead)) (made 0)
+          (line (lambda (seq out)
+                  (json-parse-string (format "{\"seq\":%d,\"t\":%d.5,\"out\":%s}" seq seq out)))))
+      (romacs-agent--raise lead '(:type input :seq 11 :request "p11" :text "Go" :time 100.0))
+      (romacs-agent-summary id)
+      (romacs-agent-summary-cache-tests--counting made
+        (romacs-agent--record
+         lead (funcall line 12 "{\"method\":\"item/agentMessage/delta\",\"params\":{\"itemId\":\"i1\",\"delta\":\"Hi\"}}"))
+        (should (eql (romacs-agent-summary-last-time (romacs-agent-summary id)) 12.5))
+        (should (= made 0))
+        (romacs-agent--record lead (funcall line 13 "\"not a message\""))
+        (romacs-agent-summary id)
+        (should (= made 1)))
+      (romacs-agent-summary-cache-tests--same))))
+
+(ert-deftest romacs-agent-summary-cache-default-effort-follows-program-switch ()
+  ;; `romacs-agent-summary-default-effort' is computed on demand: switching
+  ;; the harness's inherited program (invalidating its saved models stamp)
+  ;; or mutating a provider row in place is seen after a delta and after
+  ;; `done', both on the summary and in the chat's Effort menu label.
+  (romacs-agent-summary-cache-tests--with
+    (let* ((id (romacs-agent-id lead))
+           (dir (make-temp-file "romacs-effort-prog-" t))
+           (prog-a (expand-file-name "codex-a" dir))
+           (prog-b (expand-file-name "codex-b" dir))
+           (provider-row (list "codex" :harness 'codex))
+           (romacs-agent-machines nil)
+           (romacs-agent-providers (list provider-row))
+           (romacs-agent-models '((codex ("m" :default-effort "high" :efforts ("low" "high")))))
+           (romacs-agent-codex-program prog-a)
+           (romacs-agent--models-probes (make-hash-table :test #'equal))
+           (made 0))
+      (unwind-protect
+          (progn
+            (dolist (p (list prog-a prog-b))
+              (write-region "#!/bin/sh\n" nil p nil 'silent)
+              (set-file-modes p #o755))
+            (setf (romacs-agent-model lead) "m" (romacs-agent-options lead) nil)
+            (romacs-agent--keep-models (romacs-agent--instance "codex" 'codex)
+                                       '(("m" :default-effort "low" :efforts ("low" "high"))))
+            (with-temp-buffer
+              (romacs-agent-log-mode)
+              (romacs-agent-log--set-session lead)
+              (romacs-agent--raise lead '(:type input :seq 11 :request "p11" :text "Go" :time 100.0))
+              (should (equal (romacs-agent-summary-default-effort (romacs-agent-summary id)) "low"))
+              (should (equal (substring-no-properties (romacs-agent-menu--effort-label)) "Effort: low (default)"))
+              (setq romacs-agent-codex-program prog-b)
+              (romacs-agent-summary-cache-tests--counting made
+                (romacs-agent--record
+                 lead (json-parse-string
+                       "{\"seq\":12,\"t\":101.0,\"out\":{\"method\":\"item/agentMessage/delta\",\"params\":{\"itemId\":\"i1\",\"delta\":\"Hi\"}}}"))
+                (should (= made 0))
+                (should (equal (romacs-agent-summary-default-effort (romacs-agent-summary id)) "high"))
+                (should (equal (substring-no-properties (romacs-agent-menu--effort-label)) "Effort: high (default)"))
+                (romacs-agent--raise lead '(:type done :seq 13 :time 102.0))
+                (should (equal (romacs-agent-summary-default-effort (romacs-agent-summary id)) "high"))
+                (should (equal (substring-no-properties (romacs-agent-menu--effort-label)) "Effort: high (default)"))
+                (should (= made 1)))
+              ;; In-place mutation of the configured provider row is seen at once too.
+              (setcdr (last provider-row) (list :models '(("m" :default-effort "low" :efforts ("low" "high")))))
+              (should (equal (romacs-agent-summary-default-effort (romacs-agent-summary id)) "low"))
+              (should (equal (substring-no-properties (romacs-agent-menu--effort-label)) "Effort: low (default)"))))
+        (delete-directory dir t)))))
 
 (ert-deftest romacs-agent-summary-cache-follows-the-plan-offer ()
   (romacs-agent-summary-cache-tests--with

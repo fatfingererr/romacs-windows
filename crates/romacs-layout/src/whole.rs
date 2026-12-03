@@ -840,7 +840,7 @@ fn realize_face(face: &Face, default: Option<&Face>, id: FaceId, text: &str, fra
     if let Some(error) = failure { warn_once(format!("face family {:?} shows in {:?}: {error}", face.family, request.family)); }
     let mut unresolved: Vec<char> = published.unresolved.iter().map(|&(ch, _)| ch).collect();
     for icon in text.chars().filter(|&c| is_icon(c)) {
-        match resolver.resolve_sole(&request, icon) {
+        match crate::resolve_icon(resolver, &request, icon) {
             Ok(resolution) => {
                 frame.fonts.entry(resolution.font.id).or_insert_with(|| resolution.font.clone());
                 frame.char_fonts.entry(id).or_default().insert(icon, resolution.glyph);

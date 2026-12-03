@@ -109,7 +109,6 @@
 
 ;;; Code:
 
-(require 'pcvs-util)
 (require 'easy-mmode)
 (autoload 'vc-find-revision "vc")
 (autoload 'vc-diff-internal "vc")

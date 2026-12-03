@@ -105,6 +105,19 @@ pub(super) fn trim_after_graves(asked: usize) {
     });
 }
 
+/// A VM's last field: once the VM's other fields are dropped, the arena's
+/// free memory goes back to the system (`world::arena::settle`), on the
+/// graves' thread, behind any graves the VM left.
+#[derive(Default, romacs_snapshot::Snapshot)]
+pub(crate) struct ArenaSettle;
+
+impl Drop for ArenaSettle {
+    fn drop(&mut self) {
+        // HOST(pure): schedules work on the graves' Rayon pool of this process, no outside resource (rule 5)
+        undertaker().spawn(crate::world::arena::settle);
+    }
+}
+
 fn threads_named(name: &'static str, n: usize) -> rayon::ThreadPool {
     let pool = crate::host::with_signals_blocked(|| rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(move |i| format!("{name}-{i}")).build());
     pool.expect("collector threads")

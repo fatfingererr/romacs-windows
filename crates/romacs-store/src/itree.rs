@@ -6,8 +6,8 @@
 //! overlay it moves: one whose limit passes it, or, for an insert at that
 //! limit, whose `rear` is there. It shifts the rest in one tag, so it costs
 //! O((1 + k) log o) for the k overlays it moves, and writes only them; the
-//! search for overlays a delete empties is a query of its own. Queries
-//! prune by start and limit alike.
+//! search for overlays a delete empties is a query of its own, meeting the
+//! empty overlays at its start. Queries prune by start and limit alike.
 //! Nodes live in a chunked arena and ids in a hash trie (`persist`), so a
 //! snapshot shares them. Positions are below 4 GiB, as the anchors'.
 

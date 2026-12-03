@@ -413,7 +413,6 @@ This should be the raw file contents, not `Info-mode'."
       (goto-char (match-beginning 1)) ;; start of nodename as error position
       (info-xref-check-node (match-string 1)))))
 
-(defvar viper-mode) ;; quieten the byte compiler
 (defvar gnus-registry-install)
 
 ;;;###autoload
@@ -439,13 +438,8 @@ and can take a long time."
    (require 'cus-start)
    (require 'cus-load)
 
-   ;; These are `setq' rather than `let' since a let would unbind the
-   ;; variables after viper.el/gnus-registry.el have loaded, defeating the
-   ;; defvars in those files.  Of course it'd be better if those files
-   ;; didn't make interactive queries on loading at all, to allow for
-   ;; programmatic loading like here.
-   (unless (boundp 'viper-mode)
-     (setq viper-mode nil))  ;; avoid viper.el ask about viperizing
+   ;; `setq' rather than `let' since a let would unbind the variable after
+   ;; gnus-registry.el has loaded, defeating its defvar.
    (unless (boundp 'gnus-registry-install)
      (setq gnus-registry-install nil))  ;; avoid gnus-registry.el querying
 

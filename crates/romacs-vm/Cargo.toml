@@ -20,6 +20,8 @@ romacs-json = { path = "../romacs-json" }
 romacs-agent-log = { path = "../romacs-agent-log" }
 romacs-allocator.workspace = true
 romacs-logo = { path = "../romacs-logo" }
+# Romacs Icons' glyph names (prims/icons.rs).
+romacs-icon-font = { path = "../romacs-icon-font" }
 str_indices = "=0.4.4"
 serde_json = "1"
 num-bigint = "0.4"

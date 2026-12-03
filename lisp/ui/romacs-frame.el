@@ -10,17 +10,14 @@
 ;; the frame type to x-, w32-, ns-, pgtk-, haiku-, android- and tty- C
 ;; primitives.  Romacs has one display, described by one capability
 ;; record, `romacs-display'; the functions below read it instead
-;; (ledger/divergences VM2-DISPLAY1).  Loaded after frame.el, faces.el and
-;; term/tty-colors.el.
+;; (ledger/divergences VM2-DISPLAY1).  Loaded after frame.el and faces.el.
 ;;
 ;; Without a GUI the record is `romacs-display-headless': what pinned GNU
 ;; reports in batch for its initial terminal, so package tests see GNU's
 ;; batch answers.
 ;;
-;; Colors keep tty-colors.el's model (names, specs, approximation), fed
-;; from the record: a display with a :palette approximates to it, and one
-;; with 16777216 color cells and no palette shows every color exactly
-;; (`tty-color-24bit').
+;; Colors: Romacs has no text terminal, so every display, headless too,
+;; shows every color exactly, from the X11 database (`xw-color-values').
 ;;
 ;; Adapted from GNU frame.el: `frame-set-background-mode' is GNU's, with
 ;; the display type read from the record.
@@ -28,12 +25,11 @@
 ;;; Code:
 
 (defconst romacs-display-headless
-  `(:graphic nil :mouse nil :selections nil :symbol-keys nil
+  '(:graphic nil :mouse nil :selections nil :symbol-keys nil
     :screens 1 :pixel-width 80 :pixel-height 25 :mm-width nil :mm-height nil
     :backing-store not-useful :save-under not-useful
     :planes 3 :color-cells 0 :visual-class static-gray
-    :color nil :grayscale nil :display-type mono :background-mode dark
-    :palette ,tty-standard-colors)
+    :color nil :grayscale nil :display-type mono :background-mode dark)
   "The capabilities of the display Romacs has without a GUI.
 Each value is pinned GNU's batch answer for its initial terminal.")
 
@@ -44,8 +40,7 @@ Keys: :graphic, :mouse, :selections, :symbol-keys (booleans); :screens,
 :color-cells (numbers, mm sizes nil when unknown); :backing-store and
 :save-under (symbols); :visual-class, :display-type (`color', `grayscale'
 or `mono') and :background-mode (`light' or `dark'); :color, :grayscale
-(booleans); :palette, the (NAME INDEX R G B) colors the display can show,
-or nil when it shows any color.  The display functions of frame.el and
+(booleans).  The display functions of frame.el and
 faces.el read this record; the GUI sets it when it starts.")
 
 (defun romacs-display-get (key)
@@ -138,25 +133,20 @@ else the record's KEY, on a graphic display only."
   "Return non-nil if frames on DISPLAY can display shades of gray."
   (romacs-display-get :grayscale))
 
-(defun tty-color-alist (&optional _frame)
-  "Return the colors Romacs's display can show, as (NAME INDEX R G B).
-Nil when it shows any color."
-  (romacs-display-get :palette))
-
-(defun defined-colors (&optional _frame)
+(defun defined-colors (&optional frame)
   "Return a list of colors supported for a particular frame."
-  (mapcar #'car (or (romacs-display-get :palette) color-name-rgb-alist)))
+  (xw-defined-colors frame))
 
 (defun color-defined-p (color &optional frame)
   "Return non-nil if COLOR is supported on frame FRAME."
   (unless (member color '(unspecified "unspecified-bg" "unspecified-fg"))
-    (numberp (tty-color-translate color frame))))
+    (xw-color-defined-p color frame)))
 
 (defun color-values (color &optional frame)
   "Return a description of the color named COLOR on frame FRAME.
 The value is (RED GREEN BLUE), each between 0 and 65535, or nil."
   (unless (member color '(unspecified "unspecified-fg" "unspecified-bg"))
-    (tty-color-values color frame)))
+    (xw-color-values color frame)))
 
 (defun romacs--color-rgb (color frame)
   "The (RED GREEN BLUE) of COLOR, a list of them or a name, for `color-distance'."

@@ -83,6 +83,15 @@
   "Non-nil means refresh the hello when returning to it (notmuch-hello.el's option).")
 (put 'notmuch-hello-auto-refresh 'standard-value '(t))
 (put 'notmuch-hello-auto-refresh 'custom-type 'boolean)
+;; ibuffer.el stays out of the world as well; its formats are declared
+;; likewise, with GNU's standard value.
+(defvar ibuffer-formats
+  '((mark modified read-only locked " " (name 18 18 :left :elide) " " (size 9 -1 :right)
+          " " (mode 16 16 :left :elide) " " filename-and-process)
+    (mark " " (name 16 -1) " " filename))
+  "The ways ibuffer shows a buffer's line (ibuffer.el's option).")
+(put 'ibuffer-formats 'standard-value (list (custom-quote ibuffer-formats)))
+(put 'ibuffer-formats 'custom-type 'sexp)
 (require 'romacs-omarchy)
 
 (defconst romacs-defaults--session-options '(savehist-file save-place-file recentf-save-file)
@@ -165,7 +174,11 @@
     ;; The hello's counts refresh on `g' and when it is opened, not each time
     ;; its window shows it again: that rebuild runs every count through the
     ;; notmuch CLI while the keys meant for the hello wait.
-    (notmuch-hello-auto-refresh nil))
+    (notmuch-hello-auto-refresh nil)
+    ;; Each buffer's icon before its name (`romacs-icons-surfaces').
+    (ibuffer-formats '((mark modified read-only locked " " (icon 1 1) " " (name 18 18 :left :elide)
+                             " " (size 9 -1 :right) " " (mode 16 16 :left :elide) " " filename-and-process)
+                       (mark " " (name 16 -1) " " filename))))
   "Romacs's defaults, each (OPTION FORM [idle]): FORM is OPTION's standard value.
 They are set in this order while `romacs-defaults-mode' is on.  An `idle'
 setting, a mode the first frame does not need, is set at the session's
@@ -318,6 +331,11 @@ on before the user's init, unless started with -Q."
 (with-eval-after-load 'notmuch-hello
   ;; Likewise.
   (when romacs-defaults-mode (put 'notmuch-hello-auto-refresh 'standard-value '(nil))))
+
+(with-eval-after-load 'ibuffer
+  ;; Likewise.
+  (when romacs-defaults-mode
+    (put 'ibuffer-formats 'standard-value (cdr (assq 'ibuffer-formats romacs-defaults-settings)))))
 
 (defun romacs-defaults-start (quick)
   "Start this session's defaults; the GUI calls this before the user's init.
