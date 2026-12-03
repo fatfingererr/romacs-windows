@@ -152,6 +152,14 @@ and its comparison policy in its docstring:
   columns alone, padded past short lines, and nothing once it is gone.
   `--shots` keeps a PNG of each engine after every step.
 
+`restart_profile.py` times a start and an `M-x romacs-restart` of Romacs
+alone under a copy of a real init (`--init`, with `--config-file` and
+`--tree` for what it reads; never live data).  The report gives the
+launch phases, each loaded file, each restored buffer, and the
+processes' CPU, run delay, major faults and bytes read.  `--evict`
+starts from a cold page cache, and `--eval` adds a form before the init
+so you can compare an option.
+
 # Paired-session bench: agents drive GNU and Romacs side by side
 
 `bench/bench.py` is an MCP server for agents.  `bench_start` launches pinned

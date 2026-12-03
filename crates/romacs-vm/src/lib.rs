@@ -1521,21 +1521,6 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     caches_filled: Vec<u32>,
-    /// The objects holding char-table nodes (`gc::shares_nodes`), as the
-    /// last collection left them all, or None where no collection since a
-    /// compaction, a promotion or a restore knows them: the minor that needs
-    /// them then asks every object its kind (`Vm::node_holders`).
-    #[snapshot(at_rest)]
-    // Object indices and call-cache ids, as a minor reads them (gc.rs).
-    // GC_CLASS(Free)
-    shared_holders: Option<Vec<u32>>,
-    /// `char_table::writes` when the last collection or promotion ended:
-    /// while it is unchanged, no char-table node was written since, and a
-    /// minor reads no holder of one (`Vm::node_holders`). 0 after a restore,
-    /// which the process's count is past once anything wrote a node.
-    #[snapshot(at_rest)]
-    // GC_CLASS(Free)
-    node_writes: u64,
     /// Romacs's own mode-line segment values (`romacs-mode-line-*`) as
     /// the expander's forms, by variable slot, while the value is the same
     /// object: dropped when that value dies, rewritten when it moves.
@@ -1567,6 +1552,14 @@ pub struct Vm {
     // nothing.
     // GC_CLASS(Cache)
     status_bar_line: Option<display::BarLine>,
+    /// The pieces of the status bar's last line (`Vm::mode_line_spliced'):
+    /// the bands of its format's elements, as `status_bar_line' is one.
+    #[snapshot(at_rest)]
+    // Bands, as `status_bar_line' holds: their object constants are
+    // `Rooted` handles, and their `rule`s inert. Their read sets hold value
+    // bits only to compare, under a key that every collection changes.
+    // GC_CLASS(Cache)
+    status_bar_pieces: Option<display::BarPieces>,
     // GC_CLASS(Free)
     loader: loader::Loader,
     // GC_CLASS(Free)
@@ -1928,6 +1921,10 @@ pub struct Vm {
     /// copy of them, read as the native startup tables.
     // GC_CLASS(Free)
     native_case_serials: [u64; 4],
+    /// The writes to this VM's char tables so far (`Vm::char_table_at_mut`):
+    /// while it stands, no table a flat view or syntax summary read changed.
+    // GC_CLASS(Free)
+    char_table_writes: u64,
     /// The objects that name a buffer: each buffer's markers and overlays
     /// (GNU's BUF_MARKERS and overlay trees) and the windows, so a buffer's
     /// or a window are found without walking the heap. None until
@@ -2050,8 +2047,6 @@ impl Vm {
             treesit_queries: treesit::query_memo::Memo::default(),
             flat_tables: char_table::FlatTables::default(),
             string_pool: Default::default(),
-            shared_holders: None,
-            node_writes: 0,
             caches_filled: Vec::new(),
             names_added: Vec::new(),
             payload_settled: 0,
@@ -2059,6 +2054,7 @@ impl Vm {
             images: Default::default(),
             lambda_lists: Default::default(),
             status_bar_line: None,
+            status_bar_pieces: None,
             loader: loader::Loader::default(),
             source_cache: source_cache::SourceCache::default(),
             macros: HashSet::default(),
@@ -2132,6 +2128,7 @@ impl Vm {
             permanent_symbol_names: HashMap::default(),
             uninterned_slots: HashSet::default(),
             native_case_serials: [0; 4],
+            char_table_writes: 0,
             obarray_free_slots: Vec::new(),
             generated_symbols: HashMap::default(),
             generated_slots: HashMap::default(),

@@ -501,8 +501,13 @@ fn class_of(size: usize, align: usize) -> Option<usize> {
     } else {
         return None;
     };
-    while class < CLASSES && lowest_bit(class_size(class)) < align {
-        class += 1;
+    // Every class's size is a multiple of 16, so only a wider alignment
+    // searches. Unguarded, x86-64-v2 vectorized this search over the classes
+    // on every call: alloc ran about six times the instructions.
+    if align > 16 {
+        while class < CLASSES && lowest_bit(class_size(class)) < align {
+            class += 1;
+        }
     }
     (class < CLASSES).then_some(class)
 }
