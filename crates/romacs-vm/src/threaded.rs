@@ -5924,7 +5924,7 @@ unsafe fn sequence_read(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value
                 // A char table's own value when it is an immediate: nil
                 // reads the parent, and a uniprop table's compressed block
                 // is a string (`Vm::char_table_get` takes both).
-                data::Object::CharTable(t) => t.get(at).ok().filter(|v| *v != Value::NIL && !v.tag_is(0)),
+                data::Object::CharTable(t) => char_table_immediate(t, at),
                 _ => None,
             }
         };
@@ -5934,6 +5934,13 @@ unsafe fn sequence_read(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value
         *r.add(i.a) = value;
         advance(e, r, pc)
     }
+}
+/// A char table's own value at AT when it is an immediate, for
+/// `sequence_read`. Out of line: its `Result` kept a frame that turned that
+/// handler's `sealed_call`s from jumps into calls.
+#[inline(never)]
+fn char_table_immediate(t: &crate::char_table::CharTable, at: usize) -> Option<Value> {
+    t.get(at).ok().filter(|v| *v != Value::NIL && !v.tag_is(0))
 }
 /// `quiet_insert`'s append of string A to buffer B, a buffer of no family:
 /// the characters appended, or None for the general path.
