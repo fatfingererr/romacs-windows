@@ -17,18 +17,9 @@ impl Leaf<'_> {
     /// positions.
     pub fn point_positions(&mut self) -> std::result::Result<[i64; 3], Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        match &self.vm.objects[index] {
-            data::Object::Buffer(t) => {
-                let accessible = t.accessible();
-                let at = |b: ByteOffset| t.char_of_byte(b).map(|c| c.0 as i64 + 1).map_err(Fault::Error);
-                Ok([at(t.point)?, at(accessible.start)?, at(accessible.end)?])
-            }
-            data::Object::ByteBuffer(b) => {
-                let r = &b.restriction;
-                Ok([b.point.0 as i64 + 1, r.start.0 as i64 + 1, r.end.0 as i64 + 1])
-            }
-            _ => Err(Fault::Error("buffer required".into())),
-        }
+        let text = self.vm.text_at(index).map_err(Fault::Error)?;
+        let (begv, zv) = text.bounds().map_err(Fault::Error)?;
+        Ok([text.pt().map_err(Fault::Error)?, begv, zv])
     }
 
     /// Fbuffer_size of BUFFER, nil for the current one.
@@ -62,17 +53,10 @@ impl Leaf<'_> {
     pub fn goto_position(&mut self, position: Value) -> Out {
         let c = self.integer_or_marker(position)?.saturating_sub(1).max(0);
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        match self.vm.objects.entry_mut(index) {
-            data::Object::Buffer(t) => {
-                let accessible = t.accessible();
-                let c = (c as usize).min(t.len_chars());
-                t.point = t.byte_of_char(CharOffset(c)).map_err(Fault::Error)?.clamp(accessible.start, accessible.end);
-            }
-            data::Object::ByteBuffer(b) => {
-                b.point = ByteOffset(c as usize).clamp(b.restriction.start, b.restriction.end);
-            }
-            _ => return Err(Fault::Error("buffer required".into())),
-        }
+        let mut text = self.vm.text_at_mut(index).map_err(Fault::Error)?;
+        let c = (c as usize).min(text.read().len_chars());
+        let at = text.read().byte_of_char(CharOffset(c)).map_err(Fault::Error)?;
+        text.set_point_clipped(at);
         Ok(position)
     }
 

@@ -821,16 +821,9 @@ impl Vm {
     /// no position is converted until Lisp is to see one.
     fn regexp_search_buffer(&mut self) -> SearchResult<SearchBuffer> {
         let index = self.buffer_index()?;
-        Ok(match &self.objects[index] {
-            Object::Buffer(t) => {
-                let r = t.accessible();
-                SearchBuffer { index, accessible: r.start.0..r.end.0, point: t.point.0, multibyte: true }
-            }
-            Object::ByteBuffer(t) => {
-                SearchBuffer { index, accessible: t.restriction.start.0..t.restriction.end.0, point: t.point.0, multibyte: false }
-            }
-            _ => unreachable!("buffer_index validates"),
-        })
+        let text = self.text_at(index)?;
+        let r = text.accessible();
+        Ok(SearchBuffer { index, accessible: r.start.0..r.end.0, point: text.point().0, multibyte: text.multibyte() })
     }
     /// The one-based character position of byte BYTE in the buffer at
     /// object INDEX.
@@ -1502,11 +1495,7 @@ impl Vm {
                 return Ok(Value::NIL);
             }
         }
-        match self.objects.entry_mut(index) {
-            Object::Buffer(t) => t.point = ByteOffset(point + window.start),
-            Object::ByteBuffer(t) => t.point = ByteOffset(point + window.start),
-            _ => unreachable!("buffer_index validates"),
-        }
+        self.text_at_mut(index)?.set_point(ByteOffset(point + window.start));
         match value {
             Some(position) => Ok(Value::integer(i64::try_from(position).map_err(|e| Fault::Internal(e.to_string()))?)?),
             None => Ok(Value::NIL),

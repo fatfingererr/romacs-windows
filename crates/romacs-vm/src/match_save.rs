@@ -108,11 +108,8 @@ impl Vm {
     /// A register holds a signed position in its bits (`set-match-data`).
     fn match_byte(&self, buffer: Value, at: usize) -> Result<u32> {
         let clamped = |z: usize| (at as i64).clamp(1, z as i64 + 1) as usize - 1;
-        let byte = match self.object(buffer)? {
-            Object::Buffer(t) => t.byte_of_char(CharOffset(clamped(t.len_chars())))?.0,
-            Object::ByteBuffer(b) => clamped(b.bytes.len()),
-            _ => return Err("buffer required".into()),
-        };
+        let text = self.text(buffer)?;
+        let byte = text.byte_of_char(CharOffset(clamped(text.len_chars())))?.0;
         u32::try_from(byte).map_err(|_| "buffer too large".into())
     }
 
