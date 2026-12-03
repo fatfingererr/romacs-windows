@@ -773,11 +773,6 @@ disabled.
 (register-definition-prefixes "allout-widgets" '("allout-"))
 
 
-;;; Generated autoloads from cedet/semantic/analyze.el
-
-(register-definition-prefixes "semantic/analyze" '("semantic-a"))
-
-
 ;;; Generated autoloads from net/ange-ftp.el
 
 (define-obsolete-function-alias 'ange-ftp-re-read-dir #'ange-ftp-reread-dir "29.1")
@@ -1077,11 +1072,6 @@ archive.
 
 (fn &optional FORCE)")
 (register-definition-prefixes "arc-mode" '("arc" "tar-archive-from-tar"))
-
-
-;;; Generated autoloads from cedet/srecode/args.el
-
-(register-definition-prefixes "srecode/args" '("srecode-"))
 
 
 ;;; Generated autoloads from array.el
@@ -1453,20 +1443,6 @@ key2: value2
 (register-definition-prefixes "auth-source-pass" '("auth-source-pass-"))
 
 
-;;; Generated autoloads from cedet/ede/auto.el
-
-(autoload 'ede-add-project-autoload "ede/auto"
-"Add PROJAUTO, an EDE autoload definition to `ede-project-class-files'.
-Optional argument FLAG indicates how this autoload should be
-added.  Possible values are:
-  `generic' - A generic project type.  Keep this at the very end.
-  `unique' - A unique project type for a specific project.  Keep at the very
-             front of the list so more generic projects don't get priority.
-
-(fn PROJAUTO &optional FLAG)")
-(register-definition-prefixes "ede/auto" '("ede-"))
-
-
 ;;; Generated autoloads from progmodes/autoconf.el
 
 (autoload 'autoconf-mode "autoconf"
@@ -1478,11 +1454,6 @@ penultimate step during initialization.
 
 \\{autoconf-mode-map}" t)
 (register-definition-prefixes "autoconf" '("autoconf-"))
-
-
-;;; Generated autoloads from cedet/ede/autoconf-edit.el
-
-(register-definition-prefixes "ede/autoconf-edit" '("autoconf-"))
 
 
 ;;; Generated autoloads from autoinsert.el
@@ -1708,11 +1679,6 @@ definition of \"random distance\".)
 "Print a trace of Lisp function calls currently active.
 Output stream used is value of `standard-output'.")
 (register-definition-prefixes "backtrace" '("backtrace-"))
-
-
-;;; Generated autoloads from cedet/ede/base.el
-
-(register-definition-prefixes "ede/base" '("ede-"))
 
 
 ;;; Generated autoloads from progmodes/bat-mode.el
@@ -2250,11 +2216,6 @@ deletion, or > if it is flagged for displaying." t)
 (register-definition-prefixes "bookmark" '("bookmark-" "with-buffer-modified-unmodified"))
 
 
-;;; Generated autoloads from cedet/semantic/bovine.el
-
-(register-definition-prefixes "semantic/bovine" '("semantic-"))
-
-
 ;;; Generated autoloads from net/browse-url.el
 
 (defvar browse-url-browser-function 'browse-url-default-browser
@@ -2754,11 +2715,6 @@ and corresponding effects.
 
 (fn &optional ARG)")
 (register-definition-prefixes "bytecomp" '("batch-byte-compile-file" "byte" "compilation-safety" "displaying-byte-compile-warnings" "emacs-lisp-" "no-byte-compile"))
-
-
-;;; Generated autoloads from cedet/semantic/bovine/c.el
-
-(register-definition-prefixes "semantic/bovine/c" '("semantic"))
 
 
 ;;; Generated autoloads from progmodes/c-ts-common.el
@@ -3862,32 +3818,6 @@ See the documentation of `define-ccl-program' for the detail of CCL program.
 (register-definition-prefixes "ccl" '("ccl-"))
 
 
-;;; Generated autoloads from cedet/cedet.el
-
-(push '(cedet 2 0) package--builtin-versions)
-(register-definition-prefixes "cedet" '("cedet-"))
-
-
-;;; Generated autoloads from cedet/cedet-cscope.el
-
-(register-definition-prefixes "cedet-cscope" '("cedet-cscope-"))
-
-
-;;; Generated autoloads from cedet/cedet-files.el
-
-(register-definition-prefixes "cedet-files" '("cedet-"))
-
-
-;;; Generated autoloads from cedet/cedet-global.el
-
-(register-definition-prefixes "cedet-global" '("cedet-g"))
-
-
-;;; Generated autoloads from cedet/cedet-idutils.el
-
-(register-definition-prefixes "cedet-idutils" '("cedet-idutils-"))
-
-
 ;;; Generated autoloads from progmodes/cfengine.el
 
 (push '(cfengine 1 4) package--builtin-versions)
@@ -3969,11 +3899,6 @@ which clearly shows what the constituent characters are.
 ;;; Generated autoloads from emacs-lisp/chart.el
 
 (register-definition-prefixes "chart" '("chart"))
-
-
-;;; Generated autoloads from cedet/semantic/chart.el
-
-(register-definition-prefixes "semantic/chart" '("semantic-chart-"))
 
 
 ;;; Generated autoloads from emacs-lisp/check-declare.el
@@ -4727,11 +4652,6 @@ compiled during the Emacs build process." t)
 (register-definition-prefixes "comp" '("comp-" "native-comp" "no-native-compile"))
 
 
-;;; Generated autoloads from cedet/semantic/wisent/comp.el
-
-(register-definition-prefixes "semantic/wisent/comp" '("wisent-"))
-
-
 ;;; Generated autoloads from emacs-lisp/comp-common.el
 
 (autoload 'comp-function-type-spec "comp-common"
@@ -5065,21 +4985,6 @@ This is the value of `next-error-function' in Compilation buffers.
 
 (fn N &optional RESET)" t)
 (register-definition-prefixes "compile" '("compil" "define-compilation-mode" "kill-compilation"))
-
-
-;;; Generated autoloads from cedet/srecode/compile.el
-
-(register-definition-prefixes "srecode/compile" '("srecode-"))
-
-
-;;; Generated autoloads from cedet/semantic/analyze/complete.el
-
-(register-definition-prefixes "semantic/analyze/complete" '("semantic-analyze-"))
-
-
-;;; Generated autoloads from cedet/semantic/complete.el
-
-(register-definition-prefixes "semantic/complete" '("semantic-"))
 
 
 ;;; Generated autoloads from completion-preview.el
@@ -5469,11 +5374,6 @@ during initialization.
 (register-definition-prefixes "conf-mode" '("conf-"))
 
 
-;;; Generated autoloads from cedet/ede/config.el
-
-(register-definition-prefixes "ede/config" '("ede-"))
-
-
 ;;; Generated autoloads from emacs-lisp/copyright.el
 
 (put 'copyright-at-end-flag 'safe-local-variable 'booleanp)
@@ -5715,16 +5615,6 @@ A prefix arg suppresses display of that buffer.
 (register-definition-prefixes "cpp" '("cpp-"))
 
 
-;;; Generated autoloads from cedet/srecode/cpp.el
-
-(register-definition-prefixes "srecode/cpp" '("srecode-"))
-
-
-;;; Generated autoloads from cedet/ede/cpp-root.el
-
-(register-definition-prefixes "ede/cpp-root" '("ede-cpp-root-"))
-
-
 ;;; Generated autoloads from emacs-lisp/crm.el
 
 (autoload 'completing-read-multiple "crm"
@@ -5748,11 +5638,6 @@ with empty strings removed.
 
 (fn PROMPT TABLE &optional PREDICATE REQUIRE-MATCH INITIAL-INPUT HIST DEF INHERIT-INPUT-METHOD)")
 (register-definition-prefixes "crm" '("crm-"))
-
-
-;;; Generated autoloads from cedet/semantic/symref/cscope.el
-
-(register-definition-prefixes "semantic/symref/cscope" '("semantic-symref-cscope--line-re"))
 
 
 ;;; Generated autoloads from progmodes/csharp-mode.el
@@ -5850,16 +5735,6 @@ on what is seen near point.
 
 (fn SYMBOL)" t)
 (register-definition-prefixes "css-mode" '("css-" "scss-"))
-
-
-;;; Generated autoloads from cedet/srecode/ctxt.el
-
-(register-definition-prefixes "srecode/ctxt" '("srecode-"))
-
-
-;;; Generated autoloads from cedet/semantic/ctxt.el
-
-(register-definition-prefixes "semantic/ctxt" '("semantic-"))
 
 
 ;;; Generated autoloads from emulation/cua-base.el
@@ -6237,11 +6112,6 @@ GROUP is a symbol or its name; it defaults to `emacs'.
 (register-definition-prefixes "cus-theme" '("describe-theme-"))
 
 
-;;; Generated autoloads from cedet/ede/custom.el
-
-(register-definition-prefixes "ede/custom" '("ede-"))
-
-
 ;;; Generated autoloads from vc/cvs-status.el
 
 (autoload 'cvs-status-mode "cvs-status"
@@ -6377,70 +6247,6 @@ See also `dabbrev-abbrev-char-regexp' and \\[dabbrev-completion].
 
 (fn ARG)" t)
 (register-definition-prefixes "dabbrev" '("dabbrev-"))
-
-
-;;; Generated autoloads from cedet/data-debug.el
-
-(autoload 'data-debug-new-buffer "data-debug"
-"Create a new data-debug buffer with NAME.
-
-(fn NAME)")
-(register-definition-prefixes "data-debug" '("data-debug-"))
-
-
-;;; Generated autoloads from cedet/semantic/db.el
-
-(register-definition-prefixes "semantic/db" '("semanticdb-"))
-
-
-;;; Generated autoloads from cedet/semantic/db-debug.el
-
-(register-definition-prefixes "semantic/db-debug" '("semanticdb-"))
-
-
-;;; Generated autoloads from cedet/semantic/db-ebrowse.el
-
-(register-definition-prefixes "semantic/db-ebrowse" '("semanticdb-"))
-
-
-;;; Generated autoloads from cedet/semantic/db-el.el
-
-(register-definition-prefixes "semantic/db-el" '("semanticdb-"))
-
-
-;;; Generated autoloads from cedet/semantic/db-file.el
-
-(register-definition-prefixes "semantic/db-file" '("semanticdb-"))
-
-
-;;; Generated autoloads from cedet/semantic/db-find.el
-
-(register-definition-prefixes "semantic/db-find" '("semanticdb-"))
-
-
-;;; Generated autoloads from cedet/semantic/db-global.el
-
-(register-definition-prefixes "semantic/db-global" '("semanticdb-"))
-
-
-;;; Generated autoloads from cedet/semantic/db-javascript.el
-
-(register-definition-prefixes "semantic/db-javascript" '("semanticdb-"))
-
-
-;;; Generated autoloads from cedet/semantic/db-mode.el
-
-(register-definition-prefixes "semantic/db-mode" '("semanticdb-"))
-
-
-;;; Generated autoloads from cedet/semantic/db-ref.el
-
-(register-definition-prefixes "semantic/db-ref" '("semanticdb-ref-"))
-
-
-;;; Generated autoloads from cedet/semantic/db-typecache.el
-
-(register-definition-prefixes "semantic/db-typecache" '("semanticdb-"))
 
 
 ;;; Generated autoloads from net/dbus.el
@@ -6659,26 +6465,6 @@ To specify a nil argument interactively, exit with an empty minibuffer.
 (register-definition-prefixes "debug" '("debug" "inhibit-debug-on-entry"))
 
 
-;;; Generated autoloads from cedet/semantic/bovine/debug.el
-
-(register-definition-prefixes "semantic/bovine/debug" '("semantic-"))
-
-
-;;; Generated autoloads from cedet/semantic/analyze/debug.el
-
-(register-definition-prefixes "semantic/analyze/debug" '("semantic-analyze"))
-
-
-;;; Generated autoloads from cedet/semantic/debug.el
-
-(register-definition-prefixes "semantic/debug" '("semantic-debug-"))
-
-
-;;; Generated autoloads from cedet/semantic/decorate.el
-
-(register-definition-prefixes "semantic/decorate" '("semantic-"))
-
-
 ;;; Generated autoloads from delim-col.el
 
 (autoload 'delimit-columns-customize "delim-col"
@@ -6784,11 +6570,6 @@ the active region is killed instead of deleted.
 
 (fn &optional KILLP)" t)
 (register-definition-prefixes "delsel" '("del" "minibuffer-keyboard-quit"))
-
-
-;;; Generated autoloads from cedet/semantic/dep.el
-
-(register-definition-prefixes "semantic/dep" '("defcustom-mode-local-semantic-dependency-system-include-path" "semantic-"))
 
 
 ;;; Generated autoloads from emacs-lisp/derived.el
@@ -7138,11 +6919,6 @@ directory DIRNAME.
 (register-definition-prefixes "desktop" '("desktop-"))
 
 
-;;; Generated autoloads from cedet/ede/detect.el
-
-(register-definition-prefixes "ede/detect" '("ede-"))
-
-
 ;;; Generated autoloads from gnus/deuglify.el
 
 (autoload 'gnus-article-outlook-unwrap-lines "deuglify"
@@ -7400,11 +7176,6 @@ the word at mouse click.
 (register-definition-prefixes "dictionary" '("dictionary-" "global-dictionary-tooltip-mode" "help-word"))
 
 
-;;; Generated autoloads from cedet/srecode/dictionary.el
-
-(register-definition-prefixes "srecode/dictionary" '("srecode-"))
-
-
 ;;; Generated autoloads from net/dictionary-connection.el
 
 (register-definition-prefixes "dictionary-connection" '("dictionary-connection-"))
@@ -7553,11 +7324,6 @@ If given a \\[universal-argument] \\[universal-argument] prefix, also prompt for
 
 (fn DOMAIN &optional QUERY-TYPE QUERY-CLASS QUERY-OPTION DIG-OPTION SERVER)" t)
 (register-definition-prefixes "dig" '("dig-"))
-
-
-;;; Generated autoloads from cedet/ede/dired.el
-
-(register-definition-prefixes "ede/dired" '("ede-dired-"))
 
 
 ;;; Generated autoloads from dired.el
@@ -8204,11 +7970,6 @@ Turning on DNS mode runs `dns-mode-hook'.
 (register-definition-prefixes "dns-mode" '("dns-mode-"))
 
 
-;;; Generated autoloads from cedet/semantic/doc.el
-
-(register-definition-prefixes "semantic/doc" '("semantic-doc"))
-
-
 ;;; Generated autoloads from doc-view.el
 
 (autoload 'doc-view-mode-p "doc-view"
@@ -8273,11 +8034,6 @@ Also propose to install the grammar when `treesit-enabled-modes'
 is t or contains the mode name.")
 (when (boundp 'treesit-major-mode-remap-alist) (add-to-list 'auto-mode-alist '("\\(?:\\(?:\\(?:Contain\\|Dock\\)erfile\\)\\(?:\\..*\\)?\\|\\.[Dd]ockerfile\\)\\'" . dockerfile-ts-mode-maybe)) (add-to-list 'treesit-major-mode-remap-alist '(dockerfile-mode . dockerfile-ts-mode)))
 (register-definition-prefixes "dockerfile-ts-mode" '("dockerfile-ts-mode--"))
-
-
-;;; Generated autoloads from cedet/srecode/document.el
-
-(register-definition-prefixes "srecode/document" '("srecode-document-"))
 
 
 ;;; Generated autoloads from dom.el
@@ -8736,113 +8492,6 @@ See `ebnf-style-database' documentation." t)
 (register-definition-prefixes "ebnf2ps" '("ebnf-"))
 
 
-;;; Generated autoloads from progmodes/ebrowse.el
-
-(autoload 'ebrowse-tree-mode "ebrowse"
-"Major mode for Ebrowse class tree buffers.
-Each line corresponds to a class in a class tree.
-Letters do not insert themselves, they are commands.
-File operations in the tree buffer work on class tree data structures.
-E.g. \\[save-buffer] writes the tree to the file it was loaded from.
-
-Tree mode key bindings:
-\\{ebrowse-tree-mode-map}
-
-In addition to any hooks its parent mode `special-mode' might have
-run, this mode runs the hook `ebrowse-tree-mode-hook', as the final or
-penultimate step during initialization." t)
-(autoload 'ebrowse-electric-choose-tree "ebrowse"
-"Return a buffer containing a tree or nil if no tree found or canceled." t)
-(autoload 'ebrowse-member-mode "ebrowse"
-"Major mode for Ebrowse member buffers.
-
-In addition to any hooks its parent mode `special-mode' might have
-run, this mode runs the hook `ebrowse-member-mode-hook', as the final
-or penultimate step during initialization.
-
-\\{ebrowse-member-mode-map}" t)
-(autoload 'ebrowse-tags-view-declaration "ebrowse"
-"View declaration of member at point." t)
-(autoload 'ebrowse-tags-find-declaration "ebrowse"
-"Find declaration of member at point." t)
-(autoload 'ebrowse-tags-view-definition "ebrowse"
-"View definition of member at point." t)
-(autoload 'ebrowse-tags-find-definition "ebrowse"
-"Find definition of member at point." t)
-(autoload 'ebrowse-tags-find-declaration-other-window "ebrowse"
-"Find declaration of member at point in other window." t)
-(autoload 'ebrowse-tags-view-definition-other-window "ebrowse"
-"View definition of member at point in other window." t)
-(autoload 'ebrowse-tags-find-definition-other-window "ebrowse"
-"Find definition of member at point in other window." t)
-(autoload 'ebrowse-tags-find-declaration-other-frame "ebrowse"
-"Find definition of member at point in other frame." t)
-(autoload 'ebrowse-tags-view-definition-other-frame "ebrowse"
-"View definition of member at point in other frame." t)
-(autoload 'ebrowse-tags-find-definition-other-frame "ebrowse"
-"Find definition of member at point in other frame." t)
-(autoload 'ebrowse-tags-complete-symbol "ebrowse"
-"Perform completion on the C++ symbol preceding point.
-A second call of this function without changing point inserts the next match.
-A call with prefix PREFIX reads the symbol to insert from the minibuffer with
-completion.
-
-(fn PREFIX)" t)
-(autoload 'ebrowse-tags-loop-continue "ebrowse"
-"Repeat last operation on files in tree.
-FIRST-TIME non-nil means this is not a repetition, but the first time.
-TREE-BUFFER if indirectly specifies which files to loop over.
-
-(fn &optional FIRST-TIME TREE-BUFFER)" t)
-(autoload 'ebrowse-tags-search "ebrowse"
-"Search for REGEXP in all files in a tree.
-If marked classes exist, process marked classes, only.
-If regular expression is nil, repeat last search.
-
-(fn REGEXP)" t)
-(autoload 'ebrowse-tags-query-replace "ebrowse"
-"Query replace FROM with TO in all files of a class tree.
-With prefix arg, process files of marked classes only.
-
-As each match is found, the user must type a character saying
-what to do with it.  Type SPC or `y' to replace the match,
-DEL or `n' to skip and go to the next match.  For more directions,
-type \\[help-command] at that time.
-
-(fn FROM TO)" t)
-(autoload 'ebrowse-tags-search-member-use "ebrowse"
-"Search for call sites of a member.
-If FIX-NAME is specified, search uses of that member.
-Otherwise, read a member name from the minibuffer.
-Searches in all files mentioned in a class tree for something that
-looks like a function call to the member.
-
-(fn &optional FIX-NAME)" t)
-(autoload 'ebrowse-back-in-position-stack "ebrowse"
-"Move backward in the position stack.
-Prefix arg ARG says how much.
-
-(fn ARG)" t)
-(autoload 'ebrowse-forward-in-position-stack "ebrowse"
-"Move forward in the position stack.
-Prefix arg ARG says how much.
-
-(fn ARG)" t)
-(autoload 'ebrowse-electric-position-menu "ebrowse"
-"List positions in the position stack in an electric buffer." t)
-(autoload 'ebrowse-save-tree "ebrowse"
-"Save current tree in same file it was loaded from." t)
-(autoload 'ebrowse-save-tree-as "ebrowse"
-"Write the current tree data structure to a file.
-Read the file name from the minibuffer if interactive.
-Otherwise, FILE-NAME specifies the file to save the tree in.
-
-(fn &optional FILE-NAME)" t)
-(autoload 'ebrowse-statistics "ebrowse"
-"Display statistics for a class tree." t)
-(register-definition-prefixes "ebrowse" '("ebrowse-" "electric-buffer-menu-mode-hook"))
-
-
 ;;; Generated autoloads from ebuff-menu.el
 
 (autoload 'electric-buffer-list "ebuff-menu"
@@ -8880,46 +8529,6 @@ Run hooks in `electric-buffer-menu-mode-hook' on entry.
 (autoload 'ecomplete-setup "ecomplete"
 "Read the .ecompleterc file.")
 (register-definition-prefixes "ecomplete" '("ecomplete-"))
-
-
-;;; Generated autoloads from cedet/ede.el
-
-(push '(ede 2 0) package--builtin-versions)
-(defvar global-ede-mode nil
-"Non-nil if Global Ede mode is enabled.
-See the `global-ede-mode' command
-for a description of this minor mode.
-Setting this variable directly does not take effect;
-either customize it (see the info node `Easy Customization')
-or call the function `global-ede-mode'.")
-(custom-autoload 'global-ede-mode "ede" nil)
-(autoload 'global-ede-mode "ede"
-"Toggle global EDE (Emacs Development Environment) mode.
-
-This global minor mode enables `ede-minor-mode' in all buffers in
-an EDE controlled project.
-
-This is a global minor mode.  If called interactively, toggle the
-`Global Ede mode' mode.  If the prefix argument is positive, enable the
-mode, and if it is zero or negative, disable the mode.
-
-If called from Lisp, toggle the mode if ARG is `toggle'.  Enable the
-mode if ARG is nil, omitted, or is a positive number.  Disable the mode
-if ARG is a negative number.
-
-To check whether the minor mode is enabled in the current buffer,
-evaluate `(default-value \\='global-ede-mode)'.
-
-The mode's hook is called both when the mode is enabled and when it is
-disabled.
-
-(fn &optional ARG)" t)
-(register-definition-prefixes "ede" '("ede" "global-ede-mode-map" "project-try-ede"))
-
-
-;;; Generated autoloads from cedet/semantic/ede-grammar.el
-
-(register-definition-prefixes "semantic/ede-grammar" '("semantic-ede-"))
 
 
 ;;; Generated autoloads from emacs-lisp/edebug.el
@@ -9310,11 +8919,6 @@ To change the default, set the variable `ediff-use-toolbar-p', which see." t)
 (register-definition-prefixes "ediff-wind" '("ediff-"))
 
 
-;;; Generated autoloads from cedet/semantic/edit.el
-
-(register-definition-prefixes "semantic/edit" '("semantic-"))
-
-
 ;;; Generated autoloads from editorconfig.el
 
 (push '(editorconfig 0 11 0) package--builtin-versions)
@@ -9673,11 +9277,6 @@ Optional argument GROUP is the sub-group of slots to display.
 (register-definition-prefixes "eieio-custom" '("eieio-"))
 
 
-;;; Generated autoloads from emacs-lisp/eieio-datadebug.el
-
-(register-definition-prefixes "eieio-datadebug" '("data-debug-insert-object-"))
-
-
 ;;; Generated autoloads from emacs-lisp/eieio-opt.el
 
 (autoload 'eieio-browse "eieio-opt"
@@ -9693,21 +9292,6 @@ variable `eieio-default-superclass'.
 (fn CTR)")
 (make-obsolete 'eieio-help-constructor '"use `describe-function' or `cl--describe-class'." "29.1")
 (register-definition-prefixes "eieio-opt" '("eieio-"))
-
-
-;;; Generated autoloads from emacs-lisp/eieio-speedbar.el
-
-(register-definition-prefixes "eieio-speedbar" '("eieio-speedbar"))
-
-
-;;; Generated autoloads from cedet/srecode/el.el
-
-(register-definition-prefixes "srecode/el" '("srecode-semantic-apply-tag-to-dict"))
-
-
-;;; Generated autoloads from cedet/semantic/bovine/el.el
-
-(register-definition-prefixes "semantic/bovine/el" '("semantic-"))
 
 
 ;;; Generated autoloads from emacs-lisp/eldoc.el
@@ -10085,11 +9669,6 @@ top in order to make it into an executable script:
 ;;; Generated autoloads from eshell/em-xtra.el
 
 (register-definition-prefixes "em-xtra" '("eshell/"))
-
-
-;;; Generated autoloads from cedet/ede/emacs.el
-
-(register-definition-prefixes "ede/emacs" '("ede-emacs-"))
 
 
 ;;; Generated autoloads from textmodes/emacs-authors-mode.el
@@ -12069,20 +11648,10 @@ This is used only in conjunction with `expand-add-abbrevs'." t)
 (register-definition-prefixes "expand" '("expand-"))
 
 
-;;; Generated autoloads from cedet/srecode/expandproto.el
-
-(register-definition-prefixes "srecode/expandproto" '("srecode-"))
-
-
 ;;; Generated autoloads from external-completion.el
 
 (push '(external-completion 0 1) package--builtin-versions)
 (register-definition-prefixes "external-completion" '("external-completion-"))
-
-
-;;; Generated autoloads from cedet/srecode/extract.el
-
-(register-definition-prefixes "srecode/extract" '("srecode-extract"))
 
 
 ;;; Generated autoloads from ezimage.el
@@ -12439,11 +12008,6 @@ FUNCTION must return an explanation when the test fails and
 (register-definition-prefixes "faceup" '("faceup-"))
 
 
-;;; Generated autoloads from cedet/semantic/analyze/fcn.el
-
-(register-definition-prefixes "semantic/analyze/fcn" '("semantic-analyze-"))
-
-
 ;;; Generated autoloads from mail/feedmail.el
 
 (push '(feedmail 11) package--builtin-versions)
@@ -12553,11 +12117,6 @@ This hook is intended to be put in `file-name-at-point-functions'.")
 (register-definition-prefixes "ffap" '("dired-at-point-" "ffap-" "find-file-literally-at-point"))
 
 
-;;; Generated autoloads from cedet/srecode/fields.el
-
-(register-definition-prefixes "srecode/fields" '("srecode-"))
-
-
 ;;; Generated autoloads from filecache.el
 
 (autoload 'file-cache-add-directory "filecache"
@@ -12653,11 +12212,6 @@ Otherwise, signal a `file-notify-error'.
 (fn OBJECT)" t)
 (function-put 'file-notify-handle-event 'completion-predicate #'ignore)
 (register-definition-prefixes "filenotify" '("file-notify-"))
-
-
-;;; Generated autoloads from cedet/ede/files.el
-
-(register-definition-prefixes "ede/files" '("ede-"))
 
 
 ;;; Generated autoloads from files-x.el
@@ -12865,26 +12419,6 @@ value is the default binding of the variable.
 "Filesets initialization.
 Set up hooks, load the cache file -- if existing -- and build the menu.")
 (register-definition-prefixes "filesets" '("filesets-"))
-
-
-;;; Generated autoloads from cedet/semantic/symref/filter.el
-
-(register-definition-prefixes "semantic/symref/filter" '("semantic-symref-"))
-
-
-;;; Generated autoloads from cedet/srecode/filters.el
-
-(register-definition-prefixes "srecode/filters" '("srecode-comment-prefix"))
-
-
-;;; Generated autoloads from cedet/srecode/find.el
-
-(register-definition-prefixes "srecode/find" '("srecode-"))
-
-
-;;; Generated autoloads from cedet/semantic/find.el
-
-(register-definition-prefixes "semantic/find" '("semantic-"))
 
 
 ;;; Generated autoloads from find-cmd.el
@@ -13240,8 +12774,6 @@ evaluate `(default-value \\='find-function-mode)'.
 
 The mode's hook is called both when the mode is enabled and when it is
 disabled.
-
-\\{find-function-mode-map}
 
 (fn &optional ARG)" t)
 (autoload 'find-function-setup-keys "find-func"
@@ -13683,11 +13215,6 @@ disabled.
 (register-definition-prefixes "footnote" '("footnote-"))
 
 
-;;; Generated autoloads from cedet/semantic/format.el
-
-(register-definition-prefixes "semantic/format" '("semantic-"))
-
-
 ;;; Generated autoloads from format-spec.el
 
 (autoload 'format-spec "format-spec"
@@ -14046,16 +13573,6 @@ If BITMAP already exists, the existing definition is replaced."))
 (register-definition-prefixes "fringe" '("fringe-" "set-fringe-"))
 
 
-;;; Generated autoloads from cedet/semantic/fw.el
-
-(register-definition-prefixes "semantic/fw" '("semantic"))
-
-
-;;; Generated autoloads from cedet/semantic/bovine/gcc.el
-
-(register-definition-prefixes "semantic/bovine/gcc" '("semantic-"))
-
-
 ;;; Generated autoloads from progmodes/gdb-mi.el
 
 (defvar gdb-enable-debug nil
@@ -14230,16 +13747,6 @@ regular expression that can be used as an element of
 (register-definition-prefixes "generic" '("generic-"))
 
 
-;;; Generated autoloads from cedet/ede/generic.el
-
-(register-definition-prefixes "ede/generic" '("ede-generic-"))
-
-
-;;; Generated autoloads from cedet/srecode/getset.el
-
-(register-definition-prefixes "srecode/getset" '("srecode-"))
-
-
 ;;; Generated autoloads from progmodes/glasses.el
 
 (autoload 'glasses-mode "glasses"
@@ -14264,11 +13771,6 @@ disabled.
 
 (fn &optional ARG)" t)
 (register-definition-prefixes "glasses" '("glasses-"))
-
-
-;;; Generated autoloads from cedet/semantic/symref/global.el
-
-(register-definition-prefixes "semantic/symref/global" '("semantic-symref-global--line-re"))
 
 
 ;;; Generated autoloads from textmodes/glyphless-mode.el
@@ -15232,37 +14734,6 @@ disabled.
 (register-definition-prefixes "goto-addr" '("goto-addr"))
 
 
-;;; Generated autoloads from cedet/semantic/wisent/grammar.el
-
-(autoload 'wisent-grammar-mode "semantic/wisent/grammar"
-"Major mode for editing Wisent grammars.
-
-In addition to any hooks its parent mode `semantic-grammar-mode' might
-have run, this mode runs the hook `wisent-grammar-mode-hook', as the
-final or penultimate step during initialization.
-
-\\{wisent-grammar-mode-map}" t)
-(register-definition-prefixes "semantic/wisent/grammar" '("semantic-grammar-" "wisent-"))
-
-
-;;; Generated autoloads from cedet/semantic/bovine/grammar.el
-
-(autoload 'bovine-grammar-mode "semantic/bovine/grammar"
-"Major mode for editing Bovine grammars.
-
-In addition to any hooks its parent mode `semantic-grammar-mode' might
-have run, this mode runs the hook `bovine-grammar-mode-hook', as the
-final or penultimate step during initialization.
-
-\\{bovine-grammar-mode-map}" t)
-(register-definition-prefixes "semantic/bovine/grammar" '("bovine-" "semantic-grammar-"))
-
-
-;;; Generated autoloads from cedet/semantic/grammar.el
-
-(register-definition-prefixes "semantic/grammar" '("semantic-"))
-
-
 ;;; Generated autoloads from image/gravatar.el
 
 (autoload 'gravatar-retrieve "gravatar"
@@ -15482,11 +14953,6 @@ command before it's run.
 (fn REGEXP &optional FILES DIR CONFIRM TEMPLATE)" t)
 (defalias 'rzgrep #'zrgrep)
 (register-definition-prefixes "grep" '("grep-" "kill-grep" "rgrep-"))
-
-
-;;; Generated autoloads from cedet/semantic/symref/grep.el
-
-(register-definition-prefixes "semantic/symref/grep" '("semantic-symref-"))
 
 
 ;;; Generated autoloads from gnus/gssapi.el
@@ -16991,11 +16457,6 @@ values.
 (register-definition-prefixes "holidays" '("calendar-" "holiday"))
 
 
-;;; Generated autoloads from cedet/semantic/html.el
-
-(register-definition-prefixes "semantic/html" '("semantic-"))
-
-
 ;;; Generated autoloads from textmodes/html-ts-mode.el
 
 (autoload 'html-ts-mode "html-ts-mode"
@@ -17038,16 +16499,6 @@ You may also want to set `hfy-page-header' and `hfy-page-footer'.
 
 (fn SRCDIR DSTDIR &optional F-EXT L-EXT)" t)
 (register-definition-prefixes "htmlfontify" '("hfy-" "htmlfontify-"))
-
-
-;;; Generated autoloads from cedet/semantic/ia.el
-
-(register-definition-prefixes "semantic/ia" '("semantic-ia-"))
-
-
-;;; Generated autoloads from cedet/semantic/ia-sb.el
-
-(register-definition-prefixes "semantic/ia-sb" '("semantic-ia-s"))
 
 
 ;;; Generated autoloads from ibuf-ext.el
@@ -17484,16 +16935,6 @@ with no args, if that value is non-nil." t)
 
 (fn ICON)" t)
 (register-definition-prefixes "icons" '("button" "define-icon" "icon"))
-
-
-;;; Generated autoloads from cedet/semantic/idle.el
-
-(register-definition-prefixes "semantic/idle" '("define-semantic-idle-service" "global-semantic-idle-summary-mode" "semantic-"))
-
-
-;;; Generated autoloads from cedet/semantic/symref/idutils.el
-
-(register-definition-prefixes "semantic/symref/idutils" '("semantic-symref-idutils--line-re"))
 
 
 ;;; Generated autoloads from ielm.el
@@ -18107,11 +17548,6 @@ A non-image major mode displays an image file as text.")
 (register-definition-prefixes "imap" '("imap-"))
 
 
-;;; Generated autoloads from cedet/semantic/imenu.el
-
-(register-definition-prefixes "semantic/imenu" '("semantic-"))
-
-
 ;;; Generated autoloads from imenu.el
 
 (defvar imenu-sort-function nil
@@ -18243,11 +17679,6 @@ for more information.
 
 (fn INDEX-ITEM)" t)
 (register-definition-prefixes "imenu" '("imenu-"))
-
-
-;;; Generated autoloads from cedet/semantic/decorate/include.el
-
-(register-definition-prefixes "semantic/decorate/include" '("semantic-decoration-"))
 
 
 ;;; Generated autoloads from language/ind-util.el
@@ -18707,11 +18138,6 @@ macro to define a function that should not be inlined.
 (register-definition-prefixes "inline" '("inline-"))
 
 
-;;; Generated autoloads from cedet/srecode/insert.el
-
-(register-definition-prefixes "srecode/insert" '("srecode-"))
-
-
 ;;; Generated autoloads from leim/quail/ipa.el
 
 (register-definition-prefixes "quail/ipa" '("ipa-x-sampa-"))
@@ -19122,16 +18548,6 @@ Return the string read from the minibuffer.
 (register-definition-prefixes "quail/japanese" '("quail-japanese-"))
 
 
-;;; Generated autoloads from cedet/semantic/java.el
-
-(register-definition-prefixes "semantic/java" '("semantic-"))
-
-
-;;; Generated autoloads from cedet/semantic/wisent/java-tags.el
-
-(register-definition-prefixes "semantic/wisent/java-tags" '("semantic-" "wisent-java-parse-error"))
-
-
 ;;; Generated autoloads from progmodes/java-ts-mode.el
 
 (autoload 'java-ts-mode "java-ts-mode"
@@ -19145,11 +18561,6 @@ penultimate step during initialization.
 (defalias 'java-mode #'java-ts-mode)
 (when (boundp 'treesit-major-mode-remap-alist) (add-to-list 'treesit-major-mode-remap-alist '(java-mode . java-ts-mode)))
 (register-definition-prefixes "java-ts-mode" '("java-"))
-
-
-;;; Generated autoloads from cedet/semantic/wisent/javascript.el
-
-(register-definition-prefixes "semantic/wisent/javascript" '("semantic-" "wisent-javascript-jv-expand-tag"))
 
 
 ;;; Generated autoloads from jka-compr.el
@@ -19664,29 +19075,9 @@ the following form evaluates to nil:
 (register-definition-prefixes "let-alist" '("let-alist--"))
 
 
-;;; Generated autoloads from cedet/semantic/lex.el
-
-(register-definition-prefixes "semantic/lex" '("define-lex" "semantic-"))
-
-
-;;; Generated autoloads from cedet/semantic/lex-spp.el
-
-(register-definition-prefixes "semantic/lex-spp" '("define-lex-spp-" "semantic-lex-"))
-
-
-;;; Generated autoloads from cedet/ede/linux.el
-
-(register-definition-prefixes "ede/linux" '("ede-linux-" "project-linux-"))
-
-
 ;;; Generated autoloads from emacs-lisp/lisp-mnt.el
 
 (register-definition-prefixes "lisp-mnt" '("lm-"))
-
-
-;;; Generated autoloads from cedet/semantic/symref/list.el
-
-(register-definition-prefixes "semantic/symref/list" '("semantic-symref-"))
 
 
 ;;; Generated autoloads from emacs-lisp/loaddefs-gen.el
@@ -19758,11 +19149,6 @@ something strange, such as redefining an Emacs function.
 
 (fn FEATURE &optional FORCE)" t)
 (register-definition-prefixes "loadhist" '("feature-" "file-" "loadhist-unload-filename" "read-feature" "unload-"))
-
-
-;;; Generated autoloads from cedet/ede/locate.el
-
-(register-definition-prefixes "ede/locate" '("ede-locate-"))
 
 
 ;;; Generated autoloads from locate.el
@@ -20406,16 +19792,6 @@ Mairix will be called asynchronously unless
 (register-definition-prefixes "mairix" '("mairix-"))
 
 
-;;; Generated autoloads from cedet/semantic/bovine/make.el
-
-(register-definition-prefixes "semantic/bovine/make" '("semantic-"))
-
-
-;;; Generated autoloads from cedet/ede/make.el
-
-(register-definition-prefixes "ede/make" '("ede-"))
-
-
 ;;; Generated autoloads from progmodes/make-mode.el
 
 (autoload 'makefile-mode "make-mode"
@@ -20516,11 +19892,6 @@ step during initialization.
 (register-definition-prefixes "make-mode" '("makefile-"))
 
 
-;;; Generated autoloads from cedet/ede/makefile-edit.el
-
-(register-definition-prefixes "ede/makefile-edit" '("makefile-"))
-
-
 ;;; Generated autoloads from textmodes/makeinfo.el
 
 (register-definition-prefixes "makeinfo" '("makeinfo-"))
@@ -20595,11 +19966,6 @@ for the current invocation.
 
 (push '(map 3 3 1) package--builtin-versions)
 (register-definition-prefixes "map" '("map-"))
-
-
-;;; Generated autoloads from cedet/srecode/map.el
-
-(register-definition-prefixes "srecode/map" '("srecode-"))
 
 
 ;;; Generated autoloads from master.el
@@ -21570,22 +20936,6 @@ will be computed and used.
 (register-definition-prefixes "mml2015" '("mml2015-"))
 
 
-;;; Generated autoloads from cedet/srecode/mode.el
-
-(register-definition-prefixes "srecode/mode" '("srecode-"))
-
-
-;;; Generated autoloads from cedet/semantic/decorate/mode.el
-
-(register-definition-prefixes "semantic/decorate/mode" '("define-semantic-decoration-style" "semantic-"))
-
-
-;;; Generated autoloads from cedet/mode-local.el
-
-(put 'define-overloadable-function 'doc-string-elt 3)
-(register-definition-prefixes "mode-local" '("def" "describe-mode-local-bindings" "fetch-overload" "get-mode-local-parent" "make-obsolete-overload" "mode-local-" "setq-mode-local" "with-mode-local" "xref-mode-local-"))
-
-
 ;;; Generated autoloads from progmodes/modula2.el
 
 (defalias 'modula-2-mode 'm2-mode)
@@ -21696,11 +21046,6 @@ To test this function, evaluate:
 (autoload 'mpc "mpc"
 "Main entry point for MPC." t)
 (register-definition-prefixes "mpc" '("mpc-"))
-
-
-;;; Generated autoloads from cedet/semantic/mru-bookmark.el
-
-(register-definition-prefixes "semantic/mru-bookmark" '("global-semantic-mru-bookmark-mode" "semantic-"))
 
 
 ;;; Generated autoloads from msb.el
@@ -24893,11 +24238,6 @@ this is `comint-dynamic-complete-functions'.
 (register-definition-prefixes "pcomplete" '("pcomplete-"))
 
 
-;;; Generated autoloads from cedet/ede/pconf.el
-
-(register-definition-prefixes "ede/pconf" '("ede-pconf-create-file-query"))
-
-
 ;;; Generated autoloads from vc/pcvs.el
 
 (autoload 'cvs-checkout "pcvs"
@@ -25283,11 +24623,6 @@ penultimate step during initialization.
 
 \\{plstore-mode-map}" t)
 (register-definition-prefixes "plstore" '("plstore-"))
-
-
-;;; Generated autoloads from cedet/ede/pmake.el
-
-(register-definition-prefixes "ede/pmake" '("ede-pmake-"))
 
 
 ;;; Generated autoloads from textmodes/po.el
@@ -25899,61 +25234,6 @@ If MODE is `mem' or `cpu+mem', start profiler that samples CPU
 (register-definition-prefixes "profiler" '("profiler-"))
 
 
-;;; Generated autoloads from cedet/ede/proj.el
-
-(register-definition-prefixes "ede/proj" '("ede-proj-"))
-
-
-;;; Generated autoloads from cedet/ede/proj-archive.el
-
-(register-definition-prefixes "ede/proj-archive" '("ede-"))
-
-
-;;; Generated autoloads from cedet/ede/proj-aux.el
-
-(register-definition-prefixes "ede/proj-aux" '("ede-"))
-
-
-;;; Generated autoloads from cedet/ede/proj-comp.el
-
-(register-definition-prefixes "ede/proj-comp" '("ede-" "proj-comp-insert-variable-once"))
-
-
-;;; Generated autoloads from cedet/ede/proj-elisp.el
-
-(register-definition-prefixes "ede/proj-elisp" '("ede-"))
-
-
-;;; Generated autoloads from cedet/ede/proj-info.el
-
-(register-definition-prefixes "ede/proj-info" '("ede-"))
-
-
-;;; Generated autoloads from cedet/ede/proj-misc.el
-
-(register-definition-prefixes "ede/proj-misc" '("ede-"))
-
-
-;;; Generated autoloads from cedet/ede/proj-obj.el
-
-(register-definition-prefixes "ede/proj-obj" '("ede-"))
-
-
-;;; Generated autoloads from cedet/ede/proj-prog.el
-
-(register-definition-prefixes "ede/proj-prog" '("ede-proj-target-makefile-program"))
-
-
-;;; Generated autoloads from cedet/ede/proj-scheme.el
-
-(register-definition-prefixes "ede/proj-scheme" '("ede-proj-target-scheme"))
-
-
-;;; Generated autoloads from cedet/ede/proj-shared.el
-
-(register-definition-prefixes "ede/proj-shared" '("ede-"))
-
-
 ;;; Generated autoloads from progmodes/project.el
 
 (push '(project 0 12 0) package--builtin-versions)
@@ -26253,11 +25533,6 @@ is part of the default mode line beginning with Emacs 30.  When the
 value is `non-remote', show the project name only for local files.")
 (custom-autoload 'project-mode-line "project" t)
 (register-definition-prefixes "project" '("project-" "vc-"))
-
-
-;;; Generated autoloads from cedet/ede/project-am.el
-
-(register-definition-prefixes "ede/project-am" '("project-am-"))
 
 
 ;;; Generated autoloads from progmodes/prolog.el
@@ -26641,11 +25916,6 @@ penultimate step during initialization." t)
 (when (boundp 'treesit-major-mode-remap-alist) (add-to-list 'treesit-major-mode-remap-alist '(python-mode . python-ts-mode)))
 (add-to-list 'auto-mode-alist '("/\\(?:Pipfile\\|\\.?flake8\\)\\'" . conf-mode))
 (register-definition-prefixes "python" '("inferior-python-mode" "python-" "run-python-internal" "subword-mode"))
-
-
-;;; Generated autoloads from cedet/semantic/wisent/python.el
-
-(register-definition-prefixes "semantic/wisent/python" '("semantic-" "wisent-python-"))
 
 
 ;;; Generated autoloads from mail/qp.el
@@ -27147,11 +26417,6 @@ disabled.
 
 (fn &optional ARG)" t)
 (register-definition-prefixes "refill" '("refill-"))
-
-
-;;; Generated autoloads from cedet/semantic/analyze/refs.el
-
-(register-definition-prefixes "semantic/analyze/refs" '("semantic-"))
 
 
 ;;; Generated autoloads from textmodes/reftex.el
@@ -28702,11 +27967,6 @@ disabled.
 (register-definition-prefixes "saveplace" '("save-place"))
 
 
-;;; Generated autoloads from cedet/semantic/sb.el
-
-(register-definition-prefixes "semantic/sb" '("semantic-sb-"))
-
-
 ;;; Generated autoloads from progmodes/scheme.el
 
 (autoload 'scheme-mode "scheme"
@@ -28742,16 +28002,6 @@ Entering this mode runs the hooks `scheme-mode-hook' and then
 `dsssl-mode-hook' and inserts the value of `dsssl-sgml-declaration' if
 that variable's value is a string." t)
 (register-definition-prefixes "scheme" '("dsssl-" "scheme-"))
-
-
-;;; Generated autoloads from cedet/semantic/bovine/scm.el
-
-(register-definition-prefixes "semantic/bovine/scm" '("semantic-"))
-
-
-;;; Generated autoloads from cedet/semantic/scope.el
-
-(register-definition-prefixes "semantic/scope" '("semantic-"))
 
 
 ;;; Generated autoloads from gnus/score-mode.el
@@ -28843,79 +28093,6 @@ disabled.
 (when (featurep 'dbusbind)
  (autoload 'secrets-show-secrets "secrets" nil t))
 (register-definition-prefixes "secrets" '("secrets-"))
-
-
-;;; Generated autoloads from cedet/srecode/semantic.el
-
-(register-definition-prefixes "srecode/semantic" '("srecode-semantic-"))
-
-
-;;; Generated autoloads from cedet/semantic.el
-
-(push '(semantic 2 2) package--builtin-versions)
-(defvar semantic-default-submodes '(global-semantic-idle-scheduler-mode global-semanticdb-minor-mode)
-"List of auxiliary Semantic minor modes enabled by `semantic-mode'.
-The possible elements of this list include the following:
-
- `global-semanticdb-minor-mode'        - Maintain tag database.
- `global-semantic-idle-scheduler-mode' - Reparse buffer when idle.
- `global-semantic-idle-summary-mode'   - Show summary of tag at point.
- `global-semantic-idle-completions-mode' - Show completions when idle.
- `global-semantic-decoration-mode'     - Additional tag decorations.
- `global-semantic-highlight-func-mode' - Highlight the current tag.
- `global-semantic-stickyfunc-mode'     - Show current fun in header line.
- `global-semantic-mru-bookmark-mode'   - Provide `switch-to-buffer'-like
-                                         keybinding for tag names.
- `global-semantic-idle-local-symbol-highlight-mode' - Highlight references
-                                         of the symbol under point.
-The following modes are more targeted at people who want to see
- some internal information of the semantic parser in action:
- `global-semantic-highlight-edits-mode' - Visualize incremental parser by
-                                         highlighting not-yet parsed changes.
- `global-semantic-show-unmatched-syntax-mode' - Highlight unmatched lexical
-                                         syntax tokens.
- `global-semantic-show-parser-state-mode' - Display the parser cache state.")
-(custom-autoload 'semantic-default-submodes "semantic" t)
-(defvar semantic-mode nil
-"Non-nil if Semantic mode is enabled.
-See the `semantic-mode' command
-for a description of this minor mode.
-Setting this variable directly does not take effect;
-either customize it (see the info node `Easy Customization')
-or call the function `semantic-mode'.")
-(custom-autoload 'semantic-mode "semantic" nil)
-(autoload 'semantic-mode "semantic"
-"Toggle parser features (Semantic mode).
-
-In Semantic mode, Emacs parses the buffers you visit for their
-semantic content.  This information is used by a variety of
-auxiliary minor modes, listed in `semantic-default-submodes';
-all the minor modes in this list are also enabled when you enable
-Semantic mode.
-
-\\{semantic-mode-map}
-
-This is a global minor mode.  If called interactively, toggle the
-`Semantic mode' mode.  If the prefix argument is positive, enable the
-mode, and if it is zero or negative, disable the mode.
-
-If called from Lisp, toggle the mode if ARG is `toggle'.  Enable the
-mode if ARG is nil, omitted, or is a positive number.  Disable the mode
-if ARG is a negative number.
-
-To check whether the minor mode is enabled in the current buffer,
-evaluate `(default-value \\='semantic-mode)'.
-
-The mode's hook is called both when the mode is enabled and when it is
-disabled.
-
-(fn &optional ARG)" t)
-(register-definition-prefixes "semantic" '("bovinate" "semantic-"))
-
-
-;;; Generated autoloads from cedet/semantic/senator.el
-
-(register-definition-prefixes "semantic/senator" '("semantic-up-reference" "senator-"))
 
 
 ;;; Generated autoloads from send-to.el
@@ -29536,11 +28713,6 @@ function).  Each site can be either a hostname or the name of a cluster (see
 (register-definition-prefixes "shadowfile" '("shadow"))
 
 
-;;; Generated autoloads from cedet/ede/shell.el
-
-(register-definition-prefixes "ede/shell" '("ede-shell-run-command"))
-
-
 ;;; Generated autoloads from shell.el
 
 (defvar shell-dumb-shell-regexp "cmd\\(proxy\\)?\\.exe"
@@ -29766,11 +28938,6 @@ Turning on Sieve mode runs `sieve-mode-hook'.
 
 \\{sieve-mode-map}" t)
 (register-definition-prefixes "sieve-mode" '("sieve-"))
-
-
-;;; Generated autoloads from cedet/ede/simple.el
-
-(register-definition-prefixes "ede/simple" '("ede-simple-"))
 
 
 ;;; Generated autoloads from progmodes/simula.el
@@ -30200,11 +29367,6 @@ This function is suitable for execution in an init file.
 (register-definition-prefixes "solar" '("calendar-" "diary-sunrise-sunset" "solar-"))
 
 
-;;; Generated autoloads from cedet/semantic/sort.el
-
-(register-definition-prefixes "semantic/sort" '("semantic-"))
-
-
 ;;; Generated autoloads from sort.el
 
 (put 'sort-fold-case 'safe-local-variable 'booleanp)
@@ -30380,11 +29542,6 @@ is non-nil, it also prints a message describing the number of deletions.
 (register-definition-prefixes "soundex" '("soundex"))
 
 
-;;; Generated autoloads from cedet/ede/source.el
-
-(register-definition-prefixes "ede/source" '("ede-source"))
-
-
 ;;; Generated autoloads from gnus/spam.el
 
 (autoload 'spam-initialize "spam"
@@ -30439,11 +29596,6 @@ Spam reports will be queued with the method used when
 ;;; Generated autoloads from gnus/spam-wash.el
 
 (register-definition-prefixes "spam-wash" '("spam-"))
-
-
-;;; Generated autoloads from cedet/ede/speedbar.el
-
-(register-definition-prefixes "ede/speedbar" '("ede-"))
 
 
 ;;; Generated autoloads from speedbar.el
@@ -30978,35 +30130,6 @@ buffer.
 (register-definition-prefixes "sqlite-mode" '("sqlite-"))
 
 
-;;; Generated autoloads from cedet/ede/srecode.el
-
-(register-definition-prefixes "ede/srecode" '("ede-srecode-"))
-
-
-;;; Generated autoloads from cedet/srecode.el
-
-(push '(srecode 1 2) package--builtin-versions)
-(register-definition-prefixes "srecode" '("srecode-version"))
-
-
-;;; Generated autoloads from cedet/srecode/srt.el
-
-(register-definition-prefixes "srecode/srt" '("srecode-read-"))
-
-
-;;; Generated autoloads from cedet/srecode/srt-mode.el
-
-(autoload 'srecode-template-mode "srecode/srt-mode"
-"Major-mode for writing SRecode macros.
-
-This mode runs the hook `srecode-template-mode-hook', as the final or
-penultimate step during initialization.
-
-\\{srecode-template-mode-map}" t)
-(defalias 'srt-mode #'srecode-template-mode)
-(register-definition-prefixes "srecode/srt-mode" '("semantic-" "srecode-"))
-
-
 ;;; Generated autoloads from textmodes/string-edit.el
 
 (autoload 'string-edit "string-edit"
@@ -31469,11 +30592,6 @@ and `sc-post-hook' is run after the guts of this function.")
 
 (push '(svg 1 1) package--builtin-versions)
 (register-definition-prefixes "svg" '("svg-"))
-
-
-;;; Generated autoloads from cedet/semantic/symref.el
-
-(register-definition-prefixes "semantic/symref" '("semantic-symref-"))
 
 
 ;;; Generated autoloads from system-sleep.el
@@ -32193,34 +31311,9 @@ converts a table into plain text without frames.  It is a companion to
 (register-definition-prefixes "table" '("*table--" "table-"))
 
 
-;;; Generated autoloads from cedet/srecode/table.el
-
-(register-definition-prefixes "srecode/table" '("srecode-"))
-
-
 ;;; Generated autoloads from emacs-lisp/tabulated-list.el
 
 (push '(tabulated-list 1 0) package--builtin-versions)
-
-
-;;; Generated autoloads from cedet/semantic/tag.el
-
-(register-definition-prefixes "semantic/tag" '("semantic-"))
-
-
-;;; Generated autoloads from cedet/semantic/tag-file.el
-
-(register-definition-prefixes "semantic/tag-file" '("semantic-prototype-file"))
-
-
-;;; Generated autoloads from cedet/semantic/tag-ls.el
-
-(register-definition-prefixes "semantic/tag-ls" '("semantic-"))
-
-
-;;; Generated autoloads from cedet/semantic/tag-write.el
-
-(register-definition-prefixes "semantic/tag-write" '("semantic-tag-write-"))
 
 
 ;;; Generated autoloads from talk.el
@@ -32330,11 +31423,6 @@ Normally input is edited in Emacs and sent a line at a time.
 (fn HOST)" t)
 (make-obsolete 'rsh 'nil "29.1")
 (register-definition-prefixes "telnet" '("send-process-next-char" "telnet-"))
-
-
-;;; Generated autoloads from cedet/srecode/template.el
-
-(register-definition-prefixes "srecode/template" '("semantic-tag-components"))
 
 
 ;;; Generated autoloads from tempo.el
@@ -32658,16 +31746,6 @@ penultimate step during initialization.
 
 \\{doctex-mode-map}" t)
 (register-definition-prefixes "tex-mode" '("doctex-font-lock-" "latex-" "plain-tex-mode-map" "tex-"))
-
-
-;;; Generated autoloads from cedet/srecode/texi.el
-
-(register-definition-prefixes "srecode/texi" '("semantic-insert-foreign-tag" "srecode-texi-"))
-
-
-;;; Generated autoloads from cedet/semantic/texi.el
-
-(register-definition-prefixes "semantic/texi" '("semantic-"))
 
 
 ;;; Generated autoloads from textmodes/texinfmt.el
@@ -35389,21 +34467,6 @@ The buffer in question is current when this function is called.
 
 (fn STRING &optional FOR-IMAP)")
 (register-definition-prefixes "utf7" '("utf7-"))
-
-
-;;; Generated autoloads from cedet/semantic/util.el
-
-(register-definition-prefixes "semantic/util" '("semantic-"))
-
-
-;;; Generated autoloads from cedet/ede/util.el
-
-(register-definition-prefixes "ede/util" '("ede-make-buffer-writable"))
-
-
-;;; Generated autoloads from cedet/semantic/util-modes.el
-
-(register-definition-prefixes "semantic/util-modes" '("semantic-"))
 
 
 ;;; Generated autoloads from mail/uudecode.el
@@ -39103,16 +38166,6 @@ disabled.
 
 (fn &optional ARG)" t)
 (register-definition-prefixes "winner" '("winner-"))
-
-
-;;; Generated autoloads from cedet/semantic/wisent/wisent.el
-
-(register-definition-prefixes "semantic/wisent/wisent" '("$action" "$nterm" "$region" "wisent-"))
-
-
-;;; Generated autoloads from cedet/semantic/wisent.el
-
-(register-definition-prefixes "semantic/wisent" '("define-wisent-lexer" "wisent-"))
 
 
 ;;; Generated autoloads from woman.el
