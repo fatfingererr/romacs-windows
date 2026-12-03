@@ -181,6 +181,12 @@ impl Text {
             .unwrap_or(0)
     }
 
+    /// Whether every character is ASCII, which either flag reads alike.
+    #[must_use]
+    pub fn is_ascii(&self) -> bool {
+        self.len_chars() == self.len_bytes()
+    }
+
     /// Whether any placeholder is held.
     #[must_use]
     pub fn has_raw(&self) -> bool {

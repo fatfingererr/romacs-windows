@@ -572,6 +572,54 @@ fn set_buffer_multibyte_moves_positions_with_their_characters() {
     assert_eq!(places(&b), (0, 2, 4));
 }
 
+/// Flag `to` (archive-mode's) keeps every byte, so runs, point, markers
+/// and overlays stay; so does any flag on an all-ASCII text. GNU, from
+/// unibyte `abcd` with `middle` on 2..3, point 2, a marker at 3 and an
+/// overlay on 2..3: `(2 3 2 3 middle)`.
+#[test]
+fn a_recode_that_keeps_every_byte_keeps_every_position() {
+    for (octets, how) in [
+        (&b"abcd"[..], Recode::Raw),
+        (b"a\xe3cd", Recode::Raw),
+        (b"abcd", Recode::Decode),
+    ] {
+        let mut b = unibyte(octets);
+        let at = |b: &Shown, c: usize| b.text().byte_of_char(c);
+        let (one, two) = (at(&b, 1), at(&b, 2));
+        b.ok(Op::Props {
+            range: one..two,
+            edit: PropEdit::Put {
+                key: FACE,
+                value: V::N(7),
+                typed: Typed::Face(FaceKey(7)),
+            },
+        });
+        b.ok(Op::Marker {
+            id: id(1),
+            at: Some((two, Bias::Left)),
+        });
+        b.ok(Op::Overlay {
+            id: id(2),
+            edit: OverlayEdit::Make {
+                range: one..two,
+                front_advance: false,
+                rear_advance: false,
+                owner: 0,
+            },
+        });
+        b.goto(one);
+        let before = whole(&b);
+        b.ok(Op::SetMultibyte(how));
+        assert!(b.text().is_multibyte());
+        assert_eq!(whole(&b), before, "{how:?}");
+        assert_eq!(b.p.point, one);
+        assert_eq!(b.markers().resolve(id(1)), Some(two));
+        assert_eq!(b.overlays().range(id(2)), Some(one..two));
+        assert_eq!(b.props_at(one).face(), Some(FaceKey(7)));
+        assert_eq!((b.props_at(0).face(), b.props_at(two).face()), (None, None));
+    }
+}
+
 #[test]
 fn a_position_inside_a_decoded_character_goes_to_its_end() {
     let mut b = unibyte("é".as_bytes());

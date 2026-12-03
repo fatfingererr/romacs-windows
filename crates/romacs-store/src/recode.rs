@@ -18,7 +18,8 @@ pub enum Recode {
     Unibyte,
     /// t: multibyte, internal-form sequences read as their characters.
     Decode,
-    /// Any other value: multibyte, every byte above 127 a raw byte.
+    /// Any other value: multibyte, every byte above 127 a raw byte, every
+    /// position where it was.
     Raw,
 }
 
@@ -86,7 +87,6 @@ pub(crate) fn recode(
         Recode::Unibyte => Text::new(&Piece::octets(&octets_of(text, &mut map)), false),
         Recode::Decode => Text::new(&decode(&unibyte_octets(text), &mut map)?, true),
         Recode::Raw => {
-            map.unit(text.len_bytes(), text.len_bytes());
             let mut same = text.clone();
             same.set_multibyte(true);
             same

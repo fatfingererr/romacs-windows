@@ -104,6 +104,24 @@ impl<V: Value> Buffer<V> {
         if place.accessible() != (0..old_len) {
             return Err(Error::Narrowed);
         }
+        if how == Recode::Raw || self.text.is_ascii() {
+            self.text.set_multibyte(how.multibyte());
+        } else {
+            self.recode(how, place)?;
+        }
+        let unmodified = !self.modified();
+        self.modiff += 1;
+        self.chars_modiff = self.modiff;
+        if unmodified {
+            self.save_modiff = self.modiff;
+        }
+        Ok(Delta::text(0..old_len, self.text.len_bytes()))
+    }
+
+    /// The text read again under HOW, and every position it keeps (PLACE's
+    /// too) moved with its character.
+    fn recode(&mut self, how: Recode, place: &mut Place) -> Result<(), Error> {
+        let old_len = self.text.len_bytes();
         let wanted = self.positions(place);
         let (text, moved) = recode(&self.text, how, &wanted).map_err(Error::Unheld)?;
         Self::check_len(text.len_bytes())?;
@@ -122,13 +140,7 @@ impl<V: Value> Buffer<V> {
         }
         (place.point, place.begv, place.zv) = (f(place.point), f(place.begv), f(place.zv));
         self.text = text;
-        let unmodified = !self.modified();
-        self.modiff += 1;
-        self.chars_modiff = self.modiff;
-        if unmodified {
-            self.save_modiff = self.modiff;
-        }
-        Ok(Delta::text(0..old_len, self.text.len_bytes()))
+        Ok(())
     }
 
     /// Every position the buffer keeps, PLACE's too, sorted once each.
