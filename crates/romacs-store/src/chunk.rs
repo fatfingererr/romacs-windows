@@ -144,19 +144,19 @@ pub(crate) struct Chunk {
 #[inline]
 fn count_with_nl(bytes: &[u8], pred: impl Fn(u8) -> bool) -> (usize, usize) {
     let (mut hit, mut nl) = (0usize, 0usize);
-    let mut blocks = bytes.chunks_exact(240);
-    for block in &mut blocks {
-        let (mut h, mut n) = ([0u8; 16], [0u8; 16]);
-        for lane in block.chunks_exact(16) {
-            for i in 0..16 {
+    let (chunks, rem) = bytes.as_chunks::<64>();
+    for group in chunks.chunks(255) {
+        let (mut h, mut n) = ([0u8; 64], [0u8; 64]);
+        for lane in group {
+            for i in 0..64 {
                 h[i] += u8::from(pred(lane[i]));
                 n[i] += u8::from(lane[i] == b'\n');
             }
         }
-        hit += h.iter().map(|&x| usize::from(x)).sum::<usize>();
-        nl += n.iter().map(|&x| usize::from(x)).sum::<usize>();
+        hit += h.into_iter().map(usize::from).sum::<usize>();
+        nl += n.into_iter().map(usize::from).sum::<usize>();
     }
-    for &b in blocks.remainder() {
+    for &b in rem {
         hit += usize::from(pred(b));
         nl += usize::from(b == b'\n');
     }
@@ -166,17 +166,17 @@ fn count_with_nl(bytes: &[u8], pred: impl Fn(u8) -> bool) -> (usize, usize) {
 #[inline]
 fn count_pred(bytes: &[u8], pred: impl Fn(u8) -> bool) -> usize {
     let mut hit = 0usize;
-    let mut blocks = bytes.chunks_exact(240);
-    for block in &mut blocks {
-        let mut h = [0u8; 16];
-        for lane in block.chunks_exact(16) {
-            for i in 0..16 {
+    let (chunks, rem) = bytes.as_chunks::<64>();
+    for group in chunks.chunks(255) {
+        let mut h = [0u8; 64];
+        for lane in group {
+            for i in 0..64 {
                 h[i] += u8::from(pred(lane[i]));
             }
         }
-        hit += h.iter().map(|&x| usize::from(x)).sum::<usize>();
+        hit += h.into_iter().map(usize::from).sum::<usize>();
     }
-    for &b in blocks.remainder() {
+    for &b in rem {
         hit += usize::from(pred(b));
     }
     hit
@@ -288,7 +288,7 @@ impl Chunk {
         }
     }
 
-    pub(crate) fn into_unibyte(&self) -> Self {
+    pub(crate) fn to_unibyte(&self) -> Self {
         match self.kind {
             ChunkKind::Utf8 if self.is_ascii() => self.clone(),
             ChunkKind::RawUnibyte => self.clone(),

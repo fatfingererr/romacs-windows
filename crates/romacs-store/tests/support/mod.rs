@@ -37,7 +37,10 @@ pub fn insert(at: usize, s: &str) -> Op<V> {
     })
 }
 
-/// The buffer's whole text.
+/// The buffer's whole text (UTF-8).
 pub fn text(b: &romacs_store::Buffer<V>) -> String {
-    b.text().contiguous(0..b.text().len_bytes()).into_owned()
+    b.text()
+        .contiguous(0..b.text().len_bytes())
+        .expect("utf8")
+        .into_owned()
 }

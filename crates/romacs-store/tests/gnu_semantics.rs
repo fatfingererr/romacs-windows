@@ -77,8 +77,8 @@ fn char_and_byte_positions_multibyte_and_unibyte() {
     assert_eq!(t.internal(0..6), bytes);
     let u: Buffer<V> = Buffer::new(&Piece::octets(b"a\xe9z"), false);
     assert!(!u.text().is_multibyte());
-    assert_eq!(u.text().len_chars(), 3);
-    assert_eq!(u.text().code_at(1), Some(0x3F_FFE9));
+    assert_eq!((u.text().len_chars(), u.text().len_bytes()), (3, 3));
+    assert_eq!(u.text().code_at(1), Some(0xE9));
 }
 
 #[test]
@@ -443,9 +443,10 @@ fn unibyte(octets: &[u8]) -> Shown {
     Shown { b, p }
 }
 
-/// The text's rope and placeholders, to compare two texts whole.
-fn whole(b: &Buffer<V>) -> (String, Vec<usize>) {
-    (text(b), b.text().raw_in(0..b.text().len_bytes()))
+/// The text's GNU internal bytes and character codes, to compare two texts whole.
+fn whole(b: &Buffer<V>) -> (Vec<u8>, Vec<u32>) {
+    let len = b.text().len_bytes();
+    (b.text().internal(0..len), b.text().chars(0..len).collect())
 }
 
 #[test]
@@ -675,30 +676,35 @@ fn a_recode_that_keeps_every_byte_keeps_every_position() {
             },
         });
         b.goto(one);
-        let before = whole(&b);
         b.ok(Op::SetMultibyte(how));
         assert!(b.text().is_multibyte());
-        assert_eq!(whole(&b), before, "{how:?}");
-        assert_eq!(b.p.point, one);
-        assert_eq!(b.markers().resolve(id(1)), Some(two));
-        assert_eq!(b.overlays().range(id(2)), Some(one..two));
-        assert_eq!(b.props_at(one).face(), Some(FaceKey(7)));
-        assert_eq!((b.props_at(0).face(), b.props_at(two).face()), (None, None));
+        assert_eq!(b.text().len_chars(), octets.len(), "{how:?}");
+        let (one_after, two_after) = (at(&b, 1), at(&b, 2));
+        assert_eq!(b.p.point, one_after);
+        assert_eq!(b.markers().resolve(id(1)), Some(two_after));
+        assert_eq!(b.overlays().range(id(2)), Some(one_after..two_after));
+        assert_eq!(b.props_at(one_after).face(), Some(FaceKey(7)));
+        assert_eq!(
+            (b.props_at(0).face(), b.props_at(two_after).face()),
+            (None, None)
+        );
     }
 }
 
 #[test]
 fn a_position_inside_a_decoded_character_goes_to_its_end() {
     let mut b = unibyte("é".as_bytes());
+    let mid = b.text().byte_of_char(1);
+    assert_eq!(mid, 1);
     b.ok(Op::Marker {
         id: id(1),
-        at: Some((2, Bias::Left)),
+        at: Some((mid, Bias::Left)),
     });
     b.ok(Op::Marker {
         id: id(2),
-        at: Some((2, Bias::Right)),
+        at: Some((mid, Bias::Right)),
     });
-    b.goto(2);
+    b.goto(mid);
     b.ok(Op::SetMultibyte(Recode::Decode));
     assert_eq!(text(&b), "é");
     assert_eq!(b.markers().resolve(id(1)), Some(2));
@@ -821,4 +827,56 @@ fn a_decoded_characters_continuation_properties_do_not_leak() {
     );
     let got = decoded(b"ab\xc3\xa9xy", &lead_then_continuation(3));
     assert_eq!(got, vec![Some(1), Some(1), Some(1), None, None]);
+}
+
+#[test]
+fn raw_chunks_in_both_buffer_kinds_split_mixed_and_line_view() {
+    use romacs_store::Slice;
+
+    // Unibyte raw bytes: width 1, code is the byte value.
+    let u: Buffer<V> = Buffer::new(&Piece::from_raw(b"a\x80\xffz".to_vec(), false), false);
+    assert_eq!((u.text().len_bytes(), u.text().len_chars()), (4, 4));
+    assert_eq!(u.text().code_at(1), Some(0x80));
+    assert_eq!(u.text().code_at(2), Some(0xFF));
+    assert_eq!(u.text().bytes(0..4).as_ref(), b"a\x80\xffz");
+
+    // Multibyte raw bytes: bytes >= 0x80 are width 2 (#x3FFF00 + b); splitting
+    // inside a raw chunk at a GNU position shifts markers cleanly and refuses
+    // an interior (non-boundary) position.
+    let mut b = Shown {
+        b: Buffer::new(&Piece::from_raw(b"a\x80\xffb".to_vec(), true), true),
+        p: Place::whole(0),
+    };
+    b.p = b.b.whole();
+    assert_eq!((b.text().len_bytes(), b.text().len_chars()), (6, 4));
+    assert_eq!(b.apply(insert(2, "X")).err(), Some(Error::Position(2)));
+    b.ok(Op::Marker {
+        id: id(1),
+        at: Some((3, Bias::Right)),
+    });
+    b.ok(insert(3, "X"));
+    assert_eq!(b.markers().resolve(id(1)), Some(4));
+    assert_eq!(b.text().code_at(1), Some(0x3F_FF80));
+    assert_eq!(b.text().code_at(3), Some(u32::from('X')));
+    assert_eq!(b.text().code_at(4), Some(0x3F_FFFF));
+
+    // Mixed UTF-8 + raw input exposed by kind through LineView.
+    let mixed: Buffer<V> = Buffer::new(&Piece::from_bytes(b"ok \xc3\xa9\xff!".to_vec(), true), true);
+    let view = View {
+        text: &mixed,
+        place: mixed.whole(),
+        owner: 0,
+    };
+    let slices: Vec<_> = view.chunks(0..mixed.text().len_bytes()).collect();
+    assert_eq!(
+        slices,
+        vec![
+            (Slice::Utf8("ok é"), 0),
+            (Slice::Raw(b"\xff"), 5),
+            (Slice::Utf8("!"), 7),
+        ]
+    );
+    assert_eq!(view.contiguous(0..5).as_deref(), Some("ok é"));
+    assert_eq!(view.contiguous(0..8), None);
+    assert_eq!(view.bytes(0..8).as_ref(), b"ok \xc3\xa9\xc1\xbf!");
 }

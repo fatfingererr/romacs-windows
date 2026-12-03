@@ -304,12 +304,6 @@ impl<T: Item> Tree<T, T::Summary> {
         self.root = merge(self.root.take(), Some(single(item, prio)));
     }
 
-    /// Prepend ITEM.
-    pub(crate) fn push_front(&mut self, item: T) {
-        let prio = next_prio();
-        self.root = merge(Some(single(item, prio)), self.root.take());
-    }
-
     /// The first item, without mutating.
     pub(crate) fn first(&self) -> Option<&T> {
         let mut node = self.root.as_deref()?;
@@ -501,13 +495,12 @@ mod tests {
     }
 
     #[test]
-    fn pop_ends_and_push_front_preserve_snapshots() {
+    fn pop_ends_preserve_snapshots() {
         let mut t = Tree::from_items([Span(2, 'a'), Span(3, 'b'), Span(4, 'c')]);
         let snap = t.clone();
         assert_eq!(t.pop_first(), Some(Span(2, 'a')));
         assert_eq!(t.pop_last(), Some(Span(4, 'c')));
-        t.push_front(Span(1, 'z'));
-        assert_eq!(spans(&t), vec![(1, 'z'), (3, 'b')]);
+        assert_eq!(spans(&t), vec![(3, 'b')]);
         assert_eq!(spans(&snap), vec![(2, 'a'), (3, 'b'), (4, 'c')]);
     }
 }

@@ -3,6 +3,7 @@
 //! version.
 
 use crate::buffer::{Buffer, Place};
+use crate::chunk::Slice;
 use crate::ops::{Change, Op, OverlayEdit};
 use crate::props::InvisibleKey;
 use crate::props::{DisplayKey, FaceKey, Value};
@@ -41,12 +42,12 @@ pub trait LineView {
     fn version(&self) -> u64;
     /// The accessible part.
     fn bounds(&self) -> Range<usize>;
-    /// RANGE's text as borrowed chunks, each with its start.
-    fn chunks(&self, range: Range<usize>) -> impl Iterator<Item = (&str, usize)>;
-    /// RANGE as one string, borrowed when one chunk holds it.
-    fn contiguous(&self, range: Range<usize>) -> Cow<'_, str>;
-    /// The raw-byte placeholders starting in RANGE.
-    fn raw_bytes(&self, range: Range<usize>) -> Vec<usize>;
+    /// RANGE's text as borrowed chunks tagged by kind, each with its start.
+    fn chunks(&self, range: Range<usize>) -> impl Iterator<Item = (Slice<'_>, usize)>;
+    /// RANGE as one UTF-8 string when all chunks are `Utf8`; borrowed when one chunk holds it.
+    fn contiguous(&self, range: Range<usize>) -> Option<Cow<'_, str>>;
+    /// RANGE in GNU internal bytes, borrowed when one non-expanded chunk holds it.
+    fn bytes(&self, range: Range<usize>) -> Cow<'_, [u8]>;
     /// The first newline at or after AT, before LIMIT.
     fn newline_after(&self, at: usize, limit: usize) -> Option<usize>;
     /// The last newline before AT, at or after LIMIT.
@@ -165,16 +166,16 @@ impl<V: Value> LineView for Shown<'_, V> {
         self.place.accessible()
     }
 
-    fn chunks(&self, range: Range<usize>) -> impl Iterator<Item = (&str, usize)> {
+    fn chunks(&self, range: Range<usize>) -> impl Iterator<Item = (Slice<'_>, usize)> {
         self.text.text().chunks(range)
     }
 
-    fn contiguous(&self, range: Range<usize>) -> Cow<'_, str> {
+    fn contiguous(&self, range: Range<usize>) -> Option<Cow<'_, str>> {
         self.text.text().contiguous(range)
     }
 
-    fn raw_bytes(&self, range: Range<usize>) -> Vec<usize> {
-        self.text.text().raw_in(range)
+    fn bytes(&self, range: Range<usize>) -> Cow<'_, [u8]> {
+        self.text.text().bytes(range)
     }
 
     fn newline_after(&self, at: usize, limit: usize) -> Option<usize> {

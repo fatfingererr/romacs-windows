@@ -3758,7 +3758,6 @@ version = "0.0.22"
 dependencies = [
  "arc-swap",
  "memchr",
- "ropey",
  "rustc-hash 2.1.3",
  "simdutf8",
 ]
