@@ -45,7 +45,6 @@
 
 ;;; Code:
 
-(require 'cc-mode)                      ; `c-populate-syntax-table'.
 (require 'newcomment)
 (require 'imenu)
 (require 'json)
@@ -99,7 +98,18 @@ then the \".\"s will be lined up:
 
 (defvar js-mode-syntax-table
   (let ((table (make-syntax-table)))
-    (c-populate-syntax-table table)
+    ;; CC Mode's `c-populate-syntax-table', which alone needed all of
+    ;; cc-mode loaded for a js-ts-mode buffer.
+    (modify-syntax-entry ?_  "_"      table)
+    (modify-syntax-entry ?\\ "\\"     table)
+    (dolist (c '(?+ ?- ?= ?% ?< ?> ?& ?|))
+      (modify-syntax-entry c "." table))
+    (modify-syntax-entry ?\' "\""     table)
+    (modify-syntax-entry ?\240 " "    table)
+    (modify-syntax-entry ?/  ". 124b" table)
+    (modify-syntax-entry ?*  ". 23"   table)
+    (modify-syntax-entry ?\n "> b"    table)
+    (modify-syntax-entry ?\^m "> b"   table)
     (modify-syntax-entry ?$ "_" table)
     (modify-syntax-entry ?` "\"" table)
     table)
