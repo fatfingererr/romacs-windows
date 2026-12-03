@@ -534,6 +534,11 @@ Return nil if there is no name or if NODE is not a defun node."
 
 (derived-mode-add-parents 'java-ts-mode '(java-mode))
 
+;; Romacs deleted CC Mode's `java-mode': its name is this mode's.
+;;;###autoload
+(defalias 'java-mode #'java-ts-mode)
+(defvaralias 'java-mode-map 'java-ts-mode-map)
+
 ;;;###autoload
 (when (boundp 'treesit-major-mode-remap-alist)
   (add-to-list 'treesit-major-mode-remap-alist

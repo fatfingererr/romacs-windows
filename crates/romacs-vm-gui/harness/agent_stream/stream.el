@@ -61,9 +61,20 @@ its last record, the result in PROGRESS.profile (`agent-stream--profile').")
       (cl-incf agent-stream-faces-instructions (- (agent-stream--instructions) i)))))
 (advice-add 'romacs-agent-log-faces--before-redisplay :around #'agent-stream--timed-faces)
 
+(defvar agent-stream--draining nil
+  "Set, not bound, while a drain slice runs: a nested command (a key run
+inside the slice's turn) may see the turn's bindings swapped out.")
+(defvar agent-stream-nested nil "Commands run inside a drain slice, newest first.")
+
+(defun agent-stream--note-nested ()
+  (when agent-stream--draining (push this-command agent-stream-nested)))
+(add-hook 'post-command-hook #'agent-stream--note-nested)
+
 (defun agent-stream--timed-drain (drain process)
-  (let ((seq (romacs-agent-seq agent-stream-session)) (start (float-time)) (i (agent-stream--instructions)))
-    (prog1 (funcall drain process)
+  (let ((seq (romacs-agent-seq agent-stream-session)) (start (float-time)) (i (agent-stream--instructions))
+        (outer agent-stream--draining))
+    (prog1 (unwind-protect (progn (setq agent-stream--draining t) (funcall drain process))
+             (setq agent-stream--draining outer))
       (cl-incf agent-stream-drain-instructions (- (agent-stream--instructions) i))
       (when (and agent-stream-go-instructions (not agent-stream-end-instructions)
                  (>= (romacs-agent-seq agent-stream-session) agent-stream-records))
@@ -266,6 +277,7 @@ thread's instructions since the stream began, in its drain and faces."
                                    (- (or agent-stream-end-instructions (agent-stream--instructions))
                                       agent-stream-go-instructions))
                         :drain agent-stream-drain-instructions :faces agent-stream-faces-instructions
+                        :nested (reverse agent-stream-nested)
                         :chat (buffer-size agent-stream-chat)
                         :end-visible (let ((w (get-buffer-window agent-stream-chat t)))
                                        (and w (pos-visible-in-window-p

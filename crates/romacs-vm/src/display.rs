@@ -9,6 +9,9 @@ mod mode_line;
 /// (`Vm::status_bar_line`, `status_bar_target`).
 #[derive(Clone)]
 pub(crate) struct BarLine(mode_line::Band);
+/// The pieces of the status bar's last line, and the key they were
+/// expanded under less what only `%'-specs read (`BarKey::stable').
+pub(crate) struct BarPieces(status_bar::BarKey, Vec<mode_line::Piece>);
 #[path = "status_bar.rs"]
 mod status_bar;
 #[path = "mini_window.rs"]

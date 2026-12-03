@@ -8,6 +8,11 @@ use crate::width_rule::WidthRule;
 use crate::*;
 use std::ops::Range;
 
+#[path = "mode_line_pieces.rs"]
+mod pieces;
+pub(super) use pieces::Piece;
+use pieces::Read;
+
 /// GNU's `mode_line_target`: the band a window paints, or the string
 /// `format-mode-line' returns, with face properties or without.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -91,6 +96,14 @@ pub(super) struct Band {
     max_cols: usize,
     /// How many columns a character takes (width_rule.rs), read once.
     pub(super) rule: WidthRule,
+    /// The columns built in all, which `cols' restarts at an aligned
+    /// zone, and whether anything was cut at `max_cols': a piece of the
+    /// status bar spliced beside others is the band's only if nothing was
+    /// (`pieces').
+    width: usize,
+    clipped: bool,
+    /// While a piece of the status bar is expanded, what it reads.
+    reads: Option<Vec<Read>>,
 }
 
 /// What `decode_mode_spec` reads from the window and its buffer, taken once
@@ -217,6 +230,11 @@ fn split(form: Form) -> Option<(Form, Form)> {
 /// How `display_mode_element' treats a list by its car.
 enum Head { Eval, Propertize, Symbol, Limit(i64), Each, Other }
 
+/// Whether NAME is a constant that never lives in an ordinary value cell.
+fn is_constant(name: &str) -> bool {
+    name == "nil" || name == "t" || name.starts_with(':')
+}
+
 fn is_nil(form: &Form) -> bool {
     matches!(form, Form::Sym(s) if s == "nil")
 }
@@ -274,6 +292,15 @@ fn face_of(props: &Form) -> Option<String> {
 }
 
 impl Band {
+    /// An empty band for TARGET, projecting PROJECTED, at most MAX_COLS wide.
+    fn new(target: Target, projected: &'static [&'static str], max_cols: usize, rule: WidthRule) -> Band {
+        Band { text: String::new(), runs: vec![], props: vec![], segments: vec![], projected, target, elt: 0, elts: vec![],
+               element_starts: vec![], cols: 0, max_cols, rule, width: 0, clipped: false, reads: None }
+    }
+    /// Note READ while a piece is expanded.
+    fn note(&mut self, read: Read) {
+        if let Some(reads) = &mut self.reads { reads.push(read); }
+    }
     /// The band without the bytes of DROP, disjoint ranges in order: its
     /// text, and every range over it moved to the text left, a range
     /// left empty gone.
@@ -307,8 +334,10 @@ impl Band {
     }
     /// `n` columns of padding, never more than can still be shown.
     fn pad(&mut self, n: i64, face: Option<&String>) {
-        let n = usize::try_from(n).unwrap_or(0).min(self.max_cols - self.cols);
-        self.push(&" ".repeat(n), face, None);
+        let n = usize::try_from(n).unwrap_or(0);
+        let room = self.max_cols.saturating_sub(self.cols);
+        if n > room { self.clipped = true; }
+        self.push(&" ".repeat(n.min(room)), face, None);
     }
 
     /// An element's own padding, which GNU stores with no element number.
@@ -361,9 +390,11 @@ impl Band {
             };
             if self.cols + w > self.max_cols {
                 self.cols = self.max_cols;
+                self.clipped = true;
                 break;
             }
             self.cols += w;
+            self.width += w;
             self.text.extend(shown.into_iter().flatten());
         }
     }
@@ -375,36 +406,39 @@ fn own_at(own: &[(usize, Own)], k: usize) -> Option<&Own> {
 }
 
 impl Vm {
-    fn ml_form_symbol_value(&mut self, symbol: &Form) -> Result<Option<Form>> {
-        let slot = match symbol {
-            Form::Sym(name) => return self.ml_symbol_value(name),
-            Form::Generated(id) => self.generated_symbol(*id).index(7)? - 1,
+    /// SYMBOL's value as a form, None while it is void; the read noted in
+    /// BAND (`Band::note').
+    fn ml_form_symbol_value(&mut self, band: &mut Band, symbol: &Form) -> Result<Option<Form>> {
+        let (slot, own) = match symbol {
+            Form::Sym(name) if is_constant(name) => return Ok(Some(Form::Sym(name.clone()))),
+            Form::Sym(name) => (self.slot(name), name.starts_with("romacs-mode-line-")),
+            Form::Generated(id) => (self.generated_symbol(*id).index(7)? - 1, false),
             _ => return Ok(None),
         };
         let value = self.variable_value(slot)?;
-        Ok((value != Value::UNBOUND).then(|| self.mode_line_form(value)))
+        band.note(Read::Var(slot, value.0));
+        Ok((value != Value::UNBOUND).then(|| self.ml_slot_form(slot, value, own)))
     }
 
     fn ml_symbol_value(&mut self, name: &str) -> Result<Option<Form>> {
-        // Constants that never live in an ordinary value cell.
-        if name == "nil" || name == "t" || name.starts_with(':') {
+        if is_constant(name) {
             return Ok(Some(Form::Sym(name.into())));
         }
         let slot = self.slot(name);
         let value = self.variable_value(slot)?;
-        if value == Value::UNBOUND {
-            return Ok(None);
-        }
-        // Romacs's own segments (lisp/ui/romacs-mode-line.el) are set, never
-        // edited in place: each is converted once while it holds the same
-        // object. Any other variable is read as it is now, as GNU does.
-        if name.starts_with("romacs-mode-line-") {
-            if let Some((known, form)) = self.mode_line_forms.get(&slot) && *known == value { return Ok(Some(form.clone())); }
-            let form = self.mode_line_form(value);
-            self.mode_line_forms.insert(slot, (value, form.clone()));
-            return Ok(Some(form));
-        }
-        Ok(Some(self.mode_line_form(value)))
+        Ok((value != Value::UNBOUND).then(|| self.ml_slot_form(slot, value, name.starts_with("romacs-mode-line-"))))
+    }
+
+    /// VALUE, SLOT's, as a form. Romacs's own segments (OWN,
+    /// lisp/ui/romacs-mode-line.el) are set, never edited in place: each is
+    /// converted once while it holds the same object. Any other variable
+    /// is read as it is now, as GNU does.
+    fn ml_slot_form(&mut self, slot: usize, value: Value, own: bool) -> Form {
+        if !own { return self.mode_line_form(value); }
+        if let Some((known, form)) = self.mode_line_forms.get(&slot) && *known == value { return form.clone(); }
+        let form = self.mode_line_form(value);
+        self.mode_line_forms.insert(slot, (value, form.clone()));
+        form
     }
 
     /// VALUE, a window's mode-line format, as the expander's form: Romacs's
@@ -547,7 +581,7 @@ impl Vm {
             Target::Display => &BAND,
             Target::NoProp => &[],
         };
-        let mut band = Band { text: String::new(), runs: vec![], props: vec![], segments: vec![], projected, target, elt: 0, elts: vec![], element_starts: vec![], cols: 0, max_cols, rule: self.width_rule()? };
+        let mut band = Band::new(target, projected, max_cols, self.width_rule()?);
         self.mode_line_element(&mut band, state, 0, 0, 0, format.clone(), None, false)?;
         Ok(band)
     }
@@ -637,11 +671,15 @@ impl Vm {
                     let Some(c) = rest.chars().next() else { break };
                     rest = &rest[c.len_utf8()..];
                     if c == 'M' {
-                        let value = self.ml_symbol_value("global-mode-string")?.unwrap_or(Form::Sym("nil".into()));
+                        let value = self.ml_form_symbol_value(band, &Form::Sym("global-mode-string".into()))?.unwrap_or(Form::Sym("nil".into()));
                         n += self.mode_line_element(band, state, depth, field, prec, value, props.clone(), risky)?;
                         continue;
                     }
                     let spec = self.decode_mode_spec(state, c, field, band.target)?;
+                    if band.reads.is_some() {
+                        // `%s' and `%@' run Lisp, which no read set covers.
+                        band.note(if matches!(c, 's' | '@') { Read::Untracked } else { Read::Spec(c, field, spec.clone()) });
+                    }
                     let shown = if prec > 0 { char_prefix(&spec, prec as usize) } else { spec.as_str() };
                     let mut written = chars(shown);
                     band.push_piece(shown, props.as_deref(), at);
@@ -660,7 +698,7 @@ impl Vm {
                     if !risky && !self.ml_risky_marked(&symbol) {
                         risky = true;
                     }
-                    let Some(value) = self.ml_form_symbol_value(&symbol)? else { break };
+                    let Some(value) = self.ml_form_symbol_value(band, &symbol)? else { break };
                     if self.ml_string(&value)?.is_some() {
                         literal = true;
                     }
@@ -678,6 +716,7 @@ impl Vm {
                                 break;
                             }
                             if let Some((expression, _)) = split(cdr) {
+                                band.note(Read::Untracked);
                                 // GNU `dsafe_eval`: an error displays as nil.
                                 self.ml_elt_restarted();
                                 self.display_state.mode_line_evals += 1;
@@ -720,7 +759,7 @@ impl Vm {
                             break;
                         }
                         Head::Symbol => {
-                            let truthy = self.ml_form_symbol_value(&car)?.is_some_and(|v| !is_nil(&v));
+                            let truthy = self.ml_form_symbol_value(band, &car)?.is_some_and(|v| !is_nil(&v));
                             let Some((then, rest)) = split(cdr) else {
                                 elt = Form::String("*invalid*".into());
                                 continue;
