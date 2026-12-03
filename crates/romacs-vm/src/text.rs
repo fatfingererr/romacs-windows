@@ -144,40 +144,45 @@ impl TextBody {
         self.cursor.borrow_mut()
     }
     fn apply_store_replace(&mut self, r: Range<usize>, piece: Piece) -> Result<()> {
-        let len = self.store.text().len_bytes();
-        let after = len
-            .checked_sub(r.len())
-            .and_then(|n| n.checked_add(piece.len()))
-            .ok_or("buffer too large")?;
-        if after > romacs_store::buffer::MAX_LEN {
-            return Err("buffer too large".into());
-        }
-        let mut place = Place::whole(len);
-        if !r.is_empty() {
-            self.store
-                .apply(Op::Delete { range: r.clone(), keep: false }, &mut place)
-                .map_err(|_| "index out of range")?;
-        }
-        if !piece.is_empty() {
-            let props = Arc::from([(piece.len(), PropSet::default())]);
-            self.store
-                .apply(
-                    Op::Insert(Insert {
-                        at: r.start,
-                        piece,
-                        props,
-                        before_markers: false,
-                        moves_point: false,
-                    }),
-                    &mut place,
-                )
-                .map_err(|e| match e {
-                    romacs_store::Error::TooLong(_) => "buffer too large".to_owned(),
-                    _ => "index out of range".to_owned(),
-                })?;
-        }
-        Ok(())
+        apply_store_replace(&mut self.store, r, piece)
     }
+}
+
+/// Apply a delete+insert edit to any store buffer (shared by multibyte and unibyte buffers).
+pub(crate) fn apply_store_replace(store: &mut StoreBuffer<()>, r: Range<usize>, piece: Piece) -> Result<()> {
+    let len = store.text().len_bytes();
+    let after = len
+        .checked_sub(r.len())
+        .and_then(|n| n.checked_add(piece.len()))
+        .ok_or("buffer too large")?;
+    if after > romacs_store::buffer::MAX_LEN {
+        return Err("buffer too large".into());
+    }
+    let mut place = Place::whole(len);
+    if !r.is_empty() {
+        store
+            .apply(Op::Delete { range: r.clone(), keep: false }, &mut place)
+            .map_err(|_| "index out of range")?;
+    }
+    if !piece.is_empty() {
+        let props = Arc::from([(piece.len(), PropSet::default())]);
+        store
+            .apply(
+                Op::Insert(Insert {
+                    at: r.start,
+                    piece,
+                    props,
+                    before_markers: false,
+                    moves_point: false,
+                }),
+                &mut place,
+            )
+            .map_err(|e| match e {
+                romacs_store::Error::TooLong(_) => "buffer too large".to_owned(),
+                _ => "index out of range".to_owned(),
+            })?;
+    }
+    Ok(())
 }
 
 /// The lead byte of the placeholder for a non-Unicode internal character
@@ -200,7 +205,7 @@ pub(crate) const LETTER_STAND_INS: [&str; 3] = ["\u{aa}", "\u{3042}", "\u{10000}
 pub(crate) const COLUMN_STAND_INS: [&str; 3] = ["\u{80}", "\u{20ac}", "\u{10000}"];
 
 /// Format a `romacs_store::internal::Unheld` error at 1-based Lisp position AT.
-fn unheld_message(unheld: romacs_store::internal::Unheld, at: usize) -> String {
+pub(crate) fn unheld_message(unheld: romacs_store::internal::Unheld, at: usize) -> String {
     match unheld {
         romacs_store::internal::Unheld::FiveByte { code, chars } => format!(
             "Cannot insert character #x{code:x} at position {}: buffers do not hold five-byte characters yet",
@@ -509,7 +514,7 @@ pub(crate) fn char_start_in(bytes: &[u8], base: usize, end: usize) -> usize {
 
 /// Borrow the contiguous GNU-internal bytes from AT to the end of its chunk;
 /// for a multibyte raw chunk, returns the leading ASCII prefix (empty on a raw byte).
-fn store_chunk_from(text: &romacs_store::Text, at: usize) -> &[u8] {
+pub(crate) fn store_chunk_from(text: &romacs_store::Text, at: usize) -> &[u8] {
     if at >= text.len_bytes() {
         return &[];
     }
@@ -537,7 +542,7 @@ fn store_chunk_from(text: &romacs_store::Text, at: usize) -> &[u8] {
 
 /// Borrow the contiguous GNU-internal bytes of the chunk holding the byte
 /// before END, up to END, and its GNU start byte.
-fn store_chunk_before(text: &romacs_store::Text, end: usize) -> (&[u8], usize) {
+pub(crate) fn store_chunk_before(text: &romacs_store::Text, end: usize) -> (&[u8], usize) {
     if end == 0 || end > text.len_bytes() {
         return (&[], end);
     }

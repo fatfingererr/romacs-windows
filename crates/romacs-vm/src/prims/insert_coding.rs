@@ -438,7 +438,7 @@ fn code_converting_work(cx, sample: Value) {
     cx.bset("buffer-read-only", Value::NIL)?;
     cx.bset("buffer-file-name", Value::NIL)?;
     cx.bset("buffer-undo-list", Value::TRUE)?;
-    cx.fileio_take_raw()?;
+    cx.fileio_clear()?;
     cx.fileio_set_multibyte_flag(false)?;
     let bytes = cx.string_view(sample)?.bytes().to_vec();
     cx.fileio_fill_raw(&bytes)?;

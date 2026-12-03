@@ -1,7 +1,7 @@
 //! Binary edge storage is not text and never validates or decodes UTF-8.
 use crate::{Result, Value, anchors::AnchorTree, coordinates::ByteOffset};
-use romacs_store::{Buffer as StoreBuffer, Insert, Op, Piece, Place, PropSet, Slice};
-use std::{borrow::Cow, collections::BTreeMap, ops::Range, sync::Arc};
+use romacs_store::{Buffer as StoreBuffer, Piece, Slice};
+use std::{borrow::Cow, collections::BTreeMap, ops::Range};
 /// Non-Lisp buffer identity and modification state; contains no moving Values.
 #[derive(Clone, Debug, romacs_snapshot::Snapshot)]
 pub(crate) struct BufferState {
@@ -196,21 +196,12 @@ impl ByteBuffer {
     }
     /// Contiguous bytes from AT to the end of its chunk; empty at EOF.
     pub(crate) fn chunk_from(&self, at: usize) -> &[u8] {
-        let Some((slice, start)) = self.store.text().cursor().slice_at(at) else {
-            return &[];
-        };
-        slice_octets(slice).get(at - start..).unwrap_or(&[])
+        crate::text::store_chunk_from(self.store.text(), at)
     }
     /// Contiguous bytes of the chunk holding the byte before END, up to END,
     /// and its start offset.
     pub(crate) fn chunk_before(&self, end: usize) -> (&[u8], usize) {
-        if end == 0 || end > self.len_bytes() {
-            return (&[], end);
-        }
-        let Some((slice, start)) = self.store.text().cursor().slice_at(end - 1) else {
-            return (&[], end);
-        };
-        (&slice_octets(slice)[..end - start], start)
+        crate::text::store_chunk_before(self.store.text(), end)
     }
     /// A search window covering NEED within BOUNDS without mutating `&self`.
     pub(crate) fn clean_search_window(&self, need: Range<usize>, bounds: Range<usize>) -> Option<Range<usize>> {
@@ -244,39 +235,7 @@ impl ByteBuffer {
     }
     /// Apply a delete+insert edit to the underlying store.
     fn apply_store_replace(&mut self, r: Range<usize>, piece: Piece) -> Result<()> {
-        let len = self.store.text().len_bytes();
-        let after = len
-            .checked_sub(r.len())
-            .and_then(|n| n.checked_add(piece.len()))
-            .ok_or("buffer too large")?;
-        if after > romacs_store::buffer::MAX_LEN {
-            return Err("buffer too large".into());
-        }
-        let mut place = Place::whole(len);
-        if !r.is_empty() {
-            self.store
-                .apply(Op::Delete { range: r.clone(), keep: false }, &mut place)
-                .map_err(|_| "index out of range".to_owned())?;
-        }
-        if !piece.is_empty() {
-            let props = Arc::from([(piece.len(), PropSet::default())]);
-            self.store
-                .apply(
-                    Op::Insert(Insert {
-                        at: r.start,
-                        piece,
-                        props,
-                        before_markers: false,
-                        moves_point: false,
-                    }),
-                    &mut place,
-                )
-                .map_err(|e| match e {
-                    romacs_store::Error::TooLong(_) => "buffer too large".to_owned(),
-                    _ => "index out of range".to_owned(),
-                })?;
-        }
-        Ok(())
+        crate::text::apply_store_replace(&mut self.store, r, piece)
     }
     /// Bring the mirror to the bytes, narrowing and point now.
     pub(crate) fn mirror_now(&mut self) -> Result<()> {

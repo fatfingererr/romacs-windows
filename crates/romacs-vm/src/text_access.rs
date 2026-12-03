@@ -37,6 +37,13 @@ impl<'a> TextRef<'a> {
             _ => Err("buffer required".into()),
         }
     }
+    /// Underlying store text.
+    pub(crate) fn store_text(self) -> &'a romacs_store::Text {
+        match self {
+            Self::Multibyte(b) => b.store_text(),
+            Self::Unibyte(b) => b.store_text(),
+        }
+    }
     /// Whether the buffer holds multibyte text.
     pub(crate) fn multibyte(self) -> bool {
         matches!(self, Self::Multibyte(_))
@@ -57,17 +64,11 @@ impl<'a> TextRef<'a> {
     }
     /// The text's length in bytes (`Z_BYTE` - 1).
     pub(crate) fn len_bytes(self) -> usize {
-        match self {
-            Self::Multibyte(b) => b.len_bytes(),
-            Self::Unibyte(b) => b.len_bytes(),
-        }
+        self.store_text().len_bytes()
     }
     /// The text's length in characters (Z - 1).
     pub(crate) fn len_chars(self) -> usize {
-        match self {
-            Self::Multibyte(b) => b.len_chars(),
-            Self::Unibyte(b) => b.len_bytes(),
-        }
+        self.store_text().len_chars()
     }
     /// The character offset of byte offset AT.
     pub(crate) fn char_of_byte(self, at: ByteOffset) -> Result<CharOffset> {
@@ -161,25 +162,38 @@ impl<'a> TextRef<'a> {
         }
     }
 
-    /// Number of newlines before byte AT (0-based line index).
-    pub(crate) fn line_of_byte(self, at: ByteOffset) -> Result<usize> {
-        match self {
-            Self::Multibyte(b) => b.line_of_byte(at),
-            Self::Unibyte(b) => {
-                if at.0 > b.len_bytes() {
-                    return Err("index out of range".into());
-                }
-                Ok(b.store_text().line_of_byte(at.0))
+    /// Lower decoded file BYTES (internal multibyte when MULTIBYTE, else octets)
+    /// into a store Piece compatible with this buffer's mode.
+    pub(crate) fn piece_from_bytes(self, bytes: &[u8], multibyte: bool) -> Result<romacs_store::Piece> {
+        if !self.multibyte() {
+            if multibyte {
+                return Err("multibyte text for a unibyte buffer".into());
             }
+            return Ok(romacs_store::Piece::octets(bytes));
         }
+        if !multibyte {
+            return Ok(romacs_store::Piece::raw_multibyte(bytes));
+        }
+        romacs_store::Piece::internal(bytes).map_err(|unheld| {
+            let pos = self.char_of_byte(self.point()).map_or(0, |c| c.0) + 1;
+            crate::text::unheld_message(unheld, pos)
+        })
     }
 
-    /// Byte offset where 0-based line LINE starts; end when past the last line.
-    pub(crate) fn byte_of_line(self, line: usize) -> Result<ByteOffset> {
-        match self {
-            Self::Multibyte(b) => b.byte_of_line(line),
-            Self::Unibyte(b) => Ok(ByteOffset(b.store_text().byte_of_line(line))),
+    /// Number of newlines before byte AT (0-based line index).
+    pub(crate) fn line_of_byte(self, at: ByteOffset) -> Result<usize> {
+        if !self.is_boundary(at) {
+            return Err("index out of range".into());
         }
+        Ok(self.store_text().line_of_byte(at.0))
+    }
+
+    /// Byte offset where 0-based line LINE starts; error past the last line (multibyte) or end (unibyte).
+    pub(crate) fn byte_of_line(self, line: usize) -> Result<ByteOffset> {
+        if self.multibyte() && line >= self.store_text().len_lines() {
+            return Err("index out of range".into());
+        }
+        Ok(ByteOffset(self.store_text().byte_of_line(line)))
     }
 
     /// GNU internal bytes of checked character-boundary byte range R.
@@ -192,13 +206,11 @@ impl<'a> TextRef<'a> {
 
     /// Whole buffer in GNU internal bytes without populating a flat cache.
     pub(crate) fn all_internal_bytes(self) -> Cow<'a, [u8]> {
-        let len = self.len_bytes();
-        self.internal_bytes(ByteOffset(0)..ByteOffset(len))
+        self.internal_bytes(ByteOffset(0)..ByteOffset(self.len_bytes()))
             .unwrap_or(Cow::Borrowed(&[]))
     }
 
-    /// Visit raw chunks of byte range R (ASCII bytes match GNU internal bytes).
-    /// Stops early if VISIT returns false.
+    /// Visit chunks of byte range R in GNU internal bytes; stops early if VISIT returns false.
     pub(crate) fn for_each_chunk<E>(
         self,
         r: Range<usize>,
@@ -209,42 +221,20 @@ impl<'a> TextRef<'a> {
         if start == end {
             return Ok(true);
         }
-        match self {
-            Self::Multibyte(b) => {
-                let text = b.store_text();
-                let Ok(chunks) = text.chunks(start..end) else {
-                    let bytes = text.bytes(start..end);
-                    return visit(&bytes, start);
-                };
-                for (slice, at) in chunks {
-                    let keep = match slice {
-                        romacs_store::Slice::Utf8(s) => visit(s.as_bytes(), at)?,
-                        romacs_store::Slice::Verbatim(bytes) => visit(bytes, at)?,
-                        romacs_store::Slice::Raw(raw) => {
-                            let expanded = crate::text::octets_to_multibyte(raw);
-                            visit(&expanded, at)?
-                        }
-                    };
-                    if !keep {
-                        return Ok(false);
-                    }
-                }
-            }
-            Self::Unibyte(b) => {
-                let text = b.store_text();
-                let Ok(chunks) = text.chunks(start..end) else {
-                    let bytes = text.bytes(start..end);
-                    return visit(&bytes, start);
-                };
-                for (slice, at) in chunks {
-                    let bytes = match slice {
-                        romacs_store::Slice::Utf8(s) => s.as_bytes(),
-                        romacs_store::Slice::Verbatim(raw) | romacs_store::Slice::Raw(raw) => raw,
-                    };
-                    if !visit(bytes, at)? {
-                        return Ok(false);
-                    }
-                }
+        let text = self.store_text();
+        let Ok(chunks) = text.chunks(start..end) else {
+            return visit(&text.bytes(start..end), start);
+        };
+        let multi = self.multibyte();
+        for (slice, at) in chunks {
+            let keep = match slice {
+                romacs_store::Slice::Utf8(s) => visit(s.as_bytes(), at)?,
+                romacs_store::Slice::Verbatim(b) => visit(b, at)?,
+                romacs_store::Slice::Raw(raw) if !multi => visit(raw, at)?,
+                romacs_store::Slice::Raw(raw) => visit(&crate::text::octets_to_multibyte(raw), at)?,
+            };
+            if !keep {
+                return Ok(false);
             }
         }
         Ok(true)
@@ -257,67 +247,34 @@ impl<'a> TextRef<'a> {
             Self::Multibyte(b) => {
                 let chars = b.char_of_byte(r.end)?.0 - b.char_of_byte(r.start)?.0;
                 let bytes = b.internal(r)?;
-                Ok(crate::lstring::StrView {
-                    bytes: &bytes,
-                    chars,
-                    multibyte: true,
-                }
-                .chars()
-                .collect())
+                Ok(crate::lstring::StrView { bytes: &bytes, chars, multibyte: true }.chars().collect())
             }
-            Self::Unibyte(b) => {
-                let slice = b.slice_bytes(r.start.0..r.end.0)?;
-                Ok(slice
-                    .iter()
-                    .map(|&c| {
-                        if c < 0x80 {
-                            u32::from(c)
-                        } else {
-                            u32::from(c) + crate::lstring::BYTE8_OFFSET
-                        }
-                    })
-                    .collect())
-            }
+            Self::Unibyte(b) => Ok(b
+                .slice_bytes(r.start.0..r.end.0)?
+                .iter()
+                .map(|&c| if c < 0x80 { u32::from(c) } else { u32::from(c) + crate::lstring::BYTE8_OFFSET })
+                .collect()),
         }
     }
 
-    /// Borrow a single chunk starting at byte AT (up to the chunk's end);
-    /// empty at EOF. ASCII bytes in the returned slice are exact.
+    /// Borrow a single chunk starting at byte AT (up to the chunk's end); empty at EOF.
     pub(crate) fn chunk_from(self, at: usize) -> &'a [u8] {
-        match self {
-            Self::Multibyte(b) => b.chunk_from(at),
-            Self::Unibyte(b) => b.chunk_from(at),
-        }
+        crate::text::store_chunk_from(self.store_text(), at)
     }
 }
 
 impl Newlines for TextRef<'_> {
     fn next_newline(&self, from: usize, to: usize) -> Option<usize> {
-        match self {
-            Self::Multibyte(b) => b.body().next_newline(from, to),
-            Self::Unibyte(b) => b.store_text().next_newline(from, to),
-        }
+        self.store_text().next_newline(from, to)
     }
-
     fn previous_newline(&self, from: usize, to: usize) -> Option<usize> {
-        match self {
-            Self::Multibyte(b) => b.body().previous_newline(from, to),
-            Self::Unibyte(b) => b.store_text().previous_newline(from, to),
-        }
+        self.store_text().previous_newline(from, to)
     }
-
     fn newlines_after(&self, from: usize, to: usize, count: usize) -> Found {
-        match self {
-            Self::Multibyte(b) => b.body().newlines_after(from, to, count),
-            Self::Unibyte(b) => b.store_text().newlines_after(from, to, count),
-        }
+        self.store_text().newlines_after(from, to, count)
     }
-
     fn newlines_before(&self, from: usize, to: usize, count: usize) -> Found {
-        match self {
-            Self::Multibyte(b) => b.body().newlines_before(from, to, count),
-            Self::Unibyte(b) => b.store_text().newlines_before(from, to, count),
-        }
+        self.store_text().newlines_before(from, to, count)
     }
 }
 
@@ -459,63 +416,47 @@ impl<'a> TextMut<'a> {
         }
         b.fill_piece(piece)
     }
-    /// Empty the buffer without recording a modification and return its text
-    /// as chunk buffers (unibyte octets) or a single internal-byte chunk
-    /// (when Lisp switched the buffer to multibyte), plus whether multibyte.
-    pub(crate) fn take_raw_chunks(&mut self) -> Result<(Vec<Vec<u8>>, bool)> {
+    /// Widen and empty the buffer without recording a modification or flattening text.
+    pub(crate) fn clear_unmodified(&mut self) -> Result<()> {
+        let len = self.read().len_bytes();
         match self {
             Self::Unibyte(b) => {
                 let state = b.state.clone();
-                let len = b.len_bytes();
-                let mut chunks = Vec::new();
-                if let Ok(iter) = b.store_text().chunks(0..len) {
-                    for (slice, _) in iter {
-                        let bytes = match slice {
-                            romacs_store::Slice::Utf8(s) => s.as_bytes(),
-                            romacs_store::Slice::Raw(raw) | romacs_store::Slice::Verbatim(raw) => raw,
-                        };
-                        if !bytes.is_empty() {
-                            chunks.push(bytes.to_vec());
-                        }
-                    }
-                }
                 b.restriction = ByteOffset(0)..ByteOffset(len);
                 b.replace(ByteOffset(0)..ByteOffset(len), &[])?;
                 b.state = state;
-                Ok((chunks, false))
             }
             Self::Multibyte(t) => {
                 let modification = *t.state.modification;
-                let bytes = t.internal(ByteOffset(0)..ByteOffset(t.len_bytes()))?.into_owned();
                 t.widen();
-                let edited = t.replace(ByteOffset(0)..ByteOffset(bytes.len()), &[]);
+                let edited = t.replace(ByteOffset(0)..ByteOffset(len), &[]);
                 *t.state.modification = modification;
                 edited?;
-                Ok((if bytes.is_empty() { Vec::new() } else { vec![bytes] }, true))
             }
         }
+        Ok(())
     }
-    /// Empty the buffer without recording a modification and return all its
-    /// bytes (internal bytes for multibyte, octets for unibyte).
-    pub(crate) fn take_raw(&mut self) -> Result<Vec<u8>> {
-        match self {
-            Self::Unibyte(b) => {
-                let (state, bytes) = (b.state.clone(), b.all_bytes().into_owned());
-                b.restriction = ByteOffset(0)..ByteOffset(bytes.len());
-                b.replace(ByteOffset(0)..ByteOffset(bytes.len()), &[])?;
-                b.state = state;
-                Ok(bytes)
+    /// Empty the buffer without recording a modification and return its text
+    /// as chunk buffers (unibyte octets) or one internal-byte chunk (multibyte).
+    pub(crate) fn take_raw_chunks(&mut self) -> Result<(Vec<Vec<u8>>, bool)> {
+        let read = self.read();
+        let multibyte = read.multibyte();
+        let len = read.len_bytes();
+        let chunks = if multibyte {
+            let bytes = read.internal_bytes(ByteOffset(0)..ByteOffset(len))?.into_owned();
+            if bytes.is_empty() { Vec::new() } else { vec![bytes] }
+        } else {
+            let mut out = Vec::new();
+            if let Ok(iter) = read.store_text().chunks(0..len) {
+                for (slice, _) in iter {
+                    let b = slice.as_bytes();
+                    if !b.is_empty() { out.push(b.to_vec()); }
+                }
             }
-            Self::Multibyte(t) => {
-                let modification = *t.state.modification;
-                let bytes = t.internal(ByteOffset(0)..ByteOffset(t.len_bytes()))?.into_owned();
-                t.widen();
-                let edited = t.replace(ByteOffset(0)..ByteOffset(bytes.len()), &[]);
-                *t.state.modification = modification;
-                edited?;
-                Ok(bytes)
-            }
-        }
+            out
+        };
+        self.clear_unmodified()?;
+        Ok((chunks, multibyte))
     }
 }
 

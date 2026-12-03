@@ -264,27 +264,18 @@ impl Leaf<'_> {
     /// Insert decoded text at point of the current buffer and leave point
     /// BEFORE it, as `insert-file-contents' does (it inserts into the gap at
     /// PT and never moves PT). BYTES are internal multibyte text when
-    /// MULTIBYTE, else octets; a multibyte buffer takes octets above 127 as
-    /// raw-byte characters, a unibyte buffer takes octets only. Markers follow
-    /// their insertion type. The insertion is recorded for undo
-    /// (insert_from_gap's record_insert). Returns the number of characters
-    /// inserted.
+    /// MULTIBYTE, else octets. Returns the number of characters inserted.
     pub fn insert_before_point(&mut self, bytes: &[u8], multibyte: bool) -> std::result::Result<usize, Fault> {
-        let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        let unmodified = !self.vm.buffer_state(Value::reference(index + 1, 0)).map_err(Fault::Error)?.modified();
-        let marks = self.vm.family_record(index);
-        let inserted = self.insert_raw_before_point(index, bytes, multibyte);
-        self.vm.family_fetch(marks);
-        let (inserted, at) = inserted?;
-        if inserted > 0 {
-            self.vm.display_state.version += 1;
-            self.vm.record_insert(index, at, inserted as i64, unmodified).map_err(Fault::Error)?;
-        }
-        Ok(inserted)
+        let piece = self
+            .vm
+            .current_text()
+            .and_then(|t| t.piece_from_bytes(bytes, multibyte))
+            .map_err(Fault::Error)?;
+        self.insert_piece_before_point(piece)
     }
 
-    /// Insert a pre-built store PIECE before point (never moving PT), recording
-    /// undo and bumping display version. Returns characters inserted.
+    /// Insert a pre-built store PIECE before point (never moving PT), owning
+    /// family-marker tracking, display version bump and undo. Returns characters inserted.
     pub fn insert_piece_before_point(&mut self, piece: romacs_store::Piece) -> std::result::Result<usize, Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         let unmodified = !self.vm.buffer_state(Value::reference(index + 1, 0)).map_err(Fault::Error)?.modified();
@@ -391,30 +382,6 @@ impl Leaf<'_> {
         Ok(self.make_string(flat, false))
     }
 
-    /// `insert_before_point`'s edit of buffer INDEX: the characters
-    /// inserted and their position.
-    fn insert_raw_before_point(&mut self, index: usize, bytes: &[u8], multibyte: bool) -> std::result::Result<(usize, i64), Fault> {
-        let mut target = self.vm.text_at_mut(index).map_err(Fault::Error)?;
-        let is_multibyte = target.read().multibyte();
-        if !is_multibyte && multibyte {
-            return Err(Fault::Error("multibyte text for a unibyte buffer".into()));
-        }
-        let internal;
-        let payload = if !is_multibyte || multibyte || bytes.is_ascii() {
-            bytes
-        } else {
-            internal = crate::text::octets_to_multibyte(bytes);
-            &internal
-        };
-        let at = target.read().point();
-        let before = target.read().len_chars();
-        target.replace(at..at, payload).map_err(Fault::Error)?;
-        target.set_point(at);
-        let inserted = target.read().len_chars() - before;
-        let pos = target.read().position(at).map_err(Fault::Error)?;
-        Ok((inserted, pos))
-    }
-
     /// The text properties of decoded STRING (the `charset' runs of a
     /// charset decoder, coding.c produce_charset) onto the text just
     /// inserted at point of the current multibyte buffer, byte for byte.
@@ -509,16 +476,14 @@ impl Leaf<'_> {
         self.vm.current_text_mut().and_then(|mut t| t.fill_raw(bytes)).map_err(Fault::Error)
     }
 
-    /// decide_coding_unwind's text half: move every byte of the current
-    /// buffer back out (markers and point return to BEG, properties go)
-    /// without recording a modification, and return them. A buffer Lisp made
-    /// multibyte gives back its internal bytes, as GNU's gap does.
-    pub fn fileio_take_raw(&mut self) -> std::result::Result<Vec<u8>, Fault> {
+    /// Widen and empty the current buffer (markers and point return to BEG,
+    /// properties go) without recording a modification or flattening text.
+    pub fn fileio_clear(&mut self) -> std::result::Result<(), Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         let marks = self.vm.family_record(index);
-        let taken = self.vm.text_at_mut(index).and_then(|mut t| t.take_raw());
+        let cleared = self.vm.text_at_mut(index).and_then(|mut t| t.clear_unmodified());
         self.vm.family_fetch(marks);
-        taken.map_err(Fault::Error)
+        cleared.map_err(Fault::Error)
     }
 
     /// The bytes of characters FROM..TO (1-based, FROM <= TO, already
