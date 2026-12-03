@@ -14,4 +14,6 @@ ropey = { version = "=1.6.1", default-features = false, features = ["simd"] }
 rustc-hash.workspace = true
 # The rows writer's publish slot: readers load the latest text, no lock.
 arc-swap = "1.9"
+memchr.workspace = true
+simdutf8 = "0.1"
 
