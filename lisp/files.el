@@ -582,11 +582,11 @@ To visit the directory, `find-file' runs `find-directory-functions'."
   :type 'boolean
   :group 'find-file)
 
-(defcustom find-directory-functions '(cvs-dired-noselect dired-noselect)
+(defcustom find-directory-functions '(dired-noselect)
   "List of functions to try in sequence to visit a directory.
 Each function is called with the directory name as the sole argument
 and should return either a buffer or nil."
-  :type '(hook :options (cvs-dired-noselect dired-noselect))
+  :type '(hook :options (dired-noselect))
   :group 'find-file)
 
 ;; FIXME: also add a hook for `(thing-at-point 'filename)'
