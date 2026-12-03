@@ -22,7 +22,7 @@ pub(super) struct LoadActive {
     active: Vec<PathBuf>,
     in_artifact: usize,
     regimes: Vec<SourceRegime>,
-    file_specials: Vec<NameSet<String>>,
+    file_specials: Vec<LocalSpecials>,
 }
 #[derive(Default, romacs_snapshot::Snapshot)]
 pub(super) struct Loader {
