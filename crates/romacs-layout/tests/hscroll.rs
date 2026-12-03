@@ -39,7 +39,7 @@ fn lay_out(snapshot: WindowSnapshot) -> LaidOut {
     let width = snapshot.width + snapshot.chrome.left_fringe + snapshot.chrome.right_fringe;
     let x = snapshot.chrome.left_fringe;
     let frame = FrameSnapshot { font_selection: Default::default(), font_alternatives: Default::default(), fontsets: Default::default(), no_font: Default::default(), width, height: 200,
-        windows: vec![PlacedWindowSnapshot { x, y: 0, snapshot }], background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(), status_bar: None };
+        windows: vec![PlacedWindowSnapshot { buffer_id: None, x, y: 0, snapshot }], background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(), status_bar: None };
     let color = romacs_display_protocol::Color::from_pixel(0xffffff);
     let (painted, mut ends) = romacs_layout::LayoutEngine::new().unwrap().layout_frame(&frame, 1, Some((1, color))).unwrap();
     let mut rows: Vec<(i64, Vec<(i64, char)>)> = vec![];

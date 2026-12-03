@@ -707,30 +707,30 @@ fn g3a_owned_frame_scene_from_window_tree() {
     let frame = frame.unwrap();
     assert_eq!(frame.len(), 3, "two leaves and reserved minibuffer");
     assert_eq!(
-        (frame[0].0, frame[0].1, frame[0].2.width, frame[0].2.height),
+        (frame[0].x, frame[0].y, frame[0].snapshot.width, frame[0].snapshot.height),
         (0, 0, 640, 230)
     );
     assert_eq!(
-        (frame[1].0, frame[1].1, frame[1].2.width, frame[1].2.height),
+        (frame[1].x, frame[1].y, frame[1].snapshot.width, frame[1].snapshot.height),
         (20, 230, 590, 230)
     );
-    assert_eq!((frame[2].0, frame[2].1, frame[2].2.height), (0, 460, 20));
-    assert_eq!(frame[0].2.text.utf8, "Ω top");
-    assert_eq!(frame[1].2.text.utf8, "bottom text");
-    assert_eq!(frame[1].2.start_byte, 1);
-    assert_eq!(frame[1].2.point_byte, 3);
-    assert!(frame[2].2.mode_line.is_none());
-    assert_ne!(frame[0].2.id, frame[1].2.id);
+    assert_eq!((frame[2].x, frame[2].y, frame[2].snapshot.height), (0, 460, 20));
+    assert_eq!(frame[0].snapshot.text.utf8, "Ω top");
+    assert_eq!(frame[1].snapshot.text.utf8, "bottom text");
+    assert_eq!(frame[1].snapshot.start_byte, 1);
+    assert_eq!(frame[1].snapshot.point_byte, 3);
+    assert!(frame[2].snapshot.mode_line.is_none());
+    assert_ne!(frame[0].snapshot.id, frame[1].snapshot.id);
     let face = vm.display_default_face().unwrap();
     assert_eq!(face.background, [0, 0, 0]);
     assert!(face.pixel_size > 0.0);
     vm.collect(&mut []);
-    assert_eq!(frame[0].2.text.utf8, "Ω top");
+    assert_eq!(frame[0].snapshot.text.utf8, "Ω top");
     let after = vm.frame_window_snapshots(1, 640, 480).unwrap();
     for (a, b) in frame.iter().zip(after.iter()) {
         assert_eq!(
-            (a.0, a.1, a.2.id, a.2.text.clone()),
-            (b.0, b.1, b.2.id, b.2.text.clone())
+            (a.x, a.y, a.snapshot.id, a.snapshot.text.clone()),
+            (b.x, b.y, b.snapshot.id, b.snapshot.text.clone())
         );
     }
     yes(
@@ -748,8 +748,8 @@ fn g3a_owned_frame_scene_from_window_tree() {
         vm.heap_stats().collections > before,
         "mode-line evaluation must really collect"
     );
-    assert_eq!(collected[0].2.text.utf8, "Ω top");
-    assert_eq!(collected[1].2.text.utf8, "bottom text");
+    assert_eq!(collected[0].snapshot.text.utf8, "Ω top");
+    assert_eq!(collected[1].snapshot.text.utf8, "bottom text");
 }
 
 /// vscroll is per-window state, not frame state.

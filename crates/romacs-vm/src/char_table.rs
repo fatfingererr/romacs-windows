@@ -593,33 +593,34 @@ impl CharTableNode {
     /// INDEX's raw value under HANDLE and the inclusive character range of
     /// the slot holding it, refusing geometry a lookup cannot trust.
     pub(super) fn checked_span(handle: &CharTableNodeHandle, index: usize) -> Result<(Value, usize, usize)> {
-        // Each node descended into is one level deeper than its parent and
-        // a depth-three node has no children, so the walk ends within four
-        // nodes: a cycle fails the geometry check.
-        let mut current = Arc::clone(handle);
+        const GEOMETRY: &str = "invalid sub-char-table geometry";
+        // Each node descended into must be one level deeper than its parent
+        // and start where its slot does, checked as it is read; a
+        // depth-three node has no children, so the walk ends within four
+        // nodes and a cycle fails the check. A node's lock is never held
+        // while another is taken: a literal may make a node its own child.
+        let mut child: Option<CharTableNodeHandle> = None;
+        let mut expect: Option<(usize, usize)> = None;
         loop {
-            let (slot, from, width) = {
-                let node = current.lock().unwrap();
-                let offset = index.checked_sub(node.min_char).ok_or("invalid sub-char-table geometry")?;
-                let width = *Self::WIDTHS.get(node.depth).ok_or("invalid sub-char-table geometry")?;
+            let next = {
+                let node = child.as_ref().unwrap_or(handle).lock().unwrap();
+                if expect.is_some_and(|(depth, min_char)| node.depth != depth || node.min_char != min_char) {
+                    return Err(GEOMETRY.into());
+                }
+                let offset = index.checked_sub(node.min_char).ok_or(GEOMETRY)?;
+                let width = *Self::WIDTHS.get(node.depth).ok_or(GEOMETRY)?;
                 let slot_index = offset / width;
-                let slot = node.slots.get(slot_index).cloned().ok_or("invalid sub-char-table geometry")?;
-                let depth = node.depth;
                 let from = node.min_char + slot_index * width;
-                drop(node);
-                if let CharTableSlot::Node(child) = &slot {
-                    if depth == 3 { return Err("invalid sub-char-table geometry".into()); }
-                    let child = child.lock().unwrap();
-                    if child.depth != depth + 1 || child.min_char != from {
-                        return Err("invalid sub-char-table geometry".into());
+                match node.slots.get(slot_index).ok_or(GEOMETRY)? {
+                    CharTableSlot::Value(value) => return Ok((*value, from, from + width - 1)),
+                    CharTableSlot::Node(_) if node.depth == 3 => return Err(GEOMETRY.into()),
+                    CharTableSlot::Node(next) => {
+                        expect = Some((node.depth + 1, from));
+                        Arc::clone(next)
                     }
                 }
-                (slot, from, width)
             };
-            match slot {
-                CharTableSlot::Value(value) => return Ok((value, from, from + width - 1)),
-                CharTableSlot::Node(child) => current = child,
-            }
+            child = Some(next);
         }
     }
 

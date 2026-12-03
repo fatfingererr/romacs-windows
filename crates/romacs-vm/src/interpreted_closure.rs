@@ -406,7 +406,7 @@ impl Vm {
     }
 
     pub(super) fn capture_layout(
-        &mut self, names: &[Name], outer: &NameMap<Name, Binding>, specials: &NameSet<String>,
+        &mut self, names: &[Name], outer: &NameMap<Name, Binding>, specials: &LocalSpecials,
         code: Option<&[Op]>,
     ) -> CaptureLayout {
         let slots = names.iter().map(|name| {
@@ -425,36 +425,27 @@ impl Vm {
         CaptureLayout { slots, specials, bare_context }
     }
 
-    /// IN_SCOPE's declarations a closure keeps: with CODE, those it binds or
-    /// a closure it makes keeps; none special everywhere already. A name
-    /// with no symbol yet is interned, as reading it would have.
-    fn closure_specials(&mut self, in_scope: &NameSet<String>, code: Option<&[Op]>) -> std::sync::Arc<[usize]> {
-        if in_scope.is_empty() {
-            return std::sync::Arc::from([]);
+    /// IN_SCOPE's declarations a closure keeps (`Vm::kept_specials`): with
+    /// CODE, only those it binds or a closure it makes keeps.
+    fn closure_specials(&mut self, in_scope: &LocalSpecials, code: Option<&[Op]>) -> std::sync::Arc<[usize]> {
+        let kept = self.kept_specials(in_scope);
+        let Some(code) = code else { return kept };
+        if kept.is_empty() {
+            return kept;
         }
         let mut used: std::collections::HashSet<usize> = std::collections::HashSet::new();
-        if let Some(code) = code {
-            for op in code {
-                match *op {
-                    Op::Bind(slot, _) => { used.insert(slot); }
-                    Op::Closure(_, id, _) => {
-                        if let Some(layout) = &self.functions[id].environment {
-                            used.extend(layout.specials.iter().copied());
-                        }
+        for op in code {
+            match *op {
+                Op::Bind(slot, _) => { used.insert(slot); }
+                Op::Closure(_, id, _) => {
+                    if let Some(layout) = &self.functions[id].environment {
+                        used.extend(layout.specials.iter().copied());
                     }
-                    _ => {}
                 }
+                _ => {}
             }
         }
-        let mut specials = Vec::with_capacity(in_scope.len());
-        for name in in_scope {
-            let slot = match self.names.get(name) { Some(&slot) => slot, None => self.slot(name) };
-            if (code.is_none() || used.contains(&slot)) && !self.slot_is_special(slot) {
-                specials.push(slot);
-            }
-        }
-        specials.sort_unstable_by(|&a, &b| self.symbol_names[a].cmp(&self.symbol_names[b]));
-        specials.into()
+        kept.iter().copied().filter(|slot| used.contains(slot)).collect()
     }
 
     pub(super) fn closure_length(&mut self, value: Value) -> Result<usize> {
@@ -581,7 +572,7 @@ impl Vm {
     /// unexpanded (R215): BODY as a lazy body over OUTER's captures, with
     /// SPECIALS, compiled at its first call.
     fn install_interpreted_lazy(
-        &mut self, body: Value, args: Vec<Form>, outer: &NameMap<Name, Binding>, specials: &NameSet<String>, dynamic: bool,
+        &mut self, body: Value, args: Vec<Form>, outer: &NameMap<Name, Binding>, specials: &LocalSpecials, dynamic: bool,
     ) -> Result<(usize, Vec<Name>)> {
         let (arity, required, rest) = lambda_arity(&args)?;
         let mut names: Vec<_> = outer.keys().cloned().collect();
@@ -702,7 +693,7 @@ impl Vm {
                 self.list_values(a[1])?;
                 let mut outer = NameMap::default();
                 let mut values = NameMap::default();
-                let mut specials = NameSet::default();
+                let mut specials = LocalSpecials::default();
                 for pair in self.list_values(a[2])? {
                     if pair.tag() != 3 {
                         if pair != Value::TRUE {
@@ -754,7 +745,8 @@ impl Vm {
                 // spec too, a slot of its own here: the key takes it beside
                 // the body, whichever way it compiled (`equal' compares the
                 // docstring, its other slot, apart).
-                let key = crate::closure_key::of_lazy(self, &crate::closure_key::Context { dynamic: a[2] == Value::NIL, names: &names, specials: &specials }, &key_args, a[1], a[4]);
+                let kept = self.kept_specials(&specials);
+                let key = crate::closure_key::of_lazy(self, &crate::closure_key::Context { dynamic: a[2] == Value::NIL, names: &names, specials: &kept }, &key_args, a[1], a[4]);
                 Arc::make_mut(self.functions.change(function)).key = key;
                 let captures = names.iter().map(|name| values[name]).collect();
                 let mut metadata = vec![a[0], a[1], a[2]];

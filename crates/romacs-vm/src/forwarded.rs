@@ -1609,6 +1609,11 @@ impl Vm {
     /// in every buffer, or the default.
     #[inline(never)]
     fn forwarded_buffer_value_placed(&mut self, buffer: usize, i: u16) -> Value {
+        // Not local in BUFFER, which is the one to read, and never filled in
+        // place: the default, without finding the buffer again.
+        if i != UNDO_LIST_PLACE && !self.per_buffer_always_local(i) && self.per_buffer(buffer).is_some() {
+            return self.per_buffer_default(i);
+        }
         let buffer = self.per_buffer_owner(buffer, i);
         if let Some(value) = self.per_buffer(buffer).and_then(|p| p.get(i)) { return value; }
         if self.per_buffer_always_local(i) {

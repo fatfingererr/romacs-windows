@@ -13,10 +13,11 @@ impl Leaf<'_> {
     /// buffer_display_table (indent.c): the buffer's `buffer-display-table',
     /// else `standard-display-table', when it is a display table.
     pub(super) fn display_table(&mut self) -> std::result::Result<Option<Value>, Fault> {
-        for name in ["buffer-display-table", "standard-display-table"] {
-            let symbol = self.intern(name);
+        use crate::known::Known;
+        for name in [Known::BufferDisplayTable, Known::StandardDisplayTable] {
+            let symbol = self.known_symbol(name);
             let Some(table) = self.variable_value(symbol)? else { continue };
-            let purpose = self.intern("display-table");
+            let purpose = self.known_symbol(Known::DisplayTable);
             if let Some(crate::data::Object::CharTable(t)) = self.vm.object_if(table)
                 && t.purpose() == purpose && t.extras().len() == DISP_TABLE_EXTRA_SLOTS {
                 return Ok(Some(table));

@@ -184,6 +184,17 @@ fn eval_results_show_once_in_a_chip_after_the_sexp() {
             (romacs-eval-chip--arm \"7\" 'value)
             (dolist (m '(\"other\" \"7\" \"7\")) (romacs-complete--message m))
             (prog1 (mapcar (lambda (toast) (nth 1 toast)) romacs-layer--toasts) (romacs-complete--message nil) (romacs-eval-chip-hide)))"));
+        // A nested command selected another window while the evaluation ran.
+        // The outer post-command hook hides the chip before it can claim the echo.
+        report.push(printed(&mut vm, "(let* ((a (selected-window)) (b (split-window-right)))
+            (unwind-protect
+                (progn (romacs-eval-chip--show \"finished\" (cons a (copy-marker (point))) nil)
+                       (romacs-eval-chip--arm \"finished\" 'value)
+                       (select-window b)
+                       (romacs-eval-chip--watch)
+                       (romacs-complete--message \"finished\")
+                       (mapcar (lambda (toast) (nth 1 toast)) romacs-layer--toasts))
+              (delete-window b) (select-window a) (romacs-complete--message nil)))"));
         // The error reaches `command-error-function' and *Messages* as without
         // the chip: the same data, context and signalling function.
         vm.eval_source("(progn (defvar chip-errors nil)
@@ -271,6 +282,7 @@ fn eval_results_show_once_in_a_chip_after_the_sexp() {
         "(nil (\"Edebug: chip-edebug\") \"Edebug: chip-edebug\")",
         "(62 t)",
         "(\"7\" \"other\")",
+        "(\"finished\")",
         "(2 t \"eval: Wrong type argument: listp, 2 [2 times]\")",
         "((nil nil nil) error)",
         "(nil nil)",

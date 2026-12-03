@@ -9,6 +9,14 @@ use winit::keyboard::PhysicalKey;
 use winit::window::WindowId;
 
 impl RenderApp {
+    pub(super) fn send_window_close(&self, frame: u64) {
+        let terminal = !self.frame_windows.windows.values().any(|window| {
+            window.render.emacs_frame_id != frame
+                && window.window().is_some_and(|native| native.is_visible() != Some(false))
+        });
+        self.comms.send_window_close(frame, terminal);
+    }
+
     pub(super) fn send_native_key(
         &mut self,
         window: WindowId,
@@ -345,9 +353,7 @@ impl RenderApp {
                 // Like GNU's DELETE_WINDOW_EVENT, this asks Lisp to decide.
                 // Saving, confirmation dialogs, and delete-frame hooks still
                 // need this window and the live render command receiver.
-                self.comms.send_input(InputEvent::WindowClose {
-                    emacs_frame_id: emacs_fid,
-                });
+                self.send_window_close(emacs_fid);
             }
 
             WindowEvent::Destroyed => {
@@ -369,9 +375,7 @@ impl RenderApp {
                     // A window already retired (DestroyWindow) is no frame's
                     // any more: its late Destroyed closes nothing.
                     if emacs_fid != 0 {
-                        self.comms.send_input(InputEvent::WindowClose {
-                            emacs_frame_id: emacs_fid,
-                        });
+                        self.send_window_close(emacs_fid);
                     }
                 } else if is_primary {
                     self.lifecycle_flags.request_shutdown(

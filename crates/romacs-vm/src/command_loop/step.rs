@@ -40,7 +40,9 @@ fn step<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, out: &RootFrame) -> Done<()> 
 
 fn pass<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, out: &RootFrame, typing: &mut Option<StepId>) -> Done<()> {
     m.leaf((), |vm, ()| top(vm))?;
-    read(m, gc.by_ref(), out)?;
+    let read = read(m, gc.by_ref(), out);
+    m.leaf((), |vm, ()| vm.clear_owner_key_admission());
+    read?;
     let Some((state, tick)) = m.leaf(out, resolve)? else { return Ok(()) };
     let spec = m.leaf(out, |vm, out| {
         let label = vm.known_symbol(Known::Command);
@@ -163,6 +165,7 @@ fn bind_unwatched(vm: &mut Vm) -> Option<Done<()>> {
 /// keyboard.c:1488), and the step's frame with the buffer and its
 /// modification count as the command begins.
 fn resolve(vm: &mut Vm, out: &RootFrame) -> Done<Option<(RootFrame, i64)>> {
+    vm.owner_idle_read_finished();
     window_buffer_current(vm).map_err(|error| escape(vm, error))?;
     let count = get(vm, Known::NumInputKeys).integer_value().unwrap_or(0) + 1;
     let count = Value::integer(count).map_err(|error| escape(vm, error))?;
@@ -177,6 +180,9 @@ fn resolve(vm: &mut Vm, out: &RootFrame) -> Done<Option<(RootFrame, i64)>> {
     let remapped = get(vm, Known::RomacsKeySequenceRemapped);
     let command = if remapped == Value::NIL { binding } else { remapped };
     let buffer = Leaf::new(vm).current_buffer().map_err(|fault| super::signal(vm, fault))?;
+    if vm.route_parked_quit(buffer, last) { return Ok(None); }
+    if vm.parked_buffer(buffer).is_some() && !vm.busy_owner_command_allowed(command) { return Ok(None); }
+    vm.note_command_owner(buffer);
     let tick = modified_tick(vm)?;
     Ok(Some((vm.root_frame(&[command, buffer]), tick)))
 }
@@ -206,7 +212,15 @@ fn run<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, state: &RootFrame, tick: i64) 
         put(vm, Known::RealThisCommand, command)
     })?;
     run_hook(m, gc.by_ref(), Known::PreCommandHook)?;
-    if m.leaf((), |vm, ()| get(vm, Known::ThisCommand) == Value::NIL) {
+    let dispatch = m.leaf((), |vm, ()| {
+        let command = get(vm, Known::ThisCommand);
+        if vm.selected_owner_accepts_command(command) { return Ok(Some(command != Value::NIL)); }
+        put(vm, Known::ThisCommand, Value::NIL)?;
+        put(vm, Known::RealThisCommand, Value::NIL)?;
+        Ok(None)
+    })?;
+    let Some(defined) = dispatch else { return Ok(()) };
+    if !defined {
         call_named(m, gc.by_ref(), Known::Undefined, (), |_, ()| Args::none())?;
     } else {
         command(m, gc.by_ref())?;

@@ -8,8 +8,9 @@ use crate::Value;
 
 /// Slots in the lookup cache: more than the continuations a hot path uses.
 const CACHE: usize = 64;
-/// Emptied Vecs kept: a request's `args` and `saved`.
-const POOL: usize = 2;
+/// Emptied Vecs kept: a request's `args` and `saved`, for the few requests
+/// a nested bracket (insert, then its after-change hooks) has in flight.
+const POOL: usize = 8;
 /// The largest emptied Vec kept, in Values: a wider one is a rare request's.
 const KEPT_CAPACITY: usize = 64;
 

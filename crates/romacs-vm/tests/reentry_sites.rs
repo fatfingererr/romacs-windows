@@ -16,7 +16,7 @@ use std::path::Path;
 const ENTRIES: &[&str] = &[
     "execute_raw", "execute_rooted", "execute_args", "execute_args_once", "execute", "reader_call", "eval_form_raw",
     "eval_source_raw", "load_file_raw", "autoload_do_load", "invoke_prepared_raw",
-    "call_macro_expander", "expand_macro", "notify_watchers", "notify_watchers_at",
+    "call_macro_expander", "expand_macro", "call_macro", "run_expander", "expand_rooted", "notify_watchers", "notify_watchers_at",
     "call_lisp_at_write", "safe_call", "set_variable_value", "bind_variable", "unbind_one",
     "unwind", "unbind", "unbind_forwarded", "checked_unbind", "loader_primitive",
     "eval_primitive", "macroexpand_primitive", "macroexpand_value", "force_lazy",
@@ -28,7 +28,9 @@ const ENTRIES: &[&str] = &[
     "call_prepared_source_raw", "eval_datum_raw", "cached_datum", "compile_guarded",
     "compile_walk", "compile_unit", "run_aftermath",
     "call_prepared_source", "call_prepared_source_propagating", "invoke_prepared_with",
-    "frame_snapshot", "resize_root_window", "read_source_raw",
+    "frame_snapshot", "freeze_host_frame", "resize_root_window", "read_source_raw",
+    "catching", "with_nested_turn", "run_nested_input", "run_command_step", "redisplay_nested_input", "block_at_turn_lend",
+    "owner_input_step", "read_owner_step", "idle_round", "run_owner_command",
 ];
 
 const CLASSES: &[&str] = &["suspended", "rooted", "clean", "held", "boundary", "collector"];
