@@ -77,8 +77,6 @@
 (require 'cl-lib)
 (require 'map)
 
-(eval-when-compile (require 'gnus-sum))
-
 (require 'calendar)
 (require 'find-func)
 (require 'format-spec)
@@ -793,7 +791,7 @@ defined in org-duration.el.")
     (require 'org-element)
     (org-element-cache-reset 'all)))
 
-(defcustom org-modules '(ol-doi ol-w3m ol-bbdb ol-bibtex ol-docview ol-gnus ol-info ol-irc ol-mhe ol-rmail ol-eww)
+(defcustom org-modules '(ol-doi ol-w3m ol-bbdb ol-bibtex ol-docview ol-info ol-irc ol-eww)
   "Modules that should always be loaded together with org.el.
 
 If a description starts with <C>, the file is not part of Emacs and Org mode,
@@ -821,16 +819,13 @@ For export specific modules, see also `org-export-backends'."
 	(const :tag "   docview:           Links to Docview buffers" ol-docview)
         (const :tag "   doi:               Links to DOI references" ol-doi)
 	(const :tag "   eww:               Store link to URL of Eww" ol-eww)
-	(const :tag "   gnus:              Links to GNUS folders/messages" ol-gnus)
 	(const :tag "   habit:             Track your consistency with habits" org-habit)
 	(const :tag "   id:                Global IDs for identifying entries" org-id)
 	(const :tag "   info:              Links to Info nodes" ol-info)
 	(const :tag "   inlinetask:        Tasks independent of outline hierarchy" org-inlinetask)
 	(const :tag "   irc:               Links to IRC/ERC chat sessions" ol-irc)
-	(const :tag "   mhe:               Links to MHE folders/messages" ol-mhe)
 	(const :tag "   mouse:             Additional mouse support" org-mouse)
 	(const :tag "   protocol:          Intercept calls from emacsclient" org-protocol)
-	(const :tag "   rmail:             Links to RMAIL folders/messages" ol-rmail)
 	(const :tag "   tempo:             Fast completion for structures" org-tempo)
 	(const :tag "   w3m:               Special cut/paste from w3m to Org mode." ol-w3m)
 	(const :tag "   eshell:            Links to working directories in Eshell" ol-eshell)
@@ -4018,7 +4013,6 @@ This is needed for font-lock setup.")
 (defvar calc-embedded-open-formula)
 (defvar calc-embedded-open-mode)
 (defvar org-agenda-tags-todo-honor-ignore-options)
-(defvar remember-data-file)
 (defvar texmathp-why)
 
 (declare-function org-clock-save-markers-for-cut-and-paste "org-clock" (beg end))
@@ -9142,7 +9136,7 @@ or to another Org file, automatically push the old position onto the ring."
 
 (defun org-get-org-file ()
   "Read a filename, with default directory `org-directory'."
-  (let ((default (or org-default-notes-file remember-data-file)))
+  (let ((default org-default-notes-file))
     (read-file-name (format "File name [%s]: " default)
 		    (file-name-as-directory org-directory)
 		    default)))

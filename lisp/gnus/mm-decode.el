@@ -29,7 +29,6 @@
 
 (autoload 'gnus-map-function "gnus-util")
 
-(autoload 'mm-inline-partial "mm-partial")
 (autoload 'mm-inline-external-body "mm-extern")
 (autoload 'mm-extern-cache-contents "mm-extern")
 (autoload 'mm-insert-inline "mm-view")
@@ -38,10 +37,7 @@
 (autoload 'mm-archive-dissect-and-inline "mm-archive")
 (autoload 'mm-dissect-archive "mm-archive")
 
-(defvar gnus-current-window-configuration)
 
-(add-hook 'gnus-exit-gnus-hook #'mm-destroy-postponed-undisplay-list)
-(add-hook 'gnus-exit-gnus-hook #'mm-temp-files-delete)
 
 (defgroup mime-display ()
   "Display of MIME in mail and news articles."
@@ -115,7 +111,6 @@
 
 (defcustom mm-text-html-renderer
   (cond ((fboundp 'libxml-parse-html-region) 'shr)
-	((executable-find "w3m") 'gnus-w3m)
 	((executable-find "links") 'links)
         ((executable-find "lynx") 'lynx)
         (t 'shr))
@@ -123,14 +118,12 @@
 It is one of defined renderer types, or a rendering function.
 The defined renderer types are:
 `shr': use the built-in Gnus HTML renderer;
-`gnus-w3m': use Gnus renderer based on w3m;
 `w3m': use emacs-w3m;
 `w3m-standalone': use plain w3m;
 `links': use links;
 `lynx': use lynx."
   :version "29.1"
   :type '(choice (const shr)
-                 (const gnus-w3m)
                  (const :tag "emacs-w3m" w3m)
                  (const :tag "standalone w3m" w3m-standalone)
 		 (const links)
@@ -260,10 +253,8 @@ before the external MIME handler is invoked."
      ,(lambda (_handle)
        (or (featurep 'vcard)
 	   (locate-library "vcard"))))
-    ("text/calendar" gnus-icalendar-mm-inline identity)
     ("message/delivery-status" mm-inline-text identity)
     ("message/rfc822" mm-inline-message identity)
-    ("message/partial" mm-inline-partial identity)
     ("message/external-body" mm-inline-external-body identity)
     ("text/.*" mm-inline-text identity)
     ("application/x-.?tar\\(-.*\\)?" mm-archive-dissect-and-inline identity)
@@ -901,7 +892,6 @@ external if displayed external."
 	      (mm-display-external
 	       handle 'mailcap-save-binary-file)))))))))
 
-(declare-function gnus-configure-windows "gnus-win" (setting &optional force))
 (defvar mailcap-mime-extensions)	; mailcap-mime-info autoloads
 (declare-function term-mode "term" ())
 (declare-function term-char-mode "term" ())
@@ -929,23 +919,12 @@ external if displayed external."
 	    (when method
 	      (message "Viewing with %s" method))
 	    (let ((mm (current-buffer))
-		  (attachment-filename (mm-handle-filename handle))
 		  (non-viewer (assq 'non-viewer
 				    (mailcap-mime-info
 				     (mm-handle-media-type handle) t))))
 	      (unwind-protect
 		  (if method
-		      (progn
-			(when (and (boundp 'gnus-summary-buffer)
-                                   (buffer-live-p gnus-summary-buffer))
-			  (when attachment-filename
-			    (with-current-buffer mm
-			      (rename-buffer
-			       (format "*mm* %s" attachment-filename) t)))
-			  ;; So that we pop back to the right place, sort of.
-			  (switch-to-buffer gnus-summary-buffer)
-			  (switch-to-buffer mm))
-			(funcall method))
+		      (funcall method)
 		    (mm-save-part handle))
 		(when (and (not non-viewer)
 			   method)
@@ -1020,7 +999,6 @@ external if displayed external."
 						(file-name-directory
 						 file))))))))
 		    (require 'term)
-		    (require 'gnus-win)
 		    (set-buffer
 		     (setq buffer
 			   (make-term "display"
@@ -1031,14 +1009,12 @@ external if displayed external."
 		    (term-char-mode)
 		    (set-process-sentinel
 		     (get-buffer-process buffer)
-                     (let ((wc gnus-current-window-configuration))
-		       (lambda (process _state)
-			 (when (eq 'exit (process-status process))
-			   (ignore-errors (delete-file file))
-			   (ignore-errors
-			     (delete-directory (file-name-directory file)))
-			   (gnus-configure-windows wc)))))
-		    (gnus-configure-windows 'display-term))
+		     (lambda (process _state)
+		       (when (eq 'exit (process-status process))
+			 (ignore-errors (delete-file file))
+			 (ignore-errors
+			   (delete-directory (file-name-directory file))))))
+		    (pop-to-buffer buffer))
 		(mm-handle-set-external-undisplayer handle (cons file buffer))
 		(add-to-list 'mm-temp-files-to-be-deleted file t))
 	      (message "Displaying %s..." command))

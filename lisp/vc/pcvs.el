@@ -1826,13 +1826,6 @@ Signal an error if there is no backup file."
     (list backup-file (cvs-fileinfo->full-name fileinfo))))
 
 ;;
-;; Emerge support
-;;
-(defun cvs-emerge-diff (b1 b2) (emerge-buffers b1 b2 b1))
-(defun cvs-emerge-merge (b1 b2 base out)
-  (emerge-buffers-with-ancestor b1 b2 base (find-file-noselect out)))
-
-;;
 ;; Ediff support
 ;;
 

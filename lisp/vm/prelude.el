@@ -16,7 +16,8 @@
 
 ;; GNU fns.c's mapping functions.  Each takes the length first, so an improper
 ;; or circular list signals before FUNCTION runs, then walks as `mapcar1': a
-;; list until the length or a tail FUNCTION shortened, anything else by index.
+;; list until the length or a tail FUNCTION shortened (the special form
+;; `romacs--map-list', one engine op a turn), anything else by index.
 ;; Each is its own loop, so a callback's frame sits directly on the mapping
 ;; function's, as on GNU's subr.
 
@@ -36,11 +37,9 @@ GNU fns.c `Fmapcar'."
         (i 0)
         (acc nil))
     (if (listp sequence)
-        (let ((tail sequence))
-          (while (and (< i n) (consp tail))
-            (setq acc (cons (funcall function (car tail)) acc))
-            (setq tail (cdr tail))
-            (setq i (1+ i))))
+        (let ((value nil))
+          (romacs--map-list function sequence n value
+            (setq acc (cons value acc))))
       (romacs--map-indexed sequence)
       (while (< i n)
         (setq acc (cons (funcall function (aref sequence i)) acc))
@@ -53,11 +52,7 @@ Return SEQUENCE.  GNU fns.c `Fmapc'."
   (let ((n (length sequence))
         (i 0))
     (if (listp sequence)
-        (let ((tail sequence))
-          (while (and (< i n) (consp tail))
-            (funcall function (car tail))
-            (setq tail (cdr tail))
-            (setq i (1+ i))))
+        (romacs--map-list function sequence n nil)
       (romacs--map-indexed sequence)
       (while (< i n)
         (funcall function (aref sequence i))
@@ -77,11 +72,9 @@ GNU fns.c `Fmapcan'."
         (i 0)
         (acc nil))
     (if (listp sequence)
-        (let ((tail sequence))
-          (while (and (< i n) (consp tail))
-            (setq acc (cons (funcall function (car tail)) acc))
-            (setq tail (cdr tail))
-            (setq i (1+ i))))
+        (let ((value nil))
+          (romacs--map-list function sequence n value
+            (setq acc (cons value acc))))
       (romacs--map-indexed sequence)
       (while (< i n)
         (setq acc (cons (funcall function (aref sequence i)) acc))
@@ -100,11 +93,9 @@ join, separator included, is one call of `romacs--concat-list'."
     (if (and (eq function 'identity) (or (consp sequence) (vectorp sequence)))
         (setq parts (if (consp sequence) sequence (append sequence nil)))
       (if (listp sequence)
-          (let ((tail sequence))
-            (while (and (< i n) (consp tail))
-              (setq parts (cons (funcall function (car tail)) parts))
-              (setq tail (cdr tail))
-              (setq i (1+ i))))
+          (let ((value nil))
+            (romacs--map-list function sequence n value
+              (setq parts (cons value parts))))
         (romacs--map-indexed sequence)
         (while (< i n)
           (setq parts (cons (funcall function (aref sequence i)) parts))

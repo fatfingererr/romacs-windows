@@ -38,7 +38,6 @@
   (require 'cl-lib)
   (require 'subr-x))
 (require 'icons)
-(require 'xref)
 
 (defgroup outlines nil
   "Support for hierarchical outlining."
@@ -2337,6 +2336,9 @@ when comment-heading setup was not performed."
 
 ;;; Xref outline navigation
 
+(declare-function xref-make-buffer-location "xref" (buffer position))
+(declare-function xref-make-match "xref" (summary location length))
+
 (defun outline-find-headings--fetch-xrefs (search-function buffer)
   "Return a list of Xref values matching SEARCH-FUNCTION in BUFFER."
   (let (headings)
@@ -2359,6 +2361,7 @@ when comment-heading setup was not performed."
   "Display search results in an Xref buffer.
 Populate an Xref buffer with the matches returned by SEARCH-FUNCTION
 applied to the current buffer."
+  (require 'xref)
   (let ((buf (current-buffer)))
     (xref-show-xrefs
      (lambda ()

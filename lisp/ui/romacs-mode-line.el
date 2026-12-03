@@ -625,7 +625,7 @@ differs, the conflict glyph in the error colour where it conflicts."
     (eshell-mode . shell) (shell-mode . shell) (term-mode . term) (romacs-term-mode . term) (eww-mode . web)
     (image-mode . image) (help-mode . help) (helpful-mode . help) (Info-mode . info) (Man-mode . info)
     (message-mode . mail) (notmuch-search-mode . mail) (notmuch-show-mode . mail) (notmuch-tree-mode . mail)
-    (jabber-chat-mode . chat) (erc-mode . chat) (rcirc-mode . chat)
+    (jabber-chat-mode . chat) (erc-mode . chat)
     (lisp-interaction-mode . scratch) (text-mode . text))
   "Each major mode's icon, found for a mode through its parents.  A mode
 with none (fundamental, special and dashboard buffers, a language with

@@ -1616,50 +1616,6 @@ mail status in mode line"))
 
 ;; The "Tools" menu items
 
-(defvar menu-bar-games-menu
-  (let ((menu (make-sparse-keymap "Games")))
-
-    (define-key menu [zone]
-      '(menu-item "Zone Out" zone
-                  :help "Play tricks with Emacs display when Emacs is idle"))
-    (define-key menu [tetris]
-      '(menu-item "Tetris" tetris
-                  :help "Falling blocks game"))
-    (define-key menu [solitaire]
-      '(menu-item "Solitaire" solitaire
-                  :help "Get rid of all the stones"))
-    (define-key menu [snake]
-      '(menu-item "Snake" snake
-                  :help "Move snake around avoiding collisions"))
-    (define-key menu [pong]
-      '(menu-item "Pong" pong
-                  :help "Bounce the ball to your opponent"))
-    (define-key menu [mult]
-      '(menu-item "Multiplication Puzzle"  mpuz
-                  :help "Exercise brain with multiplication"))
-    (define-key menu [life]
-      '(menu-item "Life"  life
-                  :help "Watch how John Conway's cellular automaton evolves"))
-    (define-key menu [hanoi]
-      '(menu-item "Towers of Hanoi" hanoi
-                  :help "Watch Towers-of-Hanoi puzzle solved by Emacs"))
-    (define-key menu [gomoku]
-      '(menu-item "Gomoku"  gomoku
-                  :help "Mark 5 contiguous squares (like tic-tac-toe)"))
-    (define-key menu [bubbles]
-      '(menu-item "Bubbles" bubbles
-                  :help "Remove all bubbles using the fewest moves"))
-    (define-key menu [black-box]
-      '(menu-item "Blackbox"  blackbox
-                  :help "Find balls in a black box by shooting rays"))
-    (define-key menu [adventure]
-      '(menu-item "Adventure"  dunnet
-                  :help "Dunnet, a text Adventure game for Emacs"))
-    (define-key menu [5x5]
-      '(menu-item "5x5" 5x5
-                  :help "Fill in all the squares on a 5x5 board"))
-    menu))
-
 (defvar menu-bar-encryption-decryption-menu
   (let ((menu (make-sparse-keymap "Encryption/Decryption")))
     (define-key menu [insert-keys]
@@ -1784,11 +1740,6 @@ mail status in mode line"))
 (defvar menu-bar-tools-menu
   (let ((menu (make-sparse-keymap "Tools")))
 
-    (define-key menu [games]
-      `(menu-item "Games" ,menu-bar-games-menu))
-
-    (define-key menu [separator-games]
-      menu-bar-separator)
 
     (define-key menu [encryption-decryption]
       `(menu-item "Encryption/Decryption"
@@ -1824,10 +1775,6 @@ mail status in mode line"))
                                 (not (eq read-mail-command 'ignore)))
                   :help "Read your mail"))
 
-    (define-key menu [gnus]
-      '(menu-item "Read Net News" gnus
-                  :help "Read network news groups"))
-
     (define-key menu [separator-vc]
       menu-bar-separator)
 
@@ -1851,18 +1798,6 @@ mail status in mode line"))
 
     (define-key menu [separator-prog]
       menu-bar-separator)
-
-    (define-key menu [semantic]
-      '(menu-item "Source Code Parsers (Semantic)"
-                  semantic-mode
-                  :help "Toggle automatic parsing in source code buffers (Semantic mode)"
-                  :button (:toggle . (bound-and-true-p semantic-mode))))
-
-    (define-key menu [ede]
-      '(menu-item "Project Support (EDE)"
-                  global-ede-mode
-                  :help "Toggle the Emacs Development Environment (Global EDE mode)"
-                  :button (:toggle . (bound-and-true-p global-ede-mode))))
 
     (define-key menu [eglot]
       '(menu-item "Language Server Support (Eglot)" eglot
@@ -2090,9 +2025,6 @@ key, a click, or a menu-item"))
       `(menu-item "Search Documentation" ,menu-bar-search-documentation-menu))
     (define-key menu [sep1]
       menu-bar-separator)
-    (define-key menu [emacs-psychotherapist]
-      '(menu-item "Emacs Psychotherapist" doctor
-                  :help "Our doctor will help you feel better"))
     (define-key menu [send-emacs-bug-report]
       '(menu-item "Send Bug Report..." report-emacs-bug
                   :help "Report a bug in Romacs"))
