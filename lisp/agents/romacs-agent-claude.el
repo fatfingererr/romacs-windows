@@ -105,7 +105,7 @@ conversation anew under a new id."
                         (let ((native (romacs-agent--uuid)))
                           ;; Its manifest first: a write that fails leaves
                           ;; the session, and what its views say, as they were.
-                          (romacs-agent--manifest-put session "harnessSession" native)
+                          (romacs-agent--put-harness-session session native)
                           (setf (romacs-agent-harness-session session) native)
                           (romacs-agent--changed session))))))
   '(relaunch))

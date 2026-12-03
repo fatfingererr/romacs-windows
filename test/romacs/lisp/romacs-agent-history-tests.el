@@ -627,6 +627,65 @@ replacement prompt branching from the first."
           (kill-buffer b)))
       (delete-file file))))
 
+(ert-deftest romacs-agent-history-segments-write-append-and-derive ()
+  ;; Launches write `segments' oldest first into manifest.json, updates append
+  ;; without duplicates, and existing manifests without `segments' derive one
+  ;; from `harnessSession' unless the harness switched.
+  (let* ((root (make-temp-file "romacs-segments-" t))
+         (dir (expand-file-name "s1" root))
+         (claude-dir (expand-file-name "claude-cfg" root))
+         (proj (expand-file-name "projects/-tmp-p" claude-dir))
+         (id1 "11111111-1111-4111-8111-111111111111")
+         (id2 "22222222-2222-4222-8222-222222222222")
+         (log1 (expand-file-name (concat id1 ".jsonl") proj))
+         (log2 (expand-file-name (concat id2 ".jsonl") proj)))
+    (unwind-protect
+        (progn
+          (make-directory dir t)
+          (make-directory proj t)
+          (with-temp-file log1 (insert "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n"))
+          (with-temp-file log2 (insert "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"next\"}}\n"))
+          ;; Launch writes segments into manifest.json.
+          (let ((session (romacs-agent--make :id "s1" :harness 'claude :provider "claude"
+                                             :config-dir claude-dir :cwd "/tmp/p" :dir dir
+                                             :title "seg" :harness-session id1)))
+            (romacs-agent--manifest session '("claude"))
+            (let* ((raw (romacs-agent--read-json (expand-file-name "manifest.json" dir)))
+                   (loaded (romacs-agent--of-manifest dir raw)))
+              (should (equal (romacs-agent-segments loaded)
+                             (list (list :harness 'claude :config-dir claude-dir :id id1))))
+              ;; Re-recording the same id is a no-op; a new id appends oldest first.
+              (romacs-agent--put-harness-session loaded id1)
+              (romacs-agent--put-harness-session loaded id2)
+              (let ((reloaded (romacs-agent--of-manifest dir (romacs-agent--read-json (expand-file-name "manifest.json" dir)))))
+                (should (equal (romacs-agent-segments reloaded)
+                               (list (list :harness 'claude :config-dir claude-dir :id id1)
+                                     (list :harness 'claude :config-dir claude-dir :id id2))))
+                (should (equal (romacs-agent-history-segment-logs reloaded)
+                               (cons 'claude (list log1 log2)))))))
+          ;; Existing manifest without `segments' derives from `harnessSession'.
+          (let ((legacy (romacs-agent--make :id "s2" :harness 'claude :config-dir claude-dir
+                                            :dir dir :harness-session id1)))
+            (should (equal (romacs-agent--session-segments legacy)
+                           (list (list :harness 'claude :config-dir claude-dir :id id1))))
+            (should (equal (romacs-agent-history-segment-logs legacy)
+                           (cons 'claude (list log1)))))
+          ;; Switched harness without recorded segments cannot be derived.
+          (let* ((sw-dir (expand-file-name "s3" root))
+                 (_ (make-directory sw-dir t))
+                 (switched (romacs-agent--make :id "s3" :harness 'claude :config-dir claude-dir
+                                               :dir sw-dir :harness-session id1)))
+            (romacs-agent--write-json (expand-file-name "manifest.json" sw-dir)
+                                      (romacs-mcp--object "id" "s3" "harness" "claude"
+                                                          "startHarness" "codex" "harnessSession" id1))
+            (should-not (romacs-agent--session-segments switched))
+            (should-not (romacs-agent-history-segment-logs switched)))
+          ;; Missing log file falls back (nil).
+          (let ((missing (romacs-agent--make :id "s4" :harness 'claude :config-dir claude-dir
+                                             :dir dir :harness-session "33333333-3333-4333-8333-333333333333")))
+            (should-not (romacs-agent-history-segment-logs missing))))
+      (delete-directory root t))))
+
 (ert-deftest romacs-agent-history-reads-a-transcript-however-spaced ()
   ;; A transcript written again by another JSON writer, spaced: read as one
   ;; the harness wrote compactly.

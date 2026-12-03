@@ -356,6 +356,25 @@ by HARNESS's history, or nil."
   "Whether HARNESS's history reads its transcripts a page at a time."
   (and (romacs-agent-history--get harness :page-events) t))
 
+(defun romacs-agent-history-segment-logs (session)
+  "Resolved harness log paths for SESSION's segments, oldest first:
+\(HARNESS . PATHS) when every segment belongs to one paged harness, every
+file is readable on disk, and at least one file holds bytes; nil otherwise."
+  (when-let* ((segments (romacs-agent--session-segments session))
+              (harness (plist-get (car segments) :harness))
+              ((romacs-agent-history-paged-p harness))
+              ((cl-every (lambda (seg) (eq (plist-get seg :harness) harness)) segments))
+              (finder (romacs-agent-history--get harness :find)))
+    (let ((paths nil) (ok t) (bytes 0))
+      (dolist (seg segments)
+        (let* ((dir (romacs-agent--home harness (plist-get seg :config-dir)))
+               (path (and dir (funcall finder dir (plist-get seg :id))))
+               (size (and path (file-readable-p path) (file-attribute-size (file-attributes path)))))
+          (if size
+              (progn (push path paths) (setq bytes (+ bytes size)))
+            (setq ok nil))))
+      (and ok (> bytes 0) paths (cons harness (nreverse paths))))))
+
 (defun romacs-agent-history-page (harness handle &optional budget below)
   "The page above what is drawn of HANDLE's transcript, read by HARNESS's
 history within BUDGET (`romacs-agent-history-page' by default), BELOW

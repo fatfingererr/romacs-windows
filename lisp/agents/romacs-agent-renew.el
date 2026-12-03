@@ -614,7 +614,7 @@ names it), and it is no fork now: its next run begins the new one."
     (when (plist-member options :fork)
       (setf (romacs-agent-options session) (romacs-agent--without options '(:fork)))
       (romacs-agent--manifest-put session "options" (romacs-agent--options-object (romacs-agent-options session)))))
-  (romacs-agent--manifest-put session "harnessSession" (or native :null))
+  (romacs-agent--put-harness-session session native)
   (romacs-agent--changed session))
 
 ;;; At its turn's end
