@@ -65,33 +65,7 @@ pub(crate) fn build_literal_prefilter(pattern: &CompiledPattern) -> Option<Liter
             AsciiPreimage::Unknown => return None,
         },
     };
-    // Nullable patterns match the empty string, so no non-empty literal is
-    // required.  `re_search` also disables the fastmap skip for these
-    // (GNU regex-emacs.c:3483) — keep the same gate.
-    if pattern.can_be_null {
-        return None;
-    }
-    if pattern.buffer.is_empty() {
-        return None;
-    }
-
-    let mut literals: Vec<Vec<u8>> = Vec::new();
-    let mut budget = PREFILTER_BUDGET;
-    let mut visited: Vec<usize> = Vec::new();
-    // A `None` here means some match path has no proven offset-0 literal —
-    // extraction is unsound to use, so no prefilter at all.
-    collect_prefix_literals(
-        pattern,
-        0,
-        Vec::new(),
-        &mut literals,
-        &mut budget,
-        &mut visited,
-    )?;
-
-    if literals.is_empty() {
-        return None;
-    }
+    let literals = prefix_literals(pattern)?;
     let mut literals = match fold {
         None => literals,
         Some(table) => fold_prefix_literals(table, &literals)?,
@@ -120,6 +94,38 @@ pub(crate) fn build_literal_prefilter(pattern: &CompiledPattern) -> Option<Liter
         );
     }
     Some(LiteralPrefilter { pf, offset: 0 })
+}
+
+/// The literals one of which every match of PATTERN starts with, as the
+/// pattern stores them (translated when it folds); `None` when some match
+/// path has no proven offset-0 literal, or the pattern is nullable.
+fn prefix_literals(pattern: &CompiledPattern) -> Option<Vec<Vec<u8>>> {
+    // Nullable patterns match the empty string, so no non-empty literal is
+    // required.  `re_search` also disables the fastmap skip for these
+    // (GNU regex-emacs.c:3483) — keep the same gate.
+    if pattern.can_be_null || pattern.buffer.is_empty() {
+        return None;
+    }
+    let mut literals: Vec<Vec<u8>> = Vec::new();
+    let mut budget = PREFILTER_BUDGET;
+    let mut visited: Vec<usize> = Vec::new();
+    collect_prefix_literals(pattern, 0, Vec::new(), &mut literals, &mut budget, &mut visited)?;
+    (!literals.is_empty()).then_some(literals)
+}
+
+/// The reverse scan for an unfolded PATTERN every match of which starts
+/// with one literal of two bytes or more: a backward search tries the
+/// matcher only where that whole literal is.
+pub(crate) fn build_backward_literal(pattern: &CompiledPattern) -> Option<memchr::memmem::FinderRev<'static>> {
+    if pattern.translate.is_some() {
+        return None;
+    }
+    let mut literals = prefix_literals(pattern)?;
+    literals.dedup();
+    match literals.as_slice() {
+        [literal] if literal.len() >= 2 => Some(memchr::memmem::FinderRev::new(literal).into_owned()),
+        _ => None,
+    }
 }
 
 /// Caps on the ASCII case variants of one literal, tried in turn until the

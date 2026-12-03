@@ -53,7 +53,7 @@ impl Vm {
                                 .map(|i| if bits.get(i) == Some(true) { Value::TRUE } else { Value::NIL }));
                         }
                     }
-                    _ => prefix.extend(self.list_values_polled::<SCOPED>(v)?),
+                    _ => self.push_list_values::<SCOPED>(v, &mut prefix)?,
                 }
             }
         }

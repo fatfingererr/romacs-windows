@@ -4,12 +4,13 @@ use super::*;
 use crate::brand::{Gc, Mx};
 use crate::gc::RootFrame;
 use std::path::{Path, PathBuf};
-/// What a source load sets for its file, as it was: `Vm::enter_source_regime`.
+/// What a readevalloop sets for its forms, as it was: `Vm::enter_regime`.
 #[derive(romacs_snapshot::Snapshot)]
 struct SourceRegime {
     lazy: bool,
     defer: bool,
     interpreting: bool,
+    dynamic: bool,
     /// The outer compile's runaway count.
     expansions: usize,
     expanded_symbols: NameSet<String>,
@@ -37,7 +38,8 @@ pub(super) struct Loader {
     compiled: Vec<(usize, PathBuf)>,
     /// How many compiled loads are running their units.
     in_artifact: usize,
-    /// What each source load in progress set for its file, saved.
+    /// What each readevalloop in progress (a source load's, an
+    /// `eval-buffer` form's) set for its forms, saved.
     regimes: Vec<SourceRegime>,
     /// The outer file's `(defvar X)`s, saved by each load in progress.
     file_specials: Vec<NameSet<String>>,
@@ -366,7 +368,7 @@ impl Vm {
     pub(super) fn loader_primitive(&mut self, p: Primitive, args: &[Value]) -> Result<Value> {
         match p {
             Primitive::Featurep | Primitive::Provide => self.feature_primitive(p, args),
-            Primitive::Load | Primitive::Require | Primitive::AutoloadDoLoad => {
+            Primitive::Load | Primitive::Require | Primitive::AutoloadDoLoad | Primitive::EvalToplevel => {
                 let frame = self.root_frame(args);
                 let out = self.root_frame(&[Value::NIL]);
                 let outcome = threaded::toplevel(self, (p, &frame, &out), |mut m, gc, (p, args, out)| load_primitive(&mut m, gc, p, args, (out, 0)));
@@ -518,8 +520,9 @@ impl Vm {
         self.mutator.propagated_escape = Some(threaded::Escape::Signal(error_symbol, data));
         message
     }
+    /// Whether a load, or an `eval-buffer` form, is being evaluated.
     pub(super) fn source_load_active(&self) -> bool {
-        !self.loader.active.is_empty()
+        !self.loader.active.is_empty() || !self.loader.regimes.is_empty()
     }
 
     /// The embedder's load of PATH, read as its name says: the last form's value.
@@ -615,7 +618,7 @@ impl Vm {
         Ok(())
     }
     /// Enter a source load of PATH: among the loads in progress, in its regime.
-    /// What it replaces goes back with `Self::leave_source_regime`.
+    /// What it replaces goes back with `Self::leave_regime`.
     fn enter_source_regime(&mut self, path: &Path, explicit: bool) {
         self.loader.active.push(path.to_owned());
         // GNU readevalloop (src/lread.c:2183-2188) decides ONCE per load:
@@ -626,12 +629,20 @@ impl Vm {
         // the first regime and lazily in the second.
         let expander = self.slot("internal-macroexpand-for-load");
         let lazy = matches!(self.slots[expander].function, f if f == Value::UNBOUND || f == Value::NIL);
-        let saved_lazy = std::mem::replace(&mut self.mutator.lazy_regime, lazy);
-        let defer = std::mem::replace(&mut self.mutator.defer_expansion_errors, lazy);
         // GNU's readevalloop interprets a file it reads as source: its
         // `let's decide as they bind (VM2-LATE-SPECIAL1).
         let interpreting = self.gnu_interprets(path, explicit);
+        let dynamic = self.mutator.dynamic_scope;
+        self.enter_regime(lazy, interpreting, dynamic);
+    }
+    /// Enter a readevalloop's regime: LAZY when its forms are not expanded
+    /// eagerly, INTERPRETING when GNU interprets them, DYNAMIC for dynamic
+    /// binding. `Self::leave_regime` puts back what it replaces.
+    fn enter_regime(&mut self, lazy: bool, interpreting: bool, dynamic: bool) {
+        let saved_lazy = std::mem::replace(&mut self.mutator.lazy_regime, lazy);
+        let defer = std::mem::replace(&mut self.mutator.defer_expansion_errors, lazy);
         let interpreting = std::mem::replace(&mut self.mutator.interpreting_source, interpreting);
+        let dynamic = std::mem::replace(&mut self.mutator.dynamic_scope, dynamic);
         // readevalloop binds `internal-interpreter-environment' once for the
         // file, so a top-level `(defvar NAME)' reaches every LATER form of
         // this file and no other file (VM2-FILESPECIAL1 in ledger/divergences).
@@ -640,7 +651,50 @@ impl Vm {
         // Child compilations must not erase its nonconstant-macro guards.
         let expansions = std::mem::take(&mut self.macro_record.expansions);
         let expanded_symbols = std::mem::take(&mut self.mutator.expanded_symbols);
-        self.loader.regimes.push(SourceRegime { lazy: saved_lazy, defer, interpreting, expansions, expanded_symbols });
+        self.loader.regimes.push(SourceRegime { lazy: saved_lazy, defer, interpreting, dynamic, expansions, expanded_symbols });
+    }
+    /// `eval_toplevel_primitive`'s FORM, converted, with its regime entered.
+    fn enter_toplevel_form(&mut self, args: &RootFrame) -> Result<Form> {
+        let [form, environment, eager] = self.rooted_values(args) else { return Err("wrong primitive arity".into()) };
+        let (form, environment, eager) = (*form, *environment, *eager);
+        let form = self.expansion_form(form, 0)?;
+        let declared = self.environment_specials(environment);
+        self.enter_regime(eager == Value::NIL, true, environment == Value::NIL);
+        self.mutator.file_specials = declared;
+        Ok(form)
+    }
+    /// The names a readevalloop ENVIRONMENT declares special: every symbol
+    /// in it but its `t'.
+    fn environment_specials(&self, environment: Value) -> NameSet<String> {
+        let mut names = NameSet::default();
+        let mut tail = environment;
+        while let Ok((name, next)) = self.cons_pair(tail) {
+            if name != Value::TRUE {
+                names.extend(self.symbol_name_of(name));
+            }
+            tail = next;
+        }
+        names
+    }
+    /// Leave `enter_toplevel_form`'s regime; OUT's value becomes (VALUE .
+    /// ENVIRONMENT), the names the form declared consed on a lexical one.
+    fn leave_toplevel_form(&mut self, (args, out): (&RootFrame, Out<'_>)) {
+        let declared = std::mem::take(&mut self.mutator.file_specials);
+        self.leave_regime();
+        let mut environment = self.rooted(args, 1);
+        if environment != Value::NIL {
+            let known = self.environment_specials(environment);
+            let mut added: Vec<&String> = declared.iter().filter(|name| !known.contains(*name)).collect();
+            added.sort_unstable();
+            for name in added {
+                let symbol = self.intern(name);
+                environment = self.alloc_cons(symbol, environment);
+                self.set_rooted(args, 1, environment);
+            }
+        }
+        let value = self.rooted(out.0, out.1);
+        let result = self.alloc_cons(value, environment);
+        self.set_rooted(out.0, out.1, result);
     }
     /// A load's own set of `(defvar X)`s, empty; `Self::leave_file_specials` puts
     /// the outer file's back.
@@ -651,11 +705,12 @@ impl Vm {
     fn leave_file_specials(&mut self) {
         self.mutator.file_specials = self.loader.file_specials.pop().expect("a load's saved specials");
     }
-    fn leave_source_regime(&mut self) {
-        let saved = self.loader.regimes.pop().expect("a source load's regime");
+    fn leave_regime(&mut self) {
+        let saved = self.loader.regimes.pop().expect("a readevalloop's regime");
         self.mutator.lazy_regime = saved.lazy;
         self.mutator.defer_expansion_errors = saved.defer;
         self.mutator.interpreting_source = saved.interpreting;
+        self.mutator.dynamic_scope = saved.dynamic;
         self.leave_file_specials();
         self.macro_record.expansions = saved.expansions;
         self.mutator.expanded_symbols = saved.expanded_symbols;
@@ -744,9 +799,9 @@ const LOAD_SCRATCH: usize = 6;
 
 /// Whether `load_primitive` runs P.
 pub(crate) fn loads(p: Primitive) -> bool {
-    matches!(p, Primitive::Load | Primitive::Require | Primitive::AutoloadDoLoad)
+    matches!(p, Primitive::Load | Primitive::Require | Primitive::AutoloadDoLoad | Primitive::EvalToplevel)
 }
-/// `load`, `require` or `autoload-do-load` on ARGS, rooted; the value goes to OUT,
+/// `load`, `require`, `autoload-do-load` or `romacs--eval-toplevel` on ARGS, rooted; the value goes to OUT,
 /// which holds nil.
 /// A load's orchestration from here down holds the permission and no Value
 /// (`crate::brand`): each request's value goes straight to a leaf.
@@ -755,6 +810,7 @@ pub(crate) fn load_primitive<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, p: Prim
         Primitive::Load => load(m, gc, args, out),
         Primitive::Require => require(m, gc, args, out),
         Primitive::AutoloadDoLoad => autoload_do_load_primitive(m, gc, args, out),
+        Primitive::EvalToplevel => eval_toplevel_primitive(m, gc, args, out),
         _ => unreachable!("a primitive that loads"),
     }
 }
@@ -785,6 +841,20 @@ fn autoload_do_load_primitive<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, args: 
         let value = vm.autoload_result(frame, outcome);
         stored(vm, out, value)
     })
+}
+/// `(romacs--eval-toplevel FORM ENVIRONMENT EAGER)`, one form of prelude.el's
+/// `romacs--readevalloop` (`eval-buffer`, `eval-region`): lread.c
+/// readevalloop_eager_expand_eval, run as a source load runs a top-level form
+/// (`eval_toplevel`), so both loops expand and compile alike. The regime is
+/// the loop's: eager when EAGER, interpreted, dynamic binding when
+/// ENVIRONMENT is nil, else lexical with ENVIRONMENT (t) and, consed on
+/// it, each NAME a `(defvar NAME)' among the forms before declared. OUT gets (VALUE . ENVIRONMENT),
+/// this form's new names consed on.
+fn eval_toplevel_primitive<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, args: &RootFrame, out: Out<'_>) -> Result<()> {
+    let form = m.leaf(args, Vm::enter_toplevel_form)?;
+    let evaluated = eval_toplevel(m, gc, &form, 0, out);
+    m.leaf((args, out), Vm::leave_toplevel_form);
+    evaluated
 }
 /// A load of PATH for its effects, `suffixed` when its name was found by adding
 /// `.el`: the load is compiled when the file has a compiled form (`compiled_lisp`),
@@ -834,7 +904,7 @@ fn load_source<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, (named, path): (&
     };
     m.leaf((path, explicit), |vm, (path, explicit)| vm.enter_source_regime(path, explicit));
     let evaluated = eval_file_forms(m, gc.by_ref(), path, source, history_slot, out);
-    m.leaf((), |vm, ()| vm.leave_source_regime());
+    m.leaf((), |vm, ()| vm.leave_regime());
     let result = leave_bindings(m, gc.by_ref(), inner, evaluated);
     // lread.c:1538: the eval-after-load forms for this file. The file stays among
     // the loads in progress until they finish, as GNU's unwind keeps it.

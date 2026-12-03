@@ -235,11 +235,11 @@ mod tests {
         vm.timer_stop_idle();
         assert!(idle(&mut vm, true).unwrap().ran);
         assert_eq!(printed(&mut vm, "(list probe unread-command-events)"), "(nil ((t . 120)))");
-        assert!(crate::command::unread_pending(&mut vm).unwrap());
+        assert!(vm.unread_pending());
         let outcome = vm.host_command().unwrap();
         assert_eq!(outcome.command.as_deref(), Some("self-insert-command"));
         assert_eq!(printed(&mut vm, "(list (buffer-string) unread-command-events)"), "(\"x\" nil)");
-        assert!(!crate::command::unread_pending(&mut vm).unwrap());
+        assert!(!vm.unread_pending());
     }
 
     /// The session's first idle check runs an ordinary timer that outlasts

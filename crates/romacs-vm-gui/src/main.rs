@@ -640,7 +640,7 @@ fn frame(vm: &mut Vm, g1: bool, width: u32, height: u32) -> Result<Frame, String
 /// The selected window's id, once the GUI's own Lisp lays out windows: a
 /// window of the root frame or of a child frame shown over it.
 fn selected_window(vm: &mut Vm, snapshot: &romacs_layout_input::FrameSnapshot) -> Result<Option<u64>, String> {
-    if vm.eval_source("(boundp 'romacs-gui-quit-requested)")? == romacs_vm::Fixed::NIL { return Ok(None); }
+    if vm.variable_non_nil("romacs-gui-quit-requested").is_none() { return Ok(None); }
     let id = vm.selected_window_id()?;
     let shown = snapshot.windows.iter().chain(snapshot.children.iter().flat_map(|c| &c.windows)).any(|w| w.snapshot.id == id);
     if shown { Ok(Some(id)) } else { Err("selected window not in frame".into()) }
@@ -1816,7 +1816,7 @@ fn evaluate(
             // read_char takes Lisp's unread queues before host input: a key
             // Lisp read and pushed back (sit-for in a timer) starts the next
             // command, which the Lisp command loop reads.
-            let unread = live && command::unread_pending(&mut vm)?;
+            let unread = live && vm.unread_pending();
             let event = if unread { None } else {
                 let next = queue(&host).pop_front();
                 match next { Some(event) => Some(event), None => break }
@@ -1925,7 +1925,7 @@ fn evaluate(
                     vm.eval_source("(set-buffer (window-buffer (selected-window)))")?;
                     vm.command_event(first.expect("a host key")).map(Some)
                 };
-                if live && vm.eval_source("romacs-gui-quit-requested")? != romacs_vm::Fixed::NIL {
+                if live && vm.variable_non_nil("romacs-gui-quit-requested") == Some(true) {
                     return shutdown_editor(&mut vm, sender, exit::Exit::new("gui-quit", "", 0));
                 }
                 let command_ns = command_start.elapsed().as_nanos();

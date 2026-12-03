@@ -111,6 +111,30 @@ fn a_funcall_of_a_symbol_follows_its_function_cell() {
     );
 }
 
+/// The same for a symbol whose cell holds a leaf, which the site remembers
+/// (`remember_leaf`): each change of the cell is seen at the next call.
+#[test]
+fn a_funcall_of_a_symbol_follows_its_leaf_cell() {
+    let mut vm = vm_with(
+        "(defun rq-a () 'a) (defun rq-call (f) (funcall f))
+         (defun rq-safe () (condition-case err (rq-call 'rq-y) (error (car err))))
+         (defun rq-warm () (fset 'rq-y (symbol-function 'point-min)) (list (rq-safe) (rq-safe) (rq-safe)))
+         (defun rq-run ()
+           (list (rq-warm)
+                 (progn (fset 'rq-y (symbol-function 'buffer-size)) (rq-safe)) (rq-warm)
+                 (progn (fset 'rq-y (symbol-function 'rq-a)) (rq-safe)) (rq-warm)
+                 (progn (fset 'rq-y 'rq-a) (rq-safe)) (rq-warm)
+                 (progn (fmakunbound 'rq-y) (rq-safe)) (rq-warm)
+                 (progn (fset 'rq-y (cons 'macro (symbol-function 'rq-a))) (rq-safe)) (rq-warm)))",
+    );
+    let function = vm.compile_source("(rq-run)").unwrap();
+    let value = vm.execute_raw(function).unwrap();
+    assert_eq!(
+        vm.display(value).unwrap(),
+        "((1 1 1) 0 (1 1 1) a (1 1 1) a (1 1 1) void-function (1 1 1) invalid-function (1 1 1))"
+    );
+}
+
 /// Inside a call from Rust, and inside a `funcall` of a symbol from Lisp, the
 /// backtrace names the called symbol.
 #[test]

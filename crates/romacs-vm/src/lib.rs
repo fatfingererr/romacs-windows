@@ -735,6 +735,8 @@ enum Primitive {
     ClosureDocument,
     MakeInterpretedClosure,
     SearchBackward,
+    // Engine control like `load': one top-level form of `eval-buffer' (loader.rs).
+    EvalToplevel,
 }
 /// The file declaring [`PRIMITIVES`], relative to the source tree.
 pub(crate) const PRIMITIVES_FILE: &str = file!();
@@ -997,6 +999,7 @@ const PRIMITIVES: &[(&str, Primitive)] = &[
     ("#:vm2-closure-document", Primitive::ClosureDocument),
     ("make-interpreted-closure", Primitive::MakeInterpretedClosure),
     ("search-backward", Primitive::SearchBackward),
+    ("romacs--eval-toplevel", Primitive::EvalToplevel),
 ];
 #[cfg(test)]
 mod rest_tests;
@@ -4014,7 +4017,7 @@ impl Vm {
             let args = self.mutator.stack[start..start + n].to_vec();
             return self.feature_primitive(p, &args);
         }
-        if matches!(p, Load | Require | Eval | Macroexpand | AutoloadDoLoad | ReadHostEvent | FormatModeLine) {
+        if matches!(p, Load | Require | Eval | Macroexpand | AutoloadDoLoad | ReadHostEvent | FormatModeLine | EvalToplevel) {
             return Err("a loader primitive is lent from its engine (`loader_body`), never called here".into());
         }
         if p == Message {

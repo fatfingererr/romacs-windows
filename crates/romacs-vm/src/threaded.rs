@@ -3055,7 +3055,16 @@ unsafe fn invoke(
                     return leaf_call(e, r, pc, target, start, argc);
                 }
             }
-            match remembered_closure(en.vm, &entry, target) { Some(closure) => closure, None => return resolve_entry(e, r, pc, target, start, argc) }
+            let Some(callee) = remembered_closure(en.vm, &entry, target) else {
+                return resolve_entry(e, r, pc, target, start, argc);
+            };
+            if entry.simple_arity == SYMBOL_LEAF_ENTRY + argc {
+                return leaf_call(e, r, pc, callee, start, argc);
+            }
+            if !callee.tag_is(4) {
+                return resolve_entry(e, r, pc, target, start, argc);
+            }
+            callee
         };
         let Some(closure) = en.vm.closures.get(target.payload() as usize) else {
             return fail(en, "invalid closure reference");
@@ -3267,6 +3276,7 @@ unsafe fn resolve_entry(
                     | Primitive::ReadHostEvent
                     | Primitive::FormatModeLine
                     | Primitive::MakeInterpretedClosure
+                    | Primitive::EvalToplevel
             ) {
                 en.inline_bodies[(*pc).site] = None;
                 *en.entries.get_unchecked_mut((*pc).site) = EntryCache {
@@ -3320,8 +3330,12 @@ unsafe fn invoke_full(
         let Some(target) = t2_resolve(&mut e, target) else {
             return Value::UNBOUND;
         };
-        if target.tag_is(4) && symbol_entry(function) && matches!((*pc).op, Op::Call(..)) {
-            remember_symbol(&mut e, (*pc).site, function, target);
+        if symbol_entry(function) && matches!((*pc).op, Op::Call(..)) {
+            if target.tag_is(4) {
+                remember_symbol(&mut e, (*pc).site, function, target);
+            } else if remember_leaf(&mut e, (*pc).site, function, target, argc) {
+                return leaf_call(e, r, pc, target, start, argc);
+            }
         }
         if target == Value::reference(Primitive::Apply as usize, 6) {
             return apply(e, r, pc, start, argc);
@@ -3340,6 +3354,7 @@ unsafe fn invoke_full(
                 || target == Value::reference(Primitive::AutoloadDoLoad as usize, 6)
                 || target == Value::reference(Primitive::ReadHostEvent as usize, 6)
                 || target == Value::reference(Primitive::FormatModeLine as usize, 6)
+                || target == Value::reference(Primitive::EvalToplevel as usize, 6)
             {
                 return primitive(e, r, pc, target, start, argc);
             }
@@ -4274,7 +4289,7 @@ unsafe fn t2_dispatch(
                 t2_dispatch(e, r, pc, target, offset - base, count)
             }
             // These use neither the site caches nor the caller's width.
-            Primitive::Throw | Primitive::Signal | Primitive::Load | Primitive::Require | Primitive::Eval | Primitive::Macroexpand | Primitive::AutoloadDoLoad | Primitive::ReadHostEvent | Primitive::FormatModeLine | Primitive::MakeInterpretedClosure => {
+            Primitive::Throw | Primitive::Signal | Primitive::Load | Primitive::Require | Primitive::Eval | Primitive::Macroexpand | Primitive::AutoloadDoLoad | Primitive::ReadHostEvent | Primitive::FormatModeLine | Primitive::MakeInterpretedClosure | Primitive::EvalToplevel => {
                 invoke_full(e, r, pc, target, start, argc)
             }
             _ => {
@@ -4334,6 +4349,34 @@ fn remember_symbol(e: &mut Engine<'_>, site: usize, symbol: Value, closure: Valu
     }
     e.entries[site].target = symbol;
     e.entries[site].world_version = e.vm.world_version;
+}
+/// Remember at the generic call SITE that SYMBOL's function is the leaf
+/// TARGET, which the site may run with ARGC arguments (`prim::site_leaf`), as
+/// `remember_symbol' remembers a closure and on the same terms: a `funcall'
+/// or `mapcar' of a primitive's symbol then calls its leaf without resolving
+/// the symbol again. Whether it did.
+#[inline(never)]
+fn remember_leaf(e: &mut Engine<'_>, site: usize, symbol: Value, target: Value, argc: usize) -> bool {
+    let Some(leaf) = prim::generated(target).and_then(|d| prim::site_leaf(d, argc)) else { return false };
+    let Some(slot) = symbol.index_if(7).and_then(|i| i.checked_sub(1)) else { return false };
+    if e.vm.profiler.next_call
+        || e.vm.slots.get(slot).is_none_or(|cell| cell.function != target)
+        || e.vm.macros.contains(&slot)
+        || e.vm.own_symbol_names.contains_key(&slot)
+        || site >= e.entries.len()
+    {
+        return false;
+    }
+    e.inline_bodies[site] = None;
+    e.entries[site] = EntryCache {
+        world_version: e.vm.world_version,
+        target: symbol,
+        function: leaf as usize,
+        lowered: false,
+        simple_arity: SYMBOL_LEAF_ENTRY + argc,
+        primitive: None,
+    };
+    true
 }
 /// Follow symbol function indirections; `None` after recording the fault.
 #[inline(never)]
@@ -4504,7 +4547,7 @@ pub(crate) fn primitive_target(p: Primitive) -> PrimitiveCall {
         // The other loader primitives never come here: the engine lends them
         // (`loader_body`). These two run no Lisp.
         Provide | Featurep => feature_call,
-        Load | Require | Eval | Macroexpand | AutoloadDoLoad | ReadHostEvent | FormatModeLine => |_, _, _, _| {
+        Load | Require | Eval | Macroexpand | AutoloadDoLoad | ReadHostEvent | FormatModeLine | EvalToplevel => |_, _, _, _| {
             Err("a loader primitive is lent from its engine (`loader_body`), never called here".into())
         },
         Get | Put | RawPropertiesAt | GetCharProperty | BufferSubstring
@@ -4610,6 +4653,9 @@ fn primitive_value(
 /// `EntryCache::simple_arity' of a leaf site, plus its argument count; the
 /// leaf's body is in `function' (`prim::site_leaf').
 const LEAF_ENTRY: usize = usize::MAX / 2;
+/// `EntryCache::simple_arity' of a generic site that remembered its symbol's
+/// leaf (`remember_leaf'), plus its argument count.
+const SYMBOL_LEAF_ENTRY: usize = usize::MAX / 4;
 /// `EntryCache::simple_arity' of a legacy primitive's site.
 const PRIMITIVE_ENTRY: usize = usize::MAX - 1;
 /// `EntryCache::simple_arity' of a closure with captures, optionals or
@@ -4794,10 +4840,24 @@ unsafe fn primitive(
         let base = r.offset_from(en.vm.mutator.stack.as_ptr()) as usize;
         let p = prim::legacy(target).expect("legacy primitive");
         debug_assert!(
-            matches!(p, Primitive::Load | Primitive::Require | Primitive::Eval | Primitive::Macroexpand | Primitive::AutoloadDoLoad | Primitive::ReadHostEvent | Primitive::FormatModeLine | Primitive::MakeInterpretedClosure),
+            matches!(p, Primitive::Load | Primitive::Require | Primitive::Eval | Primitive::Macroexpand | Primitive::AutoloadDoLoad | Primitive::ReadHostEvent | Primitive::FormatModeLine | Primitive::MakeInterpretedClosure | Primitive::EvalToplevel),
             "invoke_full sends only the primitives that run Lisp here"
         );
         debug_assert_eq!(r, en.regs, "a call runs in the current frame");
+        // Fautoload_do_load returns FUNDEF itself unless it is an autoload:
+        // `macroexpand-1` asks it of every head it expands, and none of
+        // them needs the lend.
+        if p == Primitive::AutoloadDoLoad && (1..=3).contains(&argc) {
+            let fundef = en.vm.mutator.stack[base + start];
+            if !en.vm.autoload_object(fundef) {
+                leave_native(en);
+                *r.add((*pc).a) = fundef;
+                if en.vm.mutator.deferred_writes.is_empty() {
+                    return advance(e, r, pc);
+                }
+                return drain_at(e, Pc::new(pc.add(1)));
+            }
+        }
         orchestrate(e, (Pc::new(pc), Box::new((p, base + start, argc))), loader_body, continue_at)
     }
 }

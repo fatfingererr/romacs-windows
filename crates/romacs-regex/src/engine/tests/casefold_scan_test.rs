@@ -237,7 +237,7 @@ fn sparse_backward_scan_agrees_with_exhaustive_candidates() {
     let mut text = "(defmacro one) é(defun two) ".as_bytes().to_vec();
     text.extend(std::iter::repeat_n(b'x', 300));
     text.extend_from_slice("ä(defmacro three)(def".as_bytes());
-    for source in ["defmacro", "(def\\(un\\|macro\\)", "[(x]def", "o\\'"] {
+    for source in ["defmacro", "(def\\(un\\|macro\\)", "[(x]def", "o\\'", "é(def", "mac\\(ro\\)", "ä(defmacro three)"] {
         let mut cp = regex_compile(source, false, false).expect("compile");
         cp.set_target_multibyte(true);
         let search = |start: usize, bound: usize| {
@@ -254,6 +254,26 @@ fn sparse_backward_scan_agrees_with_exhaustive_candidates() {
             }
         }
     }
+}
+
+/// An unfolded backward search for a pattern every match of which starts
+/// with one literal tries the matcher only where the whole literal is: the
+/// `d`s of the text that start no `defmacro` cost no matcher entry.
+#[test]
+fn backward_literal_scan_enters_the_matcher_only_at_the_literal() {
+    crate::test_utils::init_test_tracing();
+    let cp = regex_compile("defmacro", false, false).expect("compile");
+    let mut text = b"(defmacro one) ".to_vec();
+    text.extend(std::iter::repeat_n(b"(defun d) ".as_slice(), 40).flatten());
+    let search = || dfa::filter::with_dfa_mode(dfa::filter::DfaMode::Off, || {
+        let before = matcher_entry_count();
+        let found = re_search(&cp, &text, text.len(), -(text.len() as isize), &DefaultSyntaxLookup, text.len())
+            .map(|(pos, regs)| (pos, regs.end[0]));
+        (found, matcher_entry_count() - before)
+    });
+    let (found, entries) = search();
+    assert_eq!(found, Some((1, 9)));
+    assert_eq!(entries, 1, "one matcher entry, at the one `defmacro`");
 }
 
 /// A folded scan is built with the fastmap it folds: a rebaked fastmap never

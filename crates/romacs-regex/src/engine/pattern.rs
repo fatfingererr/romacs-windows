@@ -9,7 +9,7 @@ use crate::engine::linear;
 use crate::engine::required::RequiredByte;
 use crate::engine::scan::{
     FoldedScan, FoldedScans, SparseAsciiFastmap, TextRepr, build_folded_scan,
-    build_literal_prefilter, sparse_ascii_fastmap,
+    build_backward_literal, build_literal_prefilter, sparse_ascii_fastmap,
 };
 use crate::engine::search::StartAnchor;
 use crate::engine::syntax::SyntaxLookup;
@@ -203,6 +203,10 @@ pub struct CompiledPattern {
     /// searched a buffer.
     pub(crate) prefilter: std::cell::OnceCell<Option<LiteralPrefilter>>,
 
+    /// The reverse scan for the one literal every match starts with, built
+    /// by the first backward search ([`CompiledPattern::backward_literal`]).
+    pub(crate) backward_literal: std::cell::OnceCell<Option<memchr::memmem::FinderRev<'static>>>,
+
     /// The rarest ASCII byte every match consumes, found by the pattern's second
     /// short search ([`required::rejects`](crate::engine::required::rejects)).
     pub(crate) required: RequiredByte,
@@ -237,6 +241,14 @@ impl CompiledPattern {
     pub(crate) fn literal_prefilter(&self) -> Option<&LiteralPrefilter> {
         self.prefilter
             .get_or_init(|| build_literal_prefilter(self))
+            .as_ref()
+    }
+
+    /// The reverse literal scan ([`build_backward_literal`]), built now if
+    /// it was not yet.
+    pub(crate) fn backward_literal(&self) -> Option<&memchr::memmem::FinderRev<'static>> {
+        self.backward_literal
+            .get_or_init(|| build_backward_literal(self))
             .as_ref()
     }
 
