@@ -384,14 +384,16 @@ by HARNESS's history, or nil."
     count))
 
 (defun romacs-agent-history--resolve-segment (session seg)
-  "Resolve manifest segment SEG of SESSION into a paged or unpaged entry."
+  "Resolve manifest segment SEG of SESSION into a paged, missing, or unpaged entry."
   (let ((harness (plist-get seg :harness)))
     (if (romacs-agent-history-paged-p harness)
-        (when-let* ((finder (romacs-agent-history--get harness :find))
-                    (dir (romacs-agent--home harness (plist-get seg :config-dir)))
-                    (path (funcall finder dir (plist-get seg :id)))
-                    (size (and (file-readable-p path) (file-attribute-size (file-attributes path)))))
-          (list :kind 'paged :harness harness :path path :size size))
+        (let* ((finder (romacs-agent-history--get harness :find))
+               (dir (romacs-agent--home harness (plist-get seg :config-dir)))
+               (path (and finder dir (funcall finder dir (plist-get seg :id))))
+               (size (and path (file-readable-p path) (file-attribute-size (file-attributes path)))))
+          (if size
+              (list :kind 'paged :harness harness :path path :size size)
+            (list :kind 'missing :harness harness :id (plist-get seg :id))))
       (list :kind 'unpaged :harness harness
             :turns (romacs-agent-history--unpaged-turns session harness)))))
 
@@ -413,22 +415,21 @@ by HARNESS's history, or nil."
 
 (defun romacs-agent-history-segment-plan (session)
   "Ordered segment rendering plan for SESSION, oldest first, or nil.
-Each entry is `(:kind paged :harness H :paths PATHS)' or
-`(:kind unpaged :harness H :turns N)'.  Returns non-nil when every paged
-segment resolves on disk and at least one paged log file holds bytes.
-Persists derived legacy `segments' on first resolution."
+Each entry is `(:kind paged :harness H :paths PATHS)',
+`(:kind unpaged :harness H :turns N)', or `(:kind missing :harness H :id ID)'.
+Returns non-nil when at least one paged log file resolves on disk with bytes.
+Persists derived legacy `segments' on first resolution when none are missing."
   (let ((explicit (romacs-agent-segments session)))
     (when-let* ((segments (or explicit (romacs-agent--derive-legacy-segments session))))
-      (let ((items nil) (ok t) (bytes 0))
+      (let ((items nil) (missing nil) (bytes 0))
         (dolist (seg segments)
           (let ((resolved (romacs-agent-history--resolve-segment session seg)))
-            (if (null resolved)
-                (setq ok nil)
-              (when (eq (plist-get resolved :kind) 'paged)
-                (setq bytes (+ bytes (plist-get resolved :size))))
-              (push resolved items))))
-        (when (and ok (> bytes 0))
-          (unless explicit
+            (pcase (plist-get resolved :kind)
+              ('paged (setq bytes (+ bytes (plist-get resolved :size))))
+              ('missing (setq missing t)))
+            (push resolved items)))
+        (when (> bytes 0)
+          (unless (or explicit missing)
             (romacs-agent--set-segments session segments)
             (when (and (romacs-agent-dir session)
                        (file-exists-p (expand-file-name "manifest.json" (romacs-agent-dir session))))
@@ -444,12 +445,6 @@ file is readable on disk, and at least one file holds bytes; nil otherwise."
               ((= (length plan) 1))
               ((eq (plist-get (car plan) :kind) 'paged)))
     (cons (plist-get (car plan) :harness) (plist-get (car plan) :paths))))
-
-(defun romacs-agent-history-last-paged-logs (session)
-  "Resolved `(HARNESS . PATHS)' for the last paged run of SESSION, or nil."
-  (when-let* ((plan (romacs-agent-history-segment-plan session))
-              (last-paged (car (last (seq-filter (lambda (r) (eq (plist-get r :kind) 'paged)) plan)))))
-    (cons (plist-get last-paged :harness) (plist-get last-paged :paths))))
 
 (defun romacs-agent-history-conversation-log-p (session)
   "Whether SESSION's active harness segment has a non-empty log file on disk."
@@ -512,7 +507,9 @@ decoded `attributed' events."
   "Push PENDING answer events and an optional OMITTED notice onto RESULT."
   (dolist (ans pending) (push ans result))
   (when (> omitted 0)
-    (push (list :type 'status :text (format "%d approval notes omitted (more in the journal view)" omitted)) result))
+    (push (list :type 'status :journal t
+                :text (format "%d approval notes omitted (more in the journal view)" omitted))
+          result))
   result)
 
 (defun romacs-agent-history-enrich-page (events index)

@@ -1516,7 +1516,13 @@ why it failed; what it cost RET on it shows, never the rule."
               'romacs-agent-log-full (and cost (cons nil (format "This turn cost $%.2f." cost))))))))
 
 (defun romacs-agent-log--note (event text)
-  (romacs-agent-log--line event 'note (concat "· " text) 'romacs-agent-log-note))
+  "Draw note line TEXT for EVENT, marking it openable when EVENT has `:journal'."
+  (if (plist-get event :journal)
+      (romacs-agent-log--line event 'note
+                              (propertize (concat "· " text)
+                                          'face 'romacs-agent-log-note
+                                          'romacs-agent-log-journal t))
+    (romacs-agent-log--line event 'note (concat "· " text) 'romacs-agent-log-note)))
 
 (defvar-local romacs-agent-log--offered nil
   "The seq of the plan whose row this chat drew taking y, or nil.")
@@ -1982,21 +1988,25 @@ drawn above as asked.  Return the events drawn."
           (insert (romacs-agent-log--earlier-line 'transcript)))))
     (funcall draw)))
 
+(defun romacs-agent-log--close-handle ()
+  "Close only the active harness transcript handle, keeping chat-wide state."
+  (when-let* ((transcript romacs-agent-log--transcript))
+    (setq romacs-agent-log--transcript nil)
+    (romacs--harness-log-close (car transcript))))
+
 (defun romacs-agent-log--keep-transcript (handle harness)
   "Keep HANDLE, the unread rest of HARNESS's transcript the chat draws the
 end of, to draw above as asked (`romacs-agent-log-earlier')."
-  (romacs-agent-log--close-transcript)
+  (romacs-agent-log--close-handle)
   (setq romacs-agent-log--transcript (cons handle harness))
   (add-hook 'kill-buffer-hook #'romacs-agent-log--close-transcript nil t)
   (add-hook 'change-major-mode-hook #'romacs-agent-log--close-transcript nil t))
 
 (defun romacs-agent-log--close-transcript ()
-  "Let go of the harness transcript the chat draws pages of, if any."
+  "Let go of the harness transcript handle and chat-wide paging lists."
   (setq romacs-agent-log--romacs-index nil
         romacs-agent-log--earlier-segments nil)
-  (when-let* ((transcript romacs-agent-log--transcript))
-    (setq romacs-agent-log--transcript nil)
-    (romacs--harness-log-close (car transcript))))
+  (romacs-agent-log--close-handle))
 
 (defun romacs-agent-log--at<= (a b)
   "Whether transcript coordinate A `(SEGMENT . OFFSET)' is at or before B."
@@ -2028,13 +2038,17 @@ end of, to draw above as asked (`romacs-agent-log-earlier')."
         (insert (romacs-agent-log--sealed (if (bolp) text (concat "\n" text))))))))
 
 (defun romacs-agent-log--draw-unpaged-segment (seg)
-  "Draw one placeholder row for non-paged segment SEG."
-  (let* ((label (capitalize (symbol-name (plist-get seg :harness))))
-         (turns (plist-get seg :turns))
-         (what (if (and (integerp turns) (> turns 0))
-                   (format "%d %s" turns (if (= turns 1) "turn" "turns"))
-                 "earlier turns")))
-    (romacs-agent-log--note nil (format "%s on %s: open the journal view" what label))))
+  "Draw one clickable placeholder row for non-paged or missing segment SEG."
+  (let ((label (capitalize (symbol-name (plist-get seg :harness)))))
+    (if (eq (plist-get seg :kind) 'missing)
+        (romacs-agent-log--note '(:journal t)
+                                (format "earlier %s log missing: open the journal view" label))
+      (let* ((turns (plist-get seg :turns))
+             (what (if (and (integerp turns) (> turns 0))
+                       (format "%d %s" turns (if (= turns 1) "turn" "turns"))
+                     "earlier turns")))
+        (romacs-agent-log--note '(:journal t)
+                                (format "%s on %s: open the journal view" what label))))))
 
 (defun romacs-agent-log--split-plan (plan)
   "Split segment PLAN around its last paged run: `(BEFORE LAST-PAGED AFTER)'."
@@ -2051,7 +2065,7 @@ end of, to draw above as asked (`romacs-agent-log-earlier')."
          (run (car rev))
          (rest (nreverse (cdr rev))))
     (setq romacs-agent-log--earlier-segments rest)
-    (if (eq (plist-get run :kind) 'unpaged)
+    (if (not (eq (plist-get run :kind) 'paged))
         (romacs-agent-log--draw-above session (and rest 'transcript)
                                       (lambda () (romacs-agent-log--draw-unpaged-segment run)))
       (let* ((harness (plist-get run :harness))
@@ -2082,7 +2096,7 @@ end of, to draw above as asked (`romacs-agent-log-earlier')."
                    (first-at (romacs-agent-log--first-at))
                    (late nil) (above nil)
                    (inline-unpaged (and (not more) romacs-agent-log--earlier-segments
-                                        (cl-every (lambda (r) (eq (plist-get r :kind) 'unpaged))
+                                        (cl-every (lambda (r) (not (eq (plist-get r :kind) 'paged)))
                                                   romacs-agent-log--earlier-segments)
                                         romacs-agent-log--earlier-segments)))
         (dolist (event events)
@@ -2101,9 +2115,7 @@ end of, to draw above as asked (`romacs-agent-log-earlier')."
              (dolist (seg inline-unpaged) (romacs-agent-log--draw-unpaged-segment seg))
              (dolist (event (nreverse above)) (romacs-agent-log-draw session event)))))
         (unless more
-          (when-let* ((tr romacs-agent-log--transcript))
-            (setq romacs-agent-log--transcript nil)
-            (romacs--harness-log-close (car tr)))
+          (romacs-agent-log--close-handle)
           (unless romacs-agent-log--earlier-segments
             (setq romacs-agent-log--romacs-index nil)))))))
 
@@ -3001,12 +3013,42 @@ When MODE is one of those symbols, set it directly."
     (romacs-agent-log--apply-thinking-display)
     (message "Reasoning: %s" (pcase next ('hide "hidden") (_ (symbol-name next))))))
 
+(defun romacs-agent-log-open-journal (session)
+  "Open a read-only journal view of SESSION's recorded turns."
+  (let* ((session (romacs-agent-log--loaded session))
+         (name (format "*agent journal: %s*" (or (romacs-agent-title session) (romacs-agent-id session))))
+         (buffer (get-buffer-create name)))
+    (with-current-buffer buffer
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (romacs-agent-log-mode)
+        (setq-local desktop-save-buffer nil)
+        (setq romacs-agent-log--session session
+              romacs-agent-log--source romacs-agent-log-local
+              romacs-agent-log--end (copy-marker (point-min) t)
+              romacs-agent-log--input (copy-marker (point-max) t)
+              romacs-agent-log--blocks (make-hash-table :test #'equal)
+              romacs-agent-log--filled t)
+        (let ((from (romacs-agent-tail-start session romacs-agent-log-turns romacs-agent-log-records)))
+          (setq romacs-agent-log--from from)
+          (when from
+            (insert (romacs-agent-log--earlier-line from)))
+          (romacs-agent-log--replay session from nil))
+        (when (= (point-min) (marker-position romacs-agent-log--end))
+          (romacs-agent-log--note nil "no journal records for this session"))
+        (goto-char (point-min)))
+      (setq buffer-read-only t))
+    (romacs-agent-display buffer)
+    buffer))
+
 (defun romacs-agent-log-open ()
-  "Open the delegated thread, earlier turns, reasoning, or tool at point."
+  "Open the thread, earlier turns, journal view, reasoning, or tool at point."
   (interactive nil romacs-agent-log-mode)
   (cond ((get-text-property (point) 'romacs-agent-log-delegated-thread)
          (romacs-agent-log--open-delegated-thread (get-text-property (point) 'romacs-agent-log-delegated-thread)))
         ((get-text-property (point) 'romacs-agent-log-earlier) (romacs-agent-log-earlier))
+        ((get-text-property (point) 'romacs-agent-log-journal)
+         (romacs-agent-log-open-journal romacs-agent-log--session))
         ((get-text-property (point) 'romacs-agent-log-thinking) (romacs-agent-log--toggle-thinking-here))
         ((get-text-property (point) 'romacs-agent-log-full)
          (let ((full (get-text-property (point) 'romacs-agent-log-full))
