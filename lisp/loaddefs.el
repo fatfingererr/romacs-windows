@@ -6407,7 +6407,8 @@ Nothing is written to a file.
 (autoload 'custom-save-all "cus-edit"
 "Do nothing: settings live in the image, and the init is its owner's.
 Kept for packages that call it after setting options.")
-(defalias 'customize-save-customized #'custom-save-all)
+(autoload 'customize-save-customized "cus-edit"
+"Do nothing, as `custom-save-all': the image keeps what was set." t)
 (autoload 'customize-toggle-option "cus-edit"
 "Toggle the value of boolean option SYMBOL for this session.
 
