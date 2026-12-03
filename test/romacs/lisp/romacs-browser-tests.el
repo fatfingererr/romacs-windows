@@ -364,13 +364,17 @@ helper process lingers; the old one is ended in the background."
         (should (equal (plist-get (romacs-browser-wait-load next 30) :title) "B"))))))
 
 (ert-deftest romacs-browser-oversized-request-is-an-error ()
-  "A request over the record limit signals an error, and the page still
-answers after it."
+  "A request over the record limit signals an error, starts no load, and
+the page still answers after it."
   (romacs-browser-tests--with 'stub
     (let ((page (romacs-browser-open-page (romacs-browser-tests--page dir "a.html" "A"))))
       (romacs-browser-wait-load page 30)
       (should (string-match-p "over the .* byte limit"
                               (cadr (should-error (romacs-browser-navigate page (make-string (* 17 1024 1024) ?a))))))
+      ;; The refused navigation started no load: a wait ends at once.
+      (let ((started (float-time)))
+        (should-not (plist-get (romacs-browser-wait-load page 5) :loading))
+        (should (< (- (float-time) started) 1)))
       (should (string-match-p "over the .* byte limit"
                               (cadr (should-error (romacs-browser-open-page (make-string (* 17 1024 1024) ?a))))))
       (should (equal (plist-get (plist-get (romacs-browser-call page "Runtime.evaluate" '(:expression "1+1") 30) :result) :value) 2)))))

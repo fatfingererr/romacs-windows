@@ -123,6 +123,18 @@ impl Service {
         owned.enqueue(wire).map_err(|()| self.shared.mirror().gone.clone().unwrap_or_else(|| "The browser is not running".to_owned()))
     }
 
+    /// Send the request MAKE gives for PAGE's load serial, a new one when it
+    /// starts a load (LOADS). The serial is taken only once the request has
+    /// passed the size check: one refused must leave the page settled, or
+    /// a wait on it would never end. A serial's width is fixed, so the
+    /// request with the current one is the size of the one sent.
+    fn send_load(&self, page: u64, loads: bool, make: impl Fn(u32) -> Request) -> Result<(), String> {
+        let current = self.shared.mirror().load_serial(page, false)?;
+        wire(&make(current))?;
+        let load = self.shared.mirror().load_serial(page, loads)?;
+        self.send(&make(load))
+    }
+
     /// PAGE, if it is one of this session's.
     fn page(&self, page: u64) -> Result<u64, String> { self.shared.mirror().state(page).map(|_| page) }
 
@@ -199,16 +211,21 @@ fn settle(shared: &Arc<Shared>, owned: &Arc<Mutex<Owned>>, generation: u64, star
         Ok(Ok(running)) => (running, None),
         Ok(Err(error)) | Err(error) => (false, Some(error)),
     };
-    if let Some(error) = failure {
-        let mut link = lock(owned);
-        let mut mirror = shared.mirror();
-        if mirror.generation == generation && matches!(link.link, Link::Starting(_)) {
-            (link.link, link.error) = (Link::Idle, Some(error.clone()));
-            mirror.fail_start(&error);
-            shared.publish(&mirror);
-        }
-    }
+    if let Some(error) = failure { fail_start(shared, owned, generation, &error); }
     for dir in made.iter().filter(|dir| !running || Some(*dir) != kept.as_ref()) { browser_link::remove_profile(owned, dir); }
+}
+
+/// The start of GENERATION failed with ERROR, if the session still waits
+/// on it: the link is idle with the error, and every waiting page ends
+/// with a `start-failed` event.
+fn fail_start(shared: &Shared, owned: &Mutex<Owned>, generation: u64, error: &str) {
+    let mut link = lock(owned);
+    let mut mirror = shared.mirror();
+    if mirror.generation == generation && matches!(link.link, Link::Starting(_)) {
+        (link.link, link.error) = (Link::Idle, Some(error.to_owned()));
+        mirror.fail_start(error);
+        shared.publish(&mirror);
+    }
 }
 
 /// HELPER, ready, as the running helper of GENERATION, if the session
@@ -312,16 +329,13 @@ impl BrowserHost for Service {
         let (retired, generation) = self.enter(page, open, wire);
         self.retire(retired);
         if let Some(generation) = generation && let Err(error) = self.post(Job::Start { open: open.clone(), generation }) {
-            let mut mirror = self.shared.mirror();
-            mirror.fail_start(&error);
-            self.shared.publish(&mirror);
+            fail_start(&self.shared, &self.owned, generation, &error);
         }
         Ok(page)
     }
 
     fn navigate(&mut self, page: u64, url: &str) -> Result<(), String> {
-        let load = self.shared.mirror().load_serial(page, true)?;
-        self.send(&Request::Navigate { page, url: url.to_owned(), load })
+        self.send_load(page, true, |load| Request::Navigate { page, url: url.to_owned(), load })
     }
 
     fn go(&mut self, page: u64, go: BrowserGo) -> Result<(), String> {
@@ -330,8 +344,7 @@ impl BrowserHost for Service {
         let state = self.shared.mirror().state(page)?;
         // A move the history allows starts a load; a stop starts none.
         let loads = match go { proto::Go::Back => state.can_go_back, proto::Go::Forward => state.can_go_forward, proto::Go::Reload => true, proto::Go::Stop => false };
-        let load = self.shared.mirror().load_serial(page, loads)?;
-        self.send(&Request::Go { page, go, load })
+        self.send_load(page, loads, |load| Request::Go { page, go, load })
     }
 
     fn resize(&mut self, page: u64, width: u32, height: u32, scale: f32) -> Result<(), String> {
@@ -414,4 +427,32 @@ impl BrowserHost for Service {
     }
 
     fn pending_flag(&mut self) -> Arc<AtomicBool> { self.shared.pending.clone() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use romacs_vm::BrowserEventKind;
+
+    fn open() -> BrowserOpen {
+        BrowserOpen { url: "about:blank".into(), width: 8, height: 8, scale: 1.0, hidden: false, cef_path: vec![], profile: None, helper: None }
+    }
+
+    /// A start the service thread cannot take fails as a start does: the
+    /// page ends with `start-failed`, and the link is idle again, with the
+    /// error, so the next open starts afresh.
+    #[test]
+    fn a_start_the_service_cannot_take_fails_the_start() {
+        let mut service = Service::new(Arc::new(|| {}));
+        let (jobs, queue) = std::sync::mpsc::channel();
+        drop(queue);
+        service.jobs = Some(jobs);
+        let page = service.open(&open()).expect("the open returns");
+        let events = service.take_events();
+        assert!(events.iter().any(|event| event.page == page && event.kind == BrowserEventKind::StartFailed), "{events:?}");
+        let status = service.status();
+        assert!(!status.starting && !status.running, "{status:?}");
+        assert_eq!(status.error.as_deref(), Some("The browser service thread ended"));
+        assert!(matches!(service.owned().link, Link::Idle));
+    }
 }
