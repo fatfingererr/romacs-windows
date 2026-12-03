@@ -69,4 +69,44 @@ messages it showed."
   (unwind-protect (should-not (romacs--native-command 'other-window))
     (advice-remove 'next-window 'native-commands-test)))
 
+;; keyboard-quit
+
+(defconst native-commands--keyboard-quit
+  (cons (symbol-function 'keyboard-quit) (romacs--native-command 'keyboard-quit))
+  "The Lisp `keyboard-quit' and its twin.")
+
+(defun native-commands--keyboard-quit-run (function setup)
+  "FUNCTION's call after SETUP in a fresh buffer: its signal, the
+variables it may change and the watcher calls it made."
+  (with-temp-buffer
+    (insert "one two three")
+    (let ((saved-region-selection "saved")
+          (transient-mark-mode t)
+          (defining-kbd-macro nil)
+          (debug-on-quit nil)
+          (calls nil))
+      (funcall setup)
+      (let ((watch (lambda (symbol value op _where) (push (list symbol value op) calls))))
+        (when (get 'native-commands 'watch)
+          (add-variable-watcher 'saved-region-selection watch))
+        (unwind-protect
+            (list (condition-case err (progn (funcall function) 'returned) (quit (list 'quit err)))
+                  saved-region-selection mark-active defining-kbd-macro calls)
+          (remove-variable-watcher 'saved-region-selection watch))))))
+
+(ert-deftest native-commands-keyboard-quit-matches-lisp ()
+  (pcase-let ((`(,lisp . ,native) native-commands--keyboard-quit))
+    (should (subrp native))
+    (let (differences)
+      (dolist (setup (list #'ignore
+                           (lambda () (set-mark 2) (activate-mark))
+                           (lambda () (setq debug-on-quit t))
+                           (lambda () (setq saved-region-selection nil))
+                           (lambda () (put 'native-commands 'watch t))))
+        (let ((want (native-commands--keyboard-quit-run lisp setup))
+              (got (native-commands--keyboard-quit-run native setup)))
+          (put 'native-commands 'watch nil)
+          (unless (equal want got) (push (list setup :lisp want :native got) differences))))
+      (should-not differences))))
+
 ;;; native-commands-tests.el ends here
