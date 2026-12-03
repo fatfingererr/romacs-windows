@@ -186,7 +186,7 @@ impl Vm {
             self.world_version = self.world_version.saturating_add(1);
         }
         self.profiler.next_call = next_call;
-        self.profiler.exit_flags = self.mutator.backtrace.has_exit_flags();
+        self.profiler.exit_flags = self.mutator.backtrace.has_exit_flags() || self.mutator_rest.flagged_frames != 0;
         self.profiler.update_active();
     }
     /// Charge what the meters took since the last boundary to the stack.
@@ -226,13 +226,13 @@ impl Vm {
         }
     }
     fn profile_record(&mut self, which: Which, count: i64) {
-        let Vm { profiler, mutator, closures, .. } = self;
-        let backtrace = &mutator.backtrace;
+        let Vm { profiler, mutator, mutator_rest, closures, .. } = self;
+        let (natives, frames) = (&mutator.backtrace.frames, &mutator_rest.frames);
         let Profiler { cpu_log, memory_log, scratch, .. } = profiler;
         let Some(log) = (match which { Which::Cpu => cpu_log, Which::Memory => memory_log }) else { return };
         // profiler.c get_backtrace: innermost first, padded with nil.
         let depth = log.depth;
-        let trace = || backtrace.frames.iter().rev().map(|frame| frame.function).chain(std::iter::repeat(Value::NIL)).take(depth);
+        let trace = || crate::backtrace::functions(natives, frames).chain(std::iter::repeat(Value::NIL)).take(depth);
         let identity = |f: Value| code_identity(closures, f).unwrap_or(Identity::Itself(f));
         scratch.clear();
         scratch.extend(trace().map(identity));

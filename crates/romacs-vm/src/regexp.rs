@@ -1568,7 +1568,7 @@ struct Armed {
     debug_events: u8,
     /// For the search's extent, what an inspection reads: the matcher
     /// touches neither, and the search runs no Lisp.
-    frames: Option<(*const crate::backtrace::Backtrace, *const Vec<String>)>,
+    frames: Option<(*const crate::backtrace::Backtrace, *const Vec<crate::threaded::Frame>, *const Vec<String>)>,
     /// Whether this thread's matcher polls `regexp_quit_probe`: installed
     /// at the thread's first armed search, and left.
     probing: bool,
@@ -1596,11 +1596,11 @@ fn regexp_quit_probe() -> bool {
     // An inspection leaves the match alone: only a real quit stops it. Each
     // check runs only where the search armed it, as GNU's maybe_quit tests
     // one flag: a backtracking match polls at every failure.
-    if let Some((backtrace, symbols)) = armed.frames && crate::host::inspect_pending() {
+    if let Some((backtrace, frames, symbols)) = armed.frames && crate::host::inspect_pending() {
         let generation = crate::host::inspect_generation();
         // SAFETY: set for the extent of one search by the VM that owns them
         // (`ArmedQuit`); nothing changes them while it matches.
-        let json = unsafe { crate::inspect::snapshot_names(&*backtrace, &*symbols, "regexp") };
+        let json = unsafe { crate::inspect::snapshot_names(&*backtrace, &*frames, &*symbols, "regexp") };
         crate::host::inspect_publish(generation, json);
     }
     // SAFETY: set only for the extent of one search by the VM that owns the
@@ -1637,7 +1637,7 @@ impl Vm {
         let armed = Armed {
             quit: if presses { std::sync::Arc::as_ptr(&self.mutator.quit) } else { std::ptr::null() },
             debug_events,
-            frames: inspected.then_some((&raw const self.mutator.backtrace, &raw const self.symbol_names)),
+            frames: inspected.then_some((&raw const self.mutator.backtrace, &raw const self.mutator_rest.frames, &raw const self.symbol_names)),
             probing: true,
         };
         if !ARMED.with(|cell| cell.replace(armed)).probing {

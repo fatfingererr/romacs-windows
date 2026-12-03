@@ -340,4 +340,8 @@ pub(crate) struct MutatorRest {
     /// Value: the registers and code it points at are traced where they live.
     // GC_CLASS(Free)
     pub(crate) frames: Vec<crate::threaded::Frame>,
+    /// How many of `frames` hold a debug-on-exit flag
+    /// (`threaded::Frame::exit_flag`), for `Vm::debug_hooks_changed`.
+    // GC_CLASS(Free)
+    pub(crate) flagged_frames: usize,
 }
