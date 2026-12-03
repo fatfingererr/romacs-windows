@@ -15,8 +15,9 @@
 
 mod wayland;
 
+use std::fs::File;
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 /// An endpoint listening at its socket, not yet serving, so that the
@@ -45,7 +46,7 @@ pub struct DisplayEndpoint {
 pub fn bind(render_node: u64, formats: &[(u32, u64)]) -> Result<BoundDisplay, String> {
     let table = wayland::Table::new(formats)?;
     let dir = PrivateDir::new().map_err(|error| format!("the display's directory: {error}"))?;
-    let socket = dir.0.join("wayland-0");
+    let socket = dir.path.join("wayland-0");
     let bound = wayland::bind(&socket, render_node, table)?;
     Ok(BoundDisplay { bound, socket, dir })
 }
@@ -69,34 +70,27 @@ impl DisplayEndpoint {
     pub fn socket(&self) -> &Path { &self.socket }
 }
 
-/// A directory of mode 0700 for the endpoint's socket, removed when
-/// dropped.
-struct PrivateDir(PathBuf);
+/// A directory of mode 0700 for the endpoint's socket, holding an exclusive
+/// advisory lock for its lifetime and removed when dropped.
+struct PrivateDir {
+    path: PathBuf,
+    _lock: File,
+}
 
 impl PrivateDir {
-    /// A new one, named for this process, where `private_dir` puts it.
+    /// A fresh directory inside our dedicated endpoint root, never removing an
+    /// existing path, with an exclusive advisory lock held until drop.
     fn new() -> io::Result<Self> {
         let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
-        let dir = private_dir(runtime, &std::env::temp_dir(), std::process::id());
-        // One left by a process of the same id that died is stale.
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
-        Ok(Self(dir))
+        let uid = rustix::process::getuid().as_raw();
+        let root = romacs_browser_proto::endpoint::root(runtime.as_deref(), &std::env::temp_dir(), uid);
+        let (path, lock) = romacs_browser_proto::endpoint::create(&root, uid, std::process::id())?;
+        Ok(Self { path, _lock: lock })
     }
 }
 
-/// The private directory of process PID's endpoint: under RUNTIME, the
-/// user's runtime directory, unless there is none or the socket's path in
-/// it would not fit `sun_path` (108 bytes with its NUL), as under a long
-/// one; then under TMP, the temporary directory.
-fn private_dir(runtime: Option<PathBuf>, tmp: &Path, pid: u32) -> PathBuf {
-    let name = format!("romacs-browser-{pid}");
-    let fits = |dir: &PathBuf| dir.join(&name).join("wayland-0").as_os_str().len() < 108;
-    runtime.filter(fits).unwrap_or_else(|| tmp.to_path_buf()).join(name)
-}
-
 impl Drop for PrivateDir {
-    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.path); }
 }
 
 /// The render node whose device number is DEV, as `/dev/dri/renderDN`.
@@ -126,16 +120,19 @@ pub fn switches(node: &Path) -> Vec<String> {
 mod tests {
     use super::*;
 
-    /// The endpoint goes under the runtime directory, else, when there is
+    /// The endpoint root goes under the runtime directory, else, when there is
     /// none or its socket would not fit a socket address there, under the
-    /// temporary directory.
+    /// temporary directory per UID.
     #[test]
     fn the_endpoint_goes_where_its_socket_fits() {
         let tmp = Path::new("/tmp");
-        assert_eq!(private_dir(Some("/run/user/1000".into()), tmp, 7), PathBuf::from("/run/user/1000/romacs-browser-7"));
-        assert_eq!(private_dir(None, tmp, 7), PathBuf::from("/tmp/romacs-browser-7"));
+        assert_eq!(
+            romacs_browser_proto::endpoint::root(Some(Path::new("/run/user/1000")), tmp, 1000),
+            PathBuf::from("/run/user/1000/romacs/browser/ep")
+        );
+        assert_eq!(romacs_browser_proto::endpoint::root(None, tmp, 1000), PathBuf::from("/tmp/romacs-browser-ep-1000"));
         let long = PathBuf::from(format!("/{}", "r".repeat(90)));
-        assert_eq!(private_dir(Some(long), tmp, 7), PathBuf::from("/tmp/romacs-browser-7"));
+        assert_eq!(romacs_browser_proto::endpoint::root(Some(&long), tmp, 1000), PathBuf::from("/tmp/romacs-browser-ep-1000"));
     }
 
     #[test]

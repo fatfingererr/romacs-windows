@@ -210,7 +210,7 @@ impl Drop for Service {
 fn serve(jobs: &Receiver<Job>, shared: &Arc<Shared>, owned: &Arc<Mutex<Owned>>, place: &Place) {
     for job in jobs {
         match job {
-            Job::End(retired) => browser_link::end(retired, owned),
+            Job::End(retired) => { let _ = browser_link::end(retired, owned); }
             Job::Start { open, generation } => {
                 let made = RefCell::new(Vec::new());
                 let started = start(&open, shared, owned, generation, place, &made);
@@ -240,7 +240,13 @@ fn start(open: &BrowserOpen, shared: &Shared, owned: &Arc<Mutex<Owned>>, generat
         None => temporary().map_err(|e| format!("No temporary browser profile: {e}"))?,
     };
     let waiting = |child: Option<&romacs_keeper::spawn::Child>| {
-        lock(owned).waiting = child.and_then(|child| Some((child.pid, child.pidfd.try_clone().ok()?)));
+        let mut owned = lock(owned);
+        if let Some((pid, pidfd)) = owned.waiting.take()
+            && !browser_start::exits_within(&pidfd, Duration::ZERO)
+        {
+            owned.ending.push((pid, pidfd));
+        }
+        owned.waiting = child.and_then(|child| Some((child.pid, child.pidfd.try_clone().ok()?)));
     };
     let wanted = || matches!(lock(owned).link, Link::Starting(_)) && shared.mirror().generation == generation;
     let display = frames.and_then(Frames::display);
@@ -262,12 +268,15 @@ fn start(open: &BrowserOpen, shared: &Shared, owned: &Arc<Mutex<Owned>>, generat
 /// helper that used one has exited.
 fn settle(shared: &Arc<Shared>, owned: &Arc<Mutex<Owned>>, generation: u64, started: Result<Helper, String>, made: &[PathBuf]) {
     let kept = started.as_ref().ok().map(|helper| helper.profile.clone());
-    let (running, failure) = match started.map(|helper| connect(shared, owned, generation, helper, made)) {
-        Ok(Ok(running)) => (running, None),
-        Ok(Err(error)) | Err(error) => (false, Some(error)),
+    let (running, exited, failure) = match started.map(|helper| connect(shared, owned, generation, helper, made)) {
+        Ok(Ok((running, exited))) => (running, exited, None),
+        Ok(Err((exited, error))) => (false, exited, Some(error)),
+        Err(error) => (false, lock(owned).ending.is_empty(), Some(error)),
     };
     if let Some(error) = failure { fail_start(shared, owned, generation, &error); }
-    for dir in made.iter().filter(|dir| !running || Some(*dir) != kept.as_ref()) { browser_link::remove_profile(owned, dir); }
+    if exited {
+        for dir in made.iter().filter(|dir| !running || Some(*dir) != kept.as_ref()) { browser_link::remove_profile(owned, dir); }
+    }
 }
 
 /// The start of GENERATION failed with ERROR, if the session still waits
@@ -283,18 +292,34 @@ fn fail_start(shared: &Shared, owned: &Mutex<Owned>, generation: u64, error: &st
     }
 }
 
+/// Move HELPER's child into `ending` under LOCK, end it outside LOCK, and
+/// return whether its exit was observed.
+fn end_unwanted(owned: &Mutex<Owned>, mut link: MutexGuard<'_, Owned>, helper: &Helper) -> bool {
+    link.waiting = None;
+    if let Ok(pidfd) = helper.child.pidfd.try_clone() {
+        link.ending.push((helper.child.pid, pidfd));
+    }
+    drop(link);
+    let exited = browser_start::end(&helper.child, Duration::from_secs(1)).is_some();
+    if exited {
+        lock(owned).ending.retain(|(pid, _)| *pid != helper.child.pid);
+    }
+    exited
+}
+
 /// HELPER, ready, as the running helper of GENERATION, if the session
-/// still waits on it (true); else it is ended here (false).
-fn connect(shared: &Arc<Shared>, owned: &Arc<Mutex<Owned>>, generation: u64, mut helper: Helper, made: &[PathBuf]) -> Result<bool, String> {
+/// still waits on it (`Ok((true, true))`); else it is ended here
+/// (`Ok((false, exited))`). `waiting` stays set until this lock handoff
+/// completes so a concurrent shutdown never misses the child.
+fn connect(shared: &Arc<Shared>, owned: &Arc<Mutex<Owned>>, generation: u64, mut helper: Helper, made: &[PathBuf]) -> Result<(bool, bool), (bool, String)> {
     let mut link = lock(owned);
     if shared.mirror().generation != generation || !matches!(link.link, Link::Starting(_)) {
-        drop(link);
-        browser_start::end(&helper.child, Duration::from_secs(1));
-        return Ok(false);
+        let exited = end_unwanted(owned, link, &helper);
+        return Ok((false, exited));
     }
     let decoder = std::mem::take(&mut helper.decoder);
     let reader = helper.stream.try_clone().map_err(|e| e.to_string());
-    let Link::Starting(queued) = std::mem::take(&mut link.link) else { return Ok(false) };
+    let Link::Starting(queued) = std::mem::take(&mut link.link) else { return Ok((false, true)) };
     let temporary = made.contains(&helper.profile);
     // The reader runs before the queue goes out: the helper answers as it
     // reads, and blocks once nobody reads it.
@@ -303,12 +328,15 @@ fn connect(shared: &Arc<Shared>, owned: &Arc<Mutex<Owned>>, generation: u64, mut
         Err(error) => Err((helper, error)),
     };
     match connected {
-        Ok(connection) => { link.link = Link::Running(connection); Ok(true) }
+        Ok(connection) => {
+            link.link = Link::Running(connection);
+            link.waiting = None;
+            Ok((true, true))
+        }
         Err((helper, error)) => {
             link.link = Link::Starting(Vec::new());
-            drop(link);
-            browser_start::end(&helper.child, Duration::from_secs(1));
-            Err(error)
+            let exited = end_unwanted(owned, link, &helper);
+            Err((exited, error))
         }
     }
 }
@@ -478,8 +506,31 @@ impl BrowserHost for Service {
                         error: owned.error.clone() }
     }
 
+    /// Return a usable CEF library directory in DIRS without blocking the
+    /// evaluator on repeated filesystem stats: if a live helper already runs
+    /// from one of DIRS, return its directory with zero syscalls; otherwise
+    /// probe off the evaluator thread with a 500 ms bound so a hung mount
+    /// cannot stall the main VM.
     fn cef_runtime(&mut self, dirs: &[PathBuf]) -> Option<PathBuf> {
-        proto::stage::find(dirs).first().map(|runtime| runtime.library_dir().to_path_buf())
+        if dirs.is_empty() {
+            return None;
+        }
+        let gone = self.shared.mirror().gone.is_some();
+        if !gone && let Link::Running(connection) = &self.owned().link
+            && dirs.iter().any(|dir| dir == &connection.cef_dir || dir.join("Release") == connection.cef_dir)
+        {
+            return Some(connection.cef_dir.clone());
+        }
+        let dirs = dirs.to_vec();
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let spawned = std::thread::Builder::new().name("browser-cef-probe".into()).spawn(move || {
+            let found = proto::stage::find(&dirs).first().map(|runtime| runtime.library_dir().to_path_buf());
+            let _ = tx.send(found);
+        });
+        if spawned.is_err() {
+            return None;
+        }
+        rx.recv_timeout(Duration::from_millis(500)).ok().flatten()
     }
 
     fn shutdown(&mut self) {
@@ -685,6 +736,47 @@ mod tests {
         let status = started(&mut batch, &cef);
         assert!(status.running && status.note.is_none() && status.headless.is_none() && status.cef_version.as_deref().is_some_and(|v| v.starts_with("0.0.0+stub ")), "{status:?}");
         drop(batch);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `cef_runtime` returns the running helper's directory with zero
+    /// filesystem stats (even after the directory is deleted from disk), and
+    /// probes off-thread for non-running paths (returning None for empty dirs).
+    #[test]
+    fn cef_runtime_fast_paths_running_helper_and_probes_off_thread() {
+        let (dir, cef) = scratch("cef-probe");
+        let empty = dir.join("empty");
+        std::fs::create_dir_all(&empty).expect("empty");
+        let mut svc = service(&dir, None);
+        assert_eq!(svc.cef_runtime(&[]), None);
+        assert_eq!(svc.cef_runtime(&[empty]), None);
+        assert_eq!(svc.cef_runtime(std::slice::from_ref(&cef)), Some(cef.clone()));
+        let status = started(&mut svc, &cef);
+        assert!(status.running, "{status:?}");
+        // Remove CEF dir from disk: fast-path must still return it without statting.
+        std::fs::remove_dir_all(&cef).expect("remove cef");
+        assert_eq!(svc.cef_runtime(std::slice::from_ref(&cef)), Some(cef));
+        drop(svc);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Shutting down during the ready handoff kills and waits on the starting
+    /// child and removes its temporary profile only once it has exited.
+    #[test]
+    fn shutdown_during_start_handoff_tracks_and_ends_the_child() {
+        let (dir, cef) = scratch("handoff");
+        std::fs::write(cef.join("STUB-SLOW"), b"").expect("slow marker");
+        let mut svc = service(&dir, None);
+        let open = BrowserOpen { url: "about:blank".into(), cef_path: vec![cef], helper: Some(STUB.into()), profile: None, ..open() };
+        let _page = svc.open(&open).expect("open");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while lock(&svc.owned).waiting.is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(lock(&svc.owned).waiting.is_some(), "child tracked in waiting");
+        svc.shutdown_handle().run();
+        assert!(lock(&svc.owned).waiting.is_none());
+        assert!(lock(&svc.owned).temporary.is_empty(), "temporary profile cleaned after confirmed exit");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

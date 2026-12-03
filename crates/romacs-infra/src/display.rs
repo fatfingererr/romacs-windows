@@ -522,6 +522,30 @@ pub fn start_xvfb_with_size(
     Err(last_err.unwrap_or_else(|| io::Error::other("no Xvfb display candidate worked")))
 }
 
+fn spawn_xvfb(
+    session_dir: &Path,
+    display_number: u32,
+    width: u32,
+    height: u32,
+    authority_path: &Path,
+    stderr_path: &Path,
+) -> io::Result<Child> {
+    let stdout = fs::File::create(session_dir.join("xvfb.stdout"))?;
+    let stderr = fs::File::create(stderr_path)?;
+    spawned(
+        "Xvfb",
+        display_tool("Xvfb")
+            .args([format!(":{display_number}"), "-screen".into(), "0".into(), format!("{width}x{height}x24")])
+            .args(["-nolisten", "unix", "-listen", "tcp", "-nolock", "-noreset"])
+            .arg("-auth")
+            .arg(authority_path)
+            .current_dir(session_dir)
+            .stdout(Stdio::from(stdout))
+            .stderr(Stdio::from(stderr))
+            .spawn(),
+    )
+}
+
 fn start_xvfb_on(
     artifact_root: &Path,
     display_number: u32,
@@ -536,38 +560,12 @@ fn start_xvfb_on(
     fs::create_dir(&session_dir)?;
     let mut pending = PendingXvfbSession::new(session_dir.clone());
     set_owner_only_dir_permissions(&session_dir)?;
-    let stdout_path = session_dir.join("xvfb.stdout");
     let stderr_path = session_dir.join("xvfb.stderr");
     let authority_path = session_dir.join("Xauthority");
     add_cookie(&authority_path, &display)?;
-    let stdout = fs::File::create(&stdout_path)?;
-    let stderr = fs::File::create(&stderr_path)?;
-    let child = spawned("Xvfb", display_tool("Xvfb")
-        .arg(format!(":{display_number}"))
-        .arg("-screen")
-        .arg("0")
-        .arg(format!("{width}x{height}x24"))
-        .arg("-nolisten")
-        .arg("unix")
-        .arg("-listen")
-        .arg("tcp")
-        .arg("-nolock")
-        // DisplaySession owns the server lifetime. Short-lived probe clients
-        // must not reset it while the editor establishes its first connection.
-        .arg("-noreset")
-        .arg("-auth")
-        .arg(&authority_path)
-        .current_dir(&session_dir)
-        .stdout(Stdio::from(stdout))
-        .stderr(Stdio::from(stderr))
-        .spawn())?;
-    pending.child = Some(child);
-
+    pending.child = Some(spawn_xvfb(&session_dir, display_number, width, height, &authority_path, &stderr_path)?);
     if wait_for_authenticated_x11_display(
-        pending
-            .child
-            .as_mut()
-            .expect("pending Xvfb owns its spawned child"),
+        pending.child.as_mut().expect("pending Xvfb owns its spawned child"),
         &display,
         &authority_path,
         Duration::from_secs(5),
@@ -577,9 +575,7 @@ fn start_xvfb_on(
     let diagnostics = read_log_tail(&stderr_path);
     Err(io::Error::new(
         io::ErrorKind::TimedOut,
-        format!(
-            "Xvfb did not come up on loopback display {display} ({endpoint}); stderr: {diagnostics}"
-        ),
+        format!("Xvfb did not come up on loopback display {display} ({endpoint}); stderr: {diagnostics}"),
     ))
 }
 
@@ -746,15 +742,10 @@ pub fn start_xwayland(
     add_cookie(&authority, &display)?;
     let log_path = session_dir.join("xwayland.log");
     let log = fs::File::create(&log_path)?;
-    {
-        // The listener's inheritable copy lives only across the spawn, so
-        // no later child holds the display's socket.
-        let inherited = rustix::io::dup(&listener)?;
-        let mut command = xwayland_command(compositor, &display, width, height, &inherited, &authority);
-        let child = command.current_dir(&session_dir)
-            .stdout(Stdio::from(log.try_clone()?)).stderr(Stdio::from(log)).spawn();
-        pending.child = Some(spawned("Xwayland", child)?);
-    }
+    let mut command = xwayland_command(compositor, &display, width, height, &listener, &authority);
+    let child = command.current_dir(&session_dir)
+        .stdout(Stdio::from(log.try_clone()?)).stderr(Stdio::from(log)).spawn();
+    pending.child = Some(spawned("Xwayland", child)?);
     drop(listener);
     let ready = match pending.child.as_mut() {
         Some(child) => wait_for_authenticated_x11_display(child, &display, &authority, Duration::from_secs(8))?,
@@ -795,13 +786,30 @@ fn claim_x_display(tmp: &Path, abstract_prefix: &str) -> io::Result<(u32, std::o
     Err(io::Error::other("no free X display number from 90 to 999"))
 }
 
+/// Clear `FD_CLOEXEC` on FD inside the child only, so the listener stays
+/// `O_CLOEXEC` in the parent and no concurrent spawn can inherit it.
+#[cfg(target_os = "linux")]
+fn inherit_fd_in_child(command: &mut Command, fd: std::os::fd::RawFd) {
+    use std::os::fd::BorrowedFd;
+    use std::os::unix::process::CommandExt;
+    use rustix::io::{FdFlags, fcntl_getfd, fcntl_setfd};
+    // SAFETY: UNSAFE(pre_exec clears FD_CLOEXEC on fd in the child only; no safe crate API clears CLOEXEC per-child, fd is the parent's open listener kept alive until spawn returns, and fcntl is async-signal-safe)
+    unsafe {
+        command.pre_exec(move || {
+            let borrowed = BorrowedFd::borrow_raw(fd);
+            let flags = fcntl_getfd(borrowed).map_err(io::Error::from)?;
+            fcntl_setfd(borrowed, flags & !FdFlags::CLOEXEC).map_err(io::Error::from)
+        });
+    }
+}
+
 /// Xwayland, rootful on COMPOSITOR, listening only on LISTENER as DISPLAY:
 /// given a listening descriptor it makes no socket and no lock of its own
 /// (`-nolock` is root's only), which `start_xwayland` checks.
 #[cfg(target_os = "linux")]
 fn xwayland_command(
     compositor: &DisplaySession, display: &str, width: u32, height: u32,
-    listener: &std::os::fd::OwnedFd, authority: &Path,
+    listener: &std::os::unix::net::UnixListener, authority: &Path,
 ) -> Command {
     use std::os::fd::AsRawFd;
     let program = std::env::var_os("ROMACS_TEST_XWAYLAND").unwrap_or_else(|| "Xwayland".into());
@@ -816,6 +824,7 @@ fn xwayland_command(
         .args(["-listenfd", &listener.as_raw_fd().to_string()])
         .args(["-nolisten", "unix", "-nolisten", "local", "-noreset"])
         .arg("-auth").arg(authority);
+    inherit_fd_in_child(&mut command, listener.as_raw_fd());
     command
 }
 
@@ -1053,6 +1062,35 @@ mod xwayland_tests {
         assert_eq!(first, 92);
         let (second, _) = claim_x_display(tmp.path(), &prefix).expect("another number");
         assert_eq!(second, 93);
+    }
+
+    /// `inherit_fd_in_child` passes the abstract listener only to its target
+    /// child: an unrelated child does not inherit it, and once the target
+    /// child exits and the parent drops the listener, the abstract address
+    /// is immediately free to rebind.
+    #[test]
+    fn listener_fd_is_scoped_to_child_and_releases_abstract_address_after_drop() {
+        use std::os::fd::AsRawFd;
+        use std::os::linux::net::SocketAddrExt;
+        use std::os::unix::net::{SocketAddr, UnixListener};
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let prefix = format!("/romacs-infra-fdscope-{}/X", std::process::id());
+        let (number, listener) = claim_x_display(tmp.path(), &prefix).expect("claim");
+        let addr = SocketAddr::from_abstract_name(format!("{prefix}{number}")).expect("addr");
+        // An unrelated child spawned while `listener` is live must NOT inherit it.
+        let mut bystander = Command::new("sleep").arg("10").spawn().expect("bystander");
+        // The intended child inherits `listener` via `inherit_fd_in_child` and exits.
+        let mut target = Command::new("sh");
+        target.args(["-c", &format!("test -e /proc/$$/fd/{}", listener.as_raw_fd())]);
+        inherit_fd_in_child(&mut target, listener.as_raw_fd());
+        let status = target.status().expect("target");
+        assert!(status.success(), "target child inherited listen fd");
+        drop(listener);
+        // Even while `bystander` is still alive, the abstract address is free!
+        let rebound = UnixListener::bind_addr(&addr);
+        let _ = bystander.kill();
+        let _ = bystander.wait();
+        assert!(rebound.is_ok(), "abstract address released despite live bystander: {rebound:?}");
     }
 }
 

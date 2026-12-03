@@ -62,9 +62,13 @@ pub(crate) fn run(stream: &UnixStream, shared: Arc<Shared>, wake: impl Fn()) {
     let mut importer = Importer { shared, wake };
     let mut seq = 0;
     while let Some((paint, fds)) = reader.next_paint() {
-        if let Err(error) = importer.paint(&paint, &fds) {
-            DROPPED.fetch_add(1, Ordering::Relaxed);
-            tracing::warn!(page = paint.page, seq = paint.seq, %error, "browser paint dropped");
+        match importer.paint(&paint, &fds) {
+            Ok(true) => {}
+            Ok(false) => { DROPPED.fetch_add(1, Ordering::Relaxed); }
+            Err(error) => {
+                DROPPED.fetch_add(1, Ordering::Relaxed);
+                tracing::warn!(page = paint.page, seq = paint.seq, %error, "browser paint dropped");
+            }
         }
         drop(fds);
         seq += 1;
@@ -77,12 +81,15 @@ pub(crate) fn run(stream: &UnixStream, shared: Arc<Shared>, wake: impl Fn()) {
 }
 
 impl<W: Fn()> Importer<W> {
-    /// Copy PAINT, its planes in FDS, into its page's texture; nothing for
-    /// a page bound to no surface, or while there is no device. A copy for
-    /// a binding that changed meanwhile is left unseen.
-    fn paint(&mut self, paint: &Paint, fds: &[OwnedFd]) -> Result<(), String> {
+    /// Copy PAINT, its planes in FDS, into its page's texture and deliver it
+    /// to the page's current surface binding. Returns `Ok(true)` when copied
+    /// and delivered (counted in `IMPORTED`), `Ok(false)` when skipped because
+    /// the page has no surface binding, there is no GPU device, or the binding
+    /// changed before delivery (counted in `DROPPED`), and `Err` when the
+    /// import failed (also counted in `DROPPED`).
+    fn paint(&mut self, paint: &Paint, fds: &[OwnedFd]) -> Result<bool, String> {
         let (Some(binding), Some(gpu)) = (self.shared.binding(paint.page), self.shared.gpu()) else {
-            return Ok(());
+            return Ok(false);
         };
         let format = romacs_dmabuf::texture_format(paint.format).ok_or_else(|| format!("DRM format {:#010x}", paint.format))?;
         let edge = gpu.device.limits().max_texture_dimension_2d;
@@ -99,11 +106,13 @@ impl<W: Fn()> Importer<W> {
         copy(&gpu, paint, fds, &texture)?;
         #[cfg(test)]
         lock(&self.shared.copies).push(start.elapsed());
-        IMPORTED.fetch_add(1, Ordering::Relaxed);
         if self.shared.deliver(paint.page, PageTexture { binding, texture, generation: gpu.generation }, fresh) {
+            IMPORTED.fetch_add(1, Ordering::Relaxed);
             (self.wake)();
+            Ok(true)
+        } else {
+            Ok(false)
         }
-        Ok(())
     }
 }
 

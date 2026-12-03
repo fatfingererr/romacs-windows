@@ -124,27 +124,36 @@ pub(crate) fn remove_profile(owned: &Mutex<Owned>, dir: &PathBuf) {
 }
 
 /// End RETIRED: a running helper gets `Shutdown`, a moment's grace, then
-/// its group killed; its temporary profile goes once it has exited.
-pub(crate) fn end(retired: Retired, owned: &Mutex<Owned>) {
-    let Some(Connection { writer, child, temporary, .. }) = retired.connection else { return };
+/// its group killed; its temporary profile goes only once its exit is
+/// observed. Returns whether every retired helper's exit was observed.
+pub(crate) fn end(retired: Retired, owned: &Mutex<Owned>) -> bool {
+    let Some(Connection { writer, child, temporary, .. }) = retired.connection else { return true };
     if let Ok(wire) = wire(&Request::Shutdown) { let _ = writer.send(wire); }
     drop(writer);
-    browser_start::end(&child, Duration::from_secs(1));
-    if let Some(dir) = temporary { remove_profile(owned, &dir); }
-    lock(owned).ending.retain(|(pid, _)| *pid != child.pid);
+    let exited = browser_start::end(&child, Duration::from_secs(1)).is_some();
+    if exited {
+        if let Some(dir) = temporary { remove_profile(owned, &dir); }
+        lock(owned).ending.retain(|(pid, _)| *pid != child.pid);
+    }
+    exited
 }
 
 /// Wait for the helpers ENDING, whose ends another thread has, to exit:
-/// until LIMIT has passed, then their groups are killed.
-fn await_ending(ending: &[(i32, OwnedFd)], limit: Duration) {
+/// until LIMIT has passed, then their groups are killed. Returns whether
+/// every helper's exit was actually observed.
+fn await_ending(ending: &[(i32, OwnedFd)], limit: Duration) -> bool {
     let deadline = std::time::Instant::now() + limit;
+    let mut all_exited = true;
     for (pid, pidfd) in ending {
         if !browser_start::exits_within(pidfd, deadline.saturating_duration_since(std::time::Instant::now())) {
             let _ = romacs_keeper::spawn::signal(pidfd, Some(*pid), libc::SIGKILL);
             let _ = romacs_keeper::spawn::signal(pidfd, None, libc::SIGKILL);
-            browser_start::exits_within(pidfd, Duration::from_millis(500));
+            if !browser_start::exits_within(pidfd, Duration::from_millis(500)) {
+                all_exited = false;
+            }
         }
     }
+    all_exited
 }
 
 /// The writer thread of STREAM: each record its queue gets, in order,
@@ -182,11 +191,43 @@ impl Shutdown {
     /// would write its profile again.
     pub fn run(&self) {
         let retired = lock(&self.0).let_go();
-        if let Some(pidfd) = &retired.waiting { browser_start::exits_within(pidfd, Duration::from_secs(1)); }
-        end(retired, &self.0);
+        let waiting_exited = retired.waiting.as_ref().is_none_or(|pidfd| browser_start::exits_within(pidfd, Duration::from_secs(1)));
+        let conn_exited = end(retired, &self.0);
         let ending = std::mem::take(&mut lock(&self.0).ending);
-        await_ending(&ending, Duration::from_secs(2));
-        let dirs = std::mem::take(&mut lock(&self.0).temporary);
-        for dir in dirs { let _ = std::fs::remove_dir_all(dir); }
+        let ending_exited = await_ending(&ending, Duration::from_secs(2));
+        if waiting_exited && conn_exited && ending_exited {
+            let dirs = std::mem::take(&mut lock(&self.0).temporary);
+            for dir in dirs { let _ = std::fs::remove_dir_all(dir); }
+        } else {
+            lock(&self.0).ending.extend(ending);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// When a tracked pidfd does not report exit (unconfirmed exit), `Shutdown`
+    /// preserves the temporary profile directory rather than deleting it under
+    /// a potentially live helper.
+    #[test]
+    fn unconfirmed_exit_preserves_temporary_profile() {
+        let dir = std::env::temp_dir().join(format!("romacs-unconfirmed-exit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("profile dir");
+        // An eventfd with value 0 never becomes readable, standing in for an
+        // unexited pidfd whose signal is ignored / unconfirmed.
+        let unready = rustix::event::eventfd(0, rustix::event::EventfdFlags::CLOEXEC | rustix::event::EventfdFlags::NONBLOCK).expect("eventfd");
+        let owned = Arc::new(Mutex::new(Owned {
+            ending: vec![(0, unready)],
+            temporary: vec![dir.clone()],
+            ..Owned::default()
+        }));
+        // Drive `await_ending` directly with a short limit so the test is fast.
+        let ending = std::mem::take(&mut lock(&owned).ending);
+        assert!(!await_ending(&ending, Duration::from_millis(10)));
+        assert!(dir.exists(), "profile preserved while exit is unconfirmed");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

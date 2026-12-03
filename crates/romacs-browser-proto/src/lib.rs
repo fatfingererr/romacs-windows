@@ -23,6 +23,7 @@
 //! end event: a session waiting on serial N ignores the end of a load that
 //! began before it asked.
 
+pub mod endpoint;
 pub mod stage;
 
 use romacs_record::{ClassRange, Error, Reader, Writer};

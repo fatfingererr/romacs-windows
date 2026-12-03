@@ -90,8 +90,9 @@ pub(crate) fn start(start: &Start<'_>) -> Result<Helper, String> {
     if !start.helper.is_file() {
         return Err(format!("The browser helper {} is not installed.", start.helper.display()));
     }
-    for base in endpoint_bases(&helper_env(romacs_vm::host::inherited_env())) {
-        remove_stale_endpoints(&base);
+    let uid = rustix::process::getuid().as_raw();
+    for root in endpoint_roots(&helper_env(romacs_vm::host::inherited_env()), uid) {
+        proto::endpoint::remove_stale(&root, uid);
     }
     let runtimes = stage::find(start.cef_path);
     let mut tried = Vec::new();
@@ -167,13 +168,15 @@ fn attempt(start: &Start<'_>, program: &Path, profile: &Path, cef_dir: &Path) ->
         (Some(framed), Some(end)) => (framed.attach)(end).map(|()| ready),
         _ => Ok(ready),
     });
-    (start.waiting)(None);
     match ready {
+        // Keep `waiting` populated across the handoff until `connect` moves
+        // the child into `Link::Running` (or `ending`) under `lock(owned)`.
         Ok((decoder, cef_version)) => Ok(Helper { child, stream, decoder, cef_dir: cef_dir.to_path_buf(), cef_version, note: None, headless: None, profile: profile.to_path_buf() }),
         Err(why) => {
             // Its own exit says why; one it would not make, the wait's error.
             let on_its_own = exited_within(&child, Duration::from_secs(2));
             let status = end(&child, Duration::ZERO).filter(|_| on_its_own);
+            (start.waiting)(None);
             // Its last words are in the pipe once it has exited.
             let _ = stderr.1.recv_timeout(Duration::from_millis(500));
             Err(match classify(status, &tail(&stderr.0)) {
@@ -221,24 +224,13 @@ pub(crate) fn helper_env(env: Vec<(std::ffi::OsString, std::ffi::OsString)>) -> 
     }).collect()
 }
 
-/// Where a helper given ENV puts its display endpoint: its runtime
-/// directory, else (when the socket would not fit there) its temporary one.
-fn endpoint_bases(env: &[(std::ffi::OsString, std::ffi::OsString)]) -> Vec<PathBuf> {
+/// The dedicated endpoint roots a helper given ENV for UID could use: under
+/// its runtime directory and under its temporary directory.
+fn endpoint_roots(env: &[(std::ffi::OsString, std::ffi::OsString)], uid: u32) -> Vec<PathBuf> {
     let get = |key: &str| env.iter().find(|(name, _)| name == key).map(|(_, value)| PathBuf::from(value));
-    get("XDG_RUNTIME_DIR").into_iter().chain([get("TMPDIR").unwrap_or_else(|| "/tmp".into())]).collect()
-}
-
-/// Remove each `romacs-browser-PID` endpoint directory under BASE whose
-/// helper is dead: one killed by a signal leaves its own behind.
-fn remove_stale_endpoints(base: &Path) {
-    let Ok(entries) = std::fs::read_dir(base) else { return };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let pid = name.to_str().and_then(|name| name.strip_prefix("romacs-browser-")).and_then(|pid| pid.parse::<u32>().ok());
-        if pid.is_some_and(|pid| !Path::new(&format!("/proc/{pid}")).exists()) {
-            let _ = std::fs::remove_dir_all(entry.path());
-        }
-    }
+    let runtime = get("XDG_RUNTIME_DIR");
+    let tmp = get("TMPDIR").unwrap_or_else(|| PathBuf::from("/tmp"));
+    proto::endpoint::roots(runtime.as_deref(), &tmp, uid)
 }
 
 /// The helper's arguments and descriptors: its control socket at 3, and
@@ -354,20 +346,27 @@ mod tests {
         assert_eq!(helper_env(env(&long[..TMPDIR_MAX])), env(&long[..TMPDIR_MAX]));
     }
 
-    /// A dead helper's endpoint directory goes; a live one's, and what is
-    /// named otherwise, stay.
+    /// A dead helper's unlocked endpoint directory goes; a live locked one, a
+    /// foreign directory without a lock, and matching names outside the
+    /// dedicated root all stay.
     #[test]
     fn a_dead_helpers_endpoint_directory_goes() {
+        let uid = rustix::process::getuid().as_raw();
         let base = std::env::temp_dir().join(format!("romacs-endpoints-test-{}", std::process::id()));
-        let mut gone = std::process::Command::new("true").spawn().expect("a child");
-        gone.wait().expect("it ends");
-        for name in [format!("romacs-browser-{}", gone.id()), format!("romacs-browser-{}", std::process::id()), "romacs-browser-frames-1".into()] {
-            std::fs::create_dir_all(base.join(name)).expect("a directory");
-        }
-        remove_stale_endpoints(&base);
-        assert!(!base.join(format!("romacs-browser-{}", gone.id())).exists());
-        assert!(base.join(format!("romacs-browser-{}", std::process::id())).exists());
-        assert!(base.join("romacs-browser-frames-1").exists());
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join(format!("romacs-browser-ep-{uid}"));
+        let foreign_outside = base.join("romacs-browser-999999");
+        let foreign_inside = root.join("romacs-browser-999999");
+        std::fs::create_dir_all(&foreign_outside).expect("outside");
+        std::fs::create_dir_all(&foreign_inside).expect("inside");
+        let (live, _live_lock) = proto::endpoint::create(&root, uid, std::process::id()).expect("live");
+        let (stale, stale_lock) = proto::endpoint::create(&root, uid, std::process::id()).expect("stale");
+        drop(stale_lock);
+        proto::endpoint::remove_stale(&root, uid);
+        assert!(foreign_outside.exists(), "outside dir untouched");
+        assert!(foreign_inside.exists(), "foreign dir without lock untouched");
+        assert!(live.exists(), "live locked endpoint untouched");
+        assert!(!stale.exists(), "stale unlocked endpoint removed");
         let _ = std::fs::remove_dir_all(base);
     }
 

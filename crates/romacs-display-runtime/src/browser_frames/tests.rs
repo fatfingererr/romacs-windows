@@ -109,12 +109,14 @@ fn a_bound_pages_paint_lands_in_its_surface_and_is_acked() {
 fn an_unbound_pages_paint_is_acked_and_dropped() {
     let Some((gpu, (producer, producer_queue))) = devices() else { return };
     let (mut helper, shared, wakes, thread) = start(gpu);
+    let (_, dropped) = super::paint_counts();
     let buffer = export(&producer, &producer_queue, (64, 64), AR24, Tiling::Linear, [9; 4]).expect("exported");
     let seq = helper.paint(3, &buffer);
     assert_eq!(helper.ack(), (3, seq));
     let mail = shared.take_mail();
     assert!(mail.installs.is_empty() && mail.painted.is_empty());
     assert_eq!(wakes.load(Ordering::Relaxed), 0);
+    assert!(super::paint_counts().1 > dropped, "unbound paint is counted as dropped");
     drop(helper);
     thread.join().expect("ended");
 }
@@ -123,12 +125,31 @@ fn an_unbound_pages_paint_is_acked_and_dropped() {
 fn without_a_device_a_paint_is_acked_and_dropped() {
     let Some((gpu, (producer, producer_queue))) = devices() else { return };
     let (mut helper, shared, _, thread) = start(gpu);
+    let (_, dropped) = super::paint_counts();
     shared.bind(3, 9);
     shared.set_gpu(None);
     let buffer = export(&producer, &producer_queue, (64, 64), AR24, Tiling::Linear, [9; 4]).expect("exported");
     let seq = helper.paint(3, &buffer);
     assert_eq!(helper.ack(), (3, seq));
     assert!(shared.take_mail().installs.is_empty());
+    assert!(super::paint_counts().1 > dropped, "no-device paint is counted as dropped");
+    drop(helper);
+    thread.join().expect("ended");
+}
+
+#[test]
+fn an_invalid_format_paint_is_acked_and_counted_as_dropped() {
+    let Some((gpu, (producer, producer_queue))) = devices() else { return };
+    let (mut helper, shared, wakes, thread) = start(gpu);
+    let (_, dropped) = super::paint_counts();
+    shared.bind(5, 11);
+    let mut buffer = export(&producer, &producer_queue, (64, 64), AR24, Tiling::Linear, [9; 4]).expect("exported");
+    buffer.fourcc = 0xFFFF_FFFF;
+    let seq = helper.paint(5, &buffer);
+    assert_eq!(helper.ack(), (5, seq));
+    assert!(shared.take_mail().installs.is_empty());
+    assert_eq!(wakes.load(Ordering::Relaxed), 0);
+    assert!(super::paint_counts().1 > dropped, "import error is counted as dropped");
     drop(helper);
     thread.join().expect("ended");
 }
