@@ -121,6 +121,6 @@ fn snapshot(text: &str) -> FrameSnapshot {
         tab_width: 8, wrap: LineWrap::default(), cursor_off: false, cursor: CursorKinds::default(), stretches: vec![], images: vec![], wrap_flips: vec![], line_numbers: None, chrome: WindowChrome::default(),
         text, faces: vec![face] };
     FrameSnapshot { font_selection: FontSelectionState::default(), font_alternatives: FontAlternativeState::default(), fontsets: Arc::default(), width, height,
-        windows: vec![PlacedWindowSnapshot { x: 0, y: 0, snapshot: window }], background_alpha: 1.0, children: vec![], tab_bar: None,
+        windows: vec![PlacedWindowSnapshot { buffer_id: None, x: 0, y: 0, snapshot: window }], background_alpha: 1.0, children: vec![], tab_bar: None,
         chrome: FrameChrome::default(), status_bar: None, no_font: NoFont::default() }
 }

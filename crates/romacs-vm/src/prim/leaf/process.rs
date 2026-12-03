@@ -666,6 +666,7 @@ impl Leaf<'_> {
         let readmax = self.process(proc)?.readmax;
         let Some(channel) = self.channel_mut(proc) else { return Ok(self.cons(fixnum(-1), fixnum(libc::EBADF.into()))) };
         let Some(fd) = channel.infd.as_ref().map(|f| f.as_fd()) else { return Ok(self.cons(fixnum(-1), fixnum(libc::EBADF.into()))) };
+        let observed_fd = fd.as_raw_fd();
         let carried = channel.carryover.len();
         if buf.len() < carried + readmax {
             buf.resize(carried + readmax, 0);
@@ -683,6 +684,7 @@ impl Leaf<'_> {
                 return Ok(self.cons(fixnum(-1), fixnum(errno.into())));
             }
         };
+        self.vm.observe_parked_output(observed_fd);
         if self.channel(proc).is_some_and(|c| c.framer.is_some()) {
             return self.process_read_framed(proc, &buf[carried..carried + nbytes]);
         }

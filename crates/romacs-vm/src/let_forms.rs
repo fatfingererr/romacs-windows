@@ -79,9 +79,31 @@ fn elements(varlist: &Form) -> (Vec<Form>, Option<Form>) {
     }
 }
 
+/// Whether VARLIST is a proper list of bindings none of whose checks can
+/// signal: each a variable, or `(VARIABLE)' or `(VARIABLE VALUE)', the
+/// variable a symbol that may be bound. What every well-formed `let' is,
+/// decided without copying it; anything else goes through the checks.
+fn well_formed_varlist(varlist: &Form) -> bool {
+    let bindable = |form: &Form| match form {
+        Form::Sym(s) => s != "nil" && s != "t" && !s.starts_with(':'),
+        Form::Generated(_) => true,
+        _ => false,
+    };
+    match varlist {
+        Form::List(elts) => elts.iter().all(|elt| match elt {
+            Form::List(binding) => matches!(binding.len(), 1 | 2) && bindable(&binding[0]),
+            other => bindable(other),
+        }),
+        other => is_nil(other),
+    }
+}
+
 /// The form a malformed `(let VARLIST ...)' (STAR: `let*') evaluates as in
 /// GNU, or None for a well-formed varlist.
 pub(crate) fn malformed_let(star: bool, varlist: &Form) -> Option<Form> {
+    if well_formed_varlist(varlist) {
+        return None;
+    }
     let (elts, tail) = elements(varlist);
     if !star {
         // Flet: list_length, every value form into a temporary, then each

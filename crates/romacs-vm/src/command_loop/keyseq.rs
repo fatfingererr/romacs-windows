@@ -32,6 +32,23 @@ enum State {
     Help,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Admission {
+    Admit(usize),
+    Undecided,
+    Hold,
+}
+
+/// Lookahead from the existing input stream. Only the key reader runs
+/// over this view. The stream and its recording are the real read's.
+pub(super) struct Preview {
+    pub(super) pending: Vec<Value>,
+    at: usize,
+    next: usize,
+    physical: bool,
+    verdict: Admission,
+}
+
 /// What a taken prefix help key restores (keyboard.el's checkpoint).
 struct Checkpoint {
     n: usize,
@@ -100,6 +117,8 @@ pub(crate) struct KeyseqFrame {
 }
 
 impl KeyseqFrame {
+    pub(super) fn waiting_for_first_command_key(&self) -> bool { self.command && !self.started }
+
     fn new((dont_downcase_last, command, can_return_switch_frame): (bool, bool, bool)) -> Self {
         let scan = Scan::new(Value::NIL);
         Self { keybuf: Vec::new(), n: 0, mock: 0, keys_start: 0, binding: Value::NIL, maps: Value::NIL, maps_at: None, remapped: None,
@@ -122,6 +141,55 @@ impl KeyseqFrame {
             for scan in &mut c.scans { scan.visit_values(visit); }
         }
     }
+}
+
+impl Vm {
+    pub(crate) fn preview_owner_keys(&mut self, pending: &[Value], physical: bool) -> Admission {
+        if pending.is_empty() { return Admission::Undecided; }
+        if preview_calls_lisp(self) { return Admission::Hold; }
+        let at = self.reads.push(super::Act::new(None));
+        self.reads.act(at).keyseq = Some(KeyseqFrame::new((false, true, true)));
+        self.reads.preview = Some(Preview { pending: pending.to_vec(), at, next: 0, physical, verdict: Admission::Hold });
+        let resolved = self.resolve_keyboard_preview();
+        let verdict = self.reads.preview.take().map_or(Admission::Hold, |preview| preview.verdict);
+        self.reads.pop(at);
+        if resolved { verdict } else {
+            // A malformed map cannot authorize a command.
+            self.mutator.propagated_escape = None;
+            Admission::Hold
+        }
+    }
+}
+
+fn preview_calls_lisp(vm: &mut Vm) -> bool {
+    if [Known::RomacsSequenceStartFunctions, Known::RomacsSequenceEndFunctions, Known::RomacsKeyReadFunctions]
+        .into_iter().any(|name| var(vm, name) != Value::NIL)
+        || var(vm, "echo-area-clear-hook") != Value::NIL && vm.current_message().is_ok_and(|message| message != Value::NIL)
+    {
+        return true;
+    }
+    [Known::RomacsReadingCommandKeys, Known::QuitFlag, Known::NumNonmacroInputEvents, Known::LastInputEvent,
+        Known::LastNonmenuEvent, Known::RomacsKeySequenceCommand, Known::RomacsKeySequenceRemapped]
+        .into_iter().any(|name| {
+            let slot = vm.known_slot(name);
+            vm.variable_trapped(vm.indirect_variable(slot))
+        })
+}
+
+pub(crate) fn run_preview<'b>(mut m: M<'_, 'b>, gc: Gc<'_, 'b>) -> bool {
+    let Some(at) = m.leaf((), |vm, ()| vm.reads.preview.as_ref().map(|preview| preview.at)) else { return false; };
+    let out = m.leaf((), |vm, ()| vm.root_frame(&[Value::NIL]));
+    let outcome = body(&mut m, gc, at, &out);
+    m.leaf(out, Vm::drop_frame);
+    outcome.is_ok()
+}
+
+/// A preview stopped at a place where the reader would need Lisp.
+pub(super) fn hold_preview(vm: &mut Vm, depth: usize) -> bool {
+    let Some(preview) = &mut vm.reads.preview else { return false; };
+    preview.verdict = Admission::Hold;
+    frame(vm, depth).state = State::End;
+    true
 }
 
 /// The key sequence the activation AT reads. Only `keyseq.rs` and
@@ -277,7 +345,7 @@ fn begin(vm: &mut Vm, depth: usize) {
     let fkey = if var_bound(vm, Known::LocalFunctionKeyMap) { var(vm, Known::LocalFunctionKeyMap) } else { var(vm, Known::FunctionKeyMap) };
     let keytran = var(vm, Known::KeyTranslationMap);
     let keys_start = vm.streams().keys(vm.stream()).len();
-    vm.store_stream(Store::SingleStart(keys_start));
+    if vm.reads.preview.is_none() { vm.store_stream(Store::SingleStart(keys_start)); }
     let f = frame(vm, depth);
     f.keys_start = keys_start;
     f.scans = [Scan::new(indec), Scan::new(fkey), Scan::new(keytran)];
@@ -297,6 +365,7 @@ fn replay(vm: &mut Vm, depth: usize) -> Done<()> {
     f.n = 0;
     f.first_unbound = usize::MAX;
     f.checkpoint = None;
+    if vm.reads.preview.is_some() { return Ok(()); }
     store(vm, depth, Known::LastNonmenuEvent, Value::NIL)
 }
 
@@ -307,7 +376,7 @@ fn replay_maps(vm: &mut Vm, depth: usize) -> Done<()> {
     let f = frame(vm, depth);
     let (mock, keys_start) = (f.mock, f.keys_start);
     let (first, second) = (f.keybuf.first().copied().filter(|_| mock > 0), f.keybuf.get(1).copied().filter(|_| mock > 1));
-    vm.store_stream(Store::TruncateKeys(keys_start));
+    if vm.reads.preview.is_none() { vm.store_stream(Store::TruncateKeys(keys_start)); }
     if let Some(first) = first {
         return take_maps(vm, depth, first, second.unwrap_or(Value::NIL));
     }
@@ -376,8 +445,10 @@ pub(super) fn followable(vm: &Vm, map: Value) -> Value {
 /// The prefix up to `first_unbound` is unbound with no translation left
 /// to try: drop it and replay what follows it. Whether it did.
 fn drop_unbound(vm: &mut Vm, depth: usize) -> bool {
+    let preview = vm.reads.preview.is_some();
     let f = frame(vm, depth);
     if f.first_unbound >= f.scans[KEYTRAN].start { return false; }
+    if preview { f.state = State::End; return true; }
     let drop = f.first_unbound + 1;
     let n = f.n;
     f.keybuf = f.keybuf.get(drop..n).map(<[Value]>::to_vec).unwrap_or_default();
@@ -401,12 +472,13 @@ fn event<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize) -> Done<bool> 
     });
     loop {
         let fresh = m.leaf((depth, keys), |vm, (depth, keys)| {
-            vm.store_stream(Store::TruncateKeys(keys));
+            if vm.reads.preview.is_none() { vm.store_stream(Store::TruncateKeys(keys)); }
             reread(vm, depth)
         });
         match fresh {
             Some(false) => return Ok(false),
             Some(true) => {
+                if m.leaf(depth, |vm, depth| vm.reads.preview.is_some()) { return m.leaf(depth, preview_event); }
                 let before = m.leaf(depth, prepare_read);
                 if !new_event(m, gc.by_ref(), depth, before)? { continue; }
             }
@@ -420,11 +492,12 @@ fn event<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize) -> Done<bool> 
 /// one: false at the end of an executing macro with nothing requeued.
 fn reread(vm: &mut Vm, depth: usize) -> Option<bool> {
     let f = frame(vm, depth);
+    if f.state == State::End { return Some(false); }
     if f.n < f.mock {
         let key = f.keybuf[f.n];
         f.key = key;
         f.checkpoint = None;
-        vm.store_stream(Store::PushKey(key));
+        if vm.reads.preview.is_none() { vm.store_stream(Store::PushKey(key)); }
         return None;
     }
     if var(vm, Known::ExecutingKbdMacro) != Value::NIL && read_char::at_end_of_macro(vm) && !read_char::unread_p(vm) {
@@ -432,6 +505,32 @@ fn reread(vm: &mut Vm, depth: usize) -> Option<bool> {
         return Some(false);
     }
     Some(true)
+}
+
+fn preview_event(vm: &mut Vm, depth: usize) -> Done<bool> {
+    let Some(preview) = &mut vm.reads.preview else { return Ok(false); };
+    let Some(&raw) = preview.pending.get(preview.next) else {
+        preview.verdict = Admission::Undecided;
+        frame(vm, depth).state = State::End;
+        return Ok(false);
+    };
+    let first = preview.next == 0;
+    let physical = preview.physical;
+    preview.next += 1;
+    if physical && super::special_host_key(vm, raw) {
+        hold_preview(vm, depth);
+        return Ok(false);
+    }
+    let key = if physical { read_char::keyboard_translate(vm, raw) } else { raw };
+    if key == Value::NIL || first && read_char::printable(key) && var(vm, Known::InputMethodFunction) != Value::NIL {
+        hold_preview(vm, depth);
+        return Ok(false);
+    }
+    let f = frame(vm, depth);
+    f.key = key;
+    f.keybuf.push(key);
+    if !f.first_taken { take_maps(vm, depth, key, Value::NIL)?; }
+    Ok(true)
 }
 
 /// Before reading a new event: a command read keeps what the event would
@@ -472,6 +571,10 @@ fn new_event<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize, before: Ro
     let kept = m.leaf((depth, read.is_ok() && cleared.is_ok()), |vm, (depth, ok)| {
         if !ok { return false; }
         let key = vm.reads.act(depth).result;
+        if key == Value::NIL && vm.owner_idle_ready() {
+            frame(vm, depth).state = State::End;
+            return false;
+        }
         let delay = (frame(vm, depth).n > 0 || !frame(vm, depth).can_return_switch_frame) && switch_frame_p(vm, key);
         let f = frame(vm, depth);
         f.key = key;
@@ -551,7 +654,7 @@ fn lookup<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize) -> Done<()> {
         let (binding, key) = (f.binding, f.key);
         Ok((followable(vm, binding), [lookup_event(vm, key), Value::NIL], 1, true))
     })?;
-    if simpler_click(m, gc.by_ref(), depth)? { return Ok(()); }
+    if m.leaf(depth, |vm, depth| frame(vm, depth).state == State::End) || simpler_click(m, gc.by_ref(), depth)? { return Ok(()); }
     // The Lisp port's order: `last-nonmenu-event`, then the single command's start.
     step(m, gc.by_ref(), depth, depth, |vm, depth| {
         let binding = vm.reads.act(depth).result;
@@ -560,20 +663,21 @@ fn lookup<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize) -> Done<()> {
         f.first_unbound = if binding == Value::NIL { f.first_unbound.min(f.n) } else { f.first_unbound.max(f.n + 1) };
         f.n += 1;
         let key = f.key;
+        if vm.reads.preview.is_some() { return Ok(()); }
         store(vm, depth, Known::LastNonmenuEvent, key)
     })?;
     m.leaf(depth, |vm, depth| {
         let (keys, n) = (vm.streams().keys(vm.stream()).len(), frame(vm, depth).n);
-        vm.store_stream(Store::SingleStart(keys.saturating_sub(n)));
+        if vm.reads.preview.is_none() { vm.store_stream(Store::SingleStart(keys.saturating_sub(n))); }
     });
     if keyremap::translate(m, gc.by_ref(), depth)? {
         m.leaf(depth, |vm, depth| {
             let f = frame(vm, depth);
-            f.mock = f.keybuf.len();
-            f.state = State::Replay;
+            if f.state != State::End { f.mock = f.keybuf.len(); f.state = State::Replay; }
         });
         return Ok(());
     }
+    if m.leaf(depth, |vm, depth| frame(vm, depth).state == State::End) { return Ok(()); }
     fallbacks(m, gc, depth)
 }
 
@@ -765,6 +869,7 @@ fn help_event_p(vm: &mut Vm, event: Value) -> bool {
 /// restoring the read as it was before the key; else the sequence ends
 /// with `prefix-help-command`.
 fn prefix_help<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize) -> Done<()> {
+    if m.leaf(depth, hold_preview) { return Ok(()); }
     let clean = m.leaf(depth, |vm, depth| {
         let f = frame(vm, depth);
         let n = f.n;
@@ -829,6 +934,7 @@ fn restore<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize) -> Done<()> 
 /// `switch-frame` left for the next read; the raw keys, the binding and its
 /// remapping for the command loop. The keys (or nil) land in OUT.
 fn finish<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize, out: &RootFrame) -> Done<()> {
+    if m.leaf(depth, |vm, depth| vm.reads.preview.is_some()) { return finish_preview(m, gc, depth); }
     step(m, gc.by_ref(), depth, depth, |vm, depth| {
         let f = frame(vm, depth);
         if f.state == State::End { return Ok(()); }
@@ -869,6 +975,28 @@ fn finish<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize, out: &RootFra
         let keys = (f.state != State::End).then(|| f.keybuf.clone());
         let keys = keys.map_or(Value::NIL, |keys| Leaf::new(vm).vector(&keys));
         vm.set_rooted(out, 0, keys);
+    });
+    Ok(())
+}
+
+fn finish_preview<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, depth: usize) -> Done<()> {
+    let Some(symbol) = m.leaf(depth, |vm, depth| {
+        let f = frame(vm, depth);
+        if f.state == State::End || f.binding == Value::NIL { return None; }
+        let binding = f.binding;
+        let symbol = Leaf::new(vm).kind(binding) == Kind::Symbol;
+        vm.reads.act(depth).result = binding;
+        Some(symbol)
+    }) else { return Ok(()) };
+    if symbol { remap(m, gc, depth)?; }
+    m.leaf((depth, symbol), |vm, (depth, symbol)| {
+        let remapped = if symbol { vm.reads.act(depth).result } else { Value::NIL };
+        let f = frame(vm, depth);
+        if f.state == State::End { return; }
+        let command = if remapped == Value::NIL { f.binding } else { remapped };
+        if vm.busy_owner_command_allowed(command) {
+            if let Some(preview) = &mut vm.reads.preview { preview.verdict = Admission::Admit(preview.next); }
+        }
     });
     Ok(())
 }
@@ -969,6 +1097,7 @@ fn walked_to(vm: &mut Vm, at: usize, walked: crate::Result<(KeyWalk, Walked)>) -
             Ok(None)
         }
         Ok((walk, Walked::Filter { filter, object })) => {
+            if hold_preview(vm, at) { vm.reads.act(at).result = Value::NIL; return Ok(None); }
             let values = walk.values(vm);
             vm.reads.act(at).walk = values;
             let call = vm.known_symbol(Known::RomacsMenuFilter);
