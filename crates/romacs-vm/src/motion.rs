@@ -487,3 +487,27 @@ fn boundary(text: &TextBody, at: usize, zv: usize) -> usize {
     if at >= zv { zv } else { text.char_start_before(at + 1) }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::{SpanRow, point_row, rows_down, step_to};
+
+    fn row(start: usize, fresh: bool) -> SpanRow { SpanRow { start, height: 1.0, shown: start, fresh } }
+
+    /// A step that stops among a display string's rows, all starting at
+    /// its byte, stands on its place among them; the next, laid out from
+    /// the string's first row, goes on from that place, not the last.
+    #[test]
+    fn a_step_keeps_its_place_among_rows_that_start_at_one_byte() {
+        // x at 0, the string's rows R0..R3 at 10, A at 12.
+        let first = [row(0, true), row(10, true), row(10, false), row(10, false), row(10, false), row(12, true)];
+        let step = step_to(&first, 3, 3);
+        let stand = step.stand.expect("a step stands");
+        assert_eq!((step.reached, stand.at, stand.sub, stand.anchor), (10, 10, 2, 10));
+        let next = [row(10, true), row(10, false), row(10, false), row(10, false), row(12, true)];
+        let at = point_row(&next, stand.at, Some(stand.sub));
+        assert_eq!(at, 2);
+        assert_eq!(point_row(&next, stand.at, None), 3, "with no place, the last row to start there");
+        let down = rows_down(&next, at, next.len(), (1, 1), None).expect("the row below is there");
+        assert_eq!((down.reached, down.moved, down.stand.map(|s| s.sub)), (10, 1, Some(3)));
+    }
+}
