@@ -56,6 +56,7 @@
 (require 'romacs-faces)
 (require 'romacs-layer)
 (require 'romacs-popup)
+(require 'romacs-icons)
 
 (defgroup romacs-complete nil
   "Vertical minibuffer completion in a layer over the frame."
@@ -241,18 +242,33 @@ the name keeps the default face.")
   "Whether this minibuffer's reader asked for image previews.")
 
 (defun romacs-complete--affixate (cands)
-  "Annotate CANDS with annotation function."
-  (if-let* ((aff (romacs-complete--metadata-get 'affixation-function)))
-      (funcall aff cands)
-    (if-let* ((ann (romacs-complete--metadata-get 'annotation-function)))
-        (cl-loop for cand in cands collect
-                 (let ((suff (or (funcall ann cand) "")))
-                   ;; The default completion UI adds the `completions-annotations'
-                   ;; face if no other faces are present.
-                   (unless (text-property-not-all 0 (length suff) 'face nil suff)
-                     (setq suff (propertize suff 'face 'completions-annotations)))
-                   (list cand "" suff)))
-      (cl-loop for cand in cands collect (list cand "" "")))))
+  "Annotate CANDS with annotation function, and with their icons."
+  (romacs-complete--icons
+   (if-let* ((aff (romacs-complete--metadata-get 'affixation-function)))
+       (funcall aff cands)
+     (if-let* ((ann (romacs-complete--metadata-get 'annotation-function)))
+         (cl-loop for cand in cands collect
+                  (let ((suff (or (funcall ann cand) "")))
+                    ;; The default completion UI adds the `completions-annotations'
+                    ;; face if no other faces are present.
+                    (unless (text-property-not-all 0 (length suff) 'face nil suff)
+                      (setq suff (propertize suff 'face 'completions-annotations)))
+                    (list cand "" suff)))
+       (cl-loop for cand in cands collect (list cand "" ""))))))
+
+;; Romacs: icons, before the prefix the table's affixation gives.
+(defun romacs-complete--icons (rows)
+  "ROWS, each (CANDIDATE PREFIX SUFFIX), with each candidate's icon before
+its prefix, where its category has icons (`romacs-icons-for-completion').
+While nerd-icons-completion's mode is on, that package's show instead."
+  (if (or (not (romacs-icons-p 'completion)) (bound-and-true-p nerd-icons-completion-mode))
+      rows
+    (let ((category (romacs-complete--metadata-get 'category)))
+      (mapcar (lambda (row)
+                (if-let* ((icon (romacs-icons-for-completion category (car row))))
+                    (list (car row) (concat icon (nth 1 row)) (nth 2 row))
+                  row))
+              rows))))
 
 (defun romacs-complete--move-to-front (elem list)
   "Move all ELEM (also duplicates) to front of LIST."

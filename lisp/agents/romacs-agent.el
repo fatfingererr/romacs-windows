@@ -5582,9 +5582,10 @@ Return non-nil when an existing stop marker was removed."
   "Return the state recorded by the stop marker in DIR, or nil."
   (when-let* (dir (file (expand-file-name "stopped" dir)) ((file-exists-p file)))
     (ignore-error file-missing
-      (with-temp-buffer
-        (insert-file-contents file)
-        (if (equal (buffer-string) "reaped") 'idle 'ended)))))
+      (let ((coding-system-for-read 'no-conversion))
+        (with-temp-buffer
+          (insert-file-contents file)
+          (if (equal (buffer-string) "reaped") 'idle 'ended))))))
 
 (defun romacs-agent-reaped-p (session)
   "Whether SESSION's harness was stopped to sleep, so it can resume."

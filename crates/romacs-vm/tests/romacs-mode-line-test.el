@@ -272,13 +272,13 @@ mode line would be."
     (let ((romacs-icons-ascii t))
       (romacs-should (equal (romacs-icon 'modified) "*"))))
   (let ((romacs-icons--font t))
-    (romacs-should (equal (romacs-icon 'modified) (string #xFE001)))
+    (romacs-should (equal (romacs-icon 'modified) (string (romacs-icons-glyph "nf-md-content_save_edit"))))
     (romacs-should (equal (get-text-property 0 'face (romacs-icon 'error 'error)) '(error romacs-icon)))
     ;; The mode line shows the character itself.
     (with-temp-buffer
       (emacs-lisp-mode)
       (romacs-mode-line-refresh-mode-icon)
-      (romacs-should (string-prefix-p (string #xFE015 ?\s)
+      (romacs-should (string-prefix-p (string (romacs-icons-glyph "nf-custom-emacs") ?\s)
                                       (romacs-mode-line-test--format '("" romacs-mode-line-mode-icon)))))
     ;; A mode no icon names (fundamental, special) shows Romacs's R.
     (dolist (mode '(fundamental-mode special-mode))

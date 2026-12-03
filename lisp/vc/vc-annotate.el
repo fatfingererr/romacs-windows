@@ -64,37 +64,7 @@ is applied to the background."
   :group 'vc)
 
 (defcustom vc-annotate-color-map
-  (if (and (tty-display-color-p) (<= (display-color-cells) 8))
-      ;; A custom sorted TTY colormap
-      (let* ((colors
-	      (sort
-	       (delq nil
-		     (mapcar (lambda (x)
-			       (if (not (or
-					 (string-equal (car x) "white")
-					 (string-equal (car x) "black") ))
-				   (car x)))
-			     (tty-color-alist)))
-	       (lambda (a b)
-		 (cond
-		  ((or (string-equal a "red") (string-equal b "blue")) t)
-		  ((or (string-equal b "red") (string-equal a "blue")) nil)
-		  ((string-equal a "yellow") t)
-		  ((string-equal b "yellow") nil)
-		  ((string-equal a "cyan") t)
-		  ((string-equal b "cyan") nil)
-		  ((string-equal a "green") t)
-		  ((string-equal b "green") nil)
-		  ((string-equal a "magenta") t)
-		  ((string-equal b "magenta") nil)
-		  (t (string< a b))))))
-	     (date 20.)
-	     (delta (/ (- 360. date) (1- (length colors)))))
-	(mapcar (lambda (x)
-		  (prog1
-		      (cons date x)
-		    (setq date (+ date delta)))) colors))
-    (cond
+  (cond
      ;; Normal colormap for background colors with dark foreground:
      ;; hue stepped from 0-240deg, value=1., saturation=0.20
      (vc-annotate-background-mode
@@ -136,12 +106,10 @@ is applied to the background."
 	(300. . "#3FC6FF")
 	(320. . "#3F99FF")
 	(340. . "#3F6CFF")
-	(360. . "#3F3FFF")))))
+	(360. . "#3F3FFF"))))
   "Association list of age versus color, for \\[vc-annotate].
 Ages are given in units of fractional days.  Default is eighteen
-steps using a twenty day increment, from red to blue.  For TTY
-displays with 8 or fewer colors, the default is red to blue with
-all other colors between (excluding black and white)."
+steps using a twenty day increment, from red to blue."
   :type 'alist
   :group 'vc)
 

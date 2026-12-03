@@ -1016,10 +1016,10 @@ mod tests {
     /// `build-aux/update-subdirs` writes them into `lisp/subdirs.el`: reverse
     /// glob order, `obsolete` LAST, `term` excluded. Byte-compared against the
     /// script's own output on this tree in evidence/loadup/LOADUP.md.
-    const GNU_SUBDIRS: [&str; 22] = [
+    const GNU_SUBDIRS: [&str; 20] = [
         "vc", "use-package", "url", "textmodes", "progmodes", "play", "org", "nxml", "net", "mail",
-        "leim", "language", "international", "image", "gnus", "eshell", "erc", "emulation",
-        "emacs-lisp", "calendar", "calc", "obsolete",
+        "leim", "language", "international", "image", "gnus", "eshell", "erc",
+        "emacs-lisp", "calendar", "obsolete",
     ];
     /// loadup.el's own splice (`lisp/loadup.el:57-99`, taken when `dump-mode`
     /// is nil as in `temacs -l loadup`), which `subdirs.el` does not remove.
@@ -1056,7 +1056,7 @@ mod tests {
         assert_eq!(nested, quoted("leim/quail/latin-pre.el"), "{path:?}");
         let mut expected = vec![dir.to_string_lossy().into_owned()];
         expected.extend(GNU_SUBDIRS.iter().chain(LOADUP_SUBDIRS.iter()).map(|s| dir.join(s).to_string_lossy().into_owned()));
-        assert_eq!(path.len(), 29, "{path:#?}");
+        assert_eq!(path.len(), 27, "{path:#?}");
         assert_eq!(path, expected, "load-path after loadup (a directory outside the GNU pin in lisp/ changes it too)");
     }
 
@@ -1126,7 +1126,7 @@ fn subdirs_el_text(list: &str) -> String {
         assert_eq!(ours, concat!(
             ";; In load-path, after this directory should come  -*- lexical-binding: t -*-\n",
             ";; certain of its subdirectories.  Here we specify them.\n",
-            r#"(normal-top-level-add-to-load-path '("vc" "use-package" "url" "textmodes" "progmodes" "play" "org" "nxml" "net" "mail" "leim" "language" "international" "image" "gnus" "eshell" "erc" "emulation" "emacs-lisp" "calendar" "calc"  "obsolete"))"#, "\n",
+            r#"(normal-top-level-add-to-load-path '("vc" "use-package" "url" "textmodes" "progmodes" "play" "org" "nxml" "net" "mail" "leim" "language" "international" "image" "gnus" "eshell" "erc" "emacs-lisp" "calendar"  "obsolete"))"#, "\n",
             ";; Local Variables:\n;; version-control: never\n;; no-byte-compile: t\n;; no-update-autoloads: t\n;; End:\n"));
     }
 

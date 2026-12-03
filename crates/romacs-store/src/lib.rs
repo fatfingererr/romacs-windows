@@ -14,6 +14,8 @@
 //! and overlay positions are `u32`. An edit past it is refused before it
 //! changes anything, with `Error::TooLong`.
 
+#![forbid(unsafe_code)]
+
 pub mod anchors;
 pub mod apply;
 pub mod buffer;
