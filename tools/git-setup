@@ -3,8 +3,11 @@
 
 Installs the reference-transaction hook (tools/hooks/) that moves beta only
 forward and master only at a release, unless core.hooksPath points Git elsewhere, and removes
-the merge drivers earlier versions installed for ledgers that are gone. Only
-the repository's own config and hooks change.
+the merge drivers earlier versions installed for ledgers that are gone. Turns on
+rerere, so a conflict resolved once is resolved the same way at the next merge.
+Parks the main checkout at beta's commit (detached) when it has no changes: work
+happens in worktrees, and the hook moves the parked checkout along with beta.
+Only the repository's own config, hooks and main checkout change.
 """
 from pathlib import Path
 import subprocess
@@ -18,17 +21,31 @@ def git(root, *args, check=True):
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
 
+def park(main):
+    """Detach the main checkout at beta's commit, unless it has changes."""
+    if git(main, 'rev-parse', '-q', '--verify', 'refs/heads/beta', check=False).returncode:
+        return
+    if git(main, 'status', '--porcelain', '--untracked-files=no').stdout:
+        print(f'{main} has changes, so it is not parked at beta; move them to a worktree.')
+        return
+    git(main, 'checkout', '-q', '--detach', 'beta')
+    print(f'Parked {main} at beta.')
+
+
 def setup(root):
     # What retired drivers installed: the derived artifacts' (bundled autoloads are no longer
     # committed) and the floors files' (the smells ratchet now measures the merge-base).
     for section in RETIRED:
         git(root, 'config', '--local', '--remove-section', section, check=False)
     git(root, 'config', '--local', '--unset', 'alias.merge-derived', check=False)
+    git(root, 'config', '--local', 'rerere.enabled', 'true')
+    common = Path(git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir').stdout.strip())
+    park(common.parent)
     hooks_path = git(root, 'config', 'core.hooksPath', check=False).stdout.strip()
     if hooks_path:
         print(f'core.hooksPath is {hooks_path}, so the reference-transaction hook is not installed.')
         return
-    hook = Path(git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir').stdout.strip()) / 'hooks/reference-transaction'
+    hook = common / 'hooks/reference-transaction'
     hook.parent.mkdir(exist_ok=True)
     hook.write_bytes((Path(__file__).resolve().parent / 'hooks/reference-transaction').read_bytes())
     hook.chmod(0o755)

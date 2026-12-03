@@ -103,12 +103,13 @@ The ready marker names the major mode the buffer is in."
     (setq romacs-agent-providers
           (list (list "codex" :config-dir (expand-file-name "provider" root)
                       :program provider)))
-    (romacs-agent-show (romacs-agent-start root nil "Synthetic composer" "codex"))
-    (goto-char (point-max))
-    (insert "    ")
-    (local-set-key [f8] #'keypath-warm)
-    (setq-local mode-line-format nil)
-    (keypath-ready "ready romacs-agent-log-mode")))
+    ;; Typing in a chat opens its floating composer with the key, as
+    ;; `romacs-agent-log-type' does: the four spaces open the composer.
+    (let ((chat (romacs-agent-show (romacs-agent-start root nil "Synthetic composer" "codex"))))
+      (romacs-agent-composer-open chat (get-buffer-window chat t) "    ")
+      (with-current-buffer (romacs-agent-composer-buffer chat)
+        (local-set-key [f8] #'keypath-warm)
+        (keypath-ready (format "ready %s" major-mode))))))
 
 (with-temp-file (expand-file-name "display" (getenv "KEYPATH_ROOT"))
   (insert (format "window-system=%s\n" window-system)))

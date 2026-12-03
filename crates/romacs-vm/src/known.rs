@@ -142,6 +142,12 @@ known! {
     // (reader/build.rs, reader/parse.rs).
     ReadSymbolShorthands = "read-symbol-shorthands",
     Quote = "quote",
+    // A top-level form's heads the loader tests (loader.rs eval_toplevel_form).
+    Progn = "progn",
+    Prog1 = "prog1",
+    Prog2 = "prog2",
+    Defvar = "defvar",
+    DoAfterLoadEvaluation = "do-after-load-evaluation",
     Function = "function",
     Backquote = "`",
     Comma = ",",
@@ -188,6 +194,7 @@ known! {
     AutoSaveTimeout = "auto-save-timeout",
     NumNonmacroInputEvents = "num-nonmacro-input-events",
     SpecialEventMap = "special-event-map",
+    RomacsCommandLoopLevel = "romacs--command-loop-level",
     RomacsMinibufLevel = "romacs--minibuf-level",
     RomacsLastAutoSave = "romacs--last-auto-save",
     RomacsLastNonMinibufferSize = "romacs--last-non-minibuffer-size",
@@ -430,6 +437,13 @@ known! {
     PrintContinuousNumbering = "print-continuous-numbering",
     PrintNumberTable = "print-number-table",
     PrintUnreadableFunction = "print-unreadable-function",
+    // A character's columns (width_rule.rs, prim/leaf/width.rs).
+    TabWidth = "tab-width",
+    CtlArrow = "ctl-arrow",
+    CharWidthTable = "char-width-table",
+    BufferDisplayTable = "buffer-display-table",
+    StandardDisplayTable = "standard-display-table",
+    DisplayTable = "display-table",
     // The options `show-paren--locate-near-paren' reads (prims/show_paren.rs).
     ShowParenWhenPointInsideParen = "show-paren-when-point-inside-paren",
     ShowParenWhenPointInPeriphery = "show-paren-when-point-in-periphery",

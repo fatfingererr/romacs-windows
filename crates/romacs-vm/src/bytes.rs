@@ -7,6 +7,9 @@ pub(crate) struct BufferState {
     pub(crate) name: Option<String>,
     /// The slot registering it under NAME (`#:vm2-buffer:NAME`), while live.
     pub(crate) name_slot: Option<usize>,
+    /// Session-local identity in the host's window snapshots, assigned on use.
+    #[snapshot(fresh)]
+    pub(crate) display_id: u64,
     pub(crate) live: bool,
     pub(crate) inhibit_buffer_hooks: bool,
     /// A window has named this buffer: shown it, held it in its previous or
@@ -31,7 +34,7 @@ pub(crate) struct BufferState {
 }
 impl Default for BufferState {
     fn default() -> Self {
-        Self { name: None, name_slot: None, live: true, inhibit_buffer_hooks: false, window_named: false, order_node: None, modification: Default::default(), defun_start: None, terminal: None }
+        Self { name: None, name_slot: None, display_id: 0, live: true, inhibit_buffer_hooks: false, window_named: false, order_node: None, modification: Default::default(), defun_start: None, terminal: None }
     }
 }
 impl BufferState {
@@ -193,7 +196,7 @@ impl ByteBuffer {
             .map(|(&at, values)| (ByteOffset(at.0 - r.start.0), values.clone())).collect();
         if properties.is_empty() { return crate::data::unibyte_object(bytes); }
         let mut string = crate::data::LispString::from_bytes(bytes, false);
-        string.properties = crate::properties::Properties::from_map(&properties);
+        string.properties.set(crate::properties::Properties::from_map(&properties));
         crate::data::string_object(string)
     }
     /// An empty buffer's storage, with STATE.

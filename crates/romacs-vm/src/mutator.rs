@@ -55,7 +55,7 @@ pub(crate) struct Mutator {
     /// eval.c:990-996, consing onto the `internal-interpreter-environment'
     /// that readevalloop binds once per file). Saved and restored per load.
     // GC_CLASS(Free)
-    pub(crate) file_specials: NameSet<String>,
+    pub(crate) file_specials: crate::LocalSpecials,
     /// Set by the loader for exactly one root compilation of a file's form,
     /// so that compilation (and nothing nested in it) starts from
     /// `file_specials`.
@@ -106,8 +106,10 @@ pub(crate) struct Mutator {
     /// Eager `lambda' bodies being compiled around the current form.
     // GC_CLASS(Free)
     pub(crate) lambda_depth: usize,
+    /// What a guarded compile's expansions name (`compile_guarded`); None
+    /// outside one, where nothing collects them.
     // GC_CLASS(Free)
-    pub(crate) expanded_symbols: NameSet<String>,
+    pub(crate) expanded_symbols: Option<NameSet<String>>,
     // The bindings, handlers, activations' record and roots of the Lisp
     // this mutator runs, and the escapes leaving it (GNU's specpdl and
     // handler list).
