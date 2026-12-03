@@ -15,6 +15,8 @@ keeps settings, and the init its owner writes reproduces them.
   existing  an init the user wrote: it stays byte-identical.
   absent    no init yet: it stays absent, and custom.el unread.
   quick     -Q: nothing is written, and no ~/.emacs appears.
+  named     an init that sets `custom-file' to a file that would signal: it
+            is never read.
   agent     the option tools over MCP: search, describe, set and save, a value
             that does not fit refused, no file written, and set and save
             gone with `romacs-mcp-full-access' off.
@@ -384,7 +386,25 @@ def agent(args, base):
         j.close()
 
 
-WORKFLOWS = {'agent': agent, 'existing': existing, 'absent': absent, 'quick': quick}
+def named(args, base):
+    """An init that names its own `custom-file', a file that would signal:
+    startup never reads it, and the variable keeps the init's value."""
+    j = Journey(args, base, 'nm')
+    mine = j.server.root / 'work/my-custom.el'
+    mine.write_text(f'(write-region "" nil {lisp(j.custom_loaded)})\n(error "custom-file must not be loaded")\n')
+    j.init.write_text(INIT + f'(setq custom-file {lisp(mine)})\n(setq optest-init-ran t)\n')
+    try:
+        j.start()
+        report = {'init_ran': j.eval('(bound-and-true-p optest-init-ran)') == 't',
+                  'custom_file': j.eval('custom-file'), 'custom_loaded': j.custom_loaded.exists()}
+        report['ok'] = (report['init_ran'] and not report['custom_loaded']
+                        and report['custom_file'] == str(mine))
+        return report
+    finally:
+        j.close()
+
+
+WORKFLOWS = {'agent': agent, 'existing': existing, 'absent': absent, 'quick': quick, 'named': named}
 
 
 def main():
