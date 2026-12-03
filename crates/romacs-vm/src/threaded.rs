@@ -2879,6 +2879,13 @@ unsafe fn direct(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
             if entry.simple_arity == PRIMITIVE_ENTRY {
                 return cached_primitive(e, r, pc, entry.target, i.d, argc);
             }
+            if entry.simple_arity == GENERATED_ENTRY {
+                #[cfg(test)]
+                {
+                    e.vm.generated_hits += 1;
+                }
+                return enter_generated(e, r, pc, entry.target, i.d, argc);
+            }
             if entry.simple_arity == GENERAL_ENTRY {
                 #[cfg(test)]
                 {
@@ -3019,6 +3026,13 @@ unsafe fn invoke(
                 }
                 if entry.simple_arity == LEAF_ENTRY + argc {
                     return leaf_call(e, r, pc, target, start, argc);
+                }
+                if entry.simple_arity == GENERATED_ENTRY {
+                    #[cfg(test)]
+                    {
+                        en.vm.generated_hits += 1;
+                    }
+                    return enter_generated(e, r, pc, target, start, argc);
                 }
             }
             let Some(callee) = remembered_closure(en.vm, &entry, target) else {
@@ -3210,19 +3224,17 @@ unsafe fn resolve_entry(
             return invoke_out(e, r, pc, target, start, argc);
         }
         if let Some(d) = prim::generated(target) {
-            let Some(leaf) = prim::site_leaf(d, argc) else {
-                return enter_generated(e, r, pc, target, start, argc);
-            };
+            let leaf = prim::site_leaf(d, argc);
             en.inline_bodies[(*pc).site] = None;
             *en.entries.get_unchecked_mut((*pc).site) = EntryCache {
                 world_version: direct_site_version(en.vm, matches!((*pc).op, Op::Direct(..)), (*pc).b, target),
                 target,
-                function: leaf as usize,
+                function: leaf.map_or(0, |leaf| leaf as usize),
                 lowered: false,
-                simple_arity: LEAF_ENTRY + argc,
+                simple_arity: if leaf.is_some() { LEAF_ENTRY + argc } else { GENERATED_ENTRY },
                 primitive: None,
             };
-            return leaf_call(e, r, pc, target, start, argc);
+            return if leaf.is_some() { leaf_call(e, r, pc, target, start, argc) } else { enter_generated(e, r, pc, target, start, argc) };
         }
         if target.tag_is(6) {
             let Some(p) = prim::legacy(target) else {
@@ -4624,6 +4636,9 @@ const LEAF_ENTRY: usize = usize::MAX / 2;
 const SYMBOL_LEAF_ENTRY: usize = usize::MAX / 4;
 /// `EntryCache::simple_arity' of a legacy primitive's site.
 const PRIMITIVE_ENTRY: usize = usize::MAX - 1;
+/// `EntryCache::simple_arity' of a generated primitive's site with no site
+/// leaf (a T2 one, as `run-hook-with-args'): entered by `enter_generated'.
+const GENERATED_ENTRY: usize = usize::MAX - 2;
 /// `EntryCache::simple_arity' of a closure with captures, optionals or
 /// `&rest': at a direct site whose entry is current, `direct' enters the
 /// closure its symbol's cell holds by `enter_closure''s general path.
