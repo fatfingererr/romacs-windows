@@ -678,13 +678,21 @@ pub fn start_sway(artifact_root: &Path, config: &str) -> io::Result<DisplaySessi
 }
 
 /// A headless Wayland session with a seat for native clipboard tests.
+/// Software rendering is the default; set `ROMACS_TEST_LABWC_RENDERER=gles2`
+/// (and, if needed, `WLR_RENDER_DRM_DEVICE`) for a compositor on the GPU, on
+/// which a client's Vulkan presents: under pixman it gets no surface and
+/// falls back to a software adapter.
 pub fn start_labwc(artifact_root: &Path, config: &str) -> io::Result<DisplaySession> {
     let config_path = artifact_root.join("rc.xml");
     fs::write(&config_path, config)?;
     let program = std::env::var_os("ROMACS_TEST_LABWC").unwrap_or_else(|| "labwc".into());
+    let renderer = std::env::var("ROMACS_TEST_LABWC_RENDERER").unwrap_or_else(|_| "pixman".to_owned());
     let mut command = isolated_command(artifact_root, program)?;
     command.arg("--config").arg(config_path);
-    start_headless_wlroots(artifact_root, command, "labwc", "pixman")
+    if let Some(device) = std::env::var_os("WLR_RENDER_DRM_DEVICE") {
+        command.env("WLR_RENDER_DRM_DEVICE", device);
+    }
+    start_headless_wlroots(artifact_root, command, "labwc", &renderer)
 }
 
 fn start_headless_wlroots(
