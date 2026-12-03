@@ -84,7 +84,7 @@ pub fn stage(runtime: &Runtime, helper: &Path, root: &Path) -> io::Result<PathBu
         for entry in std::fs::read_dir(part)? {
             let entry = entry?;
             let link = partial.join(entry.file_name());
-            if entry.file_name() != HELPER && !link.exists() {
+            if entry.file_name() != HELPER && link.symlink_metadata().is_err() {
                 std::os::unix::fs::symlink(entry.path(), link)?;
             }
         }
@@ -104,13 +104,21 @@ pub fn stage(runtime: &Runtime, helper: &Path, root: &Path) -> io::Result<PathBu
 /// The helper's file name, installed and staged.
 pub const HELPER: &str = "romacs-browser";
 
-/// A name for RUNTIME with HELPER: the runtime's directory and the helper's
-/// size and modification time, hashed.
+/// A name for RUNTIME with HELPER, hashed: the runtime's directories, the
+/// modification time and entry names of each (an upgrade that adds or
+/// removes a file changes them), and the helper's size and modification
+/// time.
 fn key(runtime: &Runtime, helper: &Path) -> io::Result<String> {
     use std::hash::{Hash, Hasher};
     let meta = std::fs::metadata(helper)?;
     let mut hasher = std::hash::DefaultHasher::new();
-    runtime.parts().hash(&mut hasher);
+    for part in runtime.parts() {
+        part.hash(&mut hasher);
+        std::fs::metadata(part)?.modified()?.hash(&mut hasher);
+        let mut names = std::fs::read_dir(part)?.map(|entry| entry.map(|entry| entry.file_name())).collect::<io::Result<Vec<_>>>()?;
+        names.sort();
+        names.hash(&mut hasher);
+    }
     meta.len().hash(&mut hasher);
     meta.modified()?.hash(&mut hasher);
     Ok(format!("{:016x}", hasher.finish()))

@@ -114,4 +114,36 @@ mod stage {
         assert_eq!(stage(&runtime, &helper, &root.join("stage")).unwrap(), staged, "a second call reuses it");
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn a_runtime_that_gains_a_file_is_staged_again() {
+        let root = scratch("upgrade");
+        let flat = root.join("cef");
+        touch(&flat.join("libcef.so"));
+        touch(&flat.join("icudtl.dat"));
+        let helper = root.join("bin").join(HELPER);
+        touch(&helper);
+        let runtime = Runtime::at(&flat).unwrap();
+        let before = stage(&runtime, &helper, &root.join("stage")).unwrap();
+        touch(&flat.join("chrome_100_percent.pak"));
+        let after = stage(&runtime, &helper, &root.join("stage")).unwrap();
+        assert_ne!(after, before, "the new file gets a new stage");
+        assert!(after.join("chrome_100_percent.pak").symlink_metadata().is_ok(), "and is linked in it");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_dangling_release_link_shadows_a_resource_of_its_name() {
+        let root = scratch("dangling");
+        let split = root.join("cef");
+        touch(&split.join("Release/libcef.so"));
+        touch(&split.join("Resources/icudtl.dat"));
+        touch(&split.join("Resources/extra.pak"));
+        std::os::unix::fs::symlink(root.join("nowhere"), split.join("Release/extra.pak")).unwrap();
+        let helper = root.join("bin").join(HELPER);
+        touch(&helper);
+        let staged = stage(&Runtime::at(&split).unwrap(), &helper, &root.join("stage")).unwrap();
+        assert_eq!(std::fs::read_link(staged.join("extra.pak")).unwrap(), split.join("Release/extra.pak"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
