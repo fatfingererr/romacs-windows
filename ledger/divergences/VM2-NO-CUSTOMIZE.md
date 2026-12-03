@@ -1,0 +1,5 @@
+## Observable by a package
+
+| # | mechanism | GNU | romacs | why |
+|---|---|---|---|---|
+| VM2-NO-CUSTOMIZE | Customize and every writer of settings | `customize-*` open widget buffers, and `customize-save-variable`, `custom-save-all`, `customize-push-and-save` and `en/disable-command` write `custom-file` or the init (`lisp/cus-edit.el`, `lisp/novice.el`) | No Customize buffer, widget editor or theme editor exists. `customize-option`, `customize-face` and `customize-group` describe (a help buffer; a group as a list of its members), `customize-themes` runs `load-theme`, the rest say they are gone. The savers set the value and mark it saved, and write nothing; `custom-save-all` does nothing; `en/disable-command` only sets the property. The setters, `setopt`, `:type`, groups and themes are GNU's | The live image keeps a session's settings, and the init its owner writes reproduces them: nothing edits the init behind the user. `lisp/cus-edit.el`, `lisp/novice.el`, `harness/options_live.py` |
