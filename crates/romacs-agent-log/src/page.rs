@@ -7,8 +7,8 @@ use std::fs::File;
 use std::io;
 use std::path::PathBuf;
 
-use crate::claude::Record;
-use crate::lines::{Backward, Forward, Next, RawLine, ends_line};
+use crate::claude::{Kind, Record, sniff_shown};
+use crate::lines::{Backward, Forward, Frame, Keep, Next, RawLine, Span, ends_line};
 
 /// One log of a session: its file, and where to stop reading it (a size it
 /// had, as at a turn's start), else its end when opened.
@@ -31,6 +31,15 @@ pub struct Budget {
     pub scan: u64,
 }
 
+impl Budget {
+    /// What no fill reads past: `scan` and four times `bytes`, at least one
+    /// byte.  A record longer than it is never read whole.
+    #[must_use]
+    pub fn cap(&self) -> u64 {
+        self.scan.saturating_add(self.bytes.saturating_mul(PAIR_SLACK)).max(1)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
     /// From the hole's end back: scrolling up into it.
@@ -47,14 +56,40 @@ pub struct Line {
     pub text: String,
 }
 
+/// A record the chat shows that is longer than a fill reads: where it is
+/// and its length, for one row that says it is not shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Large {
+    pub segment: usize,
+    pub offset: u64,
+    pub len: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeamKind {
+    /// The line at the seam does not go on from the conversation line
+    /// before it: it continues from an earlier point, or from one this log
+    /// does not hold.  It says nothing of what the user did.
+    Earlier,
+    /// A compaction's boundary: the conversation above was summarized.
+    Summarized,
+}
+
+/// A row between lines: at the line it comes before.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Seam {
+    pub segment: usize,
+    pub offset: u64,
+    pub kind: SeamKind,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Item {
     Line(Line),
+    Large(Large),
+    Seam(Seam),
     /// What is not read yet, by its token.
     Hole(u64),
-    /// The turn after it does not follow the line before it: the
-    /// conversation was rewound there, and what is above was left.
-    Rewound,
 }
 
 /// One page: its items in the file's order, and the hole read, under its
@@ -94,8 +129,9 @@ impl From<io::Error> for Error {
 /// its result); no page reads past `scan` and that.
 const PAIR_SLACK: u64 = 4;
 
-/// The least a fill may read to pass over a line being written.
-const LEAST_STEP: u64 = 64 * 1024;
+/// The most of a record too long to read that a fill reads to tell whether
+/// the chat shows it; at most half the cap.
+const HEAD: u64 = 4096;
 
 /// A place between lines: a segment and an offset in it.
 type Place = (usize, u64);
@@ -108,19 +144,33 @@ struct Segment {
     ended: bool,
 }
 
-/// What is not read: a byte range, and the one link each side needs to
-/// tell a rewind at its edge.
+/// A seam still to tell: the line it would come before, and the parent the
+/// line names (through any progress lines between), None naming nothing.
+#[derive(Clone, Debug)]
+struct Check {
+    target: Place,
+    parent: Option<String>,
+}
+
+/// What is not read: a byte range, what each side knows to tell a seam at
+/// its edge, and how far framing each edge's line got.
 struct Hole {
     lo: Place,
     hi: Place,
     /// Whether `hi` is just past a newline; else the bytes back to the
     /// last newline before it are a line still being written.
     ended: bool,
-    /// The last conversation line's uuid before `lo`, in its log.
-    above: Option<String>,
-    /// The parent the turn's start at `hi` names, still to be checked
-    /// against the conversation line before it.
-    below: Option<String>,
+    /// The uuids a line at `lo` may name and go on from the line before
+    /// it: the last link before `lo` that is no tool's result, the results
+    /// and progress lines after it.  None when not known.
+    above: Option<Vec<String>>,
+    /// The seams to tell at `hi`, in the file's order: lines at or after
+    /// it with no row between them and it.
+    below: Vec<Check>,
+    /// Framing the line that starts at `lo`, read down, and the one that
+    /// ends at `hi`, read up.
+    down: Option<Frame>,
+    up: Option<Frame>,
 }
 
 /// A session's transcript: its logs in order, and what of them is not
@@ -155,7 +205,11 @@ impl Transcript {
         let hi = (segments.len().saturating_sub(1), segments.last().map_or(0, |s| s.end));
         let ended = segments.last().is_none_or(|s| s.ended);
         let mut transcript = Transcript { segments, hole: None };
-        let token = transcript.keep(token, Hole { lo: (0, 0), hi, ended, above: None, below: None });
+        let hole = Hole { lo: (0, 0), hi, ended, above: None, below: Vec::new(), down: None, up: None };
+        let token = transcript.normalize(hole).ok().map(|hole| {
+            transcript.hole = Some((token, hole));
+            token
+        });
         Ok((transcript, token))
     }
 
@@ -165,10 +219,10 @@ impl Transcript {
         self.hole.as_ref().map(|(token, _)| *token)
     }
 
-    /// Read the hole TOKEN names from DIRECTION's side for about BUDGET: a
-    /// page of its lines, and what is left of it, under TOKEN still.  A page
-    /// takes at least one line or reads some bytes of one being written, so
-    /// the hole always shrinks, though it may show nothing.
+    /// Read the hole TOKEN names from DIRECTION's side for about BUDGET,
+    /// never past `Budget::cap`: a page of its lines, and what is left of
+    /// it, under TOKEN still.  A fill takes a line or gets further framing
+    /// one, so it always makes headway, though it may show nothing.
     ///
     /// # Errors
     ///
@@ -182,150 +236,146 @@ impl Transcript {
                 return Err(Error::NoHole(token));
             }
         };
-        match direction {
-            Direction::Up => self.fill_up(token, hole, budget),
-            Direction::Down => self.fill_down(token, hole, budget),
-        }
-        .map_err(Error::from)
+        let page = match direction {
+            Direction::Up => self.fill_up(hole, budget),
+            Direction::Down => self.fill_down(hole, budget),
+        }?;
+        Ok(self.keep(token, page))
     }
 
-    /// HOLE kept under TOKEN, its ends moved past empty logs' edges; None
-    /// when no byte lies between them.
-    fn keep(&mut self, token: u64, mut hole: Hole) -> Option<u64> {
+    /// HOLE with its ends moved past empty logs' edges, what it knew of the
+    /// logs left behind cleared; Err when no byte lies between them.
+    fn normalize(&self, mut hole: Hole) -> Result<Hole, Hole> {
         while hole.lo.0 < hole.hi.0 && hole.lo.1 >= self.segments[hole.lo.0].end {
-            hole.lo = (hole.lo.0 + 1, 0);
-            hole.above = None;
+            (hole.lo, hole.above, hole.down) = ((hole.lo.0 + 1, 0), None, None);
         }
         while hole.hi.0 > hole.lo.0 && hole.hi.1 == 0 {
             let segment = &self.segments[hole.hi.0 - 1];
-            hole.hi = (hole.hi.0 - 1, segment.end);
-            hole.ended = segment.ended;
-            hole.below = None;
+            (hole.hi, hole.ended) = ((hole.hi.0 - 1, segment.end), segment.ended);
+            (hole.below, hole.up) = (Vec::new(), None);
         }
-        if hole.lo.0 == hole.hi.0 && hole.lo.1 >= hole.hi.1 {
-            return None;
+        if hole.lo.0 == hole.hi.0 && hole.lo.1 >= hole.hi.1 { Err(hole) } else { Ok(hole) }
+    }
+
+    /// PAGE's items, the hole it left kept under TOKEN and named among
+    /// them, before them reading up, after them reading down.
+    fn keep(&mut self, token: u64, (mut page, rest, direction): (Page, Hole, Direction)) -> Page {
+        if let Ok(rest) = self.normalize(rest) {
+            self.hole = Some((token, rest));
+            match direction {
+                Direction::Up => page.items.insert(0, Item::Hole(token)),
+                Direction::Down => page.items.push(Item::Hole(token)),
+            }
+        } else {
+            page.unpaired = 0;
         }
-        self.hole = Some((token, hole));
-        Some(token)
+        page
     }
 
     fn last_segment(&self, segment: usize) -> bool {
         segment + 1 == self.segments.len()
     }
 
-    fn fill_up(&mut self, token: u64, hole: Hole, budget: Budget) -> io::Result<Page> {
-        let Hole { lo: (first, start), hi, ended, above, below } = hole;
-        let mut up = Up { edge: Edge::new(budget), page: Page::default(), rev: Vec::new(), pending: below, pending_at: 0, turn: false };
-        let ((mut segment, mut at), mut ended) = (hi, ended);
+    fn fill_up(&mut self, hole: Hole, budget: Budget) -> io::Result<(Page, Hole, Direction)> {
+        let Hole { lo, hi, ended, above, below, down, up: frame } = hole;
+        let mut up = Up::new(budget, below);
+        let ((mut segment, mut at), mut ended, mut frame) = (hi, ended, frame);
         up.page.writing = !ended && self.last_segment(segment);
         loop {
-            let lo = if segment == first { start } else { 0 };
+            let start = if segment == lo.0 { lo.1 } else { 0 };
             let stopped;
-            (at, ended, stopped) = self.up_segment(&mut up, segment, (lo, at), ended)?;
-            if stopped || segment == first {
+            (at, ended, frame, stopped) = self.up_segment(&mut up, segment, (start, at), ended, frame)?;
+            if stopped || segment == lo.0 {
                 break;
             }
             segment -= 1;
-            (at, ended) = (self.segments[segment].end, self.segments[segment].ended);
-            // No rewind is told across logs.
-            up.pending = None;
+            (at, ended, frame) = (self.segments[segment].end, self.segments[segment].ended, None);
+            // No seam is told across logs.
+            up.checks.clear();
         }
-        let Up { edge, mut page, mut rev, pending, pending_at, .. } = up;
-        page.scanned = edge.read;
-        let unmatched = pending.is_some() && above.is_some() && pending != above;
-        match self.keep(token, Hole { lo: (first, start), hi: (segment, at), ended, above, below: pending }) {
-            Some(token) => {
-                page.unpaired = edge.open.len();
-                rev.push(Item::Hole(token));
-            }
-            None if unmatched => rev.insert(pending_at, Item::Rewound),
-            None => {}
+        if (segment, at) == lo {
+            up.settle(above.as_deref());
         }
-        rev.reverse();
-        page.items = rev;
-        Ok(page)
+        let below = up.carried();
+        let page = up.finish();
+        Ok((page, Hole { lo, hi: (segment, at), ended, above, below, down, up: frame }, Direction::Up))
     }
 
     /// Read SEGMENT's lines in [LO, AT) up into UP; ENDED, whether AT is
-    /// just past a newline.  Where it stopped, whether that is past a
-    /// newline, and whether the page ends there.
-    fn up_segment(&self, up: &mut Up, segment: usize, (lo, mut at): (u64, u64), mut ended: bool) -> io::Result<(u64, bool, bool)> {
+    /// just past a newline; FRAME, framing the line ending at AT.  Where it
+    /// stopped, whether that is past a newline, framing the line ending
+    /// there, and whether the page ends there.
+    fn up_segment(&self, up: &mut Up, segment: usize, range: (u64, u64), ended: bool, frame: Option<Frame>) -> io::Result<(u64, bool, Option<Frame>, bool)> {
         let base = up.edge.read;
-        let mut lines = Backward::new(&self.segments[segment].file, lo, at, ended);
+        let mut lines = Backward::new(&self.segments[segment].file, range, ended, frame, up.edge.keep());
         loop {
-            let allow = if ended { up.edge.allow() } else { up.edge.hard.max(LEAST_STEP).saturating_sub(up.edge.read) };
-            let next = lines.next_line(allow);
+            let next = lines.next_line(up.edge.allow());
             up.edge.read = base + lines.read;
+            let (at, ended) = lines.edge();
             match next? {
-                Next::End => return Ok((at, ended, false)),
-                Next::TooLong => return Ok((if ended { at } else { lines.low() }, ended, true)),
-                Next::Line(line) if !line.ended => {
-                    up.passed_unended(self.last_segment(segment));
-                    (at, ended) = (line.start, true);
-                }
-                Next::Line(line) => {
-                    at = line.start;
-                    up.take(line, segment);
-                    if up.done() {
-                        return Ok((at, ended, true));
-                    }
-                }
+                Next::End => return Ok((at, ended, None, false)),
+                Next::Short(frame) => return Ok((at, ended, Some(frame), true)),
+                Next::Unended => up.passed_unended(self.last_segment(segment)),
+                Next::Line(line) => up.take(line, segment),
+                Next::Long(span, head) => up.take_long(span, &head, segment),
+            }
+            if up.done() {
+                return Ok((at, ended, None, true));
             }
         }
     }
 
-    fn fill_down(&mut self, token: u64, hole: Hole, budget: Budget) -> io::Result<Page> {
-        let Hole { lo, hi: (end_segment, end), ended, above, below } = hole;
-        let mut down = Down { edge: Edge::new(budget), page: Page::default(), last: above };
-        let (mut segment, mut at) = lo;
+    fn fill_down(&mut self, hole: Hole, budget: Budget) -> io::Result<(Page, Hole, Direction)> {
+        let Hole { lo, hi, ended, above, mut below, down: frame, up } = hole;
+        let mut down = Down { edge: Edge::new(budget), page: Page::default(), links: above };
+        let ((mut segment, mut at), mut frame) = (lo, frame);
         loop {
-            let hi = if segment == end_segment { end } else { self.segments[segment].end };
+            let end = if segment == hi.0 { hi.1 } else { self.segments[segment].end };
             let stopped;
-            (at, stopped) = self.down_segment(&mut down, segment, (at, hi))?;
-            if stopped || segment == end_segment {
+            (at, frame, stopped) = self.down_segment(&mut down, segment, (at, end), frame)?;
+            if stopped || segment == hi.0 {
                 break;
             }
-            (segment, at) = (segment + 1, 0);
-            down.last = None;
+            (segment, at, frame) = (segment + 1, 0, None);
+            down.links = None;
         }
-        let Down { edge, mut page, last } = down;
-        page.scanned = edge.read;
-        let unmatched = below.is_some() && last.is_some() && below != last;
-        match self.keep(token, Hole { lo: (segment, at), hi: (end_segment, end), ended, above: last, below }) {
-            Some(token) => {
-                page.unpaired = edge.open.len();
-                page.items.push(Item::Hole(token));
+        if (segment, at) == hi {
+            for check in below.drain(..) {
+                if !down.continues(check.parent.as_deref()) {
+                    down.page.items.push(seam(check.target, SeamKind::Earlier));
+                }
             }
-            None if unmatched => page.items.push(Item::Rewound),
-            None => {}
         }
-        Ok(page)
+        let Down { edge, mut page, links } = down;
+        page.scanned = edge.read;
+        page.unpaired = edge.open.len();
+        Ok((page, Hole { lo: (segment, at), hi, ended, above: links, below, down: frame, up }, Direction::Down))
     }
 
-    /// Read SEGMENT's lines in [AT, HI) down into DOWN: where it stopped,
-    /// and whether the page ends there.
-    fn down_segment(&self, down: &mut Down, segment: usize, (mut at, hi): (u64, u64)) -> io::Result<(u64, bool)> {
+    /// Read SEGMENT's lines in [AT, HI) down into DOWN; FRAME, framing the
+    /// line starting at AT.  Where it stopped, framing the line starting
+    /// there, and whether the page ends there.
+    fn down_segment(&self, down: &mut Down, segment: usize, range: (u64, u64), frame: Option<Frame>) -> io::Result<(u64, Option<Frame>, bool)> {
         let base = down.edge.read;
-        let mut lines = Forward::new(&self.segments[segment].file, at, hi);
+        let mut lines = Forward::new(&self.segments[segment].file, range, frame, down.edge.keep());
         loop {
             if down.done() {
-                return Ok((at, true));
+                return Ok((lines.edge(), None, true));
             }
             let next = lines.next_line(down.edge.allow());
             down.edge.read = base + lines.read;
             match next? {
-                Next::End => return Ok((at, false)),
-                Next::TooLong => return Ok((at, true)),
-                Next::Line(line) if !line.ended => {
-                    down.passed_unended(self.last_segment(segment));
-                    at = line.end();
-                }
+                Next::End => return Ok((lines.edge(), None, false)),
+                Next::Short(frame) => return Ok((lines.edge(), Some(frame), true)),
+                Next::Unended => down.passed_unended(self.last_segment(segment)),
+                Next::Long(span, head) => down.take_long(span, &head, segment),
                 Next::Line(line) => {
                     let rec = Record::parse(&line.bytes);
                     if down.ends_before(rec.as_ref()) {
-                        return Ok((at, true));
+                        // Read, not taken: the next fill reads it again, its end known.
+                        let end = line.start + line.bytes.len() as u64;
+                        return Ok((line.start, Some(Frame::At(end)), true));
                     }
-                    at = line.end();
                     down.take(line, rec, segment);
                 }
             }
@@ -334,11 +384,10 @@ impl Transcript {
 }
 
 /// Where a page may end, read either way: never before its first line,
-/// never between a call and its result in one turn, and never past what
-/// its budget lets it read.
+/// never between a call and its result in one turn, and never past its
+/// budget's cap.
 struct Edge {
     budget: Budget,
-    /// What no page reads past, but for its first line.
     hard: u64,
     read: u64,
     taken: usize,
@@ -352,13 +401,18 @@ struct Edge {
 
 impl Edge {
     fn new(budget: Budget) -> Edge {
-        let hard = budget.scan.saturating_add(budget.bytes.saturating_mul(PAIR_SLACK));
-        Edge { budget, hard, read: 0, taken: 0, shown: 0, shown_bytes: 0, open: HashSet::new() }
+        Edge { budget, hard: budget.cap(), read: 0, taken: 0, shown: 0, shown_bytes: 0, open: HashSet::new() }
     }
 
-    /// The bytes the next line may take reading: any for the page's first.
+    /// The bytes the page may still read.
     fn allow(&self) -> u64 {
-        if self.taken == 0 { u64::MAX } else { self.hard.saturating_sub(self.read) }
+        self.hard.saturating_sub(self.read)
+    }
+
+    /// The lines read whole: those no longer than the cap; of a longer one,
+    /// its head.
+    fn keep(&self) -> Keep {
+        Keep { whole: self.hard, head: HEAD.min(self.hard / 2) }
     }
 
     /// Whether it is past a limit but the turn's: twice its lines, its
@@ -385,57 +439,163 @@ fn shown_line(segment: usize, line: RawLine) -> Option<Item> {
     Some(Item::Line(Line { segment, offset: line.start, text }))
 }
 
-/// A page being read up: its items last first.
+fn seam((segment, offset): Place, kind: SeamKind) -> Item {
+    Item::Seam(Seam { segment, offset, kind })
+}
+
+/// The row of a record too long to read, if the chat shows it by HEAD.
+fn large(segment: usize, span: Span, head: &[u8]) -> Option<Item> {
+    sniff_shown(head).then_some(Item::Large(Large { segment, offset: span.start, len: span.len }))
+}
+
+/// A seam an Up page holds a place for until the line above its line is read.
+struct Pending {
+    check: Check,
+    /// Its place in `Up::rev`.
+    at: usize,
+    /// The rows in `Up::rev` when it was held: the page may end with it
+    /// untold only while it is the page's top.
+    rows: usize,
+}
+
+/// A page being read up: its items last first, places held for seams.
 struct Up {
     edge: Edge,
     page: Page,
-    rev: Vec<Item>,
-    /// The parent the last turn's start taken names, until the line before
-    /// it in the conversation is read.
-    pending: Option<String>,
-    /// Where in `rev` a rewind's mark for it goes: just above that turn's
-    /// start, whatever is shown between.
-    pending_at: usize,
+    rev: Vec<Option<Item>>,
+    rows: usize,
+    checks: Vec<Pending>,
     /// The last line taken begins a turn.
     turn: bool,
 }
 
 impl Up {
+    /// A page whose BELOW seams, in the file's order, are at its bottom.
+    fn new(budget: Budget, below: Vec<Check>) -> Up {
+        let mut up = Up { edge: Edge::new(budget), page: Page::default(), rev: Vec::new(), rows: 0, checks: Vec::new(), turn: false };
+        for check in below.into_iter().rev() {
+            up.hold(check);
+        }
+        up
+    }
+
+    fn push(&mut self, item: Option<Item>) {
+        if let Some(item) = item {
+            self.rev.push(Some(item));
+            self.rows += 1;
+        }
+    }
+
+    fn hold(&mut self, check: Check) {
+        self.rev.push(None);
+        self.checks.push(Pending { check, at: self.rev.len() - 1, rows: self.rows });
+    }
+
+    fn tell(&mut self, pending: &Pending) {
+        self.rev[pending.at] = Some(seam(pending.check.target, SeamKind::Earlier));
+    }
+
     fn passed_unended(&mut self, last: bool) {
         if last { self.page.writing = true } else { self.page.torn += 1 }
     }
 
-    /// Whether the page ends with no more read: no result open, and at a
-    /// turn's start once it shows its lines, else past a limit.
+    /// Whether the page ends with no more read: no result open, no seam
+    /// held below a row, and at a turn's start once it shows its lines,
+    /// else past a limit.
     fn done(&self) -> bool {
-        self.edge.open.is_empty() && ((self.turn && self.edge.shown >= self.edge.budget.lines) || self.edge.past())
+        self.edge.open.is_empty()
+            && self.checks.iter().all(|pending| pending.rows == self.rows)
+            && ((self.turn && self.edge.shown >= self.edge.budget.lines) || self.edge.past())
+    }
+
+    /// Decide the held seams by REC, the line read above them: a progress
+    /// line passes a check on to its parent, a tool's result settles those
+    /// naming it, and any other link settles all.
+    fn meet(&mut self, rec: &Record) {
+        if let Some((uuid, parent)) = rec.alias() {
+            for pending in &mut self.checks {
+                if pending.check.parent.as_deref() == Some(uuid) {
+                    pending.check.parent = parent.map(str::to_owned);
+                }
+            }
+        } else if let Some((uuid, result)) = rec.link() {
+            let checks = std::mem::take(&mut self.checks);
+            for pending in checks {
+                let named = pending.check.parent.as_deref() == Some(uuid);
+                if result && !named {
+                    self.checks.push(pending);
+                } else if !named {
+                    self.tell(&pending);
+                }
+            }
+        }
+    }
+
+    /// Decide the held seams by ABOVE, what is known before the hole.
+    fn settle(&mut self, above: Option<&[String]>) {
+        let Some(links) = above else { return self.checks.clear() };
+        for pending in std::mem::take(&mut self.checks) {
+            if !pending.check.parent.as_ref().is_some_and(|parent| links.contains(parent)) {
+                self.tell(&pending);
+            }
+        }
+    }
+
+    /// The held seams the hole left keeps, in the file's order: those at
+    /// the page's top.  One held below a row when the cap ends the page is
+    /// dropped, never moved.
+    fn carried(&mut self) -> Vec<Check> {
+        let rows = self.rows;
+        self.checks.drain(..).rev().filter(|pending| pending.rows == rows).map(|pending| pending.check).collect()
     }
 
     /// Take LINE of SEGMENT, the next read up.
     fn take(&mut self, line: RawLine, segment: usize) {
         self.edge.taken += 1;
+        let place = (segment, line.start);
         let Some(rec) = Record::parse(&line.bytes) else {
             self.page.torn += 1;
             self.turn = false;
+            self.checks.clear();
             return;
         };
-        if let Some(link) = rec.link()
-            && let Some(parent) = self.pending.take()
-            && parent != link
-        {
-            self.rev.insert(self.pending_at, Item::Rewound);
-        }
+        self.meet(&rec);
         if rec.shown() {
             self.edge.show(line.bytes.len() as u64, &rec.results, &rec.calls);
-            self.rev.extend(shown_line(segment, line));
+            self.push(shown_line(segment, line));
+        }
+        if rec.kind == Kind::Boundary {
+            self.push(Some(seam(place, SeamKind::Summarized)));
+        }
+        if let Some(parent) = rec.checked_parent() {
+            self.hold(Check { target: place, parent: Some(parent.to_owned()) });
         }
         if rec.prompt {
             // Its turn's calls are all below it: a result still open lost its call.
             self.edge.open.clear();
-            self.pending.clone_from(&rec.parent);
-            self.pending_at = self.rev.len();
         }
         self.turn = rec.prompt;
+    }
+
+    /// Take the record too long to read at SPAN of SEGMENT, by its HEAD:
+    /// its link is not known, so no seam below it is told.
+    fn take_long(&mut self, span: Span, head: &[u8], segment: usize) {
+        self.edge.taken += 1;
+        self.checks.clear();
+        self.turn = false;
+        if let Some(item) = large(segment, span, head) {
+            self.edge.show(0, &[], &[]);
+            self.push(Some(item));
+        }
+    }
+
+    /// The page, its items in the file's order.
+    fn finish(self) -> Page {
+        let Up { edge, mut page, rev, .. } = self;
+        page.scanned = edge.read;
+        page.unpaired = edge.open.len();
+        page.items = rev.into_iter().rev().flatten().collect();
+        page
     }
 }
 
@@ -443,8 +603,8 @@ impl Up {
 struct Down {
     edge: Edge,
     page: Page,
-    /// The uuid of the last conversation line taken, or before the hole.
-    last: Option<String>,
+    /// The uuids the next line may name and go on (`Hole::above`).
+    links: Option<Vec<String>>,
 }
 
 impl Down {
@@ -463,18 +623,47 @@ impl Down {
         self.edge.taken > 0 && self.edge.shown >= self.edge.budget.lines && rec.is_some_and(|rec| rec.prompt)
     }
 
+    /// Whether a line naming PARENT goes on from the lines before it:
+    /// always when they are not known.
+    fn continues(&self, parent: Option<&str>) -> bool {
+        self.links.as_ref().is_none_or(|links| parent.is_some_and(|parent| links.iter().any(|link| link == parent)))
+    }
+
+    /// Follow REC's link: a progress line hanging from a link stands for
+    /// it, a tool's result joins the links, any other link replaces them.
+    fn follow(&mut self, rec: &Record) {
+        if let Some((uuid, parent)) = rec.alias() {
+            if let Some(links) = &mut self.links
+                && parent.is_some_and(|parent| links.iter().any(|link| link == parent))
+            {
+                links.push(uuid.to_owned());
+            }
+        } else if let Some((uuid, result)) = rec.link() {
+            match &mut self.links {
+                Some(links) if result => links.push(uuid.to_owned()),
+                None if result => {}
+                _ => self.links = Some(vec![uuid.to_owned()]),
+            }
+        }
+    }
+
     /// Take LINE of SEGMENT, with its record REC, the next read down.
     fn take(&mut self, line: RawLine, rec: Option<Record>, segment: usize) {
         self.edge.taken += 1;
+        let place = (segment, line.start);
         let Some(rec) = rec else {
             self.page.torn += 1;
+            self.links = None;
             return;
         };
-        if let Some(link) = rec.link() {
-            if rec.prompt && rec.parent.is_some() && self.last.is_some() && rec.parent != self.last {
-                self.page.items.push(Item::Rewound);
-            }
-            self.last = Some(link.to_owned());
+        if let Some(parent) = rec.checked_parent()
+            && !self.continues(Some(parent))
+        {
+            self.page.items.push(seam(place, SeamKind::Earlier));
+        }
+        self.follow(&rec);
+        if rec.kind == Kind::Boundary {
+            self.page.items.push(seam(place, SeamKind::Summarized));
         }
         if rec.prompt {
             self.edge.open.clear();
@@ -482,6 +671,17 @@ impl Down {
         if rec.shown() {
             self.edge.show(line.bytes.len() as u64, &rec.calls, &rec.results);
             self.page.items.extend(shown_line(segment, line));
+        }
+    }
+
+    /// Take the record too long to read at SPAN of SEGMENT, by its HEAD:
+    /// its link is not known, so no seam after it is told.
+    fn take_long(&mut self, span: Span, head: &[u8], segment: usize) {
+        self.edge.taken += 1;
+        self.links = None;
+        if let Some(item) = large(segment, span, head) {
+            self.edge.show(0, &[], &[]);
+            self.page.items.push(item);
         }
     }
 }

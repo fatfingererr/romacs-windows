@@ -1,19 +1,23 @@
 //! Claude transcripts read in pages, in the file's order: the end first,
-//! holes filled from either side, rewinds marked.  Every log here is made by
+//! holes filled from either side, seams told.  Every log here is made by
 //! the test, in Claude Code's line shapes.
 
 use std::path::{Path, PathBuf};
 
-use romacs_agent_log::{Budget, Direction, Error, Item, Log, Page, Transcript};
+use romacs_agent_log::{Budget, Direction, Error, Item, Log, Page, SeamKind, Transcript};
 use serde_json::{Value, json};
 
 const WIDE: Budget = Budget { lines: usize::MAX / 4, bytes: u64::MAX / 8, scan: u64::MAX / 8 };
-const TIGHT: Budget = Budget { lines: 1, bytes: 1, scan: 1 };
-/// How `items` writes a rewind's mark.
-const REWOUND: &str = "<rewound>";
+/// One row a page, as far as pairs and seams allow, every line whole.
+const ROW: Budget = Budget { lines: 1, bytes: 1, scan: 4096 };
+/// How `items` writes the seams and a large record's row.
+const EARLIER: &str = "<earlier>";
+const SUMMARIZED: &str = "<summarized>";
+const LARGE: &str = "<large>";
 /// The caller's token for a transcript's hole: the largest fixnum, which
 /// the crate hands back as it was given.
 const TOKEN: u64 = (1 << 61) - 1;
+const MIB: usize = 1 << 20;
 
 fn line(kind: &str, uuid: &str, parent: Option<&str>, message: &Value) -> Value {
     json!({"type": kind, "uuid": uuid, "parentUuid": parent, "isSidechain": false,
@@ -39,8 +43,18 @@ fn progress(uuid: &str, parent: &str) -> Value {
     json!({"type": "progress", "uuid": uuid, "parentUuid": parent, "data": {"type": "hook_progress"}})
 }
 
+fn boundary(uuid: &str) -> Value {
+    json!({"type": "system", "subtype": "compact_boundary", "uuid": uuid, "parentUuid": null,
+           "logicalParentUuid": "elsewhere", "content": "Conversation compacted"})
+}
+
 fn with(mut value: Value, extra: &Value) -> Value {
     value.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    value
+}
+
+fn without_uuid(mut value: Value) -> Value {
+    value.as_object_mut().unwrap().remove("uuid");
     value
 }
 
@@ -58,7 +72,7 @@ fn open(paths: &[PathBuf]) -> (Transcript, u64) {
     (transcript, TOKEN)
 }
 
-/// A page's lines by uuid (`?` for none) and its rewinds' marks.
+/// A page's lines by uuid (`?` for none), its seams and large rows.
 fn items(page: &Page) -> Vec<String> {
     page.items
         .iter()
@@ -67,33 +81,50 @@ fn items(page: &Page) -> Vec<String> {
                 let value: Value = serde_json::from_str(&line.text).unwrap();
                 Some(value["uuid"].as_str().unwrap_or("?").to_owned())
             }
-            Item::Rewound => Some(REWOUND.to_owned()),
+            Item::Seam(seam) if seam.kind == SeamKind::Earlier => Some(EARLIER.to_owned()),
+            Item::Seam(_) => Some(SUMMARIZED.to_owned()),
+            Item::Large(_) => Some(LARGE.to_owned()),
             Item::Hole(_) => None,
         })
         .collect()
 }
 
 fn uuids(page: &Page) -> Vec<String> {
-    items(page).into_iter().filter(|item| item != REWOUND).collect()
+    items(page).into_iter().filter(|item| !item.starts_with('<')).collect()
 }
 
 fn hole(page: &Page) -> Option<u64> {
     page.items.iter().find_map(|item| if let Item::Hole(t) = item { Some(*t) } else { None })
 }
 
-/// Every item, read up a page at a time; and the last page read.
-fn read_up(transcript: &mut Transcript, token: u64, budget: Budget) -> (Vec<String>, Page) {
+/// Fill the hole TOKEN names from DIRECTION by BUDGET, checking the page
+/// reads something and never past the cap.
+fn fill(transcript: &mut Transcript, token: u64, direction: Direction, budget: Budget) -> Page {
+    let page = transcript.fill(token, direction, budget).unwrap();
+    assert!(page.scanned > 0, "a page reads");
+    assert!(page.scanned <= budget.cap(), "read {} past the cap {}", page.scanned, budget.cap());
+    page
+}
+
+/// Every item, read from DIRECTION a page at a time; and the last page.
+fn read_all(transcript: &mut Transcript, token: u64, direction: Direction, budget: Budget) -> (Vec<String>, Page) {
     let mut shown = Vec::new();
     let mut next = Some(token);
     let mut last = Page::default();
     while let Some(token) = next {
-        let page = transcript.fill(token, Direction::Up, budget).unwrap();
-        assert!(page.scanned > 0, "a page reads");
-        shown = [items(&page), shown].concat();
+        let page = fill(transcript, token, direction, budget);
+        shown = match direction {
+            Direction::Up => [items(&page), shown].concat(),
+            Direction::Down => [shown, items(&page)].concat(),
+        };
         next = hole(&page);
         last = page;
     }
     (shown, last)
+}
+
+fn read_up(transcript: &mut Transcript, token: u64, budget: Budget) -> (Vec<String>, Page) {
+    read_all(transcript, token, Direction::Up, budget)
 }
 
 /// Every item, read up in one page; and that page.
@@ -106,6 +137,12 @@ fn whole(paths: &[PathBuf]) -> (Vec<String>, Page) {
 fn forward(paths: &[PathBuf]) -> Vec<String> {
     let (mut transcript, token) = open(paths);
     items(&transcript.fill(token, Direction::Down, WIDE).unwrap())
+}
+
+/// Every item read from DIRECTION a page of BUDGET at a time.
+fn paged(paths: &[PathBuf], direction: Direction, budget: Budget) -> Vec<String> {
+    let (mut transcript, token) = open(paths);
+    read_all(&mut transcript, token, direction, budget).0
 }
 
 /// N turns of a prompt, a reply with a call, and its result, their ids
@@ -128,13 +165,40 @@ fn strings(names: &[&str]) -> Vec<String> {
     names.iter().map(|&name| name.to_owned()).collect()
 }
 
+/// Every way to read PATHS a row at a time from both ends, cut at each
+/// place: K pages from one end, the rest from the other.  Each gives
+/// EXPECTED, by `render`.
+fn every_cut(paths: &[PathBuf], budget: Budget, expected: &[String], render: fn(&Page) -> Vec<String>) {
+    for first in [Direction::Up, Direction::Down] {
+        let other = if first == Direction::Up { Direction::Down } else { Direction::Up };
+        for cut in 0.. {
+            let (mut transcript, token) = open(paths);
+            let (mut head, mut tail, mut next, mut pages) = (Vec::new(), Vec::new(), Some(token), 0);
+            while let Some(token) = next {
+                let direction = if pages < cut { first } else { other };
+                let page = fill(&mut transcript, token, direction, budget);
+                match direction {
+                    Direction::Down => head.extend(render(&page)),
+                    Direction::Up => tail = [render(&page), tail].concat(),
+                }
+                next = hole(&page);
+                pages += 1;
+            }
+            assert_eq!([head, tail].concat(), expected, "{first:?} {cut} pages, then {other:?}");
+            if pages <= cut {
+                break;
+            }
+        }
+    }
+}
+
 #[test]
 fn the_end_comes_first_from_a_turn_start() {
     let dir = tempfile::tempdir().unwrap();
     let (lines, ids) = turns("", 30, None);
     let path = write(dir.path(), "s.jsonl", &lines);
     let (mut transcript, token) = open(std::slice::from_ref(&path));
-    let page = transcript.fill(token, Direction::Up, Budget { lines: 5, bytes: 1 << 20, scan: 1 << 20 }).unwrap();
+    let page = fill(&mut transcript, token, Direction::Up, Budget { lines: 5, bytes: 1 << 20, scan: 1 << 20 });
     assert!(matches!(page.items[0], Item::Hole(_)));
     assert_eq!(uuids(&page), ["p28", "a28", "r28", "p29", "a29", "r29"]);
     assert_eq!((transcript.hole(), hole(&page)), (Some(token), Some(token)));
@@ -145,7 +209,7 @@ fn the_end_comes_first_from_a_turn_start() {
 }
 
 #[test]
-fn a_rewind_is_marked_and_both_branches_are_shown() {
+fn a_line_not_going_on_from_the_one_before_gets_a_seam() {
     let dir = tempfile::tempdir().unwrap();
     let lines = [
         prompt("p", None),
@@ -155,38 +219,37 @@ fn a_rewind_is_marked_and_both_branches_are_shown() {
         prompt("new", Some("a")),
         reply("new-a", "new", "new-m", &[]),
     ];
-    let path = write(dir.path(), "rewind.jsonl", &lines);
-    let expected = strings(&["p", "a", "old", "old-a", REWOUND, "new", "new-a"]);
+    let path = write(dir.path(), "seam.jsonl", &lines);
+    let expected = strings(&["p", "a", "old", "old-a", EARLIER, "new", "new-a"]);
     assert_eq!(whole(std::slice::from_ref(&path)).0, expected);
     assert_eq!(forward(std::slice::from_ref(&path)), expected);
     // Each turn on a page of its own, down (Sol's LOG-02) and up.
     let budget = Budget { lines: 1, bytes: 1 << 20, scan: 1 << 20 };
     let (mut transcript, token) = open(std::slice::from_ref(&path));
-    let head = transcript.fill(token, Direction::Down, budget).unwrap();
-    let old = transcript.fill(hole(&head).unwrap(), Direction::Down, budget).unwrap();
-    let new = transcript.fill(hole(&old).unwrap(), Direction::Down, budget).unwrap();
-    assert_eq!((items(&old), items(&new)), (strings(&["old", "old-a"]), strings(&[REWOUND, "new", "new-a"])));
-    let (mut transcript, token) = open(std::slice::from_ref(&path));
-    assert_eq!(read_up(&mut transcript, token, budget).0, expected);
+    let head = fill(&mut transcript, token, Direction::Down, budget);
+    let old = fill(&mut transcript, hole(&head).unwrap(), Direction::Down, budget);
+    let new = fill(&mut transcript, hole(&old).unwrap(), Direction::Down, budget);
+    assert_eq!((items(&old), items(&new)), (strings(&["old", "old-a"]), strings(&[EARLIER, "new", "new-a"])));
+    assert_eq!(paged(std::slice::from_ref(&path), Direction::Up, budget), expected);
+    every_cut(&[path], ROW, &expected, items);
 }
 
 #[test]
-fn compaction_meta_system_and_progress_lines_mark_no_rewind() {
+fn a_compaction_is_one_summarized_seam_and_meta_system_progress_none() {
     let dir = tempfile::tempdir().unwrap();
-    let boundary = json!({"type": "system", "subtype": "compact_boundary", "uuid": "b", "parentUuid": null,
-                          "logicalParentUuid": "a1", "content": "Conversation compacted"});
     let summary = with(line("user", "sum", Some("b"), &json!({"role": "user", "content": "Summary of before"})),
                        &json!({"isCompactSummary": true}));
     let meta = with(line("user", "meta", Some("p2"), &json!({"role": "user", "content": "<system-reminder>x"})),
                     &json!({"isMeta": true}));
     let system = json!({"type": "system", "subtype": "local_command", "uuid": "sys", "parentUuid": "meta"});
     // Progress is never a link: the next prompt names the reply before it.
-    let lines = [prompt("p1", None), reply("a1", "p1", "m1", &[]), boundary, summary, prompt("p2", Some("sum")),
+    let lines = [prompt("p1", None), reply("a1", "p1", "m1", &[]), boundary("b"), summary, prompt("p2", Some("sum")),
                  meta, system, reply("a2", "sys", "m2", &[]), progress("g", "a2"), prompt("p3", Some("a2"))];
     let path = write(dir.path(), "s.jsonl", &lines);
-    let expected = strings(&["p1", "a1", "sum", "p2", "a2", "p3"]);
+    let expected = strings(&["p1", "a1", SUMMARIZED, "sum", "p2", "a2", "p3"]);
     assert_eq!(whole(std::slice::from_ref(&path)).0, expected);
-    assert_eq!(forward(&[path]), expected);
+    assert_eq!(forward(std::slice::from_ref(&path)), expected);
+    every_cut(&[path], ROW, &expected, items);
 }
 
 #[test]
@@ -212,6 +275,8 @@ fn parallel_b_before_a(output_a: &str) -> [Value; 6] {
     ]
 }
 
+/// A line may name any tool's result written since the last link that is
+/// no result: parallel results come in any order.
 #[test]
 fn parallel_results_stay_where_they_were_written() {
     let dir = tempfile::tempdir().unwrap();
@@ -221,48 +286,36 @@ fn parallel_results_stay_where_they_were_written() {
     assert_eq!(forward(std::slice::from_ref(&path)), expected);
     for last in [Direction::Up, Direction::Down] {
         let (mut transcript, token) = open(std::slice::from_ref(&path));
-        let tail = transcript.fill(token, Direction::Up, TIGHT).unwrap();
+        let tail = fill(&mut transcript, token, Direction::Up, ROW);
         assert_eq!(uuids(&tail), ["tail"]);
-        let middle = transcript.fill(hole(&tail).unwrap(), Direction::Up, TIGHT).unwrap();
+        let middle = fill(&mut transcript, hole(&tail).unwrap(), Direction::Up, ROW);
         assert_eq!(middle.unpaired, 0, "the results' calls come with them");
         let head = match hole(&middle) {
-            Some(token) => transcript.fill(token, last, WIDE).unwrap(),
+            Some(token) => fill(&mut transcript, token, last, WIDE),
             None => Page::default(),
         };
         assert_eq!([items(&head), items(&middle), items(&tail)].concat(), expected);
     }
+    every_cut(&[path], ROW, &expected, items);
 }
 
 #[test]
 fn a_cut_keeps_a_result_with_its_call() {
     let dir = tempfile::tempdir().unwrap();
-    let lines = [prompt("p1", None), reply("a1", "p1", "m1", &["A"]), result("r1", "a1", "A", &"x".repeat(2000))];
+    let lines = [prompt("p1", None), reply("a1", "p1", "m1", &["A"]), result("r1", "a1", "A", &"x".repeat(1500))];
     let path = write(dir.path(), "s.jsonl", &lines);
     let (mut transcript, token) = open(std::slice::from_ref(&path));
-    let page = transcript.fill(token, Direction::Up, Budget { lines: 1, bytes: 100, scan: 100 }).unwrap();
+    let page = fill(&mut transcript, token, Direction::Up, Budget { lines: 1, bytes: 100, scan: 8192 });
     assert_eq!((uuids(&page), page.unpaired), (strings(&["a1", "r1"]), 0));
     // A line past what a page may read ends it anyway, and it says what it cut.
     let long = line("assistant", "big", Some("a1"), &json!({"id": "m2", "content": [{"type": "text", "text": "z".repeat(300_000)}]}));
     let lines = [prompt("p1", None), reply("a1", "p1", "m1", &["A"]), long, result("r1", "big", "A", "x")];
     let (mut transcript, token) = open(&[write(dir.path(), "far.jsonl", &lines)]);
-    let cut = transcript.fill(token, Direction::Up, Budget { lines: 1, bytes: 10, scan: 10 }).unwrap();
+    let budget = Budget { lines: 1, bytes: 10, scan: 4096 };
+    let cut = fill(&mut transcript, token, Direction::Up, budget);
     assert_eq!((uuids(&cut), cut.unpaired), (strings(&["r1"]), 1));
-    let (rest, _) = read_up(&mut transcript, hole(&cut).unwrap(), Budget { lines: 1, bytes: 10, scan: 10 });
-    assert_eq!(rest, ["p1", "a1", "big"]);
-}
-
-#[test]
-fn a_line_longer_than_the_budget_still_comes() {
-    let dir = tempfile::tempdir().unwrap();
-    let huge = "y".repeat(1 << 20);
-    let lines = [prompt("p1", None), reply("a1", "p1", "m1", &[]), prompt("p2", Some("a1")),
-                 reply("a2", "p2", "m2", &[]), line("user", "big", Some("a2"), &json!({"role": "user", "content": [{"type": "text", "text": huge}]}))];
-    let path = write(dir.path(), "s.jsonl", &lines);
-    let (mut transcript, token) = open(std::slice::from_ref(&path));
-    let page = transcript.fill(token, Direction::Up, Budget { lines: 1, bytes: 1000, scan: 1000 }).unwrap();
-    assert_eq!(uuids(&page), ["big"]);
-    let (rest, _) = read_up(&mut transcript, hole(&page).unwrap(), Budget { lines: 1, bytes: 1000, scan: 1000 });
-    assert_eq!(rest, ["p1", "a1", "p2", "a2"]);
+    let (rest, _) = read_up(&mut transcript, hole(&cut).unwrap(), budget);
+    assert_eq!(rest, ["p1", "a1", LARGE]);
 }
 
 #[test]
@@ -296,7 +349,7 @@ fn an_open_hole_completes_the_original_snapshot_after_an_append() {
     let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
     file.write_all(first).unwrap();
     let (mut transcript, token) = open(std::slice::from_ref(&path));
-    let tail = transcript.fill(token, Direction::Up, TIGHT).unwrap();
+    let tail = fill(&mut transcript, token, Direction::Up, ROW);
     assert!(tail.writing);
     file.write_all(rest).unwrap();
     file.write_all(b"\n").unwrap();
@@ -311,7 +364,7 @@ fn reading_down_from_the_start_meets_reading_up() {
     let (lines, ids) = turns("", 20, None);
     let path = write(dir.path(), "s.jsonl", &lines);
     let (mut transcript, token) = open(std::slice::from_ref(&path));
-    let head = transcript.fill(token, Direction::Down, Budget { lines: 5, bytes: 1 << 20, scan: 1 << 20 }).unwrap();
+    let head = fill(&mut transcript, token, Direction::Down, Budget { lines: 5, bytes: 1 << 20, scan: 1 << 20 });
     assert_eq!(uuids(&head), ["p0", "a0", "r0", "p1", "a1", "r1"]);
     assert!(matches!(head.items.last(), Some(Item::Hole(_))));
     let (rest, _) = read_up(&mut transcript, hole(&head).unwrap(), Budget { lines: 3, bytes: 500, scan: 500 });
@@ -319,7 +372,7 @@ fn reading_down_from_the_start_meets_reading_up() {
 }
 
 #[test]
-fn logs_follow_one_another_and_no_rewind_is_told_across_them() {
+fn logs_follow_one_another_and_no_seam_is_told_across_them() {
     let dir = tempfile::tempdir().unwrap();
     let first = write(dir.path(), "1.jsonl", &[prompt("p1", None), reply("a1", "p1", "m1", &[])]);
     let empty = write(dir.path(), "2.jsonl", &[]);
@@ -329,30 +382,28 @@ fn logs_follow_one_another_and_no_rewind_is_told_across_them() {
         let paths = [first.clone(), empty.clone(), last];
         assert_eq!(whole(&paths).0, ["p1", "a1", "p2", "a2"]);
         assert_eq!(forward(&paths), ["p1", "a1", "p2", "a2"]);
-        let (mut transcript, token) = open(&paths);
-        assert_eq!(read_up(&mut transcript, token, TIGHT).0, ["p1", "a1", "p2", "a2"]);
+        every_cut(&paths, ROW, &strings(&["p1", "a1", "p2", "a2"]), items);
     }
 }
 
 #[test]
-fn a_parent_no_line_before_has_is_marked_either_way() {
+fn a_parent_no_line_before_has_gets_a_seam_either_way() {
     let dir = tempfile::tempdir().unwrap();
     // Sol's LOG-06: a line with no uuid, the next prompt naming one; then
     // a prompt naming itself.
-    let mut broken = reply("gone", "a1", "broken", &[]);
-    broken.as_object_mut().unwrap().remove("uuid");
-    let lines = [prompt("p1", None), reply("a1", "p1", "m1", &[]), broken, prompt("p2", Some("gone")),
-                 reply("a2", "p2", "m2", &[]), prompt("p3", Some("p3"))];
+    let lines = [prompt("p1", None), reply("a1", "p1", "m1", &[]), without_uuid(reply("gone", "a1", "broken", &[])),
+                 prompt("p2", Some("gone")), reply("a2", "p2", "m2", &[]), prompt("p3", Some("p3"))];
     let path = write(dir.path(), "broken.jsonl", &lines);
-    let expected = strings(&["p1", "a1", "?", REWOUND, "p2", "a2", REWOUND, "p3"]);
+    let expected = strings(&["p1", "a1", "?", EARLIER, "p2", "a2", EARLIER, "p3"]);
     assert_eq!(whole(std::slice::from_ref(&path)).0, expected);
     assert_eq!(forward(std::slice::from_ref(&path)), expected);
     let (mut transcript, token) = open(std::slice::from_ref(&path));
     let budget = Budget { lines: 2, bytes: 1 << 20, scan: 1 << 20 };
-    let head = transcript.fill(token, Direction::Down, budget).unwrap();
+    let head = fill(&mut transcript, token, Direction::Down, budget);
     assert_eq!(items(&head), ["p1", "a1", "?"]);
     let (rest, _) = read_up(&mut transcript, hole(&head).unwrap(), budget);
     assert_eq!([items(&head), rest].concat(), expected);
+    every_cut(&[path], ROW, &expected, items);
 }
 
 #[test]
@@ -365,9 +416,9 @@ fn lines_end_a_page_with_no_turn_start() {
         parent = format!("a{i}");
     }
     let (mut transcript, token) = open(&[write(dir.path(), "s.jsonl", &lines)]);
-    let page = transcript.fill(token, Direction::Up, Budget { lines: 4, bytes: 1 << 20, scan: 1 << 20 }).unwrap();
+    let page = fill(&mut transcript, token, Direction::Up, Budget { lines: 4, bytes: 1 << 20, scan: 1 << 20 });
     assert_eq!(uuids(&page), ["a22", "a23", "a24", "a25", "a26", "a27", "a28", "a29"]);
-    let page = transcript.fill(hole(&page).unwrap(), Direction::Up, Budget { lines: 100, bytes: 300, scan: 1 << 20 }).unwrap();
+    let page = fill(&mut transcript, hole(&page).unwrap(), Direction::Up, Budget { lines: 100, bytes: 300, scan: 1 << 20 });
     assert_eq!(uuids(&page).len(), 2, "shown bytes end it");
 }
 
@@ -392,64 +443,482 @@ fn a_hole_keeps_its_token_until_all_of_it_is_read() {
     let dir = tempfile::tempdir().unwrap();
     let (mut transcript, token) = open(&[write(dir.path(), "s.jsonl", &turns("", 3, None).0)]);
     assert_eq!(transcript.fill(77, Direction::Down, WIDE).unwrap_err(), Error::NoHole(77));
-    let page = transcript.fill(token, Direction::Up, Budget { lines: 1, bytes: 10, scan: 10 }).unwrap();
+    let page = fill(&mut transcript, token, Direction::Up, ROW);
     assert_eq!(hole(&page), Some(token));
     let page = transcript.fill(token, Direction::Down, WIDE).unwrap();
     assert_eq!((hole(&page), transcript.hole()), (None, None));
     assert_eq!(transcript.fill(token, Direction::Up, WIDE).unwrap_err(), Error::NoHole(token));
 }
 
-/// A log with each thing a page must keep in its place: a rewind, a
-/// parallel group written out of order, a compaction, sidechain, meta and
-/// progress lines, a hidden row inside a message, and a torn line.
-fn mixed_log(dir: &Path) -> PathBuf {
-    let mut lines = turns("x", 6, None).0;
-    lines.extend([prompt("q", Some("xr5")), reply("c1", "q", "mc", &["A"]), reply("c2", "c1", "mc", &["B"]),
-                  result("cB", "c2", "B", "b"), result("cA", "c1", "A", "a"), reply("c3", "cB", "mc3", &[])]);
-    lines.extend([prompt("old", Some("c3")), reply("old-a", "old", "mo", &[]), progress("g1", "old-a")]);
-    lines.extend([prompt("new", Some("c3")), reply("n1", "new", "mn", &[]),
-                  with(prompt("side", None), &json!({"isSidechain": true})), reply("n2", "n1", "mn", &[])]);
-    lines.extend([json!({"type": "system", "subtype": "compact_boundary", "uuid": "b", "parentUuid": null,
-                         "logicalParentUuid": "n2"}),
-                  with(line("user", "sum", Some("b"), &json!({"content": "Summary"})), &json!({"isCompactSummary": true})),
-                  with(line("user", "meta", Some("sum"), &json!({"content": "<x>"})), &json!({"isMeta": true}))]);
-    lines.extend(turns("y", 5, Some("meta")).0);
-    let path = write(dir, "mixed.jsonl", &lines);
-    let text = std::fs::read_to_string(&path).unwrap().replacen("\n{", "\nnot json\n{", 1);
-    std::fs::write(&path, text).unwrap();
-    path
+// Sol's re-check of aae6a8cb5 and 31716e033, under the ruling of 12-03:
+// every fill bounded, seams that stay on their line and claim nothing.
+
+/// Sol's `gap_across_up_pages_moves_the_marker`: a shown line with no
+/// uuid between a line and the seam the next one needs.
+#[test]
+fn a_seam_stays_on_its_line_across_every_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let lines = [prompt("base", None), reply("tip", "base", "m", &[]),
+                 without_uuid(reply("legacy", "tip", "m2", &[])), prompt("edit", Some("base"))];
+    let path = write(dir.path(), "gap.jsonl", &lines);
+    let expected = strings(&["base", "tip", "?", EARLIER, "edit"]);
+    assert_eq!(forward(std::slice::from_ref(&path)), expected);
+    every_cut(std::slice::from_ref(&path), ROW, &expected, items);
+    // A prompt with a parent and no uuid of its own: the same rule both ways.
+    let lines = [prompt("base", None), reply("tip", "base", "m", &[]), without_uuid(prompt("noid", Some("base"))),
+                 reply("r", "tip", "m2", &[])];
+    let path = write(dir.path(), "noid.jsonl", &lines);
+    let expected = strings(&["base", "tip", EARLIER, "?", "r"]);
+    assert_eq!(forward(std::slice::from_ref(&path)), expected);
+    every_cut(&[path], ROW, &expected, items);
 }
 
-/// Holes filled from either side in any order give, put together, the
-/// items one pass down gives.
+/// Sol's `oversized_unfinished_tail_is_direction_dependent`: 50 MiB being
+/// written after a prompt is framed a capped fill at a time either way.
 #[test]
-fn any_order_of_fills_gives_the_one_pass_order() {
+fn an_unfinished_record_past_the_cap_is_framed_a_fill_at_a_time() {
+    use std::io::Write;
     let dir = tempfile::tempdir().unwrap();
-    let path = mixed_log(dir.path());
-    let expected = forward(std::slice::from_ref(&path));
-    assert_eq!(expected.iter().filter(|item| *item == REWOUND).count(), 1);
-    assert_eq!(expected.len(), 6 * 3 + 6 + 2 + 3 + 1 + 15 + 1);
-    assert_eq!(whole(std::slice::from_ref(&path)).0, expected);
-    let mut seed: u64 = 7;
-    for _ in 0..200 {
+    let path = write(dir.path(), "tail.jsonl", &[prompt("base", None)]);
+    let mut log = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+    log.write_all(br#"{"type":"assistant","message":{"content":""#).unwrap();
+    log.write_all(&vec![b'x'; 50 * MIB]).unwrap();
+    let small = Budget { lines: 10, bytes: 32 << 10, scan: 128 << 10 };
+    for direction in [Direction::Up, Direction::Down] {
         let (mut transcript, token) = open(std::slice::from_ref(&path));
+        let first = fill(&mut transcript, token, direction, small);
+        assert_eq!(first.scanned, small.cap());
+        let (rest, last) = read_all(&mut transcript, hole(&first).unwrap(), direction, small);
+        let all = if direction == Direction::Up { [rest, items(&first)].concat() } else { [items(&first), rest].concat() };
+        assert_eq!(all, ["base"], "{direction:?}");
+        assert!(if direction == Direction::Up { first.writing } else { last.writing }, "{direction:?}");
+    }
+}
+
+/// Sol's `first_record_prefetch_counts_but_exceeds_the_cap`: what a fill
+/// reads ahead is held to the cap, and records past it are large rows.
+#[test]
+fn reading_ahead_stays_within_the_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = "x".repeat(9000);
+    let records: Vec<_> = (0..100).map(|i| prompt(&format!("p{i}"), None)).map(|p| with(p, &json!({"message": {"content": text}}))).collect();
+    let path = write(dir.path(), "prefetch.jsonl", &records);
+    let budget = Budget { lines: 1, bytes: 1, scan: 16 << 10 };
+    for direction in [Direction::Up, Direction::Down] {
+        let (mut transcript, token) = open(std::slice::from_ref(&path));
+        let page = fill(&mut transcript, token, direction, budget);
+        assert_eq!(uuids(&page).len(), 1);
+    }
+    let path = write(dir.path(), "five.jsonl", &records[..5]);
+    let tight = Budget { lines: 1, bytes: 1, scan: 1000 };
+    for direction in [Direction::Up, Direction::Down] {
+        assert_eq!(paged(std::slice::from_ref(&path), direction, tight), [LARGE; 5]);
+    }
+}
+
+/// Sol's `a_complete_50_mib_line_is_admitted_by_the_first_line_exception`:
+/// there is no such exception; the record is one large row.
+#[test]
+fn a_complete_record_past_the_cap_is_one_large_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "big.jsonl", &[reply("big", "base", "m", &[]).pipe(|mut big| {
+        big["message"]["content"] = json!("x".repeat(50 * MIB));
+        big
+    })]);
+    let size = std::fs::metadata(&path).unwrap().len();
+    let small = Budget { lines: 10, bytes: 32 << 10, scan: 128 << 10 };
+    for direction in [Direction::Up, Direction::Down] {
+        let (mut transcript, token) = open(std::slice::from_ref(&path));
+        let mut next = Some(token);
+        let mut rows = Vec::new();
+        while let Some(token) = next {
+            let page = fill(&mut transcript, token, direction, small);
+            rows.extend(page.items.iter().filter_map(|item| if let Item::Large(large) = item { Some(large.clone()) } else { None }));
+            next = hole(&page);
+        }
+        assert_eq!(rows.len(), 1, "{direction:?}");
+        assert_eq!((rows[0].segment, rows[0].offset, rows[0].len), (0, 0, size - 1));
+    }
+}
+
+/// A hidden kind past the cap is dropped, and what follows it gets no seam
+/// (its link is not known).
+#[test]
+fn a_hidden_record_past_the_cap_is_dropped_silently() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hidden.jsonl");
+    let attachment = format!(r#"{{"parentUuid":"a","isSidechain":false,"attachment":{{"type":"file","content":"{}"}},"type":"attachment","uuid":"att"}}"#, "y".repeat(100_000));
+    let text = format!("{}\n{}\n{attachment}\n{}\n", prompt("p", None), reply("a", "p", "m", &[]), prompt("q", Some("nowhere")));
+    std::fs::write(&path, text).unwrap();
+    let budget = Budget { lines: 1, bytes: 1, scan: 8192 };
+    for direction in [Direction::Up, Direction::Down] {
+        assert_eq!(paged(std::slice::from_ref(&path), direction, budget), ["p", "a", "q"]);
+    }
+}
+
+/// Sol's `short_tail_io_is_independent_of_large_prefix`.
+#[test]
+fn a_short_tail_reads_the_same_whatever_lies_before_it() {
+    use std::io::{Seek, SeekFrom, Write};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("381m-sparse.jsonl");
+    let mut file = std::fs::File::create(&path).unwrap();
+    file.seek(SeekFrom::Start(381 * MIB as u64 - MIB as u64)).unwrap();
+    writeln!(file).unwrap();
+    for i in 0..1150 {
+        writeln!(file, "{}", with(prompt(&format!("p{i}"), None), &json!({"message": {"content": "x".repeat(900)}}))).unwrap();
+    }
+    let (mut transcript, token) = open(&[path]);
+    let page = fill(&mut transcript, token, Direction::Up, Budget { lines: 10, bytes: 32 << 10, scan: 1 << 20 });
+    assert_eq!(page.scanned, 256 << 10);
+    assert_eq!(uuids(&page).len(), 10);
+}
+
+/// Sol's `summarize_to_checkpoint_drops_the_rewind_marker`: the boundary is
+/// its own seam row, whatever its logical parent.
+#[test]
+fn summarizing_to_a_checkpoint_shows_its_seam() {
+    let dir = tempfile::tempdir().unwrap();
+    let summary = with(prompt("summary", Some("b")), &json!({"isCompactSummary": true}));
+    let path = write(dir.path(), "checkpoint.jsonl", &[
+        prompt("p1", None), reply("checkpoint", "p1", "m1", &[]), prompt("p2", Some("checkpoint")),
+        reply("abandoned", "p2", "m2", &[]), with(boundary("b"), &json!({"logicalParentUuid": "checkpoint"})),
+        summary, prompt("continue", Some("summary")),
+    ]);
+    let expected = strings(&["p1", "checkpoint", "p2", "abandoned", SUMMARIZED, "summary", "continue"]);
+    assert_eq!(forward(std::slice::from_ref(&path)), expected);
+    every_cut(&[path], ROW, &expected, items);
+}
+
+/// Sol's `plain_resume_with_phantom_parent_reports_a_rewind`: a seam, which
+/// claims no rewind.
+#[test]
+fn a_resume_naming_a_parent_never_written_gets_a_seam() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "resume.jsonl", &[prompt("p1", None), reply("a1", "p1", "m", &[]), prompt("resume", Some("phantom"))]);
+    let expected = strings(&["p1", "a1", EARLIER, "resume"]);
+    assert_eq!(forward(std::slice::from_ref(&path)), expected);
+    every_cut(&[path], ROW, &expected, items);
+}
+
+/// Sol's `down_lookahead_completes_only_within_the_allowance_after_a_record`.
+#[test]
+fn reading_down_ahead_stops_at_the_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let big = with(prompt("big", Some("base")), &json!({"message": {"content": "x".repeat(2 * MIB)}}));
+    let path = write(dir.path(), "ahead.jsonl", &[prompt("base", None), big]);
+    let budget = Budget { lines: 1, bytes: 64 << 10, scan: 512 << 10 };
+    let (mut transcript, token) = open(&[path]);
+    let page = fill(&mut transcript, token, Direction::Down, budget);
+    assert_eq!(page.scanned, budget.cap());
+    assert_eq!(uuids(&page), ["base"]);
+    assert!(hole(&page).is_some());
+}
+
+/// Sol's `a_summary_seed_and_cross_file_parent_make_no_mark`: a log that
+/// begins at a boundary shows its seam, and nothing above it is named.
+#[test]
+fn a_log_beginning_at_a_boundary_shows_its_seam_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let summary = with(prompt("summary", Some("b")), &json!({"isCompactSummary": true}));
+    let path = write(dir.path(), "fork.jsonl", &[boundary("b"), summary, prompt("continue", Some("summary"))]);
+    let expected = strings(&[SUMMARIZED, "summary", "continue"]);
+    assert_eq!(forward(std::slice::from_ref(&path)), expected);
+    every_cut(&[path], ROW, &expected, items);
+}
+
+/// Sol's `xml_prompt_after_a_restore_is_not_recognized_as_a_turn`: a seam
+/// needs no turn's start.
+#[test]
+fn a_prompt_of_any_shape_gets_its_seam() {
+    let dir = tempfile::tempdir().unwrap();
+    let edit = line("user", "edit", Some("kept"), &json!({"role": "user", "content": "<task>Use the second approach</task>"}));
+    let path = write(dir.path(), "restore.jsonl", &[prompt("base", None), reply("kept", "base", "m1", &[]),
+        prompt("old", Some("kept")), reply("old-reply", "old", "m2", &[]), edit]);
+    let expected = strings(&["base", "kept", "old", "old-reply", EARLIER, "edit"]);
+    assert_eq!(forward(std::slice::from_ref(&path)), expected);
+    every_cut(&[path], ROW, &expected, items);
+}
+
+/// Sol's `legacy_progress_parent_reports_a_rewind`: an older log's line
+/// naming a progress line goes on from what that hangs from.
+#[test]
+fn a_line_naming_a_progress_line_goes_on_from_its_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "legacy.jsonl", &[prompt("base", None), reply("tip", "base", "m", &[]),
+        progress("g", "tip"), progress("g2", "g"), prompt("next", Some("g2")), prompt("stray", Some("g"))]);
+    let expected = strings(&["base", "tip", "next", EARLIER, "stray"]);
+    assert_eq!(forward(std::slice::from_ref(&path)), expected);
+    every_cut(&[path], ROW, &expected, items);
+}
+
+/// Sol's token probe: the caller's token survives mixed fills, and a
+/// foreign one is refused, leaving the hole as it was.
+#[test]
+fn the_token_survives_mixed_fills_and_refused_foreign_tokens() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = write(dir.path(), "1.jsonl", &[prompt("p1", None), reply("a1", "p1", "m", &[])]);
+    let last = write(dir.path(), "2.jsonl", &[prompt("p2", None), reply("a2", "p2", "m", &[])]);
+    let empty = write(dir.path(), "0.jsonl", &[]);
+    let logs = [empty.clone(), first, empty.clone(), last, empty].map(|path| Log { path, end: None });
+    for token in [0_u64, 77, TOKEN, u64::MAX] {
+        let foreign = !token;
+        let (mut transcript, initial) = Transcript::open(&logs, token).unwrap();
+        assert_eq!(initial, Some(token));
+        let steps = [(Direction::Up, "a2"), (Direction::Down, "p1"), (Direction::Up, "p2"), (Direction::Down, "a1")];
+        for (index, (direction, id)) in steps.into_iter().enumerate() {
+            assert_eq!(transcript.fill(foreign, direction, WIDE).unwrap_err(), Error::NoHole(foreign));
+            assert_eq!(transcript.hole(), Some(token));
+            let page = fill(&mut transcript, token, direction, ROW);
+            let holes: Vec<_> = page.items.iter().filter_map(|item| if let Item::Hole(t) = item { Some(*t) } else { None }).collect();
+            assert_eq!(holes, (index < 3).then_some(token).into_iter().collect::<Vec<_>>());
+            if index < 3 {
+                let edge = if direction == Direction::Up { page.items.first() } else { page.items.last() };
+                assert_eq!(edge, Some(&Item::Hole(token)));
+            }
+            assert_eq!(uuids(&page), [id]);
+            assert_eq!(transcript.hole(), (index < 3).then_some(token));
+        }
+        assert_eq!(transcript.fill(token, Direction::Up, WIDE).unwrap_err(), Error::NoHole(token));
+    }
+}
+
+#[test]
+fn an_empty_transcript_has_no_token() {
+    let (mut transcript, initial) = Transcript::open(&[], 77).unwrap();
+    assert_eq!((initial, transcript.hole()), (None, None));
+    for direction in [Direction::Up, Direction::Down] {
+        assert_eq!(transcript.fill(77, direction, WIDE).unwrap_err(), Error::NoHole(77));
+    }
+}
+
+#[test]
+fn a_log_cut_short_is_an_error_and_leaves_no_hole() {
+    for direction in [Direction::Up, Direction::Down] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write(dir.path(), "cut.jsonl", &[prompt("p", None)]);
+        let (mut transcript, token) = open(std::slice::from_ref(&path));
+        std::fs::OpenOptions::new().write(true).open(path).unwrap().set_len(0).unwrap();
+        assert!(matches!(transcript.fill(token, direction, WIDE), Err(Error::Io(std::io::ErrorKind::UnexpectedEof, _))));
+        assert_eq!(transcript.hole(), None);
+        assert_eq!(transcript.fill(token, direction, WIDE).unwrap_err(), Error::NoHole(token));
+    }
+}
+
+/// A log the test writes a line at a time, and the rows a reader must give
+/// for it, said by hand as each line is written: physical places and raw
+/// text, not what any reader gave.
+#[derive(Default)]
+struct Script {
+    logs: Vec<String>,
+    rows: Vec<String>,
+}
+
+/// What a line written is to the chat.
+#[derive(Clone, Copy)]
+enum Row {
+    Shown,
+    Hidden,
+    Large,
+    Summarized,
+}
+
+impl Script {
+    fn place(&self) -> String {
+        format!("{}:{}", self.logs.len() - 1, self.logs.last().map_or(0, String::len))
+    }
+
+    /// Write TEXT as a line: SEAM, whether a seam comes before it; ROW,
+    /// what it is.
+    fn put(&mut self, text: &str, seam: bool, row: Row) {
+        let place = self.place();
+        if seam {
+            self.rows.push(format!("{place} seam {EARLIER}"));
+        }
+        match row {
+            Row::Shown => self.rows.push(format!("{place} line {text}")),
+            Row::Large => self.rows.push(format!("{place} large {}", text.len())),
+            Row::Summarized => self.rows.push(format!("{place} seam {SUMMARIZED}")),
+            Row::Hidden => {}
+        }
+        let log = self.logs.last_mut().unwrap();
+        log.push_str(text);
+        log.push('\n');
+    }
+
+    fn shown(&mut self, value: &Value) {
+        self.put(&value.to_string(), false, Row::Shown);
+    }
+
+    fn write(&self, dir: &Path) -> Vec<PathBuf> {
+        self.logs.iter().enumerate().map(|(i, text)| {
+            let path = dir.join(format!("{i}.jsonl"));
+            std::fs::write(&path, text).unwrap();
+            path
+        }).collect()
+    }
+}
+
+/// A page's rows by place and raw text.
+fn rows(page: &Page) -> Vec<String> {
+    page.items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Line(line) => Some(format!("{}:{} line {}", line.segment, line.offset, line.text)),
+            Item::Seam(seam) => {
+                let kind = if seam.kind == SeamKind::Earlier { EARLIER } else { SUMMARIZED };
+                Some(format!("{}:{} seam {kind}", seam.segment, seam.offset))
+            }
+            Item::Large(large) => Some(format!("{}:{} large {}", large.segment, large.offset, large.len)),
+            Item::Hole(_) => None,
+        })
+        .collect()
+}
+
+/// A record HUGE bytes long that the chat shows, `message` before `type`
+/// as an assistant line has it.
+fn huge_reply(uuid: &str, parent: &str, huge: usize) -> String {
+    format!(r#"{{"parentUuid":"{parent}","isSidechain":false,"message":{{"role":"assistant","content":[{{"type":"text","text":"{}"}}]}},"type":"assistant","uuid":"{uuid}"}}"#, "z".repeat(huge))
+}
+
+/// Logs with each thing a page must keep in its place, and the rows for
+/// them: seams of each cause and none where a line goes on, parallel
+/// results out of order, progress, sidechain, meta and torn lines, a
+/// compaction, records past any cap (one shown, one hidden), an empty log,
+/// a torn end of a log and a line still being written.
+fn mixed(huge: usize) -> Script {
+    let mut s = Script::default();
+    s.logs.push(String::new());
+    s.shown(&prompt("xp0", None));
+    s.put("not json", false, Row::Hidden);
+    // After a torn line the link is not known: no seam.
+    s.shown(&reply("xa0", "nowhere", "xm0", &["xt0"]));
+    s.shown(&result("xr0", "xa0", "xt0", "out"));
+    for line in turns("t", 4, Some("xr0")).0 {
+        s.shown(&line);
+    }
+    s.shown(&prompt("q", Some("tr3")));
+    for line in parallel_b_before_a("a").iter().skip(1) {
+        let mut line = line.clone();
+        if line["parentUuid"] == "p" {
+            line["parentUuid"] = json!("q");
+        }
+        s.shown(&line);
+    }
+    s.shown(&prompt("old", Some("tail")));
+    s.shown(&reply("old-a", "old", "mo", &[]));
+    s.put(&progress("g1", "old-a").to_string(), false, Row::Hidden);
+    s.put(&prompt("new", Some("tail")).to_string(), true, Row::Shown);
+    s.shown(&reply("n1", "new", "mn", &[]));
+    s.put(&with(prompt("side", None), &json!({"isSidechain": true})).to_string(), false, Row::Hidden);
+    s.shown(&reply("n2", "n1", "mn", &[]));
+    s.shown(&without_uuid(reply("legacy", "n2", "ml", &[])));
+    s.put(&prompt("edit", Some("n1")).to_string(), true, Row::Shown);
+    s.shown(&reply("e-a", "edit", "me", &[]));
+    s.put(&progress("g2", "e-a").to_string(), false, Row::Hidden);
+    s.shown(&prompt("pg", Some("g2")));
+    s.shown(&reply("pg-a", "pg", "mp", &[]));
+    s.put(&boundary("b").to_string(), false, Row::Summarized);
+    s.shown(&with(line("user", "sum", Some("b"), &json!({"content": "Summary"})), &json!({"isCompactSummary": true})));
+    s.put(&with(line("user", "meta", Some("sum"), &json!({"content": "<x>"})), &json!({"isMeta": true})).to_string(), false, Row::Hidden);
+    s.put(&huge_reply("huge", "meta", huge), false, Row::Large);
+    let attachment = format!(r#"{{"parentUuid":"huge","isSidechain":false,"attachment":{{"type":"file","content":"{}"}},"type":"attachment","uuid":"att"}}"#, "y".repeat(huge));
+    s.put(&attachment, false, Row::Hidden);
+    // After a record not read the link is not known: no seam.
+    s.shown(&prompt("after", Some("unknown")));
+    s.shown(&reply("after-a", "after", "ma", &[]));
+    s.put(&prompt("resume", Some("phantom")).to_string(), true, Row::Shown);
+    s.shown(&reply("ra", "resume", "mr", &[]));
+    for line in turns("y", 2, Some("ra")).0 {
+        s.shown(&line);
+    }
+    s.logs.last_mut().unwrap().push_str(r#"{"type":"user","uuid":"cut""#);
+    s.logs.push(String::new());
+    s.logs.push(String::new());
+    // No seam across logs.
+    s.shown(&prompt("zp0", Some("yr1-elsewhere")));
+    s.shown(&reply("za0", "zp0", "mz", &[]));
+    s.logs.last_mut().unwrap().push_str(r#"{"type":"user","uuid":"live","mess"#);
+    s
+}
+
+/// Pages filled in any order, from either side, at budgets from one row to
+/// half a megabyte, give the rows said by hand, each read within its cap,
+/// every torn line counted once and the line being written said.
+#[test]
+fn any_order_of_fills_gives_the_rows_said_by_hand() {
+    let dir = tempfile::tempdir().unwrap();
+    let huge = 600_000;
+    let script = mixed(huge);
+    let paths = script.write(dir.path());
+    let expected = &script.rows;
+    assert_eq!(expected.iter().filter(|row| row.ends_with(EARLIER)).count(), 3);
+    let large = Budget { lines: 1000, bytes: 64 << 10, scan: 256 << 10 };
+    assert!(large.cap() < huge as u64);
+    for budget in [ROW, large] {
+        for direction in [Direction::Up, Direction::Down] {
+            let (mut transcript, token) = open(&paths);
+            let mut all = Vec::new();
+            let mut next = Some(token);
+            while let Some(token) = next {
+                let page = fill(&mut transcript, token, direction, budget);
+                all = if direction == Direction::Up { [rows(&page), all].concat() } else { [all, rows(&page)].concat() };
+                next = hole(&page);
+            }
+            assert_eq!(&all, expected, "{direction:?} by {budget:?}");
+        }
+    }
+    let mut seed: u64 = 7;
+    for _ in 0..60 {
+        let (mut transcript, token) = open(&paths);
         let mut pages: Vec<Item> = vec![Item::Hole(token)];
+        let (mut torn, mut writing) = (0, false);
         while let Some(i) = pages.iter().position(|item| matches!(item, Item::Hole(_))) {
             let Item::Hole(token) = pages[i] else { unreachable!() };
             seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
             let direction = if seed >> 63 == 0 { Direction::Up } else { Direction::Down };
-            let budget = Budget { lines: 1 + (seed >> 20) as usize % 6, bytes: 50 + (seed >> 40) % 3000, scan: 50 + (seed >> 30) % 5000 };
-            let page = transcript.fill(token, direction, budget).unwrap();
+            let budget = match (seed >> 40) % 4 {
+                0 => ROW,
+                1 => large,
+                _ => Budget { lines: 1 + (seed >> 20) as usize % 6, bytes: 1 + (seed >> 8) % 3000, scan: 4096 + (seed >> 30) % 60_000 },
+            };
+            let page = fill(&mut transcript, token, direction, budget);
             assert!(page.items.iter().filter(|item| matches!(item, Item::Hole(_))).all(|item| *item == Item::Hole(TOKEN)));
+            (torn, writing) = (torn + page.torn, writing || page.writing);
             pages.splice(i..=i, page.items);
         }
-        assert_eq!(items(&Page { items: pages, ..Page::default() }), expected);
+        assert_eq!(&rows(&Page { items: pages, ..Page::default() }), expected);
+        assert_eq!((torn, writing), (2, true));
     }
 }
+
+/// Every cut between two rows of the mixed logs, a row at a time from each
+/// side.
+#[test]
+fn every_cut_of_the_mixed_logs_gives_the_rows_said_by_hand() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = mixed(20_000);
+    let paths = script.write(dir.path());
+    let row = Budget { lines: 1, bytes: 1, scan: 2048 };
+    assert!(row.cap() < 20_000);
+    every_cut(&paths, row, &script.rows, rows);
+}
+
+/// `.pipe` for building a value in place.
+trait Pipe: Sized {
+    fn pipe(self, f: impl FnOnce(Self) -> Self) -> Self {
+        f(self)
+    }
+}
+
+impl Pipe for Value {}
 
 #[cfg(target_os = "linux")]
 mod io_bounds {
     use super::*;
+
+    /// What reading this thread's counters adds to them.
+    const SLACK: u64 = 1024;
 
     /// Bytes this thread has read, buffered positional reads included.
     fn thread_rchar() -> u64 {
@@ -480,7 +949,7 @@ mod io_bounds {
         let budget = Budget { lines: 20, bytes: 64 << 10, scan: 256 << 10 };
         let page = transcript.fill(token.unwrap(), Direction::Up, budget).unwrap();
         let read = thread_rchar() - before;
-        assert!(read < 2 << 20 && page.scanned <= read, "read {read}, reported {}", page.scanned);
+        assert!(page.scanned <= read && read <= budget.cap() + SLACK, "read {read}, reported {}", page.scanned);
         assert!(uuids(&page).is_empty() && hole(&page).is_some() && page.writing);
     }
 
@@ -496,10 +965,29 @@ mod io_bounds {
         ]);
         let (mut transcript, token) = open(&[path]);
         let before = thread_rchar();
-        let page = transcript.fill(token, Direction::Up, TIGHT).unwrap();
+        let page = transcript.fill(token, Direction::Up, ROW).unwrap();
         let actual = thread_rchar() - before;
         assert_eq!(uuids(&page), ["tail"]);
-        assert!(actual < 1 << 20 && page.scanned <= actual, "read {actual}, reported {}", page.scanned);
+        assert!(page.scanned <= actual && actual <= ROW.cap() + SLACK, "read {actual}, reported {}", page.scanned);
+    }
+
+    /// Every fill of the mixed logs reads what it says, within its cap.
+    #[test]
+    fn every_fill_reads_what_it_says_within_its_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = mixed(300_000).write(dir.path());
+        for (direction, budget) in [(Direction::Up, ROW), (Direction::Down, ROW), (Direction::Up, Budget { lines: 7, bytes: 900, scan: 10_000 })] {
+            let (mut transcript, token) = open(&paths);
+            let mut next = Some(token);
+            while let Some(token) = next {
+                let before = thread_rchar();
+                let page = transcript.fill(token, direction, budget).unwrap();
+                let read = thread_rchar() - before;
+                assert!(page.scanned <= read && read <= page.scanned + SLACK, "read {read}, reported {}", page.scanned);
+                assert!(page.scanned <= budget.cap());
+                next = hole(&page);
+            }
+        }
     }
 
     /// The first two pages read the same, and say so, whatever the log's size.
