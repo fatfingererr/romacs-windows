@@ -1622,7 +1622,7 @@ impl Vm {
         let body = Form::List(std::iter::once(Form::Sym(head.into())).chain(params.iter().cloned()).collect());
         let scope = std::mem::replace(&mut self.mutator.dynamic_scope, false);
         let regime = std::mem::replace(&mut self.mutator.lazy_regime, false);
-        let compiled = self.compile_permanent(|vm| vm.function(&params, &[body], &NameMap::default(), &NameSet::default()));
+        let compiled = self.compile_permanent(|vm| vm.function(&params, &[body], &NameMap::default(), &crate::LocalSpecials::default()));
         self.mutator.lazy_regime = regime;
         self.mutator.dynamic_scope = scope;
         let (id, _) = compiled?;

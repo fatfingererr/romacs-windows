@@ -191,7 +191,7 @@ impl Vm {
                 items[0].list().unwrap(),
                 &items[1..],
                 &NameMap::default(),
-                &NameSet::default(),
+                &crate::LocalSpecials::default(),
             );
             self.macros = macros;
             let (function, _) = compiled.expect("valid built-in annotation function");
