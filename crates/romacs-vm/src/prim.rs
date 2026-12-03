@@ -2358,14 +2358,6 @@ pub(crate) use leaf::{Leaf, Kind, NearParen, SyntaxOp, SyntaxOutcome, CallOutput
 #[cfg(test)]
 pub(crate) use leaf::{NO_RUNS, NO_TAILS, RUN_CHARS, TAILS_PASSED};
 
-/// Redisplay's window start over the host's layout (Leaf::hosted_window_start).
-pub(crate) fn hosted_window_start(vm: &mut Vm, window: Value, start: i64, point: i64, minimal: bool, back: i64) -> std::result::Result<Option<i64>, String> {
-    Leaf::new(vm).hosted_window_start(window, start, point, minimal, back).map_err(|fault| match fault {
-        Fault::Error(text) => text,
-        _ => "the host's layout cannot choose this window start".into(),
-    })
-}
-
 /// The stretches SPECS, a list, make in WINDOW's header or mode line
 /// (Leaf::band_stretches).
 pub(crate) fn band_stretches(vm: &mut Vm, window: Value, specs: Value) -> std::result::Result<Vec<Option<romacs_layout_input::StretchWidth>>, Fault> {
@@ -2392,12 +2384,6 @@ pub(crate) fn window_text_shows_glyphs(vm: &mut Vm, window: Value, from: usize, 
 /// The line numbers WINDOW shows from position FIRST (`Leaf::window_line_numbers`).
 pub(crate) fn window_line_numbers(vm: &mut Vm, window: Value, first: i64) -> std::result::Result<Option<LineLabels>, Fault> {
     Leaf::new(vm).window_line_numbers(window, first)
-}
-
-/// Where the screen lines a window shows end over the host's layout
-/// (Leaf::hosted_rows_end).
-pub(crate) fn hosted_rows_end(vm: &mut Vm, window: Value, start: i64, rows: i64) -> std::result::Result<i64, Fault> {
-    Leaf::new(vm).hosted_rows_end(window, start, rows)
 }
 
 /// The first position from POS before END where redisplay calls
