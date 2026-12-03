@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use cef::{Browser, Registration};
 use romacs_browser::control::Sender;
 use romacs_browser::frames::Frames;
+use romacs_browser::hold::{Hold, Offer};
 use romacs_browser_proto::{PageEvent, PageState, Push, Request, Viewport};
 
 /// One page the session opened.
@@ -43,7 +44,7 @@ pub struct Page {
     /// load started at the same URL, where it ends nothing.
     pub error_end: Option<String>,
     /// Input held until the page's document paints, and what waits behind it.
-    pub hold: crate::hold::Hold,
+    pub hold: Hold,
     /// The mouse buttons down on the page, as CEF's event flags.
     pub buttons: u32,
 }
@@ -181,6 +182,7 @@ impl Helper {
         }
         if error_end { return }
         if url.starts_with("chrome-error:") || entry.started_url.as_deref() != Some(url) { return }
+        entry.error_end = None;
         if entry.requested.is_empty() {
             let before = entry.state.clone();
             (entry.state.loading, entry.state.progress) = (false, 1.0);
@@ -232,10 +234,10 @@ impl Helper {
     }
 
     /// Offer REQUEST, input or a navigation, to PAGE's hold.
-    pub fn offer(&mut self, page: u64, request: Request) -> crate::hold::Offer {
+    pub fn offer(&mut self, page: u64, request: Request) -> Offer {
         match self.pages.get_mut(&page) {
             Some(entry) => entry.hold.offer(request),
-            None => crate::hold::Offer::Now(request),
+            None => Offer::Now(request),
         }
     }
 

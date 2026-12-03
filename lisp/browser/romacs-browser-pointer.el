@@ -44,7 +44,7 @@ place in the object, as it is: surface-local logical pixels, which are
 the page's CSS pixels at any scale.  Elsewhere (a frame with no display
 shows the object as text, from the text area's top left; another
 window; outside any) it is its place in WINDOW's text area
-\=(`romacs-browser--window-xy'), in the frame's units, made device
+\(`romacs-browser--window-xy'), in the frame's units, made device
 pixels and then CSS ones."
   (if (and (eq (posn-window position) window) (eq (car-safe (posn-image position)) 'surface))
       (posn-object-x-y position)

@@ -144,10 +144,10 @@ going on with the other pages."
   (maphash (lambda (page buffer)
              (when (buffer-live-p buffer)
                (with-current-buffer buffer
-                 (when (and romacs-browser--view (eq page romacs-browser-page)
-                            (not (plist-get (romacs-browser-page-state page) :dead)))
+                 (when (and romacs-browser--view (eq page romacs-browser-page))
                    (with-demoted-errors "Browser view: %S"
-                     (romacs-browser--tell-view page (romacs-browser--want-view buffer)))))))
+                     (unless (plist-get (romacs-browser-page-state page) :dead)
+                       (romacs-browser--tell-view page (romacs-browser--want-view buffer))))))))
            romacs-browser--buffers))
 
 (defun romacs-browser--free-surface ()

@@ -9,7 +9,7 @@ use cef::*;
 use romacs_browser_proto::{Go, PageState, Push, Request, Viewport};
 
 use crate::client;
-use crate::hold::Offer;
+use romacs_browser::hold::{Hold, Offer};
 use crate::state::{self, Page};
 
 /// The longest a shown page's input waits for its document to paint
@@ -124,7 +124,7 @@ fn arm(page: u64, hold: u64) { cef::post_delayed_task(ThreadId::UI, Some(&mut De
 /// Carry out what PAGE's hold let go, in order, here: until it is empty
 /// or a carried navigation's document must paint first.
 fn drain(page: u64) {
-    while let Some(request) = state::with(|helper| helper.pages.get_mut(&page).and_then(|entry| entry.hold.next())).flatten() {
+    while let Some(request) = state::with(|helper| helper.pages.get_mut(&page).and_then(|entry| entry.hold.pop())).flatten() {
         perform(request);
     }
     if let Some(hold) = state::with(|helper| helper.pages.get_mut(&page).and_then(|entry| entry.hold.rearm())).flatten() {
@@ -165,7 +165,7 @@ fn open(page: u64, url: &str, viewport: Viewport, hidden: bool, load: u32) {
             let state = PageState { url: url.to_owned(), loading: true, ..PageState::default() };
             helper.pages.insert(page, Page {
                 browser: None, viewport, state, dirty: true, observer: None, requested: vec![(load, Some(url.to_owned()))], latest: load, started: 0, error_end: None,
-                started_url: None, failed: None, hold: crate::hold::Hold::new(hidden), buttons: 0,
+                started_url: None, failed: None, hold: Hold::new(hidden), buttons: 0,
             });
         }
         fresh.then_some(helper.frames.is_some())

@@ -147,7 +147,8 @@ Customize and `setopt' do that."
   "A keymap sending every page key not in EXCEPTIONS to `romacs-browser-send-key'.
 Built on `romacs-term-passthrough-keymap' so terminals and browser pages
 share one key-ownership model, plus Control chords on non-letter ASCII
-characters such as `C-/' that a terminal cannot encode."
+characters (such as `C-/') and `C-S-<letter>' chords (such as `C-S-z')
+that a terminal cannot encode."
   (let ((map (romacs-term-passthrough-keymap exceptions 'romacs-browser-send-key))
         (skip (mapcar (lambda (k) (key-description (kbd k))) exceptions)))
     (dolist (code (number-sequence 33 126))
@@ -156,6 +157,11 @@ characters such as `C-/' that a terminal cannot encode."
           (let ((key (vector (logior code mod))))
             (unless (member (key-description key) skip)
               (define-key map key 'romacs-browser-send-key))))))
+    (dolist (code (number-sequence 1 26))
+      (dolist (mod '(#x2000000 #xa000000))
+        (let ((key (vector (logior code mod))))
+          (unless (member (key-description key) skip)
+            (define-key map key 'romacs-browser-send-key)))))
     map))
 
 (defun romacs-browser--route-maps ()
@@ -203,10 +209,11 @@ keymap follows when the next key sequence starts."
   (or (and (romacs-browser--live-p) romacs-browser-page)
       (user-error "This buffer shows no live page")))
 
-(defun romacs-browser--eval (expression)
-  "Evaluate the JavaScript EXPRESSION in this buffer's page; its value."
+(defun romacs-browser--eval (expression &optional timeout)
+  "Evaluate the JavaScript EXPRESSION in this buffer's page, waiting at most
+TIMEOUT seconds (10 by default); return its value."
   (plist-get (plist-get (romacs-browser-call (romacs-browser--page) "Runtime.evaluate"
-                                             (list :expression expression :returnByValue t) 10)
+                                             (list :expression expression :returnByValue t) (or timeout 10))
                         :result)
              :value))
 
@@ -504,9 +511,12 @@ the first one in view; with none in view, keys still go to the page."
   "Leave Insert or Passthrough for Normal, taking the focus from the
 page's text field so its next state does not enter Insert again."
   (interactive nil romacs-browser-mode)
-  (ignore-errors (romacs-browser--eval "document.activeElement && document.activeElement.blur(), true"))
   (romacs-browser--set-key-state 'normal)
-  (romacs-browser--use-state-map))
+  (romacs-browser--use-state-map)
+  (condition-case nil
+      (let ((inhibit-quit nil))
+        (romacs-browser--eval "document.activeElement && document.activeElement.blur(), true" 0.2))
+    ((error quit) nil)))
 
 (defun romacs-browser-passthrough ()
   "Toggle Passthrough, where keys go to the page but C-c, C-x, M-x and

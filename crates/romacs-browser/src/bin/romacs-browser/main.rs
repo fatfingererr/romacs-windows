@@ -18,7 +18,6 @@
 mod client;
 mod ffi;
 mod gui;
-mod hold;
 mod keys;
 mod paint;
 mod pointer;

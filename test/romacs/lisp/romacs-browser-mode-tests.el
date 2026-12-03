@@ -14,7 +14,7 @@
 (require 'cl-lib)
 (require 'romacs-browser-mode)
 
-(declare-function romacs-browser--key "prims/browser.rs" (id event))
+(declare-function romacs-browser--key "prims/browser.rs" (id event &optional editing))
 (declare-function romacs-browser--text "prims/browser.rs" (id string))
 (declare-function romacs-browser-page-state "prims/browser.rs" (id))
 (declare-function romacs-browser--bind-surface "prims/browser.rs" (id))
@@ -284,6 +284,7 @@ C-h, C-g, C-q and ESC; Passthrough sends ESC and keeps C-c C-j."
     (should (eq (lookup-key insert [down]) 'romacs-browser-send-key))
     (should (eq (lookup-key insert (kbd "C-y")) 'romacs-browser-send-key))
     (should (eq (lookup-key insert (kbd "C-/")) 'romacs-browser-send-key))
+    (should (eq (lookup-key insert (kbd "C-S-z")) 'romacs-browser-send-key))
     (should-not (lookup-key insert (kbd "C-x")))
     (should-not (lookup-key insert (kbd "M-x")))
     (should-not (lookup-key insert (kbd "C-h")))
@@ -292,7 +293,25 @@ C-h, C-g, C-q and ESC; Passthrough sends ESC and keeps C-c C-j."
     (should (eq (lookup-key insert [escape]) 'romacs-browser-normal))
     (should (eq (lookup-key pass [escape]) 'romacs-browser-send-key))
     (should (eq (lookup-key pass (kbd "C-/")) 'romacs-browser-send-key))
+    (should (eq (lookup-key pass (kbd "C-S-z")) 'romacs-browser-send-key))
     (should (eq (lookup-key pass (kbd "C-c C-j")) 'romacs-browser-passthrough))))
+
+(ert-deftest romacs-browser-normal-exits-insert-before-blur ()
+  "`romacs-browser-normal' switches state and keymap immediately, even if
+blurring a hung page is interrupted with C-g, and bounds the blur wait."
+  (with-temp-buffer
+    (romacs-browser-mode)
+    (romacs-browser--set-key-state 'insert)
+    (romacs-browser--use-state-map)
+    (let ((seen-timeout nil))
+      (cl-letf (((symbol-function 'romacs-browser--eval)
+                 (lambda (_expr &optional timeout)
+                   (setq seen-timeout timeout)
+                   (signal 'quit nil))))
+        (romacs-browser-normal))
+      (should (eq romacs-browser-key-state 'normal))
+      (should (eq (current-local-map) romacs-browser-mode-map))
+      (should (and (numberp seen-timeout) (<= seen-timeout 0.5))))))
 
 ;;;; The page in its buffer, on the stand-in helper
 

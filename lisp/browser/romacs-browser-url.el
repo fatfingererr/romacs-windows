@@ -167,11 +167,14 @@ entries newest first and their count, or nil when FILE kept growing."
       (let* ((size (romacs-browser--history-size file))
              (entries (romacs-browser--history-dedupe (car (romacs-browser--history-read file)) max))
              (temp (make-temp-file (expand-file-name ".browser-history-" (file-name-directory (expand-file-name file))))))
-        (write-region (romacs-browser--history-format entries) nil temp nil 'silent)
-        (if (not (equal size (romacs-browser--history-size file)))
-            (delete-file temp)
-          (rename-file temp file t)
-          (setq kept entries done t)))
+        (unwind-protect
+            (progn
+              (write-region (romacs-browser--history-format entries) nil temp nil 'silent)
+              (when (equal size (romacs-browser--history-size file))
+                (rename-file temp file t)
+                (setq kept entries done t)))
+          (when (file-exists-p temp)
+            (ignore-errors (delete-file temp)))))
       (setq tries (1- tries)))
     (and done (cons kept (length kept)))))
 
