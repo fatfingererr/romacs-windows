@@ -71,12 +71,12 @@ the buffer killed."
         (prog1 (plist-get (romacs-browser-page-state romacs-browser-page) :url)
           (kill-buffer))))))
 
-(defun romacs-browser-paths-tests--in-dired (dir command)
-  "Call COMMAND in a Dired buffer of DIR, on its line of page.html."
+(defun romacs-browser-paths-tests--in-dired (dir command &optional file)
+  "Call COMMAND in a Dired buffer of DIR, on its line of FILE (default page.html)."
   (let ((dired (dired-noselect dir)))
     (unwind-protect
         (with-current-buffer dired
-          (dired-goto-file (expand-file-name "page.html" dir))
+          (dired-goto-file (expand-file-name (or file "page.html") dir))
           (funcall command))
       (kill-buffer dired))))
 
@@ -246,16 +246,23 @@ browser buffers."
   (let* ((dir (file-name-as-directory (make-temp-file "romacs-browser-s4" t)))
          (file (expand-file-name "page.html" dir))
          (file-url (browse-url-file-url file))
+         (txt-file (expand-file-name "note.txt" dir))
+         (txt-url (browse-url-file-url txt-file))
          (romacs-browser-cef-path (list dir))
          (before (romacs-browser-paths-tests--browsers)))
     (write-region "<!doctype html><title>T</title>" nil file nil 'silent)
+    (write-region "plain text" nil txt-file nil 'silent)
     (unwind-protect
         (progn
-          ;; Custom `browse-url-browser-function' honoured by `dired-do-browse'.
+          ;; Custom `browse-url-browser-function' honoured by `dired-do-browse',
+          ;; including for non-HTML files despite `browse-url-default-handlers'.
           (let* ((custom nil)
-                 (browse-url-browser-function (lambda (u &rest _) (setq custom u))))
+                 (browse-url-browser-function (lambda (u &rest _) (push u custom))))
+            (should browse-url-default-handlers)
             (romacs-browser-paths-tests--in-dired dir #'dired-do-browse)
-            (should (equal custom file-url)))
+            (romacs-browser-paths-tests--in-dired dir #'dired-do-browse "note.txt")
+            (should (equal (nreverse custom) (list file-url txt-url)))
+            (should-not (get-file-buffer txt-file)))
           ;; Without CEF, all compatibility and search entry points reach secondary.
           (let* ((seen nil)
                  (browse-url-browser-function 'romacs-browser-browse-url)
@@ -263,6 +270,7 @@ browser buffers."
                  (romacs-browser-search-engines '(("t" . "http://127.0.0.1:1/q=%s")))
                  (romacs-browser-default-search-engine "t"))
             (romacs-browser-paths-tests--in-dired dir #'dired-do-browse)
+            (romacs-browser-paths-tests--in-dired dir #'dired-do-browse "note.txt")
             (with-temp-buffer
               (insert "hello")
               (goto-char 2)
@@ -273,9 +281,10 @@ browser buffers."
               (let ((command-line-args-left (list "http://127.0.0.1:1/cli")))
                 (eww-browse)))
             (should (equal (nreverse seen)
-                           (list file-url "http://127.0.0.1:1/q=hello"
+                           (list file-url txt-url "http://127.0.0.1:1/q=hello"
                                  "http://127.0.0.1:1/eww" file-url
                                  "http://127.0.0.1:1/cli")))
+            (should-not (get-file-buffer txt-file))
             (should (equal (romacs-browser-paths-tests--browsers) before))))
       (delete-directory dir t))))
 

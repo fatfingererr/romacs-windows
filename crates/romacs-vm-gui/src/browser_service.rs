@@ -271,7 +271,11 @@ fn settle(shared: &Arc<Shared>, owned: &Arc<Mutex<Owned>>, generation: u64, star
     let (running, exited, failure) = match started.map(|helper| connect(shared, owned, generation, helper, made)) {
         Ok(Ok((running, exited))) => (running, exited, None),
         Ok(Err((exited, error))) => (false, exited, Some(error)),
-        Err(error) => (false, lock(owned).ending.is_empty(), Some(error)),
+        Err(error) => {
+            let mut link = lock(owned);
+            link.ending.retain(|(_, pidfd)| !browser_start::exits_within(pidfd, Duration::ZERO));
+            (false, link.ending.is_empty(), Some(error))
+        }
     };
     if let Some(error) = failure { fail_start(shared, owned, generation, &error); }
     if exited {
@@ -777,6 +781,34 @@ mod tests {
         svc.shutdown_handle().run();
         assert!(lock(&svc.owned).waiting.is_none());
         assert!(lock(&svc.owned).temporary.is_empty(), "temporary profile cleaned after confirmed exit");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Two-step shutdown during startup: explicit `shutdown()` retires
+    /// `waiting` into `ending`, and an immediate final `Shutdown::run()` still
+    /// observes child exit before cleaning temporary profiles.
+    #[test]
+    fn explicit_shutdown_during_startup_then_final_exit_cleans_after_exit() {
+        let (dir, cef) = scratch("explicit-startup");
+        std::fs::write(cef.join("STUB-SLOW"), b"").expect("slow marker");
+        let mut svc = service(&dir, None);
+        let open = BrowserOpen { url: "about:blank".into(), cef_path: vec![cef], helper: Some(STUB.into()), profile: None, ..open() };
+        let _page = svc.open(&open).expect("open");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while lock(&svc.owned).waiting.is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(lock(&svc.owned).waiting.is_some(), "child tracked in waiting");
+        let temp_dirs = lock(&svc.owned).temporary.clone();
+        assert!(!temp_dirs.is_empty(), "temporary profile recorded");
+        svc.shutdown();
+        svc.shutdown_handle().run();
+        assert!(lock(&svc.owned).waiting.is_none());
+        assert!(lock(&svc.owned).ending.is_empty());
+        assert!(lock(&svc.owned).temporary.is_empty());
+        for temp in temp_dirs {
+            assert!(!temp.exists(), "temporary profile {} removed after confirmed exit", temp.display());
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 }

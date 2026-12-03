@@ -5551,13 +5551,15 @@ when it decides whether to split the window horizontally or vertically."
   (interactive nil dired-mode)
   (info (dired-get-file-for-visit)))
 
-(declare-function browse-url-file-url "browse-url" (file))
+(defvar browse-url-default-handlers) ; from browse-url.el
+(declare-function browse-url-of-file "browse-url" (&optional file))
 
 (defun dired-do-browse ()
-  "In Dired, open this line's file via `browse-url', by its file:// URL."
+  "In Dired, open this line's file in a web browser via `browse-url-of-file'."
   (interactive nil dired-mode)
   (require 'browse-url)
-  (browse-url (browse-url-file-url (dired-get-file-for-visit))))
+  (let ((browse-url-default-handlers nil))
+    (browse-url-of-file (dired-get-file-for-visit))))
 
 (define-obsolete-function-alias 'dired-do-eww #'dired-do-browse "0.0.23")
 

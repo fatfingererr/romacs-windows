@@ -83,7 +83,7 @@ pub(crate) fn wire(request: &Request) -> Result<Vec<u8>, String> {
 #[derive(Default)]
 pub(crate) struct Retired {
     connection: Option<Connection>,
-    waiting: Option<OwnedFd>,
+    waiting: Option<(i32, OwnedFd)>,
 }
 
 impl Retired {
@@ -103,11 +103,16 @@ impl Owned {
 
     /// Let go of the helper, waiting on nothing: the link drops, and a
     /// helper not ready yet has its group killed (its start then fails, and
-    /// reaps it).
+    /// reaps it). Both a waiting and a running helper are tracked in `ending`
+    /// so an immediate session exit still observes exit before deleting
+    /// temporary profiles.
     pub(crate) fn let_go(&mut self) -> Retired {
         let waiting = self.waiting.take().map(|(pid, pidfd)| {
             let _ = romacs_keeper::spawn::signal(&pidfd, Some(pid), libc::SIGKILL);
-            pidfd
+            if let Ok(tracked) = pidfd.try_clone() {
+                self.ending.push((pid, tracked));
+            }
+            (pid, pidfd)
         });
         let connection = match std::mem::take(&mut self.link) { Link::Running(connection) => Some(connection), _ => None };
         if let Some(child) = connection.as_ref().map(|connection| &connection.child) && let Ok(pidfd) = child.pidfd.try_clone() {
@@ -123,19 +128,29 @@ pub(crate) fn remove_profile(owned: &Mutex<Owned>, dir: &PathBuf) {
     lock(owned).temporary.retain(|kept| kept != dir);
 }
 
-/// End RETIRED: a running helper gets `Shutdown`, a moment's grace, then
-/// its group killed; its temporary profile goes only once its exit is
-/// observed. Returns whether every retired helper's exit was observed.
+/// End RETIRED: a waiting helper's exit is observed, a running helper gets
+/// `Shutdown`, a moment's grace, then its group killed; its temporary profile
+/// goes only once its exit is observed. Returns whether every retired helper's
+/// exit was observed.
 pub(crate) fn end(retired: Retired, owned: &Mutex<Owned>) -> bool {
-    let Some(Connection { writer, child, temporary, .. }) = retired.connection else { return true };
-    if let Ok(wire) = wire(&Request::Shutdown) { let _ = writer.send(wire); }
-    drop(writer);
-    let exited = browser_start::end(&child, Duration::from_secs(1)).is_some();
-    if exited {
-        if let Some(dir) = temporary { remove_profile(owned, &dir); }
-        lock(owned).ending.retain(|(pid, _)| *pid != child.pid);
-    }
-    exited
+    let waiting_exited = retired.waiting.is_none_or(|(pid, pidfd)| {
+        let exited = browser_start::exits_within(&pidfd, Duration::from_secs(1));
+        if exited {
+            lock(owned).ending.retain(|(tracked, _)| *tracked != pid);
+        }
+        exited
+    });
+    let conn_exited = retired.connection.is_none_or(|Connection { writer, child, temporary, .. }| {
+        if let Ok(wire) = wire(&Request::Shutdown) { let _ = writer.send(wire); }
+        drop(writer);
+        let exited = browser_start::end(&child, Duration::from_secs(1)).is_some();
+        if exited {
+            if let Some(dir) = temporary { remove_profile(owned, &dir); }
+            lock(owned).ending.retain(|(pid, _)| *pid != child.pid);
+        }
+        exited
+    });
+    waiting_exited && conn_exited
 }
 
 /// Wait for the helpers ENDING, whose ends another thread has, to exit:
@@ -191,11 +206,10 @@ impl Shutdown {
     /// would write its profile again.
     pub fn run(&self) {
         let retired = lock(&self.0).let_go();
-        let waiting_exited = retired.waiting.as_ref().is_none_or(|pidfd| browser_start::exits_within(pidfd, Duration::from_secs(1)));
-        let conn_exited = end(retired, &self.0);
+        let retired_exited = end(retired, &self.0);
         let ending = std::mem::take(&mut lock(&self.0).ending);
         let ending_exited = await_ending(&ending, Duration::from_secs(2));
-        if waiting_exited && conn_exited && ending_exited {
+        if retired_exited && ending_exited {
             let dirs = std::mem::take(&mut lock(&self.0).temporary);
             for dir in dirs { let _ = std::fs::remove_dir_all(dir); }
         } else {
@@ -228,6 +242,32 @@ mod tests {
         let ending = std::mem::take(&mut lock(&owned).ending);
         assert!(!await_ending(&ending, Duration::from_millis(10)));
         assert!(dir.exists(), "profile preserved while exit is unconfirmed");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Explicit `let_go` while a helper is still in `waiting` clones its pidfd
+    /// into `ending`, so a subsequent final exit still observes exit before
+    /// removing temporary profiles.
+    #[test]
+    fn explicit_let_go_during_startup_tracks_waiting_for_final_exit() {
+        let dir = std::env::temp_dir().join(format!("romacs-startup-let-go-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("profile dir");
+        let unready = rustix::event::eventfd(0, rustix::event::EventfdFlags::CLOEXEC | rustix::event::EventfdFlags::NONBLOCK).expect("eventfd");
+        let owned = Arc::new(Mutex::new(Owned {
+            waiting: Some((0, unready)),
+            temporary: vec![dir.clone()],
+            ..Owned::default()
+        }));
+        let _retired = lock(&owned).let_go();
+        assert!(lock(&owned).waiting.is_none());
+        assert_eq!(lock(&owned).ending.len(), 1, "waiting pidfd tracked in ending");
+
+        // Second step: final exit finds the pidfd in `ending` even though
+        // `waiting` was already taken by the explicit shutdown.
+        let ending = std::mem::take(&mut lock(&owned).ending);
+        assert!(!await_ending(&ending, Duration::from_millis(10)));
+        assert!(dir.exists(), "profile preserved until startup child exits");
         let _ = std::fs::remove_dir_all(dir);
     }
 }
