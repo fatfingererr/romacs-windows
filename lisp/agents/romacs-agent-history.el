@@ -356,6 +356,116 @@ by HARNESS's history, or nil."
   "Whether HARNESS's history reads its transcripts a page at a time."
   (and (romacs-agent-history--get harness :page-events) t))
 
+(declare-function romacs-agent--record-answer "romacs-agent-record" (note))
+
+(defun romacs-agent-history-segment-logs (session)
+  "Resolved harness log paths for SESSION's segments, oldest first:
+\(HARNESS . PATHS) when every segment belongs to one paged harness, every
+file is readable on disk, and at least one file holds bytes; nil otherwise.
+For a legacy manifest without explicit `segments', derives them from exact
+`renew' notes once and persists `segments' when all files resolve."
+  (let ((explicit (romacs-agent-segments session)))
+    (when-let* ((segments (or explicit (romacs-agent--derive-legacy-segments session)))
+                (harness (plist-get (car segments) :harness))
+                ((romacs-agent-history-paged-p harness))
+                ((cl-every (lambda (seg) (eq (plist-get seg :harness) harness)) segments))
+                (finder (romacs-agent-history--get harness :find)))
+      (let ((paths nil) (ok t) (bytes 0))
+        (dolist (seg segments)
+          (let* ((dir (romacs-agent--home harness (plist-get seg :config-dir)))
+                 (path (and dir (funcall finder dir (plist-get seg :id))))
+                 (size (and path (file-readable-p path) (file-attribute-size (file-attributes path)))))
+            (if size
+                (progn (push path paths) (setq bytes (+ bytes size)))
+              (setq ok nil))))
+        (setq paths (nreverse paths))
+        (when (and ok (> bytes 0) paths)
+          (unless explicit
+            (romacs-agent--set-segments session segments)
+            (when (and (romacs-agent-dir session)
+                       (file-exists-p (expand-file-name "manifest.json" (romacs-agent-dir session))))
+              (ignore-errors
+                (romacs-agent--manifest-put session "segments" (romacs-agent--segments-object segments)))))
+          (cons harness paths))))))
+
+(defconst romacs-agent-history-page-answers-limit 20
+  "Maximum approval answer notes from `romacs.jsonl' shown on one page.")
+
+(defun romacs-agent-history-romacs-index (session)
+  "Read SESSION's `romacs.jsonl' into `(REQUESTS . ANSWERS)', or nil.
+REQUESTS maps turn uuid to `romacsRequest'; ANSWERS maps turn uuid to
+`(TOTAL . LIST)' holding at most `romacs-agent-history-page-answers-limit'
+decoded `attributed' events."
+  (let ((file (and (romacs-agent-dir session)
+                   (expand-file-name "romacs.jsonl" (romacs-agent-dir session)))))
+    (when (and file (file-readable-p file)
+               (> (or (file-attribute-size (file-attributes file)) 0) 0))
+      (let ((requests (make-hash-table :test #'equal))
+            (answers (make-hash-table :test #'equal)))
+        (with-temp-buffer
+          (insert-file-contents file)
+          (goto-char (point-min))
+          (while (not (eobp))
+            (let ((rec (ignore-errors
+                         (json-parse-string (buffer-substring-no-properties (point) (line-end-position))
+                                            :object-type 'hash-table :null-object :null :false-object :false))))
+              (when (hash-table-p rec)
+                (pcase (gethash "type" rec)
+                  ("sent"
+                   (let ((uuid (romacs-agent--value (gethash "uuid" rec)))
+                         (req (romacs-agent--value (gethash "request" rec))))
+                     (when (and (stringp uuid) req) (puthash uuid req requests))))
+                  ("answer"
+                   (when-let* ((uuid (romacs-agent--value (gethash "turnUuid" rec)))
+                               ((stringp uuid)))
+                     (let* ((cell (or (gethash uuid answers) (cons 0 nil)))
+                            (count (car cell)))
+                       (setcar cell (1+ count))
+                       (when (< count romacs-agent-history-page-answers-limit)
+                         (setcdr cell (cons (romacs-agent--record-answer rec) (cdr cell))))
+                       (puthash uuid cell answers)))))))
+            (forward-line 1)))
+        (maphash (lambda (k cell) (puthash k (cons (car cell) (nreverse (cdr cell))) answers)) answers)
+        (cons requests answers)))))
+
+(defun romacs-agent-history--flush-answers (pending omitted result)
+  "Push PENDING answer events and an optional OMITTED notice onto RESULT."
+  (dolist (ans pending) (push ans result))
+  (when (> omitted 0)
+    (push (list :type 'status :text (format "%d approval notes omitted (more in the journal view)" omitted)) result))
+  result)
+
+(defun romacs-agent-history-enrich-page (events index)
+  "Enrich harness-log page EVENTS using exact `romacs.jsonl' INDEX.
+Attaches `:request' only on exact turn `:uuid' matches and injects at most
+`romacs-agent-history-page-answers-limit' approval answer notes per page,
+noting overflow for the journal view.  Never guesses from text."
+  (if (not index)
+      events
+    (let ((requests (car index)) (answers (cdr index))
+          (remaining romacs-agent-history-page-answers-limit)
+          (result nil) (pending nil) (omitted 0))
+      (dolist (event events)
+        (cond
+         ((memq (plist-get event :type) '(input arrival))
+          (setq result (romacs-agent-history--flush-answers pending omitted result)
+                pending nil omitted 0)
+          (let* ((uuid (plist-get event :uuid))
+                 (req (and (stringp uuid) (gethash uuid requests)))
+                 (cell (and (stringp uuid) (gethash uuid answers))))
+            (push (if req (append event (list :request req)) event) result)
+            (when cell
+              (let ((take (min remaining (length (cdr cell)))))
+                (setq pending (seq-take (cdr cell) take)
+                      omitted (- (car cell) take)
+                      remaining (- remaining take))))))
+         ((eq (plist-get event :type) 'done)
+          (setq result (romacs-agent-history--flush-answers pending omitted result)
+                pending nil omitted 0)
+          (push event result))
+         (t (push event result))))
+      (nreverse (romacs-agent-history--flush-answers pending omitted result)))))
+
 (defun romacs-agent-history-page (harness handle &optional budget below)
   "The page above what is drawn of HANDLE's transcript, read by HARNESS's
 history within BUDGET (`romacs-agent-history-page' by default), BELOW
@@ -366,6 +476,20 @@ whether some of it is unread still."
     (cons (funcall (romacs-agent-history--get harness :page-events) (plist-get page :items) more below)
           more)))
 
+(defun romacs-agent-history-open-logs (harness logs &optional budget)
+  "The last page of HARNESS's LOGS (each PATH or (PATH . END), oldest
+first), read within BUDGET: (EVENTS . HANDLE), HANDLE naming the unread
+rest for `romacs-agent-history-page' and `romacs--harness-log-close', nil
+when read whole."
+  (if-let* ((handle (romacs--harness-log-open logs)))
+      (let ((keep nil))
+        (unwind-protect
+            (let ((page (romacs-agent-history-page harness handle budget)))
+              (setq keep (and (cdr page) handle))
+              (cons (car page) keep))
+          (unless keep (romacs--harness-log-close handle))))
+    (list nil)))
+
 (defun romacs-agent-history-open-page (harness imported &optional budget)
   "The last page of the transcript IMPORTED names (:path, and :size, how
 much of it was the harness's before Romacs went on with it), read by
@@ -375,14 +499,7 @@ rest of it, for `romacs-agent-history-page' and then
 is gone."
   (let ((path (plist-get imported :path)))
     (when (file-readable-p path)
-      (if-let* ((handle (romacs--harness-log-open (list (cons path (plist-get imported :size))))))
-          (let ((keep nil))
-            (unwind-protect
-                (let ((page (romacs-agent-history-page harness handle budget)))
-                  (setq keep (and (cdr page) handle))
-                  (cons (car page) keep))
-              (unless keep (romacs--harness-log-close handle))))
-        (list nil)))))
+      (romacs-agent-history-open-logs harness (list (cons path (plist-get imported :size))) budget))))
 
 (defun romacs-agent-history--window (harness imported)
   "The transcript IMPORTED names read whole by HARNESS's history: its last

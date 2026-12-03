@@ -553,11 +553,8 @@ writes not yet made, which the writer makes meanwhile, off the editor."
   (let ((count (+ (romacs-agent-writer-pending-count) (romacs-agent-writer--held))))
     (and (> count 0) (list (format "%d agent records not yet written" count)))))
 
-;; Late, after anything else that writes at the end, and before the usage
-;; log's last write (90), which records what it gave up on.
-(add-hook 'kill-emacs-hook #'romacs-agent-writer--at-exit 89)
-(add-hook 'warm-restart-before-handover-functions #'romacs-agent-writer--before-handover)
-(add-hook 'warm-restart-obstacle-functions #'romacs-agent-writer--obstacle)
+;; Exit and warm restart do not drain the old store (§13.10): while Romacs
+;; runs the writer still flushes in the background, and exit waits on no agent.
 
 (provide 'romacs-agent-writer)
 ;;; romacs-agent-writer.el ends here
