@@ -219,7 +219,7 @@ mod control_tests {
             entries: vec![],
             inline_bodies: vec![],
             free_entries: vec![],
-            k_entry: KEntry::default(),
+            k_entries: [KEntry::default(); K_ENTRIES],
             #[cfg(debug_assertions)]
             resume: None,
         }
@@ -347,7 +347,7 @@ mod control_tests {
             entries: vec![],
             inline_bodies: vec![],
             free_entries: vec![],
-            k_entry: KEntry::default(),
+            k_entries: [KEntry::default(); K_ENTRIES],
             #[cfg(debug_assertions)]
             resume: None,
         };
@@ -1491,8 +1491,8 @@ pub(super) struct Engine<'a> {
     entries: Vec<EntryCache>,
     inline_bodies: Vec<Option<InlineBody>>,
     free_entries: Vec<usize>,
-    /// What a continuation's call last entered through a symbol (`KEntry`).
-    k_entry: KEntry,
+    /// What continuation calls last entered through symbols (`KEntry`).
+    k_entries: [KEntry; K_ENTRIES],
     #[cfg(debug_assertions)]
     resume: Option<(*mut Value, *const Inst)>,
 }
@@ -1803,7 +1803,7 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor
         entries: program.entries,
         inline_bodies: program.inline_bodies,
         free_entries: program.free_entries,
-        k_entry: KEntry::default(),
+        k_entries: [KEntry::default(); K_ENTRIES],
         #[cfg(debug_assertions)]
         resume: None,
     };
@@ -4205,9 +4205,9 @@ unsafe fn t2_call(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
         t2_dispatch(e, r, pc, target, K_SAVED + saved, argc)
     }
 }
-/// A continuation's call of a symbol's closure, remembered from the last
-/// one (`t2_enter_closure`) so the next enters it without resolving the
-/// symbol: integers alone, so it holds no Value across a lend. SLOT's cell
+/// A continuation's call of a symbol's closure, remembered (`t2_enter_closure`)
+/// so the next call of that symbol enters it without resolving it: integers
+/// alone, so it holds no Value across a lend. SLOT's cell
 /// held a closure of FUNCTION, lowered, at WORLD_VERSION; every function
 /// cell write advances the version, and a hit reads the closure from the
 /// cell again. Only on `remember_symbol`'s terms: no alias, macro or
@@ -4219,15 +4219,19 @@ struct KEntry {
     function: usize,
     simple_arity: usize,
 }
+/// The `KEntry`s an engine keeps, each for the symbols whose slot is its
+/// index modulo their count: a hook's few members each keep their own.
+const K_ENTRIES: usize = 8;
 /// The closure TARGET's cell holds, its function and entry arity, when the
 /// engine's `KEntry` remembers TARGET.
 #[inline(always)]
 fn k_remembered(e: &mut Engine<'_>, target: Value) -> Option<(Value, usize, usize)> {
-    let k = e.k_entry;
-    if k.world_version != e.vm.world_version || target != Value::reference(k.slot + 1, 7) {
+    let slot = target.index_if(7)?.checked_sub(1)?;
+    let k = e.k_entries[slot % K_ENTRIES];
+    if k.world_version != e.vm.world_version || k.slot != slot {
         return None;
     }
-    let closure = e.vm.slots.get(k.slot)?.function;
+    let closure = e.vm.slots.get(slot)?.function;
     let function = closure.index_if(4).and_then(|i| e.vm.closures.get(i))?.function;
     if function != k.function {
         return None;
@@ -4251,7 +4255,7 @@ fn remember_k_entry(e: &mut Engine<'_>, symbol: Value, closure: Value, function:
     {
         return;
     }
-    e.k_entry = KEntry { slot, world_version: e.vm.world_version, function, simple_arity };
+    e.k_entries[slot % K_ENTRIES] = KEntry { slot, world_version: e.vm.world_version, function, simple_arity };
 }
 /// `K_CODE[1]`: run the continuation on `K_RES` and the saved registers;
 /// `K_CODE[3]` (`K_CAUGHT`): run a protected call's `caught` continuation
