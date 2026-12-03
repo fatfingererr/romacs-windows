@@ -2767,13 +2767,6 @@ See also `locale-charset-language-names', `locale-language-names',
                 ;; must match exactly.
                 (intern (downcase (match-string 0 locale))))))
 
-    (setq woman-locale
-          (or system-messages-locale
-              (let ((msglocale (getenv "LC_MESSAGES" frame)))
-                (if (zerop (length msglocale))
-                    locale
-                  (locale-translate msglocale)))))
-
     (when locale
       (setq locale (downcase locale))
 

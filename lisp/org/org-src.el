@@ -105,12 +105,11 @@ the labels are searched for only after htmlize has done its job."
   :group 'org-edit-structure ; FIXME this is not in the right group
   :type 'string)
 
-(defcustom org-edit-fixed-width-region-mode 'artist-mode
+(defcustom org-edit-fixed-width-region-mode 'picture-mode
   "The mode that should be used to edit fixed-width regions.
 These are the regions where each line starts with a colon."
   :group 'org-edit-structure
   :type '(choice
-	  (const artist-mode)
 	  (const picture-mode)
 	  (const fundamental-mode)
 	  (function :tag "Other (specify)")))
@@ -226,7 +225,7 @@ The shells are associated with `sh-mode'."
     ("beamer" . latex)
     ("calc" . fundamental)
     ("cpp" . c++)
-    ("ditaa" . artist)
+    ("ditaa" . picture)
     ("desktop" . conf-desktop)
     ("dot" . graphviz-dot)
     ("elisp" . emacs-lisp)

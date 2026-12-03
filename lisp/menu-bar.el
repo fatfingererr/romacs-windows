@@ -1775,10 +1775,6 @@ mail status in mode line"))
                                 (not (eq read-mail-command 'ignore)))
                   :help "Read your mail"))
 
-    (define-key menu [gnus]
-      '(menu-item "Read Net News" gnus
-                  :help "Read network news groups"))
-
     (define-key menu [separator-vc]
       menu-bar-separator)
 
@@ -1802,18 +1798,6 @@ mail status in mode line"))
 
     (define-key menu [separator-prog]
       menu-bar-separator)
-
-    (define-key menu [semantic]
-      '(menu-item "Source Code Parsers (Semantic)"
-                  semantic-mode
-                  :help "Toggle automatic parsing in source code buffers (Semantic mode)"
-                  :button (:toggle . (bound-and-true-p semantic-mode))))
-
-    (define-key menu [ede]
-      '(menu-item "Project Support (EDE)"
-                  global-ede-mode
-                  :help "Toggle the Emacs Development Environment (Global EDE mode)"
-                  :button (:toggle . (bound-and-true-p global-ede-mode))))
 
     (define-key menu [eglot]
       '(menu-item "Language Server Support (Eglot)" eglot

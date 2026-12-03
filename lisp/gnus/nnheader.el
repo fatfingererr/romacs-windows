@@ -34,7 +34,6 @@
 (defvar gnus-alter-header-function)
 
 (defvar nnmail-extra-headers)
-(defvar gnus-newsgroup-name)
 (defvar jka-compr-compression-info-list)
 
 ;; Requiring `gnus-util' at compile time creates a circular
@@ -44,12 +43,7 @@
 (require 'mail-utils)
 (require 'mm-util)
 (require 'gnus-util)
-(autoload 'gnus-remove-odd-characters "gnus-sum")
-;; FIXME none of these are used explicitly in this file.
-(autoload 'gnus-sorted-intersection "gnus-range")
-(autoload 'gnus-intersection "gnus-range")
-(autoload 'gnus-sorted-complement "gnus-range")
-(autoload 'gnus-sorted-difference "gnus-range")
+(declare-function gnus-remove-odd-characters "gnus-sum" (string))
 
 (defcustom gnus-verbose-backends 7
   "Integer that says how verbose the Gnus backends should be.
@@ -122,7 +116,7 @@ on your system, you could say something like:
   :group 'gnus-article-various		; FIXME?
   :type 'character)
 
-(autoload 'nnmail-message-id "nnmail")
+(declare-function nnmail-message-id "nnmail" ())
 (autoload 'mail-position-on-field "sendmail")
 
 ;;; Header access macros.
@@ -170,9 +164,9 @@ on your system, you could say something like:
 
 (defsubst nnheader-generate-fake-message-id (&optional number)
   (if (numberp number)
-      (format "fake+none+%s+%d" gnus-newsgroup-name number)
+      (format "fake+none+%s+%d" (bound-and-true-p gnus-newsgroup-name) number)
     (format "fake+none+%s+%s"
-	    gnus-newsgroup-name
+	    (bound-and-true-p gnus-newsgroup-name)
             (int-to-string (incf nnheader-fake-message-id)))))
 
 (defsubst nnheader-fake-message-id-p (id)
@@ -394,7 +388,7 @@ leaving the original buffer untouched."
        (nnheader-generate-fake-message-id ,number))))
 
 (defalias 'nnheader-nov-make-header 'nnheader-parse-nov)
-(autoload 'gnus-extract-message-id-from-in-reply-to "gnus-sum")
+(declare-function gnus-extract-message-id-from-in-reply-to "gnus-sum" (string))
 
 (defun nnheader-parse-nov (&optional number)
   (let ((eol (line-end-position))
@@ -556,7 +550,7 @@ the line could be found."
   "Coding system used in file backends of Gnus.")
 (defvar nnheader-callback-function nil)
 
-(autoload 'gnus-get-buffer-create "gnus")
+(autoload 'gnus-get-buffer-create "gnus-util")
 
 (defun nnheader-init-server-buffer ()
   "Initialize the Gnus-backend communication buffer."

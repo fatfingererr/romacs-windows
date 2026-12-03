@@ -1678,9 +1678,7 @@ used instead of `browse-url-new-window-flag'."
   (interactive (browse-url-interactive-arg "Man page URL: "))
   (require 'man)
   (setq url (replace-regexp-in-string "\\`man:" "" url))
-  (cond
-   ((executable-find manual-program) (man url))
-   (t (woman (replace-regexp-in-string "([[:alnum:]]+)" "" url)))))
+  (man url))
 
 (function-put 'browse-url-man 'browse-url-browser-kind 'internal)
 

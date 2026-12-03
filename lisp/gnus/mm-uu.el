@@ -396,27 +396,26 @@ apply the face `mm-uu-extract'."
   (mm-make-handle (mm-uu-copy-to-buffer start-point end-point)
 		  '("text/x-org" (charset . gnus-decoded))))
 
-(defvar gnus-newsgroup-name)
 
 (defun mm-uu-emacs-sources-test ()
   (setq file-name (match-string 1))
-  (and gnus-newsgroup-name
+  (and (bound-and-true-p gnus-newsgroup-name)
        mm-uu-emacs-sources-regexp
-       (string-match mm-uu-emacs-sources-regexp gnus-newsgroup-name)))
+       (string-match mm-uu-emacs-sources-regexp (bound-and-true-p gnus-newsgroup-name))))
 
 (defun mm-uu-diff-extract ()
   (mm-make-handle (mm-uu-copy-to-buffer start-point end-point)
 		  '("text/x-patch" (charset . gnus-decoded))))
 
 (defun mm-uu-diff-test ()
-  (and gnus-newsgroup-name
+  (and (bound-and-true-p gnus-newsgroup-name)
        mm-uu-diff-groups-regexp
-       (string-match mm-uu-diff-groups-regexp gnus-newsgroup-name)))
+       (string-match mm-uu-diff-groups-regexp (bound-and-true-p gnus-newsgroup-name))))
 
 (defun mm-uu-latex-test ()
-  (and gnus-newsgroup-name
+  (and (bound-and-true-p gnus-newsgroup-name)
        mm-uu-tex-groups-regexp
-       (string-match mm-uu-tex-groups-regexp gnus-newsgroup-name)))
+       (string-match mm-uu-tex-groups-regexp (bound-and-true-p gnus-newsgroup-name))))
 
 (defun mm-uu-forward-extract ()
   (mm-make-handle (mm-uu-copy-to-buffer
@@ -495,7 +494,6 @@ apply the face `mm-uu-extract'."
 	   (y-or-n-p "Verify pgp signed part? ")
 	 (message ""))))))
 
-(defvar gnus-newsgroup-charset)
 
 (defun mm-uu-pgp-signed-extract-1 (_handles _ctl)
   (let ((buf (mm-uu-copy-to-buffer (point-min) (point-max))))
@@ -504,10 +502,10 @@ apply the face `mm-uu-extract'."
 	  (progn
 	    (mml2015-clean-buffer)
 	    (let ((coding-system-for-write (or buffer-file-coding-system
-					       gnus-newsgroup-charset
+					       (bound-and-true-p gnus-newsgroup-charset)
 					       'iso-8859-1))
 		  (coding-system-for-read (or buffer-file-coding-system
-					      gnus-newsgroup-charset
+					      (bound-and-true-p gnus-newsgroup-charset)
 					      'iso-8859-1)))
 	      (funcall (mml2015-clear-verify-function))))
 	(when (and mml2015-use (null (mml2015-clear-verify-function)))
@@ -572,7 +570,7 @@ apply the face `mm-uu-extract'."
 	  (progn
 	    ;; Decode charset.
 	    (if (and (or charset
-			 (setq charset gnus-newsgroup-charset))
+			 (setq charset (bound-and-true-p gnus-newsgroup-charset)))
 		     (setq charset (mm-charset-to-coding-system charset))
 		     (not (eq charset 'ascii)))
 		;; Assume that buffer's multibyteness is turned off.
