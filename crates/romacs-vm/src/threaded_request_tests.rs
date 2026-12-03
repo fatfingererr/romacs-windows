@@ -49,16 +49,17 @@ fn vm_with(source: &str) -> Vm {
 /// against 351 (5.16) after. The bar moved to 5.5 with the denominator; a
 /// call from Rust cost fewer instructions than before. The backtrace
 /// entry's fast path (`trace_call`) did so again: 1,871 against 341 (5.49)
-/// before, 1,846 against 320 (5.77) after; the bar moved to 6.
+/// before, 1,846 against 320 (5.77) after; the bar moved to 6. A Lisp
+/// call that records no activation, its frame being its backtrace entry,
+/// did so once more: 1,632 against 223 (7.3), an incremental gate build;
+/// the bar moved to 7.5.
 ///
-/// The gate runs it with glibc's defaults. This test binary's engine takes
-/// its 768-byte frames buffer from glibc at every entry, so with
-/// `glibc.malloc.tcache_count=0` it reads 5.37. The production editor's
-/// request cost is allocator-independent (measured: 2,399 instructions a
-/// request either way).
+/// The gate runs it with glibc's defaults. An engine's frames are the
+/// mutator's (`MutatorRest::frames`), so an entry takes no buffer from the
+/// allocator.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "counts instructions of an optimized, non-incremental build")]
-fn a_call_from_rust_costs_at_most_6_direct_calls() {
+fn a_call_from_rust_costs_at_most_7_5_direct_calls() {
     let mut vm = vm_with("(defun rq-f0 () nil)");
     let direct = per_iteration(&mut vm, "", "(rq-f0)") - per_iteration(&mut vm, "", "nil");
     let f = vm.intern("rq-f0");
@@ -71,7 +72,7 @@ fn a_call_from_rust_costs_at_most_6_direct_calls() {
         }
     });
     eprintln!("a call from Rust: {request:.0} instructions, {:.2} direct calls ({direct:.0})", request / direct);
-    assert!(request <= 6.0 * direct, "a call from Rust costs {request:.0} instructions, {:.1} direct calls ({direct:.0})", request / direct);
+    assert!(request <= 7.5 * direct, "a call from Rust costs {request:.0} instructions, {:.1} direct calls ({direct:.0})", request / direct);
 }
 
 /// A `funcall` of a symbol resolves it once per definition, not per call: it
