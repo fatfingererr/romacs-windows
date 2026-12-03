@@ -183,18 +183,13 @@ impl Leaf<'_> {
     }
 
 
-    /// What AREA's window shows of BUFFER: in columns on the terminal
-    /// frame, in the host's pixels once it lays the window out.
+    /// What AREA's window shows of BUFFER, in the host's pixels.
     fn view(area: &TextArea, buffer: Value, begv: i64, zv: i64, lnum: Option<LineLabels>) -> View {
         let column = area.column;
         // A display specification counts the label of the estimated width.
         let lnum = lnum.map_or(0, |l| (l.width + 2) * l.x);
-        if area.hosted {
-            return View { window: area.window, buffer, begv, zv, column, box_width: area.body_width,
-                left_margin: area.left_margin * column, right_margin: area.right_margin * column, pixels: true, lnum };
-        }
-        View { window: area.window, buffer, begv, zv, column,
-            box_width: area.columns - area.left_margin - area.right_margin, left_margin: area.left_margin, right_margin: area.right_margin, pixels: false, lnum }
+        View { window: area.window, buffer, begv, zv, column, box_width: area.body_width,
+            left_margin: area.left_margin * column, right_margin: area.right_margin * column, lnum }
     }
 
     /// The stretch each of SPECS, a list of `(space ...)' display

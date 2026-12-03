@@ -33,8 +33,6 @@ pub(super) enum Shape {
     /// A glyphless character shown as WIDTH columns (term.c
     /// produce_glyphless_glyph).
     Glyphless { width: i64, c: u32, how: Glyphless },
-    /// `:relative-width' FACTOR of a TAB, whose width depends on x.
-    TabStretch { factor: f64 },
     /// `:relative-width' FACTOR of the glyph C would make, in pixels once
     /// a host measures it (a host's elements only).
     RelativeStretch { factor: f64, c: u32 },
@@ -81,15 +79,11 @@ pub(super) struct View {
     pub zv: i64,
     /// The column width in pixels, for `(N)' pixel display specs.
     pub column: i64,
-    /// window_box_width (TEXT_AREA) and the margins, in columns, or in
-    /// pixels when PIXELS.
+    /// window_box_width (TEXT_AREA) and the margins, in pixels.
     pub box_width: i64,
     pub left_margin: i64,
     pub right_margin: i64,
-    /// Display widths are a window-system frame's pixels, as a host lays
-    /// the window out, not a terminal's columns.
-    pub pixels: bool,
-    /// The x a row's line number takes (lnum_pixel_width), in those units.
+    /// The x a row's line number takes (lnum_pixel_width), in pixels.
     pub lnum: i64,
 }
 
@@ -681,8 +675,8 @@ impl<'l, 'a> Source<'l, 'a> {
         let has_extra = matches!(self.leaf.vm.object_if(table), Some(Object::CharTable(t)) if !t.extras().is_empty());
         if !has_extra { return Ok(None); }
         let mut method = self.leaf.vm.char_table_get(table, c as usize).map_err(Fault::Error)?;
-        // (GRAPHICAL . TEXT): a window-system frame's, else a terminal's.
-        if let Some((graphical, text)) = self.leaf.pair(method) { method = if self.view.pixels { graphical } else { text }; }
+        // (GRAPHICAL . TEXT): a window-system frame's.
+        if let Some((graphical, _)) = self.leaf.pair(method) { method = graphical; }
         let s = self.syms;
         Ok(if method == Value::NIL { None }
             else if method == s.zero_width { Some((0, None)) }
@@ -852,11 +846,9 @@ impl<'l, 'a> Source<'l, 'a> {
     fn stretch_shape(&mut self, spec: Value, origin: Origin) -> R<Shape> {
         let s = self.syms;
         let plist = self.leaf.pair(spec).map_or(Value::NIL, |(_, p)| p);
-        if self.view.pixels {
-            for key in [":height", ":relative-height", ":ascent"] {
-                let key = self.leaf.intern(key);
-                if self.plist_get(plist, key) != Value::NIL { return Err(unsupported("of a space with its own height in a displayed window")); }
-            }
+        for key in [":height", ":relative-height", ":ascent"] {
+            let key = self.leaf.intern(key);
+            if self.plist_get(plist, key) != Value::NIL { return Err(unsupported("of a space with its own height in a displayed window")); }
         }
         let width = self.plist_get(plist, s.width);
         if width != Value::NIL && let Some(tem) = self.pixels(width, None)? {
@@ -866,17 +858,9 @@ impl<'l, 'a> Source<'l, 'a> {
         if let Some(factor) = self.leaf.number_value(relative).filter(|&f| f > 0.0) {
             let c = if origin.string == Value::NIL { self.char_at(self.leaf.buffer_byte(self.view.buffer, origin.charpos)?) }
                 else { self.leaf.vm.str_view_from(origin.string, origin.strpos.unwrap_or(0)).and_then(|v| v.chars().next()).unwrap_or(0x20) };
-            // In pixels, FACTOR times the host's glyph of C (Org's table
-            // separators); a TAB's would depend on x.
-            if self.view.pixels {
-                if c == 0x09 || c == 0x0a { return Err(unsupported("of a space of relative width in a displayed window")); }
-                return Ok(Shape::RelativeStretch { factor, c });
-            }
-            return Ok(match self.glyph_shape(c)? {
-                Shape::Tab => Shape::TabStretch { factor },
-                Shape::Glyph { width, .. } => Shape::Stretch { width: (factor * width as f64) as i64, zero_ok: false },
-                _ => Shape::Stretch { width: factor as i64, zero_ok: false },
-            });
+            // FACTOR times the host's glyph of C (Org's table separators); a TAB's would depend on x.
+            if c == 0x09 || c == 0x0a { return Err(unsupported("of a space of relative width in a displayed window")); }
+            return Ok(Shape::RelativeStretch { factor, c });
         }
         let align = self.plist_get(plist, s.align_to);
         if align != Value::NIL {
@@ -887,8 +871,8 @@ impl<'l, 'a> Source<'l, 'a> {
                 return Ok(Shape::Align { target: tem as i64 + base });
             }
         }
-        // FRAME_COLUMN_WIDTH: a column, a terminal's one.
-        Ok(Shape::Stretch { width: if self.view.pixels { self.view.column } else { 1 }, zero_ok: false })
+        // FRAME_COLUMN_WIDTH: one column.
+        Ok(Shape::Stretch { width: self.view.column, zero_ok: false })
     }
 
     fn plist_get(&self, mut plist: Value, key: Value) -> Value {
@@ -901,22 +885,20 @@ impl<'l, 'a> Source<'l, 'a> {
         Value::NIL
     }
 
-    /// calc_pixel_width_or_height for a width on a terminal frame, in
-    /// columns, or with the view's PIXELS on a window-system frame, in
+    /// calc_pixel_width_or_height for a width on a window-system frame, in
     /// pixels. ANCHOR receives an `:align-to' window element's offset.
     fn pixels(&mut self, prop: Value, mut anchor: Option<&mut i64>) -> R<Option<f64>> {
         let s = self.syms;
         let v = &self.view;
         // A number counts columns; `(N)', pixels.
-        let (column, pixel) = if v.pixels { (v.column as f64, 1.0) } else { (1.0, v.column as f64) };
+        let column = v.column as f64;
         if prop == Value::NIL { return Ok(Some(0.0)); }
         let mut prop = prop;
         if self.leaf.kind(prop) == super::Kind::Symbol {
             let name = self.leaf.symbol_name(prop)?;
             if ["in", "mm", "cm"].contains(&name.as_str()) { return Err(unsupported("of a display width in physical units")); }
             // On a window-system frame, the face's font's measures.
-            if (prop == s.height || prop == s.width) && v.pixels { return Err(unsupported("of a font-relative display width in a displayed window")); }
-            if prop == s.height || prop == s.width { return Ok(Some(1.0)); }
+            if prop == s.height || prop == s.width { return Err(unsupported("of a font-relative display width in a displayed window")); }
             if prop == s.text { return Ok(Some((v.box_width - v.lnum) as f64)); }
             // An alignment counts the line number once, from the left.
             let once = if anchor.is_some() && !self.lnum_added && (prop == s.left || prop == s.center) { v.lnum } else { 0 };
@@ -943,7 +925,7 @@ impl<'l, 'a> Source<'l, 'a> {
         if let Some(n) = self.leaf.number_value(prop) { return Ok(Some(n * column + once(self, &anchor))); }
         let Some((mut car, cdr)) = self.leaf.pair(prop) else { return Ok(None) };
         // An image spec: its own width, margins aside (img->width).
-        if car == s.image && self.view.pixels && self.leaf.vm.window_system_open() && let Some(spec) = self.leaf.image_spec(prop)? {
+        if car == s.image && self.leaf.vm.window_system_open() && let Some(spec) = self.leaf.image_spec(prop)? {
             self.leaf.vm.note_unknown();
             let env = self.leaf.image_env(Value::NIL)?;
             let (_, entry, _) = self.leaf.image_lookup_display(&spec, &env)?;
@@ -962,8 +944,7 @@ impl<'l, 'a> Source<'l, 'a> {
             self.leaf.vm.note_unknown();
             car = self.leaf.variable_value(car)?.unwrap_or(Value::NIL);
         }
-        let Some(pixels) = self.leaf.number_value(car) else { return Ok(None) };
-        let units = pixels / pixel;
+        let Some(units) = self.leaf.number_value(car) else { return Ok(None) };
         // (NUM . UNIT): the line number counted before UNIT's measure.
         let offset = once(self, &anchor);
         if cdr == Value::NIL { return Ok(Some(units + offset)); }

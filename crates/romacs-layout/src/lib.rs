@@ -275,7 +275,7 @@ impl LayoutEngine {
             let bars = last.snapshot.tab_bar != snapshot.tab_bar || last.snapshot.status_bar != snapshot.status_bar;
             // Bars alone changed: the windows' cursors and ends stay.
             let points = !last.snapshot.windows_lay_out_like(snapshot, true);
-            cursors_moved(snapshot, &mut last.frame, &last.bars, cursor, points.then_some(&mut last.ends), &mut self.store)?;
+            cursors_moved(snapshot, &mut last.frame, bars.then_some(&last.bars), cursor, points.then_some(&mut last.ends), &mut self.store)?;
             // Only cursors moved: the same layout. Bars painted again: another.
             if bars { last.frame.layout_identity = next_layout_identity(); }
             if self.store.check {
@@ -411,10 +411,11 @@ pub fn layout_frame_with_cursors(snapshot: &FrameSnapshot, presentation: u64, se
 /// SNAPSHOT laid out in FRAME, laid out from a snapshot whose windows
 /// differ only in where point is: its windows' glyphs as they are (FRAME
 /// before BARS), their cursors placed anew where a point moved (into
-/// ENDS; none walks its window where none did), its bars painted again.
-fn cursors_moved(snapshot: &FrameSnapshot, frame: &mut FrameGlyphBuffer, bars: &Bars, cursor: Option<(u64, Color)>, ends: Option<&mut Vec<WindowEnd>>, store: &mut Store) -> Result<(), String> {
+/// ENDS; none walks its window where none did), and its bars painted again
+/// only when BARS is Some.
+fn cursors_moved(snapshot: &FrameSnapshot, frame: &mut FrameGlyphBuffer, bars: Option<&Bars>, cursor: Option<(u64, Color)>, ends: Option<&mut Vec<WindowEnd>>, store: &mut Store) -> Result<(), String> {
     store.rules(snapshot.font_selection, &snapshot.font_alternatives, &snapshot.fontsets, &snapshot.no_font);
-    bars.undo(frame);
+    if let Some(bars) = bars { bars.undo(frame); }
     if let Some(ends) = ends {
         frame.window_cursors.clear();
         ends.clear();
@@ -426,7 +427,8 @@ fn cursors_moved(snapshot: &FrameSnapshot, frame: &mut FrameGlyphBuffer, bars: &
         }
         store.cache.finish();
     }
-    paint_bars(frame, snapshot, store.resolver()?)
+    if bars.is_some() { paint_bars(frame, snapshot, store.resolver()?)?; }
+    Ok(())
 }
 
 /// No cursor in a window of SNAPSHOT whose cursor `internal-show-cursor`
@@ -487,9 +489,11 @@ fn place_busy_logo(frame: &mut FrameGlyphBuffer, snapshot: &FrameSnapshot, ends:
 
 /// SNAPSHOT's tab bar, status bar and panes over its windows in FRAME.
 fn paint_bars(frame: &mut FrameGlyphBuffer, snapshot: &FrameSnapshot, resolver: &mut FontResolver) -> Result<(), String> {
-    frame.glyphs.begin_bars();
-    if let Some(tab_bar) = &snapshot.tab_bar { paint_tab_bar(frame, tab_bar, snapshot.width as f32, resolver, &snapshot.no_font)?; }
-    if let Some(bar) = &snapshot.status_bar { paint_status_bar(frame, bar, snapshot.chrome.focus, resolver, &snapshot.no_font)?; }
+    if snapshot.tab_bar.is_some() || snapshot.status_bar.is_some() {
+        frame.glyphs.begin_bars();
+        if let Some(tab_bar) = &snapshot.tab_bar { paint_tab_bar(frame, tab_bar, snapshot.width as f32, resolver, &snapshot.no_font)?; }
+        if let Some(bar) = &snapshot.status_bar { paint_status_bar(frame, bar, snapshot.chrome.focus, resolver, &snapshot.no_font)?; }
+    }
     frame.panes = panes(snapshot);
     Ok(())
 }
