@@ -436,6 +436,10 @@ fn boxed_string(string: Box<LispString>) -> Object {
 /// them to pay for itself.
 pub(crate) const STRING_POOL: usize = 65536;
 
+/// Dead strings' boxes, kept to be handed back as they are.
+#[expect(clippy::vec_box, reason = "the boxes are what the pool keeps: a new string is written into one")]
+pub(crate) type KeptStrings = Vec<Box<LispString>>;
+
 impl Vm {
     /// `string_object` in a box the sweep kept, when the pool has one; an
     /// empty pool costs the caller a test, the allocator's path unchanged.
@@ -459,7 +463,7 @@ impl Vm {
         if bytes.is_ascii() { self.string_object(LispString::from_ascii(bytes, false)) } else { Object::Bytes(bytes.into_vec()) }
     }
     /// What the sweep left in the pool may take: STRINGS, up to its cap.
-    pub(crate) fn keep_strings(&mut self, strings: Vec<Box<LispString>>) {
+    pub(crate) fn keep_strings(&mut self, strings: KeptStrings) {
         let room = STRING_POOL.saturating_sub(self.string_pool.len());
         self.string_pool.extend(strings.into_iter().take(room));
     }
