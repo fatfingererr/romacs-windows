@@ -847,8 +847,8 @@ exit drain."
       (and (stringp (cadr err)) (string-match-p "locked\\|busy" (cadr err)))))
 
 (defun romacs-agent-store--sync-write (function args &optional done key)
-  "Apply FUNCTION to ARGS synchronously; hand off to `romacs-agent-write' if locked.
-DONE receives `(ok VALUE)' or `(error ERR)' once the write completes."
+  "Apply FUNCTION to ARGS synchronously; hand off to `romacs-agent-write'
+when locked.  DONE receives `(ok VALUE)' or `(error ERR)' on completion."
   (condition-case err
       (let ((answer (list 'ok (apply function args))))
         (when done (funcall done answer))

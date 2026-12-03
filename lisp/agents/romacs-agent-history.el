@@ -356,92 +356,16 @@ by HARNESS's history, or nil."
   "Whether HARNESS's history reads its transcripts a page at a time."
   (and (romacs-agent-history--get harness :page-events) t))
 
-(declare-function romacs-agent-events-p "romacs-agent-events" (session))
-(declare-function romacs-agent-events-first-in "romacs-agent-events" (session))
-(declare-function romacs-agent-events-page-ins "romacs-agent-events" (session before limit))
-(declare-function romacs-agent-events-page-answers "romacs-agent-events" (session from end))
-(declare-function romacs-agent--claude-incoming "romacs-agent-claude" (text))
 (declare-function romacs-agent--record-answer "romacs-agent-record" (note))
-
-(defun romacs-agent-history--normalize-prompt (text)
-  "Normalize user prompt or incoming arrival TEXT for matching, or nil."
-  (when (and (stringp text) (not (string-empty-p (string-trim text))))
-    (let* ((incoming (and (fboundp 'romacs-agent--claude-incoming)
-                          (romacs-agent--claude-incoming text)))
-           (shown (if incoming (plist-get (car incoming) :text) text)))
-      (and (stringp shown) (string-trim shown)))))
-
-(defun romacs-agent-history--in-prompt (in)
-  "Normalized user prompt text from journal `in' hash table IN, or nil."
-  (when (hash-table-p in)
-    (let ((raw (cond
-                ((stringp (gethash "prompt" in)) (gethash "prompt" in))
-                ((equal (gethash "type" in) "user")
-                 (when-let* ((msg (gethash "message" in))
-                             ((hash-table-p msg)))
-                   (let ((content (gethash "content" msg)))
-                     (cond ((stringp content) content)
-                           ((vectorp content) (romacs-agent--text-of content)))))))))
-      (romacs-agent-history--normalize-prompt raw))))
-
-(defun romacs-agent-history--journal-first-prompt (session)
-  "Normalized first user prompt in SESSION's journal, or nil.
-Uses one indexed SQLite query when imported, or a bounded 512 KiB head
-read of `journal.jsonl' otherwise."
-  (if (and (fboundp 'romacs-agent-events-p) (romacs-agent-events-p session))
-      (when-let* ((record (romacs-agent-events-first-in session)))
-        (romacs-agent-history--in-prompt (gethash "in" record)))
-    (let ((file (and (romacs-agent-dir session)
-                     (expand-file-name "journal.jsonl" (romacs-agent-dir session)))))
-      (when (and file (file-readable-p file))
-        (let ((end (min (or (file-attribute-size (file-attributes file)) 0) (* 512 1024))))
-          (when (> end 0)
-            (with-temp-buffer
-              (set-buffer-multibyte nil)
-              (insert-file-contents-literally file nil 0 end)
-              (goto-char (point-min))
-              (let ((found nil))
-                (while (and (not found) (not (eobp)))
-                  (let ((eol (line-end-position)))
-                    (when (save-excursion (search-forward "\"in\"" eol t))
-                      (when-let* ((record (ignore-errors
-                                            (json-parse-string
-                                             (decode-coding-region (point) eol 'utf-8 t)
-                                             :object-type 'hash-table :null-object :null :false-object :false)))
-                                  ((hash-table-p record)))
-                        (setq found (romacs-agent-history--in-prompt (gethash "in" record)))))
-                    (forward-line 1)))
-                found))))))))
-
-(defun romacs-agent-history--log-first-prompt (harness path)
-  "Normalized first user prompt in HARNESS log PATH (bounded head read), or nil."
-  (when (file-readable-p path)
-    (let* ((end (min (or (file-attribute-size (file-attributes path)) 0) (* 512 1024)))
-           (events (funcall (romacs-agent-history--get harness :events)
-                            (romacs-agent-transcript-read path 0 end (romacs-agent-history--get harness :keep))))
-           (first (cl-find-if (lambda (e) (memq (plist-get e :type) '(input arrival))) events)))
-      (romacs-agent-history--normalize-prompt (plist-get first :text)))))
-
-(defun romacs-agent-history--verify-legacy-segments (session harness path segments)
-  "Verify derived SEGMENTS for legacy SESSION by comparing first prompts.
-On match, persist SEGMENTS into `manifest.json' so later opens skip the
-check and return non-nil; on mismatch or unreadable data, return nil."
-  (let ((journal-first (romacs-agent-history--journal-first-prompt session))
-        (log-first (romacs-agent-history--log-first-prompt harness path)))
-    (when (and journal-first log-first (equal journal-first log-first))
-      (romacs-agent--set-segments session segments)
-      (ignore-errors
-        (romacs-agent--manifest-put session "segments" (romacs-agent--segments-object segments)))
-      t)))
 
 (defun romacs-agent-history-segment-logs (session)
   "Resolved harness log paths for SESSION's segments, oldest first:
 \(HARNESS . PATHS) when every segment belongs to one paged harness, every
 file is readable on disk, and at least one file holds bytes; nil otherwise.
-For a legacy manifest without explicit `segments', verifies the derived
-log against the journal's first user prompt once and persists `segments'."
+For a legacy manifest without explicit `segments', derives them from exact
+`renew' notes once and persists `segments' when all files resolve."
   (let ((explicit (romacs-agent-segments session)))
-    (when-let* ((segments (or explicit (romacs-agent--session-segments session)))
+    (when-let* ((segments (or explicit (romacs-agent--derive-legacy-segments session)))
                 (harness (plist-get (car segments) :harness))
                 ((romacs-agent-history-paged-p harness))
                 ((cl-every (lambda (seg) (eq (plist-get seg :harness) harness)) segments))
@@ -455,148 +379,92 @@ log against the journal's first user prompt once and persists `segments'."
                 (progn (push path paths) (setq bytes (+ bytes size)))
               (setq ok nil))))
         (setq paths (nreverse paths))
-        (when (and ok (> bytes 0) paths
-                   (or explicit
-                       (romacs-agent-history--verify-legacy-segments session harness (car paths) segments)))
+        (when (and ok (> bytes 0) paths)
+          (unless explicit
+            (romacs-agent--set-segments session segments)
+            (when (and (romacs-agent-dir session)
+                       (file-exists-p (expand-file-name "manifest.json" (romacs-agent-dir session))))
+              (ignore-errors
+                (romacs-agent--manifest-put session "segments" (romacs-agent--segments-object segments)))))
           (cons harness paths))))))
 
-(defconst romacs-agent-history--journal-window (* 512 1024)
-  "Maximum bytes read per page from an unmigrated `journal.jsonl' for turn lookup.")
+(defconst romacs-agent-history-page-answers-limit 20
+  "Maximum approval answer notes from `romacs.jsonl' shown on one page.")
 
-(defun romacs-agent-history--parse-json-line (start end)
-  "Parse UTF-8 JSON object between unibyte positions START and END, or nil."
-  (let ((rec (ignore-errors
-               (json-parse-string
-                (decode-coding-region start end 'utf-8 t)
-                :object-type 'hash-table :null-object :null :false-object :false))))
-    (and (hash-table-p rec) rec)))
-
-(defun romacs-agent-history--file-page-records (file before)
-  "Read user `in' records and `answer' notes from FILE before byte BEFORE.
-Reads at most `romacs-agent-history--journal-window' bytes and returns
-`(INS . ANSWERS)': INS entries are `(SEQ BYTE-POS . RECORD)' and ANSWERS
-entries are `(SEQ . NOTE)', both oldest first."
-  (when (and file (file-readable-p file))
-    (let* ((size (or (file-attribute-size (file-attributes file)) 0))
-           (end (if (integerp before) (min before size) size))
-           (beg (max 0 (- end romacs-agent-history--journal-window))))
-      (when (> end beg)
+(defun romacs-agent-history-romacs-index (session)
+  "Read SESSION's `romacs.jsonl' into `(REQUESTS . ANSWERS)', or nil.
+REQUESTS maps turn uuid to `romacsRequest'; ANSWERS maps turn uuid to
+`(TOTAL . LIST)' holding at most `romacs-agent-history-page-answers-limit'
+decoded `attributed' events."
+  (let ((file (and (romacs-agent-dir session)
+                   (expand-file-name "romacs.jsonl" (romacs-agent-dir session)))))
+    (when (and file (file-readable-p file)
+               (> (or (file-attribute-size (file-attributes file)) 0) 0))
+      (let ((requests (make-hash-table :test #'equal))
+            (answers (make-hash-table :test #'equal)))
         (with-temp-buffer
-          (set-buffer-multibyte nil)
-          (insert-file-contents-literally file nil beg end)
+          (insert-file-contents file)
           (goto-char (point-min))
-          (when (> beg 0) (forward-line 1))
-          (let ((ins nil) (answers nil))
-            (while (not (eobp))
-              (let* ((bol (point)) (eol (line-end-position))
-                     (has-in (save-excursion (search-forward "\"in\"" eol t)))
-                     (has-ans (and (not has-in) (save-excursion (search-forward "\"answer\"" eol t)))))
-                (when (or has-in has-ans)
-                  (when-let* ((rec (romacs-agent-history--parse-json-line bol eol))
-                              (seq (gethash "seq" rec))
-                              ((integerp seq)))
-                    (cond
-                     ((and has-in (romacs-agent-history--in-prompt (gethash "in" rec)))
-                      (push (cons seq (cons (+ beg (- bol (point-min))) rec)) ins))
-                     ((and has-ans (hash-table-p (gethash "note" rec))
-                           (equal (gethash "type" (gethash "note" rec)) "answer"))
-                      (push (cons seq (gethash "note" rec)) answers))))))
-              (forward-line 1))
-            (cons (nreverse ins) (nreverse answers))))))))
+          (while (not (eobp))
+            (let ((rec (ignore-errors
+                         (json-parse-string (buffer-substring-no-properties (point) (line-end-position))
+                                            :object-type 'hash-table :null-object :null :false-object :false))))
+              (when (hash-table-p rec)
+                (pcase (gethash "type" rec)
+                  ("sent"
+                   (let ((uuid (romacs-agent--value (gethash "uuid" rec)))
+                         (req (romacs-agent--value (gethash "request" rec))))
+                     (when (and (stringp uuid) req) (puthash uuid req requests))))
+                  ("answer"
+                   (when-let* ((uuid (romacs-agent--value (gethash "turnUuid" rec)))
+                               ((stringp uuid)))
+                     (let* ((cell (or (gethash uuid answers) (cons 0 nil)))
+                            (count (car cell)))
+                       (setcar cell (1+ count))
+                       (when (< count romacs-agent-history-page-answers-limit)
+                         (setcdr cell (cons (romacs-agent--record-answer rec) (cdr cell))))
+                       (puthash uuid cell answers)))))))
+            (forward-line 1)))
+        (maphash (lambda (k cell) (puthash k (cons (car cell) (nreverse (cdr cell))) answers)) answers)
+        (cons requests answers)))))
 
-(defun romacs-agent-history--match-turns (events ins)
-  "Match turn-start events in EVENTS backwards against journal INS.
-Each INS entry is `(SEQ POS . RECORD)'.  Returns an alist mapping each
-matched event (by `eq') to `(SEQ POS REQUEST)'."
-  (let* ((turns (cl-remove-if-not (lambda (e) (memq (plist-get e :type) '(input arrival))) events))
-         (rev-ins (nreverse (mapcar (lambda (entry)
-                                      (let* ((rec (cddr entry)) (in (gethash "in" rec)))
-                                        (list (car entry) (cadr entry)
-                                              (romacs-agent-history--in-prompt in)
-                                              (romacs-agent--value (gethash "romacsRequest" in)))))
-                                    ins)))
-         (matches nil))
-    (dolist (event (nreverse turns))
-      (when-let* ((want (romacs-agent-history--normalize-prompt (plist-get event :text))))
-        (let ((scan rev-ins) (found nil))
-          (while (and scan (not found))
-            (if (equal (nth 2 (car scan)) want)
-                (setq found (car scan) rev-ins (cdr scan))
-              (setq scan (cdr scan))))
-          (when found
-            (push (cons event (list (nth 0 found) (nth 1 found) (nth 3 found))) matches)))))
-    matches))
+(defun romacs-agent-history--flush-answers (pending omitted result)
+  "Push PENDING answer events and an optional OMITTED notice onto RESULT."
+  (dolist (ans pending) (push ans result))
+  (when (> omitted 0)
+    (push (list :type 'status :text (format "%d approval notes omitted (more in the journal view)" omitted)) result))
+  result)
 
-(defun romacs-agent-history--turn-answers (seq next-seq answers)
-  "Decoded `attributed' events from ANSWERS with seq in [SEQ, NEXT-SEQ)."
-  (delq nil
-        (mapcar (lambda (entry)
-                  (when (and (>= (car entry) seq) (< (car entry) next-seq))
-                    (romacs-agent--record-answer (cdr entry))))
-                answers)))
-
-(defun romacs-agent-history--inject-answers (events matches answers upper)
-  "Attach `:request' and insert decoded ANSWERS into EVENTS using MATCHES.
-UPPER is the exclusive seq bound after the last matched turn on the page."
-  (let* ((ordered (delq nil (mapcar (lambda (e) (assq e matches)) events)))
-         (spans (let ((out nil) (rest ordered))
-                  (while rest
-                    (let* ((cur (car rest))
-                           (next (cadr rest))
-                           (hi (if next (nth 1 next) upper)))
-                      (push (cons (car cur) (romacs-agent-history--turn-answers (nth 1 cur) hi answers)) out))
-                    (setq rest (cdr rest)))
-                  out))
-         (result nil) (pending nil))
-    (dolist (event events)
-      (cond
-       ((memq (plist-get event :type) '(input arrival))
-        (when pending
-          (dolist (ans pending) (push ans result))
-          (setq pending nil))
-        (let* ((match (assq event matches))
-               (req (and match (nth 3 match))))
-          (push (if req (append event (list :request req)) event) result)
-          (setq pending (cdr (assq event spans)))))
-       ((eq (plist-get event :type) 'done)
-        (when pending
-          (dolist (ans pending) (push ans result))
-          (setq pending nil))
-        (push event result))
-       (t (push event result))))
-    (when pending
-      (dolist (ans pending) (push ans result)))
-    (nreverse result)))
-
-(defun romacs-agent-history-enrich-page (session events cursor)
-  "Enrich harness-log page EVENTS for SESSION before journal CURSOR.
-Attaches Romacs `:request' ids to turn prompts and inserts journal
-`answer' attribution notes via indexed page-sized queries (never a full
-scan).  Returns `(ENRICHED-EVENTS . NEXT-CURSOR)'."
-  (let ((turns (cl-count-if (lambda (e) (memq (plist-get e :type) '(input arrival))) events)))
-    (if (zerop turns)
-        (cons events cursor)
-      (if (and (fboundp 'romacs-agent-events-p) (romacs-agent-events-p session))
-          (let* ((before (if (integerp cursor) cursor most-positive-fixnum))
-                 (ins (mapcar (lambda (x) (cons (car x) (cons (car x) (cdr x))))
-                              (romacs-agent-events-page-ins session before (max (* 2 turns) (+ turns 4)))))
-                 (matches (romacs-agent-history--match-turns events ins)))
-            (if (not matches)
-                (cons events cursor)
-              (let* ((min-seq (apply #'min (mapcar #'cadr matches)))
-                     (answers (romacs-agent-events-page-answers session min-seq before)))
-                (cons (romacs-agent-history--inject-answers events matches answers before) min-seq))))
-        (let* ((file (and (romacs-agent-dir session)
-                          (expand-file-name "journal.jsonl" (romacs-agent-dir session))))
-               (read (romacs-agent-history--file-page-records file cursor))
-               (matches (and (car read) (romacs-agent-history--match-turns events (car read)))))
-          (if (not matches)
-              (cons events cursor)
-            (let* ((min-seq (apply #'min (mapcar #'cadr matches)))
-                   (min-pos (apply #'min (mapcar #'caddr matches)))
-                   (answers (cl-remove-if (lambda (a) (< (car a) min-seq)) (cdr read))))
-              (cons (romacs-agent-history--inject-answers events matches answers most-positive-fixnum)
-                    min-pos))))))))
+(defun romacs-agent-history-enrich-page (events index)
+  "Enrich harness-log page EVENTS using exact `romacs.jsonl' INDEX.
+Attaches `:request' only on exact turn `:uuid' matches and injects at most
+`romacs-agent-history-page-answers-limit' approval answer notes per page,
+noting overflow for the journal view.  Never guesses from text."
+  (if (not index)
+      events
+    (let ((requests (car index)) (answers (cdr index))
+          (remaining romacs-agent-history-page-answers-limit)
+          (result nil) (pending nil) (omitted 0))
+      (dolist (event events)
+        (cond
+         ((memq (plist-get event :type) '(input arrival))
+          (setq result (romacs-agent-history--flush-answers pending omitted result)
+                pending nil omitted 0)
+          (let* ((uuid (plist-get event :uuid))
+                 (req (and (stringp uuid) (gethash uuid requests)))
+                 (cell (and (stringp uuid) (gethash uuid answers))))
+            (push (if req (append event (list :request req)) event) result)
+            (when cell
+              (let ((take (min remaining (length (cdr cell)))))
+                (setq pending (seq-take (cdr cell) take)
+                      omitted (- (car cell) take)
+                      remaining (- remaining take))))))
+         ((eq (plist-get event :type) 'done)
+          (setq result (romacs-agent-history--flush-answers pending omitted result)
+                pending nil omitted 0)
+          (push event result))
+         (t (push event result))))
+      (nreverse (romacs-agent-history--flush-answers pending omitted result)))))
 
 (defun romacs-agent-history-page (harness handle &optional budget below)
   "The page above what is drawn of HANDLE's transcript, read by HARNESS's

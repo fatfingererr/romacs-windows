@@ -173,21 +173,26 @@ RESUME is non-nil."
 
 (defun romacs-agent--claude-user (_session text _id)
   "The harness's message of TEXT, with the images attached to it as content,
-each after a line naming where it is saved: the model can refer to it."
-  (let ((images (seq-filter #'romacs-agent-image-file-p romacs-agent--message-images)))
-    (romacs-mcp--object
-     "type" "user"
-     "message" (romacs-mcp--object
-                "role" "user"
-                "content" (if images
-                              (vconcat (list (romacs-mcp--object "type" "text" "text" text))
-                                       (mapcan (lambda (file)
-                                                 (list (romacs-mcp--object
-                                                        "type" "text"
-                                                        "text" (romacs-agent--image-caption file))
-                                                       (romacs-agent--claude-image file)))
-                                               images))
-                            text)))))
+each after a line naming where it is saved: the model can refer to it.
+When `romacs-agent--message-uuid' is non-nil, attaches it as `uuid' so
+Claude's log preserves the exact turn id."
+  (let* ((images (seq-filter #'romacs-agent-image-file-p romacs-agent--message-images))
+         (msg (romacs-mcp--object
+               "type" "user"
+               "message" (romacs-mcp--object
+                          "role" "user"
+                          "content" (if images
+                                        (vconcat (list (romacs-mcp--object "type" "text" "text" text))
+                                                 (mapcan (lambda (file)
+                                                           (list (romacs-mcp--object
+                                                                  "type" "text"
+                                                                  "text" (romacs-agent--image-caption file))
+                                                                 (romacs-agent--claude-image file)))
+                                                         images))
+                                      text)))))
+    (when (bound-and-true-p romacs-agent--message-uuid)
+      (puthash "uuid" romacs-agent--message-uuid msg))
+    msg))
 
 (defun romacs-agent--claude-reason (result)
   "Why RESULT, a turn's end, failed, in the harness's words, or nil."

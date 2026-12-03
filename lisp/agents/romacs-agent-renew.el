@@ -621,7 +621,7 @@ When TARGET is non-nil, NATIVE belongs to TARGET's harness and instance."
   (if target
       (let ((instance (romacs-agent--configured (plist-get target :provider))))
         (romacs-agent--seed-segments session)
-        (when (and native (not (romacs-agent--legacy-switched-p session)))
+        (when (and native (not (romacs-agent--legacy-incomplete-p session)))
           (romacs-agent--record-segment session (plist-get target :harness)
                                         (romacs-agent--config-dir instance) native))
         (apply #'romacs-agent--manifest-put session "harnessSession" (or native :null)

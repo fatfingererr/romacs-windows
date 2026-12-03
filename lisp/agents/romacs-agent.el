@@ -77,6 +77,7 @@
 (declare-function romacs-agent--recorded-p "romacs-agent-kept" (session))
 (declare-function romacs-agent--journal-end "romacs-agent-kept" (session))
 (declare-function romacs-agent--journal-after "romacs-agent-kept" (session seq &optional limit))
+(declare-function romacs-agent--journal-notes "romacs-agent-kept" (session type &optional end))
 (declare-function romacs-agent--load "romacs-agent-kept" (dir))
 (declare-function romacs-agent--folding-p "romacs-agent-fold" (session))
 (declare-function romacs-agent--when-folded "romacs-agent-fold" (sessions then))
@@ -2228,15 +2229,30 @@ what the turn it goes on from answered; any other its MESSAGES' own
                             (lambda () (romacs-agent--run-hook 'romacs-agent-input-functions
                                                                session (plist-get request :id)))))
 
+(defvar romacs-agent--message-uuid nil
+  "Turn UUID shared by journal and wire messages during `romacs-agent--input'.")
+
+(defvar romacs-agent--turn-uuids (make-hash-table :test #'eq :weakness 'key)
+  "Each live session's active turn UUID, for `romacs.jsonl' answer pairing.")
+
+(defun romacs-agent--romacs-log (session object)
+  "Append JSON OBJECT as one line to SESSION's `romacs.jsonl'."
+  (when-let* ((dir (romacs-agent-dir session))
+              ((file-directory-p dir)))
+    (ignore-errors
+      (write-region (concat (json-serialize object) "\n") nil
+                    (expand-file-name "romacs.jsonl" dir) t 'silent))))
+
 (defun romacs-agent--input (session text &optional images messages own queued)
   "Write TEXT to SESSION's persistent harness, with the attached IMAGES.
 MESSAGES, when given, are deliveries from other sessions.  OWN names a
 prompt Romacs supplies.  QUEUED names the persisted queue entry.
 The harness reads the delivery envelopes and any renewal brief.  The
 journal keeps the original text, file paths, and metadata for replay.
-Both encodings use the same request id."
+Both encodings use the same request id and turn uuid."
   (romacs-agent--fold-now session)
-  (let* ((encode (romacs-agent--harness-get session :input))
+  (let* ((romacs-agent--message-uuid (romacs-agent--uuid))
+         (encode (romacs-agent--harness-get session :input))
          (images (romacs-agent--sendable-images images))
          (id (romacs-agent-request-id session))
          (record (funcall encode session text id))
@@ -2245,14 +2261,21 @@ Both encodings use the same request id."
                      (romacs-agent-brief session)))
          (request (list :id id :own own :queued queued :images images :messages (cdr prompt) :brief brief))
          ;; Resolve the parent before handing the request to the transport.
-         (answering (romacs-agent--turn-answers own (cdr prompt) (romacs-agent-answering session))))
+         (answering (romacs-agent--turn-answers own (cdr prompt) (romacs-agent-answering session)))
+         (turn-uuid nil))
     (romacs-agent--decorate-input-record record request)
     (let ((wire (let ((romacs-agent--message-images images))
                   (funcall encode session (if brief (concat brief (car prompt)) (car prompt)) id))))
+      (setq turn-uuid (romacs-agent--value (gethash "uuid" wire)))
       (romacs-agent--sent (lambda () (romacs-agent--line session wire record))))
     ;; Written: what fails after is said, never a failed write.
-    (romacs-agent--after-write "romacs-agent--input-sent"
-                              (lambda () (romacs-agent--input-sent session request answering)))))
+    (romacs-agent--after-write
+     "romacs-agent--input-sent"
+     (lambda ()
+       (when (stringp turn-uuid)
+         (puthash session turn-uuid romacs-agent--turn-uuids)
+         (romacs-agent--romacs-log session (romacs-mcp--object "type" "sent" "request" id "uuid" turn-uuid)))
+       (romacs-agent--input-sent session request answering)))))
 
 (defun romacs-agent--uuid-p (id)
   "Whether ID is a UUID, as Claude Code's and Codex's conversations are named."
@@ -5077,33 +5100,74 @@ segment is appended.  Return non-nil if SESSION's segments changed."
         (romacs-agent--set-segments session (append current (list seg)))
         t)))))
 
+(defun romacs-agent--legacy-chain (notes harness config-dir current-id)
+  "Derive oldest-first segments from `renew' NOTES and CURRENT-ID, or nil.
+Returns nil if any note names a harness switch or a null conversation id."
+  (let ((ids nil) (ok t))
+    (dolist (note notes)
+      (let ((from (romacs-agent--value (gethash "from" note)))
+            (to (romacs-agent--value (gethash "to" note)))
+            (switched (romacs-agent--value (gethash "harness" note))))
+        (if (or switched
+                (not (stringp from)) (string-empty-p from)
+                (not (stringp to)) (string-empty-p to))
+            (setq ok nil)
+          (unless (equal (car ids) from) (push from ids))
+          (unless (equal (car ids) to) (push to ids)))))
+    (when ok
+      (unless (equal (car ids) current-id) (push current-id ids))
+      (mapcar (lambda (id) (list :harness harness :config-dir config-dir :id id))
+              (nreverse ids)))))
+
+(defun romacs-agent--derive-legacy-segments (session)
+  "Derive exact segments for legacy SESSION from `manifest.json' and `renew' notes.
+Returns nil when SESSION switched harnesses (`startHarness' or `run' note),
+lost its conversation on rehome, or has a `renew' note with a null id."
+  (or (romacs-agent-segments session)
+      (let* ((manifest (romacs-agent--manifest-of session))
+             (start (or (and manifest (romacs-agent--value (gethash "startHarness" manifest)))
+                        (romacs-agent--switched-from session)))
+             (harness-name (and manifest (romacs-agent--value (gethash "harness" manifest))))
+             (harness (if (and (stringp harness-name) (not (string-empty-p harness-name)))
+                          (intern harness-name)
+                        (romacs-agent-harness session)))
+             (config-dir (or (and manifest (romacs-agent--value (gethash "configDir" manifest)))
+                             (romacs-agent-config-dir session)))
+             (current-id (or (and manifest (romacs-agent--value (gethash "harnessSession" manifest)))
+                             (romacs-agent-harness-session session))))
+        (when (and (not start) harness (stringp current-id) (not (string-empty-p current-id)))
+          (require 'romacs-agent-kept)
+          (unless (or (cl-some (lambda (n) (eq (gethash "lost" n) t))
+                               (romacs-agent--journal-notes session "cwd"))
+                      (cl-some (lambda (n)
+                                 (let ((h (romacs-agent--value (gethash "harness" n))))
+                                   (and (stringp h) (not (eq (intern h) harness)))))
+                               (romacs-agent--journal-notes session "run")))
+            (romacs-agent--legacy-chain
+             (romacs-agent--journal-notes session "renew") harness config-dir current-id))))))
+
 (defun romacs-agent--seed-segments (session)
-  "Seed SESSION's segments from its on-disk `manifest.json' when empty.
-Skips seeding for legacy manifests that already recorded `startHarness'
-without `segments', since earlier switched conversations are unknown."
+  "Seed SESSION's segments from on-disk `manifest.json' or exact `renew' notes."
   (unless (romacs-agent-segments session)
     (when-let* ((manifest (romacs-agent--manifest-of session)))
       (if-let* ((existing (romacs-agent--segments-of (gethash "segments" manifest))))
           (romacs-agent--set-segments session existing)
-        (let ((start (romacs-agent--value (gethash "startHarness" manifest)))
-              (harness (romacs-agent--value (gethash "harness" manifest)))
-              (id (romacs-agent--value (gethash "harnessSession" manifest)))
-              (config-dir (romacs-agent--value (gethash "configDir" manifest))))
-          (when (and (not start)
-                     (stringp harness) (not (string-empty-p harness))
-                     (stringp id) (not (string-empty-p id)))
-            (romacs-agent--record-segment session (intern harness) config-dir id)))))))
+        (when-let* ((derived (romacs-agent--derive-legacy-segments session)))
+          (romacs-agent--set-segments session derived))))))
 
-(defun romacs-agent--legacy-switched-p (session)
-  "Non-nil when SESSION switched harnesses before `segments' existed."
+(defun romacs-agent--legacy-incomplete-p (session)
+  "Non-nil when SESSION's existing legacy manifest could not derive exact segments."
   (and (not (romacs-agent-segments session))
-       (romacs-agent--switched-from session)))
+       (when-let* ((manifest (romacs-agent--manifest-of session)))
+         (and (not (romacs-agent--segments-of (gethash "segments" manifest)))
+              (or (romacs-agent--value (gethash "startHarness" manifest))
+                  (romacs-agent--value (gethash "harnessSession" manifest)))))))
 
 (defun romacs-agent--put-harness-session (session native &rest extra)
   "Write NATIVE as SESSION's `harnessSession' (and any EXTRA manifest fields),
-seeding any prior conversation and recording NATIVE in `segments'."
+seeding exact legacy segments and recording NATIVE in `segments'."
   (romacs-agent--seed-segments session)
-  (when (and native (not (romacs-agent--legacy-switched-p session)))
+  (when (and native (not (romacs-agent--legacy-incomplete-p session)))
     (romacs-agent--record-segment session (romacs-agent-harness session)
                                   (romacs-agent-config-dir session) native))
   (apply #'romacs-agent--manifest-put session
@@ -5113,17 +5177,10 @@ seeding any prior conversation and recording NATIVE in `segments'."
                  extra)))
 
 (defun romacs-agent--session-segments (session)
-  "SESSION's harness segments, oldest first: each (:harness :config-dir :id).
+  "SESSION's exact harness segments, oldest first: each (:harness :config-dir :id).
 Returns explicit `segments' from the manifest when present; otherwise
-derives one from `harness-session' when SESSION has not switched harness
-without recorded segments.  Returns nil when segments cannot be derived."
-  (or (romacs-agent-segments session)
-      (when-let* ((id (romacs-agent-harness-session session))
-                  ((stringp id)) ((not (string-empty-p id)))
-                  (harness (romacs-agent-harness session))
-                  (start (or (romacs-agent--switched-from session) (symbol-name harness)))
-                  ((eq (intern start) harness)))
-        (list (list :harness harness :config-dir (romacs-agent-config-dir session) :id id)))))
+derives them from `renew' notes (`romacs-agent--derive-legacy-segments')."
+  (romacs-agent--derive-legacy-segments session))
 
 (defun romacs-agent--live-host-p (session)
   "Whether SESSION has a live supervisor connection or listening host socket."
@@ -5134,7 +5191,7 @@ without recorded segments.  Returns nil when segments cannot be derived."
 (defun romacs-agent--manifest (session argv)
   (romacs-agent--seed-segments session)
   (when (and (romacs-agent-harness-session session)
-             (not (romacs-agent--legacy-switched-p session)))
+             (not (romacs-agent--legacy-incomplete-p session)))
     (romacs-agent--record-segment session (romacs-agent-harness session)
                                   (romacs-agent-config-dir session)
                                   (romacs-agent-harness-session session)))
@@ -5670,16 +5727,21 @@ its policy, or another machine's through its service."
 A presented plan is allowed once: its ALLOW is t, no rule for the session."
   (let ((line (funcall (romacs-agent--harness-get session :respond) session request-id allow message)))
     (when-let* ((actor (romacs-agent--actor by)))
-      (romacs-agent--note session (romacs-mcp--object
-                                   "type" "answer" "request" request-id "by" (symbol-name (plist-get actor :kind))
-                                   "login" (or (plist-get actor :login) :null) "client" (or (plist-get actor :client) :null)
-                                   "decision" (if allow "allow" "deny")
-                                   "scope" (if (and (consp allow) (plist-get allow :always)) "session" "once")
-                                   "reason" (or message :null)
-                                   "answers" (let ((object (romacs-mcp--object)))
-                                               (pcase-dolist (`(,question . ,answer) (and (consp allow) (plist-get allow :answers)))
-                                                 (puthash question answer object))
-                                               object))))
+      (let ((note (romacs-mcp--object
+                   "type" "answer" "request" request-id "by" (symbol-name (plist-get actor :kind))
+                   "login" (or (plist-get actor :login) :null) "client" (or (plist-get actor :client) :null)
+                   "decision" (if allow "allow" "deny")
+                   "scope" (if (and (consp allow) (plist-get allow :always)) "session" "once")
+                   "reason" (or message :null)
+                   "answers" (let ((object (romacs-mcp--object)))
+                               (pcase-dolist (`(,question . ,answer) (and (consp allow) (plist-get allow :answers)))
+                                 (puthash question answer object))
+                               object))))
+        (romacs-agent--note session note)
+        (when-let* ((turn-uuid (gethash session romacs-agent--turn-uuids)))
+          (let ((copy (copy-hash-table note)))
+            (puthash "turnUuid" turn-uuid copy)
+            (romacs-agent--romacs-log session copy)))))
     (romacs-agent--line session line)))
 
 (defun romacs-agent--host-pid (session)

@@ -102,8 +102,16 @@ when it goes on after them, so their last turn has not ended."
                (emit (list :type 'compacted :text (romacs-agent--text-of (gethash "content" (gethash "message" line)))) at))
               ("user"
                (let* ((content (gethash "content" (gethash "message" line)))
+                      (uuid (romacs-agent--value (gethash "uuid" line)))
                       (begun (romacs-agent-claude-history--turn-start content (gethash "permissionMode" line))))
-                 (cond (begun (close) (setq turn (gethash "timestamp" line)) (dolist (event begun) (emit event at)))
+                 (cond (begun
+                        (close)
+                        (setq turn (gethash "timestamp" line))
+                        (dolist (event begun)
+                          (emit (if (and (stringp uuid) (memq (plist-get event :type) '(input arrival)))
+                                    (append event (list :uuid uuid))
+                                  event)
+                                at)))
                        ((vectorp content)
                         (dolist (event (romacs-agent--claude-user-events line (romacs-agent--value (gethash "parent_tool_use_id" line)) nil))
                           (when (eq (plist-get event :type) 'tool) (emit event at)))))))
