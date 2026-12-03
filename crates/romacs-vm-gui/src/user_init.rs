@@ -15,23 +15,16 @@ pub fn path() -> Option<PathBuf> {
 }
 
 /// The session's init is PATH, as GNU's startup says whether or not it
-/// exists: `user-init-file', and the directory beside it.
-fn identify(vm: &mut Vm, path: &Path) -> Result<(), String> {
+/// exists: `user-init-file', and the directory beside it. Nothing reads or
+/// writes a settings file: `custom-file' is only a variable
+/// (ledger/divergences VM2-NO-CUSTOMIZE).
+pub fn identify(vm: &mut Vm, path: &Path) -> Result<(), String> {
     let file = path.to_str().ok_or("init path is not UTF-8")?;
     let directory = path.parent().ok_or("init path has no parent")?;
     let directory = format!("{}/", directory.to_str().ok_or("init directory is not UTF-8")?);
     vm.eval_source(&format!("(setq user-init-file {} user-emacs-directory {})",
         serde_json::to_string(file).map_err(|error| error.to_string())?,
         serde_json::to_string(&directory).map_err(|error| error.to_string())?))?;
-    Ok(())
-}
-
-/// A session with an init, even one not written yet, has somewhere to save
-/// settings: name PATH, then load the saved settings, after Romacs's
-/// defaults and before the init (lisp/session/romacs-saved-settings.el).
-pub fn start_saved_settings(vm: &mut Vm, path: &Path) -> Result<(), String> {
-    identify(vm, path)?;
-    vm.eval_source("(when (fboundp 'romacs-saved-settings-start) (romacs-saved-settings-start))")?;
     Ok(())
 }
 

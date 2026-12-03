@@ -1567,6 +1567,14 @@ pub struct Vm {
     // nothing.
     // GC_CLASS(Cache)
     status_bar_line: Option<display::BarLine>,
+    /// The pieces of the status bar's last line (`Vm::mode_line_spliced'):
+    /// the bands of its format's elements, as `status_bar_line' is one.
+    #[snapshot(at_rest)]
+    // Bands, as `status_bar_line' holds: their object constants are
+    // `Rooted` handles, and their `rule`s inert. Their read sets hold value
+    // bits only to compare, under a key that every collection changes.
+    // GC_CLASS(Cache)
+    status_bar_pieces: Option<display::BarPieces>,
     // GC_CLASS(Free)
     loader: loader::Loader,
     // GC_CLASS(Free)
@@ -2059,6 +2067,7 @@ impl Vm {
             images: Default::default(),
             lambda_lists: Default::default(),
             status_bar_line: None,
+            status_bar_pieces: None,
             loader: loader::Loader::default(),
             source_cache: source_cache::SourceCache::default(),
             macros: HashSet::default(),

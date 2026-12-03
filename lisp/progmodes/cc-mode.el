@@ -2865,22 +2865,14 @@ opening \" and the next unescaped end of line."
     (funcall (default-value 'electric-pair-inhibit-predicate) char)))
 
 
-;; Support for C
+;; Support for C.  Romacs deleted `c-mode', `c++-mode', `c-or-c++-mode' and
+;; `java-mode': their names are aliases of the tree-sitter modes
+;; (c-ts-mode.el, java-ts-mode.el).  Their syntax tables stay: other
+;; libraries read them.
 
 (defvar c-mode-syntax-table
   (funcall (c-lang-const c-make-mode-syntax-table c))
   "Syntax table used in `c-mode' buffers.")
-
-(defvar c-mode-map
-  (let ((map (c-make-inherited-keymap)))
-    map)
-  "Keymap used in `c-mode' buffers.")
-;; Add bindings which are only useful for C.
-(define-key c-mode-map "\C-c\C-e"  'c-macro-expand)
-
-
-(easy-menu-define c-c-menu c-mode-map "C Mode Commands."
-		  (cons "C" (c-lang-const c-mode-menu c)))
 
 ;; In XEmacs >= 21.5 modes should add their own entries to
 ;; `auto-mode-alist'.  The comment form of autoload is used to avoid
@@ -2913,132 +2905,14 @@ opening \" and the next unescaped end of line."
 
 (unless (fboundp 'prog-mode) (defalias 'prog-mode 'fundamental-mode))
 
-;;;###autoload
-(define-derived-mode c-mode prog-mode "C"
-  "Major mode for editing C code.
 
-To submit a problem report, enter `\\[c-submit-bug-report]' from a
-`c-mode' buffer.  This automatically sets up a mail buffer with version
-information already added.  You just need to add a description of the
-problem, including a reproducible test case, and send the message.
-
-To see what version of CC Mode you are running, enter `\\[c-version]'.
-
-The hook `c-mode-common-hook' is run with no args at mode
-initialization, then `c-mode-hook'.
-
-Key bindings:
-\\{c-mode-map}"
-  :after-hook (progn (c-make-noise-macro-regexps)
-		     (c-make-macro-with-semi-re)
-		     (c-update-modeline))
-  (c-initialize-cc-mode t)
-  (setq abbrev-mode t)
-  (c-init-language-vars-for 'c-mode)
-  (c-common-init 'c-mode)
-  (when (featurep 'xemacs)
-    (easy-menu-add c-c-menu))
-  (cc-imenu-init cc-imenu-c-generic-expression)
-  (add-hook 'flymake-diagnostic-functions 'flymake-cc nil t)
-  (c-run-mode-hooks 'c-mode-common-hook))
-
-(defconst c-or-c++-mode--regexp
-  (eval-when-compile
-    (let ((id "[a-zA-Z_][a-zA-Z0-9_]*") (ws "[ \t]+") (ws-maybe "[ \t]*")
-          (headers '("string" "string_view" "iostream" "map" "unordered_map"
-                     "set" "unordered_set" "vector" "tuple")))
-      (concat "^" ws-maybe "\\(?:"
-                    "using"     ws "\\(?:namespace" ws
-                                     "\\|" id "::"
-                                     "\\|" id ws-maybe "=\\)"
-              "\\|" "\\(?:inline" ws "\\)?namespace"
-                    "\\(?:" ws "\\(?:" id "::\\)*" id "\\)?" ws-maybe "{"
-              "\\|" "class"     ws id
-                    "\\(?:" ws "final" "\\)?" ws-maybe "[:{;\n]"
-              "\\|" "struct"     ws id "\\(?:" ws "final" ws-maybe "[:{\n]"
-                                         "\\|" ws-maybe ":\\)"
-              "\\|" "template"  ws-maybe "<.*?>"
-              "\\|" "#include"  ws-maybe "<" (regexp-opt headers) ">"
-              "\\)")))
-  "A regexp applied to C header files to check if they are really C++.")
-
-;;;###autoload
-(defun c-or-c++-mode ()
-  "Analyze buffer and enable either C or C++ mode.
-
-Some people and projects use .h extension for C++ header files
-which is also the one used for C header files.  This makes
-matching on file name insufficient for detecting major mode that
-should be used.
-
-This function attempts to use file contents to determine whether
-the code is C or C++ and based on that chooses whether to enable
-`c-mode' or `c++-mode'."
-  (interactive)
-  (let ((mode
-	 (if (save-excursion
-	       (save-restriction
-		 (save-match-data
-		   (widen)
-		   (goto-char (point-min))
-		   (re-search-forward c-or-c++-mode--regexp
-				      (+ (point) c-guess-region-max) t))))
-	     'c++-mode
-	   'c-mode)))
-    (funcall (if (fboundp 'major-mode-remap)
-		 (major-mode-remap mode)
-	       mode))))
-
-
 ;; Support for C++
 
 (defvar c++-mode-syntax-table
   (funcall (c-lang-const c-make-mode-syntax-table c++))
   "Syntax table used in c++-mode buffers.")
 
-(defvar c++-mode-map
-  (let ((map (c-make-inherited-keymap)))
-    map)
-  "Keymap used in c++-mode buffers.")
-;; Add bindings which are only useful for C++.
-(define-key c++-mode-map "\C-c\C-e" 'c-macro-expand)
-(define-key c++-mode-map "\C-c:"    'c-scope-operator)
-(define-key c++-mode-map "<"        'c-electric-lt-gt)
-(define-key c++-mode-map ">"        'c-electric-lt-gt)
 
-(easy-menu-define c-c++-menu c++-mode-map "C++ Mode Commands."
-		  (cons "C++" (c-lang-const c-mode-menu c++)))
-
-;;;###autoload
-(define-derived-mode c++-mode prog-mode "C++"
-  "Major mode for editing C++ code.
-To submit a problem report, enter `\\[c-submit-bug-report]' from a
-c++-mode buffer.  This automatically sets up a mail buffer with
-version information already added.  You just need to add a description
-of the problem, including a reproducible test case, and send the
-message.
-
-To see what version of CC Mode you are running, enter `\\[c-version]'.
-
-The hook `c-mode-common-hook' is run with no args at mode
-initialization, then `c++-mode-hook'.
-
-Key bindings:
-\\{c++-mode-map}"
-  :after-hook (progn (c-make-noise-macro-regexps)
-		     (c-make-macro-with-semi-re)
-		     (c-update-modeline))
-  (c-initialize-cc-mode t)
-  (setq abbrev-mode t)
-  (c-init-language-vars-for 'c++-mode)
-  (c-common-init 'c++-mode)
-  (when (featurep 'xemacs)
-    (easy-menu-add c-c++-menu))
-  (cc-imenu-init cc-imenu-c++-generic-expression)
-  (add-hook 'flymake-diagnostic-functions 'flymake-cc nil t)
-  (c-run-mode-hooks 'c-mode-common-hook))
-
-
 ;; Support for Objective-C
 
 (defvar objc-mode-syntax-table
@@ -3092,51 +2966,9 @@ Key bindings:
   (funcall (c-lang-const c-make-mode-syntax-table java))
   "Syntax table used in `java-mode' buffers.")
 
-(defvar java-mode-map
-  (let ((map (c-make-inherited-keymap)))
-    map)
-  "Keymap used in `java-mode' buffers.")
-;; Add bindings which are only useful for Java.
-
-;; Regexp trying to describe the beginning of a Java top-level
-;; definition.  This is not used by CC Mode, nor is it maintained
-;; since it's practically impossible to write a regexp that reliably
-;; matches such a construct.  Other tools are necessary.
-(defconst c-Java-defun-prompt-regexp
-  "^[ \t]*\\(\\(\\(public\\|protected\\|private\\|const\\|abstract\\|synchronized\\|final\\|static\\|threadsafe\\|transient\\|native\\|volatile\\)\\s-+\\)*\\(\\(\\([[a-zA-Z][][_$.a-zA-Z0-9]+\\|[[a-zA-Z]\\)\\s-*\\)\\s-+\\)\\)?\\(\\([[a-zA-Z][][_$.a-zA-Z0-9]*\\s-+\\)\\s-*\\)?\\([_a-zA-Z][^][ \t:;.,{}()\^?=]*\\|\\([_$a-zA-Z][_$.a-zA-Z0-9]*\\)\\)\\s-*\\(([^);{}]*)\\)?\\([] \t]*\\)\\(\\s-*\\<throws\\>\\s-*\\(\\([_$a-zA-Z][_$.a-zA-Z0-9]*\\)[, \t\n\r\f\v]*\\)+\\)?\\s-*")
-
-(easy-menu-define c-java-menu java-mode-map "Java Mode Commands."
-		  (cons "Java" (c-lang-const c-mode-menu java)))
-
 ;;;###autoload (add-to-list 'auto-mode-alist '("\\.java\\'" . java-mode))
 
-;;;###autoload
-(define-derived-mode java-mode prog-mode "Java"
-  "Major mode for editing Java code.
-To submit a problem report, enter `\\[c-submit-bug-report]' from a
-`java-mode' buffer.  This automatically sets up a mail buffer with
-version information already added.  You just need to add a description
-of the problem, including a reproducible test case, and send the
-message.
 
-To see what version of CC Mode you are running, enter `\\[c-version]'.
-
-The hook `c-mode-common-hook' is run with no args at mode
-initialization, then `java-mode-hook'.
-
-Key bindings:
-\\{java-mode-map}"
-  :after-hook (c-update-modeline)
-  (c-initialize-cc-mode t)
-  (setq abbrev-mode t)
-  (c-init-language-vars-for 'java-mode)
-  (c-common-init 'java-mode)
-  (when (featurep 'xemacs)
-    (easy-menu-add c-java-menu))
-  (cc-imenu-init cc-imenu-java-generic-expression)
-  (c-run-mode-hooks 'c-mode-common-hook))
-
-
 ;; Support for CORBA's IDL language
 
 (defvar idl-mode-syntax-table
