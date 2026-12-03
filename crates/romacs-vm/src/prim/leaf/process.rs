@@ -435,8 +435,11 @@ impl Leaf<'_> {
             return Ok(Select::Answer(Value::TRUE));
         }
         let (mut fds, owners) = self.select_set(wait_proc, just_this, send_proc);
-        let keyboard = read_kbd.then(|| self.vm.file_notify_fd()).flatten();
-        fds.extend(keyboard.map(|fd| (fd, libc::POLLIN)));
+        if read_kbd {
+            for fd in self.vm.keyboard_notify_fds().into_iter().flatten() {
+                fds.push((fd, libc::POLLIN));
+            }
+        }
         if wait_proc != Value::NIL && just_this && !self.process_infd(wait_proc) {
             return Ok(Select::Answer(self.sym("terminated")));
         }
@@ -478,9 +481,12 @@ impl Leaf<'_> {
         if revents.iter().all(|&r| r == 0) {
             return Ok(Value::NIL);
         }
-        let keyboard = read_kbd.then(|| self.vm.file_notify_fd()).flatten();
-        if let Some(fd) = keyboard && waited.last() == Some(&(fd, libc::POLLIN)) && revents.last().is_some_and(|&r| r != 0) {
-            return Ok(self.sym("input"));
+        if read_kbd {
+            for fd in self.vm.keyboard_notify_fds().into_iter().flatten() {
+                if waited.iter().zip(&revents).any(|(w, &r)| *w == (fd, libc::POLLIN) && r != 0) {
+                    return Ok(self.sym("input"));
+                }
+            }
         }
         let (fds, owners) = self.select_set(wait_proc, just_this, send_proc);
         let ready: Vec<i16> = if waited.starts_with(&fds) {
@@ -1441,7 +1447,9 @@ impl Vm {
         // The isolates' sockets and workers' pidfds wake the same wait,
         // and so do file notification events, the keyboard's.
         fds.extend(self.isolate_fds());
-        fds.extend(self.file_notify_fd().map(|fd| (fd, libc::POLLIN)));
+        for fd in self.keyboard_notify_fds().into_iter().flatten() {
+            fds.push((fd, libc::POLLIN));
+        }
         fds
     }
 }

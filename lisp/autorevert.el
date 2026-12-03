@@ -294,7 +294,9 @@ You should set this variable through Custom."
 	   (dolist (buf (buffer-list))
 	     (with-current-buffer buf
 	       (when (symbol-value 'auto-revert-notify-watch-descriptor)
-		 (auto-revert-notify-rm-watch))))))
+		 (auto-revert-notify-rm-watch))))
+	   (when (fboundp 'auto-revert-set-timer)
+	     (auto-revert-set-timer))))
   :initialize 'custom-initialize-default
   :version "24.4")
 
@@ -364,11 +366,16 @@ the list of old buffers.")
 (add-hook 'after-set-visited-file-name-hook
           #'auto-revert-set-visited-file-name)
 
-(defvar auto-revert--buffer-by-watch-descriptor nil
-  "An association list mapping notification descriptors to buffers.
+(defvar auto-revert--buffer-by-watch-descriptor (make-hash-table :test 'equal)
+  "Hash table mapping notification descriptors to buffers.
 The buffer uses that descriptor for auto-revert notifications.
 The key is equal to `auto-revert-notify-watch-descriptor' in each
 buffer.")
+
+(defvar auto-revert--polled nil
+  "List of active auto-revert buffers that require periodic polling.
+Holds buffers not covered by a live file watch, plus watched buffers
+waiting on a deferred revert (unsaved edits, inhibition, or lockout).")
 
 (defvar-local auto-revert-notify-watch-descriptor nil
   "The file watch descriptor active for the current buffer.")
@@ -387,10 +394,29 @@ This has been reported by a file notification event.")
 ;; Functions:
 
 (defun auto-revert-remove-current-buffer (&optional buffer)
-  "Remove BUFFER from `auto-revert-buffer-list'.
+  "Remove BUFFER from `auto-revert-buffer-list' and `auto-revert--polled'.
 BUFFER defaults to `current-buffer'."
-  (setq auto-revert-buffer-list
-        (delq (or buffer (current-buffer)) auto-revert-buffer-list)))
+  (let ((buf (or buffer (current-buffer))))
+    (setq auto-revert-buffer-list (delq buf auto-revert-buffer-list)
+          auto-revert--polled (delq buf auto-revert--polled))))
+
+(defun auto-revert--needs-poll-p (&optional buffer)
+  "Return non-nil if BUFFER belongs in `auto-revert--polled'."
+  (with-current-buffer (or buffer (current-buffer))
+    (and (not (buffer-base-buffer))
+         (or auto-revert--global-mode auto-revert-mode auto-revert-tail-mode)
+         (or (null auto-revert-notify-watch-descriptor)
+             auto-revert-notify-modified-p)
+         (or auto-revert-remote-files
+             (not (file-remote-p default-directory))))))
+
+(defun auto-revert--sync-polled (&optional buffer)
+  "Update membership of BUFFER in `auto-revert--polled'."
+  (let ((buf (or buffer (current-buffer))))
+    (if (and (buffer-live-p buf) (auto-revert--needs-poll-p buf))
+        (unless (memq buf auto-revert--polled)
+          (push buf auto-revert--polled))
+      (setq auto-revert--polled (delq buf auto-revert--polled)))))
 
 ;;;###autoload
 (define-minor-mode auto-revert-mode
@@ -419,12 +445,16 @@ without being changed in the part that is already in the buffer."
          'kill-buffer-hook
          #'auto-revert-remove-current-buffer
          nil t))
-    (when auto-revert-notify-watch-descriptor (auto-revert-notify-rm-watch))
-    (auto-revert-remove-current-buffer))
-  (auto-revert-set-timer)
+    (when (and auto-revert-notify-watch-descriptor
+               (not auto-revert--global-mode)
+               (not auto-revert-tail-mode))
+      (auto-revert-notify-rm-watch))
+    (auto-revert-remove-current-buffer)
+    (auto-revert--sync-polled))
   (when auto-revert-mode
     (auto-revert-buffer (current-buffer))
-    (setq auto-revert-tail-mode nil)))
+    (setq auto-revert-tail-mode nil))
+  (auto-revert-set-timer))
 
 
 ;;;###autoload
@@ -489,7 +519,13 @@ Perform a full revert? ")
       (or auto-revert-mode
 	  (let ((auto-revert-tail-mode t))
 	    (auto-revert-mode 1)))
-      (setq auto-revert-mode nil))))
+      (setq auto-revert-mode nil)))
+  (unless auto-revert-tail-mode
+    (when (and (not auto-revert-mode) (not auto-revert--global-mode))
+      (when auto-revert-notify-watch-descriptor (auto-revert-notify-rm-watch))
+      (auto-revert-remove-current-buffer)
+      (auto-revert--sync-polled)
+      (auto-revert-set-timer))))
 
 
 ;;;###autoload
@@ -546,7 +582,8 @@ specifies in the mode line."
           (setq auto-revert--global-mode nil)
           (when (and auto-revert-notify-watch-descriptor
                      (not (or auto-revert-mode auto-revert-tail-mode)))
-	    (auto-revert-notify-rm-watch))))))
+	    (auto-revert-notify-rm-watch))
+          (auto-revert--sync-polled)))))
   ;; Once the buffers are adopted and watched: with
   ;; `auto-revert-avoid-polling', a timer set before would see no buffer
   ;; to poll, and an unwatched one would never be polled.
@@ -555,6 +592,7 @@ specifies in the mode line."
 (defun auto-revert--global-add-current-buffer ()
   "Set current buffer to be tracked by Global Auto-Revert if appropriate."
   (when (and (not auto-revert--global-mode)
+             (not (buffer-base-buffer))
              (or buffer-file-name
                  (and global-auto-revert-non-file-buffers
                       (not (string-prefix-p " " (buffer-name)))
@@ -569,7 +607,9 @@ specifies in the mode line."
                      (not (funcall global-auto-revert-ignore-buffer
                                    (current-buffer)))
                    nil)))
-    (setq auto-revert--global-mode t)))
+    (setq auto-revert--global-mode t)
+    (add-hook 'kill-buffer-hook #'auto-revert-remove-current-buffer nil t)
+    (auto-revert-buffer (current-buffer))))
 
 (defun auto-revert--global-possibly-adopt-current-buffer ()
   "Consider tracking current buffer in a running Global Auto-Revert mode.
@@ -589,53 +629,33 @@ Called after `set-visited-file-name'."
     ;; Remove any existing notifier so that we don't track the wrong
     ;; file in case the file name was changed.
     (auto-revert-notify-rm-watch))
-    (cond (global-auto-revert-mode
-           (auto-revert--global-adopt-current-buffer))
-          ((or auto-revert-mode auto-revert-tail-mode)
-           (auto-revert-set-timer))))
+  (cond ((and global-auto-revert-mode (not auto-revert--global-mode))
+         (auto-revert--global-adopt-current-buffer))
+        ((or auto-revert--global-mode auto-revert-mode auto-revert-tail-mode)
+         (auto-revert-buffer (current-buffer))
+         (auto-revert-set-timer))))
+
+(defun auto-revert--all-active-buffers ()
+  "Return all buffers managed by Auto-Revert or Global Auto-Revert mode."
+  (if global-auto-revert-mode
+      (mapcan (lambda (buffer)
+                (and (or (buffer-local-value 'auto-revert--global-mode buffer)
+                         (buffer-local-value 'auto-revert-mode buffer)
+                         (buffer-local-value 'auto-revert-tail-mode buffer))
+                     (list buffer)))
+              (buffer-list))
+    auto-revert-buffer-list))
 
 (defun auto-revert--polled-buffers ()
   "List of buffers that need to be polled."
-  (cond (global-auto-revert-mode
-         (mapcan (lambda (buffer)
-                   (and (not (and auto-revert-avoid-polling
-                                  (buffer-local-value
-                                   'auto-revert-notify-watch-descriptor
-                                   buffer)))
-                        (or (buffer-local-value
-                             'auto-revert--global-mode buffer)
-                            (buffer-local-value 'auto-revert-mode buffer)
-                            (buffer-local-value 'auto-revert-tail-mode buffer))
-                        (list buffer)))
-                 (buffer-list)))
-        (auto-revert-avoid-polling
-         (mapcan (lambda (buffer)
-                   (and (not (buffer-local-value
-                              'auto-revert-notify-watch-descriptor buffer))
-                        (list buffer)))
-                 auto-revert-buffer-list))
-        (t auto-revert-buffer-list)))
+  (if auto-revert-check-vc-info
+      (auto-revert--all-active-buffers)
+    (setq auto-revert--polled
+          (cl-delete-if-not #'buffer-live-p auto-revert--polled))))
 
-;; Same as above in a boolean context, but cheaper.
 (defun auto-revert--need-polling-p ()
   "Whether periodic polling is required."
-  (cond (global-auto-revert-mode
-         (or (not auto-revert-avoid-polling)
-             (any
-              (lambda (buffer)
-                (and (not (buffer-local-value
-                           'auto-revert-notify-watch-descriptor buffer))
-                     (or (buffer-local-value 'auto-revert--global-mode buffer)
-                         (buffer-local-value 'auto-revert-mode buffer)
-                         (buffer-local-value 'auto-revert-tail-mode buffer))))
-              (buffer-list))))
-        (auto-revert-avoid-polling
-         (not (all
-               (lambda (buffer)
-                 (buffer-local-value
-                  'auto-revert-notify-watch-descriptor buffer))
-               auto-revert-buffer-list)))
-        (t auto-revert-buffer-list)))
+  (and (auto-revert--polled-buffers) t))
 
 (defun auto-revert-set-timer ()
   "Restart or cancel the timer used by Auto-Revert Mode.
@@ -658,13 +678,13 @@ will use an up-to-date value of `auto-revert-interval'."
                ;; Don't disable notifications if this is an indirect buffer.
                (and (null (buffer-base-buffer))
                     auto-revert-notify-watch-descriptor)))
-    (setq auto-revert--buffer-by-watch-descriptor
-          (assoc-delete-all desc auto-revert--buffer-by-watch-descriptor))
+    (remhash desc auto-revert--buffer-by-watch-descriptor)
     (ignore-errors
       (file-notify-rm-watch desc))
     (remove-hook 'kill-buffer-hook #'auto-revert-notify-rm-watch t))
   (setq auto-revert-notify-watch-descriptor nil
-	auto-revert-notify-modified-p nil))
+	auto-revert-notify-modified-p nil)
+  (auto-revert--sync-polled))
 
 (defun auto-revert-notify-add-watch ()
   "Enable file notification for current buffer's associated file."
@@ -678,16 +698,17 @@ will use an up-to-date value of `auto-revert-interval'."
 	          (expand-file-name default-directory))))
       (setq auto-revert-notify-watch-descriptor
 	    (ignore-errors
-	      (file-notify-add-watch
+	      (file-notify--add-watch
 	       file
                (if buffer-file-name '(change attribute-change) '(change))
-               'auto-revert-notify-handler))))
+               'auto-revert-notify-handler
+               (current-buffer)))))
     (if (null auto-revert-notify-watch-descriptor)
         (setq-local auto-revert-use-notify nil)
-      (setq auto-revert-notify-modified-p t
-            auto-revert--buffer-by-watch-descriptor
-            (cons (cons auto-revert-notify-watch-descriptor (current-buffer))
-                  auto-revert--buffer-by-watch-descriptor))
+      (setq auto-revert-notify-modified-p t)
+      (puthash auto-revert-notify-watch-descriptor
+               (current-buffer)
+               auto-revert--buffer-by-watch-descriptor)
       (add-hook 'kill-buffer-hook #'auto-revert-notify-rm-watch nil t))))
 
 ;; If we have file notifications, we want to update the auto-revert buffers
@@ -717,8 +738,7 @@ system.")
 	   (action (nth 1 event))
 	   (file (nth 2 event))
 	   (file1 (nth 3 event)) ;; Target of `renamed'.
-	   (buffer (alist-get descriptor auto-revert--buffer-by-watch-descriptor
-                              nil nil #'equal)))
+	   (buffer (gethash descriptor auto-revert--buffer-by-watch-descriptor)))
       ;; Check, that event is meant for us.
       (cl-assert descriptor)
       ;; Since we watch a directory, a file name must be returned.
@@ -772,7 +792,12 @@ system.")
                 ;; Revert it when first entry or it was reverted intervals ago.
                 (when (> (float-time (time-since auto-revert--last-time))
                          auto-revert--lockout-interval)
-                  (auto-revert-buffer buffer))))))))))
+                  (auto-revert-buffer buffer)))
+              ;; If the revert was deferred (unsaved edits, inhibition, or
+              ;; lockout), keep the buffer in the poll set so polling retries.
+              (auto-revert--sync-polled buffer)
+              (when (and auto-revert-notify-modified-p (not auto-revert-timer))
+                (auto-revert-set-timer)))))))))
 
 (defun auto-revert--end-lockout (buffer)
   "End the lockout period after a notification.
@@ -879,6 +904,16 @@ This is an internal function used by Auto-Revert Mode."
         (when eob (goto-char (point-max)))
         (dolist (window eoblist)
           (set-window-point window (point-max)))))
+    (when (and (not revert)
+               auto-revert-notify-watch-descriptor
+               auto-revert-notify-modified-p
+               (not (memq buffer inhibit-auto-revert-buffers))
+               (not auto-revert--lockout-timer)
+               (or (null buffer-file-name)
+                   auto-revert-tail-mode
+                   (verify-visited-file-modtime buffer)))
+      (setq auto-revert-notify-modified-p nil))
+    (auto-revert--sync-polled buffer)
     ;; `preserve-modes' avoids changing the (minor) modes.  But we do
     ;; want to reset the mode for VC, so we do it manually.
     (when (and (not auto-revert-tail-mode) (or revert auto-revert-check-vc-info))
@@ -952,16 +987,18 @@ Auto-Revert Modes."
         (when (and (not auto-revert-mode)
                    (not auto-revert-tail-mode))
           (auto-revert-remove-current-buffer))
-        (when (auto-revert-active-p)
-          ;; Enable file notification.
-          ;; Don't bother creating a notifier for non-file buffers
-          ;; unless it explicitly indicates that this works.
-          (when (and auto-revert-use-notify
-                     (not auto-revert-notify-watch-descriptor)
-                     (or buffer-file-name
-                         buffer-auto-revert-by-notification))
-            (auto-revert-notify-add-watch))
-          (auto-revert-handler))))))
+        (if (auto-revert-active-p)
+            (progn
+              ;; Enable file notification.
+              ;; Don't bother creating a notifier for non-file buffers
+              ;; unless it explicitly indicates that this works.
+              (when (and auto-revert-use-notify
+                         (not auto-revert-notify-watch-descriptor)
+                         (or buffer-file-name
+                             buffer-auto-revert-by-notification))
+                (auto-revert-notify-add-watch))
+              (auto-revert-handler))
+          (auto-revert--sync-polled buf))))))
 
 (defun auto-revert-buffers ()
   "Revert buffers as specified by Auto-Revert and Global Auto-Revert Mode.

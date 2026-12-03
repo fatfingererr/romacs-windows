@@ -66,6 +66,7 @@ mod browser_host;
 mod terminal_keys;
 mod process_jobs;
 mod subprocess;
+mod file_watch;
 mod framing;
 mod tls;
 mod html;
@@ -1725,6 +1726,11 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     inotify: Option<std::os::fd::OwnedFd>,
+    /// Native file watcher for `filenotify.el` and `autorevert.el`
+    /// (`file_watch/`, `prim/leaf/file_watch.rs`).
+    #[snapshot(at_rest)]
+    // GC_CLASS(Free)
+    file_watch: file_watch::FileWatch,
     // GC_CLASS(Free)
     buffer_slot: usize,
     /// The internal variable whose bindings are an edit's holds (`change_hold.rs`).
@@ -2105,6 +2111,7 @@ impl Vm {
             keeper: None,
             live_image: world::save::Saver::default(),
             inotify: None,
+            file_watch: file_watch::FileWatch::default(),
             buffer_slot: 0,
             hold_slot: 0,
             multibyte_slot: 0,
