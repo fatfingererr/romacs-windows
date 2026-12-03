@@ -75,22 +75,6 @@ Where
      "\n\n")
     (let ((inhibit-read-only t))
       (cond
-       ((eq (car value) 'cua-mode)
-        (insert
-         "CUA mode is enabled.
-
-When CUA mode is enabled, you can use C-z, C-x, C-c, and C-v to
-undo, cut, copy, and paste in addition to the normal Emacs
-bindings.  The C-x and C-c keys only do cut and copy when the
-region is active, so in most cases, they do not conflict with the
-normal function of these prefix keys.
-
-If you really need to perform a command which starts with one of
-the prefix keys even when the region is active, you have three
-options:
-- press the prefix key twice very quickly (within 0.2 seconds),
-- press the prefix key and the following key within 0.2 seconds, or
-- use the SHIFT key with the prefix key, i.e. C-S-x or C-S-c."))
        ((eq (car value) 'current-binding)
         (let ((cb    (nth 1 value))
               (db    (nth 2 value))
@@ -410,45 +394,6 @@ where
 			  (eq key-fun (command-remapping def-fun)))
 		     ;; Just a remapping, return t
 		     t)
-		    ;; cua-mode specials:
-		    ((and cua-mode
-			  (or (and
-			       (equal key [?\C-v])
-			       (eq key-fun 'cua-paste))
-			      (and
-			       (equal key [?\C-z])
-			       (eq key-fun 'undo))))
-		     (setq remark (list "cua-mode, more info" 'cua-mode))
-		     nil)
-		    ((and cua-mode
-			  (or (and (eq def-fun 'ESC-prefix)
-				   (equal key-fun
-					  '(keymap
-                                            (118 . cua-repeat-replace-region)))
-				   (setq def-fun-txt "\"ESC prefix\""))
-			      (and (eq def-fun 'mode-specific-command-prefix)
-				   (equal key-fun
-					  '(keymap
-					    (timeout . copy-region-as-kill)))
-				   (setq def-fun-txt "\"C-c prefix\""))
-			      (and (eq def-fun 'Control-X-prefix)
-				   (equal key-fun
-					  '(keymap (timeout . kill-region)))
-				   (setq def-fun-txt "\"C-x prefix\""))))
-		     (setq remark (list "cua-mode replacement" 'cua-mode))
-		     (setq where "Same key")
-		     nil)
-		    ;; viper-mode specials:
-		    ((and (boundp 'viper-mode-string)
-			  (boundp 'viper-current-state)
-			  (eq viper-current-state 'vi-state)
-			  (or (and (eq def-fun 'isearch-forward)
-				   (eq key-fun 'viper-isearch-forward))
-			      (and (eq def-fun 'isearch-backward)
-				   (eq key-fun 'viper-isearch-backward))))
-		     ;; These bindings works as the default bindings,
-		     ;; return t
-		     t)
 		    ((when normal-erase-is-backspace
 		       (or (and (equal key [C-delete])
 				(equal key-fun 'kill-word))
@@ -503,10 +448,7 @@ with some explanatory links."
 			     tutorial--default-keys
 			     "\\|")
 		  "\\)[[:punct:][:space:]]")))
-    ;; Need the custom button face for viper buttons:
-    (if (boundp 'viper-mode-string) (require 'cus-edit))
-
-    (if (or changed-keys (boundp 'viper-mode-string))
+    (if changed-keys
 	(let ((head  (get-lang-string tutorial--lang 'tut-chgdhead))
 	      (head2 (get-lang-string tutorial--lang 'tut-chgdhead2)))
 	  (when (and head head2)
@@ -714,19 +656,7 @@ When the tutorial buffer is killed the content and the point
 position in the buffer is saved so that the tutorial may be
 resumed later."
   (interactive "P")
-  (if (boundp 'viper-current-state)
-      (let ((prompt1
-             "You can not run the Emacs tutorial directly because you have \
-enabled Viper.")
-	    (prompt2 "\nThere is however a Viper tutorial you can run instead.
-Run the Viper tutorial? "))
-	(if (fboundp 'viper-tutorial)
-	    (if (y-or-n-p (concat prompt1 prompt2))
-		(progn (message "")
-                       (funcall #'viper-tutorial 0))
-	      (message "Tutorial aborted by user"))
-	  (message prompt1)))
-    (let* ((lang (cond
+  (let* ((lang (cond
                   (arg
                    (minibuffer-with-setup-hook #'minibuffer-completion-help
                      (read-language-name 'tutorial "Language: " "English")))
@@ -877,7 +807,7 @@ Run the Viper tutorial? "))
           (goto-char (point-min)))
         (setq-local tutorial--starting-point (point))
         (setq buffer-undo-list nil)
-        (set-buffer-modified-p nil)))))
+        (set-buffer-modified-p nil))))
 
 
 ;; Below is some attempt to handle language specific strings. These

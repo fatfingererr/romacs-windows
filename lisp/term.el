@@ -1253,8 +1253,6 @@ Entry to this mode runs the hooks on `term-mode-hook'."
   (term-ansi-reset)
   (add-hook 'menu-bar-update-hook 'term--update-term-menu)
   (setq-local term-pending-frame nil)
-  ;; Cua-mode's keybindings interfere with the term keybindings, disable it.
-  (setq-local cua-mode nil)
 
   (setq-local font-lock-defaults '(nil t))
 
