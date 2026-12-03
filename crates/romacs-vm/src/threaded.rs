@@ -2007,32 +2007,30 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor
     } else {
         None
     };
-    // SAFETY: storage and lowered code satisfy the module invariants above.
     let entry = engine.code[engine.function].entry();
-    let mut value = match quit {
-        Some(value) => value,
-        // SAFETY: REGS is the new engine's first frame, and ENTRY its function's first instruction.
-        None => unsafe { next(Eng::lend(&mut engine, gc.by_ref()), regs, entry) },
-    };
+    let mut next_frame = quit.is_none().then_some((regs, entry));
+    let mut value = quit.unwrap_or(Value::NIL);
     // Unoptimized Rust does not perform sibling-call elimination. Drive the
     // exact same handlers one at a time in dev builds, keeping debug safe.
     loop {
-        #[cfg(debug_assertions)]
-        while let Some((regs, pc)) = engine.resume.take() {
-            // SAFETY: the resume record holds the frame and instruction a handler left (`next`).
+        while let Some((regs, pc)) = next_frame.take() {
+            // SAFETY: at entry, REGS is the new engine's first frame and PC
+            // its function's first instruction; in debug builds `engine.resume`
+            // holds the frame and instruction a handler left (`next`); after an
+            // escape, routing returned the landing frame and instruction.
             value = unsafe { ((*pc).handler)(Eng::lend(&mut engine, gc.by_ref()), regs, pc) };
+            #[cfg(debug_assertions)]
+            { next_frame = engine.resume.take(); }
         }
         if engine.fatal_image_failure || (engine.error.is_none() && engine.escape.is_none()) { break; }
         // Routing holds aftermath once it starts unwinding (`route_escape'
         // takes the hold, this gives it back).
         let routed = orchestrate(Eng::lend(&mut engine, gc.by_ref()), (), route_escape, routed);
         engine.vm.mutator.unwinding -= 1;
-        let Some((regs, pc)) = routed else { break };
+        let Some(landing) = routed else { break };
         // A landing resumes as any instruction does: a handler's first tick
         // polls (`land` zeroed the budget), and a cleanup runs as it is.
-        let e = Eng::lend(&mut engine, gc.by_ref());
-        // SAFETY: routing returned the frame its escape lands in and the instruction there.
-        value = unsafe { next(e, regs, pc) };
+        next_frame = Some(landing);
     }
     // A normal return has already unbound through return_unbind. With a
     // variable trapped, the restores' watchers may collect: VALUE is rooted.
@@ -6414,17 +6412,9 @@ unsafe fn cell(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     }
 }
 #[inline(never)]
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn make_closure(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst) {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        let i = &*pc;
-        let captures = e.vm.functions[e.function].sites[i.c as usize].iter().map(|&reg| *r.add(reg)).collect();
-        *r.add(i.a) = e.vm.alloc_closure(Closure { function: i.b, captures, metadata: vec![], document: Value::NIL });
-    }
+fn make_closure(e: &mut Engine<'_>, base: usize, function: usize, site: usize) -> Value {
+    let captures = e.vm.functions[e.function].sites[site].iter().map(|&reg| e.vm.mutator.stack[base + reg]).collect();
+    e.vm.alloc_closure(Closure { function, captures, metadata: vec![], document: Value::NIL })
 }
 /// # Safety
 /// R is the running engine's current frame (`Engine::regs`) and PC an
@@ -6433,7 +6423,9 @@ unsafe fn make_closure(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst) {
 unsafe fn closure(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
-        make_closure(&mut e, r, pc);
+        let i = &*pc;
+        let base = r.offset_from(e.vm.mutator.stack.as_ptr()) as usize;
+        *r.add(i.a) = make_closure(&mut e, base, i.b, i.c as usize);
         advance(e, r, pc)
     }
 }

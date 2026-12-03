@@ -853,10 +853,14 @@ impl Vm {
         };
         let wake = self.worker_wake_fd();
         let set: Vec<_> = fds.iter().copied().chain(wake.map(|fd| (fd, libc::POLLIN))).collect();
+        let turn_quit = self.turn_input_signal().clone();
+        let may_stop = !self.mutator.quit_unwinding && !self.aftermath_held();
+        let mut stop = || pending() || (may_stop && turn_quit.terminal_closed())
+            || crate::host::user_signal_waiting(debug) || crate::host::interrupt_pending();
         // FDS's events and whether the wake pipe woke it (drained, so an
         // interrupt `inhibit-quit' holds does not wake the next wait).
-        let poll = |vm: &mut Self, timeout| -> std::io::Result<(Vec<i16>, bool)> {
-            let mut revents = vm.poll_answering(&set, timeout)?;
+        let mut poll = |vm: &mut Self, timeout| -> std::io::Result<(Vec<i16>, bool)> {
+            let mut revents = vm.poll_answering(&set, timeout, &mut stop)?;
             let woken = wake.is_some() && revents.pop().is_some_and(|r| r != 0);
             if woken { crate::host::drain_isolate_wake(); }
             Ok((revents, woken))
@@ -883,19 +887,19 @@ impl Vm {
         self.unswitchable_waits
     }
 
-    /// `subprocess::poll` of SET for at most TIMEOUT. In an owner it watches
-    /// its spawner's socket too: pings there are answered and the wait goes
-    /// on; any other frame stays queued for its turn (ownership design O1
+    /// `subprocess::poll_retrying` of SET for at most TIMEOUT. In an owner it
+    /// watches its spawner's socket too: pings there are answered and the wait
+    /// goes on; any other frame stays queued for its turn (ownership design O1
     /// §2.7), so a turn blocked in a wait is never wedged.
-    fn poll_answering(&mut self, set: &[(std::os::fd::RawFd, i16)], timeout: Option<Duration>) -> std::io::Result<Vec<i16>> {
-        let Some(control) = self.owner_control_fd() else { return crate::subprocess::poll(set, timeout) };
+    fn poll_answering(&mut self, set: &[(std::os::fd::RawFd, i16)], timeout: Option<Duration>, mut stop: impl FnMut() -> bool) -> std::io::Result<Vec<i16>> {
+        let Some(control) = self.owner_control_fd() else { return crate::subprocess::poll_retrying(set, timeout, stop) };
         let deadline = timeout.map(|timeout| crate::host::monotonic() + timeout);
         let watched: Vec<_> = set.iter().copied().chain([(control, libc::POLLIN)]).collect();
         loop {
             let left = deadline.map(|end| end.saturating_duration_since(crate::host::monotonic()));
-            let mut revents = crate::subprocess::poll(&watched, left)?;
+            let mut revents = crate::subprocess::poll_retrying(&watched, left, &mut stop)?;
             let control_ready = revents.pop().is_some_and(|r| r != 0);
-            if !control_ready || revents.iter().any(|&r| r != 0) || left.is_some_and(|left| left.is_zero()) {
+            if !control_ready || revents.iter().any(|&r| r != 0) || left.is_some_and(|left| left.is_zero()) || stop() {
                 if control_ready { self.owner_answer_pings(); }
                 return Ok(revents);
             }
