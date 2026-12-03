@@ -2361,23 +2361,13 @@ You may also want to set `hfy-page-header' and `hfy-page-footer'."
   (princ ")\n"))
 
 (defun htmlfontify-save-initfile ()
-  "Save the htmlfontify settings to the htmlfontify init file."
+  "Write the htmlfontify settings to the htmlfontify init file, replacing it."
   (interactive)
-  (let* ((start-pos       nil)
-         (custom-file     (hfy-initfile))
-         (standard-output (find-file-noselect custom-file 'nowarn)))
-    (save-excursion
-      (custom-save-delete 'hfy-init-progn)
-      (setq start-pos (point))
+  (with-temp-file (hfy-initfile)
+    (let ((standard-output (current-buffer)))
       (princ "(hfy-init-progn\n;;auto-generated, only one copy allowed\n")
-      ;; FIXME: This saving&restoring of global customization
-      ;; variables can interfere with other customization settings for
-      ;; those vars (in .emacs or in Customize).
-      (mapc #'hfy-save-initvar
-            '(auto-mode-alist interpreter-mode-alist))
-      (princ ")\n")
-      (indent-region start-pos (point) nil))
-    (custom-save-all) ))
+      (mapc #'hfy-save-initvar '(auto-mode-alist interpreter-mode-alist))
+      (princ ")\n"))))
 
 (defun htmlfontify-load-initfile ()
   "Load the htmlfontify specific init/custom file."

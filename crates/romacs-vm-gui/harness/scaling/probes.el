@@ -130,12 +130,6 @@ thousandth a stack mark."
               option))
           (scaling--names prefix n)))
 
-(defun scaling--saving-session ()
-  "Give this batch session an init and a directory, as a session has."
-  (let ((directory (file-name-as-directory (make-temp-file "scaling-custom" t))))
-    (setq user-emacs-directory directory custom-file nil
-          user-init-file (expand-file-name "init.el" directory))))
-
 ;;;; Faces
 
 ;; A preview's save and restore: what it copies grows with the faces, and
