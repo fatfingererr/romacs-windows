@@ -55,7 +55,7 @@ impl Vm {
     }
     /// Why this VM cannot be captured, or Ok when it can.
     pub fn world_quiescent(&self) -> Result<(), String> {
-        let checks: [(&str, bool); 45] = [
+        let checks: [(&str, bool); 46] = [
             ("stack", self.mutator.stack.is_empty()),
             ("site_leaf", self.mutator_rest.site_leaf == (0, 0)),
             ("images", self.images.is_empty()),
@@ -64,6 +64,7 @@ impl Vm {
             ("entries", self.mutator.entries == 0),
             ("external_roots", self.mutator.external_roots.is_empty()),
             ("suspended", self.mutator_rest.suspended.is_empty()),
+            ("frames", self.mutator_rest.frames.is_empty()),
             ("owner_turns", self.owner_turns.parked.is_empty() && self.owner_turns.spare.is_empty()),
             ("signal_handlers", self.mutator.signal_handlers.is_empty()),
             ("propagated_escape", self.mutator.propagated_escape.is_none()),
@@ -230,8 +231,7 @@ fn settled_root<T: super::safe::SnapshotSafe + super::safe::Schema>(mut vm: AtRe
 /// VM, at rest, and CARRY boxed as an image's root for KEY: the fields to
 /// write it with.
 fn image_fields<T: super::safe::SnapshotSafe + super::safe::Schema>(vm: AtRest, carry: T, key: [u8; 32]) -> ImageFields {
-    let [serials, writes] = crate::char_table::image_counters();
-    let counters = [crate::expand::next_generated(), serials, writes, 0];
+    let counters = [crate::expand::next_generated(), crate::char_table::image_serials(), 0, 0];
     let root = image_root(vm, carry);
     ImageFields { len: 0, root, counters, executable: arena::executable_base(), key, carry: carry_tag::<T>(),
                   carry_name: carry_name::<T>() }
@@ -368,7 +368,7 @@ pub fn restore<T: super::safe::SnapshotSafe + 'static>(key: &[u8; 32]) -> Result
         return Err("restored already".into());
     }
     crate::expand::raise_generated(fields.counters[0]);
-    crate::char_table::restore_counters([fields.counters[1], fields.counters[2]]);
+    crate::char_table::restore_serials(fields.counters[1]);
     // UNSAFE(an image's root is a Box another process leaked: no type carries it across)
     // SAFETY: the image was made by this binary (KEY binds it) and carried a
     // T (its carry tag and name checked above), so its root is the

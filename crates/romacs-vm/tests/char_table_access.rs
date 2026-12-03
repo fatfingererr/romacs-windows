@@ -30,12 +30,11 @@ fn a_char_table_access_walks_only_its_path() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
     eval(&mut vm, "(defvar ct (make-char-table 'test))");
-    // A write copies its path from the root (nodes are immutable): four
-    // nodes, 240 slots, 78,912 in this unoptimised build (8,353 in a
-    // release one, where GNU's is 113). One that copied the whole table
-    // would cost hundreds of times that.
+    // A write goes down its path in place while the table holds it alone:
+    // 5,587 in this unoptimised build (470 in a release one, where GNU's is
+    // 216). One that copied its path costs fourteen times that.
     let write = per_call(&mut vm, "(aset ct (+ #x4e00 (* 3 i)) i)");
-    assert!(write < 100_000.0, "a char-table write costs {write:.0} instructions");
+    assert!(write < 10_000.0, "a char-table write costs {write:.0} instructions");
     // 1,474 when written; 2,696 when a read allocated a set of the nodes seen.
     let read = per_call(&mut vm, "(aref ct (+ #x4e00 (* 3 i)))");
     assert!(read < 1700.0, "a char-table read costs {read:.0} instructions");

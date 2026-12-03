@@ -78,7 +78,7 @@ impl FlatTable {
 /// tables were read before.
 #[derive(Default)]
 pub(crate) struct FlatTables {
-    /// The process's char table writes (`super::writes`) when every view's
+    /// The VM's char table writes (`Vm::char_table_writes`) when every view's
     /// chain was last found current: while none is made since, all are.
     writes: u64,
     /// Counts the times a view was made current.
@@ -101,8 +101,8 @@ impl FlatTables {
     /// written since the views were checked (`Vm::flatten_table`). Between
     /// collections a table keeps its Value and no other object takes it.
     #[inline]
-    fn place(&self, table: Value) -> Option<usize> {
-        if self.writes != super::writes() { return None; }
+    fn place(&self, table: Value, now: u64) -> Option<usize> {
+        if self.writes != now { return None; }
         self.lookup(table)
     }
     #[inline]
@@ -267,7 +267,7 @@ impl Vm {
     #[inline]
     pub(crate) fn flat_table(&self, table: Value) -> Option<&FlatTable> {
         let flat = &self.flat_tables;
-        flat.place(table).map(|place| &flat.views[place])
+        flat.place(table, self.char_table_writes()).map(|place| &flat.views[place])
     }
 
     /// Make TABLE's view current: read its ASCII row unless it has one of
@@ -277,7 +277,7 @@ impl Vm {
     pub(crate) fn flatten_table(&mut self, table: Value) -> bool {
         self.flat_tables.clock += 1;
         let used = self.flat_tables.clock;
-        let now = super::writes();
+        let now = self.char_table_writes();
         if self.flat_tables.writes != now { self.flat_tables.drop_stale(now); }
         if let Some(place) = self.flat_tables.lookup(table) {
             self.flat_tables.views[place].used = used;
@@ -313,16 +313,9 @@ mod tests {
     use super::*;
     use crate::char_table::reads;
 
-    /// CHECK's value from a run during which no other thread wrote a char
-    /// table: views are read only while the process's count of writes
-    /// stands, and another test's VM on another thread moves it.
+    /// CHECK's value.
     fn undisturbed<T>(vm: &mut Vm, mut check: impl FnMut(&mut Vm) -> T) -> T {
-        loop {
-            let before = (super::super::writes(), crate::char_table::writes_here());
-            let value = check(vm);
-            if super::super::writes() - before.0 == u64::try_from(crate::char_table::writes_here() - before.1).unwrap() { return value; }
-            std::thread::yield_now();
-        }
+        check(vm)
     }
 
     /// Whether each of TABLES has a view once each was to be given one.

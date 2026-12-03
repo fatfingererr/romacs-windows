@@ -25,9 +25,9 @@
 
 ;;; Commentary:
 ;;
-;; This file only contains the code needed to declare and initialize
-;; user options.  The code to customize options is autoloaded from
-;; `cus-edit.el' and is documented in the Emacs Lisp Reference manual.
+;; This file contains the code needed to declare and initialize user
+;; options, and the theme engine.  The setters and the `customize-*'
+;; commands, which describe and never write, are in `cus-edit.el'.
 
 ;; The code implementing face declarations is in `cus-face.el'.
 
@@ -553,10 +553,7 @@ The remaining arguments should have the form
 
 For a list of valid keywords, see the common keywords listed in
 `defcustom'.  The keyword :prefix can only be used for
-customization groups, and means that the given string should be
-removed from variable names before creating unlispified names,
-when the user option `custom-unlispify-remove-prefixes' is
-non-nil.
+customization groups, and names the prefix its members share.
 
 See Info node `(elisp) Customization' in the Emacs Lisp manual
 for more information."
@@ -801,7 +798,7 @@ If the default value of SYMBOL is different from the standard value,
 set the `saved-value' property to a list whose car evaluates to the
 default value.  Otherwise, set it to nil.
 
-To actually save the value, call `custom-save-all'.
+Nothing writes it to a file: the mark is what `custom-variable-state' reads.
 
 Return non-nil if the `saved-value' property actually changed."
   (custom-load-symbol symbol)
@@ -1242,10 +1239,9 @@ Every theme X has a property `provide-theme' whose value is \"X-theme\".
 ;;; Loading themes.
 
 (defcustom custom-theme-directory user-emacs-directory
-  "Default user directory for storing custom theme files.
-The command `customize-create-theme' writes theme files into this
-directory.  By default, Emacs searches for custom themes in this
-directory first---see `custom-theme-load-path'."
+  "Default user directory for custom theme files.
+By default, Emacs searches for custom themes in this directory
+first---see `custom-theme-load-path'."
   :initialize #'custom-initialize-delay
   :type 'directory
   :group 'customize
@@ -1253,9 +1249,9 @@ directory first---see `custom-theme-load-path'."
 
 (defvar custom-theme-load-path (list 'custom-theme-directory t)
   "List of directories to search for custom theme files.
-When loading custom themes (e.g. in `customize-themes' and
-`load-theme'), Emacs searches for theme files in the specified
-order.  Each element in the list should be one of the following:
+When loading custom themes (e.g. in `load-theme'), Emacs searches
+for theme files in the specified order.  Each element in the list
+should be one of the following:
 - the symbol `custom-theme-directory', meaning the value of
   `custom-theme-directory'.
 - the symbol t, meaning the built-in theme directory (a directory
@@ -1495,9 +1491,8 @@ query also about adding HASH to `custom-safe-themes'."
       (pop-to-buffer (current-buffer))
       (goto-char (point-min))
       (prog1 (when (y-or-n-p "Loading a theme can run Lisp code.  Really load? ")
-	       ;; Offer to save to `custom-safe-themes'.
-	       (and (or custom-file user-init-file)
-		    (y-or-n-p "Treat this theme as safe in future sessions? ")
+	       ;; Offer to add it to `custom-safe-themes', in the image.
+	       (and (y-or-n-p "Treat this theme as safe from now on? ")
 		    (customize-push-and-save 'custom-safe-themes (list hash)))
 	       t)
 	(quit-window)))))

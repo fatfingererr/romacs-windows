@@ -1592,6 +1592,11 @@ in your init files, or customize `treesit-enabled-modes'."
 
 (derived-mode-add-parents 'c-ts-mode '(c-mode))
 
+;; Romacs deleted CC Mode's `c-mode': its name is this mode's.
+;;;###autoload
+(defalias 'c-mode #'c-ts-mode)
+(defvaralias 'c-mode-map 'c-ts-mode-map)
+
 ;;;###autoload
 (define-derived-mode c++-ts-mode c-ts-base-mode "C++"
   "Major mode for editing C++, powered by tree-sitter.
@@ -1655,6 +1660,11 @@ recommended to enable `electric-pair-mode' with this mode."
                          ,c-ts-mode--doxygen-comment-regex @cap)))))))))
 
 (derived-mode-add-parents 'c++-ts-mode '(c++-mode))
+
+;; Romacs deleted CC Mode's `c++-mode': its name is this mode's.
+;;;###autoload
+(defalias 'c++-mode #'c++-ts-mode)
+(defvaralias 'c++-mode-map 'c++-ts-mode-map)
 
 (easy-menu-define c-ts-mode-menu (list c-ts-mode-map c++-ts-mode-map)
   "Menu for `c-ts-mode' and `c++-ts-mode'."
@@ -1723,7 +1733,6 @@ should be used.
 This function attempts to use file contents to determine whether
 the code is C or C++, and based on that chooses whether to enable
 `c-ts-mode' or `c++-ts-mode'."
-  (declare (obsolete c-or-c++-mode "30.1"))
   (interactive)
   (let ((mode
          (if (save-excursion
@@ -1735,6 +1744,10 @@ the code is C or C++, and based on that chooses whether to enable
              'c++-ts-mode
            'c-ts-mode)))
     (funcall (major-mode-remap mode))))
+
+;; Romacs deleted CC Mode's `c-or-c++-mode': its name is this function's.
+;;;###autoload
+(defalias 'c-or-c++-mode #'c-or-c++-ts-mode)
 
 ;;;###autoload
 (when (boundp 'treesit-major-mode-remap-alist)

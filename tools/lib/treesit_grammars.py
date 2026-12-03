@@ -16,6 +16,9 @@ Each grammar is the commit its GNU ts mode pins in
                         DIR/libtree-sitter-LANG.so: the same grammars as
                         files, for pinned GNU (`treesit-extra-load-path').
 
+Benchmarks import `pinned' (GNU gets the grammars Romacs links) and
+`PROBE' (which grammar each engine loaded).
+
 Offline: sources come from Cargo's registry and git checkouts.
 """
 import argparse
@@ -113,6 +116,50 @@ def build(language, source, out, cc):
         target = out / f'libtree-sitter-{language}.so'
         subprocess.run([cc, '-fPIC', '-shared', *objects, '-o', str(target)], check=True)
         return target
+
+
+def pinned(root, cache, languages):
+    """A directory under CACHE with LANGUAGES built from the bundled
+    sources, built once per set of commits, and {language: commit}."""
+    commits = {name: commit for name, _, _, commit in table(root) if name in languages}
+    if set(commits) != set(languages):
+        raise ValueError(f'not bundled: {" ".join(sorted(set(languages) - set(commits)))}')
+    key = hashlib.sha256(' '.join(f'{n}:{c}' for n, c in sorted(commits.items())).encode()).hexdigest()[:16]
+    out = cache / key
+    if not all((out / f'libtree-sitter-{name}.so').is_file() for name in commits):
+        crates = {name: crate for name, crate, *_ in table(root)}
+        dirs = crate_dirs(root)
+        out.mkdir(parents=True, exist_ok=True)
+        for name in commits:
+            build(name, dirs[crates[name]] / SOURCE_DIRS.get(name, 'src'), out.resolve(), shutil.which('cc') or 'cc')
+    return out.resolve(), commits
+
+
+# Printed by `--batch --eval' in GNU or Romacs: LANGUAGE's grammar file, ABI
+# and, in Romacs, the bundled commit, tab-separated.  Format with language=.
+PROBE = ('(let ((bundled (and (fboundp (quote romacs-treesit-bundled-grammars))'
+         ' (seq-find (lambda (g) (eq (plist-get g :name) (quote {language})))'
+         ' (romacs-treesit-bundled-grammars)))))'
+         ' (princ (format "%s\\t%s\\t%s\\n" (and (treesit-language-available-p (quote {language}))'
+         ' (treesit-grammar-location (quote {language})))'
+         ' (ignore-errors (treesit-language-abi-version (quote {language}))) (plist-get bundled :commit))))')
+
+
+def describe(output, language, pinned_dir=None, commit=None):
+    """One line for PROBE's OUTPUT: which LANGUAGE grammar an engine loaded,
+    named by commit when it is the bundled grammar or the one `pinned' built
+    into PINNED_DIR at COMMIT."""
+    line = next((l for l in output.splitlines() if l.count('\t') == 2), None)
+    if line is None:
+        return f'{language} grammar unknown ({output.strip()[-120:] or "no output"})'
+    location, abi, bundled = line.split('\t')
+    if location == 'nil':
+        return f'no {language} grammar'
+    if bundled != 'nil':
+        return f'tree-sitter-{language} {bundled[:12]} (bundled), ABI {abi}'
+    if pinned_dir and Path(location).parent == Path(pinned_dir):
+        return f'tree-sitter-{language} {commit[:12]} (pinned build), ABI {abi}'
+    return f'unpinned {location}, ABI {abi}'
 
 
 def main():

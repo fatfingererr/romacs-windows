@@ -8,6 +8,7 @@
 pub(crate) mod ahead;
 pub(crate) mod native;
 pub(crate) mod query_memo;
+pub(crate) mod view;
 mod query;
 
 use crate::text::{FrozenText, TextBody};
@@ -90,6 +91,9 @@ pub(crate) struct Registry {
     pub parsers: Vec<(Value, Rc<RefCell<Core>>)>,
     /// A first parse started before a parser asks for it.
     pub early: Option<Early>,
+    /// Whether a view tree fontified some of the text (`view`), whose
+    /// marks go when the whole tree lands.
+    pub viewed: bool,
 }
 /// A copy of a text (a snapshot or a cloned buffer) has no parsers.
 impl Clone for Registry {

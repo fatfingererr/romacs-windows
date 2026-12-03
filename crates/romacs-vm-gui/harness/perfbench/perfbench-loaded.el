@@ -12,6 +12,11 @@
 (defvar perfbench-loaded--start (length load-history)
   "How much of `load-history' there was before this file.")
 
+;; GNU's C grammar: the one Romacs links, which perfbench.py builds, so the
+;; c-ts-mode rows parse with the same grammar in both engines.
+(let ((grammars (getenv "PERFBENCH_GRAMMARS")))
+  (when grammars (push grammars treesit-extra-load-path)))
+
 (defun perfbench-loaded ()
   "The files loaded since this file began."
   (let ((new (- (length load-history) perfbench-loaded--start))

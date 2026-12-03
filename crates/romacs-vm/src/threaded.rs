@@ -66,8 +66,8 @@ mod control_tests {
     use super::*;
 
     #[test]
-    fn frame_is_48_bytes_without_drop() {
-        assert_eq!(std::mem::size_of::<Frame>(), 48);
+    fn frame_is_40_bytes_without_drop() {
+        assert_eq!(std::mem::size_of::<Frame>(), 40);
         assert!(!std::mem::needs_drop::<Frame>());
     }
 
@@ -81,9 +81,9 @@ mod control_tests {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn hot_handlers_are_fetch_aligned() {
         use audited::*;
-        let typed: [Handler; 19] = [
-            t_mov, t_mov_wide, t_constant, t_constant_wide, t_unless, t_unless_wide, t_jump, t_car, t_cdr,
-            t_add, t_sub, t_inc, t_dec, t_less, t_greater, t_equal, t_null, t_consp, t_eq,
+        let typed: [Handler; 21] = [
+            t_mov, t_mov_wide, t_constant, t_constant_wide, t_unless, t_unless_wide, t_jump, t_map_call, t_map_next,
+            t_car, t_cdr, t_add, t_sub, t_inc, t_dec, t_less, t_greater, t_equal, t_null, t_consp, t_eq,
         ];
         for handler in typed.into_iter().chain([mul as Handler]) {
             assert_eq!((handler as usize) % 64, 0);
@@ -194,7 +194,7 @@ mod control_tests {
         Engine {
             vm,
             code: vec![],
-            frames: vec![],
+            frames_base: 0,
             native_mark: None,
             apply_function: None,
             apply_mark: None,
@@ -305,15 +305,7 @@ mod control_tests {
         let mut e = Engine {
             vm: &mut vm,
             code: vec![],
-            frames: vec![Frame {
-                pc: std::ptr::null(),
-                regs: std::ptr::null_mut(),
-                dest: 0,
-                function: 0,
-                dynamic: 0,
-                controls_base: 0,
-                mark: NO_MARK,
-            }],
+            frames_base: 0,
             native_mark: None,
             apply_function: None,
             apply_mark: None,
@@ -677,12 +669,6 @@ pub(super) struct Program {
     /// (`clear_registers`): what they hold is valid until then.
     dirty: usize,
 }
-/// The activation records an engine starts with room for: few, so the
-/// buffer comes from the allocator's small-size cache, as most runs (a call
-/// from Rust, a form) stay shallow; a deep run's grows as a `Vec` does. The
-/// 512 it reserved before were a large allocation and its free at every
-/// entry and exit.
-const FRAMES: usize = 16;
 impl Program {
     /// Whether it holds no lowered code: no instruction, whose handlers are
     /// function pointers, and no entry cache, which points into the code.
@@ -926,6 +912,16 @@ impl Suspended {
     }
 }
 impl Vm {
+    /// Drop the frames from BASE up with the debug-on-exit flags they hold:
+    /// an engine's at its end, all of them after a caught panic.
+    pub(crate) fn drop_frames(&mut self, base: usize) {
+        let rest = &mut self.mutator_rest;
+        if rest.flagged_frames != 0 {
+            rest.flagged_frames -= rest.frames.get(base..).unwrap_or(&[]).iter().filter(|frame| frame.exit_flag()).count();
+            self.debug_hooks_changed();
+        }
+        self.mutator_rest.frames.truncate(base);
+    }
     /// Each register file's traced end, in file order (`Registers::files`):
     /// its engine's top, or the whole file for one no engine owns (a
     /// kernel's, or the stack outside any engine). Read while every engine is
@@ -961,9 +957,9 @@ impl Vm {
     /// Every suspended engine's running activation, oldest engine first, as
     /// Lisp data: ((ENGINE running FUNCTION FILE START)...). FUNCTION is nil in
     /// a continuation (`K_CODE`), which runs no function's code. FILE and START
-    /// say where its registers are. The frames an engine saved stay with the
-    /// engine while it is suspended, out of the Vm's reach: the backtrace
-    /// names their calls.
+    /// say where its registers are. The frames an engine saved below its
+    /// running activation are not listed: they are `MutatorRest::frames`,
+    /// whose calls the backtrace names.
     pub(crate) fn suspended_activations(&mut self) -> Value {
         let number = |n: usize| Value::integer(i64::try_from(n).expect("an index fits i64")).expect("an index fits a fixnum");
         let running = self.intern("running");
@@ -1021,24 +1017,98 @@ impl Inst {
     }
 }
 /// One record per call: the suspended caller's resume state, and the
-/// backtrace entry the entered activation gives back when it leaves. Six
-/// words (`frame_is_48_bytes_without_drop`): register and function ids are
-/// narrow.
-#[derive(Clone, Copy)]
-struct Frame {
-    pc: *const Inst,
-    regs: *mut Value,
+/// backtrace entry the entered activation gives back when it leaves. Five
+/// words (`frame_is_40_bytes_without_drop`): register and function ids,
+/// binding and control depths and the mark are narrow. Kept in `MutatorRest::frames`, each engine owning the frames from
+/// its `frames_base`. The caller's instruction and registers are addresses
+/// (`Send`, as `MutatorRest::site_leaf`): a register file never moves under
+/// a frame but by `grow_registers`, which rebases them.
+// Not `Copy`: a frame's addresses are good only while it is in
+// `MutatorRest::frames` (`Frame::call`).
+pub(crate) struct Frame {
+    pc: usize,
+    regs: usize,
     dest: u32,
     function: u32,
-    dynamic: usize,
+    /// The caller's binding base.
+    dynamic: u32,
+    /// The callee's binding base at entry: its backtrace entry's depth.
+    entry_dynamic: u32,
     // Suspended caller's floor; the callee's floor is the shared stack length at entry.
-    controls_base: usize,
+    controls_base: u32,
     /// The activation's backtrace entry, or NO_MARK. A physical activation
     /// can own several real calls (an apply chain); a continuation
     /// activation (K_CODE) owns its primitive's.
-    mark: usize,
+    mark: u32,
 }
-const NO_MARK: usize = usize::MAX;
+/// A frame's mark (`Frame::mark`): the index of the native activation its
+/// call recorded, below `NO_MARK`; `NO_MARK` for a continuation's frame,
+/// which lists nothing; or, for a call that recorded none, `DERIVED` with
+/// the count of native activations below it, its entry read from the frame
+/// (`Frame::call`). `EXIT_FLAG` is such a call's debug-on-exit flag.
+const NO_MARK: usize = (DERIVED - 1) as usize;
+const DERIVED: u32 = 1 << 30;
+const EXIT_FLAG: u32 = 1 << 31;
+impl Frame {
+    /// The native activations below this frame, when its call recorded none
+    /// and the backtrace reads its entry from it (`call`).
+    pub(crate) fn derived(&self) -> Option<usize> {
+        (self.mark & DERIVED != 0).then_some((self.mark & !(DERIVED | EXIT_FLAG)) as usize)
+    }
+    /// The callee's binding base when it was entered.
+    pub(crate) fn entry_dynamic(&self) -> usize {
+        self.entry_dynamic as usize
+    }
+    /// A derived call's debug-on-exit flag.
+    pub(crate) fn exit_flag(&self) -> bool {
+        self.mark & EXIT_FLAG != 0
+    }
+    /// Set a derived call's debug-on-exit flag to ON: whether it changed.
+    pub(crate) fn set_exit_flag(&mut self, on: bool) -> bool {
+        let was = self.exit_flag();
+        self.mark = if on { self.mark | EXIT_FLAG } else { self.mark & !EXIT_FLAG };
+        was != on
+    }
+    /// The call that entered this frame's callee (`call_window`). Only a
+    /// frame in `MutatorRest::frames` is asked: nothing outside this module
+    /// can hold one popped, as a frame is not `Copy` and `pop_frame` is the
+    /// engine's.
+    pub(crate) fn call(&self) -> Option<(Value, &[Value])> {
+        call_window(self.pc, self.regs)
+    }
+}
+/// The call made by the instruction before AFTER, read from REGS, the
+/// registers of the activation that ran it: the function called (the symbol
+/// of a named call) and its arguments where the caller pushed them. A
+/// continuation's callee (AFTER `&K_CODE[1]`) names its function at `K_F` and
+/// its arguments after the saved registers. None for an instruction that
+/// makes no call. Safe to call only with addresses a frame or a running site
+/// keeps (`Frame`, `MutatorRest::site_leaf`): the slice lives as long as the
+/// frame does.
+fn call_window<'a>(after: usize, regs: usize) -> Option<(Value, &'a [Value])> {
+    let r = regs as *const Value;
+    // SAFETY: as the function's contract: AFTER is one past a call
+    // instruction of live lowered code (or `&K_CODE[1]`) and REGS its
+    // caller's registers, rebased whenever its file grows; nothing writes
+    // them while the callee runs, and a call's operands lie in that
+    // frame, as lowering checked.
+    // UNSAFE(a frame's saved instruction and register addresses, the threaded calling convention)
+    unsafe {
+        let (function, start, argc) = if after == &K_CODE[1] as *const Inst as usize {
+            let count = |at: usize| (*r.add(at)).integer_value().and_then(|n| usize::try_from(n).ok());
+            let (saved, argc) = (count(K_SAVED_N)?, count(K_ARGS_N)?);
+            (*r.add(K_F), K_SAVED + saved, argc)
+        } else {
+            match (*(after as *const Inst).sub(1)).op {
+                Op::Direct(_, slot, _, start, argc) | Op::Sealed(_, slot, start, argc) => (Value::reference(slot + 1, 7), start, argc),
+                Op::Call(_, function, start, argc) => (*r.add(function), start, argc),
+                Op::MapCall(_, function, start, _) => (*r.add(function), start, 1),
+                _ => return None,
+            }
+        };
+        Some((function, std::slice::from_raw_parts(r.add(start), argc)))
+    }
+}
 #[derive(romacs_snapshot::Snapshot)]
 pub(super) enum Escape {
     Normal(Value),
@@ -1184,7 +1254,7 @@ fn run_in_signal<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, form: &Form, 
         let saved_depth = e.vm.mutator.eval_depth;
         // A refused activation has already incremented GNU's depth, even though
         // no register frame was installed for it.
-        e.vm.mutator.eval_depth = failed_depth.unwrap_or(e.depth_base + e.frames.len());
+        e.vm.mutator.eval_depth = failed_depth.unwrap_or(e.depth_base + e.frame_count());
         let token = e.vm.max_ensure_room(room);
         e.vm.mutator.propagated_escape = None;
         e.vm.mutator.propagated_eval_depth = None;
@@ -1323,12 +1393,12 @@ fn land(e: &mut Engine<'_>, original: &Option<String>) -> Option<usize> {
 /// Leave this activation for its caller's (true), or end the engine with the
 /// escape as its error, or as the escape it propagates to an `eval' caller.
 fn leave_frame(e: &mut Engine<'_>, original: &Option<String>) -> bool {
-    if let Some(frame) = e.frames.pop() {
-        leave_call(e, frame.mark);
-        e.regs = frame.regs;
+    if let Some(frame) = e.pop_frame() {
+        leave_call(e, frame.mark as usize);
+        e.regs = frame.regs as *mut Value;
         e.function = frame.function as usize;
-        e.dynamic = frame.dynamic;
-        e.controls_base = frame.controls_base;
+        e.dynamic = frame.dynamic as usize;
+        e.controls_base = frame.controls_base as usize;
         return true;
     }
     let escape = e.escape.take().expect("a routed escape");
@@ -1470,7 +1540,9 @@ pub(super) struct Engine<'a> {
     /// The end of `apply`'s spread while it is pending, else 0: the top a
     /// collection traces covers it (`Suspended::top`).
     spread_end: usize,
-    frames: Vec<Frame>,
+    /// The first of `MutatorRest::frames` this engine owns: those below
+    /// are suspended outer engines'.
+    frames_base: usize,
     native_mark: Option<usize>,
     apply_function: Option<Value>,
     // Until entry, a spreader's calls have no physical callee to unwind them.
@@ -1504,6 +1576,26 @@ pub(super) struct Engine<'a> {
     resume: Option<(*mut Value, *const Inst)>,
 }
 impl Engine<'_> {
+    /// Set GNU's eval depth to this engine's, giving the old one back.
+    fn swap_eval_depth(&mut self) -> usize {
+        let depth = self.depth_base + self.frame_count();
+        std::mem::replace(&mut self.vm.mutator.eval_depth, depth)
+    }
+    /// How many frames this engine owns (`frames_base`).
+    #[inline(always)]
+    fn frame_count(&self) -> usize {
+        self.vm.mutator_rest.frames.len() - self.frames_base
+    }
+    /// This engine's innermost frame, if it has one.
+    #[inline(always)]
+    fn top_frame(&self) -> Option<&Frame> {
+        if self.frame_count() == 0 { None } else { self.vm.mutator_rest.frames.last() }
+    }
+    /// Pop this engine's innermost frame, never an outer engine's.
+    #[inline(always)]
+    fn pop_frame(&mut self) -> Option<Frame> {
+        if self.frame_count() == 0 { None } else { self.vm.mutator_rest.frames.pop() }
+    }
     fn in_cleanup(&self) -> bool {
         self.controls.iter().any(Control::is_cleanup)
     }
@@ -1590,25 +1682,16 @@ impl Vm {
     }
     /// The activation `trace_call' would have made for the leaf at SITE.
     fn record_site_leaf(&mut self, site: (usize, usize)) -> Option<usize> {
-        let (pc, r) = (site.0 as *const Inst, site.1 as *mut Value);
-        if pc.is_null() {
+        if site.0 == 0 {
             return None;
         }
-        // SAFETY: `leaf_call' set SITE and is still running: the instruction
-        // and its registers are live, and nothing has widened them.
-        unsafe {
-            let (function, start, argc) = match (*pc).op {
-                Op::Direct(_, slot, _, start, argc) | Op::Sealed(_, slot, start, argc) => (Value::reference(slot + 1, 7), start, argc),
-                Op::Call(_, function, start, argc) => (*r.add(function), start, argc),
-                _ => return None,
-            };
-            let args = backtrace::Arguments::Registers {
-                stack: self.mutator.stack.depth(),
-                offset: r.add(start).offset_from(self.mutator.stack.as_ptr()) as usize,
-                count: argc,
-            };
-            Some(self.mutator.backtrace.enter(function, args, self.mutator.dynamic.len()))
-        }
+        // `leaf_call' set SITE and is still running: the instruction and its
+        // registers are live, and nothing has widened them.
+        let (function, args) = call_window(site.0 + std::mem::size_of::<Inst>(), site.1)?;
+        let slot = std::mem::size_of::<Value>();
+        let offset = (args.as_ptr() as usize - self.mutator.stack.as_ptr() as usize) / slot;
+        let args = backtrace::Arguments::Registers { stack: self.mutator.stack.depth(), offset, count: args.len() };
+        Some(self.mutator.backtrace.enter(function, args, self.mutator.dynamic.len()))
     }
     /// The permanent function a native call of N arguments enters:
     /// `(lambda (f a1 .. aN) (funcall f a1 .. aN))`, or for more than
@@ -1791,6 +1874,7 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor
     let mark = vm.mutator.dynamic.len();
     let handler_mark = vm.mutator.signal_handlers.len();
     let backtrace_mark = vm.mutator.backtrace.frames.len();
+    let frames_base = vm.mutator_rest.frames.len();
     let vm_propagate = std::mem::take(&mut vm.mutator.propagate_next);
     let mut engine = Engine {
         stack_used: width.max(args.len()).max(program.dirty),
@@ -1799,7 +1883,7 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor
         depth_base: vm.mutator.eval_depth,
         vm,
         code: program.code,
-        frames: Vec::with_capacity(FRAMES),
+        frames_base,
         native_mark: None,
         apply_function: None,
         apply_mark: None,
@@ -1895,6 +1979,10 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor
     }
     engine.vm.mutator.signal_handlers.truncate(handler_mark);
     engine.vm.trace_leave(backtrace_mark);
+    // A fatal image failure ends the engine with frames left; they point
+    // into the file it gives back.
+    debug_assert!(engine.fatal_image_failure || engine.frame_count() == 0, "an engine ends with its frames popped");
+    engine.vm.drop_frames(frames_base);
     put_back_program(&mut engine, spare && once);
     engine.vm.mutator.execution_fatal = engine.fatal_image_failure;
     engine.vm.mutator.rooted_write = rooted_write;
@@ -2550,23 +2638,32 @@ unsafe fn ret(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
         }
         // The return's one hook test, in place of `trace_leave''s.
         if en.vm.profiler.active
-            && let Some(frame) = en.frames.last()
-            && frame.mark != NO_MARK
+            && let Some(frame) = en.top_frame()
+            && frame.mark as usize != NO_MARK
         {
-            if en.vm.profiler.exit_flags && en.vm.mutator.backtrace.exit_flagged_from(frame.mark) {
-                let mark = frame.mark;
-                return debug_on_exit(e, r, pc, mark);
+            let mark = frame.mark as usize;
+            if mark > NO_MARK {
+                // A derived call: its own flag, and no native activation to leave.
+                if mark & EXIT_FLAG as usize != 0 {
+                    return debug_on_exit(e, r, pc, mark);
+                }
+                en.vm.profile_boundary();
+            } else {
+                if en.vm.profiler.exit_flags && en.vm.mutator.backtrace.exit_flagged_from(mark) {
+                    return debug_on_exit(e, r, pc, mark);
+                }
+                en.vm.hooked_leave(mark);
             }
-            en.vm.hooked_leave(frame.mark);
         }
-        if let Some(frame) = en.frames.pop() {
-            leave_return(en, frame.mark);
-            *frame.regs.add(frame.dest as usize) = value;
+        if let Some(frame) = en.pop_frame() {
+            leave_return(en, frame.mark as usize);
+            let regs = frame.regs as *mut Value;
+            *regs.add(frame.dest as usize) = value;
             en.function = frame.function as usize;
-            en.dynamic = frame.dynamic;
-            en.controls_base = frame.controls_base;
-            en.regs = frame.regs;
-            next(e, frame.regs, frame.pc)
+            en.dynamic = frame.dynamic as usize;
+            en.controls_base = frame.controls_base as usize;
+            en.regs = regs;
+            next(e, regs, frame.pc as *const Inst)
         } else {
             value
         }
@@ -2641,7 +2738,7 @@ unsafe fn sealed_call(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
 /// two compares; everything else, including GNU's clamp, takes the cold path.
 #[inline(always)]
 fn depth_room(e: &mut Engine<'_>) -> bool {
-    let attempted = e.depth_base + e.frames.len() + 1;
+    let attempted = e.depth_base + e.frame_count() + 1;
     // A buffer-local limit makes the current buffer's binding the one read.
     let limit = if e.vm.forwarded.eval_limit_symbol == usize::MAX { e.vm.forwarded.eval_limit() } else { e.vm.eval_limit() };
     if limit >= 100 && attempted as u64 <= limit as u64 && eval_depth::stack_pointer() >= e.native_floor {
@@ -2704,12 +2801,33 @@ fn leave_native(e: &mut Engine<'_>) {
 }
 #[inline(never)]
 fn leave_call(e: &mut Engine<'_>, mark: usize) {
-    if mark != NO_MARK { e.vm.trace_leave(mark); }
+    if mark < NO_MARK {
+        e.vm.trace_leave(mark);
+    } else if mark != NO_MARK && (e.vm.profiler.active || mark & EXIT_FLAG as usize != 0) {
+        leave_derived(e, mark);
+    }
+}
+/// A derived call's leave with a hook armed: the profilers sample, and its
+/// debug-on-exit flag drops with it.
+#[cold]
+#[inline(never)]
+fn leave_derived(e: &mut Engine<'_>, mark: usize) {
+    if e.vm.profiler.active { e.vm.profile_boundary(); }
+    if mark & EXIT_FLAG as usize != 0 {
+        e.vm.mutator_rest.flagged_frames -= 1;
+        e.vm.debug_hooks_changed();
+    }
 }
 /// A normal return's leave: `ret' has run the hooks.
 #[inline(never)]
 fn leave_return(e: &mut Engine<'_>, mark: usize) {
-    if mark != NO_MARK { e.vm.mutator.backtrace.leave(mark); }
+    if mark < NO_MARK {
+        e.vm.mutator.backtrace.leave(mark);
+    } else if mark & EXIT_FLAG as usize != 0 {
+        // A flagged derived call returning with the hooks off (another
+        // owner's turn reset them): its flag leaves with it.
+        leave_derived(e, mark);
+    }
 }
 /// A call's backtrace entry, the common case: its arguments in the caller's
 /// registers, no hook armed, room in the activations. It makes no call, so
@@ -2730,50 +2848,41 @@ unsafe fn trace_call<const LISP: bool>(e: &mut Engine<'_>, r: *mut Value, pc: *c
         let function = if std::ptr::eq(pc, &K_CODE[0]) { *r.add(K_F) } else {
             match (*pc).op {
                 Op::Direct(_, slot, ..) | Op::Sealed(_, slot, ..) => Value::reference(slot + 1, 7),
-                Op::Call(_, function, ..) => *r.add(function),
+                Op::Call(_, function, ..) | Op::MapCall(_, function, ..) => *r.add(function),
                 _ => target,
             }
         };
         if e.apply_function.is_some() || e.vm.profiler.active || !e.vm.mutator.backtrace.has_room() {
-            return trace_call_slow::<LISP>(e, r, function, start, argc);
+            return trace_call_slow::<LISP>(e, function, std::slice::from_raw_parts(r.add(start), argc));
         }
         let offset = r.add(start).offset_from(e.vm.mutator.stack.as_ptr()) as usize;
         let args = backtrace::Arguments::Registers { stack: e.vm.mutator.stack.depth(), offset, count: argc };
         e.vm.mutator.backtrace.enter_within(function, args, e.vm.mutator.dynamic.len())
     }
 }
+/// `trace_call`'s other cases: a spread's callee, a hook armed, or no room
+/// in the activations. ARGS are the call's, in the running file.
 #[inline(never)]
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn trace_call_slow<const LISP: bool>(e: &mut Engine<'_>, r: *mut Value,
-    function: Value, start: usize, argc: usize) -> usize {
-    // SAFETY: R as the function's contract (`# Safety`).
-    unsafe {
-        // The spreader carries the final original function through nested
-        // apply calls. Reading the outer call's first argument loses aliases
-        // and can mislabel a real failing callee as apply itself.
-        let spread = e.apply_function.take();
-        let function = spread.unwrap_or(function);
-        // GNU records a pointer to the caller's pushed arguments; so does this,
-        // as an offset into the register stack. `apply`'s spread is the
-        // exception: the callee's frame overwrites it, so those are copied.
-        let args = if spread.is_some() {
-            e.vm.mutator.backtrace.copied(std::slice::from_raw_parts(r.add(start), argc))
-        } else {
-            backtrace::Arguments::Registers {
-                stack: e.vm.mutator.stack.depth(),
-                offset: r.add(start).offset_from(e.vm.mutator.stack.as_ptr()) as usize,
-                count: argc,
-            }
-        };
-        // One test for every call boundary hook; the hooked path is cold.
-        if e.vm.profiler.active {
-            return hooked_call::<LISP>(e, function, args);
-        }
-        e.vm.mutator.backtrace.enter(function, args, e.vm.mutator.dynamic.len())
+fn trace_call_slow<const LISP: bool>(e: &mut Engine<'_>, function: Value, args: &[Value]) -> usize {
+    // The spreader carries the final original function through nested
+    // apply calls. Reading the outer call's first argument loses aliases
+    // and can mislabel a real failing callee as apply itself.
+    let spread = e.apply_function.take();
+    let function = spread.unwrap_or(function);
+    // GNU records a pointer to the caller's pushed arguments; so does this,
+    // as an offset into the register stack. `apply`'s spread is the
+    // exception: the callee's frame overwrites it, so those are copied.
+    let args = if spread.is_some() {
+        e.vm.mutator.backtrace.copied(args)
+    } else {
+        let offset = (args.as_ptr() as usize - e.vm.mutator.stack.as_ptr() as usize) / std::mem::size_of::<Value>();
+        backtrace::Arguments::Registers { stack: e.vm.mutator.stack.depth(), offset, count: args.len() }
+    };
+    // One test for every call boundary hook; the hooked path is cold.
+    if e.vm.profiler.active {
+        return hooked_call::<LISP>(e, function, args);
     }
+    e.vm.mutator.backtrace.enter(function, args, e.vm.mutator.dynamic.len())
 }
 /// A call's backtrace entry while a hook is armed: the profilers sample the
 /// stack it is entered from, and a Lisp call may stop for
@@ -2820,7 +2929,7 @@ fn debugger_form(vm: &Vm, args: &[Value]) -> Form {
 fn nested_with_room<'a, 'b, B: Plain>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, call: Nested<'_>, b: B,
     then: impl FnOnce(&mut Engine<'a>, B, Value) + Copy + 'static) -> bool {
     let token = m.leaf((), |e, ()| {
-        let saved_depth = std::mem::replace(&mut e.vm.mutator.eval_depth, e.depth_base + e.frames.len());
+        let saved_depth = e.swap_eval_depth();
         let token = e.vm.max_ensure_room(200);
         e.vm.mutator.eval_depth = saved_depth;
         token
@@ -2867,7 +2976,14 @@ fn entry_form(e: &mut Engine<'_>) -> Box<Form> {
 #[inline(never)]
 #[expect(clippy::unnecessary_box_returns, reason = "a Form returned by value would come back through the stop's frame, whose continuation must stay a jump")]
 fn exit_form(e: &mut Engine<'_>, mark: usize, value: Value) -> Box<Form> {
-    e.vm.mutator.backtrace.drop_exit_flags_from(mark);
+    if mark > NO_MARK {
+        // The returning frame is the innermost.
+        if e.vm.mutator_rest.frames.last_mut().is_some_and(|frame| frame.set_exit_flag(false)) {
+            e.vm.mutator_rest.flagged_frames -= 1;
+        }
+    } else {
+        e.vm.mutator.backtrace.drop_exit_flags_from(mark);
+    }
     e.vm.debug_hooks_changed();
     let exit = e.vm.intern("exit");
     Box::new(debugger_form(e.vm, &[exit, value]))
@@ -3391,7 +3507,7 @@ unsafe fn invoke_full(
         let Some(target) = resolve_function(&mut e, target) else {
             return Value::UNBOUND;
         };
-        if symbol_entry(function) && matches!((*pc).op, Op::Call(..)) {
+        if symbol_entry(function) && matches!((*pc).op, Op::Call(..) | Op::MapCall(..)) {
             if target.tag_is(4) {
                 remember_symbol(&mut e, (*pc).site, function, target);
             } else if remember_leaf(&mut e, (*pc).site, function, target, argc) {
@@ -3729,8 +3845,10 @@ unsafe fn apply_leaf(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst, start: 
         let value = en.vm.leaf_value(leaf, args, &mut en.leaf_fault);
         en.vm.mutator_rest.site_leaf = (0, 0);
         if value == Value::UNBOUND && en.leaf_fault.is_some() {
-            let (Op::Direct(_, _, _, apply_start, apply_argc) | Op::Sealed(_, _, apply_start, apply_argc) | Op::Call(_, _, apply_start, apply_argc)) = (*pc).op else {
-                unreachable!("apply at a call site")
+            let (apply_start, apply_argc) = match (*pc).op {
+                Op::Direct(_, _, _, start, argc) | Op::Sealed(_, _, start, argc) | Op::Call(_, _, start, argc) => (start, argc),
+                Op::MapCall(_, _, start, _) => (start, 1),
+                _ => unreachable!("apply at a call site"),
             };
             apply_leaf_fault(en, pc, apply_start, apply_argc, target);
             return leaf_failed(e, r, pc, target, offset - base, count);
@@ -3780,6 +3898,9 @@ unsafe fn call_mark(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst, target: 
             // Lisp call's: it is the call `debug-on-next-call' stops.
             if e.vm.profiler.active { arm_debug_on_call(e, mark); }
             mark
+        } else if e.apply_function.is_none() && !e.vm.profiler.active && let Some(mark) = e.vm.mutator.backtrace.derive_call() {
+            // The frame about to be pushed is the call's entry (`Frame::call`).
+            mark | DERIVED as usize
         } else {
             trace_call::<true>(e, r, pc, target, start, argc)
         }
@@ -3810,15 +3931,18 @@ unsafe fn enter_frame_marked(
         // or a lambda list's retry included.
         en.spread_end = 0;
         // The function-id entry cache guarantees lowering before frame entry.
-        en.frames.push(Frame {
-            pc: pc.add(1),
-            regs: r,
+        en.vm.mutator_rest.frames.push(Frame {
+            pc: pc.add(1) as usize,
+            regs: r as usize,
             dest: (*pc).a as u32,
             function: en.function as u32,
-            dynamic: en.dynamic,
-            controls_base: en.controls_base,
-            mark: en.apply_mark.take().unwrap_or(mark),
+            dynamic: en.dynamic as u32,
+            entry_dynamic: en.vm.mutator.dynamic.len() as u32,
+            controls_base: en.controls_base as u32,
+            mark: en.apply_mark.take().unwrap_or(mark) as u32,
         });
+        debug_assert!(en.vm.mutator_rest.frames.last().is_some_and(|frame| frame.derived().is_none() || frame.call().is_some()),
+            "a derived frame's call instruction decodes (`Frame::call`)");
         en.controls_base = en.controls.len();
         en.regs = new;
         en.function = function;
@@ -4116,7 +4240,7 @@ fn read_body<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, read: Box<
         e.vm.mutator.propagated_escape = None;
         e.vm.mutator.propagated_escape_hooked = false;
         e.vm.mutator.propagated_eval_depth = None;
-        std::mem::replace(&mut e.vm.mutator.eval_depth, e.depth_base + e.frames.len())
+        e.swap_eval_depth()
     });
     lend::read(&mut m, gc.by_ref(), (target, start, argc), (pc, saved_depth), |e, (pc, saved_depth), step| {
         // As at a generated call's return: a requested poll is `take_step''s.
@@ -4251,14 +4375,15 @@ unsafe fn take_step(
         };
         let k = e.vm.mutator.stack.as_mut_ptr().add(offset);
         if !resuming {
-            e.frames.push(Frame {
-                pc: pc.add(1),
-                regs: r,
+            e.vm.mutator_rest.frames.push(Frame {
+                pc: pc.add(1) as usize,
+                regs: r as usize,
                 dest: (*pc).a as u32,
                 function: e.function as u32,
-                dynamic: e.dynamic,
-                controls_base: e.controls_base,
-                mark: e.native_mark.take().unwrap_or(NO_MARK),
+                dynamic: e.dynamic as u32,
+                entry_dynamic: (e.vm.mutator.dynamic.len() - bound) as u32,
+                controls_base: e.controls_base as u32,
+                mark: e.native_mark.take().unwrap_or(NO_MARK) as u32,
             });
             e.controls_base = e.controls.len();
             e.regs = k;
@@ -5175,12 +5300,15 @@ fn grow_registers(e: &mut Engine<'_>, r: *mut Value, need: usize) -> Option<*mut
     let offset = |p: *mut Value| (p as usize).wrapping_sub(old_base) / std::mem::size_of::<Value>();
     let current = offset(r);
     let regs = offset(e.regs);
-    let frames: Vec<usize> = e.frames.iter().map(|frame| offset(frame.regs)).collect();
+    let slot = |p: usize| p.wrapping_sub(old_base) / std::mem::size_of::<Value>();
     e.vm.mutator.stack.grow(size);
     e.limit = file_limit(&e.vm.mutator.stack);
     let base = e.vm.mutator.stack.as_mut_ptr();
-    for (frame, offset) in e.frames.iter_mut().zip(frames) {
-        frame.regs = base.wrapping_add(offset);
+    // Only this engine's frames: those below `frames_base` are suspended
+    // outer engines', in files growth does not move.
+    let frames_base = e.frames_base;
+    for frame in &mut e.vm.mutator_rest.frames[frames_base..] {
+        frame.regs = base.wrapping_add(slot(frame.regs)) as usize;
     }
     e.regs = base.wrapping_add(regs);
     Some(base.wrapping_add(current))
@@ -5199,7 +5327,7 @@ fn force_lazy(e: &mut Engine<'_>, function: usize) -> bool {
         e.vm.mutator.propagated_escape = None;
         e.vm.mutator.propagated_eval_depth = None;
         let saved_depth = e.vm.mutator.eval_depth;
-        e.vm.mutator.eval_depth = e.depth_base + e.frames.len();
+        e.vm.mutator.eval_depth = e.depth_base + e.frame_count();
         let result = lend::deferred(e, function);
         e.vm.mutator.eval_depth = saved_depth;
         e.fatal_image_failure |= e.vm.mutator.execution_fatal;
@@ -5486,7 +5614,7 @@ fn nested_then<'a, 'b, B: Plain>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, call:
         e.vm.mutator.propagated_escape = None;
         e.vm.mutator.propagated_eval_depth = None;
         e.vm.loader.propagate += 1;
-        std::mem::replace(&mut e.vm.mutator.eval_depth, e.depth_base + e.frames.len())
+        e.swap_eval_depth()
     });
     lend::nested(m, gc, call, (b, saved_depth), move |e, (b, saved_depth), result| {
         e.vm.loader.propagate -= 1;
@@ -5610,7 +5738,7 @@ fn loader_body<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (pc, cal
         e.vm.mutator.propagated_escape = None;
         e.vm.mutator.propagated_eval_depth = None;
         e.vm.loader.propagate += 1;
-        (frame, std::mem::replace(&mut e.vm.mutator.eval_depth, e.depth_base + e.frames.len()))
+        (frame, e.swap_eval_depth())
     });
     let ok = lend::nested(&mut m, gc.by_ref(), Nested::Loader(p, &frame), (pc.a(), p, (start, argc), saved_depth),
         |e, (dest, p, (start, argc), saved_depth), result| {
@@ -6445,6 +6573,8 @@ unsafe fn cold_step(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst) -> Optio
                 | Op::Unless(..)
                 | Op::Return(..)
                 | Op::Call(..)
+                | Op::MapCall(..)
+                | Op::MapNext(..)
                 | Op::Direct(..) | Op::Sealed(..) => unreachable!("lowering assigns hot handlers"),
             }
             Ok(())

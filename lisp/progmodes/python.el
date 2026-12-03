@@ -452,11 +452,9 @@ Used in `repeat-mode'."
       :style toggle :selected subword-mode
       :help "Toggle subword movement and editing mode"])))
 
-(defvar python-mode-map (make-composed-keymap nil python-base-mode-map)
- "Keymap for `python-mode'.")
-
 (defvar python-ts-mode-map (make-composed-keymap nil python-base-mode-map)
   "Keymap for `python-ts-mode'.")
+(defvaralias 'python-mode-map 'python-ts-mode-map)
 
 
 ;;; Python specialized rx
@@ -609,115 +607,6 @@ The type returned can be `comment', `string' or `paren'."
   (eql (syntax-class (syntax-after (point)))
        (syntax-class (string-to-syntax ")"))))
 
-(defun python-font-lock-syntactic-face-function (state)
-  "Return syntactic face given STATE."
-  (if (nth 3 state)
-      (if (python-info-docstring-p state)
-          'font-lock-doc-face
-        'font-lock-string-face)
-    'font-lock-comment-face))
-
-(defconst python--f-string-start-regexp
-  (rx bow
-      (or "f" "F" "fr" "Fr" "fR" "FR" "rf" "rF" "Rf" "RF")
-      (or "\"" "\"\"\"" "'" "'''"))
-  "A regular expression matching the beginning of an f-string.
-
-See URL `https://docs.python.org/3/reference/lexical_analysis.html#string-and-bytes-literals'.")
-
-(defun python--f-string-p (ppss)
-  "Return non-nil if the pos where PPSS was found is inside an f-string."
-  (and (nth 3 ppss)
-       (let* ((spos (1- (nth 8 ppss)))
-              (before-quote
-               (buffer-substring-no-properties (max (- spos 4) (point-min))
-                                               (min (+ spos 2) (point-max)))))
-         (and (string-match-p python--f-string-start-regexp before-quote)
-              (or (< (point-min) spos)
-                  (not (memq (char-syntax (char-before spos)) '(?w ?_))))))))
-
-(defun python--font-lock-f-strings (limit)
-  "Mark {...} holes as being code.
-Remove the (presumably `font-lock-string-face') `face' property from
-the {...} holes that appear within f-strings."
-  ;; FIXME: This will fail to properly highlight strings appearing
-  ;; within the {...} of an f-string.
-  ;; We could presumably fix it by running
-  ;; `font-lock-default-fontify-syntactically-region' (as is done in
-  ;; `sm-c--cpp-fontify-syntactically', for example) after removing
-  ;; the `face' property, but I'm not sure it's worth the effort and
-  ;; the risks.
-  (let ((ppss (syntax-ppss)))
-    (while
-        (progn
-          (while (and (not (python--f-string-p ppss))
-                      (re-search-forward python--f-string-start-regexp limit 'move))
-            (setq ppss (syntax-ppss)))
-          (< (point) limit))
-      (cl-assert (python--f-string-p ppss))
-      (let ((send (save-excursion
-                   (goto-char (nth 8 ppss))
-                   (condition-case nil
-                       (progn (let ((forward-sexp-function nil))
-                                (forward-sexp 1))
-                              (min limit (1- (point))))
-                     (scan-error limit)))))
-        (while (re-search-forward "{" send t)
-          (if (eq ?\{ (char-after))
-              (forward-char 1)          ;Just skip over {{
-            (let ((beg (match-beginning 0))
-                  (end (condition-case nil
-                           (let ((forward-sexp-function)
-                                 (parse-sexp-ignore-comments))
-                             (up-list 1)
-                             (min send (point)))
-                         (scan-error send))))
-              (goto-char end)
-              (put-text-property beg end 'face nil))))
-        (goto-char (min limit (1+ send)))
-        (setq ppss (syntax-ppss))))))
-
-(defconst python--not-raw-bytes-literal-start-regexp
-  (rx (or bos (not alnum)) (or "b" "B") (or "\"" "\"\"\"" "'" "'''") eos)
-  "A regular expression matching the start of a not-raw bytes literal.")
-
-(defconst python--not-raw-string-literal-start-regexp
-  (rx bos (or
-           ;; Multi-line string literals
-           (seq (? (? (not alnum)) (or "u" "U" "F" "f")) (or "\"\"\"" "'''"))
-           (seq (? anychar) (not alnum) (or "\"\"\"" "'''"))
-           ;; Single line string literals
-           (seq (? (** 0 2 anychar) (not alnum)) (or "u" "U" "F" "f") (or "'" "\""))
-           (seq (? (** 0 3 anychar) (not (any "'\"" alnum))) (or "'" "\"")))
-      eos)
-  "A regular expression matching the start of a not-raw string literal.")
-
-(defun python--string-bytes-literal-matcher (regexp start-regexp)
-  "Match REGEXP within a string or bytes literal whose start matches START-REGEXP."
-  (lambda (limit)
-    (cl-loop for result = (re-search-forward regexp limit t)
-             for result-valid = (and
-                                 result
-                                 (when-let* ((pos (nth 8 (syntax-ppss)))
-                                             (before-quote
-                                              (buffer-substring-no-properties
-                                               (max (- pos 4) (point-min))
-                                               (min (+ pos 1) (point-max)))))
-                                   (backward-char)
-                                   (string-match-p start-regexp before-quote)))
-             until (or (not result) result-valid)
-             finally return (and result-valid result))))
-
-(defvar python-font-lock-keywords-level-1
-  `((,(python-rx symbol-start "def" (1+ space) (group symbol-name))
-     (1 'font-lock-function-name-face))
-    (,(python-rx symbol-start "class" (1+ space) (group symbol-name))
-     (1 'font-lock-type-face)))
-  "Font lock keywords to use in `python-mode' for level 1 decoration.
-
-This is the minimum decoration level, including function and
-class declarations.")
-
 (defvar python-font-lock-builtin-types
   '("bool" "bytearray" "bytes" "complex" "dict" "float" "frozenset"
     "int" "list" "memoryview" "range" "set" "str" "tuple"))
@@ -751,55 +640,6 @@ class declarations.")
     "__static_attributes__" "__type_params__"
     ;; Extras:
     "__all__"))
-
-(defvar python-font-lock-keywords-level-2
-  `(,@python-font-lock-keywords-level-1
-    ,(rx symbol-start
-         (or
-          "and" "del" "from" "not" "while" "as" "elif" "global" "or" "with"
-          "assert" "else" "if" "pass" "yield" "break" "except" "import" "class"
-          "in" "raise" "continue" "finally" "is" "return" "def" "for" "lambda"
-          "try"
-          ;; False, None, and True are listed as keywords on the Python 3
-          ;; documentation, but since they also qualify as constants they are
-          ;; fontified like that in order to keep font-lock consistent between
-          ;; Python versions.
-          "nonlocal"
-          ;; Python 3.5+ PEP492
-          (and "async" (+ space) (or "def" "for" "with"))
-          "await"
-          ;; Python 3.10+
-          "match" "case"
-          ;; Extra:
-          "self")
-         symbol-end)
-    ;; Builtins
-    (,(rx-to-string `(seq symbol-start
-                          (or ,@(append python-font-lock-builtin-types
-                                        python-font-lock-builtins
-                                        python-font-lock-special-attributes))
-                          symbol-end))
-     (0 'font-lock-builtin-face)))
-  "Font lock keywords to use in `python-mode' for level 2 decoration.
-
-This is the medium decoration level, including everything in
-`python-font-lock-keywords-level-1', as well as keywords and
-builtins.")
-
-(defun python-font-lock-assignment-matcher (regexp)
-  "Font lock matcher for assignments based on REGEXP.
-Search for next occurrence if REGEXP matched within a `paren'
-context (to avoid, e.g., default values for arguments or passing
-arguments by name being treated as assignments) or is followed by
-an '=' sign (to avoid '==' being treated as an assignment.  Set
-point to the position one character before the end of the
-occurrence found so that subsequent searches can detect the '='
-sign in chained assignment."
-  (lambda (limit)
-    (cl-loop while (re-search-forward regexp limit t)
-             unless (or (python-syntax-context 'paren)
-                        (equal (char-after) ?=))
-               return (progn (backward-char) t))))
 
 (defvar python-font-lock-builtin-exceptions-python3
   '(;; Python 2 and 3:
@@ -836,133 +676,6 @@ sign in chained assignment."
           (when python-2-support
             python-font-lock-builtin-exceptions-python2)))
 
-(defvar python-font-lock-keywords-maximum-decoration
-  `((python--font-lock-f-strings)
-    ,@python-font-lock-keywords-level-2
-    ;; Constants
-    (,(rx symbol-start
-          (or
-           "Ellipsis" "False" "None" "NotImplemented" "True" "__debug__"
-           ;; copyright, license, credits, quit and exit are added by the site
-           ;; module and they are not intended to be used in programs
-           "copyright" "credits" "exit" "license" "quit")
-          symbol-end)
-     . font-lock-constant-face)
-    ;; Decorators.
-    (,(rx line-start (* (any " \t")) (group "@" (1+ (or word ?_))
-                                            (0+ "." (1+ (or word ?_)))))
-     (1 'font-lock-type-face))
-    ;; Builtin Exceptions
-    (,(rx-to-string `(seq symbol-start
-                          (or ,@python-font-lock-builtin-exceptions)
-                          symbol-end))
-     (0 'font-lock-type-face))
-    ;; single assignment with/without type hints, e.g.
-    ;;   a: int = 5
-    ;;   b: Tuple[Optional[int], Union[Sequence[str], str]] = (None, 'foo')
-    ;;   c: Collection = {1, 2, 3}
-    ;;   d: Mapping[int, str] = {1: 'bar', 2: 'baz'}
-    (,(python-font-lock-assignment-matcher
-       (python-rx grouped-assignment-target (* space)
-                  (? ?: (* space) (group (+ not-simple-operator)) (* space))
-                  (group assignment-operator)))
-     (1 'font-lock-variable-name-face)
-     (3 'font-lock-operator-face)
-     (,(python-rx symbol-name)
-      (progn
-        (when-let* ((type-start (match-beginning 2)))
-          (goto-char type-start))
-        (match-end 0))
-      nil
-      (0 'font-lock-type-face)))
-    ;; multiple assignment
-    ;; (note that type hints are not allowed for multiple assignments)
-    ;;   a, b, c = 1, 2, 3
-    ;;   a, *b, c = 1, 2, 3, 4, 5
-    ;;   [a, b] = (1, 2)
-    ;;   (l[1], l[2]) = (10, 11)
-    ;;   (a, b, c, *d) = *x, y = 5, 6, 7, 8, 9
-    ;;   (a,) = 'foo'
-    ;;   (*a,) = ['foo', 'bar', 'baz']
-    ;;   d.x, d.y[0], *d.z = 'a', 'b', 'c', 'd', 'e'
-    ;; and variants thereof
-    ;; the cases
-    ;;   (a) = 5
-    ;;   [a] = 5,
-    ;;   [*a] = 5, 6
-    ;; are handled separately below
-    (,(python-font-lock-assignment-matcher
-        (python-rx (? (or "[" "(") (* space))
-                   grouped-assignment-target (* space) ?, (* space)
-                   (* assignment-target (* space) ?, (* space))
-                   (? assignment-target (* space))
-                   (? ?, (* space))
-                   (? (or ")" "]") (* space))
-                   (group assignment-operator)))
-     (1 'font-lock-variable-name-face)
-     (2 'font-lock-operator-face)
-     (,(python-rx grouped-assignment-target)
-      (progn
-        (goto-char (match-end 1))       ; go back after the first symbol
-        (match-beginning 2))            ; limit the search until the assignment
-      nil
-      (1 'font-lock-variable-name-face)))
-    ;; special cases
-    ;;   (a) = 5
-    ;;   [a] = 5,
-    ;;   [*a] = 5, 6
-    (,(python-font-lock-assignment-matcher
-       (python-rx (or line-start ?\; ?=) (* space)
-                  (or "[" "(") (* space)
-                  grouped-assignment-target (* space)
-                  (or ")" "]") (* space)
-                  (group assignment-operator)))
-     (1 'font-lock-variable-name-face)
-     (2 'font-lock-operator-face))
-    ;; Operators.
-    (,(python-rx operator) . 'font-lock-operator-face)
-    ;; escape sequences within bytes literals
-    ;;   "\\" "\'" "\a" "\b" "\f" "\n" "\r" "\t" "\v"
-    ;;   "\ooo" character with octal value ooo
-    ;;   "\xhh" character with hex value hh
-    (,(python--string-bytes-literal-matcher
-       (python-rx bytes-escape-sequence)
-       python--not-raw-bytes-literal-start-regexp)
-     (1 'font-lock-constant-face t))
-    ;; escape sequences within string literals, the same as appear in bytes
-    ;; literals in addition to:
-    ;;   "\uxxxx" Character with 16-bit hex value xxxx
-    ;;   "\Uxxxxxxxx" Character with 32-bit hex value xxxxxxxx
-    ;;   "\N{name}" Character named name in the Unicode database
-    (,(python--string-bytes-literal-matcher
-       (python-rx string-escape-sequence)
-       python--not-raw-string-literal-start-regexp)
-     (1 'font-lock-constant-face t)))
-  "Font lock keywords to use in `python-mode' for maximum decoration.
-
-This decoration level includes everything in
-`python-font-lock-keywords-level-2', as well as constants,
-decorators, exceptions, and assignments.")
-
-(defvar python-font-lock-keywords
-  '(python-font-lock-keywords-level-1   ; When `font-lock-maximum-decoration' is nil.
-    python-font-lock-keywords-level-1   ; When `font-lock-maximum-decoration' is 1.
-    python-font-lock-keywords-level-2   ; When `font-lock-maximum-decoration' is 2.
-    python-font-lock-keywords-maximum-decoration ; When `font-lock-maximum-decoration'
-                                                 ; is more than 1, or t (which it is,
-                                                 ; by default).
-    )
-  "List of font lock keyword specifications to use in `python-mode'.
-
-Which one will be chosen depends on the value of
-`font-lock-maximum-decoration'.")
-
-
-(defconst python-syntax-propertize-function
-  (syntax-propertize-rules
-   ((rx (or "\"\"\"" "'''"))
-    (0 (ignore (python-syntax-stringify))))))
-
 (define-obsolete-variable-alias 'python--prettify-symbols-alist
   'python-prettify-symbols-alist "26.1")
 
@@ -983,43 +696,6 @@ is used to limit the scan."
                 (eq (char-after (+ point i)) quote-char))
       (setq i (1+ i)))
     i))
-
-(defun python-syntax-stringify ()
-  "Put `syntax-table' property correctly on single/triple quotes."
-  (let* ((ppss (save-excursion (backward-char 3) (syntax-ppss)))
-         (string-start (and (eq t (nth 3 ppss)) (nth 8 ppss)))
-         (string-literal-concat (numberp (nth 3 ppss)))
-         (quote-starting-pos (- (point) 3))
-         (quote-ending-pos (point)))
-    (cond ((or (nth 4 ppss)             ;Inside a comment
-               (and string-start
-                    ;; Inside of a string quoted with different triple quotes.
-                    (not (eql (char-after string-start)
-                              (char-after quote-starting-pos)))))
-           ;; Do nothing.
-           nil)
-          ((nth 5 ppss)
-           ;; The first quote is escaped, so it's not part of a triple quote!
-           (goto-char (1+ quote-starting-pos)))
-          ;; Handle string literal concatenation (bug#45897)
-          (string-literal-concat nil)
-          ((null string-start)
-           ;; This set of quotes delimit the start of a string.  Put
-           ;; string fence syntax on last quote. (bug#49518)
-           ;; FIXME: This makes sexp-movement a bit suboptimal since """a"""
-           ;; is now treated as 3 strings.
-           ;; We could probably have our cake and eat it too by
-           ;; putting the string fence on the first quote and then
-           ;; convincing `syntax-ppss-flush-cache' to flush to before
-           ;; that fence when any char of the 3-char delimiter
-           ;; is modified.
-           (put-text-property (1- quote-ending-pos) quote-ending-pos
-                              'syntax-table (string-to-syntax "|")))
-          (t
-           ;; This set of quotes delimit the end of a string.  Put
-           ;; string fence syntax on first quote. (bug#49518)
-           (put-text-property quote-starting-pos (1+ quote-starting-pos)
-                              'syntax-table (string-to-syntax "|"))))))
 
 (defvar python-mode-syntax-table
   (let ((table (make-syntax-table)))
@@ -1050,9 +726,6 @@ is used to limit the scan."
 It makes underscores and dots word constituent chars.")
 
 ;;; Tree-sitter font-lock
-
-;; NOTE: Tree-sitter and font-lock works differently so this can't
-;; merge with `python-font-lock-keywords-level-2'.
 
 (defvar python--treesit-keywords
   '("as" "assert" "async" "await" "break" "case" "class" "continue" "def"
@@ -7478,28 +7151,6 @@ implementations: `python-mode' and `python-ts-mode'."
   (add-hook 'flymake-diagnostic-functions #'python-flymake nil t))
 
 ;;;###autoload
-(define-derived-mode python-mode python-base-mode "Python"
-  "Major mode for editing Python files.
-
-\\{python-mode-map}"
-  (setq-local font-lock-defaults
-              `(,python-font-lock-keywords
-                nil nil nil nil
-                (font-lock-syntactic-face-function
-                 . python-font-lock-syntactic-face-function)))
-  (setq-local syntax-propertize-function
-              python-syntax-propertize-function)
-  (setq-local imenu-create-index-function
-              #'python-imenu-create-index)
-
-  (add-hook 'which-func-functions #'python-info-current-defun nil t)
-
-  (python-skeleton-add-menu-items)
-
-  (when python-indent-guess-indent-offset
-    (python-indent-guess-indent-offset)))
-
-;;;###autoload
 (define-derived-mode python-ts-mode python-base-mode "Python"
   "Major mode for editing Python files, using tree-sitter library.
 
@@ -7547,6 +7198,10 @@ implementations: `python-mode' and `python-ts-mode'."
 
 (when (fboundp 'derived-mode-add-parents) ; Emacs 30.1
   (derived-mode-add-parents 'python-ts-mode '(python-mode)))
+
+;; Romacs deleted the regex Python mode: its name is this mode's.
+;;;###autoload
+(defalias 'python-mode #'python-ts-mode)
 
 ;;;###autoload
 (when (boundp 'treesit-major-mode-remap-alist) ; Emacs 31.1

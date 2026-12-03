@@ -42,8 +42,8 @@ impl Vm {
     pub(super) fn call_macro_expander(&mut self, function: Value, args: &[Value]) -> Result<Value> {
         let lambda = self.intern("lambda");
         let function = if self
-            .cons_pair(function)
-            .is_ok_and(|(head, _)| head == lambda)
+            .cons_pair_if(function)
+            .is_some_and(|(head, _)| head == lambda)
         {
             let form = self.expansion_form(function, 0)?;
             let form = Form::List(vec![Form::Sym("function".into()), form]);
