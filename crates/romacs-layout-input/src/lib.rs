@@ -833,6 +833,19 @@ pub struct WindowEnd {
     pub point: Option<PointPlace>,
 }
 
+/// What a Lisp question asks a window's layout beside its rows: the byte
+/// at GOAL_X, an x from the text area's left edge unscrolled, on the
+/// window's first row.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Question { pub goal_x: Option<f32> }
+
+/// What the layout answers a `Question`: point's glyph as (x, y, width,
+/// height) from the text area's top left, the widest row's width from
+/// the text area's left edge, and the byte at the goal x (past the row's
+/// last glyph, the row's end).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Answer { pub cursor: Option<[f32; 4]>, pub widest: f32, pub goal: Option<usize> }
+
 /// Point on its row, in pixels from the text area's left edge, as GNU's
 /// hscroll_window_tree reads the cursor: X, where the cursor is drawn,
 /// which a truncated row keeps inside the text area (set_cursor_from_row

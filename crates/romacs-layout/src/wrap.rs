@@ -243,6 +243,9 @@ pub(crate) struct Ask<'a> {
     pub(crate) ops: Option<&'a mut Vec<Op>>,
     /// Stop before this byte and answer the state there.
     pub(crate) until: Option<usize>,
+    /// Stop at the drawn glyph that reaches past this x and answer the
+    /// state there: a Lisp question's goal (`romacs_layout_input::Question`).
+    pub(crate) goal_x: Option<f32>,
     /// The walk starts above the window's start, which is its first byte:
     /// nothing is drawn until the row that starts there begins.
     pub(crate) starting: bool,
@@ -594,6 +597,7 @@ impl Walk<'_> {
                     inside: before_inside, cluster_rise: before_rise, composed: s.composed };
                 advance_px = self.shown_advance(&shown, slot, space, (x0, x0 + s.continued, x0)) + lead + trail;
             }
+            if drawing && ask.goal_x.is_some_and(|x| s.x + advance_px > x) { (s.at, s.x0) = (byte, x0); return Walked::At(s); }
             s.row_height = s.row_height.max(height);
             s.mixed |= own_mixed;
             let visible = drawing && seen(height) && s.x - shift < context.width;
