@@ -259,6 +259,8 @@ impl RingStore {
         }
         if self.turn_seq.is_some() {
             self.push_turn(rec);
+        } else {
+            self.push_handshake(rec);
         }
         dirty
     }
