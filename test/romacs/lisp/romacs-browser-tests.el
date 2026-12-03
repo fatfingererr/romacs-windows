@@ -285,6 +285,44 @@ helper process lingers; the old one is ended in the background."
         (should (< (- (float-time) started) 0.05))
         (should (equal (plist-get (romacs-browser-wait-load next 30) :title) "B"))))))
 
+(ert-deftest romacs-browser-oversized-request-is-an-error ()
+  "A request over the record limit signals an error, and the page still
+answers after it."
+  (romacs-browser-tests--with 'stub
+    (let ((page (romacs-browser-open-page (romacs-browser-tests--page dir "a.html" "A"))))
+      (romacs-browser-wait-load page 30)
+      (should (string-match-p "over the .* byte limit"
+                              (cadr (should-error (romacs-browser-navigate page (make-string (* 17 1024 1024) ?a))))))
+      (should (string-match-p "over the .* byte limit"
+                              (cadr (should-error (romacs-browser-open-page (make-string (* 17 1024 1024) ?a))))))
+      (should (equal (plist-get (plist-get (romacs-browser-call page "Runtime.evaluate" '(:expression "1+1") 30) :result) :value) 2)))))
+
+(ert-deftest romacs-browser-open-right-after-shutdown-lives ()
+  "A page opened right after a shutdown belongs to the next helper: the
+old helper's end never marks it dead."
+  (romacs-browser-tests--with 'stub
+    (dotimes (i 20)
+      (let ((page (romacs-browser-open-page (romacs-browser-tests--page dir (format "p%d.html" i) "P"))))
+        (romacs-browser-shutdown)
+        (let ((next (romacs-browser-open-page (romacs-browser-tests--page dir (format "q%d.html" i) "Q"))))
+          (should (plist-get (romacs-browser-page-state page) :dead))
+          (should (equal (plist-get (romacs-browser-wait-load next 30) :title) "Q"))
+          (should-not (plist-get (romacs-browser-page-state next) :dead)))))))
+
+(ert-deftest romacs-browser-temporary-profiles-go-with-their-helper ()
+  "A helper's temporary profile is removed once it has ended, in the
+background."
+  (romacs-browser-tests--with 'stub
+    (let* ((profiles (expand-file-name "romacs/browser/profiles" (or (getenv "XDG_RUNTIME_DIR") temporary-file-directory)))
+           (count (lambda () (length (and (file-directory-p profiles) (directory-files profiles nil "\\`romacs-browser-")))))
+           (page (romacs-browser-open-page (romacs-browser-tests--page dir "a.html" "A"))))
+      (romacs-browser-wait-load page 30)
+      (should (= (funcall count) 1))
+      (romacs-browser-shutdown)
+      (let ((until (+ (float-time) 10)))
+        (while (and (> (funcall count) 0) (< (float-time) until)) (sleep-for 0.05)))
+      (should (= (funcall count) 0)))))
+
 (defun romacs-browser-tests--close-all (pages)
   "Close PAGES, each owned by a buffer, and deliver events until each is closed."
   (let* ((open (copy-sequence pages))

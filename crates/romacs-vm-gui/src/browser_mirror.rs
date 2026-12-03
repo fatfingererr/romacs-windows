@@ -14,6 +14,9 @@ use std::os::fd::OwnedFd;
 use romacs_browser_proto::{PageEvent, PageState, Push};
 use romacs_vm::{BrowserEvent, BrowserEventKind, BrowserPageState};
 
+/// A page's first load serial: its open's.
+pub(crate) const FIRST_LOAD: u32 = 1;
+
 /// One page.
 struct Page {
     state: BrowserPageState,
@@ -62,11 +65,10 @@ fn page_state(state: &PageState) -> BrowserPageState {
 }
 
 impl Mirror {
-    /// A page opened at URL, loading: its load serial, 1.
-    pub(crate) fn open(&mut self, page: u64, url: &str) -> u32 {
+    /// A page opened at URL, loading, its load serial [`FIRST_LOAD`].
+    pub(crate) fn open(&mut self, page: u64, url: &str) {
         let state = BrowserPageState { url: url.to_owned(), loading: true, ..BrowserPageState::default() };
-        self.pages.insert(page, Page { state, load: 1, ended: 0, orphan: false, changed: false });
-        1
+        self.pages.insert(page, Page { state, load: FIRST_LOAD, ended: 0, orphan: false, changed: false });
     }
 
     /// The serial for PAGE's next request: a new one when it starts a load

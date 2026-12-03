@@ -38,6 +38,8 @@ pub(crate) struct Helper {
     /// A note for `romacs-browser-status`: a temporary profile in place of
     /// a locked one.
     pub(crate) note: Option<String>,
+    /// The profile it runs on.
+    pub(crate) profile: PathBuf,
 }
 
 /// Why one runtime's helper did not start.
@@ -140,7 +142,7 @@ fn attempt(start: &Start<'_>, program: &Path, profile: &Path, cef_dir: &Path) ->
     let ready = handshake(&stream);
     (start.waiting)(None);
     match ready {
-        Ok((decoder, cef_version)) => Ok(Helper { child, stream, decoder, cef_dir: cef_dir.to_path_buf(), cef_version, note: None }),
+        Ok((decoder, cef_version)) => Ok(Helper { child, stream, decoder, cef_dir: cef_dir.to_path_buf(), cef_version, note: None, profile: profile.to_path_buf() }),
         Err(why) => {
             // Its own exit says why; one it would not make, the wait's error.
             let on_its_own = exited_within(&child, Duration::from_secs(2));
@@ -247,8 +249,11 @@ pub(crate) fn end(child: &spawn::Child, grace: Duration) -> Option<Status> {
 }
 
 /// Whether CHILD has exited within LIMIT, reaping nothing.
-fn exited_within(child: &spawn::Child, limit: Duration) -> bool {
-    let mut fds = [rustix::event::PollFd::new(&child.pidfd, rustix::event::PollFlags::IN)];
+fn exited_within(child: &spawn::Child, limit: Duration) -> bool { exits_within(&child.pidfd, limit) }
+
+/// Whether the process PIDFD names has exited within LIMIT, reaping nothing.
+pub(crate) fn exits_within(pidfd: &std::os::fd::OwnedFd, limit: Duration) -> bool {
+    let mut fds = [rustix::event::PollFd::new(pidfd, rustix::event::PollFlags::IN)];
     let timeout = rustix::event::Timespec::try_from(limit).ok();
     rustix::event::poll(&mut fds, timeout.as_ref()).is_ok_and(|n| n > 0)
 }
