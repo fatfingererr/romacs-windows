@@ -64,6 +64,23 @@ files to it (a batch world loads no bundled autoloads)."
                             (lean-toolchain-problem (lean-toolchain--from-state old)))))
   (should (equal (lean-toolchain--from-state '((toolchains (installed . [])))) '(:status missing :name nil))))
 
+(ert-deftest lean-mode-with-elan-never-runs-its-proxies ()
+  ;; elan's proxies on PATH download a toolchain they lack: with elan, a
+  ;; toolchain not ready gives no program, and an elan that cannot say
+  ;; which toolchain serves is unresolved, not served from PATH.
+  (cl-letf (((symbol-function 'lean-toolchain--elan) (lambda () "/e/bin/elan"))
+            ((symbol-function 'executable-find) (lambda (name &rest _) (concat "/e/bin/" name))))
+    (cl-letf (((symbol-function 'lean-toolchain--elan-state) (lambda (_elan _dir) nil)))
+      (let ((toolchain (lean-toolchain "/p/")))
+        (should (equal toolchain '(:status unresolved)))
+        (should-not (lean-toolchain-program toolchain "lake"))
+        (should (string-match-p "elan dump-state" (lean-toolchain-problem toolchain)))))
+    (should-not (lean-toolchain-program '(:status missing :name "leanprover/lean4:v4.9.0") "lake")))
+  ;; With no elan, Lake on PATH serves.
+  (cl-letf (((symbol-function 'lean-toolchain--elan) #'ignore)
+            ((symbol-function 'executable-find) (lambda (name &rest _) (concat "/usr/bin/" name))))
+    (should (equal (lean-toolchain-program (lean-toolchain "/p/") "lake") "/usr/bin/lake"))))
+
 (ert-deftest lean-mode-no-toolchain-names-elan-once ()
   (lean-mode-tests--project '(("A.lean" . "def x := 1\n") ("B.lean" . "def y := 2\n"))
     (let ((lean--told nil) (started 0) (messages nil))
@@ -79,7 +96,14 @@ files to it (a batch world loads no bundled autoloads)."
               (kill-buffer)))))
       (should (= started 0))
       (should (equal (length messages) 1))
-      (should (string-match-p "Install elan" (car messages))))))
+      (should (string-match-p "Install elan" (car messages))))
+    ;; A file in a directory not made yet starts no server, and says nothing.
+    (let ((started 0))
+      (cl-letf (((symbol-function 'eglot-ensure) (lambda () (cl-incf started))))
+        (with-current-buffer (lean-mode-tests--visit "new/C.lean")
+          (unwind-protect (should (eq major-mode 'lean-mode))
+            (kill-buffer))))
+      (should (= started 0)))))
 
 (ert-deftest lean-mode-agent-gets-the-pinned-toolchains-beam-or-a-note ()
   (lean-mode-tests--project '(("lakefile.toml" . "") ("bin/lean-beam-mcp" . ""))
@@ -87,8 +111,11 @@ files to it (a batch world loads no bundled autoloads)."
     (let ((ready (list :status 'ready :name "leanprover/lean4:v4.36.0" :bin (expand-file-name "bin")))
           (root (directory-file-name default-directory)))
       (cl-letf (((symbol-function 'lean-toolchain) (lambda (_dir) ready)))
-        (should (equal (lean-agent-session-extras default-directory)
-                       `(:mcp-servers (("lean" :command ,(expand-file-name "bin/lean-beam-mcp")))))))
+        (let ((extras (lean-agent-session-extras default-directory)))
+          (should (equal (plist-get extras :mcp-servers)
+                         `(("lean" :command ,(expand-file-name "bin/lean-beam-mcp")))))
+          ;; The agent is told the root its calls name.
+          (should (string-match-p (regexp-quote (format "{\"root\":%S}" root)) (plist-get extras :note)))))
       ;; An older toolchain, with no beam: the agent is told to use Lake.
       (delete-file "bin/lean-beam-mcp")
       (cl-letf (((symbol-function 'lean-toolchain) (lambda (_dir) ready)))
@@ -113,7 +140,8 @@ files to it (a batch world loads no bundled autoloads)."
 
 (ert-deftest lean-mode-comments-nest-and-keywords-colour ()
   (with-current-buffer (lean-mode-tests--buffer
-                        "/- a /- nested -/ still -/ def x := 1 -- note\ntheorem foo : True := by\n  sorry\n")
+                        (concat "/- a /- nested -/ still -/ def x := 1 -- note\ntheorem foo : True := by\n  sorry\n"
+                                "example : True := trivial\ninstance : Inhabited Nat := ⟨0⟩\nmacro_rules | `(x) => `(y)\n"))
     (unwind-protect
         (cl-flet ((at (text) (goto-char (point-min)) (search-forward text) (- (point) (length text))))
           (should (nth 4 (syntax-ppss (at "still"))))
@@ -122,6 +150,10 @@ files to it (a batch world loads no bundled autoloads)."
           (should (eq (get-text-property (at "foo") 'face) 'font-lock-function-name-face))
           (should (eq (get-text-property (at "x :=") 'face) 'font-lock-function-name-face))
           (should (eq (get-text-property (at "sorry") 'face) 'font-lock-warning-face))
+          (should (eq (get-text-property (at "example") 'face) 'font-lock-keyword-face))
+          (should (eq (get-text-property (at "instance") 'face) 'font-lock-keyword-face))
+          (should (eq (get-text-property (at "macro_rules") 'face) 'font-lock-keyword-face))
+          (should-not (get-text-property (at "| `(x)") 'face))
           (should (equal current-input-method "Lean")))
       (kill-buffer))))
 
@@ -132,30 +164,47 @@ files to it (a batch world loads no bundled autoloads)."
           (goto-char (point-min)) (forward-line 1) (lean-indent-line)
           (should (= (current-indentation) 2))
           (forward-line 3) (lean-indent-line)
-          (should (= (current-indentation) 0)))
+          (should (= (current-indentation) 0))
+          ;; TAB in the middle of a line keeps point in its text.
+          (goto-char (point-min)) (forward-line 1) (search-forward "triv")
+          (let ((column (current-column)))
+            (save-excursion (beginning-of-line) (insert "    "))
+            (lean-indent-line)
+            (should (= (current-indentation) 2))
+            (should (looking-at "ial"))
+            (should (= (current-column) column))))
       (kill-buffer))))
 
 (ert-deftest lean-mode-input-method-types-leans-symbols ()
   (with-temp-buffer
     (activate-input-method "Lean")
-    (cl-flet ((symbol (keys) (let ((definition (car (quail-lookup-key keys))))
-                               (if (integerp definition) (string definition) definition))))
+    (cl-flet ((symbol (keys)
+                ;; A character, or one candidate of a list (INDEX . VECTOR).
+                (let ((definition (car (quail-lookup-key keys))))
+                  (cond ((integerp definition) (string definition))
+                        ((and (consp definition) (= (length (cdr definition)) 1)) (aref (cdr definition) 0))
+                        (t definition)))))
       (should (equal (symbol "\\to") "→"))
       (should (equal (symbol "\\N") "ℕ"))
       (should (equal (symbol "\\and") "∧"))
       (should (equal (symbol "\\forall") "∀"))
       (should (equal (symbol "\\<") "⟨"))
+      ;; One translation of several characters, not a choice among them.
+      (should (equal (symbol "\\inv") "⁻¹"))
       ;; Abbreviations that place the point are left out.
       (should-not (car (quail-lookup-key "\\<>"))))))
 
 (ert-deftest lean-mode-goal-text ()
-  (should (equal (lean-goal--text '("a : Nat\n⊢ a = a") nil) "a : Nat\n⊢ a = a"))
-  (should (string-match-p "\\`Goal 1 of 2\np\n\nGoal 2 of 2\nq\\'" (lean-goal--text '("p" "q") nil)))
+  (should (equal (lean-goal--text '(:goals ["a : Nat\n⊢ a = a"]) nil) "a : Nat\n⊢ a = a"))
+  (should (string-match-p "\\`Goal 1 of 2\np\n\nGoal 2 of 2\nq\\'" (lean-goal--text '(:goals ["p" "q"]) nil)))
+  ;; A tactic block whose goals are all closed says so.
+  (should (equal (lean-goal--text '(:goals [] :rendered "no goals") nil) "No goals"))
+  ;; Outside one, the expected type.
   (should (string-match-p "\\`Expected type\nNat\\'" (lean-goal--text nil "Nat")))
-  (should (equal (lean-goal--text nil nil) "No goals")))
+  (should (equal (lean-goal--text nil nil) "No goal here")))
 
 (ert-deftest lean-mode-real-server-gives-diagnostics-and-the-goal ()
-  :tags '(:expensive)
+  :tags '(:expensive-test)
   (skip-unless (eq (plist-get (lean-toolchain default-directory) :status) 'ready))
   (lean-mode-tests--project
       '(("lakefile.toml" . "name = \"t\"\n[[lean_lib]]\nname = \"T\"\n")

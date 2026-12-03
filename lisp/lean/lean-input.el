@@ -15,17 +15,15 @@
 ;;; Code:
 
 (require 'quail)
-(require 'seq)
 
 ;;;###autoload (register-input-method "Lean" "UTF-8" #'quail-use-package "λ" "Lean's abbreviations: \\to →, \\N ℕ" "lean-input")
 
 (defun lean-input--abbreviations ()
-  "Lean's abbreviations, an alist of (ABBREVIATION . SYMBOL), read from
-etc/lean/abbreviations.json, those that place the point left out."
+  "Lean's abbreviations, a hash table from each abbreviation to its
+symbol, read from etc/lean/abbreviations.json."
   (with-temp-buffer
     (insert-file-contents (expand-file-name "lean/abbreviations.json" data-directory))
-    (seq-remove (lambda (pair) (string-search "$CURSOR" (cdr pair)))
-                (json-parse-buffer :object-type 'alist))))
+    (json-parse-buffer)))
 
 (quail-define-package
  "Lean" "UTF-8" "λ" t
@@ -35,8 +33,13 @@ TAB lists the abbreviations that complete what is typed."
  '(("\t" . quail-completion))
  t t nil nil nil nil nil nil nil t)
 
-(pcase-dolist (`(,abbreviation . ,symbol) (lean-input--abbreviations))
-  (quail-defrule (concat "\\" (symbol-name abbreviation)) symbol))
+(maphash (lambda (abbreviation symbol)
+           (unless (string-search "$CURSOR" symbol)
+             ;; A string of several characters is a choice among them, to
+             ;; Quail; a vector holds one translation.
+             (quail-defrule (concat "\\" abbreviation)
+                            (if (= (length symbol) 1) symbol (vector symbol)))))
+         (lean-input--abbreviations))
 
 (provide 'lean-input)
 ;;; lean-input.el ends here

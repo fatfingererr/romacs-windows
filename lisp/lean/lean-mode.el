@@ -44,6 +44,7 @@
     (dolist (char '(?_ ?' ?! ??))
       (modify-syntax-entry char "_" table))
     (modify-syntax-entry ?. "." table)
+    (modify-syntax-entry ?| "." table)
     (modify-syntax-entry ?« "(»" table)
     (modify-syntax-entry ?» ")«" table)
     (modify-syntax-entry ?⟨ "(⟩" table)
@@ -52,26 +53,29 @@
   "Syntax table of `lean-mode'.")
 
 (defconst lean-declaration-keywords
-  '("theorem" "lemma" "def" "abbrev" "example" "instance" "structure" "class"
-    "inductive" "coinductive" "axiom" "opaque" "macro" "macro_rules" "syntax"
-    "elab" "elab_rules" "notation" "infix" "infixl" "infixr" "prefix" "postfix")
-  "Keywords that begin a declaration, its name after them.")
+  '("theorem" "lemma" "def" "abbrev" "instance" "structure" "class"
+    "inductive" "coinductive" "axiom" "opaque")
+  "Keywords that begin a declaration, its name, when it has one, after them.")
 
 (defconst lean-keywords
   '("namespace" "section" "end" "open" "export" "import" "variable" "universe"
     "attribute" "set_option" "mutual" "deriving" "where" "extends" "with"
     "noncomputable" "private" "protected" "partial" "unsafe" "local" "scoped"
     "public" "meta" "nonrec" "termination_by" "decreasing_by" "omit" "include"
-    "initialize" "builtin_initialize" "declare_syntax_cat"
+    "initialize" "builtin_initialize" "declare_syntax_cat" "example" "macro"
+    "macro_rules" "syntax" "elab" "elab_rules" "notation" "infix" "infixl"
+    "infixr" "prefix" "postfix"
     "fun" "λ" "let" "have" "show" "from" "if" "then" "else" "match" "do" "by"
     "at" "calc" "return" "for" "in" "unless" "try" "catch" "finally" "mut"
     "break" "continue" "suffices" "obtain" "forall" "exists" "∀" "∃")
   "Lean's other keywords.")
 
 (defvar lean-font-lock-keywords
-  `((,(concat "\\_<" (regexp-opt lean-declaration-keywords t) "\\_>[ \t\n]+\\(\\(?:\\sw\\|\\s_\\|\\.\\)+\\)")
+  `((,(concat "\\_<" (regexp-opt lean-declaration-keywords t)
+              "\\_>[ \t\n]+\\(\\(?:\\sw\\|\\s_\\)\\(?:\\sw\\|\\s_\\|\\.\\)*\\)")
      (1 font-lock-keyword-face) (2 font-lock-function-name-face))
-    (,(concat "\\_<" (regexp-opt lean-keywords t) "\\_>") . font-lock-keyword-face)
+    (,(concat "\\_<" (regexp-opt (append lean-declaration-keywords lean-keywords) t) "\\_>")
+     . font-lock-keyword-face)
     ("\\_<\\(sorry\\|admit\\)\\_>" . font-lock-warning-face)
     ("\\_<\\(Type\\|Prop\\|Sort\\)\\_>" . font-lock-type-face)
     ("^[ \t]*\\(#[a-z_]+\\)" 1 font-lock-preprocessor-face)
@@ -99,8 +103,7 @@ line's, two more when that one opens a block (`lean--opener-regexp')."
 (defun lean-indent-line ()
   "Indent the current line to `lean--indentation', keeping point in
 its text; a line inside a comment or string is left as it is."
-  (interactive)
-  (unless (nth 8 (syntax-ppss (line-beginning-position)))
+  (unless (nth 8 (save-excursion (syntax-ppss (line-beginning-position))))
     (let ((offset (- (current-column) (current-indentation))))
       (indent-line-to (lean--indentation))
       (when (> offset 0) (move-to-column (+ (current-indentation) offset))))))
@@ -110,10 +113,6 @@ its text; a line inside a comment or string is left as it is."
 (defvar lean--told nil
   "The toolchain problems this session has already told, so each is told
 once (`lean-toolchain-problem').")
-
-(defvar-local lean--toolchain nil
-  "The toolchain serving this buffer (`lean-toolchain'), as it was when the
-mode began.")
 
 (defun lean--root ()
   "The Lean project of the current buffer's file, else its directory."
@@ -125,39 +124,51 @@ mode began.")
   (when-let* ((root (and eglot-lsp-context (lean-project-root dir))))
     (cons 'transient root)))
 
+(defun lean--program (name)
+  "The program NAME of the current buffer's toolchain; a `user-error'
+saying what is missing when it has none."
+  (let ((toolchain (lean-toolchain (lean--root))))
+    (or (lean-toolchain-program toolchain name)
+        (user-error "%s" (or (lean-toolchain-problem toolchain)
+                             (format "Lean: this toolchain has no `%s'" name))))))
+
 (defun lean--server-contact (_interactive)
   "How Eglot starts Lean's server for the current buffer: `lake serve' in
 a Lake project, else `lean --server', from the buffer's toolchain."
-  (let ((toolchain (or lean--toolchain (lean-toolchain (lean--root)))))
-    (if (lean-lake-project-p (lean--root))
-        (list (or (lean-toolchain-program toolchain "lake") "lake") "serve")
-      (list (or (lean-toolchain-program toolchain "lean") "lean") "--server"))))
+  (if (lean-lake-project-p (lean--root))
+      (list (lean--program "lake") "serve")
+    (list (lean--program "lean") "--server")))
 
 (defun lean--start-server ()
-  "Start Lean's server for the current buffer through Eglot, when its
-toolchain can serve it; else say what is missing, once a session."
-  (setq lean--toolchain (lean-toolchain (lean--root)))
-  (if-let* ((problem (lean-toolchain-problem lean--toolchain)))
-      (unless (member problem lean--told)
-        (push problem lean--told)
-        (message "%s" problem))
-    (eglot-ensure)))
+  "Start Lean's server for the current buffer through Eglot, when
+`lean-start-server' says so and its toolchain can serve this local
+file; else say what is missing, once a session.  For
+`hack-local-variables-hook': directory and file variables, and the
+mode's hooks, have had their say."
+  (when (and lean-start-server buffer-file-name (not (file-remote-p default-directory))
+             (file-directory-p default-directory))
+    (if-let* ((problem (lean-toolchain-problem (lean-toolchain (lean--root)))))
+        (unless (member problem lean--told)
+          (push problem lean--told)
+          (message "%s" problem))
+      (eglot-ensure))))
 
 ;;; The mode
 
 (defvar-keymap lean-mode-map
   :doc "Keys of `lean-mode'."
-  "C-c C-g" #'lean-goal-toggle
+  "C-c C-i" #'lean-goal-toggle
   "C-c C-c" #'lean-build)
 
 (defun lean-build ()
   "Build the current Lean project with `lake build', in a compilation
 buffer."
   (interactive nil lean-mode)
-  (let ((default-directory (lean--root))
-        (lake (or (lean-toolchain-program (or lean--toolchain (lean-toolchain (lean--root))) "lake") "lake")))
+  (let* ((lake (lean--program "lake"))
+         (default-directory (lean--root)))
     (compile (concat (shell-quote-argument lake) " build"))))
 
+;;;###autoload
 (defvaralias 'lean4-mode-hook 'lean-mode-hook)
 
 ;;;###autoload
@@ -175,10 +186,13 @@ and \\[lean-build] builds the project.  The input method
   (setq-local font-lock-defaults '(lean-font-lock-keywords))
   (setq-local indent-line-function #'lean-indent-line)
   (setq-local eglot-extend-to-xref t)
+  ;; Lake may build before it answers: never wait for it while the file
+  ;; opens, and Flymake shows its diagnostics as they come.
+  (setq-local eglot-sync-connect nil)
   (add-hook 'project-find-functions #'lean--lsp-project nil t)
   (add-hook 'post-command-hook #'lean-goal--follow nil t)
   (when lean-input-method (activate-input-method lean-input-method))
-  (when (and lean-start-server buffer-file-name) (lean--start-server)))
+  (add-hook 'hack-local-variables-hook #'lean--start-server nil t))
 
 ;;;###autoload
 (defalias 'lean4-mode #'lean-mode)

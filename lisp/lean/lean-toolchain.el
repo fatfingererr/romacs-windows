@@ -44,8 +44,9 @@ nearest directory up holding one of `lean-project-markers'."
         (and (file-executable-p file) file))))
 
 (defun lean-toolchain--elan-state (elan dir)
-  "ELAN's state as seen from DIR (`elan dump-state'), parsed, or nil when
-it gives none.  It is asked without the network: nothing is installed."
+  "ELAN's state as seen from DIR, a local directory (`elan dump-state'),
+parsed, or nil when it gives none.  It is asked without the network:
+nothing is installed."
   (let ((default-directory (file-name-as-directory dir)))
     (with-temp-buffer
       (when (eq 0 (call-process elan nil '(t nil) nil "dump-state" "--no-net"))
@@ -65,23 +66,28 @@ when it is installed, DIR its programs' directory, else (:status missing
         (list :status 'missing :name name)))))
 
 (defun lean-toolchain (dir)
-  "The Lean toolchain serving DIR, a plist.  :status is `ready' when one
-can serve: :bin its programs' directory, nil for those on `exec-path',
-and :name the toolchain elan resolved.  It is `missing' when elan
-resolves the :name of one not installed, and `none' when neither elan
-nor Lake is found."
+  "The Lean toolchain serving DIR, a local directory, as a plist.
+:status is `ready' when one can serve: :bin its programs' directory, nil
+for those on `exec-path' when there is no elan, and :name the toolchain
+elan resolved.  It is `missing' when elan resolves the :name of one not
+installed, `unresolved' when elan cannot say, and `none' when neither
+elan nor Lake is found.  With elan, no program on `exec-path' is used:
+those are its proxies, which download a toolchain they lack."
   (let ((elan (lean-toolchain--elan)))
-    (if-let* ((state (and elan (lean-toolchain--elan-state elan dir))))
-        (lean-toolchain--from-state state)
-      (list :status (if (executable-find "lake") 'ready 'none)))))
+    (if (not elan)
+        (list :status (if (executable-find "lake") 'ready 'none))
+      (if-let* ((state (lean-toolchain--elan-state elan dir)))
+          (lean-toolchain--from-state state)
+        (list :status 'unresolved)))))
 
 (defun lean-toolchain-program (toolchain name)
-  "The program NAME of TOOLCHAIN (`lean-toolchain'), or nil when it has
-none."
-  (if-let* ((bin (plist-get toolchain :bin)))
-      (let ((file (expand-file-name name bin)))
-        (and (file-executable-p file) file))
-    (executable-find name)))
+  "The program NAME of TOOLCHAIN (`lean-toolchain') when it is ready and
+has one, else nil."
+  (when (eq (plist-get toolchain :status) 'ready)
+    (if-let* ((bin (plist-get toolchain :bin)))
+        (let ((file (expand-file-name name bin)))
+          (and (file-executable-p file) file))
+      (executable-find name))))
 
 (defun lean-toolchain-problem (toolchain)
   "What a person is told when TOOLCHAIN (`lean-toolchain') cannot serve
@@ -93,19 +99,25 @@ Lean, or nil when it can."
        (if name
            (format "Lean: this project pins %s, which is not installed.  Run `elan toolchain install %s', then visit the file again"
                    name name)
-         "Lean: elan selects no toolchain here.  Run `elan default stable', then visit the file again")))))
+         "Lean: elan selects no toolchain here.  Run `elan default stable', then visit the file again"))
+      ('unresolved "Lean: elan cannot say which toolchain serves this project (`elan dump-state --no-net' failed).  Check its lean-toolchain file, or run `elan self update'"))))
 
 ;;; Agents
 
-(defun lean-agent--note (root toolchain)
-  "What an agent in the Lean project at ROOT is told when TOOLCHAIN gives
-it no Lean MCP server."
+(defun lean-agent--note (root toolchain beam)
+  "What an agent in the Lean project at ROOT is told: how to use BEAM,
+TOOLCHAIN's Lean MCP server, or, with no BEAM, why there is none and what
+to use instead."
   (let ((name (plist-get toolchain :name)))
     (pcase (plist-get toolchain :status)
+      ((guard beam) (format "%s is a Lean project.  Lean's own MCP server is attached as `lean': pass it {\"workspace\":{\"root\":%S}}.  lean_todo lists the file's sorries with their goals, lean_run_at tries a tactic without saving, and lean_sync checks the saved file."
+                            root root))
       ('none (format "%s is a Lean project, but no Lean toolchain is installed: install elan (https://github.com/leanprover/elan) for `lake' and `lean'."
                      root))
-      ('missing (format "%s is a Lean project pinned to %s, which is not installed: `elan toolchain install %s' installs it.  Lean's MCP server (lean-beam-mcp) is attached to sessions started once it is."
+      ('missing (format "%s is a Lean project pinned to %s, which is not installed: `elan toolchain install %s' installs it; check proofs with `lake build'."
                         root (or name "a toolchain elan does not resolve") (or name "TOOLCHAIN")))
+      ('unresolved (format "%s is a Lean project, but elan cannot say which toolchain serves it: check its lean-toolchain file."
+                           root))
       (_ (format "%s is a Lean project pinned to %s, whose toolchain has no Lean MCP server (lean-beam-mcp): check proofs with `lake build' and `lake env lean FILE'."
                  root (or name "the Lean on PATH"))))))
 
@@ -113,15 +125,16 @@ it no Lean MCP server."
 (defun lean-agent-session-extras (dir)
   "What an agent session started in DIR gets when DIR is in a Lean
 project, for `romacs-agent-directory-functions': Lean's own MCP server,
-the lean-beam-mcp of the toolchain the project pins, or, when that
-toolchain has none, a note saying why and what to use instead."
-  (when-let* ((root (lean-project-root dir)))
+the lean-beam-mcp of the toolchain the project pins, and a note on its
+use; or, when that toolchain has none, a note saying why and what to use
+instead."
+  (when-let* ((root (and (file-directory-p dir) (lean-project-root dir))))
     (let* ((toolchain (lean-toolchain root))
-           (beam (and (eq (plist-get toolchain :status) 'ready)
-                      (lean-toolchain-program toolchain "lean-beam-mcp"))))
+           (beam (lean-toolchain-program toolchain "lean-beam-mcp"))
+           (note (lean-agent--note (directory-file-name root) toolchain beam)))
       (if beam
-          (list :mcp-servers (list (list "lean" :command beam)))
-        (list :note (lean-agent--note (directory-file-name root) toolchain))))))
+          (list :mcp-servers (list (list "lean" :command beam)) :note note)
+        (list :note note)))))
 
 ;;;###autoload (add-hook 'romacs-agent-directory-functions #'lean-agent-session-extras)
 

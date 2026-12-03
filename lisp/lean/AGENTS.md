@@ -16,11 +16,17 @@ a Lean project.
 - elan is asked with `dump-state --no-net` and programs are run by their
   toolchain's absolute path: the elan proxy downloads a missing pin, which a
   server handshake or a session launch must never wait on.
+- When elan cannot say which toolchain serves a project (`unresolved`), no
+  program runs: the person or the agent is told to check `lean-toolchain`.
 - An agent's Lean tools are the pinned toolchain's `lean-beam-mcp`, attached
-  as is. A toolchain without it gives the session a note naming the pin and
+  as is, with a note on its call shape (the workspace root) and its first
+  tools. A toolchain without it gives the session a note naming the pin and
   `lake build` instead; never a beam from another toolchain (each bundles
   its own Lean).
 - No toolchain is one message a session, naming elan.
+- Eglot never waits for Lake while a file opens (`eglot-sync-connect` is nil
+  in Lean buffers): Lake may build first, and a connect inside the visiting
+  command would leave Flymake's first check for the next key.
 
 ## Tests
 - `python3 tools/test-ert --file test/romacs/lisp/lean-mode-tests.el`; with
@@ -36,3 +42,5 @@ a Lean project.
   the same file; the oleans are mapped and shared, so it costs its own heap
   (about 300 MiB over 1.7 GiB on a file that imports Lean).
 - Colours past the keywords are the server's semantic tokens.
+- The goal window is on `C-c C-i`, Lean's usual key for it; not on a `C-g`
+  chord, since a `C-g` that reaches a busy editor quits.
