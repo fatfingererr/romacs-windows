@@ -6,10 +6,18 @@
 //! `back_comment`'s decode.
 use super::forward::{comment_pair, string_part, symbol_part, token, Part, Token};
 use super::{
-    comend_second, comment_style, comstart_first, nested, prefix, CommentHalt, Halt, Pos, Scan, ScanAt,
+    class_of, comend_second, comment_style, comstart_first, nested, prefix, CommentHalt, Halt, Pos, Scan, ScanAt,
     Scanner, Stopped, Text, R, SCHARQUOTE, SCLOSE, SCOMMENT, SCOMMENT_FENCE, SENDCOMMENT, SESCAPE, SMATH, SOPEN, SQUOTE,
     SSTRING, SSTRING_FENCE, SSYMBOL, SWHITESPACE, SWORD, ST_COMMENT_STYLE,
 };
+
+/// Whether a forward list scan at Top, past a character of syntax S, is
+/// at Top again: no first half of a comment starter, and a prefix or a
+/// class its dispatch passes over, or a word (WORDS: inside a list, or not
+/// by sexps).
+fn top_plain(s: i32, words: bool) -> bool {
+    !comstart_first(s) && match token(s, s & 0xff) { Token::Other => true, Token::Word => words, _ => false }
+}
 
 impl<T: Text> Scanner<'_, T> {
     /// Fforward_comment after its argument checks: final point and value.
@@ -261,14 +269,21 @@ impl<T: Text> Scanner<'_, T> {
         while count > 0 {
             at = match at {
                 ScanAt::Top => {
+                    // A run of characters after which the scan is at Top
+                    // again, at once (`top_plain`), short of a stop for Lisp.
+                    let words = depth != 0 || !sexpflag;
+                    let passed = self.text.pass(from, self.plain_limit(stop), |_, s| top_plain(s, words));
+                    if passed.last.is_some() {
+                        if depth == min_depth { (last_good, assigned) = (passed.to.char - 1, Some(passed.to.char - 1)); }
+                        from = passed.to;
+                    }
                     if from.char >= stop {
                         if depth != 0 { return Err(lose(last_good, from).into()); }
                         return Ok(None);
                     }
                     update!(ScanAt::Top);
-                    c = self.text.char_at(from);
-                    syntax = self.text.syntax(from);
-                    code = self.class(from, symbol);
+                    (c, syntax) = self.text.read(from);
+                    code = class_of(c, syntax, symbol);
                     comnested = nested(syntax);
                     comstyle = comment_style(syntax, 0);
                     if depth == min_depth { (last_good, assigned) = (from.char, Some(from.char)); }
@@ -367,9 +382,8 @@ impl<T: Text> Scanner<'_, T> {
                     loop {
                         if from.char >= stop { return Err(lose(last_good, from).into()); }
                         update!(ScanAt::String);
-                        let c = self.text.char_at(from);
-                        let c_code = self.class(from, symbol);
-                        match string_part(c, c_code, stringterm, code != SSTRING) {
+                        let (c, c_syntax) = self.text.read(from);
+                        match string_part(c, class_of(c, c_syntax, symbol), stringterm, code != SSTRING) {
                             Part::End => break,
                             Part::Escape => from = self.text.inc(from),
                             Part::Body => {}
@@ -405,9 +419,8 @@ impl<T: Text> Scanner<'_, T> {
                 self.poll()?;
                 if from.char <= stop { break false; }
                 from = self.text.dec(from);
-                let c = self.text.char_at(from);
-                let syntax = self.text.syntax(from);
-                let mut code = self.class(from, symbol);
+                let (c, syntax) = self.text.read(from);
+                let mut code = class_of(c, syntax, symbol);
                 if depth == min_depth { last_good = from.char; }
                 let mut comstyle = 0;
                 let mut comnested = nested(syntax);
