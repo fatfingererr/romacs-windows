@@ -3544,7 +3544,7 @@ fn raise_uncallable(e: &mut Engine<'_>, function: Value, target: Value) -> Value
 /// The apply adapter, a direct site's own (`direct`) or a resolved call's.
 /// The spread goes at this caller's end, where the callee's window starts,
 /// so the callee takes it as its arguments; nothing keeps a pointer into it
-/// past the call.
+/// past the call. A leaf's apply runs with no activation (`apply_leaf`).
 /// # Safety
 /// R is the running engine's current frame (`Engine::regs`) and PC an
 /// instruction of the function running in it: the registers and constants
@@ -3558,6 +3558,21 @@ unsafe fn apply(
 ) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
+        // The cheap tests first: most applied functions are not primitives.
+        if argc > 1 {
+            let target = *r.add(start);
+            let function = if target.tag_is(7) && target != Value::UNBOUND {
+                (target.payload() as usize).checked_sub(1).and_then(|slot| e.vm.slots.get(slot)).map_or(Value::NIL, |cell| cell.function)
+            } else {
+                target
+            };
+            if let Some(d) = prim::generated(function)
+                && !watched(&e)
+                && let Some(leaf) = applied_leaf(&e, target, d, *r.add(start + argc - 1), argc - 2)
+            {
+                return apply_leaf(e, r, pc, start, argc, leaf);
+            }
+        }
         enter_native::<true>(&mut e, r, pc, Value::reference(Primitive::Apply as usize, 6), start, argc);
         let base = r.offset_from(e.vm.mutator.stack.as_ptr()) as usize;
         let at = base + e.vm.functions.get_unchecked(e.function).regs.max(1);
@@ -3568,6 +3583,110 @@ unsafe fn apply(
         }
         let (target, count) = (e.apply_function.expect("the spread's function"), e.spread_end - offset);
         invoke_full(e, r, pc, target, offset - base, count)
+    }
+}
+/// The leaf `apply` runs with no activation (`apply_leaf`): TARGET's
+/// generated primitive D, a site leaf for FIXED arguments and those of LIST,
+/// a proper list short enough that its spread neither polls nor grows the
+/// file, so nothing sees the frame missing; TARGET's cell unadvised and the
+/// call not stepped into (`remember_leaf`'s conditions). Out of line:
+/// inlined, its lookups' `&slot` escapes and `apply` could no longer
+/// tail-call.
+#[inline(never)]
+fn applied_leaf(e: &Engine<'_>, target: Value, d: &'static prim::PrimDesc, list: Value, fixed: usize) -> Option<prim::LeafBody> {
+    let mut count = fixed;
+    let mut rest = list;
+    while rest != Value::NIL {
+        rest = e.vm.cons_pair_if(rest)?.1;
+        count += 1;
+        if count > prim::LEAF_ARGUMENTS {
+            return None;
+        }
+    }
+    let leaf = prim::site_leaf(d, count)?;
+    if e.vm.profiler.next_call {
+        return None;
+    }
+    if target.tag_is(7) && let Some(slot) = (target.payload() as usize).checked_sub(1) {
+        if e.vm.macros.contains(&slot) || e.vm.own_symbol_names.contains_key(&slot) {
+            return None;
+        }
+    }
+    Some(leaf)
+}
+/// `apply`'s activation, made late (`apply_leaf`): its arguments where the
+/// call at PC left them in the current frame, START..START+ARGC, the
+/// spread's function set aside meanwhile, since it names the callee's.
+#[cold]
+#[inline(never)]
+fn record_apply(e: &mut Engine<'_>, pc: *const Inst, start: usize, argc: usize) {
+    let spread = e.apply_function.take();
+    let regs = e.regs;
+    // SAFETY: PC is the running `apply` call's instruction and `regs` the
+    // current frame, which holds its arguments; nothing has widened them.
+    // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
+    unsafe { enter_native::<true>(e, regs, pc, Value::reference(Primitive::Apply as usize, 6), start, argc) };
+    e.apply_function = spread;
+}
+/// An applied leaf's fault: `apply`'s activation, then the leaf's, its
+/// arguments the spread's, recorded before the fault is reported.
+#[cold]
+#[inline(never)]
+/// # Safety
+/// As `apply_leaf`'s; START..START+ARGC is the spread.
+// UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
+unsafe fn apply_leaf_failed(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst, target: Value, start: usize, argc: usize) -> Value {
+    // SAFETY: R and PC as the function's contract (`# Safety`).
+    // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
+    unsafe {
+        let en: &mut Engine<'_> = &mut e;
+        let (Op::Direct(_, _, _, apply_start, apply_argc) | Op::Sealed(_, _, apply_start, apply_argc) | Op::Call(_, _, apply_start, apply_argc)) = (*pc).op else {
+            unreachable!("apply at a call site")
+        };
+        record_apply(en, pc, apply_start, apply_argc);
+        en.apply_function = Some(target);
+        let to = leaf_failed_step(en, r, pc, target, start, argc);
+        continue_at(e, to)
+    }
+}
+/// `apply` of a leaf LEAF (`applied_leaf`), its arguments START..START+ARGC:
+/// the spread, then the leaf, with no activation, `apply`'s or the leaf's,
+/// unless it faults, when both are recorded before its fault is reported,
+/// as `leaf_failed` records one.
+/// # Safety
+/// As `apply`'s.
+#[inline(never)]
+// UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
+unsafe fn apply_leaf(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst, start: usize, argc: usize, leaf: prim::LeafBody) -> Value {
+    // SAFETY: R and PC as the function's contract (`# Safety`).
+    // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
+    unsafe {
+        let en: &mut Engine<'_> = &mut e;
+        let base = r.offset_from(en.vm.mutator.stack.as_ptr()) as usize;
+        let at = base + en.vm.functions.get_unchecked(en.function).regs.max(1);
+        let (r, offset) = t2_prepare_apply(en, r, base + start, argc, at);
+        if r.is_null() {
+            // Only the file's growth can fail here: raised once this returns.
+            record_apply(en, pc, start, argc);
+            return Value::UNBOUND;
+        }
+        let (target, count) = (en.apply_function.take().expect("the spread's function"), en.spread_end - offset);
+        en.spread_end = 0;
+        // The spread lies above this frame's registers: the leaf reads it in
+        // place, and nothing writes it while the leaf runs (`Vm::leaf_value`).
+        let args = std::slice::from_raw_parts(r.add(offset - base), count);
+        // Lisp the leaf reaches sees `apply`'s activation (`record_site_leaf`).
+        en.vm.mutator_rest.site_leaf = (pc as usize, r as usize);
+        let value = en.vm.leaf_value(leaf, args, &mut en.leaf_fault);
+        en.vm.mutator_rest.site_leaf = (0, 0);
+        if value == Value::UNBOUND && en.leaf_fault.is_some() {
+            return apply_leaf_failed(e, r, pc, target, offset - base, count);
+        }
+        if en.vm.attention & crate::ATTEND_REGION_COLLECT != 0 || (en.vm.poll_requested() && en.vm.may_collect(1)) {
+            en.budget = 0;
+        }
+        *r.add((*pc).a) = value;
+        if e.vm.mutator.deferred_writes.is_empty() { advance(e, r, pc) } else { drain_at(e, Pc::new(pc.add(1))) }
     }
 }
 #[inline(always)]
