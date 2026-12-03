@@ -128,7 +128,7 @@ pub(crate) struct LineView {
 
 impl LineView {
     /// The slot table index INDEX has in this line, given one if new.
-    fn slot(&mut self, index: u32, table: &mut Table, faces: &mut Faces, fonts: &mut dyn Fonts) -> Result<u16, String> {
+    fn slot(&mut self, index: u32, table: &mut Table, faces: &mut Faces, fonts: &mut Fonts<'_>) -> Result<u16, String> {
         let at = index as usize;
         if self.slot_of.len() <= at { self.slot_of.resize(at + 1, 0); }
         if let Some(slot) = self.slot_of[at].checked_sub(1) { return Ok(slot); }
@@ -281,7 +281,7 @@ impl<'a> Lines<'a> {
 
     /// Read the next line into VIEW, its faces realised through TABLE;
     /// false after the line the text ends in.
-    pub(crate) fn next(&mut self, view: &mut LineView, table: &mut Table, faces: &mut Faces, fonts: &mut dyn Fonts) -> Result<bool, String> {
+    pub(crate) fn next(&mut self, view: &mut LineView, table: &mut Table, faces: &mut Faces, fonts: &mut Fonts<'_>) -> Result<bool, String> {
         if self.done { return Ok(false); }
         let snapshot = self.snapshot;
         let text = &snapshot.text;

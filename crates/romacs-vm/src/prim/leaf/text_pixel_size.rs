@@ -282,10 +282,10 @@ impl Leaf<'_> {
         }
     }
     pub(crate) fn window_scroll_start(&mut self, window: Value, start: i64, forward: bool, context: i64) -> super::super::Out {
-        Self::position_or_nil(self.vm.scroll_start(window, start, forward, context).map_err(|error| self.rows_fault(error))?)
+        Self::position_or_nil(self.vm.scroll_start(window, start, forward, context).map_err(Fault::Error)?)
     }
     pub(crate) fn window_rows_shown_from(&mut self, window: Value, start: i64) -> super::super::Out {
-        Self::position_or_nil(self.vm.rows_shown_from(window, start).map_err(|error| self.rows_fault(error))?)
+        Self::position_or_nil(self.vm.rows_shown_from(window, start).map_err(Fault::Error)?)
     }
 
     /// The windows argument `pre-redisplay-function' takes now, if a host
@@ -306,13 +306,13 @@ impl Leaf<'_> {
     /// `window-group-end') answers the new display too.
     pub(crate) fn redisplay_point_visibility_now(&mut self) -> std::result::Result<(), Fault> {
         if !self.vm.redisplays() { return Ok(()); }
-        self.vm.redisplay_point_visibility_now().map_err(|error| self.rows_fault(error))?;
+        self.vm.redisplay_point_visibility_now().map_err(Fault::Error)?;
         for w in self.vm.leaf_windows().map_err(Fault::Error)? {
             let shown = matches!(self.vm.object_if(w), Some(Object::Window(x)) if x.live() && !x.mini && x.height > 0);
             if !shown { continue; }
             // A window not laid out yet ends where motion reaches; one
             // the measurement cannot follow keeps its last end.
-            let laid = self.vm.window_layout(w).map_err(|error| self.rows_fault(error))?.map(|laid| laid.end);
+            let laid = self.vm.window_layout(w).map_err(Fault::Error)?.map(|laid| laid.end);
             let walked = if laid.is_none() { self.window_end(w, Value::TRUE).ok().and_then(|v| v.integer_value()) } else { None };
             let buffer = self.vm.window(w).map_err(Fault::Error)?.buffer;
             let Ok(b) = self.vm.shown_text(buffer) else { continue };
@@ -423,9 +423,9 @@ impl Leaf<'_> {
         Ok(Some(x as i64 + lnum + area.first_visible * area.column))
     }
 
-    /// A row question's ERROR as this primitive's fault: the quit or escape
-    /// its poll or display iterator took (`Vm::iterator_refused`) as raised
-    /// there, else the text.
+    /// A quittable row question's ERROR as this primitive's fault: the quit
+    /// or escape its poll or display iterator took (`Vm::iterator_refused`)
+    /// as raised there, else the text.
     fn rows_fault(&mut self, error: String) -> Fault {
         if error != crate::quit::ESCAPED { return Fault::Error(error) }
         match self.vm.mutator.propagated_escape.take() {
@@ -537,7 +537,7 @@ impl Leaf<'_> {
         let (zv, top_byte) = (b.accessible().end.0, b.byte_of_char(crate::coordinates::CharOffset(usize::try_from(top - 1).unwrap_or(0))).map_err(Fault::Error)?.0);
         // The rows a vscroll hides above the window show below it.
         let body = u32::try_from(area.body_height.saturating_add(area.vscroll).max(0)).unwrap_or(u32::MAX);
-        if let Some(byte) = self.vm.rows_window_end(w, top_byte.min(zv), body).map_err(|error| self.rows_fault(error))? {
+        if let Some(byte) = self.vm.rows_window_end(w, top_byte.min(zv), body).map_err(Fault::Error)? {
             let end = self.vm.shown_text(area.buffer).map_err(Fault::Error)?.char_of_byte(crate::coordinates::ByteOffset(byte)).map_err(Fault::Error)?.0;
             return Value::integer(i64::try_from(end).unwrap_or(i64::MAX).saturating_add(1)).map_err(Fault::Error);
         }

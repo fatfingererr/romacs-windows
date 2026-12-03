@@ -288,14 +288,14 @@ impl Cache {
     }
 
     /// Wrap the rows of layout LAYOUT of KEY's line through row INDEX.
-    fn extend(&mut self, key: u64, layout: usize, until: impl Fn(&[Row]) -> bool, faces: &mut Faces, fonts: &mut dyn Fonts) {
+    fn extend(&mut self, key: u64, layout: usize, until: impl Fn(&[Row]) -> bool, faces: &mut Faces, fonts: &mut Fonts<'_>) {
         let entry = self.entries.get_mut(&key).expect("its entry");
         let line = entry.line.clone();
         let layout = &mut entry.layouts[layout];
         let mut grown = 0;
         while !until(&layout.rows) && let Some(restart) = layout.next {
             let context = layout.context.clone();
-            let mut walk = Walk { line: &line, context: &context, faces, fonts };
+            let mut walk = Walk { line: &line, context: &context, faces, fonts: fonts.reborrow() };
             let (row, next) = wrap(&mut walk, &restart);
             grown += row.bytes();
             layout.rows.push(row);
@@ -310,7 +310,7 @@ impl Cache {
     /// Row INDEX of layout LAYOUT of KEY's line, wrapped now if it was not
     /// yet, with the rows before it, and with its glyphs when PAINT; none
     /// past the line's last row.
-    pub(crate) fn row(&mut self, key: u64, layout: usize, index: usize, paint: bool, faces: &mut Faces, fonts: &mut dyn Fonts) -> Option<Row> {
+    pub(crate) fn row(&mut self, key: u64, layout: usize, index: usize, paint: bool, faces: &mut Faces, fonts: &mut Fonts<'_>) -> Option<Row> {
         self.extend(key, layout, |rows| rows.len() > index, faces, fonts);
         let entry = self.entries.get_mut(&key).expect("its entry");
         let line = entry.line.clone();
@@ -318,7 +318,7 @@ impl Cache {
         let context = lay.context.clone();
         let row = lay.rows.get_mut(index)?;
         if paint && row.ops.is_none() {
-            let mut walk = Walk { line: &line, context: &context, faces, fonts };
+            let mut walk = Walk { line: &line, context: &context, faces, fonts: fonts.reborrow() };
             let standing = walk.standing(&row.restart, false);
             let (drawn, _, _, _) = drawn(&mut walk, &standing, &row.restart, &Ask::default());
             let grown = drawn.bytes() - row.bytes();
@@ -331,7 +331,7 @@ impl Cache {
 
     /// The index of the row of layout LAYOUT of KEY's line that starts at
     /// RESTART's byte in its state, when the line has one.
-    pub(crate) fn find(&mut self, key: u64, layout: usize, restart: &Restart, faces: &mut Faces, fonts: &mut dyn Fonts) -> Option<usize> {
+    pub(crate) fn find(&mut self, key: u64, layout: usize, restart: &Restart, faces: &mut Faces, fonts: &mut Fonts<'_>) -> Option<usize> {
         let at = restart.at;
         self.extend(key, layout, |rows| rows.last().is_some_and(|row| row.restart.at >= at), faces, fonts);
         let rows = &self.entries[&key].layouts[layout].rows;
@@ -340,7 +340,7 @@ impl Cache {
 
     /// The index of the row of layout LAYOUT of KEY's line that holds AT:
     /// the last whose first byte is at or before it.
-    pub(crate) fn locate(&mut self, key: u64, layout: usize, at: usize, faces: &mut Faces, fonts: &mut dyn Fonts) -> usize {
+    pub(crate) fn locate(&mut self, key: u64, layout: usize, at: usize, faces: &mut Faces, fonts: &mut Fonts<'_>) -> usize {
         self.extend(key, layout, |rows| rows.last().is_some_and(|row| row.restart.at > at), faces, fonts);
         let rows = &self.entries[&key].layouts[layout].rows;
         rows.partition_point(|row| row.restart.at <= at).saturating_sub(1)

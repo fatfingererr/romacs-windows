@@ -19,10 +19,10 @@ use romacs_layout_input::{FaceHandle, LineWrap, PointPlace, Row, TextSlice, Wind
 
 /// What a layout works with beside its snapshot: the lines kept, the
 /// faces realised, and the fonts.
-pub(crate) struct Kept<'a> {
+pub(crate) struct Kept<'a, 'f> {
     pub(crate) cache: &'a mut Cache,
     pub(crate) faces: &'a mut Faces,
-    pub(crate) fonts: &'a mut dyn Fonts,
+    pub(crate) fonts: &'a mut Fonts<'f>,
 }
 
 /// One line of a window's text in a pass: its entry's key, its bytes in
@@ -431,7 +431,7 @@ impl Ids {
 
 /// Paint OPS, a row's glyphs, in FRAME with the row's origin at ORIGIN,
 /// its line LINE's slots at the table indexes SLOTS.
-fn emit(frame: &mut FrameGlyphBuffer, ops: &[Op], (ex, ey): (f32, f32), slots: &[u32], ids: Ids, line: &LineText, fonts: &mut dyn Fonts) {
+fn emit(frame: &mut FrameGlyphBuffer, ops: &[Op], (ex, ey): (f32, f32), slots: &[u32], ids: Ids, line: &LineText, fonts: &mut Fonts<'_>) {
     let fill = |fill: Fill| match fill {
         Fill::Background(slot) => line.faces[slot as usize].background,
         Fill::Foreground(slot) => line.faces[slot as usize].foreground,
@@ -544,7 +544,7 @@ impl Shown {
     /// Walk the line: WITH is given the walk.
     fn walk<T>(&self, kept: &mut Kept, with: impl FnOnce(&mut Walk) -> T) -> T {
         let line = kept.cache.line(self.seen.key);
-        let mut walk = Walk { line: &line, context: &self.context, faces: kept.faces, fonts: kept.fonts };
+        let mut walk = Walk { line: &line, context: &self.context, faces: kept.faces, fonts: kept.fonts.reborrow() };
         with(&mut walk)
     }
 

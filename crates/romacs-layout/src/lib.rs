@@ -142,16 +142,14 @@ impl Store {
     /// another width rule go.
     fn kept<T>(&mut self, columns: &dyn Columns, with: impl FnOnce(&mut window::Kept) -> T) -> T {
         let Store { backend, cache, faces, .. } = self;
-        let mut cells;
-        let fonts: &mut dyn faces::Fonts = match backend {
-            Backend::Fonts(resolver) => resolver,
+        let mut fonts = match backend {
+            Backend::Fonts(resolver) => faces::Fonts::Resolver(resolver),
             Backend::Cells { line, col, key } => {
                 if *key != columns.key() { cache.clear(); *key = columns.key(); }
-                cells = faces::Cells { line: *line, col: *col, columns };
-                &mut cells
+                faces::Fonts::Cells { line: *line, col: *col, columns }
             }
         };
-        with(&mut window::Kept { cache, faces, fonts })
+        with(&mut window::Kept { cache, faces, fonts: &mut fonts })
     }
 
     /// SNAPSHOT's window laid out, its characters in cells taking COLUMNS,
