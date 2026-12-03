@@ -46,7 +46,6 @@
 (declare-function tramp-rename-these-files "tramp-cmds")
 (declare-function tramp-set-connection-local-variables-for-buffer "tramp")
 (declare-function tramp-tramp-file-p "tramp")
-(defvar ido-read-file-name-non-ido)
 (defvar info-lookup-alist)
 (defvar ivy-completing-read-handlers-alist)
 (defvar recentf-exclude)
@@ -160,18 +159,6 @@ NAME must be equal to `tramp-current-connection'."
 			   #'tramp-recentf-cleanup)
 	      (remove-hook 'tramp-cleanup-all-connections-hook
 			   #'tramp-recentf-cleanup-all))))
-
-;;; Integration of ido.el:
-
-(with-eval-after-load 'ido
-  (add-to-list 'ido-read-file-name-non-ido #'tramp-rename-files)
-  (add-to-list 'ido-read-file-name-non-ido #'tramp-rename-these-files)
-  (add-hook 'tramp-integration-unload-hook
-	    (lambda ()
-	      (setq ido-read-file-name-non-ido
-		    (delq #'tramp-rename-these-files ido-read-file-name-non-ido)
-		    ido-read-file-name-non-ido
-		    (delq #'tramp-rename-files ido-read-file-name-non-ido)))))
 
 ;;; Integration of ivy.el:
 

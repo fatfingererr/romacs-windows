@@ -44,10 +44,7 @@
   :group 'gnus-meta
   :type '(radio (function-item
                  :doc "Use Emacs standard `completing-read' function."
-                 gnus-emacs-completing-read)
-		(function-item
-		 :doc "Use `ido-completing-read' function."
-                 gnus-ido-completing-read)))
+                 gnus-emacs-completing-read)))
 
 (defcustom gnus-completion-styles
   (append (when (and (assq 'substring completion-styles-alist)
@@ -1177,13 +1174,6 @@ SPEC is a predicate specifier that contains stuff like `or', `and',
   (let ((completion-styles gnus-completion-styles))
     (completing-read prompt collection
                      nil require-match initial-input history def)))
-
-(autoload 'ido-completing-read "ido")
-(defun gnus-ido-completing-read (prompt collection &optional require-match
-                                        initial-input history def)
-  "Call `ido-completing-read'."
-  (ido-completing-read prompt collection nil require-match
-		       initial-input history def))
 
 
 (defmacro gnus-parse-without-error (&rest body)
