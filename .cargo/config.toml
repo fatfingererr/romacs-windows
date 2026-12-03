@@ -13,3 +13,9 @@ RUST_MIN_STACK = "134217728"
 # platform library GNU links (Arch's and nixpkgs' sqlite build with 250000),
 # where its own default is 32766; packages read it from compile_options.
 SQLITE_MAX_VARIABLE_NUMBER = "250000"
+
+# Every build, release and development alike, targets x86-64-v2 (SSE4.2,
+# POPCNT, CMPXCHG16B): the bit counts and string scans compile to single
+# instructions.  The installer refuses an older CPU (tools/install.sh).
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "target-cpu=x86-64-v2"]
