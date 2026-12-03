@@ -808,9 +808,11 @@ mod leaf {
         /// F of V's text, read where it lies: a symbol's name as `symbol-name'
         /// gives it (`read_symbol_name'), or a string's.
         pub(crate) fn with_text<R>(&self, v: Value, f: impl FnOnce(crate::lstring::StrView<'_>) -> R) -> std::result::Result<R, Fault> {
+            // A string first: the common case, and no symbol is one.
+            if let Some(view) = self.vm.str_view(v) { return Ok(f(view)); }
             match self.symbol_key(v) {
                 Some(key) => Ok(self.read_symbol_name(v, key, f)),
-                None => self.vm.str_view(v).map(f).ok_or_else(|| Fault::Wrong("stringp", v)),
+                None => Err(Fault::Wrong("stringp", v)),
             }
         }
         /// V's key when it is a symbol (`nil' and `t' too): its name, escaped
@@ -956,7 +958,8 @@ mod leaf {
             self.vm.own_stop_due()
         }
         pub(crate) fn concat_result(&mut self, string: data::LispString) -> Value {
-            self.vm.allocate_object(string.into_concat_object())
+            let object = string.into_concat_object(self.vm);
+            self.vm.allocate_object(object)
         }
 
         pub fn concat_ascii(&mut self, args: &[Value]) -> Option<Value> {
@@ -1154,11 +1157,7 @@ mod leaf {
             for (key, value) in properties {
                 copy.properties.put(all.clone(), *key, *value);
             }
-            let object = if copy.is_utf8() {
-                data::Object::String(Box::new(copy))
-            } else {
-                data::Object::RawString(Box::new(copy))
-            };
+            let object = self.vm.string_object(copy);
             Ok(self.vm.allocate_object(object))
         }
         /// A string of TEXT whose `face` is each run's value over its byte
@@ -1169,7 +1168,8 @@ mod leaf {
             for (range, face) in runs {
                 string.properties.put(coordinates::ByteOffset(range.start)..coordinates::ByteOffset(range.end), crate::properties::Key::FACE, *face);
             }
-            self.vm.allocate_object(if string.is_utf8() { data::Object::String(Box::new(string)) } else { data::Object::RawString(Box::new(string)) })
+            let object = self.vm.string_object(string);
+            self.vm.allocate_object(object)
         }
         pub fn vector_values(&self, v: Value) -> std::result::Result<Vec<Value>, Fault> {
             match self.vm.object_if(v) {
@@ -2208,7 +2208,8 @@ mod leaf {
             if !(0 <= start && start <= end && end <= size) {
                 return Err(Fault::Range3(array, from, to));
             }
-            let result = source.copy(start as usize..end as usize);
+            let copied = source.copy(start as usize..end as usize);
+            let result = self.vm.copied(copied);
             Ok(self.vm.allocate_object(result))
         }
         /// A copy of STRING's already-validated character range.
@@ -2216,7 +2217,8 @@ mod leaf {
             let Some(source @ (data::ArraySource::String(_) | data::ArraySource::Plain(_))) = self.vm.array_source(string) else {
                 return Err(Fault::Wrong("arrayp", string));
             };
-            let result = source.copy(from..to);
+            let copied = source.copy(from..to);
+            let result = self.vm.copied(copied);
             Ok(self.vm.allocate_object(result))
         }
         /// The current buffer's text from character position START to END as
@@ -2244,6 +2246,10 @@ mod leaf {
     mod load_progress;
     mod model;
     mod document;
+    mod browser;
+    mod browser_wait;
+    pub(crate) use browser::page_id as browser_page;
+    pub(crate) use browser_wait::{browser_call, browser_wait};
     mod effects;
     mod clipboard;
     mod keyboard;

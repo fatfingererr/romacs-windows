@@ -15,6 +15,7 @@ fn bootstrap() -> Vm {
     vm.set_gc_threads(1);
     vm.set_frame_geometry(1000, 700, 20, 10).unwrap();
     text(&mut vm, r#"(progn
+      (setq romacs-owner-turns t)
       (defvar s1-special 'outer)
       (defvar s1-local 'global)
       (defvar s1-default 'default-outer)
@@ -566,6 +567,104 @@ fn a_resumed_command_keeps_its_last_command_event() {
     assert!(outcome.signal.is_none(), "{outcome:?}");
     assert_eq!(text(&mut vm, r#"(list s1-events (with-current-buffer "turn-B" (buffer-string)))"#),
         r#"((f8) "x")"#);
+}
+
+// notmuch-hello's shape: a command erases a buffer and redraws it around a
+// process wait, and a nested turn redraws the same buffer during that wait.
+fn redraw_around_a_wait(lends: bool) -> String {
+    let mut vm = bootstrap();
+    select_a_and_show_b(&mut vm);
+    text(&mut vm, &format!(r#"(progn
+      (setq romacs-owner-turns {})
+      (global-set-key [f8] (lambda () (interactive)
+        (with-current-buffer (get-buffer-create "s1-hello")
+          (erase-buffer)
+          (insert "Welcome. You have ")
+          (insert (progn (call-process "sleep" nil nil nil "0.2") "7 messages.\n"))
+          (insert "searches\n"))
+        (push 'waiter s1-events)))
+      (global-set-key [f10] (lambda () (interactive)
+        (with-current-buffer (get-buffer-create "s1-hello")
+          (erase-buffer)
+          (insert "Welcome. You have 7 messages.\nsearches\n"))
+        (push 'redraw s1-events))))"#, if lends { "t" } else { "nil" }));
+    vm.set_host_input(Some(Box::new(PeekKeyboard::new([
+        CommandEvent::Named("f8".into()), CommandEvent::Named("f9".into()), CommandEvent::Named("f10".into()),
+    ]))));
+    // A lend runs all three keys inside f8's command; without one, each key is
+    // its own command.  A call with no key left would wait forever.
+    for _ in 0..3 {
+        if text(&mut vm, "(input-pending-p)") != "t" { break; }
+        vm.host_command().unwrap();
+    }
+    text(&mut vm, r#"(list s1-events (with-current-buffer "s1-hello" (buffer-string)))"#)
+}
+
+#[test]
+fn a_redraw_during_a_lent_wait_duplicates_the_waiting_command_s_text() {
+    assert_eq!(redraw_around_a_wait(true),
+        r#"((waiter redraw) "Welcome. You have 7 messages.\nsearches\n7 messages.\nsearches\n")"#);
+}
+
+#[test]
+fn with_owner_turns_off_a_waiting_command_finishes_before_the_next_key() {
+    assert_eq!(redraw_around_a_wait(false),
+        r#"((redraw waiter) "Welcome. You have 7 messages.\nsearches\n")"#);
+}
+
+fn refusals(vm: &Vm, reason: &str) -> usize {
+    vm.owner_turn_counts().1.into_iter().find(|&(name, _)| name == reason).map_or(0, |(_, count)| count)
+}
+
+#[test]
+fn with_owner_turns_off_a_long_computation_runs_no_queued_key() {
+    let mut vm = bootstrap();
+    text(&mut vm, r#"(progn (setq romacs-owner-turns nil)
+      (global-set-key [f6] (lambda () (interactive) (push 'c s1-events))))"#);
+    queue(&mut vm, &["f6"]);
+    let result = vm.run_owner_form("turn-A", r#"(let ((end (+ (float-time) 1.5)))
+      (while (< (float-time) end))
+      s1-events)"#).unwrap();
+    assert_eq!(result, "nil");
+    // The computation reached the lend and was refused.
+    assert!(refusals(&vm, "owner-turns-off") >= 1);
+}
+
+#[test]
+fn with_owner_turns_off_control_g_quits_a_wait() {
+    let mut vm = bootstrap();
+    text(&mut vm, "(setq romacs-owner-turns nil)");
+    let signal = vm.quit_signal();
+    vm.share_quit_signal(signal.clone());
+    let seed = std::process::id();
+    let [ready, ran] = ["ready", "ran"].map(|part| std::env::temp_dir().join(format!("romacs-s1-off-quit-{seed}-{part}")));
+    let press = std::thread::spawn({
+        let ready = ready.clone();
+        move || {
+            let end = std::time::Instant::now() + Duration::from_secs(5);
+            while !ready.exists() && std::time::Instant::now() < end { std::thread::sleep(Duration::from_millis(5)); }
+            ready.exists() && signal.interrupt_from_host()
+        }
+    });
+    text(&mut vm, &format!(r#"(global-set-key [f8] (lambda () (interactive)
+      (push (condition-case nil
+                (progn (call-process "sh" nil nil nil "-c" "printf go > \"$1\"; sleep 3; printf ran > \"$2\""
+                                     "romacs-test" {:?} {:?})
+                       'completed)
+              (quit 'quit))
+            s1-events)))"#, ready.to_string_lossy(), ran.to_string_lossy()));
+    vm.set_host_input(Some(Box::new(PeekKeyboard::new([CommandEvent::Named("f8".into())]))));
+    // As the GUI's loop does before each command (romacs-vm-gui main.rs).
+    vm.enter_busy();
+    let outcome = vm.host_command();
+    let pressed = press.join().unwrap();
+    let child_finished = ran.exists();
+    for path in [ready, ran] {
+        if path.exists() { std::fs::remove_file(path).unwrap(); }
+    }
+    assert!(pressed, "the busy command did not take the host's C-g: {outcome:?}");
+    assert!(!child_finished, "the wait ran to its end");
+    assert_eq!(text(&mut vm, "s1-events"), "(quit)");
 }
 
 #[test]

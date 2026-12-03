@@ -16,6 +16,8 @@
 #![deny(unsafe_code)]
 
 pub mod backend;
+#[cfg(target_os = "linux")]
+mod browser_frames;
 pub(crate) mod clipboard;
 pub mod host_types;
 mod menu_bar;

@@ -50,6 +50,9 @@ pub(crate) struct FrameCompositor {
     /// rows each frame changes (`romacs_renderer_wgpu::RootPicture`; the
     /// pass decides when a frame is drawn through it, `render_pass::scene`).
     pub(in crate::render_thread) root_picture: Option<romacs_renderer_wgpu::RootPicture>,
+    /// The surfaces the last presented picture referenced, root and child
+    /// frames, drawn or not: the window to redraw when one is written.
+    shown_surfaces: HashSet<u32>,
 }
 
 impl FrameCompositor {
@@ -95,14 +98,29 @@ impl FrameCompositor {
             renderer_effects: RendererFrameEffects::default(),
             retained_static: None,
             root_picture: None,
+            shown_surfaces: HashSet::new(),
         }
+    }
+
+    /// A frame presented: its glyph passes referenced REFERENCED, and a
+    /// retained raster of the same scene, blitted or built, the surfaces it
+    /// records.
+    pub(in crate::render_thread) fn note_shown_surfaces(&mut self, referenced: HashSet<u32>) {
+        let retained = self.retained_static.as_ref().filter(|retained| retained.generation == self.current_scene_generation);
+        self.shown_surfaces = referenced.into_iter().chain(retained.into_iter().flat_map(|retained| retained.models.surfaces())).collect();
+    }
+
+    /// Whether the last presented picture shows any of SURFACES.
+    pub(in crate::render_thread) fn shows_any(&self, surfaces: &HashSet<u32>) -> bool {
+        !self.shown_surfaces.is_disjoint(surfaces)
     }
 }
 
 /// A cursorless render of the current scene, retained across cursor-only
 /// frames so an ambient cursor effect composites over it instead of
 /// re-running the glyph pipeline. Validity is keyed on the generation, the
-/// size and the snapshot of every native model it pictures.
+/// size, the snapshot of every native model it pictures and the content
+/// revision of every surface it referenced.
 pub(crate) struct RetainedStatic {
     /// The scene texture, its GPU-budget category and its cost as one value.
     ///

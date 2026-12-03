@@ -32,8 +32,8 @@ impl Leaf<'_> {
     /// registers. Returns SUB and its matched START..END, or signals when
     /// that subexpression did not match.
     fn replace_match_group(&mut self, newtext: Value, string: Value, subexp: Value) -> std::result::Result<(usize, usize, usize), Fault> {
-        self.string_view(newtext)?;
-        if string != Value::NIL { self.string_view(string)?; }
+        self.string_shape(newtext)?;
+        if string != Value::NIL { self.string_shape(string)?; }
         let register_count = self.vm.mutator.regexp.groups.len();
         if !self.vm.mutator.regexp.succeeded || register_count == 0 {
             return Err(self.formatted_error("`replace-match' called before any match found"));
@@ -164,29 +164,30 @@ impl Leaf<'_> {
         Ok((sub, start, end, case, self.make_string(bytes, multibyte)))
     }
 
+    /// Freplace_match on STRING: the string of the pieces around the match
+    /// and of NEWTEXT, read in place and copied once.
     pub fn replace_match(&mut self, newtext: Value, fixedcase: Value, literal: Value, string: Value, subexp: Value) -> std::result::Result<Value, Fault> {
         let (_, start, end) = self.replace_match_group(newtext, string, subexp)?;
-        let source = self.string_view(string)?;
-        if start > end || end > source.chars {
+        let (source_chars, source_multibyte) = self.string_shape(string)?;
+        if start > end || end > source_chars {
             return Err(Fault::Range(Value::integer(start as i64).map_err(Fault::Error)?, Value::integer(end as i64).map_err(Fault::Error)?));
         }
-        let case_action = if fixedcase == Value::NIL && self.string_view(newtext)?.chars != 0 {
-            let matched: Vec<u32> = source.chars().skip(start).take(end - start).collect();
-            self.replace_case_action(&matched, source.multibyte)?
+        let (new_chars, new_multibyte) = self.string_shape(newtext)?;
+        let case_action = if fixedcase == Value::NIL && new_chars != 0 {
+            let matched: Vec<u32> = self.string_view_from(string, start)?.chars().take(end - start).collect();
+            self.replace_case_action(&matched, source_multibyte)?
         } else { 0 };
-        let groups = self.vm.mutator.regexp.groups.clone();
-        let replacement = self.string_view(newtext)?;
-        let literal = literal != Value::NIL || !replacement.bytes.contains(&b'\\');
+        let literal = literal != Value::NIL || !self.string_view_from(newtext, 0)?.bytes.contains(&b'\\');
+        if literal && case_action == 0 {
+            let pieces = [(string, 0, start), (newtext, 0, new_chars), (string, end, source_chars)];
+            return self.join_replacement_parts(&pieces, source_multibyte || new_multibyte);
+        }
         let mut pieces = vec![(string, 0, start)];
         if literal {
-            pieces.push((newtext, 0, replacement.chars));
+            pieces.push((newtext, 0, new_chars));
         } else {
-            let mut chars = Vec::new();
-            let mut bytes = replacement.bytes.as_slice();
-            while !bytes.is_empty() {
-                let (c, n) = if replacement.multibyte { crate::lstring::string_char(bytes) } else { (bytes[0] as u32, 1) };
-                chars.push(c); bytes = &bytes[n..];
-            }
+            let chars: Vec<u32> = self.string_view_from(newtext, 0)?.chars().collect();
+            let groups = self.vm.mutator.regexp.groups.clone();
             let mut i = 0;
             let mut last = 0;
             while i < chars.len() {
@@ -210,48 +211,58 @@ impl Leaf<'_> {
             }
             pieces.push((newtext, last, chars.len()));
         }
-        let multibyte = source.multibyte || (replacement.multibyte && (literal || pieces.iter().any(|&(v, a, b)| v == newtext && a < b)));
+        let multibyte = source_multibyte || (new_multibyte && (literal || pieces.iter().any(|&(v, a, b)| v == newtext && a < b)));
         if case_action != 0 {
             let mut middle_multibyte = false;
             for &(value, a, b) in &pieces[1..] {
-                middle_multibyte |= a < b && self.string_view(value)?.multibyte;
+                middle_multibyte |= a < b && self.string_shape(value)?.1;
             }
             let middle = self.join_replacement_parts(&pieces[1..], middle_multibyte)?;
             let middle = if case_action == 1 { self.case_convert(middle, false)? }
                 else { crate::prim::prims::capitalize::capitalized(self, middle, true)? };
             pieces.truncate(1);
-            pieces.push((middle, 0, self.string_view(middle)?.chars));
+            pieces.push((middle, 0, self.string_shape(middle)?.0));
         }
-        pieces.push((string, end, source.chars));
+        pieces.push((string, end, source_chars));
         self.join_replacement_parts(&pieces, multibyte)
     }
 
+    /// The string of PIECES, each a string's characters A..B, with their
+    /// text properties: read in place, one allocation.
     fn join_replacement_parts(&mut self, pieces: &[(Value, usize, usize)], multibyte: bool) -> std::result::Result<Value, Fault> {
         let mut output = data::LispString::from_bytes(Vec::new(), multibyte);
-        let mut assembled = Vec::new();
+        let vm = &*self.vm;
+        // Room for each piece's whole string: no regrowth as they join.
+        let room = pieces.iter().map(|&(value, _, _)| vm.str_view(value).map_or(0, |view| view.bytes.len())).sum();
+        let mut assembled = data::StrBytes::with_capacity(room);
         for &(value, a, b) in pieces {
-            let view = self.string_view(value)?;
+            let view = vm.str_view(value).ok_or(Fault::Wrong("stringp", value))?;
             if a > b || b > view.chars {
                 return Err(Fault::Range(Value::integer(a as i64).map_err(Fault::Error)?, Value::integer(b as i64).map_err(Fault::Error)?));
             }
+            // Bytes and characters agree in a unibyte or an ASCII string.
             let byte = |count: usize| {
-                if !view.multibyte { return count; }
+                if !view.multibyte || view.bytes.len() == view.chars { return count; }
                 let mut at = 0;
                 for _ in 0..count { at += crate::lstring::string_char(&view.bytes[at..]).1; }
                 at
             };
-            let range = coordinates::ByteOffset(byte(a))..coordinates::ByteOffset(byte(b));
-            if multibyte && !view.multibyte && !view.bytes[range.start.0..range.end.0].is_ascii() {
+            let range = byte(a)..byte(b);
+            let bytes = &view.bytes[range.clone()];
+            if multibyte && !view.multibyte && !bytes.is_ascii() {
                 return Err(Fault::Error("replace-match: mixed unibyte non-ASCII replacement is not implemented".into()));
             }
-            if let Some(data::Object::String(s) | data::Object::RawString(s)) = self.vm.object_if(value) {
-                output.properties.copy_into(coordinates::ByteOffset(assembled.len()), &s.properties.slice(range.clone()));
+            if let Some(data::Object::String(s) | data::Object::RawString(s)) = vm.object_if(value)
+                && !s.properties.is_empty() {
+                let range = coordinates::ByteOffset(range.start)..coordinates::ByteOffset(range.end);
+                output.properties.copy_into(coordinates::ByteOffset(assembled.len()), &s.properties.slice(range));
             }
-            assembled.extend_from_slice(&view.bytes[range.start.0..range.end.0]);
+            assembled.extend_from_slice(bytes);
         }
         let properties = output.properties;
         let mut output = data::LispString::from_bytes(assembled, multibyte);
         output.properties = properties;
-        Ok(self.vm.allocate_object(if output.is_utf8() { data::Object::String(Box::new(output)) } else { data::Object::RawString(Box::new(output)) }))
+        let object = self.vm.string_object(output);
+        Ok(self.vm.allocate_object(object))
     }
 }

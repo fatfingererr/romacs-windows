@@ -878,6 +878,9 @@ pub(super) struct RenderApp {
     pub(super) models: romacs_renderer_wgpu::model::ModelStore,
     /// Document views (`render_thread/documents.rs`).
     pub(super) documents: romacs_renderer_wgpu::document::DocumentStore,
+    /// The browser's frame socket and page bindings (`browser_frames.rs`).
+    #[cfg(target_os = "linux")]
+    pub(super) browser_frames: super::browser_frames::BrowserFrames,
     /// The document view a left press landed on, until its release.
     pub(super) document_press: Option<u32>,
     /// Fractional wheel input over a model (design §5.1).
@@ -996,6 +999,7 @@ impl RenderApp {
         frame_windows
     }
 
+    // SMELL(long-function): a struct literal, one line per field of RenderApp.
     pub(super) fn new(
         comms: RenderComms,
         width: u32,
@@ -1066,6 +1070,8 @@ impl RenderApp {
             frame_coordinator: super::frame_sched::FrameCoordinator::new(),
             models: romacs_renderer_wgpu::model::ModelStore::new(),
             documents: romacs_renderer_wgpu::document::DocumentStore::default(),
+            #[cfg(target_os = "linux")]
+            browser_frames: super::browser_frames::BrowserFrames::default(),
             document_press: None,
             model_wheel: Default::default(),
         }

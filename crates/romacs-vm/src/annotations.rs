@@ -189,7 +189,7 @@ impl Vm {
             let macros = std::mem::take(&mut self.macros);
             let compiled = self.function(
                 items[0].list().unwrap(),
-                &items[1..],
+                &crate::node::form_nodes(&items[1..]),
                 &NameMap::default(),
                 &crate::LocalSpecials::default(),
             );
@@ -1122,7 +1122,8 @@ impl Vm {
             if range.start < t.accessible().start || range.end > t.accessible().end {
                 return Err("index out of range".into());
             }
-            return Ok(self.allocate_object(data::string_object(t.lisp_string(range)?)));
+            let object = self.string_object(t.lisp_string(range)?);
+            return Ok(self.allocate_object(object));
         }
         if matches!(p, Get | Put) {
             if n != if p == Get { 2 } else { 3 } {
@@ -1452,7 +1453,9 @@ impl AnnotatedBuffer {
         if !self.text.append_utf8(s) {
             return false;
         }
-        if self.anchors.is_empty() {
+        // Before markers, the pins at the end (`save-match-data''s) move
+        // past the text, which no marker's absence lets the shortcut skip.
+        if self.anchors.is_empty() && !before {
             self.anchors.extend_empty(extent);
         } else {
             self.insert_anchors(self.anchors.extent(), len, before);
