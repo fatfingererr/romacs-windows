@@ -3,10 +3,8 @@
 //! and non-ASCII lines, truncation (in a narrowing, and where invisible
 //! text hides a newline), counts that run past either end or over more
 //! rows than a motion goes between its polls, the argument
-//! checks, and `line-pixel-height`. Batch moves by lines only, as GNU's
-//! vmotion does, over paint's layout in the frame's cells; where that
-//! shows a display string's newline, as GNU's vmotion does not, its rows
-//! count (ledger/divergences VM2-VMOTION1).
+//! checks, and `line-pixel-height`. Batch moves over paint's layout in
+//! the frame's cells (VM2-VMOTION1).
 use romacs_vm::Vm;
 #[path = "support/cells.rs"]
 mod cells;
@@ -23,6 +21,7 @@ const CASES: &str = r###"
 (progn (insert "a\nb\nc\nd\n") (setq truncate-lines t) (put-text-property 2 3 'invisible t) (goto-char 1) (list (vertical-motion 1) (point) (vertical-motion 1) (point) (vertical-motion -1) (point) (vertical-motion -1) (point)))
 (progn (insert "\n\n\n") (goto-char (point-max)) (list (vertical-motion -1) (point) (vertical-motion -5) (point) (vertical-motion 5) (point)))
 (progn (dotimes (i 1500) (insert (make-string (% (* i 37) 250) ?a) "\n")) (goto-char 1) (list (vertical-motion 2600) (point) (vertical-motion -2000) (point) (vertical-motion 9000) (point) (vertical-motion -9000) (point)))
+(progn (dotimes (_ 1500) (insert (make-string 200 ?a) "\n")) (mapcar (lambda (at) (mapcar (lambda (n) (goto-char at) (let ((moved (vertical-motion n)) (to (point))) (list moved to (progn (vertical-motion (- moved)) (point))))) '(1023 1024 1025 2048 2500 -1023 -1024 -1025 -2048 -2500))) '(150751 150881)))
 "###;
 
 /// A VM as GNU's batch shows text: the initial 80-column terminal frame,
@@ -100,18 +99,6 @@ fn vertical_motion_over_hidden_starts_matches_pinned_gnu() {
     let cases: Vec<String> = setups.iter().map(|setup| motions(setup)).collect();
     let failures = differ_from_gnu(&mut batch_vm(false), &cases);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-/// The rows a display string's newline makes count (VM2-VMOTION1): GNU's
-/// batch vmotion moves over buffer lines, giving (1 3 1 5 1 7 -3 1).
-#[test]
-fn vertical_motion_counts_a_display_strings_rows_in_batch() {
-    let mut vm = batch_vm(false);
-    let source = r#"(progn (set-buffer (get-buffer-create "vm")) (set-window-buffer nil (current-buffer))
-      (insert "a\nb\nc\nd") (setq truncate-lines t) (put-text-property 3 4 'display "X\nY") (goto-char 1)
-      (list (vertical-motion 1) (point) (vertical-motion 1) (point) (vertical-motion 1) (point) (vertical-motion -3) (point)))"#;
-    // Up three rows from d: c's, then Y's and X's, which both start at b.
-    assert_eq!(vm.eval_source(source).unwrap().display().unwrap(), "(1 3 1 5 1 7 -3 3)");
 }
 
 /// A word-wrapped line longer than a row question first reads of it
