@@ -12,18 +12,20 @@ a hook records each file loaded and when.
 The session visits files of several kinds (Org, Elisp, C,
 Markdown, Python, a directory), shows two of them, then runs
 M-x romacs-restart.  Each process's CPU time, run delay, major faults and
-block-I/O delay (/proc) are read at its milestones, and the restore's
-steps are timed by advice the new process's init adds.  The report is one
+bytes read (/proc) are read at its milestones, and the restore's own
+report times each step (warm-restart.el :steps).  The report is one
 clock from the restart key: when the old process exits, when the new one
 paints, loads its init and restores each buffer.
 
 --evict drops the binary, its stores and the Lisp from the page cache
 before the first start, so it reads them from disk; --eval adds a form
-before the init (an option to compare, say).
+before the init (an option to compare, say).  --notmuch adds a notmuch
+draft (on notmuch_fixture.py's synthetic store) and --agent an agent
+session (fake_harness.py, its log buffer) to what the restart restores.
 
 usage: restart_profile.py --romacs BIN --output DIR --init FILE
                           [--config-file FILE]... [--tree NAME=DIR]...
-                          [--evict] [--eval FORM]...
+                          [--evict] [--eval FORM]... [--notmuch] [--agent]
 """
 import argparse
 import json
@@ -33,6 +35,8 @@ import shutil
 import sys
 import time
 
+import agent_live
+import notmuch_fixture
 import parity_live
 from parity_live import C, K, M, T, Engine, lisp_string, plist, prepare_world, private_tree, wait
 from restart_live import Pid, ready, holds
@@ -43,18 +47,15 @@ PRELUDE = r''';; -*- lexical-binding: t -*-
 (defvar rp-loads nil)
 (defvar rp-init-start (float-time))
 (add-hook 'after-load-functions (lambda (file) (push (cons file (float-time)) rp-loads)))
-(defvar rp-steps nil)
-(with-eval-after-load 'warm-restart
-  (advice-add 'warm-restart--restore-one :around
-              (lambda (f record &rest args)
-                (let ((start (float-time)))
-                  (prog1 (apply f record args)
-                    (push (list (plist-get record :name) (plist-get record :mode) start (float-time)) rp-steps)))))
-  (advice-add 'warm-restart--restore-later :before
-              (lambda (&rest _) (push (list :restore-start (float-time)) rp-steps))))
 '''
 
 POSTLUDE = '''
+;; The private session's agents: this machine's own harness, no other
+;; machine reached (an init's machines would be dialled over ssh).
+(with-eval-after-load 'romacs-agent
+  (setq romacs-agent-machines nil
+        romacs-agent-providers '(("claude" . "~/.claude"))
+        romacs-agent-default-provider "claude"))
 (defvar rp-init-end (float-time))
 (load {probe} nil t)
 (with-temp-file (expand-file-name "pid" parity-probe-dir) (insert (number-to-string (emacs-pid))))
@@ -139,10 +140,13 @@ def snapshot(engine, pid):
     """The session's own clock and records."""
     data = engine.ask('''(list :now (float-time) :init-start rp-init-start :init-end (and (boundp 'rp-init-end) rp-init-end)
  :loads (mapcar (lambda (l) (list (file-name-nondirectory (car l)) (cdr l))) (reverse rp-loads))
- :steps (reverse rp-steps) :report (and (boundp 'warm-restart-last-report)
-                                         (list :seconds (plist-get warm-restart-last-report :seconds)
-                                               :buffers (plist-get warm-restart-last-report :buffers)
-                                               :problems (length (plist-get warm-restart-last-report :problems)))))''', timeout=120)
+ :buffers (mapcar (lambda (b) (list (buffer-name b) (symbol-name (buffer-local-value 'major-mode b)))) (buffer-list))
+ :report (and (boundp 'warm-restart-last-report)
+              (list :seconds (plist-get warm-restart-last-report :seconds)
+                    :buffers (plist-get warm-restart-last-report :buffers)
+                    :problems (length (plist-get warm-restart-last-report :problems))
+                    :steps (mapcar (lambda (step) (mapcar (lambda (x) (if (symbolp x) (symbol-name x) x)) step))
+                                   (plist-get warm-restart-last-report :steps)))))''', timeout=120)
     return {'lisp': plist(data) if isinstance(data, list) else data, 'proc': proc(pid)}
 
 
@@ -163,12 +167,22 @@ def main():
     parser.add_argument('--evict', action='store_true',
                         help='drop the binary, its stores, the Lisp and the private tree from the page cache before the first start')
     parser.add_argument('--eval', action='append', default=[], help='a form to evaluate before the init')
+    parser.add_argument('--notmuch', action='store_true', help='restore a notmuch draft too')
+    parser.add_argument('--agent', action='store_true', help='restore an agent session too')
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     base = Path(os.environ.get('TMPDIR', '/tmp'))
     root, home, env = private_tree('romacs', base, args.tools, prefix='restart-profile-')
     env.update(ROMACS_GUI_FONT='Iosevka', ROMACS_GUI_FONT_SIZE='14')
     report = {'romacs': args.romacs, 'root': str(root)}
+    if args.notmuch:
+        notmuch_fixture.build(root / 'notmuch', time.time())
+        env.update(notmuch_fixture.environment(root / 'notmuch'))
+    if args.agent:
+        (home / '.claude').mkdir(parents=True, exist_ok=True)
+        env['FAKE_HARNESS_LOG'] = str(root / 'harness-calls.jsonl')
+        env[agent_live.MARK] = str(root.resolve())
+        args.eval.append(f"(setq romacs-agent-claude-program {lisp_string(str(agent_live.HARNESS))})")
     place(home, args)
     visited = files(root / 'work')
     report['world_seconds'] = prepare_world(args.romacs, env, root / 'work')
@@ -197,6 +211,15 @@ def main():
                    f'(switch-to-buffer (get-file-buffer {lisp_string(str(visited[2]))})) '
                    f'(with-current-buffer (get-file-buffer {lisp_string(str(visited[3]))}) (goto-char 2000) (insert ";; edit\\n")) t)',
                    timeout=300)
+        if args.notmuch:
+            engine.ask('(progn (require (quote notmuch)) (let ((notmuch-always-prompt-for-sender nil)) (notmuch-mua-new-mail)) '
+                       '(message-goto-body) (insert "A draft.\\n") t)', timeout=120)
+        if args.agent:
+            sid = engine.ask(f'(progn (require (quote romacs-agent)) (romacs-agent-id (romacs-agent-start {lisp_string(str(root / "work"))} "say hello" nil "claude")))',
+                             timeout=120)
+            wait(lambda: engine.ask(f'(format "%s" (romacs-agent-state (romacs-agent-get {lisp_string(sid)})))') == 'idle', 120, 'the agent session idle')
+            # Its chat, as opening it from the board makes it: what a restart carries.
+            engine.ask(f'(progn (require (quote romacs-agent-log)) (buffer-name (romacs-agent-log-chat (romacs-agent-get {lisp_string(sid)}))))')
         ready(engine, 't', 'buffers settled')
         report['before_restart'] = {'buffers': engine.ask('(length (buffer-list))'), 'proc': proc(pid)}
         (engine.probe_dir / 'alive').unlink()
@@ -229,11 +252,18 @@ def main():
                              'launch': launch_profile(home), **snapshot(engine, new_pid)}
     finally:
         engine.stop()
+        if args.agent:
+            agent_live.end_marked(str(root.resolve()))
     (args.output / 'report.json').write_text(json.dumps(report, indent=1, default=str))
     r = report['restart']
+    restore = plist((r['lisp'] or {}).get('report') or [])
     print(json.dumps({'first_start_wall': round(report['start']['wall_to_alive'], 2), 'old_gone': round(r['old_gone'], 2),
                       'new_alive': round(r['new_alive'], 2), 'restored': round(r['restored'], 2),
-                      'restore_seconds': (r['lisp'] or {}).get('report')}, default=str))
+                      'restore_seconds': restore.get('seconds'), 'buffers': restore.get('buffers')}, default=str))
+    for step in restore.get('steps') or []:
+        step = plist(step)
+        what = f"part {step.get('part')}" if 'part' in step else f"{step.get('name')} ({step.get('mode')})"
+        print(f"  waited {step.get('wait', 0):7.3f}  took {step.get('seconds', 0):7.3f}  {what}")
     return 0
 
 
