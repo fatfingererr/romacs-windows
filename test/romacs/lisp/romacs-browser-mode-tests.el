@@ -11,11 +11,14 @@
 ;;; Code:
 
 (require 'ert)
+(require 'cl-lib)
 (require 'romacs-browser-mode)
 
 (declare-function romacs-browser--key "prims/browser.rs" (id event))
 (declare-function romacs-browser--text "prims/browser.rs" (id string))
 (declare-function romacs-browser-page-state "prims/browser.rs" (id))
+(declare-function romacs-browser--bind-surface "prims/browser.rs" (id))
+(declare-function romacs-browser--unbind-surface "prims/browser.rs" (id surface))
 
 ;;;; URLs
 
@@ -255,6 +258,51 @@ shows it and focused while the selected one does."
                        2))
         (kill-buffer buffer)))))
 
+(ert-deftest romacs-browser-dead-page-frees-its-surface-and-reopens ()
+  "A page whose helper ends frees its surface, and its buffer shows one
+line in `romacs-browser-gone' naming the key that reopens it; that key
+opens the URL in a new page in the same buffer, with a new surface."
+  (romacs-browser-tests--with-stub
+    (let* ((freed nil) (surfaces 6)
+           (url (romacs-browser-tests--file dir "a.html" "<title>A</title>")))
+      (cl-letf (((symbol-function 'romacs-browser--bind-surface) (lambda (_page) (setq surfaces (1+ surfaces))))
+                ((symbol-function 'romacs-browser--unbind-surface) (lambda (page surface) (push (cons page surface) freed))))
+        (save-window-excursion
+          (let* ((buffer (romacs-browser-make-buffer url))
+                 (page (buffer-local-value 'romacs-browser-page buffer)))
+            (switch-to-buffer buffer)
+            (romacs-browser-wait-load page 30)
+            (romacs--browser-dispatch)
+            (should (equal (plist-get (cdr (get-text-property (point-min) 'display)) :id) 7))
+            (should-error (romacs-browser-call page "Stub.exit" nil 30))
+            (should (romacs-browser-tests--until (lambda () (null romacs-browser--surface))))
+            (should (equal freed (list (cons page 7))))
+            (should (string-match-p "\\`The page is gone: the browser ended\\.  g opens it again\\.\\'" (buffer-string)))
+            (should (memq 'romacs-browser-gone (ensure-list (get-text-property (point-min) 'face))))
+            (should (eq (key-binding "g") 'romacs-browser-reload))
+            (romacs-browser-reload)
+            (let ((next romacs-browser-page) (size (romacs-browser-tests--body-size (selected-window))))
+              (should-not (eq next page))
+              (should (eq (gethash next romacs-browser--buffers) buffer))
+              (should-not (gethash page romacs-browser--buffers))
+              (should (romacs-browser-tests--logged log (format "open %d %d %d 1" next (* 8 (car size)) (* 16 (cdr size)))))
+              (should (equal (plist-get (cdr (get-text-property (point-min) 'display)) :id) 8))
+              (should (equal (plist-get (romacs-browser-wait-load next 30) :url) url)))
+            (kill-buffer buffer)
+            (should (= (length freed) 2))))))))
+
+(ert-deftest romacs-browser-mouse-goes-to-the-page-in-every-state ()
+  "Every key state sends the mouse buttons, their double and triple
+clicks and drags, and the wheel to the page."
+  (dolist (state '(normal insert passthrough))
+    (let ((map (romacs-browser--state-map state)))
+      (dolist (event '(down-mouse-1 double-down-mouse-1 S-down-mouse-3))
+        (should (eq (lookup-key map (vector event)) 'romacs-browser-mouse-down)))
+      (dolist (event '(mouse-1 drag-mouse-1 double-mouse-1 triple-mouse-1 mouse-2 mouse-3))
+        (should (eq (lookup-key map (vector event)) 'romacs-browser-mouse-up)))
+      (dolist (event '(wheel-up wheel-down wheel-left wheel-right))
+        (should (eq (lookup-key map (vector event)) 'romacs-browser-mouse-wheel))))))
+
 ;;;; Pages on the real helper
 
 (defun romacs-browser-tests--cef-helper ()
@@ -472,6 +520,48 @@ to the bottom and Home back to the top."
         (should (romacs-browser-tests--until (lambda () (> (romacs-browser-tests--js "scrollY") 4000))))
         (romacs-browser-scroll-top)
         (should (romacs-browser-tests--until (lambda () (= (romacs-browser-tests--js "scrollY") 0)))))
+      (kill-buffer buffer))))
+
+(defun romacs-browser-tests--posn (x y)
+  "A position in the selected window at CSS pixel X, Y of a page there,
+in a frame with no display's cells (`romacs-browser-text-cell')."
+  (let ((cell romacs-browser-text-cell))
+    (list (selected-window) 1 (cons (/ x (car cell)) (/ y (cdr cell))) 0 nil 1 (cons 0 0) nil (cons 0 0) cell)))
+
+(ert-deftest romacs-browser-click-follows-a-link-cef ()
+  "A press and release of mouse-1 inside a link's rectangle, as the
+element index gives it, follows the link."
+  (unless (fboundp 'romacs-browser--mouse) (ert-skip "no romacs-browser--mouse in this build"))
+  (romacs-browser-tests--with-cef
+    (let* ((second (romacs-browser-tests--file dir "b.html" "<!doctype html><title>Second</title><p>2"))
+           (buffer (romacs-browser-tests--open
+                    (romacs-browser-tests--file
+                     dir "a.html"
+                     (format "<!doctype html><title>First</title><style>body{margin:0}</style>
+<a href='%s' style='display:block;margin:40px;width:400px;height:160px'>Second page</a>" second)))))
+      (with-current-buffer buffer
+        (let* ((rect (plist-get (car (romacs-browser-elements romacs-browser-page 'links)) :rect))
+               (posn (romacs-browser-tests--posn (+ (aref rect 0) (/ (aref rect 2) 2)) (+ (aref rect 1) (/ (aref rect 3) 2)))))
+          (should (equal rect [40 40 400 160]))
+          (romacs-browser-mouse-down (list 'down-mouse-1 posn))
+          (romacs-browser-mouse-up (list 'mouse-1 posn)))
+        (should (romacs-browser-tests--until
+                 (lambda () (equal (plist-get (romacs-browser-page-state romacs-browser-page) :title) "Second")))))
+      (kill-buffer buffer))))
+
+(ert-deftest romacs-browser-wheel-scrolls-the-page-cef ()
+  "A wheel turn down scrolls the page under the pointer down, and one
+up scrolls it back."
+  (unless (fboundp 'romacs-browser--mouse) (ert-skip "no romacs-browser--mouse in this build"))
+  (romacs-browser-tests--with-cef
+    (let ((buffer (romacs-browser-tests--open
+                   (romacs-browser-tests--file dir "a.html" (format romacs-browser-tests--links "about:blank")))))
+      (with-current-buffer buffer
+        (let ((posn (romacs-browser-tests--posn 200 200)))
+          (romacs-browser-mouse-wheel (list 'wheel-down posn 1 3))
+          (should (romacs-browser-tests--until (lambda () (>= (romacs-browser-tests--js "scrollY") 250))))
+          (romacs-browser-mouse-wheel (list 'wheel-up posn 1 3))
+          (should (romacs-browser-tests--until (lambda () (= (romacs-browser-tests--js "scrollY") 0))))))
       (kill-buffer buffer))))
 
 (provide 'romacs-browser-mode-tests)

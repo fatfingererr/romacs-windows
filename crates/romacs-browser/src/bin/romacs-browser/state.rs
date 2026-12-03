@@ -33,6 +33,8 @@ pub struct Page {
     pub holds: u64,
     /// The session hid the page: it paints nothing until shown.
     pub hidden: bool,
+    /// The mouse buttons down on the page, as CEF's event flags.
+    pub buttons: u32,
 }
 
 pub struct Helper {
@@ -139,6 +141,15 @@ impl Helper {
         }
         entry.painted = true;
         std::mem::take(&mut entry.held)
+    }
+
+    /// The buttons down on PAGE before ACTION, now updated to after it.
+    pub fn buttons(&mut self, page: u64, action: romacs_browser_proto::Mouse) -> u32 {
+        self.pages.get_mut(&page).map_or(0, |entry| {
+            let held = entry.buttons;
+            entry.buttons = crate::pointer::held_after(held, action);
+            held
+        })
     }
 
     /// Forget PAGE, now gone: fail its calls, and say it closed. The page

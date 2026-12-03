@@ -19,7 +19,11 @@
 ;;   program; C-c C-j toggles it, as it does in a terminal.
 ;;
 ;; A state's keymap is chosen as each key sequence starts, so a page
-;; event between the keys of C-x b does not split it.
+;; event between the keys of C-x b does not split it.  The mouse goes to
+;; the page in every state (`romacs-browser-pointer').
+;;
+;; A page that crashes, or whose helper ends, leaves its buffer one line
+;; saying so; g opens its URL again in the buffer.
 
 ;;; Code:
 
@@ -27,6 +31,7 @@
 (require 'romacs-browser-url)
 (require 'romacs-browser-hint)
 (require 'romacs-browser-view)
+(require 'romacs-browser-pointer)
 
 (declare-function romacs-browser--go "prims/browser.rs" (id how))
 (declare-function romacs-browser--key "prims/browser.rs" (id event))
@@ -83,7 +88,7 @@
     (dolist (key '("TAB" "<tab>" "<backtab>" "RET" "<return>" "<up>" "<down>" "<left>" "<right>"
                    "<prior>" "<next>" "<home>" "<end>" "<delete>"))
       (define-key map (kbd key) 'romacs-browser-send-key))
-    map)
+    (romacs-browser-bind-pointer map))
   "Keys of a browser buffer in Normal: plain keys are commands, keys that
 type nothing go to the page, and other printing keys do nothing.")
 
@@ -93,7 +98,7 @@ type nothing go to the page, and other printing keys do nothing.")
     (define-key map (kbd "<escape>") 'romacs-browser-normal)
     (define-key map (kbd "C-q") 'romacs-browser-send-next-key)
     (define-key map (kbd "C-y") 'romacs-browser-yank)
-    map)
+    (romacs-browser-bind-pointer map))
   "Keys of a browser buffer in Insert that stay with Romacs, above the
 generated bindings that send every other key to the page.")
 
@@ -101,7 +106,7 @@ generated bindings that send every other key to the page.")
   (let ((map (make-sparse-keymap)))
     (define-key map (kbd "C-c C-j") 'romacs-browser-passthrough)
     (define-key map (kbd "C-q") 'romacs-browser-send-next-key)
-    map)
+    (romacs-browser-bind-pointer map))
   "Keys of a browser buffer in Passthrough that stay with Romacs, above
 the generated bindings that send every other key to the page.")
 
@@ -161,10 +166,13 @@ keymap follows when the next key sequence starts."
 
 ;;;; The page
 
+(defun romacs-browser--live-p ()
+  "Whether this buffer shows a page that is not dead."
+  (and romacs-browser-page (not (plist-get (romacs-browser-page-state romacs-browser-page) :dead))))
+
 (defun romacs-browser--page ()
   "This buffer's live page, or a `user-error' saying there is none."
-  (or (and romacs-browser-page (not (plist-get (romacs-browser-page-state romacs-browser-page) :dead))
-           romacs-browser-page)
+  (or (and (romacs-browser--live-p) romacs-browser-page)
       (user-error "This buffer shows no live page")))
 
 (defun romacs-browser--eval (expression)
@@ -195,12 +203,23 @@ Normal enters Insert on the way in, Insert leaves on the way out."
     (cond ((and editable (eq romacs-browser-key-state 'normal)) (romacs-browser--set-key-state 'insert))
           ((and (not editable) (eq romacs-browser-key-state 'insert)) (romacs-browser--set-key-state 'normal)))))
 
+(defun romacs-browser--gone (type)
+  "Show that this buffer's page died by event TYPE (`crashed' or
+`dead'), with the key that opens it again, and put the keys in Normal."
+  (romacs-browser-view-gone
+   (concat (if (eq type 'crashed) "The page crashed." "The page is gone: the browser ended.")
+           (substitute-command-keys "  \\<romacs-browser-mode-map>\\[romacs-browser-reload] opens it again.")))
+  (romacs-browser--set-key-state 'normal)
+  (romacs-browser--use-state-map))
+
 (defun romacs-browser--on-event (_page type plist)
   "React to this buffer's page event TYPE with PLIST: a state's title and
 focus edge; a finished load's history entry, and outside Passthrough the
 key state the loaded page's focus calls for (Insert in a text field the
-page focused, such as an `autofocus' one, else Normal)."
+page focused, such as an `autofocus' one, else Normal); a death's line
+in place of the page."
   (pcase type
+    ((or 'crashed 'dead) (romacs-browser--gone type))
     ('state (romacs-browser--retitle (plist-get plist :title))
             (romacs-browser--focus-edge (and (plist-get plist :editable-focus) t)))
     ('load-finished (let ((state (romacs-browser-page-state romacs-browser-page)))
@@ -287,9 +306,20 @@ browser buffer."
   (romacs-browser--go (romacs-browser--page) 'forward))
 
 (defun romacs-browser-reload ()
-  "Reload this page."
+  "Reload this page; a dead one's URL opens again in a new page here."
   (interactive nil romacs-browser-mode)
-  (romacs-browser--go (romacs-browser--page) 'reload))
+  (if (or (romacs-browser--live-p) (null romacs-browser-page))
+      (romacs-browser--go (romacs-browser--page) 'reload)
+    (romacs-browser--reopen)))
+
+(defun romacs-browser--reopen ()
+  "Open this buffer's dead page's URL in a new page shown here."
+  (let ((url (or (plist-get romacs-browser-state :url) (user-error "This buffer's page had no URL")))
+        (dead romacs-browser-page))
+    (remhash dead romacs-browser--buffers)
+    (ignore-errors (romacs-browser-close-page dead))
+    (setq romacs-browser-state nil romacs-browser--editable-focus nil)
+    (romacs-browser-view-open url)))
 
 (defun romacs-browser-copy-url ()
   "Copy this page's URL to the kill ring, and say it."

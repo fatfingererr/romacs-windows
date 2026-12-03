@@ -6,7 +6,7 @@ use cef::{BrowserHost, CefString, ImplBrowserHost, KeyEvent, KeyEventType, Range
 use romacs_browser_proto::modifier;
 
 /// CEF's event flags for a press's MODS.
-fn flags(mods: u8) -> u32 {
+pub fn flags(mods: u8) -> u32 {
     let flag = |bit: u8, cef: u32| if mods & bit != 0 { cef } else { 0 };
     // EVENTFLAG_SHIFT_DOWN, EVENTFLAG_CONTROL_DOWN, EVENTFLAG_ALT_DOWN.
     flag(modifier::SHIFT, 2) | flag(modifier::CONTROL, 4) | flag(modifier::ALT, 8)

@@ -11,9 +11,9 @@ use romacs_browser_proto::{Go, PageState, Push, Request, Viewport};
 use crate::client;
 use crate::state::{self, Page};
 
-/// The longest a shown page's keys wait for it to paint, so a load that
-/// does not paint still gets them. A hidden page's wait until it is
-/// shown and paints: Chromium drops input to a hidden document that has
+/// The longest a shown page's input (keys, text, the pointer) waits for
+/// it to paint, so a load that does not paint still gets it. A hidden
+/// page's waits until it is shown and paints: Chromium drops input to a hidden document that has
 /// not painted.
 const HOLD_MS: i64 = 500;
 
@@ -86,7 +86,7 @@ fn carry(request: Request) {
         // A display arrives only before CEF starts, from a session that
         // gave a frame socket; once pages run it changes nothing.
         Request::Display { .. } => {}
-        Request::Key { page, .. } | Request::Text { page, .. } => {
+        Request::Key { page, .. } | Request::Text { page, .. } | Request::Mouse { page, .. } => {
             match state::with(|helper| helper.input(page, request)) {
                 Some(state::Input::Now(input)) => give(page, &input),
                 Some(state::Input::Hold(hold)) => {
@@ -98,12 +98,16 @@ fn carry(request: Request) {
     }
 }
 
-/// Give PAGE the key or text INPUT.
+/// Give PAGE the key, text or pointer INPUT.
 fn give(page: u64, input: &Request) {
     let Some(host) = host(page) else { return };
     match input {
         Request::Key { key, mods, text, .. } => crate::keys::press(&host, *key, *mods, text),
         Request::Text { text, .. } => crate::keys::commit(&host, text),
+        Request::Mouse { action, x, y, mods, .. } => {
+            let held = state::with(|helper| helper.buttons(page, *action)).unwrap_or(0);
+            crate::pointer::act(&host, *action, (*x, *y), *mods, held);
+        }
         _ => {}
     }
 }
@@ -124,7 +128,7 @@ fn open(page: u64, url: &str, viewport: Viewport, hidden: bool) {
         let fresh = !helper.pages.contains_key(&page) && !helper.ending;
         if fresh {
             let state = PageState { url: url.to_owned(), loading: true, ..PageState::default() };
-            helper.pages.insert(page, Page { browser: None, viewport, state, dirty: true, observer: None, painted: false, held: Vec::new(), holds: 0, hidden });
+            helper.pages.insert(page, Page { browser: None, viewport, state, dirty: true, observer: None, painted: false, held: Vec::new(), holds: 0, hidden, buttons: 0 });
         }
         fresh.then_some(helper.frames.is_some())
     }).flatten();

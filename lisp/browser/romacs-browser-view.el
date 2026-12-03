@@ -14,6 +14,9 @@
 ;; - it is hidden (and paints nothing) while no window shows it;
 ;; - it has the keyboard focus while the selected window shows it.
 ;;
+;; A page that dies (its renderer crashed, or the helper ended) frees its
+;; surface, and its buffer shows one line saying so.
+;;
 ;; A session with no display (`--batch') binds no surface: the object's
 ;; id is 0, which draws nothing.  Its frames' unit is a character cell,
 ;; which a headless page takes as `romacs-browser-text-cell' pixels.
@@ -36,6 +39,11 @@
   "What this buffer's page was last told: (SIZE PIXELS SCALE HIDDEN
 FOCUSED), SIZE (WIDTH . HEIGHT) in the frame's units, PIXELS the device
 pixels in one (X . Y), SCALE the page's device pixels per CSS pixel.")
+
+(defface romacs-browser-gone
+  '((t :inherit shadow))
+  "Face of the line a browser buffer shows once its page is gone."
+  :group 'romacs-browser)
 
 (defconst romacs-browser-text-cell '(8 . 16)
   "Device pixels of a character cell, (WIDTH . HEIGHT), for a page shown
@@ -125,6 +133,20 @@ call it; it tells a page only what changed."
     (romacs-browser--draw)
     (romacs-browser--tell-view page (list size pixels scale nil t))
     page))
+
+(defun romacs-browser-view-gone (line)
+  "This buffer's page is gone: free its surface, stop following the
+windows, and make LINE, in `romacs-browser-gone' under its own faces,
+the buffer's text."
+  (when (and romacs-browser-page romacs-browser--surface)
+    (ignore-errors (romacs-browser--unbind-surface romacs-browser-page romacs-browser--surface)))
+  (setq romacs-browser--surface nil romacs-browser--view nil)
+  (let ((line (copy-sequence line)) (inhibit-read-only t))
+    (add-face-text-property 0 (length line) 'romacs-browser-gone t line)
+    (with-silent-modifications
+      (erase-buffer)
+      (insert line)
+      (goto-char (point-min)))))
 
 (defun romacs-browser-view-close ()
   "Free this buffer's surface and close its page."

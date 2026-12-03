@@ -130,6 +130,38 @@ pub struct BrowserKey {
     pub text: String,
 }
 
+/// A mouse button: Emacs's 1, 2 and 3.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrowserButton {
+    Left,
+    Middle,
+    Right,
+}
+
+/// What the pointer did on a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrowserPointer {
+    Move,
+    /// BUTTON went down, the CLICKS-th time in a row.
+    Down { button: BrowserButton, clicks: u8 },
+    Up { button: BrowserButton, clicks: u8 },
+    /// The wheel turned DX, DY CSS pixels, positive DY scrolling up.
+    Wheel { dx: i32, dy: i32 },
+    Leave,
+}
+
+/// The pointer's ACTION at (X, Y) of a page's view, in CSS pixels, with
+/// its modifiers (Emacs's Meta is Alt).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BrowserMouse {
+    pub action: BrowserPointer,
+    pub x: i32,
+    pub y: i32,
+    pub shift: bool,
+    pub control: bool,
+    pub alt: bool,
+}
+
 /// The embedder's browser. Its pages are its own; the VM holds ids.
 /// Each failing call's error is the message Lisp signals.
 #[expect(clippy::missing_errors_doc, reason = "every error is the message Lisp signals, said once above")]
@@ -149,6 +181,8 @@ pub trait BrowserHost {
     fn key(&mut self, page: u64, key: &BrowserKey) -> Result<(), String>;
     /// Type TEXT into PAGE's focused element at once.
     fn text(&mut self, page: u64, text: &str) -> Result<(), String>;
+    /// Do the pointer's MOUSE on PAGE.
+    fn mouse(&mut self, page: u64, mouse: &BrowserMouse) -> Result<(), String>;
     fn close(&mut self, page: u64) -> Result<(), String>;
     /// PAGE's state from the mirror; never waits.
     fn page_state(&mut self, page: u64) -> Result<BrowserPageState, String>;

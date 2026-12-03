@@ -20,6 +20,7 @@ mod ffi;
 mod gui;
 mod keys;
 mod paint;
+mod pointer;
 mod render;
 mod requests;
 mod state;
