@@ -430,6 +430,9 @@ known! {
     PrintContinuousNumbering = "print-continuous-numbering",
     PrintNumberTable = "print-number-table",
     PrintUnreadableFunction = "print-unreadable-function",
+    // The options `show-paren--locate-near-paren' reads (prims/show_paren.rs).
+    ShowParenWhenPointInsideParen = "show-paren-when-point-inside-paren",
+    ShowParenWhenPointInPeriphery = "show-paren-when-point-in-periphery",
 }
 
 impl Known {

@@ -311,6 +311,12 @@ impl Op {
     }
 }
 
+/// A paren query of `crate::prims::show_paren`: is the paren after a
+/// position unescaped, is that character an unescaped paren, or which
+/// paren is near point, also just inside it (INSIDE) or at the code's edge
+/// of its line (PERIPHERY).
+pub(crate) enum NearParen { Unescaped(Value), Categorize(Value), Locate { inside: bool, periphery: bool } }
+
 /// What a scan asks for next.
 pub(crate) enum Outcome {
     Done(Value),
@@ -703,6 +709,39 @@ impl Leaf<'_> {
         }
         Ok(())
     }
+    /// paren.el's paren near point (`crate::syntax_scan::near_paren`) in the
+    /// current buffer, read through the scan's view: t or nil for
+    /// `Unescaped', else (DIR . OUTSIDE) or nil.
+    pub(crate) fn near_paren(&mut self, query: NearParen) -> super::super::Out {
+        use crate::syntax_scan::near_paren::{self as near, Bounds, Line};
+        let line = match query {
+            NearParen::Locate { periphery: true, .. } => {
+                let edge = |leaf: &mut Self, end| leaf.line_field_position(Value::NIL, end)
+                    .map(|v| v.integer_value().expect("line position"));
+                Some(Line { bol: edge(self, false)?, eol: edge(self, true)? })
+            }
+            _ => None,
+        };
+        let (_, options) = self.syntax_options(None)?;
+        let index = self.vm.buffer_index().map_err(Fault::Error)?;
+        let (begv, zv, point) = self.syntax_bounds(index)?;
+        let table = self.vm.buffer_syntax_table(index);
+        self.vm.flatten_table(table);
+        let view = View::new(self.vm, index, table, options.propertize_done.is_some(), false);
+        let bounds = Bounds { begv, zv };
+        let paren = match query {
+            NearParen::Unescaped(pos) => {
+                let unescaped = near::unescaped(&view, bounds, self.fix_position(pos)?);
+                return Ok(if unescaped { Value::TRUE } else { Value::NIL });
+            }
+            NearParen::Categorize(pos) => near::categorize(&view, bounds, self.fix_position(pos)?),
+            NearParen::Locate { inside, .. } => near::locate(&view, bounds, point.char, inside, line),
+        };
+        let Some((dir, outside)) = paren else { return Ok(Value::NIL) };
+        let int = |n: i64| Value::integer(n).expect("buffer position");
+        Ok(self.cons(int(dir), int(outside)))
+    }
+
     /// parse_sexp_propertize's check after `internal--syntax-propertize'.
     pub(crate) fn syntax_propertize_check(&mut self, charpos: i64, chars_modiff: i64) -> std::result::Result<(), Fault> {
         if self.syntax_chars_modiff()? != chars_modiff {

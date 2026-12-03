@@ -1130,6 +1130,7 @@ impl<T: Text> Scanner<'_, T> {
 
 mod forward;
 mod lists;
+pub(crate) mod near_paren;
 
 #[cfg(test)]
 #[path = "syntax_scan_tests.rs"]
