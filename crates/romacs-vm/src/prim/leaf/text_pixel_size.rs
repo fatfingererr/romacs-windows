@@ -448,11 +448,12 @@ impl Leaf<'_> {
     fn placed(&mut self, w: Value, charpos: i64) -> std::result::Result<Option<Placed>, Fault> {
         let buffer = self.vm.window(w).map_err(Fault::Error)?.buffer;
         let at = if charpos < 0 { None } else { Some(self.byte_of(buffer, charpos)?) };
+        let point = self.vm.window_point_value(w).map_err(Fault::Error)?.as_integer().map_err(Fault::Error)?;
+        if let Some(cut) = self.vm.cut_rows(w, at).map_err(|error| self.rows_fault(error))? { return self.placed_on(buffer, charpos, at, point, &cut); }
         let laid = self.vm.lay_out_asking(w, Span::Window, Ask { at, ..Ask::default() }).map_err(|error| self.rows_fault(error))?;
         let Some((end, answer, shown)) = laid else { return Ok(None) };
         // Past a truncated row's edge the cursor stands on the edge, left
         // of where the position is: point shows there, as paint draws it.
-        let point = self.vm.window_point_value(w).map_err(Fault::Error)?.as_integer().map_err(Fault::Error)?;
         if let (true, Some(place)) = (at.is_some() && charpos != point, end.point) {
             let shift = self.vm.window_hscroll_px(w, buffer).map_err(Fault::Error)?.point_row as f32;
             if place.truncated_right && place.line_x - shift > place.x + 0.5 { return Ok(None); }
@@ -473,6 +474,28 @@ impl Leaf<'_> {
         let col = shown.text.utf8.get(row.start..byte).map_or(0, |s| s.chars().count() as i64);
         let px = |v: f32| v.round() as i64;
         Ok(Some(Placed { pos, rect: rect.map(px), row: (px(row.y), px(row.height)), vpos: vpos as i64, col, body: px(body) }))
+    }
+
+    /// `placed` over CUT, a window's rows where long lines were read only
+    /// as far as their rows show (`Vm::cut_rows`): COL counts the buffer's
+    /// characters from the row's start.
+    fn placed_on(&mut self, buffer: Value, charpos: i64, at: Option<usize>, point: i64, cut: &crate::motion::CutRows) -> std::result::Result<Option<Placed>, Fault> {
+        if cut.past && charpos != point { return Ok(None); }
+        let (rect, byte) = match (at, cut.cursor) {
+            (Some(at), Some(rect)) => (rect, at),
+            (Some(_), None) => return Ok(None),
+            (None, _) => match cut.rows.iter().rev().find(|row| row.y < cut.body) {
+                Some(row) => ([0.0, row.y, 0.0, row.height], row.start),
+                None => return Ok(None),
+            },
+        };
+        let Some(vpos) = cut.rows.iter().rposition(|row| row.y <= rect[1]) else { return Ok(None) };
+        let row = cut.rows[vpos];
+        if row.y >= cut.body { return Ok(None); }
+        let pos = if charpos < 0 { self.position_of(buffer, row.start)? } else { charpos };
+        let col = self.position_of(buffer, byte.max(row.start))? - self.position_of(buffer, row.start)?;
+        let px = |v: f32| v.round() as i64;
+        Ok(Some(Placed { pos, rect: rect.map(px), row: (px(row.y), px(row.height)), vpos: vpos as i64, col, body: px(cut.body) }))
     }
 
 
@@ -555,8 +578,18 @@ impl Leaf<'_> {
     /// start.
     fn posn_at(&mut self, w: Value, x: i64, y: i64) -> std::result::Result<Posn, Fault> {
         let buffer = self.vm.window(w).map_err(Fault::Error)?.buffer;
-        let laid = self.vm.lay_out_asking(w, Span::Window, Ask::default()).map_err(|error| self.rows_fault(error))?;
-        let row = laid.and_then(|(end, _, shown)| end.rows.iter().rev().find(|row| row.y <= y as f32).or(end.rows.first()).map(|row| shown.buffer_byte(row.start)));
+        // A row's text: through its line's end, or what a long one's row read.
+        let (row, span) = match self.vm.cut_rows(w, None).map_err(|error| self.rows_fault(error))? {
+            Some(cut) => {
+                let row = cut.rows.iter().rev().find(|row| row.y <= y as f32).or(cut.rows.first());
+                (row.map(|row| row.start), row.map(|row| Span::Upto(row.start, row.end)))
+            }
+            None => {
+                let laid = self.vm.lay_out_asking(w, Span::Window, Ask::default()).map_err(|error| self.rows_fault(error))?;
+                let row = laid.and_then(|(end, _, shown)| end.rows.iter().rev().find(|row| row.y <= y as f32).or(end.rows.first()).map(|row| shown.buffer_byte(row.start)));
+                (row, row.map(|row| Span::Lines(row, row)))
+            }
+        };
         let Some(row) = row else {
             let area = self.windows().text_area(w, "posn-at-x-y")?;
             return Ok(Posn { pos: self.windows().start_position(w)?, col: 0, row: 0, dx: x, dy: y, width: area.column, height: area.line });
@@ -564,7 +597,7 @@ impl Leaf<'_> {
         // The rows' x is unscrolled.
         let shift = self.vm.window_hscroll_px(w, buffer).map_err(Fault::Error)?.rows;
         let ask = Ask { goal_x: Some(x as f32 + shift as f32), ..Ask::default() };
-        let laid = self.vm.lay_out_asking(w, Span::Lines(row, row), ask).map_err(|error| self.rows_fault(error))?;
+        let laid = self.vm.lay_out_asking(w, span.unwrap_or(Span::Lines(row, row)), ask).map_err(|error| self.rows_fault(error))?;
         let goal = laid.and_then(|(_, answer, shown)| answer.goal.map(|goal| shown.buffer_byte(goal))).unwrap_or(row);
         let pos = self.position_of(buffer, goal)?;
         Ok(match self.placed(w, pos)? {

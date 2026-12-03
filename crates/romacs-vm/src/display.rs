@@ -2283,7 +2283,9 @@ impl Vm {
                     _ => to.min(zv),
                 };
                 let mut shown = self.window_text_kept(window, 0, Some(from..to), true, ask.at)?;
-                if matches!(span, Span::Upto(..)) { shown.point_byte = shown.text.utf8.len(); }
+                // Unasked, the cursor stands at the text's end: its row says
+                // whether the text was truncated there.
+                if matches!(span, Span::Upto(..)) && ask.at.is_none() { shown.point_byte = shown.text.utf8.len(); }
                 // Taller than all of them: rows of the default face's line or more.
                 (shown, Some(1 << 24))
             }
@@ -2302,7 +2304,7 @@ impl Vm {
         self.lay_out_rows(window, Span::Window)
     }
     /// Whether `lay_out_window` lays WINDOW out.
-    fn may_lay_out(&mut self, window: Value) -> Result<bool> {
+    pub(crate) fn may_lay_out(&mut self, window: Value) -> Result<bool> {
         let w = self.window(window)?;
         let (id, mini) = (w.id, w.mini);
         let painted = || self.display_state.previous.contains_key(&id)
