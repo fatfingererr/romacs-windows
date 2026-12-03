@@ -142,6 +142,12 @@ known! {
     // (reader/build.rs, reader/parse.rs).
     ReadSymbolShorthands = "read-symbol-shorthands",
     Quote = "quote",
+    // A top-level form's heads the loader tests (loader.rs eval_toplevel_form).
+    Progn = "progn",
+    Prog1 = "prog1",
+    Prog2 = "prog2",
+    Defvar = "defvar",
+    DoAfterLoadEvaluation = "do-after-load-evaluation",
     Function = "function",
     Backquote = "`",
     Comma = ",",

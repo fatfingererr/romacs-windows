@@ -56,7 +56,8 @@ TMPDIR, with fake_harness.py speaking Claude Code's stream-json in place of
   logging    a server keeps its own session record: errors with their
              functions, slow commands, its end.
   board_keys  the agent board by real keys: RET on a project opens its
-             first row (a transcript where it has no thread), "more" shows
+             first row (a transcript, in the Settled section, where it has
+             no thread), "more" shows
              every transcript, a thread gone since the board was drawn is
              said so and the board drawn again.
   chat_menu  the chat's actions menu by its key, its workers at work,
@@ -4089,7 +4090,8 @@ PLAN_PROMPT = 'Plan how you would add the line "third" to notes.txt. Present the
 
 def board_keys(args, base):
     """The agent board by real keys (C-x C-a a, RET), a buffer in the
-    selected window: it lists projects, one with only transcripts too; RET
+    selected window: it lists projects, one with only transcripts too, in
+    the Settled section, where transcripts count; RET
     on one shows its rows, and RET again its first row opens in the board's
     window, the thread that wants the user most, else the newest (a
     delegated one folds under its parent) or, with no thread, its newest
@@ -4174,6 +4176,17 @@ def board_keys(args, base):
 
         steps = {}
         open_board()
+
+        def section(on):
+            """The board in the Settled section when ON, else off it, by M-RET."""
+            want = 't' if on else 'nil'
+            if a.eval(f'(with-selected-window {board} (and romacs-agent-board--settled t))') != want:
+                a.keys('-M', 'alt', '-k', 'Return', '-m', 'alt')
+                until(lambda: a.eval(f'(with-selected-window {board} (and romacs-agent-board--settled t))') == want,
+                      15, f'settled section {want}')
+
+        # Transcripts count as settled: the Settled section lists them.
+        section(True)
         # The transcripts are listed once their scan, aside, ends: the
         # board is drawn again then.
         until(lambda: a.eval(f'(with-selected-window {board} (save-excursion (goto-char (point-min)) '
@@ -4185,6 +4198,7 @@ def board_keys(args, base):
             '(list buffer-read-only (plist-get (bound-and-true-p romacs-agent-history--item) :path)))')) + [shown()],
             ['t', str(codex_file), 'nil'])
         open_board()
+        section(False)
         enter('work')
         a.keys('-k', 'Return')
         steps['project_with_session'] = settled(lambda: [showing(), shown()], [sids[1], 'nil'])
@@ -4194,6 +4208,7 @@ def board_keys(args, base):
             f'(append (list :project (romacs-agent-board--project {lisp(a.work)})) (romacs-agent-board--view)))) '
             ':children))'))
         open_board()
+        section(True)
         enter('transcripts')
         ret_on('◇ +[0-9]+ more')
         steps['more'] = settled(lambda: [shown(), a.eval('(buffer-local-value (quote romacs-agent-board--all-history) (get-buffer "*romacs-agents*"))'),
@@ -4205,6 +4220,7 @@ def board_keys(args, base):
         # The board is not told until RET: a redraw (a batch of session
         # events, the store's rows, a transcript scan ending) would drop
         # its row before the key reaches it.
+        section(False)
         enter('work')
         hooks = "'(romacs-agent-ui-changed-hook romacs-agent-store-filled-hook romacs-agent-history-indexed-hook)"
         a.eval(f'(progn (dolist (hook {hooks}) (remove-hook hook (function romacs-agent-board--refresh))) t)')

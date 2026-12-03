@@ -126,11 +126,37 @@ buffers are killed after."
     (should (string-match-p "No agent chats are open" asked))
     (should board)))
 
+(ert-deftest romacs-agent-switch-offers-subagents-only-when-asked ()
+  (romacs-agent-switch-tests--with
+    (let* ((lead (chat "*agent: lead*" (session "lead" 'idle)))
+           (worker (chat "*subagent: worker*" (session "worker" 'idle :options '(:parent "lead")))))
+      (should (equal (romacs-agent-switch--chats (list worker lead) nil) (list lead)))
+      (should (equal (romacs-agent-switch--chats (list worker lead) nil t) (list worker lead)))
+      (let ((offered nil))
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (_prompt table &rest _) (setq offered (all-completions "" table)) "*agent: lead*"))
+                  ((symbol-function 'switch-to-buffer) #'ignore))
+          (romacs-agent-switch)
+          (should (equal offered '("*agent: lead*")))
+          (romacs-agent-switch-all)
+          (should (equal (sort offered #'string<) '("*agent: lead*" "*subagent: worker*")))))
+      ;; Subagents' chats alone: the switch says where they are.
+      (cl-letf (((symbol-function 'buffer-list) (lambda (&rest _) (list worker))))
+        (should (string-match-p "Only subagents"
+                                (cadr (should-error (romacs-agent-switch) :type 'user-error))))))))
+
+(ert-deftest romacs-agent-switch-a-subagents-chat-is-named-apart ()
+  (romacs-agent-switch-tests--with
+    (should (equal (romacs-agent-log--buffer-name (session "l" 'idle :title "lead")) "*agent: lead*"))
+    (should (equal (romacs-agent-log--buffer-name (session "w" 'idle :title "worker" :options '(:parent "l")))
+                   "*subagent: worker*"))))
+
 (ert-deftest romacs-agent-switch-is-its-own-command-on-the-key ()
   (should (eq (symbol-function 'romacs-agent-switch) (indirect-function 'romacs-agent-switch)))
   (should-not (eq (indirect-function 'romacs-agent-switch) (indirect-function 'romacs-agents)))
   (should-not (fboundp 'romacs-agent-switch-chat))
   (should (eq (lookup-key romacs-agents-map "s") #'romacs-agent-switch))
+  (should (eq (lookup-key romacs-agents-map "S") #'romacs-agent-switch-all))
   (should (eq (lookup-key romacs-agents-map "a") #'romacs-agents)))
 
 ;;; romacs-agent-switch-tests.el ends here
