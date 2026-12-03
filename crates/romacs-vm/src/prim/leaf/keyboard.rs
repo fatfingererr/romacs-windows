@@ -8,6 +8,16 @@ impl Leaf<'_> {
         let value = self.vm.variable_value(slot).map_err(Fault::Error)?;
         Ok((value != Value::UNBOUND).then_some(value))
     }
+    /// The native twin the command loop calls for COMMAND in place of its
+    /// Lisp now (`command_loop::native_command'), or nil.
+    pub(crate) fn native_command(&mut self, command: Value) -> Value {
+        crate::command_loop::native_command(self.vm, command).unwrap_or(Value::NIL)
+    }
+    /// Whether the function K names is still the world's own: defined
+    /// and neither redefined nor advised since the world was restored.
+    pub(crate) fn function_own(&mut self, k: crate::known::Known) -> bool {
+        self.vm.typing_function_own(k)
+    }
     /// Whether this is its process's own mutator, which takes the
     /// process's OS signals (`Mutator::process_signals`).
     pub(crate) fn process_signals(&self) -> bool {

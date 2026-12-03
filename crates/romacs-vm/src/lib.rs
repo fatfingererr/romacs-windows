@@ -1508,6 +1508,13 @@ pub struct Vm {
     // (`clear_collection_caches`) and every char-table write.
     // GC_CLASS(Cache)
     flat_tables: char_table::FlatTables,
+    /// Dead strings' boxes, inline and without properties, kept by the
+    /// sweep for the next strings made (`Vm::string_object`): a new string
+    /// takes one instead of the allocator's pair. At most `STRING_POOL`.
+    #[snapshot(at_rest)]
+    // A dead string's box, holding no Value; emptied before a capture.
+    // GC_CLASS(Free)
+    string_pool: data::KeptStrings,
     /// The call caches filled since the last collection, up to
     /// `gc::CACHES_FILLED` (`Vm::empty_dead_caches`): only these may name
     /// what a minor frees.
@@ -1916,12 +1923,11 @@ pub struct Vm {
     conses: table::Table<(Value, Value)>,
     // GC_CLASS(Barrier)
     objects: table::Table<data::Object>,
-    // CELL(Held)
-    // Weak references to nodes the case tables own. After the objects
-    // that own those nodes: a copy meets them there first, in steps, and
-    // these only point at its copies (`Copier::rc_weak`).
-    // GC_CLASS(Cache)
-    native_case_roots: [std::sync::Weak<std::sync::Mutex<char_table::CharTableNode>>; 4],
+    /// The serials of the four case tables made at startup
+    /// (`char_table::CharTable::edits`): those tables, written or not, and no
+    /// copy of them, read as the native startup tables.
+    // GC_CLASS(Free)
+    native_case_serials: [u64; 4],
     /// The objects that name a buffer: each buffer's markers and overlays
     /// (GNU's BUF_MARKERS and overlay trees) and the windows, so a buffer's
     /// or a window are found without walking the heap. None until
@@ -2043,6 +2049,7 @@ impl Vm {
             owner_turns: Default::default(),
             treesit_queries: treesit::query_memo::Memo::default(),
             flat_tables: char_table::FlatTables::default(),
+            string_pool: Default::default(),
             shared_holders: None,
             node_writes: 0,
             caches_filled: Vec::new(),
@@ -2124,7 +2131,7 @@ impl Vm {
             own_symbol_names: HashMap::default(),
             permanent_symbol_names: HashMap::default(),
             uninterned_slots: HashSet::default(),
-            native_case_roots: std::array::from_fn(|_| std::sync::Weak::new()),
+            native_case_serials: [0; 4],
             obarray_free_slots: Vec::new(),
             generated_symbols: HashMap::default(),
             generated_slots: HashMap::default(),

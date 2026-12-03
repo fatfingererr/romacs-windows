@@ -959,7 +959,8 @@ mod leaf {
             self.vm.own_stop_due()
         }
         pub(crate) fn concat_result(&mut self, string: data::LispString) -> Value {
-            self.vm.allocate_object(string.into_concat_object())
+            let object = string.into_concat_object(self.vm);
+            self.vm.allocate_object(object)
         }
 
         pub fn concat_ascii(&mut self, args: &[Value]) -> Option<Value> {
@@ -1157,11 +1158,7 @@ mod leaf {
             for (key, value) in properties {
                 copy.properties.put(all.clone(), *key, *value);
             }
-            let object = if copy.is_utf8() {
-                data::Object::String(Box::new(copy))
-            } else {
-                data::Object::RawString(Box::new(copy))
-            };
+            let object = self.vm.string_object(copy);
             Ok(self.vm.allocate_object(object))
         }
         /// A string of TEXT whose `face` is each run's value over its byte
@@ -1172,7 +1169,8 @@ mod leaf {
             for (range, face) in runs {
                 string.properties.put(coordinates::ByteOffset(range.start)..coordinates::ByteOffset(range.end), crate::properties::Key::FACE, *face);
             }
-            self.vm.allocate_object(if string.is_utf8() { data::Object::String(Box::new(string)) } else { data::Object::RawString(Box::new(string)) })
+            let object = self.vm.string_object(string);
+            self.vm.allocate_object(object)
         }
         pub fn vector_values(&self, v: Value) -> std::result::Result<Vec<Value>, Fault> {
             match self.vm.object_if(v) {
@@ -2020,7 +2018,7 @@ mod leaf {
             }
             let mut values = [Value::NIL; 4];
             for (i, table) in tables.into_iter().enumerate() {
-                self.vm.native_case_roots[i] = std::sync::Arc::downgrade(table.root());
+                self.vm.native_case_serials[i] = table.serial();
                 values[i] = self.vm.allocate_object(data::Object::CharTable(Box::new(table)));
             }
             let data::Object::CharTable(down) = self.vm.objects.entry_mut(values[0].index(0).unwrap() - 1) else { unreachable!() };
@@ -2211,7 +2209,8 @@ mod leaf {
             if !(0 <= start && start <= end && end <= size) {
                 return Err(Fault::Range3(array, from, to));
             }
-            let result = source.copy(start as usize..end as usize);
+            let copied = source.copy(start as usize..end as usize);
+            let result = self.vm.copied(copied);
             Ok(self.vm.allocate_object(result))
         }
         /// A copy of STRING's already-validated character range.
@@ -2219,7 +2218,8 @@ mod leaf {
             let Some(source @ (data::ArraySource::String(_) | data::ArraySource::Plain(_))) = self.vm.array_source(string) else {
                 return Err(Fault::Wrong("arrayp", string));
             };
-            let result = source.copy(from..to);
+            let copied = source.copy(from..to);
+            let result = self.vm.copied(copied);
             Ok(self.vm.allocate_object(result))
         }
         /// The current buffer's text from character position START to END as

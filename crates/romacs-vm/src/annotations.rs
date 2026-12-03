@@ -1122,7 +1122,8 @@ impl Vm {
             if range.start < t.accessible().start || range.end > t.accessible().end {
                 return Err("index out of range".into());
             }
-            return Ok(self.allocate_object(data::string_object(t.lisp_string(range)?)));
+            let object = self.string_object(t.lisp_string(range)?);
+            return Ok(self.allocate_object(object));
         }
         if matches!(p, Get | Put) {
             if n != if p == Get { 2 } else { 3 } {
