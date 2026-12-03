@@ -1452,7 +1452,9 @@ impl AnnotatedBuffer {
         if !self.text.append_utf8(s) {
             return false;
         }
-        if self.anchors.is_empty() {
+        // Before markers, the pins at the end (`save-match-data''s) move
+        // past the text, which no marker's absence lets the shortcut skip.
+        if self.anchors.is_empty() && !before {
             self.anchors.extend_empty(extent);
         } else {
             self.insert_anchors(self.anchors.extent(), len, before);
