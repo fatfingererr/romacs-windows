@@ -273,7 +273,8 @@ with no surface."
   "A page that crashes, or whose helper ends, frees its surface, and its
 buffer shows one line in `romacs-browser-gone' naming the key that opens
 it again; that key opens the URL in a new page in the same buffer, with
-a new surface.  When no helper can start, the line and the key stay."
+a new surface.  A page whose start fails dies the same way, and the key
+tries again."
   (romacs-browser-tests--with-stub
     (let* ((freed nil) (surfaces 6)
            (url (romacs-browser-tests--file dir "a.html" "<title>A</title>"))
@@ -289,7 +290,7 @@ a new surface.  When no helper can start, the line and the key stay."
             (switch-to-buffer buffer)
             (romacs-browser-wait-load page 30)
             (should (equal (romacs-browser-tests--surface-id) 7))
-            (romacs-browser-call page "Stub.crash" nil 30)
+            (ignore-errors (romacs-browser-call page "Stub.crash" nil 30))
             (should (romacs-browser-tests--until
                      (lambda () (romacs-browser-tests--gone "The page crashed.  g opens it again."))))
             (should (equal freed (list (cons page 7))))
@@ -307,15 +308,18 @@ a new surface.  When no helper can start, the line and the key stay."
                        (lambda () (romacs-browser-tests--gone "The page is gone: the browser ended.  g opens it again."))))
               (should (equal (car freed) (cons next 8)))
               (let ((romacs-browser-cef-path (list bad)))
-                (should-error (romacs-browser-reload)))
-              (should (eq romacs-browser-page next))
-              (should (romacs-browser-tests--gone "The page is gone: the browser ended.  g opens it again."))
-              (romacs-browser-reload)
-              (should-not (eq romacs-browser-page next))
-              (should (equal (plist-get (romacs-browser-wait-load romacs-browser-page 30) :url) url))
-              (should (equal (romacs-browser-tests--surface-id) 9)))
+                (romacs-browser-reload))
+              (let ((failed romacs-browser-page))
+                (should-not (eq failed next))
+                (should (romacs-browser-tests--until
+                         (lambda () (romacs-browser-tests--gone "The browser could not start.  g opens it again."))))
+                (should (equal (car freed) (cons failed 9)))
+                (romacs-browser-reload)
+                (should-not (eq romacs-browser-page failed))
+                (should (equal (plist-get (romacs-browser-wait-load romacs-browser-page 30) :url) url))
+                (should (equal (romacs-browser-tests--surface-id) 10))))
             (kill-buffer buffer)
-            (should (= (length freed) 3))))))))
+            (should (= (length freed) 4))))))))
 
 (ert-deftest romacs-browser-pointer-goes-to-the-page-under-it ()
   "A wheel turn, press or drag over a window goes to the page that window

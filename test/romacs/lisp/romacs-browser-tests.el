@@ -144,6 +144,52 @@ path), followed at once by a navigation, settles on the navigation."
         (should (equal (plist-get state :url) url))
         (should (equal (plist-get state :title) "Second"))))))
 
+(declare-function romacs-browser--go "prims/browser.rs" (id how))
+
+(romacs-browser-tests--deftest romacs-browser-reload-that-fails-settles
+  "A reload whose page is gone fails before it commits, and that ends its
+wait, done loading."
+  (let* ((url (romacs-browser-tests--page dir "a.html" "A"))
+         (page (romacs-browser-open-page url)))
+    (romacs-browser-wait-load page 30)
+    (romacs-browser--take-events)
+    (delete-file (expand-file-name "a.html" dir))
+    (romacs-browser--go page 'reload)
+    (should-not (plist-get (romacs-browser-wait-load page 10) :loading))
+    (should (romacs-browser-tests--load-failed-p page))))
+
+(romacs-browser-tests--deftest romacs-browser-reload-of-a-failed-url-settles
+  "A reload of a URL whose load failed, now there, settles on its own load."
+  (let* ((url (concat "file://" (expand-file-name "b.html" dir)))
+         (page (romacs-browser-open-page url)))
+    (romacs-browser-wait-load page 30)
+    (should (romacs-browser-tests--load-failed-p page))
+    (romacs-browser-tests--page dir "b.html" "B")
+    (romacs-browser--go page 'reload)
+    (should (equal (plist-get (romacs-browser-wait-load page 10) :title) "B"))))
+
+(romacs-browser-tests--deftest romacs-browser-loads-queued-behind-an-error-page-settle
+  "Two navigations asked for right after a load that fails settle on the
+last of them."
+  (let ((page (romacs-browser-open-page (romacs-browser-tests--page dir "a.html" "A")))
+        (last (romacs-browser-tests--page dir "c.html" "C")))
+    (romacs-browser-wait-load page 30)
+    (romacs-browser-navigate page (concat "file://" (expand-file-name "missing.html" dir)))
+    (romacs-browser-navigate page (romacs-browser-tests--page dir "b.html" "B"))
+    (romacs-browser-navigate page last)
+    (let ((state (romacs-browser-wait-load page 10)))
+      (should (equal (plist-get state :url) last))
+      (should (equal (plist-get state :title) "C")))))
+
+(romacs-browser-tests--deftest romacs-browser-fragment-navigation-settles
+  "A move to a fragment of the page's own document loads nothing, and its
+wait ends at once on the new address."
+  (let* ((url (romacs-browser-tests--page dir "a.html" "A"))
+         (page (romacs-browser-open-page url)))
+    (romacs-browser-wait-load page 30)
+    (romacs-browser-navigate page (concat url "#there"))
+    (should (equal (plist-get (romacs-browser-wait-load page 5) :url) (concat url "#there")))))
+
 (romacs-browser-tests--deftest romacs-browser-call-evaluates
   "A DevTools call answers with its result as Lisp data."
   (let ((page (romacs-browser-open-page (romacs-browser-tests--page dir "a.html" "A"))))

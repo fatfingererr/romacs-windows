@@ -28,15 +28,18 @@
 
 (defun romacs-browser--css-xy (position)
   "POSITION's place on its window's page, (X . Y) in CSS pixels.
-The surface object is the window's whole text, from its text area's
-top left: when POSITION names it (`posn-image'), its place in the
-object; else (a frame with no display shows the object as text) its
-place in the text area."
-  (let* ((window (posn-window position))
-         (xy (if (eq (car-safe (posn-image position)) 'surface) (posn-object-x-y position) (posn-x-y position)))
-         (pixels (romacs-browser--pixels window))
-         (scale (romacs-browser--scale window)))
-    (cons (round (/ (* (car xy) (car pixels)) scale)) (round (/ (* (cdr xy) (cdr pixels)) scale)))))
+Over the surface glyph (`posn-image' names it) that is its place in the
+object, as it is: surface-local logical pixels, which are the page's
+CSS pixels at any scale.  Elsewhere (a frame with no display shows the
+object as text, from the text area's top left) it is its place in the
+text area, in that frame's units, made device pixels and then CSS ones."
+  (if (eq (car-safe (posn-image position)) 'surface)
+      (posn-object-x-y position)
+    (let* ((window (posn-window position))
+           (xy (posn-x-y position))
+           (pixels (romacs-browser--pixels window))
+           (scale (romacs-browser--scale window)))
+      (cons (round (/ (* (car xy) (car pixels)) scale)) (round (/ (* (cdr xy) (cdr pixels)) scale))))))
 
 (defun romacs-browser--pointer (event action position &optional on)
   "Do ACTION at POSITION to the page of the window of ON (POSITION when
