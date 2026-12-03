@@ -207,11 +207,10 @@ struct Laid {
 }
 
 /// What a frame held when its windows were laid out and its bars were
-/// not yet: its glyphs, its rounded fills, the first face id after its
-/// windows' faces, and its fonts.
+/// not yet: its rounded fills, the first face id after its windows' faces,
+/// and its fonts. Its bars' glyphs are their own (`Glyphs::begin_bars`).
 #[derive(Clone)]
 struct Bars {
-    glyphs: usize,
     fills: usize,
     faces: u32,
     fonts: Vec<romacs_display_protocol::font::ResolvedFontId>,
@@ -219,13 +218,13 @@ struct Bars {
 
 impl Bars {
     fn of(frame: &FrameGlyphBuffer) -> Self {
-        Bars { glyphs: frame.glyphs.len(), fills: frame.rounded_fills.len(),
+        Bars { fills: frame.rounded_fills.len(),
             faces: frame.faces.keys().map(|id| id.get() + 1).max().unwrap_or(0), fonts: frame.fonts.keys().copied().collect() }
     }
 
     /// FRAME as it was before its bars were painted.
     fn undo(&self, frame: &mut FrameGlyphBuffer) {
-        frame.glyphs.truncate(self.glyphs);
+        frame.glyphs.drop_bars();
         frame.rounded_fills.truncate(self.fills);
         let first = self.faces;
         frame.faces.retain(|id, _| id.get() < first);
@@ -480,6 +479,7 @@ fn place_busy_logo(frame: &mut FrameGlyphBuffer, snapshot: &FrameSnapshot, ends:
 
 /// SNAPSHOT's tab bar, status bar and panes over its windows in FRAME.
 fn paint_bars(frame: &mut FrameGlyphBuffer, snapshot: &FrameSnapshot, resolver: &mut FontResolver) -> Result<(), String> {
+    frame.glyphs.begin_bars();
     if let Some(tab_bar) = &snapshot.tab_bar { paint_tab_bar(frame, tab_bar, snapshot.width as f32, resolver, &snapshot.no_font)?; }
     if let Some(bar) = &snapshot.status_bar { paint_status_bar(frame, bar, snapshot.chrome.focus, resolver, &snapshot.no_font)?; }
     frame.panes = panes(snapshot);
@@ -1084,7 +1084,7 @@ fn settle_row(frame: &mut FrameGlyphBuffer, from: usize, top: f32, height: f32, 
             _ => None,
         },
     };
-    let row_ascent = frame.glyphs[from..].iter().enumerate().filter_map(|(k, g)| ascent_of(from + k, g)).fold(0.0f32, f32::max);
+    let row_ascent = frame.glyphs.range(from..frame.glyphs.len()).enumerate().filter_map(|(k, g)| ascent_of(from + k, g)).fold(0.0f32, f32::max);
     let mut bottom = height;
     for k in from..frame.glyphs.len() {
         let Some(own) = ascent_of(k, &frame.glyphs[k]) else { continue };

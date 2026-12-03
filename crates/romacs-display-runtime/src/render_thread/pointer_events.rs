@@ -206,7 +206,7 @@ impl PointerOwner {
 /// the place a user is pointing at, and a raw surface position stops naming
 /// that place the moment the surface's pane starts moving.
 pub(in crate::render_thread) fn surface_glyph_hit_test(
-    glyphs: &[FrameGlyph],
+    glyphs: &romacs_display_protocol::Glyphs,
     point: PresentationFramePoint,
 ) -> Option<(u32, f32, f32)> {
     let point = point.in_frame_space();

@@ -60,8 +60,9 @@ fn a_decoded_small_pane_skips_the_large_frame_glyph_reserve() {
     let frame = decoded.into_frame();
     let largest = LARGEST_ALLOCATION.take().unwrap();
 
-    assert_eq!(frame.glyphs.len(), 1);
-    assert!(frame.glyphs.capacity() <= frame.glyphs.len() * 2);
+    let glyphs = frame.glyphs.into_vec();
+    assert_eq!(glyphs.len(), 1);
+    assert!(glyphs.capacity() <= glyphs.len() * 2);
     // A capacity check alone misses a reserve that was allocated and discarded.
     assert!(largest <= 64 * std::mem::size_of::<FrameGlyph>(), "conversion allocated {largest} bytes");
 }

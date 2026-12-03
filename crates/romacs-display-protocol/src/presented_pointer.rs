@@ -1922,11 +1922,11 @@ impl PresentedPointerSourceMap {
                 let end = index
                     .checked_add(len as usize)
                     .ok_or(PresentedPointerMapError::PaintSpanOutOfRange)?;
-                let primitives = frame
+                let mut primitives = frame
                     .glyphs
-                    .get(index..end)
+                    .get_range(index..end)
                     .ok_or(PresentedPointerMapError::PaintSpanOutOfRange)?;
-                let compatible = primitives.iter().all(|primitive| {
+                let compatible = primitives.all(|primitive| {
                     let same_source_row = primitive.slot_id().is_some_and(|slot| {
                         slot.window_id == source_span.slot.window_id
                             && slot.row == source_span.slot.row
@@ -2182,18 +2182,17 @@ impl PresentedPointerMap {
                 else {
                     return Err(PresentedPointerMapError::PaintSpanOutOfRange);
                 };
-                let Some(primitives) = context.frame_buffer.glyphs.get(first..end) else {
+                let Some(mut primitives) = context.frame_buffer.glyphs.get_range(first..end) else {
                     return Err(PresentedPointerMapError::PaintSpanOutOfRange);
                 };
                 let matches_kind = match span.kind {
-                    PresentedPrimitiveKind::Glyph => primitives.iter().all(|primitive| {
+                    PresentedPrimitiveKind::Glyph => primitives.all(|primitive| {
                         matches!(
                             primitive,
                             FrameGlyph::Char { .. } | FrameGlyph::Stretch { .. }
                         )
                     }),
                     PresentedPrimitiveKind::Image => primitives
-                        .iter()
                         .all(|primitive| matches!(primitive, FrameGlyph::Image { .. })),
                 };
                 if !matches_kind {

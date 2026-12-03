@@ -419,7 +419,7 @@ fn sent_frames_share_glyphs_and_keep_them_through_cursor_edits() {
         assert!(painted.glyphs.shares(&kept.glyphs), "step {step}: the frame sent is not a copy of the one kept");
         sent.push((painted.glyphs.to_vec(), painted));
         for (n, (glyphs, earlier)) in sent.iter().enumerate() {
-            assert_eq!(&earlier.glyphs[..], &glyphs[..], "step {step}: frame {n} sent earlier changed");
+            assert_eq!(&earlier.glyphs.to_vec(), glyphs, "step {step}: frame {n} sent earlier changed");
         }
         both(&mut engine, &frame, 100 + step as u64);
     }
@@ -427,7 +427,34 @@ fn sent_frames_share_glyphs_and_keep_them_through_cursor_edits() {
     let (mut painted, _) = engine.layout_frame(&frame(vec![window.clone()]), 200, cursor).unwrap();
     let kept = engine.last.as_ref().unwrap().frame.glyphs.to_vec();
     painted.glyphs.clear();
-    assert_eq!(&engine.last.as_ref().unwrap().frame.glyphs[..], &kept[..]);
+    assert_eq!(engine.last.as_ref().unwrap().frame.glyphs.to_vec(), kept);
     let (again, _) = engine.layout_frame(&frame(vec![window]), 201, cursor).unwrap();
-    assert_eq!(&again.glyphs[..], &kept[..], "the next blink frame has the kept glyphs");
+    assert_eq!(again.glyphs.to_vec(), kept, "the next blink frame has the kept glyphs");
+}
+
+/// Point moves under a status bar that shows where it is, while the
+/// renderer holds the frame sent before: the bar is painted again and the
+/// windows' glyphs are the ones sent, not a copy of them.
+#[test]
+fn a_moved_point_repaints_the_bar_and_shares_the_windows_glyphs() {
+    let mut engine = LayoutEngine::new().unwrap();
+    let mut rng = Rng(5);
+    let mut window = snapshot(&mut rng, 1);
+    let cursor = Some((1, Color::from_pixel(0x00ff_ffff)));
+    let bounds: Vec<usize> = window.text.utf8.char_indices().map(|(at, _)| at).collect();
+    let mut held = None;
+    for (step, &point) in bounds.iter().take(4).enumerate() {
+        window.point_byte = point;
+        let mut frame = frame(vec![window.clone()]);
+        let text = TextSlice { utf8: format!("{point}:0   *scratch*"), face_runs: vec![], raw: vec![], extends: vec![] };
+        frame.height += 30;
+        frame.status_bar = Some(romacs_layout_input::StatusBarSnapshot { x: 0, y: frame.height - 30, width: frame.width, height: 30, text, face: FaceHandle(0),
+            faces: vec![face("Liberation Sans", 16.0)], window: 1, focused: true, marks: romacs_layout_input::BandMarks::default() });
+        let (painted, _) = engine.layout_frame(&frame, step as u64 + 1, cursor).unwrap();
+        if let Some(held) = &held {
+            assert!(painted.glyphs.shares(held), "step {step}: the windows' glyphs were copied");
+        }
+        held = Some(painted.glyphs);
+        both(&mut engine, &frame, 100 + step as u64);
+    }
 }
