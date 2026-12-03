@@ -808,9 +808,11 @@ mod leaf {
         /// F of V's text, read where it lies: a symbol's name as `symbol-name'
         /// gives it (`read_symbol_name'), or a string's.
         pub(crate) fn with_text<R>(&self, v: Value, f: impl FnOnce(crate::lstring::StrView<'_>) -> R) -> std::result::Result<R, Fault> {
+            // A string first: the common case, and no symbol is one.
+            if let Some(view) = self.vm.str_view(v) { return Ok(f(view)); }
             match self.symbol_key(v) {
                 Some(key) => Ok(self.read_symbol_name(v, key, f)),
-                None => self.vm.str_view(v).map(f).ok_or_else(|| Fault::Wrong("stringp", v)),
+                None => Err(Fault::Wrong("stringp", v)),
             }
         }
         /// V's key when it is a symbol (`nil' and `t' too): its name, escaped
