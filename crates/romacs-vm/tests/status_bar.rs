@@ -510,7 +510,7 @@ fn the_buffer_pill_names_its_text_and_leaves_the_mark_its_face() {
     };
     let buffer = shown.marks.segments.iter().find(|s| s.name == "buffer").unwrap();
     assert_eq!(buffer.pill.and_then(|p| p.foreground), Some([0xd4, 0xc5, 0xa0]), "the text");
-    let (mark, _) = shown.text.utf8.char_indices().find(|(_, c)| ('\u{FE000}'..='\u{FE0FF}').contains(c)).expect("the mark");
+    let (mark, _) = shown.text.utf8.char_indices().find(|(_, c)| *c == '\u{FE038}').expect("the mark");
     assert_eq!(foreground(mark), [0xe0, 0x6c, 0x75], "the mark");
 }
 
@@ -543,7 +543,7 @@ fn the_bar_marks_its_segments_pills_and_icons() {
     let buffer = shown.marks.segments.iter().find(|s| s.name == "buffer").unwrap();
     assert_eq!(buffer.pill.and_then(|p| p.foreground), Some([0xe0, 0xa0, 0x30]), "modified");
     let (byte, icon) = shown.marks.icons[0];
-    assert_eq!((&shown.text.utf8[byte..byte + 1], icon), ("*", '\u{FE001}'));
+    assert_eq!((&shown.text.utf8[byte..byte + 1], icon), ("*", '\u{F0CFB}'));
     // The drawn text: the bar's 119 columns, each marker's room in whole
     // cells, the right side at the end.
     let drawn = eval(&mut vm, "(romacs-status-bar-string)");
@@ -617,7 +617,7 @@ fn a_strings_own_marks_reach_the_bar() {
         (setq-default mode-line-format '(\"x\" mle-raw \" \" (:propertize mle-under face bold))))");
     let shown = bar(&mut vm);
     assert!(shown.text.utf8.starts_with("x* ab"), "{:?}", shown.text.utf8);
-    assert_eq!(shown.marks.icons, vec![(1, '\u{FE001}')]);
+    assert_eq!(shown.marks.icons, vec![(1, '\u{F0CFB}')]);
     let segments: Vec<(&str, std::ops::Range<usize>, bool)> = shown.marks.segments.iter()
         .map(|s| (s.name.as_str(), s.bytes.clone(), s.pill.is_some())).collect();
     assert_eq!(segments, vec![("raw", 1..2, false), ("under", 3..5, true)]);

@@ -591,11 +591,27 @@ fn contrast(a: [u8; 3], b: [u8; 3]) -> f64 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
-/// Whether CH is one of Romacs's icons (U+FE000-U+FE0FF): one column wide
-/// in any face (VM2-MODE-LINE).
+/// Whether CH is in a Private Use Area, where Romacs's icons are (Nerd
+/// Fonts' codepoints and the R): one column wide in any face, as their
+/// `char-width` says (VM2-MODE-LINE).
 #[inline]
 fn is_icon(ch: char) -> bool {
-    ('\u{FE000}'..='\u{FE0FF}').contains(&ch)
+    ('\u{E000}'..='\u{F8FF}').contains(&ch) || ch >= '\u{F0000}'
+}
+
+/// The icon CH's font and glyph: Romacs Icons' own where it has one, so an
+/// icon draws alike in every face and beside any font that has the same
+/// codepoint, else what the face REQUEST resolves it to. A fontset rule for
+/// the codepoint still rules both.
+fn resolve_icon<'r>(resolver: &'r mut FontResolver, request: &FontRequest, ch: char)
+                    -> Result<&'r romacs_font::CharResolution, romacs_font::FontResolveError> {
+    if request.family != romacs_icon_font::FAMILY {
+        let own = FontRequest { family: romacs_icon_font::FAMILY.to_owned(), ..request.clone() };
+        if resolver.resolve_sole(&own, ch).is_ok_and(|found| found.font.family == romacs_icon_font::FAMILY) {
+            return resolver.resolve_sole(&own, ch);
+        }
+    }
+    resolver.resolve_sole(request, ch)
 }
 
 /// Paint the status bar BAR (VM2-STATUS-BAR), a marked band whose

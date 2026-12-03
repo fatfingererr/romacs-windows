@@ -205,7 +205,7 @@ fn an_icon_keeps_its_colour_on_a_pill_where_it_reads() {
     let mut snapshot = frame(window("x", LineWrap::Window), None);
     snapshot.status_bar = Some(StatusBarSnapshot {
         x: 4, y: 150, width: 108, height: 20,
-        text: TextSlice { extends: vec![], utf8: "\u{FE001}\u{FE002}\u{FE003}\u{FE004}a".into(),
+        text: TextSlice { extends: vec![], utf8: "\u{F0CFB}\u{F0818}\u{F033E}\u{F01E7}a".into(),
                           face_runs: vec![run(0..4, 1), run(4..8, 2), run(8..12, 3), run(16..17, 1)], raw: vec![] },
         face: FaceHandle(0), faces: vec![face([9; 3], [30, 40, 50]), face(own, [30, 40, 50]), face(faint, [30, 40, 50]), face(under, [30, 40, 50])],
         window: 1, focused: true,
@@ -261,7 +261,7 @@ fn the_status_bar_splits_at_its_marker_and_draws_pills_and_icons() {
     // A pill and an icon.
     let pill = Pill { background: [90, 20, 20], radius: 6, foreground: Some([1, 2, 3]) };
     snapshot.status_bar = Some(bar(" ab*", BandMarks {
-        segments: vec![Segment { bytes: 1..3, name: "buffer".into(), pill: Some(pill) }], icons: vec![(3, '\u{FE001}')] }));
+        segments: vec![Segment { bytes: 1..3, name: "buffer".into(), pill: Some(pill) }], icons: vec![(3, '\u{F0CFB}')] }));
     let painted = lay_out(snapshot);
     let glyphs: Vec<_> = painted.glyphs.iter().filter_map(|g| match g {
         FrameGlyph::Char { row_role: GlyphRowRole::StatusBar, char, face_id, width, .. } => Some((*char, *face_id, *width)),
@@ -278,7 +278,7 @@ fn the_status_bar_splits_at_its_marker_and_draws_pills_and_icons() {
     // The pill's text in its own foreground; outside it, the face's.
     assert_eq!(painted.faces[&glyphs[1].1].foreground, romacs_display_protocol::Color::from_pixel(0x010203));
     assert_ne!(painted.faces[&glyphs[3].1].foreground, romacs_display_protocol::Color::from_pixel(0x010203));
-    assert_eq!(glyphs[3].0, '\u{FE001}');
+    assert_eq!(glyphs[3].0, '\u{F0CFB}');
     assert_eq!(glyphs[3].2, glyphs[0].2, "an icon is one column");
     // The accent block: the second background, 3 pixels at the left edge.
     let accent = painted.glyphs.iter().filter_map(|g| match g { FrameGlyph::Background { bounds, .. } => Some(*bounds), _ => None })
@@ -317,7 +317,7 @@ fn the_status_bar_centres_its_middle_zone() {
 #[test]
 fn an_icon_in_text_paints_and_measures_one_column() {
     assert!(romacs_font::register_font_file(&romacs_icon_font::file_in(&std::env::temp_dir().join("romacs-layout-icons")).unwrap()));
-    let text = "a\u{FE001}b";
+    let text = "a\u{F0CFB}b";
     let mut snapshot = window(text, LineWrap::Window);
     snapshot.faces = vec![Face { pixel_size: 20.0, ..face([255; 3], [0; 3]) }; 3];
     let painted = lay_out(frame(snapshot.clone(), None));
