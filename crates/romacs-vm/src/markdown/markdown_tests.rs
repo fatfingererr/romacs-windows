@@ -48,12 +48,17 @@ fn links_images_and_definitions() {
 #[test]
 fn fenced_and_indented_code() {
     let text = "```rust title\nfn x() {}\n```\n\n    indented\n";
-    // pulldown's ranges: a fenced block to its closing fence, an indented
-    // one from its text.
-    assert_eq!(covered(text, Kind::CodeBlock), ["```rust title\nfn x() {}\n```", "indented\n"]);
+    // A fenced block to its closing fence's line break, so its band reaches
+    // the window's edge there too; an indented one from its text.
+    assert_eq!(covered(text, Kind::CodeBlock), ["```rust title\nfn x() {}\n```\n", "indented\n"]);
     assert_eq!(covered(text, Kind::Language), ["rust title"]);
     assert_eq!(kinds_at(text, "fn x"), [Kind::CodeBlock]);
     assert_eq!(kinds_at(text, "```\n\n"), [Kind::Markup, Kind::CodeBlock]);
+    assert_eq!(kinds_at(text, "\n\n    indented"), [Kind::CodeBlock]);
+    // Never past a line break the block already ends with, into the blank
+    // line after a quote it is unclosed in; a CRLF whole.
+    assert_eq!(covered("> ```\n> x\n\npara\n", Kind::CodeBlock), ["```\n> x\n"]);
+    assert_eq!(covered("```\r\nx\r\n```\r\n", Kind::CodeBlock), ["```\r\nx\r\n```\r\n"]);
     // Unclosed, the block runs to the end, and nothing in it is Markdown.
     let open = "```\n# not a heading\n";
     assert_eq!(covered(open, Kind::Heading(1)), Vec::<&str>::new());

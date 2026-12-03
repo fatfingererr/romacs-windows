@@ -15,6 +15,9 @@
 ;;   reply), it rewrites only the last blocks.
 ;; - `romacs-markdown-blocks' returns a region's block structure: headings,
 ;;   code blocks with their language and body, tables, list items, quotes.
+;; - `romacs-markdown-code-at' finds the fenced code block at a position,
+;;   `romacs-markdown-code-text' its code and `romacs-markdown-code-mode' the
+;;   major mode its language names (romacs-markdown-code.el edits it).
 ;; - `romacs-markdown-string' returns a string's fontified copy.
 ;; - `romacs-markdown-table-grid' draws a pipe table as a grid within a
 ;;   width, for text shown rather than edited (an agent's reply).
@@ -29,10 +32,14 @@
 (declare-function romacs-markdown--blocks "markdown.rs" (beg end))
 (declare-function romacs-markdown--table-grid "markdown.rs" (source width faces))
 (declare-function romacs-treesit-code-language-p "romacs-treesit-code" (language))
+(declare-function romacs-treesit-code-mode "romacs-treesit-code" (language))
+(declare-function romacs-markdown--block-at "markdown.rs" (pos))
 (declare-function romacs-treesit-fontify-code "romacs-treesit-code" (language block-beg block-end &optional start end replace))
 (declare-function romacs-treesit-fontify-string "romacs-treesit-code" (language string))
 
 (require 'romacs-lexical)
+(require 'seq)
+(require 'romacs-theme)        ; `romacs-color-band'
 
 (defgroup romacs-markdown nil
   "Markdown, parsed in Rust."
@@ -63,9 +70,13 @@
   "Strong emphasis: **text**.")
 (defface romacs-markdown-strike '((t :strike-through t))
   "Strikethrough: ~~text~~.")
-(defface romacs-markdown-code-block '((t :inherit fixed-pitch))
-  "A code block, fences included.")
-(defface romacs-markdown-code '((t :inherit (romacs-markdown-code-block font-lock-constant-face)))
+(defface romacs-markdown-code-block
+  '((((background dark)) :inherit fixed-pitch :background "#1f1f1f" :extend t)
+    (((background light)) :inherit fixed-pitch :background "#efefef" :extend t)
+    (t :inherit fixed-pitch :extend t))
+  "A code block, fences included: a band to the window's edge, a little
+apart from the text's background.")
+(defface romacs-markdown-code '((t :inherit (fixed-pitch font-lock-constant-face)))
   "An inline code span.")
 (defface romacs-markdown-language '((t :inherit font-lock-type-face))
   "A fenced code block's language.")
@@ -81,7 +92,7 @@
   "A task list item's box.")
 (defface romacs-markdown-quote '((t :inherit font-lock-doc-face))
   "A block quote.")
-(defface romacs-markdown-table '((t :inherit romacs-markdown-code-block))
+(defface romacs-markdown-table '((t :inherit fixed-pitch))
   "A table.")
 (defface romacs-markdown-table-header '((t :inherit bold))
   "A table's header row.")
@@ -89,6 +100,23 @@
   "A thematic break.")
 (defface romacs-markdown-html '((t :inherit font-lock-comment-face))
   "An HTML block or inline HTML.")
+
+;; Its band where a theme gives none: from the theme's own background.
+(defun romacs-markdown--derive (&rest _)
+  "Make `romacs-markdown-code-block''s default spec a band: the text's
+background mixed toward its colour until they stand 1.15:1 apart, as
+`romacs-color-band' mixes, so lighter on a dark theme and darker on a
+light one.  A theme that styles the face replaces this spec."
+  (when-let* ((bg (romacs-color-hex (face-background 'default nil t)))
+              (fg (romacs-color-hex (face-foreground 'default nil t)))
+              (band (romacs-color-band bg fg)))
+    (face-spec-set 'romacs-markdown-code-block
+                   `((t :inherit fixed-pitch :background ,band :extend t))
+                   'face-defface-spec)))
+
+(add-hook 'enable-theme-functions #'romacs-markdown--derive)
+(add-hook 'disable-theme-functions #'romacs-markdown--derive)
+(romacs-markdown--derive)
 
 (defcustom romacs-markdown-faces
   '((markup . romacs-markdown-markup)
@@ -269,6 +297,87 @@ after its container.  KIND is `heading', `code', `table', `item',
 lists and quotes; a heading's `:level'; a code block's `:language' (a
 string, or nil) and `:body' (START . END); an item's `:ordered'."
   (romacs-markdown--blocks beg end))
+
+;;; A code block as code
+
+(defun romacs-markdown--fence-prefix (start)
+  "What the lines of the code block whose opening fence starts at START
+follow: the text before the fence on its line, a list item's marker as
+the spaces it stands for (a quote's `> ' stays)."
+  (replace-regexp-in-string
+   "\\(?:[-*+]\\|[0-9]+[.)]\\)[ \t]"
+   (lambda (marker) (make-string (length marker) ?\s))
+   (buffer-substring-no-properties (save-excursion (goto-char start) (line-beginning-position)) start)))
+
+(defun romacs-markdown--code-block (start stop plist)
+  "The code block plist of `romacs-markdown-code-at' for the block of
+`romacs-markdown-blocks' from START to STOP with PLIST."
+  (let ((beg (save-excursion (goto-char start) (min (1+ (line-end-position)) (point-max)))))
+    (list :language (plist-get plist :language) :start start :end stop
+          :body (cons beg (max beg (cdr (plist-get plist :body))))
+          :prefix (romacs-markdown--fence-prefix start))))
+
+(defun romacs-markdown-code-at (pos &optional beg end)
+  "The fenced code block of the current buffer that holds POS, its fences
+included, or nil.  BEG..END is the document it is read in, by default
+the top-level block holding POS.  The block is a plist: `:language', its
+fence's language name or nil; `:start' and `:end', from its opening fence
+to the end of its closing one, or of the text when it is not closed;
+`:body', the lines of its code as written, (START . END), START at the
+line after the opening fence, or the text's end when there is none;
+`:prefix', what each of those lines follows (a quote's `> ', a list
+item's indentation)."
+  (pcase-let ((`(,beg . ,end) (if beg (cons beg end) (romacs-markdown--block-at pos))))
+    (seq-some (pcase-lambda (`(,kind ,start ,stop . ,plist))
+                ;; Fenced: its code after its opening fence.
+                (and (eq kind 'code) (< start (car (plist-get plist :body))) (<= start pos) (<= pos stop)
+                     (romacs-markdown--code-block start stop plist)))
+              (romacs-markdown-blocks beg end))))
+
+(defun romacs-markdown--shared (line prefix)
+  "How many characters LINE starts with that PREFIX starts with too."
+  (let ((at (compare-strings line nil nil prefix nil nil)))
+    (if (eq at t) (length line) (1- (abs at)))))
+
+(defun romacs-markdown--unprefixed (text prefix)
+  "TEXT, lines of a code block as written, without PREFIX before each
+line: of each, as much of PREFIX as it starts with."
+  (if (string-empty-p prefix) text
+    (mapconcat (lambda (line) (substring line (romacs-markdown--shared line prefix)))
+               (split-string text "\n") "\n")))
+
+(defun romacs-markdown--prefixed (text prefix)
+  "TEXT, code, as a code block's lines that follow PREFIX: PREFIX before
+each line, without its trailing spaces before an empty one, and nothing
+after a last newline, where the closing fence brings its own."
+  (if (string-empty-p prefix) text
+    (let* ((lines (split-string text "\n")) (n (length lines)) (i 0))
+      (mapconcat (lambda (line)
+                   (setq i (1+ i))
+                   (cond ((not (string-empty-p line)) (concat prefix line))
+                         ((= i n) "")
+                         (t (string-trim-right prefix))))
+                 lines "\n"))))
+
+(defun romacs-markdown-code-text (code)
+  "CODE's code, a block `romacs-markdown-code-at' returned, as its
+language reads it: without the prefix its lines are written after."
+  (pcase-let ((`(,beg . ,end) (plist-get code :body)))
+    (romacs-markdown--unprefixed (buffer-substring-no-properties beg end) (plist-get code :prefix))))
+
+(defun romacs-markdown-code-mode (name)
+  "The major mode for code whose fence names language NAME: the
+language's tree-sitter mode when its grammar is there, as the block is
+coloured, else LANGUAGE-mode as `major-mode-remap' remaps it when that
+is a major mode derived from another (so no minor mode), else
+`fundamental-mode'."
+  (require 'romacs-treesit-code)
+  (let* ((language (romacs-markdown--language name))
+         (named (and language (intern-soft (format "%s-mode" language))))
+         (named (and named (major-mode-remap named))))
+    (or (and language (romacs-treesit-code-mode language))
+        (and named (fboundp named) (get named 'derived-mode-parent) named)
+        'fundamental-mode)))
 
 (defun romacs-markdown-string (text)
   "TEXT, a Markdown document, as a fontified copy."

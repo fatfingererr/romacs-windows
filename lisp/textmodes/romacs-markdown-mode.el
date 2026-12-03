@@ -17,11 +17,15 @@
 ;;   comment in a code block is none.
 ;; - M-RET continues the list item at point; C-c C-c aligns the table at
 ;;   point; C-c C-o follows the link at point.
+;; - In a fenced code block, as in an Org src block: C-c ' edits its code
+;;   in its language's mode, and TAB indents a line of it as the language
+;;   does (romacs-markdown-code.el).
 ;; - `romacs-markdown-view-mode' shows Markdown read-only.
 
 ;;; Code:
 
 (require 'romacs-markdown)
+(require 'romacs-markdown-code)
 (require 'outline)
 (require 'seq)
 
@@ -175,6 +179,8 @@ column's widest on the side its delimiter row names."
   "M-RET" #'romacs-markdown-insert-item
   "C-c C-c" #'romacs-markdown-align-table
   "C-c C-o" #'romacs-markdown-follow-link
+  "C-c '" #'romacs-markdown-edit-code
+  "<remap> <indent-for-tab-command>" #'romacs-markdown-indent
   "C-c C-n" #'outline-next-visible-heading
   "C-c C-p" #'outline-previous-visible-heading
   "C-c C-u" #'outline-up-heading
