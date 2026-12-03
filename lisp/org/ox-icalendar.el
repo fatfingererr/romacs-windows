@@ -284,6 +284,12 @@ These are entries like in the diary, but directly in an Org file."
   :group 'org-export-icalendar
   :type 'boolean)
 
+(defcustom org-icalendar-sexp-days 365
+  "Days from today over which sexp entries are exported.
+Each day a sexp applies on becomes an all-day event."
+  :group 'org-export-icalendar
+  :type 'natnum)
+
 (defcustom org-icalendar-include-body t
   "Amount of text below headline to be included in iCalendar export.
 This is a number of characters that should maximally be included.
@@ -570,17 +576,31 @@ used as a communication channel."
 
 (defun org-icalendar-transcode-diary-sexp (sexp uid summary)
   "Transcode a diary sexp into iCalendar format.
-SEXP is the diary sexp being transcoded, as a string.  UID is the
-unique identifier for the entry.  SUMMARY defines a short summary
-or subject for the event."
-  (when (require 'icalendar nil t)
-    (org-element-normalize-string
-     (with-temp-buffer
-       (let ((sexp (if (not (string-match "\\`<%%" sexp)) sexp
-		     (concat (substring sexp 1 -1) " " summary))))
-	 (put-text-property 0 1 'uid uid sexp)
-	 (insert sexp "\n"))
-       (org-diary-to-ical-string (current-buffer))))))
+SEXP is the diary sexp being transcoded, as a string: a \"%%(...) text\"
+line, or a \"<%%(...)>\" timestamp, whose text is SUMMARY.  Each day of
+the next `org-icalendar-sexp-days' it applies on becomes an all-day
+event, its UID made of UID and the day."
+  (let* ((stamp (string-prefix-p "<" sexp))
+	 (start (if stamp 3 2))
+	 (end (cdr (read-from-string sexp start)))
+	 (text (if stamp summary (org-trim (substring sexp end))))
+	 (today (calendar-absolute-from-gregorian (calendar-current-date))))
+    (mapconcat
+     (lambda (day)
+       (let* ((date (calendar-gregorian-from-absolute day))
+	      (entry (org-diary-sexp-entry (substring sexp start end) text date))
+	      (next (calendar-gregorian-from-absolute (1+ day))))
+	 (if (not entry) ""
+	   (format "BEGIN:VEVENT\n%s\nUID:%s-%s\nDTSTART;VALUE=DATE:%s\nDTEND;VALUE=DATE:%s\nSUMMARY:%s\nEND:VEVENT\n"
+		   (org-icalendar-dtstamp) uid (org-icalendar--day date)
+		   (org-icalendar--day date) (org-icalendar--day next)
+		   (let ((name (if (listp entry) (string-join entry "; ") entry)))
+		     (if stamp name (org-icalendar-cleanup-string name)))))))
+     (number-sequence today (+ today org-icalendar-sexp-days -1)) "")))
+
+(defun org-icalendar--day (date)
+  "DATE, (MONTH DAY YEAR), as an iCalendar date: YYYYMMDD."
+  (format "%04d%02d%02d" (nth 2 date) (nth 0 date) (nth 1 date)))
 
 (defun org-icalendar-cleanup-string (s)
   "Cleanup string S according to RFC 5545."
