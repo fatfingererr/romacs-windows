@@ -142,6 +142,17 @@ class Invalid(Exception):
 
 # Pure parts: text, expectations, validation and summaries.
 
+def typing_failure(status, stderr):
+    """Why a wtype run typed nothing, or None.  A compositor that refuses
+    wtype's keymap (`wl_display#1: error 2: no memory', when the /tmp wtype
+    writes it to is full) leaves wtype exiting 0, so its stderr counts too:
+    a key it never typed is a typing failure, not a key Romacs lost."""
+    stderr = stderr.strip()
+    if status or stderr:
+        return f'wtype exited {status}: {stderr}' if stderr else f'wtype exited {status}'
+    return None
+
+
 def text_of(lines):
     return ''.join(f'line {i} of some ordinary prose text, about sixty bytes long\n' for i in range(lines))
 
@@ -622,7 +633,12 @@ class Session:
         raise Invalid(f'timed out waiting for {what}')
 
     def type(self, parts):
-        subprocess.run(['wtype', *parts], env=self.environ, check=True, timeout=30)
+        try:
+            done = subprocess.run(['wtype', *parts], env=self.environ, capture_output=True, text=True, timeout=30)
+        except subprocess.TimeoutExpired as error:
+            raise Invalid(f'typing failed: wtype {parts} timed out') from error
+        if why := typing_failure(done.returncode, done.stderr):
+            raise Invalid(f'typing failed: {why}')
 
     def run_keys(self, parts, count):
         """Type COUNT keys; return their replies once a later presentation has
