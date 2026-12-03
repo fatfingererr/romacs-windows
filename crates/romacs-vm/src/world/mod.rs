@@ -155,6 +155,7 @@ impl Vm {
         // Compiled patterns' SIMD searchers hold function pointers; each is
         // compiled again at its first search.
         self.mutator_rest.regexp_cache = Default::default();
+        self.file_name_patterns = crate::regexp::FileNamePatterns::default();
         // Compiled queries are plain Rust data (`query::Program`), but the
         // memo is keyed by each grammar's `TSLanguage` address, which moves
         // with each process; each is compiled again at first use.

@@ -12,6 +12,7 @@ pub(crate) use syntax::{parse_syntax_descriptor, VmSyntax};
 mod entry_tests;
 #[path = "regexp_plain.rs"]
 mod plain;
+pub(crate) use plain::FileNamePatterns;
 #[path = "regexp_lines.rs"]
 mod lines;
 pub(crate) use lines::{LineKind, LineScan};
@@ -635,11 +636,6 @@ impl Vm {
             Ok(found)
         };
         run(self).map_err(|fault| self.regexp_fault(fault))
-    }
-
-    /// GNU fast_string_match: case-sensitive, current syntax, no match-data writes.
-    pub(crate) fn file_name_match(&mut self, pattern: Value, string: Value) -> std::result::Result<Option<usize>, prim::Fault> {
-        self.string_match_no_data(pattern, string, Translation::None, None)
     }
 
     /// [`Self::string_match_no_data`]'s match, as its groups in character positions.
