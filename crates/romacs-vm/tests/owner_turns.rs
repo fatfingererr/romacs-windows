@@ -15,6 +15,7 @@ fn bootstrap() -> Vm {
     vm.set_gc_threads(1);
     vm.set_frame_geometry(1000, 700, 20, 10).unwrap();
     text(&mut vm, r#"(progn
+      (setq romacs-owner-turns t)
       (defvar s1-special 'outer)
       (defvar s1-local 'global)
       (defvar s1-default 'default-outer)
@@ -566,6 +567,49 @@ fn a_resumed_command_keeps_its_last_command_event() {
     assert!(outcome.signal.is_none(), "{outcome:?}");
     assert_eq!(text(&mut vm, r#"(list s1-events (with-current-buffer "turn-B" (buffer-string)))"#),
         r#"((f8) "x")"#);
+}
+
+// notmuch-hello's shape: a command erases a buffer and redraws it around a
+// process wait, and a nested turn redraws the same buffer during that wait.
+fn redraw_around_a_wait(lends: bool) -> String {
+    let mut vm = bootstrap();
+    select_a_and_show_b(&mut vm);
+    text(&mut vm, &format!(r#"(progn
+      (setq romacs-owner-turns {})
+      (global-set-key [f8] (lambda () (interactive)
+        (with-current-buffer (get-buffer-create "s1-hello")
+          (erase-buffer)
+          (insert "Welcome. You have ")
+          (insert (progn (call-process "sleep" nil nil nil "0.2") "7 messages.\n"))
+          (insert "searches\n"))
+        (push 'waiter s1-events)))
+      (global-set-key [f10] (lambda () (interactive)
+        (with-current-buffer (get-buffer-create "s1-hello")
+          (erase-buffer)
+          (insert "Welcome. You have 7 messages.\nsearches\n"))
+        (push 'redraw s1-events))))"#, if lends { "t" } else { "nil" }));
+    vm.set_host_input(Some(Box::new(PeekKeyboard::new([
+        CommandEvent::Named("f8".into()), CommandEvent::Named("f9".into()), CommandEvent::Named("f10".into()),
+    ]))));
+    // A lend runs all three keys inside f8's command; without one, each key is
+    // its own command.  A call with no key left would wait forever.
+    for _ in 0..3 {
+        if text(&mut vm, "(input-pending-p)") != "t" { break; }
+        vm.host_command().unwrap();
+    }
+    text(&mut vm, r#"(list s1-events (with-current-buffer "s1-hello" (buffer-string)))"#)
+}
+
+#[test]
+fn a_redraw_during_a_lent_wait_duplicates_the_waiting_command_s_text() {
+    assert_eq!(redraw_around_a_wait(true),
+        r#"((waiter redraw) "Welcome. You have 7 messages.\nsearches\n7 messages.\nsearches\n")"#);
+}
+
+#[test]
+fn with_owner_turns_off_a_waiting_command_finishes_before_the_next_key() {
+    assert_eq!(redraw_around_a_wait(false),
+        r#"((redraw waiter) "Welcome. You have 7 messages.\nsearches\n")"#);
 }
 
 #[test]
