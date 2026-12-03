@@ -32,6 +32,9 @@ reads files. Claude Code's project transcript is the one harness so far.
 
 - `cargo test -p romacs-agent-log` covers lines, records, the walk and
   pages; every log in it is made by the test.
+- `crates/romacs-agent-log/examples/first_page.rs` times a log's first page
+  and says what it read (`cargo run --release -p romacs-agent-log --example
+  first_page LOG`).
 
 ## Traps
 
