@@ -271,10 +271,16 @@ keeps C-x, C-g and ESC; Passthrough sends ESC and keeps C-c C-j."
     (should (eq (lookup-key romacs-browser-mode-map [remap self-insert-command]) 'undefined))
     (should (eq (lookup-key insert "z") 'romacs-browser-send-key))
     (should (eq (lookup-key insert [down]) 'romacs-browser-send-key))
+    (should (eq (lookup-key insert (kbd "C-y")) 'romacs-browser-send-key))
+    (should (eq (lookup-key insert (kbd "C-/")) 'romacs-browser-send-key))
     (should-not (lookup-key insert (kbd "C-x")))
+    (should-not (lookup-key insert (kbd "M-x")))
+    (should-not (lookup-key insert (kbd "C-h")))
     (should (eq (lookup-key insert (kbd "C-g")) 'romacs-browser-normal))
+    (should (eq (lookup-key insert (kbd "C-q")) 'romacs-browser-send-next-key))
     (should (eq (lookup-key insert [escape]) 'romacs-browser-normal))
     (should (eq (lookup-key pass [escape]) 'romacs-browser-send-key))
+    (should (eq (lookup-key pass (kbd "C-/")) 'romacs-browser-send-key))
     (should (eq (lookup-key pass (kbd "C-c C-j")) 'romacs-browser-passthrough))))
 
 ;;;; The page in its buffer, on the stand-in helper
@@ -853,6 +859,123 @@ up scrolls it back."
           (should (romacs-browser-tests--until (lambda () (>= (romacs-browser-tests--js "scrollY") 250))))
           (romacs-browser-mouse-wheel (list 'wheel-up posn 1 3))
           (should (romacs-browser-tests--until (lambda () (= (romacs-browser-tests--js "scrollY") 0))))))
+      (kill-buffer buffer))))
+
+(ert-deftest romacs-browser-insert-line-and-char-motion-cef ()
+  "In Insert, C-a, C-e, C-f, C-b, C-n and C-p move the caret in a focused
+field by line, character and row."
+  (unless (fboundp 'romacs-browser--key) (ert-skip "no romacs-browser--key in this build"))
+  (romacs-browser-tests--with-cef
+    (let ((buffer (romacs-browser-tests--open
+                   (romacs-browser-tests--file
+                    dir "motion.html"
+                    "<!doctype html><title>Motion</title><input id=i value='hello world'><textarea id=t>aa\nbb\ncc</textarea>"))))
+      (with-current-buffer buffer
+        (romacs-browser-tests--js "i.focus(); i.setSelectionRange(7,7)")
+        (romacs-browser--key romacs-browser-page ?\C-a t)
+        (should (romacs-browser-tests--until (lambda () (equal (romacs-browser-tests--js "[i.value, i.selectionStart]") ["hello world" 0]))))
+        (romacs-browser--key romacs-browser-page ?\C-f t)
+        (should (romacs-browser-tests--until (lambda () (= (romacs-browser-tests--js "i.selectionStart") 1))))
+        (romacs-browser--key romacs-browser-page ?\C-e t)
+        (should (romacs-browser-tests--until (lambda () (= (romacs-browser-tests--js "i.selectionStart") 11))))
+        (romacs-browser--key romacs-browser-page ?\C-b t)
+        (should (romacs-browser-tests--until (lambda () (= (romacs-browser-tests--js "i.selectionStart") 10))))
+        (romacs-browser-tests--js "t.focus(); t.setSelectionRange(1,1)")
+        (romacs-browser--key romacs-browser-page ?\C-n t)
+        (should (romacs-browser-tests--until (lambda () (= (romacs-browser-tests--js "t.selectionStart") 4))))
+        (romacs-browser--key romacs-browser-page ?\C-p t)
+        (should (romacs-browser-tests--until (lambda () (= (romacs-browser-tests--js "t.selectionStart") 1)))))
+      (kill-buffer buffer))))
+
+(ert-deftest romacs-browser-insert-word-motion-cef ()
+  "In Insert, M-f and M-b move the caret forward and backward by word."
+  (unless (fboundp 'romacs-browser--key) (ert-skip "no romacs-browser--key in this build"))
+  (romacs-browser-tests--with-cef
+    (let ((buffer (romacs-browser-tests--open
+                   (romacs-browser-tests--file
+                    dir "word.html"
+                    "<!doctype html><title>Word</title><input id=i value='hello world' autofocus>"))))
+      (with-current-buffer buffer
+        (romacs-browser-tests--js "i.focus(); i.setSelectionRange(0,0)")
+        (romacs-browser--key romacs-browser-page (aref (kbd "M-f") 0) t)
+        (should (romacs-browser-tests--until (lambda () (= (romacs-browser-tests--js "i.selectionStart") 5))))
+        (romacs-browser--key romacs-browser-page (aref (kbd "M-f") 0) t)
+        (should (romacs-browser-tests--until (lambda () (= (romacs-browser-tests--js "i.selectionStart") 11))))
+        (romacs-browser--key romacs-browser-page (aref (kbd "M-b") 0) t)
+        (should (romacs-browser-tests--until (lambda () (= (romacs-browser-tests--js "i.selectionStart") 6)))))
+      (kill-buffer buffer))))
+
+(ert-deftest romacs-browser-insert-deletion-chords-cef ()
+  "In Insert, C-d, M-d, M-DEL and C-k delete by character, word and line."
+  (unless (fboundp 'romacs-browser--key) (ert-skip "no romacs-browser--key in this build"))
+  (romacs-browser-tests--with-cef
+    (let ((buffer (romacs-browser-tests--open
+                   (romacs-browser-tests--file
+                    dir "del.html"
+                    "<!doctype html><title>Del</title><input id=i><textarea id=t></textarea>"))))
+      (with-current-buffer buffer
+        (romacs-browser-tests--js "i.focus(); i.value='hello'; i.setSelectionRange(1,1)")
+        (romacs-browser--key romacs-browser-page ?\C-d t)
+        (should (romacs-browser-tests--until (lambda () (equal (romacs-browser-tests--js "[i.value, i.selectionStart]") ["hllo" 1]))))
+        (romacs-browser-tests--js "i.value='hello world'; i.setSelectionRange(0,0)")
+        (romacs-browser--key romacs-browser-page (aref (kbd "M-d") 0) t)
+        (should (romacs-browser-tests--until (lambda () (equal (romacs-browser-tests--js "[i.value, i.selectionStart]") [" world" 0]))))
+        (romacs-browser-tests--js "i.value='hello world'; i.setSelectionRange(11,11)")
+        (romacs-browser--key romacs-browser-page (aref (kbd "M-DEL") 0) t)
+        (should (romacs-browser-tests--until (lambda () (equal (romacs-browser-tests--js "[i.value, i.selectionStart]") ["hello " 6]))))
+        (romacs-browser-tests--js "t.focus(); t.value='aa bb\\ncc'; t.setSelectionRange(2,2)")
+        (romacs-browser--key romacs-browser-page ?\C-k t)
+        (should (romacs-browser-tests--until (lambda () (equal (romacs-browser-tests--js "[t.value, t.selectionStart]") ["aa\ncc" 2])))))
+      (kill-buffer buffer))))
+
+(ert-deftest romacs-browser-insert-clipboard-and-undo-cef ()
+  "In Insert, M-w copies, C-w cuts, C-y pastes and C-/ undoes."
+  (unless (fboundp 'romacs-browser--key) (ert-skip "no romacs-browser--key in this build"))
+  (romacs-browser-tests--with-cef
+    (let ((buffer (romacs-browser-tests--open
+                   (romacs-browser-tests--file
+                    dir "clip.html"
+                    "<!doctype html><title>Clip</title><input id=i autofocus>"))))
+      (with-current-buffer buffer
+        (romacs-browser-tests--js "i.focus(); i.value='hello world'; i.setSelectionRange(0,5)")
+        (romacs-browser--key romacs-browser-page (aref (kbd "M-w") 0) t)
+        (romacs-browser--key romacs-browser-page ?\C-e t)
+        (romacs-browser--key romacs-browser-page ?\C-y t)
+        (should (romacs-browser-tests--until (lambda () (equal (romacs-browser-tests--js "[i.value, i.selectionStart]") ["hello worldhello" 16]))))
+        (romacs-browser-tests--js "i.value='hello world'; i.setSelectionRange(6,11)")
+        (romacs-browser--key romacs-browser-page ?\C-w t)
+        (should (romacs-browser-tests--until (lambda () (equal (romacs-browser-tests--js "[i.value, i.selectionStart]") ["hello " 6]))))
+        (romacs-browser--key romacs-browser-page ?\C-a t)
+        (romacs-browser--key romacs-browser-page ?\C-y t)
+        (should (romacs-browser-tests--until (lambda () (equal (romacs-browser-tests--js "[i.value, i.selectionStart]") ["worldhello " 5]))))
+        (romacs-browser-tests--js "i.value=''; i.setSelectionRange(0,0)")
+        (dolist (ev (list ?a ?b)) (romacs-browser--key romacs-browser-page ev t))
+        (should (romacs-browser-tests--until (lambda () (equal (romacs-browser-tests--js "i.value") "ab"))))
+        (romacs-browser--key romacs-browser-page (aref (kbd "C-/") 0) t)
+        (should (romacs-browser-tests--until (lambda () (equal (romacs-browser-tests--js "i.value") "")))))
+      (kill-buffer buffer))))
+
+(ert-deftest romacs-browser-insert-order-and-blur-cef ()
+  "Typing abc, C-a, X in Insert keeps order and reads Xabc; C-g leaves
+Insert and blurs the field."
+  (unless (fboundp 'romacs-browser--key) (ert-skip "no romacs-browser--key in this build"))
+  (romacs-browser-tests--with-cef
+    (let ((buffer (romacs-browser-tests--open
+                   (romacs-browser-tests--file
+                    dir "order-edit.html"
+                    "<!doctype html><title>Order</title><input id=i autofocus>"))))
+      (with-current-buffer buffer
+        (should (romacs-browser-tests--until (lambda () (eq romacs-browser-key-state 'insert))))
+        (romacs-browser--use-state-map)
+        (dolist (ev (list ?a ?b ?c ?\C-a ?X))
+          (let ((last-command-event ev))
+            (funcall (lookup-key (current-local-map) (vector ev)))))
+        (should (romacs-browser-tests--until
+                 (lambda () (equal (romacs-browser-tests--js "[i.value, i.selectionStart]") ["Xabc" 1]))))
+        (funcall (lookup-key (current-local-map) (kbd "C-g")))
+        (should (eq romacs-browser-key-state 'normal))
+        (should (romacs-browser-tests--until
+                 (lambda () (romacs-browser-tests--js "document.activeElement !== document.getElementById('i')")))))
       (kill-buffer buffer))))
 
 (provide 'romacs-browser-mode-tests)

@@ -34,7 +34,7 @@
 (require 'romacs-browser-pointer)
 
 (declare-function romacs-browser--go "prims/browser.rs" (id how))
-(declare-function romacs-browser--key "prims/browser.rs" (id event))
+(declare-function romacs-browser--key "prims/browser.rs" (id event &optional editing))
 (declare-function romacs-browser--text "prims/browser.rs" (id string))
 (declare-function romacs-browser-page-state "prims/browser.rs" (id))
 (declare-function romacs-term-passthrough-keymap "romacs-term" (exceptions &optional command))
@@ -97,7 +97,6 @@ type nothing go to the page, and other printing keys do nothing.")
     (define-key map (kbd "C-g") 'romacs-browser-normal)
     (define-key map (kbd "<escape>") 'romacs-browser-normal)
     (define-key map (kbd "C-q") 'romacs-browser-send-next-key)
-    (define-key map (kbd "C-y") 'romacs-browser-yank)
     (romacs-browser-bind-pointer map))
   "Keys of a browser buffer in Insert that stay with Romacs, above the
 generated bindings that send every other key to the page.")
@@ -122,7 +121,7 @@ the old one (`romacs-browser--route-maps')."
 
 (defcustom romacs-browser-insert-exceptions '("C-x" "M-x" "C-h")
   "Keys that keep their Emacs bindings in Insert, as `kbd' strings.
-`romacs-browser-insert-map' binds C-g, ESC, C-q and C-y besides.  After
+`romacs-browser-insert-map' binds C-g, ESC and C-q besides.  After
 a plain `setq' of it, set `romacs-browser--route-maps' to nil; Customize
 and `setopt' do that."
   :type '(repeat string)
@@ -137,6 +136,21 @@ Customize and `setopt' do that."
   :set #'romacs-browser--set-exceptions
   :group 'romacs-browser)
 
+(defun romacs-browser--passthrough-keymap (exceptions)
+  "A keymap sending every page key not in EXCEPTIONS to `romacs-browser-send-key'.
+Built on `romacs-term-passthrough-keymap' so terminals and browser pages
+share one key-ownership model, plus Control chords on non-letter ASCII
+characters such as `C-/' that a terminal cannot encode."
+  (let ((map (romacs-term-passthrough-keymap exceptions 'romacs-browser-send-key))
+        (skip (mapcar (lambda (k) (key-description (kbd k))) exceptions)))
+    (dolist (code (number-sequence 33 126))
+      (unless (or (<= ?A code ?Z) (<= ?a code ?z) (memq code '(?@ ?\[ ?\\ ?\] ?^ ?_)))
+        (dolist (mod '(#x4000000 #xc000000))
+          (let ((key (vector (logior code mod))))
+            (unless (member (key-description key) skip)
+              (define-key map key 'romacs-browser-send-key))))))
+    map))
+
 (defun romacs-browser--route-maps ()
   "The Insert and Passthrough keymaps, built once from the exception lists
 with romacs-term's generator, so the two share one key-ownership model."
@@ -146,12 +160,10 @@ with romacs-term's generator, so the two share one key-ownership model."
         (setq romacs-browser--route-maps
               (cons (make-composed-keymap
                      (list romacs-browser-insert-map
-                           (romacs-term-passthrough-keymap romacs-browser-insert-exceptions
-                                                            'romacs-browser-send-key)))
+                           (romacs-browser--passthrough-keymap romacs-browser-insert-exceptions)))
                     (make-composed-keymap
                      (list romacs-browser-passthrough-map
-                           (romacs-term-passthrough-keymap romacs-browser-passthrough-exceptions
-                                                            'romacs-browser-send-key))))))))
+                           (romacs-browser--passthrough-keymap romacs-browser-passthrough-exceptions))))))))
 
 (defun romacs-browser--state-map (state)
   "The local keymap of key state STATE."
@@ -377,12 +389,13 @@ last find."
 
 (defun romacs-browser-send-key ()
   "Send the key that ran this command to the page: an ESC before it (a
-meta key typed as ESC KEY) makes it a meta key."
+meta key typed as ESC KEY) makes it a meta key.  In Insert, Emacs
+editing chords carry their Chromium editing commands."
   (interactive nil romacs-browser-mode)
   (let ((keys (this-command-keys-vector)) (event last-command-event))
     (when (and (> (length keys) 1) (eq (aref keys (- (length keys) 2)) 27))
       (setq event (if (integerp event) (logior event #x8000000) (intern (concat "M-" (symbol-name event))))))
-    (romacs-browser--key (romacs-browser--page) event)))
+    (romacs-browser--key (romacs-browser--page) event (eq romacs-browser-key-state 'insert))))
 
 (defun romacs-browser-send-next-key ()
   "Read a key and send it to the page as it is, whatever Romacs binds it

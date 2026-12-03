@@ -96,23 +96,25 @@ impl Leaf<'_> {
     }
 
     /// EVENT, a Lisp input event, as a press on a page (`browser_keys`):
-    /// none for a key that stays Romacs's.
-    fn browser_event_key(&mut self, event: Value) -> R<Option<BrowserKey>> {
+    /// none for a key that stays Romacs's. When EDITING is set, Emacs
+    /// editing chords carry their Chromium commands.
+    fn browser_event_key(&mut self, event: Value, editing: bool) -> R<Option<BrowserKey>> {
         use crate::terminal_keys::{character_event, symbol_event};
         if let Ok(code) = event.as_integer() {
             let key = character_event(code).ok_or_else(|| Fault::Error("Invalid character event".into()))?;
-            return crate::browser_keys::page_key(key).map_err(Fault::Error);
+            return crate::browser_keys::page_key(key, editing).map_err(Fault::Error);
         }
         if event.tag() == 7 || event == Value::NIL || event == Value::TRUE {
             let name = self.symbol_name(event)?;
-            return crate::browser_keys::page_key(symbol_event(&name)).map_err(Fault::Error);
+            return crate::browser_keys::page_key(symbol_event(&name), editing).map_err(Fault::Error);
         }
         Err(Fault::Error("A page key is a character or a key symbol".into()))
     }
 
-    /// `romacs-browser--key` ID EVENT: press EVENT's key on the page.
-    pub(crate) fn browser_key(&mut self, id: Value, event: Value) -> Out {
-        let (page, key) = (page_id(id)?, self.browser_event_key(event)?);
+    /// `romacs-browser--key` ID EVENT &optional EDITING: press EVENT's key
+    /// on the page.
+    pub(crate) fn browser_key(&mut self, id: Value, event: Value, editing: Value) -> Out {
+        let (page, key) = (page_id(id)?, self.browser_event_key(event, editing != Value::NIL)?);
         let Some(key) = key else { return Ok(Value::NIL) };
         self.browser_do(|host| host.key(page, &key))
     }

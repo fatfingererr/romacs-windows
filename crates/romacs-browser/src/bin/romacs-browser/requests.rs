@@ -136,6 +136,11 @@ fn drain(page: u64) {
 fn give(page: u64, input: &Request) {
     let Some(host) = host(page) else { return };
     match input {
+        Request::Key { key, mods, commands, .. } if !commands.is_empty() => {
+            if let Some(ids) = state::with(|helper| (helper.call_id(), helper.call_id())) {
+                crate::keys::press_commands(&host, ids, *key, *mods, commands);
+            }
+        }
         Request::Key { key, mods, text, .. } => crate::keys::press(&host, *key, *mods, text),
         Request::Text { text, .. } => crate::keys::commit(&host, text),
         Request::Mouse { action, x, y, mods, .. } => {

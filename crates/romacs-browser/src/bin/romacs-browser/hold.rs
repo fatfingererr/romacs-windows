@@ -115,7 +115,7 @@ impl Hold {
 mod tests {
     use super::*;
 
-    fn key(n: u16) -> Request { Request::Key { page: 1, key: n, mods: 0, text: String::new() } }
+    fn key(n: u16) -> Request { Request::Key { page: 1, key: n, mods: 0, text: String::new(), commands: Vec::new() } }
     fn click() -> Request {
         Request::Mouse { page: 1, action: romacs_browser_proto::Mouse::Down { button: romacs_browser_proto::Button::Left, clicks: 1 }, x: 1, y: 1, mods: 0 }
     }

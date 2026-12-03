@@ -6,6 +6,36 @@
 use crate::BrowserKey;
 use crate::terminal_keys::{Base, KeyEvent};
 
+/// Chromium editing commands for Emacs chords in a focused text field
+/// (`third_party/blink/renderer/core/editing/commands/editor_command_names.h`):
+/// (VKEY, shift, control, alt, command).
+const EDITING_COMMANDS: &[(u16, bool, bool, bool, &str)] = &[
+    (0x41, false, true, false, "moveToBeginningOfLine"),   // C-a
+    (0x45, false, true, false, "moveToEndOfLine"),         // C-e
+    (0x46, false, true, false, "moveForward"),             // C-f
+    (0x42, false, true, false, "moveBackward"),            // C-b
+    (0x4E, false, true, false, "moveDown"),                // C-n
+    (0x50, false, true, false, "moveUp"),                  // C-p
+    (0x46, false, false, true, "moveWordForward"),         // M-f
+    (0x42, false, false, true, "moveWordBackward"),        // M-b
+    (0x44, false, true, false, "deleteForward"),           // C-d
+    (0x44, false, false, true, "deleteWordForward"),       // M-d
+    (0x08, false, false, true, "deleteWordBackward"),      // M-DEL / M-backspace
+    (0x4B, false, true, false, "deleteToEndOfParagraph"),  // C-k
+    (0x57, false, true, false, "cut"),                     // C-w
+    (0x57, false, false, true, "copy"),                    // M-w
+    (0x59, false, true, false, "paste"),                   // C-y
+    (0xBF, false, true, false, "undo"),                    // C-/
+];
+
+/// The Chromium editing command for KEY in a focused text field, if any.
+#[must_use]
+pub(crate) fn editing_command(key: &BrowserKey) -> Option<&'static str> {
+    EDITING_COMMANDS.iter().find_map(|&(code, shift, control, alt, command)| {
+        (key.code == code && key.shift == shift && key.control == control && key.alt == alt).then_some(command)
+    })
+}
+
 /// The Windows key code of the US-layout key that types C, and whether
 /// it takes Shift; 0 for a character no key types.
 fn character_key(c: char) -> (u16, bool) {
@@ -65,35 +95,40 @@ fn character_press(c: char, event: KeyEvent<'_>) -> Result<BrowserKey, String> {
     };
     let (code, shifted) = character_key(c);
     let types = !control && !event.meta;
-    Ok(BrowserKey { code, shift: event.shift || shifted, control, alt: event.meta, text: if types { c.to_string() } else { String::new() } })
+    Ok(BrowserKey { code, shift: event.shift || shifted, control, alt: event.meta,
+                    text: if types { c.to_string() } else { String::new() }, commands: Vec::new() })
 }
 
 fn named_press(name: &str, event: KeyEvent<'_>) -> Result<BrowserKey, String> {
     let (code, text) = function_key(name).ok_or_else(|| format!("No page key for {name}"))?;
     let types = !event.control && !event.meta;
     Ok(BrowserKey { code, shift: event.shift || name == "backtab", control: event.control, alt: event.meta,
-                    text: if types { text.to_owned() } else { String::new() } })
+                    text: if types { text.to_owned() } else { String::new() }, commands: Vec::new() })
 }
 
 /// EVENT as a press on a page: none for a key with Super, Hyper or Alt,
 /// which stays Romacs's; an error for a symbol that names no key (a
-/// mouse event's).
-pub(crate) fn page_key(event: KeyEvent<'_>) -> Result<Option<BrowserKey>, String> {
+/// mouse event's). When EDITING is set (Insert in a focused field),
+/// Emacs chords carry their Chromium editing commands.
+pub(crate) fn page_key(event: KeyEvent<'_>, editing: bool) -> Result<Option<BrowserKey>, String> {
     if event.other {
         return Ok(None);
     }
-    let press = match event.base {
-        Base::Char(c) => character_press(c, event),
+    let mut press = match event.base {
+        Base::Char(c) => character_press(c, event)?,
         Base::Key(name) => {
             let mut chars = name.chars();
             match (chars.next(), chars.next()) {
                 // `C-m` and the GUI's other control keys are their letter's.
-                (Some(c), None) => character_press(c, event),
-                _ => named_press(name, event),
+                (Some(c), None) => character_press(c, event)?,
+                _ => named_press(name, event)?,
             }
         }
     };
-    press.map(Some)
+    if editing && let Some(command) = editing_command(&press) {
+        press.commands.push(command.to_owned());
+    }
+    Ok(Some(press))
 }
 
 #[cfg(test)]
@@ -103,10 +138,12 @@ mod tests {
 
     /// CODE pressed with MODS (`S`, `C`, `M` for Shift, Control, Alt) typing TEXT.
     fn key(code: u16, mods: &str, text: &str) -> BrowserKey {
-        BrowserKey { code, shift: mods.contains('S'), control: mods.contains('C'), alt: mods.contains('M'), text: text.into() }
+        BrowserKey { code, shift: mods.contains('S'), control: mods.contains('C'), alt: mods.contains('M'), text: text.into(), commands: vec![] }
     }
-    fn chr(code: i64) -> BrowserKey { page_key(character_event(code).unwrap()).unwrap().unwrap() }
-    fn sym(name: &str) -> BrowserKey { page_key(symbol_event(name)).unwrap().unwrap() }
+    fn chr(code: i64) -> BrowserKey { page_key(character_event(code).unwrap(), false).unwrap().unwrap() }
+    fn sym(name: &str) -> BrowserKey { page_key(symbol_event(name), false).unwrap().unwrap() }
+    fn edit_chr(code: i64) -> Vec<String> { page_key(character_event(code).unwrap(), true).unwrap().unwrap().commands }
+    fn edit_sym(name: &str) -> Vec<String> { page_key(symbol_event(name), true).unwrap().unwrap().commands }
 
     #[test]
     fn characters_press_their_us_keys() {
@@ -151,9 +188,34 @@ mod tests {
 
     #[test]
     fn keys_a_page_lacks_are_romacs_or_errors() {
-        assert_eq!(page_key(symbol_event("s-a")), Ok(None));
-        assert_eq!(page_key(character_event(0x80_0000 | 'a' as i64).unwrap()), Ok(None));
-        assert!(page_key(symbol_event("mouse-1")).is_err());
-        assert!(page_key(symbol_event("f25")).is_err());
+        assert_eq!(page_key(symbol_event("s-a"), false), Ok(None));
+        assert_eq!(page_key(character_event(0x80_0000 | 'a' as i64).unwrap(), false), Ok(None));
+        assert!(page_key(symbol_event("mouse-1"), false).is_err());
+        assert!(page_key(symbol_event("f25"), false).is_err());
+    }
+
+    #[test]
+    fn editing_chords_carry_their_chromium_commands_only_when_editing() {
+        const CONTROL: i64 = 0x400_0000;
+        const META: i64 = 0x800_0000;
+        let cases: &[(i64, &str)] = &[
+            (1, "moveToBeginningOfLine"), (5, "moveToEndOfLine"),
+            (6, "moveForward"), (2, "moveBackward"),
+            (14, "moveDown"), (16, "moveUp"),
+            (META | 'f' as i64, "moveWordForward"), (META | 'b' as i64, "moveWordBackward"),
+            (4, "deleteForward"), (META | 'd' as i64, "deleteWordForward"),
+            (META | 127, "deleteWordBackward"), (11, "deleteToEndOfParagraph"),
+            (23, "cut"), (META | 'w' as i64, "copy"), (25, "paste"),
+            (CONTROL | '/' as i64, "undo"),
+        ];
+        for &(code, command) in cases {
+            assert_eq!(edit_chr(code), vec![command], "editing code {code:#x}");
+            assert!(chr(code).commands.is_empty(), "non-editing code {code:#x}");
+        }
+        assert_eq!(edit_sym("M-backspace"), vec!["deleteWordBackward"]);
+        assert!(edit_chr('a' as i64).is_empty());
+        assert!(edit_chr(CONTROL | '?' as i64).is_empty());
+        assert!(edit_chr(META | 'F' as i64).is_empty());
+        assert!(edit_chr(CONTROL | META | 1).is_empty());
     }
 }
