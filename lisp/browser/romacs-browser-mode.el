@@ -295,6 +295,21 @@ engine, or text for the default engine."
   "Open URL in a new browser buffer; a `browse-url-browser-function'."
   (romacs-browser-open-url url t))
 
+;;;###autoload
+(defun romacs-browser-search-words ()
+  "Search the region's text, or the word at point, with
+`romacs-browser-default-search-engine', in a new browser buffer."
+  (interactive)
+  (let ((terms (if (use-region-p)
+                   (buffer-substring-no-properties (region-beginning) (region-end))
+                 (current-word))))
+    (unless terms (user-error "No words at point"))
+    (romacs-browser-open-url
+     (or (romacs-browser-search-url romacs-browser-default-search-engine terms)
+         (user-error "No search engine `%s' in `romacs-browser-search-engines'"
+                     romacs-browser-default-search-engine))
+     t)))
+
 ;;;; Commands: pages
 
 (defun romacs-browser-open (url)

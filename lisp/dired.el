@@ -5551,10 +5551,16 @@ when it decides whether to split the window horizontally or vertically."
   (interactive nil dired-mode)
   (info (dired-get-file-for-visit)))
 
-(defun dired-do-eww ()
-  "In Dired, visit file in EWW."
+(declare-function browse-url-file-url "browse-url" (file))
+
+(defun dired-do-browse ()
+  "In Dired, open this line's file in a new browser buffer, by its
+file:// URL."
   (interactive nil dired-mode)
-  (eww-open-file (dired-get-file-for-visit)))
+  (require 'browse-url)
+  (romacs-browser-browse-url (browse-url-file-url (dired-get-file-for-visit))))
+
+(define-obsolete-function-alias 'dired-do-eww #'dired-do-browse "0.0.23")
 
 
 ;;; Click-To-Select mode

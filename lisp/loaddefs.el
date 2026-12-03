@@ -2423,8 +2423,10 @@ deletion, or > if it is flagged for displaying." t)
 
 ;;; Generated autoloads from net/browse-url.el
 
-(defvar browse-url-browser-function 'browse-url-default-browser
+(defvar browse-url-browser-function 'romacs-browser-browse-url
 "Function to display the current buffer in a WWW browser.
+The default is the Romacs browser; `browse-url-default-browser' is the
+system's.
 This is used by the `browse-url-at-point', `browse-url-at-mouse', and
 `browse-url-of-file' commands.
 
@@ -2471,9 +2473,8 @@ narrowed.
 (fn &optional BUFFER)" t)
 (autoload 'browse-url-of-dired-file "browse-url"
 "In Dired, ask a WWW browser to display the file named on this line.
-With prefix arg, use the secondary browser instead (e.g. EWW if
-`browse-url-secondary-browser-function' is set to
-`eww-browse-url'.
+With prefix arg, use the secondary browser instead,
+`browse-url-secondary-browser-function'.
 
 (fn &optional SECONDARY)" t)
 (autoload 'browse-url-of-region "browse-url"
@@ -2520,7 +2521,7 @@ appropriate browser for the given KIND, first consult the `browse-url-handlers'
 and `browse-url-default-handlers' lists.  If no handler is found, try the
 functions `browse-url-browser-function',
 `browse-url-secondary-browser-function', `browse-url-default-browser'
-and `eww', in that order.
+and `romacs-browser-browse-url', in that order.
 
 When called interactively, the default browser kind is the
 opposite of the browser kind of `browse-url-browser-function'.

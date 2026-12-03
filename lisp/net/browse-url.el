@@ -53,7 +53,7 @@
 ;; browse-url-kde                     KDE konqueror (kfm)
 ;; browse-url-elinks                  Elinks      Don't know (tried with 0.12.GIT)
 ;; browse-url-default-android-browser Android     2.3.3 (should work on 2.2 too)
-;; eww-browse-url                     Emacs Web Wowser
+;; romacs-browser-browse-url          The Romacs browser (the default)
 
 ;; Browsers can cache web pages so it may be necessary to tell them to
 ;; reload the current page if it has changed (e.g., if you have edited
@@ -111,9 +111,8 @@
 ;; Gnus provides a standard feature to activate URLs in article
 ;; buffers for invocation of browse-url.
 
-;; Use the Emacs Web Wowser (EWW) when not running under X11:
-;;	(or (eq window-system 'x)
-;;	    (setopt browse-url-browser-function #'eww-browse-url))
+;; Use the system's browser instead of the Romacs browser:
+;;	(setopt browse-url-browser-function #'browse-url-default-browser)
 
 ;; To always save modified buffers before displaying the file in a browser:
 ;;	(setopt browse-url-save-file t)
@@ -154,7 +153,7 @@
 
 (defvar browse-url--browser-defcustom-type
   `(choice
-    (function-item :tag "Emacs Web Wowser (EWW)" :value  eww-browse-url)
+    (function-item :tag "Romacs browser" :value romacs-browser-browse-url)
     (function-item :tag "Firefox" :value browse-url-firefox)
     (function-item :tag "Google Chrome" :value browse-url-chrome)
     (function-item :tag "Chromium" :value browse-url-chromium)
@@ -191,8 +190,10 @@
            :doc "Deprecated.  Use `browse-url-handlers' instead.")))
 
 ;;;###autoload
-(defcustom browse-url-browser-function 'browse-url-default-browser
+(defcustom browse-url-browser-function 'romacs-browser-browse-url
   "Function to display the current buffer in a WWW browser.
+The default is the Romacs browser; `browse-url-default-browser' is the
+system's.
 This is used by the `browse-url-at-point', `browse-url-at-mouse', and
 `browse-url-of-file' commands.
 
@@ -207,7 +208,7 @@ Also see `browse-url-secondary-browser-function' and
 This browser is used as the secondary browser choice, typically
 when a prefix argument is given to a URL-opening command in those
 modes that support this (for instance `browse-url-at-point',
-`goto-addr-at-point', eww or shr).
+`goto-addr-at-point' or shr).
 
 This assumption is that `browse-url-secondary-browser-function'
 and `browse-url-browser-function' are set to distinct browsers.
@@ -851,9 +852,8 @@ narrowed."
 ;;;###autoload
 (defun browse-url-of-dired-file (&optional secondary)
   "In Dired, ask a WWW browser to display the file named on this line.
-With prefix arg, use the secondary browser instead (e.g. EWW if
-`browse-url-secondary-browser-function' is set to
-`eww-browse-url'."
+With prefix arg, use the secondary browser instead,
+`browse-url-secondary-browser-function'."
   (interactive "P")
   (let ((tem (dired-get-filename t t))
         (browse-url-browser-function
@@ -976,7 +976,7 @@ appropriate browser for the given KIND, first consult the `browse-url-handlers'
 and `browse-url-default-handlers' lists.  If no handler is found, try the
 functions `browse-url-browser-function',
 `browse-url-secondary-browser-function', `browse-url-default-browser'
-and `eww', in that order.
+and `romacs-browser-browse-url', in that order.
 
 When called interactively, the default browser kind is the
 opposite of the browser kind of `browse-url-browser-function'."
@@ -1003,7 +1003,7 @@ opposite of the browser kind of `browse-url-browser-function'."
              (list browse-url-browser-function
                    browse-url-secondary-browser-function
                    #'browse-url-default-browser
-                   #'eww))))
+                   #'romacs-browser-browse-url))))
     (let ((browse-url-browser-function function)
           (browse-url-handlers nil)
           (browse-url-default-handlers nil))
@@ -1129,12 +1129,17 @@ instead of `browse-url-new-window-flag'."
     ((executable-find browse-url-chrome-program) 'browse-url-chrome)
     ((executable-find browse-url-webpositive-program) 'browse-url-webpositive)
     ((executable-find browse-url-xterm-program) 'browse-url-text-xterm)
-    (t #'eww-browse-url))
+    (t #'romacs-browser-browse-url))
    url args))
 
 (function-put 'browse-url-default-browser 'browse-url-browser-kind
-              ;; Well, most probably external if we ignore EWW.
+              ;; Well, most probably external if we ignore the Romacs browser.
               'external)
+
+;; The default `browse-url-browser-function': Romacs's runtime files are
+;; autoloaded after loadup, which a GNU batch session does not run.
+(autoload 'romacs-browser-browse-url "romacs-browser-mode")
+(function-put 'romacs-browser-browse-url 'browse-url-browser-kind 'internal)
 
 (defun browse-url-can-use-xdg-open ()
   "Return non-nil if the \"xdg-open\" program can be used.
