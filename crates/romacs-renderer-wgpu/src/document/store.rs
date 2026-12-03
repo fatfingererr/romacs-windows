@@ -113,7 +113,9 @@ struct Doc {
     drag: Option<Drag>,
     asked: HashMap<PageKey, Box<dyn Pending>>,
     held: Vec<PageKey>,
-    pending_goto: Option<(u32, Option<f32>, bool)>,
+    /// Where Lisp last sent the view while the pages' own sizes are not
+    /// laid out: gone to again once they are. Scrolling drops it.
+    goal: Option<(u32, Option<f32>, bool)>,
     told: Option<DocumentPlace>,
     sized: bool,
     dirty: bool,
@@ -154,7 +156,7 @@ impl Doc {
         Self {
             source: None, sizes: Vec::new(), sizes_from: Sizes::Estimated, logical, fit: DocumentFit::Width, column: layout::column(&[], 1.0, logical.0 as f32),
             top: 0.0, target: 0.0, invert: false, background: [0.5, 0.5, 0.5], marks: Vec::new(), selection: None,
-            drag: None, asked: HashMap::new(), held: Vec::new(), pending_goto: None, told: None, sized: false, dirty: true, failed: false, moving: false,
+            drag: None, asked: HashMap::new(), held: Vec::new(), goal: None, told: None, sized: false, dirty: true, failed: false, moving: false,
         }
     }
 
@@ -186,12 +188,15 @@ impl Doc {
     }
 
     fn scroll_by(&mut self, pixels: f32) {
+        self.goal = None;
         self.target = (self.target + pixels).clamp(0.0, self.column.most(self.surface().1));
     }
 
     fn goto(&mut self, page: u32, y: Option<f32>, center: bool) {
+        if self.sizes_from != Sizes::Settled {
+            self.goal = Some((page, y, center));
+        }
         if self.sizes.is_empty() {
-            self.pending_goto = Some((page, y, center));
             return;
         }
         let i = (page.max(1) as usize - 1).min(self.sizes.len() - 1);
@@ -380,7 +385,7 @@ impl DocumentStore {
                 doc.source = Some(source);
                 doc.sizes = vec![first_page; pages as usize];
                 doc.relayout();
-                if let Some((page, y, center)) = doc.pending_goto.take() {
+                if let Some((page, y, center)) = doc.goal {
                     doc.goto(page, y, center);
                 }
                 self.events.push((id, DocumentEvent::Ready { pages }));
@@ -405,11 +410,15 @@ impl DocumentStore {
             }
             Err(error) => tracing::warn!("document {id} page {}: {error}", key.page),
         }
-        self.ask_sizes(id);
+        let index = key.page as usize - 1;
+        if doc.column.visible(doc.top, doc.top + doc.surface().1).contains(&index) {
+            self.ask_sizes(id);
+        }
     }
 
-    /// Once the view shows a page, ask for every page's size: reading them
-    /// all can take a cold disk a minute, which must not delay that page.
+    /// Once a page shown has come back, drawn or failed, ask for every
+    /// page's size: reading them all can take a cold disk a minute, which
+    /// must not delay that page. A page ahead coming back first asks nothing.
     fn ask_sizes(&mut self, id: u32) {
         let Some(doc) = self.docs.get_mut(&id) else { return };
         let Some(source) = doc.source.clone().filter(|_| doc.sizes_from == Sizes::Estimated) else { return };
@@ -421,18 +430,23 @@ impl DocumentStore {
     }
 
     /// Every page's size came: lay the pages out at them, the place at the
-    /// top kept. A page tree with fewer pages than its count claimed gives
-    /// fewer sizes, and the view shows those pages.
+    /// top kept, or the place Lisp last sent the view to gone to again. A
+    /// page tree with fewer pages than its count claimed gives fewer sizes,
+    /// and the view shows those pages.
     fn sized(&mut self, id: u32, sizes: Result<Vec<(f32, f32)>, String>) {
         let Some(doc) = self.docs.get_mut(&id) else { return };
         doc.sizes_from = Sizes::Settled;
+        let goal = doc.goal.take();
         match sizes {
-            Ok(sizes) if sizes.is_empty() || sizes == doc.sizes => {}
+            Ok(sizes) if sizes.is_empty() || sizes == doc.sizes => return,
             Ok(sizes) => {
                 doc.sizes = sizes;
                 doc.relayout();
             }
-            Err(error) => tracing::warn!("document {id} page sizes: {error}"),
+            Err(error) => return tracing::warn!("document {id} page sizes: {error}"),
+        }
+        if let Some((page, y, center)) = goal {
+            doc.goto(page, y, center);
         }
     }
 

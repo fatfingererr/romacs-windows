@@ -41,14 +41,19 @@ impl Pending for NoPending {
 
 /// Renders every page at once, white, and remembers what was asked, and
 /// in what order: `render PAGE` or `sizes`. Its pages are all 576 x 776
-/// points, unless `real` gives each page's size.
+/// points, unless `real` gives each page's size. A render of page `hold`
+/// waits in `held` until a test finishes it.
 #[derive(Default)]
 struct Source {
     asked: Mutex<Vec<(PageKey, bool)>>,
     calls: Mutex<Vec<String>>,
     pages: usize,
     real: Option<Vec<(f32, f32)>>,
+    hold: Option<u32>,
+    held: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
 }
+
+type Done = Box<dyn FnOnce(Result<Picture, String>) + Send>;
 
 /// A page narrower and shorter than the first.
 const SMALL: (f32, f32) = (300.0, 400.0);
@@ -57,7 +62,12 @@ impl PageSource for Source {
     fn render(&self, key: PageKey, ahead: bool, done: Box<dyn FnOnce(Result<Picture, String>) + Send>) -> Box<dyn Pending> {
         self.asked.lock().unwrap().push((key, ahead));
         self.calls.lock().unwrap().push(format!("render {}", key.page));
-        done(Ok(Picture { width: key.width, height: 1, rgba: vec![255; key.width as usize * 4] }));
+        let finish = move |done: Done| done(Ok(Picture { width: key.width, height: 1, rgba: vec![255; key.width as usize * 4] }));
+        if self.hold == Some(key.page) {
+            self.held.lock().unwrap().push(Box::new(move || finish(done)));
+        } else {
+            finish(done);
+        }
         Box::new(NoPending)
     }
     fn link_at(&self, page: u32, _x: f32, _y: f32) -> Option<DocumentEvent> {
@@ -83,9 +93,14 @@ fn source(pages: usize) -> Arc<Source> {
 
 /// A view of a 10-page document whose pages SMALL names are `SMALL`, opening.
 fn opened_uneven(small: &[usize]) -> (DocumentStore, Arc<Source>, Host, Instant) {
-    let mut store = DocumentStore::default();
     let real = (1..=10).map(|page| if small.contains(&page) { SMALL } else { (576.0, 776.0) }).collect();
-    let source = Arc::new(Source { pages: 10, real: Some(real), ..Source::default() });
+    opening_source(Source { pages: 10, real: Some(real), ..Source::default() })
+}
+
+/// A view of SOURCE's document, opening at page 1's size, 576 x 776.
+fn opening_source(source: Source) -> (DocumentStore, Arc<Source>, Host, Instant) {
+    let mut store = DocumentStore::default();
+    let source = Arc::new(source);
     store.create(1, (600, 800));
     store.sender().send(Message::Opened(1, opening(source.clone(), 10))).unwrap();
     (store, source, Host::default(), Instant::now())
@@ -282,4 +297,31 @@ fn free_cancels_and_releases_the_target() {
     store.free(1, Some(&mut host));
     assert!(store.is_empty());
     assert_eq!(host.log.last().unwrap(), "free 1");
+}
+
+/// A place deeper down its page than the estimate's height is found on that
+/// page once the real sizes come, not on the page the estimate put there.
+#[test]
+fn a_place_lisp_sent_the_view_to_is_found_again_in_the_real_sizes() {
+    let real = std::iter::once((576.0, 776.0)).chain(std::iter::repeat_n((576.0, 1200.0), 9)).collect();
+    let (mut store, _, mut host, now) = opening_source(Source { pages: 10, real: Some(real), ..Source::default() });
+    store.update(1, DocumentChange::Goto { page: 7, y: Some(1000.0), center: false });
+    store.tick(now, &mut host);
+    until_sized(&mut store, &mut host, now);
+    let doc = &store.docs[&1];
+    let (page, y) = doc.column.page_at(doc.top).unwrap();
+    assert_eq!((page + 1, y.round()), (7, 1000.0));
+}
+
+/// A page ahead coming back before the page shown asks no page sizes.
+#[test]
+fn page_sizes_wait_for_the_page_shown() {
+    let (mut store, source, mut host, now) = opening_source(Source { pages: 10, hold: Some(1), ..Source::default() });
+    store.tick(now, &mut host);
+    store.tick(now, &mut host);
+    assert!(source.calls.lock().unwrap().contains(&"render 2".to_owned()), "page 2 came back");
+    assert_eq!(store.docs[&1].sizes_from, Sizes::Estimated, "no sizes asked before page 1");
+    let held: Vec<_> = source.held.lock().unwrap().drain(..).collect();
+    held.into_iter().for_each(|finish| finish());
+    until_sized(&mut store, &mut host, now);
 }
