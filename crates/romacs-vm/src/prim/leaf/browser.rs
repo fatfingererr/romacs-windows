@@ -102,6 +102,33 @@ impl Leaf<'_> {
         self.browser_do(|host| host.key(page, &key))
     }
 
+    /// `romacs-browser--bind-surface` ID: a fresh surface on the open
+    /// display that page ID's paints draw as, or nil with no display.
+    pub(crate) fn browser_bind_surface(&mut self, id: Value) -> Out {
+        let page = page_id(id)?;
+        let surface = self.vm.with_display(|display| -> R<Option<u32>> {
+            if !display.open { return Ok(None) }
+            let surface = display.surfaces.allocate();
+            display.host.bind_browser_surface(page, surface).map_err(Fault::Error)?;
+            display.surfaces.insert(surface, 0);
+            Ok(Some(surface))
+        }).transpose()?.flatten();
+        surface.map_or(Ok(Value::NIL), |surface| Value::integer(i64::from(surface)).map_err(Fault::Error))
+    }
+
+    /// `romacs-browser--unbind-surface` ID SURFACE: page ID's paints are
+    /// dropped and SURFACE freed.
+    pub(crate) fn browser_unbind_surface(&mut self, id: Value, surface: Value) -> Out {
+        let page = page_id(id)?;
+        let surface = surface.integer_value().and_then(|n| u32::try_from(n).ok()).ok_or(Fault::Wrong("natnump", surface))?;
+        self.vm.with_display(|display| {
+            if display.surfaces.remove(surface) {
+                display.host.unbind_browser_surface(page);
+            }
+        });
+        Ok(Value::NIL)
+    }
+
     /// `romacs-browser--text` ID STRING: type STRING into the page.
     pub(crate) fn browser_type_text(&mut self, id: Value, text: Value) -> Out {
         let (page, text) = (page_id(id)?, self.string_text(text)?);

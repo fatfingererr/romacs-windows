@@ -1,1 +1,1 @@
-romacs-browser--key and romacs-browser--text (prims/browser.rs) arrive with lisp/browser/romacs-browser-mode.el, which calls them
+romacs-browser--key, --text, --bind-surface and --unbind-surface (prims/browser.rs) arrive with lisp/browser/romacs-browser-mode.el and romacs-browser-view.el, which call them

@@ -182,6 +182,79 @@ keeps C-x, C-g and ESC; Passthrough sends ESC and keeps C-c C-j."
     (should (eq (lookup-key pass [escape]) 'romacs-browser-send-key))
     (should (eq (lookup-key pass (kbd "C-c C-j")) 'romacs-browser-passthrough))))
 
+;;;; The page in its buffer, on the stand-in helper
+
+(defconst romacs-browser-tests--stub
+  (expand-file-name "romacs-browser-resources/stub-helper.py"
+                    (file-name-directory (or load-file-name buffer-file-name)))
+  "The stand-in helper, which logs the view requests it gets.")
+
+(defmacro romacs-browser-tests--with-stub (&rest body)
+  "Run BODY on a fresh stand-in helper whose view requests go to the file
+`log'; `dir' is a temporary directory."
+  (declare (indent 0))
+  `(let* ((dir (make-temp-file "romacs-browser-view-tests" t))
+          (log (expand-file-name "requests" dir))
+          (cef (expand-file-name "cef" dir))
+          (romacs-browser-helper-program romacs-browser-tests--stub)
+          (romacs-browser-cef-path (list cef))
+          (romacs-browser-history-file (expand-file-name "history" dir)))
+     (make-directory cef)
+     (dolist (file '("libcef.so" "icudtl.dat")) (write-region "" nil (expand-file-name file cef) nil 'silent))
+     (write-region log nil (expand-file-name "STUB-LOG" cef) nil 'silent)
+     (romacs-browser-shutdown)
+     (unwind-protect (progn ,@body)
+       (romacs-browser-shutdown)
+       (romacs-browser--take-events)
+       (delete-directory dir t))))
+
+(defun romacs-browser-tests--logged (log line)
+  "Whether the stand-in's LOG gets LINE within 10 seconds."
+  (romacs-browser-tests--until
+   (lambda () (and (file-exists-p log)
+                   (member line (with-temp-buffer (insert-file-contents log) (split-string (buffer-string) "\n" t)))))))
+
+(defun romacs-browser-tests--body-size (window)
+  "WINDOW's body as the view sizes it, (WIDTH . HEIGHT)."
+  (cons (max 32 (window-body-width window t)) (max 32 (window-body-height window t))))
+
+(ert-deftest romacs-browser-view-follows-the-windows ()
+  "The buffer's text is the page's display object at its window's size;
+a window resize resizes the page; the page is hidden while no window
+shows it and focused while the selected one does."
+  (romacs-browser-tests--with-stub
+    (save-window-excursion
+      (delete-other-windows)
+      (let* ((size (romacs-browser-tests--body-size (selected-window)))
+             (buffer (romacs-browser-make-buffer (romacs-browser-tests--file dir "a.html" "<title>A</title>")))
+             (page (buffer-local-value 'romacs-browser-page buffer)))
+        (switch-to-buffer buffer)
+        (should (equal (get-text-property (point-min) 'display buffer)
+                       `(surface :id 0 :width ,(car size) :height ,(cdr size))))
+        (should (romacs-browser-tests--logged log (format "open %d %d %d 1" page (* 8 (car size)) (* 16 (cdr size)))))
+        (should (romacs-browser-tests--logged log (format "focus %d 1" page)))
+        (split-window-horizontally)
+        (romacs-browser--sync-views)
+        (let ((half (romacs-browser-tests--body-size (selected-window))))
+          (should-not (equal half size))
+          (should (romacs-browser-tests--logged log (format "resize %d %d %d 1" page (* 8 (car half)) (* 16 (cdr half)))))
+          (should (equal (plist-get (cdr (get-text-property (point-min) 'display buffer)) :width) (car half))))
+        (other-window 1)
+        (switch-to-buffer (get-buffer-create "*scratch*"))
+        (romacs-browser--sync-views)
+        (should (romacs-browser-tests--logged log (format "focus %d 0" page)))
+        (other-window 1)
+        (switch-to-buffer (get-buffer-create "*scratch*"))
+        (romacs-browser--sync-views)
+        (should (romacs-browser-tests--logged log (format "hidden %d 1" page)))
+        (switch-to-buffer buffer)
+        (romacs-browser--sync-views)
+        (should (romacs-browser-tests--logged log (format "hidden %d 0" page)))
+        (should (equal (cl-count-if (lambda (line) (string-prefix-p (format "focus %d 1" page) line))
+                                    (with-temp-buffer (insert-file-contents log) (split-string (buffer-string) "\n" t)))
+                       2))
+        (kill-buffer buffer)))))
+
 ;;;; Pages on the real helper
 
 (defun romacs-browser-tests--cef-helper ()

@@ -11,6 +11,11 @@ What it finds in the directory it runs from (the staged runtime, whose files
 are links to the runtime's) changes how it starts: STUB-ABI exits as a
 mismatched libcef does, STUB-LOCKED as a locked profile does unless the
 profile is temporary.
+
+With STUB-LOG there, holding a file's name, it appends to that file a
+line for each open, resize, hidden and focus request: `open PAGE WIDTH
+HEIGHT SCALE', `resize PAGE WIDTH HEIGHT SCALE', `hidden PAGE 0|1',
+`focus PAGE 0|1'.
 """
 import os
 import re
@@ -40,7 +45,9 @@ class Reader:
         self.at += n
         return chunk
     def u8(self): return self.take(1)[0]
+    def u32(self): return struct.unpack('<I', self.take(4))[0]
     def u64(self): return struct.unpack('<Q', self.take(8))[0]
+    def f32(self): return struct.unpack('<f', self.take(4))[0]
     def str(self):
         n = struct.unpack('<I', self.take(4))[0]
         return self.take(n).decode()
@@ -100,17 +107,35 @@ def call(sock, request, method, params):
     record(sock, CLASS, REPLY, u64(request) + u8(0) + text(f"'{method}' wasn't found"))
 
 
+LOG = []
+
+
+def log(line):
+    path = LOG[0] if LOG else None
+    if path:
+        with open(path, 'a', encoding='utf-8') as f:
+            f.write(line + '\n')
+
+
 def serve(sock):
     pages = {}
     for cls, kind, payload in records(sock):
         r = Reader(payload)
         if kind in (OPEN, NAVIGATE):
             page, url = r.u64(), r.str()
+            if kind == OPEN:
+                log(f'open {page} {r.u32()} {r.u32()} {r.f32():g}')
             pages[page] = url
             load(sock, page, url)
         elif kind == CALL:
             page, request, method, params = r.u64(), r.u64(), r.str(), r.str()
             call(sock, request, method, params)
+        elif kind == RESIZE:
+            log(f'resize {r.u64()} {r.u32()} {r.u32()} {r.f32():g}')
+        elif kind == HIDDEN:
+            log(f'hidden {r.u64()} {r.u8()}')
+        elif kind == FOCUS:
+            log(f'focus {r.u64()} {r.u8()}')
         elif kind == CLOSE:
             page = r.u64()
             pages.pop(page, None)
@@ -127,6 +152,9 @@ def main():
     if os.path.exists(os.path.join(here, 'STUB-ABI')):
         print('cef_api_hash(15100) is NULL: libcef 0.0 does not serve API 15100', file=sys.stderr)
         sys.exit(3)
+    if os.path.exists(os.path.join(here, 'STUB-LOG')):
+        with open(os.path.join(here, 'STUB-LOG'), encoding='utf-8') as f:
+            LOG.append(f.read().strip())
     hello = next(records(sock))
     record(sock, hello[0], hello[1], hello[2])
     if os.path.exists(os.path.join(here, 'STUB-LOCKED')) and 'romacs-browser-' not in os.path.basename(profile.rstrip('/')):

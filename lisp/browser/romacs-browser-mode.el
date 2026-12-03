@@ -26,9 +26,9 @@
 (require 'romacs-browser)
 (require 'romacs-browser-url)
 (require 'romacs-browser-hint)
+(require 'romacs-browser-view)
 
 (declare-function romacs-browser--go "prims/browser.rs" (id how))
-(declare-function romacs-browser--focus "prims/browser.rs" (id flag))
 (declare-function romacs-browser--key "prims/browser.rs" (id event))
 (declare-function romacs-browser--text "prims/browser.rs" (id string))
 (declare-function romacs-browser-page-state "prims/browser.rs" (id))
@@ -209,9 +209,8 @@ page focused, such as an `autofocus' one, else Normal)."
                       (romacs-browser--set-key-state (if romacs-browser--editable-focus 'insert 'normal))))))
 
 (defun romacs-browser--kill ()
-  "Close this buffer's page as the buffer dies."
-  (when romacs-browser-page
-    (ignore-errors (romacs-browser-close-page romacs-browser-page))))
+  "Free this buffer's surface and close its page as the buffer dies."
+  (ignore-errors (romacs-browser-view-close)))
 
 ;;;; The mode
 
@@ -228,15 +227,17 @@ the mode line names the state.
               buffer-read-only t)
   (add-hook 'romacs-browser-page-functions #'romacs-browser--on-event nil t)
   (add-hook 'kill-buffer-hook #'romacs-browser--kill nil t)
-  (add-hook 'romacs--sequence-start-functions #'romacs-browser--use-state-map))
+  (add-hook 'romacs--sequence-start-functions #'romacs-browser--use-state-map)
+  (dolist (hook '(window-size-change-functions window-buffer-change-functions window-selection-change-functions))
+    (add-hook hook #'romacs-browser--sync-views)))
 
 (defun romacs-browser-make-buffer (url)
-  "A new browser buffer opening URL, its page focused."
+  "A new browser buffer opening URL, its page sized to the selected
+window and shown in the buffer (`romacs-browser-view-open')."
   (let ((buffer (generate-new-buffer "*browser*")))
     (with-current-buffer buffer
       (romacs-browser-mode)
-      (romacs-browser-open-page url buffer)
-      (romacs-browser--focus romacs-browser-page t))
+      (romacs-browser-view-open url))
     buffer))
 
 (defun romacs-browser-open-url (url &optional new-buffer)

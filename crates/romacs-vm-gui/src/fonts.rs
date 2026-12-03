@@ -500,6 +500,15 @@ impl romacs_vm::DisplayHost for Display {
         let sender = self.models.as_ref().ok_or(romacs_vm::NO_MODELS)?;
         sent(sender.update_document(id, change))
     }
+    fn bind_browser_surface(&mut self, page: u64, id: u32) -> Result<(), String> {
+        let sender = self.models.as_ref().ok_or(romacs_vm::NO_MODELS)?;
+        sent(sender.bind_browser_surface(page, id))
+    }
+    fn unbind_browser_surface(&mut self, page: u64) {
+        if let Some(sender) = self.models.as_ref() {
+            let _ = sender.unbind_browser_surface(page);
+        }
+    }
     fn free_surface(&mut self, id: u32) {
         // Sent after the next frame, which no longer draws it (residency.rs).
         self.decoded.borrow_mut().free_surface(id);

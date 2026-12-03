@@ -53,6 +53,17 @@ fn romacs_browser_key(cx, id: Value, event: Value) { cx.browser_key(id, event) }
 defsubr! { name = "romacs-browser--text", gnu = "romacs:browser", effect = Global,
 fn romacs_browser_text(cx, id: Value, string: Value) { cx.browser_type_text(id, string) }}
 
+// Draw page ID's paints in a fresh surface on the open display, and
+// return its id for a `(surface :id ID ...)' display object; nil when
+// the session has no display (`--batch').
+defsubr! { name = "romacs-browser--bind-surface", gnu = "romacs:browser", effect = Global,
+fn romacs_browser_bind_surface(cx, id: Value) { cx.browser_bind_surface(id) }}
+
+// Drop page ID's paints and free SURFACE, which `romacs-browser--bind-surface'
+// gave it.  Nil.
+defsubr! { name = "romacs-browser--unbind-surface", gnu = "romacs:browser", effect = Global,
+fn romacs_browser_unbind_surface(cx, id: Value, surface: Value) { cx.browser_unbind_surface(id, surface) }}
+
 // Close page ID.
 defsubr! { name = "romacs-browser--close", gnu = "romacs:browser", effect = Global,
 fn romacs_browser_close(cx, id: Value) {
