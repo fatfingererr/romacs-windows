@@ -1508,6 +1508,13 @@ pub struct Vm {
     // (`clear_collection_caches`) and every char-table write.
     // GC_CLASS(Cache)
     flat_tables: char_table::FlatTables,
+    /// Dead strings' boxes, inline and without properties, kept by the
+    /// sweep for the next strings made (`Vm::string_object`): a new string
+    /// takes one instead of the allocator's pair. At most `STRING_POOL`.
+    #[snapshot(at_rest)]
+    // A dead string's box, holding no Value; emptied before a capture.
+    // GC_CLASS(Free)
+    string_pool: Vec<Box<data::LispString>>,
     /// The call caches filled since the last collection, up to
     /// `gc::CACHES_FILLED` (`Vm::empty_dead_caches`): only these may name
     /// what a minor frees.
@@ -2043,6 +2050,7 @@ impl Vm {
             owner_turns: Default::default(),
             treesit_queries: treesit::query_memo::Memo::default(),
             flat_tables: char_table::FlatTables::default(),
+            string_pool: Default::default(),
             shared_holders: None,
             node_writes: 0,
             caches_filled: Vec::new(),

@@ -284,11 +284,8 @@ impl Leaf<'_> {
                 result.properties = s.properties.clone();
             }
         }
-        Ok(self.vm.allocate_object(if result.is_utf8() {
-            data::Object::String(Box::new(result))
-        } else {
-            data::Object::RawString(Box::new(result))
-        }))
+        let object = self.vm.string_object(result);
+        Ok(self.vm.allocate_object(object))
     }
 
     /// `case_convert`'s bytes for string VALUE, polled between chunks:
