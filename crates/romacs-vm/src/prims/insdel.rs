@@ -46,17 +46,20 @@ fn flag(b: bool) -> Value { if b { Value::TRUE } else { Value::NIL } }
 pub(super) fn fixnum(n: i64) -> Value { Value::integer(n).expect("buffer position") }
 
 fn insert_family(cx: &mut Leaf<'_>, kind: i64, args: &[Value]) -> Next {
-    let mut saved = vec![fixnum(kind), fixnum(0), Value::NIL, Value::NIL, Value::NIL];
+    let mut saved = cx.step_vec(&[fixnum(kind), fixnum(0), Value::NIL, Value::NIL, Value::NIL]);
     saved.extend_from_slice(args);
     insert_from(cx, saved)
 }
 
 /// Insert the arguments from NEXT on, each prepared, edited and signalled.
+/// SAVED, a `step_vec`, goes back to the pool unless a step took a copy.
 fn insert_from(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
     loop {
         let next = saved[1].integer_value().expect("argument index") as usize;
         let Some(&arg) = saved.get(ARGS + next) else {
-            return insert_finished(cx, saved[0].integer_value().unwrap_or(0));
+            let kind = saved[0].integer_value().unwrap_or(0);
+            cx.give_step_vec(saved);
+            return insert_finished(cx, kind);
         };
         // A plain string where no Lisp runs goes in quietly, as the `insert'
         // op puts it: before markers or not, with no bracket.
@@ -77,10 +80,10 @@ fn insert_from(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
         let prepared = cx.prepare_change(point, point)?;
         saved[2..ARGS].copy_from_slice(&[fixnum(point), prepared.behind, prepared.in_front]);
         let overlays = match change::before(cx, point, point, None, prepared, Resume::InsertEdit, &saved)? {
-            Entered::Called(step) => return Ok(step),
+            Entered::Called(step) => { cx.give_step_vec(saved); return Ok(step) }
             Entered::Done(_, overlays) => overlays,
         };
-        if let Entered::Called(step) = insert_one(cx, &mut saved, overlays)? { return Ok(step); }
+        if let Entered::Called(step) = insert_one(cx, &mut saved, overlays)? { cx.give_step_vec(saved); return Ok(step); }
     }
 }
 
@@ -89,7 +92,7 @@ fn insert_one(cx: &mut Leaf<'_>, saved: &mut [Value], overlays: Value) -> std::r
     let kind = saved[0].integer_value().expect("insert kind");
     let next = saved[1].integer_value().expect("argument index");
     let arg = saved[ARGS + next as usize];
-    if !cx.insert_plain(arg, kind & 2 != 0)? { cx.insert_change(arg, kind & 1 != 0, kind & 2 != 0)?; }
+    if !cx.insert_plain(arg, kind & 1 != 0, kind & 2 != 0)? { cx.insert_change(arg, kind & 1 != 0, kind & 2 != 0)?; }
     saved[1] = fixnum(next + 1);
     let point = cx.point_char()?;
     let start = match cx.string_chars(arg) {
@@ -104,16 +107,17 @@ fn insert_one(cx: &mut Leaf<'_>, saved: &mut [Value], overlays: Value) -> std::r
 
 /// The before entry's continuation: [PRESERVE, OVERLAYS, REGISTERS..].
 pub(super) fn insert_edit(cx: &mut Leaf<'_>, _: Value, resumed: &[Value]) -> Next {
-    let mut saved = resumed[2..].to_vec();
+    let mut saved = cx.step_vec(&resumed[2..]);
     match insert_one(cx, &mut saved, resumed[1])? {
-        Entered::Called(step) => Ok(step),
+        Entered::Called(step) => { cx.give_step_vec(saved); Ok(step) }
         Entered::Done(..) => insert_from(cx, saved),
     }
 }
 
 /// The after entry's continuation.
 pub(super) fn insert_next(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    insert_from(cx, saved.to_vec())
+    let saved = cx.step_vec(saved);
+    insert_from(cx, saved)
 }
 
 defsubr! { name = "insert", gnu = "editfns.c:1354", effect = Global,

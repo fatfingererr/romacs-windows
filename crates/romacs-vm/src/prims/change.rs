@@ -512,12 +512,17 @@ pub(crate) fn after(cx: &mut Leaf<'_>, beg: i64, end: i64, length: i64, behind: 
                     resume: Resume, caller: &[Value]) -> Answer<Entered> {
     if cx.change_inhibited()? { return Ok(Entered::Done(Value::NIL, Value::NIL)); }
     let deferred = cx.after_change_deferred()?;
-    let mut saved = vec![fixnum(if deferred { DEFER } else { DRAIN }), resume.code(),
-                         fixnum(beg), fixnum(end), fixnum(length), behind, in_front, overlays];
+    // Nothing to run, decided before any register is built: `after_run'
+    // would find no change pending and `after_signal' no Lisp.
+    if !deferred && !cx.after_changes_pending()? && !after_has_lisp(cx, length == 0, behind, in_front, overlays)? {
+        return Ok(Entered::Done(Value::NIL, Value::NIL));
+    }
+    let mut saved = cx.step_vec(&[fixnum(if deferred { DEFER } else { DRAIN }), resume.code(),
+                                  fixnum(beg), fixnum(end), fixnum(length), behind, in_front, overlays]);
     saved.extend_from_slice(caller);
     Ok(match after_run(cx, &mut saved)? {
         Some(step) => Entered::Called(step),
-        None => Entered::Done(Value::NIL, Value::NIL),
+        None => { cx.give_step_vec(saved); Entered::Done(Value::NIL, Value::NIL) }
     })
 }
 
@@ -540,7 +545,9 @@ fn after_run(cx: &mut Leaf<'_>, saved: &mut Vec<Value>) -> Answer<Option<Step>> 
             // The primitive's last step: its own activation binds.
             if let Some(result) = Resume::returns(saved[A_RESUME], &saved[A_WIDTH..])
                 && bind_inhibition(cx)? {
-                return signalled_after(cx, &args, result).map(Some);
+                let next = signalled_after(cx, &args, result);
+                cx.give_step_vec(args);
+                return next.map(Some);
             }
             Some((Known::SignalAfterChange, args))
         }
@@ -557,16 +564,22 @@ fn after_run(cx: &mut Leaf<'_>, saved: &mut Vec<Value>) -> Answer<Option<Step>> 
 /// signal_after_change's arguments when it has Lisp to run: the hooks,
 /// the overlays' or, after an insertion, the text's insert hooks.
 fn after_signal(cx: &mut Leaf<'_>, saved: &[Value]) -> Answer<Option<Vec<Value>>> {
-    let hook = cx.known_symbol(Known::AfterChangeFunctions);
     let (behind, in_front, overlays) = (saved[A_BEG + 3], saved[A_BEG + 4], saved[A_BEG + 5]);
-    let insertion = saved[A_BEG + 2] == fixnum(0);
-    if cx.variable_value(hook)?.unwrap_or(Value::NIL) == Value::NIL && overlays == Value::NIL
-        && !(insertion && (behind != Value::NIL || in_front != Value::NIL)) {
+    if !after_has_lisp(cx, saved[A_BEG + 2] == fixnum(0), behind, in_front, overlays)? {
         return Ok(None);
     }
-    let mut args = saved[A_BEG..A_BEG + 6].to_vec();
+    let mut args = cx.step_vec(&saved[A_BEG..A_BEG + 6]);
     args.push(Value::NIL);
     Ok(Some(args))
+}
+
+/// Whether signal_after_change has Lisp to run: `after-change-functions',
+/// the OVERLAYS' hooks or, after an INSERTION, the text's BEHIND and
+/// IN-FRONT insert hooks.
+fn after_has_lisp(cx: &mut Leaf<'_>, insertion: bool, behind: Value, in_front: Value, overlays: Value) -> Answer<bool> {
+    let hook = cx.known_symbol(Known::AfterChangeFunctions);
+    Ok(cx.variable_value(hook)?.unwrap_or(Value::NIL) != Value::NIL || overlays != Value::NIL
+        || (insertion && (behind != Value::NIL || in_front != Value::NIL)))
 }
 
 fn after_called(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
@@ -611,7 +624,7 @@ fn signal_after_change(cx, beg: Value, end: Value, length: Value, behind: Value,
 /// OVERLAYS), `inhibit-modification-hooks' bound for this activation,
 /// which then returns RESULT.
 fn signalled_after(cx: &mut Leaf<'_>, args: &[Value], result: Value) -> Next {
-    let mut saved = vec![Value::NIL; T_WIDTH];
+    let mut saved = cx.step_vec(&[Value::NIL; T_WIDTH]);
     saved[T_PHASE] = fixnum(T_HOOK);
     saved[T_BEG..T_BEG + 5].copy_from_slice(&args[..5]);
     (saved[T_PAIRS], saved[T_RESULT]) = (args[5], result);
@@ -633,7 +646,11 @@ fn after_hooks(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
                 (f, vec![overlay, Value::TRUE, saved[T_BEG], saved[T_BEG + 1], saved[T_BEG + 2]])
             }),
             Some(T_BEHIND) | Some(T_IN_FRONT) => insert_hook(cx, &mut saved),
-            _ => return Ok(Step::Done(saved[T_RESULT])),
+            _ => {
+                let result = saved[T_RESULT];
+                cx.give_step_vec(saved);
+                return Ok(Step::Done(result));
+            }
         };
         match call {
             Some((f, args)) => return Ok(Step::Call { f, args, then: hooks_called, saved }),
@@ -649,7 +666,7 @@ fn after_hooks(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
 }
 
 fn hooks_called(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    let mut saved = saved.to_vec();
+    let mut saved = cx.step_vec(saved);
     if saved[T_PHASE].integer_value() == Some(T_HOOK) {
         hook_walk::past(cx, &mut saved[T_WALK..T_RESULT]);
     }
@@ -661,7 +678,7 @@ fn hooks_called(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 fn after_change(cx: &mut Leaf<'_>, saved: &mut [Value]) -> Answer<Option<(Value, Vec<Value>)>> {
     if saved[T_WALK] != Value::NIL {
         let args = [saved[T_BEG], saved[T_BEG + 1], saved[T_BEG + 2]];
-        if let Some(f) = hook_walk::next(cx, &mut saved[T_WALK..T_RESULT], &args)? { return Ok(Some((f, args.to_vec()))); }
+        if let Some(f) = hook_walk::next(cx, &mut saved[T_WALK..T_RESULT], &args)? { return Ok(Some((f, cx.step_vec(&args)))); }
         if let Some(at) = saved[T_RESET].integer_value() { cx.disarm_reset(at as usize); }
     }
     saved[T_PHASE] = fixnum(T_OVERLAY);
