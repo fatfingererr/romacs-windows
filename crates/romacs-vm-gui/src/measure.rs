@@ -542,7 +542,6 @@ mod tests {
                   (goto-char 1) (set-window-start nil 1))"#)).unwrap();
                 vm.display_apply_layout(&[]).unwrap();
                 for (key, command, point) in [(14, "next-line", size + 2), (16, "previous-line", 1)] {
-                    if size != 160 && key == 16 { break; }
                     vm.set_host_input(Some(Box::new(Keys([key].into()))));
                     let cost = tail_cost(&measured, || {
                         let step = vm.host_command().unwrap();
@@ -564,8 +563,9 @@ mod tests {
     fn truncated_tail_command_cost() {
         let costs = tail_command_costs(&[100 << 10, 10 << 20]);
         // A measurement's batch or a few (the command asks several times),
-        // and no more for a longer line.
-        assert!(costs[1].0 <= costs[0].0 && costs[0].0 < 6 * 16_400, "C-n: host measurements depend on tail length: {costs:?}");
+        // and no more for a longer line, for both C-n off and C-p onto it.
+        assert!(costs[2].0 <= costs[0].0 && costs[0].0 < 6 * 16_400, "C-n: host measurements depend on tail length: {costs:?}");
+        assert!(costs[3].0 <= costs[1].0 && costs[1].0 < 6 * 16_400, "C-p: host measurements depend on tail length: {costs:?}");
     }
 
     #[test]

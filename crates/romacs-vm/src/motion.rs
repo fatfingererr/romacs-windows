@@ -44,9 +44,26 @@ impl Vm {
             let Some(goal_x) = goal_x else { return Ok(Some((at, moved))) };
             // The row laid out from the first byte it shows: text hidden
             // before it may run past the end of AT's line.
-            let asked = vm.lay_out_asking(window, Span::Lines(shows, shows), Ask { goal: Some(romacs_layout_input::Goal::Text(goal_x)), ..Ask::default() })?;
-            Ok(Some((asked.and_then(|(_, answer, shown)| answer.goal.map(|goal| shown.buffer_byte(goal))).unwrap_or(shows), moved)))
+            let Some(goal) = vm.row_goal(window, buffer, shows, goal_x)? else { return Ok(None) };
+            Ok(Some((goal, moved)))
         })
+    }
+
+    /// The byte at text-relative GOAL_X on the row of WINDOW's BUFFER
+    /// starting at SHOWS, reading only as far as that row shows (doubling
+    /// from `row_bytes` with a quit poll).
+    fn row_goal(&mut self, window: Value, buffer: Value, shows: usize, goal_x: f32) -> Result<Option<usize>> {
+        let mut budget = self.row_bytes(window)?;
+        let ask = Ask { goal: Some(romacs_layout_input::Goal::Text(goal_x)), ..Ask::default() };
+        loop {
+            let (to, whole) = self.line_end(window, buffer, shows, budget)?;
+            let Some((end, answer, shown)) = self.lay_out_asking(window, Span::Upto(shows, to), ask)? else { return Ok(None) };
+            if whole || end.rows.len() > 1 || end.point.is_some_and(|place| place.truncated_right) {
+                return Ok(Some(answer.goal.map_or(shows, |goal| shown.buffer_byte(goal))));
+            }
+            self.native_poll_text()?;
+            budget = budget.saturating_mul(2);
+        }
     }
 
     /// RUN with WINDOW showing BUFFER, as GNU's vertical-motion and
