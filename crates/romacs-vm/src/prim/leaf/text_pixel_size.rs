@@ -142,6 +142,10 @@ impl Leaf<'_> {
         // Rows as (start, top, height), and the widest: a long truncated
         // line read only as far as its row shows (`Vm::cut_span`).
         let lines = { let b = self.vm.shown_text(buffer).map_err(Fault::Error)?; b.line_of_byte(ByteOffset(to)).map_err(Fault::Error)? - b.line_of_byte(ByteOffset(from)).map_err(Fault::Error)? + 1 };
+        let lines = ask.height.map_or(lines, |h| {
+            let floor = self.vm.display_faces_for(area.window, buffer).map(|t| self.vm.row_floor_of(&t)).unwrap_or(1).max(1);
+            lines.min((h.div_ceil(floor) as usize).saturating_add(1))
+        });
         let cut = Cut { from, to: Some(to), lines, top: 0.0, limit: max_y as f32, at: None, width: ask.width };
         let laid = self.vm.showing(area.window, buffer, |vm| vm.cut_span(area.window, buffer, cut)).map_err(|error| self.rows_fault(error))?;
         let (rows, widest): (Vec<(usize, f32, f32)>, f32) = match laid {

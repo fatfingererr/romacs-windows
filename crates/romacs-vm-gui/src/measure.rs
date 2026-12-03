@@ -1671,4 +1671,76 @@ mod tests {
           (split-window-internal nil {half} t 0.5))"#));
         assert_eq!(h.eval("(window-text-pixel-size)"), "(0 . 0)");
     }
+
+    /// `cut_span` polls quit in its line loop so C-g interrupts a long
+    /// truncated buffer.
+    #[test]
+    fn cut_span_polls_quit_in_its_loop() {
+        struct QuittingHost { host: Host, signal: std::sync::Arc<romacs_vm::QuitSignal>, calls: Rc<std::cell::Cell<usize>> }
+        impl romacs_vm::LayoutHost for QuittingHost {
+            fn measure(&mut self, input: &romacs_layout_input::MeasureInput, columns: &dyn romacs_layout_input::Columns) -> Result<romacs_layout_input::Measured, String> {
+                self.host.measure(input, columns)
+            }
+            fn ask(&mut self, frame: &romacs_layout_input::FrameSnapshot, columns: &dyn romacs_layout_input::Columns, question: romacs_layout_input::Question) -> Result<(romacs_vm::WindowEnd, romacs_layout_input::Answer), String> {
+                let n = self.calls.get() + 1;
+                self.calls.set(n);
+                if n == 1 { self.signal.interrupt(); }
+                self.host.ask(frame, columns, question)
+            }
+        }
+        let mut h = hosted();
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables) (setq truncate-lines t)
+          (dotimes (_ 20) (insert (make-string 1000 ?x) "\n")) (goto-char 1) (set-window-start nil 1))"#);
+        let calls = Rc::new(std::cell::Cell::new(0));
+        let signal = h.vm.quit_signal();
+        h.vm.set_layout_host(Some(Box::new(QuittingHost { host: Host { engine: h.engine.clone() }, signal, calls: calls.clone() })));
+        h.vm.enter_busy();
+        let result = h.vm.eval_source("(condition-case nil (window-text-pixel-size) (quit 'quitted))").unwrap().display().unwrap();
+        h.vm.leave_busy();
+        assert_eq!(result, "quitted");
+        assert!(calls.get() < 5, "cut_span did not poll quit: {} calls", calls.get());
+    }
+
+    /// `cut_rows` uses `row_floor_of` for zoomed-out rows, `cut_span` bounds
+    /// width by `Y-LIMIT`, and keeps the trailing row for `IGNORE-LINE-AT-END`.
+    #[test]
+    fn cut_rows_and_cut_span_zoom_ylimit_and_ignore_end() {
+        let mut h = hosted();
+        // 1. Zoomed-out rows (`row_floor_of` < frame line height): bottom visible row must report visible.
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables) (setq truncate-lines t)
+          (set (make-local-variable 'face-remapping-alist) '((default (:height 0.5))))
+          (insert (make-string 1000 ?x) "\n")
+          (dotimes (i 40) (insert (format "r%02d\n" i)))
+          (goto-char 1) (set-window-start nil 1))"#);
+        let paint = h.paint();
+        let frame_rows = (paint.window_height / h.eval("(frame-char-height)").parse::<u32>().unwrap()) as usize;
+        assert!(paint.rows.len() > frame_rows + 2, "zoomed-out text shows more rows than frame lines: {} vs {frame_rows}", paint.rows.len());
+        // Pick a row strictly beyond frame_rows that is still fully inside the window body.
+        let deep_row = frame_rows + 2;
+        assert!(paint.rows[deep_row].y + paint.rows[deep_row].height <= paint.window_height as f32);
+        let pos = 1002 + (deep_row - 1) * 4;
+        assert_eq!(h.eval(&format!("(pos-visible-in-window-p {pos})")), "t", "zoomed-out row {deep_row} at pos {pos}");
+
+        // 2. Y-LIMIT bounds the layout's height so a wide line below Y-LIMIT does not leak into width
+        // (both with a long line beyond Y-LIMIT and inside cut_span's own bounded chunk).
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables) (setq truncate-lines t)
+          (dotimes (i 20) (insert (if (= i 9) (make-string 60 ?w) "abcde") "\n"))
+          (insert (make-string 1000 ?x) "\n") (goto-char 1) (set-window-start nil 1))"#);
+        h.paint();
+        let line_h = h.eval("(frame-char-height)").parse::<i64>().unwrap();
+        let col_w = h.eval("(frame-char-width)").parse::<i64>().unwrap();
+        assert_eq!(h.eval(&format!("(window-text-pixel-size nil 1 (point-max) nil {})", 5 * line_h)),
+                   format!("({} . {})", 5 * col_w, 5 * line_h));
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables) (setq truncate-lines t)
+          (insert (propertize "ab\n" 'face 'hosted-big) "abcde\n" (make-string 60 ?w) "\n" (make-string 1000 ?x) "\n")
+          (goto-char 1) (set-window-start nil 1))"#);
+        assert_eq!(h.eval(&format!("(car (window-text-pixel-size nil 1 (point-max) nil {}))", 2 * line_h)),
+                   h.eval(&format!("(car (window-text-pixel-size nil 1 10 nil {}))", 2 * line_h)));
+
+        // 3. IGNORE-LINE-AT-END keeps the trailing row at `to` (both after a short line and after a long line).
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables) (setq truncate-lines t)
+          (insert (make-string 1000 ?x) "\nabc\ndef\n") (goto-char 1) (set-window-start nil 1))"#);
+        assert_eq!(h.eval("(cdr (window-text-pixel-size nil 1 1006 nil nil nil t))"), format!("{}", 2 * line_h));
+        assert_eq!(h.eval("(cdr (window-text-pixel-size nil 1 1002 nil nil nil t))"), format!("{line_h}"));
+    }
 }

@@ -464,8 +464,10 @@ impl Vm {
             let start = usize::try_from(vm.marker_position_value(start)?.integer_value().unwrap_or(1)).unwrap_or(1).max(1);
             let Some(body) = vm.window_text_area_height(window)? else { return Ok(None) };
             let start = vm.shown_text(buffer)?.byte_of_char(crate::coordinates::CharOffset(start - 1))?.0;
-            // The lines the text area can show, a frame line each at least.
-            let lines = ((f64::from(body) + f64::from(vscroll)) / f64::from(vm.window_state.line.max(1))).ceil() as usize;
+            // The lines the text area can show, at least the shortest face's height each.
+            let table = vm.window_faces(window)?;
+            let floor = vm.row_floor_of(&table).max(1);
+            let lines = ((f64::from(body) + f64::from(vscroll)) / f64::from(floor)).ceil() as usize;
             let cut = vm.cut_span(window, buffer, Cut { from: start, to: None, lines, top: -(vscroll as f32), limit: body, at, width: None })?;
             Ok(cut.map(|(rows, _)| CutRows { body, ..rows }))
         })
@@ -487,7 +489,10 @@ impl Vm {
         let (mut y, mut rows, mut cursor, mut past, mut widest) = (top, vec![], None, false, 0.0f32);
         let mut k = 0;
         while k < bounds.len() && y < limit {
+            self.native_poll_text()?;
             let (from, line_end) = bounds[k];
+            let rem = (limit - y).ceil();
+            let height = (rem < (1 << 24) as f32).then(|| rem.max(1.0) as u32);
             let (to, asked) = if long(&bounds[k]) {
                 k += 1;
                 let Some((to, asked)) = self.read_truncated(window, buffer, (from, line_end), budget, width)? else { return Ok(None) };
@@ -504,7 +509,7 @@ impl Vm {
                 while j < bounds.len() && !long(&bounds[j]) { j += 1; }
                 let to = bounds[j - 1].1;
                 k = j;
-                let ask = Ask { at: at.filter(|&at| holds(at, from, to)), width, ..Ask::default() };
+                let ask = Ask { at: at.filter(|&at| holds(at, from, to)), width, height, ..Ask::default() };
                 let Some(asked) = self.lay_out_asking(window, Span::Upto(from, to), ask)? else { return Ok(None) };
                 (to, (asked, ask.at.is_some()))
             };
@@ -514,22 +519,15 @@ impl Vm {
                 let shift = f64::from(self.window_hscroll_px(window, buffer)?.point_row);
                 if !laid_end.point.is_some_and(|place| place_truncated_left(place, shift)) {
                     cursor = Some([x, y + row_top, w, h]);
-                    // Past a truncated row's edge the cursor stands on the
-                    // edge, left of where the byte is.
                     past |= laid_end.point.is_some_and(|place| place_truncated_right(place, shift));
                 }
             }
-            // A long line's row, or the lines' rows but the one after
-            // their last newline, which the next lines start (at ZV, it
-            // holds ZV).
-            let laid: Vec<_> = laid_end.rows.iter().filter(|row| row.start < shown.text.utf8.len() || to >= zv)
-                .take(if to < line_end { 1 } else { usize::MAX }).copied().collect();
-            for (n, row) in laid.iter().enumerate() {
-                let start = shown.buffer_byte(row.start);
-                let end = laid.get(n + 1).map_or(to, |next| shown.buffer_byte(next.start));
-                rows.push(CutRow { start, y: y + row.y, height: row.height, end });
+            // Keep the trailing row at ZV, or at TO for the final chunk of an explicit span.
+            let keep_end = to >= zv || cut.to.is_some() && k == bounds.len() && to == end;
+            y += push_cut_rows(&mut rows, &laid_end.rows, &shown, (y, to), (to < line_end, keep_end));
+            if cut.to.is_some() && k == bounds.len() && to < line_end && line_end == end && end > from && self.shown_text(buffer)?.newline_at(end - 1) {
+                rows.push(CutRow { start: end, y, height: 0.0, end });
             }
-            y += laid.last().map_or(0.0, |row| row.y + row.height);
         }
         Ok(Some((CutRows { rows, cursor, past, body: limit }, widest)))
     }
@@ -598,6 +596,21 @@ fn line_bounds(text: &TextBody, mut from: usize, end: usize, lines: usize) -> Re
 
 fn boundary(text: &TextBody, at: usize, zv: usize) -> usize {
     if at >= zv { zv } else { text.char_start_before(at + 1) }
+}
+
+/// Append a chunk's laid-out rows to ROWS shifted by Y, returning the height
+/// added. A cut long line keeps only its first row; intermediate chunks drop
+/// the trailing empty row after their final newline.
+fn push_cut_rows(rows: &mut Vec<CutRow>, laid: &[romacs_layout_input::Row], shown: &crate::display::ShownText,
+                 (y, to): (f32, usize), (cut_long, keep_end): (bool, bool)) -> f32 {
+    let kept: Vec<_> = laid.iter().filter(|row| row.start < shown.text.utf8.len() || keep_end)
+        .take(if cut_long { 1 } else { usize::MAX }).copied().collect();
+    for (n, row) in kept.iter().enumerate() {
+        let start = shown.buffer_byte(row.start);
+        let end = kept.get(n + 1).map_or(to, |next| shown.buffer_byte(next.start));
+        rows.push(CutRow { start, y: y + row.y, height: row.height, end });
+    }
+    kept.last().map_or(0.0, |row| row.y + row.height)
 }
 
 /// Whether PLACE on a row scrolled by SHIFT pixels lies left of its text
