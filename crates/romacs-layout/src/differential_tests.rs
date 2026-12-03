@@ -432,6 +432,35 @@ fn sent_frames_share_glyphs_and_keep_them_through_cursor_edits() {
     assert_eq!(again.glyphs.to_vec(), kept, "the next blink frame has the kept glyphs");
 }
 
+/// WINDOW's frame under a status bar showing TEXT.
+fn barred(window: &WindowSnapshot, text: &str) -> FrameSnapshot {
+    let mut frame = frame(vec![window.clone()]);
+    let text = TextSlice { utf8: text.into(), face_runs: vec![], raw: vec![], extends: vec![] };
+    frame.height += 30;
+    frame.status_bar = Some(romacs_layout_input::StatusBarSnapshot { x: 0, y: frame.height - 30, width: frame.width, height: 30, text, face: FaceHandle(0),
+        faces: vec![face("Liberation Sans", 16.0)], window: 1, focused: true, marks: romacs_layout_input::BandMarks::default() });
+    frame
+}
+
+/// A status bar that changes, a clock say, under windows that do not:
+/// the bar is painted again and no window is walked, its cursor and
+/// glyphs the last frame's.
+#[test]
+fn a_changed_bar_alone_walks_no_window() {
+    let mut engine = LayoutEngine::new().unwrap();
+    let window = snapshot(&mut Rng(5), 1);
+    let cursor = Some((1, Color::from_pixel(0x00ff_ffff)));
+    let (first, _) = engine.layout_frame(&barred(&window, "12:00"), 1, cursor).unwrap();
+    // Checked against the whole layout (`Store::check`).
+    let (painted, _) = engine.layout_frame(&barred(&window, "12:01"), 2, cursor).unwrap();
+    assert!(painted.glyphs.shares(&first.glyphs));
+    assert_eq!(painted.window_cursors, first.window_cursors);
+    engine.store.check = false;
+    let walked = engine.counts().0;
+    engine.layout_frame(&barred(&window, "12:02"), 3, cursor).unwrap();
+    assert_eq!(engine.counts().0, walked, "a window was walked");
+}
+
 /// Point moves under a status bar that shows where it is, while the
 /// renderer holds the frame sent before: the bar is painted again and the
 /// windows' glyphs are the ones sent, not a copy of them.
@@ -445,11 +474,7 @@ fn a_moved_point_repaints_the_bar_and_shares_the_windows_glyphs() {
     let mut held = None;
     for (step, &point) in bounds.iter().take(4).enumerate() {
         window.point_byte = point;
-        let mut frame = frame(vec![window.clone()]);
-        let text = TextSlice { utf8: format!("{point}:0   *scratch*"), face_runs: vec![], raw: vec![], extends: vec![] };
-        frame.height += 30;
-        frame.status_bar = Some(romacs_layout_input::StatusBarSnapshot { x: 0, y: frame.height - 30, width: frame.width, height: 30, text, face: FaceHandle(0),
-            faces: vec![face("Liberation Sans", 16.0)], window: 1, focused: true, marks: romacs_layout_input::BandMarks::default() });
+        let frame = barred(&window, &format!("{point}:0   *scratch*"));
         let (painted, _) = engine.layout_frame(&frame, step as u64 + 1, cursor).unwrap();
         if let Some(held) = &held {
             assert!(painted.glyphs.shares(held), "step {step}: the windows' glyphs were copied");

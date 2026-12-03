@@ -273,7 +273,9 @@ impl LayoutEngine {
             && last.snapshot.windows.iter().zip(&snapshot.windows).all(|(a, b)| a.snapshot.faces.len() == b.snapshot.faces.len()));
         if moved && let Some(last) = self.last.as_mut() {
             let bars = last.snapshot.tab_bar != snapshot.tab_bar || last.snapshot.status_bar != snapshot.status_bar;
-            last.ends = cursors_moved(snapshot, &mut last.frame, &last.bars, cursor, &mut self.store)?;
+            // Bars alone changed: the windows' cursors and ends stay.
+            let points = !last.snapshot.windows_lay_out_like(snapshot, true);
+            cursors_moved(snapshot, &mut last.frame, &last.bars, cursor, points.then_some(&mut last.ends), &mut self.store)?;
             // Only cursors moved: the same layout. Bars painted again: another.
             if bars { last.frame.layout_identity = next_layout_identity(); }
             if self.store.check {
@@ -408,21 +410,23 @@ pub fn layout_frame_with_cursors(snapshot: &FrameSnapshot, presentation: u64, se
 
 /// SNAPSHOT laid out in FRAME, laid out from a snapshot whose windows
 /// differ only in where point is: its windows' glyphs as they are (FRAME
-/// before BARS), their cursors placed anew, its bars painted again.
-fn cursors_moved(snapshot: &FrameSnapshot, frame: &mut FrameGlyphBuffer, bars: &Bars, cursor: Option<(u64, Color)>, store: &mut Store) -> Result<Vec<WindowEnd>, String> {
+/// before BARS), their cursors placed anew where a point moved (into
+/// ENDS; none walks its window where none did), its bars painted again.
+fn cursors_moved(snapshot: &FrameSnapshot, frame: &mut FrameGlyphBuffer, bars: &Bars, cursor: Option<(u64, Color)>, ends: Option<&mut Vec<WindowEnd>>, store: &mut Store) -> Result<(), String> {
     store.rules(snapshot.font_selection, &snapshot.font_alternatives, &snapshot.fontsets, &snapshot.no_font);
     bars.undo(frame);
-    frame.window_cursors.clear();
-    let mut ends = Vec::with_capacity(snapshot.windows.len());
-    store.cache.begin();
-    for placed in &snapshot.windows {
-        let owns = |&(id, _): &(u64, Color)| placed.snapshot.mode_line.is_some() || id == placed.snapshot.id;
-        let cursor = cursor.filter(owns).map(|(id, color)| (id == placed.snapshot.id, color));
-        ends.push(store.kept(&romacs_layout_input::OneColumn, |kept| window::append_window(&placed.snapshot, Some(frame), kept, px::of(placed.x), px::of(placed.y), cursor, window::Paint::Cursor))?);
+    if let Some(ends) = ends {
+        frame.window_cursors.clear();
+        ends.clear();
+        store.cache.begin();
+        for placed in &snapshot.windows {
+            let owns = |&(id, _): &(u64, Color)| placed.snapshot.mode_line.is_some() || id == placed.snapshot.id;
+            let cursor = cursor.filter(owns).map(|(id, color)| (id == placed.snapshot.id, color));
+            ends.push(store.kept(&romacs_layout_input::OneColumn, |kept| window::append_window(&placed.snapshot, Some(frame), kept, px::of(placed.x), px::of(placed.y), cursor, window::Paint::Cursor))?);
+        }
+        store.cache.finish();
     }
-    store.cache.finish();
-    paint_bars(frame, snapshot, store.resolver()?)?;
-    Ok(ends)
+    paint_bars(frame, snapshot, store.resolver()?)
 }
 
 /// No cursor in a window of SNAPSHOT whose cursor `internal-show-cursor`
