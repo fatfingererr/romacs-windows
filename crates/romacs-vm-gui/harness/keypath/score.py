@@ -46,24 +46,38 @@ def dominant(pixels: bytes) -> tuple[int, ...]:
 
 
 def lit_paper(cell: bytes, width: int, paper=BG) -> list[tuple[int, ...]]:
-    """Each column's paper as the caret's glow lights it: the column's most
-    lit paper pixel short of the caret itself, else the background. A bar's
-    glow is even down its height, so a glyph's fringe beside the caret is
-    tinted as the paper above and below it is."""
-    lit = [paper] * width
+    """Each column's paper as the caret's glow lights it: the column's
+    commonest lit paper pixel short of the caret itself, else PAPER. A
+    bar's glow is even down its height, so a glyph's fringe beside the
+    caret is tinted as the paper above and below it is, while a glyph's
+    own caret-coloured ink (a string's quote) is too few to be the paper."""
+    lit = [Counter() for _ in range(width)]
     for i in range(0, len(cell), 4):
-        rgb, column = tuple(cell[i:i+3]), (i // 4) % width
-        if caret_light(rgb, paper) and not near(rgb, CURSOR) and rgb[0] > lit[column][0]:
-            lit[column] = rgb
-    return lit
+        rgb = tuple(cell[i:i+3])
+        if caret_light(rgb, paper) and not near(rgb, CURSOR):
+            lit[(i // 4) % width][rgb] += 1
+    return [column.most_common(1)[0][0] if column else paper for column in lit]
+
+
+def unlit(rgb, lit, paper=BG) -> tuple[float, ...]:
+    """RGB with the caret's glow taken off: the glow blends CURSOR over the
+    column by the share LIT, the column's lit paper, shows over PAPER."""
+    share = (lit[0] - paper[0]) / (CURSOR[0] - paper[0])
+    if share <= 0 or share >= 0.9:
+        return tuple(rgb)
+    return tuple((v - share*c) / (1 - share) for v, c in zip(rgb, CURSOR))
 
 
 def ink(cell: bytes, width: int | None = None, paper=BG) -> bytes:
     """Which pixels of CELL are a glyph's: far from their PAPER and not
-    caret light. Given the cell's WIDTH, the paper is lit by the caret's glow."""
+    caret light. Given the cell's WIDTH, each pixel is first unlit of the
+    caret's glow its column shows."""
     lit = lit_paper(cell, width, paper) if width else None
-    return bytes(max(abs(a - b) for a, b in zip(cell[i:i+3], lit[(i // 4) % width] if lit else paper)) > INK_DELTA
-                 and not caret_light(cell[i:i+3], paper) for i in range(0, len(cell), 4))
+    def far(i):
+        rgb = cell[i:i+3]
+        base = unlit(rgb, lit[(i // 4) % width], paper) if lit else rgb
+        return max(abs(a - b) for a, b in zip(base, paper)) > INK_DELTA
+    return bytes(far(i) and not caret_light(cell[i:i+3], paper) for i in range(0, len(cell), 4))
 
 
 def caret_pixels(frame: Frame) -> list[tuple[int, int]]:
