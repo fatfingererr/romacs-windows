@@ -200,8 +200,8 @@ mod tests {
 
     struct NoLayout;
     impl LayoutHost for NoLayout {
-        fn measure(&mut self, _: &MeasureInput) -> Result<Measured, String> { Err("none".into()) }
-        fn lay_out(&mut self, _: &FrameSnapshot) -> Result<Vec<WindowEnd>, String> { Err("none".into()) }
+        fn measure(&mut self, _: &MeasureInput, _: &dyn romacs_layout_input::Columns) -> Result<Measured, String> { Err("none".into()) }
+        fn lay_out(&mut self, _: &FrameSnapshot, _: &dyn romacs_layout_input::Columns) -> Result<Vec<WindowEnd>, String> { Err("none".into()) }
     }
 
     struct NoKeys;

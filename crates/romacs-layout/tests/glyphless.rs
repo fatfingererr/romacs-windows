@@ -36,7 +36,7 @@ fn lay_out(text: &str, no_font: NoFont) -> FrameGlyphBuffer {
 fn measured(text: &str, no_font: NoFont) -> Vec<u32> {
     let input = MeasureInput { font_selection: Default::default(), font_alternatives: Default::default(), fontsets: Default::default(), faces: vec![face("Liberation Mono")],
         text: slice(text), no_font };
-    LayoutEngine::new().unwrap().measure(&input).expect("measuring a character no font has succeeds").glyphs.iter().map(|g| g.0).collect()
+    LayoutEngine::new().unwrap().measure(&input, &romacs_layout_input::OneColumn).expect("measuring a character no font has succeeds").glyphs.iter().map(|g| g.0).collect()
 }
 
 /// The text row's characters: each one's x and width.

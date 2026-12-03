@@ -964,6 +964,7 @@ impl Vm {
                 state.kill();
                 **b = bytes::ByteBuffer::empty(state, retained);
             }
+            // HOST(pure): the buffer's own state, not a process
             Object::Buffer(b) => b.kill(retained),
             _ => unreachable!("buffer"),
         }

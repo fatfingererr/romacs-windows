@@ -134,11 +134,6 @@ system; then GNU's function runs."
                    default-frame-alist nil)))
     (frame-notice-user-settings)))
 
-(defun romacs-startup-screen-close ()
-  "Close the *Romacs* startup screen: kill it and quit its window."
-  (interactive)
-  (quit-window t))
-
 (defvar-keymap romacs-startup-screen-map
   :doc "The *Romacs* startup screen's keys: typing does nothing, SPC and
 DEL scroll, q closes it (`romacs-startup-screen-close')."
@@ -147,6 +142,15 @@ DEL scroll, q closes it (`romacs-startup-screen-close')."
   "S-SPC" #'scroll-down-command
   "SPC"   #'scroll-up-command
   "q"     #'romacs-startup-screen-close)
+
+(defun romacs-startup-screen-close ()
+  "Close the *Romacs* startup screen: kill it and quit its window.
+It applies only to a buffer with the startup screen's keys."
+  (declare (completion (lambda (_ buffer)
+                         (eq (with-current-buffer buffer (current-local-map))
+                             romacs-startup-screen-map))))
+  (interactive)
+  (quit-window t))
 
 (defun romacs-gui-loadup-startup-buffer (name)
   "The startup screen, the buffer NAME, built if it is not live.

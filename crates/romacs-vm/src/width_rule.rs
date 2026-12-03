@@ -20,6 +20,15 @@ pub(crate) struct WidthRule {
     table: Option<CharTableView>,
     parents: Vec<CharTableView>,
     ctl_arrow: bool,
+    /// The tables' identities and writes, and `ctl-arrow`: what changes
+    /// whenever the rule does (`Columns::key`).
+    key: u64,
+}
+
+/// A layout in character cells counts a character's columns by the rule.
+impl romacs_layout_input::Columns for WidthRule {
+    fn key(&self) -> u64 { self.key }
+    fn columns(&self, ch: char) -> u32 { u32::try_from(self.width(ch as u32)).unwrap_or(u32::MAX) }
 }
 
 impl WidthRule {
@@ -44,7 +53,7 @@ impl WidthRule {
     /// Tab stops every TAB columns, `ctl-arrow' on, and every other
     /// non-ASCII character one column: character.c's defaults.
     #[cfg(test)]
-    pub(crate) fn plain(tab: usize) -> WidthRule { WidthRule { tab, table: None, parents: vec![], ctl_arrow: true } }
+    pub(crate) fn plain(tab: usize) -> WidthRule { WidthRule { tab, table: None, parents: vec![], ctl_arrow: true, key: 0 } }
     /// The columns of S's characters, tabs counted from column 0.
     pub(crate) fn string_columns(&self, s: &str) -> usize {
         s.chars().fold(0, |column, c| column + self.columns(c as u32, column))
@@ -69,11 +78,14 @@ impl Vm {
         let tab = tab.integer_value().filter(|n| (1..=1000).contains(n)).unwrap_or(8) as usize;
         let ctl_arrow = ctl_arrow != Value::NIL && ctl_arrow != Value::UNBOUND;
         let (mut first, mut parents) = (None, vec![]);
+        let mut key = rustc_hash::FxHasher::default();
+        std::hash::Hash::hash(&ctl_arrow, &mut key);
         while let Some(Object::CharTable(t)) = self.object_if(table) {
             if parents.len() >= 64 { break; }
             if first.is_none() { first = Some(t.view()) } else { parents.push(t.view()) }
+            std::hash::Hash::hash(&t.edits(), &mut key);
             table = t.parent();
         }
-        WidthRule { tab, table: first, parents, ctl_arrow }
+        WidthRule { tab, table: first, parents, ctl_arrow, key: std::hash::Hasher::finish(&key) }
     }
 }
