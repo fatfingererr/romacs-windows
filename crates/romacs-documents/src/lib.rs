@@ -4,7 +4,8 @@
 //! threads. A `MuPDF` document cannot cross threads, so each worker keeps its
 //! own handle per open document, opened lazily from the path and password,
 //! and pages render in parallel. Render jobs and blocking queries share one
-//! priority queue (`queue.rs`); Lisp only sends commands.
+//! priority queue (`queue.rs`); an open runs on its caller's thread, behind
+//! no job. Lisp only sends commands.
 //!
 //! Coordinates are PDF points with the origin at the page's top-left, and
 //! pages are numbered from 1.
@@ -37,6 +38,9 @@ pub struct DocInfo {
     pub id: DocId,
     pub pages: u32,
     pub title: Option<String>,
+    /// Page 1's (width, height) in points: a view lays pages out at it
+    /// until [`Engine::page_sizes`], which reads every page, answers.
+    pub first_page: (f32, f32),
 }
 
 /// Where a link or heading leads.

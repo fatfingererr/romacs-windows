@@ -7100,54 +7100,6 @@ Turning on DNS mode runs `dns-mode-hook'.
 (register-definition-prefixes "dns-mode" '("dns-mode-"))
 
 
-;;; Generated autoloads from doc-view.el
-
-(autoload 'doc-view-mode-p "doc-view"
-"Return non-nil if document type TYPE is available for `doc-view'.
-Document types are symbols like `dvi', `ps', `pdf', `epub',
-`cbz', `fb2', `xps', `oxps', or `odf' (any OpenDocument format).
-
-(fn TYPE)")
-(autoload 'doc-view-mode "doc-view"
-"Major mode in DocView buffers.
-
-DocView Mode is an Emacs document viewer.  It displays PDF, PS
-and DVI files (as PNG or SVG images) in Emacs buffers.
-
-You can use \\<doc-view-mode-map>\\[doc-view-toggle-display] to
-toggle between displaying the document or editing it as text.
-\\{doc-view-mode-map}" t)
-(autoload 'doc-view-mode-maybe "doc-view"
-"Switch to `doc-view-mode' if possible.
-If the required external tools are not available, then fallback
-to the next best mode.")
-(autoload 'doc-view-minor-mode "doc-view"
-"Toggle displaying buffer via Doc View (Doc View minor mode).
-
-See the command `doc-view-mode' for more information on this mode.
-
-This is a minor mode.  If called interactively, toggle the `Doc-View
-minor mode' mode.  If the prefix argument is positive, enable the mode,
-and if it is zero or negative, disable the mode.
-
-If called from Lisp, toggle the mode if ARG is `toggle'.  Enable the
-mode if ARG is nil, omitted, or is a positive number.  Disable the mode
-if ARG is a negative number.
-
-To check whether the minor mode is enabled in the current buffer,
-evaluate the variable `doc-view-minor-mode'.
-
-The mode's hook is called both when the mode is enabled and when it is
-disabled.
-
-(fn &optional ARG)" t)
-(autoload 'doc-view-bookmark-jump "doc-view"
-"
-
-(fn BMK)")
-(register-definition-prefixes "doc-view" '("doc-view-"))
-
-
 ;;; Generated autoloads from progmodes/dockerfile-ts-mode.el
 
 (autoload 'dockerfile-ts-mode "dockerfile-ts-mode"
