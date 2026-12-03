@@ -1638,3 +1638,91 @@ fn a_window_waiting_on_a_running_parse_owes_no_frame_at_once() {
     assert!(deferred_frame(&mut vm), "with no parse running, the kept frame owes the next at once");
     assert!(!deferred_frame(&mut vm), "which parses");
 }
+
+/// A visited text shown while its early parse runs fontifies its first
+/// screen from a parse of the rows it shows (a view tree, the evaluator's
+/// one parse), not stopgap faces: the window's fontifier sees a tree that
+/// ends short of the text. Once the whole tree lands, the text the view
+/// fontified is fontified again from it, and the parser's tree is the whole
+/// parse's.
+#[test]
+fn a_first_screen_fontifies_from_a_parse_of_its_rows() {
+    let mut vm = gnu_lisp(&[]);
+    vm.set_gc_stress(0);
+    vm.eval_source("(require 'treesit)").unwrap();
+    vm.eval_source(&format!("(progn {SYSTEM_SETUP} \
+        (with-current-buffer (get-buffer-create \"ts-view\") \
+          (dotimes (i 40000) (insert (format \"int f%d (int a) {{ return a + %d; }}\\n\" i i))) \
+          (goto-char (point-min)) \
+          (romacs--treesit-parse-early 'c) \
+          (setq treesit-test-parser (treesit-parser-create 'c)) \
+          (setq-local ts-root-ends nil) \
+          (setq-local fontification-functions (list (lambda (pos) \
+            (push (treesit-node-end (treesit-parser-root-node treesit-test-parser)) ts-root-ends) \
+            (put-text-property pos (min (point-max) (+ pos 2000)) 'fontified t))))) \
+        (set-window-buffer nil (get-buffer \"ts-view\")))")).unwrap();
+    vm.set_background_wake(std::sync::Arc::new(|| {}));
+    let before = romacs_vm::treesit_parses_on_this_thread();
+    deferred_frame(&mut vm);
+    let first = vm.eval_source("(with-current-buffer \"ts-view\" \
+        (list (romacs--treesit-parsing-p) (and ts-root-ends (< (apply #'max ts-root-ends) (point-max))) \
+              (and (get-text-property 1 'fontified) t)))").unwrap().display().unwrap();
+    assert_eq!(first, "(t t t)", "the first frame fontified from a view tree while the whole parse ran");
+    assert_eq!(romacs_vm::treesit_parses_on_this_thread(), before + 1, "the view was the evaluator's one parse");
+    vm.eval_source("(with-current-buffer \"ts-view\" (setq ts-root-ends nil))").unwrap();
+    wait_landed(&mut vm, "ts-view");
+    while deferred_frame(&mut vm) {}
+    deferred_frame(&mut vm);
+    let landed = vm.eval_source("(with-current-buffer \"ts-view\" \
+        (list (and ts-root-ends (= (apply #'min ts-root-ends) (point-max))) (and (get-text-property 1 'fontified) t)))")
+        .unwrap().display().unwrap();
+    assert_eq!(landed, "(t t)", "the landing fontified the first screen again from the whole tree");
+    assert_eq!(romacs_vm::treesit_parses_on_this_thread(), before + 1, "the whole tree was the early parse's");
+    assert_eq!(tree_is_a_parse(&mut vm, "ts-view"), "t");
+}
+
+/// A first screen inside a comment longer than its view parses a view wide
+/// enough to close it: the window's fontifier sees the comment, not the
+/// error an unterminated comment leaves.
+#[test]
+fn a_first_screen_inside_a_long_comment_sees_the_comment() {
+    assert_eq!(first_screen_node_at_line("", 5), "(t \"comment\")");
+}
+
+/// xdisp.c's top: a short comment, then one that runs past the view.
+#[test]
+fn a_first_screen_over_a_comment_past_its_view_sees_the_comment() {
+    assert_eq!(first_screen_node_at_line("/* Short. */\\n\\n", 10), "(t \"comment\")");
+}
+
+/// Whether a buffer's first parse is running when its first screen is
+/// fontified, and the node type at line LINE then: PREFIX, a 2000-line
+/// comment, and 40,000 functions, shown from the top.
+fn first_screen_node_at_line(prefix: &str, line: usize) -> String {
+    let mut vm = gnu_lisp(&[]);
+    vm.set_gc_stress(0);
+    vm.eval_source("(require 'treesit)").unwrap();
+    vm.eval_source(&format!("(progn {SYSTEM_SETUP} \
+        (with-current-buffer (get-buffer-create \"ts-view-comment\") \
+          (insert \"{prefix}/* A long comment.\\n\") \
+          (dotimes (i 2000) (insert (format \" * line %d of it\\n\" i))) \
+          (insert \" */\\n\") \
+          (dotimes (i 40000) (insert (format \"int f%d (int a) {{ return a + %d; }}\\n\" i i))) \
+          (goto-char (point-min)) \
+          (romacs--treesit-parse-early 'c) \
+          (setq treesit-test-parser (treesit-parser-create 'c)) \
+          (setq-local ts-first-type nil) \
+          (setq-local fontification-functions (list (lambda (pos) \
+            (unless ts-first-type \
+              (setq ts-first-type (treesit-node-type (treesit-node-at \
+                (save-excursion (goto-char (point-min)) (forward-line {line}) (+ 3 (point))) treesit-test-parser)))) \
+            (put-text-property pos (min (point-max) (+ pos 2000)) 'fontified t))))) \
+        (set-window-buffer nil (get-buffer \"ts-view-comment\")))")).unwrap();
+    vm.set_background_wake(std::sync::Arc::new(|| {}));
+    deferred_frame(&mut vm);
+    let first = vm.eval_source("(with-current-buffer \"ts-view-comment\" (list (romacs--treesit-parsing-p) ts-first-type))")
+        .unwrap().display().unwrap();
+    wait_landed(&mut vm, "ts-view-comment");
+    while deferred_frame(&mut vm) {}
+    first
+}
