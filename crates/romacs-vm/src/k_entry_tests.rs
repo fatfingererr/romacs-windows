@@ -1,5 +1,5 @@
 //! A continuation's call (`K_CODE[0]`, a hook member's) remembers the
-//! symbol whose closure it last entered (`KEntry`) and enters it again
+//! symbols whose closures it entered (`KEntry`) and enters them again
 //! without resolving the symbol, for as long as no function cell is
 //! written: a redefinition is seen on the next call, a running call keeps
 //! its target, and an alias, a macro, an autoload and a private obarray's
@@ -39,6 +39,8 @@ fn two_members_taking_turns_each_run_their_own_function() {
          (nreverse k-entry-log)",
     );
     assert_eq!(result, "((f 0) (g 0) (f 1) (g 1) (f 2) (g 2))");
+    // Each keeps its own entry: only their first calls resolve.
+    assert!(vm.k_entry_hits >= 4, "only {} member calls skipped resolving", vm.k_entry_hits);
 }
 
 #[test]
