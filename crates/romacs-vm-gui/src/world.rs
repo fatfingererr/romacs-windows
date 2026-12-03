@@ -137,7 +137,7 @@ fn recipe() -> Result<Vec<String>, String> {
 
 fn recipe_for(dir: &Path) -> Vec<String> {
     vec!["consumer romacs-vm-gui".to_owned(), "launch loadup live".into(),
-         format!("lisp {}", dir.display()), crate::loadup::lisp_subdirs_recipe(dir)]
+         format!("lisp {}", dir.display()), startup::lisp_subdirs_recipe(dir)]
 }
 
 /// Where a launch keeps its worlds when no --world-store names a place:

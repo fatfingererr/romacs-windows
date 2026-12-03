@@ -385,31 +385,6 @@ pub fn installed_load_path(dir: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(path.into_iter().map(PathBuf::from).collect())
 }
 
-/// Recipe line naming the Lisp tree's subdirectory set, so deleting or
-/// restoring a directory (e.g. `lisp/obsolete`) changes the world key
-/// instead of reusing a world built with a stale `load-path`.
-pub fn lisp_subdirs_recipe(dir: &Path) -> String {
-    let root = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-    let mut names: Vec<String> = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(&root) {
-        for entry in entries.flatten() {
-            if entry.path().is_dir() {
-                names.push(entry.file_name().to_string_lossy().into_owned());
-            }
-        }
-    }
-    for path in installed_load_path(&root).unwrap_or_default().into_iter()
-        .chain(crate::startup::bundled_load_path(&root).unwrap_or_default())
-    {
-        if let Ok(rel) = path.strip_prefix(&root) && !rel.as_os_str().is_empty() {
-            names.push(rel.to_string_lossy().into_owned());
-        }
-    }
-    names.sort();
-    names.dedup();
-    format!("lisp-subdirs {}", serde_json::to_string(&names).unwrap_or_default())
-}
-
 /// Run `bootstrap` (lisp/session/romacs-loadup-bootstrap.el, the chain the batch
 /// package runner preloads) on `load_path`, as that runner does: the path is
 /// already GNU's installed one, so the drive adds no subdirs step and no
