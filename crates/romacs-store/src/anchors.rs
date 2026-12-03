@@ -651,7 +651,7 @@ mod tests {
 
     #[test]
     fn the_first_edit_after_a_snapshot_copies_a_path() {
-        // The arena has m / 64 chunks; an edit copies O(log m) of them.
+        // The arena has m / 128 chunks; an edit copies O(log m) of them.
         for m in [1_000_u32, 10_000, 100_000] {
             let log = m.ilog2() as usize;
             let mid = m as usize * 2;
