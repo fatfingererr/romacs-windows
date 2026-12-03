@@ -194,7 +194,7 @@ mod control_tests {
         Engine {
             vm,
             code: vec![],
-            frames: vec![],
+            frames_base: 0,
             native_mark: None,
             apply_function: None,
             apply_mark: None,
@@ -305,15 +305,7 @@ mod control_tests {
         let mut e = Engine {
             vm: &mut vm,
             code: vec![],
-            frames: vec![Frame {
-                pc: std::ptr::null(),
-                regs: std::ptr::null_mut(),
-                dest: 0,
-                function: 0,
-                dynamic: 0,
-                controls_base: 0,
-                mark: NO_MARK,
-            }],
+            frames_base: 0,
             native_mark: None,
             apply_function: None,
             apply_mark: None,
@@ -677,12 +669,6 @@ pub(super) struct Program {
     /// (`clear_registers`): what they hold is valid until then.
     dirty: usize,
 }
-/// The activation records an engine starts with room for: few, so the
-/// buffer comes from the allocator's small-size cache, as most runs (a call
-/// from Rust, a form) stay shallow; a deep run's grows as a `Vec` does. The
-/// 512 it reserved before were a large allocation and its free at every
-/// entry and exit.
-const FRAMES: usize = 16;
 impl Program {
     /// Whether it holds no lowered code: no instruction, whose handlers are
     /// function pointers, and no entry cache, which points into the code.
@@ -1023,11 +1009,14 @@ impl Inst {
 /// One record per call: the suspended caller's resume state, and the
 /// backtrace entry the entered activation gives back when it leaves. Six
 /// words (`frame_is_48_bytes_without_drop`): register and function ids are
-/// narrow.
+/// narrow. Kept in `MutatorRest::frames`, each engine owning the frames from
+/// its `frames_base`. The caller's instruction and registers are addresses
+/// (`Send`, as `MutatorRest::site_leaf`): a register file never moves under
+/// a frame but by `grow_registers`, which rebases them.
 #[derive(Clone, Copy)]
-struct Frame {
-    pc: *const Inst,
-    regs: *mut Value,
+pub(crate) struct Frame {
+    pc: usize,
+    regs: usize,
     dest: u32,
     function: u32,
     dynamic: usize,
@@ -1184,7 +1173,7 @@ fn run_in_signal<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, form: &Form, 
         let saved_depth = e.vm.mutator.eval_depth;
         // A refused activation has already incremented GNU's depth, even though
         // no register frame was installed for it.
-        e.vm.mutator.eval_depth = failed_depth.unwrap_or(e.depth_base + e.frames.len());
+        e.vm.mutator.eval_depth = failed_depth.unwrap_or(e.depth_base + e.frame_count());
         let token = e.vm.max_ensure_room(room);
         e.vm.mutator.propagated_escape = None;
         e.vm.mutator.propagated_eval_depth = None;
@@ -1323,9 +1312,9 @@ fn land(e: &mut Engine<'_>, original: &Option<String>) -> Option<usize> {
 /// Leave this activation for its caller's (true), or end the engine with the
 /// escape as its error, or as the escape it propagates to an `eval' caller.
 fn leave_frame(e: &mut Engine<'_>, original: &Option<String>) -> bool {
-    if let Some(frame) = e.frames.pop() {
+    if let Some(frame) = e.pop_frame() {
         leave_call(e, frame.mark);
-        e.regs = frame.regs;
+        e.regs = frame.regs as *mut Value;
         e.function = frame.function as usize;
         e.dynamic = frame.dynamic;
         e.controls_base = frame.controls_base;
@@ -1470,7 +1459,9 @@ pub(super) struct Engine<'a> {
     /// The end of `apply`'s spread while it is pending, else 0: the top a
     /// collection traces covers it (`Suspended::top`).
     spread_end: usize,
-    frames: Vec<Frame>,
+    /// The first of `MutatorRest::frames` this engine owns: those below
+    /// are suspended outer engines'.
+    frames_base: usize,
     native_mark: Option<usize>,
     apply_function: Option<Value>,
     // Until entry, a spreader's calls have no physical callee to unwind them.
@@ -1504,6 +1495,26 @@ pub(super) struct Engine<'a> {
     resume: Option<(*mut Value, *const Inst)>,
 }
 impl Engine<'_> {
+    /// Set GNU's eval depth to this engine's, giving the old one back.
+    fn swap_eval_depth(&mut self) -> usize {
+        let depth = self.depth_base + self.frame_count();
+        std::mem::replace(&mut self.vm.mutator.eval_depth, depth)
+    }
+    /// How many frames this engine owns (`frames_base`).
+    #[inline(always)]
+    fn frame_count(&self) -> usize {
+        self.vm.mutator_rest.frames.len() - self.frames_base
+    }
+    /// This engine's innermost frame, if it has one.
+    #[inline(always)]
+    fn top_frame(&self) -> Option<&Frame> {
+        if self.frame_count() == 0 { None } else { self.vm.mutator_rest.frames.last() }
+    }
+    /// Pop this engine's innermost frame, never an outer engine's.
+    #[inline(always)]
+    fn pop_frame(&mut self) -> Option<Frame> {
+        if self.frame_count() == 0 { None } else { self.vm.mutator_rest.frames.pop() }
+    }
     fn in_cleanup(&self) -> bool {
         self.controls.iter().any(Control::is_cleanup)
     }
@@ -1791,6 +1802,7 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor
     let mark = vm.mutator.dynamic.len();
     let handler_mark = vm.mutator.signal_handlers.len();
     let backtrace_mark = vm.mutator.backtrace.frames.len();
+    let frames_base = vm.mutator_rest.frames.len();
     let vm_propagate = std::mem::take(&mut vm.mutator.propagate_next);
     let mut engine = Engine {
         stack_used: width.max(args.len()).max(program.dirty),
@@ -1799,7 +1811,7 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor
         depth_base: vm.mutator.eval_depth,
         vm,
         code: program.code,
-        frames: Vec::with_capacity(FRAMES),
+        frames_base,
         native_mark: None,
         apply_function: None,
         apply_mark: None,
@@ -1895,6 +1907,10 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor
     }
     engine.vm.mutator.signal_handlers.truncate(handler_mark);
     engine.vm.trace_leave(backtrace_mark);
+    // A fatal image failure ends the engine with frames left; they point
+    // into the file it gives back.
+    debug_assert!(engine.fatal_image_failure || engine.frame_count() == 0, "an engine ends with its frames popped");
+    engine.vm.mutator_rest.frames.truncate(frames_base);
     put_back_program(&mut engine, spare && once);
     engine.vm.mutator.execution_fatal = engine.fatal_image_failure;
     engine.vm.mutator.rooted_write = rooted_write;
@@ -2550,7 +2566,7 @@ unsafe fn ret(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
         }
         // The return's one hook test, in place of `trace_leave''s.
         if en.vm.profiler.active
-            && let Some(frame) = en.frames.last()
+            && let Some(frame) = en.top_frame()
             && frame.mark != NO_MARK
         {
             if en.vm.profiler.exit_flags && en.vm.mutator.backtrace.exit_flagged_from(frame.mark) {
@@ -2559,14 +2575,15 @@ unsafe fn ret(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
             }
             en.vm.hooked_leave(frame.mark);
         }
-        if let Some(frame) = en.frames.pop() {
+        if let Some(frame) = en.pop_frame() {
             leave_return(en, frame.mark);
-            *frame.regs.add(frame.dest as usize) = value;
+            let regs = frame.regs as *mut Value;
+            *regs.add(frame.dest as usize) = value;
             en.function = frame.function as usize;
             en.dynamic = frame.dynamic;
             en.controls_base = frame.controls_base;
-            en.regs = frame.regs;
-            next(e, frame.regs, frame.pc)
+            en.regs = regs;
+            next(e, regs, frame.pc as *const Inst)
         } else {
             value
         }
@@ -2641,7 +2658,7 @@ unsafe fn sealed_call(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
 /// two compares; everything else, including GNU's clamp, takes the cold path.
 #[inline(always)]
 fn depth_room(e: &mut Engine<'_>) -> bool {
-    let attempted = e.depth_base + e.frames.len() + 1;
+    let attempted = e.depth_base + e.frame_count() + 1;
     // A buffer-local limit makes the current buffer's binding the one read.
     let limit = if e.vm.forwarded.eval_limit_symbol == usize::MAX { e.vm.forwarded.eval_limit() } else { e.vm.eval_limit() };
     if limit >= 100 && attempted as u64 <= limit as u64 && eval_depth::stack_pointer() >= e.native_floor {
@@ -2820,7 +2837,7 @@ fn debugger_form(vm: &Vm, args: &[Value]) -> Form {
 fn nested_with_room<'a, 'b, B: Plain>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, call: Nested<'_>, b: B,
     then: impl FnOnce(&mut Engine<'a>, B, Value) + Copy + 'static) -> bool {
     let token = m.leaf((), |e, ()| {
-        let saved_depth = std::mem::replace(&mut e.vm.mutator.eval_depth, e.depth_base + e.frames.len());
+        let saved_depth = e.swap_eval_depth();
         let token = e.vm.max_ensure_room(200);
         e.vm.mutator.eval_depth = saved_depth;
         token
@@ -3810,9 +3827,9 @@ unsafe fn enter_frame_marked(
         // or a lambda list's retry included.
         en.spread_end = 0;
         // The function-id entry cache guarantees lowering before frame entry.
-        en.frames.push(Frame {
-            pc: pc.add(1),
-            regs: r,
+        en.vm.mutator_rest.frames.push(Frame {
+            pc: pc.add(1) as usize,
+            regs: r as usize,
             dest: (*pc).a as u32,
             function: en.function as u32,
             dynamic: en.dynamic,
@@ -4116,7 +4133,7 @@ fn read_body<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, read: Box<
         e.vm.mutator.propagated_escape = None;
         e.vm.mutator.propagated_escape_hooked = false;
         e.vm.mutator.propagated_eval_depth = None;
-        std::mem::replace(&mut e.vm.mutator.eval_depth, e.depth_base + e.frames.len())
+        e.swap_eval_depth()
     });
     lend::read(&mut m, gc.by_ref(), (target, start, argc), (pc, saved_depth), |e, (pc, saved_depth), step| {
         // As at a generated call's return: a requested poll is `take_step''s.
@@ -4251,9 +4268,9 @@ unsafe fn take_step(
         };
         let k = e.vm.mutator.stack.as_mut_ptr().add(offset);
         if !resuming {
-            e.frames.push(Frame {
-                pc: pc.add(1),
-                regs: r,
+            e.vm.mutator_rest.frames.push(Frame {
+                pc: pc.add(1) as usize,
+                regs: r as usize,
                 dest: (*pc).a as u32,
                 function: e.function as u32,
                 dynamic: e.dynamic,
@@ -5175,12 +5192,15 @@ fn grow_registers(e: &mut Engine<'_>, r: *mut Value, need: usize) -> Option<*mut
     let offset = |p: *mut Value| (p as usize).wrapping_sub(old_base) / std::mem::size_of::<Value>();
     let current = offset(r);
     let regs = offset(e.regs);
-    let frames: Vec<usize> = e.frames.iter().map(|frame| offset(frame.regs)).collect();
+    let slot = |p: usize| p.wrapping_sub(old_base) / std::mem::size_of::<Value>();
     e.vm.mutator.stack.grow(size);
     e.limit = file_limit(&e.vm.mutator.stack);
     let base = e.vm.mutator.stack.as_mut_ptr();
-    for (frame, offset) in e.frames.iter_mut().zip(frames) {
-        frame.regs = base.wrapping_add(offset);
+    // Only this engine's frames: those below `frames_base` are suspended
+    // outer engines', in files growth does not move.
+    let frames_base = e.frames_base;
+    for frame in &mut e.vm.mutator_rest.frames[frames_base..] {
+        frame.regs = base.wrapping_add(slot(frame.regs)) as usize;
     }
     e.regs = base.wrapping_add(regs);
     Some(base.wrapping_add(current))
@@ -5199,7 +5219,7 @@ fn force_lazy(e: &mut Engine<'_>, function: usize) -> bool {
         e.vm.mutator.propagated_escape = None;
         e.vm.mutator.propagated_eval_depth = None;
         let saved_depth = e.vm.mutator.eval_depth;
-        e.vm.mutator.eval_depth = e.depth_base + e.frames.len();
+        e.vm.mutator.eval_depth = e.depth_base + e.frame_count();
         let result = lend::deferred(e, function);
         e.vm.mutator.eval_depth = saved_depth;
         e.fatal_image_failure |= e.vm.mutator.execution_fatal;
@@ -5486,7 +5506,7 @@ fn nested_then<'a, 'b, B: Plain>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, call:
         e.vm.mutator.propagated_escape = None;
         e.vm.mutator.propagated_eval_depth = None;
         e.vm.loader.propagate += 1;
-        std::mem::replace(&mut e.vm.mutator.eval_depth, e.depth_base + e.frames.len())
+        e.swap_eval_depth()
     });
     lend::nested(m, gc, call, (b, saved_depth), move |e, (b, saved_depth), result| {
         e.vm.loader.propagate -= 1;
@@ -5610,7 +5630,7 @@ fn loader_body<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (pc, cal
         e.vm.mutator.propagated_escape = None;
         e.vm.mutator.propagated_eval_depth = None;
         e.vm.loader.propagate += 1;
-        (frame, std::mem::replace(&mut e.vm.mutator.eval_depth, e.depth_base + e.frames.len()))
+        (frame, e.swap_eval_depth())
     });
     let ok = lend::nested(&mut m, gc.by_ref(), Nested::Loader(p, &frame), (pc.a(), p, (start, argc), saved_depth),
         |e, (dest, p, (start, argc), saved_depth), result| {
