@@ -461,24 +461,30 @@ as `romacs-agent-display' does with ACTION."
                                                     (plist-get item :path)))
                             (buffer-list))))
     (unless buffer
-      (setq buffer (generate-new-buffer (format "*history: %s*" (plist-get item :title))))
-      (with-current-buffer buffer
-        (romacs-agent-history-mode)
-        (setq romacs-agent-history--item item
-              romacs-agent-log--session (romacs-agent--make
-                                         :id (plist-get item :id) :harness (plist-get item :harness)
-                                         :provider (plist-get item :provider) :config-dir (plist-get item :config-dir)
-                                         :cwd (plist-get item :cwd) :title (plist-get item :title) :state 'history
-                                         :tools (make-hash-table :test #'equal) :streamed (make-hash-table :test #'equal))
-              romacs-agent-ui--session romacs-agent-log--session
-              ;; No composer: the transcript is the whole buffer.
-              romacs-agent-log--end (point-max-marker))
-        (set-marker-insertion-type romacs-agent-log--end t))
-      ;; Shown first: its rules fit its window.
-      (romacs-agent-display buffer action)
-      (with-current-buffer buffer
-        (romacs-agent-history-draw romacs-agent-log--session (list :path (plist-get item :path)))
-        (romacs-agent-log--header-show)))
+      (let ((ready nil))
+        (setq buffer (generate-new-buffer (format "*history: %s*" (plist-get item :title))))
+        (unwind-protect
+            (progn
+              (with-current-buffer buffer
+                (romacs-agent-history-mode)
+                (setq romacs-agent-history--item item
+                      romacs-agent-log--session (romacs-agent--make
+                                                 :id (plist-get item :id) :harness (plist-get item :harness)
+                                                 :provider (plist-get item :provider) :config-dir (plist-get item :config-dir)
+                                                 :cwd (plist-get item :cwd) :title (plist-get item :title) :state 'history
+                                                 :tools (make-hash-table :test #'equal) :streamed (make-hash-table :test #'equal))
+                      romacs-agent-ui--session romacs-agent-log--session
+                      ;; No composer: the transcript is the whole buffer.
+                      romacs-agent-log--end (point-max-marker))
+                (set-marker-insertion-type romacs-agent-log--end t))
+              ;; Shown first: its rules fit its window.
+              (romacs-agent-display buffer action)
+              (with-current-buffer buffer
+                (romacs-agent-history-draw romacs-agent-log--session (list :path (plist-get item :path)))
+                (romacs-agent-log--header-show))
+              (setq ready t))
+          (unless ready
+            (when (buffer-live-p buffer) (kill-buffer buffer))))))
     (romacs-agent-display buffer action)
     ;; On its last entry, its end in view: nothing here is typed at.
     (goto-char (point-max))

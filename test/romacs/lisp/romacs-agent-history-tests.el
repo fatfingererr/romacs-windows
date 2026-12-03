@@ -543,6 +543,90 @@ replacement prompt branching from the first."
       (when (buffer-live-p buffer) (kill-buffer buffer))
       (delete-file file))))
 
+(ert-deftest romacs-agent-history-quit-during-earlier-preserves-the-page ()
+  ;; STEP2-05: a quit raised after fill advanced the hole does not drop the
+  ;; page; the page commits atomically and quit lands after it.
+  (skip-unless (fboundp 'romacs--harness-log-open))
+  (let ((file (make-temp-file "romacs-history-interrupt-" nil ".jsonl"))
+        (item nil) (buffer nil) (records (number-sequence 0 169)))
+    (setq item (list :path file :title "int" :harness 'claude :provider "claude" :id "int" :cwd "/"))
+    (unwind-protect
+        (progn
+          (cl-flet ((line (&rest fields) (insert (json-serialize (apply #'romacs-mcp--object fields)) "\n"))
+                    (content (role block) (romacs-mcp--object "role" role "content" (vector block))))
+            (with-temp-file file
+              (line "type" "user" "uuid" "p0" "parentUuid" :null
+                    "message" (romacs-mcp--object "role" "user" "content" "cancel probe prompt"))
+              (dolist (i records)
+                (line "type" "assistant" "uuid" (format "p%d" (1+ i)) "parentUuid" (format "p%d" i)
+                      "message" (content "assistant" (romacs-mcp--object "type" "text"
+                                                                         "text" (format "cancel-probe-%03d" i)))))))
+          (save-window-excursion (setq buffer (romacs-agent-history-open item)))
+          (with-current-buffer buffer
+            (should (string-search "cancel-probe-169" (buffer-string)))
+            (should (eq (key-binding (kbd "e")) #'romacs-agent-log-earlier))
+            (let ((draw (symbol-function 'romacs-agent-log--draw-above)) (fired nil))
+              (cl-letf (((symbol-function 'romacs-agent-log--draw-above)
+                         (lambda (&rest args)
+                           (unless fired
+                             (setq fired t quit-flag t)
+                             (romacs--maybe-quit))
+                           (apply draw args))))
+                (should (eq (condition-case nil
+                                (progn (call-interactively (key-binding (kbd "e")))
+                                       (romacs--maybe-quit))
+                              (quit 'quit))
+                            'quit))
+                (setq quit-flag nil)))
+            (let ((pages 0))
+              (while (and romacs-agent-log--from (< (cl-incf pages) 20))
+                (call-interactively (key-binding (kbd "e")))))
+            (should-not romacs-agent-log--from)
+            (let* ((text (buffer-string))
+                   (missing (seq-remove (lambda (n) (string-search (format "cancel-probe-%03d" n) text)) records)))
+              (should-not missing))))
+      (setq quit-flag nil)
+      (when (buffer-live-p buffer) (kill-buffer buffer))
+      (delete-file file))))
+
+(ert-deftest romacs-agent-history-quit-during-first-open-does-not-cache-empty-view ()
+  ;; STEP2-06: quitting during the first draw kills the half-made buffer so
+  ;; reopening the transcript loads and draws it instead of reusing an empty view.
+  (skip-unless (fboundp 'romacs--harness-log-open))
+  (let* ((file (make-temp-file "romacs-history-open-quit-" nil ".jsonl"))
+         (item (list :path file :title "open-quit" :harness 'claude :provider "claude" :id "oq" :cwd "/"))
+         (open (symbol-function 'romacs--harness-log-open))
+         (opens 0) (buffer nil))
+    (unwind-protect
+        (progn
+          (with-temp-file file
+            (insert (json-serialize
+                     (romacs-mcp--object "type" "user" "uuid" "p0" "parentUuid" :null
+                                         "message" (romacs-mcp--object "role" "user" "content" "open retry prompt")))
+                    "\n"))
+          (cl-letf (((symbol-function 'romacs--harness-log-open)
+                     (lambda (logs) (cl-incf opens) (funcall open logs))))
+            (save-window-excursion
+              (cl-letf (((symbol-function 'romacs-agent-claude-history--page-events)
+                         (lambda (&rest _)
+                           (setq quit-flag t)
+                           (romacs--maybe-quit))))
+                (should (eq (condition-case nil (romacs-agent-history-open item) (quit 'quit)) 'quit))
+                (setq quit-flag nil))
+              ;; No empty view left behind for this path.
+              (should-not (cl-find-if (lambda (b) (equal (plist-get (buffer-local-value 'romacs-agent-history--item b) :path) file))
+                                      (buffer-list)))
+              (setq buffer (romacs-agent-history-open item)))
+            (with-current-buffer buffer
+              (should (= opens 2))
+              (should (string-search "open retry prompt" (buffer-string))))))
+      (setq quit-flag nil)
+      (when (buffer-live-p buffer) (kill-buffer buffer))
+      (dolist (b (buffer-list))
+        (when (equal (plist-get (buffer-local-value 'romacs-agent-history--item b) :path) file)
+          (kill-buffer b)))
+      (delete-file file))))
+
 (ert-deftest romacs-agent-history-reads-a-transcript-however-spaced ()
   ;; A transcript written again by another JSON writer, spaced: read as one
   ;; the harness wrote compactly.
