@@ -86,21 +86,6 @@ impl GapText {
         GapText { buf, gap: len, gap_len: GAP_SLACK, moved: 0, multibyte }
     }
 
-    /// The text CHUNKS hold, LEN bytes in all, its gap at the end; RAW
-    /// lists the raw-byte placeholders to lower to GNU's internal form.
-    #[cfg(test)]
-    pub(crate) fn new<'a>(chunks: impl Iterator<Item = &'a [u8]>, len: usize, raw: &[u32]) -> Self {
-        super::count_copied(len);
-        let mut buf = Vec::with_capacity(len + GAP_SLACK);
-        chunks.for_each(|c| buf.extend_from_slice(c));
-        debug_assert_eq!(buf.len(), len);
-        for &p in raw {
-            buf[p as usize] = super::internal_lead(buf[p as usize]);
-        }
-        buf.resize(len + GAP_SLACK, 0);
-        GapText { buf, gap: len, gap_len: GAP_SLACK, moved: 0, multibyte: true }
-    }
-
     pub(crate) fn len(&self) -> usize {
         self.buf.len() - self.gap_len
     }
@@ -231,10 +216,15 @@ mod tests {
         (*seed >> 33) as usize
     }
 
+    fn gap_of(bytes: &[u8]) -> GapText {
+        let piece = romacs_store::Piece::internal(bytes).unwrap();
+        GapText::from_store(&romacs_store::Text::new(&piece, true))
+    }
+
     #[test]
     fn edits_and_windows_match_a_flat_oracle() {
         let mut oracle = b"hello world, \xc3\xa9t\xc3\xa9 and more text\n".repeat(50);
-        let mut g = GapText::new(oracle.chunks(7), oracle.len(), &[]);
+        let mut g = gap_of(&oracle);
         let mut seed = 7;
         for _ in 0..2000 {
             let len = oracle.len();
@@ -258,7 +248,7 @@ mod tests {
 
     #[test]
     fn a_window_beside_the_gap_moves_nothing() {
-        let mut g = GapText::new([b"abcdefghij".as_slice()].into_iter(), 10, &[]);
+        let mut g = gap_of(b"abcdefghij");
         g.replace(4..5, b"E");
         assert_eq!(g.gap, 5);
         let before = g.buf.clone();
@@ -271,7 +261,7 @@ mod tests {
 
     #[test]
     fn moving_more_than_the_text_asks_for_a_rebuild() {
-        let mut g = GapText::new([vec![b'a'; 100].as_slice()].into_iter(), 100, &[]);
+        let mut g = gap_of(&vec![b'a'; 100]);
         let mut kept = true;
         for i in 0..200 {
             kept &= g.replace(if i % 2 == 0 { 0..0 } else { 99..99 }, b"");

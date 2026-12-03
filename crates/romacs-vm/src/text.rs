@@ -184,17 +184,6 @@ fn placeholder_lead(lead: u8) -> u8 {
     }
 }
 
-/// The internal lead byte of a listed placeholder (only used by `text_gap` tests).
-#[cfg(test)]
-#[inline]
-pub(crate) fn internal_lead(lead: u8) -> u8 {
-    match lead {
-        0xc2 | 0xc3 => lead - 2,
-        0xee => 0xed,
-        _ => lead + 4,
-    }
-}
-
 /// Stand-ins of a placeholder's width (2, 3 or 4 bytes) for a reader that
 /// takes text as Unicode: letters, strong left-to-right as GNU's bidi
 /// classes count what placeholders stand for, never punctuation or space.

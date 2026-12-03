@@ -209,47 +209,6 @@ impl Schema for romacs_store::Buffer<()> {
     }
 }
 
-/// A rope's clone shares its nodes: a copy is built again from its text.
-impl Schema for ropey::Rope {
-    fn walk(&self, w: &mut Walk<'_>) {
-        w.own(self.capacity());
-    }
-    fn any(&self) -> Option<&dyn Any> {
-        Some(self)
-    }
-    fn settle(&mut self, _: &mut Settle) {}
-    fn copy(&self, _: &mut Copier) -> Self {
-        let mut built = ropey::RopeBuilder::new();
-        for chunk in self.chunks() {
-            built.append(chunk);
-        }
-        built.finish()
-    }
-    // A chunk of 64 bytes an element.
-    fn weigh(&self, budget: &mut usize) {
-        *budget = budget.saturating_sub(self.len_bytes() / 64);
-    }
-    // Chunk by chunk, from the byte P is at.
-    fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
-        let mut built = p.made.take().map_or_else(ropey::RopeBuilder::new, crate::copy::unbox::<ropey::RopeBuilder>);
-        if p.at < self.len_bytes() {
-            let (chunks, start, _, _) = self.chunks_at_byte(p.at);
-            // The chunk P is in starts at START: what of it was built is skipped.
-            let mut skip = p.at - start;
-            for chunk in chunks {
-                built.append(&chunk[skip..]);
-                p.at += chunk.len() - skip;
-                skip = 0;
-                if p.at < self.len_bytes() && c.tick() {
-                    p.made = Some(Box::new(built));
-                    return None;
-                }
-            }
-        }
-        Some(built.finish())
-    }
-}
-
 impl Schema for num_bigint::BigUint {
     fn walk(&self, w: &mut Walk<'_>) {
         w.own(self.iter_u64_digits().len() * size_of::<u64>());
