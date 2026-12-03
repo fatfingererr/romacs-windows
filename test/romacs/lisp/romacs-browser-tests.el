@@ -355,6 +355,30 @@ background."
         (while (and (> (funcall count) 0) (< (float-time) until)) (sleep-for 0.05)))
       (should (= (funcall count) 0)))))
 
+(defun romacs-browser-tests--kill-renderers ()
+  "Kill this session's helper's renderers a second from now, as a crash
+does.  Headless CEF ignores `Page.crash' and chrome://crash; a renderer
+is a fork of the sandboxed zygote's own fork, so they are its
+grandchildren."
+  (start-process "kill-renderers" nil "sh" "-c"
+                 (format "sleep 1; h=$(pgrep -P %d -x romacs-browser); for z in $(pgrep -P $h -f -- '--type=zygote --enable'); do for c in $(pgrep -P $z); do kill -9 $(pgrep -P $c); done; done"
+                         (emacs-pid))))
+
+(ert-deftest romacs-browser-crash-fails-its-calls ()
+  "A call whose page's renderer crashes fails at once, and the page is
+dead: the call awaits a promise that never settles."
+  (romacs-browser-tests--with 'cef
+    (let ((page (romacs-browser-open-page (romacs-browser-tests--page dir "a.html" "A")))
+          (started nil))
+      (romacs-browser-wait-load page 30)
+      (romacs-browser-tests--kill-renderers)
+      (setq started (float-time))
+      (should (string-match-p "crashed" (cadr (should-error (romacs-browser-call page "Runtime.evaluate" '(:expression "new Promise(() => {})" :awaitPromise t) 30)))))
+      (should (< (- (float-time) started) 10))
+      (let ((until (+ (float-time) 10)))
+        (while (and (not (plist-get (romacs-browser-page-state page) :dead)) (< (float-time) until)) (sleep-for 0.05)))
+      (should (plist-get (romacs-browser-page-state page) :dead)))))
+
 (defun romacs-browser-tests--close-all (pages)
   "Close PAGES, each owned by a buffer, and deliver events until each is closed."
   (let* ((open (copy-sequence pages))

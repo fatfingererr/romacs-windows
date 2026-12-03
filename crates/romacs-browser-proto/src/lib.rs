@@ -275,7 +275,7 @@ pub enum Push {
     Ready { cef: String, chromium: String, api: u32 },
     State { page: u64, state: PageState },
     /// LOAD is the serial of the load the event ends (a load's end), or of
-    /// the page's latest load (a crash).
+    /// the load the page started last (a crash).
     Event { page: u64, event: PageEvent, status: i64, load: u32 },
     /// The answer to a [`Request::Call`]: OK with the result object as JSON,
     /// or not with the error's message.

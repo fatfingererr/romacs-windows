@@ -196,17 +196,22 @@ impl Helper {
         entry.requested.push((load, url.map(str::to_owned)));
     }
 
+    /// Fail PAGE's calls in flight with WHY: their answers will not come.
+    pub fn fail_calls(&mut self, page: u64, why: &str) {
+        let failed: Vec<i32> = self.calls.iter().filter(|(_, (of, _))| *of == page).map(|(id, _)| *id).collect();
+        for id in failed {
+            if let Some((_, request)) = self.calls.remove(&id) {
+                self.push(&Push::Reply { request, ok: false, result: why.to_owned() });
+            }
+        }
+    }
+
     /// Forget PAGE, now gone: fail its calls, and say it closed. The page
     /// is returned so that the caller drops it, and its CEF references,
     /// outside the borrow.
     pub fn closed(&mut self, page: u64) -> Option<Page> {
         let entry = self.pages.remove(&page);
-        let failed: Vec<i32> = self.calls.iter().filter(|(_, (of, _))| *of == page).map(|(id, _)| *id).collect();
-        for id in failed {
-            if let Some((_, request)) = self.calls.remove(&id) {
-                self.push(&Push::Reply { request, ok: false, result: format!("page {page} closed") });
-            }
-        }
+        self.fail_calls(page, &format!("page {page} closed"));
         if entry.is_some() {
             self.push(&Push::Closed { page });
         }

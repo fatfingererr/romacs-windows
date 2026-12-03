@@ -148,7 +148,10 @@ wrap_request_handler! {
         fn on_render_process_terminated(&self, _browser: Option<&mut Browser>, status: TerminationStatus,
                                         _error_code: ::std::os::raw::c_int, _error_string: Option<&CefString>) {
             let status = i64::from(*status.as_ref() as i32);
-            state::with(|helper| helper.event(self.page, PageEvent::Crashed, status));
+            state::with(|helper| {
+                helper.fail_calls(self.page, &format!("page {} crashed", self.page));
+                helper.event(self.page, PageEvent::Crashed, status);
+            });
         }
     }
 }
@@ -181,6 +184,11 @@ wrap_life_span_handler! {
 wrap_dev_tools_message_observer! {
     struct Observer { page: u64 }
     impl DevToolsMessageObserver {
+        /// The page's agent is gone (its renderer died, say): no answer
+        /// to a call in flight will come.
+        fn on_dev_tools_agent_detached(&self, _browser: Option<&mut Browser>) {
+            state::with(|helper| helper.fail_calls(self.page, &format!("page {}: its DevTools agent detached", self.page)));
+        }
         fn on_dev_tools_method_result(&self, _browser: Option<&mut Browser>, message_id: ::std::os::raw::c_int,
                                       success: ::std::os::raw::c_int, result: Option<&[u8]>) {
             let (ok, result) = romacs_browser::cdp::reply(success != 0, result.unwrap_or_default());
