@@ -51,6 +51,8 @@ its last record, the result in PROGRESS.profile (`agent-stream--profile').")
 (defvar agent-stream-faces-instructions 0)
 (defvar agent-stream-go-instructions nil)
 (defvar agent-stream-end-instructions nil)
+(defvar agent-stream--log-timer nil
+  "The timer of `agent-stream--log', cancelled after its line at the stream's end.")
 
 (defun agent-stream--instructions ()
   (if (fboundp 'romacs-instructions) (romacs-instructions) 0))
@@ -254,7 +256,8 @@ first)."
 selected, at its end so it follows its stream; with HIDDEN, in no window.
 At the first key, feed it JOURNAL at PACE, LOOPS times (nil PACE: the
 chat shown, its session idle, no stream).  PROGRESS: where the feed says
-how far it got; PROGRESS.log gets the chat's state every 5 s."
+how far it got; PROGRESS.log gets the chat's state every 5 s until the
+stream ends."
   (agent-stream-setup (make-temp-file "agent-stream-" t) 'idle journal)
   (unless hidden
     (save-selected-window
@@ -265,7 +268,7 @@ how far it got; PROGRESS.log gets the chat's state every 5 s."
     (setq agent-stream-progress progress agent-stream-wait-go t)
     (agent-stream-start journal pace nil loops)
     (add-hook 'pre-command-hook #'agent-stream--go)
-    (run-at-time 5 5 #'agent-stream--log (concat progress ".log"))))
+    (setq agent-stream--log-timer (run-at-time 5 5 #'agent-stream--log (concat progress ".log")))))
 
 (defun agent-stream--log (file)
   "Append the chat's state to FILE: how far it got, the evaluating
@@ -282,7 +285,10 @@ thread's instructions since the stream began, in its drain and faces."
                         :end-visible (let ((w (get-buffer-window agent-stream-chat t)))
                                        (and w (pos-visible-in-window-p
                                                (with-current-buffer agent-stream-chat (point-max)) w)))))
-   nil file t 'silent))
+   nil file t 'silent)
+  ;; A line costs about 7M instructions, 1.4M/s at its period: past the
+  ;; stream's end it would be all the chat at rest is measured to cost.
+  (when agent-stream-end-instructions (cancel-timer agent-stream--log-timer)))
 
 (provide 'agent-stream)
 ;;; stream.el ends here
