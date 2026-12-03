@@ -110,7 +110,8 @@ impl<V: Value> Txn<V> {
     ///
     /// # Errors
     /// As [`Buffer::apply`].
-    pub fn apply(&mut self, op: Op<V>) -> Result<(), Error> {
+    pub fn apply(&mut self, mut op: Op<V>) -> Result<(), Error> {
+        self.working.lower_op(&mut op);
         let _ = self.working.apply(op.clone(), &mut self.place)?;
         self.ops.push(op);
         Ok(())
