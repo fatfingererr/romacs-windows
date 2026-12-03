@@ -16,7 +16,7 @@ impl Vm {
     }
 
     pub(super) fn lambda_with_metadata(
-        &mut self, b: &mut Builder, args: &[Form], body: &[Form], exposed: bool,
+        &mut self, b: &mut Builder, args: &[Form], body: &[Node<'_>], exposed: bool,
     ) -> Result<usize> {
         let saved = self.mutator.keep_captures;
         self.mutator.keep_captures |= exposed;
@@ -27,7 +27,7 @@ impl Vm {
     }
 
     pub(super) fn expose_closure(
-        &mut self, b: &mut Builder, args: &[Form], body: &[Form], result: usize,
+        &mut self, b: &mut Builder, args: &[Form], body: &[Node<'_>], result: usize,
     ) -> Result<usize> {
         let mut names: Vec<_> = b.env.keys().cloned().collect();
         names.sort();
@@ -43,8 +43,9 @@ impl Vm {
             Form::Dotted(vec![symbol], Box::new(Form::Int(index as i64)))
         }).collect();
         let mut registers = vec![result];
-        for form in [Form::List(args.to_vec()), Form::List(body.to_vec()), Form::List(descriptors), Form::Sym("nil".into()), Form::Sym("t".into())] {
-            let value = self.literal(&form)?;
+        let body = self.node_list_literal(body)?;
+        for form in [Some(Form::List(args.to_vec())), None, Some(Form::List(descriptors)), Some(Form::Sym("nil".into())), Some(Form::Sym("t".into()))] {
+            let value = match form { Some(form) => self.literal(&form)?, None => body };
             let register = b.reg();
             b.emit(Op::Const(register, value));
             registers.push(register);

@@ -16,7 +16,7 @@ pub(crate) use signal_handlers::Guarded;
 use signal_handlers::{prepare_signal, release_control, speculative, DEBUGGER_HELPER};
 #[path = "threaded_lend.rs"]
 mod lend;
-pub(crate) use lend::{bind_from, block, call_frame, call_frame_guarded, call_frame_keeping_escape, call_source, compile_form, eval_text, expand_toplevel, redisplay, resize, run_function, toplevel, unbind_to, unwind_replacing_to, unwind_to, write_from};
+pub(crate) use lend::{bind_from, block, call_frame, call_frame_guarded, call_frame_keeping_escape, call_source, compile_rooted, eval_text, expand_toplevel, redisplay, resize, run_function, toplevel, unbind_to, unwind_replacing_to, unwind_to, write_from};
 #[cfg(test)]
 pub(crate) use lend::test_requests::collect_now;
 use crate::brand::{orchestrate, Gc, Plain};
@@ -1629,7 +1629,7 @@ impl Vm {
         let body = Form::List(std::iter::once(Form::Sym(head.into())).chain(params.iter().cloned()).collect());
         let scope = std::mem::replace(&mut self.mutator.dynamic_scope, false);
         let regime = std::mem::replace(&mut self.mutator.lazy_regime, false);
-        let compiled = self.compile_permanent(|vm| vm.function(&params, &[body], &NameMap::default(), &crate::LocalSpecials::default()));
+        let compiled = self.compile_permanent(|vm| vm.function(&params, &[crate::node::Node::F(&body)], &NameMap::default(), &crate::LocalSpecials::default()));
         self.mutator.lazy_regime = regime;
         self.mutator.dynamic_scope = scope;
         let (id, _) = compiled?;
@@ -2979,6 +2979,11 @@ unsafe fn direct(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
             {
                 e.vm.apply_hits += 1;
             }
+            // The entry holds the spread's callee: a leaf may run with no
+            // activation.
+            if entry.simple_arity.wrapping_sub(LEAF_ENTRY) <= prim::LEAF_ARGUMENTS {
+                return apply_remembered(e, r, pc, i.d, i.e as usize);
+            }
             return apply(e, r, pc, i.d, i.e as usize);
         }
         // Jump-only deopt: no registers, frames, or control regions changed.
@@ -3573,7 +3578,7 @@ fn raise_uncallable(e: &mut Engine<'_>, function: Value, target: Value) -> Value
 /// The apply adapter, a direct site's own (`direct`) or a resolved call's.
 /// The spread goes at this caller's end, where the callee's window starts,
 /// so the callee takes it as its arguments; nothing keeps a pointer into it
-/// past the call. A leaf's apply runs with no activation (`apply_leaf`).
+/// past the call.
 /// # Safety
 /// R is the running engine's current frame (`Engine::regs`) and PC an
 /// instruction of the function running in it: the registers and constants
@@ -3587,21 +3592,6 @@ unsafe fn apply(
 ) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
-        // The cheap tests first: most applied functions are not primitives.
-        if argc > 1 {
-            let target = *r.add(start);
-            let function = if target.tag_is(7) && target != Value::UNBOUND {
-                (target.payload() as usize).checked_sub(1).and_then(|slot| e.vm.slots.get(slot)).map_or(Value::NIL, |cell| cell.function)
-            } else {
-                target
-            };
-            if let Some(d) = prim::generated(function)
-                && !watched(&e)
-                && let Some(leaf) = applied_leaf(&e, target, d, *r.add(start + argc - 1), argc - 2)
-            {
-                return apply_leaf(e, r, pc, start, argc, leaf);
-            }
-        }
         enter_native::<true>(&mut e, r, pc, Value::reference(Primitive::Apply as usize, 6), start, argc);
         let base = r.offset_from(e.vm.mutator.stack.as_ptr()) as usize;
         let at = base + e.vm.functions.get_unchecked(e.function).regs.max(1);
@@ -3614,15 +3604,65 @@ unsafe fn apply(
         invoke_full(e, r, pc, target, offset - base, count)
     }
 }
-/// The leaf `apply` runs with no activation (`apply_leaf`): TARGET's
-/// generated primitive D, a site leaf for FIXED arguments and those of LIST,
-/// a proper list short enough that its spread neither polls nor grows the
-/// file, so nothing sees the frame missing; TARGET's cell unadvised and the
-/// call not stepped into (`remember_leaf`'s conditions). Out of line:
-/// inlined, its lookups' `&slot` escapes and `apply` could no longer
-/// tail-call.
+/// `apply` at a direct site whose entry holds its spread's callee as a leaf
+/// (`direct`, which tests the entry it has loaded, so any other apply pays
+/// nothing): the leaf with no activation (`apply_leaf`) while it is still
+/// the one applied (`remembered_leaf`), else `apply`.
+/// # Safety
+/// As `apply`'s.
+unsafe fn apply_remembered(
+    e: Eng<'_, '_>,
+    r: *mut Value,
+    pc: *const Inst,
+    start: usize,
+    argc: usize,
+) -> Value {
+    // SAFETY: R and PC as the function's contract (`# Safety`).
+    unsafe {
+        if argc > 1
+            && let Some(leaf) = remembered_leaf(&e, (*pc).site, *r.add(start), *r.add(start + argc - 1), argc - 2)
+        {
+            // The entry holds the leaf's body (`resolve_entry`, `remember_leaf`).
+            let leaf: prim::LeafBody = std::mem::transmute(leaf);
+            return apply_leaf(e, r, pc, start, argc, leaf);
+        }
+        apply(e, r, pc, start, argc)
+    }
+}
+/// The leaf body SITE's entry remembers as its spread's callee, when it is
+/// still the leaf this call applies, nothing watches calls, and FIXED
+/// arguments and LIST, a proper list short enough that its spread neither
+/// polls nor grows the file, give the count it remembers. A direct site's
+/// entry names the primitive (`resolve_entry`): TARGET, or the function of
+/// TARGET's symbol, must still be it, the symbol no macro and unadvised.
+/// A generic site's names the symbol (`remember_leaf`), and holds while no
+/// function cell has been written since.
 #[inline(never)]
-fn applied_leaf(e: &Engine<'_>, target: Value, d: &'static prim::PrimDesc, list: Value, fixed: usize) -> Option<prim::LeafBody> {
+fn remembered_leaf(e: &Engine<'_>, site: usize, target: Value, list: Value, fixed: usize) -> Option<usize> {
+    let entry = e.entries.get(site)?;
+    let count = if let Some(count) = entry.simple_arity.checked_sub(LEAF_ENTRY) {
+        let slot = target.index_if(7).and_then(|i| i.checked_sub(1));
+        let function = match slot {
+            Some(slot) => e.vm.slots.get(slot)?.function,
+            None => target,
+        };
+        if function != entry.target
+            || slot.is_some_and(|slot| e.vm.macros.contains(&slot) || e.vm.own_symbol_names.contains_key(&slot))
+        {
+            return None;
+        }
+        count
+    } else {
+        if entry.world_version != e.vm.world_version || entry.target != target {
+            return None;
+        }
+        entry.simple_arity - SYMBOL_LEAF_ENTRY
+    };
+    (!watched(e) && !e.vm.profiler.next_call && spread_count(e, list, fixed) == Some(count)).then_some(entry.function)
+}
+/// FIXED arguments and those of LIST, a proper list, while they stay within
+/// a leaf's (`prim::LEAF_ARGUMENTS`); None past that or for an improper list.
+fn spread_count(e: &Engine<'_>, list: Value, fixed: usize) -> Option<usize> {
     let mut count = fixed;
     let mut rest = list;
     while rest != Value::NIL {
@@ -3632,16 +3672,7 @@ fn applied_leaf(e: &Engine<'_>, target: Value, d: &'static prim::PrimDesc, list:
             return None;
         }
     }
-    let leaf = prim::site_leaf(d, count)?;
-    if e.vm.profiler.next_call {
-        return None;
-    }
-    if target.tag_is(7) && let Some(slot) = (target.payload() as usize).checked_sub(1) {
-        if e.vm.macros.contains(&slot) || e.vm.own_symbol_names.contains_key(&slot) {
-            return None;
-        }
-    }
-    Some(leaf)
+    Some(count)
 }
 /// `apply`'s activation, made late (`apply_leaf`): its arguments where the
 /// call at PC left them in the current frame, START..START+ARGC, the
@@ -3667,7 +3698,7 @@ fn apply_leaf_fault(e: &mut Engine<'_>, pc: *const Inst, start: usize, argc: usi
     record_apply(e, pc, start, argc);
     e.apply_function = Some(target);
 }
-/// `apply` of a leaf LEAF (`applied_leaf`), its arguments START..START+ARGC:
+/// `apply` of a leaf LEAF (`remembered_leaf`), its arguments START..START+ARGC:
 /// the spread, then the leaf, with no activation, `apply`'s or the leaf's,
 /// unless it faults, when both are recorded before its fault is reported,
 /// as `leaf_failed` records one.
@@ -5893,7 +5924,7 @@ unsafe fn sequence_read(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value
                 // A char table's own value when it is an immediate: nil
                 // reads the parent, and a uniprop table's compressed block
                 // is a string (`Vm::char_table_get` takes both).
-                data::Object::CharTable(t) => t.get(at).ok().filter(|v| *v != Value::NIL && !v.tag_is(0)),
+                data::Object::CharTable(t) => char_table_immediate(t, at),
                 _ => None,
             }
         };
@@ -5903,6 +5934,13 @@ unsafe fn sequence_read(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value
         *r.add(i.a) = value;
         advance(e, r, pc)
     }
+}
+/// A char table's own value at AT when it is an immediate, for
+/// `sequence_read`. Out of line: its `Result` kept a frame that turned that
+/// handler's `sealed_call`s from jumps into calls.
+#[inline(never)]
+fn char_table_immediate(t: &crate::char_table::CharTable, at: usize) -> Option<Value> {
+    t.get(at).ok().filter(|v| *v != Value::NIL && !v.tag_is(0))
 }
 /// `quiet_insert`'s append of string A to buffer B, a buffer of no family:
 /// the characters appended, or None for the general path.

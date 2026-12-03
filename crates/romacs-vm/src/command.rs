@@ -232,7 +232,7 @@ impl Vm {
         let interactive = head_is(body.get(i), "interactive");
         let executable = executable_forms(&body[i + usize::from(interactive)..]);
         if !interactive {
-            let result = self.lambda_with_metadata(builder, params, &executable, exposed)?;
+            let result = self.lambda_with_metadata(builder, params, &crate::node::form_nodes(&executable), exposed)?;
             return Ok(if let Some(doc) = doc_register { self.closure_native_call(builder, Primitive::ClosureDocument, &[result, doc]) } else { result });
         }
         // make-interpreted-closure (eval.c:539-544): the spec is (car (cdr
@@ -276,14 +276,14 @@ impl Vm {
         };
         let saved_captures = std::mem::replace(&mut self.mutator.keep_captures, exposed);
         self.mutator.closure_key_extra = key_extra;
-        let parts = self.lambda(builder, params, &executable)
+        let parts = self.lambda(builder, params, &crate::node::form_nodes(&executable))
             .and_then(|closure| Ok((closure, self.expr(builder, &thunk)?)));
         self.mutator.closure_key_extra.clear();
         self.mutator.keep_captures = saved_captures;
         let (closure, thunk) = parts?;
         let register = crate::prim::subr_named("#:vm2-set-interactive-form").expect("registration subr");
         let result = Self::native_call(builder, register, &[closure, spec_reg, thunk]);
-        let result = if exposed { self.expose_closure(builder, params, &executable, result)? } else { result };
+        let result = if exposed { self.expose_closure(builder, params, &crate::node::form_nodes(&executable), result)? } else { result };
         let doc = match doc_register { Some(doc) => doc, None => { let doc = builder.reg(); builder.emit(Op::Const(doc, Value::NIL)); doc } };
         Ok(self.closure_native_call(builder, Primitive::ClosureDocument, &[result, doc, spec_reg]))
     }

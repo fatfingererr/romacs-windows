@@ -81,7 +81,7 @@ pub(crate) struct FlatTables {
     /// Counts the times a view was made current.
     clock: u64,
     /// The view found last: the one a run of reads asks for again.
-    // CELL(Plain)
+    // CELL(Plain): an index into `views`.
     last: Cell<usize>,
     views: Vec<FlatTable>,
 }

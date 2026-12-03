@@ -258,7 +258,7 @@ impl Leaf<'_> {
         // in one pass from where it lies into the result.
         let chunk = super::quit_poll::POLL_STEPS as usize * 16;
         let table = self.case_table(down)?;
-        let source = self.vm.str_view(value).ok_or(Fault::Wrong("char-or-string-p", value))?;
+        let source = self.vm.str_view(value).ok_or_else(|| Fault::Wrong("char-or-string-p", value))?;
         let multibyte = source.multibyte;
         if source.chars == 0 {
             return Ok(value);

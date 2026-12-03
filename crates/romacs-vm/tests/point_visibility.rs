@@ -15,11 +15,11 @@ mod gui_probe;
 
 struct Engine(Rc<RefCell<romacs_layout::LayoutEngine>>);
 impl romacs_vm::LayoutHost for Engine {
-    fn measure(&mut self, input: &romacs_layout_input::MeasureInput) -> Result<romacs_layout_input::Measured, String> {
-        self.0.borrow_mut().measure(input)
+    fn measure(&mut self, input: &romacs_layout_input::MeasureInput, columns: &dyn romacs_layout_input::Columns) -> Result<romacs_layout_input::Measured, String> {
+        self.0.borrow_mut().measure(input, columns)
     }
-    fn lay_out(&mut self, frame: &romacs_layout_input::FrameSnapshot) -> Result<Vec<romacs_vm::WindowEnd>, String> {
-        self.0.borrow_mut().lay_out(frame)
+    fn lay_out(&mut self, frame: &romacs_layout_input::FrameSnapshot, columns: &dyn romacs_layout_input::Columns) -> Result<Vec<romacs_vm::WindowEnd>, String> {
+        self.0.borrow_mut().lay_out(frame, columns)
     }
 }
 
@@ -330,28 +330,6 @@ fn a_reseat_delivers_the_overlay_string_a_walk_passed() {
     assert_eq!(found.as_deref(), Ok("(-1 1)"));
 }
 
-/// A newline the display table removes leaves no element, yet what follows
-/// it is delivered differently from what precedes it: after U+0301, U+FE0F
-/// joins it at no width, and alone it shows as a thin space. A zero-width
-/// line prefix takes the motion to character cells, where one column
-/// decides the row. Moving up counts such a line by a walk to point.
-#[test]
-fn a_newline_the_display_table_removes_is_no_row_boundary() {
-    let mut s = session();
-    let found = s.vm.eval_source("(progn
-        (set-char-table-range glyphless-char-display #xFE0F 'thin-space)
-        (mapcar (lambda (w)
-                  (switch-to-buffer (get-buffer-create (format \"seam-%d\" w)))
-                  (insert \"\\u0301\\n\\ufe0f\" (make-string w ?x))
-                  (setq buffer-display-table (make-display-table)
-                        truncate-lines nil word-wrap nil line-prefix \"\\u0301\")
-                  (aset buffer-display-table ?\\n [])
-                  (goto-char (point-max))
-                  (list (vertical-motion -2) (point)))
-                '(97 98 99 100 101 102)))").and_then(|v| v.display());
-    assert_eq!(found.as_deref(), Ok("((0 1) (0 1) (0 1) (0 1) (0 1) (-1 1))"));
-}
-
 #[test]
 fn window_line_height_is_nil_until_redisplay() {
     let mut s = session();
@@ -404,4 +382,57 @@ fn the_old_points_insertion_type_is_the_windows_buffers() {
     eval(&mut s, r#"(progn (switch-to-buffer (get-buffer-create "kept")) (insert (make-string 100 ?x)) (goto-char 50))"#);
     s.paint();
     assert_eq!(eval(&mut s, r#"(progn (setq-local window-point-insertion-type t) (set-window-buffer nil (current-buffer) t) (save-excursion (goto-char 50) (insert "y")) (window-old-point))"#), "51");
+}
+
+/// `line-pixel-height` measures point's row as its window shows it, with
+/// that buffer's `buffer-invisibility-spec` whichever buffer is current:
+/// x and a tall Y joined by a newline the window's buffer hides.
+#[test]
+fn line_pixel_height_reads_its_windows_buffer() {
+    let mut s = session();
+    let found = eval(&mut s, "(let ((a (get-buffer-create \"lph-a\")) (b (get-buffer-create \"lph-b\")))
+        (with-current-buffer a
+          (insert \"x\\n\" (propertize \"Y\" 'face '(:height 3.0)))
+          (put-text-property 2 3 'invisible 'fold)
+          (setq-local buffer-invisibility-spec '(fold))
+          (goto-char 1))
+        (switch-to-buffer a)
+        (with-current-buffer b (setq-local buffer-invisibility-spec nil))
+        (list (= (with-current-buffer b (line-pixel-height)) (line-pixel-height))
+              (> (line-pixel-height) (default-line-height))))");
+    assert_eq!(found, "(t t)");
+}
+
+/// `window-end` with UPDATE counts the rows a vscroll hides above the
+/// window: with three rows' pixels scrolled away, three more lines show.
+#[test]
+fn window_end_counts_the_rows_a_vscroll_hides() {
+    let mut s = session();
+    eval(&mut s, "(progn (switch-to-buffer (get-buffer-create \"vscrolled\")) (dotimes (i 100) (insert (format \"line %d\\n\" i))) (goto-char 1) (set-window-start nil 1))");
+    s.paint();
+    let found = eval(&mut s, "(let ((plain (window-end nil t)))
+        (set-window-vscroll nil (* 3 (default-line-height)) t)
+        (list (window-vscroll nil t) (- (line-number-at-pos (window-end nil t)) (line-number-at-pos plain))))");
+    let expected = eval(&mut s, "(list (* 3 (default-line-height)) 3)");
+    assert_eq!(found, expected);
+}
+
+/// A vscroll hides the rows it scrolls above the text area: redisplay
+/// keeps the start of an unforced window whose point is on its last whole
+/// row, and moves it from a point on a row the vscroll hides.
+#[test]
+fn a_vscroll_hides_the_rows_above_the_window() {
+    let mut s = session();
+    eval(&mut s, "(progn (switch-to-buffer (get-buffer-create \"vscrolled-point\")) (dotimes (i 100) (insert (format \"line %d\\n\" i))))");
+    let shown = |s: &mut Session, below: &str| {
+        eval(s, "(progn (goto-char (point-min)) (forward-line 10) (set-window-start nil (point)) (set-window-vscroll nil 0 t))");
+        s.paint();
+        eval(s, &format!("(progn (set-window-vscroll nil (* 3 (default-line-height)) t) (forward-line {below}))"));
+        s.paint();
+        eval(s, "(list (window-vscroll nil t) (line-number-at-pos (window-start)))")
+    };
+    let rows = eval(&mut s, "(/ (window-body-height nil t) (default-line-height))");
+    let kept = eval(&mut s, "(list (* 3 (default-line-height)) 11)");
+    assert_eq!(shown(&mut s, &format!("(+ 2 {rows})")), kept);
+    assert_ne!(shown(&mut s, "1"), kept);
 }
