@@ -1,7 +1,8 @@
 //! The main VM's one-second rule, watched.  The evaluator says when it
 //! leaves its wait for input and when it goes back to it
-//! (`terminal_wait::wait` calls [`working`] and [`waiting`]): whatever it
-//! runs in between (a command, a timer, process output, a server's
+//! (`terminal_wait::wait` calls [`working`] and [`waiting`]), and where its
+//! loop takes input between passes without waiting ([`input_taken`]):
+//! whatever it runs in between (a command, a timer, process output, a server's
 //! request, startup itself) is one span of work.  A span past the
 //! threshold (`ROMACS_STALL_MS`, one second) is a stall: [`waiting`] keeps
 //! its start and end, so none is missed however short its excess.  A thread
@@ -185,6 +186,15 @@ pub fn working() {
     INSTRUCTIONS_SINCE.store(start.instructions.unwrap_or(NO_COUNT), Ordering::Relaxed);
     FIRST_KEY.store(0, Ordering::Relaxed);
     SINCE.store(now(), Ordering::Relaxed);
+}
+
+/// The evaluator's loop takes input between its passes without waiting
+/// (`main.rs`, a pass that ran a timer or output goes straight on): a span
+/// ends there and the next begins, so a stall is time no input was taken.
+pub fn input_taken() {
+    if SINCE.load(Ordering::Relaxed) == 0 { return; }
+    waiting();
+    working();
 }
 
 /// The evaluator waits for input: its span of work ended, a stall kept when

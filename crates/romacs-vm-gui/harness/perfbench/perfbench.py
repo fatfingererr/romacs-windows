@@ -31,9 +31,12 @@ Areas:
               the syntax rows' key and font-lock-ensure, and Org's ORG-NEWS.
   syntax      syntax-ppss after an edit, scan-lists, forward-comment, a key in
               the middle, font-lock-ensure: subr.el in emacs-lisp-mode, fileio.c
-              and xdisp.c in c-mode and c-ts-mode (the syntax-ppss lane's rig).
-              xdisp.c's c-mode font-lock-ensure is left out: fileio.c's says
-              the same at a fraction of the time.
+              and xdisp.c in c-ts-mode (the syntax-ppss lane's rig), both
+              engines on the C grammar Romacs links.  The "GNU cc-mode
+              (reference)" rows call c-mode: CC Mode in GNU, c-ts-mode in
+              Romacs, which has no CC Mode C mode.  xdisp.c's font-lock-ensure
+              there is left out: fileio.c's says the same at a fraction of the
+              time.
   lisp        the call path (named and closure calls, mapcar, dolist + funcall),
               uncompiled Lisp, core primitives, and three members of GNU ELPA's
               elisp-benchmarks.
@@ -147,11 +150,14 @@ HARNESS = HERE.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HARNESS))
 sys.path.insert(0, str(HARNESS / 'bench'))
+REPO = HERE.parents[3]
+sys.path.insert(0, str(REPO / 'tools/lib'))
 import headline  # noqa: E402
 import headline_counters  # noqa: E402
 import parity_live  # noqa: E402
 import readme  # noqa: E402
 import real_init  # noqa: E402
+import treesit_grammars  # noqa: E402
 
 PIN = '45b0f7699df36b3849edc3bdef37d4cb9e75b9ea'
 # Upstream master: the whole-history row counts GNU's commits and no others,
@@ -182,8 +188,12 @@ BATCH = [('startup -Q --batch', 'startup', ('startup',)),
          ('describe-function find-file', 'describe-function', ('commands',)),
          ('shell-command 20 runs', 'shell-command', ('commands',)),
          ('font-lock-ensure ORG-NEWS', 'font-lock-org-news', ('font-lock', 'org'))]
+# The C rows that call c-mode: GNU's CC Mode, which most GNU users run, against
+# Romacs's c-mode, which is c-ts-mode.  A reference; c-ts-mode compares.
+CC_REFERENCE = 'GNU cc-mode (reference)'
 # The syntax-ppss lane's rig: (file, its path in the tree, mode); each
-# operation's row is named `OPERATION FILE MODE'.
+# operation's row is named `OPERATION FILE MODE', c-mode's `OPERATION FILE
+# CC_REFERENCE'.
 SYNTAX_FILES = [('subr.el', 'lisp/subr.el', 'emacs-lisp-mode'),
                 ('fileio.c', 'src/fileio.c', 'c-mode'), ('xdisp.c', 'src/xdisp.c', 'c-mode'),
                 ('fileio.c', 'src/fileio.c', 'c-ts-mode'), ('xdisp.c', 'src/xdisp.c', 'c-ts-mode')]
@@ -200,7 +210,8 @@ SYNTAX_LEFT_OUT = {('font-lock-ensure', 'xdisp.c', 'c-mode')}
 
 def syntax_rows():
     """(row, file, path, mode, operation, areas, what) of every syntax row."""
-    return [(f'{prefix} {name} {mode}', name, path, mode, op, (*areas, mode, name), what)
+    return [(f'{prefix} {name} {CC_REFERENCE if mode == "c-mode" else mode}', name, path, mode, op,
+             (*areas, mode, name), what)
             for name, path, mode in SYNTAX_FILES for op, prefix, areas, what in SYNTAX_OPS
             if (op, name, mode) not in SYNTAX_LEFT_OUT]
 
@@ -1981,6 +1992,7 @@ def table(results):
              f'{meta.get("seconds", 0) // 60:.0f} min {meta.get("seconds", 0) % 60:.0f} s; '
              f'load {meta["load_start"]:.1f} at start, {meta["load_end"]:.1f} at end, walls refused above '
              f'{meta["max_load"]}.  Change: against the newest earlier run with the row (newest {meta["previous"] or "none"}).  Romacs Lisp: {meta["romacs_lisp"]}.', '',
+             *grammar_note(meta),
              '| workload | per | GNU instr | Romacs instr | R/G | Δ instr | GNU wall | Romacs wall | R/G | Δ wall | note |',
              '|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|']
     for r in results['rows']:
@@ -1998,6 +2010,16 @@ def table(results):
     if results['meta'].get('timings'):
         lines.append('\nTime per runner: ' + ', '.join(f'{label} {seconds:.0f} s' for label, seconds in results['meta']['timings']))
     return '\n'.join(lines) + '\n'
+
+
+def grammar_note(meta):
+    """The header's C grammar line, for runs that recorded it."""
+    if not meta.get('c_grammar'):
+        return []
+    grammar = meta['c_grammar']
+    return [f'C grammar: GNU {grammar["gnu"]}; Romacs {grammar["romacs"]}.  c-ts-mode rows compare like for like; '
+            f'"{CC_REFERENCE}" rows run GNU\'s CC Mode against Romacs\'s c-mode (c-ts-mode: Romacs has no CC Mode), '
+            'a reference for what most GNU users run.', '']
 
 
 def session_table(results):
@@ -2147,6 +2169,31 @@ def previous_results(out_root, explicit, current, romacs_lisp):
                   key=lambda r: r['meta']['started'], reverse=True)
 
 
+def c_grammar(cache):
+    """The C grammar Romacs links, built for GNU under CACHE, and its commit;
+    (None, {}) where it cannot be built, and GNU loads its own."""
+    try:
+        return treesit_grammars.pinned(REPO, cache / 'grammars', ['c'])
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f'perfbench: no pinned C grammar for GNU ({error}); GNU loads its own', file=sys.stderr)
+        return None, {}
+
+
+def grammar_versions(ctx):
+    """{engine: the C grammar it loads, as the rows see it}."""
+    versions = {}
+    for engine in ('gnu', 'romacs'):
+        env = private_env(ctx.work, f'grammar-{engine}', ctx.engine_env[engine])
+        argv = [ctx.engines[engine], '-Q', '--batch', '-l', str(LOADED_LISP),
+                '--eval', treesit_grammars.PROBE.format(language='c')]
+        try:
+            out = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=60).stdout
+        except (OSError, subprocess.TimeoutExpired) as error:
+            out = str(error)
+        versions[engine] = treesit_grammars.describe(out, 'c', ctx.grammars, ctx.grammar_commits.get('c'))
+    return versions
+
+
 # --- main -----------------------------------------------------------------------
 
 class Context:
@@ -2170,6 +2217,9 @@ class Context:
         if len(str(self.work)) > 75:  # + /romacs-XXXXXXXX/wayland-NN
             raise SystemExit(f'{self.work}: too long for socket paths; give a shorter --out')
         self.engine_env = {name: self.engine_env[name] for name in self.engines}
+        self.grammars, self.grammar_commits = c_grammar(cache)
+        if self.grammars and 'gnu' in self.engine_env:
+            self.engine_env['gnu']['PERFBENCH_GRAMMARS'] = str(self.grammars)
         self.skipped = []
         self.elb_native = None
         self.header_bytes = None
@@ -2341,7 +2391,7 @@ def main():
             'neomacs': neomacs_build(args) if args.neomacs else None,
             'romacs_sha256': hashlib.sha256(Path(args.romacs).read_bytes()).hexdigest(), 'runtime': str(runtime),
             'gnu': args.gnu, 'gnu_build': ctx.gnu_build, 'runs': args.runs, 'only': args.only, 'max_load': args.max_load,
-            'load_start': load(), 'fixtures': pins, 'cpus': os.cpu_count()}
+            'load_start': load(), 'fixtures': pins, 'cpus': os.cpu_count(), 'c_grammar': grammar_versions(ctx)}
     meta['romacs_profile'] = profile_of(args.romacs, meta['romacs_sha256'], args.romacs_profile)
     print(f'perfbench {commit[:12]} -> {run_dir}; load {meta["load_start"]:.1f}', flush=True)
     rows, timings, began = [], [], time.time()
