@@ -5,7 +5,7 @@
 
 ;; The browser is `browse-url-browser-function''s default, so org links,
 ;; help buttons, shr links, goto-address, css-mode's MDN lookup and Dired
-;; open their URL in a browser buffer.  Each path runs for real, from the
+;; open their URL in a browser buffer, and so do EWW's old entry points.  Each path runs for real, from the
 ;; entry points' autoloads, against pages a loopback HTTP server serves,
 ;; on the real helper and the system's CEF, headless; without them the
 ;; test skips.
@@ -22,10 +22,12 @@
 (require 'dired)
 
 (declare-function romacs-browser-page-state "prims/browser.rs" (id))
+(declare-function eww "romacs-browser-eww" (url &optional new-buffer buffer))
+(declare-function eww-open-file "romacs-browser-eww" (file &optional new-buffer))
 (defvar romacs-browser-page)
 
 (defconst romacs-browser-paths-tests--entry-points
-  '(romacs-browser-browse-url romacs-browser-search-words)
+  '(romacs-browser-browse-url romacs-browser-search-words eww eww-open-file)
   "The browser's functions the open-URL paths call, each autoloaded.")
 
 (defun romacs-browser-paths-tests--helper ()
@@ -103,6 +105,8 @@ on the pages under BASE, served from DIR."
                               (css-lookup-symbol "color"))))
       (dired-browse-url ,file ,(lambda () (romacs-browser-paths-tests--in-dired dir #'browse-url-of-dired-file)))
       (dired-do-browse ,file ,(lambda () (romacs-browser-paths-tests--in-dired dir #'dired-do-browse)))
+      (eww ,page ,(lambda () (eww (concat (substring base (length "http://")) "/page.html"))))
+      (eww-open-file ,file ,(lambda () (eww-open-file (expand-file-name "page.html" dir))))
       (search-words ,(concat base "/page.html?q=hello")
                     ,(lambda ()
                        (let ((romacs-browser-search-engines `(("t" . ,(concat base "/page.html?q=%s"))))

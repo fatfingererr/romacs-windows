@@ -3137,7 +3137,6 @@ since only a single case-insensitive search through the alist is made."
     ("\\.eld\\'" . lisp-data-mode)
     ;; FIXME: The lisp-data-mode files below should use the `.eld' extension
     ;; (or a -*- mode cookie) so we don't need ad-hoc entries here.
-    ("eww-bookmarks\\'" . lisp-data-mode)
     ("tramp\\'" . lisp-data-mode)
     ("/archive-contents\\'" . lisp-data-mode)
     ("places\\'" . lisp-data-mode)

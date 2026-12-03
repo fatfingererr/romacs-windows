@@ -12431,93 +12431,6 @@ fourth arg NOSEP non-nil inhibits this.
 (register-definition-prefixes "ewoc" '("ewoc-"))
 
 
-;;; Generated autoloads from net/eww.el
-
-(defvar eww-suggest-uris '(eww-links-at-point thing-at-point-url-at-point eww-current-url eww-bookmark-urls)
-"List of functions called to form the list of default URIs for `eww'.
-Each of the elements is a function returning either a string or a list
-of strings.  The results will be joined into a single list with
-duplicate entries (if any) removed.")
-(custom-autoload 'eww-suggest-uris "eww" t)
-(autoload 'eww-browse "eww"
-"Function to be run to parse command line URLs.
-This is meant to be used for MIME handlers or command line use.
-
-Setting the handler for \"text/x-uri;\" to
-\"emacs -f eww-browse %u\" will then start up Emacs and call eww
-to browse the url.
-
-This can also be used on the command line directly:
-
- emacs -f eww-browse https://gnu.org
-
-will start Emacs and browse the GNU web site." t)
-(autoload 'eww "eww"
-"Fetch URL and render the page.
-If the input doesn't look like an URL or a domain name, the
-word(s) will be searched for via `eww-search-prefix'.
-
-If NEW-BUFFER is non-nil (interactively, the prefix arg), use a
-new buffer instead of reusing the default EWW buffer.
-
-If BUFFER, the data to be rendered is in that buffer.  In that
-case, this function doesn't actually fetch URL.  BUFFER will be
-killed after rendering.
-
-For more information, see Info node `(eww) Top'.
-
-(fn URL &optional NEW-BUFFER BUFFER)" t)
- (defalias 'browse-web 'eww)
-(autoload 'eww-open-file "eww"
-"Render FILE using EWW.
-If NEW-BUFFER is non-nil (interactively, the prefix arg), use a
-new buffer instead of reusing the default EWW buffer.
-
-(fn FILE &optional NEW-BUFFER)" t)
-(autoload 'eww-search-words "eww"
-"Search the web for the text in the region.
-If region is active (and not whitespace), search the web for the
-text between region beginning and end, subject to user's confirmation
-controlled by `eww-search-confirm-send-region'.  Else, prompt the
-user for a search string.  See the variable `eww-search-prefix'
-for the search engine used." t)
-(autoload 'eww-mode "eww"
-"Mode for browsing the web.
-
-In addition to any hooks its parent mode `special-mode' might have
-run, this mode runs the hook `eww-mode-hook', as the final or
-penultimate step during initialization.
-
-\\{eww-mode-map}")
-(autoload 'eww-browse-url "eww"
-"Ask the EWW browser to load URL.
-
-Interactively, if the variable `browse-url-new-window-flag' is non-nil,
-loads the document in a new buffer tab on the window tab-line.  A non-nil
-prefix argument reverses the effect of `browse-url-new-window-flag'.
-
-If `tab-bar-mode' is enabled, then whenever a document would
-otherwise be loaded in a new buffer, it is loaded in a new tab
-in the tab-bar on an existing frame.  See more options in
-`eww-browse-url-new-window-is-tab'.
-
-Non-interactively, this uses the optional second argument NEW-WINDOW
-instead of `browse-url-new-window-flag'.
-
-(fn URL &optional NEW-WINDOW)")
-(autoload 'eww-list-bookmarks "eww"
-"Display the eww bookmarks.
-Optional argument BUILD-ONLY, when non-nil, means to build the buffer
-without popping it.
-
-(fn &optional BUILD-ONLY)" t)
-(autoload 'eww-bookmark-jump "eww"
-"Default bookmark handler for EWW buffers.
-
-(fn BOOKMARK)")
-(register-definition-prefixes "eww" '("eww-"))
-
-
 ;;; Generated autoloads from progmodes/executable.el
 
 (autoload 'executable-command-find-posix-p "executable"
@@ -23945,11 +23858,6 @@ startup file, `~/.emacs-octave'.
 ;;; Generated autoloads from org/ol-eshell.el
 
 (register-definition-prefixes "ol-eshell" '("org-eshell-"))
-
-
-;;; Generated autoloads from org/ol-eww.el
-
-(register-definition-prefixes "ol-eww" '("org-eww-"))
 
 
 ;;; Generated autoloads from org/ol-gnus.el
