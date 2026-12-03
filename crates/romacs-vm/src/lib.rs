@@ -244,6 +244,7 @@ mod expand;
 mod match_save;
 mod prim_call;
 mod save_excursion;
+mod map_list;
 mod closure_key;
 mod numbers;
 mod metadata;
@@ -1046,6 +1047,14 @@ enum Op {
     /// A call GNU compiles to a byte code (sealed.rs): the primitive itself,
     /// never the function cell. (destination, symbol slot, first argument, count)
     Sealed(usize, usize, usize, usize),
+    /// `romacs--map-list`'s turn: while the count at START+2 is a positive
+    /// fixnum and the tail at START+1 a cons, call the function at FUNCTION
+    /// with the tail's car, put at START, as `Call(dest, function, start, 1)`;
+    /// else go to DONE. (destination, function, start, done)
+    MapCall(usize, usize, usize, usize),
+    /// `romacs--map-list`'s back edge: the tail at START+1 to its cdr, the
+    /// count at START+2 one less, then a jump to LOOP. (start, loop)
+    MapNext(usize, usize),
     Return(usize),
     Catch(usize, usize, usize),
     Condition(usize, Value, usize),
@@ -1065,14 +1074,15 @@ impl Op {
             Self::Const(d, _) | Self::Global(d, _) | Self::Closure(d, _, _) | Self::Condition(d, _, _)
             | Self::Protect(d, _, _) | Self::Direct(d, ..) | Self::Sealed(d, ..) => visit(d),
             Self::Move(d, s) | Self::ReadCell(d, s) | Self::WriteCell(d, s) | Self::ReadLate(d, s, _)
-            | Self::WriteLate(d, s, _) | Self::LateForwarded(d, s) | Self::Call(d, s, _, _) | Self::Catch(d, s, _) => {
+            | Self::WriteLate(d, s, _) | Self::LateForwarded(d, s) | Self::Call(d, s, _, _) | Self::MapCall(d, s, _, _)
+            | Self::Catch(d, s, _) => {
                 visit(d);
                 visit(s);
             }
             Self::BindLate(_, r) | Self::UnbindLate(r) | Self::Cell(r) | Self::SetGlobal(_, r) | Self::Bind(_, r)
             | Self::Define(_, r) | Self::DefineMacro(_, r) | Self::Return(r) | Self::LeaveProtect(r)
             | Self::Unless(r, _) => visit(r),
-            Self::Unbind(_) | Self::Jump(_) | Self::PopHandlers(_) | Self::ResumeExit => {}
+            Self::Unbind(_) | Self::Jump(_) | Self::MapNext(..) | Self::PopHandlers(_) | Self::ResumeExit => {}
         }
     }
     /// A call's argument window: its first register and its count.
@@ -1081,6 +1091,8 @@ impl Op {
             Self::Call(_, _, start, count) | Self::Direct(_, _, _, start, count) | Self::Sealed(_, _, start, count) => {
                 Some((start, count))
             }
+            // The argument, the tail and the count.
+            Self::MapCall(_, _, start, _) | Self::MapNext(start, _) => Some((start, 3)),
             _ => None,
         }
     }
@@ -1105,11 +1117,12 @@ impl Op {
             | Self::Return(r)
             | Self::LeaveProtect(r)
             | Self::Unless(r, _) => *r = map(*r),
-            Self::Call(d, target, start, _) => {
+            Self::Call(d, target, start, _) | Self::MapCall(d, target, start, _) => {
                 *d = map(*d);
                 *target = map(*target);
                 *start = map(*start);
             }
+            Self::MapNext(start, _) => *start = map(*start),
             Self::Direct(d, _, _, start, _) | Self::Sealed(d, _, start, _) => {
                 *d = map(*d);
                 *start = map(*start);
@@ -3415,6 +3428,8 @@ impl Vm {
                     Op::Direct(d, s, cache, start, n) => {
                         format!("r{d} = call s{s} cache c{cache} args r{start} count {n}")
                     }
+                    Op::MapCall(d, t, start, done) => format!("r{d} = map-call r{t} cursor r{start} done {done:04}"),
+                    Op::MapNext(start, to) => format!("map-next cursor r{start} jump {to:04}"),
                     Op::Return(r) => format!("return r{r}"),
                     Op::Catch(d, tag, to) => format!("catch r{tag} -> r{d} resume {to:04}"),
                     Op::Condition(d, conditions, to) => format!(
@@ -3957,6 +3972,23 @@ fn optimize(mut code: Vec<Op>, sites: &[Vec<usize>], regs: usize) -> Vec<Op> {
                     }
                     writes[d] += 1;
                 }
+                // The cursor's three registers are read and written in turn.
+                Op::MapCall(d, t, start, done) => {
+                    read(t);
+                    for r in start..start + 3 {
+                        read(r);
+                        writes[r] += 1;
+                    }
+                    writes[d] += 1;
+                    targets.insert(done);
+                }
+                Op::MapNext(start, to) => {
+                    for r in start..start + 3 {
+                        read(r);
+                        writes[r] += 1;
+                    }
+                    targets.insert(to);
+                }
                 Op::Direct(d, _, _, start, n) | Op::Sealed(d, _, start, n) => {
                     for r in start..start + n {
                         read(r);
@@ -4005,6 +4037,7 @@ fn optimize(mut code: Vec<Op>, sites: &[Vec<usize>], regs: usize) -> Vec<Op> {
                     Some(Op::Global(out, slot)) if out == s => Some(Op::Global(d, slot)),
                     Some(Op::Closure(out, f, site)) if out == s => Some(Op::Closure(d, f, site)),
                     Some(Op::Call(out, t, a, n)) if out == s => Some(Op::Call(d, t, a, n)),
+                    Some(Op::MapCall(out, t, a, done)) if out == s => Some(Op::MapCall(d, t, a, done)),
                     Some(Op::Direct(out, slot, cache, a, n)) if out == s => {
                         Some(Op::Direct(d, slot, cache, a, n))
                     }
@@ -4034,6 +4067,8 @@ fn optimize(mut code: Vec<Op>, sites: &[Vec<usize>], regs: usize) -> Vec<Op> {
             .map(|op| match op {
                 Op::Jump(t) => Op::Jump(remap[t]),
                 Op::Unless(r, t) => Op::Unless(r, remap[t]),
+                Op::MapCall(d, f, start, t) => Op::MapCall(d, f, start, remap[t]),
+                Op::MapNext(start, t) => Op::MapNext(start, remap[t]),
                 Op::Catch(d, tag, t) => Op::Catch(d, tag, remap[t]),
                 Op::Condition(d, conditions, t) => Op::Condition(d, conditions, remap[t]),
                 Op::Protect(d, cleanup, end) => Op::Protect(d, remap[cleanup], remap[end]),

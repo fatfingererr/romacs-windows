@@ -3935,17 +3935,6 @@ There might be text before point."
 ;; Emacs and `etags' this way aims to improve the user experience "out
 ;; of the box."
 
-;; Populate `semantic-symref-filepattern-alist' for the in-tree modes;
-;; AUCTeX is doing the same for its modes.
-(with-eval-after-load 'semantic/symref/grep
-  (defvar semantic-symref-filepattern-alist)
-  (push '(latex-mode "*.[tT]e[xX]" "*.ltx" "*.sty" "*.cl[so]"
-                     "*.bbl" "*.drv" "*.hva")
-        semantic-symref-filepattern-alist)
-  (push '(plain-tex-mode "*.[tT]e[xX]" "*.ins")
-        semantic-symref-filepattern-alist)
-  (push '(doctex-mode "*.dtx") semantic-symref-filepattern-alist))
-
 (defun tex--xref-backend () 'tex-etags)
 
 (cl-defmethod xref-backend-identifier-at-point ((_backend (eql 'tex-etags)))
@@ -4052,64 +4041,10 @@ There might be text before point."
     (setq tex--xref-syntax-fun (eval
                                 `(syntax-propertize-rules ,temp-rule)))))
 
-(defun tex--collect-file-extensions ()
-  "Gather TeX file extensions from `auto-mode-alist'."
-  (let* ((mlist (when (rassq major-mode auto-mode-alist)
-                  (seq-filter
-                   (lambda (elt)
-                     (eq (cdr elt) major-mode))
-                   auto-mode-alist)))
-         (lcsym (intern-soft (downcase (symbol-name major-mode))))
-         (lclist (and lcsym
-                      (not (eq lcsym major-mode))
-                      (rassq lcsym auto-mode-alist)
-                      (seq-filter
-                       (lambda (elt)
-                         (eq (cdr elt) lcsym))
-                       auto-mode-alist)))
-         (shortsym (when (stringp mode-name)
-                     (intern-soft (concat (string-trim-right mode-name "/.*")
-                                          "-mode"))))
-         (lcshortsym (when (stringp mode-name)
-                       (intern-soft (downcase
-                                     (concat
-                                      (string-trim-right mode-name "/.*")
-                                      "-mode")))))
-         (shlist (and shortsym
-                      (not (eq shortsym major-mode))
-                      (not (eq shortsym lcsym))
-                      (rassq shortsym auto-mode-alist)
-                      (seq-filter
-                       (lambda (elt)
-                         (eq (cdr elt) shortsym))
-                       auto-mode-alist)))
-         (lcshlist (and lcshortsym
-                        (not (eq lcshortsym major-mode))
-                        (not (eq lcshortsym lcsym))
-                        (rassq lcshortsym auto-mode-alist)
-                        (seq-filter
-                         (lambda (elt)
-                           (eq (cdr elt) lcshortsym))
-                         auto-mode-alist)))
-         (exts (when (or mlist lclist shlist lcshlist)
-                 (seq-union (seq-map #'car lclist)
-                            (seq-union (seq-map #'car mlist)
-                                       (seq-union (seq-map #'car lcshlist)
-                                                  (seq-map #'car shlist))))))
-         (ed-exts (when exts
-                    (seq-map
-                     (lambda (elt)
-                       (concat "*" (string-trim  elt "\\\\" "\\\\'")))
-                     exts))))
-    ed-exts))
-
-(defvar tex--buffers-list nil)
 (defvar-local tex--old-syntax-function nil)
 
 (cl-defmethod xref-backend-references ((_backend (eql 'tex-etags)) identifier)
   "Find references of IDENTIFIER in TeX buffers and files."
-  (require 'semantic/symref/grep)
-  (defvar semantic-symref-filepattern-alist)
   (let (bufs texbufs
              (mode major-mode))
     (dolist (buf (buffer-list))
@@ -4117,22 +4052,6 @@ There might be text before point."
           (push buf bufs)
         (when (string-match-p ".*\\.[tT]e[xX]" (buffer-name buf))
           (push buf texbufs))))
-    (unless (seq-set-equal-p tex--buffers-list bufs)
-      (let* ((amalist (tex--collect-file-extensions))
-             (extlist (alist-get mode semantic-symref-filepattern-alist))
-             (extlist-new (seq-uniq
-                           (seq-union amalist extlist #'string-match-p))))
-        (setq tex--buffers-list bufs)
-        (dolist (buf bufs)
-          (when-let* ((fbuf (buffer-file-name buf))
-                      (ext (file-name-extension fbuf))
-                      (finext (concat "*." ext))
-                      ((not (seq-find (lambda (elt) (string-match-p elt finext))
-                                      extlist-new))))
-            (push finext extlist-new)))
-        (unless (seq-set-equal-p extlist-new extlist)
-          (setf (alist-get mode semantic-symref-filepattern-alist)
-                extlist-new))))
     (let* (setsyntax
            (punct (with-syntax-table (tex-find-references-syntax-table)
                     (seq-positions identifier (list ?w ?_)

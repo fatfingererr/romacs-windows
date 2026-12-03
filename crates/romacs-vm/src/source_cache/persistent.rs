@@ -254,6 +254,10 @@ fn valid_artifact(a: &Artifact) -> bool {
                 Op::Sealed(d, x, start, n) => {
                     r(d) && s(x) && n <= 4096 && start.checked_add(n).is_some_and(|end| end <= f.regs)
                 }
+                Op::MapCall(d, x, start, t) => {
+                    r(d) && r(x) && jump(t) && start.checked_add(3).is_some_and(|end| end <= f.regs)
+                }
+                Op::MapNext(start, t) => jump(t) && start.checked_add(3).is_some_and(|end| end <= f.regs),
             };
             if !valid {
                 return false;

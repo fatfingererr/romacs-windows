@@ -45,9 +45,9 @@
 (require 'org-macs)
 (org-assert-version)
 
-(require 'doc-view)
 (require 'ol)
 
+(declare-function doc-view-goto-page "doc-view" (page))
 (declare-function image-mode-window-get "image-mode" (prop &optional winprops))
 (declare-function org-open-file "org" (path &optional in-emacs line search))
 
@@ -80,7 +80,9 @@
     (if (file-exists-p path)
         (org-open-file path 1)
       (error "No such file: %s" path))
-    (when page (doc-view-goto-page page))))
+    (when page
+      (require 'doc-view)
+      (doc-view-goto-page page))))
 
 (defun org-docview-store-link (&optional _interactive?)
   "Store a link to a docview buffer."

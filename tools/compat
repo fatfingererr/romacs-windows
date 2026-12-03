@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""The compatibility bar: a binary's run, and a candidate judged against a baseline.
+
+  tools/compat run --binary BIN --out DIR [--units FILE] [--tree DIR] [--parts ert,journeys]
+  tools/compat compare BASE CAND
+  tools/compat summary DIR
+
+`run' records, on BIN, the ERT outcome of every test of the units and the end
+state of every journey, each journey twice, in DIR/run.json.  The units are
+the tree's check modules (`make check-list'), GNU's suites for the interface
+(simple-tests, minibuffer-tests, keymap-tests, kmacro-tests, window-tests,
+help-fns-tests, isearch-tests, register-tests) and the
+external packages FILE names.  `compare' prints the packages percentage, the
+interface percentages (journeys, and GNU's suites' baseline-passing tests)
+and every miss with its reason; it exits 1 when anything is missed.
+
+TREE (default: this checkout) supplies the suites and the runner; give a
+checkout of BIN's own commit, so the suites match the Lisp BIN ships.  An
+installed build's Lisp (share/romacs/lisp beside its bin/) is the Lisp the
+suites run on.
+
+The units file is JSON, kept outside the repository since it names a user's
+packages and paths:
+
+  {"NAME": {"gnu": ["lisp/savehist-tests.el"],        GNU suites under test/gnu/test
+            "tests": ["/abs/pkg/test/pkg-tests.el"],   external ERT files
+            "load": ["/abs/pkg/lisp"],                 their load-path
+            "require": "pkg"}}                         the feature, checked when no ERT runs
+
+A package journey (crates/romacs-vm-gui/harness/compat/packages.py) names
+its unit, and counts toward it; the rest are the interface's.
+
+Journeys run in private compositors: Wayland (labwc, wtype) and X11 (Xvfb,
+XTest), each display serially.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools/lib'))
+import compat_compare  # noqa: E402
+import compat_ert  # noqa: E402
+
+
+def log(message):
+    print(f'[compat {time.strftime("%H:%M:%S")}] {message}', flush=True)
+
+
+def identity(binary, tree):
+    """What names the run: BIN's path and hash, its build record when it has one, the tree's commit."""
+    build = binary.parent.parent / 'build.json'
+    commit = subprocess.run(['git', '-C', str(tree), 'rev-parse', 'HEAD'], capture_output=True, text=True,
+                            env={k: v for k, v in os.environ.items()
+                                 if k not in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE')}).stdout.strip()
+    return dict(binary=str(binary), sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
+                build=json.loads(build.read_text()) if build.is_file() else None,
+                tree=str(tree), tree_commit=commit or None)
+
+
+def run(args):
+    binary = Path(args.binary).expanduser().resolve()
+    tree = Path(args.tree).expanduser().resolve()
+    out = Path(args.out).expanduser().resolve()
+    out.mkdir(parents=True, exist_ok=args.resume)
+    external = json.loads(Path(args.units).read_text()) if args.units else {}
+    record_path = out / 'run.json'
+    record = json.loads(record_path.read_text()) if args.resume and record_path.exists() else {}
+    record.update(identity(binary, tree), parts=args.parts)
+    started = time.monotonic()
+    if 'ert' in args.parts:
+        record['ert'] = compat_ert.run(binary, tree, external, out, args.jobs, args.timeout,
+                                       Path(args.store).expanduser(), log, args.unit)
+        record_path.write_text(json.dumps(record, indent=1) + '\n')
+    if 'journeys' in args.parts:
+        sys.path.insert(0, str(ROOT / 'crates/romacs-vm-gui/harness/compat'))
+        import journeys_live  # noqa: E402
+        record['journeys'] = journeys_live.run(binary, external, out, args.display, args.journey, args.repeat, log,
+                                               previous=record.get('journeys') if args.resume else None)
+        record_path.write_text(json.dumps(record, indent=1) + '\n')
+    record['seconds'] = round(time.monotonic() - started, 1)
+    record_path.write_text(json.dumps(record, indent=1) + '\n')
+    log(f'wrote {record_path}')
+    return 0
+
+
+def compare(args):
+    base = json.loads((Path(args.base) / 'run.json').read_text())
+    cand = json.loads((Path(args.cand) / 'run.json').read_text())
+    result = compat_compare.compare(base, cand)
+    print(f"base {base['sha256'][:12]} ({base.get('tree_commit', '')[:12]})  "
+          f"cand {cand['sha256'][:12]} ({cand.get('tree_commit', '')[:12]})")
+    print(compat_compare.render(result))
+    missed = (any(not u['passed'] for u in result['packages']) or result['suite_misses']
+              or any(j['verdict'] == 'miss' for j in result['journeys']))
+    return 1 if missed else 0
+
+
+def summary(args):
+    run_record = json.loads((Path(args.dir) / 'run.json').read_text())
+    print(f"{run_record['binary']} sha256 {run_record['sha256']} tree {run_record.get('tree_commit')}")
+    print(compat_compare.run_summary(run_record))
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest='command', required=True)
+    r = commands.add_parser('run', help="record BIN's outcomes")
+    r.add_argument('--binary', required=True)
+    r.add_argument('--out', required=True)
+    r.add_argument('--tree', default=str(ROOT))
+    r.add_argument('--units', help='the external units file (JSON)')
+    r.add_argument('--parts', type=lambda s: s.split(','), default=['ert', 'journeys'])
+    r.add_argument('--jobs', type=int, default=int(os.environ.get('JOBS') or 4))
+    r.add_argument('--timeout', type=float, default=600, help='seconds for each ERT file')
+    r.add_argument('--store', default=str(Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache')
+                                          / 'romacs/compat'), help='the persistent world store')
+    r.add_argument('--display', type=lambda s: s.split(','), default=['wayland', 'x11'])
+    r.add_argument('--unit', action='append', help='only these ERT units (smoke runs)')
+    r.add_argument('--journey', action='append', help='only these journeys')
+    r.add_argument('--repeat', type=int, default=2, help='runs of each journey (flake detection)')
+    r.add_argument('--resume', action='store_true', help='keep DIR and run.json; rerun only the parts given')
+    c = commands.add_parser('compare', help='judge CAND against BASE')
+    c.add_argument('base')
+    c.add_argument('cand')
+    s = commands.add_parser('summary', help="one run's counts, flakes and journeys that could not run")
+    s.add_argument('dir')
+    args = parser.parse_args()
+    return dict(run=run, compare=compare, summary=summary)[args.command](args)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

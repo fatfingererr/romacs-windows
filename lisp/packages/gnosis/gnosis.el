@@ -80,13 +80,7 @@ This variable determines the maximum acceptable Levenshtein distance
 between two strings to consider them as similar."
   :type 'integer)
 
-(defcustom gnosis-completing-read-function
-  (cond ((or (bound-and-true-p ivy-mode)
-	     (bound-and-true-p helm-mode)
-	     (bound-and-true-p vertico-mode)
-	     (bound-and-true-p fido-mode))
-	 #'completing-read)
-	(t #'ido-completing-read))
+(defcustom gnosis-completing-read-function #'completing-read
   "Function to use for `completing-read'."
   :type 'function)
 

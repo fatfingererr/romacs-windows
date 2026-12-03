@@ -991,10 +991,10 @@ mod tests {
     /// `build-aux/update-subdirs` writes them into `lisp/subdirs.el`: reverse
     /// glob order, `obsolete` LAST, `term` excluded. Byte-compared against the
     /// script's own output on this tree in evidence/loadup/LOADUP.md.
-    const GNU_SUBDIRS: [&str; 24] = [
-        "vc", "use-package", "url", "textmodes", "progmodes", "play", "org", "nxml", "net", "mh-e",
-        "mail", "leim", "language", "international", "image", "gnus", "eshell", "erc", "emulation",
-        "emacs-lisp", "cedet", "calendar", "calc", "obsolete",
+    const GNU_SUBDIRS: [&str; 22] = [
+        "vc", "use-package", "url", "textmodes", "progmodes", "play", "org", "nxml", "net", "mail",
+        "leim", "language", "international", "image", "gnus", "eshell", "erc", "emulation",
+        "emacs-lisp", "calendar", "calc", "obsolete",
     ];
     /// loadup.el's own splice (`lisp/loadup.el:57-99`, taken when `dump-mode`
     /// is nil as in `temacs -l loadup`), which `subdirs.el` does not remove.
@@ -1017,21 +1017,21 @@ mod tests {
                 .unwrap_or_else(|e| format!("lookup error: {e}"));
             let found = (ask("(locate-file-internal \"org\" load-path '(\".elc\" \".el\"))"), ask("(locate-file-internal \"calendar\" load-path '(\".elc\" \".el\"))"),
                          ask("(list (locate-file-internal \"xterm\" load-path '(\".elc\" \".el\")) (locate-file-internal \"analyze\" load-path '(\".elc\" \".el\")) (locate-file-internal \"latin-pre\" load-path '(\".elc\" \".el\")))"),
-                         ask("(locate-file-internal \"semantic/analyze\" load-path '(\".elc\" \".el\"))"));
+                         ask("(locate-file-internal \"quail/latin-pre\" load-path '(\".elc\" \".el\"))"));
             (found.0, found.1, found.2, found.3, load_path_of(&mut vm))
         });
         let quoted = |rel: &str| format!("{:?}", dir.join(rel).to_string_lossy());
         assert_eq!(org, quoted("org/org.el"), "Org is not findable after loadup: load-path {path:?}");
         assert_eq!(calendar, quoted("calendar/calendar.el"), "{path:?}");
-        // GNU: term/ is excluded by update-subdirs; cedet/ and leim/ get no
-        // subdirs.el of their own (SUBDIRS_SUBDIRS, lisp/Makefile.in:131),
-        // so cedet/semantic/ and leim/quail/ are not searched by bare name,
-        // only through their parent (GNU -Q: nil nil nil, then the file).
+        // GNU: term/ is excluded by update-subdirs; leim/ gets no subdirs.el
+        // of its own (SUBDIRS_SUBDIRS, lisp/Makefile.in:131), so leim/quail/
+        // is not searched by bare name, only through its parent (GNU -Q:
+        // nil nil nil, then the file).  Romacs deleted cedet/.
         assert_eq!(absent, "(nil nil nil)", "{path:?}");
-        assert_eq!(nested, quoted("cedet/semantic/analyze.el"), "{path:?}");
+        assert_eq!(nested, quoted("leim/quail/latin-pre.el"), "{path:?}");
         let mut expected = vec![dir.to_string_lossy().into_owned()];
         expected.extend(GNU_SUBDIRS.iter().chain(LOADUP_SUBDIRS.iter()).map(|s| dir.join(s).to_string_lossy().into_owned()));
-        assert_eq!(path.len(), 31, "{path:#?}");
+        assert_eq!(path.len(), 29, "{path:#?}");
         assert_eq!(path, expected, "load-path after loadup (a directory outside the GNU pin in lisp/ changes it too)");
     }
 
@@ -1091,9 +1091,8 @@ fn subdirs_el_text(list: &str) -> String {
         assert_eq!((gnu_subdirs_el(&lisp, &lisp.join("cedet")), gnu_subdirs_el(&lisp, &lisp.join("leim"))), (SubdirsEl::None, SubdirsEl::None));
         assert_eq!(gnu_subdirs_el(&lisp, &lisp.parent().unwrap().join("elsewhere")), SubdirsEl::None);
         std::fs::remove_dir_all(lisp.parent().unwrap()).unwrap();
-        // This tree's lisp/: GNU's script output on the pin's directories, Romacs's own
-        // directories left out as gnu_subdirs_el leaves them
-        // (sha256 c706f2735d0d95e1b5834cabed47c9815ef07632a8bf1021afa6945081f3cb23).
+        // This tree's lisp/: GNU's script output on the pin's directories Romacs
+        // keeps, Romacs's own directories left out as gnu_subdirs_el leaves them.
         let real = crate::startup::lisp_dir().canonicalize().unwrap();
         let ours = match gnu_subdirs_el(&real, &real) {
             SubdirsEl::File { list, .. } => subdirs_el_text(&list),
@@ -1102,7 +1101,7 @@ fn subdirs_el_text(list: &str) -> String {
         assert_eq!(ours, concat!(
             ";; In load-path, after this directory should come  -*- lexical-binding: t -*-\n",
             ";; certain of its subdirectories.  Here we specify them.\n",
-            r#"(normal-top-level-add-to-load-path '("vc" "use-package" "url" "textmodes" "progmodes" "play" "org" "nxml" "net" "mh-e" "mail" "leim" "language" "international" "image" "gnus" "eshell" "erc" "emulation" "emacs-lisp" "cedet" "calendar" "calc"  "obsolete"))"#, "\n",
+            r#"(normal-top-level-add-to-load-path '("vc" "use-package" "url" "textmodes" "progmodes" "play" "org" "nxml" "net" "mail" "leim" "language" "international" "image" "gnus" "eshell" "erc" "emulation" "emacs-lisp" "calendar" "calc"  "obsolete"))"#, "\n",
             ";; Local Variables:\n;; version-control: never\n;; no-byte-compile: t\n;; no-update-autoloads: t\n;; End:\n"));
     }
 

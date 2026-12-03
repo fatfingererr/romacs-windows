@@ -39,7 +39,6 @@
 (require 'org-macs)
 (require 'org-compat)
 (require 'org-keys)
-(require 'sh-script)
 
 (declare-function org--get-expected-indentation "org" (element contentsp))
 (declare-function org-mode "org" ())
@@ -106,12 +105,11 @@ the labels are searched for only after htmlize has done its job."
   :group 'org-edit-structure ; FIXME this is not in the right group
   :type 'string)
 
-(defcustom org-edit-fixed-width-region-mode 'artist-mode
+(defcustom org-edit-fixed-width-region-mode 'picture-mode
   "The mode that should be used to edit fixed-width regions.
 These are the regions where each line starts with a colon."
   :group 'org-edit-structure
   :type '(choice
-	  (const artist-mode)
 	  (const picture-mode)
 	  (const fundamental-mode)
 	  (function :tag "Other (specify)")))
@@ -208,12 +206,17 @@ You may want to use this hook for example to turn off `outline-minor-mode'
 or similar things which you want to have when editing a source code file,
 but which mess up the display of a snippet in Org exported files.")
 
+(defconst org-src--known-shells
+  '(ash sh bash jsh bash2 dash dtksh ksh es rc itcsh tcsh jcsh csh ksh88
+    oash pdksh mksh posix wksh wsh zsh rpm)
+  "The shells in the default `sh-ancestor-alist'.
+Named here so that loading Org does not load `sh-script'.")
+
 (defun org-src--get-known-shells ()
-  "List all the shells in `sh-ancestor-alist' for `org-src-lang-modes'.
+  "List the shells in `org-src--known-shells' for `org-src-lang-modes'.
 The shells are associated with `sh-mode'."
-  (mapcar
-   (lambda (shell) (cons (symbol-name shell) 'sh))
-   (delete-dups (org--flatten-tree sh-ancestor-alist))))
+  (mapcar (lambda (shell) (cons (symbol-name shell) 'sh))
+          org-src--known-shells))
 
 (defcustom org-src-lang-modes
   `(("C" . c)
@@ -222,7 +225,7 @@ The shells are associated with `sh-mode'."
     ("beamer" . latex)
     ("calc" . fundamental)
     ("cpp" . c++)
-    ("ditaa" . artist)
+    ("ditaa" . picture)
     ("desktop" . conf-desktop)
     ("dot" . graphviz-dot)
     ("elisp" . emacs-lisp)

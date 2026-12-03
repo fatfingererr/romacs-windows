@@ -184,9 +184,11 @@ HARNESS_DIR = 'crates/romacs-vm-gui/harness/'
 # session of the editor reads.
 DATA = ('lisp', 'test', 'etc', 'ledger', 'assets')
 RUNTIME = ('lisp', 'etc')
-# Paths that change nothing a test runs.
+# Paths that change nothing a test runs.  The compatibility bar's runner
+# (tools/compat, its libraries and journeys) runs only when a person asks.
 QUIET = re.compile(
-    r'^(?:doc/|tools/tests/|crates/romacs-vm-gui/harness/(?:perfbench|bench|keypath)/)|\.md$|^(?!ledger/).*\.org$')
+    r'^(?:doc/|tools/tests/|crates/romacs-vm-gui/harness/(?:perfbench|bench|keypath|compat)/'
+    r'|tools/compat$|tools/lib/compat_[a-z_]+\.py$)|\.md$|^(?!ledger/).*\.org$')
 
 
 def workspace(metadata):
