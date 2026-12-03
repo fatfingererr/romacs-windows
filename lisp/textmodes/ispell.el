@@ -29,7 +29,6 @@
 ;;  Depending on the mail system you use, you may want to include these:
 ;;  (add-hook 'news-inews-hook #'ispell-message)
 ;;  (add-hook 'mail-send-hook  #'ispell-message)
-;;  (add-hook 'mh-before-send-letter-hook #'ispell-message)
 
 ;;   Ispell has a TeX parser and a nroff parser (the default).
 ;; The parsing is controlled by the variable ispell-parser.  Currently
@@ -4077,7 +4076,6 @@ in your init file:
    (add-hook \\='message-send-hook #\\='ispell-message)  ;; GNUS 5
    (add-hook \\='news-inews-hook #\\='ispell-message)    ;; GNUS 4
    (add-hook \\='mail-send-hook  #\\='ispell-message)
-   (add-hook \\='mh-before-send-letter-hook #\\='ispell-message)
 
 You can bind this to a key in GNUS or mail by adding to
 `news-reply-mode-hook' or `mail-mode-hook' the following lambda expression:
@@ -4121,10 +4119,6 @@ You can bind this to a key in GNUS or mail by adding to
 		      (with-no-warnings message-cite-prefix-regexp)
 		      "\\|"
 		      default-prefix))
-	     ((equal major-mode 'mh-letter-mode) ; mh mail message
-	      (concat "[^,;&+=\n]+ writes:" "\\|"
-		      (with-no-warnings
-		       (ispell-non-empty-string mh-ins-buf-prefix))))
 	     ((not internal-messagep)	; Assume nn sent us this message.
 	      (concat "In [a-zA-Z.]+ you write:" "\\|"
 		      "In <[^,;&+=]+> [^,;&+=]+ writes:" "\\|"

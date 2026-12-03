@@ -29,13 +29,12 @@
 ;;; Code:
 
 (require 'mm-util)
-(require 'gnus)
 
 (defvar url-current-object)
 
 (defgroup mm-url nil
-  "A wrapper of url package and external url command for Gnus."
-  :group 'gnus)
+  "A wrapper of url package and external url command for MIME."
+  :group 'mime)
 
 (defcustom mm-url-use-external nil
   "If non-nil, use external grab program `mm-url-program'."

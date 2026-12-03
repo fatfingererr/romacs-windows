@@ -41,7 +41,7 @@
 (defcustom org-man-command 'man
   "The Emacs command to be used to display a man page."
   :group 'org-link
-  :type '(choice (const man) (const :tag "WoMan (obsolete)" woman)))
+  :type '(choice (const man) function))
 
 (declare-function Man-translate-references "man" (ref))
 (defun org-man-open (path _)

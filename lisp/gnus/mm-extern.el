@@ -28,7 +28,6 @@
 (require 'mm-decode)
 (require 'mm-url)
 
-(defvar gnus-article-mime-handles)
 
 (defvar mm-extern-function-alist
   `((local-file . ,#'mm-extern-local-file)
@@ -135,9 +134,7 @@
 	      (setq good t))
 	  (unless good
 	    (mm-destroy-parts handles))))
-      (mm-handle-set-cache handle handles))
-    (setq gnus-article-mime-handles
-	  (mm-merge-handles gnus-article-mime-handles handles))))
+      (mm-handle-set-cache handle handles))))
 
 ;;;###autoload
 (defun mm-inline-external-body (handle &optional no-display)
