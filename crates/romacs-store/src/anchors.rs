@@ -1,14 +1,17 @@
 //! Markers and overlay ends: byte positions that move with edits, with
 //! GNU's insertion types.
 //!
-//! A treap ordered by (position, bias) whose subtrees carry pending offsets
-//! (`lazy`, applied to descendants, not the node), so an edit costs
-//! O(log m) whatever the number of anchors. Ported from
-//! `crates/romacs-vm/src/anchors.rs`. Each anchor has a stable id: a
-//! transaction's new markers keep theirs when the commit applies them.
-//! Positions are below 4 GiB, as today's.
+//! Two treaps, one per bias, each ordered by position, whose subtrees carry
+//! pending tags (`Tag`, applied to descendants, not the node), so an edit
+//! costs O(log m) whatever the number of anchors: an insertion shifts a
+//! subtree, and a deletion assigns its start to the subtree inside it.
+//! Ported from `crates/romacs-vm/src/anchors.rs`. Nodes live in a chunked
+//! arena and ids in a hash trie (`persist`), so a snapshot shares them and
+//! its first edit copies the O(log m) chunks the edit's paths touch. Each anchor has a stable
+//! id: a transaction's new markers keep theirs when the commit applies
+//! them. Positions are below 4 GiB, as today's.
 
-use rustc_hash::FxHashMap;
+use crate::persist::{PMap, PVec};
 
 /// Whether text inserted at an anchor goes before it (`Right`, GNU's
 /// insertion type t) or after it (`Left`, nil).
@@ -28,14 +31,48 @@ pub struct AnchorId {
 
 const NIL: u32 = u32::MAX;
 
+/// A pending change of position: `assign` (NIL for none), then `add`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Tag {
+    assign: u32,
+    add: u32,
+}
+
+const KEEP: Tag = Tag {
+    assign: NIL,
+    add: 0,
+};
+
+impl Tag {
+    fn on(self, pos: u32) -> u32 {
+        let base = if self.assign == NIL { pos } else { self.assign };
+        base.wrapping_add(self.add)
+    }
+
+    /// This tag, then LATER.
+    fn then(self, later: Tag) -> Tag {
+        if later.assign == NIL {
+            Tag {
+                assign: self.assign,
+                add: self.add.wrapping_add(later.add),
+            }
+        } else {
+            later
+        }
+    }
+}
+
+/// A node, or a free slot (`id` None, `l` the next free one).
 #[derive(Clone, Copy)]
-struct Node {
+struct Entry {
     l: u32,
     r: u32,
     p: u32,
     pos: u32,
-    lazy: u32,
+    tag: Tag,
     right: bool,
+    id: Option<AnchorId>,
+    birth: u64,
 }
 
 fn prio(i: u32) -> u32 {
@@ -49,64 +86,80 @@ fn narrow(pos: usize) -> u32 {
     u32::try_from(pos).unwrap_or(u32::MAX - 1)
 }
 
+fn bias_of(right: bool) -> Bias {
+    if right { Bias::Right } else { Bias::Left }
+}
+
 /// The anchors of one text.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Anchors {
-    n: Vec<Node>,
-    ids: Vec<Option<AnchorId>>,
-    births: Vec<u64>,
-    slots: FxHashMap<AnchorId, u32>,
-    free: Vec<u32>,
-    root: Option<u32>,
+    arena: PVec<Entry>,
+    slots: PMap<AnchorId, u32>,
+    /// The left-biased tree's root, then the right-biased one's.
+    roots: [u32; 2],
+    free: u32,
     born: u64,
 }
 
+impl Default for Anchors {
+    fn default() -> Self {
+        Self {
+            arena: PVec::default(),
+            slots: PMap::default(),
+            roots: [NIL; 2],
+            free: NIL,
+            born: 0,
+        }
+    }
+}
+
 impl Anchors {
-    fn node(&self, t: u32) -> Node {
-        self.n[t as usize]
+    fn e(&self, t: u32) -> &Entry {
+        self.arena.get(t as usize)
     }
 
-    fn key_lt(&self, t: u32, key: (u32, bool)) -> bool {
-        let n = self.node(t);
-        (n.pos, n.right) < key
+    fn e_mut(&mut self, t: u32) -> &mut Entry {
+        self.arena.get_mut(t as usize)
     }
 
-    fn apply(&mut self, t: u32, d: u32) {
+    fn apply(&mut self, t: u32, tag: Tag) {
         if t != NIL {
-            let n = &mut self.n[t as usize];
-            n.pos = n.pos.wrapping_add(d);
-            n.lazy = n.lazy.wrapping_add(d);
+            let e = self.e_mut(t);
+            e.pos = tag.on(e.pos);
+            e.tag = e.tag.then(tag);
         }
     }
 
     fn push(&mut self, t: u32) {
-        let n = self.node(t);
-        if n.lazy != 0 {
-            self.apply(n.l, n.lazy);
-            self.apply(n.r, n.lazy);
-            self.n[t as usize].lazy = 0;
+        let Entry { l, r, tag, .. } = *self.e(t);
+        if tag != KEEP {
+            self.apply(l, tag);
+            self.apply(r, tag);
+            self.e_mut(t).tag = KEEP;
         }
     }
 
     fn set_parent(&mut self, child: u32, parent: u32) {
-        if child != NIL {
-            self.n[child as usize].p = parent;
+        if child != NIL && self.e(child).p != parent {
+            self.e_mut(child).p = parent;
         }
     }
 
-    fn split(&mut self, t: u32, key: (u32, bool)) -> (u32, u32) {
+    /// T split into the anchors before KEY and those at or after it.
+    fn split(&mut self, t: u32, key: u32) -> (u32, u32) {
         if t == NIL {
             return (NIL, NIL);
         }
         self.push(t);
-        if self.key_lt(t, key) {
-            let (a, b) = self.split(self.node(t).r, key);
-            self.n[t as usize].r = a;
+        let Entry { l, r, pos, .. } = *self.e(t);
+        if pos < key {
+            let (a, b) = self.split(r, key);
+            self.e_mut(t).r = a;
             self.set_parent(a, t);
             (t, b)
         } else {
-            let (a, b) = self.split(self.node(t).l, key);
-            self.n[t as usize].l = b;
+            let (a, b) = self.split(l, key);
+            self.e_mut(t).l = b;
             self.set_parent(b, t);
             (a, t)
         }
@@ -121,38 +174,35 @@ impl Anchors {
         }
         if prio(a) > prio(b) {
             self.push(a);
-            let m = self.merge(self.node(a).r, b);
-            self.n[a as usize].r = m;
+            let m = self.merge(self.e(a).r, b);
+            self.e_mut(a).r = m;
             self.set_parent(m, a);
             a
         } else {
             self.push(b);
-            let m = self.merge(a, self.node(b).l);
-            self.n[b as usize].l = m;
+            let m = self.merge(a, self.e(b).l);
+            self.e_mut(b).l = m;
             self.set_parent(m, b);
             b
         }
     }
 
-    fn link_root(&mut self, t: u32) {
-        self.root = (t != NIL).then_some(t);
+    fn link_root(&mut self, tree: usize, t: u32) {
+        self.roots[tree] = t;
         self.set_parent(t, NIL);
     }
 
-    fn root(&self) -> u32 {
-        self.root.unwrap_or(NIL)
-    }
-
     fn place(&mut self, slot: u32) {
-        let node = self.node(slot);
-        let (before, after) = self.split(self.root(), (node.pos, node.right));
+        let Entry { pos, right, .. } = *self.e(slot);
+        let tree = usize::from(right);
+        let (before, after) = self.split(self.roots[tree], pos);
         let joined = self.merge(before, slot);
         let root = self.merge(joined, after);
-        self.link_root(root);
+        self.link_root(tree, root);
     }
 
     fn push_ancestors(&mut self, i: u32) {
-        let p = self.node(i).p;
+        let p = self.e(i).p;
         if p != NIL {
             self.push_ancestors(p);
             self.push(p);
@@ -162,45 +212,74 @@ impl Anchors {
     fn detach(&mut self, i: u32) {
         self.push_ancestors(i);
         self.push(i);
-        let Node { l, r, p, .. } = self.node(i);
+        let Entry { l, r, p, right, .. } = *self.e(i);
         self.set_parent(l, NIL);
         self.set_parent(r, NIL);
         let sub = self.merge(l, r);
         if p == NIL {
-            self.link_root(sub);
+            self.link_root(usize::from(right), sub);
         } else {
-            if self.node(p).l == i {
-                self.n[p as usize].l = sub;
+            let e = self.e_mut(p);
+            if e.l == i {
+                e.l = sub;
             } else {
-                self.n[p as usize].r = sub;
+                e.r = sub;
             }
             self.set_parent(sub, p);
         }
-        let n = &mut self.n[i as usize];
-        (n.l, n.r, n.p, n.lazy) = (NIL, NIL, NIL, 0);
+        let e = self.e_mut(i);
+        (e.l, e.r, e.p, e.tag) = (NIL, NIL, NIL, KEEP);
     }
 
-    /// Collapse subtree T to POS, split by bias (left-biased first).
-    fn collapse(&mut self, t: u32, pos: u32) -> (u32, u32) {
-        if t == NIL {
-            return (NIL, NIL);
-        }
-        let node = self.node(t);
-        let (ll, lr) = self.collapse(node.l, pos);
-        let (rl, rr) = self.collapse(node.r, pos);
-        let n = &mut self.n[t as usize];
-        (n.l, n.r, n.p, n.lazy, n.pos) = (NIL, NIL, NIL, 0, pos);
-        if node.right {
-            let right = self.merge(lr, t);
-            (self.merge(ll, rl), self.merge(right, rr))
-        } else {
-            let left = self.merge(ll, t);
-            (self.merge(left, rl), self.merge(lr, rr))
+    /// Moves the anchors of TREE at or after KEY by ADD: a walk down one
+    /// path, tagging each right subtree it leaves (no split, no merge).
+    fn shift_from(&mut self, tree: usize, key: u32, add: u32) {
+        let mut t = self.roots[tree];
+        while t != NIL {
+            self.push(t);
+            let Entry { l, r, pos, .. } = *self.e(t);
+            if pos >= key {
+                self.e_mut(t).pos = pos.wrapping_add(add);
+                self.apply(r, Tag { assign: NIL, add });
+                t = l;
+            } else {
+                t = r;
+            }
         }
     }
 
     fn slot(&self, id: AnchorId) -> Option<u32> {
         self.slots.get(&id).copied()
+    }
+
+    fn alloc(&mut self, entry: Entry) -> u32 {
+        if self.free == NIL {
+            self.arena.push(entry);
+            narrow(self.arena.len() - 1)
+        } else {
+            let slot = self.free;
+            self.free = self.e(slot).l;
+            *self.e_mut(slot) = entry;
+            slot
+        }
+    }
+
+    fn collect(&self, t: u32, above: Tag, (a, b): (u32, u32), out: &mut Vec<(u32, u32)>) {
+        if t == NIL {
+            return;
+        }
+        let e = self.e(t);
+        let pos = above.on(e.pos);
+        let below = e.tag.then(above);
+        if pos >= a {
+            self.collect(e.l, below, (a, b), out);
+        }
+        if (a..=b).contains(&pos) {
+            out.push((t, pos));
+        }
+        if pos <= b {
+            self.collect(e.r, below, (a, b), out);
+        }
     }
 }
 
@@ -214,18 +293,19 @@ impl Anchors {
     /// Whether there are none.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.slots.is_empty()
+        self.slots.len() == 0
     }
 
     /// Where ID is, None for an unknown id.
     #[must_use]
     pub fn resolve(&self, id: AnchorId) -> Option<usize> {
         let slot = self.slot(id)?;
-        let mut pos = self.node(slot).pos;
-        let mut x = self.node(slot).p;
+        let mut pos = self.e(slot).pos;
+        let mut x = self.e(slot).p;
         while x != NIL {
-            pos = pos.wrapping_add(self.node(x).lazy);
-            x = self.node(x).p;
+            let e = self.e(x);
+            pos = e.tag.on(pos);
+            x = e.p;
         }
         usize::try_from(pos).ok()
     }
@@ -233,18 +313,13 @@ impl Anchors {
     /// ID's insertion type.
     #[must_use]
     pub fn bias(&self, id: AnchorId) -> Option<Bias> {
-        let slot = self.slot(id)?;
-        Some(if self.node(slot).right {
-            Bias::Right
-        } else {
-            Bias::Left
-        })
+        Some(bias_of(self.e(self.slot(id)?).right))
     }
 
     /// When ID was made relative to the others: GNU's marker chain order.
     #[must_use]
     pub fn birth(&self, id: AnchorId) -> Option<u64> {
-        self.slot(id).map(|slot| self.births[slot as usize])
+        Some(self.e(self.slot(id)?).birth)
     }
 
     /// Make ID at POS, or move it there when it exists.
@@ -253,25 +328,16 @@ impl Anchors {
             self.set(id, pos, bias);
             return;
         }
-        let node = Node {
+        let slot = self.alloc(Entry {
             l: NIL,
             r: NIL,
             p: NIL,
             pos: narrow(pos),
-            lazy: 0,
+            tag: KEEP,
             right: bias == Bias::Right,
-        };
-        let slot = if let Some(slot) = self.free.pop() {
-            self.n[slot as usize] = node;
-            self.ids[slot as usize] = Some(id);
-            self.births[slot as usize] = self.born;
-            slot
-        } else {
-            self.n.push(node);
-            self.ids.push(Some(id));
-            self.births.push(self.born);
-            narrow(self.n.len() - 1)
-        };
+            id: Some(id),
+            birth: self.born,
+        });
         self.born += 1;
         self.slots.insert(id, slot);
         self.place(slot);
@@ -283,8 +349,10 @@ impl Anchors {
             return false;
         };
         self.detach(slot);
-        self.ids[slot as usize] = None;
-        self.free.push(slot);
+        let free = self.free;
+        let e = self.e_mut(slot);
+        (e.id, e.l) = (None, free);
+        self.free = slot;
         true
     }
 
@@ -297,9 +365,9 @@ impl Anchors {
             return true;
         }
         self.detach(slot);
-        let n = &mut self.n[slot as usize];
-        n.pos = narrow(pos);
-        n.right = bias == Bias::Right;
+        let e = self.e_mut(slot);
+        e.pos = narrow(pos);
+        e.right = bias == Bias::Right;
         self.place(slot);
         true
     }
@@ -307,70 +375,83 @@ impl Anchors {
     /// LEN bytes inserted at POS: anchors after it move, and those at it
     /// move when right-biased or `BEFORE_MARKERS` (`insert-before-markers`).
     pub fn insert(&mut self, pos: usize, len: usize, before_markers: bool) {
-        if self.root.is_none() || len == 0 {
+        if self.is_empty() || len == 0 {
             return;
         }
-        let (a, b) = self.split(self.root(), (narrow(pos), !before_markers));
-        self.apply(b, narrow(len));
-        let root = self.merge(a, b);
-        self.link_root(root);
+        let pos = narrow(pos);
+        let left = if before_markers {
+            pos
+        } else {
+            pos.saturating_add(1)
+        };
+        self.shift_from(0, left, narrow(len));
+        self.shift_from(1, pos, narrow(len));
     }
 
-    /// A..B deleted: anchors inside go to A, keeping their bias order.
+    /// A..B deleted: anchors inside go to A, those after it move back.
     pub fn delete(&mut self, a: usize, b: usize) {
-        if self.root.is_none() || a >= b {
+        if self.is_empty() || a >= b {
             return;
         }
         let (a, b) = (narrow(a), narrow(b));
-        let (lo, rest) = self.split(self.root(), (a + 1, false));
-        let (mid, hi) = self.split(rest, (b.saturating_add(1), false));
-        self.apply(hi, (b - a).wrapping_neg());
-        if mid == NIL {
-            let root = self.merge(lo, hi);
-            self.link_root(root);
-            return;
+        for tree in 0..2 {
+            let (lo, rest) = self.split(self.roots[tree], a + 1);
+            let (mid, hi) = self.split(rest, b.saturating_add(1));
+            self.apply(mid, Tag { assign: a, add: 0 });
+            self.apply(
+                hi,
+                Tag {
+                    assign: NIL,
+                    add: (b - a).wrapping_neg(),
+                },
+            );
+            let t = self.merge(lo, mid);
+            let root = self.merge(t, hi);
+            self.link_root(tree, root);
         }
-        let (left, right) = self.collapse(mid, a);
-        let (lo1, lo2) = self.split(lo, (a, true));
-        let t = self.merge(lo1, left);
-        let t = self.merge(t, lo2);
-        let t = self.merge(t, right);
-        let root = self.merge(t, hi);
-        self.link_root(root);
     }
 
-    /// The anchors at positions A..=B, in order, with position and bias.
+    /// The anchors at positions A..=B, ordered by position, left-biased
+    /// first at a position, with position and bias.
     #[must_use]
     pub fn between(&self, a: usize, b: usize) -> Vec<(AnchorId, usize, Bias)> {
-        let mut out = Vec::new();
-        self.collect(self.root(), 0, (a, b), &mut out);
+        let range = (narrow(a), narrow(b));
+        let mut sides = [Vec::new(), Vec::new()];
+        for (tree, out) in sides.iter_mut().enumerate() {
+            self.collect(self.roots[tree], KEEP, range, out);
+        }
+        let [left, right] = sides;
+        let mut left = left.into_iter().peekable();
+        let mut right = right.into_iter().peekable();
+        let mut out = Vec::with_capacity(left.len() + right.len());
+        loop {
+            let take_left = match (left.peek(), right.peek()) {
+                (Some(x), Some(y)) => x.1 <= y.1,
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (None, None) => break,
+            };
+            let next = if take_left { left.next() } else { right.next() };
+            let Some((t, pos)) = next else { break };
+            if let Some(id) = self.e(t).id {
+                let pos = usize::try_from(pos).unwrap_or(usize::MAX);
+                out.push((id, pos, bias_of(!take_left)));
+            }
+        }
         out
     }
 
-    fn collect(
-        &self,
-        t: u32,
-        offset: u32,
-        (a, b): (usize, usize),
-        out: &mut Vec<(AnchorId, usize, Bias)>,
-    ) {
-        if t == NIL {
-            return;
-        }
-        let n = self.node(t);
-        let pos = usize::try_from(n.pos.wrapping_add(offset)).unwrap_or(usize::MAX);
-        let child = offset.wrapping_add(n.lazy);
-        if pos >= a {
-            self.collect(n.l, child, (a, b), out);
-        }
-        if (a..=b).contains(&pos)
-            && let Some(id) = self.ids[t as usize]
-        {
-            out.push((id, pos, if n.right { Bias::Right } else { Bias::Left }));
-        }
-        if pos <= b {
-            self.collect(n.r, child, (a, b), out);
-        }
+    /// The anchors at positions A..=B in the order they were made: GNU's
+    /// marker chain and overlay order.
+    #[must_use]
+    pub fn in_range(&self, a: usize, b: usize) -> Vec<AnchorId> {
+        let mut found: Vec<_> = self
+            .between(a, b)
+            .into_iter()
+            .filter_map(|(id, ..)| Some((self.birth(id)?, id)))
+            .collect();
+        found.sort_unstable();
+        found.into_iter().map(|(_, id)| id).collect()
     }
 }
 
@@ -427,5 +508,130 @@ mod tests {
         assert_eq!(t.resolve(id(1)), None);
         assert_eq!(t.resolve(id(2)), Some(7));
         assert!(t.birth(id(2)) > Some(0));
+    }
+
+    /// A plain model: every anchor's position and bias, edited by walking.
+    #[derive(Default)]
+    struct Model(Vec<(AnchorId, usize, Bias)>);
+
+    impl Model {
+        fn insert(&mut self, pos: usize, len: usize, before_markers: bool) {
+            for (_, p, b) in &mut self.0 {
+                if *p > pos || (*p == pos && (before_markers || *b == Bias::Right)) {
+                    *p += len;
+                }
+            }
+        }
+        fn delete(&mut self, a: usize, b: usize) {
+            for (_, p, _) in &mut self.0 {
+                if *p > b {
+                    *p -= b - a;
+                } else if *p > a {
+                    *p = a;
+                }
+            }
+        }
+        fn sorted(&self) -> Vec<(AnchorId, usize, Bias)> {
+            let mut v = self.0.clone();
+            v.sort_by_key(|&(i, p, b)| (p, b, i));
+            v
+        }
+    }
+
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from(self.0 >> 33).unwrap_or(0) % n.max(1)
+        }
+    }
+
+    fn step(t: &mut Anchors, m: &mut Model, r: &mut Lcg, next: &mut u32, len: &mut usize) {
+        let bias = if r.below(2) == 0 {
+            Bias::Left
+        } else {
+            Bias::Right
+        };
+        match r.below(6) {
+            0 | 1 => {
+                let (new, pos) = (id(*next), r.below(*len + 1));
+                *next += 1;
+                t.create(new, pos, bias);
+                m.0.push((new, pos, bias));
+            }
+            2 if !m.0.is_empty() => {
+                let which = r.below(m.0.len());
+                let (moved, pos) = (m.0[which].0, r.below(*len + 1));
+                assert!(t.set(moved, pos, bias));
+                m.0[which] = (moved, pos, bias);
+            }
+            3 if !m.0.is_empty() => {
+                let (gone, ..) = m.0.swap_remove(r.below(m.0.len()));
+                assert!(t.remove(gone));
+            }
+            4 => {
+                let (pos, n, before) = (r.below(*len + 1), 1 + r.below(5), r.below(4) == 0);
+                t.insert(pos, n, before);
+                m.insert(pos, n, before);
+                *len += n;
+            }
+            _ => {
+                let from = r.below(*len + 1);
+                let to = from + r.below(*len - from + 1);
+                t.delete(from, to);
+                m.delete(from, to);
+                *len -= to - from;
+            }
+        }
+    }
+
+    #[test]
+    fn random_edits_agree_with_a_plain_model() {
+        for seed in 1..40 {
+            let (mut t, mut m, mut r) = (Anchors::default(), Model::default(), Lcg(seed));
+            let (mut next, mut len) = (0, 50);
+            for _ in 0..400 {
+                step(&mut t, &mut m, &mut r, &mut next, &mut len);
+                for &(i, p, b) in &m.0 {
+                    assert_eq!((t.resolve(i), t.bias(i)), (Some(p), Some(b)), "seed {seed}");
+                }
+                let mut got = t.between(0, len);
+                got.sort_by_key(|&(i, p, b)| (p, b, i));
+                assert_eq!(got, m.sorted(), "seed {seed}");
+                let order: Vec<_> = t.between(0, len).iter().map(|&(_, p, b)| (p, b)).collect();
+                assert!(order.is_sorted(), "seed {seed}");
+            }
+        }
+    }
+
+    /// Nodes the first edit after a snapshot copied, for M anchors.
+    fn copied(m: u32, edit: impl Fn(&mut Anchors)) -> usize {
+        let mut t = Anchors::default();
+        for i in 0..m {
+            let bias = if i % 3 == 0 { Bias::Right } else { Bias::Left };
+            t.create(id(i), i as usize * 4, bias);
+        }
+        let snap = t.clone();
+        edit(&mut t);
+        t.arena.unshared(&snap.arena)
+    }
+
+    #[test]
+    fn the_first_edit_after_a_snapshot_copies_a_path() {
+        // The arena has m / 64 chunks; an edit copies O(log m) of them.
+        for m in [1_000_u32, 10_000, 100_000] {
+            let log = m.ilog2() as usize;
+            let mid = m as usize * 2;
+            let insert = copied(m, |t| t.insert(mid, 3, false));
+            let delete = copied(m, |t| t.delete(mid / 2, mid + mid / 2));
+            let set = copied(m, |t| assert!(t.set(id(7), mid, Bias::Left)));
+            for n in [insert, delete, set] {
+                assert!(n <= 10 * log, "{m} anchors: {n} nodes copied");
+            }
+        }
     }
 }

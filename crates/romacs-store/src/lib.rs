@@ -14,6 +14,7 @@ pub mod buffer;
 pub mod internal;
 pub mod ops;
 pub mod overlays;
+mod persist;
 pub mod plist;
 pub mod props;
 pub mod runs;

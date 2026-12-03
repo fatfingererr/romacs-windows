@@ -41,8 +41,8 @@ data, edited by serializable ops and transactions.
 ## Traps
 
 - Overlay queries scan every overlay (O(o)); an interval index is owed.
-- Marker and overlay tables are copied whole on the first write after a
-  snapshot (O(m) per generation).
+- The overlay table is still copied whole on the first write after a
+  snapshot (O(o)); anchors copy m/64 pointers, then the chunks they touch.
 
 ## Decisions
 
