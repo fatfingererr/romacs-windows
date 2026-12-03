@@ -48,6 +48,8 @@
 //! journaled after the exit.
 #![forbid(unsafe_code)]
 
+mod host_ring;
+
 use serde_json::{Value as Json, json};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
@@ -56,7 +58,7 @@ use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
-const USAGE: &str = "usage: romacs-agent-host --dir DIR --socket SOCKET [--input FILE] [--input-images JSON] [--input-tag JSON] [--note JSON] [--store FILE] (-- PROGRAM [ARG...] | --notes-only)";
+const USAGE: &str = "usage: romacs-agent-host --dir DIR --socket SOCKET [--input FILE] [--input-images JSON] [--input-tag JSON] [--note JSON] [--store FILE | --ring [--log PATH] [--ring-cap BYTES] [--seq-floor N]] (-- PROGRAM [ARG...] | --notes-only)";
 
 struct Config {
     dir: PathBuf,
@@ -68,6 +70,15 @@ struct Config {
     /// The SQLite database the session's records go to, instead of its
     /// journal (`--store FILE`): a session Romacs has imported.
     store: Option<PathBuf>,
+    /// Memory-only ring mode (`--ring`): zero `out` records on disk, atomic
+    /// `status.json`, and ring replay on attach or `{"ring":true}`.
+    ring: bool,
+    /// Harness log path (`--log PATH`) sampled with `fstat` at each turn start.
+    log: Option<PathBuf>,
+    /// Optional byte cap on the ring's current turn (`--ring-cap BYTES`).
+    ring_cap: Option<usize>,
+    /// Sequence number floor for a ring host resuming past an earlier store.
+    seq_floor: u64,
     /// No harness (`--notes-only`): it keeps the notes the server that
     /// attaches sends, and ends with that attachment.  A session's records
     /// are written by its host alone, this one when no harness runs.
@@ -77,17 +88,22 @@ struct Config {
 
 fn parse(args: Vec<String>) -> Result<Config, String> {
     let mut args = args.into_iter();
-    let (mut dir, mut socket, mut input, mut note, mut input_images, mut input_tag, mut store) = (None, None, None, None, None, None, None);
-    let mut notes_only = false;
+    let (mut dir, mut socket, mut input, mut note) = (None, None, None, None);
+    let (mut input_images, mut input_tag, mut store) = (None, None, None);
+    let (mut ring, mut log, mut ring_cap, mut seq_floor, mut notes_only) = (false, None, None, 0u64, false);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--dir" => dir = args.next().map(PathBuf::from),
             "--socket" => socket = args.next().map(PathBuf::from),
             "--input" => input = Some(args.next().map(PathBuf::from).ok_or(USAGE)?),
-            "--input-images" => input_images = Some(args.next().and_then(|text| serde_json::from_str(&text).ok()).ok_or(USAGE)?),
-            "--input-tag" => input_tag = Some(args.next().and_then(|text| serde_json::from_str(&text).ok()).ok_or(USAGE)?),
-            "--note" => note = Some(args.next().and_then(|text| serde_json::from_str::<Json>(&text).ok()).ok_or(USAGE)?),
+            "--input-images" => input_images = Some(args.next().and_then(|t| serde_json::from_str(&t).ok()).ok_or(USAGE)?),
+            "--input-tag" => input_tag = Some(args.next().and_then(|t| serde_json::from_str(&t).ok()).ok_or(USAGE)?),
+            "--note" => note = Some(args.next().and_then(|t| serde_json::from_str::<Json>(&t).ok()).ok_or(USAGE)?),
             "--store" => store = Some(args.next().map(PathBuf::from).ok_or(USAGE)?),
+            "--ring" => ring = true,
+            "--log" => log = Some(args.next().map(PathBuf::from).ok_or(USAGE)?),
+            "--ring-cap" => ring_cap = Some(args.next().and_then(|t| t.parse().ok()).ok_or(USAGE)?),
+            "--seq-floor" => seq_floor = args.next().and_then(|t| t.parse().ok()).ok_or(USAGE)?,
             "--notes-only" => notes_only = true,
             "--" => break,
             _ => return Err(USAGE.into()),
@@ -95,8 +111,8 @@ fn parse(args: Vec<String>) -> Result<Config, String> {
     }
     let argv: Vec<String> = args.collect();
     match (dir, socket) {
-        (Some(dir), Some(socket)) if (argv.is_empty() == notes_only) && socket.is_absolute() =>
-            Ok(Config { dir, socket, input, note, input_images, input_tag, store, notes_only, argv }),
+        (Some(dir), Some(socket)) if (argv.is_empty() == notes_only) && socket.is_absolute() && !(ring && store.is_some()) =>
+            Ok(Config { dir, socket, input, note, input_images, input_tag, store, ring, log, ring_cap, seq_floor, notes_only, argv }),
         _ => Err(USAGE.into()),
     }
 }
@@ -226,6 +242,7 @@ enum Store {
     /// line at a time (a flood's lines are many).
     Journal { file: File, path: PathBuf, cut: Option<u64>, len: u64 },
     Sqlite { db: rusqlite::Connection, session: String },
+    Ring(host_ring::RingStore),
 }
 
 impl Store {
@@ -316,6 +333,31 @@ impl Store {
                 if sync { let _ = db.pragma_update(None, "synchronous", "NORMAL"); }
                 kept.map_err(|e| e.to_string())
             }
+            Store::Ring(ring) => {
+                let batch: Vec<host_ring::RingRecord<'_>> = records.iter()
+                    .map(|r| host_ring::RingRecord { seq: r.seq, kind: r.kind, text: &r.text }).collect();
+                ring.keep(&batch)
+            }
+        }
+    }
+
+    fn open_ring(dir: &Path, log: Option<PathBuf>, cap: Option<usize>, seq_floor: u64) -> Result<Store, String> {
+        let cap = cap.unwrap_or(host_ring::DEFAULT_RING_CAP);
+        host_ring::RingStore::open(dir, log, cap, seq_floor).map(Store::Ring)
+    }
+
+    fn ack_json(&self, id: u64, harness: bool) -> Json {
+        match self {
+            Store::Ring(ring) => ring.ack_json(id, harness),
+            _ if harness => json!({"attached": id}),
+            _ => json!({"attached": id, "notesOnly": true}),
+        }
+    }
+
+    fn chat_snapshot(&self) -> Option<(Vec<String>, Json)> {
+        match self {
+            Store::Ring(ring) => Some(ring.chat_snapshot()),
+            _ => None,
         }
     }
 
@@ -324,7 +366,7 @@ impl Store {
     /// when it was made).
     fn last_numbered(&self) -> u64 {
         let turns = match self {
-            Store::Journal { .. } => 0,
+            Store::Journal { .. } | Store::Ring(_) => 0,
             Store::Sqlite { db, session } => db
                 .query_row("select coalesce(max(first_seq), 0) from turns where session = ?1", [session], |row| row.get::<_, i64>(0))
                 .map_or(0, |seq| seq as u64),
@@ -339,6 +381,7 @@ impl Store {
             Store::Sqlite { db, session } => db
                 .query_row("select coalesce(max(seq), 0) from events where session = ?1", [session], |row| row.get::<_, i64>(0))
                 .map_or(0, |seq| seq as u64),
+            Store::Ring(ring) => ring.last_numbered(),
         }
     }
 
@@ -363,6 +406,7 @@ impl Store {
                 }
                 true
             }
+            Store::Ring(ring) => ring.replay(from, each),
         }
     }
 }
@@ -436,7 +480,7 @@ impl Shared {
             // its tools' input deltas, which no reader folds: numbered, they
             // would leave a seq kept nowhere, which a resumed host would
             // number again.
-            if matches!(self.store, Store::Sqlite { .. }) && (counter(line) || input_delta(line)) { continue; }
+            if matches!(self.store, Store::Sqlite { .. } | Store::Ring(_)) && (counter(line) || input_delta(line)) { continue; }
             self.seq += 1;
             sync |= line.contains("\"type\":\"result\"") || line.contains("\"method\":\"turn/completed\"");
             records.push(record(self.seq, "out", line));
@@ -473,7 +517,7 @@ fn attach(shared: &Arc<Mutex<Shared>>, mut stream: UnixStream, request: &Json, h
     // Kept: the server may now act as this session's (its relays' route).
     // Told first, then published: a server gone before it hears this is
     // never the attached one.
-    let acknowledgement = if harness { json!({"attached": id}) } else { json!({"attached": id, "notesOnly": true}) };
+    let acknowledgement = shared.store.ack_json(id, harness);
     if writeln!(stream, "{acknowledgement}").is_err() { return None; }
     let clone = stream.try_clone().ok()?;
     shared.next_attachment = id;
@@ -527,11 +571,33 @@ impl Shared {
 /// Serve one attachment: its notes journaled, and with a HARNESS its
 /// other lines too, written to the harness; a notes-only host takes notes
 /// alone.
+/// Answer a read-only `{"ring":true}` request with the current turn's ring
+/// records and metadata without disturbing the active server attachment.
+fn serve_ring(shared: &Arc<Mutex<Shared>>, mut stream: UnixStream) {
+    if stream.set_write_timeout(Some(ATTACHED_WRITE)).is_err() { return; }
+    let snapshot = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).store.chat_snapshot();
+    match snapshot {
+        Some((lines, meta)) => {
+            for line in &lines {
+                if writeln!(stream, "{line}").is_err() { return; }
+            }
+            let _ = writeln!(stream, "{meta}");
+        }
+        None => { let _ = writeln!(stream, r#"{{"ring":false}}"#); }
+    }
+    let _ = stream.flush();
+}
+
 fn serve(shared: Arc<Mutex<Shared>>, stream: UnixStream, harness: bool) {
     let Ok(reading) = stream.try_clone() else { return };
     let mut lines = BufReader::new(reading).lines();
     let Some(Ok(first)) = lines.next() else { return };
-    let Some(id) = serde_json::from_str::<Json>(&first).ok().and_then(|r| attach(&shared, stream, &r, harness)) else { return };
+    let Ok(first_json) = serde_json::from_str::<Json>(&first) else { return };
+    if first_json.get("ring").and_then(Json::as_bool) == Some(true) {
+        serve_ring(&shared, stream);
+        return;
+    }
+    let Some(id) = attach(&shared, stream, &first_json, harness) else { return };
     for line in lines.map_while(Result::ok) {
         let Ok(request) = serde_json::from_str::<Json>(&line) else { continue };
         if let Some(note) = request.get("note") {
@@ -622,6 +688,24 @@ fn output_line(line: &[u8]) -> String {
     text.trim_end_matches(['\n', '\r']).to_owned()
 }
 
+fn open_store(config: &Config) -> Result<Store, String> {
+    if config.ring {
+        Store::open_ring(&config.dir, config.log.clone(), config.ring_cap, config.seq_floor)
+    } else {
+        Store::open(&config.dir, config.store.as_deref())
+    }
+}
+
+fn write_host_json(config: &Config, harness_pid: u32) -> Result<(), String> {
+    let mut meta = json!({"pid": std::process::id(), "harness": harness_pid,
+        "socket": config.socket, "started": now(), "argv": config.argv});
+    if config.ring {
+        meta["ring"] = json!(true);
+        if let Some(log) = &config.log { meta["log"] = json!(log); }
+    }
+    write_atomic(&config.dir.join("host.json"), &meta.to_string())
+}
+
 fn run(config: Config) -> Result<i32, String> {
     // A notes-only host writes to a session that is there: one whose
     // directory was removed is gone, and is not made again for a note.
@@ -633,15 +717,14 @@ fn run(config: Config) -> Result<i32, String> {
     // here, and never answers for it or numbers its records meanwhile.
     let _lock = lock_session(&config.dir)?;
     let listener = listen(&config.socket)?;
-    let store = Store::open(&config.dir, config.store.as_deref())?;
+    let store = open_store(&config)?;
     let seq = store.last_numbered();
     if config.notes_only { return run_notes(&config, listener, store, seq); }
     let stderr = OpenOptions::new().create(true).append(true).open(config.dir.join("harness.stderr")).map_err(|e| e.to_string())?;
     let mut child = Command::new(&config.argv[0]).args(&config.argv[1..])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(stderr)
         .spawn().map_err(|e| format!("{}: {e}", config.argv[0]))?;
-    write_atomic(&config.dir.join("host.json"), &json!({"pid": std::process::id(), "harness": child.id(),
-        "socket": config.socket, "started": now(), "argv": config.argv}).to_string())?;
+    write_host_json(&config, child.id())?;
     let stdout = child.stdout.take().ok_or("harness stdout")?;
     let mut stdin = child.stdin.take();
     let mut shared = Shared { seq, store, attached: None, next_attachment: 0, stdin: Arc::new(Mutex::new(None)), closed: false };
@@ -1051,8 +1134,8 @@ mod tests {
         std::fs::write(&input, b"{\"text\":\"before \xff after\"}\r\n").unwrap();
         let config = Config {
             dir: dir.clone(), socket: dir.join("k"), input: None, note: None,
-            input_images: None, input_tag: None, store: None, notes_only: false,
-            argv: vec!["cat".into(), input.to_str().unwrap().into()],
+            input_images: None, input_tag: None, store: None, ring: false, log: None, ring_cap: None, seq_floor: 0,
+            notes_only: false, argv: vec!["cat".into(), input.to_str().unwrap().into()],
         };
         assert_eq!(run(config).unwrap(), 0);
         let text = std::fs::read_to_string(dir.join("journal.jsonl")).unwrap();
@@ -1803,6 +1886,46 @@ mod tests {
             db.execute("insert into events (session, seq, t, kind, record) values (?1, 3, 0, 'note', '{}')", [&session]).unwrap();
         }
         assert_eq!(store.last_numbered(), 7);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ring_socket_serves_snapshots_without_disturbing_attachment_or_writing_journal() {
+        let dir = test_session("ring-socket");
+        let log = dir.join("claude.jsonl");
+        std::fs::write(&log, "{\"type\":\"user\"}\n").unwrap();
+        let store = Store::open_ring(&dir, Some(log), None, 0).unwrap();
+        let mut shared = test_shared(store);
+        let (server, client) = UnixStream::pair().unwrap();
+        client.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+        shared.attached = Some((1, server));
+        assert!(shared.note(1, &json!({"type": "run", "harness": "claude"})));
+        shared.output(&[r#"{"type":"system","subtype":"init","session_id":"s1"}"#.to_owned()]);
+        shared.seq += 1;
+        shared.append(record(shared.seq, "in", r#"{"type":"user","message":{"role":"user","content":"hello"}}"#), false);
+        shared.output(&[r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"world"}]}}"#.to_owned()]);
+        let shared = Arc::new(Mutex::new(shared));
+
+        // Read-only ring snapshot does not steal attachment 1.
+        let (ring_srv, ring_cli) = UnixStream::pair().unwrap();
+        ring_cli.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+        serve_ring(&shared, ring_srv);
+        let snap: Vec<Json> = BufReader::new(ring_cli).lines().map(|l| serde_json::from_str(&l.unwrap()).unwrap()).collect();
+        assert_eq!(snap.len(), 3);
+        assert_eq!(snap[2]["ring"], true);
+        assert_eq!(snap[2]["state"], "running");
+        assert_eq!(snap[2]["turnSeq"], 3);
+        assert_eq!(snap[2]["turnLog"], 16);
+        assert_eq!(snap[2]["gap"], false);
+        assert_eq!(shared.lock().unwrap().attached.as_ref().map(|(id, _)| *id), Some(1));
+
+        // Original attachment is still alive and receives live output.
+        shared.lock().unwrap().output(&[r#"{"type":"result","subtype":"success"}"#.to_owned()]);
+        shared.lock().unwrap().attached = None;
+        let live: Vec<Json> = BufReader::new(client).lines().map(|l| serde_json::from_str(&l.unwrap()).unwrap()).collect();
+        assert_eq!(live.len(), 5);
+        assert!(!dir.join("journal.jsonl").exists());
+        assert!(dir.join("status.json").is_file());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
