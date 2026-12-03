@@ -7,7 +7,7 @@
 pub mod layout;
 pub mod store;
 
-pub use store::{DocumentStore, Message, Opened, PageSource, Pending, Picture, Ticked};
+pub use store::{DocumentStore, Message, Opened, Opening, PageSource, Pending, Picture, Ticked};
 
 
 

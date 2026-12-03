@@ -8801,7 +8801,7 @@ variables `truncate-lines' and `truncate-partial-width-windows'."
 ;; Romacs: GNU's global mode turns `visual-line-mode' on in every buffer,
 ;; wrapping tables and lists (ledger/divergences VM2-WRAP-DEFAULT).
 (defcustom romacs-wrap-excluded-modes
-  '(org-agenda-mode dired-mode hexl-mode doc-view-mode
+  '(org-agenda-mode dired-mode hexl-mode documents-mode
     image-dired-thumbnail-mode completion-list-mode)
   "Major modes whose buffers truncate under `global-visual-line-mode'.
 A buffer whose major mode derives from one of these gets no
