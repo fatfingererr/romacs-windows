@@ -21876,23 +21876,6 @@ perform the operation on all messages in that region.
 (register-definition-prefixes "mh-xface" '("mh-"))
 
 
-;;; Generated autoloads from textmodes/mhtml-mode.el
-
-(autoload 'mhtml-mode "mhtml-mode"
-"Major mode based on `html-mode', but works with embedded JS and CSS.
-
-Code inside a <script> element is indented using the rules from
-`js-mode'; and code inside a <style> element is indented using
-the rules from `css-mode'.
-
-In addition to any hooks its parent mode might have run, this mode
-runs the hook `mhtml-mode-hook', as the final or penultimate step
-during initialization.
-
-\\{mhtml-mode-map}" t)
-(register-definition-prefixes "mhtml-mode" '("mhtml-"))
-
-
 ;;; Generated autoloads from textmodes/mhtml-ts-mode.el
 
 (autoload 'mhtml-ts-mode "mhtml-ts-mode"
@@ -21904,6 +21887,7 @@ run, this mode runs the hook `mhtml-ts-mode-hook', as the final or
 penultimate step during initialization.
 
 \\{mhtml-ts-mode-map}" t)
+(defalias 'mhtml-mode #'mhtml-ts-mode)
 (when (boundp 'treesit-major-mode-remap-alist) (add-to-list 'treesit-major-mode-remap-alist '(mhtml-mode . mhtml-ts-mode)))
 (register-definition-prefixes "mhtml-ts-mode" '("mhtml-ts-"))
 
