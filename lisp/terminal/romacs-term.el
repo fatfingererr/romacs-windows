@@ -202,8 +202,9 @@ the key the function key map makes it where it is unbound (Tab is TAB,
     (or (member (key-description key) skip)
         (and (arrayp as) (member (key-description as) skip)))))
 
-(defun romacs-term--passthrough-keymap (exceptions)
-  "A keymap that sends every key to the terminal except EXCEPTIONS: ASCII
+(defun romacs-term--passthrough-keymap (exceptions &optional command)
+  "A keymap that binds COMMAND (default `romacs-term-send-key'), which
+sends a key on to a program, to every key except EXCEPTIONS: ASCII
 and meta characters and the function keys with their modifiers
 explicitly, and every other character the global map self-inserts
 through a remapping, so non-ASCII and input-method characters are
@@ -214,6 +215,7 @@ through the remapping."
   ;; lookup does not walk hundreds of bindings: the host's passthrough
   ;; check makes it on every key.
   (let ((map (make-keymap))
+        (send (or command 'romacs-term-send-key))
         (skip (romacs-term--descriptions exceptions))
         (code 0))
     (define-key map [27] (make-keymap))
@@ -225,7 +227,7 @@ through the remapping."
         (when (= code 27) (setq keys nil))
         (while keys
           (unless (member (key-description (car keys)) skip)
-            (define-key map (car keys) 'romacs-term-send-key))
+            (define-key map (car keys) send))
           (setq keys (cdr keys))))
       (setq code (1+ code)))
     (let ((names romacs-term--function-keys))
@@ -234,24 +236,25 @@ through the remapping."
           (while prefixes
             (let ((key (vector (intern (concat (car prefixes) (symbol-name (car names)))))))
               (unless (romacs-term--excepted-p key skip)
-                (define-key map key 'romacs-term-send-key)))
+                (define-key map key send)))
             (setq prefixes (cdr prefixes))))
         (setq names (cdr names))))
     ;; The GUI's keys a terminal has only as control characters: `C-m' and
     ;; the rest (romacs-editing.el), and C-SPC and C-? (NUL and DEL), with
     ;; Meta.  Each stays with Emacs when it or the character it was is an
     ;; exception, and one with Super, Hyper or Alt, which a terminal has no
-    ;; bytes for, is left.
-    (dolist (pair (append (romacs-gui-control-key-events)
+    ;; bytes for, is left.  A batch session, with no GUI Lisp, has
+    ;; none.
+    (dolist (pair (append (and (fboundp 'romacs-gui-control-key-events) (romacs-gui-control-key-events))
                           (list (cons (logior ?\s #x4000000) 0) (cons (logior ?\s #xc000000) #x8000000)
                                 (cons (logior ?? #x4000000) 127) (cons (logior ?? #xc000000) #x800007f))))
       (unless (or (/= 0 (logand (cdr pair) #x1c00000))
                   (romacs-term--excepted-p (vector (car pair)) skip)
                   (member (key-description (vector (cdr pair))) skip))
-        (define-key map (vector (car pair)) 'romacs-term-send-key)))
+        (define-key map (vector (car pair)) send)))
     ;; Last, so the front of the list: every lookup of a remapping finds it
     ;; first.
-    (define-key map [remap self-insert-command] 'romacs-term-send-key)
+    (define-key map [remap self-insert-command] send)
     map))
 
 (defun romacs-term-update-keymaps ()
