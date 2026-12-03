@@ -10,7 +10,11 @@ For every op history `ops`, `K` and the store `run K ops`:
 - `follow_sound`: from any version, a `some` answer is `mapAll`'s;
 - `droppedSince_le_touch`: the steps' bound at a trimmed version never exceeds
   a position that a trimmed op after it touched, so no position a trimmed op
-  may have moved is kept.
+  may have moved is kept;
+- `mapAll_append`: composition, mapping through two runs of changes is
+  mapping through the first, then the second. A combined edit (the ops folded
+  into one changeset) is not modelled: nothing consumes one, since the core
+  hands main a list; it becomes its own target when a consumer appears.
 -/
 
 namespace RomacsStore.Follow
@@ -439,6 +443,7 @@ theorem inv_run (K : Nat) (ops : List LoggedOp) : Inv ops (run K ops) := by
 
 /-! ## Mapping -/
 
+/-- Composition: mapping through A then B is mapping through `A ++ B`. -/
 theorem mapAll_append (a b : List Change) (pos : Nat) :
     mapAll (a ++ b) pos = (mapAll a pos).bind (mapAll b) := by
   simp [mapAll, List.foldlM_append]
