@@ -2484,13 +2484,14 @@ See `browse-url' for details.
 (fn MIN MAX)" t)
 (autoload 'browse-url "browse-url"
 "Open URL using a configurable method.
-This will typically (by default) open URL with an external web
-browser, but a wide variety of different methods can be used,
-depending on the URL type.
+By default (`browse-url-browser-function' is `romacs-browser-browse-url'),
+this opens URL in the internal Romacs browser, falling back to
+`browse-url-secondary-browser-function' (an external browser via
+`browse-url-default-browser' by default) when no CEF runtime is available.
 
 The variables `browse-url-browser-function',
-`browse-url-handlers', and `browse-url-default-handlers'
-determine which browser function to use.
+`browse-url-secondary-browser-function', `browse-url-handlers', and
+`browse-url-default-handlers' determine which browser function to use.
 
 Interactively, this command prompts for a URL, defaulting to the
 URL at or before point.

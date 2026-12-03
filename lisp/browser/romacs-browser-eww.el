@@ -22,32 +22,43 @@
 (defun eww (url &optional new-buffer _buffer)
   "Open URL in the Romacs browser: in this browser buffer's page, else
 (or with NEW-BUFFER) in a new browser buffer.  URL may be a URL, a host
-or words to search, as at the browser's prompt."
+or words to search, as at the browser's prompt.  The legacy BUFFER
+argument is accepted for compatibility and ignored.  With no CEF runtime
+in `romacs-browser-cef-path', fall back to
+`browse-url-secondary-browser-function'."
   (interactive (list (romacs-browser-read-url "Open: ") current-prefix-arg))
-  (romacs-browser-open-url (romacs-browser-url-from-input url) new-buffer))
+  (let ((resolved (romacs-browser-url-from-input url)))
+    (if (and (not new-buffer) (derived-mode-p 'romacs-browser-mode) romacs-browser-page)
+        (romacs-browser-open-url resolved nil)
+      (romacs-browser-browse-url resolved))))
 (make-obsolete 'eww 'romacs-browser "0.0.23")
 
 ;;;###autoload
 (defun eww-open-file (file &optional new-buffer)
   "Open FILE in the Romacs browser, by its file:// URL: in this browser
-buffer's page, else (or with NEW-BUFFER) in a new browser buffer."
+buffer's page, else (or with NEW-BUFFER) in a new browser buffer.  With no
+CEF runtime in `romacs-browser-cef-path', fall back to
+`browse-url-secondary-browser-function'."
   (interactive "fFile: \nP")
   (require 'browse-url)
-  (romacs-browser-open-url (browse-url-file-url (expand-file-name file)) new-buffer))
+  (let ((url (browse-url-file-url (expand-file-name file))))
+    (if (and (not new-buffer) (derived-mode-p 'romacs-browser-mode) romacs-browser-page)
+        (romacs-browser-open-url url nil)
+      (romacs-browser-browse-url url))))
 (make-obsolete 'eww-open-file 'browse-url-of-file "0.0.23")
 
 ;;;###autoload
 (defun eww-browse ()
-  "Open the next command-line argument's URL in a new browser buffer:
+  "Open the next command-line argument's URL in the browser:
 `emacs -f eww-browse URL'.  Signals an error when no argument is left."
   (interactive)
   (if command-line-args-left
-      (romacs-browser-open-url (romacs-browser-url-from-input (pop command-line-args-left)) t)
+      (romacs-browser-browse-url (romacs-browser-url-from-input (pop command-line-args-left)))
     (error "No URL given")))
 (make-obsolete 'eww-browse 'romacs-browser "0.0.23")
 
 ;;;###autoload
-(defalias 'browse-web #'romacs-browser)
+(defalias 'browse-web #'eww)
 
 ;;;###autoload
 (define-obsolete-function-alias 'eww-browse-url #'romacs-browser-browse-url "0.0.23")

@@ -337,17 +337,27 @@ engine, or text for the default engine."
 
 (defvar browse-url-secondary-browser-function)
 
+(defvar romacs-browser--in-fallback nil
+  "Non-nil while `romacs-browser--fallback' is calling the secondary browser.")
+
 (defun romacs-browser--fallback (url args)
   "Hand URL and ARGS to `browse-url-secondary-browser-function', saying
 why in the echo area: no CEF runtime is in `romacs-browser-cef-path'."
   (require 'browse-url)
-  (when (memq browse-url-secondary-browser-function '(nil romacs-browser-browse-url))
-    (user-error "No CEF runtime in `romacs-browser-cef-path', and no other browser"))
-  (message "%s" (propertize (format "No CEF runtime in `romacs-browser-cef-path': %s opens in `%s'.  \
+  (let* ((target browse-url-secondary-browser-function)
+         (resolved (and (symbolp target) (indirect-function target)))
+         (self (indirect-function #'romacs-browser-browse-url)))
+    (when (or romacs-browser--in-fallback
+              (null target)
+              (eq target 'romacs-browser-browse-url)
+              (and resolved (eq resolved self)))
+      (user-error "No CEF runtime in `romacs-browser-cef-path', and no other browser"))
+    (message "%s" (propertize (format "No CEF runtime in `romacs-browser-cef-path': %s opens in `%s'.  \
 Install your distribution's cef package for the browser."
-                                    url browse-url-secondary-browser-function)
-                            'face 'romacs-browser-fallback))
-  (apply browse-url-secondary-browser-function url args))
+                                      url target)
+                              'face 'romacs-browser-fallback))
+    (let ((romacs-browser--in-fallback t))
+      (apply target url args))))
 
 ;;;###autoload
 (defun romacs-browser-browse-url (url &rest args)
@@ -362,17 +372,17 @@ echo area."
 ;;;###autoload
 (defun romacs-browser-search-words ()
   "Search the region's text, or the word at point, with
-`romacs-browser-default-search-engine', in a new browser buffer."
+`romacs-browser-default-search-engine', in a new browser buffer (or the
+secondary browser when no CEF runtime is available)."
   (interactive)
   (let ((terms (if (use-region-p)
                    (buffer-substring-no-properties (region-beginning) (region-end))
                  (current-word))))
     (unless terms (user-error "No words at point"))
-    (romacs-browser-open-url
+    (romacs-browser-browse-url
      (or (romacs-browser-search-url romacs-browser-default-search-engine terms)
          (user-error "No search engine `%s' in `romacs-browser-search-engines'"
-                     romacs-browser-default-search-engine))
-     t)))
+                     romacs-browser-default-search-engine)))))
 
 ;;;; Commands: pages
 

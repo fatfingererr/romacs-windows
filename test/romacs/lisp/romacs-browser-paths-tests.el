@@ -22,9 +22,14 @@
 (require 'dired)
 
 (declare-function romacs-browser-page-state "prims/browser.rs" (id))
-(declare-function eww "romacs-browser-eww" (url &optional new-buffer buffer))
+(declare-function eww "romacs-browser-eww" (url &optional new-buffer _buffer))
 (declare-function eww-open-file "romacs-browser-eww" (file &optional new-buffer))
+(declare-function eww-browse "romacs-browser-eww" ())
+(declare-function browse-web "romacs-browser-eww" (url &optional new-buffer _buffer))
+(declare-function romacs-browser-search-words "romacs-browser-mode" ())
 (defvar romacs-browser-page)
+(defvar romacs-browser-cef-path)
+(defvar browse-url-secondary-browser-function)
 
 (defconst romacs-browser-paths-tests--entry-points
   '(romacs-browser-browse-url romacs-browser-search-words eww eww-open-file)
@@ -171,6 +176,107 @@ the URL to `browse-url-secondary-browser-function' and says why in
           (should-not (plist-get (romacs-browser-status) :running))
           (should (string-search url said))
           (should (eq (get-text-property 0 'face said) 'romacs-browser-fallback)))
+      (delete-directory dir t))))
+
+(ert-deftest romacs-browser-paths-fallback-never-loops ()
+  "With no CEF runtime, `romacs-browser--fallback' refuses recursion across
+default external lookup with no launchers, the `eww-browse-url' alias,
+nil, direct self-reference, and still calls a working secondary."
+  (require 'romacs-browser-mode)
+  (require 'romacs-browser-eww)
+  (require 'browse-url)
+  (romacs-browser-shutdown)
+  (let* ((dir (make-temp-file "romacs-browser-no-cef-loop" t))
+         (url "http://127.0.0.1:1/loop.html")
+         (romacs-browser-cef-path (list dir))
+         (browse-url-browser-function 'romacs-browser-browse-url)
+         (before (romacs-browser-paths-tests--browsers)))
+    (unwind-protect
+        (progn
+          ;; (1) Default secondary `browse-url-default-browser' with no external launcher.
+          (let ((browse-url-secondary-browser-function 'browse-url-default-browser)
+                (browse-url--inhibit-pgtk t)
+                (system-type 'gnu/linux))
+            (cl-letf (((symbol-function 'browse-url-can-use-xdg-open) (lambda () nil))
+                      ((symbol-function 'executable-find) (lambda (&rest _) nil)))
+              (should-error (browse-url url) :type 'user-error)))
+          ;; (2) Compatibility alias `eww-browse-url'.
+          (let ((browse-url-secondary-browser-function 'eww-browse-url))
+            (should-error (browse-url url) :type 'user-error))
+          ;; (3) Secondary nil.
+          (let ((browse-url-secondary-browser-function nil))
+            (should-error (browse-url url) :type 'user-error))
+          ;; (4) Secondary directly set to `romacs-browser-browse-url'.
+          (let ((browse-url-secondary-browser-function 'romacs-browser-browse-url))
+            (should-error (browse-url url) :type 'user-error))
+          ;; (5) Working secondary function.
+          (let* ((opened nil)
+                 (browse-url-secondary-browser-function (lambda (u &rest _) (setq opened u))))
+            (browse-url url)
+            (should (equal opened url)))
+          (should (equal (romacs-browser-paths-tests--browsers) before)))
+      (delete-directory dir t))))
+
+(ert-deftest romacs-browser-paths-browse-web-accepts-eww-args ()
+  "`browse-web' is aliased to `eww' and accepts both (browse-web URL) and
+(browse-web URL NEW-BUFFER), including from autoloads."
+  (unless (featurep 'romacs-browser-eww)
+    (load "romacs-bundled-autoloads" nil t)
+    (should (eq (symbol-function 'browse-web) 'eww))
+    (should (autoloadp (symbol-function 'eww))))
+  (let* ((dir (make-temp-file "romacs-browser-web" t))
+         (calls nil)
+         (romacs-browser-cef-path (list dir))
+         (browse-url-secondary-browser-function (lambda (u &rest _) (push u calls))))
+    (unwind-protect
+        (progn
+          (browse-web "https://example.org/one")
+          (browse-web "https://example.org/two" t)
+          (should (equal (nreverse calls) '("https://example.org/one" "https://example.org/two"))))
+      (delete-directory dir t))))
+
+(ert-deftest romacs-browser-paths-dispatch-and-no-cef-consistency ()
+  "`dired-do-browse' honors `browse-url-browser-function', and search/EWW
+entry points use the no-CEF secondary fallback instead of opening dead
+browser buffers."
+  (require 'romacs-browser-mode)
+  (require 'romacs-browser-eww)
+  (require 'browse-url)
+  (romacs-browser-shutdown)
+  (let* ((dir (file-name-as-directory (make-temp-file "romacs-browser-s4" t)))
+         (file (expand-file-name "page.html" dir))
+         (file-url (browse-url-file-url file))
+         (romacs-browser-cef-path (list dir))
+         (before (romacs-browser-paths-tests--browsers)))
+    (write-region "<!doctype html><title>T</title>" nil file nil 'silent)
+    (unwind-protect
+        (progn
+          ;; Custom `browse-url-browser-function' honoured by `dired-do-browse'.
+          (let* ((custom nil)
+                 (browse-url-browser-function (lambda (u &rest _) (setq custom u))))
+            (romacs-browser-paths-tests--in-dired dir #'dired-do-browse)
+            (should (equal custom file-url)))
+          ;; Without CEF, all compatibility and search entry points reach secondary.
+          (let* ((seen nil)
+                 (browse-url-browser-function 'romacs-browser-browse-url)
+                 (browse-url-secondary-browser-function (lambda (u &rest _) (push u seen)))
+                 (romacs-browser-search-engines '(("t" . "http://127.0.0.1:1/q=%s")))
+                 (romacs-browser-default-search-engine "t"))
+            (romacs-browser-paths-tests--in-dired dir #'dired-do-browse)
+            (with-temp-buffer
+              (insert "hello")
+              (goto-char 2)
+              (romacs-browser-search-words))
+            (with-suppressed-warnings ((obsolete eww eww-open-file eww-browse))
+              (eww "http://127.0.0.1:1/eww")
+              (eww-open-file file)
+              (let ((command-line-args-left (list "http://127.0.0.1:1/cli")))
+                (eww-browse)))
+            (should (equal (nreverse seen)
+                           (list file-url "http://127.0.0.1:1/q=hello"
+                                 "http://127.0.0.1:1/eww" file-url
+                                 "http://127.0.0.1:1/cli")))
+            (should (equal (romacs-browser-paths-tests--browsers) before))))
       (delete-directory dir t))))
 
 (provide 'romacs-browser-paths-tests)

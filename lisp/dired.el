@@ -5554,11 +5554,10 @@ when it decides whether to split the window horizontally or vertically."
 (declare-function browse-url-file-url "browse-url" (file))
 
 (defun dired-do-browse ()
-  "In Dired, open this line's file in a new browser buffer, by its
-file:// URL."
+  "In Dired, open this line's file via `browse-url', by its file:// URL."
   (interactive nil dired-mode)
   (require 'browse-url)
-  (romacs-browser-browse-url (browse-url-file-url (dired-get-file-for-visit))))
+  (browse-url (browse-url-file-url (dired-get-file-for-visit))))
 
 (define-obsolete-function-alias 'dired-do-eww #'dired-do-browse "0.0.23")
 
