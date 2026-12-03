@@ -20,12 +20,17 @@ use crate::{Value, Vm, data};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// The most bytes above a window's start that a view parses; past it, the
-/// view starts at a top-level line nearer the window.
+/// The most bytes above a window's start that a first view parses; past
+/// it, the view starts at a top-level line nearer the window.
 const BEFORE: usize = 16 * 1024;
-/// The bytes below a window's end that a view parses too, so that a form
-/// cut at the view's end leaves its errors out of sight.
+/// The bytes below a window's end that a first view parses too, so that a
+/// form cut at the view's end leaves its errors out of sight.
 const AFTER: usize = 4 * 1024;
+/// How many times a view whose edge cuts a form the window shows (a
+/// comment longer than the view, a top-level line inside one) parses again,
+/// each time `GROWTH` times as wide.
+const RETRIES: u32 = 2;
+const GROWTH: usize = 8;
 
 /// The parsers a view tree is lent to while a window fontifies: their
 /// cores, which Lisp cannot move, as a collection moves their Values.
@@ -35,15 +40,15 @@ pub(crate) struct View {
 
 /// The view of bytes START..END (0-based) of TEXT, VISIBLE its accessible
 /// region: from a line where a top-level form starts, as text shows one (at
-/// column 0, not blank, after a blank line), at most `BEFORE` above START,
-/// or VISIBLE's start when that is nearer, to the end of the line `AFTER`
-/// below END.
-pub(crate) fn bounds(text: &FrozenText, visible: (usize, usize), start: usize, end: usize) -> (usize, usize) {
-    let end = line_end(text, (end + AFTER).min(visible.1), visible.1);
-    if start <= visible.0 + BEFORE {
+/// column 0, not blank, after a blank line), at most BEFORE bytes above
+/// START, or VISIBLE's start when that is nearer, to the end of the line
+/// AFTER bytes below END.
+pub(crate) fn bounds(text: &FrozenText, visible: (usize, usize), (start, end): (usize, usize), (before, after): (usize, usize)) -> (usize, usize) {
+    let end = line_end(text, (end + after).min(visible.1), visible.1);
+    if start <= visible.0 + before {
         return (visible.0, end);
     }
-    let from = start - BEFORE;
+    let from = start - before;
     let bytes = read(text, from, start);
     // A line start at I is a top-level one when byte I is not blank and
     // the line before it is empty.
@@ -57,6 +62,43 @@ pub(crate) fn bounds(text: &FrozenText, visible: (usize, usize), start: usize, e
         None => bytes.iter().position(|&b| b == b'\n').map_or(from, |i| from + i + 1),
     };
     (at, end)
+}
+
+/// A tree of the view of bytes SHOWN of TEXT in LANGUAGE, REGION its
+/// accessible bytes (0-based); wider while an edge of the view cuts a form
+/// the window shows.
+fn parse(text: &FrozenText, language: &native::Language, region: (usize, usize), shown: (usize, usize)) -> Option<native::Tree> {
+    let mut margins = (BEFORE, AFTER);
+    let mut attempt = 0;
+    loop {
+        let (from, to) = bounds(text, region, shown, margins);
+        let mut scratch = native::Parser::new();
+        scratch.set_language(language);
+        let ranges = [((from - region.0) as u32, (to - region.0) as u32)];
+        if (from, to) != region && !scratch.set_included_ranges(&ranges) {
+            return None;
+        }
+        let mut tree = scratch.parse(None, &Reader::new(Some(text), region))?;
+        let whole = (from, to) == region;
+        let window = ((shown.0 - region.0) as u32, (shown.1 - region.0) as u32);
+        if whole || attempt == RETRIES || !cut(&mut tree, ranges[0], window) {
+            return Some(tree);
+        }
+        attempt += 1;
+        margins = (margins.0 * GROWTH, margins.1 * GROWTH);
+    }
+}
+
+/// Whether a top-level form of TREE over the window's bytes WINDOW has an
+/// error and reaches an edge of the view RANGE: what a form the view cut
+/// leaves, as an unterminated comment does.
+fn cut(tree: &mut native::Tree, range: (u32, u32), window: (u32, u32)) -> bool {
+    let generation = tree.generation();
+    let root = generation.root();
+    (0..root.child_count(false)).filter_map(|i| root.child(i, false)).any(|child| {
+        child.start() < window.1 && child.end() > window.0 && child.has_error()
+            && (child.start() <= range.0 || child.end() >= range.1)
+    })
 }
 
 /// The bytes FROM..TO of TEXT.
@@ -114,14 +156,8 @@ impl Vm {
             if !native.borrow().sees_all((region.1 - region.0) as u32) {
                 continue;
             }
-            let (from, to) = bounds(&frozen, region, start.max(region.0), end.min(region.1));
-            let mut scratch = native::Parser::new();
-            scratch.set_language(&language);
-            let ranges = [((from - region.0) as u32, (to - region.0) as u32)];
-            if (from, to) != region && !scratch.set_included_ranges(&ranges) {
-                continue;
-            }
-            let Some(tree) = scratch.parse(None, &Reader::new(Some(&frozen), region)) else { continue };
+            let shown = (start.max(region.0), end.min(region.1));
+            let Some(tree) = parse(&frozen, &language, region, shown) else { continue };
             {
                 let mut c = core.borrow_mut();
                 c.tree = Some(tree);
@@ -179,7 +215,7 @@ mod tests {
     #[test]
     fn a_window_near_the_start_parses_from_the_start() {
         let text = "int a;\n\nint b;\n";
-        assert_eq!(bounds(&frozen(text), (0, text.len()), 8, 10), (0, text.len()));
+        assert_eq!(bounds(&frozen(text), (0, text.len()), (8, 10), (BEFORE, AFTER)), (0, text.len()));
     }
 
     #[test]
@@ -187,7 +223,7 @@ mod tests {
         let body = "x\n".repeat(BEFORE);
         let text = format!("{body}\nint f (void)\n{{\n  return 0;\n}}\n");
         let start = text.find("  return").unwrap();
-        let (from, to) = bounds(&frozen(&text), (0, text.len()), start, start + 4);
+        let (from, to) = bounds(&frozen(&text), (0, text.len()), (start, start + 4), (BEFORE, AFTER));
         assert_eq!(&text[from..from + 3], "int");
         assert_eq!(to, text.len());
     }

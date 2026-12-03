@@ -1680,3 +1680,35 @@ fn a_first_screen_fontifies_from_a_parse_of_its_rows() {
     assert_eq!(romacs_vm::treesit_parses_on_this_thread(), before + 1, "the whole tree was the early parse's");
     assert_eq!(tree_is_a_parse(&mut vm, "ts-view"), "t");
 }
+
+/// A first screen inside a comment longer than its view parses a view wide
+/// enough to close it: the window's fontifier sees the comment, not the
+/// error an unterminated comment leaves.
+#[test]
+fn a_first_screen_inside_a_long_comment_sees_the_comment() {
+    let mut vm = gnu_lisp(&[]);
+    vm.set_gc_stress(0);
+    vm.eval_source("(require 'treesit)").unwrap();
+    vm.eval_source(&format!("(progn {SYSTEM_SETUP} \
+        (with-current-buffer (get-buffer-create \"ts-view-comment\") \
+          (insert \"/* A long comment.\\n\") \
+          (dotimes (i 2000) (insert (format \" * line %d of it\\n\" i))) \
+          (insert \" */\\n\") \
+          (dotimes (i 40000) (insert (format \"int f%d (int a) {{ return a + %d; }}\\n\" i i))) \
+          (goto-char (point-min)) \
+          (romacs--treesit-parse-early 'c) \
+          (setq treesit-test-parser (treesit-parser-create 'c)) \
+          (setq-local ts-first-type nil) \
+          (setq-local fontification-functions (list (lambda (pos) \
+            (unless ts-first-type \
+              (setq ts-first-type (treesit-node-type (treesit-node-at (point-min) treesit-test-parser)))) \
+            (put-text-property pos (min (point-max) (+ pos 2000)) 'fontified t))))) \
+        (set-window-buffer nil (get-buffer \"ts-view-comment\")))")).unwrap();
+    vm.set_background_wake(std::sync::Arc::new(|| {}));
+    deferred_frame(&mut vm);
+    let first = vm.eval_source("(with-current-buffer \"ts-view-comment\" (list (romacs--treesit-parsing-p) ts-first-type))")
+        .unwrap().display().unwrap();
+    assert_eq!(first, "(t \"comment\")");
+    wait_landed(&mut vm, "ts-view-comment");
+    while deferred_frame(&mut vm) {}
+}
