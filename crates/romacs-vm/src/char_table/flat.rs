@@ -33,10 +33,6 @@ pub(crate) struct FlatTable {
     /// The versions it read: each table of the chain's, TABLE's first, and
     /// what each was then.
     chain: Box<[(Version, u64)]>,
-    /// The process's char table writes (`super::writes`) when CHAIN was
-    /// last found current: while none is made since, it still is.
-    // CELL(Plain): a write count.
-    checked: Cell<u64>,
     ascii: [Value; 128],
     // CELL(Passing): A char table's view, filled under a shared borrow with copies of the table's
     // entries; the VM drops its views as every collection starts (`clear_collection_caches`), so
@@ -82,6 +78,9 @@ impl FlatTable {
 /// tables were read before.
 #[derive(Default)]
 pub(crate) struct FlatTables {
+    /// The process's char table writes (`super::writes`) when every view's
+    /// chain was last found current: while none is made since, all are.
+    writes: u64,
     /// Counts the times a view was made current.
     clock: u64,
     /// The view found last: the one a run of reads asks for again.
@@ -98,26 +97,33 @@ impl FlatTables {
     pub(crate) fn is_empty(&self) -> bool {
         self.views.is_empty()
     }
-    /// Where TABLE's view is, when it has one and each table it read is
-    /// still the version it read. Between collections a table keeps its
-    /// Value and no other object takes it.
+    /// Where TABLE's view is, when it has one and no char table was
+    /// written since the views were checked (`Vm::flatten_table`). Between
+    /// collections a table keeps its Value and no other object takes it.
     #[inline]
     fn place(&self, table: Value) -> Option<usize> {
-        let current = |view: &FlatTable| {
-            let now = super::writes();
-            view.checked.get() == now
-                || (view.chain.iter().all(|(version, read)| version.get() == *read) && {
-                    view.checked.set(now);
-                    true
-                })
-        };
-        if let Some(view) = self.views.get(self.last.get()).filter(|view| view.table == table) {
-            return current(view).then(|| self.last.get());
-        }
+        if self.writes != super::writes() { return None; }
+        self.lookup(table)
+    }
+    #[inline]
+    fn lookup(&self, table: Value) -> Option<usize> {
+        if self.views.get(self.last.get()).is_some_and(|view| view.table == table) { return Some(self.last.get()); }
         let place = self.views.iter().position(|view| view.table == table)?;
         self.last.set(place);
-        current(&self.views[place]).then_some(place)
+        Some(place)
     }
+    /// Drop the views some table of whose chain was written: the rest read
+    /// what they did, and are current till the next write.
+    #[inline(never)]
+    fn drop_stale(&mut self, now: u64) {
+        self.views.retain(current);
+        self.writes = now;
+    }
+}
+
+/// Whether no table VIEW read was written since.
+fn current(view: &FlatTable) -> bool {
+    view.chain.iter().all(|(version, read)| version.get() == *read)
 }
 
 /// A char table read for one borrow of the VM, which keeps it unwritten:
@@ -271,16 +277,14 @@ impl Vm {
     pub(crate) fn flatten_table(&mut self, table: Value) -> bool {
         self.flat_tables.clock += 1;
         let used = self.flat_tables.clock;
-        if let Some(place) = self.flat_tables.place(table) {
+        let now = super::writes();
+        if self.flat_tables.writes != now { self.flat_tables.drop_stale(now); }
+        if let Some(place) = self.flat_tables.lookup(table) {
             self.flat_tables.views[place].used = used;
             return true;
         }
-        let checked = Cell::new(super::writes());
         let mut ascii = [Value::NIL; 128];
-        if !self.char_table_flattens(table) || self.char_table_fill(table, 0, &mut ascii).is_err() {
-            self.flat_tables.views.retain(|view| view.table != table);
-            return false;
-        }
+        if !self.char_table_flattens(table) || self.char_table_fill(table, 0, &mut ascii).is_err() { return false; }
         let mut chain = Vec::new();
         let mut at = table;
         while let Some(data::Object::CharTable(t)) = self.object_if(at) {
@@ -288,11 +292,10 @@ impl Vm {
             at = t.parent();
         }
         let planes = [const { OnceCell::new() }; CharTable::LEN >> 16];
-        let view = FlatTable { table, chain: chain.into_boxed_slice(), checked, ascii, planes, pages: Cell::new(0), used };
+        let view = FlatTable { table, chain: chain.into_boxed_slice(), ascii, planes, pages: Cell::new(0), used };
         let views = &mut self.flat_tables.views;
-        let stale = views.iter().position(|view| view.table == table);
-        match stale.or_else(|| views.iter().enumerate().min_by_key(|(_, view)| view.used).map(|(oldest, _)| oldest)) {
-            Some(place) if stale.is_some() || views.len() == VIEWS => views[place] = view,
+        match views.iter().enumerate().min_by_key(|(_, view)| view.used) {
+            Some((oldest, _)) if views.len() == VIEWS => views[oldest] = view,
             _ => views.push(view),
         }
         false
@@ -310,9 +313,16 @@ mod tests {
     use super::*;
     use crate::char_table::reads;
 
-    /// CHECK's value: a view depends on its own VM's tables alone.
+    /// CHECK's value from a run during which no other thread wrote a char
+    /// table: views are read only while the process's count of writes
+    /// stands, and another test's VM on another thread moves it.
     fn undisturbed<T>(vm: &mut Vm, mut check: impl FnMut(&mut Vm) -> T) -> T {
-        check(vm)
+        loop {
+            let before = (super::super::writes(), crate::char_table::writes_here());
+            let value = check(vm);
+            if super::super::writes() - before.0 == u64::try_from(crate::char_table::writes_here() - before.1).unwrap() { return value; }
+            std::thread::yield_now();
+        }
     }
 
     /// Whether each of TABLES has a view once each was to be given one.
@@ -489,8 +499,8 @@ mod tests {
         let (a, b, c) = (table(&vm, "flat-a"), table(&vm, "flat-b"), table(&vm, "flat-c"));
         assert_eq!(flattened(&mut vm, &[a, b, c]), [true, true, true]);
         vm.eval_source_raw("(aset flat-b 65 3)").unwrap();
-        assert!(vm.flat_table(a).is_some(), "a write to another table keeps a view");
-        assert!(vm.flat_table(b).is_none() && vm.flat_table(c).is_none(), "a write drops the table's view and its children's");
+        assert!(undisturbed(&mut vm, |vm| vm.flatten_table(a)), "a write to another table keeps a view");
+        assert!(!vm.flat_tables.views.iter().any(|view| view.table == b || view.table == c), "a write drops the table's view and its children's");
         assert_eq!(flattened(&mut vm, &[c]), [true]);
         assert_eq!(vm.char_table_reader(c).get(65).unwrap().integer_value(), Some(3));
         assert!(vm.flat_table(b).is_none(), "a view is made by a read, not by a write");

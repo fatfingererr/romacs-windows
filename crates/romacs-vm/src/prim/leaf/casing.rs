@@ -112,6 +112,7 @@ pub(crate) struct CaseTable {
 
 impl CaseTable {
     /// The table to read for this borrow of VM.
+    #[inline]
     pub(crate) fn reader(self, vm: &Vm) -> CaseReader<'_> {
         CaseReader { table: vm.char_table_reader(self.table), native: self.native, down: self.down }
     }
