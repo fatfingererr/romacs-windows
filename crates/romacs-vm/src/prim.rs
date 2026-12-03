@@ -2327,14 +2327,11 @@ mod leaf {
     pub(crate) mod graphics;
     mod coding_safe;
     mod coding_mule;
-    mod display_motion;
     mod display_elements;
     mod display_hosted;
     pub(crate) use display_hosted::{FaceKey, Shown, ShownKind};
     #[cfg(test)]
     pub(crate) use display_hosted::{NO_RUNS, RUN_CHARS};
-    #[cfg(test)]
-    pub(crate) use display_elements::{NO_TAILS, TAILS_PASSED};
     mod text_pixel_size;
     mod quit_poll;
     mod bidi;
@@ -2356,7 +2353,7 @@ pub(crate) fn name_lookups() -> usize {
 }
 pub(crate) use leaf::{Leaf, Kind, NearParen, SyntaxOp, SyntaxOutcome, CallOutput, Target, strerror, TextSizeArgs, FaceKey, FaceKeys, FaceProps, Shown, ShownKind, LineLabels};
 #[cfg(test)]
-pub(crate) use leaf::{NO_RUNS, NO_TAILS, RUN_CHARS, TAILS_PASSED};
+pub(crate) use leaf::{NO_RUNS, RUN_CHARS};
 
 /// The stretches SPECS, a list, make in WINDOW's header or mode line
 /// (Leaf::band_stretches).

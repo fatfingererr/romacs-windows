@@ -9,6 +9,8 @@ description = "Per-deftest runner for GNU Emacs's own test suite (test/gnu/test)
 # Lisp-visible behaviour.
 [dependencies]
 romacs-vm = { path = "../../crates/romacs-vm" }
+romacs-layout = { path = "../../crates/romacs-layout" }
+romacs-layout-input = { path = "../../crates/romacs-layout-input" }
 serde_json = "1"
 
 [target.'cfg(unix)'.dependencies]

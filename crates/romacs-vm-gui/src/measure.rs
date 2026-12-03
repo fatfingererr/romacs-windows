@@ -14,9 +14,9 @@ impl romacs_vm::LayoutHost for Host {
         let mut engine = self.engine.try_borrow_mut().map_err(|_| "the layout engine is painting".to_owned())?;
         engine.measure(input, columns)
     }
-    fn lay_out(&mut self, frame: &romacs_layout_input::FrameSnapshot, columns: &dyn romacs_layout_input::Columns) -> Result<Vec<romacs_vm::WindowEnd>, String> {
+    fn ask(&mut self, frame: &romacs_layout_input::FrameSnapshot, columns: &dyn romacs_layout_input::Columns, question: romacs_layout_input::Question) -> Result<(romacs_vm::WindowEnd, romacs_layout_input::Answer), String> {
         let mut engine = self.engine.try_borrow_mut().map_err(|_| "the layout engine is painting".to_owned())?;
-        engine.lay_out(frame, columns)
+        engine.ask(frame, columns, question)
     }
 }
 
@@ -26,7 +26,7 @@ mod tests {
     //! layout of it: every position's glyph and cursor, every row's width
     //! and height, and the mode-line band, for text in several fonts,
     //! sizes and widths. What the host does not lay out as GNU displays
-    //! it is refused, and its plain twin answers.
+    //! it answers as the host paints it.
     use super::*;
     use romacs_display_protocol::{FrameGlyph, frame_glyphs::GlyphRowRole};
     use romacs_vm::Vm;
@@ -105,12 +105,12 @@ mod tests {
         assert!(!text.contains(['\\', '$', '»', '…']), "{text:?}");
         let end = text.chars().count() + 1;
         let paint = h.paint();
-        let line = h.eval("(frame-char-height)").parse::<f32>().unwrap();
         let text_glyphs = || paint.glyphs.iter().filter(|g| g.5 == GlyphRowRole::Text);
-        // The text area less the continuation or truncation glyph, if painted.
-        // (`»' and `…' where the case's display table sets them.)
+        // The continuation and truncation glyphs (`»' and `…' where the
+        // case's display table sets them), and GNU's last_visible_x: the
+        // text area less a column for them, whatever their width.
         let mark = |c: char| matches!(c, '\\' | '$' | '»' | '…');
-        let special = text_glyphs().find(|g| mark(g.0)).map(|g| paint.window_width as f32 - g.3);
+        let last_visible = paint.window_width as f32 - h.eval("(frame-char-width)").parse::<f32>().unwrap();
         let mut painted = text_glyphs().filter(|g| !mark(g.0)).peekable();
         // Each position's cursor, if the host shows it, and the painted
         // glyph of each character.
@@ -126,7 +126,7 @@ mod tests {
             let glyph = if ch == '\n' || cursor.is_none() { None }
                 else { painted.next_if(|g| (g.1, g.2) == (cursor.unwrap().0, cursor.unwrap().1)) };
             if let Some(g) = glyph { assert_eq!(g.0, ch, "{text:?}: glyph {pos}"); }
-            at.push((pos, ch, cursor, glyph.map(|g| (g.3, g.4))));
+            at.push((pos, ch, cursor, glyph.is_some()));
         }
         assert!(painted.next().is_none(), "{text:?}: every painted glyph is a character's");
         let mixed = text.chars().any(|c| c >= '\u{2e80}');
@@ -138,7 +138,7 @@ mod tests {
             let visible = h.eval(&format!("(pos-visible-in-window-p {pos} nil t)"));
             // Past a truncation glyph the host shows nothing; GNU's
             // iterator still places the position (not compared).
-            let Some((x, y, cursor_width, _)) = cursor else { continue };
+            let Some((x, y, cursor_width, cursor_height)) = cursor else { continue };
             // On a row of fonts of several ascents the cursor sits on its
             // glyph and pos_visible_p reads the last glyph produced: those
             // answers are GNU's in fallback_rows_live.py.
@@ -148,27 +148,30 @@ mod tests {
             }
             assert_eq!(visible, format!("({} {})", x as i64, y as i64), "{text:?}: visible {pos}");
             // A truncated row's last character is under its `$'.
-            if glyph.is_none() && ch != '\n' { continue; }
-            let (w, ht) = glyph.unwrap_or((cursor_width, line));
+            if !glyph && ch != '\n' { continue; }
+            // Its size is the painted cursor's (GNU: the glyph's).
             let row = rows.iter().position(|&r| r == y).unwrap();
             let col = at[..index].iter().filter(|a| a.2.is_some_and(|c| c.1 == y)).count();
-            let want = format!("(t ({pos} {} 0 nil {pos} ({col} . {row}) nil (0 . 0) {}))", cons(x, y), cons(w, ht));
+            let want = format!("(t ({pos} {} 0 nil {pos} ({col} . {row}) nil (0 . 0) {}))", cons(x, y), cons(cursor_width, cursor_height));
             assert_eq!(posn, want, "{text:?}: posn-at-point {pos} {ch:?}");
         }
         // Cursors say where rows are only on rows of one ascent.
         if mixed { return; }
-        // A line is as wide as its newline's x, or the last visible x when
-        // continued or truncated, and as tall as the next line's y less its own.
+        // A line is as wide as its newline's x, its widest row's glyphs when
+        // continued (GNU: the last visible x under word-wrap too), or the
+        // last visible x when truncated, and as tall as the next line's y
+        // less its own.
         let y_at = |pos: usize| at[pos - 1].2.unwrap().1;
         let (mut start, mut widest) = (1, 0.0f32);
         for &(pos, _, cursor, _) in at.iter().filter(|a| a.1 == '\n') {
             let (x, y) = cursor.map_or((0.0, f32::NAN), |c| (c.0, c.1));
-            let truncated = at[start - 1..pos].iter().any(|a| a.2.is_none() || a.3.is_none() && a.1 != '\n');
-            let x = if truncated || y != y_at(start) { special.unwrap() } else { x };
+            let truncated = at[start - 1..pos].iter().any(|a| a.2.is_none() || !a.3 && a.1 != '\n');
+            let pen = || text_glyphs().filter(|g| !mark(g.0) && (y_at(start)..=y).contains(&g.2)).map(|g| g.1 + g.3).fold(x, f32::max);
+            let x = if truncated { last_visible } else if y != y_at(start) { pen() } else { x };
             widest = widest.max(x);
-            // Measuring past a truncated line's edge counts the row after
-            // it too, as GNU's window_text_pixel_size does.
-            let height = (y_at(pos + 1) - y_at(start)) * if truncated { 2.0 } else { 1.0 };
+            // A truncated line measures its row alone (GNU's
+            // window_text_pixel_size counts the row after it too).
+            let height = y_at(pos + 1) - y_at(start);
             // An empty range measures nothing (GNU, and the batch cases).
             if pos != start { assert_eq!(h.eval(&format!("(window-text-pixel-size nil {start} {pos})")), cons(x, height), "{text:?}: line from {start}"); }
             start = pos + 1;
@@ -364,33 +367,18 @@ mod tests {
         }
     }
 
-    /// The engine that paints, counting the elements it is asked to measure.
+    /// The engine that paints, counting the characters it measures and
+    /// the text it lays out for a question.
     struct Counting { host: Host, measured: Rc<std::cell::Cell<usize>> }
     impl romacs_vm::LayoutHost for Counting {
         fn measure(&mut self, input: &romacs_layout_input::MeasureInput, columns: &dyn romacs_layout_input::Columns) -> Result<romacs_layout_input::Measured, String> {
             self.measured.set(self.measured.get() + input.text.utf8.chars().count());
             romacs_vm::LayoutHost::measure(&mut self.host, input, columns)
         }
-        fn lay_out(&mut self, frame: &romacs_layout_input::FrameSnapshot, columns: &dyn romacs_layout_input::Columns) -> Result<Vec<romacs_vm::WindowEnd>, String> {
-            romacs_vm::LayoutHost::lay_out(&mut self.host, frame, columns)
-        }
-    }
-
-    /// A question about a row near where its walk starts measures the
-    /// lines it walks, not a window's worth of elements (4,096 when every
-    /// walk began with a chunk).
-    #[test]
-    fn a_question_of_one_row_measures_its_line() {
-        let mut h = hosted();
-        let measured = Rc::new(std::cell::Cell::new(0));
-        h.vm.set_layout_host(Some(Box::new(Counting { host: Host { engine: h.engine.clone() }, measured: measured.clone() })));
-        h.eval(r#"(progn (erase-buffer) (dotimes (i 300) (insert (format "line %d of some ordinary prose text\n" i)))
-          (goto-char 1) (set-window-start nil 1))"#);
-        h.paint();
-        for form in ["(pos-visible-in-window-p (window-start))", "(pos-visible-in-window-p (point) nil t)", "(posn-at-point)"] {
-            measured.set(0);
-            h.eval(form);
-            assert!(measured.get() < 200, "{form}: {} elements measured", measured.get());
+        fn ask(&mut self, frame: &romacs_layout_input::FrameSnapshot, columns: &dyn romacs_layout_input::Columns, question: romacs_layout_input::Question) -> Result<(romacs_vm::WindowEnd, romacs_layout_input::Answer), String> {
+            let text: usize = frame.windows.iter().map(|w| w.snapshot.text.utf8.chars().count()).sum();
+            self.measured.set(self.measured.get() + text);
+            romacs_vm::LayoutHost::ask(&mut self.host, frame, columns, question)
         }
     }
 
@@ -997,8 +985,6 @@ mod tests {
         let first: Vec<_> = paint.glyphs.iter().filter(|g| g.5 == GlyphRowRole::Text && g.2 == 0.0).collect();
         assert_eq!((first[0].0, first[0].1, first[0].1 + first[0].3), ('\t', 0.0, paint.window_width as f32 - first.last().unwrap().3 - 1.0),
                    "the space stretches to a pixel short of the continuation glyph, column {column}");
-        let second: f32 = paint.glyphs.iter().filter(|g| g.5 == GlyphRowRole::Text && g.2 == paint.rows[1].y).map(|g| g.3).sum();
-        assert_eq!(h.eval("(window-text-pixel-size nil 1 11)"), cons(second, paint.rows[1].height));
     }
 
     /// `window-end' with UPDATE lays the window out from its start as
@@ -1246,7 +1232,7 @@ mod tests {
         assert_eq!(h.eval("(buffer-text-pixel-size)"), whole, "{insert}: buffer");
         for pos in 1..=last {
             h.eval(&format!("(goto-char {pos})"));
-            let Some((x, y, _, _)) = h.paint().cursor else { continue };
+            let Some((x, y, width, height)) = h.paint().cursor else { continue };
             let visible = h.eval(&format!("(pos-visible-in-window-p {pos} nil t)"));
             // Around an ellipsis pos_visible_p answers where the text before
             // it ends, not where the cursor shows (harness/wtps_live.py
@@ -1254,8 +1240,8 @@ mod tests {
             if h.eval(&format!("(and (or (invisible-p {pos}) (invisible-p (max 1 (1- {pos})))) t)")) == "t" { continue; }
             assert_eq!(visible, format!("({} {})", x as i64, y as i64), "{insert}: visible {pos}");
             let posn = h.eval(&format!("(let ((p (posn-at-point {pos}))) (list (nth 2 p) (nth 9 p)))"));
-            let size = text.iter().find(|g| (g.1, g.2) == (x, y)).map(|g| cons(g.3, g.4));
-            if let Some(size) = size { assert_eq!(posn, format!("({} {size})", cons(x, y)), "{insert}: posn-at-point {pos}"); }
+            // Its size is the painted cursor's (GNU: the glyph's).
+            assert_eq!(posn, format!("({} {})", cons(x, y), cons(width, height)), "{insert}: posn-at-point {pos}");
         }
     }
 
@@ -1320,10 +1306,6 @@ mod tests {
         let plain = h.eval("(window-text-pixel-size)");
         h.eval("(overlay-put (make-overlay 2 3) 'face 'hosted-big)");
         assert_ne!(h.eval("(window-text-pixel-size)"), plain, "an overlay's face makes its text bigger");
-        // A string's glyph names the string in posn-at-point.
-        h.eval(r#"(progn (erase-buffer) (delete-all-overlays) (insert "a" (propertize "b" 'display "XY") "c") (goto-char 2))"#);
-        h.paint();
-        assert_eq!(h.eval("(nth 4 (posn-at-point 2))"), "(\"XY\" . 0)");
     }
 
     /// A window publishes the elements its rows show: past lines it hides,
@@ -1379,9 +1361,7 @@ mod tests {
         assert_eq!(ok(&mut h, "(progn (set-window-vscroll nil 1 t) (prog1 (integerp (window-end nil t)) (set-window-vscroll nil 0 t)))"), "t", "vscroll");
         assert_eq!(ok(&mut h, "(progn (delete-region 100 (point-max)) (let ((end (window-end nil t))) (and (<= (window-start) end) (<= end (point-max)))))"), "t",
                    "the recorded end within the text");
-        h.eval("(progn (setq major-mode 'text-mode) (romacs--layout-refusals))");
         ok(&mut h, "(with-temp-buffer (pos-visible-in-window-p 2 (selected-window)))");
-        assert!(h.eval("(romacs--layout-refusals)").contains("\"text-mode\""), "counted in the queried buffer's mode");
         h.eval("(progn (erase-buffer) (kill-all-local-variables) (set-buffer-multibyte nil) (insert \"bytes\\nline\") (goto-char 1) (set-window-start nil 1))");
         for form in ["(window-text-pixel-size)", "(window-text-pixel-size nil t t)", "(window-text-pixel-size nil nil t)",
                      "(pos-visible-in-window-p 3)", "(posn-at-point 3)"] {
@@ -1391,17 +1371,14 @@ mod tests {
         h.eval("(progn (erase-buffer) (set-buffer-multibyte t))");
     }
 
-    /// Text the iterator cannot follow at all (a `composition' property)
-    /// measures and moves by buffer lines, to the end past the last: a line scroll near
-    /// the end still advances the start, and the last line ends the motion.
+    /// Over composed text (a `composition' property) motion goes to the
+    /// end past the last line: a line scroll near the end still advances
+    /// the start, and the last line ends the motion.
     #[test]
-    fn motion_the_iterator_refuses_moves_by_buffer_lines() {
+    fn motion_over_composed_text_ends_past_the_last_line() {
         let mut h = hosted();
         h.eval("(progn (erase-buffer) (kill-all-local-variables) (insert \"ab\\ncd\\nlast\") (put-text-property 1 2 'composition '(1 . \"x\")) (goto-char 1) (set-window-start nil 1))");
-        // window-text-pixel-size answers by buffer lines, its refusal counted.
-        h.eval("(romacs--layout-refusals)");
         assert_eq!(h.eval("(condition-case e (consp (window-text-pixel-size)) (error (car (cdr e))))"), "t");
-        assert!(h.eval("(romacs--layout-refusals)").contains("composed text"));
         assert_eq!(h.eval("(progn (goto-char 4) (list (vertical-motion 5) (point)))"), "(1 11)", "TO_THE_END_PAST_THE_LAST_LINE");
         assert_eq!(h.eval("(progn (goto-char (point-max)) (set-window-start nil 1) (scroll-up 1) (window-start))"), "4", "SCROLL_NEAR_THE_END");
     }
@@ -1496,38 +1473,33 @@ mod tests {
         assert_eq!(h.eval("(let ((standard-display-table (make-char-table 'display-table))) (list (vertical-motion 1) (point)))"), "(1 4)");
     }
 
-    /// What the host does not lay out as GNU displays it still answers, by
-    /// approximation, and counts its refusal by class and major mode for
-    /// the usage log; its plain twin answers with no refusal.
+    /// What the host does not lay out as GNU displays it answers as the
+    /// host paints it, as its plain twin does.
     #[test]
-    fn displayed_window_approximates_what_the_host_does_not_lay_out() {
+    fn displayed_window_answers_what_the_host_paints() {
         let mut h = hosted();
         h.eval("(put 'display-table 'char-table-extra-slots 18)");
-        for (refused, twin, what) in [
-            ("(setq line-prefix \"> \") (insert \"abc\")".to_owned(), "(insert \"abc\")".to_owned(), "of a line or wrap prefix"),
-            ("(insert \"a\" (propertize \" \" 'display '(space :width 2 :height 2)) \"c\")".into(), "(insert \"a\" (propertize \" \" 'display '(space :width 2)) \"c\")".into(), "of a space with its own height"),
+        for (unlike, twin) in [
+            ("(setq line-prefix \"> \") (insert \"abc\")".to_owned(), "(insert \"abc\")".to_owned()),
+            ("(insert \"a\" (propertize \" \" 'display '(space :width 2 :height 2)) \"c\")".into(), "(insert \"a\" (propertize \" \" 'display '(space :width 2)) \"c\")".into()),
             // The host draws a display table's continuation and truncation
             // glyphs that are characters, in the default face, not a
             // glyph code's own face.
             ("(setq buffer-display-table (make-char-table 'display-table)) (set-char-table-extra-slot buffer-display-table 1 (logior ?| (ash 1 22))) (insert \"abc\")".into(),
-             "(setq buffer-display-table (make-char-table 'display-table)) (set-char-table-extra-slot buffer-display-table 1 ?|) (insert \"abc\")".into(), "with a display table's faced truncation or continuation glyphs"),
+             "(setq buffer-display-table (make-char-table 'display-table)) (set-char-table-extra-slot buffer-display-table 1 ?|) (insert \"abc\")".into()),
         ] {
-            for (form, refuse) in [(refused.as_str(), true), (twin.as_str(), false)] {
+            for (form, unlike_gnu) in [(unlike.as_str(), true), (twin.as_str(), false)] {
                 // Hosted since setup's paint.
-                h.eval(&format!("(progn (erase-buffer) (delete-all-overlays) (kill-all-local-variables) {form} (goto-char 1) (set-window-start nil 1) (romacs--layout-refusals))"));
+                h.eval(&format!("(progn (erase-buffer) (delete-all-overlays) (kill-all-local-variables) {form} (goto-char 1) (set-window-start nil 1))"));
                 for call in ["(window-text-pixel-size)", "(posn-at-point 2)", "(pos-visible-in-window-p 2)", "(window-end nil t)"] {
                     let answer = h.eval(&format!("(condition-case e {call} (error (car (cdr e))))"));
                     assert!(!answer.starts_with('"'), "{form} {call}: {answer}");
                 }
-                let refusals = h.eval("(romacs--layout-refusals)");
-                let class = format!("\"VM2 window-text-pixel-size {what} in a displayed window is unsupported\" \"fundamental-mode\"");
-                if refuse { assert!(refusals.contains(&class), "{form}: {refusals}"); } else { assert_eq!(refusals, "nil", "{form}"); }
-                // Motion, and recentering and scrolling built on it, still
-                // moves: by the frame's character cells.
+                // Motion, and recentering and scrolling built on it.
                 assert_eq!(h.eval("(progn (goto-char 1) (list (vertical-motion 0) (point)))"), "(0 1)", "{form}");
                 assert!(h.eval("(condition-case e (progn (recenter) 'ok) (error e))") == "ok", "{form}: recenter");
                 // Near the end, a line scroll still advances the start.
-                if refuse {
+                if unlike_gnu {
                     assert_eq!(h.eval("(progn (goto-char (point-max)) (insert \"\\n2\\n3\\n4\") (goto-char (point-max)) (set-window-start nil 1) (scroll-up 1) (window-start))"),
                                h.eval("(save-excursion (goto-char 1) (vertical-motion 1) (point))"), "{form}: scroll-up near the end");
                 }

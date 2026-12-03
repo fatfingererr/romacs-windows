@@ -201,7 +201,7 @@ mod tests {
     struct NoLayout;
     impl LayoutHost for NoLayout {
         fn measure(&mut self, _: &MeasureInput, _: &dyn romacs_layout_input::Columns) -> Result<Measured, String> { Err("none".into()) }
-        fn lay_out(&mut self, _: &FrameSnapshot, _: &dyn romacs_layout_input::Columns) -> Result<Vec<WindowEnd>, String> { Err("none".into()) }
+        fn ask(&mut self, _: &FrameSnapshot, _: &dyn romacs_layout_input::Columns, _: romacs_layout_input::Question) -> Result<(WindowEnd, romacs_layout_input::Answer), String> { Err("none".into()) }
     }
 
     struct NoKeys;

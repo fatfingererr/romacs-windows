@@ -3,49 +3,14 @@
 //! (`Leaf::shown_elements`): its buffer characters, `display' strings and
 //! spaces, overlay strings and ellipses, with invisible text left out, each
 //! in the face GNU shows it in. The host paints them one glyph each, a TAB
-//! and a space as stretches, and continues or truncates a row where GNU's
-//! iterator does, though never at a word boundary (`word-wrap'). The same
-//! elements measure here: each becomes a `Shape::Pixel` glyph with the
-//! advance and height the host's own layout gives it, or a
-//! `Shape::PixelTab` or `Shape::PixelStretch` from its face, so the motion
-//! measures in the host's pixels. An escape or control sequence and a
-//! display table's glyphs publish each glyph, in its own face, so the host
-//! paints and measures what GNU shows; a glyphless character publishes a
-//! stretch of the pixels GNU gives it (produce_glyphless_glyph), painted
-//! blank where GNU draws its box. What the host does not draw as GNU does
-//! (line and wrap prefixes) is refused: the host would not show what GNU
-//! shows there.
+//! and a space as stretches, and its layout answers every motion and
+//! measurement question over them. An escape or control sequence and a
+//! display table's glyphs publish each glyph, in its own face; a glyphless
+//! character publishes a stretch of the pixels GNU gives it
+//! (produce_glyphless_glyph), painted blank where GNU draws its box.
 use super::*;
-use super::display_elements::{Source, View};
-use super::display_motion::{Elem, Elements, Glyphless, Lines, Method, Shape, Slot, R};
+use super::display_elements::{Elem, Glyphless, Method, Shape, Source, View, R};
 use romacs_layout_input::StretchWidth;
-
-/// The elements one host measurement covers past the first it needs.
-const CHUNK: usize = 4096;
-/// The reach of the measurement after a reset's first.
-const FIRST_REACH: usize = 128;
-/// The elements measured at once past any line end: faces and layout run
-/// with no poll, so a huge single line goes in batches. Each batch shapes
-/// apart, one seam per BATCH elements of such a line.
-const BATCH: usize = 16384;
-
-/// Whether a composed sequence the layout measures as one glyph may run
-/// on from SHOWN's last character into C (`romacs_layout_input::cluster`):
-/// within one, each character joins the one before, or both are regional
-/// indicators (a flag). Only where neither holds is a cut never inside one.
-fn continues(shown: &[(char, FaceKey)], c: char) -> bool {
-    let Some(&(last, _)) = shown.last() else { return false };
-    let indicator = |ch: char| ('\u{1F1E6}'..='\u{1F1FF}').contains(&ch);
-    romacs_layout_input::cluster::joins(last, c) || indicator(last) && indicator(c)
-}
-
-fn unsupported(what: &str) -> Fault { Fault::Error(format!("VM2 window-text-pixel-size {what} in a displayed window is unsupported")) }
-/// Whether FAULT is such a refusal: what the display iterator cannot yet
-/// measure, not an error of the caller's.
-pub(super) fn refused(fault: &Fault) -> bool {
-    matches!(fault, Fault::Error(m) if m.starts_with("VM2 window-text-pixel-size ") && m.ends_with(" is unsupported"))
-}
-fn not_as_gnu() -> Fault { unsupported("of text the host does not lay out as GNU displays it") }
 
 /// The face a display element shows in: the buffer's at a position (GNU
 /// face_at_buffer_position), or a string's own at STRPOS over that
@@ -220,129 +185,4 @@ fn runs_allowed() -> bool {
     return !NO_RUNS.get();
     #[cfg(not(test))]
     true
-}
-
-pub(super) struct Hosted<'l, 'a> {
-    source: Source<'l, 'a>,
-    /// The host's advance and own row height for the elements from BASE
-    /// on, by index since the last reset.
-    base: usize,
-    glyphs: Vec<(i64, i64, i64, bool)>,
-    /// The elements measured since the last reset: none past them was
-    /// delivered.
-    measured: usize,
-    /// The elements the next measurement reaches at least: none past the
-    /// line the walk starts on, for most questions are of a row or two,
-    /// then doubling to CHUNK, for each measurement has a fixed cost.
-    reach: usize,
-    /// The default face's row height, which every host row reaches, and
-    /// its ascent.
-    pub default_height: i64,
-    pub default_ascent: i64,
-}
-
-impl<'l, 'a> Hosted<'l, 'a> {
-    pub(super) fn new(source: Source<'l, 'a>) -> Self {
-        Hosted { source, base: 0, glyphs: vec![], measured: 0, reach: 0, default_height: 0, default_ascent: 0 }
-    }
-    pub(super) fn source(&mut self) -> &mut Source<'l, 'a> { &mut self.source }
-    /// Deliver from START, a line start, again.
-    pub(super) fn reset(&mut self, start: i64) -> R<()> {
-        (self.base, self.glyphs, self.measured, self.reach) = (0, vec![], 0, 0);
-        self.source.reset(start)
-    }
-    /// The host's advance and own height for element INDEX.
-    pub(super) fn glyph(&mut self, index: usize) -> R<(i64, i64)> {
-        self.glyph_rise(index).map(|(w, h, ..)| (w, h))
-    }
-    /// The host's advance, own height and ascent for element INDEX.
-    fn glyph_rise(&mut self, index: usize) -> R<(i64, i64, i64, bool)> {
-        if index < self.base || index >= self.base + self.glyphs.len() { self.measure(index)?; }
-        self.glyphs.get(index - self.base).copied().ok_or_else(|| Fault::Error("host measurement misses an element".into()))
-    }
-    /// Ask the host for the elements from INDEX through the end of the
-    /// line `reach' elements on, or up to the first the iterator refuses,
-    /// which refuses when the motion reaches it.
-    fn measure(&mut self, index: usize) -> R<()> {
-        let mut shown = vec![];
-        for at in index.. {
-            let slot = match self.source.slot(at) {
-                Ok(slot) => slot,
-                // A refusal past the first ends the batch; a quit ends the motion.
-                Err(fault) if at == index || !refused(&fault) => return Err(fault),
-                Err(_) => break,
-            };
-            let Some(e) = slot.elem else { break };
-            let c = match host_char(&mut self.source, &e)? { Some(Some(c)) => c, _ => ' ' };
-            // A line past BATCH elements is cut, where no composed glyph crosses the cut.
-            if at - index > BATCH && !continues(&shown, c) { break; }
-            shown.push((c, face_key(&e)));
-            if at - index >= self.reach && c == '\n' { break; }
-        }
-        self.reach = (self.reach * 2).clamp(FIRST_REACH, CHUNK);
-        let window = self.source.window();
-        let measured = self.source.leaf().vm.host_measure_elements(window, &shown).map_err(Fault::Error)?;
-        self.base = index;
-        self.glyphs = measured.glyphs.iter().zip(&measured.ascents).zip(&measured.fallback).map(|((&(w, h), &a), &f)| (i64::from(w), i64::from(h), i64::from(a), f)).collect();
-        self.measured = self.measured.max(index + self.glyphs.len());
-        (self.default_height, self.default_ascent) = (i64::from(measured.face_heights[0]), i64::from(measured.face_ascents[0]));
-        Ok(())
-    }
-    /// The default face's row height and the advance of C in it.
-    pub(super) fn default_advance(&mut self, c: char) -> R<(i64, i64)> {
-        let window = self.source.window();
-        let (advance, height) = self.source.leaf().vm.host_face_advance_in(Some(window), "default", c).map_err(Fault::Error)?;
-        self.default_height = i64::from(height);
-        Ok((i64::from(advance), i64::from(height)))
-    }
-}
-
-impl Elements for Hosted<'_, '_> {
-    fn poll(&mut self) -> R<()> { self.source.poll() }
-    fn line_at(&mut self, index: usize) -> R<i64> { self.source.line_at(index) }
-    fn skip_hidden_tail(&mut self, delivered: usize) -> R<bool> {
-        // The measured elements are walked: they cost nothing more. Those
-        // generated past them, to see where a batch may be cut, no iterator
-        // has reached.
-        if delivered < self.measured { return Ok(false); }
-        self.source.pass_tail(delivered)?;
-        Ok(true)
-    }
-    fn slot(&mut self, index: usize) -> R<Slot> {
-        let slot = self.source.slot(index)?;
-        let Some(e) = slot.elem else { return Ok(slot) };
-        let Some(c) = host_char(&mut self.source, &e)? else { return Ok(slot) };
-        if c.is_none() { return Err(not_as_gnu()); }
-        let (width, height, ascent, fallback) = self.glyph_rise(index)?;
-        // Every host row reaches the default face's ascent and descent.
-        let (ascent, descent) = (ascent.max(self.default_ascent), (height - ascent).max(self.default_height - self.default_ascent));
-        let height = ascent + descent;
-        let shape = match e.shape {
-            Shape::Glyphless { .. } => Shape::PixelStretch {
-                width: StretchWidth::Width { width: glyphless_pixels(&mut self.source, &e)?, zero_ok: false }, unnumbered: None, height, ascent },
-            Shape::Glyph { c, .. } => Shape::Pixel { c, width, height, ascent, fallback },
-            // Its own size, not the placeholder's.
-            shape @ Shape::Image { .. } => shape,
-            Shape::Tab => Shape::PixelTab { space: width, height, ascent },
-            // produce_stretch_glyph: NUMVAL (prop) * it2.pixel_width.
-            Shape::RelativeStretch { factor, .. } => Shape::PixelStretch {
-                width: StretchWidth::Width { width: (factor * width as f64) as i64, zero_ok: false }, unnumbered: None, height, ascent },
-            shape => Shape::PixelStretch { width: stretch_width(shape).ok_or_else(not_as_gnu)?, unnumbered: e.unnumbered.and_then(stretch_width), height, ascent },
-        };
-        Ok(Slot { pre: slot.pre, elem: Some(Elem { shape, ..e }) })
-    }
-    fn prefix(&mut self, index: usize, loaded: bool, wrap: bool) -> R<Option<(usize, bool)>> {
-        match self.source.prefix(index, loaded, wrap)? {
-            Some(_) => Err(unsupported("of a line or wrap prefix")),
-            None => Ok(None),
-        }
-    }
-    fn prefix_elem(&self, _id: usize, _k: usize) -> Option<Elem> { None }
-}
-
-impl Lines for Hosted<'_, '_> {
-    fn reseat(&mut self, start: i64) -> R<()> { self.reset(start) }
-    fn delivered(&mut self, index: usize) -> R<Slot> { self.source.slot(index) }
-    fn line_start_before(&mut self, pos: i64) -> R<i64> { self.source.visible_line_start(pos) }
-    fn begv(&self) -> i64 { self.source.begv() }
 }

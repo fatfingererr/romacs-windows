@@ -19,7 +19,8 @@ pub(super) struct Window {
     pub combination_limit: Value,
     // A buffer is stored here only by `show` and `new`, reached through
     // `Vm::show_in_window` and `Vm::allocate_window`, which record it as
-    // named (`BufferState::window_named`); any other write stores nil.
+    // named (`BufferState::window_named`); any other write stores nil
+    // but `Vm::showing`'s, which a question puts back before Lisp runs.
     pub buffer: Value,
     pub point: Value,
     pub start: Value,
@@ -437,11 +438,14 @@ impl Vm {
             _ => Err("unknown frame".into()),
         }
     }
+    /// WINDOW's point: its buffer's when it is selected, or shows another
+    /// buffer for a question (`Vm::showing`), else its marker's.
     pub(super) fn window_point_value(&mut self, v: Value) -> Result<Value> {
-        if v == self.window_root(SELECTED) {
-            Value::integer(self.buffer_point_position(self.window(v)?.buffer)?)
+        let (buffer, point) = { let w = self.window(v)?; (w.buffer, w.point) };
+        if v == self.window_root(SELECTED) || self.marker(point)?.buffer != buffer {
+            Value::integer(self.buffer_point_position(buffer)?)
         } else {
-            self.marker_position_value(self.window(v)?.point)
+            self.marker_position_value(point)
         }
     }
     pub(super) fn set_buffer_point_for_window(&mut self, v: Value, pos: Value) -> Result<()> {
@@ -1854,12 +1858,9 @@ pub(crate) struct TextArea {
     pub columns: i64,
     pub left_margin: i64,
     pub right_margin: i64,
-    pub rightmost: bool,
-    pub full_width: bool,
-    /// GNU `w->hscroll`, and the columns init_iterator hides at each
-    /// line's left (first_visible_x): `min_hscroll` under
-    /// `auto-hscroll-mode' `current-line', else the hscroll.
-    pub hscroll: i64,
+    /// The columns init_iterator hides at each line's left
+    /// (first_visible_x): `min_hscroll` under `auto-hscroll-mode'
+    /// `current-line', else the hscroll.
     pub first_visible: i64,
     pub mode_line: i64,
     pub header_line: i64,
@@ -2258,15 +2259,13 @@ impl<'a> Windows<'a> {
         }
         let header_line = self.header_line_pixels(w, wants_mode_line)?;
         let (column, line) = (i64::from(self.vm.window_state.column), i64::from(self.vm.window_state.line));
-        let root = self.vm.root_of(w).map_err(internal)?;
-        let (root_x, root_width) = self.vm.window(root).map_or((0, 0), |r| (i64::from(r.x), i64::from(r.width)));
         let fringes = self.vm.window_fringe_widths(w).map_err(internal)?;
         let [right_divider, bottom_divider] = self.vm.window_dividers(w).map_err(internal)?.map(i64::from);
         let buffer = self.get(w)?.buffer;
         let current_line = self.vm.hscrolls_current_line(w, buffer).map_err(internal)?;
         let x = self.get(w)?;
         let first_visible = if current_line { x.min_hscroll } else { x.hscroll };
-        let (left, width) = (i64::from(x.x), i64::from(x.width));
+        let width = i64::from(x.width);
         let body_width = (width - i64::from(x.left_margin + x.right_margin) * column - i64::from(fringes[0] + fringes[1]) - right_divider).max(0);
         let body_height = (i64::from(x.height) - mode_line - header_line - bottom_divider).max(0);
         Ok(TextArea {
@@ -2275,9 +2274,6 @@ impl<'a> Windows<'a> {
             columns: width / column,
             left_margin: i64::from(x.left_margin),
             right_margin: i64::from(x.right_margin),
-            rightmost: left + width >= root_x + root_width,
-            full_width: left == root_x && width == root_width,
-            hscroll: x.hscroll,
             first_visible,
             mode_line,
             header_line,

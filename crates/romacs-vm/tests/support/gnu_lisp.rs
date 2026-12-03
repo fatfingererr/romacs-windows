@@ -14,6 +14,8 @@ use romacs_vm::world::arena;
 use romacs_vm::world::store::{self, Launch, World};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+#[path = "cells.rs"]
+mod cells;
 
 /// GNU batch's VM after the loadup bootstrap, with each file of THEN (a
 /// path under the checkout) loaded after it.
@@ -35,7 +37,10 @@ pub(super) const BUILDER_SOURCE_ARG: &str = "--skip=gnu-world-source:";
 /// target can restore this recipe once. A source boot evaluates SOURCE afterwards.
 pub fn gnu_lisp_with(source: &str) -> Vm {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    test_world(&root, source).unwrap_or_else(|| boot_with(&root, source, false).unwrap())
+    let mut vm = test_world(&root, source).unwrap_or_else(|| boot_with(&root, source, false).unwrap());
+    // Laid out as GNU batch's frame, in its character cells.
+    cells::attach(&mut vm);
+    vm
 }
 
 fn boot_with(root: &Path, source: &str, world: bool) -> Result<Vm, String> {

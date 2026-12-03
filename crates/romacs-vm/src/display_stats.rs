@@ -35,7 +35,7 @@ const INSTRUCTIONS: usize = 1;
 /// The trigger's instruction counts: host results, as INSTRUCTIONS is.
 const TRIGGER_INSTRUCTIONS: [usize; 2] = [13, 14];
 const HOST: usize = 16;
-const HOST_CALLS: [&str; COUNTS - HOST] = ["layout.lay_out", "layout.measure", "sender.submit_scene",
+const HOST_CALLS: [&str; COUNTS - HOST] = ["layout.ask", "layout.measure", "sender.submit_scene",
     "layout.lines-laid", "layout.lines-served", "layout.rows-wrapped", "layout.rows-reused"];
 
 thread_local! {
@@ -148,7 +148,7 @@ impl Vm {
     /// Every count since the VM started, in NAMES' order. The layout host's
     /// answers and the frames submitted are this thread's host calls
     /// (`crate::host_calls`), whoever made them: a paint lays its frame out
-    /// with the engine itself, so `layout.lay_out` counts what redisplay's
+    /// with the engine itself, so `layout.ask` counts what redisplay's
     /// questions and Lisp's (`window-text-pixel-size`) asked besides.
     fn display_counts(&self) -> [u64; COUNTS] {
         let stats = &self.display_state.stats;

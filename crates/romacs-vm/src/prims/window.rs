@@ -493,13 +493,8 @@ fn window_pixel_top(cx; optional window: Value) {
     cx.windows().window_pixel_edge(window, true)
 }}
 
-// GNU's motion over the initial terminal frame's display, or over the host's
-// The layout questions displayed windows answered by approximation, as
-// (CLASS MODE N) lists, since the last call (ledger/divergences VM2-WTPS1).
-defsubr! { name = "romacs--layout-refusals", gnu = "romacs:display", effect = Global,
-fn romacs_layout_refusals(cx) { cx.take_layout_refusals() }}
-
-// layout once a host lays the frame out (ledger/divergences VM2-WTPS1).
+// GNU's motion over paint's layout of the rows it touches (ledger/divergences
+// VM2-WTPS1).
 defsubr! { name = "window-text-pixel-size", gnu = "xdisp.c:12078", effect = Reads,
 fn window_text_pixel_size(cx; optional window: Value, from: Value, to: Value, x_limit: Value, y_limit: Value, mode_lines: Value, ignore_line_at_end: Value) {
     cx.quittable(|cx| cx.window_text_pixel_size(window, crate::prim::TextSizeArgs { from, to, x_limit, y_limit, mode_lines, ignore_line_at_end }))
