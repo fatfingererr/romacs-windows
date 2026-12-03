@@ -52,6 +52,9 @@ mod general_entry_tests;
 #[path = "generated_entry_tests.rs"]
 mod generated_entry_tests;
 #[cfg(test)]
+#[path = "k_entry_tests.rs"]
+mod k_entry_tests;
+#[cfg(test)]
 #[path = "apply_site_tests.rs"]
 mod apply_site_tests;
 // The reading of machine code knows x86-64 alone.
