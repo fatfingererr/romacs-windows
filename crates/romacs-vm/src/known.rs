@@ -430,6 +430,13 @@ known! {
     PrintContinuousNumbering = "print-continuous-numbering",
     PrintNumberTable = "print-number-table",
     PrintUnreadableFunction = "print-unreadable-function",
+    // A character's columns (width_rule.rs, prim/leaf/width.rs).
+    TabWidth = "tab-width",
+    CtlArrow = "ctl-arrow",
+    CharWidthTable = "char-width-table",
+    BufferDisplayTable = "buffer-display-table",
+    StandardDisplayTable = "standard-display-table",
+    DisplayTable = "display-table",
 }
 
 impl Known {
