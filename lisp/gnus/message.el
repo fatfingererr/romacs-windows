@@ -42,7 +42,6 @@
 (require 'mail-parse)
 (require 'mml)
 (require 'rfc822)
-(require 'dired)
 (require 'mm-util)
 (require 'rfc2047)
 (require 'puny)
@@ -8881,6 +8880,8 @@ Used in `message-simplify-recipients'."
       ", "))))
 
 ;;; multipart/related and HTML support.
+
+(declare-function dired-get-marked-files "dired")
 
 (defun message-make-html-message-with-image-files (files)
   "Make a message containing the current dired-marked image files."

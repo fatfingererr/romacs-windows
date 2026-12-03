@@ -86,6 +86,22 @@ fn a_long_nreverse_quits() {
     assert_eq!(quit, "quit");
 }
 
+/// `mapc` of a leaf over a long list: the callee makes no frame, so only
+/// the mapping loop's back edge (`MapNext`) can poll. C-g ends it within
+/// 100 ms.
+#[test]
+fn a_long_mapc_of_a_leaf_quits() {
+    let (mut vm, signal) = busy_vm();
+    let marker = std::env::temp_dir().join(format!("quit-async-mapc-{}.ran", std::process::id()));
+    let _cleanup = Cleanup([marker.clone()]);
+    eval(&mut vm, "(defvar quit-async-m (make-list 3000000 nil))");
+    let quit = quit_after_marker(&mut vm, &signal, &format!(
+        "(condition-case nil (progn (write-region \"\" nil {:?}) (dotimes (_ 600) (mapc #'car quit-async-m)) 'done) (quit 'quit))",
+        marker.display().to_string()), &marker);
+    assert_eq!(quit, "quit");
+    assert_eq!(eval(&mut vm, "(length (mapcar #'car '((1) (2))))"), "2");
+}
+
 #[test]
 fn a_tight_loop_and_a_calling_loop_quit() {
     let (mut vm, signal) = busy_vm();
