@@ -419,8 +419,12 @@ pub(crate) fn shares_nodes(object: &data::Object) -> bool {
     matches!(object, data::Object::CharTable(_) | data::Object::SubCharTable(_) | data::Object::MapKeymapCursor(_))
 }
 /// Values an idle collection marks between its looks for a key press
-/// (`Vm::collect_marked'): a millisecond or two of marking.
-const KEY_POLL: usize = 16_384;
+/// (`Vm::collect_marked'): well under a millisecond of marking in memory,
+/// and few enough page faults where the system swapped the heap out.
+const KEY_POLL: usize = 2_048;
+/// Pages of a table an idle collection reads between its looks for a key
+/// press before its sweep (`Vm::fault_in_sweep').
+const FAULT_POLL: usize = 64;
 /// `gc-cons-percentage' P as traced heaps to wait for, in proportion up to
 /// MAX_DEFERRAL; a negative or NaN P leaves only the threshold, as GNU's does.
 pub(crate) fn deferral(p: f64) -> f64 {
@@ -1449,6 +1453,27 @@ impl Vm {
         }
         self.keymap_cons(Value::integer(dropped as i64).expect("a count fits fixnum"), result)
     }
+    /// Read every page of the tables a sweep writes, looking for a key press
+    /// every `FAULT_POLL` pages: what the system swapped out while Romacs
+    /// was idle comes back while an idle collection can still give way to a
+    /// key, not in the sweep, which cannot. Whether no key came.
+    fn fault_in_sweep(&mut self) -> bool {
+        for table in 0..4 {
+            let mut at = 0;
+            loop {
+                let (next, len) = match table {
+                    0 => (self.conses.fault_in(at, FAULT_POLL, |pair| pair.0 == Value::NIL), self.conses.len()),
+                    1 => (self.closures.fault_in(at, FAULT_POLL, |c| c.captures.is_empty()), self.closures.len()),
+                    2 => (self.cells.fault_in(at, FAULT_POLL, |v| *v == Value::NIL), self.cells.len()),
+                    _ => (self.objects.fault_in(at, FAULT_POLL, |o| matches!(o, data::Object::Free)), self.objects.len()),
+                };
+                if next >= len { break; }
+                if self.host_key_pending() { return false; }
+                at = next;
+            }
+        }
+        true
+    }
     /// Whether the host has a key press queued (`HostInput::key_pending').
     pub(super) fn host_key_pending(&mut self) -> bool {
         self.with_host_input(|host| host.key_pending()).unwrap_or(false)
@@ -1508,8 +1533,9 @@ impl Vm {
         let n = gc_mark::threads(self.gc_stress.threads);
         let Some(mut marked) = self.mark_heap(roots, &in_obarray, MarkFor::Collection { until_key }, n, &mut lap) else { return false };
         // From here the collection changes the heap: the last point a key
-        // press ends it.
-        if until_key && self.host_key_pending() { return false; }
+        // press ends it. The pages its sweep writes come in first, while a
+        // key can still end it.
+        if until_key && (!self.fault_in_sweep() || self.host_key_pending()) { return false; }
         if self.gc_stress.verify && n > 1 {
             marked = self.verify_mark(marked, n, roots, &in_obarray);
         }
@@ -3112,11 +3138,12 @@ mod tests {
         vm.collect(&mut []);
     }
 
-    /// A char-table node two old holders share, written through the table,
-    /// which then lets the node go: the sub table, which nothing stored
-    /// into, holds the young value alone, and the counted write reads it.
+    /// A char-table node two old holders share, written through the table:
+    /// the write makes the table new nodes, which a minor reads through the
+    /// table's store, and the sub table, whose node nothing writes, keeps
+    /// what it held.
     #[test]
-    fn a_minor_keeps_what_a_shared_node_was_given() {
+    fn a_minor_keeps_what_a_write_through_a_shared_node_gave() {
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
         vm.set_gc_verify(true);
@@ -3125,14 +3152,12 @@ mod tests {
           (set-char-table-range shared-table '(0 . 127) shared-sub)")).unwrap();
         vm.collect(&mut []);
         assert!(vm.collect_minor(&[]));
-        vm.eval_source_raw("(aset shared-table ?a (list 'young)) (set-char-table-range shared-table '(0 . 127) nil)").unwrap();
-        let table = vm.eval_source_raw("shared-table").unwrap().index(0).unwrap() - 1;
-        vm.objects.forget_store(table);
+        vm.eval_source_raw("(aset shared-table ?a (list 'young))").unwrap();
         assert!(vm.collect_minor(&[]));
         vm.eval_source_raw("(dotimes (i 2000) (setq shared-junk (list i i)))").unwrap();
         assert!(vm.collect_minor(&[]));
-        let kept = vm.eval_source_raw("(and (string-search \"(young)\" (format \"%S\" shared-sub)) t)").unwrap();
-        assert_eq!(kept, Value::TRUE, "the sub table still holds what the shared node was given");
+        let kept = vm.eval_source_raw("(list (aref shared-table ?a) (and (string-search \"(young)\" (format \"%S\" shared-sub)) t))").unwrap();
+        assert_eq!(vm.display(kept).unwrap(), "((young) nil)", "the table holds what it was given; the sub table, what it held");
         vm.collect(&mut []);
     }
 

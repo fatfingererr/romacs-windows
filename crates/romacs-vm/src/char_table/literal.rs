@@ -5,7 +5,7 @@ impl Vm {
     pub(crate) fn literal_table_slot(&self, value: Value) -> CharTableSlot {
         match self.object_if(value) {
             Some(data::Object::SubCharTable(node)) => CharTableSlot::Node(Arc::clone(node)),
-            _ => CharTableSlot::Value(value),
+            _ => CharTableSlot::value(value),
         }
     }
 
@@ -15,12 +15,11 @@ impl Vm {
     pub(crate) fn char_table_from_literal(&mut self, fields: &[Value]) -> Result<Value> {
         if fields.len() < 68 { return Err("Invalid size char-table".into()); }
         let slots: Vec<CharTableSlot> = fields[4..68].iter().map(|&v| self.literal_table_slot(v)).collect();
-        let leaf = slots.iter().all(|slot| matches!(slot, CharTableSlot::Value(_)));
-        let root = Arc::new(Mutex::new(CharTableNode { depth: 0, min_char: 0, slots, stamp: crate::epoch::born(), leaf }));
+        let root = CharTableNode::made(0, 0, slots);
         let table = CharTable {
             default: fields[0], parent: fields[1], purpose: fields[2],
             ascii: self.literal_table_slot(fields[3]), root, extras: fields[68..].to_vec(),
-            edits: 0, serial: super::fresh_serial(),
+            edits: super::Version::default(), serial: super::fresh_serial(),
         };
         Ok(self.allocate_object(data::Object::CharTable(Box::new(table))))
     }
@@ -37,8 +36,7 @@ impl Vm {
         let min_char = fields[1].integer_value().filter(|n| (0..CharTable::LEN as i64).contains(n))
             .ok_or("Invalid minimum character in sub-char-table")? as usize;
         let slots: Vec<CharTableSlot> = fields[2..].iter().map(|&v| self.literal_table_slot(v)).collect();
-        let leaf = slots.iter().all(|slot| matches!(slot, CharTableSlot::Value(_)));
-        let node = Arc::new(Mutex::new(CharTableNode { depth, min_char, slots, stamp: crate::epoch::born(), leaf }));
+        let node = CharTableNode::made(depth, min_char, slots);
         Ok(self.allocate_object(data::Object::SubCharTable(node)))
     }
 }

@@ -63,7 +63,6 @@ impl super::gc::Consed {
     }
 }
 
-// CELL(Held)
 #[derive(Clone, romacs_snapshot::Snapshot)]
 pub(super) enum Object {
     // GC_CLASS(Free)

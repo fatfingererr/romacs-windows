@@ -2017,7 +2017,7 @@ mod leaf {
             }
             let mut values = [Value::NIL; 4];
             for (i, table) in tables.into_iter().enumerate() {
-                self.vm.native_case_roots[i] = std::sync::Arc::downgrade(table.root());
+                self.vm.native_case_serials[i] = table.serial();
                 values[i] = self.vm.allocate_object(data::Object::CharTable(Box::new(table)));
             }
             let data::Object::CharTable(down) = self.vm.objects.entry_mut(values[0].index(0).unwrap() - 1) else { unreachable!() };
