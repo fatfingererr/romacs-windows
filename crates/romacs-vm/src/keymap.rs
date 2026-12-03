@@ -564,7 +564,7 @@ impl Vm {
     /// A (FROM . TO) key event of characters (store_in_keymap's range idx,
     /// CHECK_CHARACTER_CDR); None for any other event.
     fn character_range(&self, event: Value) -> Result<Option<(usize, usize)>> {
-        let Ok((from, to)) = self.cons_pair(event) else { return Ok(None) };
+        let Some((from, to)) = self.cons_pair_if(event) else { return Ok(None) };
         let character = |v: Value| v.integer_value().filter(|c| (0..char_table::CharTable::LEN as i64).contains(c));
         let Some(from) = character(from) else { return Ok(None) };
         let to = character(to).ok_or("character range end must be a character")?;

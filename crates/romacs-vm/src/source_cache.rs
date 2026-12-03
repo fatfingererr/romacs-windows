@@ -618,11 +618,11 @@ impl Vm {
     pub(crate) fn proper_list(&self, list: Value) -> Option<Vec<Value>> {
         let mut items = vec![];
         let (mut tail, mut tortoise) = (list, list);
-        while let Ok((item, next)) = self.cons_pair(tail) {
+        while let Some((item, next)) = self.cons_pair_if(tail) {
             items.push(item);
             tail = next;
             if items.len() % 2 == 0 {
-                tortoise = self.cons_pair(tortoise).ok()?.1;
+                tortoise = self.cons_pair_if(tortoise)?.1;
                 if tail == tortoise {
                     return None;
                 }
