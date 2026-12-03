@@ -259,16 +259,27 @@ page's line stays."
     (should-not cursor-type)))
 
 (ert-deftest romacs-browser-keymaps-route-keys ()
-  "Normal binds the command keys, sends keys that type nothing to the
-page and swallows other printing keys; Insert sends printing keys and
-keeps C-x, C-g and ESC; Passthrough sends ESC and keeps C-c C-j."
+  "Normal binds the command keys, C-q quotes one key and unbound keys go
+to the page; Insert sends printing and editing keys and keeps C-x, M-x,
+C-h, C-g, C-q and ESC; Passthrough sends ESC and keeps C-c C-j."
   (let ((insert (car (romacs-browser--route-maps)))
         (pass (cdr (romacs-browser--route-maps))))
     (should (eq (lookup-key romacs-browser-mode-map "f") 'romacs-browser-follow-hint))
     (should (eq (lookup-key romacs-browser-mode-map "o") 'romacs-browser-open))
+    (should (eq (lookup-key romacs-browser-mode-map (kbd "C-q")) 'romacs-browser-send-next-key))
     (should (eq (lookup-key romacs-browser-mode-map [tab]) 'romacs-browser-send-key))
     (should (eq (lookup-key romacs-browser-mode-map [down]) 'romacs-browser-send-key))
-    (should (eq (lookup-key romacs-browser-mode-map [remap self-insert-command]) 'undefined))
+    (should (eq (lookup-key romacs-browser-mode-map [escape]) 'romacs-browser-send-key))
+    (should (eq (lookup-key romacs-browser-mode-map "0") 'romacs-browser-send-key))
+    (should (eq (lookup-key romacs-browser-mode-map [remap self-insert-command]) 'romacs-browser-send-key))
+    (with-temp-buffer
+      (romacs-browser-mode)
+      (should (eq (key-binding "k") 'romacs-browser-send-key))
+      (should (eq (key-binding "j") 'romacs-browser-send-key))
+      (should (eq (key-binding "0") 'romacs-browser-send-key))
+      (should (eq (key-binding "?") 'romacs-browser-send-key))
+      (should (eq (key-binding "f") 'romacs-browser-follow-hint))
+      (should (eq (key-binding (kbd "C-q")) 'romacs-browser-send-next-key)))
     (should (eq (lookup-key insert "z") 'romacs-browser-send-key))
     (should (eq (lookup-key insert [down]) 'romacs-browser-send-key))
     (should (eq (lookup-key insert (kbd "C-y")) 'romacs-browser-send-key))
@@ -976,6 +987,36 @@ Insert and blurs the field."
         (should (eq romacs-browser-key-state 'normal))
         (should (romacs-browser-tests--until
                  (lambda () (romacs-browser-tests--js "document.activeElement !== document.getElementById('i')")))))
+      (kill-buffer buffer))))
+
+(ert-deftest romacs-browser-normal-unbound-and-quote-cef ()
+  "In Normal, unbound k reaches a page keydown listener, bound f starts
+hints, and C-q f reaches the listener."
+  (unless (fboundp 'romacs-browser--key) (ert-skip "no romacs-browser--key in this build"))
+  (romacs-browser-tests--with-cef
+    (let ((buffer (romacs-browser-tests--open
+                   (romacs-browser-tests--file
+                    dir "normal.html"
+                    "<!doctype html><title>Normal</title>
+<a href='#ok' style='display:block;width:120px;height:40px'>Link</a>
+<script>window.seen=[];addEventListener('keydown',e=>seen.push(e.key),true)</script>"))))
+      (with-current-buffer buffer
+        (should (eq romacs-browser-key-state 'normal))
+        (romacs-browser--use-state-map)
+        (let ((last-command-event ?k))
+          (funcall (key-binding "k")))
+        (should (romacs-browser-tests--until (lambda () (equal (romacs-browser-tests--js "seen") ["k"]))))
+        (let ((saw-labels nil))
+          (cl-letf (((symbol-function 'read-key)
+                     (lambda (&rest _)
+                       (setq saw-labels (romacs-browser-tests--js "!!document.querySelector('[data-romacs-hints]')"))
+                       ?\C-g)))
+            (funcall (key-binding "f")))
+          (should saw-labels)
+          (should (equal (romacs-browser-tests--js "seen") ["k"])))
+        (cl-letf (((symbol-function 'read-event) (lambda (&rest _) ?f)))
+          (funcall (key-binding (kbd "C-q"))))
+        (should (romacs-browser-tests--until (lambda () (equal (romacs-browser-tests--js "seen") ["k" "f"])))))
       (kill-buffer buffer))))
 
 (provide 'romacs-browser-mode-tests)

@@ -9,8 +9,8 @@
 ;;
 ;; - Normal: plain keys are commands (`romacs-browser-mode-map'): f follows
 ;;   a hint, o opens a URL, l and r go back and forward, n, p, SPC and DEL
-;;   scroll.  Other keys that type nothing (TAB, RET, the arrows) go to
-;;   the page; other printing keys do nothing.
+;;   scroll, and C-q sends the next key to the page as is.  Unbound keys
+;;   (printing or not) go to the page.
 ;; - Insert: keys go to the page, except C-g and ESC (back to Normal),
 ;;   C-x, M-x and C-h.  C-q sends the next key whatever it is.  The page
 ;;   focusing a text field enters it, leaving the field leaves it.
@@ -67,7 +67,6 @@
 
 (defvar romacs-browser-mode-map
   (let ((map (make-sparse-keymap)))
-    (suppress-keymap map)
     (dolist (binding
              '(("f" . romacs-browser-follow-hint) ("F" . romacs-browser-follow-hint-new-buffer)
                ("y" . romacs-browser-copy-hint-url) ("o" . romacs-browser-open)
@@ -79,18 +78,26 @@
                ("<backspace>" . romacs-browser-scroll-page-up)
                ("M-<" . romacs-browser-scroll-top) ("M->" . romacs-browser-scroll-bottom)
                ("/" . romacs-browser-find) ("C-s" . romacs-browser-find)
+               ("C-q" . romacs-browser-send-next-key)
                ("C-c C-j" . romacs-browser-passthrough)
+               ("<remap> <self-insert-command>" . romacs-browser-send-key)
                ("<remap> <scroll-up-command>" . romacs-browser-scroll-page-down)
                ("<remap> <scroll-down-command>" . romacs-browser-scroll-page-up)
                ("<remap> <beginning-of-buffer>" . romacs-browser-scroll-top)
                ("<remap> <end-of-buffer>" . romacs-browser-scroll-bottom)))
       (define-key map (kbd (car binding)) (cdr binding)))
-    (dolist (key '("TAB" "<tab>" "<backtab>" "RET" "<return>" "<up>" "<down>" "<left>" "<right>"
-                   "<prior>" "<next>" "<home>" "<end>" "<delete>"))
+    ;; Override `special-mode-map's non-browser page keys and forward
+    ;; unbound non-printing keys to the page.
+    (dolist (key '("0" "1" "2" "3" "4" "5" "6" "7" "8" "9" "-" "<" ">" "h" "?"
+                   "TAB" "<tab>" "<backtab>" "RET" "<return>" "<escape>"
+                   "<up>" "<down>" "<left>" "<right>"
+                   "S-<up>" "S-<down>" "S-<left>" "S-<right>"
+                   "<prior>" "<next>" "<home>" "<end>" "<delete>"
+                   "<f5>" "<f6>" "<f7>" "<f8>" "<f9>" "<f12>"))
       (define-key map (kbd key) 'romacs-browser-send-key))
     (romacs-browser-bind-pointer map))
-  "Keys of a browser buffer in Normal: plain keys are commands, keys that
-type nothing go to the page, and other printing keys do nothing.")
+  "Keys of a browser buffer in Normal: bound keys are commands, C-q sends
+the next key as is, and unbound keys go to the page.")
 
 (defvar romacs-browser-insert-map
   (let ((map (make-sparse-keymap)))
