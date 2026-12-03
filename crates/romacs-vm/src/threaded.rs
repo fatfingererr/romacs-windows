@@ -2416,7 +2416,7 @@ unsafe fn bind_late(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value
 unsafe fn unbind_late(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
-        if late_get(&e, r, (*pc).a) == Value::UNBOUND { return cold(e, r, pc); }
+        if !late_read(&e, *r.add((*pc).a)).is_some_and(|v| v != Value::UNBOUND) { return cold(e, r, pc); }
         advance(e, r, pc)
     }
 }
@@ -2427,9 +2427,10 @@ unsafe fn unbind_late(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
 unsafe fn read_late(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
-        let v = late_get(&e, r, (*pc).b);
-        if v == Value::UNBOUND { return cold(e, r, pc); }
-        *r.add((*pc).a) = v;
+        match late_read(&e, *r.add((*pc).b)) {
+            Some(v) if v != Value::UNBOUND => *r.add((*pc).a) = v,
+            _ => return cold(e, r, pc),
+        }
         advance(e, r, pc)
     }
 }
@@ -5011,6 +5012,14 @@ unsafe fn late_get(e: &Engine<'_>, r: *mut Value, reg: usize) -> Value {
         let v = *r.add(reg);
         if v.tag_is(5) { e.vm.read_capture_cell(v.payload() as usize) } else { v }
     }
+}
+/// `late_get` of the value V a late binding's register holds, without a
+/// call: V itself, or an unpaired cell's value; None for a paired cell,
+/// whose read is `cold`'s. The late handlers' common case, kept free of
+/// calls so it saves no registers.
+#[inline(always)]
+fn late_read(e: &Engine<'_>, v: Value) -> Option<Value> {
+    if v.tag_is(5) { e.vm.unpaired_cell(v.payload() as usize) } else { Some(v) }
 }
 /// `late_get` in the current frame, bounds-checked: for orchestration.
 fn late_value(e: &Engine<'_>, reg: usize) -> Value {

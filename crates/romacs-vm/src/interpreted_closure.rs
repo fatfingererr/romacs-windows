@@ -365,6 +365,13 @@ fn ordinary_slot_count(document: Value, interactive: bool) -> usize {
 }
 
 impl Vm {
+    /// Cell INDEX's value when it has no lexical pair: no call and no map,
+    /// for the engine's hot reads; None leaves a paired one to
+    /// `read_capture_cell`.
+    #[inline(always)]
+    pub(super) fn unpaired_cell(&self, index: usize) -> Option<Value> {
+        (!self.cell_pairs.is_paired(index)).then(|| self.cells[index])
+    }
     pub(super) fn read_capture_cell(&self, index: usize) -> Value {
         self.cell_pairs
             .get(index)
