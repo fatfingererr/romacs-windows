@@ -14,7 +14,7 @@ use crate::ops::{Change, Insert, Op};
 use crate::props::{Key, PropSet, Typed, Value};
 use crate::text::Piece;
 use arc_swap::ArcSwap;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
 
 /// One line: its text (no newline) and its property runs, as (length,
@@ -38,6 +38,8 @@ pub enum Item<V> {
 pub enum RowError {
     /// No hole has that token.
     NoHole(u64),
+    /// A page names a hole whose token is live elsewhere, or twice.
+    LiveToken(u64),
     /// The text refused an op: the writer is not its only one.
     Refused(Error),
 }
@@ -87,7 +89,7 @@ pub fn follow<V: Value>(text: &Buffer<V>, from: u64, pos: usize) -> Option<usize
     let changes = text.changes_since(from)?;
     Some(changes.into_iter().fold(pos, |pos, change| match change {
         Change::Ins { at, len } if at < pos => pos + len,
-        Change::Del { at, len } if at < pos => at.max(pos - len),
+        Change::Del { at, len } if at < pos => at.max(pos.saturating_sub(len)),
         _ => pos,
     }))
 }
@@ -147,17 +149,19 @@ impl<V: Value> Rows<V> {
     ///
     /// # Errors
     ///
+    /// `LiveToken` when ITEMS name a live hole's token or one twice,
     /// `Refused` when the text refuses the insertion.
     pub fn append(&mut self, items: &[Item<V>]) -> Result<(), RowError> {
         self.insert(self.head.text().len_bytes(), items).map(|_| ())
     }
 
-    /// The hole named HOLE replaced by ITEMS, which may hold smaller holes.
+    /// The hole named HOLE replaced by ITEMS, which may hold smaller holes,
+    /// HOLE's token among them.
     ///
     /// # Errors
     ///
-    /// `NoHole` when no hole has that token, `Refused` when the text
-    /// refuses an edit.
+    /// `NoHole` when no hole has that token, `LiveToken` when the page names
+    /// another live hole's, `Refused` when the text refuses an edit.
     pub fn replace(&mut self, hole: u64, items: &[Item<V>]) -> Result<(), RowError> {
         let id = *self.holes.get(&hole).ok_or(RowError::NoHole(hole))?;
         let at = self
@@ -165,16 +169,20 @@ impl<V: Value> Rows<V> {
             .markers()
             .resolve(id)
             .ok_or(RowError::NoHole(hole))?;
+        // The page may name this token again, for the part it left unread.
+        self.holes.remove(&hole);
         // The page goes in before the hole goes out, so a reader's offset
         // at the hole's start stays on the page's first row, and one after
         // the hole stays on its text.
-        let start = at + self.insert(at, items)?;
+        let start = at
+            + self.insert(at, items).inspect_err(|_| {
+                self.holes.insert(hole, id);
+            })?;
         self.apply(Op::Delete {
             range: start..start + HOLE.len(),
             keep: false,
         })?;
         self.apply(Op::Marker { id, at: None })?;
-        self.holes.remove(&hole);
         Ok(())
     }
 
@@ -186,6 +194,14 @@ impl<V: Value> Rows<V> {
     /// ITEMS inserted at AT; how many bytes they took.
     fn insert(&mut self, at: usize, items: &[Item<V>]) -> Result<usize, RowError> {
         let page = self.page(items);
+        let mut tokens = FxHashSet::default();
+        if let Some(&(token, _)) = page
+            .holes
+            .iter()
+            .find(|(t, _)| self.holes.contains_key(t) || !tokens.insert(*t))
+        {
+            return Err(RowError::LiveToken(token));
+        }
         let len = page.text.len();
         if len == 0 {
             return Ok(0);
@@ -316,5 +332,30 @@ mod tests {
         let moved = follow(now, seen.version(), top).expect("in the log");
         assert_eq!(&text(now)[moved..], "tail\n");
         assert_eq!(follow(now, seen.version(), 0), Some(0));
+    }
+
+    #[test]
+    fn a_page_may_keep_its_token_but_not_take_a_live_one() {
+        let mut rows = Rows::open(HOLE_KEY, &[Item::Hole(1), Item::Hole(2)]).expect("opens");
+        rows.replace(1, &[row("a"), Item::Hole(1)])
+            .expect("reuses its own");
+        assert_eq!(hole_at(rows.head(), 2), Some(1));
+        rows.replace(1, &[row("b")]).expect("the smaller hole 1");
+        assert_eq!(text(rows.head()), "a\nb\n\u{22ef}\n");
+        assert_eq!(
+            rows.replace(2, &[Item::Hole(3), Item::Hole(3)]),
+            Err(RowError::LiveToken(3))
+        );
+        assert_eq!(rows.append(&[Item::Hole(2)]), Err(RowError::LiveToken(2)));
+        rows.replace(2, &[]).expect("hole 2 is still there");
+        assert_eq!(text(rows.head()), "a\nb\n");
+    }
+
+    #[test]
+    fn an_offset_inside_a_removed_hole_follows_to_its_start() {
+        let mut rows = Rows::open(HOLE_KEY, &[Item::Hole(1), row("x")]).expect("opens");
+        let seen = rows.head().version();
+        rows.replace(1, &[]).expect("hole 1");
+        assert_eq!(follow(rows.head(), seen, 3), Some(0));
     }
 }

@@ -617,6 +617,13 @@ mod tests {
         }
         let snap = t.clone();
         edit(&mut t);
+        for i in (0..m).step_by(97) {
+            assert_eq!(
+                snap.resolve(id(i)),
+                Some(i as usize * 4),
+                "the snapshot moved"
+            );
+        }
         t.arena.unshared(&snap.arena)
     }
 
@@ -633,5 +640,21 @@ mod tests {
                 assert!(n <= 10 * log, "{m} anchors: {n} nodes copied");
             }
         }
+    }
+
+    #[test]
+    fn in_range_gives_creation_order() {
+        let mut t = Anchors::default();
+        for (serial, pos, bias) in [
+            (1, 9, Bias::Left),
+            (2, 3, Bias::Right),
+            (3, 6, Bias::Left),
+            (4, 3, Bias::Left),
+        ] {
+            t.create(id(serial), pos, bias);
+        }
+        let serials = |v: Vec<AnchorId>| v.into_iter().map(|i| i.serial).collect::<Vec<_>>();
+        assert_eq!(serials(t.in_range(3, 9)), vec![1, 2, 3, 4]);
+        assert_eq!(serials(t.in_range(3, 6)), vec![2, 3, 4]);
     }
 }
