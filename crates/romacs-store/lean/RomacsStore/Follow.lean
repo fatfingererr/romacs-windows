@@ -76,9 +76,13 @@ def foldSteps (steps touched : List (Nat × Nat)) : List (Nat × Nat) :=
   let pushed := (touched.foldl pushTouch steps.reverse).reverse
   (pushed.foldl mergeStep []).reverse
 
-/-- What the trimmed ops touched, oldest first. -/
+/-- A logged op's touched `(version, position)`, if it changes text. -/
+def touchOf (e : Nat × LoggedOp) : Option (Nat × Nat) :=
+  e.2.map fun c => (e.1, touch c)
+
+/-- What the trimmed ops GONE (newest first) touched, oldest first. -/
 def touched (gone : List (Nat × LoggedOp)) : List (Nat × Nat) :=
-  (gone.filterMap fun (v, c) => c.map fun c => (v, touch c)).reverse
+  (gone.filterMap touchOf).reverse
 
 /-- `trim_log`: keep the newest K ops and fold the rest into the steps. -/
 def trim (K : Nat) (s : Store) : Store :=
