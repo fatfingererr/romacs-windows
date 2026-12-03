@@ -290,10 +290,32 @@ engine, or text for the default engine."
   (interactive (list (romacs-browser-read-url "Open: ")))
   (romacs-browser-open-url url t))
 
+(defface romacs-browser-fallback '((t :inherit warning))
+  "The echo area's word that a URL went to the secondary browser.")
+
+(defvar browse-url-secondary-browser-function)
+
+(defun romacs-browser--fallback (url args)
+  "Hand URL and ARGS to `browse-url-secondary-browser-function', saying
+why in the echo area: no CEF runtime is in `romacs-browser-cef-path'."
+  (require 'browse-url)
+  (when (memq browse-url-secondary-browser-function '(nil romacs-browser-browse-url))
+    (user-error "No CEF runtime in `romacs-browser-cef-path', and no other browser"))
+  (message "%s" (propertize (format "No CEF runtime in `romacs-browser-cef-path': %s opens in `%s'.  \
+Install your distribution's cef package for the browser."
+                                    url browse-url-secondary-browser-function)
+                            'face 'romacs-browser-fallback))
+  (apply browse-url-secondary-browser-function url args))
+
 ;;;###autoload
-(defun romacs-browser-browse-url (url &rest _args)
-  "Open URL in a new browser buffer; a `browse-url-browser-function'."
-  (romacs-browser-open-url url t))
+(defun romacs-browser-browse-url (url &rest args)
+  "Open URL in a new browser buffer; a `browse-url-browser-function'.
+With no CEF runtime in `romacs-browser-cef-path', hand URL and ARGS to
+`browse-url-secondary-browser-function' instead, saying why in the
+echo area."
+  (if (romacs-browser-cef-runtime)
+      (romacs-browser-open-url url t)
+    (romacs-browser--fallback url args)))
 
 ;;;###autoload
 (defun romacs-browser-search-words ()

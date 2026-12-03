@@ -717,6 +717,7 @@ mod tests {
         fn unwatch(&mut self, _: u64) {}
         fn take_events(&mut self) -> Vec<crate::BrowserEvent> { Vec::new() }
         fn status(&mut self) -> crate::BrowserStatus { crate::BrowserStatus::default() }
+        fn cef_runtime(&mut self, _: &[std::path::PathBuf]) -> Option<std::path::PathBuf> { None }
         fn shutdown(&mut self) {}
         fn pending_flag(&mut self) -> std::sync::Arc<std::sync::atomic::AtomicBool> { self.0.clone() }
     }

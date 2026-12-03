@@ -478,6 +478,10 @@ impl BrowserHost for Service {
                         error: owned.error.clone() }
     }
 
+    fn cef_runtime(&mut self, dirs: &[PathBuf]) -> Option<PathBuf> {
+        proto::stage::find(dirs).first().map(|runtime| runtime.library_dir().to_path_buf())
+    }
+
     fn shutdown(&mut self) {
         let retired = {
             let mut owned = self.owned();

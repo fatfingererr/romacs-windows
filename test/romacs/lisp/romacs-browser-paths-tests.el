@@ -105,8 +105,10 @@ on the pages under BASE, served from DIR."
                               (css-lookup-symbol "color"))))
       (dired-browse-url ,file ,(lambda () (romacs-browser-paths-tests--in-dired dir #'browse-url-of-dired-file)))
       (dired-do-browse ,file ,(lambda () (romacs-browser-paths-tests--in-dired dir #'dired-do-browse)))
-      (eww ,page ,(lambda () (eww (concat (substring base (length "http://")) "/page.html"))))
-      (eww-open-file ,file ,(lambda () (eww-open-file (expand-file-name "page.html" dir))))
+      (eww ,page ,(lambda () (with-suppressed-warnings ((obsolete eww))
+                                (eww (concat (substring base (length "http://")) "/page.html")))))
+      (eww-open-file ,file ,(lambda () (with-suppressed-warnings ((obsolete eww-open-file))
+                                          (eww-open-file (expand-file-name "page.html" dir)))))
       (search-words ,(concat base "/page.html?q=hello")
                     ,(lambda ()
                        (let ((romacs-browser-search-engines `(("t" . ,(concat base "/page.html?q=%s"))))
@@ -145,6 +147,30 @@ the entry points' autoloads."
                          (list (car path) (nth 1 path)))))
       (romacs-browser-shutdown)
       (delete-process (car server))
+      (delete-directory dir t))))
+
+(ert-deftest romacs-browser-paths-without-cef-go-to-the-secondary-browser ()
+  "With no CEF runtime in `romacs-browser-cef-path', `browse-url' hands
+the URL to `browse-url-secondary-browser-function' and says why in
+`romacs-browser-fallback'; no browser buffer opens and no helper starts."
+  (require 'romacs-browser-mode)
+  (romacs-browser-shutdown)
+  (let* ((opened nil) (said nil)
+         (dir (make-temp-file "romacs-browser-no-cef" t))
+         (url "http://127.0.0.1:1/page.html")
+         (romacs-browser-cef-path (list dir))
+         (browse-url-secondary-browser-function (lambda (url &rest _) (setq opened url)))
+         (before (romacs-browser-paths-tests--browsers)))
+    (unwind-protect
+        (cl-letf (((symbol-function 'message) (lambda (format &rest args) (setq said (apply #'format format args)))))
+          (should-not (romacs-browser-cef-runtime))
+          (browse-url url)
+          (should (equal opened url))
+          (should (equal (romacs-browser-paths-tests--browsers) before))
+          (should-not (plist-get (romacs-browser-status) :starting))
+          (should-not (plist-get (romacs-browser-status) :running))
+          (should (string-search url said))
+          (should (eq (get-text-property 0 'face said) 'romacs-browser-fallback)))
       (delete-directory dir t))))
 
 (provide 'romacs-browser-paths-tests)

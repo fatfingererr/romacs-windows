@@ -111,6 +111,11 @@ fn romacs_browser_wait(call, id: Value; optional timeout: Value) -> Reader {
 defsubr! { name = "romacs-browser--take-events", gnu = "romacs:browser", effect = Global,
 fn romacs_browser_take_events(cx) { cx.browser_take_events() }}
 
+// The directory of the first CEF runtime among DIRS, a list of directory
+// names, found as a start finds it, or nil.  No helper starts.
+defsubr! { name = "romacs-browser--cef-runtime", gnu = "romacs:browser", effect = Global,
+fn romacs_browser_cef_runtime(cx, dirs: Value) { cx.browser_cef_runtime(dirs) }}
+
 // End the browser helper: every page is dead, each with a `dead' event,
 // and the next page starts another.
 defsubr! { name = "romacs-browser--shutdown", gnu = "romacs:browser", effect = Global,

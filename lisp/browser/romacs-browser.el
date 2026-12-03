@@ -25,6 +25,7 @@
 (declare-function romacs-browser--wait "prims/browser.rs" (id &optional timeout))
 (declare-function romacs-browser--take-events "prims/browser.rs" ())
 (declare-function romacs-browser--shutdown "prims/browser.rs" ())
+(declare-function romacs-browser--cef-runtime "prims/browser.rs" (dirs))
 
 (defgroup romacs-browser nil
   "Web pages in Romacs, through the CEF the system provides."
@@ -64,6 +65,11 @@ has one.")
 
 (defvar-local romacs-browser-state nil
   "This buffer's page's state as its last event gave it.")
+
+(defun romacs-browser-cef-runtime ()
+  "The directory of the CEF runtime a start would try first: the first of
+`romacs-browser-cef-path' that holds one, or nil.  Starts no helper."
+  (romacs-browser--cef-runtime (mapcar #'expand-file-name romacs-browser-cef-path)))
 
 (defun romacs-browser--open-plist ()
   "The options `romacs-browser--open' starts the helper with.

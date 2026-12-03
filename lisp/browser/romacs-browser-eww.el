@@ -7,7 +7,8 @@
 
 ;; The Romacs browser replaces EWW (ledger/divergences/LISP-BROWSER-EWW.md).
 ;; Code and keys that call EWW's entry points open the browser instead:
-;; `eww', `eww-open-file', `eww-browse-url' and `eww-search-words', and
+;; `eww', `eww-open-file', `eww-browse', `eww-browse-url' and
+;; `eww-search-words', and
 ;; GNU's `browse-web', once an alias of `eww'.
 ;; `eww-mode' and the rest of EWW are gone, and so is the `eww' feature.
 
@@ -34,6 +35,16 @@ buffer's page, else (or with NEW-BUFFER) in a new browser buffer."
   (require 'browse-url)
   (romacs-browser-open-url (browse-url-file-url (expand-file-name file)) new-buffer))
 (make-obsolete 'eww-open-file 'browse-url-of-file "0.0.23")
+
+;;;###autoload
+(defun eww-browse ()
+  "Open the next command-line argument's URL in a new browser buffer:
+`emacs -f eww-browse URL'.  Signals an error when no argument is left."
+  (interactive)
+  (if command-line-args-left
+      (romacs-browser-open-url (romacs-browser-url-from-input (pop command-line-args-left)) t)
+    (error "No URL given")))
+(make-obsolete 'eww-browse 'romacs-browser "0.0.23")
 
 ;;;###autoload
 (defalias 'browse-web #'romacs-browser)

@@ -219,6 +219,9 @@ pub trait BrowserHost {
     /// The queued events, drained: a page's changes of state as one.
     fn take_events(&mut self) -> Vec<BrowserEvent>;
     fn status(&mut self) -> BrowserStatus;
+    /// The directory holding the first CEF runtime among DIRS, found as a
+    /// start finds it; no helper starts.
+    fn cef_runtime(&mut self, dirs: &[std::path::PathBuf]) -> Option<std::path::PathBuf>;
     /// End the helper: every page is dead, and the next open starts another.
     fn shutdown(&mut self);
     /// The flag the host sets while events are queued, read without it.

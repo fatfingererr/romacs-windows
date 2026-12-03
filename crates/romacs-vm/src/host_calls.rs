@@ -87,7 +87,7 @@ const SIDES: &[(&str, Side)] = &[
     ("browser.set_hidden", Cross), ("browser.focus", Cross), ("browser.key", Cross), ("browser.text", Cross), ("browser.mouse", Cross),
     ("browser.close", Cross), ("browser.page_state", Cross),
     ("browser.settled", Cross), ("browser.call", Cross), ("browser.take_reply", Cross), ("browser.cancel", Cross),
-    ("browser.watch", Cross), ("browser.unwatch", Cross), ("browser.take_events", Cross), ("browser.status", Cross), ("browser.shutdown", Cross),
+    ("browser.watch", Cross), ("browser.unwatch", Cross), ("browser.take_events", Cross), ("browser.status", Cross), ("browser.cef_runtime", Cross), ("browser.shutdown", Cross),
     ("browser.pending_flag", Own),
     // paint_host.rs, one-way commands queued for the render thread:
     ("sender.submit_scene", Cross), ("sender.load_image", Cross), ("sender.retire_image", Cross),
@@ -272,6 +272,7 @@ impl crate::BrowserHost for Counted<Box<dyn crate::BrowserHost>> {
         fn unwatch(&mut self, id: u64);
         fn take_events(&mut self) -> Vec<crate::BrowserEvent>;
         fn status(&mut self) -> crate::BrowserStatus;
+        fn cef_runtime(&mut self, dirs: &[std::path::PathBuf]) -> Option<std::path::PathBuf>;
         fn shutdown(&mut self);
         fn pending_flag(&mut self) -> std::sync::Arc<std::sync::atomic::AtomicBool>;
     }

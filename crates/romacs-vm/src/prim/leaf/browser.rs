@@ -52,11 +52,24 @@ impl Leaf<'_> {
         Ok(Some(PathBuf::from(self.string_text(value)?)))
     }
 
+    /// DIRS, a list of directory names.
+    fn browser_dirs(&mut self, dirs: Value) -> R<Vec<PathBuf>> {
+        let dirs = self.vm.list_values(dirs).map_err(|_| Fault::Wrong("listp", dirs))?;
+        dirs.into_iter().map(|dir| self.string_text(dir).map(PathBuf::from)).collect()
+    }
+
+    /// `romacs-browser--cef-runtime` DIRS: the directory of the first CEF
+    /// runtime among DIRS, or nil.
+    pub(crate) fn browser_cef_runtime(&mut self, dirs: Value) -> Out {
+        let dirs = self.browser_dirs(dirs)?;
+        let found = self.vm.with_browser_host(|host| host.cef_runtime(&dirs)).map_err(Fault::Error)?;
+        Ok(found.map_or(Value::NIL, |dir| self.browser_text(&dir.to_string_lossy())))
+    }
+
     /// `romacs-browser--open`'s PLIST: `:cef-path`, `:profile`, `:helper`.
     fn browser_open_plist(&mut self, plist: Value) -> R<(Vec<PathBuf>, Option<PathBuf>, Option<PathBuf>)> {
         let dirs = self.browser_plist_get(plist, ":cef-path")?;
-        let dirs = self.vm.list_values(dirs).map_err(|_| Fault::Wrong("listp", dirs))?;
-        let cef_path = dirs.into_iter().map(|dir| self.string_text(dir).map(PathBuf::from)).collect::<R<_>>()?;
+        let cef_path = self.browser_dirs(dirs)?;
         let profile = self.browser_plist_get(plist, ":profile")?;
         let helper = self.browser_plist_get(plist, ":helper")?;
         Ok((cef_path, self.browser_path(profile)?, self.browser_path(helper)?))
