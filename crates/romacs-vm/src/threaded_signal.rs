@@ -294,7 +294,7 @@ fn handler_callback<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, frame:
     let (mask, saved_depth, token) = m.leaf(group, |e, group| {
         let mask = e.vm.mutator.signal_handlers.len();
         e.vm.mutator.signal_handlers.push(SignalHandler::Mask(group));
-        let saved_depth = std::mem::replace(&mut e.vm.mutator.eval_depth, e.depth_base + e.frames.len());
+        let saved_depth = e.swap_eval_depth();
         (mask, saved_depth, e.vm.max_ensure_room(200))
     });
     let (escaped, hooked, depth) = lend::callback(m, gc.by_ref(), &frame, (), |e, (), result| {

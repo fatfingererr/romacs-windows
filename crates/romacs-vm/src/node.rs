@@ -812,36 +812,30 @@ impl Vm {
         Ok(Some(Self::constant(b, symbol)))
     }
     /// A `lambda' of datum parts ARGS and BODY, as `closure' compiles one
-    /// that is no definition. A docstring is taken out here; a body with
-    /// `(:documentation FORM)' or an interactive form, rare outside
-    /// definitions, goes through the tree.
+    /// that is no definition: its metadata (a docstring, `(:documentation
+    /// FORM)', an interactive form) taken out, each converted alone.
     fn closure_node(&mut self, b: &mut Builder, args: Node<'_>, body: &[Node<'_>]) -> Result<usize> {
-        let doc = body.len() > 1 && self.node_is_string(body[0]);
-        let i = usize::from(doc);
-        if body.first().is_some_and(|&node| self.node_head_is(node, ":documentation"))
-            || body.get(i).is_some_and(|&node| self.node_head_is(node, "interactive"))
-        {
-            let args = self.node_form(args)?;
-            let body = body.iter().map(|&node| self.node_form(node)).collect::<Result<Vec<_>>>()?;
-            return self.closure(b, &args, &body, false, false);
-        }
         let params = self.node_form(args)?;
         let params = params.list()?;
-        let doc = if doc {
-            let value = self.node_literal(body[0])?;
-            let register = b.reg();
-            b.emit(Op::Const(register, value));
-            Some(register)
+        let (mut doc, body) = if body.first().is_some_and(|&node| self.node_head_is(node, ":documentation")) {
+            let documentation = self.node_form(body[0])?;
+            (Some(self.closure_documentation(b, &documentation)?), &body[1..])
         } else {
-            None
+            (None, body)
+        };
+        let i = usize::from(doc.is_none() && body.len() > 1 && self.node_is_string(body[0]));
+        if i == 1 {
+            let value = self.node_literal(body[0])?;
+            doc = Some(Self::constant(b, value));
+        }
+        let iform = match body.get(i) {
+            Some(&node) if self.node_head_is(node, "interactive") => Some(self.node_form(node)?),
+            _ => None,
         };
         let nil = [Node::V(Value::NIL)];
-        let executable = if body.len() == i { &nil[..] } else { &body[i..] };
-        let result = self.lambda_with_metadata(b, params, executable, false)?;
-        Ok(match doc {
-            Some(doc) => self.closure_native_call(b, Primitive::ClosureDocument, &[result, doc]),
-            None => result,
-        })
+        let start = i + usize::from(iform.is_some());
+        let executable = if body.len() == start { &nil[..] } else { &body[start..] };
+        self.closure_tail(b, params, doc, iform.as_ref(), executable, false)
     }
     /// `oclosure_argument' for a node.
     fn oclosure_node(&mut self, b: &mut Builder, node: Node<'_>) -> Result<usize> {

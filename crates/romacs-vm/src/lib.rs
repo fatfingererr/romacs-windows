@@ -1514,7 +1514,7 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // A dead string's box, holding no Value; emptied before a capture.
     // GC_CLASS(Free)
-    string_pool: Vec<Box<data::LispString>>,
+    string_pool: data::KeptStrings,
     /// The call caches filled since the last collection, up to
     /// `gc::CACHES_FILLED` (`Vm::empty_dead_caches`): only these may name
     /// what a minor frees.

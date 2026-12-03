@@ -68,8 +68,8 @@
      :help "Go to the source file for the current help item"]
     ["Goto Info" help-goto-info
      :help "Go to the info node for the current help item"]
-    ["Customize" help-customize
-     :help "Customize variable or face"]))
+    ["Set Option" help-customize
+     :help "Set the option this buffer describes"]))
 
 (defun help-mode-context-menu (menu click)
   "Populate MENU with Help mode commands at CLICK."
@@ -249,15 +249,13 @@ The format is (FUNCTION ARGS...).")
 
 (define-button-type 'help-customize-variable
   :supertype 'help-xref
-  'help-function (lambda (v)
-               (customize-variable v))
-  'help-echo "mouse-2, RET: customize variable")
+  'help-function #'describe-variable
+  'help-echo "mouse-2, RET: describe variable")
 
 (define-button-type 'help-customize-face
   :supertype 'help-xref
-  'help-function (lambda (v)
-               (customize-face v))
-  'help-echo "mouse-2, RET: customize face")
+  'help-function #'describe-face
+  'help-echo "mouse-2, RET: describe face")
 
 (defun help-function-def--button-function (fun &optional file type)
   (or file
@@ -375,11 +373,6 @@ The format is (FUNCTION ARGS...).")
   :supertype 'help-xref
   'help-function #'find-file
   'help-echo "mouse-2, RET: visit theme file")
-
-(define-button-type 'help-theme-edit
-  :supertype 'help-xref
-  'help-function #'customize-create-theme
-  'help-echo "mouse-2, RET: edit this theme file")
 
 (define-button-type 'help-dir-local-var-def
   :supertype 'help-xref
@@ -881,14 +874,16 @@ The help buffers are divided into \"pages\" by the ^L character."
                       'emacs-lisp-only))
 
 (defun help-customize ()
-  "Customize variable or face whose doc string is shown in the current buffer."
+  "Set the variable whose doc string is shown, through its `:set'.
+The new value is read as a Lisp expression and evaluated."
   (interactive nil help-mode)
   (let ((sym (plist-get help-mode--current-data :symbol)))
-    (unless (or (boundp sym) (facep sym))
-      (user-error "No variable or face to customize"))
-    (cond
-     ((boundp sym) (customize-variable sym))
-     ((facep sym) (customize-face sym)))))
+    (unless (and sym (boundp sym))
+      (user-error "No variable to set"))
+    (customize-set-variable
+     sym (eval (read--expression (format "Set %s to: " sym)
+                                 (prin1-to-string (symbol-value sym)))
+               t))))
 
 (defun help-do-xref (_pos function args)
   "Call the help cross-reference function FUNCTION with args ARGS.

@@ -1108,7 +1108,9 @@ def tour(work, delegate_target):
         ('romacs_option_search', {'query': 'kill-ring'}, lambda t: 'kill-ring-max' in t),
         ('romacs_option_describe', {'name': 'kill-ring-max'}, lambda t: 'kill-ring-max' in t),
         ('romacs_option_set', {'name': 'kill-ring-max', 'value': '61'}, lambda t: '61' in t),
-        ('romacs_option_save', {'name': 'kill-ring-max', 'value': '62'}, lambda t: '62' in t),
+        # Saved in the live image, never in a file.
+        ('romacs_option_save', {'name': 'kill-ring-max', 'value': '62'},
+         lambda t: '62' in t and '"persists":"image"' in t),
         ('romacs_delegate_task', {'task': delegate_target['task'], 'role': 'review', 'mode': 'wait',
                                   'target': delegate_target['target'], 'clientRequestId': 'tour-review'},
          lambda t: '"completed"' in t and 'APPROVE' in t),

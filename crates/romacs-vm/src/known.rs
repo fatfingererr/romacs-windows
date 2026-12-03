@@ -448,6 +448,34 @@ known! {
     // The options `show-paren--locate-near-paren' reads (prims/show_paren.rs).
     ShowParenWhenPointInsideParen = "show-paren-when-point-inside-paren",
     ShowParenWhenPointInPeriphery = "show-paren-when-point-in-periphery",
+    // The native commands the loop calls in place of their Lisp, and what
+    // that Lisp calls (command_loop/dispatch.rs `native', prims/window_commands.rs).
+    OtherWindow = "other-window",
+    NoOtherWindow = "no-other-window",
+    WindowNoOtherP = "window-no-other-p",
+    NextWindow = "next-window",
+    PreviousWindow = "previous-window",
+    WindowParameter = "window-parameter",
+    IgnoreWindowParameters = "ignore-window-parameters",
+    // What `scroll-up' and `scroll-down' read (prims/window_scroll.rs),
+    // and the commands over them.
+    ScrollPreserveScreenPosition = "scroll-preserve-screen-position",
+    NextScreenContextLines = "next-screen-context-lines",
+    ScrollMargin = "scroll-margin",
+    MaximumScrollMargin = "maximum-scroll-margin",
+    BeginningOfBuffer = "beginning-of-buffer",
+    EndOfBuffer = "end-of-buffer",
+    ScrollErrorTopBottom = "scroll-error-top-bottom",
+    GoalColumn = "goal-column",
+    ScrollUp = "scroll-up",
+    ScrollDown = "scroll-down",
+    ScrollUpCommand = "scroll-up-command",
+    ScrollDownCommand = "scroll-down-command",
+    ScrollCommandGotoGoalColumn = "scroll-command--goto-goal-column",
+    KeyboardQuit = "keyboard-quit",
+    KmacroKeyboardQuit = "kmacro-keyboard-quit",
+    CompletionInRegionMode = "completion-in-region-mode",
+    DebugOnQuit = "debug-on-quit",
 }
 
 impl Known {

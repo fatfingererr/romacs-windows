@@ -826,8 +826,8 @@ impl Vm {
             let mut prev = None;
             let mut tail = plist;
             let mut immutable = false;
-            while let Ok((k, rest)) = self.cons_pair(tail) {
-                let Ok((_, next)) = self.cons_pair(rest) else { break };
+            while let Some((k, rest)) = self.cons_pair_if(tail) {
+                let Some((_, next)) = self.cons_pair_if(rest) else { break };
                 if k == key {
                     if Self::image_value(rest) {
                         immutable = true;
