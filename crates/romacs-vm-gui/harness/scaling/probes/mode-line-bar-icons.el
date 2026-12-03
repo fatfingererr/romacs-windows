@@ -9,7 +9,7 @@
            (setq romacs-icons--font t romacs-icons-source 'romacs romacs-icons-ascii nil)
            (setq romacs-icons-alist
                  (append romacs-icons-alist
-                         (cl-loop for j below n collect (list (intern (format "probe-icon-%d" j)) #xFE001))))
+                         (cl-loop for j below n collect (list (intern (format "probe-icon-%d" j)) #xF0CFB))))
            ;; The string's own mapping grows too: N characters, each mapped
            ;; near its end.
            (let ((last (intern (format "probe-icon-%d" (1- n))))

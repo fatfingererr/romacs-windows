@@ -1,14 +1,13 @@
-//! Rendering a page to opaque RGBA at an exact width.
+//! Rendering a page to opaque RGBA at a requested width.
 
 use mupdf::{Colorspace, Device, Matrix, Page, Pixmap};
 
 use crate::{Error, Pixels};
 
-/// Renders `page` exactly `width` pixels wide, the height by its aspect, on
-/// white, anti-aliased; `invert` flips every colour for dark reading.
-pub(crate) fn render(page: &Page, width: u32, invert: bool) -> Result<Pixels, Error> {
+/// Renders on white at the requested width, fitting both edges to the limit when given.
+pub(crate) fn render(page: &Page, width: u32, max_edge: Option<u32>, invert: bool) -> Result<Pixels, Error> {
     let bounds = page.bounds()?;
-    let height = scaled_height(width, bounds.width(), bounds.height())?;
+    let (width, height) = pixel_size(width, max_edge, bounds.width(), bounds.height())?;
     let (w, h) = (to_i32(width)?, to_i32(height)?);
     let mut pixmap = Pixmap::new_with_w_h(&Colorspace::device_rgb(), w, h, false)?;
     pixmap.clear_with(255)?;
@@ -51,23 +50,24 @@ fn to_i32(value: u32) -> Result<i32, Error> {
     i32::try_from(value).map_err(|_| Error::EmptyRender)
 }
 
-/// The height, in whole pixels, of a page `page_width` x `page_height`
-/// rendered `width` pixels wide: at least one.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    reason = "the height is rounded, positive and checked below i32::MAX"
+    reason = "pixel dimensions are rounded, positive and checked before allocation"
 )]
-pub(crate) fn scaled_height(width: u32, page_width: f32, page_height: f32) -> Result<u32, Error> {
+fn pixel_size(width: u32, max_edge: Option<u32>, page_width: f32, page_height: f32) -> Result<(u32, u32), Error> {
     let usable = |value: f32| value.is_finite() && value > 0.0;
-    if width == 0 || !usable(page_width) || !usable(page_height) {
+    if width == 0 || max_edge == Some(0) || !usable(page_width) || !usable(page_height) {
         return Err(Error::EmptyRender);
     }
-    let height = (f64::from(width) * f64::from(page_height) / f64::from(page_width)).round();
+    let (w, h) = (f64::from(page_width), f64::from(page_height));
+    let width = f64::from(width);
+    let width = max_edge.map_or(width, |edge| width.min(f64::from(edge)).min(f64::from(edge) * w / h));
+    let height = (width * h / w).round();
     if height >= f64::from(i32::MAX) {
         return Err(Error::EmptyRender);
     }
-    Ok((height as u32).max(1))
+    Ok(((width.round() as u32).max(1), (height as u32).max(1)))
 }
 
 /// How `MuPDF` laid out a pixmap's samples.
@@ -104,10 +104,18 @@ mod tests {
 
     #[test]
     fn height_follows_the_aspect() {
-        assert_eq!(scaled_height(306, 612.0, 792.0), Ok(396));
-        assert_eq!(scaled_height(1000, 1000.0, 0.1), Ok(1));
-        assert_eq!(scaled_height(0, 612.0, 792.0), Err(Error::EmptyRender));
-        assert_eq!(scaled_height(10, 0.0, 792.0), Err(Error::EmptyRender));
+        assert_eq!(pixel_size(306, None, 612.0, 792.0), Ok((306, 396)));
+        assert_eq!(pixel_size(1000, None, 1000.0, 0.1), Ok((1000, 1)));
+        assert_eq!(pixel_size(0, None, 612.0, 792.0), Err(Error::EmptyRender));
+        assert_eq!(pixel_size(10, None, 0.0, 792.0), Err(Error::EmptyRender));
+    }
+
+    #[test]
+    fn estimated_width_fits_both_edges_of_the_loaded_page() {
+        let limit = Some(8192);
+        assert_eq!(pixel_size(8192, limit, 80.0, 2400.0), Ok((273, 8192)));
+        assert_eq!(pixel_size(8192, limit, 1.0, 24000.0), Ok((1, 8192)));
+        assert_eq!(pixel_size(16000, limit, 600.0, 200.0), Ok((8192, 2731)));
     }
 
     #[test]

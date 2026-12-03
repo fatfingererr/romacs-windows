@@ -28,8 +28,6 @@ pkgs.mkShell {
     pkgs.llvmPackages.clang
     # Frozen wall clock for date/time-sensitive oracle tests.
     pkgs.libfaketime
-    # tools/import-icon-glyphs reads the icons' upstream glyphs.
-    (pkgs.python3.withPackages (ps: [ ps.fonttools ]))
   ]
   ++ lib.optionals isLinux [
     # Linux-only reverse debugger for the JIT wild-store hunt.

@@ -8,7 +8,7 @@
            (with-current-buffer buffer
              (goto-char (point-min))
              (dotimes (i n)
-               (insert (propertize (string #xFE001) 'face (list :height (+ 1.0 (* 0.01 i)))) " ")))
+               (insert (propertize (string #xF0CFB) 'face (list :height (+ 1.0 (* 0.01 i)))) " ")))
            (switch-to-buffer buffer)
            buffer)
   :body (with-current-buffer it (goto-char (point-max)) (insert "x")))

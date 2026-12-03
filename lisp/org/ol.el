@@ -44,7 +44,7 @@
 (defvar org-src-source-file-name)
 (defvar org-ts-regexp)
 
-(declare-function calendar-cursor-to-date "calendar" (&optional error event))
+(declare-function calendar-cursor-to-date "calendar-floater" (&optional error event))
 (declare-function dired-get-filename "dired" (&optional localp no-error-if-not-filep))
 (declare-function org-back-to-heading "org" (&optional invisible-ok))
 (declare-function org-before-first-heading-p "org" ())

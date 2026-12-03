@@ -234,6 +234,7 @@ mod local_vars;
 mod intervals;
 mod properties;
 pub mod text;
+mod text_access;
 mod backtrace;
 mod binding_exchange;
 mod inspect;
@@ -1987,6 +1988,11 @@ pub struct Vm {
     #[snapshot(fresh)]
     // GC_CLASS(Root)
     rooted: handle::RootSet,
+    /// Gives the arena's free memory back once the fields above are
+    /// dropped (`gc_mark::ArenaSettle`): last, so that it drops last.
+    #[snapshot(fresh)]
+    // GC_CLASS(Free)
+    settle: gc_mark::ArenaSettle,
 }
 impl Default for Vm {
     fn default() -> Self {
@@ -2182,6 +2188,7 @@ impl Vm {
             undo_offers_due: false,
             conditions: conditions::Registry::default(),
             rooted: handle::RootSet::default(),
+            settle: gc_mark::ArenaSettle,
         };
         // The built-in property keys are the first symbols, each at its
         // place among them: Rust names them as constants.

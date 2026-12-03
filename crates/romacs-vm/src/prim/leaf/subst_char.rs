@@ -19,12 +19,9 @@ impl Leaf<'_> {
             .map(|c| c as u32).ok_or_else(|| Fault::Wrong("characterp", v));
         let (from_c, to_c) = (character(from)?, character(to)?);
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        let multibyte = matches!(self.vm.objects[index], data::Object::Buffer(_));
-        let (begv, zv) = match &self.vm.objects[index] {
-            data::Object::Buffer(b) => (b.char_of_byte(b.accessible().start).map_err(Fault::Error)?.0 as i64 + 1, b.char_of_byte(b.accessible().end).map_err(Fault::Error)?.0 as i64 + 1),
-            data::Object::ByteBuffer(b) => (b.restriction.start.0 as i64 + 1, b.restriction.end.0 as i64 + 1),
-            _ => return Err(Fault::Error("buffer required".into())),
-        };
+        let text = self.vm.text_at(index).map_err(Fault::Error)?;
+        let multibyte = text.multibyte();
+        let (begv, zv) = text.bounds().map_err(Fault::Error)?;
         // validate_region: args_out_of_range_3 (current_buffer, START, END).
         if lo < begv || hi > zv {
             let buffer = self.vm.buffer_cell();
