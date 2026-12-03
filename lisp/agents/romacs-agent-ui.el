@@ -580,12 +580,12 @@ whole turn, and is seen now, as opening the task's chat sees it."
                  romacs-agent-ui--turn-starts)))))
 
 (defun romacs-agent-ui--on-event (session event)
-  "Follow SESSION's EVENT in what runs under it and above it, its header,
-and the views a changed state moves (the chat draws it itself)."
+  "Follow SESSION's EVENT in what runs under it and above it, and the
+views a changed state moves (the chat draws it, and its header, itself:
+`romacs-agent-log--on-event')."
   (romacs-agent-ui--see-failed-children session event)
-  (let ((moved (romacs-agent-ui--track-children session event)))
-    (romacs-agent-ui--header-refresh session)
-    (when moved (romacs-agent-ui--batch))))
+  (when (romacs-agent-ui--track-children session event)
+    (romacs-agent-ui--batch)))
 
 (add-hook 'romacs-agent-event-functions #'romacs-agent-ui--on-event)
 

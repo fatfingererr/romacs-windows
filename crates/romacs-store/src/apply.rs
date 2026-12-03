@@ -104,7 +104,7 @@ impl<V: Value> Buffer<V> {
         if place.accessible() != (0..old_len) {
             return Err(Error::Narrowed);
         }
-        if how == Recode::Raw || self.text.is_ascii() {
+        if self.text.is_ascii() {
             self.text.set_multibyte(how.multibyte());
         } else {
             self.recode(how, place)?;
@@ -165,8 +165,7 @@ impl<V: Value> Buffer<V> {
         if len == 0 {
             return Ok(Delta::text(at..at, 0));
         }
-        let start = self.text.char_of_byte(at);
-        self.text.insert(at, start, &ins.piece);
+        self.text.insert(at, &ins.piece);
         let runs: Runs<PropSet<V>> = Runs::from_runs(ins.props.iter().cloned());
         if runs.len() == len {
             self.props.insert_runs(at, runs);
@@ -197,8 +196,7 @@ impl<V: Value> Buffer<V> {
         if range.is_empty() {
             return Ok(Delta::text(range.clone(), 0));
         }
-        let chars = self.text.char_of_byte(range.start)..self.text.char_of_byte(range.end);
-        let text = self.text.remove(range.clone(), chars, keep);
+        let text = self.text.remove(range.clone(), keep);
         let runs = self.props.remove(range.clone());
         let removed = text.map(|t| (t, runs.runs().map(|(l, p)| (l, p.clone())).collect()));
         if !self.markers.is_empty() {
