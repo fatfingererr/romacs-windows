@@ -53,7 +53,7 @@ fn moved(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 // The return value and START-POS are nevertheless character coordinates.
 defsubr! { name = "string-search", gnu = "fns.c:6576", effect = Pure,
 fn string_search(cx, needle: Value, haystack: Value; optional start_pos: Value) {
-    let needle = cx.string_ref(needle).ok_or(Fault::Wrong("stringp", needle))?;
+    let needle = cx.string_ref(needle).ok_or_else(|| Fault::Wrong("stringp", needle))?;
     let (len, multibyte) = cx.string_shape(haystack)?;
     let start = if start_pos == Value::NIL { 0 } else {
         start_pos.integer_value().ok_or_else(|| Fault::Wrong("fixnump", start_pos))?

@@ -437,6 +437,7 @@ fn read_node(r: &mut Reader) -> Result<Node> {
 pub(super) struct Install<'a> {
     pub(super) bytes: &'a Arc<Vec<u8>>,
     pub(super) slots: &'a Arc<Vec<usize>>,
+    // CELL(Plain): a list's bytes and its symbols' slots, no Value.
     pub(super) specials: &'a std::cell::RefCell<function_codec::SpecialsMemo>,
 }
 

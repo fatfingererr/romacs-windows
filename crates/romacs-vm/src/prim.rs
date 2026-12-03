@@ -1145,7 +1145,7 @@ mod leaf {
             string: Value,
             properties: &[(crate::properties::Key, Value)],
         ) -> std::result::Result<Value, Fault> {
-            let view = self.string_ref(string).ok_or(Fault::Wrong("stringp", string))?;
+            let view = self.string_ref(string).ok_or_else(|| Fault::Wrong("stringp", string))?;
             let mut copy = data::LispString::from_bytes(data::StrBytes::from_slice(view.bytes), view.multibyte);
             if let Some(data::Object::String(s) | data::Object::RawString(s)) = self.vm.object_if(string) {
                 copy.properties = s.properties.clone();
@@ -2290,7 +2290,7 @@ mod leaf {
     mod word_motion;
     mod field;
     mod syntax_scan;
-    pub(crate) use syntax_scan::{Op as SyntaxOp, Outcome as SyntaxOutcome};
+    pub(crate) use syntax_scan::{NearParen, Op as SyntaxOp, Outcome as SyntaxOutcome};
     mod face;
     pub(crate) use face::{FaceKeys, FaceProps};
     mod font;
@@ -2354,7 +2354,7 @@ thread_local! {
 pub(crate) fn name_lookups() -> usize {
     NAME_LOOKUPS.with(std::cell::Cell::get)
 }
-pub(crate) use leaf::{Leaf, Kind, SyntaxOp, SyntaxOutcome, CallOutput, Target, strerror, TextSizeArgs, FaceKey, FaceKeys, FaceProps, Shown, ShownKind, LineLabels};
+pub(crate) use leaf::{Leaf, Kind, NearParen, SyntaxOp, SyntaxOutcome, CallOutput, Target, strerror, TextSizeArgs, FaceKey, FaceKeys, FaceProps, Shown, ShownKind, LineLabels};
 #[cfg(test)]
 pub(crate) use leaf::{NO_RUNS, NO_TAILS, RUN_CHARS, TAILS_PASSED};
 

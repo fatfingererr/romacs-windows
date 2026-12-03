@@ -128,6 +128,8 @@ If set to nil (the default), always highlight parens wherever they are."
   :version "31.1")
 
 (defvar show-paren--idle-timer nil)
+(defvar-local show-paren--last-run nil
+  "What the last run here that showed a paren saw, from `show-paren--run-key'.")
 (defvar show-paren--overlay
   (let ((ol (make-overlay (point) (point) nil t))) (delete-overlay ol) ol)
   "Overlay used to highlight the matching paren.")
@@ -194,53 +196,8 @@ use `show-paren-local-mode'."
    (t ;; Locally disabled only.
     (show-paren--delete-overlays))))
 
-(defun show-paren--unescaped-p (pos)
-  "Determine whether the paren after POS is unescaped."
-  (save-excursion
-    (goto-char pos)
-    (= (logand (skip-syntax-backward "/\\") 1) 0)))
-
-(defun show-paren--categorize-paren (pos)
-  "Determine whether the character after POS has paren syntax,
-and if so, return a cons (DIR . OUTSIDE), where DIR is 1 for an
-open paren, -1 for a close paren, and OUTSIDE is the buffer
-position of the outside of the paren.  If the character isn't a
-paren, or it is an escaped paren, return nil."
-  (cond
-   ((and (eq (syntax-class (syntax-after pos)) 4)
-	 (show-paren--unescaped-p pos))
-    (cons 1 pos))
-   ((and (eq (syntax-class (syntax-after pos)) 5)
-	 (show-paren--unescaped-p pos))
-    (cons -1 (1+ pos)))))
-
-(defun show-paren--locate-near-paren ()
-  "Locate an unescaped paren \"near\" point to show.
-If one is found, return the cons (DIR . OUTSIDE), where DIR is 1
-for an open paren, -1 for a close paren, and OUTSIDE is the buffer
-position of the outside of the paren.  Otherwise return nil."
-  (let* ((ind-pos (save-excursion (back-to-indentation) (point)))
-	 (eol-pos
-	  (save-excursion
-	    (end-of-line) (skip-chars-backward " \t" ind-pos) (point)))
-	 (before (show-paren--categorize-paren (1- (point))))
-	 (after (show-paren--categorize-paren (point))))
-    (cond
-     ;; Point is immediately outside a paren.
-     ((eq (car before) -1) before)
-     ((eq (car after) 1) after)
-     ;; Point is immediately inside a paren.
-     ((and show-paren-when-point-inside-paren before))
-     ((and show-paren-when-point-inside-paren after))
-     ;; Point is in the whitespace before the code.
-     ((and show-paren-when-point-in-periphery
-	   (<= (point) ind-pos))
-      (or (show-paren--categorize-paren ind-pos)
-	  (show-paren--categorize-paren (1- eol-pos))))
-     ;; Point is in the whitespace after the code.
-     ((and show-paren-when-point-in-periphery
-	   (>= (point) eol-pos))
-      (show-paren--categorize-paren (1- eol-pos))))))
+;; `show-paren--unescaped-p', `show-paren--categorize-paren' and
+;; `show-paren--locate-near-paren' are primitives (Romacs prims/show_paren.rs).
 
 (defvar show-paren-data-function #'show-paren--default
   "Function to find the opener/closer \"near\" point and its match.
@@ -251,15 +208,19 @@ Where HERE-BEG..HERE-END is expected to be near point.")
 
 (defun show-paren--snap (pos)
   "Return the first position at or after POS that is not mid-string/comment."
-  (save-excursion
-    (let ((ppss (syntax-ppss pos)))
-      (if (not (or (nth 3 ppss) (nth 4 ppss)))
-          pos
-        (condition-case nil
-            (progn (parse-partial-sexp pos (point-max) nil nil
-                                       ppss 'syntax-table)
-                   (point))
-          (error pos))))))
+  ;; `point-min' is never inside one; asking `syntax-ppss' would only
+  ;; displace its last answer, the one near point the next run needs.
+  (if (<= pos (point-min))
+      pos
+    (save-excursion
+      (let ((ppss (syntax-ppss pos)))
+        (if (not (or (nth 3 ppss) (nth 4 ppss)))
+            pos
+          (condition-case nil
+              (progn (parse-partial-sexp pos (point-max) nil nil
+                                         ppss 'syntax-table)
+                     (point))
+            (error pos)))))))
 
 (defun show-paren--default ()
   "Find the opener/closer near point and its match.
@@ -475,110 +436,138 @@ It is the default value of `show-paren-data-function'."
            ;; If not, check that the predicate matches.
            (buffer-match-p show-paren-predicate (current-buffer)))))
 
+(defun show-paren--run-key ()
+  "What a run's highlighting depends on, or nil when it depends on more.
+Two runs with `equal' keys show the same, so the second does nothing.
+The mixed style and the offscreen context also depend on the window's
+scroll, which no key holds."
+  (unless (or (eq show-paren-style 'mixed) show-paren-context-when-offscreen)
+    (vector (current-buffer) (point) (buffer-chars-modified-tick)
+            (selected-window) (point-min) (point-max)
+            show-paren-data-function show-paren-style
+            show-paren-highlight-openparen show-paren-when-point-inside-paren
+            show-paren-when-point-in-periphery
+            show-paren-not-in-comments-or-strings show-paren-priority
+            blink-matching-paren-distance parse-sexp-ignore-comments)))
+
 (defun show-paren-function ()
   "Highlight the parentheses until the next input arrives."
-  (let ((data (and (show-paren--enabled-p)
-                   (funcall show-paren-data-function))))
-    (if (not data)
-        (progn
-          ;; If show-paren-mode is nil in this buffer or if not at a paren that
-          ;; has a match, turn off any previous paren highlighting.
-          (delete-overlay show-paren--overlay)
-          (delete-overlay show-paren--overlay-1)
-          (setq show-paren--last-pos (point)))
+  ;; The default data function finds nothing without a paren near point,
+  ;; which is most runs: they need not ask `show-paren--enabled-p'.
+  (let* ((near (or (not (eq show-paren-data-function #'show-paren--default))
+                   (show-paren--locate-near-paren)))
+         (key (and near (show-paren--run-key))))
+    (unless (and key (equal key show-paren--last-run)
+                 ;; A run elsewhere since may have moved the overlays away.
+                 (or (eq (overlay-buffer show-paren--overlay) (current-buffer))
+                     (eq (overlay-buffer show-paren--overlay-1) (current-buffer))))
+      (show-paren--show (and near (show-paren--enabled-p)
+                             (funcall show-paren-data-function))
+                        key))))
 
-      ;; Found something to highlight.
-      (catch 'sp-exit
-        (let* ((here-beg (nth 0 data))
-               (here-end (nth 1 data))
-               (there-beg (nth 2 data))
-               (there-end (nth 3 data))
-               (mismatch (nth 4 data))
-               (highlight-expression
-                (or (eq show-paren-style 'expression)
-                    (and there-beg
-                         (eq show-paren-style 'mixed)
-                         (let ((closest (if (< there-beg here-beg)
-                                            (1- there-end) (1+ there-beg))))
-                           (not (pos-visible-in-window-p closest))))))
-               (face
-                (cond
-                 (mismatch
-                  (if (and (eq show-paren-not-in-comments-or-strings 'on-mismatch)
-                           (save-excursion
-                             (syntax-ppss-context (syntax-ppss here-beg))))
-                      (throw 'sp-exit nil))
-                  (if show-paren-ring-bell-on-mismatch
-                      (beep))
-                  'show-paren-mismatch)
-                 (highlight-expression 'show-paren-match-expression)
-                 (t 'show-paren-match))))
-          (if (and (eq show-paren-not-in-comments-or-strings 'all)
-                   (save-excursion
-                     (syntax-ppss-context (syntax-ppss here-beg))))
-              (throw 'sp-exit nil))
-          ;;
-          ;; If matching backwards, highlight the closeparen
-          ;; before point as well as its matching open.
-          ;; If matching forward, and the openparen is unbalanced,
-          ;; highlight the paren at point to indicate misbalance.
-          ;; Otherwise, turn off any such highlighting.
-          (if (or (not here-beg)
-                  (and (not show-paren-highlight-openparen)
-                       (> here-end (point))
-                       (<= here-beg (point))
-                       (integerp there-beg)))
-              (delete-overlay show-paren--overlay-1)
-            (move-overlay show-paren--overlay-1
-                          here-beg here-end (current-buffer))
-            ;; Always set the overlay face, since it varies.
-            (overlay-put show-paren--overlay-1 'priority show-paren-priority)
-            (overlay-put show-paren--overlay-1 'face face))
-          ;;
-          ;; Turn on highlighting for the matching paren, if found.
-          ;; If it's an unmatched paren, turn off any such highlighting.
-          (if (not there-beg)
-              (delete-overlay show-paren--overlay)
-            (if highlight-expression
-                (move-overlay show-paren--overlay
-                              (if (< there-beg here-beg) here-end here-beg)
-                              (if (< there-beg here-beg) there-beg there-end)
-                              (current-buffer))
+(defun show-paren--show (data key)
+  "Highlight DATA, from `show-paren-data-function', for the run KEY."
+  (setq show-paren--last-run (and data key))
+  (if (not data)
+      (progn
+        ;; If show-paren-mode is nil in this buffer or if not at a paren that
+        ;; has a match, turn off any previous paren highlighting.
+        (delete-overlay show-paren--overlay)
+        (delete-overlay show-paren--overlay-1)
+        (setq show-paren--last-pos (point)))
+
+    ;; Found something to highlight.
+    (catch 'sp-exit
+      (let* ((here-beg (nth 0 data))
+             (here-end (nth 1 data))
+             (there-beg (nth 2 data))
+             (there-end (nth 3 data))
+             (mismatch (nth 4 data))
+             (highlight-expression
+              (or (eq show-paren-style 'expression)
+                  (and there-beg
+                       (eq show-paren-style 'mixed)
+                       (let ((closest (if (< there-beg here-beg)
+                                          (1- there-end) (1+ there-beg))))
+                         (not (pos-visible-in-window-p closest))))))
+             (face
+              (cond
+               (mismatch
+                (if (and (eq show-paren-not-in-comments-or-strings 'on-mismatch)
+                         (save-excursion
+                           (syntax-ppss-context (syntax-ppss here-beg))))
+                    (throw 'sp-exit nil))
+                (if show-paren-ring-bell-on-mismatch
+                    (beep))
+                'show-paren-mismatch)
+               (highlight-expression 'show-paren-match-expression)
+               (t 'show-paren-match))))
+        (if (and (eq show-paren-not-in-comments-or-strings 'all)
+                 (save-excursion
+                   (syntax-ppss-context (syntax-ppss here-beg))))
+            (throw 'sp-exit nil))
+        ;;
+        ;; If matching backwards, highlight the closeparen
+        ;; before point as well as its matching open.
+        ;; If matching forward, and the openparen is unbalanced,
+        ;; highlight the paren at point to indicate misbalance.
+        ;; Otherwise, turn off any such highlighting.
+        (if (or (not here-beg)
+                (and (not show-paren-highlight-openparen)
+                     (> here-end (point))
+                     (<= here-beg (point))
+                     (integerp there-beg)))
+            (delete-overlay show-paren--overlay-1)
+          (move-overlay show-paren--overlay-1
+                        here-beg here-end (current-buffer))
+          ;; Always set the overlay face, since it varies.
+          (overlay-put show-paren--overlay-1 'priority show-paren-priority)
+          (overlay-put show-paren--overlay-1 'face face))
+        ;;
+        ;; Turn on highlighting for the matching paren, if found.
+        ;; If it's an unmatched paren, turn off any such highlighting.
+        (if (not there-beg)
+            (delete-overlay show-paren--overlay)
+          (if highlight-expression
               (move-overlay show-paren--overlay
-                            there-beg there-end (current-buffer)))
-            ;; If `show-paren-context-when-offscreen' is non-nil and
-            ;; point is at a closing paren, show the context around the
-            ;; opening paren.
-            (let ((openparen (min here-beg there-beg)))
-              (when (and show-paren-context-when-offscreen
-                         (not (eql show-paren--last-pos (point)))
-                         (< there-beg here-beg)
-                         ;; Either OPENPAREN position is fully visible...
-                         (not (or (pos-visible-in-window-p openparen)
-                                  (let ((dfh4 (* 0.25 (default-font-height)))
-                                        (part
-                                         (pos-visible-in-window-p openparen
-                                                                  nil t)))
-                                    ;; ...or partially visible, and the
-                                    ;; invisible part is less than 1/4th
-                                    ;; of the default font height
-                                    (and (>= (length part) 4)
-                                         (< (nth 2 part) dfh4)
-                                         (< (nth 3 part) dfh4))))))
-                (let ((context (blink-paren-open-paren-line-string
-                                openparen))
-                      (message-log-max nil))
-                  (cond
-                   ((eq show-paren-context-when-offscreen 'child-frame)
-                    (show-paren--show-context-in-child-frame context))
-                   ((eq show-paren-context-when-offscreen 'overlay)
-                    (show-paren--show-context-in-overlay context))
-                   (show-paren-context-when-offscreen
-                    (minibuffer-message "Matches %s" context))))))
-            (setq show-paren--last-pos (point))
-            ;; Always set the overlay face, since it varies.
-            (overlay-put show-paren--overlay 'priority show-paren-priority)
-            (overlay-put show-paren--overlay 'face face)))))))
+                            (if (< there-beg here-beg) here-end here-beg)
+                            (if (< there-beg here-beg) there-beg there-end)
+                            (current-buffer))
+            (move-overlay show-paren--overlay
+                          there-beg there-end (current-buffer)))
+          ;; If `show-paren-context-when-offscreen' is non-nil and
+          ;; point is at a closing paren, show the context around the
+          ;; opening paren.
+          (let ((openparen (min here-beg there-beg)))
+            (when (and show-paren-context-when-offscreen
+                       (not (eql show-paren--last-pos (point)))
+                       (< there-beg here-beg)
+                       ;; Either OPENPAREN position is fully visible...
+                       (not (or (pos-visible-in-window-p openparen)
+                                (let ((dfh4 (* 0.25 (default-font-height)))
+                                      (part
+                                       (pos-visible-in-window-p openparen
+                                                                nil t)))
+                                  ;; ...or partially visible, and the
+                                  ;; invisible part is less than 1/4th
+                                  ;; of the default font height
+                                  (and (>= (length part) 4)
+                                       (< (nth 2 part) dfh4)
+                                       (< (nth 3 part) dfh4))))))
+              (let ((context (blink-paren-open-paren-line-string
+                              openparen))
+                    (message-log-max nil))
+                (cond
+                 ((eq show-paren-context-when-offscreen 'child-frame)
+                  (show-paren--show-context-in-child-frame context))
+                 ((eq show-paren-context-when-offscreen 'overlay)
+                  (show-paren--show-context-in-overlay context))
+                 (show-paren-context-when-offscreen
+                  (minibuffer-message "Matches %s" context))))))
+          (setq show-paren--last-pos (point))
+          ;; Always set the overlay face, since it varies.
+          (overlay-put show-paren--overlay 'priority show-paren-priority)
+          (overlay-put show-paren--overlay 'face face))))))
 
 (provide 'paren)
 
