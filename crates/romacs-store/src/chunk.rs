@@ -553,7 +553,8 @@ impl Summarized for Chunk {
                 Encoding::Internal { utf8: false } => true,
                 Encoding::Raw { .. } => self.high_bytes > 0,
             },
-            has_raw: matches!(self.enc, Encoding::Raw { .. }) && self.high_bytes > 0,
+            has_raw: matches!(self.enc, Encoding::Internal { utf8: false })
+                || (matches!(self.enc, Encoding::Raw { .. }) && self.high_bytes > 0),
         }
     }
 }
