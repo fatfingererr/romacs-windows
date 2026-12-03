@@ -183,6 +183,9 @@ pub trait HostInput {
     fn take_key_repeats(&mut self) -> Option<romacs_display_protocol::key_repeat_log::KeyRepeatCounts> {
         None
     }
+    /// Drop queued user input (keyboard.c `Fdiscard_input`), keeping window,
+    /// focus, resize and renderer notifications intact.
+    fn discard_input(&mut self) {}
 }
 
 /// What `romacs--native-window' asks of the host.
@@ -221,6 +224,18 @@ impl Vm {
         let attached = if host.is_some() { Value::TRUE } else { Value::NIL };
         self.ui_set(host.map(|host| Box::new(crate::host_calls::Counted(host)) as Box<dyn HostInput>), |ui| &mut ui.host_input);
         self.declare_special_raw(HOST_INPUT_VARIABLE, attached);
+    }
+
+    /// Drop queued host input (keyboard.c `Fdiscard_input`), leaving window
+    /// and renderer notifications queued on the host.
+    pub(crate) fn discard_host_input(&mut self) {
+        self.deferred_event = None;
+        self.discard_owner_input();
+        if self.with_host_input(HostInput::discard_input).is_none() {
+            self.ui(|ui| {
+                if let Some(wait) = ui.host_wait.as_mut() { wait.host.discard_input(); }
+            });
+        }
     }
 
     /// redisplay_internal's run_window_change_functions, which every
@@ -708,7 +723,7 @@ fn next_event(vm: &mut Vm, (): ()) -> Result<(Option<(Option<u64>, u32, u32)>, b
         timeout = Some(timeout.map_or(left, |timeout| timeout.min(left)));
     }
     with_waiting(vm, |wait| wait.host.watch_processes(&fds));
-    let busy = vm.mutator.quit.busy();
+    let busy = vm.mutator.quit.busy_mode();
     for _ in 0..vm.mutator.quit.set_busy(false) {
         vm.handle_interrupt();
     }
@@ -718,7 +733,7 @@ fn next_event(vm: &mut Vm, (): ()) -> Result<(Option<(Option<u64>, u32, u32)>, b
         (None, Some((event, frame))) => (Ok(event), frame),
         (None, None) => with_waiting(vm, |wait| { let event = wait.host.next_event(timeout); (event, wait.host.event_frame()) }),
     };
-    vm.mutator.quit.set_busy(busy);
+    vm.mutator.quit.set_busy_mode(busy);
     let event = event?;
     if matches!(event, HostEvent::Key(_) | HostEvent::NativeKey(..) | HostEvent::Focus(_) | HostEvent::Model { .. } | HostEvent::Document { .. }) {
         vm.take_admitted_owner_key();

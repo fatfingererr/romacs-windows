@@ -103,6 +103,40 @@ pub struct GuiHost {
     pub processes: Vec<(std::os::fd::RawFd, i16)>,
 }
 
+/// Whether `discard-input` keeps EVENT: system, window, presentation and
+/// renderer notifications stay queued while user key and pointer input drops.
+fn keep_on_discard(event: &InputEvent) -> bool {
+    match event {
+        InputEvent::Tracked { event, .. } => keep_on_discard(event),
+        InputEvent::Key { .. }
+        | InputEvent::PositionedPointer(_)
+        | InputEvent::PresentedPointer { .. }
+        | InputEvent::ToolBarClick { .. }
+        | InputEvent::MenuBarClick { .. }
+        | InputEvent::MenuSelection { .. }
+        | InputEvent::FileDrop { .. } => false,
+        InputEvent::WindowResize { .. }
+        | InputEvent::WindowClose { .. }
+        | InputEvent::WindowFocus { .. }
+        | InputEvent::MonitorsChanged { .. }
+        | InputEvent::ImageStateChanged { .. }
+        | InputEvent::SurfaceCreateFailed { .. }
+        | InputEvent::Document { .. }
+        | InputEvent::Model { .. }
+        | InputEvent::FrameShaderFailed { .. }
+        | InputEvent::PresentationActivated { .. }
+        | InputEvent::PresentationDiscarded { .. }
+        | InputEvent::PresentationRetired { .. } => true,
+    }
+}
+
+/// Drain the input channel and drop queued user input, keeping window and
+/// renderer notifications in order.
+fn discard_pending(shared: &mut Shared, input: &crossbeam_channel::Receiver<InputEvent>) {
+    take_arrivals(shared, input);
+    shared.pending.retain(keep_on_discard);
+}
+
 /// Whether EVENT closes the window.
 #[must_use]
 pub fn closes(event: &InputEvent) -> bool {
@@ -360,6 +394,10 @@ impl HostInput for GuiHost {
     fn key_pending(&mut self) -> bool {
         self.drain();
         key_waits(&self.shared.borrow())
+    }
+
+    fn discard_input(&mut self) {
+        discard_pending(&mut self.shared.borrow_mut(), self.sender.input());
     }
 
     fn peek_input(&mut self) -> PendingInput {
@@ -626,5 +664,38 @@ mod tests {
     fn model_events_reach_a_lisp_read() {
         let event = romacs_display_protocol::model::ModelEvent::Readiness { current: true, rev: 2, req: 1 };
         assert_eq!(classify(&InputEvent::Model { id: 3, event: event.clone() }, None, false), Some(HostEvent::Model { id: 3, event }));
+    }
+
+    /// `discard-input` drops queued keys and clicks from both the local queue
+    /// and the input channel while preserving window notifications in order.
+    #[test]
+    fn discard_pending_drops_user_input_and_keeps_system_events() {
+        use romacs_display_protocol::input_progress::InputDelivery;
+        use romacs_display_runtime::host_types::FrontendKey;
+        use romacs_display_runtime::thread_comm::{PointerAction, PointerPosition, PointerTarget, PositionedPointerInput};
+        let (sender, input) = crossbeam_channel::unbounded();
+        let mut shared = Shared::default();
+        let cc = InputEvent::Tracked {
+            delivery: InputDelivery::new(),
+            event: Box::new(InputEvent::Key { key: FrontendKey::Character('c'), modifiers: 2, pressed: true, emacs_frame_id: 1 }),
+        };
+        let click = InputEvent::PositionedPointer(PositionedPointerInput {
+            position: PointerPosition { x: 10.0, y: 10.0, target_frame_id: 1 }, target: PointerTarget::Unpresented,
+            action: PointerAction::Button { button: 1, pressed: true, modifiers: 0 },
+        });
+        shared.pending.push_back(cc);
+        shared.pending.push_back(InputEvent::WindowResize { width: 800, height: 600, scale_factor: 1.0, emacs_frame_id: 1 });
+        sender.send(click).unwrap();
+        sender.send(InputEvent::WindowFocus { focused: true, emacs_frame_id: 1 }).unwrap();
+        sender.send(InputEvent::Key { key: FrontendKey::Character('x'), modifiers: 0, pressed: true, emacs_frame_id: 1 }).unwrap();
+        sender.send(InputEvent::WindowClose { emacs_frame_id: 1 }).unwrap();
+        discard_pending(&mut shared, &input);
+        let kept: Vec<_> = shared.pending.iter().map(|e| match e {
+            InputEvent::WindowResize { .. } => "resize",
+            InputEvent::WindowFocus { .. } => "focus",
+            InputEvent::WindowClose { .. } => "close",
+            _ => "other",
+        }).collect();
+        assert_eq!(kept, ["resize", "focus", "close"]);
     }
 }

@@ -429,6 +429,23 @@ fn timers_pass<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, own: &RootFrame) -> Done<(
     timers(m, gc, own, false, true).map(|_| ())
 }
 
+/// One round of non-command work (process filters, background callbacks,
+/// timers) inside `wait`: first `C-g` queues as a key, a second while still
+/// running force-quits it.
+fn wait_work<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, timers: bool) -> Done<Output> {
+    let was_idle = m.leaf((), |vm, ()| {
+        let idle = vm.mutator.quit.busy_mode() == crate::quit::BusyMode::Idle;
+        if idle { vm.enter_non_command_busy(); }
+        idle
+    });
+    let outcome = dispatch(m, gc.by_ref(), own, true, timers).and_then(|output| {
+        if timers { timers_pass(m, gc, own)?; }
+        Ok(output)
+    });
+    if was_idle { m.leaf((), |vm, ()| vm.leave_busy()); }
+    outcome
+}
+
 /// The rounds of `host_char`, `inhibit-quit` bound to t.
 fn wait<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds: Option<f64>, auto_save: Option<f64>, timers: bool) -> Done<()> {
     let start = crate::host::monotonic();
@@ -442,8 +459,7 @@ fn wait<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds: Opt
         // commands' callbacks, special events, the processes' ready output,
         // the workers' messages, then one timer_check pass, which runs each
         // ripe timer at most once.
-        let output = dispatch(m, gc.by_ref(), own, true, timers)?;
-        if timers { timers_pass(m, gc.by_ref(), own)?; }
+        let output = wait_work(m, gc.by_ref(), own, timers)?;
         if let Some(at) = save_at
             && crate::host::monotonic() >= at
             && !m.leaf((), |vm, ()| input_waits(vm)) {

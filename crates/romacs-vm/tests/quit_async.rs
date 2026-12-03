@@ -769,3 +769,54 @@ fn a_quit_in_a_long_spread_sees_apply() {
                   (quit (list 'quit quit-async-seen)))";
     assert_eq!(eval(&mut vm, source), "(quit t)");
 }
+
+/// Non-command work (timers, filters) queues the first C-g and force-quits
+/// on the second even when `inhibit-quit' is bound to t (as GNU's
+/// `timer-event-handler' binds it).
+#[test]
+fn non_command_runaway_quits_on_second_press_even_with_inhibit_quit() {
+    let (mut vm, signal) = busy_vm();
+    vm.enter_non_command_busy();
+    let presser = {
+        let signal = signal.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            let first = signal.interrupt_from_host();
+            std::thread::sleep(Duration::from_millis(60));
+            let second = signal.interrupt_from_host();
+            (first, second)
+        })
+    };
+    let unwound = vm.eval_as_wait("(let ((inhibit-quit t)) (while t))").unwrap().is_none();
+    let (first, second) = presser.join().unwrap();
+    vm.leave_busy();
+    assert!(!first, "first C-g queues as an ordinary key");
+    assert!(second, "second C-g force-quits the runaway non-command work");
+    assert!(unwound, "the runaway loop unwound via quit");
+    assert!(vm.take_quit_key(), "the quit is reported to the next read");
+    assert_eq!(eval(&mut vm, "inhibit-quit"), "nil", "unwinding restored inhibit-quit");
+}
+
+/// While `read-key-sequence-vector' runs key-read hooks between keys, the
+/// evaluator is not marked busy, so a C-g pressed then queues as key 7
+/// instead of aborting the sequence read.
+#[test]
+fn key_read_hook_is_not_busy_for_cg() {
+    let (mut vm, signal) = busy_vm();
+    vm.install_lisp_prelude().unwrap();
+    eval(&mut vm, "(progn (use-local-map (make-sparse-keymap)) (define-key (current-local-map) [3 7] 'done) nil)");
+    let saw_taken = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let presser = {
+        let signal = signal.clone();
+        let saw_taken = saw_taken.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            saw_taken.store(signal.interrupt_from_host(), std::sync::atomic::Ordering::Release);
+        })
+    };
+    let got = eval(&mut vm, "(let ((romacs--key-read-functions (list (lambda (k) (when (eq k 3) (let ((end (+ (float-time) 0.2))) (while (< (float-time) end))))))) (unread-command-events '(3 7))) (read-key-sequence-vector nil))");
+    presser.join().unwrap();
+    assert!(!saw_taken.load(std::sync::atomic::Ordering::Acquire), "C-g during key-read hook must queue, not interrupt");
+    assert_eq!(got, "[3 7]");
+    assert!(signal.busy_for().is_some(), "outer busy state restored after keyseq read");
+}

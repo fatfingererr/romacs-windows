@@ -1801,6 +1801,7 @@ fn evaluate(
             let lent = Lent { live: &mut live_presentation, width: &mut width, height: &mut height };
             let (native, closed) = lent.run(&host, |_| service_native(&mut vm));
             let native = native?;
+            if native.ran { sender.evaluator_idle(); }
             if native.shown || native.ran { trigger.after_lisp(&mut vm, native.shown, &mut live_presentation, &previous, sender, &host)?; }
             if closed && close_window(&mut vm, &host, Lent { live: &mut live_presentation, width: &mut width, height: &mut height })? {
                 return shutdown_editor(&mut vm, sender, exit::Exit::new("window-close", "", 0));
@@ -1914,7 +1915,6 @@ fn evaluate(
                 trigger.command();
                 let outcome = if live {
                     let lent = Lent { live: &mut live_presentation, width: &mut width, height: &mut height };
-                    vm.enter_busy();
                     let (outcome, closed) = lent.run(&host, |live| live.host_command(&mut vm, first.as_ref()));
                     leave_evaluator_busy(&mut vm, sender);
                     if closed && close_window(&mut vm, &host, Lent { live: &mut live_presentation, width: &mut width, height: &mut height })? {
@@ -2049,10 +2049,11 @@ fn evaluate(
                 let auto_save = retired || live_presentation.in_flight().is_none()
                     || live_presentation.stalled(presentation::render_stall());
                 let lent = Lent { live: &mut live_presentation, width: &mut width, height: &mut height };
-                // Timers run Lisp as commands do (an agent's tool call is one):
-                // busy, so C-g and a call's deadline reach it.
+                // Timers run non-command Lisp: the first C-g queues as an
+                // ordinary key (like GNU's inhibit-quit), and a second C-g
+                // while the same pass is still running force-quits it.
                 let (idle, closed) = lent.run(&host, |_| {
-                    vm.enter_busy();
+                    vm.enter_non_command_busy();
                     let idle = timers::idle(&mut vm, auto_save);
                     leave_evaluator_busy(&mut vm, sender);
                     idle
@@ -2150,7 +2151,7 @@ fn run_surface_event(
     sender: &PaintSender,
 ) -> Result<bool, String> {
     let Lent { live, width, height } = lent;
-    vm.enter_busy();
+    vm.enter_non_command_busy();
     let (result, closed) = Lent { live, width, height }.run(host, |_| match event {
         InputEvent::Model { id, event } => vm.run_model_event(*id, event),
         InputEvent::Document { id, event } => vm.run_document_event(*id, event),
@@ -2247,8 +2248,12 @@ fn service_native(vm: &mut Vm) -> Result<Native, String> {
     let mut native = Native { shown: vm.poll_terminal_output()?, ran: false };
     if vm.background_processes_ready() {
         native.ran = true;
-        match vm.eval_source("(if (fboundp 'romacs-process-dispatch-ready) (romacs-process-dispatch-ready) (progn (romacs--process-ready) nil))") {
-            Ok(value) => native.shown |= !value.is_nil(),
+        vm.enter_non_command_busy();
+        let outcome = vm.eval_source("(if (fboundp 'romacs-process-dispatch-ready) (romacs-process-dispatch-ready) (progn (romacs--process-ready) nil))")
+            .map(|value| !value.is_nil());
+        vm.leave_busy();
+        match outcome {
+            Ok(shown) => native.shown |= shown,
             Err(error) => { echo::show(vm, &format!("Background command: {error}"))?; native.shown = true; },
         }
     }

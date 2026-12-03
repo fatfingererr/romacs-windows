@@ -285,9 +285,15 @@ fn vs<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, place: (usize, usize
 /// The activation AT reads a key sequence, its exit on every exit: the end
 /// hooks once if its sequence started (the escape kept across them unless
 /// they make their own, which replaces it), then its frame dropped. The keys
-/// (or nil) land in OUT.
+/// (or nil) land in OUT. While reading, the evaluator is idle so a `C-g`
+/// typed mid-sequence or during key-read hooks queues as key 7 in order.
 pub(super) fn read<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, flags: (bool, bool, bool), out: &RootFrame) -> Done<()> {
-    m.leaf((at, flags), |vm, (at, flags)| vm.reads.act(at).keyseq = Some(KeyseqFrame::new(flags)));
+    let prev = m.leaf((at, flags), |vm, (at, flags)| {
+        vm.reads.act(at).keyseq = Some(KeyseqFrame::new(flags));
+        let prev = vm.mutator.quit.busy_mode();
+        if prev != crate::quit::BusyMode::Idle { vm.pause_busy(); }
+        prev.as_u8()
+    });
     let outcome = body(m, gc.by_ref(), at, out);
     // A walk an escape left at its filter, and a write it left, are dropped.
     let started = m.leaf(at, |vm, at| {
@@ -297,6 +303,9 @@ pub(super) fn read<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, flags: 
         act.keyseq.take().is_some_and(|frame| frame.started)
     });
     let ended = if started { end_hooks(m, gc, outcome.is_err()) } else { Ok(()) };
+    if prev != crate::quit::BusyMode::Idle.as_u8() {
+        m.leaf(prev, |vm, prev| vm.restore_busy_mode(crate::quit::BusyMode::from_u8(prev)));
+    }
     outcome.and(ended)
 }
 
@@ -567,7 +576,7 @@ fn new_event<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize, before: Ro
     let method = m.leaf((), |vm, ()| var(vm, Known::LastNonmenuEvent) == Value::NIL);
     let read = read_char::read_char(m, gc.by_ref(), depth, CharArgs { seconds: None, method, keymap_read: true });
     // `quit-flag` first, then the event classified as its watcher left it.
-    let cleared = if read.is_ok() { step(m, gc.by_ref(), depth, depth, |vm, depth| store(vm, depth, Known::QuitFlag, Value::NIL)) } else { Ok(()) };
+    let cleared = clear_read_quit(m, gc.by_ref(), depth, read);
     let kept = m.leaf((depth, read.is_ok() && cleared.is_ok()), |vm, (depth, ok)| {
         if !ok { return false; }
         let key = vm.reads.act(depth).result;
@@ -616,6 +625,18 @@ fn new_event<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize, before: Ro
         Ok(())
     })?;
     Ok(true)
+}
+
+/// Clear `quit-flag` after `read_char` only when a quit event was read (or
+/// when it is already nil so a watcher still runs before classification):
+/// reading an ordinary key like `C-c` must not wipe a legitimately set flag.
+fn clear_read_quit<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, depth: usize, read: Done<bool>) -> Done<()> {
+    let Ok(quit) = read else { return Ok(()) };
+    if quit || m.leaf((), |vm, ()| var(vm, Known::QuitFlag) == Value::NIL) {
+        step(m, gc, depth, depth, |vm, depth| store(vm, depth, Known::QuitFlag, Value::NIL))
+    } else {
+        Ok(())
+    }
 }
 
 /// Whether KEY is a `switch-frame` or `select-window` event.
