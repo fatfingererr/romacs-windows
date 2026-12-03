@@ -780,6 +780,11 @@ impl Vm {
                 (0, 0) | (4, 4) => {}
                 _ => return Ok(false),
             }
+            if let (Some(data::Object::String(x) | data::Object::RawString(x)), Some(data::Object::String(y) | data::Object::RawString(y)))
+                = (self.object_if(a), self.object_if(b))
+            {
+                return Ok(x.len() == y.len() && x.bytes() == y.bytes() && (!props || self.string_intervals_equal(a, b)?));
+            }
             match (self.shape(a), self.shape(b)) {
                 (Shape::Float(x), Shape::Float(y)) => return Ok(x == y),
                 (Shape::Bignum(x), Shape::Bignum(y)) => return Ok(x == y),

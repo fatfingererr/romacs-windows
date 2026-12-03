@@ -216,7 +216,7 @@ impl Vm {
     }
 
     pub(super) fn compile_eval_request(
-        &mut self, form: &Form, outer: &NameMap<Name, Binding>, specials: NameSet<String>,
+        &mut self, form: &Form, outer: &NameMap<Name, Binding>, specials: LocalSpecials,
     ) -> Result<(usize, Vec<Name>)> {
         self.request_compilation(|vm| vm.compile_entry(form, outer, specials)).map(|(entry, _)| entry)
     }
@@ -245,7 +245,7 @@ impl Vm {
         args: &[Form],
         body: &[Form],
         outer: &NameMap<Name, Binding>,
-        local_specials: &NameSet<String>,
+        local_specials: &LocalSpecials,
     ) -> Result<(usize, Vec<Name>)> {
         let previous = self.request_code.compiling;
         let start = self.request_code.compiled.len();

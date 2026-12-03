@@ -863,7 +863,7 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
     /// FORM compiled into one unit's bytes, with SPECIALS the names the
     /// file declared special so far.
     fn compile_unit(&mut self, form: &Form, specials: NameSet<String>, names: &mut unit::Names) -> Result<Vec<u8>> {
-        let saved = (std::mem::replace(&mut self.mutator.file_specials, specials),
+        let saved = (std::mem::replace(&mut self.mutator.file_specials, specials.into()),
                      std::mem::replace(&mut self.mutator.lazy_regime, false),
                      std::mem::replace(&mut self.mutator.defer_expansion_errors, false));
         self.mutator.seed_file_specials = true;

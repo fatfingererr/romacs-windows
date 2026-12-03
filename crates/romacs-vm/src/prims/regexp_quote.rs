@@ -3,10 +3,11 @@ use super::*;
 
 defsubr! { name = "regexp-quote", gnu = "search.c:3177", effect = Pure,
 fn regexp_quote(cx, string: Value) {
-    let view = cx.string_view(string)?;
-    let mut bytes = Vec::with_capacity(view.bytes.len());
+    let view = cx.string_ref(string).ok_or(Fault::Wrong("stringp", string))?;
+    let multibyte = view.multibyte;
+    let mut bytes = crate::data::StrBytes::with_capacity(view.bytes.len() + 4);
     let mut changed = false;
-    for &byte in &view.bytes {
+    for &byte in view.bytes {
         if matches!(byte, b'[' | b'*' | b'.' | b'\\' | b'?' | b'+' | b'^' | b'$') {
             bytes.push(b'\\');
             changed = true;
@@ -15,5 +16,5 @@ fn regexp_quote(cx, string: Value) {
     }
     // GNU preserves identity and properties when no quoting was necessary.
     if !changed { return Ok(string); }
-    Ok(cx.make_string(bytes, view.multibyte))
+    Ok(cx.make_string(bytes, multibyte))
 }}

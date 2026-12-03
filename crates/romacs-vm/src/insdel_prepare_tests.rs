@@ -86,10 +86,12 @@ fn a_plain_insertion_before_markers_equals_the_general_call() {
 
 /// A hooked insertion goes through the `insert' call, which stores through
 /// the quiet kernel only where the general kernel has nothing more to do:
-/// no text properties (so none read-only, and nothing to inherit), no
-/// overlays, and text of its own buffer alone; before markers or not. A
-/// read-only buffer under `inhibit-read-only' has no property to consult
-/// and stores quietly; its hooks run in each case.
+/// no overlays and text of its own buffer alone; before markers or not
+/// where the text has no properties, and in text with properties only an
+/// `insert' that inherits nothing and moves no marker past it (its
+/// read-only checks made before, as the general call's are). A read-only
+/// buffer under `inhibit-read-only' stores quietly; its hooks run in each
+/// case.
 #[test]
 fn a_hooked_insertion_stores_quietly_only_in_plain_text() {
     let run = |setup: &str, edit: &str| {
@@ -106,8 +108,10 @@ fn a_hooked_insertion_stores_quietly_only_in_plain_text() {
     assert_eq!(run("nil", r#"(insert "xy")"#), (1, "(3)".into()));
     assert_eq!(run("(setq buffer-read-only t)", r#"(let ((inhibit-read-only t)) (insert "xy"))"#), (1, "(3)".into()));
     assert_eq!(run("nil", r#"(insert-before-markers "xy")"#), (1, "(3)".into()));
-    for (setup, edit) in [("(put-text-property 5 6 'face 'bold)", r#"(insert "xy")"#),
-                          ("(put-text-property 5 6 'read-only t)", r#"(insert "xy")"#),
+    assert_eq!(run("(put-text-property 5 6 'face 'bold)", r#"(insert "xy")"#), (1, "(3)".into()));
+    assert_eq!(run("(put-text-property 5 6 'read-only t)", r#"(insert "xy")"#), (1, "(3)".into()));
+    for (setup, edit) in [("(put-text-property 5 6 'face 'bold)", r#"(insert-and-inherit "xy")"#),
+                          ("(put-text-property 5 6 'face 'bold)", r#"(insert-before-markers "xy")"#),
                           ("(make-overlay 5 6)", r#"(insert "xy")"#),
                           (r#"(make-indirect-buffer (current-buffer) "h-indirect")"#, r#"(insert "xy")"#)] {
         assert_eq!(run(setup, edit), (0, "(3)".into()), "{setup} {edit}: the general kernel");
@@ -121,4 +125,50 @@ fn a_read_only_buffer_refuses_an_interior_insertion() {
     vm.eval_source(r#"(progn (set-buffer (get-buffer-create "q")) (setq buffer-undo-list t) (insert "abcd") (goto-char 2) (setq buffer-read-only t))"#).unwrap();
     let refused = vm.eval_source(r#"(condition-case e (progn (insert "x") 'inserted) (buffer-read-only 'refused))"#).unwrap();
     assert_eq!(refused.display().unwrap(), "refused");
+}
+
+/// An `insert' into text with properties stores through the quiet kernel
+/// and leaves what the general kernel leaves once an overlay is in the
+/// buffer: the text and its properties (the new text has none, as `insert'
+/// inherits nothing), point and markers; inside a run, at its edges, and
+/// after a character whose `read-only' is rear-nonsticky.
+#[test]
+fn a_plain_insertion_into_text_with_properties_equals_the_general_call() {
+    let state = r#"(list (format "%S" (buffer-string)) (point) (marker-position m-at) (marker-position m-at-t) (buffer-modified-p))"#;
+    for at in [2, 3, 5, 7] {
+        let setup = format!(r#"(insert "abcdef") (put-text-property 2 5 'face 'bold)
+                               (put-text-property 5 6 'rear-nonsticky t) (put-text-property 5 6 'read-only t)
+                               (setq buffer-undo-list t) (set-buffer-modified-p nil) (goto-char {at})
+                               (setq m-at (copy-marker {at}) m-at-t (copy-marker {at} t))"#);
+        let run = |edit: &str| {
+            let mut vm = Vm::new();
+            vm.install_lisp_prelude().unwrap();
+            vm.eval_source(&format!("(progn (set-buffer (get-buffer-create \"p\")) {setup})")).unwrap();
+            let before = crate::insdel::plain_inserts();
+            vm.eval_source(edit).unwrap();
+            (vm.eval_source(state).unwrap().display().unwrap(), crate::insdel::plain_inserts() - before)
+        };
+        let (plain, taken) = run(r#"(insert "xy")"#);
+        let (general, untaken) = run(r#"(progn (make-overlay 1 1) (insert "xy"))"#);
+        assert_eq!((taken, untaken), (1, 0), "at {at}: quietly, then by the general kernel");
+        assert_eq!(plain, general, "at {at}");
+    }
+}
+
+/// Text that refuses an insertion refuses it whichever kernel would store
+/// it: a read-only character before point (rear-sticky, as text is), one
+/// after it made front-sticky, one reached through its category, or a
+/// default read-only.
+#[test]
+fn read_only_text_refuses_a_plain_insertion() {
+    for setup in ["(put-text-property 2 3 'read-only t)",
+                  "(put-text-property 3 4 'front-sticky t) (put-text-property 3 4 'read-only t)",
+                  "(put 'ro-category 'read-only t) (put-text-property 2 3 'category 'ro-category)",
+                  "(put-text-property 1 2 'face 'bold) (set (make-local-variable 'default-text-properties) '(read-only t))"] {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        vm.eval_source(&format!(r#"(progn (set-buffer (get-buffer-create "r")) (setq buffer-undo-list t) (insert "abcdef") {setup} (goto-char 3))"#)).unwrap();
+        let refused = vm.eval_source(r#"(condition-case nil (progn (insert "x") (buffer-string)) (text-read-only 'refused))"#).unwrap();
+        assert_eq!(refused.display().unwrap(), "refused", "{setup}");
+    }
 }
