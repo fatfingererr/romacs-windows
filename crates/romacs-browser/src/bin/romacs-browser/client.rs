@@ -1,0 +1,179 @@
+//! CEF's callbacks for one page: what the page's state and events are made
+//! of. Each handler knows its page by the session's id and updates the
+//! UI thread's state ([`crate::state`]); a changed page is pushed once per
+//! turn of the loop, by one posted flush.
+
+// cef-rs's wrap macros name its traits and types unqualified.
+use cef::*;
+use romacs_browser_proto::{PageEvent, PageState, Push};
+
+use crate::state;
+
+/// The client of the page the session calls PAGE.
+pub fn client(page: u64) -> Client { PageClient::new(page) }
+
+/// A `DevTools` observer for PAGE's calls.
+pub fn observer(page: u64) -> DevToolsMessageObserver { Observer::new(page) }
+
+/// Change PAGE's state with CHANGE, and post a flush if that changed it.
+fn update(page: u64, change: impl FnOnce(&mut PageState)) {
+    let post = state::with(|helper| {
+        let Some(entry) = helper.pages.get_mut(&page) else { return false };
+        let before = entry.state.clone();
+        change(&mut entry.state);
+        entry.dirty |= entry.state != before;
+        let post = entry.dirty && !helper.flush_posted;
+        helper.flush_posted |= post;
+        post
+    });
+    if post == Some(true) {
+        cef::post_task(ThreadId::UI, Some(&mut Flush::new()));
+    }
+}
+
+fn is_main(frame: Option<&mut Frame>) -> bool { frame.is_some_and(|frame| frame.is_main() != 0) }
+
+fn text(value: Option<&CefString>) -> String { value.map(ToString::to_string).unwrap_or_default() }
+
+wrap_task! {
+    struct Flush;
+    impl Task {
+        fn execute(&self) {
+            state::with(state::Helper::flush);
+        }
+    }
+}
+
+wrap_client! {
+    struct PageClient { page: u64 }
+    impl Client {
+        fn display_handler(&self) -> Option<DisplayHandler> { Some(Display::new(self.page)) }
+        fn life_span_handler(&self) -> Option<LifeSpanHandler> { Some(Lifespan::new(self.page)) }
+        fn load_handler(&self) -> Option<LoadHandler> { Some(Load::new(self.page)) }
+        fn render_handler(&self) -> Option<RenderHandler> { Some(Render::new(self.page)) }
+        fn request_handler(&self) -> Option<RequestHandler> { Some(Requests::new(self.page)) }
+    }
+}
+
+wrap_display_handler! {
+    struct Display { page: u64 }
+    impl DisplayHandler {
+        fn on_address_change(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, url: Option<&CefString>) {
+            if is_main(frame) {
+                let url = text(url);
+                update(self.page, |state| state.url = url);
+            }
+        }
+        fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
+            let title = text(title);
+            update(self.page, |state| state.title = title);
+        }
+        fn on_loading_progress_change(&self, _browser: Option<&mut Browser>, progress: f64) {
+            #[expect(clippy::cast_possible_truncation, reason = "a fraction from 0 to 1")]
+            let progress = progress.clamp(0.0, 1.0) as f32;
+            update(self.page, |state| state.progress = progress);
+        }
+    }
+}
+
+wrap_load_handler! {
+    struct Load { page: u64 }
+    impl LoadHandler {
+        fn on_loading_state_change(&self, _browser: Option<&mut Browser>, is_loading: ::std::os::raw::c_int,
+                                   can_go_back: ::std::os::raw::c_int, can_go_forward: ::std::os::raw::c_int) {
+            update(self.page, |state| {
+                state.loading = is_loading != 0;
+                state.can_go_back = can_go_back != 0;
+                state.can_go_forward = can_go_forward != 0;
+            });
+        }
+        fn on_load_end(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, http_status_code: ::std::os::raw::c_int) {
+            if is_main(frame) {
+                state::with(|helper| helper.event(self.page, PageEvent::LoadFinished, i64::from(http_status_code)));
+            }
+        }
+        fn on_load_error(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, error_code: Errorcode,
+                         _error_text: Option<&CefString>, _failed_url: Option<&CefString>) {
+            if is_main(frame) {
+                let code = i64::from(*error_code.as_ref() as i32);
+                state::with(|helper| helper.event(self.page, PageEvent::LoadFailed, code));
+            }
+        }
+    }
+}
+
+wrap_render_handler! {
+    struct Render { page: u64 }
+    impl RenderHandler {
+        fn view_rect(&self, _browser: Option<&mut Browser>, rect: Option<&mut Rect>) {
+            let viewport = state::with(|helper| helper.pages.get(&self.page).map(|entry| entry.viewport)).flatten();
+            if let Some(rect) = rect {
+                (rect.width, rect.height) = viewport.map_or((1, 1), romacs_browser::view::css_size);
+            }
+        }
+        fn screen_info(&self, _browser: Option<&mut Browser>, screen_info: Option<&mut ScreenInfo>) -> ::std::os::raw::c_int {
+            let viewport = state::with(|helper| helper.pages.get(&self.page).map(|entry| entry.viewport)).flatten();
+            let (Some(info), Some(viewport)) = (screen_info, viewport) else { return 0 };
+            let (width, height) = romacs_browser::view::css_size(viewport);
+            info.device_scale_factor = romacs_browser::view::scale(viewport);
+            info.rect = Rect { x: 0, y: 0, width, height };
+            info.available_rect = info.rect.clone();
+            1
+        }
+        fn on_virtual_keyboard_requested(&self, _browser: Option<&mut Browser>, input_mode: TextInputMode) {
+            let editable = *input_mode.as_ref() != sys::cef_text_input_mode_t::CEF_TEXT_INPUT_MODE_NONE;
+            update(self.page, |state| state.editable_focus = editable);
+        }
+    }
+}
+
+wrap_request_handler! {
+    struct Requests { page: u64 }
+    impl RequestHandler {
+        fn on_render_process_terminated(&self, _browser: Option<&mut Browser>, status: TerminationStatus,
+                                        _error_code: ::std::os::raw::c_int, _error_string: Option<&CefString>) {
+            let status = i64::from(*status.as_ref() as i32);
+            state::with(|helper| helper.event(self.page, PageEvent::Crashed, status));
+        }
+    }
+}
+
+wrap_life_span_handler! {
+    struct Lifespan { page: u64 }
+    impl LifeSpanHandler {
+        /// A page opens no window of its own until popups are pages too:
+        /// a windowed popup would land on a display the helper must not use.
+        fn on_before_popup(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, _popup_id: ::std::os::raw::c_int,
+                           _target_url: Option<&CefString>, _target_frame_name: Option<&CefString>,
+                           _target_disposition: WindowOpenDisposition, _user_gesture: ::std::os::raw::c_int,
+                           _popup_features: Option<&PopupFeatures>, _window_info: Option<&mut WindowInfo>,
+                           _client: Option<&mut Option<Client>>, _settings: Option<&mut BrowserSettings>,
+                           _extra_info: Option<&mut Option<DictionaryValue>>,
+                           _no_javascript_access: Option<&mut ::std::os::raw::c_int>) -> ::std::os::raw::c_int {
+            1
+        }
+        fn on_before_close(&self, _browser: Option<&mut Browser>) {
+            let (gone, quit) = state::with(|helper| (helper.closed(self.page), helper.ending && helper.pages.is_empty()))
+                .unwrap_or((None, false));
+            drop(gone);
+            if quit {
+                cef::quit_message_loop();
+            }
+        }
+    }
+}
+
+wrap_dev_tools_message_observer! {
+    struct Observer { page: u64 }
+    impl DevToolsMessageObserver {
+        fn on_dev_tools_method_result(&self, _browser: Option<&mut Browser>, message_id: ::std::os::raw::c_int,
+                                      success: ::std::os::raw::c_int, result: Option<&[u8]>) {
+            let (ok, result) = romacs_browser::cdp::reply(success != 0, result.unwrap_or_default());
+            state::with(|helper| {
+                if let Some((_, request)) = helper.calls.remove(&message_id) {
+                    helper.push(&Push::Reply { request, ok, result });
+                }
+            });
+        }
+    }
+}

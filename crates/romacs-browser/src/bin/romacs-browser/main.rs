@@ -1,0 +1,161 @@
+//! `romacs-browser`: the one process that loads libcef. A Romacs session
+//! starts it in a staged runtime directory with its control socket
+//! (`romacs_browser_proto::stage`), and Chromium starts it again as each of
+//! its subprocesses.
+//!
+//! In every process the first call into libcef checks its ABI
+//! ([`romacs_browser::abi`]); then CEF's `execute_process` runs a
+//! subprocess to its end. The browser process greets the session,
+//! initialises CEF windowless with the profile and the sandbox, says it is
+//! ready, and runs CEF's message loop on its main thread (CEF's UI thread)
+//! until the session asks it to end or goes away. A reader thread posts the
+//! session's requests to that loop.
+
+#![expect(clippy::transmute_ptr_to_ptr, reason = "cef-rs's wrap macros transmute the reference to their base")]
+
+mod client;
+mod ffi;
+mod requests;
+mod state;
+
+use std::ffi::{CString, OsString, c_char};
+use std::os::unix::ffi::OsStringExt;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::ptr::null_mut;
+
+// cef-rs's wrap macros name its traits and types unqualified.
+use cef::*;
+use romacs_browser::{abi, args, control};
+use romacs_browser_proto::{Push, Request, exit};
+
+fn main() {
+    let hash = ffi::api_hash(abi::API, 0);
+    if hash.as_deref() != Some(abi::HASH) {
+        eprintln!("{}", abi::refusal(hash.as_deref(), ffi::version_info()).unwrap_or_default());
+        std::process::exit(exit::ABI);
+    }
+    let invocation = args::parse(std::env::args_os()).unwrap_or_else(|error| {
+        eprintln!("romacs-browser: {error}");
+        std::process::exit(exit::USAGE);
+    });
+    let mut cef_argv = invocation.cef;
+    if invocation.ours.as_ref().is_some_and(|ours| ours.headless) {
+        cef_argv.extend(args::HEADLESS.map(OsString::from));
+    }
+    let main_args = CefArgs::new(cef_argv);
+    let code = cef::execute_process(Some(main_args.get()), None, null_mut());
+    if code >= 0 {
+        std::process::exit(code);
+    }
+    let Some(ours) = invocation.ours else {
+        eprintln!("romacs-browser: usage: romacs-browser --control-fd N --profile DIR [--headless]");
+        std::process::exit(exit::USAGE);
+    };
+    std::process::exit(browser(&ours, &main_args));
+}
+
+/// The browser process, to its exit status.
+fn browser(ours: &args::Args, main_args: &CefArgs) -> i32 {
+    // The helper ends with the session that started it.
+    let _ = rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::TERM));
+    let channel = ffi::adopt(ours.control_fd).map(UnixStream::from).map_err(|error| format!("no control socket at {}: {error}", ours.control_fd))
+        .and_then(control::hello);
+    let (sender, receiver) = match channel {
+        Ok(channel) => channel,
+        Err(error) => {
+            eprintln!("romacs-browser: {error}");
+            return exit::USAGE;
+        }
+    };
+    let settings = settings(&ours.profile);
+    if cef::initialize(Some(main_args.get()), Some(&settings), Some(&mut HelperApp::new()), null_mut()) != 1 {
+        eprintln!("{}", init_failure(cef::get_exit_code(), &ours.profile));
+        return exit::INIT;
+    }
+    state::install(sender);
+    let (cef_version, chromium) = abi::versions(ffi::version_info());
+    state::with(|helper| helper.push(&Push::Ready { cef: cef_version, chromium, api: abi::API.unsigned_abs() }));
+    std::thread::spawn(move || read(receiver));
+    cef::run_message_loop();
+    drop(state::remove());
+    cef::shutdown();
+    0
+}
+
+/// Post each of the session's requests to the UI thread, until it asks the
+/// helper to end or goes away, which ends it too.
+fn read(mut receiver: control::Receiver) {
+    while let Some(request) = receiver.next_request() {
+        let end = request == Request::Shutdown;
+        requests::post(request);
+        if end {
+            return;
+        }
+    }
+    requests::post(Request::Shutdown);
+}
+
+fn settings(profile: &Path) -> Settings {
+    let path = |path: &Path| CefString::from(path.to_string_lossy().as_ref());
+    Settings {
+        windowless_rendering_enabled: 1,
+        no_sandbox: 0,
+        root_cache_path: path(profile),
+        cache_path: path(profile),
+        log_file: path(&profile.join("cef.log")),
+        log_severity: LogSeverity::WARNING,
+        ..Settings::default()
+    }
+}
+
+/// The line that says why CEF refused to initialise with CODE, its result
+/// code; a locked PROFILE's starts with `profile-locked:`.
+fn init_failure(code: i32, profile: &Path) -> String {
+    let locked = [cef::sys::cef_resultcode_t::CEF_RESULT_CODE_PROFILE_IN_USE, cef::sys::cef_resultcode_t::CEF_RESULT_CODE_NORMAL_EXIT_PROCESS_NOTIFIED];
+    if locked.iter().any(|known| *known as i32 == code) {
+        return format!("profile-locked: the profile {} is in use by another process (CEF result {code})", profile.display());
+    }
+    if code == cef::sys::cef_resultcode_t::CEF_RESULT_CODE_INVALID_SANDBOX_STATE as i32 {
+        return format!("init-failed: the sandbox could not start (CEF result {code})");
+    }
+    format!("init-failed: libcef refused to initialise (CEF result {code}); its log is {}", profile.join("cef.log").display())
+}
+
+/// CEF's view of a command line: C strings the arguments point into.
+struct CefArgs {
+    _strings: Vec<CString>,
+    _pointers: Vec<*mut c_char>,
+    args: MainArgs,
+}
+
+impl CefArgs {
+    fn new(argv: Vec<OsString>) -> Self {
+        // An argument from the kernel holds no NUL.
+        let strings: Vec<CString> = argv.into_iter().filter_map(|arg| CString::new(arg.into_vec()).ok()).collect();
+        let mut pointers: Vec<*mut c_char> = strings.iter().map(|arg| arg.as_ptr().cast_mut()).collect();
+        let main = MainArgs { argc: i32::try_from(pointers.len()).unwrap_or(i32::MAX), argv: pointers.as_mut_ptr() };
+        Self { _strings: strings, _pointers: pointers, args: main }
+    }
+
+    fn get(&self) -> &MainArgs { &self.args }
+}
+
+wrap_app! {
+    struct HelperApp;
+    impl App {
+        fn browser_process_handler(&self) -> Option<BrowserProcessHandler> { Some(Process::new()) }
+    }
+}
+
+wrap_browser_process_handler! {
+    struct Process;
+    impl BrowserProcessHandler {
+        /// A second helper on this profile notified this one and exits;
+        /// this one opens nothing for it.
+        fn on_already_running_app_relaunch(&self, _command_line: Option<&mut CommandLine>,
+                                           _current_directory: Option<&CefString>) -> ::std::os::raw::c_int {
+            1
+        }
+    }
+}

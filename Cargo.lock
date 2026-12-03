@@ -540,6 +540,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cef"
+version = "151.0.0+151.3.11"
+dependencies = [
+ "cef-dll-sys",
+]
+
+[[package]]
+name = "cef-dll-sys"
+version = "151.0.0+151.3.11"
+
+[[package]]
 name = "cexpr"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3304,6 +3315,18 @@ name = "romacs-brand"
 version = "0.0.21"
 dependencies = [
  "trybuild",
+]
+
+[[package]]
+name = "romacs-browser"
+version = "0.0.21"
+dependencies = [
+ "cc",
+ "cef",
+ "romacs-browser-proto",
+ "romacs-record",
+ "rustix",
+ "serde_json",
 ]
 
 [[package]]

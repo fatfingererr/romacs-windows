@@ -35,6 +35,7 @@ members = [
     "crates/romacs-gnu-tests",
     "crates/romacs-documents",
     "crates/romacs-browser-proto",
+    "crates/romacs-browser",
 ]
 default-members = [
     "crates/romacs-vm",
@@ -363,6 +364,10 @@ cosmic-text = { git = "https://github.com/eval-exec/cosmic-text", rev = "5951ae9
 # The eval-exec fork's freetype-sys, built from its FreeType and libpng
 # sources with hidden symbols: crates/vendor/freetype-sys/ROMACS.md.
 freetype-sys = { path = "crates/vendor/freetype-sys" }
+# cef-rs's bindings at CEF 151, cut to the API floor the browser helper
+# checks for, and building and linking nothing: crates/vendor/cef/ROMACS.md.
+cef = { path = "crates/vendor/cef" }
+cef-dll-sys = { path = "crates/vendor/cef-dll-sys" }
 # Fork branch: patch (based on the 0.5.15 release revision, 31d81fed).
 # Row-wise baseline JPEG: `McuRowReader` hands back one MCU row at a time, and
 # `is_progressive` is public so a progressive image can be routed to the
