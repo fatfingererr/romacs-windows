@@ -240,28 +240,50 @@ Return the live host process."
                    "log_path = sys.argv[1]\n"
                    "print(json.dumps({'type':'system','subtype':'init','session_id':'" native "'}), flush=True)\n"
                    "for line in sys.stdin:\n"
-                   "    # Append the new turn to the harness log, overflow the 128-byte ring, and ask.\n"
-                   "    with open(log_path, 'a') as f:\n"
-                   "        f.write(json.dumps({'type':'user','uuid':'u-over','parentUuid':'u-1-a','sessionId':'" native "','cwd':'/tmp/proj','timestamp':'2026-12-01T00:00:02Z','message':{'role':'user','content':'overflow prompt'}}) + '\\n')\n"
-                   "        f.write(json.dumps({'type':'assistant','uuid':'a-over','parentUuid':'u-over','sessionId':'" native "','cwd':'/tmp/proj','timestamp':'2026-12-01T00:00:03Z','message':{'id':'m-over','role':'assistant','content':[{'type':'text','text':'recovered-from-log-after-gap'}]}}) + '\\n')\n"
-                   "    print(json.dumps({'type':'control_request','request_id':'ask-gap','request':{'subtype':'can_use_tool','tool_name':'Bash','input':{'command':'ls'}}}), flush=True)\n"
-                   "    print(json.dumps({'type':'assistant','uuid':'a-over','message':{'id':'m-over','role':'assistant','content':[{'type':'text','text':'X'*400}]}}), flush=True)\n"))
+                   "    obj = json.loads(line)\n"
+                   "    kind = obj.get('type')\n"
+                   "    if kind == 'user':\n"
+                   "        with open(log_path, 'a') as f:\n"
+                   "            f.write(json.dumps({'type':'user','uuid':'u-over','parentUuid':'u-1-a','sessionId':'" native "','cwd':'/tmp/proj','timestamp':'2026-12-01T00:00:02Z','message':{'role':'user','content':'overflow prompt'}}) + '\\n')\n"
+                   "            f.write(json.dumps({'type':'assistant','uuid':'a-over','parentUuid':'u-over','sessionId':'" native "','cwd':'/tmp/proj','timestamp':'2026-12-01T00:00:03Z','message':{'id':'m-over','role':'assistant','content':[{'type':'text','text':'recovered-from-log-after-gap'}]}}) + '\\n')\n"
+                   "    elif kind == 'overflow':\n"
+                   "        print(json.dumps({'type':'control_request','request_id':'ask-gap','request':{'subtype':'can_use_tool','tool_name':'Bash','input':{'command':'ls'}}}), flush=True)\n"
+                   "        print(json.dumps({'type':'assistant','uuid':'a-over','message':{'id':'m-over','role':'assistant','content':[{'type':'text','text':'X'*400}]}}), flush=True)\n"))
           (setq proc (romacs-agent-ring-tests--start-host
                       host dir sock (list "--ring" "--log" log "--ring-cap" "128") (list "python3" script log)))
           (romacs-agent-ring-tests--wait (lambda () (file-exists-p sock)) 5 "socket")
           (let ((session (romacs-agent--load dir)))
             (romacs-agent-ring-tests--wait (lambda () (romacs-agent-caught-up session)) 5 "attach")
+            ;; Start the turn with a short line that fits in the 128-byte cap.
             (process-send-string
              (romacs-agent-connection session)
              (concat (json-serialize
-                      (romacs-mcp--object "write" (json-serialize
-                                                   (romacs-mcp--object "type" "user" "uuid" "u-over"
-                                                                       "message" (romacs-mcp--object "role" "user" "content" "overflow prompt")))))
+                      (romacs-mcp--object "write" (json-serialize (romacs-mcp--object "type" "user"))))
+                     "\n"))
+            (romacs-agent-ring-tests--wait
+             (lambda ()
+               (with-temp-buffer
+                 (insert-file-contents log)
+                 (string-search "recovered-from-log-after-gap" (buffer-string))))
+             5 "log append")
+            (let ((meta (plist-get (romacs-agent--fetch-ring session) :meta)))
+              (should-not (eq (gethash "gap" meta) t))
+              (should (< (gethash "turnLog" meta) (file-attribute-size (file-attributes log)))))
+            ;; Now drive the ask and 400-byte overflow.
+            (process-send-string
+             (romacs-agent-connection session)
+             (concat (json-serialize
+                      (romacs-mcp--object "write" (json-serialize (romacs-mcp--object "type" "overflow"))))
                      "\n"))
             (romacs-agent-ring-tests--wait
              (lambda ()
                (when-let* ((snap (romacs-agent--fetch-ring session)))
-                 (eq (gethash "gap" (plist-get snap :meta)) t)))
+                 (and (eq (gethash "gap" (plist-get snap :meta)) t)
+                      (cl-some (lambda (r)
+                                 (let ((out (gethash "out" r)))
+                                   (and (hash-table-p out)
+                                        (equal (gethash "request_id" out) "ask-gap"))))
+                               (plist-get snap :records)))))
              5 "ring gap")
             (setq chat (romacs-agent-show session '(display-buffer-same-window)))
             (with-current-buffer chat
