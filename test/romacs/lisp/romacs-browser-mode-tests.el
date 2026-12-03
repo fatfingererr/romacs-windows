@@ -80,6 +80,26 @@ URL once, capped; about: and data: are not recorded."
     (let ((romacs-browser-history-max 1) (romacs-browser--history-loaded nil))
       (should (equal (romacs-browser-history) '(("https://c.example/" . "C")))))))
 
+(ert-deftest romacs-browser-history-url-stays-one-line ()
+  "A URL with a tab, newline or return is written as one line, those
+percent-encoded."
+  (romacs-browser-tests--with-history
+    (romacs-browser-history-add "https://a.example/x\ty\nz\r" "A")
+    (should (equal (romacs-browser-tests--lines file) '("https://a.example/x%09y%0Az%0D\tA")))))
+
+(ert-deftest romacs-browser-exceptions-set-rebuilds-the-route-maps ()
+  "Setting an exception list through Customize or `setopt' drops the
+keymaps built from the old one; an event of a page the buffer no longer
+shows is ignored."
+  (let ((romacs-browser--route-maps '(insert . passthrough))
+        (romacs-browser-insert-exceptions romacs-browser-insert-exceptions))
+    (customize-set-variable 'romacs-browser-insert-exceptions '("C-x"))
+    (should-not romacs-browser--route-maps))
+  (with-temp-buffer
+    (setq-local romacs-browser-page 2)
+    (cl-letf (((symbol-function 'romacs-browser--retitle) (lambda (&rest _) (error "Retitled"))))
+      (romacs-browser--on-event 1 'state '(:title "Old")))))
+
 (ert-deftest romacs-browser-history-compacts-past-twice-the-cap ()
   "A file of more than twice the cap is rewritten with the kept entries,
 oldest first; one within it is left as it is."
@@ -187,6 +207,7 @@ Passthrough ignores both; a load ends in the state its focus calls for.
 Each state has its map."
   (with-temp-buffer
     (romacs-browser-mode)
+    (setq romacs-browser-page 1)
     (cl-letf (((symbol-function 'romacs-browser-page-state) (lambda (_) '(:url "about:blank")))
               ((symbol-function 'romacs-browser-history-add) #'ignore))
       (should (eq romacs-browser-key-state 'normal))
@@ -366,6 +387,24 @@ tries again."
                 (should (equal (romacs-browser-tests--surface-id) 10))))
             (kill-buffer buffer)
             (should (= (length freed) 4))))))))
+
+(ert-deftest romacs-browser-views-skip-a-page-dead-before-its-death-is-handled ()
+  "A window change after the browser was shut down, before the page's
+death reached Lisp, tells the dead page nothing and signals nothing."
+  (romacs-browser-tests--with-stub
+    (save-window-excursion
+      (delete-other-windows)
+      (let* ((buffer (romacs-browser-make-buffer (romacs-browser-tests--file dir "a.html" "<title>A</title>")))
+             (page (buffer-local-value 'romacs-browser-page buffer)))
+        (switch-to-buffer buffer)
+        (romacs-browser-wait-load page 30)
+        (cl-letf (((symbol-function 'romacs-browser--gone) #'ignore))
+          (romacs-browser-shutdown)
+          (should (romacs-browser-tests--until (lambda () (plist-get (romacs-browser-page-state page) :dead))))
+          (split-window-horizontally)
+          (romacs-browser--sync-views)
+          (should (car (with-current-buffer buffer romacs-browser--view))))
+        (kill-buffer buffer)))))
 
 (ert-deftest romacs-browser-reopen-before-the-death-is-handled-frees-the-surface ()
   "`g' on a page that died before its death event reached Lisp frees the
@@ -602,8 +641,7 @@ its labels go once it answers."
 
 (ert-deftest romacs-browser-hint-to-a-field-enters-insert-cef ()
   "Following a hint to a text field enters Insert, and C-g blurs the
-field and returns to Normal.  CEF reports no `:editable-focus' for a
-focus a script makes, which is what a hint does."
+field and returns to Normal."
   (romacs-browser-tests--with-cef
     (let ((buffer (romacs-browser-tests--open
                    (romacs-browser-tests--file dir "a.html" (format romacs-browser-tests--links "about:blank")))))

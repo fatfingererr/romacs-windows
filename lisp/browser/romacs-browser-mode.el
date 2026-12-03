@@ -110,23 +110,32 @@ generated bindings that send every other key to the page.")
   "Keys of a browser buffer in Passthrough that stay with Romacs, above
 the generated bindings that send every other key to the page.")
 
+(defvar romacs-browser--route-maps nil
+  "The Insert and Passthrough keymaps, (INSERT . PASSTHROUGH), built on
+first use: each state's own map over generated bindings to the page.")
+
+(defun romacs-browser--set-exceptions (symbol value)
+  "Set exception list SYMBOL to VALUE, and drop the keymaps built from
+the old one (`romacs-browser--route-maps')."
+  (set-default symbol value)
+  (setq romacs-browser--route-maps nil))
+
 (defcustom romacs-browser-insert-exceptions '("C-x" "M-x" "C-h")
   "Keys that keep their Emacs bindings in Insert, as `kbd' strings.
 `romacs-browser-insert-map' binds C-g, ESC, C-q and C-y besides.  After
-changing this outside Customize, set `romacs-browser--route-maps' to nil."
+a plain `setq' of it, set `romacs-browser--route-maps' to nil; Customize
+and `setopt' do that."
   :type '(repeat string)
+  :set #'romacs-browser--set-exceptions
   :group 'romacs-browser)
 
 (defcustom romacs-browser-passthrough-exceptions '("C-c" "C-x" "M-x" "C-g")
   "Keys that keep their Emacs bindings in Passthrough, as `kbd' strings.
-After changing this outside Customize, set `romacs-browser--route-maps'
-to nil."
+After a plain `setq' of it, set `romacs-browser--route-maps' to nil;
+Customize and `setopt' do that."
   :type '(repeat string)
+  :set #'romacs-browser--set-exceptions
   :group 'romacs-browser)
-
-(defvar romacs-browser--route-maps nil
-  "The Insert and Passthrough keymaps, (INSERT . PASSTHROUGH), built on
-first use: each state's own map over generated bindings to the page.")
 
 (defun romacs-browser--route-maps ()
   "The Insert and Passthrough keymaps, built once from the exception lists
@@ -222,12 +231,19 @@ area too."
   (romacs-browser--set-key-state 'normal)
   (romacs-browser--use-state-map))
 
-(defun romacs-browser--on-event (_page type plist)
-  "React to this buffer's page event TYPE with PLIST: a state's title and
+(defun romacs-browser--on-event (page type plist)
+  "React to this buffer's PAGE's event TYPE with PLIST, unless the buffer
+shows another page since: a state's title and
 focus edge; a finished load's history entry, and outside Passthrough the
 key state the loaded page's focus calls for (Insert in a text field the
 page focused, such as an `autofocus' one, else Normal); a death's line
 in place of the page."
+  (when (eq page romacs-browser-page)
+    (romacs-browser--on-own-event type plist)))
+
+(defun romacs-browser--on-own-event (type plist)
+  "React to the event TYPE with PLIST of the page this buffer shows, as
+`romacs-browser--on-event' says."
   (pcase type
     ((or 'crashed 'dead 'start-failed) (romacs-browser--gone type plist))
     ('state (romacs-browser--retitle (plist-get plist :title))
@@ -330,6 +346,7 @@ start dies in turn, and the same key tries again."
          (url (plist-get (romacs-browser-page-state dead) :url)))
     (when (member url '(nil "")) (user-error "This buffer's page had no URL"))
     (romacs-browser-view-open url)
+    (setq romacs-browser--hint-context nil)
     (remhash dead romacs-browser--buffers)
     (ignore-errors (romacs-browser-close-page dead))
     (setq romacs-browser--editable-focus nil)))
@@ -450,8 +467,8 @@ field enters Insert."
     (when element
       (pcase action
         ((or 'follow 'focus)
-         ;; A focus a script makes is no user's: CEF reports no editable
-         ;; focus for it, so Insert is entered here.
+         ;; The page reports the focus too, but only after this command:
+         ;; Insert now, so the next key goes to the field.
          (when (eq (romacs-browser-hint-act page element action) 'editable)
            (romacs-browser--set-key-state 'insert)))
         ('new-buffer (if (plist-get element :href) (romacs-browser-open-url (plist-get element :href) t)

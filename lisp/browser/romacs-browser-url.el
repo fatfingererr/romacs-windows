@@ -115,6 +115,10 @@ KEYWORD names; any other text searches the default engine.  Signals a
   "TITLE as one history field: tabs, newlines and returns made spaces."
   (replace-regexp-in-string "[\t\n\r]" " " (or title "")))
 
+(defun romacs-browser--sanitize-url (url)
+  "URL as one history field: tabs, newlines and returns percent-encoded."
+  (replace-regexp-in-string "[\t\n\r]" (lambda (c) (format "%%%02X" (aref c 0))) url t t))
+
 (defun romacs-browser--history-line-entry (line)
   "The (URL . TITLE) of a history file LINE, or nil for a blank line."
   (unless (string-empty-p line)
@@ -214,15 +218,16 @@ when it has grown past twice the cap."
     (nreverse entries)))
 
 (defun romacs-browser--history-recordable-p (url)
-  "Whether a visit to URL belongs in the history: not about: or data:."
+  "Whether a visit to URL belongs in the history: not about:, data:,
+chrome: or devtools:."
   (and (stringp url) (not (string-empty-p url))
        (not (string-match-p "\\`\\(?:about\\|data\\|chrome\\|devtools\\):" url))))
 
 (defun romacs-browser-history-add (url title)
-  "Append a visit to URL titled TITLE to the history file.
+  "Append a visit to URL titled TITLE to the history file, as one line.
 A read history puts URL at its front; one not yet read stays unread."
   (when (romacs-browser--history-recordable-p url)
-    (let ((entry (cons url (romacs-browser--sanitize-title title))))
+    (let ((entry (cons (romacs-browser--sanitize-url url) (romacs-browser--sanitize-title title))))
       (make-directory (file-name-directory (expand-file-name romacs-browser-history-file)) t)
       (let ((coding-system-for-write 'utf-8-unix))
         (write-region (concat (car entry) "\t" (cdr entry) "\n") nil romacs-browser-history-file 'append 'silent))

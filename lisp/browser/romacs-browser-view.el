@@ -97,26 +97,33 @@ the device pixels in one unit (X . Y)."
 
 (defun romacs-browser--tell-view (page want)
   "Tell PAGE what of WANT (as `romacs-browser--view' says it) differs from
-what it was last told, redrawing the buffer when its size changed."
-  (pcase-let ((`(,size ,pixels ,scale ,hidden ,focused) want)
-              (`(,old-size ,old-pixels ,old-scale ,old-hidden ,old-focused) romacs-browser--view))
-    (setq romacs-browser--view want)
-    (unless (and (equal size old-size) (equal pixels old-pixels) (equal scale old-scale))
+what it was last told, then record WANT, redrawing the buffer when its
+size changed.  A call that fails records nothing, so the next try tells
+it all again."
+  (pcase-let* ((`(,size ,pixels ,scale ,hidden ,focused) want)
+               (`(,old-size ,old-pixels ,old-scale ,old-hidden ,old-focused) romacs-browser--view)
+               (resized (not (and (equal size old-size) (equal pixels old-pixels) (equal scale old-scale)))))
+    (when resized
       (let ((device (romacs-browser--device-size size pixels)))
-        (romacs-browser--resize page (car device) (cdr device) scale))
-      (romacs-browser--draw))
+        (romacs-browser--resize page (car device) (cdr device) scale)))
     (unless (eq hidden old-hidden) (romacs-browser--hidden page hidden))
-    (unless (eq focused old-focused) (romacs-browser--focus page focused))))
+    (unless (eq focused old-focused) (romacs-browser--focus page focused))
+    (setq romacs-browser--view want)
+    (when resized (romacs-browser--draw))))
 
 (defun romacs-browser--sync-views (&rest _)
-  "Fit each browser buffer's page to the windows showing it: its size,
-whether it is hidden, and whether it has the focus.  The window hooks
-call it; it tells a page only what changed."
+  "Fit each browser buffer's live page to the windows showing it: its
+size, whether it is hidden, and whether it has the focus.  The window
+hooks call it; it tells a page only what changed, skips a dead one whose
+death Lisp has not handled yet, and reports a failed call as a message,
+going on with the other pages."
   (maphash (lambda (page buffer)
              (when (buffer-live-p buffer)
                (with-current-buffer buffer
-                 (when (and romacs-browser--view (eq page romacs-browser-page))
-                   (romacs-browser--tell-view page (romacs-browser--want-view buffer))))))
+                 (when (and romacs-browser--view (eq page romacs-browser-page)
+                            (not (plist-get (romacs-browser-page-state page) :dead)))
+                   (with-demoted-errors "Browser view: %S"
+                     (romacs-browser--tell-view page (romacs-browser--want-view buffer)))))))
            romacs-browser--buffers))
 
 (defun romacs-browser--free-surface ()
