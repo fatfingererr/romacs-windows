@@ -86,23 +86,37 @@ struct Owned {
 
 fn lock(owned: &Mutex<Owned>) -> MutexGuard<'_, Owned> { owned.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }
 
+impl Owned {
+    /// Let go of the helper, waiting on nothing: the link drops, a helper
+    /// not ready yet has its group killed (its start then fails and is
+    /// dropped), and what is left to end comes back as a job.
+    fn let_go(&mut self) -> Job {
+        // The start reaps it, so its pid still names its group.
+        if let Some((pid, pidfd)) = &self.waiting { let _ = romacs_keeper::spawn::signal(pidfd, Some(*pid), libc::SIGKILL); }
+        let connection = match std::mem::take(&mut self.link) { Link::Running(connection) => Some(connection), _ => None };
+        Job::End { connection, temporary: std::mem::take(&mut self.temporary) }
+    }
+}
+
+/// End CONNECTION's helper: send it `Shutdown`, give it a moment, then
+/// kill its group. Then remove the TEMPORARY profiles it used.
+fn end_helper(connection: Option<Connection>, temporary: Vec<PathBuf>) {
+    if let Some(connection) = connection {
+        let _ = send(&connection.stream, &Request::Shutdown);
+        browser_start::end(&connection.child, Duration::from_secs(1));
+    }
+    for dir in temporary { let _ = std::fs::remove_dir_all(dir); }
+}
+
 /// Ends the session's helper from wherever the session ends.
 #[derive(Clone)]
 pub struct Shutdown(Arc<Mutex<Owned>>);
 
 impl Shutdown {
-    /// Drop the link: send a running helper `Shutdown`, give it a moment,
-    /// then kill its group; kill the group of one not ready yet, whose start
-    /// then fails and is dropped. The temporary profiles are removed.
+    /// Let go of the helper and end it here, waiting up to a second or so.
     pub fn run(&self) {
-        let mut owned = lock(&self.0);
-        if let Link::Running(connection) = std::mem::take(&mut owned.link) {
-            let _ = send(&connection.stream, &Request::Shutdown);
-            browser_start::end(&connection.child, Duration::from_secs(1));
-        }
-        // The start reaps it, so its pid still names its group.
-        if let Some((pid, pidfd)) = &owned.waiting { let _ = romacs_keeper::spawn::signal(pidfd, Some(*pid), libc::SIGKILL); }
-        for dir in owned.temporary.drain(..) { let _ = std::fs::remove_dir_all(dir); }
+        let end = lock(&self.0).let_go();
+        if let Job::End { connection, temporary } = end { end_helper(connection, temporary); }
     }
 }
 
@@ -122,11 +136,13 @@ fn eventfd() -> Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd), String> {
     Ok((ours, theirs))
 }
 
-/// A start for the service thread: the open that asked for it, and the
-/// mirror's generation it serves.
-struct Job {
-    open: BrowserOpen,
-    generation: u64,
+/// The service thread's work, done in order.
+enum Job {
+    /// End a helper the session let go of (`end_helper`).
+    End { connection: Option<Connection>, temporary: Vec<PathBuf> },
+    /// Start a helper for the open that asked, serving the mirror's
+    /// GENERATION.
+    Start { open: BrowserOpen, generation: u64 },
 }
 
 /// The session's pages, behind one helper.
@@ -161,9 +177,10 @@ impl Service {
     }
 
     /// Ask the service thread for a helper for OPEN, FIRST its first
-    /// request: never waits.
+    /// request: never waits. The helper before it, dead or lingering, is
+    /// the thread's to end first.
     fn start(&mut self, open: &BrowserOpen, first: Request) -> Result<(), String> {
-        self.shutdown_handle().run();
+        self.retire()?;
         let generation = {
             let mut mirror = self.shared.mirror();
             mirror.gone = None;
@@ -173,7 +190,22 @@ impl Service {
         let mut owned = self.owned();
         (owned.link, owned.error) = (Link::Starting(vec![first]), None);
         drop(owned);
-        self.jobs()?.send(Job { open: open.clone(), generation }).map_err(|_| "The browser service thread ended".to_owned())
+        self.post(Job::Start { open: open.clone(), generation })
+    }
+
+    /// Let go of the helper, and hand what is left of it to the service
+    /// thread to end.
+    fn retire(&mut self) -> Result<(), String> {
+        let end = self.owned().let_go();
+        match end {
+            Job::End { connection: None, temporary } if temporary.is_empty() => Ok(()),
+            end => self.post(end),
+        }
+    }
+
+    /// Queue JOB for the service thread.
+    fn post(&mut self, job: Job) -> Result<(), String> {
+        self.jobs()?.send(job).map_err(|_| "The browser service thread ended".to_owned())
     }
 
     /// The service thread's queue, starting the thread the first time.
@@ -205,17 +237,23 @@ impl Drop for Service {
     fn drop(&mut self) { self.shutdown_handle().run(); }
 }
 
-/// The service thread: start a helper for each job, until the service
-/// is dropped.
+/// The service thread: end and start helpers as the jobs say, until the
+/// service is dropped.
 fn serve(jobs: &Receiver<Job>, shared: &Arc<Shared>, owned: &Arc<Mutex<Owned>>) {
     for job in jobs {
-        let started = start(&job.open, owned);
-        settle(shared, owned, job.generation, started);
+        match job {
+            Job::End { connection, temporary } => end_helper(connection, temporary),
+            Job::Start { open, generation } => {
+                let started = start(&open, shared, owned, generation);
+                settle(shared, owned, generation, started);
+            }
+        }
     }
 }
 
-/// A ready helper for OPEN, from the first runtime that gives one.
-fn start(open: &BrowserOpen, owned: &Arc<Mutex<Owned>>) -> Result<Helper, String> {
+/// A ready helper for OPEN, from the first runtime that gives one, unless
+/// the session gives up on start GENERATION first.
+fn start(open: &BrowserOpen, shared: &Shared, owned: &Arc<Mutex<Owned>>, generation: u64) -> Result<Helper, String> {
     let helper = open.helper.clone().unwrap_or_else(default_helper);
     let temporary = || {
         let dir = temporary_profile()?;
@@ -229,8 +267,9 @@ fn start(open: &BrowserOpen, owned: &Arc<Mutex<Owned>>) -> Result<Helper, String
     let waiting = |child: Option<&romacs_keeper::spawn::Child>| {
         lock(owned).waiting = child.and_then(|child| Some((child.pid, child.pidfd.try_clone().ok()?)));
     };
+    let wanted = || matches!(lock(owned).link, Link::Starting(_)) && shared.mirror().generation == generation;
     browser_start::start(&Start { cef_path: &open.cef_path, helper: &helper, profile: &profile, stage_root: &stage_root(),
-                                  temporary: &temporary, waiting: &waiting })
+                                  temporary: &temporary, waiting: &waiting, wanted: &wanted })
 }
 
 /// Settle the start of GENERATION: a ready helper takes the queued
@@ -429,7 +468,7 @@ impl BrowserHost for Service {
     }
 
     fn shutdown(&mut self) {
-        self.shutdown_handle().run();
+        let _ = self.retire();
         let mut mirror = self.shared.mirror();
         mirror.die();
         self.shared.publish(&mirror);

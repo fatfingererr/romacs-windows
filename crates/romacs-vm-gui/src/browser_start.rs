@@ -49,9 +49,10 @@ pub(crate) enum Failure {
 }
 
 /// What a start asks for: the runtimes' directories, the helper program,
-/// the profile, the staging root, where a temporary profile goes, and who
-/// is told of each helper while it is not ready yet (Some), and once it no
-/// longer waits on it (None), so that a shutdown can end it.
+/// the profile, the staging root, where a temporary profile goes, who is
+/// told of each helper while it is not ready yet (Some), and once it no
+/// longer waits on it (None), so that a shutdown can end it, and whether
+/// the session still wants the start, asked before each runtime.
 pub(crate) struct Start<'a> {
     pub(crate) cef_path: &'a [PathBuf],
     pub(crate) helper: &'a Path,
@@ -59,6 +60,7 @@ pub(crate) struct Start<'a> {
     pub(crate) stage_root: &'a Path,
     pub(crate) temporary: &'a dyn Fn() -> std::io::Result<PathBuf>,
     pub(crate) waiting: &'a dyn Fn(Option<&spawn::Child>),
+    pub(crate) wanted: &'a dyn Fn() -> bool,
 }
 
 /// A ready helper, from the first runtime in START's path that gives one.
@@ -73,6 +75,7 @@ pub(crate) fn start(start: &Start<'_>) -> Result<Helper, String> {
     let runtimes = stage::find(start.cef_path);
     let mut tried = Vec::new();
     for runtime in &runtimes {
+        if !(start.wanted)() { return Err("The session gave up the browser's start.".into()); }
         let dir = runtime.library_dir().to_path_buf();
         match try_runtime(start, runtime) {
             Ok(helper) => return Ok(helper),

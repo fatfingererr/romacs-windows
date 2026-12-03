@@ -273,6 +273,18 @@ dead with a `dead' event, and the next page starts a new helper."
         (should (equal (plist-get (romacs-browser-wait-load next 30) :title) "B"))
         (should (plist-get (romacs-browser-status) :running))))))
 
+(ert-deftest romacs-browser-reopen-never-waits-for-the-old-helper ()
+  "A page opened after the helper died returns at once, while the old
+helper process lingers; the old one is ended in the background."
+  (romacs-browser-tests--with 'stub
+    (let ((page (romacs-browser-open-page (romacs-browser-tests--page dir "a.html" "A"))))
+      (romacs-browser-wait-load page 30)
+      (should (equal (cadr (should-error (romacs-browser-call page "Stub.hang-up" nil 30))) "browser helper exited"))
+      (let* ((started (float-time))
+             (next (romacs-browser-open-page (romacs-browser-tests--page dir "b.html" "B"))))
+        (should (< (- (float-time) started) 0.05))
+        (should (equal (plist-get (romacs-browser-wait-load next 30) :title) "B"))))))
+
 (defun romacs-browser-tests--close-all (pages)
   "Close PAGES, each owned by a buffer, and deliver events until each is closed."
   (let* ((open (copy-sequence pages))
