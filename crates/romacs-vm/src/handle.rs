@@ -77,6 +77,11 @@ impl<'vm> Local<'vm> {
     pub fn bytes(self) -> Result<&'vm [u8]> {
         self.vm.bytes_value(self.value)
     }
+    /// UTF-8 text of a string value (ASCII unibyte or UTF-8 multibyte);
+    /// `None` for non-strings or strings holding raw non-UTF-8 bytes.
+    pub fn as_str(self) -> Option<&'vm str> {
+        self.vm.str_view(self.value)?.as_str()
+    }
     /// The node this buffer occupies in the order arena, for image tests.
     #[cfg(feature = "test-hooks")]
     pub fn buffer_order_node(self) -> Option<u32> {

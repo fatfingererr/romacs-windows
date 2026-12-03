@@ -67,7 +67,7 @@ fn put(h: &Arc<()>) -> Op<H> {
 }
 
 fn insert(at: usize, piece: Piece, with: Option<&Arc<()>>) -> Op<H> {
-    let len = piece.text.len();
+    let len = piece.len();
     let props: Vec<_> = with
         .map(|h| {
             (
@@ -132,12 +132,15 @@ fn an_abandoned_bulk_insert_keeps_no_page() {
         apply(&mut s, empty());
         let snap = snapshot.then(|| s.snapshot(ID));
         let piece = Piece::plain(&"x".repeat(4 << 20));
-        let page = Arc::downgrade(&piece.text);
+        let pages = piece.weak_backings();
         let mut t = s.begin(ID, head(&s).whole()).expect("begins");
         assert!(t.apply(insert(0, piece, None)).is_ok());
         drop(t);
         assert_eq!(head(&s).text().len_bytes(), 26);
-        assert_eq!(page.strong_count(), 0, "snapshot held: {snapshot}");
+        assert!(
+            pages.iter().all(|p| p.strong_count() == 0),
+            "snapshot held: {snapshot}"
+        );
         drop((s, snap));
     }
 }
@@ -170,11 +173,11 @@ fn a_reader_of_a_writable_clone_holds_only_what_it_read() {
     assert!(fork.apply(empty(), &mut place).is_ok());
     let reader = fork.clone();
     let piece = Piece::plain(&"x".repeat(4 << 20));
-    let page = Arc::downgrade(&piece.text);
+    let pages = piece.weak_backings();
     assert!(fork.apply(insert(0, piece, None), &mut place).is_ok());
     drop(fork);
     assert_eq!((reader.text().len_bytes(), reader.version()), (26, 1));
-    assert_eq!(page.strong_count(), 0);
+    assert!(pages.iter().all(|p| p.strong_count() == 0));
     drop((s, published, reader));
 }
 
