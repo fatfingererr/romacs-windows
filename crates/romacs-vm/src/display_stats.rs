@@ -83,7 +83,7 @@ pub(crate) struct DisplayStats {
     /// `romacs-display-check`, still changed (`Vm::trigger_missed`).
     pub(crate) trigger_misses: u64,
     /// Pieces of the status bar's line spliced in unexpanded
-    /// (`Vm::mode_line_spliced').
+    /// (`Vm::bar_drawn').
     pub(crate) pieces_reused: u64,
     /// The thread's instruction counter and the conses made, at the begin
     /// of the cycle under way.

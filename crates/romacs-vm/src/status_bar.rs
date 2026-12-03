@@ -6,7 +6,11 @@
 //! the host measures for its faces.
 use super::mode_line;
 use crate::{data::Object, *};
-use romacs_layout_input::{BandMarks, Face, FaceHandle, FaceRun, Pill, Segment, StatusBarSnapshot, TextSlice};
+use romacs_layout_input::{BandMarks, Face, FaceHandle, FaceRun, StatusBarSnapshot, TextSlice};
+
+#[path = "status_bar_parts.rs"]
+mod parts;
+pub(crate) use parts::Parts;
 
 /// What the bar's expansion depends on (`Vm::bar_key').
 #[derive(Clone, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
@@ -45,9 +49,6 @@ pub(crate) struct BarPlan {
     pub(crate) place: (u32, u32, u32, u32),
     pub(crate) key: BarKey,
 }
-
-/// The corner radius of a segment's pill, in pixels.
-const PILL_RADIUS: u32 = 6;
 
 impl Vm {
     /// The window GNU's mode-line face rule treats as selected
@@ -104,15 +105,13 @@ impl Vm {
         // bar's faces as it would the window's own mode line.
         let table = self.window_faces(owner)?;
         let modified = matches!(self.object(buffer)?, Object::Buffer(b) if b.state.modified());
-        let band = self.status_bar_band(owner, columns, key.stable())?;
-        // Kept for a click, which reads it as a string (`status_bar_target').
-        self.status_bar_line = band.clone().map(super::BarLine);
+        let drawn = self.status_bar_band(owner, columns, &key)?.unwrap_or_default();
         let ft = self.face_table(&table);
         let base_name = if self.named(ft, "mode-line-active").is_some() { "mode-line-active" } else { "mode-line" };
         let base = self.named(ft, base_name).ok_or("mode-line face required")?;
-        let (text, runs, props, segments) = band.map_or_else(Default::default, |band| (band.text, band.runs, band.props, band.segments));
         // Its pills read whether its buffer is modified (`romacs-pill-modified').
-        let marks = self.band_marks(&text, &props, &segments, &table, base_name, if modified { text.len() } else { 0 })?;
+        let marks = BandMarks { segments: self.bar_segments(&drawn.segments, &table, base_name, modified), icons: vec![] };
+        let (text, runs) = (drawn.text, drawn.runs);
         // The bar's faces: its base face first, then those its runs use.
         let ft = self.face_table(&table);
         let mut faces = vec![ft.face(base)];
@@ -210,125 +209,6 @@ impl Vm {
         Ok(LineKey { id, buffer: buffer.0, name: state.name.clone(), format, modiff: state.modiff, modified: state.modified(),
                      point, start, size, accessible: (accessible.start.0, accessible.end.0) })
     }
-    /// The marks of a bar's TEXT: its segments, from the `:propertize'
-    /// constructs that name one (SEGMENTS, which own all they expanded to)
-    /// and from strings that carry `romacs-segment' (PROPS), each a pill on
-    /// the background of its `romacs-pill' face, its text in the foreground
-    /// of its `romacs-pill-text' face; and each character a `romacs-icon'
-    /// alist names, drawn as that icon (`icon_index'). A pill that starts
-    /// before MODIFIED, a byte, has its text in the foreground of its
-    /// `romacs-pill-modified' face where it names one: the bar's own
-    /// line, whose buffer is modified.
-    pub(super) fn band_marks(&mut self, text: &str, props: &[(std::ops::Range<usize>, mode_line::Projected)],
-                  segments: &[(std::ops::Range<usize>, mode_line::Projected)], table: &super::TableRef, base: &str, modified: usize) -> Result<BandMarks> {
-        let mut marks = BandMarks::default();
-        // Every segment's faces under one table, before the icon work.
-        let ft = self.face_table(table);
-        let structural: Vec<Segment> = segments.iter().filter_map(|(bytes, projected)| self.segment_of(bytes, projected, ft, base, bytes.start < modified)).collect();
-        let found: Vec<Option<Segment>> = props.iter().map(|(bytes, projected)| self.segment_of(bytes, projected, ft, base, bytes.start < modified)).collect();
-        // A string's segment inside a construct of the same name is that
-        // construct's: each name's ranges, ordered, searched per run.
-        let mut by_name: std::collections::HashMap<&str, Vec<std::ops::Range<usize>>> = std::collections::HashMap::new();
-        for s in &structural { by_name.entry(s.name.as_str()).or_default().push(s.bytes.clone()); }
-        for ranges in by_name.values_mut() { ranges.sort_by_key(|r| r.start); }
-        let contained = |name: &str, bytes: &std::ops::Range<usize>| by_name.get(name).is_some_and(|ranges| {
-            let at = ranges.partition_point(|r| r.start <= bytes.start);
-            at > 0 && ranges[at - 1].end >= bytes.end
-        });
-        let mut icons: Option<std::collections::HashMap<u64, char>> = None;
-        for ((bytes, projected), segment) in props.iter().zip(found) {
-            if let Some(segment) = segment && !contained(&segment.name, bytes) {
-                match marks.segments.last_mut() {
-                    // One segment's pieces are adjacent runs of its name.
-                    Some(last) if last.name == segment.name && last.bytes.end == segment.bytes.start && last.pill == segment.pill => {
-                        last.bytes.end = segment.bytes.end;
-                    }
-                    _ => marks.segments.push(segment),
-                }
-            }
-            let Some((_, alist)) = projected.iter().find(|(name, _)| *name == "romacs-icon") else { continue };
-            let icons = match &icons { Some(icons) => icons, None => icons.insert(self.icon_index()?) };
-            if icons.is_empty() { continue; }
-            // The piece's own alist, its first entry per character (assq),
-            // resolved to icons once.
-            let mut own: std::collections::HashMap<i64, Option<char>> = std::collections::HashMap::new();
-            for (key, name) in self.ml_icon_alist(alist) {
-                if !own.contains_key(&key) { own.insert(key, icons.get(&self.intern(&name).0).copied()); }
-            }
-            for (at, c) in text[bytes.clone()].char_indices() {
-                if let Some(&Some(icon)) = own.get(&(c as i64)) { marks.icons.push((bytes.start + at, icon)); }
-            }
-        }
-        marks.segments.extend(structural);
-        marks.segments.sort_by_key(|s| (s.bytes.start, std::cmp::Reverse(s.bytes.end)));
-        Ok(marks)
-    }
-    /// Fit BAND, a marked band, into COLUMNS (VM2-MODE-LINE): drop each
-    /// character its `romacs-icon' alist maps to `none', then whole
-    /// segments that have a `romacs-priority', the lowest first (of equal
-    /// ones the later), until the rest is no wider; a segment without one
-    /// stays.
-    pub(super) fn fit_band(&mut self, band: &mut mode_line::Band, columns: usize) -> Result<()> {
-        if band.segments.is_empty() && band.props.is_empty() { return Ok(()); }
-        // Each character's byte and columns, once; a dropped flag each and
-        // the running width, so every drop costs its own characters only.
-        let rule = band.rule.clone();
-        let cells = |c: char| if ('\u{FE000}'..='\u{FE0FF}').contains(&c) { 1 } else { rule.width(c as u32) };
-        let chars: Vec<(usize, usize)> = band.text.char_indices().map(|(at, c)| (at, cells(c))).collect();
-        let index = |byte: usize| chars.partition_point(|(at, _)| *at < byte);
-        let mut dropped = vec![false; chars.len()];
-        let mut width: usize = chars.iter().map(|(_, w)| w).sum();
-        let mut drop = |range: std::ops::Range<usize>, dropped: &mut Vec<bool>, width: &mut usize| {
-            for i in index(range.start)..index(range.end) {
-                if !dropped[i] { dropped[i] = true; *width -= chars[i].1; }
-            }
-        };
-        for (bytes, projected) in &band.props {
-            let Some((_, alist)) = projected.iter().find(|(name, _)| *name == "romacs-icon") else { continue };
-            // Each key's first entry decides, as `assq' (and the painter) does.
-            let mut first: std::collections::HashMap<i64, bool> = std::collections::HashMap::new();
-            for (key, name) in self.ml_icon_alist(alist) { first.entry(key).or_insert(name == "none"); }
-            let none: std::collections::HashSet<i64> = first.into_iter().filter(|(_, none)| *none).map(|(key, _)| key).collect();
-            if none.is_empty() { continue; }
-            for (at, c) in band.text[bytes.clone()].char_indices() {
-                if none.contains(&(c as i64)) { drop(bytes.start + at..bytes.start + at + c.len_utf8(), &mut dropped, &mut width); }
-            }
-        }
-        if width > columns {
-            let mut ranked: Vec<(i64, std::ops::Range<usize>)> = band.segments.iter().filter_map(|(range, projected)| {
-                projected.iter().find(|(name, _)| *name == "romacs-priority")
-                    .and_then(|(_, form)| match &**form { Form::Int(n) => Some((*n, range.clone())), _ => None })
-            }).collect();
-            ranked.sort_by_key(|(priority, range)| (*priority, std::cmp::Reverse(range.start)));
-            for (_, range) in ranked {
-                if width <= columns { break; }
-                drop(range, &mut dropped, &mut width);
-            }
-        }
-        // The dropped characters as ordered byte ranges, in one pass.
-        let mut merged: Vec<std::ops::Range<usize>> = vec![];
-        for (i, &(at, _)) in chars.iter().enumerate() {
-            if !dropped[i] { continue; }
-            let end = chars.get(i + 1).map_or(band.text.len(), |(next, _)| *next);
-            match merged.last_mut() {
-                Some(last) if last.end == at => last.end = end,
-                _ => merged.push(at..end),
-            }
-        }
-        if !merged.is_empty() { band.drop_ranges(&merged); }
-        Ok(())
-    }
-    /// The segment PROJECTED names over BYTES, if it names one; its pill's
-    /// text in its `romacs-pill-modified' face when MODIFIED.
-    fn segment_of(&self, bytes: &std::ops::Range<usize>, projected: &mode_line::Projected, table: &super::FaceTable, base: &str, modified: bool) -> Option<Segment> {
-        let value = |name: &str| projected.iter().find(|(n, _)| *n == name).and_then(|(_, form)| self.ml_form_name(form));
-        let face = |name: &str| value(name).and_then(|face| self.band_face(table, &face, base)).map(|h| table.face(h));
-        let name = value("romacs-segment")?;
-        let pill = face("romacs-pill").map(|f| Pill { background: f.background, radius: PILL_RADIUS,
-                                                      foreground: modified.then(|| face("romacs-pill-modified")).flatten()
-                                                          .or_else(|| face("romacs-pill-text")).map(|t| t.foreground) });
-        Some(Segment { bytes: bytes.clone(), name, pill })
-    }
     /// What the bar shows now, as `romacs-status-bar-string' gives it.
     fn status_bar_shown_text(&mut self) -> Result<Option<String>> {
         let top = self.selected_top_frame();
@@ -366,77 +246,42 @@ impl Vm {
         let places = bar.places(&advances);
         Ok(Some(bar.shown_text(&places, column)))
     }
-    /// A symbol's name from a projected value's FORM.
-    fn ml_form_name(&self, form: &Form) -> Option<String> {
-        match form {
-            Form::Sym(name) if name != "nil" => Some(name.clone()),
-            Form::Object(object) => object.value(self).ok().and_then(|v| self.ml_face_name(v)),
-            _ => None,
-        }
-    }
-    /// A `romacs-icon' alist FORM's entries: a character and an icon name.
-    fn ml_icon_alist(&self, form: &Form) -> Vec<(i64, String)> {
-        let form = match form { Form::Object(object) => object.value(self).map(|v| self.mode_line_form(v)).unwrap_or(Form::Sym("nil".into())), form => form.clone() };
-        let Form::List(entries) = form else { return vec![] };
-        entries.into_iter().filter_map(|entry| match entry {
-            Form::Dotted(key, name) => match (key.as_slice(), *name) {
-                ([Form::Int(k)], Form::Sym(name)) => Some((*k, name)),
-                _ => None,
-            },
-            _ => None,
-        }).collect()
-    }
-    /// Each icon's character by its name's symbol, read in place from
-    /// `romacs-icons-alist' once for a bar, while Romacs Icons is there to
-    /// draw them (`romacs-icons--font' t) and wanted (`romacs-icons-source'
-    /// `romacs', `romacs-icons-ascii' nil), as `romacs-icon' decides; else
-    /// none.
-    fn icon_index(&mut self) -> Result<std::collections::HashMap<u64, char>> {
-        let [font, source, ascii, alist] = ["romacs-icons--font", "romacs-icons-source", "romacs-icons-ascii", "romacs-icons-alist"].map(|name| self.slot(name));
-        let romacs = self.intern("romacs");
-        let mut index = std::collections::HashMap::new();
-        if self.variable_value(font)? != Value::TRUE || self.variable_value(source)? != romacs
-            || !matches!(self.variable_value(ascii)?, Value::NIL | Value::UNBOUND) { return Ok(index); }
-        let mut tail = self.variable_value(alist)?;
-        while let Ok((entry, rest)) = self.cons_pair(tail) {
-            tail = rest;
-            let Ok((key, fields)) = self.cons_pair(entry) else { continue };
-            let point = self.cons_pair(fields).ok().and_then(|(point, _)| point.integer_value());
-            // The first entry for a name is the one `assq' finds.
-            if let Some(c) = point.and_then(|p| u32::try_from(p).ok()).and_then(char::from_u32) { index.entry(key.0).or_insert(c); }
-        }
-        Ok(index)
-    }
-    /// The bar's band (VM2-STATUS-BAR): OWNER's line at COLUMNS, fitted
-    /// there, and the click map of what it shows recorded. None when it has
-    /// no line. Only OWNER's: another window's own format, a terminal's or
-    /// a popup's, describes a buffer the bar does not. The line's pieces
-    /// are kept under STABLE (`BarKey::stable'), and the last ones reused
-    /// when they were kept under it too.
-    fn status_bar_band(&mut self, owner: Value, columns: usize, stable: BarKey) -> Result<Option<mode_line::Band>> {
+    /// The bar's line (VM2-STATUS-BAR): OWNER's at COLUMNS, under KEY,
+    /// with what it shows recorded for a click. The default format is
+    /// drawn from its parts (`Vm::bar_drawn'); any other is expanded whole.
+    /// None when it has no line. Only OWNER's: another window's own
+    /// format, a terminal's or a popup's, describes a buffer the bar does
+    /// not.
+    fn status_bar_band(&mut self, owner: Value, columns: usize, key: &BarKey) -> Result<Option<parts::Drawn>> {
         let id = self.window(owner)?.id;
-        let last = match self.status_bar_pieces.take() {
-            Some(super::BarPieces(known, pieces)) if known == stable => pieces,
-            _ => vec![],
+        let Some(format) = self.window_mode_line_format(owner)? else {
+            self.display_state.bar_line = None;
+            self.status_bar_line = None;
+            return Ok(None);
         };
-        let mut band = self.window_line(owner, columns, last)?.map(|(band, pieces)| {
-            self.status_bar_pieces = Some(super::BarPieces(stable, pieces));
-            band
-        });
-        if let Some(band) = band.as_mut() { self.fit_band(band, columns)?; }
-        self.display_state.bar_line = band.as_ref().map(|band| (band.text.chars().count(), id));
-        Ok(band)
+        let slot = self.known_slot(Known::RomacsModeLineFormat);
+        let own = format != Value::NIL && self.var(slot) == format;
+        let whole = (!own).then(|| self.band_format_form(format));
+        let (stable, modiff) = (key.stable(), key.line.modiff);
+        let drawn = self.window_line(owner, columns, |vm, state| match &whole {
+            None => vm.bar_drawn(format.0, state, columns, stable, modiff),
+            Some(form) => {
+                let band = vm.mode_line_band(form, state)?;
+                let drawn = parts::Drawn { text: band.text.clone(), runs: band.runs.clone(), segments: vec![] };
+                vm.status_bar_line = Some(super::BarLine(band));
+                Ok(drawn)
+            }
+        })?;
+        if own { self.status_bar_line = None; }
+        self.display_state.bar_line = Some((drawn.text.chars().count(), id));
+        Ok(Some(drawn))
     }
-    /// WINDOW's line as the bar shows it: its effective format expanded at
-    /// COLUMNS with its buffer current and WINDOW selected, as GNU's
-    /// display_mode_lines selects it (frame-local, without select-window's
-    /// point effects, restored), reading its own point and start. Unlike
-    /// GNU's, no window's point is installed in its buffer: nothing moves.
-    /// Spliced from LAST, the pieces of its last expansion
-    /// (`Vm::mode_line_spliced'), and its pieces now beside it.
-    fn window_line(&mut self, window: Value, columns: usize, last: Vec<mode_line::Piece>) -> Result<Option<(mode_line::Band, Vec<mode_line::Piece>)>> {
-        let Some(format) = self.window_mode_line_format(window)? else { return Ok(None) };
-        let format = self.band_format_form(format);
+    /// F's answer for the state of WINDOW's line at COLUMNS, run with its
+    /// buffer current and WINDOW selected, as GNU's display_mode_lines
+    /// selects it (frame-local, without select-window's point effects,
+    /// restored), reading its own point and start. Unlike GNU's, no
+    /// window's point is installed in its buffer: nothing moves.
+    fn window_line<T>(&mut self, window: Value, columns: usize, f: impl FnOnce(&mut Vm, &mode_line::SpecState) -> Result<T>) -> Result<T> {
         let [root, buffer_slot, saved, selection] = ["#:vm2-status-bar-window", "#:vm2-status-bar-buffer", "#:vm2-status-bar-current", "#:vm2-status-bar-selected"].map(|name| self.slot(name));
         self.set_var(root, window);
         self.set_var(buffer_slot, self.window(window)?.buffer);
@@ -454,20 +299,17 @@ impl Vm {
             let selected = self.frame(frame)?.selected;
             self.set_var(selection, selected);
             self.frame_mut(frame)?.selected = window;
-            let band = self.mode_line_spliced(&format, &state, last).and_then(|(band, pieces)| {
-                if !pieces.is_empty() && self.display_check() { self.check_splice(&band, &format, &state)?; }
-                Ok((band, pieces))
-            });
+            let outcome = f(self, &state);
             let frame = self.frame_value_peek();
             self.frame_mut(frame)?.selected = self.var(selection);
-            band
+            outcome
         })();
         self.display_state.building_band = false;
         if self.buffer_state(self.var(saved)).is_ok_and(|b| b.live) {
             self.set_buffer_cell(self.var(saved));
         }
         for slot in [root, buffer_slot, saved, selection] { self.set_var(slot, Value::UNBOUND); }
-        outcome.map(Some)
+        outcome
     }
     /// BAR, the bar top-level frame ROOT wants, when its last layout made
     /// room for it.
@@ -524,7 +366,11 @@ impl crate::window::Windows<'_> {
         let at = column.integer_value().and_then(|c| usize::try_from(c).ok()).unwrap_or(0);
         let Some(id) = self.vm.display_state.bar_target(at) else { return Ok(Value::NIL) };
         // The kept line as a string, built now: no Lisp runs, it allocates.
-        let Some(line) = self.vm.status_bar_line.take() else { return Ok(Value::NIL) };
+        let kept = match self.vm.status_bar_line.take() {
+            Some(line) => Some(line),
+            None => self.vm.bar_click_band().map_err(crate::prim::Fault::Error)?.map(super::BarLine),
+        };
+        let Some(line) = kept else { return Ok(Value::NIL) };
         let string = self.vm.mode_line_string(&line.0, Value::NIL);
         self.vm.status_bar_line = Some(line);
         let string = string.map_err(crate::prim::Fault::Error)?;

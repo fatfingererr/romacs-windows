@@ -333,6 +333,10 @@ known! {
     FuncallInteractively = "funcall-interactively",
     InhibitMouseEventCheck = "inhibit-mouse-event-check",
     BufferReadOnly = "buffer-read-only",
+    // What the status bar's native parts read (status_bar_parts.rs).
+    DisplayLineNumbers = "display-line-numbers",
+    SizeIndicationMode = "size-indication-mode",
+    RomacsModeLineFormat = "romacs-mode-line-format",
     // What the timer pass reads (prims/timer.rs).
     TimerList = "timer-list",
     TimerIdleList = "timer-idle-list",

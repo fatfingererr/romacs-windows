@@ -9,9 +9,9 @@ mod mode_line;
 /// (`Vm::status_bar_line`, `status_bar_target`).
 #[derive(Clone)]
 pub(crate) struct BarLine(mode_line::Band);
-/// The pieces of the status bar's last line, and the key they were
-/// expanded under less what only `%'-specs read (`BarKey::stable').
-pub(crate) struct BarPieces(status_bar::BarKey, Vec<mode_line::Piece>);
+/// The default status bar's plan and its parts as last drawn
+/// (`Vm::bar_drawn').
+pub(crate) struct BarParts(status_bar::Parts);
 #[path = "status_bar.rs"]
 mod status_bar;
 #[path = "mini_window.rs"]
@@ -3851,6 +3851,7 @@ impl Vm {
             command_loop_level,
             clip: None,
             marks: false,
+            point: char_at(point_byte)?,
         })
     }
     /// GNU's `CURRENT_MODE_LINE_ACTIVE_FACE_ID`: the selected window

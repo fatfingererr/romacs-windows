@@ -167,9 +167,6 @@ mode line would be."
   (let* ((map (make-sparse-keymap))
          (name `("Pkg" (:propertize "+" local-map ,map) (:eval (cdr '(a . b))) ("x" . "y"))))
     (romacs-should (equal (romacs-mode-line--humanise name) name)))
-  ;; `%p' shows only a percentage: every letter of its words is dropped.
-  (let ((alist (plist-get (cddr (nth 1 (nth 1 romacs-mode-line-position))) 'romacs-icon)))
-    (romacs-should (seq-every-p (lambda (c) (eq (alist-get c alist) 'none)) "AllTopBottom")))
   (romacs-mode-line-test--with-mode
     (with-current-buffer (get-buffer-create " *romacs-mode-line-says*")
       ;; Shown in the selected window: `%l' and `%c' read its point.

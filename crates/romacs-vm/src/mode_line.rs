@@ -20,19 +20,14 @@ pub(super) enum Target { Display, String, NoProp }
 
 /// The text properties a mode line projects besides faces (VM2-G1B): a
 /// string element's own, else an enclosing `:propertize''s. A
-/// `format-mode-line' string carries them all, and so does the status bar
-/// (`BandMarks' and its clicks read them, VM2-STATUS-BAR); a window's band
-/// none.
-const PROJECTED: [&str; 8] = ["local-map", "keymap", "help-echo", "romacs-segment", "romacs-icon", "romacs-pill", "romacs-pill-text", "romacs-pill-modified"];
+/// `format-mode-line' string carries them, and so does the status bar,
+/// whose clicks read them (VM2-STATUS-BAR); a window's band none.
+const PROJECTED: [&str; 3] = ["local-map", "keymap", "help-echo"];
 
 /// The properties a window's header or mode line projects: a string's
 /// `display', whose `(space ...)' the band shows as a stretch, as GNU's
 /// display of a mode-line string does (VM2-MODE-LINE-STRETCH).
 const BAND: [&str; 1] = ["display"];
-
-/// The `:propertize' properties that make a construct one of the status
-/// bar's segments, which owns all it expands to (`Band::segments').
-const SEGMENT: [&str; 5] = ["romacs-segment", "romacs-pill", "romacs-pill-text", "romacs-pill-modified", "romacs-priority"];
 
 /// A piece's projected properties, by name.
 /// Each value is shared (`Arc', immutable, so a band is `Send'): a `:propertize''s values reach every piece
@@ -55,11 +50,6 @@ struct Own {
     projected: Projected,
 }
 
-impl Band {
-    /// Whether this is the status bar's band, which reads segments.
-    fn marks(&self) -> bool { self.projected.contains(&"romacs-segment") }
-}
-
 /// `Send`, as a `Vm` moving to another thread needs its status bar's
 /// last band (`Vm::status_bar_line`) to be.
 const _: fn() = || { fn send<T: Send>() {} send::<Band>(); };
@@ -71,9 +61,6 @@ pub(super) struct Band {
     pub runs: Vec<(Range<usize>, String)>,
     /// A string's projected properties over its bytes.
     pub props: Vec<(Range<usize>, Projected)>,
-    /// For the status bar, each `:propertize' construct's segment
-    /// properties over all the bytes it expanded to, in expansion order.
-    pub segments: Vec<(Range<usize>, Projected)>,
     /// The properties projected: all for a string, the painted ones for
     /// the status bar, none for a window's band.
     projected: &'static [&'static str],
@@ -125,9 +112,10 @@ pub(super) struct SpecState {
     /// clipped at four times them, or at `4 * frame_cols'.
     pub clip: Option<usize>,
     /// Whether a painted band is the status bar's: it projects the
-    /// properties its painter reads (`BandMarks') and those a click reads
-    /// (`local-map', `keymap', `help-echo').
+    /// properties a click reads (`local-map', `keymap', `help-echo').
     pub marks: bool,
+    /// Point, as a 1-based character position.
+    pub point: usize,
 }
 
 /// Field widths and precisions, after GNU's C `int` wrap, are clamped here:
@@ -171,7 +159,7 @@ fn pint2str(width: i64, d: i64) -> String {
 }
 
 /// GNU `pint2hrstr` (`xdisp.c:29234`): 1.7k style, right-justified.
-fn pint2hrstr(width: i64, d: i64) -> String {
+pub(super) fn pint2hrstr(width: i64, d: i64) -> String {
     const POWER: [&str; 11] = ["", "k", "M", "G", "T", "P", "E", "Z", "Y", "R", "Q"];
     let (mut quotient, mut remainder, mut tenths, mut exponent) = (d.max(0), 0i64, -1i64, 0usize);
     if quotient >= 1000 {
@@ -208,7 +196,7 @@ fn pint2hrstr(width: i64, d: i64) -> String {
 }
 
 /// GNU `percent99`.
-fn percent99(n: usize, d: usize) -> usize {
+pub(super) fn percent99(n: usize, d: usize) -> usize {
     (((d as f64 - 1.0 + 100.0 * n as f64) / d as f64) as usize).min(99)
 }
 
@@ -258,11 +246,6 @@ fn propertize_of(plist: &Form, names: &'static [&'static str]) -> Option<std::sy
     (face.is_some() || !projected.is_empty()).then(|| std::sync::Arc::new(Propertize { face, projected: std::sync::Arc::new(projected) }))
 }
 
-/// Whether a `:propertize' PLIST has the property NAME.
-fn plist_has(plist: &Form, name: &str) -> bool {
-    matches!(plist, Form::List(items) if items.chunks(2).any(|pair| matches!(&pair[0], Form::Sym(n) if n == name)))
-}
-
 /// OUTER's projected properties over OWN's: an enclosing `:propertize'
 /// wins (display_mode_element), else the string's own show.
 fn merged(outer: Option<&Propertize>, own: Option<&Own>) -> Option<Projected> {
@@ -294,43 +277,12 @@ fn face_of(props: &Form) -> Option<String> {
 impl Band {
     /// An empty band for TARGET, projecting PROJECTED, at most MAX_COLS wide.
     fn new(target: Target, projected: &'static [&'static str], max_cols: usize, rule: WidthRule) -> Band {
-        Band { text: String::new(), runs: vec![], props: vec![], segments: vec![], projected, target, elt: 0, elts: vec![],
+        Band { text: String::new(), runs: vec![], props: vec![], projected, target, elt: 0, elts: vec![],
                element_starts: vec![], cols: 0, max_cols, rule, width: 0, clipped: false, reads: None }
     }
     /// Note READ while a piece is expanded.
     fn note(&mut self, read: Read) {
         if let Some(reads) = &mut self.reads { reads.push(read); }
-    }
-    /// The band without the bytes of DROP, disjoint ranges in order: its
-    /// text, and every range over it moved to the text left, a range
-    /// left empty gone.
-    pub(super) fn drop_ranges(&mut self, drop: &[Range<usize>]) {
-        // Bytes dropped before each range, to move a position by one search.
-        let mut before = Vec::with_capacity(drop.len());
-        let mut total = 0;
-        for range in drop { before.push(total); total += range.len(); }
-        let moved = |at: usize| {
-            let k = drop.partition_point(|r| r.start < at);
-            if k == 0 { return at; }
-            let last = &drop[k - 1];
-            at - before[k - 1] - (at.min(last.end) - last.start)
-        };
-        let mut text = String::with_capacity(self.text.len());
-        let mut next = 0;
-        for (at, ch) in self.text.char_indices() {
-            while next < drop.len() && drop[next].end <= at { next += 1; }
-            if drop.get(next).is_some_and(|r| r.contains(&at)) { continue; }
-            text.push(ch);
-        }
-        fn remap<T>(ranges: &mut Vec<(Range<usize>, T)>, moved: &dyn Fn(usize) -> usize) {
-            for (range, _) in ranges.iter_mut() { *range = moved(range.start)..moved(range.end); }
-            ranges.retain(|(range, _)| !range.is_empty());
-        }
-        remap(&mut self.runs, &moved);
-        remap(&mut self.props, &moved);
-        remap(&mut self.segments, &moved);
-        remap(&mut self.elts, &moved);
-        self.text = text;
     }
     /// `n` columns of padding, never more than can still be shown.
     fn pad(&mut self, n: i64, face: Option<&String>) {
@@ -420,7 +372,7 @@ impl Vm {
         Ok((value != Value::UNBOUND).then(|| self.ml_slot_form(slot, value, own)))
     }
 
-    fn ml_symbol_value(&mut self, name: &str) -> Result<Option<Form>> {
+    pub(super) fn ml_symbol_value(&mut self, name: &str) -> Result<Option<Form>> {
         if is_constant(name) {
             return Ok(Some(Form::Sym(name.into())));
         }
@@ -738,23 +690,7 @@ impl Vm {
                                 break;
                             }
                             if let Some((inner, plist)) = split(cdr) {
-                                let start = band.text.len();
-                                // In the status bar a construct naming a segment
-                                // owns all it expands to (`Band::segments').
-                                let segment = (band.target == Target::Display && band.marks()
-                                               && plist_has(&plist, "romacs-segment"))
-                                    .then(|| propertize_of(&plist, &SEGMENT)).flatten().map(|p| p.projected.clone());
-                                // The bar's painter lays out the zone a `centre-align'
-                                // or `right-align' marker starts on its own and
-                                // shows it whole: it gets its own columns, however
-                                // long the zone before it ran.
-                                if segment.as_ref().is_some_and(|s| s.iter().any(|(name, v)| *name == "romacs-segment" && matches!(&**v, Form::Sym(v) if v == "right-align" || v == "centre-align"))) {
-                                    band.cols = 0;
-                                }
                                 n += self.mode_line_element(band, state, depth, field_width - n, precision - n, inner, propertize_of(&plist, band.projected), risky)?;
-                                if let Some(projected) = segment && band.text.len() > start {
-                                    band.segments.push((start..band.text.len(), projected));
-                                }
                             }
                             break;
                         }

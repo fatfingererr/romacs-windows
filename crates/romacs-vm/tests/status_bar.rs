@@ -268,25 +268,14 @@ fn another_windows_own_line_stays_out_of_the_bar() {
 /// recolours it.
 #[test]
 fn the_owners_pill_reads_its_modified_state() {
-    let mut vm = session();
+    let mut vm = romacs_lines();
+    eval(&mut vm, "(set-face-attribute 'romacs-mode-line-modified nil :foreground \"#ff0000\")");
+    eval(&mut vm, "(setopt romacs-mode-line-left (cons '(:eval (progn (garbage-collect) \"\")) romacs-mode-line-left))");
     vm.set_gc_stress(1);
-    eval(&mut vm, "(set-face-attribute 'error nil :foreground \"#ff0000\")");
-    let pill = "(:propertize \"ID\" romacs-segment id romacs-pill mode-line-highlight romacs-pill-modified error)";
-    eval(&mut vm, &format!("(progn (setq-local mode-line-format '((:eval (progn (garbage-collect) \"\")) {pill})) (insert \"x\"))"));
+    eval(&mut vm, "(insert \"x\")");
     let shown = bar(&mut vm);
-    let id = shown.marks.segments.iter().find(|s| s.name == "id").expect("the owner's pill");
-    assert_eq!(id.pill.and_then(|p| p.foreground), Some([0xff, 0, 0]));
-}
-
-/// A `romacs-icon' alist's first entry for a character decides, as
-/// `assq' and the painter do: `none' drops it only when it comes first.
-#[test]
-fn the_first_icon_entry_decides_a_drop() {
-    let mut vm = session();
-    eval(&mut vm, "(setq-default mode-line-format '((:propertize \"a-b\" romacs-icon ((?- . saved) (?- . none)))))");
-    assert_eq!(bar(&mut vm).text.utf8, "a-b");
-    eval(&mut vm, "(setq-default mode-line-format '((:propertize \"a-b\" romacs-icon ((?- . none) (?- . saved)))))");
-    assert_eq!(bar(&mut vm).text.utf8, "ab");
+    let buffer = shown.marks.segments.iter().find(|s| s.name == "buffer").expect("the owner's pill");
+    assert_eq!(buffer.pill.and_then(|p| p.foreground), Some([0xff, 0, 0]));
 }
 
 /// A projected property's value is the data its format spells, as
@@ -346,6 +335,32 @@ fn a_click_after_dashes_reaches_the_shown_element() {
     assert_eq!(bar(&mut vm).text.utf8, "X");
     eval(&mut vm, "(romacs--status-bar-click 0 'mouse-1)");
     assert_eq!(eval(&mut vm, "clicked"), "x");
+}
+
+/// Romacs's own bar draws its native parts from the window and its
+/// buffer: the position (a percentage only between the buffer's ends),
+/// the region's lines and characters, narrowing and the modified state;
+/// the selected window's of a split.
+#[test]
+fn the_native_parts_read_the_window_and_its_buffer() {
+    let mut vm = romacs_lines();
+    eval(&mut vm, "(progn (switch-to-buffer (get-buffer-create \"natives\")) (dotimes (n 200) (insert (format \"line %d\\n\" n)))
+                     (set-buffer-modified-p nil) (goto-char 1) (forward-line 2) (forward-char 3))");
+    let text = |vm: &mut Vm| bar(vm).text.utf8;
+    let shown = text(&mut vm);
+    assert!(shown.contains("3:3 ") && !shown.contains('%') && !shown.contains("Top"), "{shown:?}");
+    assert!(!shown.contains(['\u{FE001}', '\u{FE005}']), "{shown:?}");
+    eval(&mut vm, "(progn (transient-mark-mode 1) (push-mark (point) t t) (forward-line 2))");
+    assert!(text(&mut vm).contains(" 2×11"), "{:?}", text(&mut vm));
+    eval(&mut vm, "(progn (deactivate-mark) (narrow-to-region 1 50) (insert \"x\"))");
+    let shown = text(&mut vm);
+    assert!(shown.contains(" \u{FE005}") && shown.contains(" \u{FE001}") && !shown.contains('×'), "{shown:?}");
+    eval(&mut vm, "(progn (widen) (goto-char (point-min)) (forward-line 100) (set-window-start nil (point)))");
+    let shown = text(&mut vm);
+    assert!(shown.contains("101:0 ") && shown.contains('%'), "{shown:?}");
+    eval(&mut vm, "(progn (split-window-below) (other-window 1) (switch-to-buffer \"*scratch*\"))");
+    let shown = text(&mut vm);
+    assert!(shown.contains("*scratch*") && !shown.contains("101:0"), "{shown:?}");
 }
 
 /// A bar wider than the frame drops segments by priority, the lowest
@@ -535,15 +550,13 @@ fn the_bar_marks_its_segments_pills_and_icons() {
     let buffer = shown.marks.segments.iter().find(|s| s.name == "buffer").unwrap();
     assert_eq!(buffer.pill.map(|p| (p.background, p.foreground)), Some(([0x5a, 0x14, 0x14], Some([0xd4, 0xc5, 0xa0]))));
     assert!(shown.text.utf8[buffer.bytes.clone()].contains("*scratch*"));
-    // `%*' of the unmodified *scratch*: nothing, its `-' dropped.
-    assert!(shown.marks.icons.is_empty(), "{:?}", shown.marks.icons);
-    assert!(!shown.text.utf8[buffer.bytes.clone()].contains('-'), "{:?}", shown.text.utf8);
+    // The unmodified *scratch* shows no modified icon.
+    assert!(!shown.text.utf8[buffer.bytes.clone()].contains(['-', '\u{FE001}']), "{:?}", shown.text.utf8);
     eval(&mut vm, "(insert \"x\")");
     let shown = bar(&mut vm);
     let buffer = shown.marks.segments.iter().find(|s| s.name == "buffer").unwrap();
     assert_eq!(buffer.pill.and_then(|p| p.foreground), Some([0xe0, 0xa0, 0x30]), "modified");
-    let (byte, icon) = shown.marks.icons[0];
-    assert_eq!((&shown.text.utf8[byte..byte + 1], icon), ("*", '\u{FE001}'));
+    assert!(shown.text.utf8[buffer.bytes.clone()].ends_with(" \u{FE001}"), "{:?}", shown.text.utf8);
     // The drawn text: the bar's 119 columns, each marker's room in whole
     // cells, the right side at the end.
     let drawn = eval(&mut vm, "(romacs-status-bar-string)");
@@ -567,17 +580,15 @@ fn the_bar_marks_its_segments_pills_and_icons() {
     eval(&mut vm, &format!("(romacs--status-bar-click {column} 'mouse-1)"));
     assert_eq!(eval(&mut vm, "clicked"), "right");
     eval(&mut vm, "(setq noninteractive t)");
-    // format-mode-line carries the segments and the icon alist.
-    assert_eq!(eval(&mut vm, "(let ((noninteractive nil)) (seq-uniq (delq nil (mapcar (lambda (i) (get-text-property i 'romacs-segment (format-mode-line mode-line-format))) (number-sequence 0 20)))))").contains("buffer"), true);
     // Icons only while wanted: not with `romacs-icons-ascii' or the `text'
-    // source, though the font is there.
-    // An option's change shows when the mode line is updated, as GNU's.
-    eval(&mut vm, "(setq romacs-icons-ascii t) (force-mode-line-update)");
-    assert!(bar(&mut vm).marks.icons.is_empty());
-    eval(&mut vm, "(setq romacs-icons-ascii nil romacs-icons-source 'text) (force-mode-line-update)");
-    assert!(bar(&mut vm).marks.icons.is_empty());
-    eval(&mut vm, "(setq romacs-icons-source 'romacs) (force-mode-line-update)");
-    assert_eq!(bar(&mut vm).marks.icons.len(), 1);
+    // source, though the font is there, where the modified state shows `*'.
+    let modified = |vm: &mut Vm| bar(vm).text.utf8.contains('\u{FE001}');
+    eval(&mut vm, "(setq romacs-icons-ascii t)");
+    assert!(!modified(&mut vm) && bar(&mut vm).text.utf8.contains(" *"));
+    eval(&mut vm, "(setq romacs-icons-ascii nil romacs-icons-source 'text)");
+    assert!(!modified(&mut vm));
+    eval(&mut vm, "(setq romacs-icons-source 'romacs)");
+    assert!(modified(&mut vm));
     // Flymake's counts, each after its glyph (error 1, warning 1, note 0),
     // refreshed when flymake reports.
     eval(&mut vm, "(progn (require 'flymake) (setq trusted-content :all)
@@ -600,29 +611,6 @@ fn the_bar_marks_its_segments_pills_and_icons() {
     assert!(state.pill.is_some_and(|p| p.foreground.is_some()), "{state:?}");
 }
 
-/// A string's own marks reach the bar as a `:propertize''s do: a raw
-/// string element's `romacs-icon' and `romacs-segment', and a string's
-/// inside an outer face, which only sets the face (VM2-STATUS-BAR).
-#[test]
-fn a_strings_own_marks_reach_the_bar() {
-    let mut vm = session();
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lisp/ui");
-    for file in ["romacs-layer.el", "romacs-chrome.el", "romacs-icons.el"] {
-        vm.load_file(&root.join(file)).unwrap();
-    }
-    eval(&mut vm, "(progn (setq romacs-icons--font t)
-        (defvar mle-raw (propertize \"*\" 'romacs-icon '((?* . modified)) 'romacs-segment 'raw))
-        (defvar mle-under (propertize \"ab\" 'romacs-segment 'under 'romacs-pill 'mode-line-highlight))
-        (put 'mle-raw 'risky-local-variable t) (put 'mle-under 'risky-local-variable t)
-        (setq-default mode-line-format '(\"x\" mle-raw \" \" (:propertize mle-under face bold))))");
-    let shown = bar(&mut vm);
-    assert!(shown.text.utf8.starts_with("x* ab"), "{:?}", shown.text.utf8);
-    assert_eq!(shown.marks.icons, vec![(1, '\u{FE001}')]);
-    let segments: Vec<(&str, std::ops::Range<usize>, bool)> = shown.marks.segments.iter()
-        .map(|s| (s.name.as_str(), s.bytes.clone(), s.pill.is_some())).collect();
-    assert_eq!(segments, vec![("raw", 1..2, false), ("under", 3..5, true)]);
-}
-
 /// `romacs-status-bar-string' is what the painter places: the host's
 /// advances inside the bar's padding, a long text clipped where the bar
 /// ends, a right side wider than the bar from its start; a centred zone
@@ -640,17 +628,23 @@ fn the_bar_string_follows_the_painter() {
     // 120 pixels less 12 of padding at either end: 9 cells of 10.
     eval(&mut vm, "(setq mode-line-format (make-string 300 ?x))");
     assert_eq!(shows(&mut vm), format!("{:?}", "x".repeat(9)));
-    eval(&mut vm, "(setq mode-line-format (list \"L\" '(:propertize \" \" romacs-segment right-align) (make-string 30 ?R)))");
+    // The zones of Romacs's own line: each list's elements, a marker's
+    // space before the centre and the right.
+    for file in ["romacs-layer.el", "romacs-icons.el", "romacs-mode-line.el"] {
+        vm.load_file(&root.with_file_name(file)).unwrap();
+    }
+    eval(&mut vm, "(progn (kill-local-variable 'mode-line-format) (romacs-mode-line-mode 1))");
+    let zoned = |l: &str, c: &str, r: &str| format!("(setopt romacs-mode-line-left '({l:?}) romacs-mode-line-centre '({c:?}) romacs-mode-line-right '({r:?}))");
+    eval(&mut vm, &zoned("L", "", &"R".repeat(30)));
     assert_eq!(shows(&mut vm), format!("{:?}", "R".repeat(9)));
-    eval(&mut vm, "(setq mode-line-format (list \"LL\" '(:propertize \" \" romacs-segment right-align) \"RRR\"))");
+    eval(&mut vm, &zoned("LL", "", "RRR"));
     assert_eq!(shows(&mut vm), format!("{:?}", format!("LL{}RRR", " ".repeat(4))));
     // A left side longer than the expansion keeps of it leaves the right
     // side whole.
-    eval(&mut vm, "(setq mode-line-format (list (make-string 60 ?L) '(:propertize \" \" romacs-segment right-align) \"RRR\"))");
+    eval(&mut vm, &zoned(&"L".repeat(60), "", "RRR"));
     assert_eq!(shows(&mut vm), format!("{:?}", format!("{}RRR", "L".repeat(6))));
     // The centre on the bar's middle; with no room for the gaps either
     // side of it, after the left.
-    let zoned = |l: &str, c: &str, r: &str| format!("(setq mode-line-format (list {l:?} '(:propertize \" \" romacs-segment centre-align) {c:?} '(:propertize \" \" romacs-segment right-align) {r:?}))");
     eval(&mut vm, &zoned("L", "C", "R"));
     assert_eq!(shows(&mut vm), format!("{:?}", "L   C   R"));
     eval(&mut vm, &zoned("LLL", "CC", "RRR"));
@@ -817,15 +811,14 @@ fn a_mode_line_update_for_a_hidden_buffer_leaves_the_frame_current() {
     assert!(stale(&mut vm, "(setq header-line-format \"head\") (force-mode-line-update)", &shown, &accepted).is_stale());
 }
 
-/// The bar's line is spliced from pieces, each top-level element of its
-/// format kept with what it read (`Vm::mode_line_spliced`): across a
-/// scripted session on Romacs's own line, every spliced line is the one a
-/// full expansion makes (`romacs-display-check` compares them), and the
-/// splices reuse pieces. The steps move point, edit, change the modified
+/// Romacs's own line is drawn from its parts, each Lisp part kept with
+/// what it read (`Vm::bar_drawn`): across a scripted session, every bar
+/// drawn reusing parts is the one drawn with every part expanded again
+/// (`romacs-display-check` compares them), and the bars reuse parts. The steps move point, edit, change the modified
 /// flag, read-only state, name, narrowing and `global-mode-string`, run an
 /// `:eval` element, collect, cut the line at its columns and switch buffers.
 #[test]
-fn a_spliced_bar_is_its_full_expansion() {
+fn a_bar_drawn_from_kept_parts_is_drawn_whole() {
     let mut vm = romacs_lines();
     eval(&mut vm, "(progn (setq romacs-display-check t) (switch-to-buffer (get-buffer-create \"splice\")) (insert \"one two\\nthree four\\nfive\\n\") (goto-char 1))");
     bar(&mut vm);
@@ -852,5 +845,5 @@ fn a_spliced_bar_is_its_full_expansion() {
         bar(&mut vm);
         assert_eq!(read(&mut vm, "check-mismatches"), 0, "after {step}: {:?}", vm.take_display_diagnostics());
     }
-    assert!(read(&mut vm, "band-pieces-reused") > 0, "the session spliced no piece in");
+    assert!(read(&mut vm, "band-pieces-reused") > 0, "the session reused no part");
 }

@@ -4,11 +4,12 @@
 
 ;;; Commentary:
 ;; Romacs's default `mode-line-format' on a window system,
-;; `romacs-mode-line-format': GNU's format engine over a format of
-;; symbols, conditionals and `%'-specs, with no `:eval' but the one a
-;; region shows and the ones packages put in their own elements.  Every
-;; dynamic piece is either a `%'-spec the engine computes or a segment
-;; variable a hook refreshed.
+;; `romacs-mode-line-format', which the status bar draws from its parts:
+;; the native ones (position, selection, narrowing, modified state) in
+;; Rust for every bar, each other part expanded by GNU's format engine
+;; only when a variable it reads changes or `force-mode-line-update' runs
+;; (crates/romacs-vm/src/status_bar_parts.rs).  Every other dynamic
+;; piece is a segment variable a hook refreshed.
 ;;
 ;; A segment is a variable, `romacs-mode-line-NAME'
 ;; (`romacs-mode-line-define-segment'): a `:format' segment holds a
@@ -361,7 +362,6 @@ else nil."
 (defvar romacs-mode-line--glyphs
   '((romacs-mode-line--g-record record romacs-mode-line-state)
     (romacs-mode-line--g-overwrite overwrite romacs-mode-line-state)
-    (romacs-mode-line--g-narrow narrow romacs-mode-line-dim)
     (romacs-mode-line--g-region region romacs-mode-line-dim)
     (romacs-mode-line--g-search search romacs-mode-line-dim)
     (romacs-mode-line--g-keyboard keyboard romacs-mode-line-dim))
@@ -376,6 +376,30 @@ else nil."
   "Give each glyph variable its icon as this display draws it."
   (dolist (glyph romacs-mode-line--glyphs)
     (set (car glyph) (or (and (fboundp 'romacs-icon) (romacs-icon (nth 1 glyph) (nth 2 glyph))) ""))))
+
+;;;; Native parts
+;;
+;; The status bar draws these itself from the window and its buffer
+;; (crates/romacs-vm/src/status_bar_parts.rs), with no format walked
+;; for a key; each variable holds what `format-mode-line' shows instead.
+
+(defvar romacs-mode-line--position '((display-line-numbers "C%c" "%l:%c") " %p" (size-indication-mode " %I"))
+  "Point's line and column, and how far down the window is.")
+
+(defvar romacs-mode-line--selection
+  '(mark-active ("" "  " romacs-mode-line--g-region " " (:eval (romacs-mode-line--selection))))
+  "The active region's lines and characters.")
+
+(defvar romacs-mode-line--narrow "%n"
+  "Whether the buffer is narrowed: the narrow icon in the status bar.")
+
+(defvar romacs-mode-line--modified " %*"
+  "The buffer's modified or read-only icon in the status bar, nothing
+while it is unmodified and writable.")
+
+(dolist (variable '(romacs-mode-line--position romacs-mode-line--selection
+                    romacs-mode-line--narrow romacs-mode-line--modified))
+  (put variable 'risky-local-variable t))
 
 ;;;; Segments
 ;;
@@ -411,8 +435,7 @@ modified."
   :pill-text romacs-mode-line-pill
   :pill-modified romacs-mode-line-modified
   :format (" " romacs-mode-line-mode-icon romacs-mode-line-buffer-name romacs-mode-line-buffer-remote
-           (:propertize "%n" romacs-icon ((?N . narrow) (?a . none) (?r . none) (?o . none) (?w . none)))
-           (:propertize " %*" romacs-icon ((?* . modified) (?- . none) (?% . read-only)))))
+           romacs-mode-line--narrow romacs-mode-line--modified))
 
 (romacs-mode-line-define-segment position
   "Point's column, its line too where no line-number gutter shows it, and
@@ -420,10 +443,7 @@ how far down the window is where it says more than the window's edges
 \(GNU's `All', `Top' and `Bottom' are dropped)."
   :face romacs-mode-line-dim
   :priority 80
-  :format ((display-line-numbers "C%c" "%l:%c")
-           (:propertize " %p" romacs-icon ((?A . none) (?l . none) (?T . none) (?o . none) (?p . none)
-                                           (?B . none) (?t . none) (?m . none)))
-           (size-indication-mode " %I")))
+  :format ("" romacs-mode-line--position))
 
 (defun romacs-mode-line--selection ()
   "The active region's lines and characters."
@@ -435,7 +455,7 @@ how far down the window is where it says more than the window's edges
   "The active region's size."
   :face romacs-mode-line-dim
   :priority 75
-  :format (mark-active ("" "  " romacs-mode-line--g-region " " (:eval (romacs-mode-line--selection)))))
+  :format ("" romacs-mode-line--selection))
 
 (defvar isearch-lazy-count-current)
 (defvar isearch-lazy-count-total)
