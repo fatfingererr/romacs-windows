@@ -33,32 +33,37 @@ def near(rgb, color):
     return all(abs(a - b) <= TOLERANCE for a, b in zip(rgb, color))
 
 
-def caret_light(rgb) -> bool:
-    """Whether RGB is the paper lit by the caret's colour: the caret itself,
+def caret_light(rgb, paper=BG) -> bool:
+    """Whether RGB is PAPER lit by the caret's colour: the caret itself,
     its antialiased edge, or a glow around it (Romacs's soft caret)."""
-    share = (rgb[0] - BG[0]) / (CURSOR[0] - BG[0])
-    return 0 <= share <= 1 and near(rgb, [b + share*(c - b) for b, c in zip(BG, CURSOR)])
+    share = (rgb[0] - paper[0]) / (CURSOR[0] - paper[0])
+    return 0 <= share <= 1 and near(rgb, [b + share*(c - b) for b, c in zip(paper, CURSOR)])
 
 
-def lit_paper(cell: bytes, width: int) -> list[tuple[int, ...]]:
+def dominant(pixels: bytes) -> tuple[int, ...]:
+    """The commonest colour of PIXELS: the paper of a band around the caret."""
+    return tuple(Counter(pixels[i:i+3] for i in range(0, len(pixels), 4)).most_common(1)[0][0])
+
+
+def lit_paper(cell: bytes, width: int, paper=BG) -> list[tuple[int, ...]]:
     """Each column's paper as the caret's glow lights it: the column's most
     lit paper pixel short of the caret itself, else the background. A bar's
     glow is even down its height, so a glyph's fringe beside the caret is
     tinted as the paper above and below it is."""
-    paper = [BG] * width
+    lit = [paper] * width
     for i in range(0, len(cell), 4):
         rgb, column = tuple(cell[i:i+3]), (i // 4) % width
-        if caret_light(rgb) and not near(rgb, CURSOR) and rgb[0] > paper[column][0]:
-            paper[column] = rgb
-    return paper
+        if caret_light(rgb, paper) and not near(rgb, CURSOR) and rgb[0] > lit[column][0]:
+            lit[column] = rgb
+    return lit
 
 
-def ink(cell: bytes, width: int | None = None) -> bytes:
-    """Which pixels of CELL are a glyph's: far from their paper and not
+def ink(cell: bytes, width: int | None = None, paper=BG) -> bytes:
+    """Which pixels of CELL are a glyph's: far from their PAPER and not
     caret light. Given the cell's WIDTH, the paper is lit by the caret's glow."""
-    paper = lit_paper(cell, width) if width else None
-    return bytes(max(abs(a - b) for a, b in zip(cell[i:i+3], paper[(i // 4) % width] if paper else BG)) > INK_DELTA
-                 and not caret_light(cell[i:i+3]) for i in range(0, len(cell), 4))
+    lit = lit_paper(cell, width, paper) if width else None
+    return bytes(max(abs(a - b) for a, b in zip(cell[i:i+3], lit[(i // 4) % width] if lit else paper)) > INK_DELTA
+                 and not caret_light(cell[i:i+3], paper) for i in range(0, len(cell), 4))
 
 
 def caret_pixels(frame: Frame) -> list[tuple[int, int]]:
@@ -169,7 +174,7 @@ def frame_slots(stamps: list[int], t0: int, letter: int | None):
                              if letter is not None and second < len(stamps) else None))
 
 
-def key_record(frames: list[Frame], t0: int, cell: Box, *, blank=False, settle_by=None):
+def key_record(frames: list[Frame], t0: int, cell: Box, *, blank=False, settle_by=None, paper=BG):
     before = [f for f in frames if f.ns < t0]
     after = [f for f in frames if f.ns >= t0]
     record = dict(t0_ns=t0, cell=cell, tC_ns=None, tL_ns=None)
@@ -177,12 +182,12 @@ def key_record(frames: list[Frame], t0: int, cell: Box, *, blank=False, settle_b
     cells = [crop(frame, cell) for frame in after]
     if baseline is None or len(cells) < 2 or any(value is None for value in cells[-2:]):
         return record | dict(reason="missing baseline, settle frames or cell pixels")
-    masks = [ink(value, cell[2]) if value is not None else None for value in cells]
+    masks = [ink(value, cell[2], paper) if value is not None else None for value in cells]
     changed = next((f.ns for f, value in zip(after, cells) if value is not None and value != baseline), None)
     stamps = [f.ns for f in after]
     # An electric pair's closer can stand in the cell before the key; the
     # key moves it on, and its own settled ink is what the cell must show.
-    prior = ink(baseline, cell[2])
+    prior = ink(baseline, cell[2], paper)
     window = settled_window(after, masks, None if blank else settle_by)
     after, masks = after[:window], masks[:window]
     final = masks[-1]
