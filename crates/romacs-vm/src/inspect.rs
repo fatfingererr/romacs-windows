@@ -160,7 +160,6 @@ impl Vm {
         }
     }
     fn inspect_object(&self, value: Value, depth: usize, nodes: &mut usize, out: &mut String) {
-        if Vm::image_string(value) { return out.push_str(r#"{"type":"string"}"#); }
         if let Some(bytes) = string_bytes(self, value) { return string(out, bytes); }
         match self.object_if(value) {
             Some(Object::Float(f)) if f.is_finite() => out.push_str(&f.to_string()),

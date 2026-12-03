@@ -1,4 +1,4 @@
-use romacs_vm::{Form, ImageRegion, Vm};
+use romacs_vm::{Form, Vm};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
@@ -72,8 +72,6 @@ fn replay(primitive: &str) {
         .filter(|row| row["primitive"] == primitive)
         .collect();
     assert_eq!(rows.len(), 23);
-    let store = std::env::temp_dir().join(format!("vm2-s87-{primitive}-{}", std::process::id()));
-    std::fs::create_dir_all(&store).unwrap();
     for row in rows {
         assert_eq!(row["version"], "32.0.50");
         let source = row["source"].as_str().unwrap();
@@ -85,7 +83,6 @@ fn replay(primitive: &str) {
         let entry = vm.compile(&form).unwrap();
         vm.collect_garbage();
         assert!(vm.heap_stats().reclaimed > 0);
-        let key = vm.publish_code_image(&store, entry, [0; 32]);
         // The second execution uses the now-cached ordinary call target.
         for _ in 0..2 {
             let actual = vm.execute(entry).map(|value| value.root()).and_then(|value| {
@@ -93,26 +90,6 @@ fn replay(primitive: &str) {
                 value.get(&vm)?.display()
             });
             assert_eq!(actual, Ok(expected.clone()), "heap: {source}");
-        }
-        if let Ok(key) = key {
-            let image = ImageRegion::open(&store, &key).unwrap();
-            let (mut mapped, entry) = Vm::from_code_image(image, [0; 32]).unwrap();
-            mapped.set_collection_floor(1);
-            mapped.collect_garbage();
-            for _ in 0..2 {
-                let actual = mapped.execute(entry).map(|value| value.root()).and_then(|value| {
-                    mapped.collect_garbage();
-                    value.get(&mapped)?.display()
-                });
-                assert_eq!(actual, Ok(expected.clone()), "mapped: {source}");
-            }
-        } else {
-            // Existing executable-image format cannot encode boxed float literals.
-            assert_eq!(row["transport"][1], 3.5, "unmapped case: {source}");
-            assert_eq!(
-                key.unwrap_err(),
-                "code image supports only immutable string/cons literals"
-            );
         }
         // Source requests collect at their boundary. Never retain a raw Value
         // across the next request; only inspect that request's rewritten result.
@@ -130,7 +107,6 @@ fn replay(primitive: &str) {
             assert!(source_vm.heap_stats().collections > before);
         }
     }
-    std::fs::remove_dir_all(store).unwrap();
 }
 
 #[test]

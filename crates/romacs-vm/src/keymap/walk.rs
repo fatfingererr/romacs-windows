@@ -243,7 +243,7 @@ impl KeyWalk {
             t_ok: f[9] != Value::NIL,
         })).collect::<Result<_>>()?;
         // A callback may have changed a heap string: its byte is found again.
-        let byte = (header[8] != Value::NIL && Vm::image_string(header[0])).then(|| counted(header[8]));
+        let byte = (header[8] != Value::NIL && Vm::image_value(header[0])).then(|| counted(header[8]));
         Ok(Self { keys: Keys::Lisp(header[0]), length: counted(header[1]), next: counted(header[2]), byte, meta,
                   event: header[5], defaults: header[6] != Value::NIL, frames, pending: PENDINGS[counted(header[7]).min(2)],
                   keymap: vm.known_symbol(Known::Keymap), limit: vm.list_limit() })

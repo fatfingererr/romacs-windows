@@ -21,7 +21,7 @@ impl Input {
                     Some(text.bytes())
                 }
                 Some(data::Object::Bytes(bytes)) => Some(bytes),
-                _ => vm.string_value(*value).ok().map(str::as_bytes),
+                _ => None,
             },
             Self::Buffer(index, range) => match vm.objects.get(*index)? {
                 data::Object::Buffer(buffer) => buffer.bytes().get(range.clone()),

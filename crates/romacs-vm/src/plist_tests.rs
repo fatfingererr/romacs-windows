@@ -144,33 +144,3 @@ fn distinct_same_name_symbols_keep_distinct_plists_across_compaction() {
         "((100 97) (200 98) (300 99))"
     );
 }
-
-#[test]
-fn code_images_publish_each_symbol_objects_plist() {
-    let store = std::env::temp_dir().join(format!("vm2-plist-image-{}", std::process::id()));
-    let mut source = Vm::new();
-    assert_eq!(
-        show(&mut source, "(progn (put 'plist-img 'a (list 1 \"one\")) (put 'plist-img 'b 2) (setq plist-img-u (make-symbol \"plist-img\")) (put plist-img-u 'a 'uninterned) nil)"),
-        "nil",
-        "put on interned and uninterned symbols"
-    );
-    let entry = source.compile(&Form::Int(0)).unwrap();
-    let key = source.publish_code_image(&store, entry, [0; 32]).unwrap();
-    let image = ImageRegion::open(&store, &key).unwrap();
-    let (mut vm, _) = Vm::from_code_image(image, [0; 32]).unwrap();
-    assert_eq!(show(&mut vm, "(symbol-plist 'plist-img)"), "(a (1 \"one\") b 2)", "interned plist survives the image");
-    assert_eq!(show(&mut vm, "(list (get plist-img-u 'a) (eq plist-img-u 'plist-img))"), "(uninterned nil)", "uninterned plist survives the image");
-    // The mapped plist is immutable; put gives the symbol a private copy,
-    // in GNU's order (replace in place, append at the end).
-    assert_eq!(show(&mut vm, "(progn (put 'plist-img 'b 3) (put 'plist-img 'c 4) (symbol-plist 'plist-img))"), "(a (1 \"one\") b 3 c 4)");
-    vm.collect(&mut []);
-    assert_eq!(show(&mut vm, "(symbol-plist 'plist-img)"), "(a (1 \"one\") b 3 c 4)", "the private copy is traced");
-    // A fresh world from the same image whose FIRST mutation is an append:
-    // the mapped last cell cannot take a new tail, so it is copied too.
-    let image = ImageRegion::open(&store, &key).unwrap();
-    let (mut appended, _) = Vm::from_code_image(image, [0; 32]).unwrap();
-    assert_eq!(show(&mut appended, "(progn (put 'plist-img 'z 9) (symbol-plist 'plist-img))"), "(a (1 \"one\") b 2 z 9)");
-    appended.collect(&mut []);
-    assert_eq!(show(&mut appended, "(get 'plist-img 'z)"), "9", "the appended private copy is traced");
-    std::fs::remove_dir_all(store).unwrap();
-}

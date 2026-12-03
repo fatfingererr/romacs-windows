@@ -2,7 +2,7 @@
 //!
 //! The replay cases were recorded from GNU 32.0.50 by `tools/hash_oracle.py`
 //! (fresh byte-compiled GNU per case). No GNU binary is needed here.
-use romacs_vm::{Form, ImageRegion, Vm};
+use romacs_vm::{Form, Vm};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
@@ -28,9 +28,6 @@ fn replay(family: &str, expected_rows: usize) {
         .filter(|row| row["family"] == family)
         .collect();
     assert_eq!(rows.len(), expected_rows, "{family} case count");
-    let store = std::env::temp_dir().join(format!("vm2-s96-{family}-{}", std::process::id()));
-    std::fs::create_dir_all(&store).unwrap();
-    let mut mapped_cases = 0;
     for row in rows {
         assert_eq!(row["version"], "32.0.50");
         let source = row["source"].as_str().unwrap();
@@ -42,25 +39,12 @@ fn replay(family: &str, expected_rows: usize) {
         vm.read_source("(garbage [1 2 3])").unwrap();
         let entry = vm.compile(&form).unwrap();
         vm.collect_garbage();
-        let key = vm.publish_code_image(&store, entry, [0; 32]);
         for _ in 0..2 {
             let actual = vm.execute(entry).map(|value| value.root()).and_then(|value| {
                 vm.collect_garbage();
                 value.get(&vm)?.display()
             });
             assert_eq!(actual, Ok(expected.clone()), "heap: {source}");
-        }
-        // Mapped executable image: primitive indices must be stable ABI.
-        if let Ok(key) = key {
-            let image = ImageRegion::open(&store, &key).unwrap();
-            let (mut mapped, entry) = Vm::from_code_image(image, [0; 32]).unwrap();
-            mapped.set_collection_floor(1);
-            let actual = mapped.execute(entry).map(|value| value.root()).and_then(|value| {
-                mapped.collect_garbage();
-                value.get(&mapped)?.display()
-            });
-            assert_eq!(actual, Ok(expected.clone()), "mapped: {source}");
-            mapped_cases += 1;
         }
         // Source requests collect at their boundary.
         let mut source_vm = Vm::new();
@@ -74,11 +58,6 @@ fn replay(family: &str, expected_rows: usize) {
             .and_then(|value| value.display());
         assert_eq!(actual, Ok(expected.clone()), "source request: {source}");
     }
-    assert!(
-        mapped_cases > 0,
-        "{family}: no case exercised a mapped image"
-    );
-    std::fs::remove_dir_all(store).unwrap();
 }
 
 #[test]

@@ -5,24 +5,6 @@
 #[cfg(test)]
 #[path = "variable_read_tests.rs"]
 mod variable_read_tests;
-#[cfg(test)]
-mod uninitialized_image_tests {
-    use crate::*;
-
-    #[test]
-    fn special_symbol_identity_survives_code_image() {
-        let mut vm = Vm::new();
-        vm.eval_source_raw("(setq uv-image-symbol (make-symbol \"uv-image-twin\")) (internal--define-uninitialized-variable uv-image-symbol) (internal--define-uninitialized-variable 'uv-image-interned)").unwrap();
-        let entry = vm.compile(&Form::Int(0)).unwrap();
-        let store = std::env::temp_dir().join(format!("uv-image-{}", std::process::id()));
-        let key = vm.publish_code_image(&store, entry, [0; 32]).unwrap();
-        let image = ImageRegion::open(&store, &key).unwrap();
-        let (mut loaded, _) = Vm::from_code_image(image, [0; 32]).unwrap();
-        let result = loaded.eval_source_raw("(list (special-variable-p uv-image-symbol) (special-variable-p 'uv-image-twin) (special-variable-p 'uv-image-interned))").unwrap();
-        assert_eq!(loaded.display(result).unwrap(), "(t nil t)", "code image must preserve declaration identity");
-        std::fs::remove_dir_all(store).unwrap();
-    }
-}
 
 #[cfg(test)]
 mod reclamation_tests {
@@ -88,25 +70,6 @@ mod reclamation_tests {
         }
         eprintln!("global read symbol visits: {probes:?}");
         assert_eq!(probes.iter().map(|(_, probes)| probes).sum::<usize>(), 0, "unrelated global reads must not inspect symbols at any symbol count: {probes:?}");
-    }
-
-    #[test]
-    fn image_intrinsic_plists_acquire_local_redirects() {
-        let store = std::env::temp_dir().join(format!("vm2-local-redirect-{}", std::process::id()));
-        let mut source = Vm::new();
-        for name in ["put", "make-variable-buffer-local", "local-variable-if-set-p"] {
-            assert_eq!(source.eval_source_raw(&format!("(fboundp '{name})")).unwrap(), Value::TRUE);
-        }
-        source.eval_source_raw("(put 'print-circle 'redirect-note 1) (put 'truncate-lines 'redirect-note 1)").unwrap();
-        let entry = source.compile(&Form::Int(0)).unwrap();
-        let key = source.publish_code_image(&store, entry, [0; 32]).unwrap();
-        let image = ImageRegion::open(&store, &key).unwrap();
-        let (mut vm, _) = Vm::from_code_image(image, [0; 32]).unwrap();
-        vm.eval_source_raw("(make-variable-buffer-local 'print-circle)").unwrap();
-        assert_eq!(vm.eval_source_raw("(local-variable-if-set-p 'print-circle)").unwrap(), Value::TRUE, "image intrinsic localization");
-        vm.eval_source_raw("(setq truncate-lines t)").unwrap();
-        assert_eq!(vm.eval_source_raw("(local-variable-if-set-p 'truncate-lines)").unwrap(), Value::TRUE, "image lazy intrinsic localization");
-        std::fs::remove_dir_all(store).unwrap();
     }
 
     /// `localized` answers from the slot's own redirect, and asks the

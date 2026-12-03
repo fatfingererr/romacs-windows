@@ -152,7 +152,6 @@ impl std::hash::BuildHasher for NameState {
     }
 }
 use std::sync::Arc;
-mod code_image;
 mod sqlite;
 mod foreign;
 mod document_host;
@@ -188,7 +187,6 @@ mod gc_mark;
 mod table;
 mod handle;
 pub use handle::{Arg, Fixed, Local, Rooted};
-mod image;
 mod frozen;
 mod function_codec;
 mod isolate;
@@ -200,7 +198,6 @@ pub use isolate::set_build_id as isolate_set_build_id;
 mod request_code;
 mod macro_record;
 pub use gc::HeapStats;
-pub use image::{ImageBuilder, ImageRegion};
 pub mod anchors;
 mod active_keymaps;
 mod annotation_primitives;
@@ -1146,10 +1143,8 @@ impl Op {
 }
 #[derive(Clone, Debug, romacs_snapshot::Snapshot)]
 struct Function {
-    // Compiler-only derived metadata for newly compiled closure trees. Imported
-    // executable bodies are never children of a new lexical closure site.
+    // Compiler-only derived metadata for newly compiled closure trees.
     capture_mutations: Vec<bool>,
-    mapped_code: Option<usize>,
     code: Vec<Op>,
     regs: usize,
     captures: usize,
@@ -1167,8 +1162,7 @@ struct Function {
     /// declarations. Code images do not record this layout.
     environment: Option<CaptureLayout>,
     /// A compiled-Lisp body not yet decoded (`compiled_lisp`), decoded at
-    /// its first call as a `mapped_code` body is. `code` is empty while it
-    /// is here.
+    /// its first call (`decode_pending`). `code` is empty while it is here.
     pending: Option<Box<PendingBody>>,
     /// The lambda list as written, GNU's interpreted-closure slot 0
     /// (`(aref CLOSURE 0)', which `help-function-arglist' reads). Code
@@ -1680,10 +1674,7 @@ pub struct Vm {
     /// (`macro_record`).
     // GC_CLASS(Free)
     macro_record: macro_record::MacroRecord,
-    #[snapshot(at_rest)]
-    // GC_CLASS(Free)
-    image: Option<std::sync::Arc<ImageRegion>>,
-    /// Frozen regions by id (`frozen.rs`); index 0 is the image above.
+    /// Frozen regions by id (`frozen.rs`); index 0 is unused.
     #[snapshot(at_rest)]
     // A frozen region's symbols, read once it is marked. Written when it is
     // placed and when its hash tables are put in, both before it is returned
@@ -2095,7 +2086,6 @@ impl Vm {
             buffer_order: buffer_order::BufferOrder::default(),
             window_change_seen: Vec::new(),
             macro_record: macro_record::MacroRecord::default(),
-            image: None,
             regions: frozen::Regions::default(),
             region_free: Vec::new(),
             region_young: Vec::new(),
@@ -2636,7 +2626,6 @@ impl Vm {
         let key = source.map(|source| closure_key::of_source(self, &closure_key::Context { dynamic: self.mutator.dynamic_scope, names: &names, specials: &kept }, &source));
         let id = self.install_function(Function {
             capture_mutations,
-            mapped_code: None,
             environment: Some(environment),
             code: optimize(b.code, &b.sites, b.next),
             regs: b.next,
@@ -2742,7 +2731,6 @@ impl Vm {
         let key = closure_key::of_nodes(self, &closure_key::Context { dynamic: self.mutator.dynamic_scope, names: &names, specials: &kept }, args, body, &key_extra);
         let id = self.install_function(Function {
             capture_mutations: vec![true; names.len()],
-            mapped_code: None,
             code: vec![],
             regs: names.len() + arity + usize::from(rest),
             captures: names.len(),
@@ -3383,10 +3371,7 @@ impl Vm {
         }
         for (id, f) in self.functions.iter().enumerate() {
             let decoded;
-            let f = if f.mapped_code.is_some() {
-                decoded = self.decode_image_function(id)?;
-                &decoded
-            } else if f.pending.is_some() {
+            let f = if f.pending.is_some() {
                 decoded = self.decode_pending(id)?;
                 &decoded
             } else {
@@ -3760,42 +3745,38 @@ impl Vm {
             Length if a[0].tag() == 4 => Value::integer(self.closure_length(a[0])? as i64),
             Length => {
                 if a[0] != Value::NIL && a[0].tag() == 0 {
-                    // Three sources: mapped UTF-8 strings, heap strings/vectors,
-                    // and byte strings. Text counts scalars; byte strings count
-                    // octets. Buffers are not sequences.
-                    return Value::integer(if Self::image_string(a[0]) {
-                        self.string_value(a[0])?.chars().count()
-                    } else {
-                        match self.object(a[0])? {
-                            data::Object::String(s) | data::Object::RawString(s) => s.len(),
-                            data::Object::Vector(v) | data::Object::Record(v) => v.len(),
-                            data::Object::BoolVector(v) => v.len,
-                            data::Object::CharTable(_) => char_table::CharTable::LEN,
-                            data::Object::Bytes(v) => v.len(),
-                            data::Object::SubCharTable(_)
-                            | data::Object::MapKeymapCursor(_)
-                            | data::Object::Float(_)
-                            | data::Object::Bignum(_)
-                            | data::Object::Buffer(_)
-                            | data::Object::ByteBuffer(_)
-                            | data::Object::Marker(_)
-                            | data::Object::Overlay(_)
-                            | data::Object::SyntaxTable(_)
-                            | data::Object::Window(_)
-                            | data::Object::Obarray(_)
-                            | data::Object::Free
-                            | data::Object::Frame(_)
-                            | data::Object::Terminal(_)
-                            | data::Object::WindowConfiguration(_)
-                            | data::Object::Sqlite(_)
-                            | data::Object::Treesit(_)
-                            | data::Object::Finalizer(_)
-                            | data::Object::Thread
-                            | data::Object::Backing(_)
-                            | data::Object::Process(_)
-                            | data::Object::HashTable(_) => {
-                                return Err("sequence required".into());
-                            }
+                    // Heap and frozen strings/vectors and byte strings. Text
+                    // counts scalars; byte strings count octets. Buffers are
+                    // not sequences.
+                    return Value::integer(match self.object(a[0])? {
+                        data::Object::String(s) | data::Object::RawString(s) => s.len(),
+                        data::Object::Vector(v) | data::Object::Record(v) => v.len(),
+                        data::Object::BoolVector(v) => v.len,
+                        data::Object::CharTable(_) => char_table::CharTable::LEN,
+                        data::Object::Bytes(v) => v.len(),
+                        data::Object::SubCharTable(_)
+                        | data::Object::MapKeymapCursor(_)
+                        | data::Object::Float(_)
+                        | data::Object::Bignum(_)
+                        | data::Object::Buffer(_)
+                        | data::Object::ByteBuffer(_)
+                        | data::Object::Marker(_)
+                        | data::Object::Overlay(_)
+                        | data::Object::SyntaxTable(_)
+                        | data::Object::Window(_)
+                        | data::Object::Obarray(_)
+                        | data::Object::Free
+                        | data::Object::Frame(_)
+                        | data::Object::Terminal(_)
+                        | data::Object::WindowConfiguration(_)
+                        | data::Object::Sqlite(_)
+                        | data::Object::Treesit(_)
+                        | data::Object::Finalizer(_)
+                        | data::Object::Thread
+                        | data::Object::Backing(_)
+                        | data::Object::Process(_)
+                        | data::Object::HashTable(_) => {
+                            return Err("sequence required".into());
                         }
                     } as i64);
                 }
@@ -3819,7 +3800,7 @@ impl Vm {
         if depth > 100 {
             return Err("display depth exceeded".into());
         }
-        if v != Value::NIL && v.tag() == 0 && !Self::image_string(v) {
+        if v != Value::NIL && v.tag() == 0 {
             return match self.object(v)? {
                 data::Object::Float(n) => Ok(numbers::print_float(*n)),
                 data::Object::Bignum(n) => Ok(n.to_string()),
@@ -3897,8 +3878,6 @@ impl Vm {
             Ok("nil".into())
         } else if v == Value::TRUE {
             Ok("t".into())
-        } else if Self::image_string(v) {
-            Ok(serde_json::to_string(self.string_value(v)?).unwrap())
         } else if v.tag() == 1 {
             Ok(v.as_integer()?.to_string())
         } else if v.tag() == 4 {

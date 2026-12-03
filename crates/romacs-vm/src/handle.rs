@@ -62,10 +62,6 @@ impl<'vm> Local<'vm> {
         let (car, cdr) = self.vm.cons_pair(self.value)?;
         Ok((Local::new(self.vm, car), Local::new(self.vm, cdr)))
     }
-    /// Text of a string mapped from an attached image.
-    pub fn image_string(self) -> Result<&'vm str> {
-        self.vm.string_value(self.value)
-    }
     pub fn typed_value(self) -> Result<serde_json::Value> {
         self.vm.typed_value(self.value)
     }
@@ -91,7 +87,7 @@ impl<'vm> Local<'vm> {
     pub fn seed_backing_bytes(self) -> Result<Vec<u8>> {
         self.vm.backing_bytes(self.value)
     }
-    /// How this closure holds its body: `eager`, `pending`, `mapped` or `lazy`.
+    /// How this closure holds its body: `eager`, `pending` or `lazy`.
     ///
     /// # Errors
     ///
@@ -158,9 +154,9 @@ impl PartialEq<Local<'_>> for Fixed {
     }
 }
 
-/// A value that no collection can move: `nil`, `t`, a fixnum, or a reference
-/// into an immutable mapped image. It names no private heap object, so it may
-/// be held for any length of time and passed back into the VM.
+/// A value that no collection can move: `nil`, `t`, or a fixnum. It names no
+/// private heap object, so it may be held for any length of time and passed
+/// back into the VM.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fixed(Value);
 
@@ -172,16 +168,6 @@ impl Fixed {
     }
     pub fn as_integer(self) -> Result<i64> {
         self.0.as_integer()
-    }
-    /// Executable-image references only: the IMAGE index bit is never a
-    /// private index, and a frozen region (`frozen.rs`) can be reclaimed, so
-    /// no `Fixed` may name one.
-    pub(crate) fn image(value: Value) -> Self {
-        debug_assert!(
-            Vm::image_value(value) && value.index_if(value.tag()).is_some_and(|at| crate::frozen::region_of(at) == 0),
-            "Fixed::image requires an executable-image reference"
-        );
-        Self(value)
     }
 }
 
@@ -323,24 +309,6 @@ impl Vm {
         let value = value.get(self)?.value;
         self.declare_special_raw(name, value);
         Ok(())
-    }
-}
-
-impl crate::ImageRegion {
-    pub fn reference(&self, index: usize) -> Result<Fixed> {
-        self.reference_raw(index).map(Fixed::image)
-    }
-    pub fn string_reference(&self, index: usize) -> Result<Fixed> {
-        self.string_reference_raw(index).map(Fixed::image)
-    }
-}
-
-impl crate::ImageBuilder {
-    pub fn string(&mut self, text: &str) -> Fixed {
-        Fixed::image(self.string_raw(text))
-    }
-    pub fn cons(&mut self, car: Fixed, cdr: Fixed) -> Fixed {
-        Fixed::image(self.cons_raw(car.0, cdr.0))
     }
 }
 

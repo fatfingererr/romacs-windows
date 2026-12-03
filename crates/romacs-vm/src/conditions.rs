@@ -351,9 +351,6 @@ impl Vm {
         Ok(message)
     }
     fn message_string(&self, value: Value) -> Result<&str> {
-        if Self::image_string(value) {
-            return self.string_value(value);
-        }
         match self.object(value)? {
             data::Object::String(s) => Ok(s.as_str()),
             data::Object::Bytes(b) if b.is_ascii() => Ok(unsafe { std::str::from_utf8_unchecked(b) }),

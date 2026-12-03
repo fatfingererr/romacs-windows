@@ -272,7 +272,6 @@ impl Vm {
             Arc::get_mut(self.functions.change(id)).expect("fresh code is private"),
             Function {
                 capture_mutations: Vec::new(),
-                mapped_code: None,
                 code: Vec::new(),
                 regs: 0,
                 captures: 0,
@@ -528,12 +527,6 @@ mod tests {
             "invalid function"
         );
         assert_eq!(vm.dump_ir(id).unwrap_err().to_string(), "invalid function");
-        assert_eq!(
-            vm.publish_code_image(std::path::Path::new("unused-store"), id, [0; 32])
-                .unwrap_err()
-                .to_string(),
-            "invalid function"
-        );
         assert_eq!(
             vm.execute_raw(usize::MAX).unwrap_err().to_string(),
             "invalid function"

@@ -980,13 +980,6 @@ impl Vm {
         let key = Key::of(self.mutator.stack[start + 1]).ok_or("symbol required")?;
         let at =
             usize::try_from(self.mutator.stack[start].as_integer()?).map_err(|_| "index out of range")?;
-        if Self::image_string(object) {
-            let text = self.string_value(object)?;
-            if at <= text.chars().count() {
-                return Ok(Value::NIL);
-            }
-            return Err("immutable image string or index out of range".into());
-        }
         let (Object::String(s) | Object::RawString(s)) = self.object(object)? else {
             return Err("string required".into());
         };
@@ -999,9 +992,6 @@ impl Vm {
             .unwrap_or(Value::NIL))
     }
     pub(super) fn string_bytes(&self, v: Value) -> Result<Vec<u8>> {
-        if Self::image_string(v) {
-            return Ok(self.string_value(v)?.as_bytes().to_vec());
-        }
         match self.object(v)? {
             Object::String(s) => Ok(s.as_str().as_bytes().to_vec()),
             Object::Bytes(b) if b.is_ascii() => Ok(b.clone()),
@@ -1108,7 +1098,7 @@ impl Vm {
             Value::NIL
         };
         if object != Value::NIL
-            && (Self::image_string(object) || matches!(self.object(object), Ok(Object::String(_) | Object::RawString(_))))
+            && matches!(self.object(object), Ok(Object::String(_) | Object::RawString(_)))
         {
             return self.string_property_primitive(start, object);
         }
@@ -1460,12 +1450,6 @@ impl Vm {
                 let mut encoded = [0; 5];
                 let n = lstring::char_string(code, &mut encoded);
                 bytes.extend_from_slice(&encoded[..n]);
-                continue;
-            }
-            // Frozen strings are objects (`Vm::object`); only the executable
-            // image's are read through `string_value`.
-            if Self::image_string(v) {
-                bytes.extend_from_slice(self.string_value(v)?.as_bytes());
                 continue;
             }
             match self.object(v)? {

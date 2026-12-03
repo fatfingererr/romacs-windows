@@ -11,58 +11,7 @@ fn main() {
 }
 fn main_result() -> Result<(), String> {
     let mut args: Vec<_> = std::env::args().skip(1).collect();
-    if args.first().is_some_and(|arg| arg == "--code-image") {
-        if args.len() != 4 {
-            return Err("--code-image STORE HASH CONFIG_HASH requires three arguments".into());
-        }
-        let text = &args[3];
-        if text.len() != 64
-            || !text
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            return Err("config hash must be 64 lowercase hexadecimal digits".into());
-        }
-        let mut config = [0u8; 32];
-        for (i, b) in config.iter_mut().enumerate() {
-            *b = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).map_err(|e| e.to_string())?;
-        }
-        // No source fallback.
-        let image = romacs_vm::ImageRegion::open(std::path::Path::new(&args[1]), &args[2])?;
-        let (mut vm, entry) = Vm::from_code_image(image.clone(), config)?;
-        let before = image.verified_pages();
-        let result = vm.execute(entry)?;
-        // HOST(escape): stdout and stderr are sends another process reads
-        println!("{}", result.display()?);
-        // HOST(escape): stdout and stderr are sends another process reads
-        eprintln!(
-            "{}",
-            serde_json::json!({"mapped_image":args[2],"scope":"vm2-executable-world","startup_source_loads":0,"startup_compilations":0,"mapped_bytes":image.mapped_bytes(),"metadata_pages":before,"verified_pages":image.verified_pages(),"materialized_functions":vm.image_functions_materialized()})
-        );
-        return Ok(());
-    }
     let mut vm = Vm::new();
-    if args.first().is_some_and(|arg| arg == "--image") {
-        if args.len() < 4 {
-            return Err("--image STORE HASH ROOT_INDEX requires three arguments".into());
-        }
-        let root: usize = args[3].parse().map_err(|_| "invalid image root index")?;
-        let image = romacs_vm::ImageRegion::open(std::path::Path::new(&args[1]), &args[2])?;
-        let world = image.reference(root)?;
-        let bytes = image.mapped_bytes();
-        vm.attach_image(image)?;
-        vm.declare_special("world", world);
-        let startup = vm.heap_stats();
-        // HOST(escape): stdout and stderr are sends another process reads
-        eprintln!(
-            "{}",
-            serde_json::json!({"mapped_image": args[2], "mapped_bytes": bytes,
-            "startup_collections": startup.collections, "startup_private_objects": startup.live_objects,
-            "startup_live_bytes": startup.live_bytes, "startup_source_loads": 0,
-            "scope": "vm2-partial-data-world"})
-        );
-        args.drain(..4);
-    }
     let session_stats = args.iter().any(|arg| arg == "--session-stats");
     args.retain(|arg| arg != "--session-stats");
     let stats = args.iter().any(|arg| arg == "--heap-stats");

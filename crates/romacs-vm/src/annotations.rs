@@ -900,7 +900,6 @@ impl Vm {
                 .map(|(run, values)| Ok((char_of(run.start.0)?, char_of(run.end.0)?, values)))
                 .collect::<Result<Vec<_>>>().map(Some)
         }
-        if Self::image_string(object) { return Ok(None); }
         match self.object(object)? {
             Object::String(s) | Object::RawString(s) => {
                 let offsets: Vec<usize> = (0..=s.len()).map(|i| s.byte_offset(CharOffset(i)).unwrap()).collect();
@@ -928,12 +927,6 @@ impl Vm {
     /// The properties of OBJECT's character AT (a buffer position, or a
     /// string index), validated as `Fget_text_property` validates it.
     pub(super) fn annotation_place(&self, object: Value, at: usize) -> Result<Place<'_>> {
-        if Self::image_string(object) {
-            if at > self.string_value(object)?.chars().count() {
-                return Err("index out of range".into());
-            }
-            return Ok(Place::Plain);
-        }
         Self::annotation_place_in(self.object(object)?, at)
     }
     /// `annotation_place` in TEXT, the object itself.

@@ -73,21 +73,6 @@ fn p1a_aset_utf8_slot_invariant_both_directions() {
     }
 }
 
-#[test]
-fn p1a_mapped_string_refuses_writes() {
-    use romacs_vm::{ImageBuilder, ImageRegion};
-    let dir=std::env::temp_dir().join(format!("p1a-image-fill-{}",std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let mut builder=ImageBuilder::default(); let value=builder.string("a");
-    let key=builder.publish(&dir,[71;32]).unwrap();
-    let image=ImageRegion::open(&dir,&key).unwrap();
-    let mut vm=Vm::new();vm.attach_image(image).unwrap();vm.declare_special("p1a-image-string",value);
-    // Image strings refuse writes with GNU's read-only error (ledger/divergences VM2-FROZEN).
-    assert_eq!(printed(&mut vm,"(fillarray p1a-image-string 97)"),"(error \"Attempt to modify read-only object\" \"a\")");
-    assert_eq!(printed(&mut vm,"(aset p1a-image-string 0 98)"),"(error \"Attempt to modify read-only object\" \"a\")");
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
 // GNU: 777 for both owners. A property value reachable only through the string
 // must survive a counted collection whether the owner is a Unicode String
 // (233) or a RawString (4194303), and live objects/bytes must stay flat.

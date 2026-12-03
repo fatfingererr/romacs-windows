@@ -23,11 +23,9 @@ MUTANTS = [
     ("mutable-bounds", "src/threaded.rs", "|| e.vm.fixnum_slots.contains(&slot)", "|| false", "fixnums", "fixnum_constants_and_predicates", "S109 fixnum bounds are constants"),
     ("weak-immediates-die", "src/gc.rs", "fn survives(marks: &[Vec<bool>; 4], v: Value) -> bool {", "fn survives(marks: &[Vec<bool>; 4], v: Value) -> bool {\n        if v.integer_value().is_some_and(|n| n >= 1 << 60 || n < -(1 << 60)) { return false; }", "fixnums", "widened_weak_keys_survive_real_compaction", "S109 weak immediate retention and lookup after move"),
     ("cell-read-dropped", "src/threaded.rs", "*r.add((*pc).a) = e.vm.cells[v.payload() as usize];", "*r.add((*pc).a) = Value::integer(0).unwrap();", "fixnums", "widened_captured_cells_and_literal_roots_survive_collection", "S109 relocated cell and wide immediate"),
-    ("image-constant-truncated", "src/code_image.rs", "Const(a, v) => json!([0, a, v.0])", "Const(a, v) => json!([0, a, if v.integer_value() == Some(Value::MAX_FIXNUM) { Value::integer(0).unwrap().0 } else { v.0 }])", "fixnums", "widened_code_image_roundtrip", "S109 image integer tags"),
     ("moving-flag-dropped", "src/hash.rs", "!Self::image_value(v) && (matches!(v.tag(), 3..=5) || v.tag() == 0 && v != Value::NIL)", "false && (matches!(v.tag(), 3..=5) || v.tag() == 0 && v != Value::NIL)", "lib", UNIT, "S109 position-hashed classification"),
     ("stale-flag-dropped", "src/hash.rs", "if self.moving[i] && self.keys[i] != old {\n                self.stale = true;\n            }", "if self.moving[i] && self.keys[i] != old {\n                self.stale = false;\n            }", "lib", UNIT, "S109 moving key must invalidate buckets"),
     ("cell-forwarding-dropped", "src/gc.rs", "*v = Value::reference(i + offset, tag);", "*v = if tag == 5 { Value::TRUE } else { Value::reference(i + offset, tag) };", "lib", UNIT, "S109 cell identity after forwarding"),
-    ("legacy-decode-dropped", "src/image.rs", "1 => return Value::integer((word as i64) >> 3)", "1 => return Ok(Value(word))", "gc", "read_only_graph_is_shared_while_worker_heaps_collect", "right: 42"),
 ]
 
 
