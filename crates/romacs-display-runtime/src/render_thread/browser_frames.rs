@@ -7,7 +7,7 @@
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 
-use crate::browser_frames::{Gpu, Shared};
+use crate::browser_frames::{Binding, Gpu, Install, Shared};
 
 use super::RenderApp;
 
@@ -35,6 +35,8 @@ impl RenderApp {
         if let Some(old) = self.browser_frames.reading.take() {
             let _ = old.shutdown(std::net::Shutdown::Both);
         }
+        // Nothing the last helper's thread still copies is installed.
+        self.browser_frames.shared.renew();
         match self.browser_frames.waker.clone() {
             Some(waker) => self.start_browser_frames(stream, waker),
             None => self.browser_frames.pending = Some(stream),
@@ -97,9 +99,8 @@ impl RenderApp {
     /// painted.
     pub(super) fn service_browser_frames(&mut self) {
         let mail = self.browser_frames.shared.take_mail();
-        let generation = self.browser_frames.generation;
         let mut changed = mail.painted;
-        for install in mail.installs.into_iter().filter(|install| install.generation == generation) {
+        for install in self.current_installs(mail.installs) {
             let Some(renderer) = self.renderer.as_mut() else { break };
             match renderer.install_external_surface(install.surface, install.texture) {
                 Ok(()) => changed = true,
@@ -116,6 +117,27 @@ impl RenderApp {
     fn redraw_browser_windows(&mut self) {
         self.frame_windows.for_each_top_level_window_mut(|window_state| window_state.render.compositor.retained_static = None);
         self.request_documents_redraw();
+    }
+
+    /// Of INSTALLS, those made on the renderer's device for a binding that
+    /// is still current: one for a page unbound, rebound or of a helper
+    /// replaced since its copy began is dropped, its texture with it.
+    fn current_installs(&self, installs: Vec<Install>) -> Vec<Install> {
+        let (shared, generation) = (&self.browser_frames.shared, self.browser_frames.generation);
+        installs
+            .into_iter()
+            .filter(|install| install.generation == generation && shared.is_current(install.page, Binding { surface: install.surface, epoch: install.epoch }))
+            .collect()
+    }
+
+    /// The render thread is exiting: the import thread's socket is shut,
+    /// which ends it, and the textures it kept go before the device does.
+    pub(super) fn shutdown_browser_frames(&mut self) {
+        if let Some(reading) = self.browser_frames.reading.take() {
+            let _ = reading.shutdown(std::net::Shutdown::Both);
+        }
+        self.browser_frames.pending = None;
+        self.browser_frames.shared.set_gpu(None);
     }
 
     fn start_browser_frames(&mut self, stream: UnixStream, proxy: winit::event_loop::EventLoopProxy) {

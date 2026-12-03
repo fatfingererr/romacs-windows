@@ -812,6 +812,9 @@ impl RenderApp {
             Err("display is shutting down".to_owned()),
         ));
 
+        // The browser's import thread ends, and its textures go, before the device.
+        #[cfg(target_os = "linux")]
+        self.shutdown_browser_frames();
         drop(self.renderer.take());
         self.note_renderer_lost();
         // Drop adopted primary state (surface holds wl_surface proxy if on Wayland)

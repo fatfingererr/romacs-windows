@@ -102,3 +102,54 @@ fn an_attach_before_the_loop_runs_is_read_from_its_first_drain() {
     assert!(app.browser_frames.pending.is_none());
     assert!(paint_and_time_the_ack(&helper) < ACK_BOUND);
 }
+
+/// B7: an install the import thread left for a page the render thread has
+/// since unbound, or for a helper since replaced, is never installed.
+#[test]
+fn an_install_for_a_binding_since_changed_is_dropped() {
+    let Some((device, queue)) = romacs_renderer_wgpu::gpu_policy::test_gpu::renderer_device("Romacs Browser Frames Test") else {
+        println!("skipped: no GPU");
+        return;
+    };
+    let (mut app, _emacs) = app();
+    app.browser_frames.generation = 1;
+    app.browser_frames.shared.set_gpu(Some(crate::browser_frames::Gpu { device: device.clone(), queue, generation: 1 }));
+    let texture = || romacs_renderer_wgpu::renderer::external_surfaces::texture(&device, (8, 8), wgpu::TextureFormat::Bgra8UnormSrgb);
+    let install = |app: &RenderApp, page: u64| {
+        let binding = app.browser_frames.shared.binding(page).expect("bound");
+        crate::browser_frames::Install { page, surface: binding.surface, epoch: binding.epoch, texture: texture(), generation: 1 }
+    };
+    app.handle_browser_bind(1, 40);
+    let current = install(&app, 1);
+    assert_eq!(app.current_installs(vec![current]).len(), 1, "a current binding's install goes in");
+    let stale = install(&app, 1);
+    app.handle_browser_unbind(1);
+    assert!(app.current_installs(vec![stale]).is_empty(), "unbound since its copy");
+    app.handle_browser_bind(1, 40);
+    let stale = install(&app, 1);
+    let (_helper, theirs) = UnixStream::pair().expect("a socketpair");
+    app.handle_browser_frames_attach(theirs);
+    assert!(app.current_installs(vec![stale]).is_empty(), "its helper was replaced since");
+}
+
+/// B7: as the render thread exits, the import thread's socket is shut,
+/// which ends it: the helper's end reads the end of the stream.
+#[test]
+fn exiting_ends_the_import_thread() {
+    let (mut app, emacs) = app();
+    let waker = winit::event_loop::EventLoopProxy::new(Arc::new(Wakes::default()));
+    let helper = attach(&emacs);
+    assert!(!app.process_commands_with_waker(Some(waker)));
+    app.shutdown_browser_frames();
+    helper.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+    // At most the display's hello, sent if the thread ran before the shut,
+    // then the end of the stream: a read that timed out would fail here.
+    let mut rest = Vec::new();
+    std::io::Read::read_to_end(&mut &helper, &mut rest).expect("the display hung up");
+    let mut decoder = Decoder::default();
+    decoder.push(&rest);
+    while let Some(record) = decoder.pop().expect("records") {
+        assert!(Hello::read(&record).is_ok(), "only a hello: {record:?}");
+    }
+    assert!(app.browser_frames.reading.is_none() && app.browser_frames.shared.kept_pages().is_empty());
+}
