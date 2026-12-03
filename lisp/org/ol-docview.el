@@ -24,7 +24,8 @@
 ;;
 ;;; Commentary:
 
-;; This file implements links to open files in doc-view-mode.
+;; This file implements links to open documents at a page, in the
+;; document viewer (lisp/documents/).
 ;; Org mode loads this module by default - if this is not what you want,
 ;; configure the variable `org-modules'.
 
@@ -37,7 +38,7 @@
 ;; Autocompletion for inserting links is supported; you will be
 ;; prompted for a file and a page number.
 ;;
-;; If you use org-store-link in a doc-view mode buffer, the stored
+;; If you use org-store-link in a document viewer buffer, the stored
 ;; link will point to the current page.
 
 ;;; Code:
@@ -47,14 +48,15 @@
 
 (require 'ol)
 
-(declare-function doc-view-goto-page "doc-view" (page))
-(declare-function image-mode-window-get "image-mode" (prop &optional winprops))
-(declare-function org-open-file "org" (path &optional in-emacs line search))
+(declare-function documents-open-link "documents" (path &optional argument))
+(declare-function documents-store-link "documents" (&optional interactive))
 
+;; Romacs: the document viewer (lisp/documents/) opens and stores these
+;; links; doc-view is gone.
 (org-link-set-parameters "docview"
-			 :follow #'org-docview-open
+			 :follow #'documents-open-link
 			 :export #'org-docview-export
-			 :store #'org-docview-store-link)
+			 :store #'documents-store-link)
 
 (defun org-docview-export (link description backend _info)
   "Export a docview LINK with DESCRIPTION for BACKEND."
@@ -68,33 +70,6 @@
        ((eq backend 'latex) (format "\\href{%s}{%s}" path desc))
        ((eq backend 'ascii) (format "[%s] (<%s>)" desc path))
        (t path)))))
-
-(defun org-docview-open (link _)
-  "Open docview: LINK."
-  (string-match "\\(.*?\\)\\(?:::\\([0-9]+\\)\\)?$" link)
-  (let ((path (match-string 1 link))
-	(page (and (match-beginning 2)
-		   (string-to-number (match-string 2 link)))))
-    ;; Let Org mode open the file (in-emacs = 1) to ensure
-    ;; org-link-frame-setup is respected.
-    (if (file-exists-p path)
-        (org-open-file path 1)
-      (error "No such file: %s" path))
-    (when page
-      (require 'doc-view)
-      (doc-view-goto-page page))))
-
-(defun org-docview-store-link (&optional _interactive?)
-  "Store a link to a docview buffer."
-  (when (eq major-mode 'doc-view-mode)
-    ;; This buffer is in doc-view-mode
-    (let* ((path buffer-file-name)
-	   (page (image-mode-window-get 'page))
-	   (link (concat "docview:" path "::" (number-to-string page))))
-      (org-link-store-props
-       :type "docview"
-       :link link
-       :description path))))
 
 (defun org-docview-complete-link ()
   "Use the existing file name completion for file.

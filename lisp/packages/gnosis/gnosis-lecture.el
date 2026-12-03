@@ -20,7 +20,6 @@
 (declare-function gnosis--draft-check-owner "gnosis")
 (declare-function gnosis-export-parse-themata "gnosis-export-import" (&optional separator))
 (declare-function pdf-view-goto-page "pdf-view" (page &optional window))
-(declare-function doc-view-goto-page "doc-view" (page))
 (declare-function documents-goto-page "documents" (page &optional y center))
 
 (define-error 'gnosis-lecture-error "Lecture media unavailable" 'user-error)
@@ -94,9 +93,8 @@ Call optional VALIDATE through navigation before changing the page."
       (signal 'gnosis-lecture-error '("Source buffer changed during navigation")))
     (when page
       (cond ((derived-mode-p 'pdf-view-mode) (pdf-view-goto-page page))
-            ((derived-mode-p 'doc-view-mode) (doc-view-goto-page page))
             ((derived-mode-p 'documents-mode) (documents-goto-page page))
-            (t (signal 'gnosis-lecture-error '("PDF source requires DocView or pdf-tools")))))
+            (t (signal 'gnosis-lecture-error '("PDF source requires the document viewer or pdf-tools")))))
     (when validate (funcall validate))))
 
 (org-link-set-parameters "gnosis-lecture" :follow #'gnosis-lecture-open)
