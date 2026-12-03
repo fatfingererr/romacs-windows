@@ -43,7 +43,6 @@
 
 (require 'cl-lib)
 (require 'color)
-(require 'eww)
 (require 'imenu)
 (require 'seq)
 (require 'sgml-mode)
@@ -2166,6 +2165,9 @@ Returns the symbol, a string, or nil if none found."
 	(when (re-search-backward css--mdn-property-regexp bound t)
 	  (match-string-no-properties 1))))))
 
+(declare-function eww "eww" (url &optional new-buffer buffer))
+(declare-function eww-mode "eww" ())
+
 ;;;###autoload
 (defun css-lookup-symbol (symbol)
   "Display the CSS documentation for SYMBOL, as found on MDN.
@@ -2192,6 +2194,9 @@ on what is seen near point."
       ;; Make sure to display the buffer before calling `eww', as that
       ;; calls `pop-to-buffer-same-window'.
       (switch-to-buffer-other-window buffer)
+      ;; Here, not at load: eww's libraries cost a css-mode buffer most of
+      ;; its opening, and only this command uses them.
+      (require 'eww)
       (with-current-buffer buffer
         (eww-mode)
         (add-hook 'eww-after-render-hook #'css--mdn-after-render nil t)
