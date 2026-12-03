@@ -253,6 +253,7 @@ the mode line names the state.
               header-line-format '(:eval (plist-get romacs-browser-state :url))
               bookmark-make-record-function #'romacs-browser-bookmark-make-record
               revert-buffer-function (lambda (&rest _) (romacs-browser-reload))
+              cursor-type nil
               buffer-read-only t)
   (add-hook 'romacs-browser-page-functions #'romacs-browser--on-event nil t)
   (add-hook 'kill-buffer-hook #'romacs-browser--kill nil t)

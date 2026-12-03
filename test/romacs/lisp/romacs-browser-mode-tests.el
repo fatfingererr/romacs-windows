@@ -166,6 +166,13 @@ Each state has its map."
       (should (equal (string-trim (substring-no-properties (romacs-browser--badge))) "Normal"))
       (should (equal (buffer-name) "*T*")))))
 
+;; The page fills the window; the buffer's cursor would sit on it.
+(ert-deftest romacs-browser-mode-draws-no-cursor ()
+  "A browser buffer draws no cursor over its page."
+  (with-temp-buffer
+    (romacs-browser-mode)
+    (should-not cursor-type)))
+
 (ert-deftest romacs-browser-keymaps-route-keys ()
   "Normal binds the command keys, sends keys that type nothing to the
 page and swallows other printing keys; Insert sends printing keys and
