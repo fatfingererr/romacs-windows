@@ -223,7 +223,7 @@ impl StrBytes {
     pub(crate) fn with_capacity(n: usize) -> Self {
         if n <= INLINE_BYTES { Self::new() } else { Self::Heap(Vec::with_capacity(n)) }
     }
-    #[inline]
+    #[inline(always)]
     pub(crate) fn from_slice(bytes: &[u8]) -> Self {
         let mut out = Self::with_capacity(bytes.len());
         out.extend_from_slice(bytes);
@@ -440,11 +440,8 @@ impl Vm {
     /// `string_object` in a box the sweep kept, when the pool has one; an
     /// empty pool costs the caller a test, the allocator's path unchanged.
     #[inline(always)]
-    pub(crate) fn string_object(&self, string: LispString) -> Object {
-        // Never borrowed elsewhere while a string is made; `try_` keeps a
-        // panic, and with it a copy of STRING, off this path.
-        let kept = match self.string_pool.try_borrow_mut() { Ok(mut pool) => pool.pop(), Err(_) => None };
-        let boxed = match kept {
+    pub(crate) fn string_object(&mut self, string: LispString) -> Object {
+        let boxed = match self.string_pool.pop() {
             Some(mut kept) => {
                 // A kept string owns no heap block (`LispString::reusable`):
                 // nothing to drop.
@@ -457,22 +454,21 @@ impl Vm {
         boxed_string(boxed)
     }
     /// `unibyte_object` in a box the sweep kept, when the pool has one.
-    pub(crate) fn unibyte_object(&self, bytes: impl Into<StrBytes>) -> Object {
+    pub(crate) fn unibyte_object(&mut self, bytes: impl Into<StrBytes>) -> Object {
         let bytes = bytes.into();
         if bytes.is_ascii() { self.string_object(LispString::from_ascii(bytes, false)) } else { Object::Bytes(bytes.into_vec()) }
     }
     /// What the sweep left in the pool may take: STRINGS, up to its cap.
     pub(crate) fn keep_strings(&mut self, strings: Vec<Box<LispString>>) {
-        let pool = self.string_pool.get_mut();
-        let room = STRING_POOL.saturating_sub(pool.len());
-        pool.extend(strings.into_iter().take(room));
+        let room = STRING_POOL.saturating_sub(self.string_pool.len());
+        self.string_pool.extend(strings.into_iter().take(room));
     }
     /// The room the pool has for a sweep's dead strings.
-    pub(crate) fn string_pool_room(&mut self) -> usize {
-        STRING_POOL.saturating_sub(self.string_pool.get_mut().len())
+    pub(crate) fn string_pool_room(&self) -> usize {
+        STRING_POOL.saturating_sub(self.string_pool.len())
     }
     pub(crate) fn string_pool_empty(&self) -> bool {
-        self.string_pool.borrow().is_empty()
+        self.string_pool.is_empty()
     }
 }
 
@@ -493,21 +489,46 @@ impl ArraySource<'_> {
     }
 
     /// RANGE has been checked against the length in characters.
-    pub(super) fn copy(self, vm: &Vm, range: std::ops::Range<usize>) -> Object {
+    #[inline(always)]
+    pub(super) fn copy(self, range: std::ops::Range<usize>) -> Copied {
         match self {
-            Self::Vector(v) => Object::Vector(v[range].to_vec()),
-            Self::String(s) => vm.string_object(s.slice(range)),
-            Self::Plain(view) if !view.multibyte => vm.unibyte_object(StrBytes::from_slice(&view.bytes[range])),
-            Self::Plain(view) => {
-                // This is a UTF-8 executable-image literal with no cursor.
-                let mut offsets = view.bytes.iter().enumerate()
-                    .filter(|&(_, byte)| byte & 0xc0 != 0x80)
-                    .map(|(index, _)| index);
-                let start = offsets.nth(range.start).unwrap_or(view.bytes.len());
-                let end = if range.is_empty() { start }
-                    else { offsets.nth(range.len() - 1).unwrap_or(view.bytes.len()) };
-                vm.string_object(LispString::from_multibyte(StrBytes::from_slice(&view.bytes[start..end]), range.len(), true))
+            Self::Vector(v) => Copied::Object(Object::Vector(v[range].to_vec())),
+            Self::String(s) => Copied::String(s.slice(range)),
+            Self::Plain(view) if !view.multibyte => {
+                let bytes = StrBytes::from_slice(&view.bytes[range]);
+                if bytes.is_ascii() { Copied::String(LispString::from_ascii(bytes, false)) } else { Copied::Object(Object::Bytes(bytes.into_vec())) }
             }
+            Self::Plain(view) => Copied::String(literal_range(view.bytes, range)),
+        }
+    }
+}
+
+/// RANGE of a UTF-8 executable-image literal, which has no cursor.
+#[inline(never)]
+fn literal_range(bytes: &[u8], range: std::ops::Range<usize>) -> LispString {
+    let mut offsets = bytes.iter().enumerate()
+        .filter(|&(_, byte)| byte & 0xc0 != 0x80)
+        .map(|(index, _)| index);
+    let start = offsets.nth(range.start).unwrap_or(bytes.len());
+    let end = if range.is_empty() { start }
+        else { offsets.nth(range.len() - 1).unwrap_or(bytes.len()) };
+    LispString::from_multibyte(StrBytes::from_slice(&bytes[start..end]), range.len(), true)
+}
+
+/// A range `ArraySource::copy` copied: a string still to box (`Vm::copied`,
+/// which may give it a kept box), or the object itself.
+pub(super) enum Copied {
+    String(LispString),
+    Object(Object),
+}
+
+impl Vm {
+    /// The object COPIED makes.
+    #[inline(always)]
+    pub(super) fn copied(&mut self, copied: Copied) -> Object {
+        match copied {
+            Copied::String(string) => self.string_object(string),
+            Copied::Object(object) => object,
         }
     }
 }
@@ -608,7 +629,7 @@ impl LispString {
     }
 
     /// Keep the compact Bytes representation for an unpropertized unibyte result.
-    pub(super) fn into_concat_object(self, vm: &Vm) -> Object {
+    pub(super) fn into_concat_object(self, vm: &mut Vm) -> Object {
         if !self.is_multibyte() && !self.is_ascii() && self.properties.is_empty() {
             Object::Bytes(self.bytes.into_vec())
         } else {

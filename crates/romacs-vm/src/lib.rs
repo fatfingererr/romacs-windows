@@ -1506,11 +1506,10 @@ pub struct Vm {
     /// Dead strings' boxes, inline and without properties, kept by the
     /// sweep for the next strings made (`Vm::string_object`): a new string
     /// takes one instead of the allocator's pair. At most `STRING_POOL`.
-    // CELL(Plain): dead strings' boxes, which hold no Value.
     #[snapshot(at_rest)]
     // A dead string's box, holding no Value; emptied before a capture.
     // GC_CLASS(Free)
-    string_pool: std::cell::RefCell<Vec<Box<data::LispString>>>,
+    string_pool: Vec<Box<data::LispString>>,
     /// The call caches filled since the last collection, up to
     /// `gc::CACHES_FILLED` (`Vm::empty_dead_caches`): only these may name
     /// what a minor frees.

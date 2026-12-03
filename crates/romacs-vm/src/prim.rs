@@ -2206,7 +2206,8 @@ mod leaf {
             if !(0 <= start && start <= end && end <= size) {
                 return Err(Fault::Range3(array, from, to));
             }
-            let result = source.copy(self.vm, start as usize..end as usize);
+            let copied = source.copy(start as usize..end as usize);
+            let result = self.vm.copied(copied);
             Ok(self.vm.allocate_object(result))
         }
         /// A copy of STRING's already-validated character range.
@@ -2214,7 +2215,8 @@ mod leaf {
             let Some(source @ (data::ArraySource::String(_) | data::ArraySource::Plain(_))) = self.vm.array_source(string) else {
                 return Err(Fault::Wrong("arrayp", string));
             };
-            let result = source.copy(self.vm, from..to);
+            let copied = source.copy(from..to);
+            let result = self.vm.copied(copied);
             Ok(self.vm.allocate_object(result))
         }
         /// The current buffer's text from character position START to END as

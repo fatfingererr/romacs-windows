@@ -1133,7 +1133,8 @@ impl Vm {
                     vec![string, Value::integer(a as i64)?, Value::integer(b as i64)?],
                 ));
             }
-            source.copy(self, start as usize..end as usize)
+            let copied = source.copy(start as usize..end as usize);
+            self.copied(copied)
         } else {
             let index = self.buffer_index()?;
             let fail = || {
