@@ -1118,6 +1118,10 @@ impl Vm {
         } else {
             (p, n, args)
         };
+        if p == Widen {
+            self.text_at_mut(index)?.widen();
+            return Ok(Value::NIL);
+        }
         if matches!(p, Insert | DeleteRegion) {
             self.ensure_buffer_writable()?;
         }
@@ -1174,10 +1178,6 @@ impl Vm {
                 let a = t.byte_of_char(position(args[0])?)?;
                 let b = t.byte_of_char(position(args[1])?)?;
                 t.narrow(a.min(b)..a.max(b))?;
-                Ok(Value::NIL)
-            }
-            Widen => {
-                t.widen();
                 Ok(Value::NIL)
             }
             CharToByte | ByteToChar => {
@@ -1585,10 +1585,6 @@ impl Vm {
                 }
                 b.point = b.point.clamp(r.start, r.end);
                 b.restriction = r;
-                Ok(Value::NIL)
-            }
-            Widen => {
-                b.restriction = ByteOffset(0)..ByteOffset(b.bytes.len());
                 Ok(Value::NIL)
             }
             CharToByte | ByteToChar => {

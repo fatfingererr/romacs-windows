@@ -44,12 +44,19 @@ impl Leaf<'_> {
     }
     pub fn set_point_byte(&mut self, byte: usize) -> std::result::Result<(), Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        self.vm.text_at_mut(index).map_err(Fault::Error)?.set_point(crate::coordinates::ByteOffset(byte));
+        self.vm
+            .text_at_mut(index)
+            .map_err(Fault::Error)?
+            .set_point(crate::coordinates::ByteOffset(byte));
         Ok(())
     }
     /// Point to character position POSITION (1-based), already in range.
     pub fn goto_char_position(&mut self, position: i64) -> std::result::Result<(), Fault> {
-        let at = self.vm.current_text().and_then(|text| text.byte_of_char(crate::coordinates::CharOffset(position as usize - 1))).map_err(Fault::Error)?;
+        let at = self
+            .vm
+            .current_text()
+            .and_then(|text| text.byte_of_char(crate::coordinates::CharOffset(position as usize - 1)))
+            .map_err(Fault::Error)?;
         self.set_point_byte(at.0)
     }
     /// indent.c position_indentation from the start of point's line:

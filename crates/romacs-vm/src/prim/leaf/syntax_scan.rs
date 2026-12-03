@@ -719,7 +719,11 @@ impl Leaf<'_> {
     }
     pub(crate) fn syntax_set_point(&mut self, charpos: i64) -> std::result::Result<(), Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        let at = self.vm.text_at(index).and_then(|text| text.byte_of_char(CharOffset(charpos as usize - 1))).map_err(Fault::Error)?;
+        let at = self
+            .vm
+            .text_at(index)
+            .and_then(|text| text.byte_of_char(CharOffset(charpos as usize - 1)))
+            .map_err(Fault::Error)?;
         self.vm.text_at_mut(index).map_err(Fault::Error)?.set_point(at);
         Ok(())
     }
@@ -950,7 +954,11 @@ impl Leaf<'_> {
     }
 
     fn finish_syntax_scan(&mut self, index: usize, result: Result_) -> std::result::Result<Outcome, Fault> {
-        let set_point = |leaf: &mut Self, at: Pos| if let Ok(mut text) = leaf.vm.text_at_mut(index) { text.set_point(ByteOffset(at.byte)) };
+        let set_point = |leaf: &mut Self, at: Pos| {
+            if let Ok(mut text) = leaf.vm.text_at_mut(index) {
+                text.set_point(ByteOffset(at.byte));
+            }
+        };
         Ok(Outcome::Done(match result {
             Result_::Comment(at, found) => {
                 set_point(self, at);

@@ -503,13 +503,7 @@ impl Vm {
             // 32.0.50, assigning a buffer whose point is 7 leaves
             // window-point at 7 and selecting the window puts point
             // at 7.
-            let pos = {
-                match self.object(buffer)? {
-                    Object::Buffer(buf) => Value::integer((buf.char_of_byte(buf.point)?.0 + 1) as i64)?,
-                    Object::ByteBuffer(buf) => Value::integer(buf.point.0 as i64 + 1)?,
-                    _ => return Err("buffer required".into()),
-                }
-            };
+            let pos = Value::integer(self.buffer_point_position(buffer)?)?;
             self.set_marker_object(point, pos, buffer)?;
             // GNU restores `b->last_window_start` here; VM2 keeps no
             // per-buffer last window start, so it starts at 1. See
@@ -2187,7 +2181,12 @@ impl<'a> Windows<'a> {
         } else if pos == Value::NIL && w == self.vm.window_root(SELECTED) {
             // PT: the current buffer's point, whichever buffer W shows.
             let index = self.vm.buffer_index().map_err(internal)?;
-            Some(self.vm.text_at(index).and_then(|text| text.pt()).map_err(internal)?)
+            Some(
+                self.vm
+                    .text_at(index)
+                    .and_then(crate::text_access::TextRef::pt)
+                    .map_err(internal)?,
+            )
         } else if pos == Value::NIL {
             let point = self.get(w)?.point;
             Some(self.vm.marker_position_value(point).map_err(internal)?.as_integer().map_err(internal)?)
@@ -2205,7 +2204,11 @@ impl<'a> Windows<'a> {
         let (start, buffer) = { let x = self.get(w)?; (x.start, x.buffer) };
         let top = self.vm.marker_position_value(start).map_err(internal)?.as_integer().map_err(internal)?;
         // A unibyte buffer's positions are its bytes'.
-        let (begv, zv) = self.vm.text(buffer).and_then(|text| text.bounds()).map_err(internal)?;
+        let (begv, zv) = self
+            .vm
+            .text(buffer)
+            .and_then(crate::text_access::TextRef::bounds)
+            .map_err(internal)?;
         if posint.is_some_and(|p| p < top || p > zv) || top < begv || top > zv || !self.vm.display_state.hosted {
             return Ok(None);
         }

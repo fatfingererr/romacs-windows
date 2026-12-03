@@ -540,11 +540,7 @@ impl Vm {
     pub(super) fn regexp_syntax_of(&mut self, index: usize, subject: Option<Value>) -> SearchResult<SyntaxSource> {
         self.regexp_standard_syntax();
         let current = self.buffer_syntax_table(index);
-        let start = |object: &Object| match object {
-            Object::Buffer(t) => t.accessible().start.0,
-            Object::ByteBuffer(t) => t.restriction.start.0,
-            _ => 0,
-        };
+        let start = |object: &Object| crate::text_access::TextRef::of(object).map_or(0, |t| t.accessible().start.0);
         let (object, base) = match subject {
             Some(subject) => (subject, self.object_if(subject).map_or(0, start)),
             None => (self.buffer_cell(), start(&self.objects[index])),

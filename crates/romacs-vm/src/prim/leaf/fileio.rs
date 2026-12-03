@@ -130,7 +130,13 @@ impl Leaf<'_> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         let shape = |text: crate::text_access::TextRef<'_>| -> crate::Result<BufferShape> {
             let (begv, zv) = text.bounds()?;
-            Ok(BufferShape { unibyte: !text.multibyte(), empty: text.len_bytes() == 0, begv, zv, z: text.z()? })
+            Ok(BufferShape {
+                unibyte: !text.multibyte(),
+                empty: text.len_bytes() == 0,
+                begv,
+                zv,
+                z: text.z()?,
+            })
         };
         self.vm.text_at(index).and_then(shape).map_err(Fault::Error)
     }

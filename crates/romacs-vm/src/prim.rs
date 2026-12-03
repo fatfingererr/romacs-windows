@@ -600,7 +600,7 @@ mod leaf {
         }
         /// Point of the current buffer as a 1-based character position.
         pub(crate) fn point(&mut self) -> std::result::Result<i64, Fault> {
-            self.vm.current_text().and_then(|text| text.pt()).map_err(Fault::Error)
+            self.vm.current_text().and_then(crate::text_access::TextRef::pt).map_err(Fault::Error)
         }
         /// The interactive spec a compiled closure was created with (GNU's
         /// CLOSURE_INTERACTIVE slot), as `(SPEC . THUNK)`: THUNK evaluates a

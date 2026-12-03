@@ -189,7 +189,7 @@ impl Leaf<'_> {
     }
 
     fn message_log_end(&self, index: usize) -> usize {
-        self.vm.text_at(index).map_or(0, |text| text.len_bytes())
+        self.vm.text_at(index).map_or(0, crate::text_access::TextRef::len_bytes)
     }
 
     /// The buffer's byte edit, with its normal marker, indirect-buffer,

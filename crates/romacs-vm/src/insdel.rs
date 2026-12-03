@@ -88,7 +88,7 @@ impl Vm {
 
     /// The current buffer's point as a character position.
     pub(crate) fn point_char(&mut self) -> Faulty<i64> {
-        self.current_text().and_then(|text| text.pt()).map_err(Fault::Error)
+        self.current_text().and_then(crate::text_access::TextRef::pt).map_err(Fault::Error)
     }
 
     /// The byte offset of the current buffer's character position POSITION.

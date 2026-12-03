@@ -53,7 +53,7 @@ impl<'a> TextRef<'a> {
             Self::Unibyte(b) => b.restriction.clone(),
         }
     }
-    /// The text's length in bytes (Z_BYTE - 1).
+    /// The text's length in bytes (`Z_BYTE` - 1).
     pub(crate) fn len_bytes(self) -> usize {
         match self {
             Self::Multibyte(b) => b.len_bytes(),
@@ -83,7 +83,9 @@ impl<'a> TextRef<'a> {
     }
     /// The Lisp position (a character position from 1) of byte offset AT.
     pub(crate) fn position(self, at: ByteOffset) -> Result<i64> {
-        Ok(self.char_of_byte(at)?.0 as i64 + 1)
+        i64::try_from(self.char_of_byte(at)?.0)
+            .map(|c| c + 1)
+            .map_err(|_| "buffer too large".into())
     }
     /// PT: point as a Lisp position.
     pub(crate) fn pt(self) -> Result<i64> {
@@ -96,7 +98,9 @@ impl<'a> TextRef<'a> {
     }
     /// Z: the end of the whole text as a Lisp position.
     pub(crate) fn z(self) -> Result<i64> {
-        i64::try_from(self.len_chars()).map(|n| n + 1).map_err(|_| "buffer too large".into())
+        i64::try_from(self.len_chars())
+            .map(|n| n + 1)
+            .map_err(|_| "buffer too large".into())
     }
 
     /// The buffer's identity and modification counts.
@@ -166,5 +170,51 @@ impl Vm {
     pub(crate) fn current_text(&mut self) -> Result<TextRef<'_>> {
         let index = self.buffer_index()?;
         self.text_at(index)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Vm;
+
+    fn eval(form: &str) -> String {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        let value = vm.eval_source_raw(form).unwrap();
+        vm.display(value).unwrap()
+    }
+
+    /// `set-window-buffer` takes the buffer's point, and `widen` restores
+    /// the whole text, the same in a multibyte and a unibyte buffer.
+    #[test]
+    fn window_point_and_widen_agree_across_kinds() {
+        let form = "(mapcar (lambda (multi)
+          (with-temp-buffer
+            (set-buffer-multibyte multi)
+            (insert (if multi \"aéλz\" (unibyte-string 97 233 255 122)))
+            (narrow-to-region 2 4)
+            (goto-char 3)
+            (set-window-buffer (selected-window) (current-buffer))
+            (let ((p (window-point)))
+              (widen)
+              (list p (point) (point-min) (point-max)))))
+        '(t nil))";
+        assert_eq!(eval(form), "((3 3 1 5) (3 3 1 5))");
+    }
+
+    /// Point, markers and narrowing through `save-excursion`, the motion
+    /// edges and `widen`, in a multibyte buffer.
+    #[test]
+    fn point_and_narrowing_round_trip() {
+        let form = "(with-temp-buffer
+          (insert \"aéλz\")
+          (goto-char 2)
+          (let ((m (copy-marker 4)))
+            (save-excursion (goto-char 1) (insert \"Q\") (narrow-to-region 4 6))
+            (list (point) (marker-position m)
+                  (condition-case e (backward-char) (error (car e))) (point)
+                  (condition-case e (forward-char 3) (error (car e))) (point)
+                  (progn (widen) (list (point-min) (point-max))))))";
+        assert_eq!(eval(form), "(4 5 beginning-of-buffer 4 end-of-buffer 6 (1 6))");
     }
 }

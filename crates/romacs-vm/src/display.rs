@@ -2698,7 +2698,10 @@ impl Vm {
         let start = self.marker_position_value(start)?.integer_value().unwrap_or(1);
         let modiff = self.buffer_state(buffer)?.modiff;
         let object = self.object(buffer)?;
-        let accessible = crate::text_access::TextRef::of(object).map_or((0, 0), |text| { let r = text.accessible(); (r.start.0, r.end.0) });
+        let accessible = crate::text_access::TextRef::of(object).map_or((0, 0), |text| {
+            let r = text.accessible();
+            (r.start.0, r.end.0)
+        });
         let selected = self.selected_window_value()?;
         Ok(KeyHead {
             collections: self.gc_stats.collections,
