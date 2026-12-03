@@ -300,6 +300,66 @@ fn a_clone_installed_as_another_text_shares_no_chunk() {
     assert_eq!(holders(&dying), 0);
 }
 
+/// 32 puts, a transaction begun, the head removed and its clone put back
+/// at the same version: the transaction began from another incarnation,
+/// so its commit is a conflict, and the retired buffer's edit lands in no
+/// chunk the store's head or its snapshot holds.
+#[test]
+fn a_transaction_from_a_replaced_head_does_not_commit() {
+    let mut s = store();
+    let h = Arc::new(());
+    for _ in 0..32 {
+        apply(&mut s, put(&h));
+    }
+    let pending = s.begin(ID, head(&s).whole()).expect("begins");
+    let mut retired = s.remove(ID).expect("held");
+    s.insert(ID, retired.clone());
+    assert!(s.commit(pending).is_err());
+    let snap = s.snapshot(ID);
+    let discarded = Arc::new(());
+    let mut place = retired.whole();
+    assert!(retired.apply(put(&discarded), &mut place).is_ok());
+    drop(retired);
+    assert_eq!(holders(&discarded), 0);
+    let before = holders(&h);
+    apply(&mut s, empty());
+    assert_eq!(holders(&h), before, "the head's next edit copied");
+    drop((s, snap));
+}
+
+/// A transaction begun in one store does not commit into another's text
+/// of the same id and version.
+#[test]
+fn a_transaction_does_not_commit_into_another_store() {
+    let (mut a, mut b) = (store(), store());
+    let pending = a.begin(ID, head(&a).whole()).expect("begins");
+    assert!(b.commit(pending).is_err());
+    let later = Arc::new(());
+    apply(&mut b, put(&later));
+    drop(b.remove(ID));
+    assert_eq!(head(&a).version(), 0);
+    assert_eq!(holders(&later), 0);
+}
+
+/// Removed, put back and edited to another version: the transaction's
+/// commit is a conflict, as before, and the retired buffer's edit stays
+/// its own.
+#[test]
+fn a_transaction_from_a_replaced_and_edited_head_does_not_commit() {
+    let mut s = store();
+    let pending = s.begin(ID, head(&s).whole()).expect("begins");
+    let mut retired = s.remove(ID).expect("held");
+    s.insert(ID, retired.clone());
+    apply(&mut s, empty());
+    assert!(s.commit(pending).is_err());
+    let later = Arc::new(());
+    let mut place = retired.whole();
+    assert!(retired.apply(put(&later), &mut place).is_ok());
+    drop(retired);
+    assert_eq!(holders(&later), 0);
+    assert!(head(&s).props_at(0).get(KEY).is_none());
+}
+
 /// A committed transaction's edits become the head's; a rejected one's
 /// are freed; an empty one leaves the head as it was.
 #[test]

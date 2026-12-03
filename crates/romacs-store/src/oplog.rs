@@ -32,6 +32,12 @@ impl<T> Chunk<T> {
     pub(crate) fn items(&self) -> impl DoubleEndedIterator<Item = &T> {
         self.0.iter().filter_map(OnceLock::get)
     }
+
+    /// The items set in slot FROM and after.
+    #[cfg(test)]
+    pub(crate) fn items_from(&self, from: usize) -> impl Iterator<Item = &T> {
+        self.0[from..].iter().filter_map(OnceLock::get)
+    }
 }
 
 /// The log: full chunks oldest first, then the open one.
@@ -138,6 +144,19 @@ impl<T: Clone> OpLog<T> {
     /// replaces (`Store::commit`).
     pub(crate) fn take_appends(&mut self, from: &mut Self) {
         self.appends = std::mem::take(&mut from.appends);
+    }
+
+    /// Its chunks, each with how many of its slots it reads.
+    #[cfg(test)]
+    pub(crate) fn chunks(&self) -> impl Iterator<Item = (&Chunk<T>, usize)> {
+        let sealed = self.sealed.iter().map(|c| (&**c, CHUNK));
+        sealed.chain(std::iter::once((&*self.open, self.open_len)))
+    }
+
+    /// Its open chunk, when it holds that chunk's append token.
+    #[cfg(test)]
+    pub(crate) fn token(&self) -> Option<*const Chunk<T>> {
+        self.appends.then_some(Arc::as_ptr(&self.open))
     }
 
     /// Calls F on the items whose slot SEEN has not met, newest first:
