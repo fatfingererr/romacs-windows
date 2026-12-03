@@ -1110,19 +1110,22 @@ impl Vm {
     /// is reached: a chain of weak tables costs its length. LISTS stays an
     /// ephemeron table, since a collection reads it only by a live list.
     /// Marking only grows, so the rounds reach a fixpoint; weak tables
-    /// reached by the new marks join the next round. True when anything was
-    /// pushed.
+    /// reached by the new marks join the next round. Whether anything was
+    /// pushed, or None when KEY_PRESSED, asked every `KEY_POLL` entries,
+    /// ended it.
     fn weak_round(
         &self,
         state: &mut MarkState,
         lists: &mut std::collections::HashMap<u64, source_cache::LambdaList>,
         keep_all: bool,
         pending: &mut Vec<Value>,
-    ) -> bool {
+        key_pressed: &mut dyn FnMut() -> bool,
+    ) -> Option<bool> {
         #[cfg(test)]
         { state.last_mark.0 += 1; }
         let (symbols, regions) = (&state.obarray_symbols_live, &state.region_marks);
         let from = if keep_all { state.weak_kept } else { 0 };
+        let mut seen = 0usize;
         for &t in &state.weak_tables[from..] {
             let data::Object::HashTable(table) = &self.objects[t] else {
                 unreachable!("weak table index");
@@ -1130,6 +1133,8 @@ impl Vm {
             #[cfg(test)]
             { state.weak_visits += 1; }
             for (_, key, value) in table.entries() {
+                seen += 1;
+                if seen % KEY_POLL == 0 && key_pressed() { return None; }
                 let (k, v) = (self.survives(symbols, regions, key), self.survives(symbols, regions, value));
                 if keep_all || table.weakness.keep(k, v) {
                     if !k {
@@ -1154,7 +1159,7 @@ impl Vm {
             }
             !live
         });
-        !pending.is_empty()
+        Some(!pending.is_empty())
     }
     /// Allocated heap accounting; unreachable objects are included until collection.
     /// After collection these are retained/live counts, excluding compiler and image.
@@ -2244,7 +2249,9 @@ impl Vm {
                     marking.add(&mut own, &mut pending);
                     continue;
                 }
-                if this.weak_round(&mut state, &mut lists, keep_weak, &mut pending) {
+                let Some(more) = this.weak_round(&mut state, &mut lists, keep_weak, &mut pending,
+                    &mut || host.as_mut().is_some_and(|host| host.key_pending())) else { return false };
+                if more {
                     marking.add(&mut own, &mut pending);
                     continue;
                 }

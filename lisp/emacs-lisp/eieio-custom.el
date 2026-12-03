@@ -78,7 +78,7 @@ of these.")
 				       (:foreground "blue"))
 				      (t (:slant italic)))
   "Face used for unpushable variable tags."
-  :group 'custom-faces)
+  :group 'eieio)
 
 (defvar eieio-wo nil
   "Buffer local variable in object customize buffers for the current widget.")

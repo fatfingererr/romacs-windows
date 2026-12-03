@@ -101,65 +101,30 @@ You can now type:
     (pcase char
       (?\C-g (setq quit-flag t))
       (?! (setq disabled-command-function nil))
-      (?y
-       (if (and user-init-file
-                (not (string= "" user-init-file))
-                (y-or-n-p "Enable command for future editing sessions also? "))
-           (enable-command cmd)
-         (put cmd 'disabled nil))))
+      (?y (enable-command cmd)))
     (unless (char-equal char ?n)
       (call-interactively cmd))))
 
 (defun en/disable-command (command disable)
+  "Set COMMAND's `disabled' property to DISABLE.
+Nothing is written: the image keeps it, and the init is its owner's."
   (unless (commandp command)
     (error "Invalid command name `%s'" command))
-  (put command 'disabled disable)
-  (let ((init-file user-init-file)
-	(default-init-file
-	  (if (eq system-type 'ms-dos) "~/_emacs" "~/.emacs")))
-    (unless init-file
-      (if (or (file-exists-p default-init-file)
-	      (and (eq system-type 'windows-nt)
-		   (file-exists-p "~/_emacs")))
-	  ;; Started with -q, i.e. the file containing
-	  ;; enabled/disabled commands hasn't been read.  Saving
-	  ;; settings there would overwrite other settings.
-	  (error "Saving settings from \"emacs -q\" would overwrite existing customizations"))
-      (setq init-file default-init-file)
-      (if (and (not (file-exists-p init-file))
-	       (eq system-type 'windows-nt)
-	       (file-exists-p "~/_emacs"))
-	  (setq init-file "~/_emacs")))
-    (with-current-buffer (find-file-noselect
-                          (substitute-in-file-name init-file))
-      (goto-char (point-min))
-      (if (search-forward (concat "(put '" (symbol-name command) " ") nil t)
-	  (delete-region
-	   (progn (beginning-of-line) (point))
-	   (progn (forward-line 1) (point))))
-      ;; Explicitly enable, in case this command is disabled by default
-      ;; or in case the code we deleted was actually a comment.
-      (goto-char (point-max))
-      (unless (bolp) (newline))
-      (insert "(put '" (symbol-name command) " 'disabled "
-	      (symbol-name disable) ")\n")
-      (save-buffer))))
+  (put command 'disabled disable))
 
 ;;;###autoload
 (defun enable-command (command)
   "Allow COMMAND to be executed without special confirmation from now on.
-COMMAND must be a symbol.
-This command alters the user's .emacs file so that this will apply
-to future sessions."
+COMMAND must be a symbol.  To keep this past an image reset, put
+\=`(put \='COMMAND \='disabled nil)' in your init."
   (interactive "CEnable command: ")
   (en/disable-command command nil))
 
 ;;;###autoload
 (defun disable-command (command)
   "Require special confirmation to execute COMMAND from now on.
-COMMAND must be a symbol.
-This command alters your init file so that this choice applies to
-future sessions."
+COMMAND must be a symbol.  To keep this past an image reset, put
+\=`(put \='COMMAND \='disabled t)' in your init."
   (interactive "CDisable command: ")
   (en/disable-command command t))
 

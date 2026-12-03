@@ -19117,12 +19117,7 @@ With prefix arg UNCOMPILED, load the uncompiled versions."
    '("Org") "Customize"
    `(["Browse Org group" org-customize t]
      "--"
-     ,(customize-menu-create 'org)
-     ["Set" Custom-set t]
-     ["Save" Custom-save t]
-     ["Reset to Current" Custom-reset-current t]
-     ["Reset to Saved" Custom-reset-saved t]
-     ["Reset to Standard Settings" Custom-reset-standard t]))
+     ,(customize-menu-create 'org)))
   (message "\"Org\"-menu now contains full customization menu"))
 
 ;;;; Miscellaneous stuff

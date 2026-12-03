@@ -2315,12 +2315,7 @@ fonts.  Currently it is only used for reftex-label-face."
    '("Ref") "Customize"
    `(["Browse RefTeX group" reftex-customize t]
      "--"
-     ,(customize-menu-create 'reftex)
-     ["Set" Custom-set t]
-     ["Save" Custom-save t]
-     ["Reset to Current" Custom-reset-current t]
-     ["Reset to Saved" Custom-reset-saved t]
-     ["Reset to Standard Settings" Custom-reset-standard t]))
+     ,(customize-menu-create 'reftex)))
   (message "\"Ref\"-menu now contains full customization menu"))
 
 

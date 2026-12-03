@@ -6329,15 +6329,6 @@ disabled.
 
 ;;; Generated autoloads from cus-edit.el
 
-(defvar custom-browse-sort-alphabetically nil
-"If non-nil, sort customization group alphabetically in `custom-browse'.")
-(custom-autoload 'custom-browse-sort-alphabetically "cus-edit" t)
-(defvar custom-buffer-sort-alphabetically t
-"Whether to sort customization groups alphabetically in Custom buffer.")
-(custom-autoload 'custom-buffer-sort-alphabetically "cus-edit" t)
-(defvar custom-menu-sort-alphabetically nil
-"If non-nil, sort each customization group alphabetically in menus.")
-(custom-autoload 'custom-menu-sort-alphabetically "cus-edit" t)
 (autoload 'customize-set-value "cus-edit"
 "Set VARIABLE to VALUE, and return VALUE.  VALUE is a Lisp object.
 
@@ -6367,7 +6358,8 @@ If given a prefix (or a COMMENT argument), also prompt for a comment.
 
 (fn VARIABLE VALUE &optional COMMENT)" t)
 (autoload 'setopt--set "cus-edit"
-"
+"Set VARIABLE to VALUE through its `:set'.
+Warn when VALUE does not fit its `:type'.
 
 (fn VARIABLE VALUE)")
 (defvar setopt-local-type-mismatch nil
@@ -6401,68 +6393,27 @@ Consult `setopt-local-type-mismatch'.
 
 (fn VARIABLE VALUE)")
 (autoload 'customize-save-variable "cus-edit"
-"Set the default for VARIABLE to VALUE, and save it for future sessions.
-Return VALUE.
-
-If VARIABLE has a `custom-set' property, that is used for setting
-VARIABLE, otherwise `set-default' is used.
-
-If VARIABLE has a `variable-interactive' property, that is used as if
-it were the arg to `interactive' (which see) to interactively read the value.
-
-If VARIABLE has a `custom-type' property, it must be a widget and the
-`:prompt-value' property of that widget will be used for reading the value.
-
-If given a prefix (or a COMMENT argument), also prompt for a comment.
+"Set the default for VARIABLE to VALUE, as `customize-set-variable' does.
+Return VALUE.  Nothing is written: the live image keeps the value, and
+a value meant to outlive the image goes in the init, by its owner.
+VARIABLE is marked saved, as GNU marks it, with COMMENT as its comment.
 
 (fn VARIABLE VALUE &optional COMMENT)" t)
 (autoload 'customize-push-and-save "cus-edit"
-"Add ELTS to LIST-VAR and save for future sessions, safely.
-ELTS should be a list.  This function adds each entry to the
-value of LIST-VAR using `add-to-list'.
-
-If Emacs is initialized, call `customize-save-variable' to save
-the resulting list value now.  Otherwise, add an entry to
-`after-init-hook' to save it after initialization.
+"Add ELTS to LIST-VAR with `add-to-list', then `customize-save-variable' it.
+Nothing is written to a file.
 
 (fn LIST-VAR ELTS)")
-(autoload 'customize "cus-edit"
-"Select a customization buffer which you can use to set user options.
-User options are structured into \"groups\".
-Initially the top-level group `Emacs' and its immediate subgroups
-are shown; the contents of those subgroups are initially hidden." t)
-(autoload 'customize-mode "cus-edit"
-"Customize options related to a major or minor mode.
-By default the current major mode is used.  With a prefix
-argument or if the current major mode has no known group, prompt
-for the MODE to customize.
-
-(fn MODE)" t)
-(autoload 'customize-group "cus-edit"
-"Customize GROUP, which must be a customization group.
-If OTHER-WINDOW is non-nil, display in another window.
-
-(fn &optional GROUP OTHER-WINDOW)" t)
-(autoload 'customize-group-other-window "cus-edit"
-"Customize GROUP, which must be a customization group, in another window.
-
-(fn &optional GROUP)" t)
-(defalias 'customize-variable 'customize-option)
-(autoload 'customize-option "cus-edit"
-"Customize SYMBOL, which must be a user option.
-
-(fn SYMBOL)" t)
+(autoload 'custom-save-all "cus-edit"
+"Do nothing: settings live in the image, and the init is its owner's.
+Kept for packages that call it after setting options.")
+(autoload 'customize-save-customized "cus-edit"
+"Do nothing, as `custom-save-all': the image keeps what was set." t)
 (autoload 'customize-toggle-option "cus-edit"
 "Toggle the value of boolean option SYMBOL for this session.
 
 (fn SYMBOL)" t)
 (defalias 'toggle-option #'customize-toggle-option)
-(defalias 'customize-variable-other-window 'customize-option-other-window)
-(autoload 'customize-option-other-window "cus-edit"
-"Customize SYMBOL, which must be a user option.
-Show the buffer in another window, but don't select it.
-
-(fn SYMBOL)" t)
 (defvar customize-package-emacs-version-alist nil
 "Alist mapping versions of a package to Emacs versions.
 We use this for packages that have their own names, but are released
@@ -6493,147 +6444,12 @@ The value of PACKAGE needs to be unique and it needs to match the
 PACKAGE value appearing in the :package-version keyword.  Since
 the user might see the value in an error message, a good choice is
 the official name of the package, such as MH-E or Gnus.")
-(define-obsolete-function-alias 'customize-changed-options #'customize-changed "28.1")
-(autoload 'customize-changed "cus-edit"
-"Customize all settings whose meanings have changed in Emacs itself.
-This includes new user options and faces, and new customization
-groups, as well as older options and faces whose meanings or
-default values have changed since the previous major Emacs
-release.
+(autoload 'custom-theme-set-icons "cus-edit"
+"Apply a list of icon specs associated with THEME.
+THEME should be a symbol, and SPECS are icon name/spec pairs.
+See `define-icon' for details.
 
-With argument SINCE-VERSION (a string), customize all settings
-that were added or redefined since that version.
-
-(fn &optional SINCE-VERSION)" t)
-(autoload 'customize-face "cus-edit"
-"Customize FACE, which should be a face name or nil.
-If FACE is nil, customize all faces.  If FACE is actually a
-face-alias, customize the face it is aliased to.
-
-If OTHER-WINDOW is non-nil, display in another window.
-
-Interactively, when point is on text which has a face specified,
-suggest to customize that face, if it's customizable.
-
-(fn &optional FACE OTHER-WINDOW)" t)
-(autoload 'customize-face-other-window "cus-edit"
-"Show customization buffer for face FACE in other window.
-If FACE is actually a face-alias, customize the face it is aliased to.
-
-Interactively, when point is on text which has a face specified,
-suggest to customize that face, if it's customizable.
-
-(fn &optional FACE)" t)
-(autoload 'customize-unsaved "cus-edit"
-"Customize all options and faces set in this session but not saved." t)
-(autoload 'customize-rogue "cus-edit"
-"Customize all user variables modified outside customize." t)
-(autoload 'customize-saved "cus-edit"
-"Customize all saved options and faces." t)
-(autoload 'customize-apropos "cus-edit"
-"Customize loaded options, faces and groups matching PATTERN.
-PATTERN can be a word, a list of words (separated by spaces),
-or a regexp (using some regexp special characters).  If it is a word,
-search for matches for that word as a substring.  If it is a list of
-words, search for matches for any two (or more) of those words.
-
-If TYPE is `options', include only options.
-If TYPE is `faces', include only faces.
-If TYPE is `groups', include only groups.
-
-(fn PATTERN &optional TYPE)" t)
-(autoload 'customize-apropos-options "cus-edit"
-"Customize all loaded customizable options matching REGEXP.
-
-(fn REGEXP &optional IGNORED)" t)
-(autoload 'customize-apropos-faces "cus-edit"
-"Customize all loaded faces matching REGEXP.
-
-(fn REGEXP)" t)
-(autoload 'customize-apropos-groups "cus-edit"
-"Customize all loaded groups matching REGEXP.
-
-(fn REGEXP)" t)
-(autoload 'custom-prompt-customize-unsaved-options "cus-edit"
-"Prompt user to customize any unsaved customization options.
-Return nil if user chooses to customize, for use in
-`kill-emacs-query-functions'.")
-(autoload 'custom-buffer-create "cus-edit"
-"Create a buffer containing OPTIONS.
-Optional NAME is the name of the buffer.
-OPTIONS should be an alist of the form ((SYMBOL WIDGET)...), where
-SYMBOL is a customization option, and WIDGET is a widget for editing
-that option.
-DESCRIPTION is unused.
-
-(fn OPTIONS &optional NAME DESCRIPTION)")
-(autoload 'custom-buffer-create-other-window "cus-edit"
-"Create a buffer containing OPTIONS, and display it in another window.
-The result includes selecting that window.
-Optional NAME is the name of the buffer.
-OPTIONS should be an alist of the form ((SYMBOL WIDGET)...), where
-SYMBOL is a customization option, and WIDGET is a widget for editing
-that option.
-DESCRIPTION is unused.
-
-(fn OPTIONS &optional NAME DESCRIPTION)")
-(autoload 'customize-browse "cus-edit"
-"Create a tree browser for the customize hierarchy.
-
-(fn &optional GROUP)" t)
-(defvar custom-file nil
-"File used for storing customization information.
-The default is nil, which means to use your init file
-as specified by `user-init-file'.  If the value is not nil,
-it should be an absolute file name.
-
-You can set this option through Custom, if you carefully read the
-last paragraph below.  However, usually it is simpler to write
-something like the following in your init file:
-
-(setq custom-file \"~/.config/emacs-custom.el\")
-(load custom-file)
-
-Note that both lines are necessary: the first line tells Custom to
-save all customizations in this file, but does not load it.
-
-When you change this variable outside Custom, look in the
-previous custom file (usually your init file) for the
-forms `(custom-set-variables ...)'  and `(custom-set-faces ...)',
-and copy them (whichever ones you find) to the new custom file.
-This will preserve your existing customizations.
-
-If you save this option using Custom, Custom will write all
-currently saved customizations, including the new one for this
-option itself, into the file you specify, overwriting any
-`custom-set-variables' and `custom-set-faces' forms already
-present in that file.  It will not delete any customizations from
-the old custom file.  You should do that manually if that is what you
-want.  You also have to put something like (load \"CUSTOM-FILE\")
-in your init file, where CUSTOM-FILE is the actual name of the
-file.  Otherwise, Emacs will not load the file when it starts up,
-and hence will not set `custom-file' to that file either.")
-(custom-autoload 'custom-file "cus-edit" t)
-(autoload 'custom-save-all "cus-edit"
-"Save all customizations in `custom-file'.")
-(autoload 'customize-save-customized "cus-edit"
-"Save all user options which have been set in this session." t)
-(autoload 'custom-menu-create "cus-edit"
-"Create menu for customization group SYMBOL.
-The menu is in a format applicable to `easy-menu-define'.
-
-(fn SYMBOL)")
-(autoload 'customize-menu-create "cus-edit"
-"Return a customize menu for customization group SYMBOL.
-If optional NAME is given, use that as the name of the menu.
-Otherwise the menu will be named `Customize'.
-The format is suitable for use with `easy-menu-define'.
-
-(fn SYMBOL &optional NAME)")
-(autoload 'customize-icon "cus-edit"
-"Customize ICON.
-
-(fn ICON)" t)
+(fn THEME &rest SPECS)")
 (autoload 'custom-set-icons "cus-edit"
 "Install user customizations of icon specs specified in ARGS.
 These settings are registered as theme `user'.
@@ -6644,16 +6460,84 @@ The arguments should each be a list of the form:
 This stores EXP (without evaluating it) as the saved spec for SYMBOL.
 
 (fn &rest ARGS)")
-(autoload 'custom-save-icons "cus-edit"
-"Save all customized icons in `custom-file'.")
-(autoload 'customize-dirlocals "cus-edit"
-"Customize Directory Local Variables in the current directory.
+(defvar custom-file nil
+"A file of settings that a session may load at startup.
+Nothing writes it: settings live in the image, and the ones meant to
+outlive it go in the init.  A file named here holds what the user put
+there, usually `custom-set-variables' and `custom-set-faces' forms.")
+(custom-autoload 'custom-file "cus-edit" t)
+(autoload 'customize-group "cus-edit"
+"Describe GROUP: its documentation, and its members as help buttons.
+GROUP is a symbol or its name; it defaults to `emacs'.
 
-With optional argument FILENAME non-nil, customize the `.dir-locals.el' file
-that FILENAME specifies.
+(fn &optional GROUP OTHER-WINDOW)" t)
+(autoload 'customize-group-other-window "cus-edit"
+"Describe GROUP, as `customize-group' does.
+
+(fn &optional GROUP)" t)
+(autoload 'customize "cus-edit"
+"Describe the root group, `emacs'." t)
+(defalias 'customize-browse #'customize)
+(autoload 'customize-mode "cus-edit"
+"Describe the group of options of MODE, the current major mode by default.
+
+(fn MODE)" t)
+(autoload 'customize-option "cus-edit"
+"Describe the user option SYMBOL.
+
+(fn SYMBOL)" t)
+(defalias 'customize-variable #'customize-option)
+(defalias 'customize-option-other-window #'customize-option)
+(defalias 'customize-variable-other-window #'customize-option)
+(autoload 'customize-face "cus-edit"
+"Describe FACE, or the face at point.
+
+(fn &optional FACE OTHER-WINDOW)" t)
+(defalias 'customize-face-other-window #'customize-face)
+(autoload 'customize-icon "cus-edit"
+"Describe ICON.
+
+(fn ICON &optional OTHER-WINDOW)" t)
+(autoload 'customize-apropos "cus-edit"
+"List the user options whose names match PATTERN, as `apropos-user-option' does.
+
+(fn PATTERN &optional TYPE)" t)
+(defalias 'customize-apropos-options #'customize-apropos)
+(defalias 'customize-apropos-groups #'customize-apropos)
+(autoload 'customize-apropos-faces "cus-edit"
+"List the faces whose names match PATTERN, as `list-faces-display' does.
+
+(fn PATTERN)" t)
+(autoload 'custom-buffer-create "cus-edit"
+"Describe OPTIONS, a list of (SYMBOL KIND), in a help buffer titled NAME.
+
+(fn OPTIONS &optional NAME DESCRIPTION)")
+(defalias 'custom-buffer-create-other-window #'custom-buffer-create)
+(autoload 'customize-menu-create "cus-edit"
+"A menu, named NAME or \"Customize\", whose one item describes the group SYMBOL.
+
+(fn SYMBOL &optional NAME)")
+(autoload 'custom-menu-create "cus-edit"
+"A menu named after the group SYMBOL, whose one item describes it.
+
+(fn SYMBOL)")
+(autoload 'customize-changed "cus-edit"
+"Say that listing options by version is gone: settings live in the image.
+
+(fn &optional SINCE-VERSION)" t)
+(autoload 'customize-saved "cus-edit"
+"Say that listing saved options is gone: settings live in the image." t)
+(autoload 'customize-unsaved "cus-edit"
+"Say that listing unsaved options is gone: settings live in the image." t)
+(autoload 'customize-rogue "cus-edit"
+"Say that listing rogue options is gone: settings live in the image." t)
+(autoload 'customize-dirlocals "cus-edit"
+"Say that customize for directory variables is gone: settings live in the image.
 
 (fn &optional FILENAME)" t)
-(register-definition-prefixes "cus-edit" '("Custom-" "cus" "widget-"))
+(defalias 'customize-changed-options #'customize-changed)
+(defalias 'customize-customized #'customize-unsaved)
+(register-definition-prefixes "cus-edit" '("custom" "help-customize-group" "setopt--local-accept-p" "widget-f"))
 
 
 ;;; Generated autoloads from cus-start.el
@@ -6663,31 +6547,19 @@ that FILENAME specifies.
 
 ;;; Generated autoloads from cus-theme.el
 
-(autoload 'customize-create-theme "cus-theme"
-"Create or edit a custom theme.
-THEME, if non-nil, should be an existing theme to edit.  If THEME
-is `user', the resulting *Custom Theme* buffer also contains a
-checkbox for removing the theme settings specified in the buffer
-from the Custom save file.
-BUFFER, if non-nil, should be a buffer to use; the default is
-named *Custom Theme*.
-
-(fn &optional THEME BUFFER)" t)
-(autoload 'custom-theme-visit-theme "cus-theme"
-"Set up a Custom buffer to edit custom theme THEME.
-
-(fn THEME)" t)
 (autoload 'describe-theme "cus-theme"
 "Display a description of the Custom theme THEME (a symbol).
 
 (fn THEME)" t)
 (autoload 'customize-themes "cus-theme"
-"Display a selectable list of Custom themes.
-When called from Lisp, BUFFER should be the buffer to use; if
-omitted, a buffer named *Custom Themes* is used.
+"Choose a theme to load, as `load-theme' does.
 
 (fn &optional BUFFER)" t)
-(register-definition-prefixes "cus-theme" '("custom-" "describe-theme-"))
+(autoload 'customize-create-theme "cus-theme"
+"Say that the theme editor is gone, and how a theme is written.
+
+(fn &optional THEME BUFFER)" t)
+(register-definition-prefixes "cus-theme" '("describe-theme-"))
 
 
 ;;; Generated autoloads from cedet/ede/custom.el
@@ -23463,16 +23335,14 @@ If nil, the feature is disabled, i.e., all commands work normally.")
 (fn &optional CMD KEYS)")
 (autoload 'enable-command "novice"
 "Allow COMMAND to be executed without special confirmation from now on.
-COMMAND must be a symbol.
-This command alters the user's .emacs file so that this will apply
-to future sessions.
+COMMAND must be a symbol.  To keep this past an image reset, put
+=`(put ='COMMAND ='disabled nil)' in your init.
 
 (fn COMMAND)" t)
 (autoload 'disable-command "novice"
 "Require special confirmation to execute COMMAND from now on.
-COMMAND must be a symbol.
-This command alters your init file so that this choice applies to
-future sessions.
+COMMAND must be a symbol.  To keep this past an image reset, put
+=`(put ='COMMAND ='disabled t)' in your init.
 
 (fn COMMAND)" t)
 (register-definition-prefixes "novice" '("en/disable-command"))
