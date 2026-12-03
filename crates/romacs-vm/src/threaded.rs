@@ -16,7 +16,7 @@ pub(crate) use signal_handlers::Guarded;
 use signal_handlers::{prepare_signal, release_control, speculative, DEBUGGER_HELPER};
 #[path = "threaded_lend.rs"]
 mod lend;
-pub(crate) use lend::{bind_from, block, call_frame, call_frame_guarded, call_frame_keeping_escape, call_source, compile_form, eval_text, expand_toplevel, redisplay, resize, run_function, toplevel, unbind_to, unwind_replacing_to, unwind_to, write_from};
+pub(crate) use lend::{bind_from, block, call_frame, call_frame_guarded, call_frame_keeping_escape, call_source, compile_rooted, eval_text, expand_toplevel, redisplay, resize, run_function, toplevel, unbind_to, unwind_replacing_to, unwind_to, write_from};
 #[cfg(test)]
 pub(crate) use lend::test_requests::collect_now;
 use crate::brand::{orchestrate, Gc, Plain};
@@ -1707,7 +1707,7 @@ impl Vm {
         let body = Form::List(std::iter::once(Form::Sym(head.into())).chain(params.iter().cloned()).collect());
         let scope = std::mem::replace(&mut self.mutator.dynamic_scope, false);
         let regime = std::mem::replace(&mut self.mutator.lazy_regime, false);
-        let compiled = self.compile_permanent(|vm| vm.function(&params, &[body], &NameMap::default(), &crate::LocalSpecials::default()));
+        let compiled = self.compile_permanent(|vm| vm.function(&params, &[crate::node::Node::F(&body)], &NameMap::default(), &crate::LocalSpecials::default()));
         self.mutator.lazy_regime = regime;
         self.mutator.dynamic_scope = scope;
         let (id, _) = compiled?;
@@ -6039,7 +6039,7 @@ unsafe fn sequence_read(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value
                 // A char table's own value when it is an immediate: nil
                 // reads the parent, and a uniprop table's compressed block
                 // is a string (`Vm::char_table_get` takes both).
-                data::Object::CharTable(t) => t.get(at).ok().filter(|v| *v != Value::NIL && !v.tag_is(0)),
+                data::Object::CharTable(t) => char_table_immediate(t, at),
                 _ => None,
             }
         };
@@ -6049,6 +6049,13 @@ unsafe fn sequence_read(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value
         *r.add(i.a) = value;
         advance(e, r, pc)
     }
+}
+/// A char table's own value at AT when it is an immediate, for
+/// `sequence_read`. Out of line: its `Result` kept a frame that turned that
+/// handler's `sealed_call`s from jumps into calls.
+#[inline(never)]
+fn char_table_immediate(t: &crate::char_table::CharTable, at: usize) -> Option<Value> {
+    t.get(at).ok().filter(|v| *v != Value::NIL && !v.tag_is(0))
 }
 /// `quiet_insert`'s append of string A to buffer B, a buffer of no family:
 /// the characters appended, or None for the general path.

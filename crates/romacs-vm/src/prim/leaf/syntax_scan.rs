@@ -155,6 +155,19 @@ impl<'a> View<'a> {
             Body::Unibyte(b) => b.bytes.len(),
         }
     }
+    /// SYNTAX_WITH_FLAGS of C, the character at AT: its `syntax-table'
+    /// property's when the scan honours them, else the table's.
+    #[inline]
+    fn syntax_of(&self, c: u32, at: Pos) -> i32 {
+        #[cfg(test)]
+        READS.with(|n| n.set(n.get() + 1));
+        if self.properties
+            && let Some(value) = self.property(at.byte) {
+            if self.vm.is_syntax_table(value) { return cons_code(self.vm, self.vm.char_table_get(value, c as usize).unwrap_or(Value::NIL)); }
+            if value.tag_is(3) { return cons_code(self.vm, value); }
+        }
+        scan::Text::table_syntax(self, c)
+    }
     #[inline]
     fn property(&self, byte: usize) -> Option<Value> {
         match self.body {
@@ -233,16 +246,12 @@ impl scan::Text for View<'_> {
     }
     #[inline]
     fn syntax(&self, at: Pos) -> i32 {
-        #[cfg(test)]
-        READS.with(|n| n.set(n.get() + 1));
+        self.read(at).1
+    }
+    #[inline]
+    fn read(&self, at: Pos) -> (u32, i32) {
         let c = self.char_at(at);
-        if self.properties {
-            if let Some(value) = self.property(at.byte) {
-                if self.vm.is_syntax_table(value) { return cons_code(self.vm, self.vm.char_table_get(value, c as usize).unwrap_or(Value::NIL)); }
-                if value.tag_is(3) { return cons_code(self.vm, value); }
-            }
-        }
-        self.table_syntax(c)
+        (c, self.syntax_of(c, at))
     }
     #[inline]
     fn table_syntax(&self, c: u32) -> i32 {
@@ -259,6 +268,10 @@ impl scan::Text for View<'_> {
     fn pass(&self, at: Pos, limit: i64, plain: impl Fn(u8, i32) -> bool) -> scan::Passed {
         let nothing = scan::Passed { to: at, last: None, before: None };
         let Body::Multibyte(text, ref reader) = self.body else { return nothing };
+        // An armed handover counts each character passed as a step, so the
+        // summaries take over where a char-by-char scan would have.
+        let armed = self.handover.get() == 1;
+        let limit = if armed { limit.min(at.char + i64::from(self.countdown.get()) - 1) } else { limit };
         let accepts = |byte: u8| byte < 0x80 && plain(byte, self.table_syntax(u32::from(byte)));
         // Most runs in code are short: one that ends at once reads no more.
         if at.char >= limit || !self.ahead(text, at.byte).first().is_some_and(|&byte| accepts(byte)) {
@@ -291,6 +304,10 @@ impl scan::Text for View<'_> {
                 self.countdown.set(1);
                 break;
             }
+        }
+        if armed {
+            let passed = u32::try_from(pos.char - at.char).unwrap_or(u32::MAX);
+            self.countdown.set(self.countdown.get().saturating_sub(passed).max(1));
         }
         #[cfg(test)]
         PASSED.with(|n| n.set(n.get() + usize::try_from(pos.char - at.char).unwrap_or(0)));

@@ -599,14 +599,20 @@ impl Vm {
         };
         // REENTRY(run_expander, rooted): the arguments were read from FRAME's form just before; the call roots them
         let value = self.run_expander(slot, function, &arguments)?;
-        if self.mutator.expanded_symbols.is_some() {
-            let expanded = self.expansion_form(value, 0)?;
-            if let Some(names) = &mut self.mutator.expanded_symbols {
-                collect_symbols(&expanded, names);
-            }
-        }
+        self.collect_expanded(value)?;
         self.set_rooted(frame, i, value);
         Ok(true)
+    }
+    /// What a guarded compile records of an expansion compiled as a datum:
+    /// the names it spells (`compile_guarded`).
+    pub(crate) fn collect_expanded(&mut self, expansion: Value) -> Result<()> {
+        if self.mutator.expanded_symbols.is_some() {
+            let form = self.expansion_form(expansion, 0)?;
+            if let Some(names) = &mut self.mutator.expanded_symbols {
+                collect_symbols(&form, names);
+            }
+        }
+        Ok(())
     }
     /// LIST's elements, or None when it is improper or circular.
     pub(crate) fn proper_list(&self, list: Value) -> Option<Vec<Value>> {
@@ -627,7 +633,7 @@ impl Vm {
     /// The macro a call headed by the symbol at HEAD expands through now,
     /// its macro autoload loaded first, and the expansion counted and
     /// recorded; None when the call is no macro call.
-    fn call_macro(&mut self, head: usize) -> Result<Option<(usize, Value)>> {
+    pub(crate) fn call_macro(&mut self, head: usize) -> Result<Option<(usize, Value)>> {
         // GNU Fmacroexpand (eval.c:1290-1305) follows symbol aliases to the
         // last symbol whose cell is not a symbol, then (eval.c:1326)
         // `autoload_do_load (def, sym, Qmacro)' loads that symbol's file if
@@ -666,7 +672,7 @@ impl Vm {
         Ok(Some((slot, self.slots[slot].function)))
     }
     /// Call the expander FUNCTION of the macro at SLOT on ARGUMENTS.
-    fn run_expander(&mut self, slot: usize, function: Value, arguments: &[Value]) -> Result<Value> {
+    pub(crate) fn run_expander(&mut self, slot: usize, function: Value, arguments: &[Value]) -> Result<Value> {
         self.mutator.expanding.push(slot);
         // R215: in GNU's non-eager regime an expansion runs when the form
         // is reached, so the macro's own condition is what the caller
@@ -697,7 +703,7 @@ impl Vm {
     /// Whether FUNCTION is the `backquote' the bootstrap left, over the
     /// native `backquote-process' and the standard marker symbols: a
     /// redefinition, advice or other marker goes through the macro.
-    fn standard_backquote(&self, function: Value) -> bool {
+    pub(crate) fn standard_backquote(&self, function: Value) -> bool {
         let cell = |name: &str| self.names.get(name).map(|&slot| self.slots[slot].function);
         let symbol = |name: &str| self.names.get(name).map(|&slot| Value::reference(slot + 1, 7));
         let marks = |variable: &str, mark: &str| {

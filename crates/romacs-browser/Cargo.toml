@@ -1,0 +1,36 @@
+[package]
+name = "romacs-browser"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The browser helper: the one process that loads libcef, driven by a Romacs session over one control socket"
+
+# The library is what needs no libcef: the argument contract, the ABI check,
+# the control channel and CDP framing. Only the binary links libcef, so its
+# own unit tests would need it: they live in the library.
+[[bin]]
+name = "romacs-browser"
+path = "src/bin/romacs-browser/main.rs"
+test = false
+
+[dependencies]
+cef = { version = "=151.0.0", default-features = false }
+romacs-browser-proto = { path = "../romacs-browser-proto" }
+romacs-record = { path = "../romacs-record" }
+rustix = { workspace = true, features = ["process"] }
+serde_json.workspace = true
+# The display's endpoint: the pure-Rust server backend, no libwayland.
+wayland-server = { version = "=0.31.14", default-features = false }
+wayland-protocols = { version = "=0.32.13", features = ["server"] }
+
+[dev-dependencies]
+# The tests play the display, which asks Vulkan what its GPU samples.
+ash = "=0.38.0"
+
+[build-dependencies]
+cc = "1"
+
+[lints]
+workspace = true

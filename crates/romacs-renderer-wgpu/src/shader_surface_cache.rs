@@ -184,6 +184,25 @@ impl PreparedSurface {
     }
 }
 
+/// Each surface's content revision, stamped from a clock when its texture is
+/// installed or written outside the glyph pass (a retained raster records
+/// the revisions it composited), and the surfaces installed, written or
+/// freed since the last `take_written`.
+#[derive(Default)]
+struct SurfaceRevisions {
+    stamps: HashMap<u32, u64>,
+    clock: u64,
+    written: std::collections::HashSet<u32>,
+}
+
+impl SurfaceRevisions {
+    fn note_written(&mut self, id: u32) {
+        self.clock += 1;
+        self.stamps.insert(id, self.clock);
+        self.written.insert(id);
+    }
+}
+
 pub struct ShaderSurfaceCache {
     surfaces: HashMap<u32, CachedShaderSurface>,
     uniform_bind_group_layout: wgpu::BindGroupLayout,
@@ -205,46 +224,53 @@ pub struct ShaderSurfaceCache {
     /// does not hold yet (a model still loading) is referenced but not
     /// drawn. A retained raster depends on these (design §6.2).
     referenced: std::collections::HashSet<u32>,
-    /// Whether references are collected: only between a retained build's
-    /// `collect_referenced` and its `take_referenced`, so full-render-only
-    /// workloads keep no reference history (SOL-REVIEW-3 SHOULD 1).
+    /// Whether references are collected: only between a frame's
+    /// `collect_referenced` and its `take_referenced`, so no reference
+    /// history outlives the frame (SOL-REVIEW-3 SHOULD 1).
     collecting_referenced: bool,
+    /// What was written to which surface, and when.
+    revisions: SurfaceRevisions,
 }
 
 impl ShaderSurfaceCache {
+    /// The layout of a surface's bind group: its uniforms, a channel
+    /// texture and the channel sampler.
+    fn uniform_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Shader Surface Uniforms"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        })
+    }
+
     pub fn new(device: &wgpu::Device) -> Self {
-        let uniform_bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Shader Surface Uniforms"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 2,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                ],
-            });
+        let uniform_bind_group_layout = Self::uniform_layout(device);
         let channel_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Shader Surface Channel Sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -265,6 +291,7 @@ impl ShaderSurfaceCache {
             referenced: std::collections::HashSet::new(),
             collecting_referenced: false,
             composited: false,
+            revisions: SurfaceRevisions::default(),
         }
     }
 
@@ -596,6 +623,23 @@ impl ShaderSurfaceCache {
     /// the infallible step.
     pub(crate) fn install_prepared(&mut self, id: u32, prepared: PreparedSurface) {
         self.surfaces.insert(id, prepared.0);
+        self.note_written(id);
+    }
+
+    /// Surface `id`'s texture was written outside the glyph pass (a page
+    /// painted, a document drawn): a raster that composited it is stale.
+    pub(crate) fn note_written(&mut self, id: u32) {
+        self.revisions.note_written(id);
+    }
+
+    /// Surface `id`'s content revision; `None` for a surface never written.
+    pub(crate) fn revision(&self, id: u32) -> Option<u64> {
+        self.revisions.stamps.get(&id).copied()
+    }
+
+    /// The surfaces installed, written or freed since the last call.
+    pub(crate) fn take_written(&mut self) -> std::collections::HashSet<u32> {
+        std::mem::take(&mut self.revisions.written)
     }
 
     /// Resample every shader surface's render target to a new scale factor
@@ -769,6 +813,9 @@ impl ShaderSurfaceCache {
         if self.surfaces.remove(&id).is_some() {
             tracing::info!("shader surface {id} freed");
         }
+        if self.revisions.stamps.remove(&id).is_some() {
+            self.revisions.written.insert(id);
+        }
     }
 
     /// Stamp a surface as composited this frame; animation demand and the
@@ -787,15 +834,15 @@ impl ShaderSurfaceCache {
 
     /// A glyph composite pass reached a visible surface glyph for `id`,
     /// whether or not the cache holds a texture for it. Recorded only while
-    /// a retained build collects ([`Self::collect_referenced`]).
+    /// a frame collects ([`Self::collect_referenced`]).
     pub(crate) fn note_referenced(&mut self, id: u32) {
         if self.collecting_referenced {
             self.referenced.insert(id);
         }
     }
 
-    /// A retained build starts: collect the references its passes make,
-    /// until [`Self::take_referenced`].
+    /// A frame starts: collect the references its passes make, until
+    /// [`Self::take_referenced`].
     pub(crate) fn collect_referenced(&mut self) {
         self.referenced.clear();
         self.collecting_referenced = true;
@@ -806,6 +853,11 @@ impl ShaderSurfaceCache {
     pub(crate) fn take_referenced(&mut self) -> std::collections::HashSet<u32> {
         self.collecting_referenced = false;
         std::mem::take(&mut self.referenced)
+    }
+
+    /// The surfaces referenced so far in the collection, which goes on.
+    pub(crate) fn referenced(&self) -> &std::collections::HashSet<u32> {
+        &self.referenced
     }
 
     /// A glyph composite pass ran (even one drawing no surface).

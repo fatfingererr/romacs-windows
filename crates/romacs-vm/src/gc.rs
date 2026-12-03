@@ -708,6 +708,12 @@ impl Vm {
     }
     /// What still holds the VM on this turn at a proposed lend, if anything.
     pub(super) fn may_switch(&mut self) -> std::result::Result<(), &'static str> {
+        // A nested turn could rewrite a buffer this turn is part way through
+        // changing, so lends wait for `romacs-owner-turns'.
+        let enabled = self.slot("romacs-owner-turns");
+        if self.variable_value(enabled).map_or(true, |value| matches!(value, Value::NIL | Value::UNBOUND)) {
+            return Err("owner-turns-off");
+        }
         if self.mutator.gc_holds != 0 { return Err("gc-hold"); }
         if !self.mutator.deferred_writes.is_empty() { return Err("deferred-writes"); }
         if self.mutator.running_engines != self.mutator_rest.suspended.len() { return Err("running-engine"); }
