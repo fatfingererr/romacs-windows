@@ -9,6 +9,8 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 #[path = "text_gap.rs"]
 mod gap;
+#[path = "text_rank.rs"]
+mod rank;
 
 #[cfg(any(test, feature = "test-hooks"))]
 thread_local! {
@@ -40,14 +42,14 @@ pub(crate) fn char_conversions() -> usize {
     CHAR_CONVERSIONS.with(std::cell::Cell::get)
 }
 
+/// A rope chunk held for conversions, with its rank index.
 #[derive(Clone, Default, romacs_snapshot::Snapshot)]
 struct ChunkCursor {
     text: String,
     byte: usize,
     scalar: usize,
     chars: usize,
-    middle_byte: usize,
-    middle_char: usize,
+    rank: rank::CharRank,
 }
 impl ChunkCursor {
     fn fill(&mut self, text: &str, byte: usize, scalar: usize) {
@@ -55,26 +57,56 @@ impl ChunkCursor {
         self.text.push_str(text);
         self.byte = byte;
         self.scalar = scalar;
-        self.chars = text.chars().count();
-        self.middle_byte = text.len() / 2;
-        while !text.is_char_boundary(self.middle_byte) {
-            self.middle_byte += 1;
-        }
-        self.middle_char = text[..self.middle_byte].chars().count();
+        self.chars = self.rank.build(text.as_bytes());
     }
-    fn byte_of_char(&self, local: usize) -> (usize, usize) {
-        if self.text.len() == self.chars {
-            return (local, 0);
-        }
-        let (byte, scalar) = if local >= self.middle_char {
-            (self.middle_byte, self.middle_char)
+    /// The byte of character LOCAL within the chunk.
+    #[inline]
+    fn byte_of_char(&self, local: usize) -> usize {
+        if self.text.len() == self.chars { local } else { self.rank.byte_of_char(local) }
+    }
+    /// The character of byte LOCAL within the chunk.
+    #[inline]
+    fn char_of_byte(&self, local: usize) -> usize {
+        if self.text.len() == self.chars { local } else { self.rank.char_of_byte(local) }
+    }
+
+    /// Whether byte B of the text lies in the chunk, its end included.
+    #[inline]
+    fn holds(&self, b: usize) -> bool {
+        b >= self.byte && b <= self.byte + self.text.len() && !self.text.is_empty()
+    }
+    /// The byte N characters from byte LOCAL, None when that leaves the
+    /// chunk: a short step from a known position, as GNU's motion takes,
+    /// costs less than the rank index's fixed cost.
+    #[inline]
+    fn step(&self, local: usize, n: i64) -> Option<usize> {
+        let bytes = self.text.as_bytes();
+        let mut at = local;
+        if n >= 0 {
+            for _ in 0..n {
+                let lead = *bytes.get(at)?;
+                at += match lead { 0..0x80 => 1, 0x80..0xE0 => 2, 0xE0..0xF0 => 3, _ => 4 };
+            }
         } else {
-            (0, 0)
-        };
-        let at = str_indices::chars::to_byte_idx(&self.text[byte..], local - scalar);
-        (byte + at, at)
+            for _ in 0..n.unsigned_abs() {
+                at = at.checked_sub(1)?;
+                while bytes[at] & 0xC0 == 0x80 {
+                    at -= 1;
+                }
+            }
+        }
+        Some(at)
+    }
+    /// The characters starting in bytes FROM..TO of the chunk.
+    #[inline]
+    fn starts(&self, from: usize, to: usize) -> usize {
+        self.text.as_bytes()[from..to].iter().filter(|&&b| b & 0xC0 != 0x80).count()
     }
 }
+/// How far from the cached pair, in characters or bytes, a conversion
+/// steps rather than asking the rank index.
+const NEAR_CHARS: usize = 16;
+const NEAR_BYTES: usize = 64;
 /// What redisplay owes a text (`Vm::defer_parse`): the bytes inserted
 /// and deleted, or an overwrite's that differ, since a frame last
 /// fontified a window of it, and that count when a frame last showed it
@@ -1341,9 +1373,9 @@ impl TextBody {
             let start = r.start.0;
             let end = r.end.0;
             let bytes = if let Some(flat) = self.flat.get() {
-                flat.as_bytes()[start..end].to_vec()
+                crate::data::StrBytes::from_slice(&flat.as_bytes()[start..end])
             } else {
-                let mut bytes = Vec::with_capacity(end - start);
+                let mut bytes = crate::data::StrBytes::with_capacity(end - start);
                 let mut at = start;
                 while at < end {
                     let chunk = self.chunk_from(at);
@@ -1355,9 +1387,9 @@ impl TextBody {
             };
             LispString::from_ascii(bytes, true)
         } else {
-            LispString::from_bytes(self.internal(r.clone())?.into_owned(), true)
+            LispString::from_bytes(crate::data::StrBytes::from_slice(&self.internal(r.clone())?), true)
         };
-        if self.properties.has_intervals() { s.properties = self.properties.slice(r); }
+        if self.properties.has_intervals() { s.properties.set(self.properties.slice(r)); }
         Ok(s)
     }
     /// R of the text with each placeholder in it replaced by the stand-in of
@@ -1447,28 +1479,38 @@ impl TextBody {
         if c.0 == prior_char {
             return Ok(ByteOffset(prior_byte));
         }
+        if c.0.abs_diff(prior_char) <= NEAR_CHARS {
+            let chunk = self.chunk.borrow();
+            if chunk.holds(prior_byte)
+                && let Some(at) = chunk.step(prior_byte - chunk.byte, c.0 as i64 - prior_char as i64)
+            {
+                let at = chunk.byte + at;
+                self.coordinate.set((c.0, at));
+                return Ok(ByteOffset(at));
+            }
+        }
         let chunk = self.chunk_for_char(c.0);
-        let local = c.0 - chunk.scalar;
-        let (at, scanned) = if chunk.text.len() == chunk.chars {
-            (local, 0)
-        } else if c.0 > prior_char
-            && c.0 - prior_char <= 8
-            && prior_byte >= chunk.byte
-            && prior_byte < chunk.byte + chunk.text.len()
-        {
-            let origin = prior_byte - chunk.byte;
-            let at =
-                origin + str_indices::chars::to_byte_idx(&chunk.text[origin..], c.0 - prior_char);
-            (at, at - origin)
-        } else {
-            chunk.byte_of_char(local)
-        };
-        #[cfg(test)]
-        self.scanned_bytes.set(self.scanned_bytes.get() + scanned);
-        #[cfg(not(test))]
-        let _ = scanned;
+        let at = chunk.byte_of_char(c.0 - chunk.scalar);
         self.coordinate.set((c.0, chunk.byte + at));
         Ok(ByteOffset(chunk.byte + at))
+    }
+    /// The byte N characters from byte FROM, when the cached chunk holds
+    /// both and N is short; None leaves the move to the conversions. A
+    /// step from the cached pair keeps it.
+    pub fn step_chars(&self, from: ByteOffset, n: i64) -> Option<ByteOffset> {
+        if self.is_ascii || n.unsigned_abs() as usize > NEAR_CHARS || from.0 >= self.bytes_len - self.tail.len() {
+            return None;
+        }
+        let chunk = self.chunk.borrow();
+        if !chunk.holds(from.0) {
+            return None;
+        }
+        let at = chunk.byte + chunk.step(from.0 - chunk.byte, n)?;
+        let (prior_char, prior_byte) = self.coordinate.get();
+        if prior_byte == from.0 {
+            self.coordinate.set(((prior_char as i64 + n) as usize, at));
+        }
+        Some(ByteOffset(at))
     }
     pub fn char_of_byte(&self, b: ByteOffset) -> Result<CharOffset> {
         #[cfg(test)]
@@ -1494,11 +1536,18 @@ impl TextBody {
                     + str_indices::chars::from_byte_idx(&self.tail, b.0 - prefix_bytes),
             ));
         }
+        if b.0.abs_diff(prior_byte) <= NEAR_BYTES {
+            let chunk = self.chunk.borrow();
+            if chunk.holds(prior_byte) && chunk.holds(b.0) {
+                let (low, high) = (prior_byte.min(b.0) - chunk.byte, prior_byte.max(b.0) - chunk.byte);
+                let between = chunk.starts(low, high);
+                let at = if b.0 > prior_byte { prior_char + between } else { prior_char - between };
+                self.coordinate.set((at, b.0));
+                return Ok(CharOffset(at));
+            }
+        }
         let chunk = self.chunk_for_byte(b.0);
-        let local = b.0 - chunk.byte;
-        let at = chunk.scalar + str_indices::chars::from_byte_idx(&chunk.text, local);
-        #[cfg(test)]
-        self.scanned_bytes.set(self.scanned_bytes.get() + local);
+        let at = chunk.scalar + chunk.char_of_byte(b.0 - chunk.byte);
         self.coordinate.set((at, b.0));
         Ok(CharOffset(at))
     }
@@ -1663,6 +1712,19 @@ impl TextBody {
         if b.0 == self.len_bytes() {
             return Ok(None);
         }
+        // The cached chunk, read in place: point's chunk, on every read at point.
+        {
+            let chunk = self.chunk.borrow();
+            if let Some(rest) = b.0.checked_sub(chunk.byte).and_then(|local| chunk.text.get(local..))
+                && let Some(ch) = rest.chars().next()
+            {
+                let (scalar, byte) = self.coordinate.get();
+                if byte == b.0 {
+                    self.coordinate.set((scalar + 1, byte + ch.len_utf8()));
+                }
+                return Ok(Some(i64::from(self.code_at(b.0, ch))));
+            }
+        }
         if b.0 >= self.bytes_len - self.tail.len() {
             return self
                 .tail
@@ -1713,7 +1775,7 @@ impl TextBody {
         {
             prior_byte - chunk.byte
         } else {
-            chunk.byte_of_char(c.0 - chunk.scalar).0
+            chunk.byte_of_char(c.0 - chunk.scalar)
         };
         let ch = chunk.text[at..].chars().next().unwrap();
         self.coordinate
@@ -2101,6 +2163,33 @@ mod tests {
         assert_eq!(text.character_at(ByteOffset(0)), Ok(Some('🙂' as i64)));
         assert_eq!(text.byte_of_char(CharOffset(1)), Ok(ByteOffset(4)));
         assert_eq!(copy.byte_of_char(CharOffset(1)), Ok(ByteOffset(1)));
+    }
+    /// Conversions near the cached pair (a step), far from it (the rank
+    /// index) and short moves from any byte agree with a scan, in a random
+    /// order over mostly-ASCII text with characters of every width.
+    #[test]
+    fn near_and_far_conversions_agree_with_a_scan() {
+        let source = "mostly ascii é text Ж with 🙂 and \u{f0080}, ".repeat(600);
+        let text = crate::text::Text::new(source.as_bytes()).unwrap();
+        let bytes: Vec<usize> = source.char_indices().map(|(b, _)| b).chain([source.len()]).collect();
+        let mut seed = 0x853c_49e6_748f_ea9bu64;
+        let mut c = 1000usize;
+        for _ in 0..20_000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            c = match seed % 4 {
+                0 => (seed >> 8) as usize % bytes.len(),
+                _ => (c as i64 + (seed >> 8) as i64 % 41 - 20).clamp(0, bytes.len() as i64 - 1) as usize,
+            };
+            assert_eq!(text.byte_of_char(CharOffset(c)), Ok(ByteOffset(bytes[c])), "char {c}");
+            let b = bytes[(c + (seed >> 20) as usize % 9).min(bytes.len() - 1)];
+            assert_eq!(text.char_of_byte(ByteOffset(b)).unwrap().0, bytes.binary_search(&b).unwrap(), "byte {b}");
+            let n = (seed >> 32) as i64 % 33 - 16;
+            if let Some(at) = text.step_chars(ByteOffset(bytes[c]), n) {
+                assert_eq!(at.0, bytes[(c as i64 + n) as usize], "step {n} from char {c}");
+            }
+        }
     }
     #[test]
     fn sparse_property_insertion_does_not_rewrite_the_suffix() {

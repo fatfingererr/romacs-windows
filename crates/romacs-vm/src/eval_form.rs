@@ -150,7 +150,7 @@ impl Vm {
         // compiles at its first call.
         let saved_evaluating = std::mem::replace(&mut self.mutator.evaluating, true);
         let saved_defer = std::mem::replace(&mut self.mutator.defer_expansion_errors, true);
-        let compiled = self.compile_eval_request(form, &outer, environment.specials);
+        let compiled = self.compile_eval_request(form, &outer, environment.specials.into());
         self.mutator.defer_expansion_errors = saved_defer;
         self.mutator.evaluating = saved_evaluating;
         self.mutator.dynamic_scope = saved;

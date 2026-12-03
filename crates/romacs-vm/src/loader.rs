@@ -13,7 +13,7 @@ struct SourceRegime {
     dynamic: bool,
     /// The outer compile's runaway count.
     expansions: usize,
-    expanded_symbols: NameSet<String>,
+    expanded_symbols: Option<NameSet<String>>,
 }
 
 /// A load's native continuation, apart from the session's load report.
@@ -42,7 +42,7 @@ pub(super) struct Loader {
     /// `eval-buffer` form's) set for its forms, saved.
     regimes: Vec<SourceRegime>,
     /// The outer file's `(defvar X)`s, saved by each load in progress.
-    file_specials: Vec<NameSet<String>>,
+    file_specials: Vec<LocalSpecials>,
     /// The last compiled load's local specials memo, with the slots its
     /// names resolve to: another load's units start a memo of their own.
     pub(super) specials: Option<(Arc<Vec<usize>>, crate::function_codec::SpecialsMemo)>,
@@ -660,7 +660,7 @@ impl Vm {
         let form = self.expansion_form(form, 0)?;
         let declared = self.environment_specials(environment);
         self.enter_regime(eager == Value::NIL, true, environment == Value::NIL);
-        self.mutator.file_specials = declared;
+        self.mutator.file_specials = declared.into();
         Ok(form)
     }
     /// The names a readevalloop ENVIRONMENT declares special: every symbol
@@ -945,14 +945,15 @@ fn eval_file_forms<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Path, 
             break;
         };
         ordinal += 1;
-        let form_source = String::from_utf8_lossy(&source[at + begin..at + used]);
+        // The form's text, for a build's site and an error: copied only then.
+        let form_source = || String::from_utf8_lossy(&source[at + begin..at + used]);
         let form = form?;
         line += source[counted..at + begin].iter().filter(|b| **b == b'\n').count();
         counted = at + begin;
         let step = m.leaf((step_file, ordinal, at + begin, line), |vm, (file, ordinal, byte, line)| vm.loader.enter_step(file, ordinal, byte, line));
         let site = crate::host::enter_site(|| crate::host::Site {
             file: path.to_string_lossy().into_owned(), line,
-            head: form_source.trim_start().lines().next().unwrap_or("").chars().take(80).collect(),
+            head: form_source().trim_start().lines().next().unwrap_or("").chars().take(80).collect(),
         });
         let evaluated = eval_toplevel(m, gc.by_ref(), &form, 0, out);
         let evaluated = m.leaf((evaluated, &form), |vm, (evaluated, form)| vm.world_form_finished(evaluated, form));
@@ -960,6 +961,7 @@ fn eval_file_forms<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Path, 
         match evaluated {
             Ok(()) => m.leaf((step, path, line), Vm::form_done),
             Err(e) => {
+                let form_source = form_source();
                 m.leaf((step, e.clone(), form_source.to_string()), |vm, (step, error, source)| vm.loader.step_failed(step, error, source));
                 return Err(format!(
                     "{}: line {} form {}: {}: {e}",
@@ -1100,7 +1102,9 @@ fn eval_toplevel_form<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, form: &For
     // budget across sibling top-level forms.
     let mark = m.leaf((), |vm, ()| {
         vm.macro_record.expansions = 0;
-        vm.mutator.expanded_symbols.clear();
+        if let Some(names) = &mut vm.mutator.expanded_symbols {
+            names.clear();
+        }
         vm.mutator.propagated_escape = None;
         vm.set_heading(true);
         vm.enter_load_expansion()
@@ -1318,6 +1322,17 @@ fn utf_8_decode(bytes: &[u8]) -> (Vec<u8>, bool) {
     let mut raw_seen = false;
     let mut at = 0;
     while at < bytes.len() {
+        // Standard UTF-8 is internal text as it stands: copy a valid run
+        // whole, and decode one character where it stops.
+        let valid = match std::str::from_utf8(&bytes[at..]) {
+            Ok(_) => bytes.len() - at,
+            Err(error) => error.valid_up_to(),
+        };
+        out.extend_from_slice(&bytes[at..at + valid]);
+        at += valid;
+        if at == bytes.len() {
+            break;
+        }
         let decoded = crate::lstring::decode_char(&bytes[at..])
             .filter(|_| bytes[at] < 0x80 || bytes[at] > 0xc1)
             .filter(|&(code, _)| !(0xd800..=0xdfff).contains(&code));
@@ -1333,4 +1348,29 @@ fn utf_8_decode(bytes: &[u8]) -> (Vec<u8>, bool) {
         }
     }
     (out, raw_seen)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::utf_8_decode;
+
+    fn raw(byte: u8) -> Vec<u8> {
+        let mut out = [0; 5];
+        let n = crate::lstring::char_string(crate::lstring::BYTE8_OFFSET + u32::from(byte), &mut out);
+        out[..n].to_vec()
+    }
+
+    /// Valid runs pass whole; each byte that starts no character becomes a
+    /// raw-byte character where it stands, and decoding goes on after it.
+    #[test]
+    fn source_utf_8_keeps_valid_runs_and_makes_raw_bytes() {
+        assert_eq!(utf_8_decode("a\u{e9}\u{1F600}b".as_bytes()), ("a\u{e9}\u{1F600}b".as_bytes().to_vec(), false));
+        let mut want = b"a".to_vec();
+        want.extend(raw(0xff));
+        want.extend("\u{e9}".as_bytes());
+        // A surrogate's and an overlong form's bytes are each raw.
+        for byte in [0xed, 0xa0, 0x80, 0xc0, 0x80] { want.extend(raw(byte)); }
+        want.extend(b"z");
+        assert_eq!(utf_8_decode(b"a\xff\xc3\xa9\xed\xa0\x80\xc0\x80z"), (want, true));
+    }
 }

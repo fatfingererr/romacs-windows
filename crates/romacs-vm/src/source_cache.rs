@@ -206,13 +206,21 @@ impl Vm {
     /// symbols it names, and which of its calls are macro calls.
     fn compile_guarded(&mut self, form: &Form) -> Result<(usize, Vec<usize>, Entry)> {
         self.macro_record.expansions = 0;
-        self.mutator.expanded_symbols.clear();
+        // Only a guarded compile collects what its expansions name: a load
+        // or `eval` keeps no guard, so it pays no walk.
+        let outer = self.mutator.expanded_symbols.replace(NameSet::default());
         // REENTRY(compile_request, held): an open compiler builder holds collection
-        let (function, compiled) = self.compile_request(form)?;
+        let compiled = self.compile_request(form);
+        let expanded = std::mem::replace(&mut self.mutator.expanded_symbols, outer).unwrap_or_default();
+        // An enclosing guarded compile depends on these expansions too.
+        if let Some(outer) = &mut self.mutator.expanded_symbols {
+            outer.extend(expanded.iter().cloned());
+        }
+        let (function, compiled) = compiled?;
         self.source_cache.stats.compilations += 1;
         let mut names = NameSet::default();
         collect_symbols(form, &mut names);
-        names.extend(self.mutator.expanded_symbols.iter().cloned());
+        names.extend(expanded);
         for f in compiled.iter().map(|&id| &self.functions[id]) {
             for op in &f.code {
                 if let Op::Global(_, s) | Op::Bind(s, _) | Op::SetGlobal(s, _)
@@ -570,7 +578,9 @@ impl Vm {
             && self.standard_backquote(function)
             && let Ok(part) = expand::Walk::standard().template(template, 0)
         {
-            collect_symbols(&part.form, &mut self.mutator.expanded_symbols);
+            if let Some(names) = &mut self.mutator.expanded_symbols {
+                collect_symbols(&part.form, names);
+            }
             return Ok(Some(part.form));
         }
         self.mutator.expanding.push(slot);
@@ -605,8 +615,8 @@ impl Vm {
             self.expansion_form(value, 0)
         })();
         self.mutator.expanding.pop();
-        if let Ok(form) = &result {
-            collect_symbols(form, &mut self.mutator.expanded_symbols);
+        if let (Ok(form), Some(names)) = (&result, &mut self.mutator.expanded_symbols) {
+            collect_symbols(form, names);
         }
         result.map(Some)
     }

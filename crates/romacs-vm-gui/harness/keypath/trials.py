@@ -5,7 +5,7 @@ import socket
 import time
 
 from lab import HEIGHT, SHIFT, WIDTH, marker_text, wait
-from score import Box, crop, cursor, held_summary, ink, key_record, refresh_summary
+from score import BG, Box, crop, cursor, dominant, held_summary, ink, key_record, refresh_summary
 
 SENTENCE = 'if ("cats run'
 TERMINAL_SENTENCE = "fastletters"
@@ -39,6 +39,8 @@ class Marker:
     caret: Box
     pitch: int
     roi: Box
+    # The row's paper: a glass layer's surface is not the fixture's background.
+    paper: tuple[int, ...] = BG
 
     def cell(self, x, y=None):
         return x, self.caret[1] if y is None else y, self.pitch, self.caret[3]
@@ -97,14 +99,15 @@ def calibrate(lab, process, root, terminal, *, centered):
     top = max(0, base[1]-8)
     roi = (0, top, 288, min(HEIGHT-top, base[1]-top+base[3]+8))
     start = lab.capture(roi)
-    _, base = marker_frame(lab, roi, start, process, "local calibration band", plausible)
+    band, base = marker_frame(lab, roi, start, process, "local calibration band", plausible)
+    paper = dominant(band.pixels)
     lab.tape.discard_before(start)
     stamp = press(lab.keys, "a")["sent_ns"]
     glyph, first = marker_frame(lab, roi, stamp, process, "one-cell caret advance",
                                 lambda p: p[0] > base[0] and p[1] == base[1])
     step = first[0] - base[0]
     pixels = crop(glyph, (base[0], base[1], step, base[3]))
-    if not (4 <= step <= 22 and 9 <= base[3] <= 44 and pixels and any(ink(pixels))):
+    if not (4 <= step <= 22 and 9 <= base[3] <= 44 and pixels and any(ink(pixels, paper=paper))):
         raise RuntimeError(f"cursor/glyph geometry failed: {base} -> {first}")
     for _ in range(4):
         stamp = press(lab.keys, "a")["sent_ns"]
@@ -123,7 +126,7 @@ def calibrate(lab, process, root, terminal, *, centered):
         raise RuntimeError(f"calibrated row outside the work area: {region}")
     lab.tape.discard_before(time.monotonic_ns())
     lab.capture(region)
-    return Marker(base, pitch, region)
+    return Marker(base, pitch, region, paper)
 
 
 def frame_evidence(frames):
@@ -177,10 +180,10 @@ def score_tap(frames, event, end, marker, column, previous=None):
     if (observed and observed != expected and prior == [old, old] and previous_visible
             and new and new[1] == old[1] and new[0] >= old[0]+marker.pitch-2):
         baseline = crop(before, observed)
-        if baseline is not None and not any(ink(baseline)):
+        if baseline is not None and not any(ink(baseline, paper=marker.paper)):
             cell = observed
     blank = event["char"] == " "
-    result = key_record(scope, t0, cell, blank=blank, settle_by=end)
+    result = key_record(scope, t0, cell, blank=blank, settle_by=end, paper=marker.paper)
     final_caret = cursor(scope[-1]) if scope else None
     if blank and not result["reason"] and (not final_caret or final_caret[0] < cell[0]+marker.pitch):
         result["reason"] = "space did not advance the caret"
@@ -228,7 +231,7 @@ def held_letters(frames, t0, marker):
     letters = []
     start = t0
     for i in range(max(0, count)):
-        letter = key_record(around(frames, start, frames[-1].ns+1), start, marker.cell(marker.x(i)))
+        letter = key_record(around(frames, start, frames[-1].ns+1), start, marker.cell(marker.x(i)), paper=marker.paper)
         if not letter["reason"]:
             start = letter["tL_ns"]
         letters.append({key: letter.get(key) for key in ("cell", "tC_ns", "tL_ns", "tL_cursor_pixels", "reason")})
@@ -274,7 +277,7 @@ def ensure_baseline(lab, marker, after):
     def ready():
         frames = lab.tape.frames(marker.roi, after)
         return (len(frames) >= 3 and cursor(frames[-1]) == marker.caret
-                and not any(ink(crop(frames[-1], marker.cell(marker.caret[0])))))
+                and not any(ink(crop(frames[-1], marker.cell(marker.caret[0])), paper=marker.paper)))
     wait(ready, "blank insertion cell and settled starting caret", 4, lab.heartbeat)
 
 

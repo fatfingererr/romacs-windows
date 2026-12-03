@@ -303,7 +303,7 @@ impl Vm {
     fn propertied_string(&mut self, bytes: Vec<u8>, multibyte: bool, properties: crate::properties::Properties) -> Value {
         if properties.is_empty() { return self.make_lisp_string(bytes, multibyte); }
         let mut string = crate::data::LispString::from_bytes(bytes, multibyte);
-        string.properties = properties;
+        string.properties.set(properties);
         let object = if string.is_utf8() { crate::data::Object::String(Box::new(string)) }
             else { crate::data::Object::RawString(Box::new(string)) };
         self.allocate_object(object)
