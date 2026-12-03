@@ -219,7 +219,7 @@ mod control_tests {
             entries: vec![],
             inline_bodies: vec![],
             free_entries: vec![],
-            k_entries: [KEntry::default(); K_ENTRIES],
+            symbol_entries: [SymbolEntry::default(); SYMBOL_ENTRIES],
             #[cfg(debug_assertions)]
             resume: None,
         }
@@ -347,7 +347,7 @@ mod control_tests {
             entries: vec![],
             inline_bodies: vec![],
             free_entries: vec![],
-            k_entries: [KEntry::default(); K_ENTRIES],
+            symbol_entries: [SymbolEntry::default(); SYMBOL_ENTRIES],
             #[cfg(debug_assertions)]
             resume: None,
         };
@@ -1491,8 +1491,8 @@ pub(super) struct Engine<'a> {
     entries: Vec<EntryCache>,
     inline_bodies: Vec<Option<InlineBody>>,
     free_entries: Vec<usize>,
-    /// What continuation calls last entered through symbols (`KEntry`).
-    k_entries: [KEntry; K_ENTRIES],
+    /// Symbols' resolutions, remembered (`SymbolEntry`).
+    symbol_entries: [SymbolEntry; SYMBOL_ENTRIES],
     #[cfg(debug_assertions)]
     resume: Option<(*mut Value, *const Inst)>,
 }
@@ -1803,7 +1803,7 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor
         entries: program.entries,
         inline_bodies: program.inline_bodies,
         free_entries: program.free_entries,
-        k_entries: [KEntry::default(); K_ENTRIES],
+        symbol_entries: [SymbolEntry::default(); SYMBOL_ENTRIES],
         #[cfg(debug_assertions)]
         resume: None,
     };
@@ -3314,10 +3314,10 @@ unsafe fn invoke_full(
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
         let function = target;
-        // Out of line: the alias walk's address-taken scratch would stop
-        // every tail dispatch below, so a funcall or apply in a loop grew
-        // the native stack.
-        let Some(target) = t2_resolve(&mut e, target) else {
+        // A remembered symbol's cell, else the alias walk out of line: its
+        // address-taken scratch would stop every tail dispatch below, so a
+        // funcall or apply in a loop grew the native stack.
+        let Some(target) = resolve_function(&mut e, target) else {
             return Value::UNBOUND;
         };
         if symbol_entry(function) && matches!((*pc).op, Op::Call(..)) {
@@ -4205,57 +4205,87 @@ unsafe fn t2_call(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
         t2_dispatch(e, r, pc, target, K_SAVED + saved, argc)
     }
 }
-/// A continuation's call of a symbol's closure, remembered (`t2_enter_closure`)
-/// so the next call of that symbol enters it without resolving it: integers
-/// alone, so it holds no Value across a lend. SLOT's cell
-/// held a closure of FUNCTION, lowered, at WORLD_VERSION; every function
-/// cell write advances the version, and a hit reads the closure from the
-/// cell again. Only on `remember_symbol`'s terms: no alias, macro or
-/// private obarray's symbol.
+/// A symbol's resolution, remembered so the next call through it is one
+/// step: SLOT's own cell, no alias, macro or private obarray's symbol
+/// (`remember_symbol`'s terms), held what it resolved to at WORLD_VERSION;
+/// every function cell write advances the version, and a hit reads the
+/// cell again. Integers alone, so it holds no Value across a lend. When the
+/// cell held a closure of the lowered FUNCTION, a continuation's call
+/// (`t2_call`) enters it with SIMPLE_ARITY; else FUNCTION is `NO_FUNCTION`.
 #[derive(Clone, Copy, Default)]
-struct KEntry {
+struct SymbolEntry {
     slot: usize,
     world_version: u64,
     function: usize,
     simple_arity: usize,
 }
-/// The `KEntry`s an engine keeps, each for the symbols whose slot is its
-/// index modulo their count: a hook's few members each keep their own.
-const K_ENTRIES: usize = 8;
-/// The closure TARGET's cell holds, its function and entry arity, when the
-/// engine's `KEntry` remembers TARGET.
+/// The `SymbolEntry`s an engine keeps, each for the symbols whose slot is
+/// its index modulo their count: a hook's few members each keep their own.
+const SYMBOL_ENTRIES: usize = 8;
+/// A `SymbolEntry`'s FUNCTION when its cell held no lowered closure.
+const NO_FUNCTION: usize = usize::MAX;
+/// The slot of the symbol TARGET when its resolution is remembered.
+#[inline(always)]
+fn remembered_slot(e: &Engine<'_>, target: Value) -> Option<usize> {
+    let slot = target.index_if(7)?.checked_sub(1)?;
+    let entry = e.symbol_entries[slot % SYMBOL_ENTRIES];
+    (entry.world_version == e.vm.world_version && entry.slot == slot).then_some(slot)
+}
+/// The closure TARGET's cell holds, its function and entry arity, when a
+/// `SymbolEntry` remembers them.
 #[inline(always)]
 fn k_remembered(e: &mut Engine<'_>, target: Value) -> Option<(Value, usize, usize)> {
-    let slot = target.index_if(7)?.checked_sub(1)?;
-    let k = e.k_entries[slot % K_ENTRIES];
-    if k.world_version != e.vm.world_version || k.slot != slot {
-        return None;
-    }
+    let slot = remembered_slot(e, target)?;
+    let entry = e.symbol_entries[slot % SYMBOL_ENTRIES];
     let closure = e.vm.slots.get(slot)?.function;
     let function = closure.index_if(4).and_then(|i| e.vm.closures.get(i))?.function;
-    if function != k.function {
+    if function != entry.function {
         return None;
     }
     #[cfg(test)]
     {
         e.vm.k_entry_hits += 1;
     }
-    Some((closure, function, k.simple_arity))
+    Some((closure, function, entry.simple_arity))
 }
-/// Remember for the engine's continuation calls that SYMBOL's cell holds
-/// CLOSURE, of the lowered FUNCTION entered with SIMPLE_ARITY (`KEntry`).
+/// TARGET with its symbol function indirections followed: a remembered
+/// symbol's cell, else `t2_resolve`'s walk, remembered for the next call.
+/// `None` after recording the fault.
+#[inline(always)]
+fn resolve_function(e: &mut Engine<'_>, target: Value) -> Option<Value> {
+    if !symbol_entry(target) {
+        return Some(target);
+    }
+    let Some(slot) = remembered_slot(e, target) else {
+        return resolve_and_remember(e, target);
+    };
+    #[cfg(test)]
+    {
+        e.vm.symbol_entry_hits += 1;
+    }
+    e.vm.slots.get(slot).map(|cell| cell.function)
+}
+/// `t2_resolve`, its answer remembered (`SymbolEntry`).
+#[inline(never)]
+fn resolve_and_remember(e: &mut Engine<'_>, target: Value) -> Option<Value> {
+    let resolved = t2_resolve(e, target)?;
+    remember_symbol_entry(e, target, resolved, NO_FUNCTION, 0);
+    Some(resolved)
+}
+/// Remember that SYMBOL's own cell holds RESOLVED, a closure of the lowered
+/// FUNCTION entered with SIMPLE_ARITY or `NO_FUNCTION` (`SymbolEntry`).
 /// Out of line: `HashSet::contains` takes its key's address, which would
 /// keep its caller's dispatch from being a tail call.
 #[inline(never)]
-fn remember_k_entry(e: &mut Engine<'_>, symbol: Value, closure: Value, function: usize, simple_arity: usize) {
+fn remember_symbol_entry(e: &mut Engine<'_>, symbol: Value, resolved: Value, function: usize, simple_arity: usize) {
     let Some(slot) = symbol.index_if(7).and_then(|i| i.checked_sub(1)) else { return };
-    if e.vm.slots.get(slot).is_none_or(|cell| cell.function != closure)
+    if e.vm.slots.get(slot).is_none_or(|cell| cell.function != resolved)
         || e.vm.macros.contains(&slot)
         || e.vm.own_symbol_names.contains_key(&slot)
     {
         return;
     }
-    e.k_entries[slot % K_ENTRIES] = KEntry { slot, world_version: e.vm.world_version, function, simple_arity };
+    e.symbol_entries[slot % SYMBOL_ENTRIES] = SymbolEntry { slot, world_version: e.vm.world_version, function, simple_arity };
 }
 /// `K_CODE[1]`: run the continuation on `K_RES` and the saved registers;
 /// `K_CODE[3]` (`K_CAUGHT`): run a protected call's `caught` continuation
@@ -4299,7 +4329,7 @@ unsafe fn t2_dispatch(
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
         let function = target;
-        let Some(target) = t2_resolve(&mut e, target) else {
+        let Some(target) = resolve_function(&mut e, target) else {
             return Value::UNBOUND;
         };
         // A closure is neither an autoload nor a lambda list, `lend_target''s
@@ -4500,7 +4530,7 @@ fn t2_prepare_apply(
 }
 /// A continuation's closure call: TARGET forced and lowered if need be, then
 /// entered as `invoke` enters one, its frame after the activation; the
-/// symbol the activation calls, `K_F`, remembered for the next (`KEntry`)
+/// symbol the activation calls, `K_F`, remembered for the next (`SymbolEntry`)
 /// when its cell holds TARGET.
 #[inline(never)]
 /// # Safety
@@ -4544,7 +4574,7 @@ unsafe fn t2_enter_closure(
             return Value::UNBOUND;
         }
         let simple_arity = simple_arity(&en.vm.functions[function]);
-        remember_k_entry(en, *r.add(K_F), target, function, simple_arity);
+        remember_symbol_entry(en, *r.add(K_F), target, function, simple_arity);
         let width = k_width(*r.add(K_SAVED_N), *r.add(K_ARGS_N));
         enter_closure(e, r, pc, target, function, simple_arity, width, start, argc)
     }
