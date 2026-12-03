@@ -1249,8 +1249,9 @@ first---see `custom-theme-load-path'."
 
 (defvar custom-theme-load-path (list 'custom-theme-directory t)
   "List of directories to search for custom theme files.
-When loading custom themes (e.g. in `load-theme'), Emacs searches for theme files in the specified
-order.  Each element in the list should be one of the following:
+When loading custom themes (e.g. in `load-theme'), Emacs searches
+for theme files in the specified order.  Each element in the list
+should be one of the following:
 - the symbol `custom-theme-directory', meaning the value of
   `custom-theme-directory'.
 - the symbol t, meaning the built-in theme directory (a directory

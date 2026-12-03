@@ -879,7 +879,7 @@ With no init and NO-ERROR nil, signal; with NO-ERROR, return nil."
 (define-button-type 'help-customize-group
   :supertype 'help-xref
   'help-function #'customize-group
-  'help-echo (purecopy "mouse-2, RET: describe this group"))
+  'help-echo "mouse-2, RET: describe this group")
 
 (defun custom--image-only (what)
   "Say that WHAT is gone, and where settings live instead."
