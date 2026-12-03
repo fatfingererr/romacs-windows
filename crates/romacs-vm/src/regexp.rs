@@ -877,6 +877,21 @@ impl Vm {
     /// lies within its accessible bytes, readable contiguously: for a
     /// multibyte buffer, the window its text gives (`search_window`), read
     /// through `&` while the flat text serves it.
+    /// Whether `looking-at` at ORIGIN can be rejected by the compiled fastmap
+    /// without materializing the buffer's contiguous `SearchView`.
+    fn looking_at_fastmap_rejects(&self, index: usize, id: PatternId, origin: usize, high: usize) -> SearchResult<bool> {
+        let compiled = self.regexp_cached(id)?;
+        let first = if origin >= high {
+            None
+        } else {
+            match &self.objects[index] {
+                Object::Buffer(t) => t.store_text().bytes(origin..origin + 1).first().copied(),
+                Object::ByteBuffer(t) => t.byte_at(origin),
+                _ => unreachable!("buffer_index validates"),
+            }
+        };
+        Ok(compiled.fastmap_rejects_first_byte(first))
+    }
     fn regexp_buffer_window(&mut self, index: usize, need: Range<usize>) -> Range<usize> {
         let bounds = match &self.objects[index] {
             Object::Buffer(t) => {
@@ -1429,17 +1444,12 @@ impl Vm {
                 (id, Some(source))
             }
         };
+        if looking && self.looking_at_fastmap_rejects(index, id, origin, high)? { return Ok(Value::NIL); }
         let save = (!looking || bound == Value::NIL) && !self.regexp_preserve();
         // What the engine can read: the candidates and the matches, which
         // end at the bound forward and at point backward (GNU's STOP), and
         // a margin for the characters assertions look at on either side.
-        let reach = if looking {
-            origin..high
-        } else if count > 0 {
-            origin..limit
-        } else {
-            limit..origin
-        };
+        let reach = if looking { origin..high } else if count > 0 { origin..limit } else { limit..origin };
         let need = reach.start.saturating_sub(SEARCH_MARGIN).max(low)..(reach.end + SEARCH_MARGIN).min(high);
         let window = self.regexp_buffer_window(index, need);
         let armed = self.arm_regexp_quit();

@@ -377,6 +377,25 @@ impl CompiledPattern {
         self.reads_table || self.uses_categories
     }
 
+    /// Whether the compiled fastmap rejects a match starting at FIRST_BYTE
+    /// (or at EOF when `None`), without requiring the whole buffer.
+    #[inline]
+    pub fn fastmap_rejects_first_byte(&self, first_byte: Option<u8>) -> bool {
+        if !self.fastmap_accurate || self.can_be_null || self.reads_lookup()
+            || crate::engine::search::fastmap_force_disabled()
+        {
+            return false;
+        }
+        let Some(byte) = first_byte else {
+            return true;
+        };
+        let index = match &self.translate {
+            Some(table) => table.translate_byte(byte) as usize,
+            None => byte as usize,
+        };
+        !self.fastmap[index]
+    }
+
     /// GNU `used_syntax` (regex-emacs.c): the compiled artifact itself baked
     /// syntax-table content, so a host cache must key it by the table and
     /// call [`Self::rebind_syntax_table`] before caching it under a

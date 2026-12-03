@@ -1262,18 +1262,12 @@ impl Input {
         let mut chunks = Vec::with_capacity(usize::try_from(size).unwrap_or(0).div_ceil(step));
         while remaining > 0 {
             let want = usize::try_from(remaining.min(step as u64)).unwrap_or(step);
-            let mut buf = vec![0u8; want];
-            let mut filled = 0;
-            while filled < want {
-                match self.0.read(&mut buf[filled..]) {
-                    Ok(0) => break,
-                    Ok(n) => filled += n,
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(e) => return Err(e),
-                }
-            }
+            // Extra byte of spare capacity lets `read_to_end` read into
+            // uninitialized memory without zeroing or reallocating before
+            // `take(want)` returns EOF.
+            let mut buf = Vec::with_capacity(want + 1);
+            let filled = (&mut self.0).take(want as u64).read_to_end(&mut buf)?;
             if filled == 0 { break; }
-            buf.truncate(filled);
             remaining -= filled as u64;
             chunks.push(buf);
             if filled < want { break; }

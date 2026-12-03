@@ -62,6 +62,16 @@ fn entry_barrier_regexp_building_a_search_view_dirties_the_buffer() {
     });
 }
 
+#[test]
+fn looking_at_fastmap_rejection_builds_no_search_view() {
+    let mut vm = Vm::new();
+    vm.eval_source_raw("(insert \"hello world\") (goto-char 1)").unwrap();
+    let before = crate::text::copied_bytes();
+    let v = vm.eval_source_raw("(looking-at \"Content-[Tt]ype:[ \\t]*text/enriched\")").unwrap();
+    assert_eq!(vm.display(v).unwrap(), "nil");
+    assert_eq!(crate::text::copied_bytes() - before, 0);
+}
+
 /// What the calls of one form cost.
 #[derive(Debug, PartialEq, Eq, Default)]
 struct Work {
