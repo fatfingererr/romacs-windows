@@ -127,9 +127,12 @@ BUFFER is gone or a newer request was made."
           (lean-goal--show id (lean-goal--heading "No Lean server serves this buffer")))))))
 
 (defun lean-goal--follow ()
-  "Ask for the goal at point once it rests, when the goal window shows:
-for `post-command-hook' in a Lean buffer."
-  (when (get-buffer-window lean-goal-buffer-name 'visible)
+  "Ask for the goal at point once it rests, when the goal window shows
+and this buffer is the one being edited: for `post-command-hook' and
+`eglot-managed-mode-hook' in a Lean buffer.  Eglot runs the latter in
+every buffer of a server that connects, background ones too."
+  (when (and (eq (current-buffer) (window-buffer))
+             (get-buffer-window lean-goal-buffer-name 'visible))
     (when (timerp lean-goal--timer) (cancel-timer lean-goal--timer))
     (setq lean-goal--timer (run-with-idle-timer lean-goal-delay nil #'lean-goal--ask (current-buffer)))))
 
