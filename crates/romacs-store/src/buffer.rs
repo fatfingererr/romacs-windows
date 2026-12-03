@@ -68,6 +68,13 @@ pub struct Buffer<V> {
     pub(crate) markers: Arc<Anchors>,
     pub(crate) overlays: Arc<Overlays>,
     pub(crate) log: PList<(u64, Op<V>)>,
+    /// What the trimmed ops touched, as steps (version, low), oldest first,
+    /// `low` rising: no trimmed op after the version before a step touched
+    /// a position below its `low`. Steps whose lows share a power of two
+    /// are merged (keeping the lower), so there are at most 65.
+    pub(crate) dropped: Arc<[(u64, usize)]>,
+    /// The newest version trimmed from the log.
+    pub(crate) dropped_upto: u64,
     pub(crate) version: u64,
     pub(crate) modiff: u64,
     pub(crate) chars_modiff: u64,
@@ -86,6 +93,8 @@ impl<V: Value> Buffer<V> {
             markers: Arc::default(),
             overlays: Arc::default(),
             log: PList::default(),
+            dropped: Arc::from([]),
+            dropped_upto: 0,
             version: 0,
             modiff: 0,
             chars_modiff: 0,
@@ -232,6 +241,39 @@ impl<V: Value> Buffer<V> {
         Some(self.since(v)?.into_iter().filter_map(Op::change).collect())
     }
 
+    /// When the log no longer holds every op after version V: no position
+    /// below the first returned moved in the trimmed ops after V, and the
+    /// log holds every op after the second. A bound, never an overestimate.
+    #[must_use]
+    pub fn dropped_since(&self, v: u64) -> Option<(usize, u64)> {
+        if v >= self.dropped_upto {
+            return None;
+        }
+        let low = self
+            .dropped
+            .iter()
+            .find(|&&(upto, _)| upto > v)
+            .map_or(usize::MAX, |&(_, low)| low);
+        Some((low, self.dropped_upto))
+    }
+
+    /// Trims the log to its newest `LOG_KEEP` ops, folding what the dropped
+    /// ones touched into the steps.
+    fn trim_log(&mut self) {
+        let mut touched: Vec<(u64, usize)> = self
+            .log
+            .iter()
+            .skip(LOG_KEEP)
+            .filter_map(|(v, op)| match op.change()? {
+                Change::Ins { at, .. } | Change::Del { at, .. } => Some((*v, at)),
+            })
+            .collect();
+        touched.reverse();
+        self.log.truncate(LOG_KEEP);
+        self.dropped_upto = self.version - LOG_KEEP as u64;
+        self.dropped = Arc::from(fold_steps(&self.dropped, touched));
+    }
+
     /// Mark the buffer saved (`set-buffer-modified-p` nil).
     pub fn mark_saved(&mut self) {
         self.save_modiff = self.modiff;
@@ -355,7 +397,7 @@ impl<V: Value> Buffer<V> {
         self.version += 1;
         self.log.push((self.version, op));
         if self.log.len() > 2 * LOG_KEEP {
-            self.log.truncate(LOG_KEEP);
+            self.trim_log();
         }
         Ok(delta)
     }
@@ -377,5 +419,72 @@ fn parked_id(key: u32, k: usize) -> AnchorId {
     AnchorId {
         origin: PARKED,
         serial: key.wrapping_mul(3).wrapping_add(k),
+    }
+}
+
+/// STEPS with TOUCHED (version, position), oldest first, folded in: each
+/// later position lowers the steps above it to itself, then steps whose
+/// lows share a power of two merge, keeping the lower.
+fn fold_steps(steps: &[(u64, usize)], touched: Vec<(u64, usize)>) -> Vec<(u64, usize)> {
+    let band = |low: usize| low.checked_add(1).map_or(usize::BITS, usize::ilog2);
+    let mut out: Vec<(u64, usize)> = steps.to_vec();
+    for (v, at) in touched {
+        while out.last().is_some_and(|&(_, low)| low >= at) {
+            out.pop();
+        }
+        out.push((v, at));
+    }
+    let mut merged: Vec<(u64, usize)> = Vec::with_capacity(out.len().min(65));
+    for (v, low) in out {
+        match merged.last_mut() {
+            Some(last) if band(last.1) == band(low) => last.0 = v,
+            _ => merged.push((v, low)),
+        }
+    }
+    merged
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fold_steps;
+
+    #[test]
+    fn steps_never_claim_more_than_the_lowest_touch_since() {
+        let mut seed = 7_u64;
+        let mut next = |n: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            usize::try_from(seed >> 40).unwrap_or(0) % n
+        };
+        let (mut steps, mut all, mut v) = (Vec::new(), Vec::new(), 0_u64);
+        for _ in 0..50 {
+            let batch: Vec<(u64, usize)> = (0..200)
+                .map(|_| {
+                    v += 1 + next(3) as u64;
+                    (
+                        v,
+                        if next(5) == 0 {
+                            next(50)
+                        } else {
+                            1_000 + next(1 << 20)
+                        },
+                    )
+                })
+                .collect();
+            all.extend(batch.iter().copied());
+            steps = fold_steps(&steps, batch);
+            assert!(steps.len() <= 65);
+            for since in (0..v).step_by(97) {
+                let truth = all
+                    .iter()
+                    .filter(|(u, _)| *u > since)
+                    .map(|(_, at)| *at)
+                    .min();
+                let bound = steps.iter().find(|(u, _)| *u > since).map(|(_, low)| *low);
+                assert!(
+                    bound <= truth || truth.is_none(),
+                    "since {since}: {bound:?} > {truth:?}"
+                );
+            }
+        }
     }
 }

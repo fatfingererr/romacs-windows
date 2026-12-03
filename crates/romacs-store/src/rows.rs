@@ -97,9 +97,16 @@ pub fn hole_at<V: Value>(text: &Buffer<V>, pos: usize) -> Option<u64> {
 /// POS in TEXT as it was at version FROM, followed through the edits
 /// since: an insertion at POS goes after it, as after a marker of insertion
 /// type nil. How a reader keeps point and window-start as plain offsets in
-/// a text it does not write; None when the log no longer reaches FROM.
+/// a text it does not write. A reader the log no longer reaches keeps POS
+/// when every dropped op since FROM touched only text after it (a chat
+/// scrolled up while its agent streams); None when one may have moved it.
 #[must_use]
 pub fn follow<V: Value>(text: &Buffer<V>, from: u64, pos: usize) -> Option<usize> {
+    let from = match text.dropped_since(from) {
+        Some((low, upto)) if pos <= low => upto,
+        Some(_) => return None,
+        None => from,
+    };
     let changes = text.changes_since(from)?;
     Some(changes.into_iter().fold(pos, |pos, change| match change {
         Change::Ins { at, len } if at < pos => pos + len,
@@ -467,5 +474,28 @@ mod tests {
         rows.replace(1, &[named("old", 8)]).expect("hole 1");
         rows.extend(8, " turn", &[]).expect("row 8");
         assert_eq!(text(rows.head()), "old turn\ntool: ended!\nnext\n");
+    }
+
+    #[test]
+    fn a_reader_the_log_left_behind_keeps_its_place_unless_it_moved() {
+        let mut rows = Rows::open(HOLE_KEY, &[named("first", 9), row("tail")]).expect("opens");
+        let seen = rows.head().version();
+        let tail = text(rows.head()).find("tail").expect("there");
+        for i in 0..10_000 {
+            rows.append(&[row(&format!("row {i}"))]).expect("appends");
+        }
+        assert!(
+            rows.head().changes_since(seen).is_none(),
+            "the log was trimmed"
+        );
+        assert_eq!(follow(rows.head(), seen, 2), Some(2));
+        assert_eq!(follow(rows.head(), seen, tail), Some(tail));
+        let later = rows.head().version();
+        rows.extend(9, "!", &[]).expect("row 9");
+        for i in 0..10_000 {
+            rows.append(&[row(&format!("more {i}"))]).expect("appends");
+        }
+        assert_eq!(follow(rows.head(), later, 2), Some(2));
+        assert_eq!(follow(rows.head(), later, tail), None);
     }
 }
