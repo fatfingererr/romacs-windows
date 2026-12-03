@@ -159,7 +159,7 @@ fn open(page: u64, url: &str, viewport: Viewport, hidden: bool, load: u32) {
         if fresh {
             let state = PageState { url: url.to_owned(), loading: true, ..PageState::default() };
             helper.pages.insert(page, Page {
-                browser: None, viewport, state, dirty: true, observer: None, requested: vec![(load, Some(url.to_owned()))], latest: load, started: 0,
+                browser: None, viewport, state, dirty: true, observer: None, requested: vec![(load, Some(url.to_owned()))], latest: load, started: 0, error_end: None,
                 started_url: None, failed: None, hold: crate::hold::Hold::new(hidden), buttons: 0,
             });
         }
