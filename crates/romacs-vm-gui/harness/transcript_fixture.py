@@ -53,8 +53,15 @@ def install(fixture, home):
 
 
 OPEN = '''(progn (require 'romacs-agent) (require 'romacs-agent-kept)
-  (defvar scoreboard--done nil) (defvar scoreboard--timer nil)
-  (setq scoreboard--done nil)
+  (defvar scoreboard--done nil) (defvar scoreboard--timer nil) (defvar scoreboard--bytes 0)
+  (setq scoreboard--done nil scoreboard--bytes 0)
+  (when (fboundp 'romacs--harness-log-fill)
+    (advice-add 'romacs--harness-log-fill :filter-return
+                (lambda (page)
+                  (when (plist-get page :scanned)
+                    (setq scoreboard--bytes (+ scoreboard--bytes (plist-get page :scanned))))
+                  page)
+                '((name . scoreboard--bytes))))
   (let ((t0 (float-time)))
     (romacs-agent--load {dir})
     (let ((chat (romacs-agent-show (gethash {id} romacs-agent--sessions) '(display-buffer-same-window))))
@@ -90,6 +97,7 @@ def open_once(staged, fixture, regime, out, tools, cache, timeout=900):
         while time.monotonic() < deadline and not (done := engine.ask('scoreboard--done')):
             time.sleep(.05)
         result['seconds'] = done or None
+        result['bytes'] = engine.ask('scoreboard--bytes')
         if not done:
             result['note'] = f'last turn not drawn in {timeout} s'
         engine.ask('(progn (romacs-usage-log-note "scoreboard" :act "open") (romacs-usage-log-flush) t)')

@@ -369,6 +369,8 @@ def transcript(run):
                        for _ in range(run.args.runs)]
             label = f'transcript ({name}, {regime})'
             primary(rows, label, [s['main'] for s in samples if s.get('main')])
+            rows.append({'row': label, 'metric': 'harness log bytes read', 'romacs': spread([s.get('bytes') for s in samples]),
+                         'gnu': None, 'bar': None, 'note': 'GNU has no agent chat'})
             rows.append({'row': label, 'metric': 'open to last turn drawn s', 'romacs': spread([s.get('seconds') for s in samples]),
                          'gnu': None, 'bar': None, 'note': '; '.join(sorted({s['note'] for s in samples if s.get('note')}))
                          or 'GNU has no agent chat'})

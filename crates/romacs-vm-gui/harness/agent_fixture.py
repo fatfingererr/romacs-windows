@@ -51,7 +51,9 @@ def manifest(directory, rid, harness, cwd, socket_path, title, native=None):
     where.mkdir(parents=True)
     (where / 'manifest.json').write_text(json.dumps({
         'id': rid, 'harness': harness, 'provider': harness, 'configDir': None, 'cwd': cwd, 'title': title,
-        'titleAuto': False, 'imported': None, 'startHarness': None, 'harnessSession': native, 'created': 1.8e9,
+        'titleAuto': False, 'imported': None, 'startHarness': None, 'harnessSession': native,
+        'segments': [{'harness': harness, 'configDir': None, 'id': native}] if native else [],
+        'created': 1.8e9,
         'argv': ARGV[harness], 'unit': None, 'options': {}, 'switch': None, 'seenSeq': None, 'settledSeq': None,
         'hostSocket': socket_path}))
     return where
