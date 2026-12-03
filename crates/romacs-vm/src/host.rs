@@ -3994,7 +3994,20 @@ const INSPECT_STOP_WAIT: std::time::Duration = std::time::Duration::from_millis(
 struct InspectSnapshot {
     generation: u64,
     at: Instant,
+    span: u64,
+    cpu: Option<std::time::Duration>,
     json: std::sync::Arc<str>,
+}
+
+/// One cooperative inspection reply captured by the evaluator: its JSON, the
+/// span stamp active when captured (`0` between spans), the monotonic capture
+/// instant, and the evaluator's thread CPU time when watched.
+#[derive(Debug, Clone)]
+pub struct InspectAnswer {
+    pub json: String,
+    pub span: u64,
+    pub at: Instant,
+    pub cpu: Option<std::time::Duration>,
 }
 
 /// One listener's store queue, so a stopped writer never takes a later
@@ -4207,10 +4220,12 @@ pub fn stall_sample_cpu() -> Option<std::time::Duration> {
 pub fn inspect_raise() -> u64 {
     INSPECT_REQUESTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
 }
-/// The newest answer's JSON, once it answers GENERATION or a later request.
+/// The newest answer, once it answers GENERATION or a later request.
 // HOST(pure): reads the inspection state between this process's threads
-pub fn inspect_answer_since(generation: u64) -> Option<String> {
-    inspect_lock(&INSPECT_SLOT).as_ref().filter(|s| s.generation >= generation).map(|s| s.json.to_string())
+#[must_use]
+pub fn inspect_answer_since(generation: u64) -> Option<InspectAnswer> {
+    inspect_lock(&INSPECT_SLOT).as_ref().filter(|s| s.generation >= generation)
+        .map(|s| InspectAnswer { json: s.json.to_string(), span: s.span, at: s.at, cpu: s.cpu })
 }
 
 /// The main VM's stalls the watchdog recorded, as JSON lines, until the
@@ -4264,7 +4279,9 @@ pub fn inspect_generation() -> u64 {
 // HOST(pure): in-process: hands a snapshot to this process's own inspect listener, which a client
 // reads off the mutator, as a debugger reads memory: an observation of the turn, never its effect
 pub fn inspect_publish(generation: u64, json: String) {
-    let snapshot = InspectSnapshot { generation, at: Instant::now(), json: json.into() };
+    let snapshot = InspectSnapshot {
+        generation, at: Instant::now(), span: blocking::current_span(), cpu: stall_sample_cpu(), json: json.into(),
+    };
     *inspect_lock(&INSPECT_SLOT) = Some(snapshot.clone());
     INSPECT_SERVED.store(generation, std::sync::atomic::Ordering::SeqCst);
     if let Some(store) = inspect_lock(&INSPECT_LISTENER).as_ref().and_then(|listener| listener.store.as_ref()) {

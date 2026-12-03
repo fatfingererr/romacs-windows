@@ -88,9 +88,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const SAMPLE: Duration = Duration::from_millis(250);
 /// The samples a stall keeps.
 const SAMPLES: usize = 32;
-/// How long a cooperative Lisp inspection is waited for inline before
-/// leaving it for the next tick.
-const SAMPLE_ANSWER: Duration = Duration::from_millis(5);
 /// The functions a sample keeps, innermost first.
 const FRAMES: usize = 24;
 /// A stall this long is said on stderr while it goes on.
@@ -363,9 +360,9 @@ struct Stall {
     /// Per sample, parallel to `samples`: offset in span, where the evaluator
     /// was (`lisp`, `native`, `waiting`, `polled`), and CPU ms since previous.
     sample_info: Vec<serde_json::Value>,
-    /// Info for an in-flight cooperative inspection.
-    pending_info: Option<serde_json::Value>,
-    /// Evaluator CPU time at the previous sample.
+    /// `"in"` label for an in-flight cooperative inspection (`"lisp"` or `"polled"`).
+    asked_in: Option<&'static str>,
+    /// Evaluator CPU time at the last committed sample.
     cpu_last: Option<Duration>,
     buffer: Option<String>,
     asked: Option<u64>,
@@ -377,22 +374,30 @@ struct Stall {
 }
 
 impl Stall {
-    /// Take the answer to the inspection asked, if it came.
-    fn collect(&mut self) {
-        if let Some(generation) = self.asked
-            && let Some(answer) = romacs_vm::host::inspect_answer_since(generation)
-            && let Ok(answer) = serde_json::from_str::<serde_json::Value>(&answer)
-        {
-            let (frames, buffer) = stack(&answer);
-            if self.samples.len() < SAMPLES {
-                self.samples.push(frames);
-                self.sample_info.push(self.pending_info.take().unwrap_or_default());
-            } else {
-                self.pending_info = None;
-            }
-            self.buffer = self.buffer.take().or(buffer);
-            self.asked = None;
+    /// Commit one sample, advancing the CPU baseline only on commit.
+    fn commit(&mut self, frames: Vec<String>, mut info: serde_json::Value, cpu: Option<Duration>) {
+        if self.samples.len() >= SAMPLES { return; }
+        if let (Some(now), Some(last)) = (cpu, self.cpu_last) {
+            info["cpu_ms"] = u64::try_from(now.saturating_sub(last).as_millis()).unwrap_or(u64::MAX).into();
         }
+        self.cpu_last = cpu.or(self.cpu_last);
+        self.samples.push(frames);
+        self.sample_info.push(info);
+    }
+
+    /// Take the answer to the inspection asked, if it came and was captured
+    /// inside this stall's own span.
+    fn collect(&mut self) {
+        let Some(generation) = self.asked else { return; };
+        let Some(answer) = romacs_vm::host::inspect_answer_since(generation) else { return; };
+        self.asked = None;
+        let label = self.asked_in.take().unwrap_or("polled");
+        if answer.span != self.since { return; }
+        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&answer.json) else { return; };
+        let (frames, buffer) = stack(&parsed);
+        let at_ms = EPOCH.get().map_or(0, |epoch| tick(answer.at, *epoch).saturating_sub(self.since) / 1_000_000);
+        self.commit(frames, serde_json::json!({"at_ms": at_ms, "in": label}), answer.cpu);
+        self.buffer = self.buffer.take().or(buffer);
     }
 
     /// Take a sample RAN ns into the span using `/proc` state, the static
@@ -403,65 +408,26 @@ impl Stall {
         let state = romacs_vm::host::stall_sample_state();
         let native = romacs_vm::stall_sample::current_native();
         if SINCE.load(Ordering::Relaxed) != since { return; }
-        let mut info = serde_json::json!({"at_ms": ran / 1_000_000});
-        if let (Some(now), Some(last)) = (cpu, self.cpu_last) {
-            info["cpu_ms"] = u64::try_from(now.saturating_sub(last).as_millis()).unwrap_or(u64::MAX).into();
-        }
-        self.cpu_last = cpu.or(self.cpu_last);
         let watched = state.is_some();
         if let Some((ch, wchan)) = state && ch != 'R' {
-            info["in"] = "waiting".into();
-            info["state"] = ch.to_string().into();
+            let mut info = serde_json::json!({"at_ms": ran / 1_000_000, "in": "waiting", "state": ch.to_string()});
             if !wchan.is_empty() { info["wchan"] = wchan.into(); }
-            self.samples.push(native.map_or_else(Vec::new, |name| vec![name.to_owned()]));
-            self.sample_info.push(info);
+            self.commit(native.map_or_else(Vec::new, |name| vec![name.to_owned()]), info, cpu);
             self.asked = None;
-            self.pending_info = None;
+            self.asked_in = None;
             return;
         }
         if let Some(name) = native {
-            info["in"] = "native".into();
-            self.samples.push(vec![name.to_owned()]);
-            self.sample_info.push(info);
+            let info = serde_json::json!({"at_ms": ran / 1_000_000, "in": "native"});
+            self.commit(vec![name.to_owned()], info, cpu);
             self.asked = None;
-            self.pending_info = None;
+            self.asked_in = None;
             return;
         }
-        self.sample_lisp(since, watched, info);
-    }
-
-    /// Ask cooperative inspection while running Lisp, waiting briefly so a
-    /// Lisp loop's poll (`poll_resume`, every 10k steps) answers inline.
-    fn sample_lisp(&mut self, since: u64, watched: bool, mut info: serde_json::Value) {
-        let generation = self.asked.unwrap_or_else(romacs_vm::host::inspect_raise);
-        let asked = Instant::now();
-        let mut answer = None;
-        while answer.is_none() && asked.elapsed() < SAMPLE_ANSWER {
-            answer = romacs_vm::host::inspect_answer_since(generation);
-            if answer.is_none() { std::thread::sleep(Duration::from_micros(100)); }
+        if self.asked.is_none() {
+            self.asked = Some(romacs_vm::host::inspect_raise());
+            self.asked_in = Some(if watched { "lisp" } else { "polled" });
         }
-        if SINCE.load(Ordering::Relaxed) != since { return; }
-        if let Some(raw) = answer && let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) {
-            let (frames, buffer) = stack(&parsed);
-            info["in"] = if watched { "lisp" } else { "polled" }.into();
-            self.samples.push(frames);
-            self.sample_info.push(info);
-            self.buffer = self.buffer.take().or(buffer);
-            self.asked = None;
-            self.pending_info = None;
-            return;
-        }
-        if let Some(name) = romacs_vm::stall_sample::current_native() {
-            info["in"] = "native".into();
-            self.samples.push(vec![name.to_owned()]);
-            self.sample_info.push(info);
-            self.asked = None;
-            self.pending_info = None;
-            return;
-        }
-        info["in"] = "polled".into();
-        self.pending_info = Some(info);
-        self.asked = Some(generation);
     }
 }
 
@@ -845,5 +811,46 @@ mod tests {
         assert!(!lines[0].contains("ongoing"), "{}", lines[0]);
         assert!(romacs_vm::host::take_stalls(true).0.is_empty(), "the last take cannot repeat it");
         THRESHOLD.store(u64::MAX, Ordering::Relaxed);
+    }
+
+    /// A late cooperative inspection answered after the stall ended (or in a
+    /// later span) is dropped and never blames another command.
+    #[test]
+    fn a_late_cooperative_answer_for_another_span_is_dropped() {
+        let _guard = lock_tests();
+        let g1 = romacs_vm::host::inspect_raise();
+        let mut stall = Stall { since: 1_000, asked: Some(g1), asked_in: Some("lisp"), ..Stall::default() };
+        romacs_vm::host::set_span(2_000);
+        romacs_vm::host::inspect_publish(g1, r#"{"frames":[{"fn":"next-cmd"}]}"#.into());
+        stall.collect();
+        assert!(stall.samples.is_empty(), "reply from span 2000 must not blame span 1000");
+        assert!(stall.asked.is_none());
+
+        let g2 = romacs_vm::host::inspect_raise();
+        stall.asked = Some(g2);
+        stall.asked_in = Some("lisp");
+        romacs_vm::host::set_span(1_000);
+        romacs_vm::host::inspect_publish(g2, r#"{"frames":[{"fn":"own-cmd"}]}"#.into());
+        stall.collect();
+        romacs_vm::host::set_span(0);
+        assert_eq!(stall.samples, vec![vec!["own-cmd".to_owned()]]);
+        assert_eq!(stall.sample_info[0]["in"], "lisp");
+    }
+
+    /// Raising an unanswered cooperative inspection leaves `cpu_last` intact;
+    /// only committing a sample advances the CPU baseline.
+    #[test]
+    fn cpu_last_advances_only_when_a_sample_is_committed() {
+        let _guard = lock_tests();
+        let base = Duration::from_millis(100);
+        let mut stall = Stall { since: 1_000, cpu_last: Some(base), ..Stall::default() };
+        SINCE.store(1_000, Ordering::Relaxed);
+        stall.sample(500_000_000);
+        SINCE.store(0, Ordering::Relaxed);
+        assert!(stall.samples.is_empty());
+        assert_eq!(stall.cpu_last, Some(base), "uncommitted tick must not advance cpu_last");
+        stall.commit(vec!["fn".into()], serde_json::json!({"at_ms": 500, "in": "lisp"}), Some(Duration::from_millis(350)));
+        assert_eq!(stall.cpu_last, Some(Duration::from_millis(350)));
+        assert_eq!(stall.sample_info[0]["cpu_ms"], 250);
     }
 }

@@ -386,7 +386,7 @@ pub(crate) mod tests {
         let (generation, state, native) = sampler.join().unwrap();
         crate::host::stall_sample_unwatch();
         let polled = crate::host::inspect_answer_since(generation).expect("the poll's answer");
-        let polled: serde_json::Value = serde_json::from_str(&polled).unwrap();
+        let polled: serde_json::Value = serde_json::from_str(&polled.json).unwrap();
         assert_eq!(polled["frames"][0]["fn"], "poll-often", "the poll blamed {polled}");
         assert_eq!(state.as_ref().map(|(c, _)| *c), Some('R'), "evaluator state was {state:?}");
         assert_eq!(native, Some("romacs-pbkdf2-hmac"), "direct sample blamed {native:?}");
@@ -413,6 +413,76 @@ pub(crate) mod tests {
         let state = sampler.join().unwrap();
         crate::host::stall_sample_unwatch();
         assert!(matches!(state, Some(('S', _))), "expected state S, got {state:?}");
+    }
+
+    /// A `Step::Call` primitive (`romacs--write-region-body`) clears
+    /// `ACTIVE_NATIVE` while its Lisp callback runs and restores its own
+    /// primitive id while its resumed Rust continuation (`write_locked`) stalls.
+    #[test]
+    fn a_resumed_step_continuation_publishes_its_primitive() {
+        use std::io::Read as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let _turn = inspection();
+        let dir = std::env::temp_dir().join(format!("romacs-s1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("slow.fifo");
+        rustix::fs::mknodat(rustix::fs::CWD, &fifo, rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR, 0).unwrap();
+        let reader_fd = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&fifo).unwrap();
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        let flag = dir.join("in-lock");
+        let saw_in_cb = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let saw_in_write = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (cb_s, wr_s, d_s, flag_s) = (saw_in_cb.clone(), saw_in_write.clone(), done.clone(), flag.clone());
+        let worker = std::thread::spawn(move || {
+            let mut reader = reader_fd;
+            while !flag_s.exists() && !d_s.load(std::sync::atomic::Ordering::Acquire) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            for _ in 0..4 {
+                cb_s.lock().unwrap().push(crate::stall_sample::current_native());
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            while flag_s.exists() && !d_s.load(std::sync::atomic::Ordering::Acquire) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            for _ in 0..6 {
+                wr_s.lock().unwrap().push(crate::stall_sample::current_native());
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            let mut buf = [0u8; 8192];
+            while !d_s.load(std::sync::atomic::Ordering::Acquire) {
+                match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
+                }
+            }
+        });
+        let form = format!(
+            "(let ((write-region-inhibit-fsync t))
+               (defun lock-file (_f)
+                 (make-directory-internal {:?})
+                 (let ((end (+ (float-time) 0.12))) (while (< (float-time) end)))
+                 (delete-directory-internal {:?})
+                 nil)
+               (defun unlock-file (_f) nil)
+               (write-region (make-string 262144 ?x) nil {:?} nil 'quiet))",
+            flag.to_str().unwrap(), flag.to_str().unwrap(), fifo.to_str().unwrap()
+        );
+        vm.eval_source(&form).unwrap();
+        done.store(true, std::sync::atomic::Ordering::Release);
+        worker.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let cb = saw_in_cb.lock().unwrap();
+        let wr = saw_in_write.lock().unwrap();
+        assert!(cb.contains(&None), "expected ACTIVE_NATIVE cleared during Lisp callback, saw {cb:?}");
+        assert!(wr.contains(&Some("romacs--write-region-body")),
+            "expected ACTIVE_NATIVE to blame romacs--write-region-body in resumed continuation, saw {wr:?}");
     }
 
     /// A display span's end is found past every other run inside it: the walk

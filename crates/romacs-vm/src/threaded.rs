@@ -3960,7 +3960,7 @@ unsafe fn enter_frame_marked(
 // `Step::Call` instead of calling Lisp. The engine then pushes a CONTINUATION
 // activation: an ordinary Frame whose registers begin where
 // a callee's would, laid out as
-//   [K_RES, K_THEN, K_F, K_SAVED_N, K_ARGS_N, saved.., args..].
+//   [K_RES, K_THEN, K_F, K_SAVED_N, K_ARGS_N, K_PRIM, saved.., args..].
 // It runs the fixed instructions of K_CODE: call F on the arguments
 // (`t2_call`), hand the value and the saved registers to the continuation
 // (`t2_resume`), and return K_RES to the primitive's caller (the ordinary
@@ -3985,7 +3985,8 @@ const K_THEN: usize = 1;
 const K_F: usize = 2;
 const K_SAVED_N: usize = 3;
 const K_ARGS_N: usize = 4;
-const K_SAVED: usize = 5;
+const K_PRIM: usize = 5;
+const K_SAVED: usize = 6;
 const fn k_inst(handler: Handler) -> Inst {
     Inst {
         handler,
@@ -4230,7 +4231,7 @@ unsafe fn generated_step(
         // way out of the step reaches: its value, a collection, an escape
         // (`route_escape'), or a call step's last continuation.
         if e.vm.attention != 0 { attend(e); }
-        take_step(e, r, pc, step)
+        take_step(e, r, pc, target, step)
     }
 }
 /// A reading generated primitive (`read', `read-from-string'): its body
@@ -4246,7 +4247,7 @@ fn read_body<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, read: Box<
         e.vm.mutator.propagated_eval_depth = None;
         e.swap_eval_depth()
     });
-    lend::read(&mut m, gc.by_ref(), (target, start, argc), (pc, saved_depth), |e, (pc, saved_depth), step| {
+    lend::read(&mut m, gc.by_ref(), (target, start, argc), (pc, target, saved_depth), |e, (pc, target, saved_depth), step| {
         // As at a generated call's return: a requested poll is `take_step''s.
         if e.vm.attention != 0 { attend(e); }
         e.vm.mutator.eval_depth = saved_depth;
@@ -4263,7 +4264,7 @@ fn read_body<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, read: Box<
                 e.failed_eval_depth = e.vm.mutator.propagated_eval_depth.take();
                 return Continue::Stop;
             }
-            take_step(e, r, pc.get(), step)
+            take_step(e, r, pc.get(), target.get(), step)
         }
     })
 }
@@ -4285,6 +4286,7 @@ unsafe fn take_step(
     e: &mut Engine<'_>,
     r: *mut Value,
     pc: *const Inst,
+    target: Value,
     step: std::result::Result<prim::Step, Option<(Value, Value)>>,
 ) -> Continue<'static> {
     // SAFETY: R and PC as the function's contract (`# Safety`).
@@ -4399,11 +4401,8 @@ unsafe fn take_step(
             None => e.vm.mutator_rest.continuations.index(then),
         };
         let count = |n: usize| Value::integer(n as i64).expect("register count");
-        *k.add(K_RES) = Value::NIL;
-        *k.add(K_THEN) = count(index);
-        *k.add(K_F) = f;
-        *k.add(K_SAVED_N) = count(saved.len());
-        *k.add(K_ARGS_N) = count(args.len());
+        let header = [Value::NIL, count(index), f, count(saved.len()), count(args.len()), target];
+        std::ptr::copy_nonoverlapping(header.as_ptr(), k, K_SAVED);
         std::ptr::copy_nonoverlapping(saved.as_ptr(), k.add(K_SAVED), saved.len());
         std::ptr::copy_nonoverlapping(args.as_ptr(), k.add(K_SAVED + saved.len()), args.len());
         e.vm.mutator_rest.step_vecs.give(saved);
@@ -4477,7 +4476,12 @@ unsafe fn resume_step(e: &mut Engine<'_>, k: *mut Value, landing: Landing) -> Co
             heap = std::slice::from_raw_parts(k.add(K_SAVED), n).to_vec();
             &heap
         };
-        match e.vm.resume_generated(then, result, saved) {
+        let prim = *k.add(K_PRIM);
+        let step = {
+            let _native = crate::stall_sample::NativeGuard::enter(prim.0);
+            e.vm.resume_generated(then, result, saved)
+        };
+        match step {
             // The same call again, one saved register changed: the argument
             // registers, which no callee frame overlaps, stand as they are.
             // Not from a protected activation, whose condition case its
@@ -4495,7 +4499,7 @@ unsafe fn resume_step(e: &mut Engine<'_>, k: *mut Value, landing: Landing) -> Co
                 e.budget -= 1;
                 if e.budget < 0 { Continue::Poll(Pc::new(K_CODE.as_ptr())) } else { step_at(e, Pc::new(K_CODE.as_ptr())) }
             }
-            step => take_step(e, k, &K_CODE[1], step),
+            step => take_step(e, k, &K_CODE[1], prim, step),
         }
     }
 }
@@ -5172,7 +5176,7 @@ unsafe fn leaf_failed_step(
         enter_native::<false>(e, r, pc, target, start, argc);
         let fault = e.leaf_fault.take().expect("a failed leaf's fault");
         let step = e.vm.leaf_step(fault);
-        take_step(e, r, pc, step)
+        take_step(e, r, pc, target, step)
     }
 }
 /// # Safety
