@@ -82,15 +82,25 @@ def until(records, test):
     raise RuntimeError('the harness ended first')
 
 
-def claude_turns(send, records, prompts, made):
+def claude_turns(send, records, prompts, made, where=None):
     """Each prompt as Romacs's Claude driver sends it, the next once the
-    turn before has its result."""
-    for prompt in prompts:
-        send({'type': 'user', 'message': {'role': 'user', 'content': prompt}})
-        until(records, lambda out: out.get('type') == 'result')
+    turn before has its result; records exact `{request, uuid}' in romacs.jsonl."""
+    sid = made['id']
+    rlog = (where / 'romacs.jsonl').open('a') if where is not None else None
+    try:
+        for n, prompt in enumerate(prompts):
+            uuid = f'{sid}-u{n}'
+            send({'type': 'user', 'uuid': uuid, 'romacsRequest': n + 1,
+                  'message': {'role': 'user', 'content': prompt}})
+            if rlog is not None:
+                rlog.write(json.dumps({'type': 'sent', 'request': n + 1, 'uuid': uuid}, separators=(',', ':')) + '\n')
+            until(records, lambda out: out.get('type') == 'result')
+    finally:
+        if rlog is not None:
+            rlog.close()
 
 
-def codex_turns(send, records, prompts, made):
+def codex_turns(send, records, prompts, made, _where=None):
     """Codex's startup as Romacs's driver makes it (`initialize',
     `initialized', `thread/start'), then a `turn/start' a prompt, the next
     once the turn before completed; each request's id names its method
@@ -140,7 +150,7 @@ def run_session(host, where, made, timeout=3600):
             connection.settimeout(timeout)
             say = lambda value: connection.sendall((json.dumps(value) + '\n').encode())
             say({'attach': {'from': 1, 'steal': False}})
-            DRIVERS[made['harness']](lambda line: say({'write': json.dumps(line)}), lines_of(connection), prompts, made)
+            DRIVERS[made['harness']](lambda line: say({'write': json.dumps(line)}), lines_of(connection), prompts, made, where)
         process.wait(timeout=60)
     finally:
         if process.poll() is None:
