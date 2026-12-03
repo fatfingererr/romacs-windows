@@ -348,28 +348,40 @@ due at once."
         (should (= (romacs-agent-writer-pending-count) 1))
         (should (member "Saving 1 agent records...failed: 1 not saved" said))))))
 
-(ert-deftest romacs-agent-writer-a-requested-restart-waits-for-the-writes ()
-  ;; A requested restart waits while agent records are not yet written
-  ;; (`warm-restart-obstacle-functions', the restart's);
-  ;; a restart begun by hand drains them, and C-g cancels it, the writes
-  ;; still queued.
+(ert-deftest romacs-agent-writer-exit-and-restart-do-not-drain-pending-writes ()
+  ;; Exit and warm restart run no agent drain with writes pending: nothing
+  ;; waits or cancels, and the restart's obstacle list holds no agent entry.
   (require 'warm-restart)
-  (let ((romacs-agent-writer-start-functions nil) (romacs-agent-writer-tests--made nil))
+  (let ((romacs-agent-writer-start-functions nil)
+        (romacs-agent-writer-tests--made nil)
+        (drained nil))
     (romacs-agent-writer-tests--with
       (cl-letf (((symbol-function 'redisplay) #'ignore)
-                ((symbol-function 'message) #'ignore))
+                ((symbol-function 'message) #'ignore)
+                ((symbol-function 'romacs-agent-writer-drain)
+                 (lambda (&rest _) (setq drained t) 1))
+                ((symbol-function 'isolate-await)
+                 (lambda (&rest _) (error "must not wait on writer during exit or restart"))))
         (romacs-agent-write 'romacs-agent-writer-tests--make '(1))
-        (should (equal (romacs-agent-writer--obstacle) '("1 agent records not yet written")))
-        ;; C-g while it drains: the restart stops, nothing lost.
-        (cl-letf (((symbol-function 'isolate-await) (lambda (&rest _) (signal 'quit nil))))
-          (should (eq (condition-case nil (progn (run-hooks 'warm-restart-before-handover-functions) 'restarted)
-                        (quit 'cancelled))
-                      'cancelled)))
         (should (= (romacs-agent-writer-pending-count) 1))
-        ;; Made meanwhile: no obstacle.
-        (serve)
-        (should (equal romacs-agent-writer-tests--made '(1)))
-        (should-not (romacs-agent-writer--obstacle))))))
+        (should-not (memq #'romacs-agent-writer--at-exit kill-emacs-hook))
+        (should-not (memq #'romacs-agent-writer--before-handover warm-restart-before-handover-functions))
+        (should-not (memq #'romacs-agent-writer--obstacle warm-restart-obstacle-functions))
+        ;; Neither exit nor handover runs an agent drain or cancels.
+        (let ((kill-emacs-hook (seq-filter (lambda (fn) (and (symbolp fn) (string-prefix-p "romacs-agent-writer" (symbol-name fn))))
+                                           kill-emacs-hook)))
+          (run-hooks 'kill-emacs-hook))
+        (should (eq (condition-case nil
+                        (progn (run-hooks 'warm-restart-before-handover-functions) 'restarted)
+                      (error 'cancelled)
+                      (quit 'cancelled))
+                    'restarted))
+        (should-not drained)
+        ;; The restart's obstacle list holds no agent entry.
+        (let ((obstacles (cl-mapcan (lambda (fn) (copy-sequence (funcall fn)))
+                                    warm-restart-obstacle-functions)))
+          (should-not (cl-some (lambda (text) (and (stringp text) (string-search "agent" text))) obstacles)))
+        (should (= (romacs-agent-writer-pending-count) 1))))))
 
 (defvar romacs-agent-writer-tests--values nil "What keyed writes put, by key.")
 (defun romacs-agent-writer-tests--put (key value) (setf (alist-get key romacs-agent-writer-tests--values nil nil #'equal) value))
