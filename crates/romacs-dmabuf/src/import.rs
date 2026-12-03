@@ -150,15 +150,18 @@ struct Vk<'a> {
 fn image(hal: &wgpu_hal::vulkan::Device, buffer: &Dmabuf<'_>, format: &Format) -> Result<Arc<Resources>, String> {
     let (device, instance) = (hal.raw_device(), hal.shared_instance().raw_instance());
     let vk = Vk { device, physical: hal.raw_physical_device(), fd: ash::khr::external_memory_fd::Device::new(instance, device) };
-    let planes = formats::modifiers(instance, vk.physical, format.vk)
+    let entry = formats::modifiers(instance, vk.physical, format.vk)
         .into_iter()
         .find(|entry| entry.drm_format_modifier == buffer.modifier)
-        .map(|entry| entry.drm_format_modifier_plane_count as usize)
         .ok_or_else(|| format!("the device cannot import modifier {:#x} for {:?}", buffer.modifier, format.vk))?;
+    let planes = entry.drm_format_modifier_plane_count as usize;
     if planes == 0 || planes > buffer.planes.len() {
         return Err(format!("modifier {:#x} has {planes} planes; the buffer gave {}", buffer.modifier, buffer.planes.len()));
     }
     let disjoint = disjoint(&buffer.planes[..planes]);
+    if disjoint && !entry.drm_format_modifier_tiling_features.contains(vk::FormatFeatureFlags::DISJOINT) {
+        return Err(format!("modifier {:#x}'s planes are in separate buffers, and the device cannot bind it disjoint", buffer.modifier));
+    }
     let image = create_image(&vk, buffer, format.vk, planes, disjoint)?;
     let bound = if disjoint { bind_disjoint(&vk, image, &buffer.planes[..planes]) } else { bind_one(&vk, image, buffer.planes[0].fd) };
     match bound {
@@ -171,9 +174,12 @@ fn image(hal: &wgpu_hal::vulkan::Device, buffer: &Dmabuf<'_>, format: &Format) -
     }
 }
 
-/// Whether PLANES are in more than one buffer (by inode); true when one
-/// cannot be told.
-fn disjoint(planes: &[Plane<'_>]) -> bool {
+/// Whether PLANES are in more than one buffer (by inode); for two planes
+/// or more, true when one cannot be told. One plane is never disjoint.
+pub(crate) fn disjoint(planes: &[Plane<'_>]) -> bool {
+    if planes.len() <= 1 {
+        return false;
+    }
     let inodes: Vec<_> = planes.iter().map(|plane| rustix::fs::fstat(plane.fd).map(|stat| stat.st_ino).ok()).collect();
     inodes.iter().any(|inode| inode.is_none() || *inode != inodes[0])
 }
@@ -210,7 +216,7 @@ fn bind_one(vk: &Vk<'_>, image: vk::Image, fd: BorrowedFd<'_>) -> Result<Vec<vk:
     // SAFETY: UNSAFE(a Vulkan call; ash is the only binding in Cargo.lock).
     // IMAGE is the device's, with nothing bound.
     let requirements = unsafe { vk.device.get_image_memory_requirements(image) };
-    let memory = import_memory(vk, image, fd, requirements)?;
+    let memory = import_memory(vk, Some(image), fd, requirements)?;
     // SAFETY: UNSAFE(as above). MEMORY was allocated for IMAGE.
     if let Err(error) = unsafe { vk.device.bind_image_memory(image, memory, 0) } {
         // SAFETY: UNSAFE(as above). The binding failed: nothing uses MEMORY.
@@ -226,7 +232,9 @@ fn bind_disjoint(vk: &Vk<'_>, image: vk::Image, planes: &[Plane<'_>]) -> Result<
     let mut memories = Vec::with_capacity(planes.len());
     let mut aspects: Vec<_> = (0..planes.len()).map(|plane| vk::BindImagePlaneMemoryInfo::default().plane_aspect(plane_aspect(plane))).collect();
     let imported = planes.iter().enumerate().try_for_each(|(index, plane)| {
-        let memory = import_memory(vk, image, plane.fd, plane_requirements(vk, image, plane_aspect(index)))?;
+        // A disjoint image takes no dedicated allocation
+        // (VUID-VkMemoryDedicatedAllocateInfo-image-01797).
+        let memory = import_memory(vk, None, plane.fd, plane_requirements(vk, image, plane_aspect(index)))?;
         memories.push(memory);
         Ok::<(), String>(())
     });
@@ -248,17 +256,23 @@ fn bind_disjoint(vk: &Vk<'_>, image: vk::Image, planes: &[Plane<'_>]) -> Result<
 }
 
 fn plane_requirements(vk: &Vk<'_>, image: vk::Image, aspect: vk::ImageAspectFlags) -> vk::MemoryRequirements {
+    plane_memory_requirements(vk.device, image, aspect)
+}
+
+/// What memory plane ASPECT of disjoint IMAGE needs.
+pub(crate) fn plane_memory_requirements(device: &ash::Device, image: vk::Image, aspect: vk::ImageAspectFlags) -> vk::MemoryRequirements {
     let mut plane = vk::ImagePlaneMemoryRequirementsInfo::default().plane_aspect(aspect);
     let info = vk::ImageMemoryRequirementsInfo2::default().push_next(&mut plane).image(image);
     let mut requirements = vk::MemoryRequirements2::default();
     // SAFETY: UNSAFE(a Vulkan call; ash is the only binding in Cargo.lock).
     // IMAGE is the device's and disjoint; the chain points at a live local.
-    unsafe { vk.device.get_image_memory_requirements2(&info, &mut requirements) };
+    unsafe { device.get_image_memory_requirements2(&info, &mut requirements) };
     requirements.memory_requirements
 }
 
-/// Dedicated memory for IMAGE, importing a duplicate of FD.
-fn import_memory(vk: &Vk<'_>, image: vk::Image, fd: BorrowedFd<'_>, requirements: vk::MemoryRequirements) -> Result<vk::DeviceMemory, String> {
+/// Memory importing a duplicate of FD, dedicated to IMAGE when one is given
+/// (never for a disjoint image).
+fn import_memory(vk: &Vk<'_>, dedicated: Option<vk::Image>, fd: BorrowedFd<'_>, requirements: vk::MemoryRequirements) -> Result<vk::DeviceMemory, String> {
     let mut properties = vk::MemoryFdPropertiesKHR::default();
     // SAFETY: UNSAFE(a Vulkan call; ash is the only binding in Cargo.lock).
     // FD is open for the borrow and only inspected.
@@ -268,8 +282,12 @@ fn import_memory(vk: &Vk<'_>, image: vk::Image, fd: BorrowedFd<'_>, requirements
     let memory_type = (0..32).find(|index| types & (1 << index) != 0).ok_or("no Vulkan memory type takes the DMA-BUF")?;
     let owned = fd.try_clone_to_owned().map_err(|error| format!("duplicating the DMA-BUF: {error}"))?;
     let mut import = vk::ImportMemoryFdInfoKHR::default().handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT).fd(owned.as_raw_fd());
-    let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(image);
-    let allocate = vk::MemoryAllocateInfo::default().push_next(&mut import).push_next(&mut dedicated).allocation_size(requirements.size).memory_type_index(memory_type);
+    let mut dedicated_info = vk::MemoryDedicatedAllocateInfo::default();
+    let mut allocate = vk::MemoryAllocateInfo::default().push_next(&mut import).allocation_size(requirements.size).memory_type_index(memory_type);
+    if let Some(image) = dedicated {
+        dedicated_info = dedicated_info.image(image);
+        allocate = allocate.push_next(&mut dedicated_info);
+    }
     // SAFETY: UNSAFE(as above). The chain points at locals alive across the
     // call. On success Vulkan owns the duplicate; on failure `owned` closes it.
     let memory = unsafe { vk.device.allocate_memory(&allocate, None) }.map_err(|error| format!("importing DMA-BUF memory: {error:?}"))?;

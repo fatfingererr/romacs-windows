@@ -20,6 +20,9 @@ pub enum Tiling {
     /// Whichever the driver picks among those it can sample and copy: a
     /// compressed one where it has one, as a GPU process would get.
     Driver,
+    /// A modifier of two planes or more, each plane in an allocation and a
+    /// descriptor of its own (a disjoint image), where the driver has one.
+    Disjoint,
 }
 
 /// An exported buffer: one descriptor per memory plane and their layouts.
@@ -69,22 +72,28 @@ type Made = (Arc<Resources>, Vec<OwnedFd>, Vec<(u64, u32)>, u64);
 
 fn make(hal: &wgpu_hal::vulkan::Device, size: (u32, u32), format: &Format, tiling: Tiling) -> Result<Made, String> {
     let (device, instance, physical) = (hal.raw_device(), hal.shared_instance().raw_instance(), hal.raw_physical_device());
-    let needed = vk::FormatFeatureFlags::SAMPLED_IMAGE | vk::FormatFeatureFlags::TRANSFER_SRC | vk::FormatFeatureFlags::TRANSFER_DST;
     let listed = formats::modifiers(instance, physical, format.vk);
-    let usable: Vec<u64> = match tiling {
-        Tiling::Linear => vec![0],
-        Tiling::Driver => listed.iter().filter(|e| e.drm_format_modifier != 0x00ff_ffff_ffff_ffff && e.drm_format_modifier_tiling_features.contains(needed)).map(|e| e.drm_format_modifier).collect(),
+    let usable = usable_modifiers(&listed, tiling);
+    if usable.is_empty() {
+        return Err(format!("no {tiling:?} modifier for {:?} here", format.vk));
+    }
+    let disjoint = tiling == Tiling::Disjoint;
+    let image = exportable_image(device, size, format.vk, &usable, disjoint)?;
+    let memories = if disjoint {
+        let planes = listed.iter().filter(|e| usable.contains(&e.drm_format_modifier)).map(|e| e.drm_format_modifier_plane_count as usize).max().unwrap_or(1);
+        export_plane_memories(device, instance, physical, image, planes)
+    } else {
+        export_memory(device, instance, physical, image).map(|memory| vec![memory])
     };
-    let image = exportable_image(device, size, format.vk, &usable)?;
-    let memory = match export_memory(device, instance, physical, image) {
-        Ok(memory) => memory,
+    let memories = match memories {
+        Ok(memories) => memories,
         Err(error) => {
             // SAFETY: UNSAFE(a Vulkan call; ash is the only binding in Cargo.lock). Nothing holds IMAGE.
             unsafe { device.destroy_image(image, None) };
             return Err(error);
         }
     };
-    let resources = Arc::new(Resources { device: device.clone(), image, memories: vec![memory], queue_family: hal.queue_family_index() });
+    let resources = Arc::new(Resources { device: device.clone(), image, memories, queue_family: hal.queue_family_index() });
     let modifiers = ash::ext::image_drm_format_modifier::Device::new(instance, device);
     let mut properties = vk::ImageDrmFormatModifierPropertiesEXT::default();
     // SAFETY: UNSAFE(as above). IMAGE was made with a modifier list.
@@ -99,17 +108,62 @@ fn make(hal: &wgpu_hal::vulkan::Device, size: (u32, u32), format: &Format, tilin
             (layout.offset, u32::try_from(layout.row_pitch).unwrap_or(u32::MAX))
         })
         .collect();
-    let fd = memory_fd(device, instance, memory)?;
-    let fds = (0..planes).map(|_| fd.try_clone().map_err(|e| e.to_string())).collect::<Result<_, _>>()?;
+    let fds = if disjoint {
+        resources.memories.iter().map(|&memory| memory_fd(device, instance, memory)).collect::<Result<_, _>>()?
+    } else {
+        let fd = memory_fd(device, instance, resources.memories[0])?;
+        (0..planes).map(|_| fd.try_clone().map_err(|e| e.to_string())).collect::<Result<_, _>>()?
+    };
     Ok((resources, fds, layouts, modifier))
 }
 
-fn exportable_image(device: &ash::Device, (width, height): (u32, u32), format: vk::Format, modifiers: &[u64]) -> Result<vk::Image, String> {
+/// The modifiers of LISTED an export with TILING may take.
+fn usable_modifiers(listed: &[vk::DrmFormatModifierPropertiesEXT], tiling: Tiling) -> Vec<u64> {
+    let needed = vk::FormatFeatureFlags::SAMPLED_IMAGE | vk::FormatFeatureFlags::TRANSFER_SRC | vk::FormatFeatureFlags::TRANSFER_DST;
+    let explicit = |e: &&vk::DrmFormatModifierPropertiesEXT| e.drm_format_modifier != formats::MOD_INVALID && e.drm_format_modifier_tiling_features.contains(needed);
+    match tiling {
+        Tiling::Linear => vec![0],
+        Tiling::Driver => listed.iter().filter(explicit).map(|e| e.drm_format_modifier).collect(),
+        Tiling::Disjoint => listed
+            .iter()
+            .filter(explicit)
+            .filter(|e| e.drm_format_modifier_plane_count > 1 && e.drm_format_modifier_tiling_features.contains(vk::FormatFeatureFlags::DISJOINT))
+            .map(|e| e.drm_format_modifier)
+            .collect(),
+    }
+}
+
+/// Exportable memory for each of disjoint IMAGE's PLANES, bound.
+fn export_plane_memories(device: &ash::Device, instance: &ash::Instance, physical: vk::PhysicalDevice, image: vk::Image, planes: usize) -> Result<Vec<vk::DeviceMemory>, String> {
+    let mut memories = Vec::new();
+    let mut aspects: Vec<_> = (0..planes).map(|plane| vk::BindImagePlaneMemoryInfo::default().plane_aspect(import::plane_aspect(plane))).collect();
+    let allocated = (0..planes).try_for_each(|plane| {
+        let requirements = import::plane_memory_requirements(device, image, import::plane_aspect(plane));
+        memories.push(allocate_exportable(device, instance, physical, requirements, None)?);
+        Ok::<(), String>(())
+    });
+    let bound = allocated.and_then(|()| {
+        let bindings: Vec<_> = memories.iter().zip(&mut aspects).map(|(memory, aspect)| vk::BindImageMemoryInfo::default().push_next(aspect).image(image).memory(*memory)).collect();
+        // SAFETY: UNSAFE(a Vulkan call; ash is the only binding in Cargo.lock). Each chain points at `aspects`, alive across the call.
+        unsafe { device.bind_image_memory2(&bindings) }.map_err(|e| format!("binding disjoint exportable memory: {e:?}"))
+    });
+    if let Err(error) = bound {
+        for memory in memories {
+            // SAFETY: UNSAFE(as above). Unbound: nothing uses it.
+            unsafe { device.free_memory(memory, None) };
+        }
+        return Err(error);
+    }
+    Ok(memories)
+}
+
+fn exportable_image(device: &ash::Device, (width, height): (u32, u32), format: vk::Format, modifiers: &[u64], disjoint: bool) -> Result<vk::Image, String> {
     let mut list = vk::ImageDrmFormatModifierListCreateInfoEXT::default().drm_format_modifiers(modifiers);
     let mut external = vk::ExternalMemoryImageCreateInfo::default().handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
     let info = vk::ImageCreateInfo::default()
         .push_next(&mut external)
         .push_next(&mut list)
+        .flags(if disjoint { vk::ImageCreateFlags::DISJOINT } else { vk::ImageCreateFlags::empty() })
         .image_type(vk::ImageType::TYPE_2D)
         .format(format)
         .extent(vk::Extent3D { width, height, depth: 1 })
@@ -126,16 +180,9 @@ fn exportable_image(device: &ash::Device, (width, height): (u32, u32), format: v
 
 /// Exportable device-local memory bound to IMAGE.
 fn export_memory(device: &ash::Device, instance: &ash::Instance, physical: vk::PhysicalDevice, image: vk::Image) -> Result<vk::DeviceMemory, String> {
-    // SAFETY: UNSAFE(Vulkan calls; ash is the only binding in Cargo.lock). IMAGE is DEVICE's, unbound.
-    let (requirements, types) = unsafe { (device.get_image_memory_requirements(image), instance.get_physical_device_memory_properties(physical)) };
-    let allowed = |index: u32| requirements.memory_type_bits & (1 << index) != 0;
-    let local = |index: u32| types.memory_types[index as usize].property_flags.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL);
-    let index = (0..types.memory_type_count).find(|&i| allowed(i) && local(i)).or_else(|| (0..types.memory_type_count).find(|&i| allowed(i))).ok_or("no memory type")?;
-    let mut export = vk::ExportMemoryAllocateInfo::default().handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
-    let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(image);
-    let allocate = vk::MemoryAllocateInfo::default().push_next(&mut export).push_next(&mut dedicated).allocation_size(requirements.size).memory_type_index(index);
-    // SAFETY: UNSAFE(as above). The chain points at live locals.
-    let memory = unsafe { device.allocate_memory(&allocate, None) }.map_err(|e| format!("exportable memory: {e:?}"))?;
+    // SAFETY: UNSAFE(a Vulkan call; ash is the only binding in Cargo.lock). IMAGE is DEVICE's, unbound.
+    let requirements = unsafe { device.get_image_memory_requirements(image) };
+    let memory = allocate_exportable(device, instance, physical, requirements, Some(image))?;
     // SAFETY: UNSAFE(as above). MEMORY was allocated for IMAGE.
     if let Err(error) = unsafe { device.bind_image_memory(image, memory, 0) } {
         // SAFETY: UNSAFE(as above). Unbound: nothing uses it.
@@ -143,6 +190,25 @@ fn export_memory(device: &ash::Device, instance: &ash::Instance, physical: vk::P
         return Err(format!("binding exportable memory: {error:?}"));
     }
     Ok(memory)
+}
+
+/// Exportable memory as REQUIREMENTS asks, device-local where it can be,
+/// dedicated to DEDICATED when given.
+fn allocate_exportable(device: &ash::Device, instance: &ash::Instance, physical: vk::PhysicalDevice, requirements: vk::MemoryRequirements, dedicated: Option<vk::Image>) -> Result<vk::DeviceMemory, String> {
+    // SAFETY: UNSAFE(a Vulkan call; ash is the only binding in Cargo.lock). A query of a live physical device.
+    let types = unsafe { instance.get_physical_device_memory_properties(physical) };
+    let allowed = |index: u32| requirements.memory_type_bits & (1 << index) != 0;
+    let local = |index: u32| types.memory_types[index as usize].property_flags.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL);
+    let index = (0..types.memory_type_count).find(|&i| allowed(i) && local(i)).or_else(|| (0..types.memory_type_count).find(|&i| allowed(i))).ok_or("no memory type")?;
+    let mut export = vk::ExportMemoryAllocateInfo::default().handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+    let mut dedicated_info = vk::MemoryDedicatedAllocateInfo::default();
+    let mut allocate = vk::MemoryAllocateInfo::default().push_next(&mut export).allocation_size(requirements.size).memory_type_index(index);
+    if let Some(image) = dedicated {
+        dedicated_info = dedicated_info.image(image);
+        allocate = allocate.push_next(&mut dedicated_info);
+    }
+    // SAFETY: UNSAFE(as above). The chain points at live locals.
+    unsafe { device.allocate_memory(&allocate, None) }.map_err(|e| format!("exportable memory: {e:?}"))
 }
 
 fn memory_fd(device: &ash::Device, instance: &ash::Instance, memory: vk::DeviceMemory) -> Result<OwnedFd, String> {

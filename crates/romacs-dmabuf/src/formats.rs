@@ -25,7 +25,7 @@ pub(crate) const FORMATS: [Format; 4] = [
 ];
 
 /// `DRM_FORMAT_MOD_INVALID`: no modifier at all, never importable.
-const MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
+pub(crate) const MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 
 pub(crate) fn find(fourcc: u32) -> Option<&'static Format> { FORMATS.iter().find(|format| format.fourcc == fourcc) }
 
