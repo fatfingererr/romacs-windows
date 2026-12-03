@@ -257,7 +257,7 @@ impl Realized {
         if !ch.is_ascii() && !icon && is_composition_joiner(ch) { return Bound::Cell; }
         // Icons are bound from the resolver's one answer for them.
         let request = &self.font().request;
-        let answer = if icon { resolver.resolve_sole(request, ch).cloned() } else { resolver.resolve_char(request, ch) };
+        let answer = if icon { crate::resolve_icon(resolver, request, ch).cloned() } else { resolver.resolve_char(request, ch) };
         match answer {
             Ok(resolution) => {
                 let rise = rise_of(&resolution.font);
