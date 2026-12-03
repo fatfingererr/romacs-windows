@@ -255,8 +255,8 @@ fn subr_intspec(subr: Value) -> Option<Option<&'static str>> {
         "make-symbolic-link" => "FMake symbolic link to file: \nGMake symbolic link to file %s: \np",
         "set-file-modes" => "(let ((file (read-file-name \"File: \"))) (list file (read-file-modes nil file)))",
         "write-region" => "r\nFWrite region to file: \ni\ni\ni\np",
-        // Lisp in GNU: (interactive) with no spec.
-        "emacs-lisp-mode" => return Some(None),
+        // Lisp in GNU (elisp-mode.el, subr.el): (interactive) with no spec.
+        "emacs-lisp-mode" | "ignore" => return Some(None),
         _ => return None,
     }))
 }
