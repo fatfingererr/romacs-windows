@@ -19,8 +19,8 @@ use crate::{Form, Name, Value, Vm, data::Object};
 struct Canon(Vec<u8>);
 
 impl Canon {
-    /// The stream's head; a local special that KEEP refuses is left out.
-    fn new(cx: &Context<'_>, keep: impl Fn(&str) -> bool) -> Self {
+    /// The stream's head: CX's dialect, captures and kept specials.
+    fn new(vm: &Vm, cx: &Context<'_>) -> Self {
         let mut canon = Self(Vec::with_capacity(256));
         canon.tag(b'D');
         canon.0.extend_from_slice(&[u8::from(cx.dynamic)]);
@@ -34,10 +34,8 @@ impl Canon {
                 Name::Generated(_) => canon.tag(b'g'),
             }
         }
-        let mut specials: Vec<&str> = cx.specials.iter().map(String::as_str).filter(|name| keep(name)).collect();
-        specials.sort_unstable();
         canon.tag(b'S');
-        for special in specials { canon.text(b'y', special.as_bytes()); }
+        for &slot in cx.specials { canon.text(b'y', vm.symbol_names[slot].as_bytes()); }
         canon
     }
     fn tag(&mut self, tag: u8) {
@@ -72,40 +70,61 @@ const LENGTH: usize = 100_000;
 
 /// What a closure's key reads besides its code: the dialect, the captured
 /// names in order and the variables declared special where it was made
-/// (GNU keeps those declarations in the closure's environment).
+/// (GNU keeps those declarations in the closure's environment), as their
+/// slots sorted by name (`Vm::kept_specials`).
 pub(crate) struct Context<'a> {
     pub(crate) dynamic: bool,
     pub(crate) names: &'a [Name],
-    pub(crate) specials: &'a crate::NameSet<String>,
+    pub(crate) specials: &'a [usize],
 }
 
-/// Whether a local special declaration of NAME is one GNU's environment
-/// keeps: eval.c Fdefvar adds a value-less `defvar' to the interpreter
-/// environment only for a variable not already declared special.
-fn kept_special(vm: &Vm, name: &str) -> bool {
-    vm.names.get(name).is_none_or(|&slot| !vm.slot_is_special(slot))
+/// The key of a lambda compiled from PARAMS and its executable BODY nodes,
+/// each written as its form or its datum (its docstring, which `equal`
+/// compares apart, already out), with the interactive spec and modes its
+/// closure keeps apart from the body (INTERACTIVE: empty, or SPEC and MODES).
+pub(crate) fn of_nodes(vm: &Vm, cx: &Context<'_>, params: &[Form], body: &[crate::node::Node<'_>], interactive: &[Form]) -> Option<u128> {
+    Some(of_source(vm, cx, &Source::of(vm, params, body, interactive)?))
 }
 
-/// The key of a lambda compiled from PARAMS and its executable BODY forms
-/// (its docstring, which `equal` compares apart, already out), with the
-/// interactive spec and modes its closure keeps apart from the body
-/// (INTERACTIVE: empty, or SPEC and MODES).
-pub(crate) fn of_forms(vm: &Vm, cx: &Context<'_>, params: &[Form], body: &[Form], interactive: &[Form]) -> Option<u128> {
-    let mut canon = Canon::new(cx, |name| kept_special(vm, name));
-    forms(vm, &mut canon, params, 0)?;
-    forms(vm, &mut canon, body, 0)?;
-    match interactive {
-        [] => canon.tag(b'n'),
-        items => { canon.tag(b'i'); for item in items { form(vm, &mut canon, item, 1)?; } }
+/// What a lambda's key reads of its source, written before its body
+/// compiles: a macro may edit the datum it is handed in place, and the key
+/// is the source as written. The context, known only after, goes in front
+/// (`of_source`).
+pub(crate) struct Source(Vec<u8>);
+
+impl Source {
+    pub(crate) fn of(vm: &Vm, params: &[Form], body: &[crate::node::Node<'_>], interactive: &[Form]) -> Option<Self> {
+        use crate::node::Node;
+        let mut canon = Canon(Vec::with_capacity(256));
+        forms(vm, &mut canon, params, 0)?;
+        canon.tag(b'(');
+        for &item in body {
+            match item {
+                Node::F(item) => form(vm, &mut canon, item, 1)?,
+                Node::V(item) => value(vm, &mut canon, item, 1)?,
+            }
+        }
+        canon.tag(b')');
+        match interactive {
+            [] => canon.tag(b'n'),
+            items => { canon.tag(b'i'); for item in items { form(vm, &mut canon, item, 1)?; } }
+        }
+        Some(Self(canon.0))
     }
-    Some(canon.finish())
+}
+
+/// The key of a lambda whose SOURCE was written in CX.
+pub(crate) fn of_source(vm: &Vm, cx: &Context<'_>, source: &Source) -> u128 {
+    let mut canon = Canon::new(vm, cx);
+    canon.0.extend_from_slice(&source.0);
+    canon.finish()
 }
 
 /// The key of a closure `make-interpreted-closure` makes from PARAMS forms,
 /// the Lisp list BODY and its interactive slot IFORM, `(interactive SPEC .
-/// MODES)` or nil, written as `of_forms` writes a lambda's.
+/// MODES)` or nil, written as `of_nodes` writes a lambda's.
 pub(crate) fn of_lazy(vm: &Vm, cx: &Context<'_>, params: &[Form], body: Value, iform: Value) -> Option<u128> {
-    let mut canon = Canon::new(cx, |name| kept_special(vm, name));
+    let mut canon = Canon::new(vm, cx);
     forms(vm, &mut canon, params, 0)?;
     list_value(vm, &mut canon, body, 0)?;
     if iform == Value::NIL {
@@ -126,20 +145,25 @@ pub(crate) fn of_lazy(vm: &Vm, cx: &Context<'_>, params: &[Form], body: Value, i
 /// caller may have changed them since the closure was made.
 pub(crate) fn of_slots(vm: &Vm, slots: &[Value]) -> Option<u128> {
     let (&args, &body, &env) = (slots.first()?, slots.get(1)?, slots.get(2)?);
-    let (mut names, mut specials) = (Vec::new(), crate::NameSet::default());
+    let (mut names, mut specials) = (Vec::new(), Vec::new());
     let mut tail = env;
     while let Ok((entry, rest)) = vm.cons_pair(tail) {
         match vm.cons_pair(entry) {
             Ok((symbol, _)) => names.push(Name::Source(interned_name(vm, symbol)?.to_owned())),
             Err(_) if entry == Value::TRUE => {}
-            Err(_) => { specials.insert(interned_name(vm, entry)?.to_owned()); }
+            Err(_) => {
+                interned_name(vm, entry)?;
+                specials.push(entry.index_if(7)? - 1);
+            }
         }
         tail = rest;
     }
     names.sort();
     names.dedup();
     // An explicit environment is kept as given, as GNU's slot holds it.
-    let mut canon = Canon::new(&Context { dynamic: env == Value::NIL, names: &names, specials: &specials }, |_| true);
+    specials.sort_unstable_by(|&a, &b| vm.symbol_names[a].cmp(&vm.symbol_names[b]));
+    specials.dedup();
+    let mut canon = Canon::new(vm, &Context { dynamic: env == Value::NIL, names: &names, specials: &specials });
     list_value(vm, &mut canon, args, 0)?;
     list_value(vm, &mut canon, body, 0)?;
     match slots.get(5) {
@@ -221,7 +245,7 @@ fn form(vm: &Vm, canon: &mut Canon, item: &Form, depth: usize) -> Option<()> {
 fn list_value(vm: &Vm, canon: &mut Canon, body: Value, depth: usize) -> Option<()> {
     canon.tag(b'(');
     let (mut tail, mut length) = (body, 0);
-    while let Ok((item, rest)) = vm.cons_pair(tail) {
+    while let Some((item, rest)) = vm.cons_pair_if(tail) {
         length += 1;
         if length > LENGTH { return None; }
         value(vm, canon, item, depth + 1)?;
@@ -245,7 +269,7 @@ fn value(vm: &Vm, canon: &mut Canon, item: Value, depth: usize) -> Option<()> {
         canon.int(n);
         return Some(());
     }
-    if vm.cons_pair(item).is_ok() {
+    if vm.cons_pair_if(item).is_some() {
         return list_value(vm, canon, item, depth);
     }
     if let Some(name) = interned_name(vm, item) {

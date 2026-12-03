@@ -5,9 +5,9 @@ fn viewport() -> Viewport { Viewport { width: 1280, height: 720, scale: 1.5 } }
 #[test]
 fn every_request_reads_back() {
     let requests = [
-        Request::Open { page: 1, url: "https://example.org/".into(), viewport: viewport(), hidden: true },
-        Request::Navigate { page: 2, url: "about:blank".into() },
-        Request::Go { page: 3, go: Go::Reload },
+        Request::Open { page: 1, url: "https://example.org/".into(), viewport: viewport(), hidden: true, load: 1 },
+        Request::Navigate { page: 2, url: "about:blank".into(), load: 2 },
+        Request::Go { page: 3, go: Go::Reload, load: 3 },
         Request::Resize { page: 4, viewport: viewport() },
         Request::Hidden { page: 5, hidden: false },
         Request::Focus { page: 6, focused: true },
@@ -36,7 +36,7 @@ fn every_push_reads_back() {
     let pushes = [
         Push::Ready { cef: "158.0.6".into(), chromium: "158.0.8127.89".into(), api: 15100 },
         Push::State { page: 1, state },
-        Push::Event { page: 1, event: PageEvent::LoadFinished, status: 200 },
+        Push::Event { page: 1, event: PageEvent::LoadFinished, status: 200, load: 4 },
         Push::Reply { request: 4, ok: false, result: "no such node".into() },
         Push::Closed { page: 1 },
     ];
@@ -50,7 +50,7 @@ fn every_push_reads_back() {
 fn an_unknown_kind_is_skipped_and_a_short_one_is_an_error() {
     assert_eq!(Request::decode(99, &[]), Ok(None));
     assert_eq!(Push::decode(99, &[]), Ok(None));
-    let (kind, payload) = Request::Navigate { page: 2, url: "about:blank".into() }.encode();
+    let (kind, payload) = Request::Navigate { page: 2, url: "about:blank".into(), load: 2 }.encode();
     assert_eq!(Request::decode(kind, &payload[..payload.len() - 1]), Err(Error::Truncated));
 }
 
@@ -120,6 +120,38 @@ mod stage {
         let copied = staged.join(HELPER).symlink_metadata().unwrap();
         assert!(copied.file_type().is_file(), "the helper is a copy, not a link");
         assert_eq!(stage(&runtime, &helper, &root.join("stage")).unwrap(), staged, "a second call reuses it");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_runtime_that_gains_a_file_is_staged_again() {
+        let root = scratch("upgrade");
+        let flat = root.join("cef");
+        touch(&flat.join("libcef.so"));
+        touch(&flat.join("icudtl.dat"));
+        let helper = root.join("bin").join(HELPER);
+        touch(&helper);
+        let runtime = Runtime::at(&flat).unwrap();
+        let before = stage(&runtime, &helper, &root.join("stage")).unwrap();
+        touch(&flat.join("chrome_100_percent.pak"));
+        let after = stage(&runtime, &helper, &root.join("stage")).unwrap();
+        assert_ne!(after, before, "the new file gets a new stage");
+        assert!(after.join("chrome_100_percent.pak").symlink_metadata().is_ok(), "and is linked in it");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_dangling_release_link_shadows_a_resource_of_its_name() {
+        let root = scratch("dangling");
+        let split = root.join("cef");
+        touch(&split.join("Release/libcef.so"));
+        touch(&split.join("Resources/icudtl.dat"));
+        touch(&split.join("Resources/extra.pak"));
+        std::os::unix::fs::symlink(root.join("nowhere"), split.join("Release/extra.pak")).unwrap();
+        let helper = root.join("bin").join(HELPER);
+        touch(&helper);
+        let staged = stage(&Runtime::at(&split).unwrap(), &helper, &root.join("stage")).unwrap();
+        assert_eq!(std::fs::read_link(staged.join("extra.pak")).unwrap(), split.join("Release/extra.pak"));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

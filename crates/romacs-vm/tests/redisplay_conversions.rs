@@ -10,11 +10,11 @@ mod gui_probe;
 
 struct Engine(Rc<RefCell<romacs_layout::LayoutEngine>>);
 impl romacs_vm::LayoutHost for Engine {
-    fn measure(&mut self, input: &romacs_layout_input::MeasureInput) -> Result<romacs_layout_input::Measured, String> {
-        self.0.borrow_mut().measure(input)
+    fn measure(&mut self, input: &romacs_layout_input::MeasureInput, columns: &dyn romacs_layout_input::Columns) -> Result<romacs_layout_input::Measured, String> {
+        self.0.borrow_mut().measure(input, columns)
     }
-    fn lay_out(&mut self, frame: &romacs_layout_input::FrameSnapshot) -> Result<Vec<romacs_vm::WindowEnd>, String> {
-        self.0.borrow_mut().lay_out(frame)
+    fn lay_out(&mut self, frame: &romacs_layout_input::FrameSnapshot, columns: &dyn romacs_layout_input::Columns) -> Result<Vec<romacs_vm::WindowEnd>, String> {
+        self.0.borrow_mut().lay_out(frame, columns)
     }
 }
 

@@ -27,8 +27,8 @@ fn current_time_unblocks_pristine_gnu_version() {
         .iter()
         .filter(|s| s["file"] == canonical && s["status"] == "ok")
         .count();
-    // Measured warm census, GNU pin 45b0f7699df: all 24 forms complete.
-    assert_eq!(completed, 24, "CURRENT_TIME_VERSION_COMPLETION_PIN_MOVED");
+    // Every one of version.el's 21 top-level forms completes.
+    assert_eq!(completed, 21, "CURRENT_TIME_VERSION_COMPLETION_PIN_MOVED");
     assert_eq!(
         vm.eval_source("(consp emacs-build-time)")
             .unwrap()

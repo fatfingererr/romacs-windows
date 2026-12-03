@@ -20,7 +20,7 @@
 //! the wrappers to the traits: a method they do not forward would run the
 //! trait's default instead of the embedder's.
 use crate::{DisplayHost, FaceFont, FontEntity, FontQuery, GlyphMetrics, HostEvent, HostFrame, HostInput, ImageFacts, ImageQuery,
-            LayoutHost, ModelCreate, NativeWindow, OpenedFont, TerminalHost, TerminalInputState, TerminalSnapshot, WindowEnd};
+            LayoutHost, ModelCreate, NativeWindow, OpenedFont, PendingInput, TerminalHost, TerminalInputState, TerminalSnapshot, WindowEnd};
 use romacs_layout_input::{FontsetState, FrameSnapshot, MeasureInput, Measured, OpenedDefFont};
 use std::time::Duration;
 
@@ -66,6 +66,7 @@ const SIDES: &[(&str, Side)] = &[
     // input channel, paint channel, rendered state, clipboard, adapter,
     // window or pointer.
     ("input.input_pending", Through), ("input.key_pending", Through), ("input.redisplay", Through), ("input.next_event", Through),
+    ("input.peek_input", Through), ("input.wait_turn_input", Through), ("input.wait_turn_arrival", Through),
     ("input.clipboard_text", Through), ("input.set_clipboard_text", Through), ("input.display_animates", Through),
     ("input.native_window", Through), ("input.pointer", Through), ("input.take_key_repeats", Through),
     ("input.top_level_frames", Through), ("input.focus_frame", Through), ("input.event_frame", Through),
@@ -106,6 +107,11 @@ const SIDES: &[(&str, Side)] = &[
     ("sender.images_reset_pending", Own), ("sender.software_adapter", Own), ("sender.pointer", Own),
     ("sender.take_key_repeats", Own),
     ("sender.model_renderer_live", Own),
+    // The browser's frames: the render node and formats the input bridge
+    // keeps from the render thread are read here; the frame socket and the
+    // page bindings are handed to the render thread.
+    ("sender.browser_display", Own),
+    ("sender.attach_browser_frames", Cross), ("sender.bind_browser_surface", Cross), ("sender.unbind_browser_surface", Cross),
 ];
 
 /// The host.rs results that are the process's own: its clocks, counters,
@@ -164,8 +170,8 @@ macro_rules! counted {
 
 impl LayoutHost for Counted<Box<dyn LayoutHost>> {
     counted! { "layout";
-        fn measure(&mut self, input: &MeasureInput) -> Result<Measured, String>;
-        fn lay_out(&mut self, frame: &FrameSnapshot) -> Result<Vec<WindowEnd>, String>;
+        fn measure(&mut self, input: &MeasureInput, columns: &dyn romacs_layout_input::Columns) -> Result<Measured, String>;
+        fn lay_out(&mut self, frame: &FrameSnapshot, columns: &dyn romacs_layout_input::Columns) -> Result<Vec<WindowEnd>, String>;
     }
 }
 
@@ -207,10 +213,13 @@ impl HostInput for Counted<Box<dyn HostInput>> {
     counted! { "input";
         fn input_pending(&mut self) -> bool;
         fn key_pending(&mut self) -> bool;
+        fn peek_input(&mut self) -> PendingInput;
         fn redisplay(&mut self, frame: HostFrame) -> Result<Vec<WindowEnd>, String>;
         fn next_event(&mut self, timeout: Option<Duration>) -> Result<HostEvent, String>;
         fn typing_settled(&mut self, outcomes: Vec<crate::KeyOutcome>) -> Vec<crate::KeyOutcome>;
         fn watch_processes(&mut self, fds: &[(std::os::fd::RawFd, i16)]);
+        fn wait_turn_input(&mut self, timeout: Option<Duration>, fds: &[(std::os::fd::RawFd, i16)]) -> bool;
+        fn wait_turn_arrival(&mut self, timeout: Option<Duration>, fds: &[(std::os::fd::RawFd, i16)]) -> bool;
         fn images_behind(&mut self) -> bool;
         fn clipboard_text(&mut self) -> Result<Option<String>, String>;
         fn set_clipboard_text(&mut self, text: &str) -> Result<(), String>;
@@ -313,5 +322,6 @@ mod tests {
         assert_eq!((host.changed_sessions(), host.changed_sessions()), (vec![7], vec![7]));
         assert_eq!(counted("terminal.changed_sessions"), was + 2);
         assert_eq!((side("layout.lay_out"), side("clock"), side("read-file"), side("input.redisplay"), side("sender.wait_for_render")), (Own, Own, Cross, Through, Cross));
+        assert_eq!((side("sender.browser_display"), side("sender.bind_browser_surface")), (Own, Cross));
     }
 }

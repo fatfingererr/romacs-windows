@@ -5,7 +5,7 @@
 //! redraw, input, resize, focus, and destruction can be frame-addressed instead
 //! of primary-window-addressed.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use winit::dpi::{PhysicalPosition, PhysicalSize, Position, Size};
@@ -311,6 +311,7 @@ pub(crate) struct OverlayState {
     pub(super) fps: FpsCounter,
     /// The start of the visible busy mark (busy_toast.rs).
     pub busy_since: Option<romacs_display_protocol::frame_time::EventTime>,
+    pub busy_owners: Vec<u64>,
     pub busy_glitched: bool,
     pub busy_motion: bool,
     pub busy_plate: romacs_renderer_wgpu::renderer::BusyPlateCache,
@@ -472,6 +473,7 @@ impl GuiFrameRenderState {
                     ..FpsCounter::default()
                 },
                 busy_since: None,
+                busy_owners: Vec::new(),
                 busy_glitched: false,
                 busy_motion: false,
                 busy_plate: Default::default(),
@@ -2152,6 +2154,17 @@ impl GuiFrameWindowManager {
         for window_state in self.windows.values_mut() {
             f(window_state);
         }
+    }
+
+    /// Mark dirty and ask a frame of each top-level window whose last
+    /// picture showed one of WRITTEN; the others are left alone.
+    pub(super) fn redraw_windows_showing(&mut self, written: &HashSet<u32>) {
+        self.for_each_top_level_window_mut(|window_state| {
+            if window_state.render.compositor.shows_any(written) {
+                window_state.render.compositor.dirty = true;
+                window_state.request_redraw();
+            }
+        });
     }
 
     pub(super) fn mark_top_level_dirty(&mut self) {

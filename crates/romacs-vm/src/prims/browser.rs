@@ -7,7 +7,9 @@ use super::Value;
 // nothing while HIDDEN: its id.  PLIST: `:cef-path' (the directories to
 // look for CEF in), `:profile' (a directory; nil for a temporary profile)
 // and `:helper' (the program; nil for `romacs-browser' beside Romacs).
-// The first page starts the helper.  Its events come from
+// Returns at once: the first page starts the helper in the background,
+// and its requests wait for it; a helper that cannot start ends the page
+// with a `start-failed' event.  Its events come from
 // `romacs-browser--take-events'.
 defsubr! { name = "romacs-browser--open", gnu = "romacs:browser", effect = Global,
 fn romacs_browser_open(cx, url: Value, width: Value, height: Value, scale: Value, hidden: Value, plist: Value) {
@@ -104,7 +106,8 @@ fn romacs_browser_wait(call, id: Value; optional timeout: Value) -> Reader {
 // The page events queued since the last call, each (ID TYPE . PLIST),
 // drained.  TYPE `state' carries the page's state plist, one per page
 // however often it changed; `load-finished', `load-failed', `crashed',
-// `dead' and `closed' carry (:status N).
+// `dead' and `closed' carry (:status N); `start-failed', the page's
+// helper not starting, carries (:status N :message TEXT), TEXT saying why.
 defsubr! { name = "romacs-browser--take-events", gnu = "romacs:browser", effect = Global,
 fn romacs_browser_take_events(cx) { cx.browser_take_events() }}
 
@@ -113,7 +116,9 @@ fn romacs_browser_take_events(cx) { cx.browser_take_events() }}
 defsubr! { name = "romacs-browser--shutdown", gnu = "romacs:browser", effect = Global,
 fn romacs_browser_shutdown(cx) { cx.browser_do(|host| { host.shutdown(); Ok(()) }) }}
 
-// The browser helper: (:running BOOL :cef-dir DIR :cef-version VERSION
-// :note TEXT :error TEXT), :error saying why the last start failed.
+// The browser helper: (:running BOOL :starting BOOL :pages N :cef-dir DIR
+// :cef-version VERSION :note TEXT :error TEXT).  :starting says a helper
+// is being started, :pages counts the pages held, live or dead and not
+// yet closed, and :error says why the last start failed.
 defsubr! { name = "romacs-browser-status", gnu = "romacs:browser", effect = Global,
 fn romacs_browser_status(cx) { cx.browser_status() }}

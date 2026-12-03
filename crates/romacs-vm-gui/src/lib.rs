@@ -12,6 +12,7 @@ pub mod loadup;
 pub mod measure;
 pub mod native;
 pub mod owner_display;
+mod browser_link;
 mod browser_mirror;
 mod browser_mouse;
 pub mod browser_service;

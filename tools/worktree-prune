@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""List the worktrees whose work is all on beta; remove them with --apply.
+
+usage: tools/worktree-prune [--apply] [PREFIX]
+
+A worktree is done when its commit is on beta and it has no changes, tracked or
+untracked (ignored files such as build outputs don't count).  PREFIX keeps the
+worktrees under that directory: a lane closing passes its own.  --apply removes
+each with `git worktree remove` (never forced) and deletes its branch, which is
+on beta.  The main checkout and locked worktrees are never touched.
+"""
+from pathlib import Path
+import subprocess
+import sys
+
+
+def git(*args, cwd=None, check=True):
+    return subprocess.run(['git', *args], cwd=cwd, check=check,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
+def worktrees():
+    """Each worktree's fields from `git worktree list --porcelain`."""
+    entry = {}
+    for line in git('worktree', 'list', '--porcelain').stdout.splitlines() + ['']:
+        if not line:
+            if entry:
+                yield entry
+            entry = {}
+            continue
+        key, _, value = line.partition(' ')
+        entry[key] = value or True
+
+
+def done(entry, beta):
+    path = entry['worktree']
+    if 'locked' in entry or 'prunable' in entry or not Path(path).is_dir():
+        return False
+    if git('merge-base', '--is-ancestor', entry['HEAD'], beta, check=False).returncode:
+        return False
+    return not git('status', '--porcelain', cwd=path).stdout
+
+
+def main(args):
+    apply = '--apply' in args
+    rest = [a for a in args if a != '--apply']
+    if len(rest) > 1 or any(a.startswith('-') for a in rest):
+        sys.exit(__doc__)
+    prefix = Path(rest[0]).expanduser().resolve() if rest else None
+    beta = git('rev-parse', 'beta').stdout.strip()
+    _main, *others = list(worktrees())
+    for entry in others:
+        path = Path(entry['worktree'])
+        if prefix and prefix != path and prefix not in path.parents:
+            continue
+        if not done(entry, beta):
+            continue
+        branch = entry.get('branch', '').removeprefix('refs/heads/')
+        print(f"{path}  {branch or '(detached)'}")
+        if apply:
+            git('worktree', 'remove', str(path))
+            if branch and branch not in ('beta', 'master'):
+                git('branch', '-D', branch)
+    if not apply:
+        print('(nothing removed; --apply removes these)', file=sys.stderr)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main(sys.argv[1:]))

@@ -26,6 +26,10 @@ into a texture Romacs owns. The one home of these Vulkan calls.
 - `cargo test --offline -p romacs-dmabuf`: on the real GPU, export a buffer
   from a second device (linear and the driver's own modifier), import, copy,
   read back. Without the extensions each test prints `skipped:`.
+- `cargo test --offline -p romacs-display-runtime --lib browser_frames`:
+  the import thread over a socketpair, and against the real helper (build
+  `romacs-browser` into the same target first; CEF at `/usr/lib/cef`; X11
+  with `ROMACS_TEST_XVFB`), a page's colour read back from its surface.
 
 ## Traps
 - The `testing` feature's exporter fills the image through wgpu; a buffer

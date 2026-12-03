@@ -81,9 +81,9 @@ fn sym(s: &str) -> Form {
     Form::Sym(s.into())
 }
 /// A lambda's executable FORMS, never empty: GNU's `function' makes an
-/// empty body `(nil)'.
-fn executable_forms(forms: &[Form]) -> Vec<Form> {
-    if forms.is_empty() { vec![sym("nil")] } else { forms.to_vec() }
+/// empty body `(nil)'. A body that has forms is borrowed as it is.
+fn executable_forms(forms: &[Form]) -> std::borrow::Cow<'_, [Form]> {
+    if forms.is_empty() { std::borrow::Cow::Owned(vec![sym("nil")]) } else { std::borrow::Cow::Borrowed(forms) }
 }
 fn call(s: &str, a: Vec<Form>) -> Form {
     Form::List(std::iter::once(sym(s)).chain(a).collect())
@@ -106,6 +106,14 @@ fn run_host_command<'b>(mut m: Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, entry: &'static s
     m.leaf(frame, Vm::drop_frame);
     ran
 }
+/// The keyboard boundary runs a normal host command, or resolves an
+/// already rooted lookahead without entering Lisp or taking input.
+fn keyboard_request<'b>(m: Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, entry: Option<&'static str>)
+    -> Result<Option<(Option<String>, Option<SignalText>)>> {
+    if let Some(entry) = entry { return run_host_command(m, gc, entry).map(Some); }
+    crate::command_loop::keyseq::run_preview(m, gc).then_some(None).ok_or_else(|| "invalid keyboard lookahead".into())
+}
+
 /// `romacs--host-command`'s (COMMAND . ERROR) as text: COMMAND nil for a
 /// key that ran no command, ERROR nil or (CONDITION . DATA).
 fn host_outcome(vm: &mut Vm, (): (), ran: Result<Value>) -> Result<(Option<String>, Option<SignalText>)> {
@@ -224,7 +232,7 @@ impl Vm {
         let interactive = head_is(body.get(i), "interactive");
         let executable = executable_forms(&body[i + usize::from(interactive)..]);
         if !interactive {
-            let result = self.lambda_with_metadata(builder, params, &executable, exposed)?;
+            let result = self.lambda_with_metadata(builder, params, &crate::node::form_nodes(&executable), exposed)?;
             return Ok(if let Some(doc) = doc_register { self.closure_native_call(builder, Primitive::ClosureDocument, &[result, doc]) } else { result });
         }
         // make-interpreted-closure (eval.c:539-544): the spec is (car (cdr
@@ -268,14 +276,14 @@ impl Vm {
         };
         let saved_captures = std::mem::replace(&mut self.mutator.keep_captures, exposed);
         self.mutator.closure_key_extra = key_extra;
-        let parts = self.lambda(builder, params, &executable)
+        let parts = self.lambda(builder, params, &crate::node::form_nodes(&executable))
             .and_then(|closure| Ok((closure, self.expr(builder, &thunk)?)));
         self.mutator.closure_key_extra.clear();
         self.mutator.keep_captures = saved_captures;
         let (closure, thunk) = parts?;
         let register = crate::prim::subr_named("#:vm2-set-interactive-form").expect("registration subr");
         let result = Self::native_call(builder, register, &[closure, spec_reg, thunk]);
-        let result = if exposed { self.expose_closure(builder, params, &executable, result)? } else { result };
+        let result = if exposed { self.expose_closure(builder, params, &crate::node::form_nodes(&executable), result)? } else { result };
         let doc = match doc_register { Some(doc) => doc, None => { let doc = builder.reg(); builder.emit(Op::Const(doc, Value::NIL)); doc } };
         Ok(self.closure_native_call(builder, Primitive::ClosureDocument, &[result, doc, spec_reg]))
     }
@@ -325,14 +333,27 @@ impl Vm {
     /// own error report (a `command-error-function` that signals): the loop's
     /// top reset is then skipped, as for the live GUI.
     pub fn host_command(&mut self) -> Result<CommandOutcome> {
-        self.run_command("romacs--run-host-command")
+        // REENTRY(run_command_step, boundary): the host request holds no Lisp value
+        self.run_command_step("romacs--run-host-command")
     }
-    fn run_command(&mut self, entry: &'static str) -> Result<CommandOutcome> {
-        let ran = threaded::toplevel(self, entry, run_host_command);
+    fn keyboard_request(&mut self, entry: Option<&'static str>) -> Result<Option<(Option<String>, Option<SignalText>)>> {
+        threaded::toplevel(self, entry, keyboard_request)
+    }
+
+    pub(crate) fn resolve_keyboard_preview(&mut self) -> bool {
+        self.keyboard_request(None).is_ok()
+    }
+
+    pub(super) fn run_command_step(&mut self, entry: &'static str) -> Result<CommandOutcome> {
+        let owns_owner = self.owner_turns.owner.is_none();
+        let ran = self.keyboard_request(Some(entry)).and_then(|command| command.ok_or_else(|| "host command did not run".into()));
         // An embedder's request ends as `eval_source`'s does: a pending escape
         // retired, a collection due served, then what collections left.
         // REENTRY(finish_request, collector): the outcome is owned text, no Value is held
-        self.finish_request(ran.as_ref().map(|_| Value::NIL).map_err(Clone::clone))?;
+        let finished = self.finish_request(ran.as_ref().map(|_| Value::NIL).map_err(Clone::clone));
+        if owns_owner { self.clear_command_owner(); }
+        self.finish_turn_exit();
+        finished?;
         let (command, signal) = ran?;
         let signal = signal.map(|(condition, data)| CommandSignal { condition, data });
         let message = signal.as_ref().map(|s| format!("{}: {}", s.condition, s.data));
@@ -349,6 +370,12 @@ impl Vm {
     /// For an event no key can be (a negative character, an empty name), and
     /// as `host_command`.
     pub fn command_keys(&mut self, events: &[CommandEvent]) -> Result<CommandOutcome> {
+        self.queue_command_keys(events)?;
+        // REENTRY(run_command_step, boundary): the transport events are in the VM's unread queue
+        self.run_command_step("romacs--run-transport-command")
+    }
+
+    pub(super) fn queue_command_keys(&mut self, events: &[CommandEvent]) -> Result<()> {
         let unread = self.slot("unread-command-events");
         let mut queue = self.variable_value(unread)?;
         if queue == Value::UNBOUND { queue = Value::NIL; }
@@ -365,8 +392,7 @@ impl Vm {
             queue = self.alloc_cons(key, queue);
         }
         // A native write, telling no watcher, as GNU's C stores unread events.
-        self.assign_variable(unread, queue)?;
-        self.run_command("romacs--run-transport-command")
+        self.assign_variable(unread, queue)
     }
     /// EVENT as one complete key sequence (`command_keys`).
     ///

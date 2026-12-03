@@ -358,6 +358,10 @@ mod leaf {
         pub(crate) fn step_vec(&mut self, values: &[Value]) -> Vec<Value> {
             self.vm.mutator_rest.step_vecs.take(values)
         }
+        /// Hand back a `step_vec` no step took, for the next to reuse.
+        pub(crate) fn give_step_vec(&mut self, used: Vec<Value>) {
+            self.vm.mutator_rest.step_vecs.give(used);
+        }
         /// The input stream's command keys (`command_loop::Streams`).
         pub(crate) fn command_keys(&self) -> &[Value] {
             self.vm.streams().keys(self.vm.stream())
@@ -804,9 +808,11 @@ mod leaf {
         /// F of V's text, read where it lies: a symbol's name as `symbol-name'
         /// gives it (`read_symbol_name'), or a string's.
         pub(crate) fn with_text<R>(&self, v: Value, f: impl FnOnce(crate::lstring::StrView<'_>) -> R) -> std::result::Result<R, Fault> {
+            // A string first: the common case, and no symbol is one.
+            if let Some(view) = self.vm.str_view(v) { return Ok(f(view)); }
             match self.symbol_key(v) {
                 Some(key) => Ok(self.read_symbol_name(v, key, f)),
-                None => self.vm.str_view(v).map(f).ok_or_else(|| Fault::Wrong("stringp", v)),
+                None => Err(Fault::Wrong("stringp", v)),
             }
         }
         /// V's key when it is a symbol (`nil' and `t' too): its name, escaped
@@ -887,7 +893,7 @@ mod leaf {
             self.vm.flatten_table(standard);
             [table, standard]
         }
-        pub fn make_string(&mut self, bytes: Vec<u8>, multibyte: bool) -> Value {
+        pub fn make_string(&mut self, bytes: impl Into<data::StrBytes>, multibyte: bool) -> Value {
             self.vm.make_lisp_string(bytes, multibyte)
         }
         pub fn byte_string(&mut self, bytes: &[u8]) -> Value {
@@ -983,7 +989,7 @@ mod leaf {
                 let Some((text, _)) = part(arg) else { return Ok(None); };
                 size = size.saturating_add(text.len());
             }
-            let mut bytes = Vec::with_capacity(size);
+            let mut bytes = data::StrBytes::with_capacity(size);
             let mut properties = Properties::new();
             let mut append = |(text, props): (&[u8], Option<&Properties>)| {
                 if let Some(props) = props.filter(|props| !props.is_empty()) { properties.append_string(ByteOffset(bytes.len()), props); }
@@ -1007,7 +1013,7 @@ mod leaf {
                 }
             }
             let mut string = data::LispString::from_ascii(bytes, false);
-            string.properties = properties;
+            string.properties.set(properties);
             Ok(Some(self.concat_result(string)))
         }
         pub fn clear_string(&mut self, value: Value) -> std::result::Result<Value, Fault> {
@@ -1141,8 +1147,8 @@ mod leaf {
             string: Value,
             properties: &[(crate::properties::Key, Value)],
         ) -> std::result::Result<Value, Fault> {
-            let view = self.string_view(string)?;
-            let mut copy = data::LispString::from_bytes(view.bytes, view.multibyte);
+            let view = self.string_ref(string).ok_or_else(|| Fault::Wrong("stringp", string))?;
+            let mut copy = data::LispString::from_bytes(data::StrBytes::from_slice(view.bytes), view.multibyte);
             if let Some(data::Object::String(s) | data::Object::RawString(s)) = self.vm.object_if(string) {
                 copy.properties = s.properties.clone();
             }
@@ -2290,7 +2296,7 @@ mod leaf {
     mod word_motion;
     mod field;
     mod syntax_scan;
-    pub(crate) use syntax_scan::{Op as SyntaxOp, Outcome as SyntaxOutcome};
+    pub(crate) use syntax_scan::{NearParen, Op as SyntaxOp, Outcome as SyntaxOutcome};
     mod face;
     pub(crate) use face::{FaceKeys, FaceProps};
     mod font;
@@ -2354,17 +2360,9 @@ thread_local! {
 pub(crate) fn name_lookups() -> usize {
     NAME_LOOKUPS.with(std::cell::Cell::get)
 }
-pub(crate) use leaf::{Leaf, Kind, SyntaxOp, SyntaxOutcome, CallOutput, Target, strerror, TextSizeArgs, FaceKey, FaceKeys, FaceProps, Shown, ShownKind, LineLabels};
+pub(crate) use leaf::{Leaf, Kind, NearParen, SyntaxOp, SyntaxOutcome, CallOutput, Target, strerror, TextSizeArgs, FaceKey, FaceKeys, FaceProps, Shown, ShownKind, LineLabels};
 #[cfg(test)]
 pub(crate) use leaf::{NO_RUNS, NO_TAILS, RUN_CHARS, TAILS_PASSED};
-
-/// Redisplay's window start over the host's layout (Leaf::hosted_window_start).
-pub(crate) fn hosted_window_start(vm: &mut Vm, window: Value, start: i64, point: i64, minimal: bool, back: i64) -> std::result::Result<Option<i64>, String> {
-    Leaf::new(vm).hosted_window_start(window, start, point, minimal, back).map_err(|fault| match fault {
-        Fault::Error(text) => text,
-        _ => "the host's layout cannot choose this window start".into(),
-    })
-}
 
 /// The stretches SPECS, a list, make in WINDOW's header or mode line
 /// (Leaf::band_stretches).
@@ -2392,12 +2390,6 @@ pub(crate) fn window_text_shows_glyphs(vm: &mut Vm, window: Value, from: usize, 
 /// The line numbers WINDOW shows from position FIRST (`Leaf::window_line_numbers`).
 pub(crate) fn window_line_numbers(vm: &mut Vm, window: Value, first: i64) -> std::result::Result<Option<LineLabels>, Fault> {
     Leaf::new(vm).window_line_numbers(window, first)
-}
-
-/// Where the screen lines a window shows end over the host's layout
-/// (Leaf::hosted_rows_end).
-pub(crate) fn hosted_rows_end(vm: &mut Vm, window: Value, start: i64, rows: i64) -> std::result::Result<i64, Fault> {
-    Leaf::new(vm).hosted_rows_end(window, start, rows)
 }
 
 /// The first position from POS before END where redisplay calls

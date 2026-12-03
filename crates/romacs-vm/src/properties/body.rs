@@ -18,6 +18,12 @@ impl Store for Properties {
     fn clear(&mut self, range: Range<ByteOffset>) { Properties::clear(self, range); }
     fn reset(&mut self) { Properties::reset(self); }
 }
+impl Store for crate::data::StringProperties {
+    fn put(&mut self, range: Range<ByteOffset>, key: Key, value: Value) { self.make_mut().put(range, key, value); }
+    fn remove(&mut self, range: Range<ByteOffset>, key: Key) { if let Some(p) = self.existing_mut() { p.remove(range, key); } }
+    fn clear(&mut self, range: Range<ByteOffset>) { if let Some(p) = self.existing_mut() { p.clear(range); } }
+    fn reset(&mut self) { if let Some(p) = self.existing_mut() { p.reset(); } }
+}
 impl Store for BodyProperties {
     fn put(&mut self, range: Range<ByteOffset>, key: Key, value: Value) { BodyProperties::put(self, range, key, value); }
     fn remove(&mut self, range: Range<ByteOffset>, key: Key) { BodyProperties::remove(self, range, key); }

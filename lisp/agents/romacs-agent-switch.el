@@ -8,8 +8,11 @@
 ;; `romacs-agent-log-mode', through the completion UI (category
 ;; `romacs-agent-chat'), the most recently used first and the current
 ;; buffer last, each annotated with its session's state, harness and model,
-;; and project.  The board (`romacs-agents') is the place for every thread;
-;; this is the switch between the chats already open.
+;; and project.  It offers the chats of sessions the user started, not
+;; those another session delegated (subagents, named *subagent: ...*);
+;; `romacs-agent-switch-all' offers every chat.  The board
+;; (`romacs-agents') is the place for every thread; this is the switch
+;; between the chats already open.
 
 ;;; Code:
 (require 'cl-lib)
@@ -30,6 +33,11 @@ name's annotation follows it.")
   (and (buffer-live-p buffer)
        (provided-mode-derived-p (buffer-local-value 'major-mode buffer) 'romacs-agent-log-mode)))
 
+(defun romacs-agent-switch--delegated-p (buffer)
+  "Whether chat BUFFER shows a session another session delegated."
+  (when-let* ((summary (with-current-buffer buffer (romacs-agent-log--summary))))
+    (and (romacs-agent-summary-parent summary) t)))
+
 (defun romacs-agent-switch--named (name named)
   "The buffer NAMED, an alist of names and buffers, has under NAME: its
 own, else the one whose name differs from NAME in case alone."
@@ -37,9 +45,13 @@ own, else the one whose name differs from NAME in case alone."
       (let ((folded (seq-filter (lambda (entry) (string-equal-ignore-case name (car entry))) named)))
         (and (null (cdr folded)) (cdar folded)))))
 
-(defun romacs-agent-switch--chats (buffers current)
-  "The chat buffers among BUFFERS, in their order, CURRENT last when it is one."
-  (let ((chats (seq-filter #'romacs-agent-switch--chat-p buffers)))
+(defun romacs-agent-switch--chats (buffers current &optional all)
+  "The chat buffers among BUFFERS, in their order, CURRENT last when it is
+one: those of sessions no other session delegated, or with ALL every one."
+  (let ((chats (seq-filter (lambda (buffer)
+                             (and (romacs-agent-switch--chat-p buffer)
+                                  (or all (not (romacs-agent-switch--delegated-p buffer)))))
+                           buffers)))
     (if (memq current chats) (append (delq current (copy-sequence chats)) (list current)) chats)))
 
 (defun romacs-agent-switch--annotation (summary &optional pad)
@@ -77,22 +89,34 @@ from its session's summary, read once, the annotations in one column
             (romacs-agent-switch--annotation (gethash name summaries) (max 0 (- width (string-width name))))))))
 
 ;;;###autoload
-(defun romacs-agent-switch ()
+(defun romacs-agent-switch (&optional all)
   "Switch to an open agent chat in the selected window, read with
 completion: the most recently used first, the current chat last.
-With none open, offer the board (`romacs-agents')."
+It offers the sessions you started, not those another session
+delegated; with ALL, every chat (`romacs-agent-switch-all').  With none
+open, offer the board (`romacs-agents')."
   (interactive)
-  (if-let* ((chats (romacs-agent-switch--chats (buffer-list) (current-buffer))))
+  (if-let* ((chats (romacs-agent-switch--chats (buffer-list) (current-buffer) all)))
       (let* ((named (mapcar (lambda (buffer) (cons (buffer-name buffer) buffer)) chats))
-             (name (romacs-agent--read-ordered (format-prompt "Agent chat" (caar named)) (mapcar #'car named)
+             (name (romacs-agent--read-ordered (format-prompt (if all "Agent chat (all)" "Agent chat") (caar named))
+                                               (mapcar #'car named)
                                                (romacs-agent-switch--properties chats) nil t nil nil (caar named)))
              (buffer (romacs-agent-switch--named name named)))
         (unless (romacs-agent-switch--chat-p buffer)
           (user-error "No open agent chat is named %s" name))
         (let ((switch-to-buffer-obey-display-actions nil))
           (switch-to-buffer buffer nil t)))
-    (when (y-or-n-p "No agent chats are open.  Show the board? ")
-      (romacs-agents))))
+    (cond ((and (not all) (romacs-agent-switch--chats (buffer-list) nil t))
+           (user-error "%s" (substitute-command-keys
+                             "Only subagents' chats are open: \\[romacs-agent-switch-all] lists them")))
+          ((y-or-n-p "No agent chats are open.  Show the board? ")
+           (romacs-agents)))))
+
+;;;###autoload
+(defun romacs-agent-switch-all ()
+  "Switch to any open agent chat, subagents' too (`romacs-agent-switch')."
+  (interactive)
+  (romacs-agent-switch t))
 
 (provide 'romacs-agent-switch)
 ;;; romacs-agent-switch.el ends here

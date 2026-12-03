@@ -38,6 +38,7 @@ mod names;
 mod command_set;
 mod command;
 mod command_loop;
+mod owner_turn;
 mod interpreted_closure;
 use interpreted_closure::{CaptureBinding, CaptureLayout, CaptureSlot};
 mod cell_pairs;
@@ -83,7 +84,7 @@ mod user_db;
 mod locale_info;
 pub use command::{CommandEvent, CommandOutcome, CommandSignal, PointerAction, PointerEvent};
 pub use command_loop::IdleRound;
-pub use host_input::{HostEvent, HostFrame, HostInput, NativeWindow, QUIT_CHAR};
+pub use host_input::{HostEvent, HostFrame, HostInput, NativeWindow, PendingInput, QUIT_CHAR};
 pub use subprocess::{ProcessWatch, ready_now};
 pub use layout_host::LayoutHost;
 pub use owner::display::{OwnerDisplay, cursor_colour, placed_animations};
@@ -222,6 +223,7 @@ mod lstring;
 mod let_forms;
 mod symkey;
 mod display;
+mod motion;
 mod display_stats;
 mod step_call;
 pub use display_stats::TriggerBracket;
@@ -262,6 +264,10 @@ pub use source_cache::{DIRECT_NODE_LIMIT, PreparedHandle, SourceCacheStats};
 mod bootstrap;
 mod capture;
 mod loader;
+mod local_specials;
+mod node;
+use node::Node;
+use local_specials::LocalSpecials;
 pub use loader::{Step as LoadStep, StepStatus as LoadStepStatus};
 mod autoload;
 mod eval_form;
@@ -1203,7 +1209,7 @@ struct LazyBody {
     /// binding each hides (`Binding::shadow').
     lates: Vec<bool>,
     shadows: Vec<Option<GeneratedName>>,
-    local_specials: NameSet<String>,
+    local_specials: LocalSpecials,
     pending_specials: NameSet<String>,
     dynamic_scope: bool,
     /// A form whose expansion failed and was deferred to its reach (GNU
@@ -1261,7 +1267,7 @@ struct Builder {
     next: usize,
     env: NameMap<Name, Binding>,
     sites: Vec<Vec<usize>>,
-    local_specials: NameSet<String>,
+    local_specials: LocalSpecials,
     /// GNU's loader order for an unbound head (its loader is its
     /// interpreter): a top-level request (`compile`) or a form deferred to
     /// its reach, never a lambda body nested in one.
@@ -1492,6 +1498,9 @@ pub struct Vm {
     /// parked activations and lowered code (`mutator.rs`).
     #[snapshot(at_rest)]
     pub(crate) mutator_rest: mutator::MutatorRest,
+    #[snapshot(at_rest)]
+    // GC_CLASS(Root)
+    owner_turns: owner_turn::Turns,
     /// Compiled tree-sitter queries by grammar and text (`treesit::query_memo`).
     #[snapshot(at_rest)]
     // Compiled tree-sitter queries by grammar and text: no Value (`treesit::query_memo`).
@@ -1864,6 +1873,9 @@ pub struct Vm {
     /// (`Vm::special_key'), for the late bindings' check at each `let'.
     // GC_CLASS(Free)
     special_cache: Vec<u64>,
+    /// `Vm::kept_specials`'s last answer (local_specials.rs).
+    // GC_CLASS(Free)
+    kept_memo: local_specials::KeptMemo,
     // Each function's ops hold constants, traced from the code that is live.
     // GC_CLASS(Root)
     functions: functions::Functions,
@@ -2032,6 +2044,7 @@ impl Vm {
             buffer_resolutions: 0,
             mutator: mutator::Mutator::new(),
             mutator_rest: mutator::MutatorRest::default(),
+            owner_turns: Default::default(),
             treesit_queries: treesit::query_memo::Memo::default(),
             flat_tables: char_table::FlatTables::default(),
             shared_holders: None,
@@ -2123,6 +2136,7 @@ impl Vm {
             specials: NameSet::default(),
             special_changes: 0,
             special_cache: Vec::new(),
+            kept_memo: Default::default(),
             functions: functions::Functions::default(),
             request_code: request_code::RequestCode::default(),
             reader_trampolines: Vec::new(),
@@ -2407,23 +2421,29 @@ impl Vm {
         self.set_var(i, value);
     }
     pub fn compile(&mut self, form: &Form) -> Result<usize> {
-        self.compile_entry(form, &NameMap::default(), NameSet::default()).map(|(id, _)| id)
+        // REENTRY(compile_node, held): an open compiler builder holds collection
+        self.compile_node(Node::F(form))
+    }
+    pub(crate) fn compile_node(&mut self, node: Node<'_>) -> Result<usize> {
+        self.compile_entry(node, &NameMap::default(), LocalSpecials::default()).map(|(id, _)| id)
     }
     fn compile_entry(
-        &mut self, form: &Form, outer: &NameMap<Name, Binding>, mut specials: NameSet<String>,
+        &mut self, node: Node<'_>, outer: &NameMap<Name, Binding>, mut specials: LocalSpecials,
     ) -> Result<(usize, Vec<Name>)> {
         if self.mutator.compile_depth == 0 {
             self.mutator.pending_specials.clear();
             self.macro_record.expansions = 0;
-            self.mutator.expanded_symbols.clear();
+            if let Some(names) = &mut self.mutator.expanded_symbols {
+                names.clear();
+            }
         }
         self.mutator.compile_depth += 1;
         if std::mem::take(&mut self.mutator.seed_file_specials) {
-            specials.extend(self.mutator.file_specials.iter().cloned());
+            specials.union(&self.mutator.file_specials);
         }
         self.mutator.loader_order_request = true;
         let scope = self.open_request_scope();
-        let result = self.function(&[], std::slice::from_ref(form), outer, &specials);
+        let result = self.function(&[], &[node], outer, &specials);
         self.close_scope(scope);
         self.mutator.compile_depth -= 1;
         if self.mutator.compile_depth == 0 {
@@ -2439,9 +2459,9 @@ impl Vm {
     fn function(
         &mut self,
         args: &[Form],
-        body: &[Form],
+        body: &[Node<'_>],
         outer: &NameMap<Name, Binding>,
-        local_specials: &NameSet<String>,
+        local_specials: &LocalSpecials,
     ) -> Result<(usize, Vec<Name>)> {
         self.mutator.gc_holds += 1;
         let scope = self.open_function_scope();
@@ -2453,12 +2473,14 @@ impl Vm {
     fn build_function(
         &mut self,
         args: &[Form],
-        body: &[Form],
+        body: &[Node<'_>],
         outer: &NameMap<Name, Binding>,
-        local_specials: &NameSet<String>,
+        local_specials: &LocalSpecials,
     ) -> Result<(usize, Vec<Name>)> {
         let keep_captures = std::mem::take(&mut self.mutator.keep_captures);
         let key_extra = std::mem::take(&mut self.mutator.closure_key_extra);
+        // Before the body compiles: its macros may edit the datum in place.
+        let source = closure_key::Source::of(self, args, body, &key_extra);
         let mut b = Builder {
             code: vec![],
             next: 0,
@@ -2540,12 +2562,11 @@ impl Vm {
         // (`closure'). Leading `declare' forms run nothing: do not invoke a
         // user-defined `declare' macro for them.
         let mut code = body;
-        while matches!(code.first(), Some(Form::List(items)) if matches!(items.first(), Some(Form::Sym(name)) if name == "declare"))
-        {
+        while code.first().is_some_and(|&node| self.node_list_head_is(node, "declare")) {
             code = &code[1..];
         }
         let deferred = self.deferred_escapes;
-        let r = self.progn(&mut b, code)?;
+        let r = self.progn_nodes(&mut b, code)?;
         // An escape deferred while this body compiled belongs to the
         // evaluation that compiled it. A reach it passed over has not taken
         // it, so the body's end does, inside that same evaluation; every
@@ -2598,6 +2619,8 @@ impl Vm {
         }
         let macros = self.function_record();
         let environment = self.capture_layout(&names, outer, local_specials, Some(&b.code));
+        let kept = self.kept_specials(local_specials);
+        let key = source.map(|source| closure_key::of_source(self, &closure_key::Context { dynamic: self.mutator.dynamic_scope, names: &names, specials: &kept }, &source));
         let id = self.install_function(Function {
             capture_mutations,
             mapped_code: None,
@@ -2613,7 +2636,7 @@ impl Vm {
             pending: None,
             dynamic: Some(self.mutator.dynamic_scope),
             params: Some(args.to_vec()),
-            key: closure_key::of_forms(self, &closure_key::Context { dynamic: self.mutator.dynamic_scope, names: &names, specials: local_specials }, args, body, &key_extra),
+            key,
             macros,
         });
         Ok((id, names))
@@ -2636,7 +2659,7 @@ impl Vm {
         }
         r
     }
-    fn lambda(&mut self, b: &mut Builder, args: &[Form], body: &[Form]) -> Result<usize> {
+    fn lambda(&mut self, b: &mut Builder, args: &[Form], body: &[Node<'_>]) -> Result<usize> {
         // A lambda inside another's body that sees no lexical binding, as
         // `with-eval-after-load' wraps a `defun', compiles at its first
         // call: GNU's interpreter decides whether each `let' binds
@@ -2676,7 +2699,7 @@ impl Vm {
     /// It captures every visible lexical binding, since free variables are unknown
     /// until expansion. Each capture is reported as mutated, so no binding
     /// it can see is ever unboxed out from under the later compilation.
-    fn lazy_lambda(&mut self, b: &mut Builder, args: &[Form], body: &[Form], deferred: bool) -> Result<usize> {
+    fn lazy_lambda(&mut self, b: &mut Builder, args: &[Form], body: &[Node<'_>], deferred: bool) -> Result<usize> {
         let key_extra = std::mem::take(&mut self.mutator.closure_key_extra);
         let (arity, required, rest) = lambda_arity(args)?;
         let mut names: Vec<Name> = b.env.keys().cloned().collect();
@@ -2684,7 +2707,7 @@ impl Vm {
         let cells = names.iter().map(|n| b.env[n].cell).collect();
         let lates = names.iter().map(|n| b.env[n].late).collect();
         let shadows = names.iter().map(|n| b.env[n].shadow).collect();
-        let body_value = self.literal(&Form::List(body.to_vec()))?;
+        let body_value = self.node_list_literal(body)?;
         let lazy = LazyBody {
             body: body_value,
             args: args.to_vec(),
@@ -2702,6 +2725,8 @@ impl Vm {
         };
         let macros = self.lazy_record();
         let environment = self.capture_layout(&names, &b.env, &b.local_specials, None);
+        let kept = self.kept_specials(&b.local_specials);
+        let key = closure_key::of_nodes(self, &closure_key::Context { dynamic: self.mutator.dynamic_scope, names: &names, specials: &kept }, args, body, &key_extra);
         let id = self.install_function(Function {
             capture_mutations: vec![true; names.len()],
             mapped_code: None,
@@ -2717,7 +2742,7 @@ impl Vm {
             lazy: Some(Arc::new(lazy)),
             pending: None,
             params: Some(args.to_vec()),
-            key: closure_key::of_forms(self, &closure_key::Context { dynamic: self.mutator.dynamic_scope, names: &names, specials: &b.local_specials }, args, body, &key_extra),
+            key,
             macros,
         });
         let regs = names.iter().map(|n| b.env[n].reg).collect();
@@ -2754,7 +2779,9 @@ impl Vm {
         let saved_interpreting = std::mem::replace(&mut self.mutator.interpreting_source, lazy.interpreting);
         if self.mutator.compile_depth == 0 {
             self.macro_record.expansions = 0;
-            self.mutator.expanded_symbols.clear();
+            if let Some(names) = &mut self.mutator.expanded_symbols {
+                names.clear();
+            }
         }
         self.mutator.compile_depth += 1;
         self.mutator.keep_captures = true;
@@ -2764,7 +2791,7 @@ impl Vm {
         self.mutator.loader_order_request = lazy.deferred;
         self.mutator.file_level_request = lazy.file_level;
         // REENTRY(compile_lazy_request, held): an open compiler builder holds collection
-        let result = self.compile_lazy_request(&lazy.args, &body, &outer, &lazy.local_specials);
+        let result = self.compile_lazy_request(&lazy.args, &crate::node::form_nodes(&body), &outer, &lazy.local_specials);
         self.close_scope(scope);
         self.mutator.keep_captures = false;
         self.mutator.compile_depth -= 1;
@@ -2987,7 +3014,7 @@ impl Vm {
     /// A call of a closure, made here, whose body is F, compiled when the
     /// call is reached (GNU expands F then, eval.c eval_sub).
     fn reach_thunk(&mut self, b: &mut Builder, f: &Form) -> Result<usize> {
-        let thunk = self.lazy_lambda(b, &[], std::slice::from_ref(f), true)?;
+        let thunk = self.lazy_lambda(b, &[], &[Node::F(f)], true)?;
         let r = b.reg();
         b.emit(Op::Call(r, thunk, b.next, 0));
         Ok(r)
@@ -3134,39 +3161,8 @@ impl Vm {
                 Ok(r)
             }
             Form::List(a) => {
-                let head = match &a[0] {
-                    Form::Sym(head) => head.as_str(),
-                    // A symbol no name reaches, uninterned or of another
-                    // obarray, is the same call as a named head's, by its slot:
-                    // GNU eval_sub reads its function cell like any symbol's.
-                    Form::Generated(id) => {
-                        let slot = self.generated_symbol(*id).index(7)? - 1;
-                        if let Some(form) = self.special_form_alias_at(slot) {
-                            let mut aliased = a.clone();
-                            aliased[0] = Form::Sym(form);
-                            return self.expr(b, &Form::List(aliased));
-                        }
-                        let void = self.function_void(slot);
-                        if self.mutator.defer_expansion_errors && void
-                            && self.mutator.reached_generated.take_if(|reached| reached == id).is_none()
-                        {
-                            return Err("defer unresolved function".into());
-                        }
-                        let guard = if b.loader_order && void { Some(self.void_cell_guard(b, slot)) } else { None };
-                        let start = b.next;
-                        b.next += a.len() - 1;
-                        for (i, f) in a[1..].iter().enumerate() {
-                            let r = self.expr(b, f)?;
-                            b.emit(Op::Move(start + i, r));
-                        }
-                        let r = b.reg();
-                        let cache = self.install_cache();
-                        b.emit(Op::Direct(r, slot, cache, start, a.len() - 1));
-                        if let Some(after) = guard {
-                            b.code[after] = Op::Jump(b.code.len());
-                        }
-                        return Ok(r);
-                    }
+                match &a[0] {
+                    Form::Sym(_) | Form::Generated(_) => {}
                     // GNU eval_sub (src/eval.c) passes a non-symbol head through
                     // `function`: a lambda becomes a closure applied to the
                     // evaluated arguments; any other head signals
@@ -3193,367 +3189,12 @@ impl Vm {
                         ]);
                         return self.expr(b, &signal);
                     }
-                };
-                let rest = &a[1..];
-                // GNU eval_sub dispatches on the head's function: a symbol
-                // whose function is, through aliases, a special form is
-                // that form, as byte-run.el's `inline' is `progn'.
-                if prim::prims::special_forms::special_form_min(head).is_none()
-                    && let Some(form) = self.special_form_alias(head)
-                {
-                    let mut aliased = a.clone();
-                    aliased[0] = Form::Sym(form);
-                    return self.expr(b, &Form::List(aliased));
                 }
-                match head {
-                    "save-excursion" => self.save_excursion(b, rest),
-                    "save-restriction" => self.save_restriction(b, rest),
-                    "progn" => self.progn(b, rest),
-                    "catch" if !rest.is_empty() => {
-                        let tag = self.expr(b, &rest[0])?;
-                        let dest = b.reg();
-                        let handler = b.emit(Op::Catch(dest, tag, 0));
-                        let value = self.progn(b, &rest[1..])?;
-                        b.emit(Op::Move(dest, value));
-                        b.emit(Op::PopHandlers(1));
-                        b.code[handler] = Op::Catch(dest, tag, b.code.len());
-                        Ok(dest)
-                    }
-                    "unwind-protect" if !rest.is_empty() => {
-                        let dest = b.reg();
-                        let protect = b.emit(Op::Protect(dest, 0, 0));
-                        let value = self.expr(b, &rest[0])?;
-                        b.emit(Op::LeaveProtect(value));
-                        let cleanup = b.code.len();
-                        self.progn(b, &rest[1..])?;
-                        b.emit(Op::ResumeExit);
-                        b.code[protect] = Op::Protect(dest, cleanup, b.code.len());
-                        Ok(dest)
-                    }
-                    "condition-case" if rest.len() >= 2 => match let_forms::malformed_condition_case(&rest[0], &rest[2..]) {
-                        Some(form) => self.expr(b, &form),
-                        None => self.condition_case(b, rest),
-                    },
-                    "quote" if rest.len() == 1 => {
-                        let value = self.literal(&rest[0])?;
-                        let r = b.reg();
-                        b.emit(Op::Const(r, value));
-                        Ok(r)
-                    }
-                    "lambda" if rest.len() >= 2 => self.closure(b, &rest[0], &rest[1..], false, false),
-                    "function" if rest.len() == 1 => match &rest[0] {
-                        Form::List(l) if l.first().and_then(|v| v.sym().ok()) == Some("lambda") => {
-                            if l.len() < 2 {
-                                return Err("lambda needs an argument list".into());
-                            }
-                            self.closure(b, &l[1], &l[2..], false, false)
-                        }
-                        Form::Sym(_) => self.expr(
-                            b,
-                            &Form::List(vec![Form::Sym("quote".into()), rest[0].clone()]),
-                        ),
-                        _ => self.expr(
-                            b,
-                            &Form::List(vec![Form::Sym("quote".into()), rest[0].clone()]),
-                        ),
-                    },
-                    "defvar-local" | "defcustom" | "defgroup" | "defvar-keymap" => self.variable_definition(b, head, rest),
-                    "defvar" | "defconst" if !rest.is_empty() && rest.len() <= 3 => {
-                        // eval_sub's minimum arity, then Fdefconst's CHECK_SYMBOL.
-                        if head == "defconst" && rest.len() < 2 {
-                            return self.expr(b, &let_forms::signal("wrong-number-of-arguments", vec![Form::Sym("defconst".into()), Form::Int(1)]));
-                        }
-                        if let Some(form) = let_forms::malformed_definition(&rest[0]) {
-                            return self.expr(b, &form);
-                        }
-                        let name = rest[0].sym()?;
-                        if matches!(name, "nil" | "t") {
-                            return Err("cannot declare a constant".into());
-                        }
-                        let slot = self.slot(name);
-                        if rest.len() > 1 {
-                            self.mutator.pending_specials.insert(name.into());
-                            let quote = |form: &Form| Form::List(vec![Form::Sym("quote".into()), form.clone()]);
-                            let doc = quote(rest.get(2).unwrap_or(&Form::Sym("nil".into())));
-                            if head == "defconst" {
-                                // eval.c Fdefconst: the value first, then Fdefconst_1.
-                                let define = Form::List(vec![Form::Sym("defconst-1".into()), quote(&rest[0]), rest[1].clone(), doc]);
-                                self.expr(b, &define)?;
-                            } else {
-                                // eval.c defvar: declared before the value, for self-references.
-                                let declare = Form::List(vec![Form::Sym("internal--define-uninitialized-variable".into()), quote(&rest[0]), doc]);
-                                self.expr(b, &declare)?;
-                                let lowered = Form::List(vec![
-                                    Form::Sym("if".into()),
-                                    Form::List(vec![
-                                        Form::Sym("#:vm2-defvar-boundp".into()),
-                                        Form::List(vec![
-                                            Form::Sym("quote".into()),
-                                            rest[0].clone(),
-                                        ]),
-                                    ]),
-                                    Form::Sym("nil".into()),
-                                    Form::List(vec![
-                                        Form::Sym("#:vm2-defvar-set-default".into()),
-                                        Form::List(vec![Form::Sym("quote".into()), rest[0].clone()]),
-                                        rest[1].clone(),
-                                    ]),
-                                ]);
-                                self.expr(b, &lowered)?;
-                            }
-                        } else {
-                            b.local_specials.insert(name.into());
-                            // GNU Fdefvar (eval.c:944) adds the name to the
-                            // interpreter environment it is evaluated in; a
-                            // loading file's own one is kept for its rest
-                            // (readevalloop binds it once): declared where
-                            // evaluation reaches it in a load form, outside
-                            // any lexical binding or function body.
-                            if b.file_level && b.env.is_empty() {
-                                let call = Form::List(vec![Form::Sym("#:vm2-defvar-file-local".into()),
-                                                           Form::List(vec![Form::Sym("quote".into()), rest[0].clone()])]);
-                                self.expr(b, &call)?;
-                            }
-                        }
-                        let r = b.reg();
-                        b.emit(Op::Const(r, Value::reference(slot + 1, 7)));
-                        Ok(r)
-                    }
-                    "define-obsolete-function-alias" if (3..=4).contains(&rest.len()) => {
-                        let alias = Form::List(vec![Form::Sym("defalias".into()), rest[0].clone(), rest[1].clone(), rest.get(3).cloned().unwrap_or(Form::Sym("nil".into()))]);
-                        let obsolete = Form::List(vec![Form::Sym("make-obsolete".into()), rest[0].clone(), rest[1].clone(), rest[2].clone()]);
-                        self.progn(b, &[alias, obsolete])
-                    }
-                    "defun" | "defmacro" if rest.len() >= 3 => {
-                        let name = rest[0].sym()?;
-                        let slot = self.slot(name);
-                        let closure = if head == "defmacro" {
-                            self.lambda(b, rest[1].list()?, self.macro_body(&rest[2..]))?
-                        } else {
-                            self.closure(b, &rest[1], &rest[2..], true, false)?
-                        };
-                        b.emit(if head == "defmacro" {
-                            Op::DefineMacro(slot, closure)
-                        } else {
-                            Op::Define(slot, closure)
-                        });
-                        let r = b.reg();
-                        b.emit(Op::Const(r, Value::reference(slot + 1, 7)));
-                        Ok(r)
-                    }
-                    "interactive" => self.expr(b, &Form::Sym("nil".into())),
-                    "setq" => {
-                        if let Some(form) = let_forms::malformed_setq(rest) {
-                            return self.expr(b, &form);
-                        }
-                        let mut r = b.reg();
-                        b.emit(Op::Const(r, Value::NIL));
-                        for pair in rest.chunks_exact(2) {
-                            let name = pair[0].name()?;
-                            if matches!(name.source(), Some("nil" | "t")) {
-                                return Err("cannot set a constant".into());
-                            }
-                            r = self.expr(b, &pair[1])?;
-                            if let Some(&v) = b.env.get(&name) {
-                                self.write_binding(b, &name, v, r);
-                            } else {
-                                let slot = match name {
-                                    Name::Source(ref source) => self.slot(source),
-                                    Name::Generated(id) => self.generated_symbol(id).index(7)? - 1,
-                                };
-                                b.emit(Op::SetGlobal(slot, r));
-                            }
-                        }
-                        Ok(r)
-                    }
-                    "if" if rest.len() >= 2 => {
-                        let cond = self.expr(b, &rest[0])?;
-                        let no = b.emit(Op::Unless(cond, 0));
-                        let r = b.reg();
-                        let yes = self.expr(b, &rest[1])?;
-                        b.emit(Op::Move(r, yes));
-                        let end = b.emit(Op::Jump(0));
-                        b.code[no] = Op::Unless(cond, b.code.len());
-                        let other = self.progn(b, &rest[2..])?;
-                        b.emit(Op::Move(r, other));
-                        b.code[end] = Op::Jump(b.code.len());
-                        Ok(r)
-                    }
-                    "while" if !rest.is_empty() => {
-                        let start = b.code.len();
-                        let cond = self.expr(b, &rest[0])?;
-                        let end = b.emit(Op::Unless(cond, 0));
-                        self.progn(b, &rest[1..])?;
-                        b.emit(Op::Jump(start));
-                        b.code[end] = Op::Unless(cond, b.code.len());
-                        let r = b.reg();
-                        b.emit(Op::Const(r, Value::NIL));
-                        Ok(r)
-                    }
-                    "let" | "let*" if !rest.is_empty() => {
-                        if let Some(form) = let_forms::malformed_let(head == "let*", &rest[0]) {
-                            return self.expr(b, &form);
-                        }
-                        let saved = b.env.clone();
-                        let saved_specials = b.local_specials.clone();
-                        let mut pending = vec![];
-                        let mut order: Vec<(Binding, bool)> = vec![];
-                        let mut dyn_count = 0;
-                        for spec in rest[0].list()? {
-                            let (name, init) = match spec {
-                                Form::Sym(_) | Form::Generated(_) => (spec.name()?, None),
-                                Form::List(l) if !l.is_empty() && l.len() <= 2 => {
-                                    (l[0].name()?, l.get(1))
-                                }
-                                _ => return Err("bad let binding".into()),
-                            };
-                            if matches!(name.source(), Some("nil" | "t")) {
-                                return Err("cannot bind a constant".into());
-                            }
-                            let value = if let Some(f) = init {
-                                self.expr(b, f)?
-                            } else {
-                                let r = b.reg();
-                                b.emit(Op::Const(r, Value::NIL));
-                                r
-                            };
-                            let reg = b.reg();
-                            b.emit(Op::Move(reg, value));
-                            let cell = !self.binds_dynamically(b, &name, true);
-                            if cell {
-                                b.emit(Op::Cell(reg));
-                            }
-                            // Code `eval' compiles binds as GNU's interpreter
-                            // does: dynamically when the symbol is special as
-                            // the binding is made (VM2-LATE-SPECIAL1).
-                            let late = cell && (self.mutator.evaluating || self.mutator.interpreting_source) && matches!(name, Name::Source(_));
-                            let bind = (name, Binding { reg, cell, late, shadow: None });
-                            if head == "let*" {
-                                let dynamic = self.bind(b, &bind);
-                                dyn_count += dynamic;
-                                order.push((bind.1, dynamic == 1));
-                            } else {
-                                pending.push(bind);
-                            }
-                        }
-                        for bind in pending {
-                            let dynamic = self.bind(b, &bind);
-                            dyn_count += dynamic;
-                            order.push((bind.1, dynamic == 1));
-                        }
-                        let r = self.progn(b, &rest[1..])?;
-                        if order.iter().any(|(binding, _)| binding.late) {
-                            // Last bound first, as the dynamic stack unwinds,
-                            // each as `bind' made it.
-                            for &(binding, dynamic) in order.iter().rev() {
-                                if binding.late { b.emit(Op::UnbindLate(binding.reg)); }
-                                else if dynamic { b.emit(Op::Unbind(1)); }
-                            }
-                        } else if dyn_count != 0 {
-                            b.emit(Op::Unbind(dyn_count));
-                        }
-                        b.env = saved;
-                        b.local_specials = saved_specials;
-                        Ok(r)
-                    }
-                    _ => {
-                        // eval_sub: a special form given too few arguments
-                        // (or, for quote and function, too many).
-                        if prim::prims::special_forms::special_form_min(head).is_some() {
-                            // Fdefvar and Fdefconst refuse a fourth argument themselves.
-                            if matches!(head, "defvar" | "defconst") && rest.len() > 3 {
-                                let signal = let_forms::malformed_definition(&rest[0])
-                                    .unwrap_or_else(|| let_forms::signal("error", vec![Form::String("Too many arguments".into())]));
-                                return self.expr(b, &signal);
-                            }
-                            let data = vec![Form::Sym(head.into()), Form::Int(rest.len() as i64)];
-                            return self.expr(b, &let_forms::signal("wrong-number-of-arguments", data));
-                        }
-                        if matches!(head, "lambda" | "defun") {
-                            return Err(format!("invalid or unsupported {head}"));
-                        }
-                        let (target, args) = if head == "funcall" {
-                            if rest.is_empty() {
-                                return Err("funcall needs a function".into());
-                            }
-                            (Some(self.expr(b, &rest[0])?), &rest[1..])
-                        } else {
-                            (None, rest)
-                        };
-                        // GNU compiles these calls to a byte code that never reads
-                        // the function cell; so does Romacs (sealed.rs, VM2-SEALED1).
-                        // byte-opt.el's `byte-optimize-plus' and its siblings:
-                        // (OP x y z) of arguments it cannot fold is (OP (OP x y) z),
-                        // two byte codes.
-                        if target.is_none() && args.len() == 3 && matches!(head, "+" | "-" | "*" | "min" | "max")
-                            && sealed::target(head, 2).is_some()
-                            && !args.iter().any(|a| matches!(a, Form::Int(_) | Form::Float(_)))
-                        {
-                            let inner = Form::List(vec![Form::Sym(head.into()), args[0].clone(), args[1].clone()]);
-                            return self.expr(b, &Form::List(vec![Form::Sym(head.into()), inner, args[2].clone()]));
-                        }
-                        let sealed = target.is_none() && sealed::target(head, args.len()).is_some();
-                        if target.is_none() && !sealed {
-                            let slot = self.slot(head);
-                            // Non-eager Lisp bodies may name a macro before its
-                            // defining file is loaded. Keep that entire form
-                            // unevaluated until reached, not just its arguments.
-                            if self.mutator.defer_expansion_errors && self.function_void(slot)
-                                && self.mutator.reached_head.take_if(|reached| reached == head).is_none()
-                            {
-                                return Err(format!("defer unresolved function {head}"));
-                            }
-                        }
-                        // GNU's loader is its interpreter: a top-level or deferred
-                        // form whose head has no function when compiled (a macro
-                        // from a file not yet loaded) names that head, not an
-                        // argument, when it fails. A call compiled inside a
-                        // function keeps the byte code's order (VM2-BCALL1).
-                        // Emitted as ops, never as a form: the cell is read by the
-                        // sealed `symbol-function' primitive, and a void cell takes
-                        // the call itself at once, with no arguments, so that
-                        // `direct_generic' raises its (void-function HEAD) before
-                        // any argument runs. No name is read and no constant but
-                        // the head's symbol is needed (the source cache spells it).
-                        let loader_guard = if target.is_none() && !sealed && b.loader_order
-                            && self.names.get(head).is_none_or(|&slot| self.function_void(slot))
-                        {
-                            let slot = self.slot(head);
-                            Some(self.void_cell_guard(b, slot))
-                        } else {
-                            None
-                        };
-                        // Reserve consecutive argument registers before compiling nested calls.
-                        let start = b.next;
-                        b.next += args.len();
-                        let oclosure = head == "oclosure--fix-type" && args.len() == 2
-                            && matches!(&args[0], Form::List(parts) if matches!(parts.first(), Some(Form::Sym(s)) if s == "ignore"));
-                        for (i, f) in args.iter().enumerate() {
-                            let r = if oclosure && i == 1 { self.oclosure_argument(b, f)? } else { self.expr(b, f)? };
-                            b.emit(Op::Move(start + i, r));
-                        }
-                        let r = b.reg();
-                        if let Some(f) = target {
-                            b.emit(Op::Call(r, f, start, args.len()));
-                        } else if sealed {
-                            b.emit(Op::Sealed(r, self.slot(head), start, args.len()));
-                        } else {
-                            // GNU's Bcall (bytecode.c): the arguments first, then the
-                            // function cell, read through this site's cache.
-                            let slot = self.slot(head);
-                            let cache = self.install_cache();
-                            b.emit(Op::Direct(r, slot, cache, start, args.len()));
-                        }
-                        if let Some(after) = loader_guard {
-                            b.code[after] = Op::Jump(b.code.len());
-                        }
-                        Ok(r)
-                    }
-                }
+                let items: Vec<node::Node<'_>> = a.iter().map(node::Node::F).collect();
+                self.expr_call(b, node::Node::F(f), &items)
             }
         }
-    }
-    fn condition_case(&mut self, b: &mut Builder, rest: &[Form]) -> Result<usize> {
+    }    fn condition_case(&mut self, b: &mut Builder, rest: &[Form]) -> Result<usize> {
         // Macro-generated handler variables carry identity, not an interned name.
         let variable = rest[0].name()?;
         if variable.source() == Some("t") {

@@ -28,6 +28,8 @@ wayland-protocols = { version = "=0.32.13", features = ["server"] }
 [dev-dependencies]
 # The tests play the display, which asks Vulkan what its GPU samples.
 ash = "=0.38.0"
+# The X11 run's private Xvfb.
+romacs-infra.workspace = true
 
 [build-dependencies]
 cc = "1"

@@ -13,7 +13,16 @@ struct SourceRegime {
     dynamic: bool,
     /// The outer compile's runaway count.
     expansions: usize,
-    expanded_symbols: NameSet<String>,
+    expanded_symbols: Option<NameSet<String>>,
+}
+
+/// A load's native continuation, apart from the session's load report.
+pub(super) struct LoadActive {
+    propagate: usize,
+    active: Vec<PathBuf>,
+    in_artifact: usize,
+    regimes: Vec<SourceRegime>,
+    file_specials: Vec<LocalSpecials>,
 }
 #[derive(Default, romacs_snapshot::Snapshot)]
 pub(super) struct Loader {
@@ -33,12 +42,30 @@ pub(super) struct Loader {
     /// `eval-buffer` form's) set for its forms, saved.
     regimes: Vec<SourceRegime>,
     /// The outer file's `(defvar X)`s, saved by each load in progress.
-    file_specials: Vec<NameSet<String>>,
+    file_specials: Vec<LocalSpecials>,
     /// The last compiled load's local specials memo, with the slots its
     /// names resolve to: another load's units start a memo of their own.
     pub(super) specials: Option<(Arc<Vec<usize>>, crate::function_codec::SpecialsMemo)>,
 }
 impl Loader {
+    pub(super) fn take_active(&mut self) -> LoadActive {
+        LoadActive {
+            propagate: std::mem::take(&mut self.propagate),
+            active: std::mem::take(&mut self.active),
+            in_artifact: std::mem::take(&mut self.in_artifact),
+            regimes: std::mem::take(&mut self.regimes),
+            file_specials: std::mem::take(&mut self.file_specials),
+        }
+    }
+
+    pub(super) fn restore_active(&mut self, active: LoadActive) {
+        self.propagate = active.propagate;
+        self.active = active.active;
+        self.in_artifact = active.in_artifact;
+        self.regimes = active.regimes;
+        self.file_specials = active.file_specials;
+    }
+
     /// How many source loads are in progress.
     pub(super) fn active_depth(&self) -> usize {
         self.active.len()
@@ -457,9 +484,9 @@ impl Vm {
     }
     /// A form's EVALUATED outcome: in a world build, one that ended is done
     /// for the tracking (`world_form_done`).
-    fn world_form_finished(&mut self, evaluated: Result<()>, form: &Form) -> Result<()> {
+    fn world_form_finished(&mut self, evaluated: Result<()>) -> Result<()> {
         if crate::host::mode() == crate::host::Mode::Build && evaluated.is_ok() {
-            self.world_form_done(form);
+            self.world_form_done();
         }
         evaluated
     }
@@ -626,15 +653,14 @@ impl Vm {
         let expanded_symbols = std::mem::take(&mut self.mutator.expanded_symbols);
         self.loader.regimes.push(SourceRegime { lazy: saved_lazy, defer, interpreting, dynamic, expansions, expanded_symbols });
     }
-    /// `eval_toplevel_primitive`'s FORM, converted, with its regime entered.
-    fn enter_toplevel_form(&mut self, args: &RootFrame) -> Result<Form> {
-        let [form, environment, eager] = self.rooted_values(args) else { return Err("wrong primitive arity".into()) };
-        let (form, environment, eager) = (*form, *environment, *eager);
-        let form = self.expansion_form(form, 0)?;
+    /// Enter `eval_toplevel_primitive`'s regime; its FORM stays in ARGS.
+    fn enter_toplevel_form(&mut self, args: &RootFrame) -> Result<()> {
+        let [_, environment, eager] = self.rooted_values(args) else { return Err("wrong primitive arity".into()) };
+        let (environment, eager) = (*environment, *eager);
         let declared = self.environment_specials(environment);
         self.enter_regime(eager == Value::NIL, true, environment == Value::NIL);
-        self.mutator.file_specials = declared;
-        Ok(form)
+        self.mutator.file_specials = declared.into();
+        Ok(())
     }
     /// The names a readevalloop ENVIRONMENT declares special: every symbol
     /// in it but its `t'.
@@ -824,8 +850,10 @@ fn autoload_do_load_primitive<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, args: 
 /// it, each NAME a `(defvar NAME)' among the forms before declared. OUT gets (VALUE . ENVIRONMENT),
 /// this form's new names consed on.
 fn eval_toplevel_primitive<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, args: &RootFrame, out: Out<'_>) -> Result<()> {
-    let form = m.leaf(args, Vm::enter_toplevel_form)?;
-    let evaluated = eval_toplevel(m, gc, &form, 0, out);
+    m.leaf(args, Vm::enter_toplevel_form)?;
+    // FORM is the loop's datum, which macroexp.el's expansion would have
+    // handed on: it converts as an expansion does.
+    let evaluated = eval_toplevel(m, gc, (args, 0), false, 0, out);
     m.leaf((args, out), Vm::leave_toplevel_form);
     evaluated
 }
@@ -911,28 +939,30 @@ fn eval_file_forms<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Path, 
         // kept.
         m.leaf((), |vm, ()| vm.poll_quit())?;
         let read = crate::reader::read_next(m, gc.by_ref(), &source[at..], (), |vm, (), read| {
-            read.map(|read| read.map(|(value, begin, used)| (vm.source_form(value, 0), begin, used)))
+            read.map(|read| read.map(|(value, begin, used)| (vm.root_frame(&[value]), begin, used)))
         });
         let Some((form, begin, used)) = read.map_err(|(e, begin)| read_failed(m, step_file, path, source, at + begin, ordinal + 1, e))?
         else {
             break;
         };
         ordinal += 1;
-        let form_source = String::from_utf8_lossy(&source[at + begin..at + used]);
-        let form = form?;
+        // The form's text, for a build's site and an error: copied only then.
+        let form_source = || String::from_utf8_lossy(&source[at + begin..at + used]);
         line += source[counted..at + begin].iter().filter(|b| **b == b'\n').count();
         counted = at + begin;
         let step = m.leaf((step_file, ordinal, at + begin, line), |vm, (file, ordinal, byte, line)| vm.loader.enter_step(file, ordinal, byte, line));
         let site = crate::host::enter_site(|| crate::host::Site {
             file: path.to_string_lossy().into_owned(), line,
-            head: form_source.trim_start().lines().next().unwrap_or("").chars().take(80).collect(),
+            head: form_source().trim_start().lines().next().unwrap_or("").chars().take(80).collect(),
         });
-        let evaluated = eval_toplevel(m, gc.by_ref(), &form, 0, out);
-        let evaluated = m.leaf((evaluated, &form), |vm, (evaluated, form)| vm.world_form_finished(evaluated, form));
+        let evaluated = eval_toplevel(m, gc.by_ref(), (&form, 0), true, 0, out);
+        m.leaf(form, Vm::drop_frame);
+        let evaluated = m.leaf(evaluated, Vm::world_form_finished);
         drop(site);
         match evaluated {
             Ok(()) => m.leaf((step, path, line), Vm::form_done),
             Err(e) => {
+                let form_source = form_source();
                 m.leaf((step, e.clone(), form_source.to_string()), |vm, (step, error, source)| vm.loader.step_failed(step, error, source));
                 return Err(format!(
                     "{}: line {} form {}: {}: {e}",
@@ -1051,21 +1081,42 @@ fn after_load<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, named: &str, scratch: 
     if !hooked {
         return Ok(());
     }
-    let call = Form::List(vec![Form::Sym("do-after-load-evaluation".into()), Form::String(named.to_owned())]);
-    eval_toplevel(m, gc, &call, 0, scratch)
+    let call = m.leaf(named, |vm, named| {
+        let head = vm.known_symbol(Known::DoAfterLoadEvaluation);
+        let name = vm.literal(&Form::String(named.to_owned()))?;
+        let tail = vm.alloc_cons(name, Value::NIL);
+        let call = vm.alloc_cons(head, tail);
+        Ok::<_, String>(vm.root_frame(&[call]))
+    })?;
+    let evaluated = eval_toplevel(m, gc, (&call, 0), false, 0, scratch);
+    m.leaf(call, Vm::drop_frame);
+    evaluated
 }
 /// GNU lread.c `readevalloop_eager_expand_eval`: expand the head only, then recurse
 /// into a resulting progn before expanding its next child. A prog2 macro can
 /// produce a progn too; prog1 itself is not split. The last value goes to OUT.
 /// Each form, and each piece its expansion splits into, is one scope of the
 /// macro record (`Vm::open_toplevel_scope`), open while it is expanded and run.
-fn eval_toplevel<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, form: &Form, depth: usize, out: Out<'_>) -> Result<()> {
+fn eval_toplevel<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, form: TopForm<'_>, source: bool, depth: usize, out: Out<'_>) -> Result<()> {
     let scope = m.leaf((), |vm, ()| vm.open_toplevel_scope());
-    let result = eval_toplevel_form(m, gc, form, depth, out);
+    let result = eval_toplevel_form(m, gc, form, source, depth, out);
     m.leaf(scope, Vm::close_scope);
     result
 }
-fn eval_toplevel_form<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, form: &Form, depth: usize, out: Out<'_>) -> Result<()> {
+/// A top-level form, the Lisp value rooted at a frame's slot; its expansion
+/// replaces it there. Converted to the compiler's `Form` once, when it is
+/// neither a macro call nor a `progn` (`eval_one_form`).
+type TopForm<'f> = (&'f RootFrame, usize);
+/// What a top-level form with no expansion is, by its head's identity (an
+/// uninterned `progn' is no `progn'), as `Vm::top_shape` answers:
+/// `(progn ...)', each child a top-level form;
+const TOP_PROGN: u8 = 1;
+/// `(prog2 A B ...)' before subr.el defines `prog2': A, then `(prog1 B ...)';
+const TOP_PROG2: u8 = 2;
+/// `(defvar NAME)', NAME special in the rest of the file; else a plain form.
+const TOP_DECLARATION: u8 = 3;
+const TOP_OTHER: u8 = 0;
+fn eval_toplevel_form<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, form: TopForm<'_>, source: bool, depth: usize, out: Out<'_>) -> Result<()> {
     if depth >= 128 || !eval_depth::native_stack_room() {
         return Err("top-level macro expansion limit exceeded".into());
     }
@@ -1073,56 +1124,143 @@ fn eval_toplevel_form<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, form: &For
     // budget across sibling top-level forms.
     let mark = m.leaf((), |vm, ()| {
         vm.macro_record.expansions = 0;
-        vm.mutator.expanded_symbols.clear();
+        if let Some(names) = &mut vm.mutator.expanded_symbols {
+            names.clear();
+        }
         vm.mutator.propagated_escape = None;
         vm.set_heading(true);
         vm.enter_load_expansion()
     });
-    let expanded = crate::threaded::expand_form(m, gc.by_ref(), form);
+    let expanded = crate::threaded::expand_toplevel(m, gc.by_ref(), form, source);
     m.leaf(mark, |vm, mark| {
         vm.set_heading(false);
         vm.leave_load_expansion(mark);
     });
-    let expanded = match expanded {
-        Ok(expanded) => expanded,
+    match expanded {
+        Ok(true) => return eval_toplevel(m, gc, form, false, depth + 1, out),
+        Ok(false) => {}
         Err(error) => return Err(m.leaf(error, Vm::eager_expansion_failure)),
-    };
-    if let Some(expanded) = expanded {
-        return eval_toplevel(m, gc, &expanded, depth + 1, out);
     }
-    // Before GNU subr.el has installed prog2, its bootstrap surface expansion
-    // must expose the same top-level progn boundary.
-    if matches!(form, Form::List(items) if matches!(items.first(), Some(Form::Sym(head)) if head == "prog2"))
-        && let Some(expanded) = expand::expand(form)?
-    {
-        return eval_toplevel(m, gc, &expanded, depth + 1, out);
-    }
-    if let Form::List(items) = form
-        && matches!(items.first(), Some(Form::Sym(head)) if head == "progn")
-    {
-        m.leaf(out, |vm, out| vm.set_rooted(out.0, out.1, Value::NIL));
-        for child in &items[1..] {
-            eval_toplevel(m, gc.by_ref(), child, depth + 1, out)?;
+    let (shape, declared) = m.leaf(form, Vm::top_shape)?;
+    match shape {
+        TOP_PROGN => {
+            m.leaf(out, |vm, out| vm.set_rooted(out.0, out.1, Value::NIL));
+            let children = m.leaf(form, |vm, (frame, i)| {
+                let tail = vm.cons_pair(vm.rooted(frame, i)).map_or(Value::NIL, |(_, tail)| tail);
+                vm.root_frame(&[tail, Value::NIL, tail])
+            });
+            let evaluated = eval_children(m, gc, &children, source, depth, out);
+            m.leaf(children, Vm::drop_frame);
+            evaluated
         }
-        return Ok(());
+        TOP_PROG2 => {
+            // GNU's bootstrap surface expansion exposes the same progn
+            // boundary: (progn A (prog1 B ...)), which needs no temporary.
+            let children = m.leaf(form, |vm, (frame, i)| {
+                let (_, args) = vm.cons_pair(vm.rooted(frame, i)).expect("a prog2 call");
+                let (first, rest) = vm.cons_pair(args).expect("prog2's first form");
+                let prog1 = vm.known_symbol(Known::Prog1);
+                let rest = vm.alloc_cons(prog1, rest);
+                let tail = vm.alloc_cons(rest, Value::NIL);
+                let tail = vm.alloc_cons(first, tail);
+                vm.root_frame(&[tail, Value::NIL, tail])
+            });
+            m.leaf(out, |vm, out| vm.set_rooted(out.0, out.1, Value::NIL));
+            let evaluated = eval_children(m, gc, &children, source, depth, out);
+            m.leaf(children, Vm::drop_frame);
+            evaluated
+        }
+        TOP_DECLARATION => {
+            eval_one_form(m, gc.by_ref(), form, source, out)?;
+            let name = declared.unwrap_or_default();
+            if let Some((dynvars, declared)) = m.leaf(name.as_str(), Vm::declared_file_special)? {
+                let written = crate::threaded::write_from(m, gc, dynvars, &declared, 0);
+                m.leaf(declared, Vm::drop_frame);
+                written?;
+            }
+            Ok(())
+        }
+        _ => eval_one_form(m, gc, form, source, out),
     }
-    eval_one_form(m, gc.by_ref(), form, out)?;
-    if let Form::List(items) = form
-        && let [Form::Sym(head), Form::Sym(name)] = items.as_slice()
-        && head == "defvar"
-        && !matches!(name.as_str(), "nil" | "t")
-        && let Some((dynvars, declared)) = m.leaf(name.as_str(), Vm::declared_file_special)?
-    {
-        let written = crate::threaded::write_from(m, gc, dynvars, &declared, 0);
-        m.leaf(declared, Vm::drop_frame);
-        written?;
+}
+/// Each element of the list rooted at CHILDREN's slot 0 as a top-level form,
+/// in its slot 1, the tail read again after each runs, as GNU's
+/// `readevalloop_eager_expand_eval' walks a progn (FOR_EACH_TAIL: a circular
+/// tail is an error; slot 2 is its tortoise).
+fn eval_children<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, children: &RootFrame, source: bool, depth: usize, out: Out<'_>) -> Result<()> {
+    let mut steps = 0usize;
+    loop {
+        let more = m.leaf(children, |vm, children| match vm.cons_pair(vm.rooted(children, 0)) {
+            Ok((child, _)) => {
+                vm.set_rooted(children, 1, child);
+                true
+            }
+            Err(_) => false,
+        });
+        if !more {
+            return Ok(());
+        }
+        eval_toplevel(m, gc.by_ref(), (children, 1), source, depth + 1, out)?;
+        steps += 1;
+        let circular = m.leaf((children, steps), |vm, (children, steps)| {
+            let tail = vm.cons_pair(vm.rooted(children, 0)).map_or(Value::NIL, |(_, tail)| tail);
+            vm.set_rooted(children, 0, tail);
+            if steps % 2 == 0 {
+                let tortoise = vm.cons_pair(vm.rooted(children, 2)).map_or(Value::NIL, |(_, tail)| tail);
+                vm.set_rooted(children, 2, tortoise);
+            }
+            tail != Value::NIL && tail == vm.rooted(children, 2)
+        });
+        if circular {
+            return Err("circular source list".into());
+        }
     }
-    Ok(())
+}
+impl Vm {
+    /// FORM's shape at the top level (`TOP_PROGN` ...), with the name a
+    /// declaration declares.
+    fn top_shape(&mut self, (frame, i): TopForm<'_>) -> Result<(u8, Option<String>)> {
+        let form = self.rooted(frame, i);
+        let Ok((head, args)) = self.cons_pair(form) else { return Ok((TOP_OTHER, None)) };
+        if head == self.known_symbol(Known::Progn) {
+            return Ok((TOP_PROGN, None));
+        }
+        if head == self.known_symbol(Known::Prog2) {
+            // Only a proper call with two forms or more splits; fewer is the
+            // special form's own error, a dotted one compiles as written.
+            return match self.proper_list(args).map(|items| items.len()) {
+                Some(n) if n >= 2 => Ok((TOP_PROG2, None)),
+                Some(_) => Err("prog2 has too few arguments".into()),
+                None => Ok((TOP_OTHER, None)),
+            };
+        }
+        if head == self.known_symbol(Known::Defvar)
+            && let Ok((name, Value::NIL)) = self.cons_pair(args)
+            && name != Value::NIL
+            && name != Value::TRUE
+            && let Some(slot) = name.index_if(7).and_then(|slot| slot.checked_sub(1))
+            && !self.generated_slots.contains_key(&slot)
+        {
+            return Ok((TOP_DECLARATION, Some(self.symbol_names[slot].clone())));
+        }
+        Ok((TOP_OTHER, None))
+    }
 }
 /// A top-level form that is no `progn`: evaluated directly when it can be, else
 /// compiled and run.
-fn eval_one_form<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, form: &Form, out: Out<'_>) -> Result<()> {
-    if let Some(done) = m.leaf((form, out), |vm, (form, out)| vm.direct_form(form).map(|value| stored(vm, out, value))) {
+fn eval_one_form<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, form: TopForm<'_>, source: bool, out: Out<'_>) -> Result<()> {
+    // The compiler takes the datum as it is. A short call of constants and
+    // variables, which the direct tier may run with no compiling, converts.
+    let direct = m.leaf((form, source), |vm, ((frame, i), source)| {
+        let value = vm.rooted(frame, i);
+        if !vm.direct_candidate(value) {
+            return Ok(None);
+        }
+        if source { vm.source_form(value, 0) } else { vm.expansion_form(value, 0) }.map(Some)
+    })?;
+    if let Some(direct) = &direct
+        && let Some(done) = m.leaf((direct, out), |vm, (form, out)| vm.direct_form(form).map(|value| stored(vm, out, value)))
+    {
         return done;
     }
     let mark = m.leaf((), |vm, ()| {
@@ -1130,7 +1268,7 @@ fn eval_one_form<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, form: &Form, ou
         vm.mutator.file_level_request = true;
         vm.enter_load_expansion()
     });
-    let compiled = crate::threaded::compile_form(m, gc.by_ref(), form);
+    let compiled = crate::threaded::compile_rooted(m, gc.by_ref(), form);
     m.leaf(mark, |vm, mark| {
         vm.leave_load_expansion(mark);
         vm.mutator.seed_file_specials = false;
@@ -1291,6 +1429,17 @@ fn utf_8_decode(bytes: &[u8]) -> (Vec<u8>, bool) {
     let mut raw_seen = false;
     let mut at = 0;
     while at < bytes.len() {
+        // Standard UTF-8 is internal text as it stands: copy a valid run
+        // whole, and decode one character where it stops.
+        let valid = match std::str::from_utf8(&bytes[at..]) {
+            Ok(_) => bytes.len() - at,
+            Err(error) => error.valid_up_to(),
+        };
+        out.extend_from_slice(&bytes[at..at + valid]);
+        at += valid;
+        if at == bytes.len() {
+            break;
+        }
         let decoded = crate::lstring::decode_char(&bytes[at..])
             .filter(|_| bytes[at] < 0x80 || bytes[at] > 0xc1)
             .filter(|&(code, _)| !(0xd800..=0xdfff).contains(&code));
@@ -1306,4 +1455,29 @@ fn utf_8_decode(bytes: &[u8]) -> (Vec<u8>, bool) {
         }
     }
     (out, raw_seen)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::utf_8_decode;
+
+    fn raw(byte: u8) -> Vec<u8> {
+        let mut out = [0; 5];
+        let n = crate::lstring::char_string(crate::lstring::BYTE8_OFFSET + u32::from(byte), &mut out);
+        out[..n].to_vec()
+    }
+
+    /// Valid runs pass whole; each byte that starts no character becomes a
+    /// raw-byte character where it stands, and decoding goes on after it.
+    #[test]
+    fn source_utf_8_keeps_valid_runs_and_makes_raw_bytes() {
+        assert_eq!(utf_8_decode("a\u{e9}\u{1F600}b".as_bytes()), ("a\u{e9}\u{1F600}b".as_bytes().to_vec(), false));
+        let mut want = b"a".to_vec();
+        want.extend(raw(0xff));
+        want.extend("\u{e9}".as_bytes());
+        // A surrogate's and an overlong form's bytes are each raw.
+        for byte in [0xed, 0xa0, 0x80, 0xc0, 0x80] { want.extend(raw(byte)); }
+        want.extend(b"z");
+        assert_eq!(utf_8_decode(b"a\xff\xc3\xa9\xed\xa0\x80\xc0\x80z"), (want, true));
+    }
 }

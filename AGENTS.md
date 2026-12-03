@@ -34,13 +34,18 @@ possible; say so where you do.
   guarantee is a change to this rule, never a trade one design makes on its own,
   and only for a design that wins by a wide margin on everything else.
 - The direction is ownership: state has one owner at a time. A buffer, with its
-  text, properties, locals, markers and processes, belongs to one owner, and a turn
-  (a command, a filter or sentinel call, a timer, a fontify chunk) runs on the
+  text, point, properties, locals, markers and processes, belongs to one owner.
+  A turn (a command, a filter or sentinel call, a timer, a fontify chunk) runs on the
   owner of the state it writes; code, options, faces and keymaps are the world
   every owner reads. Today every live editor buffer belongs to the main VM; a
   worker VM owns only the local buffers it rebuilds from snapshots, and hands
   results back (`doc/performance.org`). New work moves toward owners, not away
   from them.
+- An owner's turn can interleave with other owners' turns at a reduction point
+  or a wait, including a blocking host call (`HOST(block)`). GNU threads yield
+  in `accept-process-output` (process.c:5567 and 5830), and `call-process` can
+  run redisplay Lisp while it waits (callproc.c:902). Guard a shared global
+  when a real interleaving breaks it.
 - A stuck owner never takes the rest of Romacs with it, and a stall is a defect: a
   block of the main VM past a second, a Rust loop that quit cannot reach
   (`native_poll`), a pause whose cost grows with the session's history. Measure a
@@ -394,8 +399,11 @@ standalone Cargo execution without it.
 - Never commit to `beta`, and never move `master` outside a release. A local
   reference-transaction hook allows only forward moves of `beta`
   (`tools/hooks/`, installed by `tools/git-setup`).
-- Work on your own branch in its own worktree, started from `beta`, and merge
-  `beta` in as it moves.
+- The main checkout is parked at `beta`'s commit (detached) and never edited;
+  the hook moves it along with `beta`. Work on your own branch in its own
+  worktree, started from `beta`, and merge `beta` in as it moves. When your
+  work has landed, `tools/worktree-prune --apply DIR` removes your worktrees
+  under DIR and their branches.
 - Before landing, run `python3 tools/dev-check` (the MCP tool `romacs_dev_check`
   in a Romacs session): the merge forecast with `beta`, tracked generated files,
   the lint of the Lisp the branch touches, and the Rust tests the change can reach

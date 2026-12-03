@@ -203,12 +203,22 @@ Normal enters Insert on the way in, Insert leaves on the way out."
     (cond ((and editable (eq romacs-browser-key-state 'normal)) (romacs-browser--set-key-state 'insert))
           ((and (not editable) (eq romacs-browser-key-state 'insert)) (romacs-browser--set-key-state 'normal)))))
 
-(defun romacs-browser--gone (type)
-  "Show that this buffer's page died by event TYPE (`crashed' or
-`dead'), with the key that opens it again, and put the keys in Normal."
-  (romacs-browser-view-gone
-   (concat (if (eq type 'crashed) "The page crashed." "The page is gone: the browser ended.")
-           (substitute-command-keys "  \\<romacs-browser-mode-map>\\[romacs-browser-reload] opens it again.")))
+(defun romacs-browser--gone-line (type plist)
+  "The line a buffer shows for its page's death by event TYPE with PLIST:
+what happened, and the key that opens the page again."
+  (concat (pcase type
+            ('crashed "The page crashed.")
+            ('start-failed (car (split-string (or (plist-get plist :message) "The browser could not start.") "\n")))
+            (_ "The page is gone: the browser ended."))
+          (substitute-command-keys "  \\<romacs-browser-mode-map>\\[romacs-browser-reload] opens it again.")))
+
+(defun romacs-browser--gone (type plist)
+  "Show that this buffer's page died by event TYPE (`crashed', `dead' or
+`start-failed') with PLIST, with the key that opens it again, and put
+the keys in Normal.  A failed start's whole message goes to the echo
+area too."
+  (romacs-browser-view-gone (romacs-browser--gone-line type plist))
+  (when (eq type 'start-failed) (message "%s" (plist-get plist :message)))
   (romacs-browser--set-key-state 'normal)
   (romacs-browser--use-state-map))
 
@@ -219,7 +229,7 @@ key state the loaded page's focus calls for (Insert in a text field the
 page focused, such as an `autofocus' one, else Normal); a death's line
 in place of the page."
   (pcase type
-    ((or 'crashed 'dead) (romacs-browser--gone type))
+    ((or 'crashed 'dead 'start-failed) (romacs-browser--gone type plist))
     ('state (romacs-browser--retitle (plist-get plist :title))
             (romacs-browser--focus-edge (and (plist-get plist :editable-focus) t)))
     ('load-finished (let ((state (romacs-browser-page-state romacs-browser-page)))
@@ -313,11 +323,12 @@ browser buffer."
     (romacs-browser--reopen)))
 
 (defun romacs-browser--reopen ()
-  "Open this buffer's dead page's URL in a new page shown here, then
-close the dead one.  When no page can open, the buffer is left as it
-was, so the same key tries again."
-  (let ((url (or (plist-get romacs-browser-state :url) (user-error "This buffer's page had no URL")))
-        (dead romacs-browser-page))
+  "Open this buffer's dead page's URL, as its state last gave it, in a
+new page shown here, then close the dead one.  A new page that cannot
+start dies in turn, and the same key tries again."
+  (let* ((dead romacs-browser-page)
+         (url (plist-get (romacs-browser-page-state dead) :url)))
+    (when (member url '(nil "")) (user-error "This buffer's page had no URL"))
     (romacs-browser-view-open url)
     (remhash dead romacs-browser--buffers)
     (ignore-errors (romacs-browser-close-page dead))

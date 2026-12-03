@@ -25,14 +25,14 @@ fn lay_out_in(text: TextSlice, point_byte: usize, width: u32, faces: Vec<Face>) 
         tab_width: 8, wrap: Default::default(), cursor_off: false, cursor: Default::default(), stretches: vec![], images: vec![], wrap_flips: vec![], line_numbers: None, chrome: Default::default(),
         text, faces };
     let frame = FrameSnapshot { font_selection: Default::default(), font_alternatives: Default::default(), fontsets: Default::default(), width: 400, height: 100,
-        windows: vec![PlacedWindowSnapshot { x: 0, y: 0, snapshot: window }], background_alpha: 1.0, children: vec![], tab_bar: None,
+        windows: vec![PlacedWindowSnapshot { buffer_id: None, x: 0, y: 0, snapshot: window }], background_alpha: 1.0, children: vec![], tab_bar: None,
         chrome: Default::default(), status_bar: None, no_font: Default::default() };
     LayoutEngine::new().unwrap().layout_frame(&frame, 1, Some((1, Color::from_pixel(0xffffff)))).unwrap().0
 }
 
 fn measured(text: &str) -> Vec<u32> {
     let input = MeasureInput { font_selection: Default::default(), font_alternatives: Default::default(), fontsets: Default::default(), faces: vec![face()], text: slice(text), no_font: Default::default() };
-    LayoutEngine::new().unwrap().measure(&input).unwrap().glyphs.iter().map(|g| g.0).collect()
+    LayoutEngine::new().unwrap().measure(&input, &romacs_layout_input::OneColumn).unwrap().glyphs.iter().map(|g| g.0).collect()
 }
 
 /// Each text character glyph: its character, composed text, x and width.

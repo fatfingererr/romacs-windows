@@ -27,7 +27,8 @@
 //! deterministically cannot capture, the tracking's or a capture's (a resource
 //! of the builder, a VM not at rest), is a manifest bound to the records the build read: launches
 //! boot from source until one of those changes. Any other failure (an I/O
-//! error, a full disk, a builder killed or timed out) is transient:
+//! error, a full disk, a builder killed or timed out) is transient, and so is
+//! counted a builder that ended well with another key than its launcher's:
 //! `KEY.failed` counts the attempts, and a launch retries one minute after
 //! the first, ten after the second, an hour after the third and a day
 //! after any later one. `reset` forgets both.
@@ -948,7 +949,7 @@ impl World {
                 // HOST(block): waits for the child to end
                 // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
                 let status = child.wait();
-                world.note_builder_end(status.map(|s| s.to_string()).map_err(|e| e.to_string()), attempts, published);
+                world.note_builder_end(status.map_err(|e| e.to_string()).and_then(builder_status), attempts, published);
             });
             return Err(json!({"world": reason, "builder": pid}));
         }
@@ -963,12 +964,21 @@ impl World {
     /// it published is no builder failure even when it is stale already, its
     /// inputs changed while it built (a Lisp tree edited meanwhile): a later
     /// launch builds it again as it builds any stale world, with no backoff.
+    ///
+    /// A builder that succeeded and published nothing here built another
+    /// world: it keys its own executable and libraries, and this process's
+    /// differ (a wrapper such as valgrind preloads libraries its builder
+    /// does not load). That is recorded as `another-key`, with the same
+    /// backoff: each retry would find the builder's world and end again.
     fn note_builder_end(&self, ended: Result<String, String>, attempts: Option<u64>, published: Option<FileIdentity>) {
         let recorded = self.failures().map(|f| f.0) != attempts || self.publication() != published
             || self.usable().is_ok() || self.valid_manifest().is_err_and(|r| r.get("uncaptured").is_some());
         if !recorded {
-            let why = match ended { Ok(status) => format!("the builder ended: {status}"), Err(e) => e };
-            let _ = self.record_transient(&why);
+            let _ = match ended {
+                Ok(_) => self.record_failure("another-key", "the builder built its own key's world, not this one's: \
+                    this process's executable or the libraries it loaded differ from the builder's"),
+                Err(e) => self.record_failure("transient", &e),
+            };
         }
     }
 
@@ -1059,10 +1069,10 @@ impl World {
         (at + wait).checked_sub(now_seconds()).filter(|&left| left > 0)
     }
 
-    /// Count a transient failure, ERROR, after those recorded.
-    fn record_transient(&self, error: &str) -> std::io::Result<()> {
+    /// Count a failure of KIND, ERROR, after those recorded.
+    fn record_failure(&self, kind: &str, error: &str) -> std::io::Result<()> {
         let attempts = self.failures().map_or(0, |f| f.0) + 1;
-        let record = json!({"kind": "transient", "error": error, "attempts": attempts, "at": now_seconds()});
+        let record = json!({"kind": kind, "error": error, "attempts": attempts, "at": now_seconds()});
         self.publish(".failed", &serde_json::to_vec(&record).map_err(std::io::Error::other)?)
     }
 
@@ -1160,7 +1170,7 @@ impl World {
             Ok((vm, carry, events)) => self.finish_build(vm, carry, events),
             Err(error) => {
                 let _ = host::leave_build();
-                let _ = self.record_transient(&error);
+                let _ = self.record_failure("transient", &error);
                 Err(error)
             }
         }
@@ -1226,7 +1236,7 @@ impl World {
                 Err(error)
             }
             Err(error) => {
-                let _ = self.record_transient(&error);
+                let _ = self.record_failure("transient", &error);
                 Err(error)
             }
         }
@@ -1616,8 +1626,7 @@ fn wait_bounded(mut child: std::process::Child, timeout: std::time::Duration) ->
     loop {
         // HOST(take): reaps a finished child without blocking: its exit is consumed
         match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(status.to_string()),
-            Ok(Some(status)) => return Err(format!("the builder ended: {status}")),
+            Ok(Some(status)) => return builder_status(status),
             Ok(None) if host::monotonic() < deadline => std::thread::sleep(std::time::Duration::from_millis(50)),
             Ok(None) => {
                 // HOST(escape): kills the child: a signal another process receives
@@ -1631,6 +1640,11 @@ fn wait_bounded(mut child: std::process::Child, timeout: std::time::Duration) ->
             Err(e) => return Err(e.to_string()),
         }
     }
+}
+
+/// A builder's exit STATUS: its text on success, else why it failed.
+fn builder_status(status: std::process::ExitStatus) -> Result<String, String> {
+    if status.success() { Ok(status.to_string()) } else { Err(format!("the builder ended: {status}")) }
 }
 
 /// Make the file at PATH readable by its owner only, as a published world's
@@ -2333,7 +2347,7 @@ mod tests {
     /// is stale already because its inputs changed while it built (a Lisp
     /// tree edited meanwhile): no failure is counted, so no backoff holds the
     /// next launch, which builds it again as any stale world. A builder that
-    /// published nothing has failed.
+    /// published nothing has failed: one that ended well built another key's.
     #[test]
     fn a_world_published_stale_is_no_builder_failure() {
         let dir = marked_store("published-stale");
@@ -2346,9 +2360,13 @@ mod tests {
         assert!(world.usable().is_err(), "the world holds");
         world.note_builder_end(Ok("exit status: 0".into()), None, before);
         assert_eq!(world.failures(), None, "a published world counted as a builder failure");
-        // Nothing published since the manifest was read: the builder failed.
-        world.note_builder_end(Ok("exit status: 0".into()), None, world.publication());
-        assert_eq!(world.failures().map(|f| f.0), Some(1));
+        // Nothing published since the manifest was read: the builder failed,
+        // by its exit, or, ending well, by building another key's world.
+        let kind = || serde_json::from_str::<Json>(&std::fs::read_to_string(world.file(".failed")).unwrap()).unwrap()["kind"].clone();
+        world.note_builder_end(Err("the builder ended: exit status: 1".into()), None, world.publication());
+        assert_eq!((world.failures().map(|f| f.0), kind()), (Some(1), json!("transient")));
+        world.note_builder_end(Ok("exit status: 0".into()), Some(1), world.publication());
+        assert_eq!((world.failures().map(|f| f.0), kind()), (Some(2), json!("another-key")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1011,9 +1011,23 @@ enables a minor mode during the wait for the next key changes nothing."
               (should-not unread-command-events))
           (cancel-timer timer))))))
 
+(ert-deftest command-loop-tests-user-signal-during-timed-batch-read ()
+  "A timed batch read dispatches a signal arriving after its first check."
+  (command-loop-tests--with-input nil
+    (let* ((seen nil)
+           (special-event-map (make-sparse-keymap))
+           (timer (run-at-time 0.01 nil #'signal-process (emacs-pid) 'sigusr1)))
+      (unwind-protect
+          (progn
+            (define-key special-event-map [sigusr1]
+                        (lambda () (interactive) (setq seen t)))
+            (should-not (read-event nil nil 0.15))
+            (should seen))
+        (cancel-timer timer)))))
+
 (ert-deftest command-loop-tests-prefix-wait-replays-after-buffer-switch ()
-  "GNU handles the signal during the wait and replays the prefix.
-Beta's romacs--read-batch-wait resumes on the fallback timer without dispatching the signal."
+  "GNU handles the signal during the wait and discards the old prefix.
+Romacs dispatches the signal, then replays the prefix in the new buffer."
   :expected-result (if (fboundp 'romacs--take-user-signal) :failed :passed)
   (command-loop-tests--with-input (list 24)
     (local-set-key [24 ?a] #'command-loop-tests--fallback)

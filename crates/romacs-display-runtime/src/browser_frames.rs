@@ -15,11 +15,16 @@
 //! thread, which never waits on the GPU for a frame. The VM never sees one.
 
 mod reader;
+mod shared;
 
-use std::collections::HashMap;
+pub(crate) use shared::{Binding, Gpu, Install, Shared};
+use shared::PageTexture;
+#[cfg(test)]
+use shared::lock;
+
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 use std::time::Duration;
 
 use romacs_browser_proto::FRAME_CLASS;
@@ -28,66 +33,9 @@ use romacs_browser_proto::frame::{self, Paint};
 /// Longest the import thread waits for one copy before giving the frame up.
 const COPY_WAIT: Duration = Duration::from_secs(1);
 
-/// The device and queue the renderer draws with, and which of the render
-/// thread's devices it is: a texture of an older one is never installed.
-#[derive(Clone)]
-pub(crate) struct Gpu {
-    pub device: wgpu::Device,
-    pub queue: wgpu::Queue,
-    pub generation: u64,
-}
-
-/// A page's new texture, for the render thread to show as SURFACE.
-pub(crate) struct Install {
-    pub surface: u32,
-    pub texture: wgpu::Texture,
-    pub generation: u64,
-}
-
-/// What the import thread leaves the render thread.
-#[derive(Default)]
-pub(crate) struct Mail {
-    pub installs: Vec<Install>,
-    /// A texture already shown was written.
-    pub painted: bool,
-}
-
-/// What the render thread and the import thread share.
-#[derive(Default)]
-pub(crate) struct Shared {
-    gpu: Mutex<Option<Gpu>>,
-    bindings: Mutex<HashMap<u64, u32>>,
-    mail: Mutex<Mail>,
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> { mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }
-
-impl Shared {
-    /// The renderer's device from now on; `None` while it is lost.
-    pub fn set_gpu(&self, gpu: Option<Gpu>) { *lock(&self.gpu) = gpu; }
-    fn gpu(&self) -> Option<Gpu> { lock(&self.gpu).clone() }
-
-    /// Paints of PAGE show as SURFACE; the surface it showed as before.
-    pub fn bind(&self, page: u64, surface: u32) -> Option<u32> { lock(&self.bindings).insert(page, surface) }
-    /// PAGE's paints are dropped; the surface it showed as.
-    pub fn unbind(&self, page: u64) -> Option<u32> { lock(&self.bindings).remove(&page) }
-    fn surface(&self, page: u64) -> Option<u32> { lock(&self.bindings).get(&page).copied() }
-
-    /// What the import thread left since the last take.
-    pub fn take_mail(&self) -> Mail { std::mem::take(&mut *lock(&self.mail)) }
-}
-
-/// A page's texture, of device GENERATION, shown as SURFACE.
-struct PageTexture {
-    surface: u32,
-    texture: wgpu::Texture,
-    generation: u64,
-}
-
 /// The import thread's own state.
 struct Importer<W> {
     shared: Arc<Shared>,
-    pages: HashMap<u64, PageTexture>,
     wake: W,
 }
 
@@ -101,7 +49,7 @@ pub(crate) fn run(stream: &UnixStream, shared: Arc<Shared>, wake: impl Fn()) {
         return;
     }
     let mut reader = reader::Reader::new(stream);
-    let mut importer = Importer { shared, pages: HashMap::new(), wake };
+    let mut importer = Importer { shared, wake };
     let mut seq = 0;
     while let Some((paint, fds)) = reader.next_paint() {
         if let Err(error) = importer.paint(&paint, &fds) {
@@ -119,10 +67,10 @@ pub(crate) fn run(stream: &UnixStream, shared: Arc<Shared>, wake: impl Fn()) {
 
 impl<W: Fn()> Importer<W> {
     /// Copy PAINT, its planes in FDS, into its page's texture; nothing for
-    /// a page bound to no surface, or while there is no device.
+    /// a page bound to no surface, or while there is no device. A copy for
+    /// a binding that changed meanwhile is left unseen.
     fn paint(&mut self, paint: &Paint, fds: &[OwnedFd]) -> Result<(), String> {
-        let (Some(surface), Some(gpu)) = (self.shared.surface(paint.page), self.shared.gpu()) else {
-            self.pages.remove(&paint.page);
+        let (Some(binding), Some(gpu)) = (self.shared.binding(paint.page), self.shared.gpu()) else {
             return Ok(());
         };
         let format = romacs_dmabuf::texture_format(paint.format).ok_or_else(|| format!("DRM format {:#010x}", paint.format))?;
@@ -130,24 +78,19 @@ impl<W: Fn()> Importer<W> {
         if paint.width == 0 || paint.height == 0 || paint.width > edge || paint.height > edge {
             return Err(format!("a {}x{} paint", paint.width, paint.height));
         }
-        let kept = self.pages.get(&paint.page).filter(|page| {
-            let texture = &page.texture;
-            page.generation == gpu.generation && page.surface == surface && (texture.width(), texture.height(), texture.format()) == (paint.width, paint.height, format)
-        });
+        let kept = self.shared.texture(paint.page, binding, gpu.generation, (paint.width, paint.height, format));
         let (texture, fresh) = match kept {
-            Some(page) => (page.texture.clone(), false),
+            Some(texture) => (texture, false),
             None => (romacs_renderer_wgpu::renderer::external_surfaces::texture(&gpu.device, (paint.width, paint.height), format), true),
         };
+        #[cfg(test)]
+        let start = std::time::Instant::now();
         copy(&gpu, paint, fds, &texture)?;
-        let mut mail = lock(&self.shared.mail);
-        if fresh {
-            mail.installs.push(Install { surface, texture: texture.clone(), generation: gpu.generation });
-            self.pages.insert(paint.page, PageTexture { surface, texture, generation: gpu.generation });
-        } else {
-            mail.painted = true;
+        #[cfg(test)]
+        lock(&self.shared.copies).push(start.elapsed());
+        if self.shared.deliver(paint.page, PageTexture { binding, texture, generation: gpu.generation }, fresh) {
+            (self.wake)();
         }
-        drop(mail);
-        (self.wake)();
         Ok(())
     }
 }
@@ -168,3 +111,5 @@ fn copy(gpu: &Gpu, paint: &Paint, fds: &[OwnedFd], texture: &wgpu::Texture) -> R
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) mod helper_tests;

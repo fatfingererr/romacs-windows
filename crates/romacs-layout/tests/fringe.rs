@@ -34,7 +34,7 @@ fn frame(snapshot: WindowSnapshot, tab_bar: Option<TabBarSnapshot>) -> FrameSnap
     let y = tab_bar.as_ref().map_or(0, |t| t.height);
     FrameSnapshot {
         font_selection: Default::default(), font_alternatives: Default::default(), fontsets: Default::default(), no_font: Default::default(), width: 116, height: 200 + y,
-        windows: vec![PlacedWindowSnapshot { x: 8, y, snapshot }], background_alpha: 1.0, children: vec![], tab_bar, chrome: Default::default(), status_bar: None,
+        windows: vec![PlacedWindowSnapshot { buffer_id: None, x: 8, y, snapshot }], background_alpha: 1.0, children: vec![], tab_bar, chrome: Default::default(), status_bar: None,
     }
 }
 
@@ -330,7 +330,7 @@ fn an_icon_in_text_paints_and_measures_one_column() {
     let measured = romacs_layout::LayoutEngine::new().unwrap().measure(&romacs_layout_input::MeasureInput {
         font_selection: Default::default(), font_alternatives: Default::default(), fontsets: Default::default(), no_font: Default::default(),
         faces: snapshot.faces.clone(), text: snapshot.text.clone(),
-    }).unwrap();
+    }, &romacs_layout_input::OneColumn).unwrap();
     let advances: Vec<u32> = measured.glyphs.iter().map(|g| g.0).collect();
     assert_eq!(advances, widths.iter().map(|w| w.1.round() as u32).collect::<Vec<_>>());
 }
@@ -346,8 +346,8 @@ fn every_window_but_the_mini_window_is_a_pane() {
     other.id = 2;
     let mut mini = window("", LineWrap::Window);
     mini.id = 3;
-    snapshot.windows.push(PlacedWindowSnapshot { x: 160, y: 0, snapshot: other });
-    snapshot.windows.push(PlacedWindowSnapshot { x: 8, y: 0, snapshot: mini });
+    snapshot.windows.push(PlacedWindowSnapshot { buffer_id: None, x: 160, y: 0, snapshot: other });
+    snapshot.windows.push(PlacedWindowSnapshot { buffer_id: None, x: 8, y: 0, snapshot: mini });
     assert!(lay_out(snapshot.clone()).panes.is_empty(), "GNU_LOOK_DRAWS_NO_PANES");
     snapshot.chrome = romacs_layout_input::FrameChrome { internal_border: 6, radius: 6, dim: 0.12, focus: Some([212, 138, 32]), busy_caption: None, busy_plate: None,
                                                          border: Some([40, 40, 40]), cursor: None, selected: 1, minibuffer: 3, style: Default::default() };

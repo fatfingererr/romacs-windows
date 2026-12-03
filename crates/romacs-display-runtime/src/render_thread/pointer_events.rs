@@ -8,10 +8,8 @@ use super::state::PresentedInteractionKey;
 use crate::thread_comm::{
     InputEvent, PointerAction, PointerPosition, PointerTarget, PositionedPointerInput,
 };
-use romacs_display_protocol::PresentationFramePoint;
 use romacs_display_protocol::TransportModifierBit;
 use romacs_display_protocol::frame_chrome::{ChromeAction, FrameChromeKind};
-use romacs_display_protocol::frame_glyphs::FrameGlyph;
 
 use winit::dpi::PhysicalPosition;
 use winit::event::{DeviceId, ElementState, MouseButton, MouseScrollDelta, TouchPhase};
@@ -154,6 +152,8 @@ pub(super) enum PointerOwner {
     },
 }
 
+mod surface_hit;
+
 #[cfg(test)]
 #[path = "pointer_events/tests/shader_surface_test.rs"]
 mod shader_surface_tests;
@@ -195,40 +195,6 @@ impl PointerOwner {
     pub(super) fn permits_native_chrome(self) -> bool {
         matches!(self, Self::Root { .. } | Self::Expose { .. })
     }
-}
-
-/// Search a glyph buffer for an inline shader surface under `point` (the
-/// `webview_glyph_hit_test` mirror, for `iMouse`). Returns `(surface_id, u, v)`
-/// — the pointer's normalized position inside the glyph rect (top-left origin)
-/// — if found.
-///
-/// Takes the witnessed point for the same reason: a shader is handed `u`/`v` as
-/// the place a user is pointing at, and a raw surface position stops naming
-/// that place the moment the surface's pane starts moving.
-pub(in crate::render_thread) fn surface_glyph_hit_test(
-    glyphs: &[FrameGlyph],
-    point: PresentationFramePoint,
-) -> Option<(u32, f32, f32)> {
-    let point = point.in_frame_space();
-    let (x, y) = (point.x(), point.y());
-    for glyph in glyphs.iter().rev() {
-        if let FrameGlyph::Surface {
-            surface_id,
-            x: sx,
-            y: sy,
-            width,
-            height,
-            ..
-        } = glyph
-            && x >= *sx
-            && x < *sx + *width
-            && y >= *sy
-            && y < *sy + *height
-        {
-            return Some((surface_id.get(), (x - *sx) / *width, (y - *sy) / *height));
-        }
-    }
-    None
 }
 
 impl RenderApp {
@@ -328,22 +294,6 @@ impl RenderApp {
         } else {
             (x, y, window_state.render.emacs_frame_id)
         }
-    }
-
-    /// The shader surface under a pointer at frame-local `(x, y)`, and where
-    /// inside it the pointer is.
-    ///
-    /// The one route from a pointer position to a surface's `iMouse`: press and
-    /// hover both come through here, so the two cannot answer differently about
-    /// the same pixel.
-    pub(super) fn surface_target_for_frame_window(
-        render: &super::frame_windows::GuiFrameRenderState,
-        target_fid: u64,
-        x: f32,
-        y: f32,
-    ) -> Option<(u32, f32, f32)> {
-        let (glyphs, point) = render.glyph_hit_target(target_fid, x, y)?;
-        surface_glyph_hit_test(glyphs, point)
     }
 
     fn frame_window_menu_bar_hit_test(
@@ -525,6 +475,10 @@ impl RenderApp {
 
     /// Chrome is a projection of controller state, never the switch authority.
     fn dispatch_pointer_input(&mut self, event: InputEvent, parent: WindowId) {
+        if let InputEvent::WindowClose { emacs_frame_id } = event {
+            self.send_window_close(emacs_frame_id);
+            return;
+        }
         if let InputEvent::MenuBarClick {
             index,
             key,

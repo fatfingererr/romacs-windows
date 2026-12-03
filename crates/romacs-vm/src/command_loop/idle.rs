@@ -15,7 +15,7 @@ use crate::gc::RootFrame;
 use crate::prim::{Catches, Guard, Leaf};
 use crate::threaded::{self, Guarded};
 use crate::{Value, Vm};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// What the round's checks before the timers ran.
 #[derive(Clone, Copy)]
@@ -341,7 +341,7 @@ fn host_input_in<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, own: &Roo
         let mut event = vm.rooted(own, EVENT);
         let quit = event.integer_value() == Some(7);
         let mut recorded = false;
-        if event == Value::NIL && !sit
+        if event == Value::NIL && !sit && !vm.owner_reader_yielded()
             && let unread = var(vm, Known::UnreadCommandEvents)
             && let Some((head, rest)) = Leaf::new(vm).pair(unread) {
             event = head;
@@ -406,6 +406,13 @@ fn duration(seconds: f64) -> Duration {
 /// idle seconds with no input, it auto-saves once and waits on. A VM
 /// without the process prelude runs no timers.
 fn host_char<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds: Option<f64>, auto_save: Option<f64>) -> Done<()> {
+    if m.leaf((), |vm, ()| vm.owner_key_admitted()) {
+        // This chord is already in the host stream. No intervening
+        // timer or process callback can change the maps before its read.
+        event(m, gc.by_ref(), own, Some(0.0), true)?;
+        if dispatch_host_special(m, gc, own)? { m.leaf((), |vm, ()| vm.yield_owner_reader()); }
+        return Ok(());
+    }
     let timers = m.leaf(own, |vm, own| {
         vm.set_rooted(own, EVENT, Value::NIL);
         fboundp_at(vm, Known::RomacsTimerRun)
@@ -426,7 +433,7 @@ fn timers_pass<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, own: &RootFrame) -> Done<(
 fn wait<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds: Option<f64>, auto_save: Option<f64>, timers: bool) -> Done<()> {
     let start = crate::host::monotonic();
     let end = seconds.map(|seconds| start + duration(seconds));
-    let mut save_at: Option<Instant> = auto_save.map(|seconds| start + duration(seconds));
+    let mut save_at = auto_save.map(|seconds| start + duration(seconds));
     // The timers' run count when the host last redisplayed for this wait.
     let mut shown: Option<i64> = None;
     let mut collect_ok = true;
@@ -486,12 +493,8 @@ fn wait<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds: Opt
         // once and is never input; the read goes on, and redisplays first
         // what the binding changed. It quits as the read's caller does, as
         // GNU runs it outside the wait.
-        if m.leaf(own, |vm, own| special(vm, vm.rooted(own, EVENT))) {
-            call_into(m, gc.by_ref(), own, Known::RomacsSpecialEvent, own, |vm, own| Args::one(vm.rooted(own, EVENT)))?;
-            m.leaf(own, |vm, own| vm.set_rooted(own, EVENT, Value::NIL));
-            shown = None;
-        }
-        if m.leaf(own, |vm, own| vm.rooted(own, EVENT) != Value::NIL) { return Ok(()); }
+        if dispatch_host_special(m, gc.by_ref(), own)? { shown = None; }
+        if m.leaf(own, |vm, own| vm.rooted(own, EVENT) != Value::NIL || vm.owner_idle_ready()) { return Ok(()); }
     }
 }
 
@@ -558,7 +561,7 @@ fn event<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, limit: Opti
 
 /// Whether EVENT is one `special-event-map` binds: a symbol or an event
 /// list whose head the map binds.
-fn special(vm: &mut Vm, event: Value) -> bool {
+pub(crate) fn special(vm: &mut Vm, event: Value) -> bool {
     let head = match Leaf::new(vm).pair(event) {
         Some((head, _)) => head,
         None if event != Value::NIL && event.integer_value().is_none() && Leaf::new(vm).kind(event) == crate::prim::Kind::Symbol => event,
@@ -567,6 +570,13 @@ fn special(vm: &mut Vm, event: Value) -> bool {
     let map = var(vm, Known::SpecialEventMap);
     // A binding only a menu filter could tell is none: no such map is made.
     vm.lookup_one_event(map, head, false, false).is_ok_and(|binding| binding != Value::NIL)
+}
+
+fn dispatch_host_special<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, own: &RootFrame) -> Done<bool> {
+    if !m.leaf(own, |vm, own| special(vm, vm.rooted(own, EVENT))) { return Ok(false); }
+    call_into(m, gc, own, Known::RomacsSpecialEvent, own, |vm, own| Args::one(vm.rooted(own, EVENT)))?;
+    m.leaf(own, |vm, own| vm.set_rooted(own, EVENT, Value::NIL));
+    Ok(true)
 }
 
 

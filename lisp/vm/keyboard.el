@@ -32,6 +32,24 @@
 (defvar romacs--key-sequence-command nil "keyboard.c read_key_sequence_cmd.")
 (defvar romacs--key-sequence-remapped nil "keyboard.c read_key_sequence_remapped.")
 
+(defconst romacs--busy-buffer-command-defaults
+  '(other-window switch-to-buffer select-window delete-other-windows
+    split-window split-window-below split-window-right split-window-horizontally
+    split-window-vertically mouse-select-window keyboard-quit previous-buffer
+    next-buffer ignore))
+
+(defvar romacs-busy-buffer-commands romacs--busy-buffer-command-defaults
+  "Commands allowed to run in a buffer with a parked owner turn.
+Other keys wait until the owner turn ends.")
+
+(defvar romacs-owner-turns nil
+  "Non-nil lets a waiting or long command lend the editor to other buffers.
+While a command waits on a process or computes past its budget, keys
+then run as nested turns in buffers it does not own.  Nil, the default,
+keeps every command atomic, as GNU does: a nested turn could change a
+buffer the waiting command is part way through changing, and the
+waiting command would then write on top of it.")
+
 ;; BOOTSTRAP STAND-INS (ledger/divergences VM2-KBD1). The command loop calls
 ;; `command-execute' (simple.el) and `undefined' (subr.el), which a bare VM
 ;; has not loaded. These minimal copies are installed only where nothing is
@@ -121,30 +139,35 @@ That is a live file watch or process, or a timer or idle timer due within
 timers, process output and file notification events until input is
 requeued, or SECONDS pass, or, without SECONDS, until no input may come
 soon: none queued within `romacs-batch-read-horizon' of the last live
-process or watch, and no timer due within it.  Without SECONDS it idles
-for the wait, as GNU's read_char does before it blocks.  It waits in
-short slices, so it sees a process end or a sentinel queue a key."
-  (let* ((start (float-time))
+process or watch, and no timer due within it.  Return a user signal
+that wakes the wait, or nil.  Without SECONDS it idles for the wait,
+as GNU's read_char does before it blocks."
+  (let* ((pump (fboundp 'romacs--wait-reading-process-output))
+         (start (float-time))
          (end (and seconds (+ start seconds)))
          (deadline (+ start romacs-batch-read-horizon))
-         (waiting t))
+         (waiting t)
+         event)
     (unwind-protect
         (progn
           (unless seconds (romacs--timer-start-idle))
-          (while waiting
+          (while (and waiting (not (setq event (romacs--take-user-signal))))
             (when (fboundp 'romacs--file-notify-dispatch) (romacs--file-notify-dispatch))
             (let ((now (float-time)))
-              (when (romacs--batch-live-p) (setq deadline (+ now romacs-batch-read-horizon)))
+              (when (and pump (romacs--batch-live-p))
+                (setq deadline (+ now romacs-batch-read-horizon)))
               (if (or (romacs--unread-p)
                       (if end (>= now end)
                         (or (> now deadline) (not (romacs--batch-input-soon-p)))))
                   (setq waiting nil)
-                (romacs--wait-reading-process-output
-                 (if end (min 0.1 (- end now)) 0.1) nil 0 t))))
+                (let ((slice (if end (min 0.1 (- end now)) 0.1)))
+                  (if pump (romacs--wait-reading-process-output slice nil 0 t)
+                    (romacs--proc-wait nil nil slice t))))))
           ;; A slice may oversleep past the deadline: what fell due runs once
           ;; more before the read gives up.
-          (unless (or seconds (romacs--unread-p)) (romacs--timer-check)))
-      (unless seconds (romacs--timer-stop-idle)))))
+          (unless (or event seconds (romacs--unread-p)) (romacs--timer-check)))
+      (unless seconds (romacs--timer-stop-idle)))
+    event))
 
 (defun romacs--batch-end-of-input ()
   "Signal end of input as a batch read does with nothing left to read.
@@ -329,11 +352,11 @@ nil when SECONDS passed."
   (let ((c (romacs--take-user-signal)))
     (cond (c (if (romacs--special-event c) t c))
           (romacs--queue-transport (unless seconds (romacs--batch-end-of-input)))
-          ((fboundp 'romacs--wait-reading-process-output)
-           (romacs--read-batch-wait seconds)
-           (cond ((romacs--unread-p) t)
-                 ((null seconds) (romacs--batch-end-of-input))))
-          (seconds nil)
+          ((or seconds (fboundp 'romacs--wait-reading-process-output))
+           (let ((event (romacs--read-batch-wait seconds)))
+             (cond (event (if (romacs--special-event event) t event))
+                   ((romacs--unread-p) t)
+                   ((null seconds) (romacs--batch-end-of-input)))))
           (t (romacs--batch-end-of-input)))))
 
 (defun romacs--clear-echo ()

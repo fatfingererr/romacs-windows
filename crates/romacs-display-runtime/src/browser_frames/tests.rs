@@ -96,7 +96,7 @@ fn a_bound_pages_paint_lands_in_its_surface_and_is_acked() {
     let seq = helper.paint(7, &again);
     assert_eq!(helper.ack(), (7, seq));
     let mail = shared.take_mail();
-    assert!(mail.installs.is_empty() && mail.painted, "the same size is written in place");
+    assert!(mail.installs.is_empty() && mail.painted.contains(&40), "the same size is written in place");
     assert!(verdict("surface 40 again", [1, 2, 3, 0xff], &read_back(&device, &queue, &install.texture).expect("read back")));
     assert_eq!(wakes.load(Ordering::Relaxed), 2);
     drop(helper);
@@ -111,7 +111,7 @@ fn an_unbound_pages_paint_is_acked_and_dropped() {
     let seq = helper.paint(3, &buffer);
     assert_eq!(helper.ack(), (3, seq));
     let mail = shared.take_mail();
-    assert!(mail.installs.is_empty() && !mail.painted);
+    assert!(mail.installs.is_empty() && mail.painted.is_empty());
     assert_eq!(wakes.load(Ordering::Relaxed), 0);
     drop(helper);
     thread.join().expect("ended");
@@ -241,4 +241,46 @@ impl Submitter {
 
 fn load() -> String {
     std::fs::read_to_string("/proc/loadavg").unwrap_or_default().split(' ').next().unwrap_or("?").to_owned()
+}
+
+/// B7: a copy that ends after its page was unbound (here, one that began
+/// under the old binding and delivers after the unbind) leaves no mail and
+/// keeps no texture; a page bound again takes a new epoch.
+#[test]
+fn a_copy_ending_after_its_unbind_is_never_delivered() {
+    let Some((gpu, _)) = devices() else { return };
+    let shared = Shared::default();
+    shared.bind(7, 40);
+    let during = shared.binding(7).expect("bound");
+    shared.unbind(7);
+    let texture = romacs_renderer_wgpu::renderer::external_surfaces::texture(&gpu.device, (8, 8), wgpu::TextureFormat::Bgra8UnormSrgb);
+    assert!(!shared.deliver(7, super::PageTexture { binding: during, texture: texture.clone(), generation: 1 }, true));
+    let mail = shared.take_mail();
+    assert!(mail.installs.is_empty() && mail.painted.is_empty(), "nothing for the render thread");
+    assert!(shared.kept_pages().is_empty(), "no texture kept");
+    shared.bind(7, 40);
+    let again = shared.binding(7).expect("bound again");
+    assert_ne!(again.epoch, during.epoch, "a new binding, a new epoch");
+    assert!(!shared.deliver(7, super::PageTexture { binding: during, texture, generation: 1 }, true), "the old copy is stale still");
+}
+
+/// B7: a page's texture is kept while it is bound, and goes as soon as it
+/// is unbound, a new helper attaches, or the device changes.
+#[test]
+fn a_closed_pages_texture_is_freed() {
+    let Some((gpu, (producer, producer_queue))) = devices() else { return };
+    let (mut helper, shared, _, thread) = start(gpu.clone());
+    let buffer = export(&producer, &producer_queue, (64, 64), AR24, Tiling::Linear, [9; 4]).expect("exported");
+    for drop_it in [|shared: &Shared| { shared.unbind(7); }, |shared: &Shared| shared.renew(), |shared: &Shared| shared.set_gpu(None)] {
+        shared.set_gpu(Some(gpu.clone()));
+        shared.bind(7, 40);
+        let seq = helper.paint(7, &buffer);
+        assert_eq!(helper.ack(), (7, seq));
+        assert_eq!(shared.kept_pages(), vec![7]);
+        drop_it(&shared);
+        assert!(shared.kept_pages().is_empty(), "its texture went at once");
+        shared.take_mail();
+    }
+    drop(helper);
+    thread.join().expect("ended");
 }

@@ -189,9 +189,9 @@ impl Vm {
             let macros = std::mem::take(&mut self.macros);
             let compiled = self.function(
                 items[0].list().unwrap(),
-                &items[1..],
+                &crate::node::form_nodes(&items[1..]),
                 &NameMap::default(),
-                &NameSet::default(),
+                &crate::LocalSpecials::default(),
             );
             self.macros = macros;
             let (function, _) = compiled.expect("valid built-in annotation function");
@@ -290,7 +290,7 @@ impl Vm {
                 let properties = if let Some(Object::String(s) | Object::RawString(s)) =
                     self.object_if(source)
                 {
-                    s.properties.clone()
+                    (*s.properties).clone()
                 } else {
                     properties::Properties::new()
                 };
@@ -323,7 +323,7 @@ impl Vm {
                         text.bytes()[..at].to_vec(),
                         text.is_multibyte(),
                     );
-                    segment.properties = properties.slice(ByteOffset(0)..ByteOffset(at));
+                    segment.properties.set(properties.slice(ByteOffset(0)..ByteOffset(at)));
                     let object = if segment.is_utf8() {
                         Object::String(Box::new(segment))
                     } else {
@@ -1452,7 +1452,9 @@ impl AnnotatedBuffer {
         if !self.text.append_utf8(s) {
             return false;
         }
-        if self.anchors.is_empty() {
+        // Before markers, the pins at the end (`save-match-data''s) move
+        // past the text, which no marker's absence lets the shortcut skip.
+        if self.anchors.is_empty() && !before {
             self.anchors.extend_empty(extent);
         } else {
             self.insert_anchors(self.anchors.extent(), len, before);

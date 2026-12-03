@@ -15,6 +15,13 @@
 //!
 //! A page is named by the id the session gave it when it opened it. Both
 //! sides are built from one tree, so each speaks exactly [`VERSION`].
+//!
+//! Each request that may start a load (open, navigate, a move in history)
+//! carries the page's load serial, which the session raises per page. The
+//! helper notes the latest serial asked for, takes it as the serial of the
+//! load the main frame starts next, and echoes that serial in the load's
+//! end event: a session waiting on serial N ignores the end of a load that
+//! began before it asked.
 
 pub mod stage;
 
@@ -25,7 +32,7 @@ pub const NAME: &str = "browser";
 pub const FRAME_CLASS: u16 = 4;
 pub const FRAME_NAME: &str = "browser-frames";
 /// The version both sides built from this source speak.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 3;
 
 #[must_use]
 pub fn class() -> ClassRange { ClassRange::new(CLASS, NAME, VERSION..=VERSION) }
@@ -92,10 +99,11 @@ impl Viewport {
 /// What a session sends on the control socket.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Request {
-    /// Open page ID at URL. Hidden pages paint nothing until shown.
-    Open { page: u64, url: String, viewport: Viewport, hidden: bool },
-    Navigate { page: u64, url: String },
-    Go { page: u64, go: Go },
+    /// Open page ID at URL. Hidden pages paint nothing until shown. LOAD
+    /// (here and below) is the page's load serial as of this request.
+    Open { page: u64, url: String, viewport: Viewport, hidden: bool, load: u32 },
+    Navigate { page: u64, url: String, load: u32 },
+    Go { page: u64, go: Go, load: u32 },
     Resize { page: u64, viewport: Viewport },
     Hidden { page: u64, hidden: bool },
     Focus { page: u64, focused: bool },
@@ -195,11 +203,11 @@ pub mod modifier {
 
 /// Request kinds. Each line: the body.
 pub mod kind {
-    /// page u64, url str, viewport, hidden u8.
+    /// page u64, url str, viewport, hidden u8, load u32.
     pub const OPEN: u16 = 1;
-    /// page u64, url str.
+    /// page u64, url str, load u32.
     pub const NAVIGATE: u16 = 2;
-    /// page u64, go u8.
+    /// page u64, go u8, load u32.
     pub const GO: u16 = 3;
     /// page u64, viewport.
     pub const RESIZE: u16 = 4;
@@ -229,7 +237,7 @@ pub mod kind {
     pub const READY: u16 = 20;
     /// Helper: page u64, then [`super::PageState`].
     pub const STATE: u16 = 21;
-    /// Helper: page u64, event u8, status i64.
+    /// Helper: page u64, event u8, status i64, load u32.
     pub const EVENT: u16 = 22;
     /// Helper: request u64, ok u8, result str (JSON, or an error message).
     pub const REPLY: u16 = 23;
@@ -242,9 +250,9 @@ impl Request {
     pub fn encode(&self) -> (u16, Vec<u8>) {
         let w = Writer::default();
         let (kind, w) = match self {
-            Request::Open { page, url, viewport, hidden } => (kind::OPEN, viewport.write(w.u64(*page).str(url)).u8(u8::from(*hidden))),
-            Request::Navigate { page, url } => (kind::NAVIGATE, w.u64(*page).str(url)),
-            Request::Go { page, go } => (kind::GO, w.u64(*page).u8(go.code())),
+            Request::Open { page, url, viewport, hidden, load } => (kind::OPEN, viewport.write(w.u64(*page).str(url)).u8(u8::from(*hidden)).u32(*load)),
+            Request::Navigate { page, url, load } => (kind::NAVIGATE, w.u64(*page).str(url).u32(*load)),
+            Request::Go { page, go, load } => (kind::GO, w.u64(*page).u8(go.code()).u32(*load)),
             Request::Resize { page, viewport } => (kind::RESIZE, viewport.write(w.u64(*page))),
             Request::Hidden { page, hidden } => (kind::HIDDEN, w.u64(*page).u8(u8::from(*hidden))),
             Request::Focus { page, focused } => (kind::FOCUS, w.u64(*page).u8(u8::from(*focused))),
@@ -273,9 +281,9 @@ impl Request {
     pub fn decode(kind: u16, payload: &[u8]) -> Result<Option<Self>, Error> {
         let mut r = Reader(payload);
         Ok(Some(match kind {
-            kind::OPEN => Request::Open { page: r.u64()?, url: r.str()?.to_owned(), viewport: Viewport::read(&mut r)?, hidden: r.u8()? != 0 },
-            kind::NAVIGATE => Request::Navigate { page: r.u64()?, url: r.str()?.to_owned() },
-            kind::GO => Request::Go { page: r.u64()?, go: Go::of(r.u8()?)? },
+            kind::OPEN => Request::Open { page: r.u64()?, url: r.str()?.to_owned(), viewport: Viewport::read(&mut r)?, hidden: r.u8()? != 0, load: r.u32()? },
+            kind::NAVIGATE => Request::Navigate { page: r.u64()?, url: r.str()?.to_owned(), load: r.u32()? },
+            kind::GO => Request::Go { page: r.u64()?, go: Go::of(r.u8()?)?, load: r.u32()? },
             kind::RESIZE => Request::Resize { page: r.u64()?, viewport: Viewport::read(&mut r)? },
             kind::HIDDEN => Request::Hidden { page: r.u64()?, hidden: r.u8()? != 0 },
             kind::FOCUS => Request::Focus { page: r.u64()?, focused: r.u8()? != 0 },
@@ -364,7 +372,9 @@ impl PageEvent {
 pub enum Push {
     Ready { cef: String, chromium: String, api: u32 },
     State { page: u64, state: PageState },
-    Event { page: u64, event: PageEvent, status: i64 },
+    /// LOAD is the serial of the load the event ends (a load's end), or of
+    /// the load the page started last (a crash).
+    Event { page: u64, event: PageEvent, status: i64, load: u32 },
     /// The answer to a [`Request::Call`]: OK with the result object as JSON,
     /// or not with the error's message.
     Reply { request: u64, ok: bool, result: String },
@@ -378,7 +388,7 @@ impl Push {
         let (kind, w) = match self {
             Push::Ready { cef, chromium, api } => (kind::READY, w.str(cef).str(chromium).u32(*api)),
             Push::State { page, state } => (kind::STATE, state.write(w.u64(*page))),
-            Push::Event { page, event, status } => (kind::EVENT, w.u64(*page).u8(event.code()).i64(*status)),
+            Push::Event { page, event, status, load } => (kind::EVENT, w.u64(*page).u8(event.code()).i64(*status).u32(*load)),
             Push::Reply { request, ok, result } => (kind::REPLY, w.u64(*request).u8(u8::from(*ok)).str(result)),
             Push::Closed { page } => (kind::CLOSED, w.u64(*page)),
         };
@@ -398,7 +408,7 @@ impl Push {
             kind::EVENT => {
                 let page = r.u64()?;
                 let Some(event) = PageEvent::of(r.u8()?) else { return Ok(None) };
-                Push::Event { page, event, status: r.i64()? }
+                Push::Event { page, event, status: r.i64()?, load: r.u32()? }
             }
             kind::REPLY => Push::Reply { request: r.u64()?, ok: r.u8()? != 0, result: r.str()?.to_owned() },
             kind::CLOSED => Push::Closed { page: r.u64()? },

@@ -5,13 +5,15 @@ It speaks the control records of crates/romacs-browser-proto/src/lib.rs on
 the socket --control-fd names, with no CEF: a page's load reads a file://
 URL's <title>, `Runtime.evaluate' answers "1+1" with 2 and never answers a
 promise it is told to await, `Stub.crash' says the page's renderer
-crashed, and `Stub.exit' ends it at once, as a crash would.  Its hello is the session's own, echoed, so it
+crashed, `Stub.exit' ends it at once, as a crash would, and
+`Stub.hang-up' closes its socket and lingers three seconds before it
+exits, as a helper slow to die does.  Its hello is the session's own, echoed, so it
 needs no copy of the framing hash.
 
 What it finds in the directory it runs from (the staged runtime, whose files
 are links to the runtime's) changes how it starts: STUB-ABI exits as a
 mismatched libcef does, STUB-LOCKED as a locked profile does unless the
-profile is temporary.
+profile is temporary, and STUB-SLOW takes two seconds to be ready.
 
 With STUB-LOG there, holding a file's name, it appends to that file a
 line for each open, resize, hidden, focus and mouse request: `open PAGE
@@ -23,13 +25,14 @@ import os
 import re
 import struct
 import sys
+import time
 import urllib.parse
 
 CLASS = 3
 OPEN, NAVIGATE, GO, RESIZE, HIDDEN, FOCUS, CALL, CLOSE, SHUTDOWN = range(1, 10)
 MOUSE = 13
 READY, STATE, EVENT, REPLY, CLOSED = range(20, 25)
-LOAD_FINISHED, CRASHED = 0, 2
+LOAD_FINISHED, LOAD_FAILED, CRASHED = 0, 1, 2
 MOUSE_ACTIONS = {0: 'move', 1: 'down', 2: 'up', 3: 'wheel', 4: 'leave'}
 
 
@@ -94,20 +97,44 @@ def state(sock, page, url, title, loading):
     record(sock, CLASS, STATE, u64(page) + text(url) + text(title) + struct.pack('<f', 1.0 if not loading else 0.1) + u8(flags))
 
 
-def load(sock, page, url):
+def failure(url):
+    """CEF's error code for a load of URL that fails before it commits:
+    a missing file, a refused connection, a name that does not resolve."""
+    if url.startswith('file://') and not os.path.exists(urllib.parse.unquote(url[7:])):
+        return -6
+    if url.startswith('http://127.0.0.1:1/'):
+        return -102
+    if '.invalid' in url:
+        return -105
+    return None
+
+
+def load(sock, page, url, serial):
+    """Load URL in PAGE as the helper does: its states, the final one,
+    then the end event echoing the load's SERIAL."""
+    code = failure(url)
+    if code is not None:
+        state(sock, page, url, '', True)
+        state(sock, page, url, '', False)
+        record(sock, CLASS, EVENT, u64(page) + u8(LOAD_FAILED) + i64(code) + u32(serial))
+        return
     state(sock, page, url, '', True)
     state(sock, page, url, title_of(url), True)
-    record(sock, CLASS, EVENT, u64(page) + u8(LOAD_FINISHED) + i64(200))
     state(sock, page, url, title_of(url), False)
+    record(sock, CLASS, EVENT, u64(page) + u8(LOAD_FINISHED) + i64(200) + u32(serial))
 
 
 def call(sock, page, request, method, params):
     if method == 'Stub.exit':
         os._exit(1)
     if method == 'Stub.crash':
-        record(sock, CLASS, EVENT, u64(page) + u8(CRASHED) + i64(9))
+        record(sock, CLASS, EVENT, u64(page) + u8(CRASHED) + i64(9) + u32(0))
         record(sock, CLASS, REPLY, u64(request) + u8(1) + text('{}'))
         return
+    if method == 'Stub.hang-up':
+        os.close(sock)
+        time.sleep(3)
+        os._exit(0)
     if method == 'Runtime.evaluate' and 'new Promise' in params:
         return
     if method == 'Runtime.evaluate' and '1+1' in params.replace(' ', ''):
@@ -130,12 +157,16 @@ def serve(sock):
     pages = {}
     for cls, kind, payload in records(sock):
         r = Reader(payload)
-        if kind in (OPEN, NAVIGATE):
+        if kind == OPEN:
             page, url = r.u64(), r.str()
-            if kind == OPEN:
-                log(f'open {page} {r.u32()} {r.u32()} {r.f32():g}')
+            log(f'open {page} {r.u32()} {r.u32()} {r.f32():g}')
+            r.take(1)  # hidden
             pages[page] = url
-            load(sock, page, url)
+            load(sock, page, url, r.u32())
+        elif kind == NAVIGATE:
+            page, url = r.u64(), r.str()
+            pages[page] = url
+            load(sock, page, url, r.u32())
         elif kind == CALL:
             page, request, method, params = r.u64(), r.u64(), r.str(), r.str()
             call(sock, page, request, method, params)
@@ -176,6 +207,8 @@ def main():
     if os.path.exists(os.path.join(here, 'STUB-LOCKED')) and 'romacs-browser-' not in os.path.basename(profile.rstrip('/')):
         print(f'profile-locked: {profile}', file=sys.stderr)
         sys.exit(4)
+    if os.path.exists(os.path.join(here, 'STUB-SLOW')):
+        time.sleep(2)
     record(sock, CLASS, READY, text('0.0.0+stub') + text('0.0.0.0') + u32(15100))
     serve(sock)
 

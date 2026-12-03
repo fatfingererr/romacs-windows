@@ -44,6 +44,7 @@ pub fn run(args: Vec<String>, quick: bool, store: Option<PathBuf>) -> Result<(),
     super::spawn_evaluator(move || {
         let mut vm = Vm::new();
         vm.set_frame_geometry(1000, 700, 20, 10)?;
+        attach_cells(&mut vm);
         super::startup::initialize_files_from_sources(&mut vm, &[], &root)?;
         // A file of Romacs's Lisp that signalled, which a session goes on
         // without, fails a headless run: each, with its file and line.
@@ -60,6 +61,15 @@ pub fn run(args: Vec<String>, quick: bool, store: Option<PathBuf>) -> Result<(),
         println!("{value}");
         vm.shutdown_background_processes()
     })?.join().map_err(|_| "batch evaluator panicked".to_owned())?
+}
+
+/// Lay VM's windows out as paint does, in its frame's character cells
+/// (`LayoutEngine::cells`): a batch session's rows, columns and motion
+/// are the layout's, and it opens no font.
+fn attach_cells(vm: &mut Vm) {
+    let (line, column) = vm.canonical_cell();
+    let engine = romacs_layout::LayoutEngine::cells(line, column);
+    vm.set_layout_host(Some(Box::new(super::measure::Host { engine: std::rc::Rc::new(std::cell::RefCell::new(engine)) })));
 }
 
 /// GNU's `emacs --batch ARGS': the GNU-loadup chain `--loadup' shares with
@@ -84,6 +94,7 @@ fn run_emacs(args: Vec<String>, quick: bool, store: Option<PathBuf>) -> Result<(
         // A flight recording or replay (ROMACS_FLIGHT) covers the boot too.
         romacs_vm::flight::start_from_environment()?;
         let mut vm = boot(store, false)?;
+        attach_cells(&mut vm);
         // Pages for agents and tests, headless; the helper starts at the
         // first page. The session ends by `exit', which drops nothing, so
         // its hook ends the helper.
@@ -297,6 +308,7 @@ pub fn compile_lisp(file: PathBuf, store: Option<PathBuf>) -> Result<(), String>
     configure_compiled_lisp(store.as_deref(), false, Some(&file));
     let failed = super::spawn_evaluator(move || -> Result<bool, String> {
         let mut vm = boot(store, true)?;
+        attach_cells(&mut vm);
         // A tree's compile (none given) keeps the chain's own.
         if let Ok(path) = std::env::var(romacs_vm::compiled_lisp::LOAD_PATH)
             && !path.is_empty()

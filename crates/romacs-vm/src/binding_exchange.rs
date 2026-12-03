@@ -17,7 +17,6 @@ pub(crate) struct ParkedBindings {
     depth: usize,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "the turn scheduler (erlang-elisp) is its first caller"))]
 impl Vm {
     /// Set aside the current mutator's bindings above `from_depth`: each, newest
     /// first, puts back the value it saved and saves the turn's own. The
@@ -89,6 +88,8 @@ impl Vm {
         // HOST(dynamic:saved): a binding exchange swaps the saved value with the current one
         // (eval.c specpdl_unrewind); never while a world is built, so no tracking sees it
         let (slot, saved, owner, kind) = self.mutator.dynamic[at];
+        // An edit hold keeps its payload in the mutator that will release it.
+        if slot == self.hold_slot { return Ok(()); }
         // A plain special's value is its cell, whatever buffer is current
         // (its unbinding's `set_var`), and no watcher hears an exchange.
         if kind == Let::Plain && slot != self.buffer_slot && self.forwarding_ref(slot).is_none() {

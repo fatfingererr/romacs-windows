@@ -25,7 +25,7 @@ pub(crate) const FORMATS: [Format; 4] = [
 ];
 
 /// `DRM_FORMAT_MOD_INVALID`: no modifier at all, never importable.
-const MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
+pub(crate) const MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 
 pub(crate) fn find(fourcc: u32) -> Option<&'static Format> { FORMATS.iter().find(|format| format.fourcc == fourcc) }
 
@@ -44,7 +44,7 @@ pub struct Display {
 
 /// What an image needs of a modifier for the import: it is sampled and
 /// copied out.
-const NEEDED: vk::FormatFeatureFlags = vk::FormatFeatureFlags::from_raw(
+pub(crate) const NEEDED: vk::FormatFeatureFlags = vk::FormatFeatureFlags::from_raw(
     vk::FormatFeatureFlags::SAMPLED_IMAGE.as_raw() | vk::FormatFeatureFlags::TRANSFER_SRC.as_raw(),
 );
 
@@ -100,6 +100,11 @@ pub(crate) fn modifiers(instance: &ash::Instance, physical: vk::PhysicalDevice, 
     // PHYSICAL is one of INSTANCE's; the chain points at the live local
     // `list`, whose array is null, so Vulkan writes only the count.
     unsafe { instance.get_physical_device_format_properties2(physical, format, &mut properties) };
+    if list.drm_format_modifier_count == 0 {
+        // No second call with an empty array: Vulkan would get a dangling
+        // non-null pointer for it.
+        return Vec::new();
+    }
     let mut entries = vec![vk::DrmFormatModifierPropertiesEXT::default(); list.drm_format_modifier_count as usize];
     let mut list = vk::DrmFormatModifierPropertiesListEXT::default().drm_format_modifier_properties(&mut entries);
     let mut properties = vk::FormatProperties2::default().push_next(&mut list);
