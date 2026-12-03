@@ -516,7 +516,7 @@ If MODE is not set, try to find mode automatically."
                 ;;(switch-to-buffer (current-buffer))
 	        (funcall mode))
 	    (let ((auto-mode-alist
-		   (delq (rassq 'doc-view-mode-maybe auto-mode-alist)
+		   (delq (rassq 'documents-mode auto-mode-alist)
 			 (copy-sequence auto-mode-alist))))
 	      ;; Don't run hooks that might assume buffer-file-name
 	      ;; really associates buffer with a file (bug#39190).

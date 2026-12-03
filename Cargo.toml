@@ -99,7 +99,7 @@ crossbeam-deque = "0.8"
 
 # Documents: MuPDF (AGPL-3.0), built from its bundled C sources. Only the
 # base 14 fonts: PDF needs them, and system fonts would pull in font-kit.
-mupdf = { version = "0.8.0", default-features = false, features = ["base14-fonts"] }
+mupdf = { version = "0.8.0", default-features = false, features = ["base14-fonts", "xps", "cbz", "epub", "html"] }
 
 # FFI / system
 libc = "0.2"
@@ -351,6 +351,8 @@ debug = true
 strip = "none"
 
 [patch.crates-io]
+# mupdf 0.8.0 with `PdfDocument::set_page_tree_cache`: crates/vendor/mupdf/ROMACS.md.
+mupdf = { path = "crates/vendor/mupdf" }
 # tree-sitter 0.27.0 as published, plus the commits listed in
 # crates/vendor/tree-sitter/ROMACS.md; tools/treesit-fuzz checks that its trees
 # equal the published runtime's.

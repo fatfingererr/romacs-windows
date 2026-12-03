@@ -89,7 +89,7 @@ impl Engine {
     /// waits for its answer.
     fn query<T: Send + 'static>(
         &self,
-        doc: Option<DocId>,
+        doc: DocId,
         f: impl FnOnce(&mut Handles) -> Result<T, Error> + Send + 'static,
     ) -> Result<T, Error> {
         let (sender, receiver) = sync_channel(1);
@@ -100,7 +100,7 @@ impl Engine {
             cancelled: Arc::default(),
             work,
         };
-        self.submit(Lane::Query, doc, job);
+        self.submit(Lane::Query, Some(doc), job);
         receiver.recv().unwrap_or(Err(Error::Dropped))
     }
 
@@ -111,7 +111,7 @@ impl Engine {
         f: impl FnOnce(&mupdf::Document) -> Result<T, Error> + Send + 'static,
     ) -> Result<T, Error> {
         self.0.shared.registry.entry(id)?;
-        self.query(Some(id), move |handles| {
+        self.query(id, move |handles| {
             handles.guarded(id, |handles| f(handles.document(id)?))
         })
     }
@@ -130,8 +130,10 @@ impl Engine {
         self.0.shared.registry.entry(id)
     }
 
-    /// Opens the document at `path`; the same path, file revision and
-    /// password give the same id while it stays open.
+    /// Opens the document at `path` on the calling thread, so an open never
+    /// waits behind other documents' jobs; workers open their own handles
+    /// when they first need one. The same path, file revision and password
+    /// give the same id while it stays open.
     pub fn open(&self, path: &Path, password: Option<&str>) -> Result<DocInfo, Error> {
         let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let revision = std::fs::metadata(&path).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
@@ -143,7 +145,8 @@ impl Engine {
         if let Some(info) = self.0.shared.registry.find(&source) {
             return Ok(info);
         }
-        self.query(None, move |handles| open_on_worker(handles, source))
+        let summary = catch_panic(|| mupdf_doc::summary(&mupdf_doc::open(&source)?))?;
+        Ok(self.0.shared.registry.register(source, summary).0)
     }
 
     /// Forgets `id` everywhere: its pending jobs never run, and each worker
@@ -234,10 +237,22 @@ impl Engine {
         job: RenderJob,
         done: Box<dyn FnOnce(Result<Pixels, Error>) + Send>,
     ) -> JobHandle {
+        self.render_with_limit(job, None, done)
+    }
+
+    /// Queues a render at the requested width, scaled down to fit both
+    /// dimensions within `max_edge` pixels when a limit is supplied.
+    #[expect(clippy::must_use_candidate, reason = "a caller may queue a render it never cancels")]
+    pub fn render_with_limit(
+        &self,
+        job: RenderJob,
+        max_edge: Option<u32>,
+        done: Box<dyn FnOnce(Result<Pixels, Error>) + Send>,
+    ) -> JobHandle {
         let cancelled = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&cancelled);
         let work = Box::new(move |handles: &mut Handles| {
-            let result = handles.guarded(job.doc, |handles| render_page(handles, job));
+            let result = handles.guarded(job.doc, |handles| render_page(handles, job, max_edge));
             if !flag.load(Ordering::Acquire) {
                 done(result);
             }
@@ -251,25 +266,10 @@ impl Engine {
     }
 }
 
-fn render_page(handles: &mut Handles, job: RenderJob) -> Result<Pixels, Error> {
+fn render_page(handles: &mut Handles, job: RenderJob, max_edge: Option<u32>) -> Result<Pixels, Error> {
     let doc = handles.document(job.doc)?;
     let page = mupdf_doc::load_page(doc, job.page)?;
-    render::render(&page, job.width, job.invert)
-}
-
-/// Opens `source` on this worker and registers it, keeping the handle.
-fn open_on_worker(handles: &mut Handles, source: Source) -> Result<DocInfo, Error> {
-    let opened = catch_panic(|| {
-        let doc = mupdf_doc::open(&source)?;
-        let (pages, title) = mupdf_doc::summary(&doc)?;
-        Ok((doc, pages, title))
-    })?;
-    let (doc, pages, title) = opened;
-    let (info, made) = handles.registry().register(source, pages, title);
-    if made {
-        handles.adopt(info.id, doc);
-    }
-    Ok(info)
+    render::render(&page, job.width, max_edge, job.invert)
 }
 
 fn catch_panic<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
