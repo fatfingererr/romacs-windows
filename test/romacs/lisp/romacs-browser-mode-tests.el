@@ -418,7 +418,8 @@ the history in it; skip without CEF."
 
 (ert-deftest romacs-browser-hint-follows-a-link-cef ()
   "Typing a link's label clicks it: the page navigates, the overlay is
-gone, and the visit is in the history."
+gone, the visit is in the history, and back returns to the page it left:
+the click is the user's, which Chromium's back does not skip."
   (romacs-browser-tests--with-cef
     (let* ((second (romacs-browser-tests--file dir "b.html" "<!doctype html><title>Second</title><p>2"))
            (buffer (romacs-browser-tests--open
@@ -433,7 +434,10 @@ gone, and the visit is in the history."
                  (lambda () (equal (plist-get (romacs-browser-page-state romacs-browser-page) :title) "Second"))))
         (should (romacs-browser-tests--until (lambda () (equal (buffer-name) "*Second*"))))
         (should (romacs-browser-tests--until (lambda () (assoc second (romacs-browser-history)))))
-        (should (equal (romacs-browser-tests--js "document.querySelectorAll('[popover]').length") 0)))
+        (should (equal (romacs-browser-tests--js "document.querySelectorAll('[popover]').length") 0))
+        (romacs-browser-back)
+        (should (romacs-browser-tests--until
+                 (lambda () (equal (plist-get (romacs-browser-page-state romacs-browser-page) :title) "Links")))))
       (kill-buffer buffer))))
 
 (ert-deftest romacs-browser-hint-overlay-goes-on-cancel-cef ()

@@ -145,26 +145,36 @@ installed, and return its execution context id."
         (cdr romacs-browser--hint-context)
       (cdr (setq romacs-browser--hint-context (cons url (romacs-browser--hint-new-world page)))))))
 
-(defun romacs-browser--hint-eval (page context expression)
-  "Evaluate EXPRESSION in PAGE's world CONTEXT and return its value.
-Signals an error with the page's message when it throws."
+(defun romacs-browser--hint-eval (page context expression &optional gesture)
+  "Evaluate EXPRESSION in PAGE's world CONTEXT and return its value, as
+the user's own act when GESTURE: Chromium's back then stops at the page
+it left, as for a real click.  Signals an error with the page's message
+when it throws."
   (let* ((reply (romacs-browser-call page "Runtime.evaluate"
-                                     (list :expression expression :contextId context :returnByValue t) 10))
+                                     (append (list :expression expression :contextId context :returnByValue t)
+                                             (and gesture '(:userGesture t)))
+                                     10))
          (thrown (plist-get reply :exceptionDetails)))
     (when thrown
       (error "Page script failed: %s"
              (or (plist-get (plist-get thrown :exception) :description) (plist-get thrown :text))))
     (plist-get (plist-get reply :result) :value)))
 
-(defun romacs-browser--hint-call (page function &rest args)
-  "Call the hint world's FUNCTION in PAGE with ARGS, JSON values, and
-return its value.  A world gone with its document is made again once."
+(defun romacs-browser--hint-invoke (page gesture function args)
+  "Call the hint world's FUNCTION in PAGE with ARGS, JSON values, as the
+user's own act when GESTURE, and return its value.  A world gone with
+its document is made again once."
   (let ((expression (format "__romacsHints.%s(%s)" function
                             (mapconcat (lambda (arg) (json-serialize arg)) args ","))))
     (condition-case nil
-        (romacs-browser--hint-eval page (romacs-browser--hint-context page) expression)
+        (romacs-browser--hint-eval page (romacs-browser--hint-context page) expression gesture)
       (error (setq romacs-browser--hint-context nil)
-             (romacs-browser--hint-eval page (romacs-browser--hint-context page) expression)))))
+             (romacs-browser--hint-eval page (romacs-browser--hint-context page) expression gesture)))))
+
+(defun romacs-browser--hint-call (page function &rest args)
+  "Call the hint world's FUNCTION in PAGE with ARGS, JSON values, and
+return its value."
+  (romacs-browser--hint-invoke page nil function args))
 
 (defun romacs-browser-elements (page group)
   "The interactive elements of GROUP in PAGE's viewport, as plists
@@ -258,10 +268,10 @@ The labels are removed however the read ends."
                (ignore-errors (romacs-browser--hint-call page "remove")))))))
 
 (defun romacs-browser-hint-act (page element action)
-  "Do ACTION to ELEMENT of PAGE: `follow' clicks it, `focus' focuses it.
-Returns `editable' when the page's focus is then in a text field, nil
-when the element is gone, else t."
-  (let ((result (romacs-browser--hint-call page "act" (plist-get element :ref) (symbol-name action))))
+  "Do ACTION to ELEMENT of PAGE: `follow' clicks it, `focus' focuses it,
+as the user's own act.  Returns `editable' when the page's focus is
+then in a text field, nil when the element is gone, else t."
+  (let ((result (romacs-browser--hint-invoke page t "act" (list (plist-get element :ref) (symbol-name action)))))
     (if (equal result "editable") 'editable result)))
 
 (provide 'romacs-browser-hint)
