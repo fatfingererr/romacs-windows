@@ -368,24 +368,6 @@ indented." t)
 (register-definition-prefixes "align" '("align-"))
 
 
-;;; Generated autoloads from net/ange-ftp.el
-
-(define-obsolete-function-alias 'ange-ftp-re-read-dir #'ange-ftp-reread-dir "29.1")
-(autoload 'ange-ftp-reread-dir "ange-ftp"
-"Reread remote directory DIR to update the directory cache.
-The implementation of remote FTP file names caches directory contents
-for speed.  Therefore, when new remote files are created, Emacs
-may not know they exist.  You can use this command to reread a specific
-directory, so that Emacs will know its current contents.
-
-(fn &optional DIR)" t)
-(autoload 'ange-ftp-hook-function "ange-ftp"
-"
-
-(fn OPERATION &rest ARGS)")
-(register-definition-prefixes "ange-ftp" '("ange-ftp-" "ftp-error" "internal-ange-ftp-mode"))
-
-
 ;;; Generated autoloads from play/animate.el
 
 (autoload 'animate-string "animate"
@@ -28734,7 +28716,7 @@ Interactively, with a prefix argument, prompt for a different method." t)
 
 ;;; Generated autoloads from net/tramp-ftp.el
 
-(register-definition-prefixes "tramp-ftp" '("tramp-"))
+(register-definition-prefixes "tramp-ftp" '("tramp-ftp-"))
 
 
 ;;; Generated autoloads from net/tramp-fuse.el
