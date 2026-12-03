@@ -255,6 +255,51 @@ fn a_commit_that_leaves_the_version_copies_nothing() {
     drop((s, snap));
 }
 
+/// A head removed, its clone put back and an empty transaction committed
+/// on it: the retired buffer's edit lands in no chunk the store's head or
+/// its snapshot holds, and the head's next edit copies none of the 32
+/// puts before it.
+#[test]
+fn a_reinstalled_clone_shares_no_chunk_its_original_writes() {
+    let mut s = store();
+    let h = Arc::new(());
+    for _ in 0..32 {
+        apply(&mut s, put(&h));
+    }
+    let mut retired = s.remove(ID).expect("held");
+    s.insert(ID, retired.clone());
+    let idle = s.begin(ID, head(&s).whole()).expect("begins");
+    assert_eq!(s.commit(idle), Ok(32));
+    let snap = s.snapshot(ID);
+    let discarded = Arc::new(());
+    let mut place = retired.whole();
+    assert!(retired.apply(put(&discarded), &mut place).is_ok());
+    drop(retired);
+    assert_eq!(holders(&discarded), 0);
+    let before = holders(&h);
+    apply(&mut s, empty());
+    assert_eq!(holders(&h), before, "the head's next edit copied");
+    drop((s, snap));
+    assert_eq!(holders(&h), 0);
+}
+
+/// A head's clone installed as another text, committed on, edited and
+/// removed: the original head holds nothing of it.
+#[test]
+fn a_clone_installed_as_another_text_shares_no_chunk() {
+    let mut s = store();
+    let other = TextId(2);
+    s.insert(other, head(&s).clone());
+    let idle = s.begin(other, head(&s).whole()).expect("begins");
+    assert_eq!(s.commit(idle), Ok(0));
+    let dying = Arc::new(());
+    let mut place = head(&s).whole();
+    assert_eq!(s.apply(other, put(&dying), &mut place), Some(Ok(1)));
+    drop(s.remove(other));
+    assert_eq!(head(&s).version(), 0);
+    assert_eq!(holders(&dying), 0);
+}
+
 /// A committed transaction's edits become the head's; a rejected one's
 /// are freed; an empty one leaves the head as it was.
 #[test]

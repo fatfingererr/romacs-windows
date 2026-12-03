@@ -502,6 +502,38 @@ mod tests {
         }
         assert!(s.head(ID).is_some_and(|b| b.since(0).is_none()), "trimmed");
         assert!(clones() - first <= 20_000);
+        eprintln!("held snapshot: {} clones over 10000 puts", clones() - first);
+        drop(snap);
+    }
+
+    /// A snapshot taken before every put, as a reader's slot published
+    /// each frame holds: the head still appends in place, so each put
+    /// clones only what its op makes, never the open chunk's earlier puts.
+    #[test]
+    fn a_push_after_a_fresh_snapshot_clones_only_what_its_op_makes() {
+        let mut s = store();
+        let first = clones();
+        let mut snap = s.snapshot(ID);
+        for k in 0..10_000_u32 {
+            let before = clones();
+            snap = s.snapshot(ID);
+            apply(
+                &mut s,
+                Op::Props {
+                    range: 0..1,
+                    edit: PropEdit::Put {
+                        key: KEY,
+                        value: H::new(k % 30),
+                        typed: Typed::None,
+                    },
+                },
+            );
+            assert!(clones() - before <= 2, "op {k}: {}", clones() - before);
+        }
+        eprintln!(
+            "snapshot each put: {} clones over 10000 puts",
+            clones() - first
+        );
         drop(snap);
     }
 

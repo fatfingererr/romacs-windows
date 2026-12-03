@@ -1,14 +1,16 @@
 //! A buffer's op log: the newest ops, in chunks of `CHUNK` slots each
 //! written once. Cloning it (a snapshot, a transaction's base) shares
-//! every chunk. Only the head appends to an open chunk others hold: it
-//! writes the next slot, which no clone reads, so its push copies and
-//! clones nothing. Any other log (a transaction, a writable clone) writes
-//! only an open chunk it alone holds, forking a shared one first, which
-//! copies its prefix (O(1) an op, as ops share their payloads). So what a
-//! transaction pushes is its own, and its readers' only up to what they
-//! read; an abandoned one frees it all, and a commit makes it the head. A
-//! full chunk is sealed by moving it, and a trim drops the oldest whole
-//! chunk: no kept op is copied, cloned or freed.
+//! every chunk. One log appends to an open chunk others hold: the one
+//! holding the chunk's append token (`appends`), which a new chunk's maker
+//! gets and which moves, never copies. It writes the next slot, which no
+//! clone reads, so its push copies and clones nothing. Any other log (a
+//! transaction, a writable clone) writes only an open chunk it alone
+//! holds, forking a shared one first, which copies its prefix (O(1) an op,
+//! as ops share their payloads). So what a transaction pushes is its own,
+//! and its readers' only up to what they read; an abandoned one frees it
+//! all, and a commit moves the head's token to it. A full chunk is sealed
+//! by moving it, and a trim drops the oldest whole chunk: no kept op is
+//! copied, cloned or freed.
 
 #[cfg(test)]
 use crate::live::Seen;
@@ -39,8 +41,8 @@ pub(crate) struct OpLog<T> {
     /// The open chunk's slots this log holds; the log it was cloned from
     /// may have set more.
     open_len: usize,
-    /// Whether it appends to an open chunk others hold: a new log does,
-    /// a clone does not until `become_head`.
+    /// Whether it holds its open chunk's append token: a new log does, a
+    /// clone does not; `own` and `take_appends` give it one.
     appends: bool,
 }
 
@@ -120,10 +122,22 @@ impl<T: Clone> OpLog<T> {
         self.open = Arc::new(fresh);
     }
 
-    /// Make it the head: from now on it appends to an open chunk its
-    /// clones hold (`Store::commit`).
-    pub(crate) fn become_head(&mut self) {
-        self.appends = true;
+    /// Give it an append token of its own: without one, it forks a shared
+    /// open chunk first, so the token is for a chunk no other log appends
+    /// to (`Store::insert`).
+    pub(crate) fn own(&mut self) {
+        if !self.appends {
+            if Arc::strong_count(&self.open) > 1 {
+                self.fork();
+            }
+            self.appends = true;
+        }
+    }
+
+    /// Move FROM's token, if it holds one, to this log: the head a commit
+    /// replaces (`Store::commit`).
+    pub(crate) fn take_appends(&mut self, from: &mut Self) {
+        self.appends = std::mem::take(&mut from.appends);
     }
 
     /// Calls F on the items whose slot SEEN has not met, newest first:

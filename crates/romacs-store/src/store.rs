@@ -100,8 +100,11 @@ impl<V: Value> Txn<V> {
 }
 
 impl<V: Value> Store<V> {
-    /// Hold BUFFER under ID.
-    pub fn insert(&mut self, id: TextId, buffer: Buffer<V>) {
+    /// Hold BUFFER under ID. A clone gets an open chunk of its own and
+    /// appends to it, as a head does, so it never writes into a chunk
+    /// another buffer appends to.
+    pub fn insert(&mut self, id: TextId, mut buffer: Buffer<V>) {
+        buffer.log.own();
         self.heads.insert(id, buffer);
     }
 
@@ -153,8 +156,8 @@ impl<V: Value> Store<V> {
     }
 
     /// Commit TXN and give the head's new version: its edits become the
-    /// head when the head is still its base, and the head's appends pass to
-    /// it.
+    /// head when the head is still its base, and the head's append token
+    /// moves to it.
     ///
     /// # Errors
     /// `NoText`, or `Conflict` when something landed since the base;
@@ -171,7 +174,7 @@ impl<V: Value> Store<V> {
             });
         }
         let mut working = txn.working;
-        working.log.become_head();
+        working.log.take_appends(&mut head.log);
         *head = working;
         Ok(head.version())
     }
