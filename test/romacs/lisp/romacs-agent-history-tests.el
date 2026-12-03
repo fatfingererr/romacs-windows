@@ -390,6 +390,159 @@ line going on from the one before."
       (when (buffer-live-p buffer) (kill-buffer buffer))
       (delete-file file))))
 
+(defun romacs-agent-history-tests--hard-cut-fixture (file &optional between)
+  "Write FILE, a Claude Code log whose 8 KiB call and ~4 MiB result split at
+the hard cap, followed optionally by an unlinked visible row BETWEEN and a
+replacement prompt branching from the first."
+  (cl-flet ((line (&rest fields) (insert (json-serialize (apply #'romacs-mcp--object fields)) "\n"))
+            (content (role block) (romacs-mcp--object "role" role "content" (vector block))))
+    (with-temp-file file
+      (line "type" "user" "uuid" "base" "parentUuid" :null
+            "message" (romacs-mcp--object "role" "user" "content" "first prompt"))
+      (line "type" "assistant" "uuid" "call" "parentUuid" "base"
+            "message" (content "assistant"
+                               (romacs-mcp--object "type" "tool_use" "name" "Bash" "id" "t"
+                                                   "input" (romacs-mcp--object "command" (make-string 8192 ?x)))))
+      (line "type" "user" "uuid" "result" "parentUuid" "call"
+            "message" (content "user"
+                               (romacs-mcp--object "type" "tool_result" "tool_use_id" "t"
+                                                   "content" (concat "hard-cut-result " (make-string (- (* 4 1024 1024) 512) ?x)))))
+      (when between
+        (line "type" "assistant" "parentUuid" "result"
+              "message" (content "assistant" (romacs-mcp--object "type" "text" "text" "row-before-seam"))))
+      (line "type" "user" "uuid" "edit" "parentUuid" "base"
+            "message" (romacs-mcp--object "role" "user" "content" "row-after-seam")))))
+
+(ert-deftest romacs-agent-history-delayed-seam-draws-before-its-target ()
+  ;; STEP2-01: a seam decided on an earlier page whose target row was already
+  ;; drawn below a UUID-less row goes before its target, never at the junction.
+  (skip-unless (fboundp 'romacs--harness-log-open))
+  (let ((file (make-temp-file "romacs-history-seam-" nil ".jsonl"))
+        (romacs-agent-history-page '(50 1024 4194304))
+        (buffer nil))
+    (unwind-protect
+        (progn
+          (romacs-agent-history-tests--hard-cut-fixture file t)
+          (save-window-excursion
+            (setq buffer (romacs-agent-history-open (list :path file :title "seam" :harness 'claude :provider "claude" :id "seam" :cwd "/"))))
+          (with-current-buffer buffer
+            (should (string-search "row-before-seam" (buffer-string)))
+            (let ((pages 0))
+              (while (and romacs-agent-log--from (< (cl-incf pages) 10))
+                (romacs-agent-log-earlier)))
+            (should-not romacs-agent-log--from)
+            (let* ((text (buffer-string))
+                   (before (string-search "row-before-seam" text))
+                   (seam (string-search "goes on from an earlier point" text))
+                   (after (string-search "row-after-seam" text)))
+              (should (and before seam after (< before seam after))))))
+      (when (buffer-live-p buffer) (kill-buffer buffer))
+      (delete-file file))))
+
+(ert-deftest romacs-agent-history-hard-cut-keeps-complete-tool-result ()
+  ;; STEP2-02: a call and its result split across the hard page cap both
+  ;; survive paging, and the view renders the completion rather than dropping it.
+  (skip-unless (fboundp 'romacs--harness-log-open))
+  (let ((file (make-temp-file "romacs-history-cut-" nil ".jsonl"))
+        (budget '(50 1024 4194304))
+        (romacs-agent-history-page '(50 1024 4194304))
+        (handle nil) (events nil) (buffer nil))
+    (unwind-protect
+        (progn
+          (romacs-agent-history-tests--hard-cut-fixture file)
+          (let ((read (romacs-agent-history-open-page 'claude (list :path file) budget)))
+            (setq handle (cdr read) events (car read)))
+          (let ((more handle))
+            (while more
+              (let ((page (romacs-agent-history-page 'claude handle budget t)))
+                (setq more (cdr page) events (append (car page) events)))))
+          (let ((tools (seq-filter (lambda (event) (eq (plist-get event :type) 'tool)) events)))
+            (should (equal (mapcar (lambda (e) (plist-get e :state)) tools) '(started completed))))
+          (save-window-excursion
+            (setq buffer (romacs-agent-history-open (list :path file :title "cut" :harness 'claude :provider "claude" :id "cut" :cwd "/"))))
+          (with-current-buffer buffer
+            (let ((pages 0))
+              (while (and romacs-agent-log--from (< (cl-incf pages) 10))
+                (romacs-agent-log-earlier)))
+            (let ((pos (point-min)) (found nil))
+              (while (and (not found) (setq pos (text-property-not-all pos (point-max) 'romacs-agent-log-full nil)))
+                (let ((full (get-text-property pos 'romacs-agent-log-full)))
+                  (if (and (stringp (cdr full)) (string-prefix-p "hard-cut-result " (cdr full)))
+                      (setq found t)
+                    (setq pos (next-single-property-change pos 'romacs-agent-log-full nil (point-max))))))
+              (should found))))
+      (when handle (romacs--harness-log-close handle))
+      (when (buffer-live-p buffer) (kill-buffer buffer))
+      (delete-file file))))
+
+(ert-deftest romacs-agent-history-quit-before-transfer-closes-the-handle ()
+  ;; STEP2-03: a quit during the first fill or mapping closes the handle.
+  (skip-unless (fboundp 'romacs--harness-log-open))
+  (let ((file (make-temp-file "romacs-history-quit-" nil ".jsonl"))
+        (open (symbol-function 'romacs--harness-log-open))
+        (handle nil))
+    (unwind-protect
+        (progn
+          (romacs-agent-history-tests--delegated file)
+          (cl-letf (((symbol-function 'romacs--harness-log-open)
+                     (lambda (logs) (setq handle (funcall open logs))))
+                    ((symbol-function 'romacs-agent-history-page)
+                     (lambda (&rest _) (signal 'quit nil))))
+            (should (eq (condition-case nil
+                            (romacs-agent-history-open-page 'claude (list :path file) '(1 1 1))
+                          (quit 'quit))
+                        'quit)))
+          (should (integerp handle))
+          (should-error (romacs--harness-log-fill handle 'up 1 1 1)))
+      (when handle (romacs--harness-log-close handle))
+      (delete-file file))))
+
+(ert-deftest romacs-agent-history-changing-mode-closes-the-handle ()
+  ;; STEP2-03: leaving the view's major mode releases its handle, and killing
+  ;; the buffer afterward is idempotent.
+  (skip-unless (fboundp 'romacs--harness-log-open))
+  (let ((file (make-temp-file "romacs-history-mode-" nil ".jsonl"))
+        (buffer nil) (handle nil))
+    (unwind-protect
+        (progn
+          (romacs-agent-history-tests--delegated file)
+          (save-window-excursion
+            (setq buffer (romacs-agent-history-open (list :path file :title "m" :harness 'claude :provider "claude" :id "m1" :cwd "/"))))
+          (with-current-buffer buffer
+            (setq handle (car romacs-agent-log--transcript))
+            (should (integerp handle))
+            (fundamental-mode)
+            (should-not romacs-agent-log--transcript))
+          (should-error (romacs--harness-log-fill handle 'up 1 1 1))
+          (kill-buffer buffer)
+          (romacs-agent-log--close-transcript)
+          (romacs--harness-log-close handle))
+      (when handle (romacs--harness-log-close handle))
+      (when (buffer-live-p buffer) (kill-buffer buffer))
+      (delete-file file))))
+
+(ert-deftest romacs-agent-history-earlier-pages-keep-readonly-keys ()
+  ;; STEP2-04: rows prepended by `e' in the read-only history view keep the
+  ;; history text keymap rather than the editing chat's.
+  (skip-unless (fboundp 'romacs--harness-log-open))
+  (let ((file (make-temp-file "romacs-history-keys-" nil ".jsonl"))
+        (buffer nil))
+    (unwind-protect
+        (progn
+          (romacs-agent-history-tests--delegated file)
+          (save-window-excursion
+            (setq buffer (romacs-agent-history-open (list :path file :title "k" :harness 'claude :provider "claude" :id "k1" :cwd "/"))))
+          (with-current-buffer buffer
+            (romacs-agent-log-earlier)
+            (goto-char (point-min))
+            (forward-line 1)
+            (let ((map (get-text-property (point) 'keymap)))
+              (should (eq map romacs-agent-history-text-map))
+              (should (eq (keymap-lookup map "g") #'undefined))
+              (should (eq (keymap-lookup map "u") #'undefined)))))
+      (when (buffer-live-p buffer) (kill-buffer buffer))
+      (delete-file file))))
+
 (ert-deftest romacs-agent-history-reads-a-transcript-however-spaced ()
   ;; A transcript written again by another JSON writer, spaced: read as one
   ;; the harness wrote compactly.

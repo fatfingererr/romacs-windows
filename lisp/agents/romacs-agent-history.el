@@ -363,8 +363,7 @@ when the transcript's lines below it are drawn: (EVENTS . MORE), MORE
 whether some of it is unread still."
   (let* ((page (apply #'romacs--harness-log-fill handle 'up (or budget romacs-agent-history-page)))
          (more (plist-get page :hole)))
-    (cons (romacs-agent-history--called
-           (funcall (romacs-agent-history--get harness :page-events) (plist-get page :items) more below))
+    (cons (funcall (romacs-agent-history--get harness :page-events) (plist-get page :items) more below)
           more)))
 
 (defun romacs-agent-history-open-page (harness imported &optional budget)
@@ -377,9 +376,12 @@ is gone."
   (let ((path (plist-get imported :path)))
     (when (file-readable-p path)
       (if-let* ((handle (romacs--harness-log-open (list (cons path (plist-get imported :size))))))
-          (let ((page (romacs-agent-history-page harness handle budget)))
-            (unless (cdr page) (romacs--harness-log-close handle))
-            (cons (car page) (and (cdr page) handle)))
+          (let ((keep nil))
+            (unwind-protect
+                (let ((page (romacs-agent-history-page harness handle budget)))
+                  (setq keep (and (cdr page) handle))
+                  (cons (car page) keep))
+              (unless keep (romacs--harness-log-close handle))))
         (list nil)))))
 
 (defun romacs-agent-history--window (harness imported)
@@ -408,8 +410,8 @@ the file is gone."
       (when-let* ((read (romacs-agent-history-open-page
                          harness imported
                          (list most-positive-fixnum romacs-agent-history-view-bytes romacs-agent-history-view-bytes))))
-        (when (cdr read) (romacs--harness-log-close (cdr read)))
-        (cons (car read) (and (cdr read) t)))
+        (unwind-protect (cons (car read) (and (cdr read) t))
+          (when (cdr read) (romacs--harness-log-close (cdr read)))))
     (romacs-agent-history--window harness imported)))
 
 (defun romacs-agent-history-draw (session imported)
