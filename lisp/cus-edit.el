@@ -317,6 +317,11 @@ IF REGEXP is not a string, return it unchanged."
       (split-string regexp "\\\\|")
     regexp))
 
+(defun custom-unlispify-tag-name (symbol)
+  "SYMBOL's `custom-tag', or its name as capitalized words."
+  (or (get symbol 'custom-tag)
+      (capitalize (replace-regexp-in-string "[-:/]+" " " (symbol-name symbol)))))
+
 (defun custom-variable-prompt ()
   "Prompt for a user option, defaulting to the variable at point.
 Return a list suitable for use in `interactive'."
@@ -1031,8 +1036,7 @@ GROUP is a symbol or its name; it defaults to `emacs'."
 ;;;###autoload
 (defun custom-menu-create (symbol)
   "A menu named after the group SYMBOL, whose one item describes it."
-  (custom--menu (capitalize (replace-regexp-in-string "-" " " (symbol-name symbol)))
-                symbol))
+  (custom--menu (custom-unlispify-tag-name symbol) symbol))
 
 ;;;###autoload
 (defun customize-changed (&optional _since-version)
