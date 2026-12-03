@@ -1,10 +1,11 @@
 //! Memory-only live ring and atomic `status.json` for `romacs-agent-host --ring`.
 //!
-//! Keeps only what the harness log lacks yet: the run's handshake, the current
-//! turn since `turnLog`, and unanswered asks. On overflow past `cap`, the ring
-//! drops the current turn and marks one gap so an opening chat re-reads
-//! `[turnLog, EOF)` from the harness log. Nothing of the ring is written to
-//! disk; only `status.json` is written atomically on state/turn transitions and
+//! Keeps only what the harness log may lack yet: the run's handshake, the
+//! previous completed turn (covering a late log flush), the current turn since
+//! `turnLog`, and unanswered asks. On overflow past `cap`, the ring drops the
+//! current turn and marks one gap so an opening chat re-reads `[turnLog, EOF)`
+//! from the harness log. Nothing of the ring is written to disk; only
+//! `status.json` is written atomically on state/turn transitions and
 //! sequence-reservation advances.
 
 use serde_json::{Value as Json, json};
@@ -63,6 +64,7 @@ pub struct RingStore {
     failed: Option<String>,
     exit_code: Option<i32>,
     handshake: Vec<RingEntry>,
+    prev_turn: Vec<RingEntry>,
     turn: Vec<RingEntry>,
     turn_bytes: usize,
     turn_gap: bool,
@@ -92,6 +94,7 @@ impl RingStore {
             failed: None,
             exit_code: None,
             handshake: Vec::new(),
+            prev_turn: Vec::new(),
             turn: Vec::new(),
             turn_bytes: 0,
             turn_gap: false,
@@ -140,6 +143,9 @@ impl RingStore {
 
     pub fn chat_snapshot(&self) -> (Vec<String>, Json) {
         let mut merged = BTreeMap::new();
+        for entry in &self.prev_turn {
+            merged.insert(entry.seq, entry.text.clone());
+        }
         for entry in &self.turn {
             merged.insert(entry.seq, entry.text.clone());
         }
@@ -286,7 +292,7 @@ impl RingStore {
         let kind = payload.get("type").and_then(Json::as_str);
         let method = payload.get("method").and_then(Json::as_str);
         if is_turn_end(kind, method, payload, self.turn_seq.is_some()) {
-            self.finish_turn(rec.seq, payload);
+            self.finish_turn(rec, payload);
             return true;
         }
         if method == Some("turn/started") && self.turn_seq.is_none() {
@@ -317,6 +323,7 @@ impl RingStore {
             .and_then(|c| i32::try_from(c).ok());
         self.exit_code = code;
         self.state = HostState::Exited;
+        self.prev_turn.clear();
         self.clear_turn();
         self.asks.clear();
         if let Some(c) = code
@@ -336,11 +343,13 @@ impl RingStore {
         self.state = if self.asks.is_empty() { HostState::Running } else { HostState::Ask };
     }
 
-    fn finish_turn(&mut self, seq: u64, payload: &Json) {
-        self.done_seq = seq;
+    fn finish_turn(&mut self, rec: &RingRecord<'_>, payload: &Json) {
+        self.done_seq = rec.seq;
         if let Some(reason) = result_error(payload) {
             self.failed = Some(reason);
         }
+        self.push_turn(rec);
+        self.prev_turn = if self.turn_gap { Vec::new() } else { std::mem::take(&mut self.turn) };
         self.clear_turn();
         self.state = if self.asks.is_empty() { HostState::Idle } else { HostState::Ask };
     }
@@ -392,6 +401,10 @@ impl RingStore {
         true
     }
 
+    fn asks_bytes(&self) -> usize {
+        self.asks.iter().map(|(_, entry)| entry.text.len()).sum()
+    }
+
     fn write_status(&self) -> Result<(), String> {
         let status = json!({
             "state": self.state.as_str(),
@@ -401,6 +414,7 @@ impl RingStore {
             "turnLog": self.turn_log,
             "doneSeq": self.done_seq,
             "attention": self.asks.len(),
+            "asksBytes": self.asks_bytes(),
             "failed": self.failed,
             "exitCode": self.exit_code,
             "updated": now_secs(),
@@ -592,20 +606,34 @@ mod tests {
         assert_eq!(meta["turnLog"], 11);
         assert_eq!(meta["gap"], false);
 
+        let status_ask: Json = serde_json::from_str(&std::fs::read_to_string(dir.join("status.json")).unwrap()).unwrap();
+        assert_eq!(status_ask["attention"], 1);
+        assert!(status_ask["asksBytes"].as_u64().unwrap() > 0);
+
         // Answering the ask restores Running state.
         keep_one(&mut store, 6, "in", &json!({"type": "control_response", "response": {"request_id": "r1", "subtype": "success"}}));
         assert_eq!(store.state, HostState::Running);
         assert!(store.asks.is_empty());
 
-        // Turn end clears the turn buffer (no previous-completed-turn retention).
+        // Turn end moves the completed turn into prev_turn so a late log flush is still covered.
         keep_one(&mut store, 7, "out", &json!({"type": "result", "subtype": "success"}));
         assert_eq!(store.state, HostState::Idle);
         assert_eq!(store.done_seq, 7);
         assert!(store.turn.is_empty());
+        assert_eq!(store.prev_turn.len(), 5);
         assert_eq!(store.turn_seq, None);
         assert_eq!(store.turn_log, None);
+        let (idle_snap, _) = store.chat_snapshot();
+        assert_eq!(idle_snap.len(), 5);
 
-        // Cold attach gets handshake only now.
+        // Starting a second turn keeps prev_turn in chat_snapshot until the second turn finishes.
+        keep_one(&mut store, 8, "in", &json!({"type": "user", "message": {"role": "user", "content": "second"}}));
+        let (both_snap, _) = store.chat_snapshot();
+        assert_eq!(both_snap.len(), 6);
+        keep_one(&mut store, 9, "out", &json!({"type": "result", "subtype": "success"}));
+        assert_eq!(store.prev_turn.len(), 2);
+
+        // Cold attach gets handshake only when idle.
         let cold = replay_vec(&store, 0);
         assert_eq!(cold.len(), 2);
         assert_eq!(cold[0]["seq"], 1);
@@ -614,13 +642,14 @@ mod tests {
         // Reconnect from mid-completed-turn gets a gap.
         let reconnect = replay_vec(&store, 4);
         assert_eq!(reconnect.len(), 1);
-        assert_eq!(reconnect[0]["gap"], 7);
+        assert_eq!(reconnect[0]["gap"], 9);
 
         // Zero journal.jsonl written to disk.
         assert!(!dir.join("journal.jsonl").exists());
         let status: Json = serde_json::from_str(&std::fs::read_to_string(dir.join("status.json")).unwrap()).unwrap();
         assert_eq!(status["state"], "idle");
-        assert_eq!(status["doneSeq"], 7);
+        assert_eq!(status["doneSeq"], 9);
+        assert_eq!(status["asksBytes"], 0);
         assert_eq!(status["seqReserved"], SEQ_RESERVE);
         std::fs::remove_dir_all(dir).unwrap();
     }
