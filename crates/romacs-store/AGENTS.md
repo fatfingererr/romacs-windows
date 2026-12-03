@@ -16,11 +16,10 @@ data, edited by serializable ops and transactions.
 
 - Positions are byte offsets into GNU's internal form; `Text` converts to
   characters and lines in O(log n).
-- `Buffer::apply` takes one `Op`, bumps the version, logs it and returns a
-  `Delta` (old range, new length, removed text with its runs, changed
-  property segments) for the VM's undo records and indexes; `since(V)`
-  gives the ops after version V while the log holds them (`LOG_KEEP`).
-- `modiff`/`chars_modiff` are GNU's ticks, not versions.
+- `Buffer::apply` takes one `Op`, bumps the version (not GNU's `modiff`
+  ticks), logs it and returns a `Delta` (old range, new length, removed text
+  with its runs, changed property segments) for the VM's undo records and
+  indexes; `since(V)` gives the ops after V while the log holds them.
 - A `Txn` edits a clone of the head and commits only when nothing landed
   since its base; otherwise `CommitError::Conflict`, and the caller
   serializes by the buffer's lock. Merging concurrent edits is parked.
@@ -32,6 +31,9 @@ data, edited by serializable ops and transactions.
 - Overlays are geometry plus typed fields (`evaporate`, `invisible`) the VM
   lowers from its plists; an empty evaporating overlay goes at once.
 - Undo and locals stay in the VM; step 2's undo view reads the op log.
+- `Rows` is its text's one writer: rows go at the tail, a page replaces its
+  hole, and `publish` swaps the slot readers `load` without a lock; a reader
+  keeps its offsets with `follow`.
 
 ## Tests
 
@@ -40,9 +42,8 @@ data, edited by serializable ops and transactions.
 
 ## Traps
 
-- Overlay queries scan every overlay (O(o)); an interval index is owed.
-- The overlay table is still copied whole on the first write after a
-  snapshot (O(o)); anchors copy m/64 pointers, then the chunks they touch.
+- Overlay queries scan every overlay, and a snapshot's first write copies
+  their table (O(o)): an interval index is owed. Anchors copy m/64 pointers.
 
 ## Decisions
 
@@ -52,9 +53,7 @@ data, edited by serializable ops and transactions.
   appended one-run trees a spine.
 - Category stickiness is a lookup the VM answers at an inheriting insert
   (`Inherit`), not a lowered value: GNU reads the plist at insert time.
-- Step 2's `buffer-undo-list` view keeps `eq`: one cons per op, made the
-  first time Lisp reads it and kept by op id, so a second read returns the
-  same cells. A `setcar` or `setcdr` on a view cell is found by a header bit
-  the view sets on its own cells (the collector's DIRTY bits are cleared by a
-  collection): the write barrier queues the cell, and the view maps the
-  queued writes back onto the log at commit.
+- Step 2's `buffer-undo-list` view keeps `eq`: one cons per op, made at the
+  first read and kept by op id. A `setcar`/`setcdr` on a view cell is found
+  by a header bit the view sets on its cells (a collection clears DIRTY
+  bits): the write barrier queues it, and the view maps it onto the log.

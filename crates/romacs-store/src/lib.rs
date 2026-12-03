@@ -17,6 +17,7 @@ pub mod overlays;
 mod persist;
 pub mod plist;
 pub mod props;
+pub mod rows;
 pub mod runs;
 pub mod store;
 pub mod text;

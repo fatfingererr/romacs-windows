@@ -21,6 +21,9 @@ impl Value for V {
             V::List(keys.to_vec())
         }
     }
+    fn fixnum(n: u64) -> Self {
+        V::N(u32::try_from(n).unwrap_or(u32::MAX))
+    }
 }
 
 /// An insertion of S at AT that leaves point alone unless it is there.

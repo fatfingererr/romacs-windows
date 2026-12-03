@@ -13,6 +13,9 @@ pub trait Value: Clone + PartialEq + Debug + Send + Sync + 'static {
     /// A list of the symbols KEYS (an inherited `front-sticky` or
     /// `rear-nonsticky` value).
     fn key_list(keys: &[Key]) -> Self;
+    /// The fixnum N (a hole's token): an immediate, so a writer thread
+    /// with no Lisp heap can make it.
+    fn fixnum(n: u64) -> Self;
     /// nil: the empty list.
     #[must_use]
     fn nil() -> Self {
@@ -71,6 +74,8 @@ pub enum Typed {
     Hooks,
     FrontSticky(Sticky),
     RearNonsticky(Sticky),
+    /// A part of a log not read yet (`rows`), by the adapter's token.
+    Hole(u64),
 }
 
 /// One property.
@@ -419,6 +424,9 @@ pub(crate) mod tests {
         }
         fn key_list(keys: &[Key]) -> Self {
             V::List(keys.to_vec())
+        }
+        fn fixnum(n: u64) -> Self {
+            V::N(u32::try_from(n).unwrap_or(u32::MAX))
         }
     }
 
