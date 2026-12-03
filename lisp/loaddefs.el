@@ -31895,46 +31895,6 @@ disabled.
 (register-definition-prefixes "system-taskbar" '("system-taskbar-"))
 
 
-;;; Generated autoloads from t-mouse.el
-
-(defvar gpm-mouse-mode t
-"Non-nil if Gpm-Mouse mode is enabled.
-See the `gpm-mouse-mode' command
-for a description of this minor mode.
-Setting this variable directly does not take effect;
-either customize it (see the info node `Easy Customization')
-or call the function `gpm-mouse-mode'.")
-(custom-autoload 'gpm-mouse-mode "t-mouse" nil)
-(when (bound-and-true-p gpm-mouse-mode) (add-to-list 'global-minor-modes 'gpm-mouse-mode))
-(autoload 'gpm-mouse-mode "t-mouse"
-"Toggle mouse support in GNU/Linux consoles (GPM Mouse mode).
-
-This allows the use of the mouse when operating on a GNU/Linux console,
-in the same way as you can use the mouse under X11.
-It relies on the `gpm' daemon being activated.
-
-Note that when `gpm-mouse-mode' is enabled, you cannot use the
-mouse to transfer text between Emacs and other programs which use
-GPM.  This is due to limitations in GPM and the Linux kernel.
-
-This is a global minor mode.  If called interactively, toggle the
-`Gpm-Mouse mode' mode.  If the prefix argument is positive, enable the
-mode, and if it is zero or negative, disable the mode.
-
-If called from Lisp, toggle the mode if ARG is `toggle'.  Enable the
-mode if ARG is nil, omitted, or is a positive number.  Disable the mode
-if ARG is a negative number.
-
-To check whether the minor mode is enabled in the current buffer,
-evaluate `(default-value \\='gpm-mouse-mode)'.
-
-The mode's hook is called both when the mode is enabled and when it is
-disabled.
-
-(fn &optional ARG)" t)
-(register-definition-prefixes "t-mouse" '("gpm-mouse-"))
-
-
 ;;; Generated autoloads from tab-line.el
 
 (autoload 'tab-line-mode "tab-line"
@@ -34511,37 +34471,6 @@ of `define-treesit-generic-mode'.
 
 (fn LANG)")
 (register-definition-prefixes "treesit-x" '("alpinejs-generic-ts-" "gitattributes-generic-ts-mode" "liquid-generic-ts-mode" "treesit-generic-mode-font-lock-"))
-
-
-;;; Generated autoloads from tty-tip.el
-
-(defvar tty-tip-mode nil
-"Non-nil if Tty-Tip mode is enabled.
-See the `tty-tip-mode' command
-for a description of this minor mode.
-Setting this variable directly does not take effect;
-either customize it (see the info node `Easy Customization')
-or call the function `tty-tip-mode'.")
-(custom-autoload 'tty-tip-mode "tty-tip" nil)
-(autoload 'tty-tip-mode "tty-tip"
-"Global minor mode for displaying help in tty child frames.
-
-This is a global minor mode.  If called interactively, toggle the
-`Tty-Tip mode' mode.  If the prefix argument is positive, enable the
-mode, and if it is zero or negative, disable the mode.
-
-If called from Lisp, toggle the mode if ARG is `toggle'.  Enable the
-mode if ARG is nil, omitted, or is a positive number.  Disable the mode
-if ARG is a negative number.
-
-To check whether the minor mode is enabled in the current buffer,
-evaluate `(default-value \\='tty-tip-mode)'.
-
-The mode's hook is called both when the mode is enabled and when it is
-disabled.
-
-(fn &optional ARG)" t)
-(register-definition-prefixes "tty-tip" '("tty-tip-"))
 
 
 ;;; Generated autoloads from tutorial.el
@@ -39866,49 +39795,6 @@ to control which program to use when looking for matches.
 ;;; Generated autoloads from nxml/xsd-regexp.el
 
 (register-definition-prefixes "xsd-regexp" '("xsdre-"))
-
-
-;;; Generated autoloads from xt-mouse.el
-
-(defvar xterm-mouse-mode-called nil
-"If `xterm-mouse-mode' has been called already.
-This can be used to detect if xterm-mouse-mode was explicitly set.")
-(defvar xterm-mouse-mode nil
-"Non-nil if Xterm-Mouse mode is enabled.
-See the `xterm-mouse-mode' command
-for a description of this minor mode.
-Setting this variable directly does not take effect;
-either customize it (see the info node `Easy Customization')
-or call the function `xterm-mouse-mode'.")
-(custom-autoload 'xterm-mouse-mode "xt-mouse" nil)
-(autoload 'xterm-mouse-mode "xt-mouse"
-"Toggle XTerm mouse mode.
-
-Turn it on to use Emacs mouse commands, and off to use xterm mouse
-commands.  This works in terminal emulators compatible with xterm.  When
-turned on, the normal xterm mouse functionality for such clicks is still
-available by holding down the SHIFT key while pressing the mouse button.
-
-On text terminals that Emacs knows are compatible with the mouse as well
-as other critical editing functionality, this is automatically turned on
-at startup.  See Info node `(elisp)Terminal-Specific' and `xterm--init'.
-
-This is a global minor mode.  If called interactively, toggle the
-`Xterm-Mouse mode' mode.  If the prefix argument is positive, enable the
-mode, and if it is zero or negative, disable the mode.
-
-If called from Lisp, toggle the mode if ARG is `toggle'.  Enable the
-mode if ARG is nil, omitted, or is a positive number.  Disable the mode
-if ARG is a negative number.
-
-To check whether the minor mode is enabled in the current buffer,
-evaluate `(default-value \\='xterm-mouse-mode)'.
-
-The mode's hook is called both when the mode is enabled and when it is
-disabled.
-
-(fn &optional ARG)" t)
-(register-definition-prefixes "xt-mouse" '("turn-o" "xt-mouse-epoch" "xterm-mouse-"))
 
 
 ;;; Generated autoloads from xwidget.el

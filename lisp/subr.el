@@ -3685,12 +3685,9 @@ calls `read-key' or `read-event'.")
 
 This function exists for backward compatibility in code packaged
 with Emacs.  Do not call it directly in your own packages."
-  ;; `xterm-mouse-mode' events must go through `read-key' as they
-  ;; are decoded via `input-decode-map'.
-  (if (or xterm-mouse-mode
-          ;; If a touch screen is being employed, then mouse events
-          ;; are subject to translation as well.
-          touch-screen-events-received)
+  ;; If a touch screen is being employed, then mouse events are
+  ;; decoded via `input-decode-map', so they must go through `read-key'.
+  (if touch-screen-events-received
       (read-key nil
                 ;; Normally `read-key' discards all mouse button
                 ;; down events.  However, we want them here.
