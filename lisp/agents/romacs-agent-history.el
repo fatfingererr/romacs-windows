@@ -385,6 +385,20 @@ whether some of it is unread still."
     (cons (funcall (romacs-agent-history--get harness :page-events) (plist-get page :items) more below)
           more)))
 
+(defun romacs-agent-history-open-logs (harness logs &optional budget)
+  "The last page of HARNESS's LOGS (each PATH or (PATH . END), oldest
+first), read within BUDGET: (EVENTS . HANDLE), HANDLE naming the unread
+rest for `romacs-agent-history-page' and `romacs--harness-log-close', nil
+when read whole."
+  (if-let* ((handle (romacs--harness-log-open logs)))
+      (let ((keep nil))
+        (unwind-protect
+            (let ((page (romacs-agent-history-page harness handle budget)))
+              (setq keep (and (cdr page) handle))
+              (cons (car page) keep))
+          (unless keep (romacs--harness-log-close handle))))
+    (list nil)))
+
 (defun romacs-agent-history-open-page (harness imported &optional budget)
   "The last page of the transcript IMPORTED names (:path, and :size, how
 much of it was the harness's before Romacs went on with it), read by
@@ -394,14 +408,7 @@ rest of it, for `romacs-agent-history-page' and then
 is gone."
   (let ((path (plist-get imported :path)))
     (when (file-readable-p path)
-      (if-let* ((handle (romacs--harness-log-open (list (cons path (plist-get imported :size))))))
-          (let ((keep nil))
-            (unwind-protect
-                (let ((page (romacs-agent-history-page harness handle budget)))
-                  (setq keep (and (cdr page) handle))
-                  (cons (car page) keep))
-              (unless keep (romacs--harness-log-close handle))))
-        (list nil)))))
+      (romacs-agent-history-open-logs harness (list (cons path (plist-get imported :size))) budget))))
 
 (defun romacs-agent-history--window (harness imported)
   "The transcript IMPORTED names read whole by HARNESS's history: its last

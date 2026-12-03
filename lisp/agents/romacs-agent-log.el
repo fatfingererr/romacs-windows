@@ -82,6 +82,8 @@
 (declare-function romacs-agent--codex-questions "romacs-agent-codex" (params))
 (declare-function romacs-agent-history-events "romacs-agent-history" (harness imported))
 (declare-function romacs-agent-history-paged-p "romacs-agent-history" (harness))
+(declare-function romacs-agent-history-segment-logs "romacs-agent-history" (session))
+(declare-function romacs-agent-history-open-logs "romacs-agent-history" (harness logs &optional budget))
 (declare-function romacs-agent-history-open-page "romacs-agent-history" (harness imported &optional budget))
 (declare-function romacs-agent-history-page "romacs-agent-history" (harness handle &optional budget below))
 (declare-function romacs--harness-log-close "crates/romacs-vm/src/prims/agent_log.rs" (handle))
@@ -2030,20 +2032,44 @@ end of, to draw above as asked (`romacs-agent-log-earlier')."
                                     (lambda () (dolist (event (nreverse above)) (romacs-agent-log-draw session event))))
       (unless more (romacs-agent-log--close-transcript)))))
 
-(cl-defmethod romacs-agent-log-source-fill ((_source romacs-agent-log-local-source) session)
-  "Draw SESSION's last `romacs-agent-log-turns' turns from its records."
-  (let* ((from (romacs-agent-tail-start session romacs-agent-log-turns romacs-agent-log-records)))
-    (setq romacs-agent-log--from from)
-    (when from
+(defun romacs-agent-log--draw-harness-logs (session harness logs)
+  "Draw the tail page of HARNESS's LOGS for SESSION, keeping any unread
+rest to draw above on `romacs-agent-log-earlier'.  Return events drawn."
+  (require 'romacs-agent-history)
+  (pcase-let ((`(,events . ,handle) (romacs-agent-history-open-logs harness logs)))
+    (setq romacs-agent-log--from (and handle 'transcript))
+    (when handle
+      (let ((inhibit-quit t)) (romacs-agent-log--keep-transcript handle harness))
       (romacs-agent-log--writing
         (save-excursion
           (goto-char (point-min))
-          (insert (romacs-agent-log--earlier-line from)))))
-    ;; From its start: an imported session's harness transcript first.
-    (when-let* (((null from)) (imported (romacs-agent-imported session)))
-      (romacs-agent-log-draw-imported session imported))
-    (romacs-agent-log--replay session from nil)
-    (romacs-agent-log--sync-asks session)))
+          (insert (romacs-agent-log--earlier-line 'transcript)))))
+    (dolist (event events) (romacs-agent-log-draw session event))
+    (romacs-agent-log--close-stream)
+    events))
+
+(cl-defmethod romacs-agent-log-source-fill ((_source romacs-agent-log-local-source) session)
+  "Draw SESSION's last turns: from its harness logs when it has no live
+host and its segments resolve for a paged harness, else from its records."
+  (let ((logs (unless (romacs-agent--live-host-p session)
+                (require 'romacs-agent-history)
+                (romacs-agent-history-segment-logs session))))
+    (if logs
+        (progn
+          (romacs-agent-log--draw-harness-logs session (car logs) (cdr logs))
+          (romacs-agent-log--sync-asks session))
+      (let* ((from (romacs-agent-tail-start session romacs-agent-log-turns romacs-agent-log-records)))
+        (setq romacs-agent-log--from from)
+        (when from
+          (romacs-agent-log--writing
+            (save-excursion
+              (goto-char (point-min))
+              (insert (romacs-agent-log--earlier-line from)))))
+        ;; From its start: an imported session's harness transcript first.
+        (when-let* (((null from)) (imported (romacs-agent-imported session)))
+          (romacs-agent-log-draw-imported session imported))
+        (romacs-agent-log--replay session from nil)
+        (romacs-agent-log--sync-asks session)))))
 
 (defun romacs-agent-log--sync-asks (session)
   "What SESSION waits on now is what its chat shows waiting, whatever its

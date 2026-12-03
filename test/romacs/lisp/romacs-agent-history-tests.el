@@ -686,6 +686,130 @@ replacement prompt branching from the first."
             (should-not (romacs-agent-history-segment-logs missing))))
       (delete-directory root t))))
 
+(ert-deftest romacs-agent-history-stored-chat-opens-from-harness-log-pages ()
+  ;; A stored Claude chat with no live host fills from its harness log pages
+  ;; (single or multi-segment) without reading its journal, and pages up to
+  ;; the first prompt; a live host or missing log keeps the journal path.
+  (skip-unless (fboundp 'romacs--harness-log-open))
+  (let* ((root (make-temp-file "romacs-stored-chat-" t))
+         (dir (expand-file-name "s1" root))
+         (claude-dir (expand-file-name "claude-cfg" root))
+         (proj (expand-file-name "projects/-tmp-p" claude-dir))
+         (id1 "aaaaaaaa-1111-4111-8111-111111111111")
+         (id2 "bbbbbbbb-2222-4222-8222-222222222222")
+         (log1 (expand-file-name (concat id1 ".jsonl") proj))
+         (log2 (expand-file-name (concat id2 ".jsonl") proj)))
+    (unwind-protect
+        (progn
+          (make-directory dir t)
+          (make-directory proj t)
+          (romacs-agent-history-tests--delegated-calls log1 15)
+          (romacs-agent-history-tests--delegated log2)
+          (let ((session (romacs-agent--make :id "s1" :harness 'claude :provider "claude"
+                                             :config-dir claude-dir :cwd "/tmp/p" :dir dir
+                                             :title "stored" :state 'idle
+                                             :tools (make-hash-table :test #'equal)
+                                             :streamed (make-hash-table :test #'equal))))
+            (romacs-agent--set-segments session (list (list :harness 'claude :config-dir claude-dir :id id1)
+                                                      (list :harness 'claude :config-dir claude-dir :id id2)))
+            (with-temp-buffer
+              (romacs-agent-log-mode)
+              (setq romacs-agent-log--session session
+                    romacs-agent-log--end (point-min-marker)
+                    romacs-agent-log--input (point-min-marker))
+              (set-marker-insertion-type romacs-agent-log--end t)
+              (cl-letf (((symbol-function 'romacs-agent-tail-start)
+                         (lambda (&rest _) (error "stored chat should not query journal tail")))
+                        ((symbol-function 'romacs-agent-log--replay)
+                         (lambda (&rest _) (error "stored chat should not replay journal")))
+                        ((symbol-function 'romacs-agent-log--sync-asks) #'ignore))
+                (romacs-agent-log-source-fill romacs-agent-log-local session))
+              (should (eq romacs-agent-log--from 'transcript))
+              (should (string-search "the delegated tail" (buffer-string)))
+              (should-not (string-search "the delegated brief" (buffer-string)))
+              (let ((pages 0))
+                (while (and romacs-agent-log--from (< (cl-incf pages) 100))
+                  (romacs-agent-log-earlier)))
+              (should-not romacs-agent-log--transcript)
+              (let ((text (buffer-substring-no-properties (point-min) romacs-agent-log--end)))
+                (should (< (string-search "the delegated brief" text)
+                           (string-search "filler 0015" text)
+                           (string-search "the delegated tail" text)))))
+            ;; Live host keeps the journal path.
+            (let ((replayed nil))
+              (with-temp-buffer
+                (romacs-agent-log-mode)
+                (setq romacs-agent-log--session session
+                      romacs-agent-log--end (point-min-marker)
+                      romacs-agent-log--input (point-min-marker))
+                (set-marker-insertion-type romacs-agent-log--end t)
+                (cl-letf (((symbol-function 'romacs-agent--live-host-p) (lambda (_) t))
+                          ((symbol-function 'romacs-agent-tail-start) (lambda (&rest _) nil))
+                          ((symbol-function 'romacs-agent-log--replay) (lambda (&rest _) (setq replayed t)))
+                          ((symbol-function 'romacs-agent-log--sync-asks) #'ignore))
+                  (romacs-agent-log-source-fill romacs-agent-log-local session))
+                (should replayed)))))
+      (delete-directory root t))))
+
+(ert-deftest romacs-agent-history-stored-chat-matches-history-view-properties ()
+  ;; Golden chat properties: opening a fixture Claude log as a stored chat
+  ;; yields the same text, faces, entry kinds and tool payloads as the
+  ;; read-only history view.
+  (skip-unless (fboundp 'romacs--harness-log-open))
+  (let* ((root (make-temp-file "romacs-golden-stored-" t))
+         (dir (expand-file-name "s1" root))
+         (claude-dir (expand-file-name "claude-cfg" root))
+         (proj (expand-file-name "projects/-tmp-p" claude-dir))
+         (id "cccccccc-3333-4333-8333-333333333333")
+         (log (expand-file-name (concat id ".jsonl") proj))
+         (view nil))
+    (cl-flet ((props-of (buf end)
+                (with-current-buffer buf
+                  (let ((text (buffer-substring-no-properties (point-min) end))
+                        (spans nil) (pos (point-min)))
+                    (while (< pos end)
+                      (let* ((next (min end
+                                        (next-single-property-change pos 'face nil end)
+                                        (next-single-property-change pos 'romacs-agent-log-entry nil end)
+                                        (next-single-property-change pos 'romacs-agent-log-full nil end))))
+                        (let ((full (get-text-property pos 'romacs-agent-log-full)))
+                          (push (list (- pos (point-min)) (- next (point-min))
+                                      (get-text-property pos 'face)
+                                      (get-text-property pos 'romacs-agent-log-entry)
+                                      (and full (cons (if (hash-table-p (car full)) (json-serialize (car full)) (car full))
+                                                      (cdr full))))
+                                spans))
+                        (setq pos next)))
+                    (cons text (nreverse spans))))))
+      (unwind-protect
+          (progn
+            (make-directory dir t)
+            (make-directory proj t)
+            (romacs-agent-history-tests--delegated-calls log 5)
+            (save-window-excursion
+              (setq view (romacs-agent-history-open
+                          (list :path log :title "g" :harness 'claude :provider "claude" :id id :cwd "/tmp/p"))))
+            (let* ((expected (props-of view (buffer-local-value 'romacs-agent-log--end view)))
+                   (session (romacs-agent--make :id "s1" :harness 'claude :provider "claude"
+                                                :config-dir claude-dir :cwd "/tmp/p" :dir dir
+                                                :title "g" :state 'idle :harness-session id
+                                                :tools (make-hash-table :test #'equal)
+                                                :streamed (make-hash-table :test #'equal)))
+                   (actual nil))
+              (with-temp-buffer
+                (romacs-agent-log-mode)
+                (setq romacs-agent-log--session session
+                      romacs-agent-log--end (point-min-marker)
+                      romacs-agent-log--input (point-min-marker))
+                (set-marker-insertion-type romacs-agent-log--end t)
+                (cl-letf (((symbol-function 'romacs-agent-log--sync-asks) #'ignore))
+                  (romacs-agent-log-source-fill romacs-agent-log-local session))
+                (setq actual (props-of (current-buffer) romacs-agent-log--end)))
+              (should (equal (car actual) (car expected)))
+              (should (equal (cdr actual) (cdr expected)))))
+        (when (buffer-live-p view) (kill-buffer view))
+        (delete-directory root t)))))
+
 (ert-deftest romacs-agent-history-reads-a-transcript-however-spaced ()
   ;; A transcript written again by another JSON writer, spaced: read as one
   ;; the harness wrote compactly.
