@@ -140,8 +140,7 @@ When generating `package--builtins', this overrides what the description
 would otherwise be.")
 
 (defvar finder--builtins-alist
-  '(("calc" . calc)
-    ("ede"  . ede)
+  '(("ede"  . ede)
     ("erc"  . erc)
     ("eshell" . eshell)
     ("international" . emacs)
