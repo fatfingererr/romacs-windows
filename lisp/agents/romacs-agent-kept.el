@@ -644,32 +644,16 @@ folded yet."
     (romacs-agent--set-segments session (romacs-agent--segments-of (gethash "segments" manifest)))
     session))
 
-(defun romacs-agent--load-live-cutover (session manifest)
-  "Fast-load SESSION when a live supervisor listens, avoiding full folds.
-Ring hosts initialize from `status.json' and attach from 0; old hosts whose
-kept state is absent or stale attach from the old store's last turn start."
-  (when (romacs-agent--supervisor-listens-p session)
-    (cond
-     ((romacs-agent--ring-host-p session)
-      (when-let* ((status (romacs-agent--read-status session)))
-        (romacs-agent--apply-status session status t))
-      (romacs-agent--load-rest session manifest)
-      t)
-     (t
-      (let ((from (romacs-agent--restore-kept session (and (romacs-agent--fold-aside-p session 0)
-                                                           romacs-agent-fold-bytes))))
-        (if (or (eq from 'beyond) (romacs-agent--fold-aside-p session from))
-            (progn
-              (when-let* ((turn-seq (romacs-agent--old-host-turn-seq session)))
-                (let ((before (max 0 (1- turn-seq))))
-                  (setf (romacs-agent-seq session) before)
-                  (when (romacs-agent-events-p session)
-                    (setf (romacs-agent-journal-start session) before))))
-              (romacs-agent--load-rest session manifest)
-              t)
-          (when from (setf (romacs-agent-journal-start session) from))
-          (romacs-agent--load-rest session manifest)
-          t))))))
+(defun romacs-agent--load-ring (session manifest)
+  "Fast-load SESSION when a live ring supervisor listens, skipping folds.
+Returns non-nil for live ring hosts; non-ring live hosts (old hosts,
+Codex, agy) return nil and keep the shared restore path unchanged."
+  (when (and (romacs-agent--supervisor-listens-p session)
+             (romacs-agent--ring-host-p session))
+    (when-let* ((status (romacs-agent--read-status session)))
+      (romacs-agent--apply-status session status t))
+    (romacs-agent--load-rest session manifest)
+    t))
 
 (defun romacs-agent--load (dir)
   "The session recorded in DIR, attached when its supervisor runs.  A long
@@ -690,7 +674,7 @@ once, and loads on once its kept state is written."
         ;; supervisor's replay from that record, or here.  A read that
         ;; fails leaves it unknown, not half loaded: the next ask loads it.
         (condition-case err
-            (unless (romacs-agent--load-live-cutover session manifest)
+            (unless (romacs-agent--load-ring session manifest)
               (let ((from (romacs-agent--restore-kept session (and (romacs-agent--fold-aside-p session 0)
                                                                    romacs-agent-fold-bytes))))
                 (if (or (eq from 'beyond) (romacs-agent--fold-aside-p session from))

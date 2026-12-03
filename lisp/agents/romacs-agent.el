@@ -49,7 +49,6 @@
 (declare-function romacs-agent--moved "romacs-agent-pools" (session from to limited))
 (declare-function romacs-agent-events-end "romacs-agent-events" (session))
 (declare-function romacs-agent-events-last "romacs-agent-events" (session needles predicate))
-(declare-function romacs-agent-events-last-turn-seq "romacs-agent-events" (session))
 (declare-function romacs-agent-events-own "romacs-agent-events" (session))
 (declare-function romacs-agent-events-p "romacs-agent-events" (session))
 (declare-function romacs-agent-events-pager "romacs-agent-events" (session))
@@ -3520,25 +3519,6 @@ Return `(:meta HASH :records LIST)' for a ring host, or nil otherwise."
               (when (process-live-p proc) (delete-process proc))))
         (error nil)))))
 
-(defun romacs-agent--turn-start-in-p (in)
-  "Whether hash table IN is a user-prompt turn start, not a control reply."
-  (and (hash-table-p in)
-       (or (equal (gethash "type" in) "user")
-           (member (gethash "method" in) '("turn/start" "session/prompt"))
-           (not (eq (gethash "prompt" in :absent) :absent)))))
-
-(defun romacs-agent--old-host-turn-seq (session)
-  "Seq of SESSION's last user-prompt turn start in its old store or journal.
-Used for old-host cut-over so attaching skips folding the full store."
-  (if (romacs-agent-events-p session)
-      (romacs-agent-events-last-turn-seq session)
-    (when-let* ((rec (romacs-agent--journal-last
-                      session '("\"in\":")
-                      (lambda (r) (romacs-agent--turn-start-in-p (gethash "in" r)))))
-                (seq (gethash "seq" rec))
-                ((integerp seq)))
-      seq)))
-
 (defun romacs-agent--attachment-record-kind (record notes-only)
   "Classify RECORD received by an attachment.
 NOTES-ONLY is non-nil when the connection was opened for a notes host."
@@ -3559,32 +3539,31 @@ INPUT-SEQ and COMPLETED-SEQ say whether the last turn is still underway."
         (t 'idle)))
 
 (defun romacs-agent--apply-ring-attached (session process record)
-  "Apply ring-host metadata from attached RECORD to SESSION and PROCESS."
+  "Apply ring-host metadata from attached RECORD to SESSION and PROCESS.
+Returns `(STATE . REATTACH-EVENT)' for ring hosts, or nil."
   (when (and (hash-table-p record) (eq (gethash "ring" record) t))
     (process-put process 'ring-host t)
     (let ((ring-state (romacs-agent--apply-status session record))
-          (gap-info (process-get process 'ring-gap)))
+          (gap (or (eq (gethash "gap" record) t) (and (process-get process 'ring-gap) t))))
       (process-put process 'ring-gap nil)
-      (when (or (eq (gethash "gap" record) t) gap-info)
-        (romacs-agent--raise
-         session (list :type 'ring-gap
-                       :turn-log (or (romacs-agent--value (gethash "turnLog" record))
-                                     (plist-get gap-info :turn-log)))))
-      ring-state)))
+      (cons ring-state
+            (list :type 'ring-reattach :host-seq (or (gethash "seq" record) 0) :gap gap)))))
 
 (defun romacs-agent--supervisor-attached (session process &optional record)
   "Finish SESSION's replay from PROCESS (with ack RECORD) and let work go."
   (romacs-agent--kept session process)
   (romacs-agent--send-held session process)
   (remhash session romacs-agent--reattaching)
-  (let ((ring-state (romacs-agent--apply-ring-attached session process record)))
+  (let ((ring (romacs-agent--apply-ring-attached session process record)))
     (when (eq (romacs-agent-state session) 'detached)
       (setf (romacs-agent-state session)
-            (or ring-state
+            (or (car ring)
                 (romacs-agent--attached-state (> (hash-table-count (romacs-agent-approvals session)) 0)
                                               (romacs-agent-input-seq session)
                                               (romacs-agent-completed-seq session))))
-      (romacs-agent--raise session (list :type 'status :text "attached"))))
+      (romacs-agent--raise session (list :type 'status :text "attached")))
+    (when (cdr ring)
+      (romacs-agent--raise session (cdr ring))))
   (setf (romacs-agent-caught-up session) t)
   (romacs-agent--run-hook 'romacs-agent-caught-up-functions session)
   (romacs-agent--keep-soon session)
@@ -3602,10 +3581,7 @@ INPUT-SEQ and COMPLETED-SEQ say whether the last turn is still underway."
       ('journal
        (unless notes-only (romacs-agent--kept session process))
        (romacs-agent--record session record))
-      ('gap
-       (process-put process 'ring-gap
-                    (list :gap (gethash "gap" record)
-                          :turn-log (romacs-agent--value (gethash "turnLog" record)))))
+      ('gap (process-put process 'ring-gap t))
       ('notes-refused (delete-process process))
       ('notes-attached
        (process-put process 'attached t)

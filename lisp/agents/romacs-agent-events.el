@@ -214,18 +214,6 @@ Uses the `events_kind' index, bounded by SESSION's note count."
                                     " and json_extract(record, '$.note.type') = ?")
                          (list (romacs-agent-id session) end type)))))
 
-(defun romacs-agent-events-last-turn-seq (session)
-  "Seq of SESSION's last user-prompt input record in SQLite, or nil.
-Skips control responses and uses the `events_kind' index."
-  (when-let* ((db (romacs-agent-events--db)))
-    (caar (sqlite-select db (concat "select seq from events indexed by events_kind"
-                                    " where session = ? and kind = 'in'"
-                                    " and (json_extract(record, '$.in.type') = 'user'"
-                                    "      or json_extract(record, '$.in.method') in ('turn/start', 'session/prompt')"
-                                    "      or json_extract(record, '$.in.prompt') is not null)"
-                                    " order by seq desc limit 1")
-                         (list (romacs-agent-id session))))))
-
 (defun romacs-agent-events-run-harness (session end)
   "The harness SESSION's last run note up to seq END names, a symbol, or
 nil when none names one."
