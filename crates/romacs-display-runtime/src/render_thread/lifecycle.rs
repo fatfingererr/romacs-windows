@@ -223,13 +223,11 @@ impl RenderApp {
 
     /// The loop wake's work for the surfaces other threads feed: models,
     /// documents and the browser's frames.
-    fn service_surfaces(&mut self, now: romacs_display_protocol::frame_time::EventTime, event_loop: &dyn ActiveEventLoop) {
+    fn service_surfaces(&mut self, now: romacs_display_protocol::frame_time::EventTime) {
         self.service_models(now);
         self.render_dirty_documents(now.into_instant());
         #[cfg(target_os = "linux")]
-        self.service_browser_frames(event_loop);
-        #[cfg(not(target_os = "linux"))]
-        let _ = event_loop;
+        self.service_browser_frames();
     }
 
     pub(super) fn handle_about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
@@ -331,7 +329,7 @@ impl RenderApp {
             event_loop.set_control_flow(self.startup_control_flow());
             return;
         }
-        self.service_surfaces(now, event_loop);
+        self.service_surfaces(now);
         self.refresh_monitor_snapshot(event_loop, true);
         self.complete_pending_scale_changes();
         self.presentation_observer.dispatch_pending();

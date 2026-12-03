@@ -1,7 +1,8 @@
 //! The render thread's side of the browser's frames
 //! (`crate::browser_frames`): it starts the import thread on the frame
-//! socket the session attaches, keeps the page→surface bindings, hands the
-//! thread each new device, and installs the textures it leaves.
+//! socket the session attaches, as the attach arrives, keeps the
+//! page→surface bindings, hands the thread each new device, and installs
+//! the textures it leaves.
 
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
@@ -14,8 +15,12 @@ use super::RenderApp;
 #[derive(Default)]
 pub(crate) struct BrowserFrames {
     shared: Arc<Shared>,
-    /// A socket attached and not yet read by a thread.
+    /// A socket attached before the event loop's waker was known, for the
+    /// first command drain that knows it to start.
     pending: Option<UnixStream>,
+    /// The event loop's waker, which the import thread calls after each
+    /// copy; known from the first command drain of the running loop.
+    waker: Option<winit::event_loop::EventLoopProxy>,
     /// The socket the running thread reads, to end it by.
     reading: Option<UnixStream>,
     /// Which device the renderer has: one more for each it made.
@@ -23,13 +28,28 @@ pub(crate) struct BrowserFrames {
 }
 
 impl RenderApp {
-    /// The helper's frame socket: a new import thread reads it, and the
-    /// last one's socket is shut, which ends that thread.
+    /// The helper's frame socket: a new import thread reads it from now on
+    /// (from the loop's first command drain, before the loop runs), and
+    /// the last one's socket is shut, which ends that thread.
     pub(super) fn handle_browser_frames_attach(&mut self, stream: UnixStream) {
         if let Some(old) = self.browser_frames.reading.take() {
             let _ = old.shutdown(std::net::Shutdown::Both);
         }
-        self.browser_frames.pending = Some(stream);
+        match self.browser_frames.waker.clone() {
+            Some(waker) => self.start_browser_frames(stream, waker),
+            None => self.browser_frames.pending = Some(stream),
+        }
+    }
+
+    /// The running event loop's WAKER, as a command drain begins: a socket
+    /// attached before it was known is read from now on.
+    pub(super) fn note_browser_waker(&mut self, waker: &winit::event_loop::EventLoopProxy) {
+        if self.browser_frames.waker.is_none() {
+            self.browser_frames.waker = Some(waker.clone());
+        }
+        if let Some(stream) = self.browser_frames.pending.take() {
+            self.start_browser_frames(stream, waker.clone());
+        }
     }
 
     /// Paints of PAGE show as SURFACE from its next paint on. A surface the
@@ -73,12 +93,9 @@ impl RenderApp {
         self.comms.tell(crate::thread_comm::Fact::BrowserDisplay(None));
     }
 
-    /// Start the import thread on an attached socket, install the textures
-    /// it made and redraw what it painted.
-    pub(super) fn service_browser_frames(&mut self, event_loop: &dyn winit::event_loop::ActiveEventLoop) {
-        if let Some(stream) = self.browser_frames.pending.take() {
-            self.start_browser_frames(stream, event_loop.create_proxy());
-        }
+    /// Install the textures the import thread made and redraw what it
+    /// painted.
+    pub(super) fn service_browser_frames(&mut self) {
         let mail = self.browser_frames.shared.take_mail();
         let generation = self.browser_frames.generation;
         let mut changed = mail.painted;
@@ -116,3 +133,6 @@ impl RenderApp {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
