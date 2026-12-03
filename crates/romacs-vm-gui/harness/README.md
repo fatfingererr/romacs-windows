@@ -304,9 +304,12 @@ python3 -B crates/romacs-vm-gui/harness/perfbench/perfbench.py --list   # every 
   `font-lock-ensure`, and Org's `ORG-NEWS`.
 * `syntax`: `syntax-ppss` after an edit, `scan-lists`, `forward-comment`, a
   key in the middle and `font-lock-ensure`, on `subr.el` in emacs-lisp-mode
-  and `fileio.c` and `xdisp.c` in c-mode and c-ts-mode.  `xdisp.c`'s c-mode
-  `font-lock-ensure` is left out: `fileio.c`'s says the same at a fraction of
-  the time.  Also by file and mode: `c-ts-mode`, `xdisp.c`, ...
+  and `fileio.c` and `xdisp.c` in c-ts-mode, both engines on the C grammar
+  Romacs links (perfbench builds it for GNU; the header names each engine's).
+  Rows named "GNU cc-mode (reference)" call c-mode: CC Mode in GNU, which most
+  GNU users run, and c-ts-mode in Romacs, which has no CC Mode C mode.
+  `xdisp.c`'s `font-lock-ensure` is left out there: `fileio.c`'s says the same
+  at a fraction of the time.  Also by file and mode: `c-ts-mode`, `xdisp.c`, ...
 * `lisp`: the call path (named and closure calls, `mapcar`, `dolist` +
   `funcall`), uncompiled Lisp (less a run that only loads it), core primitives (hash tables, `assq`,
   `plist-get`, `format`, `concat`, `string-match`, `intern`, insertion), and
@@ -761,7 +764,8 @@ no startup screen over the fixture. Neither Emacs runs with -Q, and the
 fresh HOME holds no init file. An Emacs visits a fixture file as a user
 does, its mode picked through `auto-mode-alist` and
 `major-mode-remap-alist`, except on rows named for one mode (c-ts,
-c-classic, rust), which call that mode. The header names each Emacs
+cc-mode-reference, rust), which call that mode. cc-mode-reference is GNU's
+CC Mode, a reference only GNU runs: Romacs's c-mode is c-ts-mode. The header names each Emacs
 row's major mode. Each app keeps its own electric pairs,
 indentation, line numbers, mode line, bars and caret shape. Romacs runs
 `--loadup`, as an installed session does. Before any session the harness
@@ -797,8 +801,10 @@ wlr-randr, Iosevka, and the selected apps. Supply the Romacs release as
 `--romacs` and its matching tree with `--runtime` (the repository by
 default). `--lisp` and `ROMACS_LISP_DIR` can select the Lisp directory
 for that tree. The GNU oracle comes from `ROMACS_GNU_ORACLE` or `--gnu`.
-`--grammars DIR` supplies compatible C and Rust tree-sitter libraries for
-both Emacsen if their normal lookup cannot find them. Active parsers are
+`--grammars DIR` supplies C and Rust tree-sitter libraries to both Emacsen.
+By default the harness builds the grammars Romacs links, so GNU's c-ts and
+rust rows parse with the same grammars, and the header names each Emacs's C
+grammar. Active parsers are
 checked before tree-sitter workloads. The chat fixture uses a local fake
 Codex app-server and needs the Romacs agent host and MCP companions on
 PATH. Use `--agent-bin-dir DIR` to prepend their directory for chat.
