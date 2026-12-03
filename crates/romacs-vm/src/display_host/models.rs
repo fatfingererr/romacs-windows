@@ -57,13 +57,13 @@ impl Vm {
                 self.push(&mut items, ":triangles", counts);
             }
             ModelEvent::Failed { error } => {
-                let error = self.text(error);
+                let error = self.lisp_text(error);
                 self.push(&mut items, ":error", error);
             }
             ModelEvent::Error { req, error } => {
                 let req = req.map_or(Value::NIL, integer);
                 self.push(&mut items, ":req", req);
-                let error = self.text(error);
+                let error = self.lisp_text(error);
                 self.push(&mut items, ":error", error);
             }
             ModelEvent::View { view, rev } => {
@@ -93,7 +93,7 @@ impl Vm {
         items.extend([key, value]);
     }
 
-    fn text(&mut self, text: &str) -> Value {
+    fn lisp_text(&mut self, text: &str) -> Value {
         self.make_lisp_string(text.as_bytes().to_vec(), !text.is_ascii())
     }
 

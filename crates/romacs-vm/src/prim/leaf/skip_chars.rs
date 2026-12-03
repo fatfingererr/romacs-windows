@@ -4,7 +4,7 @@ use super::casing::CaseReader;
 
 /// Characters between two looks at the quit probe.
 const POLL: usize = super::quit_poll::POLL_STEPS as usize;
-use crate::coordinates::{ByteOffset, CharOffset};
+use crate::coordinates::CharOffset;
 
 struct CharacterSet {
     negate: bool,
@@ -176,11 +176,9 @@ impl Leaf<'_> {
             if ended { break; }
             self.native_poll()?;
         }
-        match self.vm.objects.entry_mut(index) {
-            data::Object::Buffer(buffer) => buffer.point = buffer.byte_of_char(CharOffset(at)).map_err(Fault::Error)?,
-            data::Object::ByteBuffer(buffer) => buffer.point = ByteOffset(at),
-            _ => unreachable!(),
-        }
+        let mut text = self.vm.text_at_mut(index).map_err(Fault::Error)?;
+        let point = text.read().byte_of_char(CharOffset(at)).map_err(Fault::Error)?;
+        text.set_point(point);
         Value::integer(at as i64 - start as i64).map_err(Fault::Error)
     }
 }

@@ -247,6 +247,18 @@ fn render_is_exactly_as_wide_as_asked_on_white() {
 }
 
 #[test]
+fn bounded_prefetch_renders_the_loaded_page_within_the_texture_limit() {
+    let engine = Engine::with_workers(1);
+    let doc = open(&engine, &fixture("bounded"));
+    let (sender, receiver) = channel();
+    engine.render_with_limit(job(doc, 3, 128, Priority::Ahead), Some(64),
+        Box::new(move |result| sender.send(result).expect("send")));
+    let pixels = receiver.recv_timeout(WAIT).expect("callback").expect("render");
+    assert_eq!((pixels.width, pixels.height), (48, 64));
+    assert_eq!(pixels.rgba.len(), 48 * 64 * 4);
+}
+
+#[test]
 fn invert_reverses_the_colours() {
     let engine = Engine::with_workers(2);
     let doc = open(&engine, &fixture("invert"));

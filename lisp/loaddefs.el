@@ -7100,54 +7100,6 @@ Turning on DNS mode runs `dns-mode-hook'.
 (register-definition-prefixes "dns-mode" '("dns-mode-"))
 
 
-;;; Generated autoloads from doc-view.el
-
-(autoload 'doc-view-mode-p "doc-view"
-"Return non-nil if document type TYPE is available for `doc-view'.
-Document types are symbols like `dvi', `ps', `pdf', `epub',
-`cbz', `fb2', `xps', `oxps', or `odf' (any OpenDocument format).
-
-(fn TYPE)")
-(autoload 'doc-view-mode "doc-view"
-"Major mode in DocView buffers.
-
-DocView Mode is an Emacs document viewer.  It displays PDF, PS
-and DVI files (as PNG or SVG images) in Emacs buffers.
-
-You can use \\<doc-view-mode-map>\\[doc-view-toggle-display] to
-toggle between displaying the document or editing it as text.
-\\{doc-view-mode-map}" t)
-(autoload 'doc-view-mode-maybe "doc-view"
-"Switch to `doc-view-mode' if possible.
-If the required external tools are not available, then fallback
-to the next best mode.")
-(autoload 'doc-view-minor-mode "doc-view"
-"Toggle displaying buffer via Doc View (Doc View minor mode).
-
-See the command `doc-view-mode' for more information on this mode.
-
-This is a minor mode.  If called interactively, toggle the `Doc-View
-minor mode' mode.  If the prefix argument is positive, enable the mode,
-and if it is zero or negative, disable the mode.
-
-If called from Lisp, toggle the mode if ARG is `toggle'.  Enable the
-mode if ARG is nil, omitted, or is a positive number.  Disable the mode
-if ARG is a negative number.
-
-To check whether the minor mode is enabled in the current buffer,
-evaluate the variable `doc-view-minor-mode'.
-
-The mode's hook is called both when the mode is enabled and when it is
-disabled.
-
-(fn &optional ARG)" t)
-(autoload 'doc-view-bookmark-jump "doc-view"
-"
-
-(fn BMK)")
-(register-definition-prefixes "doc-view" '("doc-view-"))
-
-
 ;;; Generated autoloads from progmodes/dockerfile-ts-mode.el
 
 (autoload 'dockerfile-ts-mode "dockerfile-ts-mode"
@@ -14496,33 +14448,6 @@ mode.
 (register-definition-prefixes "hilit-chg" '("highlight-" "hilit-chg-"))
 
 
-;;; Generated autoloads from hippie-exp.el
-
-(defvar hippie-expand-try-functions-list '(try-complete-file-name-partially try-complete-file-name try-expand-all-abbrevs try-expand-list try-expand-line try-expand-dabbrev try-expand-dabbrev-all-buffers try-expand-dabbrev-from-kill try-complete-lisp-symbol-partially try-complete-lisp-symbol)
-"The list of expansion functions tried in order by `hippie-expand'.
-To change the behavior of `hippie-expand', remove, change the order of,
-or insert functions in this list.")
-(custom-autoload 'hippie-expand-try-functions-list "hippie-exp" t)
-(autoload 'hippie-expand "hippie-exp"
-"Try to expand text before point, using multiple methods.
-The expansion functions in `hippie-expand-try-functions-list' are
-tried in order, until a possible expansion is found.  Repeated
-application of `hippie-expand' inserts successively possible
-expansions.
-With a positive numeric argument, jumps directly to the ARG next
-function in this list.  With a negative argument or just \\[universal-argument],
-undoes the expansion.
-
-(fn ARG)" t)
-(autoload 'make-hippie-expand-function "hippie-exp"
-"Construct a function similar to `hippie-expand'.
-Make it use the expansion functions in TRY-LIST.  An optional second
-argument VERBOSE non-nil makes the function verbose.
-
-(fn TRY-LIST &optional VERBOSE)")
-(register-definition-prefixes "hippie-exp" '("he-" "hippie-expand-" "try-"))
-
-
 ;;; Generated autoloads from hl-line.el
 
 (autoload 'hl-line-mode "hl-line"
@@ -14872,6 +14797,16 @@ If optional argument FILES-ONLY is non-nil, then add a filter for
 buffers which are visiting a file.
 
 (fn &optional FILES-ONLY)" t)
+(defalias 'list-buffers #'ibuffer)
+(defalias 'buffer-menu #'ibuffer)
+(defalias 'buffer-menu-other-window #'ibuffer-other-window)
+(autoload 'list-buffers-noselect "ibuffer"
+"Create and return an Ibuffer buffer listing buffers without selecting it.
+If FILES-ONLY is non-nil, list only file-visiting buffers.
+If BUFFER-LIST is non-nil (a list of buffers or a function returning one),
+restrict the listing to those buffers.
+
+(fn &optional FILES-ONLY BUFFER-LIST)")
 (autoload 'ibuffer-other-window "ibuffer"
 "Like `ibuffer', but displayed in another window by default.
 If optional argument FILES-ONLY is non-nil, then add a filter for
