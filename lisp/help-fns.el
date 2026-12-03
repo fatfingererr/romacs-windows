@@ -278,6 +278,8 @@ interactive command."
     (list fn)))
 
 (declare-function project-combine-directories "project" (&rest lists))
+(declare-function xref-matches-in-directory "xref"
+                  (regexp files dir ignores &optional delimited))
 
 (cl-defmethod xref-backend-references ((_backend (eql 'elisp)) identifier
                                        &context (major-mode help-mode))
@@ -286,13 +288,13 @@ interactive command."
      (message "Searching %s..." dir)
      (redisplay)
      (prog1
-         (xref-references-in-directory identifier dir)
+         (xref-matches-in-directory (regexp-quote identifier) "*.el" dir nil
+                                    'symbol)
        (message "Searching %s... done" dir)))
    (project-combine-directories (elisp-load-path-roots))))
 
 (defun help-fns--setup-xref-backend ()
-  (add-hook 'xref-backend-functions #'elisp--xref-backend nil t)
-  (setq-local semantic-symref-filepattern-alist '((help-mode "*.el"))))
+  (add-hook 'xref-backend-functions #'elisp--xref-backend nil t))
 
 ;;;###autoload
 (defun describe-function (function)
@@ -1633,32 +1635,24 @@ by this command."
     (help-fns--ensure-empty-line)))
 
 (add-hook 'help-fns-describe-variable-functions #'help-fns--customize-variable)
-(defun help-fns--customize-variable (variable &optional text)
-  ;; Make a link to customize if this variable can be customized.
-  (when (custom-variable-p variable)
-    (let ((customize-label "customize")
-          (custom-set (get variable 'custom-set))
-          (opoint (with-current-buffer standard-output
-                    (point))))
-      (princ (concat "  You can " customize-label (or text " this variable.")))
-      (when (and custom-set
-                 ;; Don't override manually written documentation.
-                 (not (string-match (rx word-start "setopt" word-end)
-                                    (documentation-property
-                                     variable 'variable-documentation))))
-        (princ (substitute-quotes
-                (concat "\n  Setting this variable directly with `setq' may not take effect;"
-                        "\n  use either customize or `setopt'"
-                        ;; Skip text if `custom-set' property is an
-                        ;; anonymous function.
-                        (when (symbolp custom-set)
-                          (concat ", or call `" (symbol-name custom-set) "'"))
-                        "."))))
-      (with-current-buffer standard-output
-	(save-excursion
-          (while (re-search-backward (concat "\\(" customize-label "\\)") opoint t)
-	    (help-xref-button 1 'help-customize-variable variable))))
-      (terpri))))
+(defun help-fns--customize-variable (variable &optional _text)
+  "Say that VARIABLE, an option with a `:set' function, wants `setopt'."
+  (when-let* (((custom-variable-p variable))
+              (custom-set (get variable 'custom-set))
+              ;; Don't override manually written documentation.
+              ((not (string-match (rx word-start "setopt" word-end)
+                                  (or (documentation-property
+                                       variable 'variable-documentation)
+                                      "")))))
+    (princ (substitute-quotes
+            (concat "  Setting this variable directly with `setq' may not take effect;"
+                    "\n  use `setopt'"
+                    ;; Skip text if `custom-set' property is an
+                    ;; anonymous function.
+                    (when (symbolp custom-set)
+                      (concat ", or call `" (symbol-name custom-set) "'"))
+                    ".")))
+    (terpri)))
 
 (add-hook 'help-fns-describe-variable-functions
           #'help-fns--customize-variable-version)
@@ -1855,10 +1849,8 @@ If FRAME is omitted or nil, use the selected frame."
 	    (insert "Face: " (symbol-name f))
 	    (if (not (facep f))
 	        (insert "   undefined face.\n")
-	      (let ((customize-label "customize this face")
-		    file-name)
-	        (insert (concat " (" (propertize "sample" 'font-lock-face f) ")"))
-	        (princ (concat " (" customize-label ")\n"))
+	      (let (file-name)
+	        (insert (concat " (" (propertize "sample" 'font-lock-face f) ")\n"))
 	        ;; FIXME not sure how much of this belongs here, and
 	        ;; how much in `face-documentation'.  The latter is
 	        ;; not used much, but needs to return nil for
@@ -1884,10 +1876,6 @@ If FRAME is omitted or nil, use the selected frame."
                           (or (face-documentation face)
                               "Not documented as a face.")
 			  "\n\n"))
-	        (with-current-buffer standard-output
-		  (save-excursion
-                    (re-search-backward (concat "\\(" customize-label "\\)"))
-		    (help-xref-button 1 'help-customize-face f)))
 	        (setq file-name (find-lisp-object-file-name f 'defface))
 	        (if (not file-name)
                     (setq help-mode--current-data (list :symbol f))

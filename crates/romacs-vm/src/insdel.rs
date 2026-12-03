@@ -81,26 +81,14 @@ impl Vm {
 
     /// The current buffer's point, BEGV and ZV as character positions.
     pub(crate) fn point_extent(&mut self) -> Faulty<(i64, i64, i64)> {
-        let index = self.buffer_index().map_err(Fault::Error)?;
-        let char_at = |b: &annotations::AnnotatedBuffer, at| b.char_of_byte(at).map(|c| c.0 as i64 + 1).map_err(Fault::Error);
-        Ok(match &self.objects[index] {
-            Object::Buffer(b) => {
-                let r = b.accessible();
-                (char_at(b, b.point)?, char_at(b, r.start)?, char_at(b, r.end)?)
-            }
-            Object::ByteBuffer(b) => (b.point.0 as i64 + 1, b.restriction.start.0 as i64 + 1, b.restriction.end.0 as i64 + 1),
-            _ => return Err(Fault::Error("buffer required".into())),
-        })
+        let text = self.current_text().map_err(Fault::Error)?;
+        let (begv, zv) = text.bounds().map_err(Fault::Error)?;
+        Ok((text.pt().map_err(Fault::Error)?, begv, zv))
     }
 
     /// The current buffer's point as a character position.
     pub(crate) fn point_char(&mut self) -> Faulty<i64> {
-        let index = self.buffer_index().map_err(Fault::Error)?;
-        Ok(match &self.objects[index] {
-            Object::Buffer(b) => b.char_of_byte(b.point).map_err(Fault::Error)?.0 as i64 + 1,
-            Object::ByteBuffer(b) => b.point.0 as i64 + 1,
-            _ => return Err(Fault::Error("buffer required".into())),
-        })
+        self.current_text().and_then(crate::text_access::TextRef::pt).map_err(Fault::Error)
     }
 
     /// The byte offset of the current buffer's character position POSITION.
@@ -844,11 +832,7 @@ impl Vm {
     fn set_change_point(&mut self, buffer: Value, position: i64) -> Faulty<()> {
         let at = self.change_byte(buffer, position)?;
         let index = buffer.index(0).map_err(Fault::Error)? - 1;
-        match self.objects.entry_mut(index) {
-            Object::Buffer(b) => b.point = at,
-            Object::ByteBuffer(b) => b.point = at,
-            _ => return Err(Fault::Error("buffer required".into())),
-        }
+        self.text_at_mut(index).map_err(Fault::Error)?.set_point(at);
         Ok(())
     }
 
@@ -872,8 +856,8 @@ impl Vm {
     fn buffer_string(&mut self, buffer: Value, from: i64, to: i64, properties: bool) -> Faulty<Value> {
         let (a, b) = (self.change_byte(buffer, from)?, self.change_byte(buffer, to)?);
         let object = match self.object_if(buffer) {
-            Some(Object::Buffer(t)) if properties => data::string_object(t.lisp_string(a..b).map_err(Fault::Error)?),
-            Some(Object::Buffer(t)) => data::string_object(data::LispString::from_bytes(t.internal(a..b).map_err(Fault::Error)?.into_owned(), true)),
+            Some(Object::Buffer(t)) if properties => self.string_object(t.lisp_string(a..b).map_err(Fault::Error)?),
+            Some(Object::Buffer(t)) => self.string_object(data::LispString::from_bytes(t.internal(a..b).map_err(Fault::Error)?.into_owned(), true)),
             Some(Object::ByteBuffer(t)) => {
                 if t.bytes.get(a.0..b.0).is_none() { return Err(Fault::Error("position out of range".into())); }
                 if properties { t.text_object(a..b) } else { data::unibyte_object(t.bytes[a.0..b.0].to_vec()) }

@@ -77,8 +77,7 @@ follows; `romacs-gui-loadup-after-init' ends initialization."
                 :mm-width nil :mm-height nil
                 :backing-store not-useful :save-under not-useful
                 :planes 24 :color-cells 16777216 :visual-class true-color
-                :color t :grayscale nil :display-type color :background-mode dark
-                :palette nil))
+                :color t :grayscale nil :display-type color :background-mode dark))
         ;; pgtk_term_init (pgtkterm.c:7082): a window-system terminal runs at
         ;; 19200 baud, so isearch shows no one-line slow-terminal window.
         (setq baud-rate 19200)

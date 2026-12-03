@@ -289,7 +289,7 @@ is its startup's to say."
               "env" (vconcat (mapcar (pcase-lambda (`(,variable . ,value))
                                        (romacs-mcp--object "name" variable "value" value))
                                      env))))
-           (romacs-agent--extra-mcp-servers))))
+           (romacs-agent--extra-mcp-servers session))))
 
 ;;; Models and config options
 

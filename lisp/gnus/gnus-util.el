@@ -44,10 +44,7 @@
   :group 'gnus-meta
   :type '(radio (function-item
                  :doc "Use Emacs standard `completing-read' function."
-                 gnus-emacs-completing-read)
-		(function-item
-		 :doc "Use `ido-completing-read' function."
-                 gnus-ido-completing-read)))
+                 gnus-emacs-completing-read)))
 
 (defcustom gnus-completion-styles
   (append (when (and (assq 'substring completion-styles-alist)
@@ -60,7 +57,6 @@
   :type '(repeat symbol))
 
 ;; Fixme: this should be a gnus variable, not nnmail-.
-(defvar nnmail-pathname-coding-system)
 (defvar nnmail-active-file-coding-system)
 
 ;; Inappropriate references to other parts of Gnus.
@@ -68,7 +64,13 @@
 (defvar gnus-original-article-buffer)
 (defvar gnus-user-agent)
 
-(autoload 'gnus-get-buffer-window "gnus-win")
+(defun gnus-get-buffer-window (buffer &optional frame)
+  "Return a window currently displaying BUFFER on FRAME, or nil if none."
+  (get-buffer-window buffer frame))
+
+(defun gnus-get-buffer-create (name)
+  "Return the buffer called NAME, creating it if need be."
+  (get-buffer-create name))
 (autoload 'nnheader-narrow-to-headers "nnheader")
 (autoload 'nnheader-replace-chars-in-string "nnheader")
 (autoload 'mail-header-remove-comments "mail-parse")
@@ -211,22 +213,6 @@ If END is non-nil, use the end of the span instead."
 	(prog1
 	    target
 	  (goto-char start))))))
-
-(declare-function gnus-find-method-for-group "gnus" (group &optional info))
-(declare-function gnus-group-name-decode "gnus-group" (string charset))
-(declare-function gnus-group-name-charset "gnus-group" (method group))
-;; gnus-group requires gnus-int which requires message.
-(declare-function message-tokenize-header "message"
-                  (header &optional separator))
-
-(defun gnus-decode-newsgroups (newsgroups group &optional method)
-  (require 'gnus-group)
-  (let ((method (or method (gnus-find-method-for-group group))))
-    (mapconcat (lambda (group)
-		 (gnus-group-name-decode group (gnus-group-name-charset
-						method group)))
-	       (message-tokenize-header newsgroups)
-	       ",")))
 
 (defun gnus-remove-text-with-property (prop)
   "Delete all text in the current buffer with text property PROP."
@@ -601,7 +587,6 @@ If N, return the Nth ancestor instead."
 
 (defvar gnus-work-buffer " *gnus work*")
 
-(declare-function gnus-get-buffer-create "gnus" (name))
 ;; gnus.el requires mm-util.
 (declare-function mm-enable-multibyte "mm-util")
 
@@ -725,21 +710,17 @@ nil.  See also `gnus-bind-print-variables'."
 
 (defun gnus-make-directory (directory)
   "Make DIRECTORY (and all its parents) if it doesn't exist."
-  (require 'nnmail)
-  (let ((file-name-coding-system nnmail-pathname-coding-system))
-    (when (and directory
-	       (not (file-exists-p directory)))
-      (make-directory directory t)))
+  (when (and directory
+	     (not (file-exists-p directory)))
+    (make-directory directory t))
   t)
 
 (defun gnus-write-buffer (file)
   "Write the current buffer's contents to FILE."
-  (require 'nnmail)
-  (let ((file-name-coding-system nnmail-pathname-coding-system))
-    ;; Make sure the directory exists.
-    (gnus-make-directory (file-name-directory file))
-    ;; Write the buffer.
-    (write-region (point-min) (point-max) file nil 'quietly)))
+  ;; Make sure the directory exists.
+  (gnus-make-directory (file-name-directory file))
+  ;; Write the buffer.
+  (write-region (point-min) (point-max) file nil 'quietly))
 
 (defun gnus-delete-file (file)
   "Delete FILE if it exists."
@@ -851,7 +832,6 @@ variables and then do only the assignment atomically."
 
 (defun gnus-output-to-mail (filename &optional ask)
   "Append the current article to a mail file named FILENAME."
-  (require 'nnmail)
   (setq filename (expand-file-name filename))
   (let ((artbuf (current-buffer))
 	(tmpbuf (gnus-get-buffer-create " *Gnus-output*")))
@@ -893,8 +873,7 @@ variables and then do only the assignment atomically."
 		    (insert "\n"))
 		  (insert "\n"))
 		(goto-char (point-max))
-		(let ((file-name-coding-system nnmail-pathname-coding-system))
-		  (mm-append-to-file (point-min) (point-max) filename))))
+		(mm-append-to-file (point-min) (point-max) filename)))
 	  ;; File has been visited, in buffer OUTBUF.
 	  (set-buffer outbuf)
 	  (let ((buffer-read-only nil))
@@ -1178,46 +1157,6 @@ SPEC is a predicate specifier that contains stuff like `or', `and',
     (completing-read prompt collection
                      nil require-match initial-input history def)))
 
-(autoload 'ido-completing-read "ido")
-(defun gnus-ido-completing-read (prompt collection &optional require-match
-                                        initial-input history def)
-  "Call `ido-completing-read'."
-  (ido-completing-read prompt collection nil require-match
-		       initial-input history def))
-
-
-(declare-function iswitchb-read-buffer "iswitchb"
-		  (prompt &optional default require-match
-			  _predicate start matches-set))
-(declare-function iswitchb-minibuffer-setup "iswitchb")
-(defvar iswitchb-temp-buflist)
-(defvar iswitchb-mode)
-(defvar iswitchb-make-buflist-hook)
-
-(defun gnus-iswitchb-completing-read (prompt collection &optional require-match
-                                            initial-input history def)
-  "`iswitchb' based completing-read function."
-  (declare (obsolete nil "29.1"))
-  ;; Make sure iswitchb is loaded before we let-bind its variables.
-  ;; If it is loaded inside the let, variables can become unbound afterwards.
-  (require 'iswitchb)
-  (let ((iswitchb-make-buflist-hook
-         (lambda ()
-           (setq iswitchb-temp-buflist
-                 (let ((choices (append
-                                 (when initial-input (list initial-input))
-                                 (symbol-value history) collection))
-                       filtered-choices)
-                   (dolist (x choices)
-                     (setq filtered-choices (cl-adjoin x filtered-choices)))
-                   (nreverse filtered-choices))))))
-    (unwind-protect
-        (progn
-          (or iswitchb-mode
-	      (add-hook 'minibuffer-setup-hook #'iswitchb-minibuffer-setup))
-          (iswitchb-read-buffer prompt def require-match))
-      (or iswitchb-mode
-	  (remove-hook 'minibuffer-setup-hook #'iswitchb-minibuffer-setup)))))
 
 (defmacro gnus-parse-without-error (&rest body)
   "Allow continuing onto the next line even if an error occurs."
@@ -1531,11 +1470,6 @@ lists of strings."
 	 (overlays (delq nil (nconc (car overlayss) (cdr overlayss)))))
     (while overlays
       (delete-overlay (pop overlays)))))
-
-;; This function used to live in this file, but was moved to a
-;; separate file to avoid pulling in rmail.el when requiring
-;; gnus-util.
-(autoload 'gnus-output-to-rmail "gnus-rmail")
 
 (define-obsolete-function-alias 'gnus-delete-duplicates #'seq-uniq "29.1")
 

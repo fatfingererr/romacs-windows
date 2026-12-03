@@ -620,11 +620,7 @@ impl Vm {
         self.str_view(value).map(|view| buffer_name_from_view(&view))
     }
     pub(crate) fn buffer_state(&self, value: Value) -> Result<&bytes::BufferState> {
-        match self.object(value)? {
-            Object::Buffer(b) => Ok(&b.state),
-            Object::ByteBuffer(b) => Ok(&b.state),
-            _ => Err("buffer required".into()),
-        }
+        Ok(self.text(value)?.state())
     }
     pub(crate) fn buffer_state_mut(&mut self, value: Value) -> Result<&mut bytes::BufferState> {
         match self.objects.get_entry_mut(value.index(0)?.checked_sub(1).ok_or("buffer required")?).ok_or("buffer required")? {
@@ -651,11 +647,7 @@ impl Vm {
 
     /// BUFFER's point as a character position, multibyte or unibyte.
     pub(crate) fn buffer_point_position(&self, buffer: Value) -> Result<i64> {
-        match self.object(buffer)? {
-            Object::Buffer(b) => Ok(b.char_of_byte(b.point)?.0 as i64 + 1),
-            Object::ByteBuffer(b) => Ok(b.point.0 as i64 + 1),
-            _ => Err("buffer required".into()),
-        }
+        self.text(buffer)?.pt()
     }
     pub(crate) fn require_live_buffer(&self, value: Value) -> Result<()> {
         if self.buffer_state(value)?.live { Ok(()) }
@@ -898,12 +890,7 @@ impl Vm {
         if self.buffer_cell() == value || !windows.is_empty() {
             let order = self.buffer_order();
             let replacement = self.other_buffer_safely(&order, value, !windows.is_empty())?;
-            let point = match self.object(replacement)? {
-                Object::Buffer(b) => b.char_of_byte(b.point)?.0,
-                Object::ByteBuffer(b) => b.point.0,
-                _ => unreachable!(),
-            };
-            let point = Value::integer((point + 1) as i64)?;
+            let point = Value::integer(self.text(replacement)?.pt()?)?;
             for window in windows {
                 let (pt, start) = (self.window(window)?.point, self.window(window)?.start);
                 self.set_marker_object(pt, point, replacement)?;
@@ -1124,13 +1111,11 @@ impl Vm {
             self.buffer_index()?
         };
         // A labeled restriction bounds narrowing and widening
-        // (prim/leaf/labeled_restrictions.rs).
-        let (p, n, args) = if matches!(p, Narrow | Widen) {
-            let (p, args) = self.labeled_bounds_call(index, p, args)?;
-            (p, args.len(), args)
-        } else {
-            (p, n, args)
-        };
+        // (prim/leaf/labeled_restrictions.rs): a labeled `widen` narrows.
+        if matches!(p, Narrow | Widen) {
+            let (_, args) = self.labeled_bounds_call(index, p, args)?;
+            return self.set_restriction(index, &args);
+        }
         if matches!(p, Insert | DeleteRegion) {
             self.ensure_buffer_writable()?;
         }
@@ -1180,17 +1165,8 @@ impl Vm {
             Substring => {
                 let r = region(args[0], args[1])?;
                 let string = data::LispString::from_bytes(t.internal(r)?.into_owned(), true);
-                Ok(self.allocate_object(data::string_object(string)))
-            }
-            Narrow => {
-                let a = t.byte_of_char(position(args[0])?)?;
-                let b = t.byte_of_char(position(args[1])?)?;
-                t.narrow(a.min(b)..a.max(b))?;
-                Ok(Value::NIL)
-            }
-            Widen => {
-                t.widen();
-                Ok(Value::NIL)
+                let object = self.string_object(string);
+                Ok(self.allocate_object(object))
             }
             CharToByte | ByteToChar => {
                 let value = args[0].as_integer()?;
@@ -1327,7 +1303,7 @@ impl Vm {
         let index = self.buffer_index()?;
         if p == BufferString {
             let o = match &self.objects[index] {
-                Object::Buffer(t) => data::string_object(t.lisp_string(t.accessible())?),
+                Object::Buffer(t) => self.string_object(t.lisp_string(t.accessible())?),
                 Object::ByteBuffer(b) => b.text_object(b.restriction.clone()),
                 _ => unreachable!(),
             };
@@ -1522,6 +1498,20 @@ impl Vm {
             _ => Err("string required".into()),
         }
     }
+    /// `narrow-to-region` with ARGS, its two positions, or `widen` with
+    /// none, on the buffer at object INDEX.
+    fn set_restriction(&mut self, index: usize, args: &[Value]) -> Result<Value> {
+        let mut text = self.text_at_mut(index)?;
+        if let [start, end] = args {
+            let a = text.read().byte_of_char(position(*start)?)?;
+            let b = text.read().byte_of_char(position(*end)?)?;
+            text.narrow(a.min(b)..a.max(b))?;
+        } else {
+            text.widen();
+        }
+        Ok(Value::NIL)
+    }
+
     fn byte_buffer_primitive(
         &mut self,
         p: Primitive,
@@ -1587,21 +1577,6 @@ impl Vm {
                 let r = region(args[0], args[1])?;
                 let bytes = b.bytes[r.start.0..r.end.0].to_vec();
                 Ok(self.allocate_object(data::unibyte_object(bytes)))
-            }
-            Narrow => {
-                let a = pos(args[0])?;
-                let z = pos(args[1])?;
-                let r = a.min(z)..a.max(z);
-                if r.end.0 > b.bytes.len() {
-                    return Err("index out of range".into());
-                }
-                b.point = b.point.clamp(r.start, r.end);
-                b.restriction = r;
-                Ok(Value::NIL)
-            }
-            Widen => {
-                b.restriction = ByteOffset(0)..ByteOffset(b.bytes.len());
-                Ok(Value::NIL)
             }
             CharToByte | ByteToChar => {
                 let p = args[0].as_integer()?;
@@ -2392,11 +2367,7 @@ impl Vm {
     /// properties as a plist (symbols and values, traced once returned).
     pub(crate) fn property_run_at(&mut self, buffer: Value, at: ByteOffset) -> std::result::Result<(ByteOffset, Value), crate::prim::Fault> {
         use crate::prim::Fault;
-        let end = match self.object(buffer).map_err(Fault::Error)? {
-            Object::Buffer(b) => ByteOffset(b.len_bytes()),
-            Object::ByteBuffer(b) => ByteOffset(b.bytes.len()),
-            _ => return Err(Fault::Error("buffer required".into())),
-        };
+        let end = ByteOffset(self.text(buffer).map_err(Fault::Error)?.len_bytes());
         let properties = text_properties(self, buffer);
         let run_end = if at < end { properties.next_change(at, end) } else { end };
         let items: Vec<Value> = properties.properties_at(at).into_iter().flat_map(|(key, value)| [key.symbol(), value]).collect();

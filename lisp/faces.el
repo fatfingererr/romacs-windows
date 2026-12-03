@@ -1348,15 +1348,6 @@ of a global face.  Value is the new attribute value."
 		 ;; from being canonicalized for a tty when the user
 		 ;; just uses the default.
 		 (setq new-value old-value)
-	       ;; Terminal frames can support colors that don't appear
-	       ;; explicitly in VALID, using color approximation code
-	       ;; in tty-colors.el.
-	       (when (and (memq attribute '(:foreground :background))
-			  (not (display-graphic-p frame))
-			  (not (member new-value
-				       '("unspecified"
-					 "unspecified-fg" "unspecified-bg"))))
-		 (setq new-value (car (tty-color-desc new-value frame))))
 	       (when (assoc new-value valid)
 		 (setq new-value (cdr (assoc new-value valid)))))))
 	  ((eq valid 'integerp)
@@ -1849,9 +1840,7 @@ The argument FRAME specifies which frame to try.
 The value may be different for frames on different display types.
 If FRAME doesn't support colors, the value is nil.
 If FRAME is nil, that stands for the selected frame."
-  (if (display-graphic-p frame)
-      (xw-defined-colors frame)
-    (mapcar 'car (tty-color-alist frame))))
+  (xw-defined-colors frame))
 
 (defun defined-colors-with-face-attributes (&optional frame foreground)
   "Return a list of colors supported for a particular FRAME.
@@ -1932,9 +1921,7 @@ or one of the strings \"unspecified-fg\" or \"unspecified-bg\".
 
 If FRAME is omitted or nil, use the selected frame."
   (unless (member color '(unspecified "unspecified-bg" "unspecified-fg"))
-    (if (display-graphic-p frame)
-	(xw-color-defined-p color frame)
-      (numberp (tty-color-translate color frame)))))
+    (xw-color-defined-p color frame)))
 
 (declare-function xw-color-values "xfns.c" (color &optional frame))
 
@@ -1957,10 +1944,8 @@ return value is nil."
   (cond
    ((member color '(unspecified "unspecified-fg" "unspecified-bg"))
     nil)
-   ((display-graphic-p frame)
-    (xw-color-values color frame))
    (t
-    (tty-color-values color frame))))
+    (xw-color-values color frame))))
 
 (declare-function xw-display-color-p "xfns.c" (&optional terminal))
 
@@ -1979,9 +1964,7 @@ If omitted or nil, that stands for the selected frame's display."
   "Return non-nil if frames on DISPLAY can display shades of gray.
 DISPLAY should be either a frame or a display name (a string).
 If omitted or nil, that stands for the selected frame's display."
-  (if (display-graphic-p display)
-      (x-display-grayscale-p display)
-    (> (tty-color-gray-shades display) 2)))
+  (x-display-grayscale-p display))
 
 (defun read-color (&optional prompt convert-to-RGB allow-empty-name msg
 			     foreground face)
@@ -2406,12 +2389,8 @@ If you set `term-file-prefix' to nil, this function does nothing."
 
 ;; Called from C function init_display to initialize faces of the
 ;; dumped terminal frame on startup.
-(declare-function w32-tty-setup-colors "term/w32console" ())
 (defun tty-set-up-initial-frame-faces ()
   (progn
-    (when (and (eq system-type 'windows-nt)
-               (featurep 'term/w32console))
-      (w32-tty-setup-colors))
     (let ((frame (selected-frame)))
       (frame-set-background-mode frame t)
       (face-set-after-frame-default frame))))

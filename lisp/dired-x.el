@@ -50,15 +50,6 @@
   "Extended directory editing (dired-x)."
   :group 'dired)
 
-(defcustom dired-bind-vm nil
-  "Non-nil means \"V\" runs `dired-vm', otherwise \"V\" runs `dired-rmail'.
-RMAIL files in the old Babyl format (used before Emacs 23.1)
-contain \"-*- rmail -*-\" at the top, so `dired-find-file'
-will run `rmail' on these files.  New RMAIL files use the standard
-mbox format, and so cannot be distinguished in this way."
-  :type 'boolean
-  :group 'dired-x)
-
 (defvar dired-bind-jump t)
 (make-obsolete-variable 'dired-bind-jump "not used." "28.1")
 
@@ -250,7 +241,7 @@ files"]
 (defun dired-extra-startup ()
   "Automatically put on `dired-mode-hook' to get extra Dired features:
 \\<dired-mode-map>
-  \\[dired-do-run-mail]\t-- run mail on folder (see `dired-bind-vm')
+  \\[dired-do-run-mail]\t-- run VM on folder
   \\[dired-do-find-marked-files]\t-- visit all marked files simultaneously
   \\[dired-omit-mode]\t-- toggle omitting of files
   \\[dired-mark-sexp]\t-- mark by Lisp expression
@@ -260,7 +251,6 @@ See also the functions:
   `dired-flag-extension'
   `dired-virtual'
   `dired-vm'
-  `dired-rmail'
   `dired-do-find-marked-files'"
   (interactive)
   ;; These must be done in each new dired buffer.
@@ -809,26 +799,12 @@ Otherwise obeys the value of `dired-vm-read-only-folders'."
     ;; So that pressing `v' inside VM does prompt within current directory:
     (setq-local vm-folder-directory dir)))
 
-(defun dired-rmail ()
-  "Run RMAIL on this file."
-  (interactive nil dired-mode)
-  (rmail (dired-get-filename)))
-
 (defun dired-do-run-mail ()
-  "Visit the current file as a mailbox, using VM or RMAIL.
-Prompt for confirmation first; if the user says yes, call
-`dired-vm' if `dired-bind-vm' is non-nil, `dired-rmail'
-otherwise."
+  "Visit the current file as a mail folder with VM, after confirmation."
   (interactive nil dired-mode)
-  (let ((file (dired-get-filename t)))
-    (if dired-bind-vm
-	(if (y-or-n-p (format-message
-		       "Visit `%s' as a mail folder with VM?" file))
-	    (dired-vm))
-      ;; Read mail folder using rmail.
-      (if (y-or-n-p (format-message
-		     "Visit `%s' as a mailbox with RMAIL?" file))
-	  (dired-rmail)))))
+  (when (y-or-n-p (format-message "Visit `%s' as a mail folder with VM?"
+                                  (dired-get-filename t)))
+    (dired-vm)))
 
 
 ;;; Miscellaneous internal functions

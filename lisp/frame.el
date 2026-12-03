@@ -2712,15 +2712,10 @@ frame's display)."
      ((eq frame-type 'android)
       (android-detect-mouse))
      (t
-      (or (and (featurep 'xt-mouse)
-	       xterm-mouse-mode)
-	  ;; t-mouse is distributed with the GPM package.  It doesn't have
-	  ;; a toggle.
-	  (featurep 't-mouse)
-	  ;; No way to check whether a w32 console has a mouse, assume
-	  ;; it always does, except in batch invocations.
-          (and (not noninteractive)
-	       (boundp 'w32-use-full-screen-buffer)))))))
+      ;; No way to check whether a w32 console has a mouse, assume
+      ;; it always does, except in batch invocations.
+      (and (not noninteractive)
+	   (boundp 'w32-use-full-screen-buffer))))))
 
 (defun display-popup-menus-p (&optional display)
   "Return non-nil if popup menus are supported on DISPLAY.
@@ -2955,8 +2950,7 @@ If DISPLAY is omitted or nil, it defaults to the selected frame's display."
       (x-display-planes display))
      ((eq frame-type 'pc)
       4)
-     (t
-      (logb (length (tty-color-alist)))))))
+     (t 0))))
 
 (declare-function x-display-color-cells "xfns.c" (&optional terminal))
 

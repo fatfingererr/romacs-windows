@@ -548,21 +548,21 @@ mod tests {
         vm.eval_source(source).unwrap_or_else(|e| panic!("{source}: {e}")).display().unwrap()
     }
 
-    /// A character in the icons' range resolves to Romacs's icon font
-    /// (romacs-icon-font, ledger/divergences VM2-MODE-LINE), for a face of any
-    /// family: it is the only font with it.
+    /// An icon resolves to Romacs's icon font (romacs-icon-font,
+    /// ledger/divergences VM2-MODE-LINE) by the font's own family, which the
+    /// layout asks first for every icon (`romacs_layout::resolve_icon`): a
+    /// Nerd Font installed on the host draws the same codepoints, and a
+    /// fallback for another family may pick that one.
     #[test]
     fn an_icon_resolves_to_the_icon_font() {
         assert_eq!(register_bundled_fonts(), Vec::<String>::new());
         let icon_font = || icon_font_file().unwrap();
         assert!(icon_font().is_file());
         let mut resolver = FontResolver::new().unwrap();
-        for family in ["Liberation Mono", "PlemolJP Console NF"] {
-            let resolved = resolver.resolve_char(&FontRequest::new(family, 15.0), '\u{FE001}').unwrap();
-            let file = resolved.font.identity.file_path.clone().unwrap();
-            assert_eq!(std::path::Path::new(&file).canonicalize().unwrap(), icon_font().canonicalize().unwrap(), "{family}");
-            assert_ne!(resolved.glyph.glyph_id.get(), 0, "{family}: the glyph, not .notdef");
-        }
+        let resolved = resolver.resolve_char(&FontRequest::new(romacs_icon_font::FAMILY, 15.0), '\u{F0CFB}').unwrap();
+        let file = resolved.font.identity.file_path.clone().unwrap();
+        assert_eq!(std::path::Path::new(&file).canonicalize().unwrap(), icon_font().canonicalize().unwrap());
+        assert_ne!(resolved.glyph.glyph_id.get(), 0, "the glyph, not .notdef");
     }
 
     #[test]

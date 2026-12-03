@@ -12,7 +12,8 @@
 ;; programming buffers, tree-sitter modes for the languages whose
 ;; grammars Romacs ships, backups and auto-saves kept out of the
 ;; directories being edited and no lock files written there, VC logs of the whole history, which
-;; C-g stops while they arrive, and secrets from the password store.
+;; C-g stops while they arrive, secrets from the password store, and a
+;; notmuch hello refreshed on demand only.
 ;; `romacs-defaults-settings' lists them.  ledger/divergences VM2-OOB-DEFAULTS.
 ;;
 ;; One switch, `romacs-defaults-mode', turns them all on or off.  An
@@ -76,6 +77,21 @@
   "Non-nil means entering Org mode sets `truncate-lines' (org.el's option).")
 (put 'org-startup-truncated 'standard-value '(t))
 (put 'org-startup-truncated 'custom-type 'boolean)
+;; notmuch is the user's package (site-lisp or a clone); its option is
+;; declared likewise.
+(defvar notmuch-hello-auto-refresh t
+  "Non-nil means refresh the hello when returning to it (notmuch-hello.el's option).")
+(put 'notmuch-hello-auto-refresh 'standard-value '(t))
+(put 'notmuch-hello-auto-refresh 'custom-type 'boolean)
+;; ibuffer.el stays out of the world as well; its formats are declared
+;; likewise, with GNU's standard value.
+(defvar ibuffer-formats
+  '((mark modified read-only locked " " (name 18 18 :left :elide) " " (size 9 -1 :right)
+          " " (mode 16 16 :left :elide) " " filename-and-process)
+    (mark " " (name 16 -1) " " filename))
+  "The ways ibuffer shows a buffer's line (ibuffer.el's option).")
+(put 'ibuffer-formats 'standard-value (list (custom-quote ibuffer-formats)))
+(put 'ibuffer-formats 'custom-type 'sexp)
 (require 'romacs-omarchy)
 
 (defconst romacs-defaults--session-options '(savehist-file save-place-file recentf-save-file)
@@ -142,15 +158,8 @@
     (save-interprogram-paste-before-kill t)
     (kill-do-not-save-duplicates t)
     (read-extended-command-predicate #'command-completion-default-include-p)
-    ;; Tree-sitter modes in place of the regex modes, for the languages
-    ;; whose grammars Romacs ships (`romacs-treesit-bundled-grammars'):
-    ;; GNU's :set remaps each mode to its ts mode.  Markdown is
-    ;; `romacs-markdown-mode''s, not a ts mode's.
-    (treesit-enabled-modes
-     '(bash-ts-mode c-ts-mode c++-ts-mode c-or-c++-ts-mode css-ts-mode go-ts-mode
-       java-ts-mode js-ts-mode json-ts-mode kotlin-ts-mode mhtml-ts-mode
-       python-ts-mode rust-ts-mode toml-ts-mode tsx-ts-mode typescript-ts-mode
-       yaml-ts-mode))
+    ;; The tree-sitter modes are the modes for the shipped grammars
+    ;; whatever this switch says: lisp/progmodes/romacs-ts-modes.el.
     ;; A search shows its matches in a floater (lisp/ui/romacs-search.el).
     (romacs-search-mode t)
     (imenu-auto-rescan t)
@@ -161,7 +170,15 @@
     (vc-log-show-limit 0)
     ;; Secrets come from the password store first (romacs-pass.el), so the
     ;; packages that ask auth-source need no configuration (VM-PASS1).
-    (auth-sources '(password-store "~/.authinfo" "~/.authinfo.gpg" "~/.netrc")))
+    (auth-sources '(password-store "~/.authinfo" "~/.authinfo.gpg" "~/.netrc"))
+    ;; The hello's counts refresh on `g' and when it is opened, not each time
+    ;; its window shows it again: that rebuild runs every count through the
+    ;; notmuch CLI while the keys meant for the hello wait.
+    (notmuch-hello-auto-refresh nil)
+    ;; Each buffer's icon before its name (`romacs-icons-surfaces').
+    (ibuffer-formats '((mark modified read-only locked " " (icon 1 1) " " (name 18 18 :left :elide)
+                             " " (size 9 -1 :right) " " (mode 16 16 :left :elide) " " filename-and-process)
+                       (mark " " (name 16 -1) " " filename))))
   "Romacs's defaults, each (OPTION FORM [idle]): FORM is OPTION's standard value.
 They are set in this order while `romacs-defaults-mode' is on.  An `idle'
 setting, a mode the first frame does not need, is set at the session's
@@ -310,6 +327,15 @@ on before the user's init, unless started with -Q."
 (with-eval-after-load 'org
   ;; Likewise.
   (when romacs-defaults-mode (put 'org-startup-truncated 'standard-value '(nil))))
+
+(with-eval-after-load 'notmuch-hello
+  ;; Likewise.
+  (when romacs-defaults-mode (put 'notmuch-hello-auto-refresh 'standard-value '(nil))))
+
+(with-eval-after-load 'ibuffer
+  ;; Likewise.
+  (when romacs-defaults-mode
+    (put 'ibuffer-formats 'standard-value (cdr (assq 'ibuffer-formats romacs-defaults-settings)))))
 
 (defun romacs-defaults-start (quick)
   "Start this session's defaults; the GUI calls this before the user's init.

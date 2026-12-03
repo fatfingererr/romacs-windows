@@ -212,7 +212,8 @@ A stray closer before it hides it from the depth alone."
     (should (elec-pair-forward-tests--spared-p))))
 
 (ert-deftest elec-pair-forward-scans-in-cc-mode ()
-  (dolist (mode (list #'c-mode #'c++-mode))
+  ;; `c-mode' and `c++-mode' are the tree-sitter modes now; ObjC is CC Mode's.
+  (dolist (mode (list #'objc-mode))
     (elec-pair-forward-tests--with mode "int f (void) { g (1| ); }"
       (should-not (elec-pair-forward-tests--spared-p))
       (elec-pair-forward-tests--agree))))

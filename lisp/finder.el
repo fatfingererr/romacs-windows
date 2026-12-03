@@ -140,11 +140,9 @@ When generating `package--builtins', this overrides what the description
 would otherwise be.")
 
 (defvar finder--builtins-alist
-  '(("calc" . calc)
-    ("ede"  . ede)
+  '(("ede"  . ede)
     ("erc"  . erc)
     ("eshell" . eshell)
-    ("gnus" . gnus)
     ("international" . emacs)
     ("language" . emacs)
     ("leim" . emacs)
@@ -152,12 +150,6 @@ would otherwise be.")
     ("quail" . emacs)
     ("mh-e" . mh-e)
     ("obsolete" . emacs)
-    ("semantic" . semantic)
-    ("analyze" . semantic)
-    ("bovine" . semantic)
-    ("decorate" . semantic)
-    ("symref" . semantic)
-    ("wisent" . semantic)
     ;; This should really be ("nxml" . nxml-mode), because nxml-mode.el
     ;; is the main file for the package.  Then we would not need an
     ;; entry in finder--builtins-descriptions.  But I do not know if

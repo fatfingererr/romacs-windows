@@ -9,18 +9,16 @@ Fonts Romacs ships and registers at startup (`crates/romacs-vm-gui/src/fonts.rs`
 | `Iosevka-Italic.ttf` (Iosevka, italic) | The default face's font (`lisp/session/romacs-startup.el`), hinted, normal width | Iosevka 34.9.1, unchanged from `https://github.com/be5invis/Iosevka/releases/download/v34.9.1/PkgTTF-Iosevka-34.9.1.zip` (SHA-256 `7a77a3dfa0e2d713a8920a30624863e23df2867a1f55a5e3d6d23dad07c14c65`); this file's SHA-256 `8bb76fdd0bda08193781e9f1703e4021d3afca6b48a3e7bbb61b699efe989115` | SIL OFL 1.1, Copyright (c) 2015-2026 Renzhi Li (`Iosevka-LICENSE.md`, from the v34.9.1 tag) |
 | `Iosevka-BoldItalic.ttf` (Iosevka, bold italic) | The default face's font (`lisp/session/romacs-startup.el`), hinted, normal width | Iosevka 34.9.1, unchanged from `https://github.com/be5invis/Iosevka/releases/download/v34.9.1/PkgTTF-Iosevka-34.9.1.zip` (SHA-256 `7a77a3dfa0e2d713a8920a30624863e23df2867a1f55a5e3d6d23dad07c14c65`); this file's SHA-256 `13579582b40296b7b79200c3d419d99de2c8b1ef051ec92c9fbc1df841991bec` | SIL OFL 1.1, Copyright (c) 2015-2026 Renzhi Li (`Iosevka-LICENSE.md`, from the v34.9.1 tag) |
 
-Romacs Icons, the mode line's icons (U+FE001 onward,
-`assets/icons/codepoints.txt`, each one text column wide), is not a file
-here: `crates/romacs-icon-font` builds it from `assets/icons/*.svg` when
-the binary builds, the binary holds it, and the GUI writes it to Romacs's
-cache for Fontconfig at startup. Its glyphs come from Symbols Nerd Font
-Mono 3.4.0 (Nerd Fonts), imported by `tools/import-icon-glyphs`
-(`assets/icons/sources.txt` names each glyph and its set). It is SIL OFL
-1.1 as a Modified Version of Symbols Nerd Font (`OFL.txt`, Copyright (c)
-2014 Ryan L McIntyre), and per glyph set: Material Design Icons
-(non-brand icons) Apache-2.0; Devicon 2.16.0 (konpa), Octicons (GitHub
-Inc.), Nerd Fonts' own glyphs MIT (`assets/icons/LICENSE`,
-`assets/icons/LICENSE-Apache-2.0.txt`).
+Romacs Icons, Romacs's icons (each one text column wide), is not a file
+here: `crates/romacs-icon-font` builds it from `assets/icons` when the
+binary builds, the binary holds it, and the GUI writes it to Romacs's
+cache for Fontconfig at startup. Its glyphs are every glyph of Symbols
+Nerd Font Mono 3.4.0 (Nerd Fonts), at their Private Use codepoints and
+under Nerd Fonts' names (`assets/icons/glyphnames.json`), and the
+Romacs mark's R at U+FE038; `assets/icons/sources.txt` records the
+upstream files' SHA-256. It is SIL OFL 1.1 as a Modified Version of
+Symbols Nerd Font (`OFL.txt`), each glyph set under its own licence as
+well (`assets/icons/LICENSE`, `assets/icons/LICENSE-Apache-2.0.txt`).
 
 `tools/check-derived` checks that every font here is the upstream file
 `sources.json` records, by SHA-256 (`tools/lib/bundled_fonts.py`).

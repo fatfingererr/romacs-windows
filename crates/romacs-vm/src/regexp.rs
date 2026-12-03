@@ -12,6 +12,7 @@ pub(crate) use syntax::{parse_syntax_descriptor, VmSyntax};
 mod entry_tests;
 #[path = "regexp_plain.rs"]
 mod plain;
+pub(crate) use plain::FileNamePatterns;
 #[path = "regexp_lines.rs"]
 mod lines;
 pub(crate) use lines::{LineKind, LineScan};
@@ -637,11 +638,6 @@ impl Vm {
         run(self).map_err(|fault| self.regexp_fault(fault))
     }
 
-    /// GNU fast_string_match: case-sensitive, current syntax, no match-data writes.
-    pub(crate) fn file_name_match(&mut self, pattern: Value, string: Value) -> std::result::Result<Option<usize>, prim::Fault> {
-        self.string_match_no_data(pattern, string, Translation::None, None)
-    }
-
     /// [`Self::string_match_no_data`]'s match, as its groups in character positions.
     pub(crate) fn string_match_groups(&mut self, pattern: Value, string: Value, key: Translation,
                                       translation: Option<regex::CaseTranslation>)
@@ -821,16 +817,9 @@ impl Vm {
     /// no position is converted until Lisp is to see one.
     fn regexp_search_buffer(&mut self) -> SearchResult<SearchBuffer> {
         let index = self.buffer_index()?;
-        Ok(match &self.objects[index] {
-            Object::Buffer(t) => {
-                let r = t.accessible();
-                SearchBuffer { index, accessible: r.start.0..r.end.0, point: t.point.0, multibyte: true }
-            }
-            Object::ByteBuffer(t) => {
-                SearchBuffer { index, accessible: t.restriction.start.0..t.restriction.end.0, point: t.point.0, multibyte: false }
-            }
-            _ => unreachable!("buffer_index validates"),
-        })
+        let text = self.text_at(index)?;
+        let r = text.accessible();
+        Ok(SearchBuffer { index, accessible: r.start.0..r.end.0, point: text.point().0, multibyte: text.multibyte() })
     }
     /// The one-based character position of byte BYTE in the buffer at
     /// object INDEX.
@@ -1133,7 +1122,8 @@ impl Vm {
                     vec![string, Value::integer(a as i64)?, Value::integer(b as i64)?],
                 ));
             }
-            source.copy(start as usize..end as usize)
+            let copied = source.copy(start as usize..end as usize);
+            self.copied(copied)
         } else {
             let index = self.buffer_index()?;
             let fail = || {
@@ -1156,7 +1146,7 @@ impl Vm {
                     if start < accessible.start || end > accessible.end {
                         return Err(fail());
                     }
-                    data::string_object(t.lisp_string(start..end)?)
+                    self.string_object(t.lisp_string(start..end)?)
                 }
                 Object::ByteBuffer(t) => {
                     if start < t.restriction.start.0 || end > t.restriction.end.0 {
@@ -1501,11 +1491,7 @@ impl Vm {
                 return Ok(Value::NIL);
             }
         }
-        match self.objects.entry_mut(index) {
-            Object::Buffer(t) => t.point = ByteOffset(point + window.start),
-            Object::ByteBuffer(t) => t.point = ByteOffset(point + window.start),
-            _ => unreachable!("buffer_index validates"),
-        }
+        self.text_at_mut(index)?.set_point(ByteOffset(point + window.start));
         match value {
             Some(position) => Ok(Value::integer(i64::try_from(position).map_err(|e| Fault::Internal(e.to_string()))?)?),
             None => Ok(Value::NIL),
@@ -1568,7 +1554,7 @@ struct Armed {
     debug_events: u8,
     /// For the search's extent, what an inspection reads: the matcher
     /// touches neither, and the search runs no Lisp.
-    frames: Option<(*const crate::backtrace::Backtrace, *const Vec<String>)>,
+    frames: Option<(*const crate::backtrace::Backtrace, *const Vec<crate::threaded::Frame>, *const Vec<String>)>,
     /// Whether this thread's matcher polls `regexp_quit_probe`: installed
     /// at the thread's first armed search, and left.
     probing: bool,
@@ -1596,11 +1582,11 @@ fn regexp_quit_probe() -> bool {
     // An inspection leaves the match alone: only a real quit stops it. Each
     // check runs only where the search armed it, as GNU's maybe_quit tests
     // one flag: a backtracking match polls at every failure.
-    if let Some((backtrace, symbols)) = armed.frames && crate::host::inspect_pending() {
+    if let Some((backtrace, frames, symbols)) = armed.frames && crate::host::inspect_pending() {
         let generation = crate::host::inspect_generation();
         // SAFETY: set for the extent of one search by the VM that owns them
         // (`ArmedQuit`); nothing changes them while it matches.
-        let json = unsafe { crate::inspect::snapshot_names(&*backtrace, &*symbols, "regexp") };
+        let json = unsafe { crate::inspect::snapshot_names(&*backtrace, &*frames, &*symbols, "regexp") };
         crate::host::inspect_publish(generation, json);
     }
     // SAFETY: set only for the extent of one search by the VM that owns the
@@ -1637,7 +1623,7 @@ impl Vm {
         let armed = Armed {
             quit: if presses { std::sync::Arc::as_ptr(&self.mutator.quit) } else { std::ptr::null() },
             debug_events,
-            frames: inspected.then_some((&raw const self.mutator.backtrace, &raw const self.symbol_names)),
+            frames: inspected.then_some((&raw const self.mutator.backtrace, &raw const self.mutator_rest.frames, &raw const self.symbol_names)),
             probing: true,
         };
         if !ARMED.with(|cell| cell.replace(armed)).probing {

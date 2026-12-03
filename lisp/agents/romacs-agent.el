@@ -215,16 +215,53 @@ not of that shape, is left out: Romacs's own server is never replaced."
                                                              (:env (alist :key-type string :value-type string))))))
   :group 'romacs-agent)
 
-(defun romacs-agent--extra-mcp-servers ()
-  "`romacs-agent-extra-mcp-servers' as (NAME COMMAND ARGS ENV), each part
-checked: the ones not of its shape, and one named romacs, left out."
+(defvar romacs-agent-directory-functions nil
+  "Functions giving an agent session what its directory calls for, each
+called with the directory, local and absolute, as the session's harness
+launches, and returning a plist or nil: :mcp-servers, entries shaped as
+`romacs-agent-extra-mcp-servers'' that the session gets after those, and
+:note, a line its harness is told after `romacs-agent--runtime-note'.
+A function that signals is said, and given nothing.")
+
+(defun romacs-agent--directory-call (function dir)
+  "FUNCTION's plist for DIR (`romacs-agent-directory-functions'), or nil
+when it gives none or signals, which is said."
+  (let ((plist (condition-case err (funcall function dir)
+                 (error (message "romacs-agent: %s: %s" function (error-message-string err))
+                        nil))))
+    (and (proper-list-p plist) plist)))
+
+(defun romacs-agent--directory-extras (session key)
+  "The KEY values that `romacs-agent-directory-functions' give SESSION's
+directory, each function's in order, nil ones left out; none for a
+remote directory."
+  (let ((dir (and (romacs-agent-p session) (romacs-agent-cwd session))) values)
+    (when (and (stringp dir) (not (file-remote-p dir)))
+      (run-hook-wrapped 'romacs-agent-directory-functions
+                        (lambda (function)
+                          (when-let* ((value (plist-get (romacs-agent--directory-call
+                                                         function (expand-file-name dir))
+                                                        key)))
+                            (push value values))
+                          nil)))
+    (nreverse values)))
+
+(defun romacs-agent--extra-mcp-servers (session)
+  "`romacs-agent-extra-mcp-servers', then the servers SESSION's directory
+calls for (`romacs-agent-directory-functions'), as (NAME COMMAND ARGS ENV),
+each part checked: the ones not of its shape, one named romacs, and a
+second of one name left out."
   (let (servers)
-    (dolist (entry romacs-agent-extra-mcp-servers (nreverse servers))
+    (dolist (entry (append romacs-agent-extra-mcp-servers
+                           (apply #'append (seq-filter #'proper-list-p
+                                                       (romacs-agent--directory-extras session :mcp-servers))))
+                   (nreverse servers))
       (let* ((name (car-safe entry)) (spec (cdr-safe entry))
              (command (and (proper-list-p spec) (plist-get spec :command)))
              (args (and (proper-list-p spec) (plist-get spec :args)))
              (env (and (proper-list-p spec) (plist-get spec :env))))
         (when (and (stringp name) (string-match-p "\\`[A-Za-z0-9_-]+\\'" name) (not (equal name "romacs"))
+                   (not (assoc name servers))
                    (stringp command) (proper-list-p args) (cl-every #'stringp args)
                    (proper-list-p env)
                    (cl-every (lambda (pair)
@@ -347,6 +384,28 @@ next read.")
 (defun romacs-agent--summary-stale (id)
   "Session ID's summary no longer says it: made again when next read."
   (remhash id romacs-agent--summaries))
+
+(defconst romacs-agent--increments '(delta thinking tool-output)
+  "The events of a stream's increments, as they come: a reply's text, its
+reasoning's, a running tool's output.  Applying one changes no fact of its
+session a summary says (`romacs-agent-summary') but its last time, so
+raising one keeps the summary, retimed: an event function that writes such
+a fact on one drops the summary itself (`romacs-agent--summary-stale').")
+
+(declare-function romacs-agent-summary--retime "romacs-agent-summary" (session))
+
+(defun romacs-agent--increments-only-p (record cursor events)
+  "Whether journal RECORD, of driver CURSOR and decoded EVENTS, changes no
+fact a summary says, its time aside: a harness's line (its \"out\", no
+\"in\", no CURSOR) whose EVENTS are a stream's increments alone
+\(`romacs-agent--increments'), the parser's note of what streamed, or
+none at all."
+  (and (hash-table-p (gethash "out" record)) (eq (gethash "in" record :absent) :absent) (null cursor)
+       (cl-every (lambda (event)
+                   (let ((type (plist-get event :type)) (state (plist-get event :state)))
+                     (or (memq type romacs-agent--increments)
+                         (and (eq type 'record-state) (eq (car state) :streamed) (null (cddr state))))))
+                 events)))
 
 (defun romacs-agent--changed (session)
   "Tell SESSION's views its state changed where no harness event says so
@@ -1713,14 +1772,19 @@ does not know, or of none named."
   (if model (assoc model models)
     (seq-find (lambda (row) (plist-get (cdr row) :default-model)) models)))
 
-(defun romacs-agent--model-default-effort (session selection)
-  "The reported default effort for SELECTION's model in SESSION."
-  (when-let* ((provider (plist-get selection :provider))
-              (harness (romacs-agent-harness session))
+(defun romacs-agent--instance-default-effort (harness provider model)
+  "The reported default effort for MODEL on HARNESS's PROVIDER instance,
+or the instance's own model when MODEL is nil."
+  (when-let* ((provider provider)
               ((gethash harness romacs-agent--driver-table))
               (instance (romacs-agent--instance provider harness)))
-    (let ((model (or (plist-get selection :model) (plist-get instance :model))))
+    (let ((model (or model (plist-get instance :model))))
       (plist-get (cdr (romacs-agent--model-row (romacs-agent--models instance) model)) :default-effort))))
+
+(defun romacs-agent--model-default-effort (session selection)
+  "The reported default effort for SELECTION's model in SESSION."
+  (romacs-agent--instance-default-effort
+   (romacs-agent-harness session) (plist-get selection :provider) (plist-get selection :model)))
 
 (defun romacs-agent--efforts-of (instance model)
   "The efforts INSTANCE offers MODEL, its own model when nil; those of
@@ -1891,12 +1955,17 @@ says how to answer it, its id or address filled in, or that your turn's reply do
   "What every session's harness is told of where it runs, beside its own
 instructions.")
 
-(defun romacs-agent--instructions (_session)
-  "What a session's harness is told of Romacs, for its system prompt: the
-same for every session, so a delegated one on the same model can reuse its
-parent's cached prompt.  What a delegated one is told besides is in its
-brief."
-  romacs-agent--runtime-note)
+(defun romacs-agent--instructions (session)
+  "What SESSION's harness is told of Romacs, for its system prompt:
+`romacs-agent--runtime-note', then the notes its directory calls for
+\(`romacs-agent-directory-functions').  The same for every session whose
+directory calls for none, so a delegated one on the same model can reuse
+its parent's cached prompt.  What a delegated one is told besides is in
+its brief."
+  (mapconcat #'identity
+             (cons romacs-agent--runtime-note
+                   (seq-filter #'stringp (romacs-agent--directory-extras session :note)))
+             "\n\n"))
 
 ;;; Writing to a harness
 
@@ -2557,12 +2626,15 @@ harness's, the one EVENT names when it does (`romacs-agent-switch-harness')."
   "Apply EVENT to SESSION's state and give it to the event functions.
 A usage report is no activity of SESSION's: a session asked its
 account's usage while idle stays as idle (its reaper, its place on the
-board)."
+board).  SESSION's summary is made again when next read, except after a
+stream's increment (`romacs-agent--increments'), which only retimes it."
   (when-let* ((time (plist-get event :time))
               ((not (eq (plist-get event :type) 'rate-limit))))
     (setf (romacs-agent-last-time session) time))
   (romacs-agent--apply-event session event)
-  (romacs-agent--summary-stale (romacs-agent-id session))
+  (if (memq (plist-get event :type) romacs-agent--increments)
+      (romacs-agent-summary--retime session)
+    (romacs-agent--summary-stale (romacs-agent-id session)))
   (romacs-agent--run-hook 'romacs-agent-event-functions session event))
 
 (defcustom romacs-agent-preambles
@@ -2902,19 +2974,23 @@ The original session acknowledges held notes during catch-up."
         ;; is none of its records'.
         (unless (eq harness (romacs-agent-harness session))
           (setf (romacs-agent-harness-session session) nil))
-        (setf (romacs-agent-harness session) harness (romacs-agent-driver session) nil)))
+        (setf (romacs-agent-harness session) harness (romacs-agent-driver session) nil)
+        (romacs-agent--summary-stale (romacs-agent-id session))))
     (when (and (integerp seq) (> seq (romacs-agent-seq session)))
       (setf (romacs-agent-seq session) seq)
-      (when-let* ((cursor (romacs-agent--record-cursor record)))
-        (romacs-agent--apply-driver-state session cursor))
-      (let ((input (gethash "in" record :absent)))
+      (let ((cursor (romacs-agent--record-cursor record))
+            (input (gethash "in" record :absent)))
+        (when cursor
+          (romacs-agent--apply-driver-state session cursor))
         (unless (eq input :absent)
           (romacs-agent--record-echo session input))
-        (let* ((events (romacs-agent--apply-record-events session (romacs-agent--record-events session record input)))
+        (let* ((decoded (romacs-agent--record-events session record input))
+               (events (romacs-agent--apply-record-events session decoded))
                (time (gethash "t" record))
                (ends (cl-some (lambda (event) (memq (plist-get event :type) '(done exit))) events)))
           ;; Its bookkeeping (a request withdrawn) raises no event.
-          (romacs-agent--summary-stale (romacs-agent-id session))
+          (unless (romacs-agent--increments-only-p record cursor decoded)
+            (romacs-agent--summary-stale (romacs-agent-id session)))
           (romacs-agent--deliver-record-events session events seq time)
           (romacs-agent--after-record session seq ends))))))
 
@@ -5506,9 +5582,10 @@ Return non-nil when an existing stop marker was removed."
   "Return the state recorded by the stop marker in DIR, or nil."
   (when-let* (dir (file (expand-file-name "stopped" dir)) ((file-exists-p file)))
     (ignore-error file-missing
-      (with-temp-buffer
-        (insert-file-contents file)
-        (if (equal (buffer-string) "reaped") 'idle 'ended)))))
+      (let ((coding-system-for-read 'no-conversion))
+        (with-temp-buffer
+          (insert-file-contents file)
+          (if (equal (buffer-string) "reaped") 'idle 'ended))))))
 
 (defun romacs-agent-reaped-p (session)
   "Whether SESSION's harness was stopped to sleep, so it can resume."

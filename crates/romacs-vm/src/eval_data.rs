@@ -245,7 +245,7 @@ impl Vm {
                 if self.circle_candidate(key, gensym) { graph.marks.insert((0, key.0), mark); }
             }
         }
-        let mut pending = vec![CharTableSlot::Value(value)];
+        let mut pending = vec![CharTableSlot::value(value)];
         // Polled as the print is (`PRINT_STOPPED`, its caller polling and
         // printing again), the numbering it advanced given back.
         let (index, mut objects) = (self.print_number_index, 0u32);
@@ -261,7 +261,7 @@ impl Vm {
                     match graph.marks.get(&key) {
                         None => {
                             graph.marks.insert(key, CircleMark::Once);
-                            pending.extend(node.lock().unwrap().slots().iter().rev().cloned());
+                            pending.extend(node.slots().iter().rev().cloned());
                         }
                         Some(CircleMark::Once) => {
                             self.print_number_index += 1;
@@ -271,7 +271,7 @@ impl Vm {
                     }
                     continue;
                 }
-                CharTableSlot::Value(v) => v,
+                CharTableSlot::Value(v) => v.get(),
             };
             if let Some(data::Object::SubCharTable(node)) = self.object_if(v) {
                 pending.push(CharTableSlot::Node(std::sync::Arc::clone(node)));
@@ -302,18 +302,18 @@ impl Vm {
     fn push_print_children(&self, v: Value, quoted: bool, pending: &mut Vec<char_table::CharTableSlot>) -> Result<()> {
         use char_table::CharTableSlot;
         // The stack pops children left to right, as print.c's does.
-        if v.tag() == 3 { let (a, d) = self.cons_pair(v)?; pending.extend([CharTableSlot::Value(d), CharTableSlot::Value(a)]); }
-        else if let Some(data::Object::Vector(v) | data::Object::Record(v)) = self.object_if(v) { pending.extend(v.iter().rev().copied().map(CharTableSlot::Value)); }
+        if v.tag() == 3 { let (a, d) = self.cons_pair(v)?; pending.extend([CharTableSlot::value(d), CharTableSlot::value(a)]); }
+        else if let Some(data::Object::Vector(v) | data::Object::Record(v)) = self.object_if(v) { pending.extend(v.iter().rev().copied().map(CharTableSlot::value)); }
         else if let Some(data::Object::CharTable(t)) = self.object_if(v) {
             pending.extend(t.print_slots().into_iter().rev());
         }
         else if let Some(data::Object::HashTable(t)) = self.object_if(v) {
             let entries: Vec<Value> = t.entries().flat_map(|(_, k, v)| [k, v]).collect();
-            pending.extend(entries.into_iter().rev().map(CharTableSlot::Value));
+            pending.extend(entries.into_iter().rev().map(CharTableSlot::value));
         }
         else if quoted {
             for (_, _, properties) in self.print_string_properties(v).into_iter().rev() {
-                pending.extend(properties.into_iter().rev().map(|(_, value)| CharTableSlot::Value(value)));
+                pending.extend(properties.into_iter().rev().map(|(_, value)| CharTableSlot::value(value)));
             }
         }
         Ok(())
@@ -372,7 +372,7 @@ impl Vm {
         let mut parts = Vec::with_capacity(n);
         for slot in &slots[..n] {
             parts.push(match slot {
-                CharTableSlot::Value(v) => self.print_object(*v, quoted, options, depth + 1)?,
+                CharTableSlot::Value(v) => self.print_object(v.get(), quoted, options, depth + 1)?,
                 CharTableSlot::Node(node) => {
                     let key = (1, char_table::char_table_node_id(node) as u64);
                     let label = options.graph.borrow_mut().label(key);
@@ -391,9 +391,8 @@ impl Vm {
 
     fn print_sub_char_table_body(&self, node: &char_table::CharTableNodeHandle, quoted: bool, options: &PrintOptions, depth: usize) -> Result<String> {
         let slots = {
-            let node = node.lock().unwrap();
-            let mut slots = vec![char_table::CharTableSlot::Value(Value::integer(node.depth() as i64)?),
-                char_table::CharTableSlot::Value(Value::integer(node.min_char() as i64)?)];
+            let mut slots = vec![char_table::CharTableSlot::value(Value::integer(node.depth() as i64)?),
+                char_table::CharTableSlot::value(Value::integer(node.min_char() as i64)?)];
             slots.extend(node.slots().iter().cloned());
             slots
         };

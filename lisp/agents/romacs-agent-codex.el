@@ -65,7 +65,7 @@ the tier it was made on."
                      (mapcan (pcase-lambda (`(,variable . ,value))
                                (list "-c" (format "mcp_servers.%s.env.%s=%S" name variable value)))
                              env)))
-           (romacs-agent--extra-mcp-servers))))
+           (romacs-agent--extra-mcp-servers session))))
 
 (defun romacs-agent--codex-argv (session _resume)
   "`codex app-server''s command line for SESSION: whether it goes on with

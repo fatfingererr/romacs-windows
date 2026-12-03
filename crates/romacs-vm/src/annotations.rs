@@ -826,8 +826,8 @@ impl Vm {
             let mut prev = None;
             let mut tail = plist;
             let mut immutable = false;
-            while let Ok((k, rest)) = self.cons_pair(tail) {
-                let Ok((_, next)) = self.cons_pair(rest) else { break };
+            while let Some((k, rest)) = self.cons_pair_if(tail) {
+                let Some((_, next)) = self.cons_pair_if(rest) else { break };
                 if k == key {
                     if Self::image_value(rest) {
                         immutable = true;
@@ -1122,7 +1122,8 @@ impl Vm {
             if range.start < t.accessible().start || range.end > t.accessible().end {
                 return Err("index out of range".into());
             }
-            return Ok(self.allocate_object(data::string_object(t.lisp_string(range)?)));
+            let object = self.string_object(t.lisp_string(range)?);
+            return Ok(self.allocate_object(object));
         }
         if matches!(p, Get | Put) {
             if n != if p == Get { 2 } else { 3 } {

@@ -238,6 +238,7 @@ mod local_vars;
 mod intervals;
 mod properties;
 pub mod text;
+mod text_access;
 mod backtrace;
 mod binding_exchange;
 mod inspect;
@@ -248,6 +249,7 @@ mod expand;
 mod match_save;
 mod prim_call;
 mod save_excursion;
+mod map_list;
 mod closure_key;
 mod numbers;
 mod metadata;
@@ -1050,6 +1052,14 @@ enum Op {
     /// A call GNU compiles to a byte code (sealed.rs): the primitive itself,
     /// never the function cell. (destination, symbol slot, first argument, count)
     Sealed(usize, usize, usize, usize),
+    /// `romacs--map-list`'s turn: while the count at START+2 is a positive
+    /// fixnum and the tail at START+1 a cons, call the function at FUNCTION
+    /// with the tail's car, put at START, as `Call(dest, function, start, 1)`;
+    /// else go to DONE. (destination, function, start, done)
+    MapCall(usize, usize, usize, usize),
+    /// `romacs--map-list`'s back edge: the tail at START+1 to its cdr, the
+    /// count at START+2 one less, then a jump to LOOP. (start, loop)
+    MapNext(usize, usize),
     Return(usize),
     Catch(usize, usize, usize),
     Condition(usize, Value, usize),
@@ -1069,14 +1079,15 @@ impl Op {
             Self::Const(d, _) | Self::Global(d, _) | Self::Closure(d, _, _) | Self::Condition(d, _, _)
             | Self::Protect(d, _, _) | Self::Direct(d, ..) | Self::Sealed(d, ..) => visit(d),
             Self::Move(d, s) | Self::ReadCell(d, s) | Self::WriteCell(d, s) | Self::ReadLate(d, s, _)
-            | Self::WriteLate(d, s, _) | Self::LateForwarded(d, s) | Self::Call(d, s, _, _) | Self::Catch(d, s, _) => {
+            | Self::WriteLate(d, s, _) | Self::LateForwarded(d, s) | Self::Call(d, s, _, _) | Self::MapCall(d, s, _, _)
+            | Self::Catch(d, s, _) => {
                 visit(d);
                 visit(s);
             }
             Self::BindLate(_, r) | Self::UnbindLate(r) | Self::Cell(r) | Self::SetGlobal(_, r) | Self::Bind(_, r)
             | Self::Define(_, r) | Self::DefineMacro(_, r) | Self::Return(r) | Self::LeaveProtect(r)
             | Self::Unless(r, _) => visit(r),
-            Self::Unbind(_) | Self::Jump(_) | Self::PopHandlers(_) | Self::ResumeExit => {}
+            Self::Unbind(_) | Self::Jump(_) | Self::MapNext(..) | Self::PopHandlers(_) | Self::ResumeExit => {}
         }
     }
     /// A call's argument window: its first register and its count.
@@ -1085,6 +1096,8 @@ impl Op {
             Self::Call(_, _, start, count) | Self::Direct(_, _, _, start, count) | Self::Sealed(_, _, start, count) => {
                 Some((start, count))
             }
+            // The argument, the tail and the count.
+            Self::MapCall(_, _, start, _) | Self::MapNext(start, _) => Some((start, 3)),
             _ => None,
         }
     }
@@ -1109,11 +1122,12 @@ impl Op {
             | Self::Return(r)
             | Self::LeaveProtect(r)
             | Self::Unless(r, _) => *r = map(*r),
-            Self::Call(d, target, start, _) => {
+            Self::Call(d, target, start, _) | Self::MapCall(d, target, start, _) => {
                 *d = map(*d);
                 *target = map(*target);
                 *start = map(*start);
             }
+            Self::MapNext(start, _) => *start = map(*start),
             Self::Direct(d, _, _, start, _) | Self::Sealed(d, _, start, _) => {
                 *d = map(*d);
                 *start = map(*start);
@@ -1419,6 +1433,11 @@ pub(crate) const ATTEND_REGION_COLLECT: u8 = 1;
 // The image's root (`#[snapshot(root)]`), not itself SnapshotSafe: a VM
 // enters an image only as the primary, which `world::image::capture`
 // validates, never inside a carry, where nothing would.
+/// `Vm::call_flags` bit: profiler, debug-on-next-call, or debug-on-exit is active.
+pub(crate) const CALL_PROFILER: u8 = 1 << 0;
+/// `Vm::call_flags` bit: startup call observation is active (`Backtrace::observe`).
+pub(crate) const CALL_OBSERVING: u8 = 1 << 1;
+
 #[derive(romacs_snapshot::Snapshot)]
 #[snapshot(root)]
 pub struct Vm {
@@ -1452,6 +1471,10 @@ pub struct Vm {
     window_state: window::WindowState,
     // GC_CLASS(Free)
     world_version: u64,
+    /// Nonzero while a rare VM-wide call hook is active (`CALL_PROFILER`,
+    /// `CALL_OBSERVING`), tested once with `Engine::call_flags` on frame entry.
+    // GC_CLASS(Free)
+    call_flags: u8,
     // CELL(Plain)
     #[cfg(test)]
     // GC_CLASS(Free)
@@ -1506,33 +1529,30 @@ pub struct Vm {
     // Compiled tree-sitter queries by grammar and text: no Value (`treesit::query_memo`).
     // GC_CLASS(Free)
     treesit_queries: treesit::query_memo::Memo,
+    /// The compiled `file-name-handler-alist` patterns (`regexp_plain.rs`).
+    #[snapshot(at_rest)]
+    // Compiled file-name patterns: no Value, so no collection drops them.
+    // GC_CLASS(Free)
+    file_name_patterns: regexp::FileNamePatterns,
     /// The char tables read as flat rows (`char_table::flat`).
     #[snapshot(at_rest)]
     // Copies of char tables' entries, dropped at every collection
     // (`clear_collection_caches`) and every char-table write.
     // GC_CLASS(Cache)
     flat_tables: char_table::FlatTables,
+    /// Dead strings' boxes, inline and without properties, kept by the
+    /// sweep for the next strings made (`Vm::string_object`): a new string
+    /// takes one instead of the allocator's pair. At most `STRING_POOL`.
+    #[snapshot(at_rest)]
+    // A dead string's box, holding no Value; emptied before a capture.
+    // GC_CLASS(Free)
+    string_pool: data::KeptStrings,
     /// The call caches filled since the last collection, up to
     /// `gc::CACHES_FILLED` (`Vm::empty_dead_caches`): only these may name
     /// what a minor frees.
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     caches_filled: Vec<u32>,
-    /// The objects holding char-table nodes (`gc::shares_nodes`), as the
-    /// last collection left them all, or None where no collection since a
-    /// compaction, a promotion or a restore knows them: the minor that needs
-    /// them then asks every object its kind (`Vm::node_holders`).
-    #[snapshot(at_rest)]
-    // Object indices and call-cache ids, as a minor reads them (gc.rs).
-    // GC_CLASS(Free)
-    shared_holders: Option<Vec<u32>>,
-    /// `char_table::writes` when the last collection or promotion ended:
-    /// while it is unchanged, no char-table node was written since, and a
-    /// minor reads no holder of one (`Vm::node_holders`). 0 after a restore,
-    /// which the process's count is past once anything wrote a node.
-    #[snapshot(at_rest)]
-    // GC_CLASS(Free)
-    node_writes: u64,
     /// Romacs's own mode-line segment values (`romacs-mode-line-*`) as
     /// the expander's forms, by variable slot, while the value is the same
     /// object: dropped when that value dies, rewritten when it moves.
@@ -1564,6 +1584,14 @@ pub struct Vm {
     // nothing.
     // GC_CLASS(Cache)
     status_bar_line: Option<display::BarLine>,
+    /// The pieces of the status bar's last line (`Vm::mode_line_spliced'):
+    /// the bands of its format's elements, as `status_bar_line' is one.
+    #[snapshot(at_rest)]
+    // Bands, as `status_bar_line' holds: their object constants are
+    // `Rooted` handles, and their `rule`s inert. Their read sets hold value
+    // bits only to compare, under a key that every collection changes.
+    // GC_CLASS(Cache)
+    status_bar_pieces: Option<display::BarPieces>,
     // GC_CLASS(Free)
     loader: loader::Loader,
     // GC_CLASS(Free)
@@ -1920,12 +1948,15 @@ pub struct Vm {
     conses: table::Table<(Value, Value)>,
     // GC_CLASS(Barrier)
     objects: table::Table<data::Object>,
-    // CELL(Held)
-    // Weak references to nodes the case tables own. After the objects
-    // that own those nodes: a copy meets them there first, in steps, and
-    // these only point at its copies (`Copier::rc_weak`).
-    // GC_CLASS(Cache)
-    native_case_roots: [std::sync::Weak<std::sync::Mutex<char_table::CharTableNode>>; 4],
+    /// The serials of the four case tables made at startup
+    /// (`char_table::CharTable::edits`): those tables, written or not, and no
+    /// copy of them, read as the native startup tables.
+    // GC_CLASS(Free)
+    native_case_serials: [u64; 4],
+    /// The writes to this VM's char tables so far (`Vm::char_table_at_mut`):
+    /// while it stands, no table a flat view or syntax summary read changed.
+    // GC_CLASS(Free)
+    char_table_writes: u64,
     /// The objects that name a buffer: each buffer's markers and overlays
     /// (GNU's BUF_MARKERS and overlay trees) and the windows, so a buffer's
     /// or a window are found without walking the heap. None until
@@ -1970,6 +2001,11 @@ pub struct Vm {
     #[snapshot(fresh)]
     // GC_CLASS(Root)
     rooted: handle::RootSet,
+    /// Gives the arena's free memory back once the fields above are
+    /// dropped (`gc_mark::ArenaSettle`): last, so that it drops last.
+    #[snapshot(fresh)]
+    // GC_CLASS(Free)
+    settle: gc_mark::ArenaSettle,
 }
 impl Default for Vm {
     fn default() -> Self {
@@ -2020,6 +2056,7 @@ impl Vm {
             display_state: display::DisplayState::new(),
             window_state: window::WindowState::default(),
             world_version: 1,
+            call_flags: 0,
             #[cfg(test)]
             variable_read_probes: std::cell::Cell::new(0),
             #[cfg(test)]
@@ -2046,9 +2083,9 @@ impl Vm {
             mutator_rest: mutator::MutatorRest::default(),
             owner_turns: Default::default(),
             treesit_queries: treesit::query_memo::Memo::default(),
+            file_name_patterns: regexp::FileNamePatterns::default(),
             flat_tables: char_table::FlatTables::default(),
-            shared_holders: None,
-            node_writes: 0,
+            string_pool: Default::default(),
             caches_filled: Vec::new(),
             names_added: Vec::new(),
             payload_settled: 0,
@@ -2056,6 +2093,7 @@ impl Vm {
             images: Default::default(),
             lambda_lists: Default::default(),
             status_bar_line: None,
+            status_bar_pieces: None,
             loader: loader::Loader::default(),
             source_cache: source_cache::SourceCache::default(),
             macros: HashSet::default(),
@@ -2128,7 +2166,8 @@ impl Vm {
             own_symbol_names: HashMap::default(),
             permanent_symbol_names: HashMap::default(),
             uninterned_slots: HashSet::default(),
-            native_case_roots: std::array::from_fn(|_| std::sync::Weak::new()),
+            native_case_serials: [0; 4],
+            char_table_writes: 0,
             obarray_free_slots: Vec::new(),
             generated_symbols: HashMap::default(),
             generated_slots: HashMap::default(),
@@ -2163,6 +2202,7 @@ impl Vm {
             undo_offers_due: false,
             conditions: conditions::Registry::default(),
             rooted: handle::RootSet::default(),
+            settle: gc_mark::ArenaSettle,
         };
         // The built-in property keys are the first symbols, each at its
         // place among them: Rust names them as constants.
@@ -2308,6 +2348,17 @@ impl Vm {
             self.known_slot(k);
         }
         for k in crate::prim::prims::process_wait::WAIT_NAMES { self.known_slot(k); }
+    }
+    /// Update one bit of `Vm::call_flags`, keeping the call fast-path summary in sync.
+    #[inline]
+    pub(crate) fn set_call_flag(&mut self, bit: u8, on: bool) {
+        if on { self.call_flags |= bit; } else { self.call_flags &= !bit; }
+    }
+    /// Recompute `Vm::call_flags` from `profiler` and `backtrace` after restoring
+    /// a snapshot whose `#[snapshot(at_rest)]` profiler was renewed idle.
+    pub(crate) fn sync_call_flags(&mut self) {
+        self.call_flags = (u8::from(self.profiler.active) * CALL_PROFILER)
+            | (u8::from(self.mutator.backtrace.observing()) * CALL_OBSERVING);
     }
     /// Publish a semantic function-cell write atomically with both invalidators.
     /// Slot stamps retain precise source-macro dependencies; the world epoch
@@ -3415,6 +3466,8 @@ impl Vm {
                     Op::Direct(d, s, cache, start, n) => {
                         format!("r{d} = call s{s} cache c{cache} args r{start} count {n}")
                     }
+                    Op::MapCall(d, t, start, done) => format!("r{d} = map-call r{t} cursor r{start} done {done:04}"),
+                    Op::MapNext(start, to) => format!("map-next cursor r{start} jump {to:04}"),
                     Op::Return(r) => format!("return r{r}"),
                     Op::Catch(d, tag, to) => format!("catch r{tag} -> r{d} resume {to:04}"),
                     Op::Condition(d, conditions, to) => format!(
@@ -3957,6 +4010,23 @@ fn optimize(mut code: Vec<Op>, sites: &[Vec<usize>], regs: usize) -> Vec<Op> {
                     }
                     writes[d] += 1;
                 }
+                // The cursor's three registers are read and written in turn.
+                Op::MapCall(d, t, start, done) => {
+                    read(t);
+                    for r in start..start + 3 {
+                        read(r);
+                        writes[r] += 1;
+                    }
+                    writes[d] += 1;
+                    targets.insert(done);
+                }
+                Op::MapNext(start, to) => {
+                    for r in start..start + 3 {
+                        read(r);
+                        writes[r] += 1;
+                    }
+                    targets.insert(to);
+                }
                 Op::Direct(d, _, _, start, n) | Op::Sealed(d, _, start, n) => {
                     for r in start..start + n {
                         read(r);
@@ -4005,6 +4075,7 @@ fn optimize(mut code: Vec<Op>, sites: &[Vec<usize>], regs: usize) -> Vec<Op> {
                     Some(Op::Global(out, slot)) if out == s => Some(Op::Global(d, slot)),
                     Some(Op::Closure(out, f, site)) if out == s => Some(Op::Closure(d, f, site)),
                     Some(Op::Call(out, t, a, n)) if out == s => Some(Op::Call(d, t, a, n)),
+                    Some(Op::MapCall(out, t, a, done)) if out == s => Some(Op::MapCall(d, t, a, done)),
                     Some(Op::Direct(out, slot, cache, a, n)) if out == s => {
                         Some(Op::Direct(d, slot, cache, a, n))
                     }
@@ -4034,6 +4105,8 @@ fn optimize(mut code: Vec<Op>, sites: &[Vec<usize>], regs: usize) -> Vec<Op> {
             .map(|op| match op {
                 Op::Jump(t) => Op::Jump(remap[t]),
                 Op::Unless(r, t) => Op::Unless(r, remap[t]),
+                Op::MapCall(d, f, start, t) => Op::MapCall(d, f, start, remap[t]),
+                Op::MapNext(start, t) => Op::MapNext(start, remap[t]),
                 Op::Catch(d, tag, t) => Op::Catch(d, tag, remap[t]),
                 Op::Condition(d, conditions, t) => Op::Condition(d, conditions, remap[t]),
                 Op::Protect(d, cleanup, end) => Op::Protect(d, remap[cleanup], remap[end]),

@@ -333,8 +333,7 @@ impl Vm {
     }
     fn set_keymap_table_range(&mut self, table: Value, from: usize, to: usize, value: Value) -> Result<()> {
         let slot = self.literal_table_slot(value);
-        let Object::CharTable(table) = self.object_mut(table)? else { unreachable!() };
-        table.set_range_slot(from, to, slot)
+        self.char_table_mut(table)?.set_range_slot(from, to, slot)
     }
     fn key_event_modifier(name: &str) -> Option<i64> {
         Some(match name {
@@ -564,7 +563,7 @@ impl Vm {
     /// A (FROM . TO) key event of characters (store_in_keymap's range idx,
     /// CHECK_CHARACTER_CDR); None for any other event.
     fn character_range(&self, event: Value) -> Result<Option<(usize, usize)>> {
-        let Ok((from, to)) = self.cons_pair(event) else { return Ok(None) };
+        let Some((from, to)) = self.cons_pair_if(event) else { return Ok(None) };
         let character = |v: Value| v.integer_value().filter(|c| (0..char_table::CharTable::LEN as i64).contains(c));
         let Some(from) = character(from) else { return Ok(None) };
         let to = character(to).ok_or("character range end must be a character")?;

@@ -510,7 +510,7 @@ fn the_buffer_pill_names_its_text_and_leaves_the_mark_its_face() {
     };
     let buffer = shown.marks.segments.iter().find(|s| s.name == "buffer").unwrap();
     assert_eq!(buffer.pill.and_then(|p| p.foreground), Some([0xd4, 0xc5, 0xa0]), "the text");
-    let (mark, _) = shown.text.utf8.char_indices().find(|(_, c)| ('\u{FE000}'..='\u{FE0FF}').contains(c)).expect("the mark");
+    let (mark, _) = shown.text.utf8.char_indices().find(|(_, c)| *c == '\u{FE038}').expect("the mark");
     assert_eq!(foreground(mark), [0xe0, 0x6c, 0x75], "the mark");
 }
 
@@ -543,7 +543,7 @@ fn the_bar_marks_its_segments_pills_and_icons() {
     let buffer = shown.marks.segments.iter().find(|s| s.name == "buffer").unwrap();
     assert_eq!(buffer.pill.and_then(|p| p.foreground), Some([0xe0, 0xa0, 0x30]), "modified");
     let (byte, icon) = shown.marks.icons[0];
-    assert_eq!((&shown.text.utf8[byte..byte + 1], icon), ("*", '\u{FE001}'));
+    assert_eq!((&shown.text.utf8[byte..byte + 1], icon), ("*", '\u{F0CFB}'));
     // The drawn text: the bar's 119 columns, each marker's room in whole
     // cells, the right side at the end.
     let drawn = eval(&mut vm, "(romacs-status-bar-string)");
@@ -617,7 +617,7 @@ fn a_strings_own_marks_reach_the_bar() {
         (setq-default mode-line-format '(\"x\" mle-raw \" \" (:propertize mle-under face bold))))");
     let shown = bar(&mut vm);
     assert!(shown.text.utf8.starts_with("x* ab"), "{:?}", shown.text.utf8);
-    assert_eq!(shown.marks.icons, vec![(1, '\u{FE001}')]);
+    assert_eq!(shown.marks.icons, vec![(1, '\u{F0CFB}')]);
     let segments: Vec<(&str, std::ops::Range<usize>, bool)> = shown.marks.segments.iter()
         .map(|s| (s.name.as_str(), s.bytes.clone(), s.pill.is_some())).collect();
     assert_eq!(segments, vec![("raw", 1..2, false), ("under", 3..5, true)]);
@@ -815,4 +815,42 @@ fn a_mode_line_update_for_a_hidden_buffer_leaves_the_frame_current() {
     assert!(bar(&mut vm).text.utf8.contains("other"));
     let (shown, accepted) = publish(&mut vm);
     assert!(stale(&mut vm, "(setq header-line-format \"head\") (force-mode-line-update)", &shown, &accepted).is_stale());
+}
+
+/// The bar's line is spliced from pieces, each top-level element of its
+/// format kept with what it read (`Vm::mode_line_spliced`): across a
+/// scripted session on Romacs's own line, every spliced line is the one a
+/// full expansion makes (`romacs-display-check` compares them), and the
+/// splices reuse pieces. The steps move point, edit, change the modified
+/// flag, read-only state, name, narrowing and `global-mode-string`, run an
+/// `:eval` element, collect, cut the line at its columns and switch buffers.
+#[test]
+fn a_spliced_bar_is_its_full_expansion() {
+    let mut vm = romacs_lines();
+    eval(&mut vm, "(progn (setq romacs-display-check t) (switch-to-buffer (get-buffer-create \"splice\")) (insert \"one two\\nthree four\\nfive\\n\") (goto-char 1))");
+    bar(&mut vm);
+    let read = |vm: &mut Vm, name: &str| -> i64 {
+        eval(vm, &format!("(cdr (assq '{name} (romacs--display-stats)))")).parse().unwrap()
+    };
+    eval(&mut vm, "(romacs--display-stats t)");
+    let steps = [
+        "(forward-char 1)", "(forward-char 1)", "(forward-line 1)", "(end-of-line)", "(insert \"x\")", "(insert \"y\")",
+        "(set-buffer-modified-p nil)", "(forward-char -1)", "(insert \"z\")", "(setq buffer-read-only t)", "(forward-char -1)",
+        "(setq buffer-read-only nil)", "(narrow-to-region 1 5)", "(goto-char 2)", "(widen)", "(forward-line 1)",
+        "(setq global-mode-string \"GMS\")", "(forward-char 1)", "(setq global-mode-string nil)",
+        "(progn (transient-mark-mode 1) (set-mark 1))", "(forward-char 1)", "(forward-char 1)", "(deactivate-mark)",
+        "(setq-local mode-name \"Other\")", "(forward-char -1)", "(rename-buffer \"spliced\")", "(forward-char 1)",
+        "(garbage-collect)", "(forward-char 1)",
+        "(setq-local mode-line-format (append (default-value 'mode-line-format) '((:eval (number-to-string (point))))))",
+        "(forward-char -1)", "(forward-char -1)", "(kill-local-variable 'mode-line-format)",
+        "(setq global-mode-string (make-string 600 ?w))", "(forward-char 1)", "(setq global-mode-string nil)",
+        "(forward-char 1)", "(switch-to-buffer \"*scratch*\")", "(insert \";; x\")", "(forward-char -1)",
+        "(switch-to-buffer \"spliced\")", "(goto-char (point-max))", "(forward-line -1)",
+    ];
+    for step in steps {
+        eval(&mut vm, step);
+        bar(&mut vm);
+        assert_eq!(read(&mut vm, "check-mismatches"), 0, "after {step}: {:?}", vm.take_display_diagnostics());
+    }
+    assert!(read(&mut vm, "band-pieces-reused") > 0, "the session spliced no piece in");
 }

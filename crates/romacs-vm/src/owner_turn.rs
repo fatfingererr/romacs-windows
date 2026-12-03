@@ -198,8 +198,8 @@ impl Vm {
     /// Dynamic binding depth at the last successful budget switch.
     pub fn owner_turn_binding_depth(&self) -> usize { self.owner_turns.last_binding_depth }
 
-    fn turn_input_signal(&self) -> &crate::QuitSignal {
-        self.owner_turns.input_signal.as_deref().unwrap_or(&self.mutator.quit)
+    pub(crate) fn turn_input_signal(&self) -> &std::sync::Arc<crate::QuitSignal> {
+        self.owner_turns.input_signal.as_ref().unwrap_or(&self.mutator.quit)
     }
 
     #[inline(always)]
@@ -225,6 +225,8 @@ impl Vm {
             if wait.is_none() && self.command_reader_has_keys() { Err("keyboard-read") } else { Ok(()) }
         }) {
             *self.owner_turns.unswitchable.entry(reason).or_default() += 1;
+            // Ask again a quantum later, not at every budget poll.
+            self.owner_turns.since = None;
             return Ok(());
         }
         let transport = self.owner_input_transport()?;

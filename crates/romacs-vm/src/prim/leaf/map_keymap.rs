@@ -11,10 +11,10 @@ impl Leaf<'_> {
     }
     /// chartab.c Foptimize_char_table: collapse every sub-table whose slots
     /// are all values equal (or `eq' when EQ) to the first, children first,
-    /// then reset the ASCII cache.
+    /// in a new root, its ASCII slot read again.
     pub(crate) fn optimize_char_table(&mut self, table: Value, eq: bool) -> std::result::Result<(), Fault> {
         let root = self.map_table_root(table);
-        char_table::optimize(&root, &mut |a, b| {
+        let optimized = char_table::optimize(&root, &mut |a, b| {
             if eq { return Ok(a == b); }
             self.equal(a, b).map_err(|e| match e {
                 crate::hash::HashFault::Wrong(p, v) => Fault::Wrong(p, v),
@@ -23,13 +23,16 @@ impl Leaf<'_> {
                 _ => Fault::Error("equal failed".into()),
             })
         })?;
-        self.uniprop_reset_ascii(table);
+        let index = table.index_if(0).unwrap() - 1;
+        if let Some(t) = self.vm.char_table_at_mut(index) {
+            t.set_root(optimized);
+        }
         Ok(())
     }
     /// set_char_table_ascii (table, char_table_ascii (table)).
     pub(crate) fn uniprop_reset_ascii(&mut self, table: Value) {
         let index = table.index_if(0).unwrap() - 1;
-        if let data::Object::CharTable(t) = self.vm.objects.entry_mut(index) {
+        if let Some(t) = self.vm.char_table_at_mut(index) {
             t.reset_ascii();
         }
     }
@@ -61,8 +64,8 @@ impl Leaf<'_> {
         node: &char_table::CharTableNodeHandle,
         index: usize,
     ) -> std::result::Result<char_table::CharTableSlot, Fault> {
-        let slot = node.lock().unwrap().slots()[index].clone();
-        let char_table::CharTableSlot::Value(value) = slot else {
+        let slot = node.slots()[index].clone();
+        let Some(value) = slot.get() else {
             return Ok(slot);
         };
         if self.unicode_property_table(table).is_none() {
@@ -71,17 +74,15 @@ impl Leaf<'_> {
         let Some(codes) = self.vm.uniprop_compressed(value) else {
             return Ok(slot);
         };
-        if node.lock().unwrap().depth() != 2 {
+        if node.depth() != 2 {
             return Err(Fault::Error(
                 "compressed Unicode property requires a 128-character block".into(),
             ));
         }
         let values = char_table::uniprop_block(&codes).map_err(Fault::Error)?;
         let table = table.index_if(0).unwrap() - 1;
-        let data::Object::CharTable(table) = self.vm.objects.entry_mut(table) else {
-            unreachable!()
-        };
-        Ok(table.expand(node, index, values))
+        let table = self.vm.char_table_at_mut(table).expect("a char-table");
+        table.expand(node.min_char() + index * 128, values).map_err(Fault::Error)
     }
     /// GNU sub_char_table_set's uniprop_table_uncompress: expand C's
     /// compressed block in place before a write.
@@ -89,13 +90,13 @@ impl Leaf<'_> {
         let mut node = self.map_table_root(table);
         loop {
             let (depth, at) = {
-                let current = node.lock().unwrap();
+                let current = &node;
                 (current.depth(), (c - current.min_char()) / char_table::CharTableNode::WIDTHS[current.depth()])
             };
             if depth == 2 {
                 return self.map_table_slot(table, &node, at).map(|_| ());
             }
-            let slot = node.lock().unwrap().slots()[at].clone();
+            let slot = node.slots()[at].clone();
             match slot {
                 char_table::CharTableSlot::Node(child) => node = child,
                 char_table::CharTableSlot::Value(_) => return Ok(()),
@@ -188,11 +189,11 @@ impl Leaf<'_> {
         let mut node = self.map_table_root(table);
         loop {
             let at = {
-                let current = node.lock().unwrap();
+                let current = &node;
                 (index - current.min_char()) / char_table::CharTableNode::WIDTHS[current.depth()]
             };
             match self.map_table_slot(table, &node, at)? {
-                char_table::CharTableSlot::Value(value) => return Ok(value),
+                char_table::CharTableSlot::Value(value) => return Ok(value.get()),
                 char_table::CharTableSlot::Node(child) => node = child,
             }
         }

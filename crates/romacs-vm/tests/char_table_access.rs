@@ -1,8 +1,5 @@
 //! What reading and writing one character of a char table costs, by the
-//! evaluating thread's instruction count (`romacs-instructions`). In a
-//! process of its own: a char-table write renews what is derived from
-//! every table (`char_table::writes`), so these writes would cost the
-//! cached syntax and regexp lookups other tests measure.
+//! evaluating thread's instruction count (`romacs-instructions`).
 use romacs_vm::Vm;
 
 fn eval(vm: &mut Vm, source: &str) -> String {
@@ -25,23 +22,30 @@ fn per_call(vm: &mut Vm, body: &str) -> f64 {
     with - without
 }
 
-/// A character read from or written into a char table walks the nodes on
-/// its path once, and allocates nothing: `ucs-normalize` builds its
-/// translation tables with tens of thousands of `aset`s at load.
+/// A character read from a char table walks the nodes on its path once and
+/// allocates nothing, and so does a write: `ucs-normalize`
+/// builds its translation tables with tens of thousands of `aset`s at load.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "counts instructions of an optimized build")]
 fn a_char_table_access_walks_only_its_path() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
     eval(&mut vm, "(defvar ct (make-char-table 'test))");
-    // 1,353 when written; 8,642 when a write cloned every node it checked.
-    // Pinned GNU's is about 300; an ASCII write here costs 967, which is the
-    // primitive call's own share.
+    // A write goes down its path in place while the table holds it alone:
+    // 507 (GNU's is about 216). One that copied its path costs about
+    // eight thousand.
     let write = per_call(&mut vm, "(aset ct (+ #x4e00 (* 3 i)) i)");
-    assert!(write < 1600.0, "a char-table write costs {write:.0} instructions");
-    // 1,474 when written; 2,696 when a read allocated a set of the nodes seen.
+    assert!(write < 1000.0, "a char-table write costs {write:.0} instructions");
+    // 309; a read that allocated a set of the nodes seen cost far more.
     let read = per_call(&mut vm, "(aref ct (+ #x4e00 (* 3 i)))");
-    assert!(read < 1700.0, "a char-table read costs {read:.0} instructions");
-    // Ranges and single characters land where they did, across blocks.
+    assert!(read < 600.0, "a char-table read costs {read:.0} instructions");
+}
+
+/// Ranges and single characters land where they did, across blocks.
+#[test]
+fn a_char_table_write_lands_on_its_characters() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
     assert_eq!(eval(&mut vm, "(let ((c (make-char-table 'test))) (set-char-table-range c '(#x4dfe . #x4e81) 'r) \
         (aset c #x4e00 'a) (aset c #x10ffff 'z) (aset c 65 'ascii) \
         (list (aref c #x4dfd) (aref c #x4dfe) (aref c #x4e00) (aref c #x4e01) (aref c #x4e81) (aref c #x4e82) (aref c #x10ffff) (aref c 65)))"),

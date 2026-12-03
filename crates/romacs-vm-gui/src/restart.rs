@@ -8,7 +8,8 @@
 //! has not failed, and it answers within a second twice in a row (its
 //! restore goes on behind the progress bar), or a deadline passes. A
 //! target that fails is stopped and the old build started again with the
-//! image kept for it, judged the same way. Every phase is written to the plan's record, a
+//! image kept for it, judged the same way. Every phase is written to the plan's record,
+//! each change in what a starting session still lacks among them (`-waiting`), a
 //! JSON file the session that serves reads back (`romacs_restart_status`),
 //! and the serving session is told the verdict (`romacs-restart-verdict`).
 use serde_json::{Value as Json, json};
@@ -111,6 +112,17 @@ const ANSWERS: u32 = 2;
 struct Record { path: PathBuf, json: Json, begun: Instant }
 
 impl Record {
+    /// The record of PLAN, written to PATH, begun now: `begun` in epoch
+    /// seconds, of which a phase's `at` is seconds past, beside the clocks
+    /// the new session's own records keep (its usage log's `t`).
+    fn begin(path: PathBuf, plan: Json) -> Self {
+        // HOST(SystemTime::now, pure): the record's start as wall time, for a reader to line it up with other logs
+        let begun = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+        // HOST(Instant::now, pure): the monotonic start each phase's `at' is measured from
+        let start = Instant::now();
+        Record { path, json: json!({"plan": plan, "phases": [], "state": "begun", "begun": begun}), begun: start }
+    }
+
     fn note(&mut self, phase: &str, detail: Json) {
         let at = (self.begun.elapsed().as_secs_f64() * 100.0).round() / 100.0;
         if let Some(phases) = self.json["phases"].as_array_mut() { phases.push(json!({"phase": phase, "at": at, "detail": detail})); }
@@ -226,6 +238,7 @@ fn judge(plan: &Plan, side: &Side, image: &Path, label: &str, record: &mut Recor
     }
     let deadline = Instant::now() + plan.ready;
     let mut last = String::from("no answer");
+    let mut noted: Option<String> = None;
     let mut pid = None;
     // Up: the target's build, its window and init, answering within
     // ANSWER that many times in a row (its restore may go on).
@@ -234,31 +247,56 @@ fn judge(plan: &Plan, side: &Side, image: &Path, label: &str, record: &mut Recor
         let asked = Instant::now();
         let answer = run(command(side, &plan.server, &["--no-start", "-e", HEALTH]), Duration::from_secs(30));
         let took = asked.elapsed();
-        match answer {
-            Ok((0, out)) => match lisp_string(&out).and_then(|text| serde_json::from_str::<Json>(&text).ok()) {
-                Some(mut health) => {
-                    pid = health["pid"].as_u64().and_then(|p| u32::try_from(p).ok());
-                    match missing(&health, side) {
-                        None if took <= ANSWER => {
-                            answered += 1;
-                            if answered >= ANSWERS {
-                                health["answered"] = json!(took.as_secs_f64());
-                                record.note(&format!("{label}-up"), health);
-                                return (None, pid);
-                            }
-                        }
-                        None => { answered = 0; last = format!("answer: {:.1} s", took.as_secs_f64()); }
-                        Some(why) => { answered = 0; last = why; }
-                    }
+        let (health, why) = assess(answer, took, side);
+        pid = health.as_ref().and_then(|h| h["pid"].as_u64()).and_then(|p| u32::try_from(p).ok()).or(pid);
+        match why {
+            None => {
+                answered += 1;
+                if answered >= ANSWERS {
+                    let mut health = health.unwrap_or_default();
+                    health["answered"] = json!(took.as_secs_f64());
+                    record.note(&format!("{label}-up"), health);
+                    return (None, pid);
                 }
-                None => { answered = 0; last = format!("health: unreadable answer: {}", tail(&out)); }
-            },
-            Ok((code, out)) => { answered = 0; last = format!("health: the client ended with {code}: {}", tail(&out)); }
-            Err(why) => { answered = 0; last = format!("health: {why}"); }
+            }
+            Some(why) => {
+                answered = 0;
+                last = why;
+                // What up waits for, each time it changes.
+                if new_reason(noted.as_deref(), &last) {
+                    record.note(&format!("{label}-waiting"), json!({"reason": last, "took": took.as_secs_f64()}));
+                    noted = Some(last.clone());
+                }
+            }
         }
         std::thread::sleep(Duration::from_millis(if answered > 0 { 500 } else { 1000 }));
     }
     (Some(last), pid)
+}
+
+/// One health ANSWER that took TOOK, read as SIDE's: the session's answer
+/// when it gave one, and what keeps it from counting as up (None: nothing).
+fn assess(answer: Result<(i32, String), String>, took: Duration, side: &Side) -> (Option<Json>, Option<String>) {
+    match answer {
+        Ok((0, out)) => match lisp_string(&out).and_then(|text| serde_json::from_str::<Json>(&text).ok()) {
+            Some(health) => {
+                let slow = (took > ANSWER).then(|| format!("answer: slower than {} s: {:.1} s", ANSWER.as_secs(), took.as_secs_f64()));
+                let why = missing(&health, side).or(slow);
+                (Some(health), why)
+            }
+            None => (None, Some(format!("unreadable: {}", tail(&out)))),
+        },
+        Ok((code, out)) => (None, Some(format!("client: the client ended with {code}: {}", tail(&out)))),
+        Err(why) => (None, Some(format!("no answer: {why}"))),
+    }
+}
+
+/// Whether WHY, a reason a session is not up yet, is a new one after
+/// NOTED, the one noted last: its kind (the words before its first colon:
+/// `window`, `init`, `answer`, ...) changed.
+fn new_reason(noted: Option<&str>, why: &str) -> bool {
+    fn kind(why: &str) -> &str { why.split_once(':').map_or(why, |(kind, _)| kind) }
+    noted.map(kind) != Some(kind(why))
 }
 
 fn tail(text: &str) -> String {
@@ -308,7 +346,7 @@ pub fn supervise(argv: &[String]) -> i32 {
         Ok(plan) => plan,
         Err(error) => { eprintln!("romacs: restart plan {path}: {error}"); return 2; }
     };
-    let mut record = Record { path: plan.record.clone(), json: json!({"plan": json, "phases": [], "state": "begun"}), begun: Instant::now() };
+    let mut record = Record::begin(plan.record.clone(), json);
     // The old session ends: its hooks may take a while; past the deadline
     // its image is already written, and it is ended.
     if !wait_until(Instant::now() + plan.exit, || !alive(plan.old_pid)) {
@@ -392,6 +430,41 @@ mod tests {
         failed["restore"] = json!("failed");
         failed["restoreError"] = json!("Not a usable session image");
         assert_eq!(missing(&failed, &side).unwrap(), "restore: failed: Not a usable session image");
+    }
+
+    #[test]
+    fn what_up_waits_for_is_noted_each_time_it_changes() {
+        let exe = std::env::current_exe().unwrap();
+        let side = Side { exe: exe.clone(), flags: vec![], set: vec![], unset: vec![] };
+        let answer = |health: Json| Ok((0, format!("{:?}", health.to_string())));
+        let up = json!({"pid": 9, "exe": exe, "window": true, "init": true, "restore": "running"});
+        let quick = Duration::from_millis(50);
+        let mut no_init = up.clone();
+        no_init["init"] = json!(false);
+        let answers: Vec<(Result<(i32, String), String>, Duration)> = vec![
+            (Err("no answer within 30s".into()), Duration::from_secs(30)),
+            (Ok((1, "no server listens".into())), quick),
+            (Ok((1, "no server listens".into())), quick),
+            (answer(json!({"pid": 9, "exe": exe, "window": false})), quick),
+            (answer(no_init.clone()), quick),
+            (answer(no_init), Duration::from_millis(1500)),
+            (answer(up.clone()), Duration::from_millis(1500)),
+            (answer(up.clone()), Duration::from_millis(2500)),
+            (answer(up.clone()), quick),
+        ];
+        let mut noted: Option<String> = None;
+        let mut notes = vec![];
+        for (answer, took) in answers {
+            let (health, why) = assess(answer, took, &side);
+            match why {
+                Some(why) if new_reason(noted.as_deref(), &why) => { notes.push(why.clone()); noted = Some(why); }
+                Some(_) => {}
+                None => assert_eq!(health.unwrap()["pid"], json!(9), "an up answer is the session's"),
+            }
+        }
+        let kinds: Vec<&str> = notes.iter().map(|n| n.split_once(':').unwrap().0).collect();
+        assert_eq!(kinds, ["no answer", "client", "window", "init", "answer"]);
+        assert_eq!(notes[4], "answer: slower than 1 s: 1.5 s");
     }
 
     #[test]

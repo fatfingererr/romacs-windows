@@ -2260,16 +2260,10 @@ is not modified."
                    (list ol)))))
     (occur-1 regexp nlines bufs)))
 
-(defvar ido-ignore-item-temp-list)
-
 (defun multi-occur--prompt ()
   (concat
    "Next buffer to search "
    (cond
-    ((or (eq read-buffer-function #'ido-read-buffer)
-         (bound-and-true-p ido-everywhere))
-     (substitute-command-keys
-      "(\\<ido-completion-map>\\[ido-select-text] to end): "))
     ((bound-and-true-p fido-mode)
      (substitute-command-keys
       "(\\<icomplete-fido-mode-map>\\[icomplete-fido-exit] to end): "))
@@ -2287,13 +2281,11 @@ See also `multi-occur-in-matching-buffers'."
    (cons
     (let* ((bufs (list (read-buffer "First buffer to search: "
 				    (current-buffer) t)))
-	   (buf nil)
-	   (ido-ignore-item-temp-list bufs))
+	   (buf nil))
       (while (not (string-equal
 		   (setq buf (read-buffer (multi-occur--prompt) nil t))
 		   ""))
-	(cl-pushnew buf bufs)
-	(setq ido-ignore-item-temp-list bufs))
+	(cl-pushnew buf bufs))
       (nreverse (mapcar #'get-buffer bufs)))
     (occur-read-primary-args)))
   (occur-1 regexp nlines bufs))

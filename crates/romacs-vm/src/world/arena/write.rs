@@ -61,7 +61,7 @@ pub(super) fn scrub(heap: &mut Heap<'_>) {
             let run = heap.run(at);
             heap.zero(at + RUN_HEAD, PAGE - RUN_HEAD);
             if run.pages > 1 {
-                release(heap, at + PAGE, (run.pages - 1) * PAGE);
+                release(heap.words(), at + PAGE, (run.pages - 1) * PAGE);
                 heap.set_run(at, Run { released: true, ..run });
             }
             at = run.next;

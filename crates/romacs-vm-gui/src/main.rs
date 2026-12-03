@@ -969,7 +969,7 @@ fn run() -> Result<Option<exit::Exit>, String> {
     let worker = spawn_evaluator(move || {
         if let Some(start) = start { startup::begin_phases(start); }
         // The main VM's one-second rule, watched from its start (watchdog.rs).
-        if live { romacs_vm_gui::watchdog::start(romacs_vm_gui::watchdog::threshold(), input_epoch); }
+        if live && let Some(threshold) = romacs_vm_gui::watchdog::threshold() { romacs_vm_gui::watchdog::start(threshold, input_epoch); }
         let sender = std::sync::Arc::new(sender);
         let mut first_presentation = 1;
         // The launch screen, from the window's first moment until the
@@ -1653,8 +1653,8 @@ fn evaluate(
                 if let Err(error) = vm.eval_source("(setq romacs--load-path-at-start load-path)") {
                     eprintln!("romacs: user shadows: {error}");
                 }
-                if let Err(error) = user_init::start_saved_settings(&mut vm, &path) {
-                    eprintln!("romacs: saved settings: {error}");
+                if let Err(error) = user_init::identify(&mut vm, &path) {
+                    eprintln!("romacs: init name: {error}");
                 }
                 // GNU's step before the init (startup.el:1560): installed
                 // packages activate.
@@ -1809,6 +1809,7 @@ fn evaluate(
         // This pass handles the input that arrived before it, and any a read
         // inside it took from the channel; later input waits for the next.
         let available = sender.input().len();
+        romacs_vm_gui::watchdog::input_taken();
         presentation::admit(&mut queue(&host), sender.input().try_iter(), available);
         loop {
             // read_char returns the quit character for a quit still pending
