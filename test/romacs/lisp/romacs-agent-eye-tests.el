@@ -200,6 +200,94 @@ them inherits."
       (romacs-agent-log-copy)
       (should (equal (car kill-ring) "**keep** this")))))
 
+(ert-deftest romacs-agent-eye-copy-in-a-code-block-takes-its-code ()
+  ;; In a code block, fences included, w copies its code without them;
+  ;; elsewhere in the reply, the reply.
+  (romacs-agent-eye-tests--chat
+    (draw :type 'delta :text "Run:\n\n```sh\n  make check\nmake install\n```\n\nThen done.")
+    (draw :type 'message-end)
+    (let ((kill-ring nil))
+      (goto-char (point-min))
+      (search-forward "install")
+      (romacs-agent-log-copy)
+      (should (equal (car kill-ring) "  make check\nmake install\n"))
+      (search-backward "```sh")
+      (romacs-agent-log-copy)
+      (should (equal (car kill-ring) "  make check\nmake install\n"))
+      (search-forward "Then")
+      (romacs-agent-log-copy)
+      (should (equal (car kill-ring) "Run:\n\n```sh\n  make check\nmake install\n```\n\nThen done.")))))
+
+(ert-deftest romacs-agent-eye-open-code-in-its-mode ()
+  ;; C-c ' on a block: a new buffer of its language's mode, a copy.
+  (romacs-agent-eye-tests--chat
+    (draw :type 'delta :text "See:\n\n```elisp\n(message \"hi\")\n```\n")
+    (draw :type 'message-end)
+    (goto-char (point-min))
+    (search-forward "message")
+    (should (eq (key-binding (kbd "C-c '")) #'romacs-agent-log-open-code))
+    (let ((chat (current-buffer))
+          (code (save-window-excursion (romacs-agent-log-open-code))))
+      (unwind-protect
+          (with-current-buffer code
+            (should (eq major-mode 'emacs-lisp-mode))
+            (should (equal (buffer-string) "(message \"hi\")\n"))
+            (should-not buffer-read-only)
+            (should-not romacs-markdown-code-edit-mode)
+            (insert ";; mine\n")
+            (should (string-search "(message \"hi\")\n```" (with-current-buffer chat (buffer-string)))))
+        (kill-buffer code)))
+    (goto-char (point-min))
+    (should-error (romacs-agent-log-open-code) :type 'user-error)))
+
+(ert-deftest romacs-agent-eye-an-open-fence-streams-as-code ()
+  ;; A fence not closed yet is code through the stream's end.
+  (romacs-agent-eye-tests--chat
+    (draw :type 'delta :text "Here:\n\n```python\ndef f():\n")
+    (romacs-agent-log-faces--batch (current-buffer))
+    (draw :type 'delta :text "    return 1\n\nnot *yet* prose\n")
+    (romacs-agent-log-faces--batch (current-buffer))
+    (goto-char (point-min))
+    (search-forward "return")
+    (should (memq 'romacs-markdown-code-block (ensure-list (get-text-property (match-beginning 0) 'face))))
+    (search-forward "yet")
+    (should (memq 'romacs-markdown-code-block (ensure-list (get-text-property (match-beginning 0) 'face))))
+    (should-not (memq 'romacs-markdown-emphasis (ensure-list (get-text-property (match-beginning 0) 'face))))))
+
+(ert-deftest romacs-agent-eye-closing-fence-band-reaches-edge ()
+  ;; A reply ending on its closing fence faces the transcript's reserved
+  ;; newline with `romacs-markdown-code-block' both before and after
+  ;; `message-end', so the band extends to the window edge.
+  (romacs-agent-eye-tests--chat
+    (draw :type 'delta :text "Here:\n\n```rust\nfn x() {}\n```")
+    (romacs-agent-log-faces--batch (current-buffer))
+    (goto-char (point-min))
+    (search-forward "```rust\nfn x() {}\n```")
+    (let ((nl (point)))
+      (should (eq (char-after nl) ?\n))
+      (should (memq 'romacs-markdown-code-block (ensure-list (get-text-property nl 'face))))
+      (draw :type 'message-end)
+      (should (memq 'romacs-markdown-code-block (ensure-list (get-text-property nl 'face))))))
+  ;; Without an earlier batch, `message-end' also faces that newline.
+  (romacs-agent-eye-tests--chat
+    (draw :type 'delta :text "```rust\nfn x() {}\n```")
+    (draw :type 'message-end)
+    (goto-char (point-min))
+    (search-forward "fn x() {}\n```")
+    (should (memq 'romacs-markdown-code-block (ensure-list (get-text-property (point) 'face)))))
+  ;; Further prose after the closing fence leaves the closing fence banded
+  ;; and clears the band off the new trailing newline.
+  (romacs-agent-eye-tests--chat
+    (draw :type 'delta :text "```rust\nfn x() {}\n```")
+    (romacs-agent-log-faces--batch (current-buffer))
+    (draw :type 'delta :text "\n\nAfter.")
+    (draw :type 'message-end)
+    (goto-char (point-min))
+    (search-forward "fn x() {}\n```")
+    (should (memq 'romacs-markdown-code-block (ensure-list (get-text-property (point) 'face))))
+    (search-forward "After.")
+    (should-not (memq 'romacs-markdown-code-block (ensure-list (get-text-property (point) 'face))))))
+
 (ert-deftest romacs-agent-eye-a-preview-dims-over-its-faces ()
   (let ((line (romacs-markdown-plain-string "see `code`")))
     (add-face-text-property 0 (length line) 'romacs-agent-log-other nil line)

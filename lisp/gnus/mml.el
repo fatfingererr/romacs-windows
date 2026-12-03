@@ -1255,9 +1255,6 @@ If HANDLES is non-nil, use it instead reparsing the buffer."
     "----"
     ["Emacs MIME manual" (lambda () (interactive) (message-info 4))
      :help "Display the Emacs MIME manual"]
-    ["PGG manual" (lambda () (interactive) (message-info mml2015-use))
-     :visible (and (boundp 'mml2015-use) (equal mml2015-use 'pgg))
-     :help "Display the PGG manual"]
     ["EasyPG manual" (lambda () (interactive) (require 'mml2015) (message-info mml2015-use))
      :visible (and (boundp 'mml2015-use) (equal mml2015-use 'epg))
      :help "Display the EasyPG manual"]))
