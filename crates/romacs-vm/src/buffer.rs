@@ -1130,31 +1130,22 @@ impl Vm {
         };
         let key = if p == GetProperty { Some(Key::of(args[1]).ok_or("symbol required")?) } else { None };
         let marks = if matches!(p, Insert | DeleteRegion) { self.family_record(index) } else { None };
-        let Object::Buffer(t) = self.objects.entry_mut(index) else {
-            unreachable!()
-        };
-        let accessible = t.accessible();
-        let region = |a: Value, b: Value| -> Result<std::ops::Range<ByteOffset>> {
-            let a = t.byte_of_char(position(a)?)?;
-            let b = t.byte_of_char(position(b)?)?;
-            let r = a.min(b)..a.max(b);
-            if r.start < accessible.start || r.end > accessible.end {
-                return Err("index out of range".into());
-            }
-            Ok(r)
-        };
         match p {
             Insert => {
-                let at = t.point;
-                let edited = t.replace(at..at, &inserted);
-                if edited.is_ok() { t.properties.copy_into(at, &inserted_properties); }
+                let at = self.text_at(index)?.point();
+                let edited = self.text_at_mut(index)?.replace(at..at, &inserted);
+                if edited.is_ok()
+                    && let Object::Buffer(t) = self.objects.entry_mut(index)
+                {
+                    t.properties.copy_into(at, &inserted_properties);
+                }
                 self.family_fetch(marks);
                 edited.map(|()| Value::NIL)
             }
             DeleteRegion => {
-                let deleted = region(args[0], args[1]);
+                let deleted = self.checked_text_region(index, args[0], args[1]);
                 let at = deleted.as_ref().ok().map(|r| r.start);
-                let edited = match deleted { Ok(r) => t.replace(r, b""), Err(error) => Err(error) };
+                let edited = match deleted { Ok(r) => self.text_at_mut(index)?.replace(r, b""), Err(error) => Err(error) };
                 self.family_fetch(marks);
                 edited?;
                 if let Some(at) = at {
@@ -1163,7 +1154,7 @@ impl Vm {
                 Ok(Value::NIL)
             }
             Substring => {
-                let r = region(args[0], args[1])?;
+                let r = self.checked_text_region(index, args[0], args[1])?;
                 let object = self.text_substring_object(index, r, false)?;
                 Ok(self.allocate_object(object))
             }
@@ -1190,6 +1181,8 @@ impl Vm {
                     .unwrap_or(Ok(Value::NIL))
             }
             GetProperty => {
+                let Object::Buffer(t) = &self.objects[index] else { unreachable!() };
+                let accessible = t.accessible();
                 let at = t.byte_of_char(position(args[0])?)?;
                 if at < accessible.start || at > accessible.end {
                     return Err("index out of range".into());
@@ -1208,6 +1201,19 @@ impl Vm {
     /// The arguments of a legacy buffer primitive, a marker in a position
     /// slot replaced by its position (CHECK_FIXNUM_COERCE_MARKER); other
     /// arguments, such as a property value, are left alone.
+    /// Ordered accessible byte range for Lisp character positions A and B of buffer INDEX.
+    fn checked_text_region(&self, index: usize, a: Value, b: Value) -> Result<std::ops::Range<ByteOffset>> {
+        let t = self.text_at(index)?;
+        let accessible = t.accessible();
+        let a = t.byte_of_char(position(a)?)?;
+        let b = t.byte_of_char(position(b)?)?;
+        let r = a.min(b)..a.max(b);
+        if r.start < accessible.start || r.end > accessible.end {
+            return Err("index out of range".into());
+        }
+        Ok(r)
+    }
+
     fn buffer_primitive_args(&self, p: Primitive, start: usize, n: usize) -> Result<Vec<Value>> {
         use Primitive::*;
         let positions: &[usize] = match p {
@@ -1543,27 +1549,16 @@ impl Vm {
             vec![]
         };
         let key = if p == GetProperty { Some(Key::of(args[1]).ok_or("symbol required")?) } else { None };
-        let Object::ByteBuffer(b) = self.objects.entry_mut(index) else {
-            unreachable!()
-        };
-        let r = b.restriction.clone();
         let pos = |v: Value| -> Result<ByteOffset> { Ok(ByteOffset(position(v)?.0)) };
-        let region = |a: Value, z: Value| -> Result<std::ops::Range<ByteOffset>> {
-            let a = pos(a)?;
-            let z = pos(z)?;
-            let range = a.min(z)..a.max(z);
-            if range.start < r.start || range.end > r.end {
-                return Err("index out of range".into());
-            }
-            Ok(range)
-        };
         match p {
             Insert | InsertFileBytes => {
-                let at = b.point;
-                b.replace(at..at, &inserted)?;
-                b.graft_properties(at, grafted);
+                let at = self.text_at(index)?.point();
+                self.text_at_mut(index)?.replace(at..at, &inserted)?;
+                if let Object::ByteBuffer(b) = self.objects.entry_mut(index) {
+                    b.graft_properties(at, grafted);
+                }
                 if p == InsertFileBytes {
-                    b.point = at;
+                    self.text_at_mut(index)?.set_point(at);
                     let count = Value::integer(inserted.len() as i64)?;
                     Ok(self.list_value(&[args[0], count]))
                 } else {
@@ -1571,26 +1566,28 @@ impl Vm {
                 }
             }
             DeleteRegion => {
-                let deleted = region(args[0], args[1])?;
+                let deleted = self.checked_text_region(index, args[0], args[1])?;
                 let at = deleted.start;
-                b.replace(deleted, b"")?;
+                self.text_at_mut(index)?.replace(deleted, b"")?;
                 self.evaporate_unibyte(self.buffer_cell(), at..at)?;
                 Ok(Value::NIL)
             }
             Substring => {
-                let r = region(args[0], args[1])?;
+                let r = self.checked_text_region(index, args[0], args[1])?;
                 let object = self.text_substring_object(index, r, false)?;
                 Ok(self.allocate_object(object))
             }
             CharToByte | ByteToChar => {
                 let p = args[0].as_integer()?;
-                if p < 1 || p as u64 > b.bytes.len() as u64 + 1 {
+                if p < 1 || p as u64 > self.text_at(index)?.len_bytes() as u64 + 1 {
                     Ok(Value::NIL)
                 } else {
                     Ok(args[0])
                 }
             }
             GetProperty => {
+                let Object::ByteBuffer(b) = &self.objects[index] else { unreachable!() };
+                let r = b.restriction.clone();
                 let p = pos(args[0])?;
                 if p < r.start || p > r.end {
                     return Err("index out of range".into());

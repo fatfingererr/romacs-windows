@@ -368,6 +368,107 @@ impl<'a> TextMut<'a> {
             Self::Unibyte(b) => b.restriction = ByteOffset(0)..ByteOffset(b.bytes.len()),
         }
     }
+    /// The buffer's mutable identity and modification counts.
+    pub(crate) fn state_mut(&mut self) -> &mut BufferState {
+        match self {
+            Self::Multibyte(b) => &mut b.state,
+            Self::Unibyte(b) => &mut b.state,
+        }
+    }
+    /// Replace byte range R with INSERTED (GNU internal bytes for multibyte,
+    /// raw octets for unibyte).
+    pub(crate) fn replace(&mut self, r: Range<ByteOffset>, inserted: &[u8]) -> Result<()> {
+        match self {
+            Self::Multibyte(b) => b.replace(r, inserted),
+            Self::Unibyte(b) => b.replace(r, inserted),
+        }
+    }
+    /// Replace R with INSERTED; with BEFORE_MARKERS an insertion leaves
+    /// every marker at it after the new bytes.
+    pub(crate) fn replace_with_bias(
+        &mut self,
+        r: Range<ByteOffset>,
+        inserted: &[u8],
+        before_markers: bool,
+    ) -> Result<()> {
+        match self {
+            Self::Multibyte(b) => b.replace_with_bias(r, inserted, before_markers),
+            Self::Unibyte(b) => b.replace_with_bias(r, inserted, before_markers),
+        }
+    }
+    /// Overwrite byte range R in place with REPLACEMENT of the same byte length:
+    /// point, markers and text properties stay put.
+    pub(crate) fn overwrite(&mut self, r: Range<ByteOffset>, replacement: &[u8]) -> Result<()> {
+        match self {
+            Self::Multibyte(b) => b.overwrite(r, replacement),
+            Self::Unibyte(b) => b.overwrite(r, replacement),
+        }
+    }
+    /// Overwrite byte range R in place where characters move (e.g. transpose-regions).
+    pub(crate) fn overwrite_moving(&mut self, r: Range<ByteOffset>, replacement: &[u8]) -> Result<()> {
+        match self {
+            Self::Multibyte(b) => b.overwrite_moving(r, replacement),
+            Self::Unibyte(b) => b.overwrite(r, replacement),
+        }
+    }
+    /// Rewrite one character at byte range R with REPLACEMENT, keeping its properties.
+    pub(crate) fn rewrite_character(&mut self, r: Range<ByteOffset>, replacement: &[u8]) -> Result<()> {
+        match self {
+            Self::Multibyte(b) => b.rewrite_character(r, replacement),
+            Self::Unibyte(b) if r.end.0 - r.start.0 == 1 && replacement.len() == 1 => {
+                b.set_byte(r.start.0, replacement[0])
+            }
+            Self::Unibyte(b) => b.replace(r, replacement),
+        }
+    }
+    /// Fast plain UTF-8 insertion at point when no properties/overlays apply;
+    /// returns false to fall back to the general path.
+    pub(crate) fn insert_utf8_at_point(&mut self, s: &str, before_markers: bool) -> bool {
+        match self {
+            Self::Multibyte(b) => b.insert_utf8_at_point(s, before_markers),
+            Self::Unibyte(_) => false,
+        }
+    }
+    /// Fast quiet UTF-8 append for `threaded::quiet_append`; returns false to fall back.
+    pub(crate) fn quiet_insert_utf8(&mut self, s: &str, before_markers: bool) -> bool {
+        match self {
+            Self::Multibyte(b) => b.quiet_insert_utf8(s, before_markers),
+            Self::Unibyte(_) => false,
+        }
+    }
+    /// Fill an empty unibyte buffer with raw BYTES, leaving point and markers at BEG.
+    pub(crate) fn fill_raw(&mut self, bytes: &[u8]) -> Result<()> {
+        let Self::Unibyte(b) = self else {
+            return Err("unibyte buffer required".into());
+        };
+        let len = u32::try_from(bytes.len()).map_err(|_| "buffer too large")?;
+        if !b.anchors.grow(len) {
+            return Err("buffer too large".into());
+        }
+        b.fill(bytes)
+    }
+    /// Empty the buffer without recording a modification and return all its
+    /// bytes (internal bytes for multibyte, octets for unibyte).
+    pub(crate) fn take_raw(&mut self) -> Result<Vec<u8>> {
+        match self {
+            Self::Unibyte(b) => {
+                let (state, bytes) = (b.state.clone(), b.bytes.clone());
+                b.restriction = ByteOffset(0)..ByteOffset(bytes.len());
+                b.replace(ByteOffset(0)..ByteOffset(bytes.len()), &[])?;
+                b.state = state;
+                Ok(bytes)
+            }
+            Self::Multibyte(t) => {
+                let modification = *t.state.modification;
+                let bytes = t.internal(ByteOffset(0)..ByteOffset(t.len_bytes()))?.into_owned();
+                t.widen();
+                let edited = t.replace(ByteOffset(0)..ByteOffset(bytes.len()), &[]);
+                *t.state.modification = modification;
+                edited?;
+                Ok(bytes)
+            }
+        }
+    }
 }
 
 impl Vm {
@@ -391,6 +492,11 @@ impl Vm {
     pub(crate) fn current_text(&mut self) -> Result<TextRef<'_>> {
         let index = self.buffer_index()?;
         self.text_at(index)
+    }
+    /// The current buffer's text, to change.
+    pub(crate) fn current_text_mut(&mut self) -> Result<TextMut<'_>> {
+        let index = self.buffer_index()?;
+        self.text_at_mut(index)
     }
     /// Byte range R of buffer INDEX as a Lisp string object, keeping text
     /// properties when WITH_PROPERTIES is true.
@@ -491,5 +597,34 @@ mod tests {
                   (condition-case e (forward-char 3) (error (car e))) (point)
                   (progn (widen) (list (point-min) (point-max))))))";
         assert_eq!(eval(form), "(4 5 beginning-of-buffer 4 end-of-buffer 6 (1 6))");
+    }
+
+    /// Reads and edits through `TextRef`/`TextMut` agree across multibyte and
+    /// unibyte buffers, including raw bytes, markers, overwrites and transposes.
+    #[test]
+    fn reads_and_edits_agree_across_kinds() {
+        let form = "(mapcar (lambda (multi)
+          (with-temp-buffer
+            (set-buffer-multibyte multi)
+            (insert (if multi \"ab\\ncd\\n\" (unibyte-string 97 98 10 99 100 10)))
+            (goto-char 3)
+            (let ((m (copy-marker 3)))
+              (insert-before-markers \"!\")
+              (subst-char-in-region 1 (point-max) ?b ?B)
+              (upcase-region 5 7)
+              (transpose-regions 1 3 5 7)
+              (delete-region 3 4)
+              (list enable-multibyte-characters
+                    (buffer-string)
+                    (point)
+                    (marker-position m)
+                    (char-after 1)
+                    (char-before 5)
+                    (line-number-at-pos (point-max))))))
+        '(t nil))";
+        assert_eq!(
+            eval(form),
+            "((t \"CD\\naB\\n\" 3 3 67 97 3) (nil \"CD\\naB\\n\" 3 3 67 97 3))"
+        );
     }
 }

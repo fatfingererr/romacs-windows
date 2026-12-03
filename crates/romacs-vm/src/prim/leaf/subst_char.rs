@@ -65,11 +65,8 @@ impl Leaf<'_> {
         if !noundo && !self.vm.buffer_state(buffer).map_err(Fault::Error)?.modified() {
             self.vm.record_first_change().map_err(Fault::Error)?;
         }
-        let state = match self.vm.objects.entry_mut(index) {
-            data::Object::Buffer(b) => &mut b.state,
-            data::Object::ByteBuffer(b) => &mut b.state,
-            _ => unreachable!(),
-        };
+        let mut target = self.vm.text_at_mut(index).map_err(Fault::Error)?;
+        let state = target.state_mut();
         state.record_text_change((end - pos) as usize);
         if noundo { state.modification.keep_unmodified(); }
         Ok(())
@@ -83,18 +80,15 @@ impl Leaf<'_> {
         let mut encoded = [0; 5];
         let width = crate::lstring::char_string(to_c, &mut encoded);
         let text = &encoded[..width];
+        let byte_buf = [to_c as u8];
         // NOPOLL: the hits, each a same-width overwrite; inside modify_text's
         // bracket, which a quit would leave without its after-change call.
         for &at in hits {
             if !noundo { self.vm.record_change(index, at).map_err(Fault::Error)?; }
-            match self.vm.objects.entry_mut(index) {
-                data::Object::Buffer(b) => {
-                    let byte = b.byte_of_char(CharOffset((at - 1) as usize)).map_err(Fault::Error)?;
-                    b.overwrite(byte..ByteOffset(byte.0 + text.len()), text).map_err(Fault::Error)?;
-                }
-                data::Object::ByteBuffer(b) => b.set_byte((at - 1) as usize, to_c as u8).map_err(Fault::Error)?,
-                _ => unreachable!(),
-            }
+            let mut target = self.vm.text_at_mut(index).map_err(Fault::Error)?;
+            let replacement = if target.read().multibyte() { text } else { &byte_buf };
+            let byte = target.read().byte_of_char(CharOffset((at - 1) as usize)).map_err(Fault::Error)?;
+            target.overwrite(byte..ByteOffset(byte.0 + replacement.len()), replacement).map_err(Fault::Error)?;
         }
         self.vm.display_state.version += 1;
         Ok(())

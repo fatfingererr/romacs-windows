@@ -190,12 +190,8 @@ impl Leaf<'_> {
         let at = ByteOffset(r.start);
         let deletion = !r.is_empty();
         let region = at..ByteOffset(r.end);
-        let (edited, unibyte) = match self.vm.objects.entry_mut(index) {
-            Object::Buffer(b) => (b.replace_with_bias(region, text, before), false),
-            Object::ByteBuffer(b) if before => (b.insert_before_markers(text), true),
-            Object::ByteBuffer(b) => (b.replace(region, text), true),
-            _ => unreachable!("buffer_index validates"),
-        };
+        let unibyte = !self.vm.text_at(index).map_err(Fault::Error)?.multibyte();
+        let edited = self.vm.text_at_mut(index).and_then(|mut target| target.replace_with_bias(region, text, before));
         self.vm.family_fetch(marks);
         edited.map_err(Fault::Error)?;
         if deletion {

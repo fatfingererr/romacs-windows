@@ -996,12 +996,13 @@ impl Vm {
 
     fn insert_before_markers_primitive(&mut self, args: &[Value]) -> Result<Value> {
         let index = self.buffer_index()?;
-        if matches!(self.objects[index], Object::ByteBuffer(_)) {
+        if !self.text_at(index)?.multibyte() {
             let (bytes, properties) = self.unibyte_insertion(args)?;
-            let Object::ByteBuffer(b) = self.objects.entry_mut(index) else { unreachable!("unibyte buffer") };
-            let at = b.point;
-            b.insert_before_markers(&bytes)?;
-            b.graft_properties(at, properties);
+            let at = self.text_at(index)?.point();
+            self.text_at_mut(index)?.replace_with_bias(at..at, &bytes, true)?;
+            if let Object::ByteBuffer(b) = self.objects.entry_mut(index) {
+                b.graft_properties(at, properties);
+            }
             self.display_state.version += 1;
             return Ok(Value::NIL);
         }
@@ -1009,10 +1010,9 @@ impl Vm {
         let mut properties = properties::Properties::new();
         let bytes = self.insertion_text(args, &mut properties)?;
         let marks = self.family_record(index);
-        let edited = self.annotated_mut(buffer).and_then(|b| {
-            let at = b.point;
-            b.replace_with_bias(at..at, &bytes, true)?;
-            b.properties.copy_into(at, &properties);
+        let at = self.text(buffer)?.point();
+        let edited = self.text_mut(buffer)?.replace_with_bias(at..at, &bytes, true).and_then(|()| {
+            self.annotated_mut(buffer)?.properties.copy_into(at, &properties);
             Ok(())
         });
         self.family_fetch(marks);

@@ -263,28 +263,25 @@ impl Leaf<'_> {
     /// `insert_before_point`'s edit of buffer INDEX: the characters
     /// inserted and their position.
     fn insert_raw_before_point(&mut self, index: usize, bytes: &[u8], multibyte: bool) -> std::result::Result<(usize, i64), Fault> {
-        Ok(match self.vm.objects.entry_mut(index) {
-            data::Object::Buffer(t) => {
-                let internal;
-                let bytes = if multibyte || bytes.is_ascii() { bytes } else {
-                    internal = crate::text::octets_to_multibyte(bytes);
-                    &internal
-                };
-                let at = t.point;
-                let before = t.len_chars();
-                t.replace(at..at, bytes).map_err(Fault::Error)?;
-                t.point = at;
-                (t.len_chars() - before, t.char_of_byte(at).map_err(Fault::Error)?.0 as i64 + 1)
-            }
-            data::Object::ByteBuffer(b) => {
-                if multibyte { return Err(Fault::Error("multibyte text for a unibyte buffer".into())); }
-                let at = b.point;
-                b.replace(at..at, bytes).map_err(Fault::Error)?;
-                b.point = at;
-                (bytes.len(), at.0 as i64 + 1)
-            }
-            _ => return Err(Fault::Error("buffer required".into())),
-        })
+        let mut target = self.vm.text_at_mut(index).map_err(Fault::Error)?;
+        let is_multibyte = target.read().multibyte();
+        if !is_multibyte && multibyte {
+            return Err(Fault::Error("multibyte text for a unibyte buffer".into()));
+        }
+        let internal;
+        let payload = if !is_multibyte || multibyte || bytes.is_ascii() {
+            bytes
+        } else {
+            internal = crate::text::octets_to_multibyte(bytes);
+            &internal
+        };
+        let at = target.read().point();
+        let before = target.read().len_chars();
+        target.replace(at..at, payload).map_err(Fault::Error)?;
+        target.set_point(at);
+        let inserted = target.read().len_chars() - before;
+        let pos = target.read().position(at).map_err(Fault::Error)?;
+        Ok((inserted, pos))
     }
 
     /// The text properties of decoded STRING (the `charset' runs of a
@@ -364,15 +361,7 @@ impl Leaf<'_> {
     /// become its text with point at BEG, recording neither a modification
     /// nor undo (decide_coding_unwind takes them back).
     pub fn fileio_fill_raw(&mut self, bytes: &[u8]) -> std::result::Result<(), Fault> {
-        let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        let data::Object::ByteBuffer(b) = self.vm.objects.entry_mut(index) else {
-            return Err(Fault::Error("unibyte buffer required".into()));
-        };
-        // Its markers stay at BEG, as insert_from_gap_1 leaves them.
-        if !b.anchors.grow(u32::try_from(bytes.len()).map_err(|_| Fault::Error("buffer too large".into()))?) {
-            return Err(Fault::Error("buffer too large".into()));
-        }
-        b.fill(bytes).map_err(Fault::Error)
+        self.vm.current_text_mut().and_then(|mut t| t.fill_raw(bytes)).map_err(Fault::Error)
     }
 
     /// decide_coding_unwind's text half: move every byte of the current
@@ -381,32 +370,10 @@ impl Leaf<'_> {
     /// multibyte gives back its internal bytes, as GNU's gap does.
     pub fn fileio_take_raw(&mut self) -> std::result::Result<Vec<u8>, Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        match self.vm.objects.entry_mut(index) {
-            data::Object::ByteBuffer(b) => {
-                let (state, bytes) = (b.state.clone(), b.bytes.clone());
-                b.restriction = ByteOffset(0)..ByteOffset(bytes.len());
-                b.replace(ByteOffset(0)..ByteOffset(bytes.len()), &[]).map_err(Fault::Error)?;
-                b.state = state;
-                Ok(bytes)
-            }
-            data::Object::Buffer(_) => {
-                let marks = self.vm.family_record(index);
-                let data::Object::Buffer(t) = self.vm.objects.entry_mut(index) else { unreachable!("text buffer") };
-                let (modification, bytes) = (
-                    *t.state.modification,
-                    t.internal(ByteOffset(0)..ByteOffset(t.len_bytes()))
-                        .map_err(Fault::Error)?
-                        .into_owned(),
-                );
-                t.widen();
-                let edited = t.replace(ByteOffset(0)..ByteOffset(bytes.len()), &[]);
-                *t.state.modification = modification;
-                self.vm.family_fetch(marks);
-                edited.map_err(Fault::Error)?;
-                Ok(bytes)
-            }
-            _ => Err(Fault::Error("buffer required".into())),
-        }
+        let marks = self.vm.family_record(index);
+        let taken = self.vm.text_at_mut(index).and_then(|mut t| t.take_raw());
+        self.vm.family_fetch(marks);
+        taken.map_err(Fault::Error)
     }
 
     /// The bytes of characters FROM..TO (1-based, FROM <= TO, already

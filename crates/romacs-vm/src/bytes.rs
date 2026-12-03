@@ -173,6 +173,27 @@ impl ByteBuffer {
         let range = mirror.range(&(ByteOffset(at)..ByteOffset(at + 1)))?;
         mirror.text.rewrite_character(range, &crate::text::octets_to_multibyte(&[byte]))
     }
+    /// Overwrite R in place with REPLACEMENT of the same byte length: no marker moves.
+    pub(crate) fn overwrite(&mut self, r: Range<ByteOffset>, replacement: &[u8]) -> Result<()> {
+        if r.start > r.end || r.end.0 > self.bytes.len() {
+            return Err("index out of range".into());
+        }
+        if replacement.len() != r.end.0 - r.start.0 {
+            return Err("overwrite length differs".into());
+        }
+        if replacement.is_empty() {
+            return Ok(());
+        }
+        if self.mirror.is_none() {
+            self.bytes[r.start.0..r.end.0].copy_from_slice(replacement);
+            self.edited(r.start.0..r.end.0, replacement.len());
+            return Ok(());
+        }
+        for (i, &byte) in replacement.iter().enumerate() {
+            self.set_byte(r.start.0 + i, byte)?;
+        }
+        Ok(())
+    }
     /// BYTES become the empty buffer's text, every marker staying at BEG.
     pub(crate) fn fill(&mut self, bytes: &[u8]) -> Result<()> {
         debug_assert!(self.bytes.is_empty());
@@ -215,7 +236,7 @@ impl ByteBuffer {
     }
     /// Replace R with INSERTED; with BEFORE_MARKERS an insertion leaves
     /// every marker at it after the new bytes, as insert-before-markers does.
-    fn replace_with_bias(&mut self, r: Range<ByteOffset>, inserted: &[u8], before_markers: bool) -> Result<()> {
+    pub(crate) fn replace_with_bias(&mut self, r: Range<ByteOffset>, inserted: &[u8], before_markers: bool) -> Result<()> {
         if r.start > r.end || r.end.0 > self.bytes.len() {
             return Err("index out of range".into());
         }
@@ -293,6 +314,7 @@ impl ByteBuffer {
     }
     /// insert_before_markers: INSERTED at point, after every marker there
     /// (adjust_markers_for_insert with BEFORE_MARKERS).
+    #[cfg(test)]
     pub fn insert_before_markers(&mut self, inserted: &[u8]) -> Result<()> {
         let at = self.point;
         self.replace_with_bias(at..at, inserted, true)
