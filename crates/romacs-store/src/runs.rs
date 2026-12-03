@@ -134,11 +134,16 @@ impl<V: Clone + PartialEq> Runs<V> {
         self.join(Runs { tree: rest });
     }
 
-    /// Map the values over RANGE through F, merging runs that become equal.
-    pub fn map(&mut self, range: Range<usize>, mut f: impl FnMut(&V) -> V) {
+    /// Map the values over RANGE through F, given each run's range clipped
+    /// to RANGE, merging runs that become equal.
+    pub fn map(&mut self, range: Range<usize>, mut f: impl FnMut(Range<usize>, &V) -> V) {
         let mut mid = self.tree.split_off(range.start);
         let rest = mid.split_off(range.end - range.start);
-        let mapped = Runs::from_runs(mid.items().map(|run| (run.len, f(&run.value))));
+        let mut at = range.start;
+        let mapped = Runs::from_runs(mid.items().map(|run| {
+            at += run.len;
+            (run.len, f(at - run.len..at, &run.value))
+        }));
         self.join(mapped);
         self.join(Runs { tree: rest });
     }
@@ -225,9 +230,9 @@ mod tests {
         let gone = r.remove(2..4);
         assert_eq!(flat(&gone), vec![(2, 'b')]);
         assert_eq!(flat(&r), vec![(4, 'a')]);
-        r.map(1..3, |_| 'z');
+        r.map(1..3, |_, _| 'z');
         assert_eq!(flat(&r), vec![(1, 'a'), (2, 'z'), (1, 'a')]);
-        r.map(0..4, |_| 'q');
+        r.map(0..4, |_, _| 'q');
         assert_eq!(flat(&r), vec![(4, 'q')]);
     }
 

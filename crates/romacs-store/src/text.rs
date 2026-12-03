@@ -57,6 +57,12 @@ impl Piece {
         self.text.len()
     }
 
+    /// The characters of the piece.
+    #[must_use]
+    pub fn len_chars(&self) -> usize {
+        self.text.chars().count()
+    }
+
     /// Whether the piece holds nothing.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -110,7 +116,7 @@ impl Text {
             multibyte,
             ..Self::default()
         };
-        text.insert(0, piece);
+        text.insert(0, 0, piece);
         text
     }
 
@@ -311,12 +317,11 @@ impl Text {
         }
     }
 
-    /// Insert PIECE at byte AT, a character boundary.
-    pub(crate) fn insert(&mut self, at: usize, piece: &Piece) {
+    /// Insert PIECE at byte AT, a character boundary, which is character C.
+    pub(crate) fn insert(&mut self, at: usize, c: usize, piece: &Piece) {
         if piece.is_empty() {
             return;
         }
-        let c = self.char_of_byte(at);
         self.rope.insert(c, &piece.text);
         if piece.raw.is_empty() {
             self.raw.insert(at, piece.len(), false);
@@ -325,11 +330,11 @@ impl Text {
         }
     }
 
-    /// Remove RANGE, on character boundaries, and give it back.
-    pub(crate) fn remove(&mut self, range: Range<usize>) -> Piece {
+    /// Remove RANGE, on character boundaries and the characters CHARS, and
+    /// give it back.
+    pub(crate) fn remove(&mut self, range: Range<usize>, chars: Range<usize>) -> Piece {
         let piece = self.piece(range.clone());
-        let (a, b) = (self.char_of_byte(range.start), self.char_of_byte(range.end));
-        self.rope.remove(a..b);
+        self.rope.remove(chars);
         let _ = self.raw.remove(range);
         piece
     }
@@ -418,10 +423,10 @@ mod tests {
     #[test]
     fn edits_keep_placeholders_in_place() {
         let mut text = Text::new(&Piece::plain("hello"), true);
-        text.insert(2, &Piece::octets(b"\xff"));
+        text.insert(2, 2, &Piece::octets(b"\xff"));
         assert_eq!(text.code_at(2), Some(0x3F_FFFF));
         assert_eq!(text.code_at(4), Some(u32::from('l')));
-        let gone = text.remove(1..4);
+        let gone = text.remove(1..4, 1..3);
         assert_eq!(gone.raw.as_ref(), &[1]);
         assert!(!text.has_raw());
         assert_eq!(text.contiguous(0..text.len_bytes()), "hllo");

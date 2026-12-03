@@ -367,3 +367,54 @@ fn a_commit_is_one_undo_group_and_keeps_its_markers() {
     assert_eq!(groups, 1);
     assert_eq!(head.props_at(5), PropSet::default());
 }
+
+#[test]
+fn a_property_change_after_a_save_records_the_first_change_once() {
+    let mut b = buffer("abcdef");
+    let face = |n| PropEdit::Put {
+        key: FACE,
+        value: V::N(n),
+        typed: Typed::None,
+    };
+    ok(
+        &mut b,
+        Op::Props {
+            range: 2..4,
+            edit: face(1),
+        },
+    );
+    b.mark_saved(Some(V::N(42)));
+    ok(
+        &mut b,
+        Op::Props {
+            range: 0..6,
+            edit: face(2),
+        },
+    );
+    let firsts = b
+        .undo()
+        .entries()
+        .filter(|e| matches!(e, Entry::FirstChange(_)))
+        .count();
+    let props = b
+        .undo()
+        .entries()
+        .filter(|e| matches!(e, Entry::Prop { .. }))
+        .count();
+    assert_eq!((firsts, props), (1, 4));
+    assert!(b.modified());
+    ok(
+        &mut b,
+        Op::Props {
+            range: 0..6,
+            edit: face(2),
+        },
+    );
+    assert_eq!(
+        b.undo()
+            .entries()
+            .filter(|e| matches!(e, Entry::Prop { .. }))
+            .count(),
+        4
+    );
+}

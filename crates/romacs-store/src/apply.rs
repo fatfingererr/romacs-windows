@@ -28,6 +28,9 @@ fn shift_out(p: usize, range: &Range<usize>) -> usize {
     }
 }
 
+/// A changed property segment: its range, the set before, the set after.
+type Change<V> = (Range<usize>, PropSet<V>, PropSet<V>);
+
 impl<V: Value> Buffer<V> {
     pub(crate) fn apply_op(&mut self, op: &Op<V>) -> Result<(), Error> {
         match op {
@@ -99,7 +102,7 @@ impl<V: Value> Buffer<V> {
         }
         let start = self.text.char_of_byte(at);
         self.record_point(start);
-        self.text.insert(at, &ins.piece);
+        self.text.insert(at, start, &ins.piece);
         let runs: Runs<PropSet<V>> = Runs::from_runs(ins.props.iter().cloned());
         if runs.len() == len {
             self.props.insert_runs(at, runs);
@@ -116,7 +119,7 @@ impl<V: Value> Buffer<V> {
         self.zv = shift_in(self.zv, at, len, true);
         self.point = shift_in(self.point, at, len, ins.moves_point || ins.before_markers);
         self.undo
-            .record_insert(start, self.text.char_of_byte(at + len));
+            .record_insert(start, start + ins.piece.len_chars());
         self.modiff += 1;
         Ok(())
     }
@@ -135,7 +138,7 @@ impl<V: Value> Buffer<V> {
         if self.undo.enabled() {
             self.record_marker_adjustments(range, from, to);
         }
-        let text = self.text.remove(range.clone());
+        let text = self.text.remove(range.clone(), from..to);
         let props: Vec<(usize, PropSet<V>)> = self
             .props
             .remove(range.clone())
@@ -179,80 +182,70 @@ impl<V: Value> Buffer<V> {
         }
     }
 
-    /// The runs RANGE has after EDIT.
-    fn edited_runs(&self, range: &Range<usize>, edit: &PropEdit<V>) -> Vec<(usize, PropSet<V>)> {
-        match edit {
-            PropEdit::Set { runs } if runs.iter().map(|(l, _)| l).sum::<usize>() == range.len() => {
-                runs.clone()
-            }
-            PropEdit::Set { .. } => vec![(range.len(), PropSet::default())],
-            PropEdit::Put { key, value, typed } => self
-                .props
-                .iter(range.clone())
-                .map(|(r, set)| (r.len(), set.put(*key, value, typed)))
-                .collect(),
-            PropEdit::Remove { keys } => self
-                .props
-                .iter(range.clone())
-                .map(|(r, set)| (r.len(), set.without(keys)))
-                .collect(),
-        }
-    }
-
     fn edit_props(&mut self, range: &Range<usize>, edit: &PropEdit<V>) -> Result<(), Error> {
         self.check_range(range)?;
         if range.is_empty() {
             return Ok(());
         }
-        let new = self.edited_runs(range, edit);
-        let old: Vec<(Range<usize>, PropSet<V>)> = self
-            .props
-            .iter(range.clone())
-            .map(|(r, p)| (r, p.clone()))
-            .collect();
-        let changed = self.record_prop_changes(&old, &new, range.start);
-        if changed {
-            self.props.splice(range.clone(), Runs::from_runs(new));
+        let changes = match edit {
+            PropEdit::Set { runs } => self.set_props(range, runs),
+            PropEdit::Put { key, value, typed } => {
+                self.map_props(range, |set| set.put(*key, value, typed))
+            }
+            PropEdit::Remove { keys } => self.map_props(range, |set| set.without(keys)),
+        };
+        if !changes.is_empty() {
+            if self.undo.enabled() {
+                self.record_first_change();
+                for (seg, was, now) in &changes {
+                    self.record_segment(seg, was, now);
+                }
+            }
             self.modiff += 1;
         }
         Ok(())
     }
 
-    /// Record (nil PROP OLD BEG . END) for each key whose value NEW changes
-    /// over OLD, segment by segment; whether anything changed.
-    fn record_prop_changes(
+    /// Map each run over RANGE through F in one pass; the segments that
+    /// changed, with their old and new sets.
+    fn map_props(
         &mut self,
-        old: &[(Range<usize>, PropSet<V>)],
-        new: &[(usize, PropSet<V>)],
-        start: usize,
-    ) -> bool {
-        let mut changed = false;
-        let mut new_at = start;
-        let mut segments = Vec::new();
-        for (len, set) in new {
-            for (r, was) in old
-                .iter()
-                .filter(|(r, _)| r.start < new_at + len && r.end > new_at)
-            {
-                segments.push((
-                    r.start.max(new_at)..r.end.min(new_at + len),
-                    was.clone(),
-                    set.clone(),
-                ));
+        range: &Range<usize>,
+        f: impl Fn(&PropSet<V>) -> PropSet<V>,
+    ) -> Vec<Change<V>> {
+        let mut changes = Vec::new();
+        self.props.map(range.clone(), |r, was| {
+            let now = f(was);
+            if now != *was {
+                changes.push((r, was.clone(), now.clone()));
             }
-            new_at += len;
+            now
+        });
+        changes
+    }
+
+    /// Replace RANGE's runs with RUNS (none when their lengths do not add
+    /// up to RANGE's); the segments that changed.
+    fn set_props(&mut self, range: &Range<usize>, runs: &[(usize, PropSet<V>)]) -> Vec<Change<V>> {
+        let new = if runs.iter().map(|(l, _)| l).sum::<usize>() == range.len() {
+            runs.to_vec()
+        } else {
+            vec![(range.len(), PropSet::default())]
+        };
+        let mut changes = Vec::new();
+        let mut at = range.start;
+        for (len, now) in &new {
+            for (r, was) in self.props.iter(at..at + len) {
+                if was != now {
+                    changes.push((r, was.clone(), now.clone()));
+                }
+            }
+            at += len;
         }
-        for (seg, was, now) in segments {
-            if was == now {
-                continue;
-            }
-            changed = true;
-            if self.undo.enabled() {
-                self.record_first_change();
-                self.record_segment(&seg, &was, &now);
-            }
+        if !changes.is_empty() {
+            self.props.splice(range.clone(), Runs::from_runs(new));
         }
-        changed
+        changes
     }
 
     fn record_segment(&mut self, seg: &Range<usize>, was: &PropSet<V>, now: &PropSet<V>) {
