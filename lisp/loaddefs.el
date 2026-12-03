@@ -13,54 +13,6 @@
 
 
 
-;;; Generated autoloads from play/5x5.el
-
-(autoload '5x5 "5x5"
-"Play 5x5.
-
-The object of 5x5 is very simple, by moving around the grid and flipping
-squares you must fill the grid.
-
-5x5 keyboard bindings are:
-\\<5x5-mode-map>
-Flip                        \\[5x5-flip-current]
-Move up                     \\[5x5-up]
-Move down                   \\[5x5-down]
-Move left                   \\[5x5-left]
-Move right                  \\[5x5-right]
-Start new game              \\[5x5-new-game]
-New game with random grid   \\[5x5-randomize]
-Random cracker              \\[5x5-crack-randomly]
-Mutate current cracker      \\[5x5-crack-mutating-current]
-Mutate best cracker         \\[5x5-crack-mutating-best]
-Mutate xor cracker          \\[5x5-crack-xor-mutate]
-Solve with Calc             \\[5x5-solve-suggest]
-Rotate left Calc Solutions  \\[5x5-solve-rotate-left]
-Rotate right Calc Solutions \\[5x5-solve-rotate-right]
-Quit current game           \\[5x5-quit-game]
-
-(fn &optional SIZE)" t)
-(autoload '5x5-crack-randomly "5x5"
-"Attempt to crack 5x5 using random solutions." t)
-(autoload '5x5-crack-mutating-current "5x5"
-"Attempt to crack 5x5 by mutating the current solution." t)
-(autoload '5x5-crack-mutating-best "5x5"
-"Attempt to crack 5x5 by mutating the best solution." t)
-(autoload '5x5-crack-xor-mutate "5x5"
-"Attempt to crack 5x5 by xoring the current and best solution.
-Mutate the result." t)
-(autoload '5x5-crack "5x5"
-"Attempt to find a solution for 5x5.
-
-`5x5-crack' takes the argument BREEDER which should be a function that takes
-two parameters, the first will be a grid vector array that is the current
-solution and the second will be the best solution so far.  The function
-should return a grid vector array that is the new solution.
-
-(fn BREEDER)" t)
-(register-definition-prefixes "5x5" '("5x5-"))
-
-
 ;;; Generated autoloads from vc/add-log.el
 
 (put 'change-log-default-name 'safe-local-variable #'string-or-null-p)
@@ -2089,124 +2041,6 @@ If HEADER-ONLY is non-nil only decode header and return filename.
 (register-definition-prefixes "binhex" '("binhex-"))
 
 
-;;; Generated autoloads from play/blackbox.el
-
-(autoload 'blackbox "blackbox"
-"Play blackbox.
-Optional prefix argument is the number of balls; the default is 4.
-
-What is blackbox?
-
-Blackbox is a game of hide and seek played on an 8 by 8 grid (the
-Blackbox).  Your opponent (Emacs, in this case) has hidden several
-balls (usually 4) within this box.  By shooting rays into the box and
-observing where they emerge it is possible to deduce the positions of
-the hidden balls.  The fewer rays you use to find the balls, the lower
-your score.
-
-Overview of play:
-
-\\<blackbox-mode-map>To play blackbox, type \\[blackbox].  An optional prefix argument
-specifies the number of balls to be hidden in the box; the default is
-four.
-
-The cursor can be moved around the box with the standard cursor
-movement keys.
-
-To shoot a ray, move the cursor to the edge of the box and press SPC.
-The result will be determined and the playfield updated.
-
-You may place or remove balls in the box by moving the cursor into the
-box and pressing \\[bb-romp].
-
-When you think the configuration of balls you have placed is correct,
-press \\[bb-done].  You will be informed whether you are correct or
-not, and be given your score.  Your score is the number of letters and
-numbers around the outside of the box plus five for each incorrectly
-placed ball.  If you placed any balls incorrectly, they will be
-indicated with `x', and their actual positions indicated with `o'.
-
-Details:
-
-There are three possible outcomes for each ray you send into the box:
-
-	Detour: the ray is deflected and emerges somewhere other than
-		where you sent it in.  On the playfield, detours are
-		denoted by matching pairs of numbers -- one where the
-		ray went in, and the other where it came out.
-
-	Reflection: the ray is reflected and emerges in the same place
-		it was sent in.  On the playfield, reflections are
-		denoted by the letter `R'.
-
-	Hit:	the ray strikes a ball directly and is absorbed.  It does
-		not emerge from the box.  On the playfield, hits are
-		denoted by the letter `H'.
-
-The rules for how balls deflect rays are simple and are best shown by
-example.
-
-As a ray approaches a ball it is deflected ninety degrees.  Rays can
-be deflected multiple times.  In the diagrams below, the dashes
-represent empty box locations and the letter `O' represents a ball.
-The entrance and exit points of each ray are marked with numbers as
-described under \"Detour\" above.  Note that the entrance and exit
-points are always interchangeable.  `*' denotes the path taken by the
-ray.
-
-Note carefully the relative positions of the ball and the ninety
-degree deflection it causes.
-
-    1
-  - * - - - - - -         - - - - - - - -         - - - - - - - -
-  - * - - - - - -         - - - - - - - -         - - - - - - - -
-1 * * - - - - - -         - - - - - - - -         - O - - - - O -
-  - - O - - - - -         - - O - - - - -         - - * * * * - -
-  - - - - - - - -         - - - * * * * * 2     3 * * * - - * - -
-  - - - - - - - -         - - - * - - - -         - - - O - * - -
-  - - - - - - - -         - - - * - - - -         - - - - * * - -
-  - - - - - - - -         - - - * - - - -         - - - - * - O -
-                                2                         3
-
-As mentioned above, a reflection occurs when a ray emerges from the same point
-it was sent in.  This can happen in several ways:
-
-
-  - - - - - - - -         - - - - - - - -          - - - - - - - -
-  - - - - O - - -         - - O - O - - -          - - - - - - - -
-R * * * * - - - -         - - - * - - - -          O - - - - - - -
-  - - - - O - - -         - - - * - - - -        R - - - - - - - -
-  - - - - - - - -         - - - * - - - -          - - - - - - - -
-  - - - - - - - -         - - - * - - - -          - - - - - - - -
-  - - - - - - - -       R * * * * - - - -          - - - - - - - -
-  - - - - - - - -         - - - - O - - -          - - - - - - - -
-
-In the first example, the ray is deflected downwards by the upper
-ball, then left by the lower ball, and finally retraces its path to
-its point of origin.  The second example is similar.  The third
-example is a bit anomalous but can be rationalized by realizing the
-ray never gets a chance to get into the box.  Alternatively, the ray
-can be thought of as being deflected downwards and immediately
-emerging from the box.
-
-A hit occurs when a ray runs straight into a ball:
-
-  - - - - - - - -         - - - - - - - -          - - - - - - - -
-  - - - - - - - -         - - - - - - - -          - - - - O - - -
-  - - - - - - - -         - - - - O - - -        H * * * * - - - -
-  - - - - - - - -       H * * * * O - - -          - - - * - - - -
-  - - - - - - - -         - - - - O - - -          - - - O - - - -
-H * * * O - - - -         - - - - - - - -          - - - - - - - -
-  - - - - - - - -         - - - - - - - -          - - - - - - - -
-  - - - - - - - -         - - - - - - - -          - - - - - - - -
-
-Be sure to compare the second example of a hit with the first example of
-a reflection.
-
-(fn NUM)" t)
-(register-definition-prefixes "blackbox" '("bb-" "blackbox-"))
-
-
 ;;; Generated autoloads from bookmark.el
 
  (keymap-set ctl-x-r-map "b" #'bookmark-jump)
@@ -2741,24 +2575,6 @@ name of buffer configuration.
 
 (fn ARG)" t)
 (register-definition-prefixes "bs" '("bs-"))
-
-
-;;; Generated autoloads from play/bubbles.el
-
-(autoload 'bubbles "bubbles"
-"Play Bubbles game.
-\\<bubbles-mode-map>
-The goal is to remove all bubbles with as few moves as possible.
-\\[bubbles-plop] on a bubble removes that bubble and all
-connected bubbles of the same color.  Unsupported bubbles fall
-down, and columns that do not contain any bubbles suck the
-columns on its right towards the left.
-
-\\[bubbles-set-game-easy] sets the difficulty to easy.
-\\[bubbles-set-game-medium] sets the difficulty to medium.
-\\[bubbles-set-game-difficult] sets the difficulty to difficult.
-\\[bubbles-set-game-hard] sets the difficulty to hard." t)
-(register-definition-prefixes "bubbles" '("bubbles-"))
 
 
 ;;; Generated autoloads from progmodes/bug-reference.el
@@ -5707,31 +5523,6 @@ during initialization.
 (register-definition-prefixes "ede/config" '("ede-"))
 
 
-;;; Generated autoloads from play/cookie1.el
-
-(autoload 'cookie "cookie1"
-"Return a random phrase from PHRASE-FILE.
-When the phrase file is read in, display STARTMSG at the beginning
-of load, ENDMSG at the end.
-Interactively, PHRASE-FILE defaults to `cookie-file', unless that
-is nil or a prefix argument is used.
-
-(fn PHRASE-FILE &optional STARTMSG ENDMSG)" t)
-(autoload 'cookie-insert "cookie1"
-"Insert random phrases from PHRASE-FILE; COUNT of them.
-When the phrase file is read in, display STARTMSG at the beginning
-of load, ENDMSG at the end.
-
-(fn PHRASE-FILE &optional COUNT STARTMSG ENDMSG)")
-(autoload 'cookie-snarf "cookie1"
-"Read the PHRASE-FILE, return it as a vector of strings.
-Emit STARTMSG and ENDMSG before and after.  Cache the result; second
-and subsequent calls on the same file won't go to disk.
-
-(fn PHRASE-FILE &optional STARTMSG ENDMSG)")
-(register-definition-prefixes "cookie1" '("cookie"))
-
-
 ;;; Generated autoloads from emacs-lisp/copyright.el
 
 (put 'copyright-at-end-flag 'safe-local-variable 'booleanp)
@@ -6930,31 +6721,6 @@ To specify a nil argument interactively, exit with an empty minibuffer.
 ;;; Generated autoloads from cedet/semantic/debug.el
 
 (register-definition-prefixes "semantic/debug" '("semantic-debug-"))
-
-
-;;; Generated autoloads from play/decipher.el
-
-(autoload 'decipher "decipher"
-"Format a buffer of ciphertext for cryptanalysis and enter Decipher mode." t)
-(autoload 'decipher-mode "decipher"
-"Major mode for decrypting monoalphabetic substitution ciphers.
-Lower-case letters enter plaintext.
-Upper-case letters are commands.
-
-The buffer is made read-only so that normal Emacs commands cannot
-modify it.
-
-The most useful commands are:
-\\<decipher-mode-map>
-\\[decipher-digram-list]  Display a list of all digrams & their frequency
-\\[decipher-frequency-count]  Display the frequency of each ciphertext letter
-\\[decipher-adjacency-list]  Show adjacency list for current letter (lists letters appearing next to it)
-\\[decipher-make-checkpoint]  Save the current cipher alphabet (checkpoint)
-\\[decipher-restore-checkpoint]  Restore a saved cipher alphabet (checkpoint)
-
-This mode runs the hook `decipher-mode-hook', as the final or
-penultimate step during initialization." t)
-(register-definition-prefixes "decipher" '("decipher-"))
 
 
 ;;; Generated autoloads from cedet/semantic/decorate.el
@@ -8437,20 +8203,6 @@ disabled.
 (register-definition-prefixes "display-line-numbers" '("display-line-numbers-" "header-line-indent--"))
 
 
-;;; Generated autoloads from play/dissociate.el
-
-(autoload 'dissociated-press "dissociate"
-"Dissociate the text of the current buffer.
-Output goes in buffer named *Dissociation*,
-which is redisplayed each time text is added to it.
-Every so often the user must say whether to continue.
-If ARG is positive, require ARG chars of continuity.
-If ARG is negative, require -ARG words of continuity.
-Default is 2.
-
-(fn &optional ARG)" t)
-
-
 ;;; Generated autoloads from dnd.el
 
 (defvar dnd-protocol-alist '(("^file:///" . dnd-open-local-file) ("^file://[^/]" . dnd-open-file) ("^file:/[^/]" . dnd-open-local-file) ("^file:[^/]" . dnd-open-local-file) ("^\\(https?\\|ftp\\|nfs\\)://" . dnd-open-file))
@@ -8572,13 +8324,6 @@ is t or contains the mode name.")
 (register-definition-prefixes "dockerfile-ts-mode" '("dockerfile-ts-mode--"))
 
 
-;;; Generated autoloads from play/doctor.el
-
-(autoload 'doctor "doctor"
-"Switch to *doctor* buffer and start giving psychotherapy." t)
-(register-definition-prefixes "doctor" '("doc"))
-
-
 ;;; Generated autoloads from cedet/srecode/document.el
 
 (register-definition-prefixes "srecode/document" '("srecode-document-"))
@@ -8628,13 +8373,6 @@ disabled.
 
 (fn &optional ARG)" t)
 (register-definition-prefixes "double" '("double-"))
-
-
-;;; Generated autoloads from play/dunnet.el
-
-(autoload 'dunnet "dunnet"
-"Switch to *dungeon* buffer and start game." t)
-(register-definition-prefixes "dunnet" '("dun" "obj-special"))
 
 
 ;;; Generated autoloads from dynamic-setting.el
@@ -14190,55 +13928,6 @@ with no args, if that value is non-nil." t)
 (register-definition-prefixes "fortran" '("fortran-"))
 
 
-;;; Generated autoloads from play/fortune.el
-
-(autoload 'fortune-add-fortune "fortune"
-"Add STRING to a fortune file FILE.
-
-Interactively, if called with a prefix argument,
-read the file name to use.  Otherwise use the value of `fortune-file'.
-
-(fn STRING FILE)" t)
-(autoload 'fortune-from-region "fortune"
-"Append the current region to a local fortune-like data file.
-
-Interactively, if called with a prefix argument,
-read the file name to use.  Otherwise use the value of `fortune-file'.
-
-(fn BEG END FILE)" t)
-(autoload 'fortune-compile "fortune"
-"Compile fortune file.
-
-If called with a prefix asks for the FILE to compile, otherwise uses
-the value of `fortune-file'.  This currently cannot handle directories.
-
-(fn &optional FILE)" t)
-(autoload 'fortune-to-signature "fortune"
-"Create signature from output of the fortune program.
-
-If called with a prefix asks for the FILE to choose the fortune from,
-otherwise uses the value of `fortune-file'.  If you want to have fortune
-choose from a set of files in a directory, call interactively with prefix
-and choose the directory as the fortune-file.
-
-(fn &optional FILE)" t)
-(autoload 'fortune-message "fortune"
-"Display a fortune cookie to the mini-buffer.
-If called with a prefix, it has the same behavior as `fortune'.
-Optional FILE is a fortune file from which a cookie will be selected.
-
-(fn &optional FILE)" t)
-(autoload 'fortune "fortune"
-"Display a fortune cookie.
-If called with a prefix asks for the FILE to choose the fortune from,
-otherwise uses the value of `fortune-file'.  If you want to have fortune
-choose from a set of files in a directory, call interactively with prefix
-and choose the directory as the fortune-file.
-
-(fn &optional FILE)" t)
-(register-definition-prefixes "fortune" '("fortune-"))
-
-
 ;;; Generated autoloads from frameset.el
 
 (defvar frameset-session-filter-alist (append '((left . frameset-filter-iconified) (minibuffer . frameset-filter-minibuffer) (top . frameset-filter-iconified)) (mapcar (lambda (p) (cons p :never)) frame-internal-parameters))
@@ -14424,16 +14113,6 @@ If BITMAP already exists, the existing definition is replaced."))
 ;;; Generated autoloads from cedet/semantic/fw.el
 
 (register-definition-prefixes "semantic/fw" '("semantic"))
-
-
-;;; Generated autoloads from play/gamegrid.el
-
-(register-definition-prefixes "gamegrid" '("gamegrid-"))
-
-
-;;; Generated autoloads from play/gametree.el
-
-(register-definition-prefixes "gametree" '("gametree-"))
 
 
 ;;; Generated autoloads from cedet/semantic/bovine/gcc.el
@@ -15531,31 +15210,6 @@ is t or contains the mode name.")
 (register-definition-prefixes "go-ts-mode" '("go-"))
 
 
-;;; Generated autoloads from play/gomoku.el
-
-(autoload 'gomoku "gomoku"
-"Start a Gomoku game between you and Emacs.
-
-If a game is in progress, this command allows you to resume it.
-If optional arguments N and M are given, an N by M board is used.
-If prefix arg is given for N, M is prompted for.
-
-You and Emacs play in turn by marking a free square.  You mark it with X
-and Emacs marks it with O.  The winner is the first to get five contiguous
-marks horizontally, vertically or in diagonal.
-
-You play by moving the cursor over the square you choose and hitting
-\\<gomoku-mode-map>\\[gomoku-human-plays].
-
-This program actually plays a simplified or archaic version of the
-Gomoku game, and ought to be upgraded to use the full modern rules.
-
-Use \\[describe-mode] for more info.
-
-(fn &optional N M)" t)
-(register-definition-prefixes "gomoku" '("gomoku-"))
-
-
 ;;; Generated autoloads from net/goto-addr.el
 
 (autoload 'goto-address-at-point "goto-addr"
@@ -16160,20 +15814,6 @@ binding mode.
 (register-definition-prefixes "gv" '("gv-" "make-obsolete-generalized-variable"))
 
 
-;;; Generated autoloads from play/handwrite.el
-
-(autoload 'handwrite "handwrite"
-"Turn the buffer into a \"handwritten\" document.
-The functions `handwrite-10pt', `handwrite-11pt', `handwrite-12pt'
-and `handwrite-13pt' set up for various sizes of output.
-
-Variables: `handwrite-linespace'     (default 12)
-           `handwrite-fontsize'      (default 11)
-           `handwrite-numlines'      (default 60)
-           `handwrite-pagenumbering' (default nil)" t)
-(register-definition-prefixes "handwrite" '("handwrite-" "menu-bar-handwrite-map"))
-
-
 ;;; Generated autoloads from leim/quail/hangul.el
 
 (autoload 'hangul-input-method-activate "quail/hangul"
@@ -16188,23 +15828,6 @@ HELP-TEXT is a text set in `hangul-input-method-help-text'.
 ;;; Generated autoloads from language/hanja-util.el
 
 (register-definition-prefixes "hanja-util" '("han"))
-
-
-;;; Generated autoloads from play/hanoi.el
-
-(autoload 'hanoi "hanoi"
-"Towers of Hanoi diversion.  Use NRINGS rings.
-
-(fn NRINGS)" t)
-(autoload 'hanoi-unix "hanoi"
-"Towers of Hanoi, 32-bit UNIX doomsday version.
-Display 32-ring towers that have been progressing at one move per
-second since 1970-01-01 00:00:00 UTC.
-
-Repent before ring 31 moves." t)
-(autoload 'hanoi-unix-64 "hanoi"
-"Like `hanoi-unix', but with a 64-bit clock." t)
-(register-definition-prefixes "hanoi" '("hanoi-"))
 
 
 ;;; Generated autoloads from progmodes/heex-ts-mode.el
@@ -20359,22 +19982,6 @@ the following form evaluates to nil:
 (register-definition-prefixes "semantic/lex-spp" '("define-lex-spp-" "semantic-lex-"))
 
 
-;;; Generated autoloads from play/life.el
-
-(autoload 'life "life"
-"Run Conway's Life simulation.
-The starting pattern is randomly selected from `life-patterns'.
-
-Prefix arg is the number of tenths of a second to sleep between
-generations (the default is `life-step-time').
-
-When called from Lisp, optional argument STEP-TIME is the time to
-sleep in seconds.
-
-(fn &optional STEP-TIME)" t)
-(register-definition-prefixes "life" '("life-"))
-
-
 ;;; Generated autoloads from cedet/ede/linux.el
 
 (register-definition-prefixes "ede/linux" '("ede-linux-" "project-linux-"))
@@ -22397,13 +22004,6 @@ To test this function, evaluate:
 (autoload 'mpc "mpc"
 "Main entry point for MPC." t)
 (register-definition-prefixes "mpc" '("mpc-"))
-
-
-;;; Generated autoloads from play/mpuz.el
-
-(autoload 'mpuz "mpuz"
-"Multiplication puzzle with GNU Emacs." t)
-(register-definition-prefixes "mpuz" '("mpuz-"))
 
 
 ;;; Generated autoloads from cedet/semantic/mru-bookmark.el
@@ -26063,19 +25663,6 @@ Called through `file-coding-system-alist', before the file is visited for real.
 
 (fn ARG-LIST)")
 (register-definition-prefixes "po" '("po-"))
-
-
-;;; Generated autoloads from play/pong.el
-
-(autoload 'pong "pong"
-"Play pong and waste time.
-This is an implementation of the classical game pong.
-Move left and right bats and try to bounce the ball to your opponent.
-
-pong-mode keybindings:\\<pong-mode-map>
-
-\\{pong-mode-map}" t)
-(register-definition-prefixes "pong" '("pong-"))
 
 
 ;;; Generated autoloads from net/pop3.el
@@ -30849,26 +30436,6 @@ interactively.  If there's no argument, do it at the current buffer.
 (register-definition-prefixes "smtpmail" '("smtpmail-"))
 
 
-;;; Generated autoloads from play/snake.el
-
-(autoload 'snake "snake"
-"Play the Snake game.
-Move the snake around without colliding with its tail or with the border.
-
-Eating dots causes the snake to get longer.
-
-Snake mode keybindings:
-   \\<snake-mode-map>
-\\[snake-start-game]	Starts a new game of Snake
-\\[snake-end-game]	Terminates the current game
-\\[snake-pause-game]	Pauses (or resumes) the current game
-\\[snake-move-left]	Makes the snake move left
-\\[snake-move-right]	Makes the snake move right
-\\[snake-move-up]	Makes the snake move up
-\\[snake-move-down]	Makes the snake move down" t)
-(register-definition-prefixes "snake" '("snake-"))
-
-
 ;;; Generated autoloads from net/snmp-mode.el
 
 (autoload 'snmp-mode "snmp-mode"
@@ -31044,80 +30611,6 @@ This function is suitable for execution in an init file.
 
 (fn &optional ARG)" t)
 (register-definition-prefixes "solar" '("calendar-" "diary-sunrise-sunset" "solar-"))
-
-
-;;; Generated autoloads from play/solitaire.el
-
-(autoload 'solitaire "solitaire"
-"Play Solitaire.
-
-To play Solitaire, type \\[solitaire].
-\\<solitaire-mode-map>
-Move around the board using the cursor keys.
-Move stones using \\[solitaire-move] followed by a direction key.
-Undo moves using \\[solitaire-undo].
-Check for possible moves using \\[solitaire-do-check].
-(The variable `solitaire-auto-eval' controls whether to automatically
-check after each move or undo.)
-
-What is Solitaire?
-
-I don't know who invented this game, but it seems to be rather old and
-its origin seems to be northern Africa.  Here's how to play:
-Initially, the board will look similar to this:
-
-	Le Solitaire
-	============
-
-		o   o   o
-
-		o   o   o
-
-	o   o   o   o   o   o   o
-
-	o   o   o   .   o   o   o
-
-	o   o   o   o   o   o   o
-
-		o   o   o
-
-		o   o   o
-
-Let's call the o's stones and the .'s holes.  One stone fits into one
-hole.  As you can see, all holes but one are occupied by stones.  The
-aim of the game is to get rid of all but one stone, leaving that last
-one in the middle of the board if you're cool.
-
-A stone can be moved if there is another stone next to it, and a hole
-after that one.  Thus there must be three fields in a row, either
-horizontally or vertically, up, down, left or right, which look like
-this:  o  o  .
-
-Then the first stone is moved to the hole, jumping over the second,
-which therefore is taken away.  The above thus `evaluates' to:  .  .  o
-
-That's all.  Here's the board after two moves:
-
-		o   o   o
-
-		.   o   o
-
-	o   o   .   o   o   o   o
-
-	o   .   o   o   o   o   o
-
-	o   o   o   o   o   o   o
-
-		o   o   o
-
-		o   o   o
-
-Pick your favorite shortcuts:
-
-\\{solitaire-mode-map}
-
-(fn ARG)" t)
-(register-definition-prefixes "solitaire" '("solitaire-"))
 
 
 ;;; Generated autoloads from cedet/semantic/sort.el
@@ -31403,15 +30896,6 @@ no such frame exists, create it.  If `speedbar-prefer-window' is
 non-nil, select the speedbar window; if no such window exists,
 create it." t)
 (register-definition-prefixes "speedbar" '("speedbar-"))
-
-
-;;; Generated autoloads from play/spook.el
-
-(autoload 'spook "spook"
-"Add that special touch of class to your outgoing mail." t)
-(autoload 'snarf-spooks "spook"
-"Return a vector containing the lines from `spook-phrases-file'.")
-(register-definition-prefixes "spook" '("spook-phrase"))
 
 
 ;;; Generated autoloads from progmodes/sql.el
@@ -32076,20 +31560,6 @@ Optional FORCE non-nil will ignore the buffer's read-only status.
 (autoload 'strokes-compose-complex-stroke "strokes"
 "Read a complex stroke and insert its glyph into the current buffer." t)
 (register-definition-prefixes "strokes" '("strokes-"))
-
-
-;;; Generated autoloads from play/studly.el
-
-(autoload 'studlify-region "studly"
-"Studlify-case the region.
-
-(fn BEGIN END)" t)
-(autoload 'studlify-word "studly"
-"Studlify-case the current word, or COUNT words if given an argument.
-
-(fn COUNT)" t)
-(autoload 'studlify-buffer "studly"
-"Studlify-case the current buffer." t)
 
 
 ;;; Generated autoloads from emacs-lisp/subr-x.el
@@ -33382,27 +32852,6 @@ If BYTE-COMPILE is non-nil, byte compile each function after instrumenting.
 (autoload 'testcover-this-defun "testcover"
 "Start coverage on function under point." t)
 (register-definition-prefixes "testcover" '("testcover-"))
-
-
-;;; Generated autoloads from play/tetris.el
-
-(autoload 'tetris "tetris"
-"Play the Tetris game.
-Shapes drop from the top of the screen, and the user has to move and
-rotate the shape to fit in with those at the bottom of the screen so
-as to form complete rows.
-
-`tetris-mode' keybindings:
-\\<tetris-mode-map>
-\\[tetris-start-game]	Start a new game of Tetris
-\\[tetris-end-game]	Terminate the current game
-\\[tetris-pause-game]	Pause (or resume) the current game
-\\[tetris-move-left]	Move the shape one square to the left
-\\[tetris-move-right]	Move the shape one square to the right
-\\[tetris-rotate-prev]	Rotate the shape clockwise
-\\[tetris-rotate-next]	Rotate the shape anticlockwise
-\\[tetris-move-bottom]	Drop the shape to the bottom of the playing area" t)
-(register-definition-prefixes "tetris" '("tetris-"))
 
 
 ;;; Generated autoloads from textmodes/tex-mode.el
@@ -40636,19 +40085,6 @@ data (a string).
 ;;; Generated autoloads from net/zeroconf.el
 
 (register-definition-prefixes "zeroconf" '("zeroconf-"))
-
-
-;;; Generated autoloads from play/zone.el
-
-(autoload 'zone "zone"
-"Zone out, completely.
-With a prefix argument the user is prompted for a program to run.
-When called from Lisp the optional argument PGM can be used to
-run a specific program.  The program must be a member of
-`zone-programs'.
-
-(fn &optional PGM)" t)
-(register-definition-prefixes "zone" '("zone-"))
 
 ;;; End of scraped data
 

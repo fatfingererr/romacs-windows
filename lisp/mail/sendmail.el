@@ -213,7 +213,7 @@ This file need not actually exist."
 (defcustom mail-setup-hook nil
   "Normal hook, run each time a new outgoing message is initialized."
   :type 'hook
-  :options '(fortune-to-signature spook mail-abbrevs-setup))
+  :options '(mail-abbrevs-setup))
 
 ;;;###autoload
 (defvar mail-aliases t
