@@ -5765,6 +5765,10 @@ unsafe fn sequence_read(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value
                     .char_code(coordinates::CharOffset(at))
                     .and_then(|c| Value::fixnum(c as i64)),
                 data::Object::Vector(s) | data::Object::Record(s) => s.get(at).copied(),
+                // A char table's own value when it is an immediate: nil
+                // reads the parent, and a uniprop table's compressed block
+                // is a string (`Vm::char_table_get` takes both).
+                data::Object::CharTable(t) => t.get(at).ok().filter(|v| *v != Value::NIL && !v.tag_is(0)),
                 _ => None,
             }
         };

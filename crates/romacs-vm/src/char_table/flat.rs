@@ -80,6 +80,8 @@ pub(crate) struct FlatTables {
     writes: u64,
     /// Counts the times a view was made current.
     clock: u64,
+    /// The view found last: the one a run of reads asks for again.
+    last: Cell<usize>,
     views: Vec<FlatTable>,
 }
 
@@ -96,7 +98,10 @@ impl FlatTables {
     /// keeps its Value and no other object takes it.
     fn place(&self, table: Value) -> Option<usize> {
         if self.writes != writes() { return None; }
-        self.views.iter().position(|view| view.table == table)
+        if self.views.get(self.last.get()).is_some_and(|view| view.table == table) { return Some(self.last.get()); }
+        let place = self.views.iter().position(|view| view.table == table)?;
+        self.last.set(place);
+        Some(place)
     }
 }
 
