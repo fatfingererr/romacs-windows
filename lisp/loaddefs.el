@@ -6358,7 +6358,8 @@ If given a prefix (or a COMMENT argument), also prompt for a comment.
 
 (fn VARIABLE VALUE &optional COMMENT)" t)
 (autoload 'setopt--set "cus-edit"
-"Set VARIABLE to VALUE through its `:set', warning when VALUE misfits its `:type'.
+"Set VARIABLE to VALUE through its `:set'.
+Warn when VALUE does not fit its `:type'.
 
 (fn VARIABLE VALUE)")
 (defvar setopt-local-type-mismatch nil
@@ -6399,7 +6400,7 @@ VARIABLE is marked saved, as GNU marks it, with COMMENT as its comment.
 
 (fn VARIABLE VALUE &optional COMMENT)" t)
 (autoload 'customize-push-and-save "cus-edit"
-"Add ELTS to LIST-VAR with `add-to-list', and set it with `customize-save-variable'.
+"Add ELTS to LIST-VAR with `add-to-list', then `customize-save-variable' it.
 Nothing is written to a file.
 
 (fn LIST-VAR ELTS)")
