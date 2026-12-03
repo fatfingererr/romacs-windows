@@ -5,9 +5,9 @@ fn viewport() -> Viewport { Viewport { width: 1280, height: 720, scale: 1.5 } }
 #[test]
 fn every_request_reads_back() {
     let requests = [
-        Request::Open { page: 1, url: "https://example.org/".into(), viewport: viewport(), hidden: true },
-        Request::Navigate { page: 2, url: "about:blank".into() },
-        Request::Go { page: 3, go: Go::Reload },
+        Request::Open { page: 1, url: "https://example.org/".into(), viewport: viewport(), hidden: true, load: 1 },
+        Request::Navigate { page: 2, url: "about:blank".into(), load: 2 },
+        Request::Go { page: 3, go: Go::Reload, load: 3 },
         Request::Resize { page: 4, viewport: viewport() },
         Request::Hidden { page: 5, hidden: false },
         Request::Focus { page: 6, focused: true },
@@ -28,7 +28,7 @@ fn every_push_reads_back() {
     let pushes = [
         Push::Ready { cef: "158.0.6".into(), chromium: "158.0.8127.89".into(), api: 15100 },
         Push::State { page: 1, state },
-        Push::Event { page: 1, event: PageEvent::LoadFinished, status: 200 },
+        Push::Event { page: 1, event: PageEvent::LoadFinished, status: 200, load: 4 },
         Push::Reply { request: 4, ok: false, result: "no such node".into() },
         Push::Closed { page: 1 },
     ];
@@ -42,7 +42,7 @@ fn every_push_reads_back() {
 fn an_unknown_kind_is_skipped_and_a_short_one_is_an_error() {
     assert_eq!(Request::decode(99, &[]), Ok(None));
     assert_eq!(Push::decode(99, &[]), Ok(None));
-    let (kind, payload) = Request::Navigate { page: 2, url: "about:blank".into() }.encode();
+    let (kind, payload) = Request::Navigate { page: 2, url: "about:blank".into(), load: 2 }.encode();
     assert_eq!(Request::decode(kind, &payload[..payload.len() - 1]), Err(Error::Truncated));
 }
 

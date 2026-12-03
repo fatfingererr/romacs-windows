@@ -87,9 +87,14 @@ wrap_load_handler! {
                 state.can_go_forward = can_go_forward != 0;
             });
         }
+        fn on_load_start(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _transition_type: TransitionType) {
+            let Some(frame) = frame.filter(|frame| frame.is_main() != 0) else { return };
+            let url = CefString::from(&frame.url()).to_string();
+            state::with(|helper| helper.load_started(self.page, &url));
+        }
         fn on_load_end(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, http_status_code: ::std::os::raw::c_int) {
             if is_main(frame) {
-                state::with(|helper| helper.event(self.page, PageEvent::LoadFinished, i64::from(http_status_code)));
+                state::with(|helper| helper.load_finished(self.page, i64::from(http_status_code)));
             }
         }
         fn on_load_error(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, error_code: Errorcode,

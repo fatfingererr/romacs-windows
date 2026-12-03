@@ -271,9 +271,9 @@ fn a_page_opens_answers_navigates_and_closes() {
     assert!(matches!(&ready, Push::Ready { api: 15100, .. }), "{ready:?}");
 
     let first = fixture(&dir, "first.html", "First fixture");
-    session.send(&Request::Open { page: 1, url: first, viewport: viewport(), hidden: false });
+    session.send(&Request::Open { page: 1, url: first, viewport: viewport(), hidden: false, load: 1 });
     session.until("the first title", |push| matches!(push, Push::State { page: 1, state: PageState { title, .. } } if title == "First fixture"));
-    session.until("the first load", |push| matches!(push, Push::Event { page: 1, event: PageEvent::LoadFinished, .. }));
+    session.until("the first load", |push| matches!(push, Push::Event { page: 1, event: PageEvent::LoadFinished, load: 1, .. }));
 
     session.send(&Request::Call { page: 1, request: 41, method: "Runtime.evaluate".into(), params: r#"{"expression":"1+1","returnByValue":true}"#.into() });
     let Push::Reply { ok, result, .. } = session.until("the reply", |push| matches!(push, Push::Reply { request: 41, .. })) else { unreachable!() };
@@ -298,7 +298,7 @@ fn a_page_opens_answers_navigates_and_closes() {
     assert!(!renderers.is_empty() && renderers.iter().all(|(_, sandboxed, _)| *sandboxed), "renderers not sandboxed: {renderers:?}");
 
     let second = fixture(&dir, "second.html", "Second fixture");
-    session.send(&Request::Navigate { page: 1, url: second });
+    session.send(&Request::Navigate { page: 1, url: second, load: 2 });
     session.until("the second title", |push| matches!(push, Push::State { page: 1, state: PageState { title, .. } } if title == "Second fixture"));
 
     session.send(&Request::Close { page: 1 });
@@ -451,21 +451,21 @@ fn a_framed_page_paints_at_its_rate_only_while_it_changes_and_shows() {
     let dir = scratch("framed");
     let (mut child, mut session, display) = framed(&dir, &runtime, &gpu, None);
     let moving = animation(&dir);
-    session.send(&Request::Open { page: 1, url: moving.clone(), viewport: viewport(), hidden: false });
+    session.send(&Request::Open { page: 1, url: moving.clone(), viewport: viewport(), hidden: false, load: 1 });
     display.after(0);
     let rate = f64::from(display.over(Duration::from_secs(5))) / 5.0;
     println!("animated: {rate:.2} paints/s at 120");
     assert!(rate >= 30.0, "an animated page painted {rate:.2} a second");
     display.check(&gpu.1);
 
-    session.send(&Request::Navigate { page: 1, url: fixture(&dir, "still.html", "Still") });
+    session.send(&Request::Navigate { page: 1, url: fixture(&dir, "still.html", "Still"), load: 2 });
     session.until("the still load", |push| matches!(push, Push::Event { page: 1, event: PageEvent::LoadFinished, .. }));
     std::thread::sleep(Duration::from_secs(1));
     let still = display.over(Duration::from_secs(5));
     println!("still: {still} paints over 5 s");
     assert_eq!(still, 0);
 
-    session.send(&Request::Navigate { page: 1, url: moving });
+    session.send(&Request::Navigate { page: 1, url: moving, load: 3 });
     display.after(display.count());
     session.send(&Request::Hidden { page: 1, hidden: true });
     std::thread::sleep(Duration::from_millis(500));
@@ -493,7 +493,7 @@ fn a_framed_page_paints_beside_an_x_display() {
     let Some(mut xvfb) = Xvfb::start() else { return };
     let dir = scratch("framed-x11");
     let (mut child, mut session, display) = framed(&dir, &runtime, &gpu, Some(xvfb.display.clone()));
-    session.send(&Request::Open { page: 1, url: animation(&dir), viewport: viewport(), hidden: false });
+    session.send(&Request::Open { page: 1, url: animation(&dir), viewport: viewport(), hidden: false, load: 1 });
     display.after(0);
     let rate = f64::from(display.over(Duration::from_secs(2))) / 2.0;
     println!("beside X display {}: {rate:.2} paints/s", xvfb.display);
@@ -512,7 +512,7 @@ fn a_framed_helper_needs_its_display_first() {
     let dir = scratch("framed-display-first");
     let staged = staged(&runtime, &dir.join("staged"));
     let (mut child, mut session, _frames) = spawn_with(&staged, &dir.join("profile"), &Launch { frames: true, x_display: None });
-    session.send(&Request::Open { page: 1, url: "about:blank".into(), viewport: viewport(), hidden: false });
+    session.send(&Request::Open { page: 1, url: "about:blank".into(), viewport: viewport(), hidden: false, load: 1 });
     let (code, stderr) = wait(&mut child);
     println!("exit {code:?}: {stderr}");
     assert_eq!(code, Some(exit::INIT), "{stderr}");

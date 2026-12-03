@@ -40,6 +40,7 @@ class Reader:
         self.at += n
         return chunk
     def u8(self): return self.take(1)[0]
+    def u32(self): return struct.unpack('<I', self.take(4))[0]
     def u64(self): return struct.unpack('<Q', self.take(8))[0]
     def str(self):
         n = struct.unpack('<I', self.take(4))[0]
@@ -82,11 +83,13 @@ def state(sock, page, url, title, loading):
     record(sock, CLASS, STATE, u64(page) + text(url) + text(title) + struct.pack('<f', 1.0 if not loading else 0.1) + u8(flags))
 
 
-def load(sock, page, url):
+def load(sock, page, url, serial):
+    """Load URL in PAGE as the helper does: its states, the final one,
+    then the end event echoing the load's SERIAL."""
     state(sock, page, url, '', True)
     state(sock, page, url, title_of(url), True)
-    record(sock, CLASS, EVENT, u64(page) + u8(LOAD_FINISHED) + i64(200))
     state(sock, page, url, title_of(url), False)
+    record(sock, CLASS, EVENT, u64(page) + u8(LOAD_FINISHED) + i64(200) + u32(serial))
 
 
 def call(sock, request, method, params):
@@ -104,10 +107,15 @@ def serve(sock):
     pages = {}
     for cls, kind, payload in records(sock):
         r = Reader(payload)
-        if kind in (OPEN, NAVIGATE):
+        if kind == OPEN:
+            page, url = r.u64(), r.str()
+            r.take(12 + 1)  # viewport, hidden
+            pages[page] = url
+            load(sock, page, url, r.u32())
+        elif kind == NAVIGATE:
             page, url = r.u64(), r.str()
             pages[page] = url
-            load(sock, page, url)
+            load(sock, page, url, r.u32())
         elif kind == CALL:
             page, request, method, params = r.u64(), r.u64(), r.str(), r.str()
             call(sock, request, method, params)

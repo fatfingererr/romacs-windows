@@ -17,9 +17,11 @@ use romacs_vm::{BrowserEvent, BrowserEventKind, BrowserPageState};
 /// One page.
 struct Page {
     state: BrowserPageState,
-    /// Its last load (from its open, a navigation, a move in its history)
-    /// has ended.
-    settled: bool,
+    /// The serial of its latest load (its open, a navigation, a move in its
+    /// history), and the highest serial whose end the helper reported: the
+    /// latest load has settled once that reaches it.
+    load: u32,
+    ended: u32,
     /// Its state changed since Lisp last took events.
     changed: bool,
 }
@@ -56,15 +58,19 @@ fn page_state(state: &PageState) -> BrowserPageState {
 }
 
 impl Mirror {
-    /// A page opened at URL, loading.
-    pub(crate) fn open(&mut self, page: u64, url: &str) {
+    /// A page opened at URL, loading: its load serial, 1.
+    pub(crate) fn open(&mut self, page: u64, url: &str) -> u32 {
         let state = BrowserPageState { url: url.to_owned(), loading: true, ..BrowserPageState::default() };
-        self.pages.insert(page, Page { state, settled: false, changed: false });
+        self.pages.insert(page, Page { state, load: 1, ended: 0, changed: false });
+        1
     }
 
-    /// PAGE starts a load (SETTLED false) or stops one (true).
-    pub(crate) fn expect_load(&mut self, page: u64, settled: bool) {
-        if let Some(page) = self.pages.get_mut(&page) { page.settled = settled || page.state.dead; }
+    /// The serial for PAGE's next request: a new one when it starts a load
+    /// (LOADS), else its latest load's, which the request leaves as it is.
+    pub(crate) fn load_serial(&mut self, page: u64, loads: bool) -> Result<u32, String> {
+        let page = self.pages.get_mut(&page).ok_or_else(|| format!("No browser page {page}"))?;
+        if loads { page.load = page.load.wrapping_add(1); }
+        Ok(page.load)
     }
 
     pub(crate) fn state(&self, page: u64) -> Result<BrowserPageState, String> {
@@ -72,7 +78,7 @@ impl Mirror {
     }
 
     pub(crate) fn settled(&self, page: u64) -> Result<bool, String> {
-        self.pages.get(&page).map(|p| p.settled).ok_or_else(|| format!("No browser page {page}"))
+        self.pages.get(&page).map(|p| p.state.dead || p.ended >= p.load).ok_or_else(|| format!("No browser page {page}"))
     }
 
     /// Whether events wait for Lisp.
@@ -83,7 +89,7 @@ impl Mirror {
         match push {
             Push::Ready { .. } => {}
             Push::State { page, state } => self.set_state(page, &state),
-            Push::Event { page, event, status } => self.edge(page, event, status),
+            Push::Event { page, event, status, load } => self.edge(page, event, status, load),
             Push::Reply { request, ok, result } => self.answer(request, if ok { Ok(result) } else { Err(result) }),
             Push::Closed { page } => {
                 self.pages.remove(&page);
@@ -106,12 +112,14 @@ impl Mirror {
         if let Some(page) = self.pages.get_mut(&id) && !std::mem::replace(&mut page.changed, true) { self.changed.push(id); }
     }
 
-    fn edge(&mut self, id: u64, event: PageEvent, status: i64) {
+    /// An edge of page ID: a load's end settles the loads up to its LOAD
+    /// serial; Lisp sees every one, older loads' too.
+    fn edge(&mut self, id: u64, event: PageEvent, status: i64, load: u32) {
         let Some(page) = self.pages.get_mut(&id) else { return };
-        page.settled = true;
+        let ends = |page: &mut Page| page.ended = page.ended.max(load);
         let kind = match event {
-            PageEvent::LoadFinished => BrowserEventKind::LoadFinished,
-            PageEvent::LoadFailed => BrowserEventKind::LoadFailed,
+            PageEvent::LoadFinished => { ends(page); BrowserEventKind::LoadFinished }
+            PageEvent::LoadFailed => { ends(page); BrowserEventKind::LoadFailed }
             PageEvent::Crashed => {
                 (page.state.dead, page.state.loading) = (true, false);
                 BrowserEventKind::Crashed
@@ -147,7 +155,7 @@ impl Mirror {
         for id in ids {
             let Some(page) = self.pages.get_mut(&id) else { continue };
             if page.state.dead { continue }
-            (page.state.dead, page.state.loading, page.settled) = (true, false, true);
+            (page.state.dead, page.state.loading) = (true, false);
             self.mark_changed(id);
             self.push_edge(id, BrowserEventKind::Dead, 0);
         }
@@ -211,7 +219,7 @@ mod tests {
         mirror.open(1, "file:///a");
         assert!(!mirror.pending());
         for title in ["", "A", "B", "C"] { mirror.apply(state(title, true)); }
-        mirror.apply(Push::Event { page: 1, event: PageEvent::LoadFinished, status: 200 });
+        mirror.apply(Push::Event { page: 1, event: PageEvent::LoadFinished, status: 200, load: 1 });
         mirror.apply(state("C", false));
         assert!(mirror.pending());
         let events = mirror.take_events();
@@ -228,7 +236,7 @@ mod tests {
     fn a_crashed_page_says_so_and_stays_dead() {
         let mut mirror = Mirror::default();
         mirror.open(1, "file:///a");
-        mirror.apply(Push::Event { page: 1, event: PageEvent::Crashed, status: 9 });
+        mirror.apply(Push::Event { page: 1, event: PageEvent::Crashed, status: 9, load: 1 });
         mirror.apply(state("A", false));
         let events = mirror.take_events();
         assert_eq!(events.iter().map(|e| e.kind).collect::<Vec<_>>(), [BrowserEventKind::State, BrowserEventKind::Crashed]);
@@ -242,10 +250,24 @@ mod tests {
         mirror.open(1, "file:///a");
         mirror.apply(state("A", false));
         assert_eq!(mirror.settled(1), Ok(false));
-        mirror.apply(Push::Event { page: 1, event: PageEvent::LoadFailed, status: -3 });
+        mirror.apply(Push::Event { page: 1, event: PageEvent::LoadFailed, status: -3, load: 1 });
         assert_eq!(mirror.settled(1), Ok(true));
-        mirror.expect_load(1, false);
+        assert_eq!(mirror.load_serial(1, true), Ok(2));
         assert_eq!(mirror.settled(1), Ok(false));
+        assert_eq!(mirror.load_serial(1, false), Ok(2), "a request that loads nothing keeps the serial");
+    }
+
+    #[test]
+    fn an_older_loads_end_is_an_event_but_settles_nothing() {
+        let mut mirror = Mirror::default();
+        mirror.open(1, "about:blank");
+        assert_eq!(mirror.load_serial(1, true), Ok(2));
+        mirror.apply(Push::Event { page: 1, event: PageEvent::LoadFinished, status: 0, load: 1 });
+        assert_eq!(mirror.settled(1), Ok(false), "the blank page's end is not the navigation's");
+        mirror.apply(Push::Event { page: 1, event: PageEvent::LoadFinished, status: 200, load: 2 });
+        assert_eq!(mirror.settled(1), Ok(true));
+        let kinds: Vec<_> = mirror.take_events().iter().map(|e| (e.kind, e.status)).collect();
+        assert_eq!(kinds, [(BrowserEventKind::LoadFinished, 0), (BrowserEventKind::LoadFinished, 200)], "Lisp sees both");
     }
 
     #[test]

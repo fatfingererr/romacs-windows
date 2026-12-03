@@ -236,26 +236,24 @@ impl BrowserHost for Service {
         self.ensure_started(open)?;
         let page = self.next_page + 1;
         self.next_page = page;
-        self.shared.mirror().open(page, &open.url);
-        self.send(&Request::Open { page, url: open.url.clone(), viewport: viewport(open.width, open.height, open.scale), hidden: open.hidden })?;
+        let load = self.shared.mirror().open(page, &open.url);
+        self.send(&Request::Open { page, url: open.url.clone(), viewport: viewport(open.width, open.height, open.scale), hidden: open.hidden, load })?;
         Ok(page)
     }
 
     fn navigate(&mut self, page: u64, url: &str) -> Result<(), String> {
-        self.page(page)?;
-        self.shared.mirror().expect_load(page, false);
-        self.send(&Request::Navigate { page, url: url.to_owned() })
+        let load = self.shared.mirror().load_serial(page, true)?;
+        self.send(&Request::Navigate { page, url: url.to_owned(), load })
     }
 
     fn go(&mut self, page: u64, go: BrowserGo) -> Result<(), String> {
-        self.page(page)?;
         let go = match go { BrowserGo::Back => proto::Go::Back, BrowserGo::Forward => proto::Go::Forward,
                             BrowserGo::Reload => proto::Go::Reload, BrowserGo::Stop => proto::Go::Stop };
         let state = self.shared.mirror().state(page)?;
-        // A move the history allows starts a load; a stop ends one.
+        // A move the history allows starts a load; a stop starts none.
         let loads = match go { proto::Go::Back => state.can_go_back, proto::Go::Forward => state.can_go_forward, proto::Go::Reload => true, proto::Go::Stop => false };
-        self.shared.mirror().expect_load(page, !loads);
-        self.send(&Request::Go { page, go })
+        let load = self.shared.mirror().load_serial(page, loads)?;
+        self.send(&Request::Go { page, go, load })
     }
 
     fn resize(&mut self, page: u64, width: u32, height: u32, scale: f32) -> Result<(), String> {

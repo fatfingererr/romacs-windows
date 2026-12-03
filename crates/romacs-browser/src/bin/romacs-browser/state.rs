@@ -24,6 +24,14 @@ pub struct Page {
     pub dirty: bool,
     /// Keeps the page's `DevTools` observer registered.
     pub observer: Option<Registration>,
+    /// The loads the session asked for whose main frame has not started
+    /// yet, oldest first: each serial, and its URL when the request named
+    /// one (a move in history names none).
+    pub requested: Vec<(u32, Option<String>)>,
+    /// The serial of the session's latest request, and of the load the
+    /// main frame started last: the one its end event echoes.
+    pub latest: u32,
+    pub started: u32,
 }
 
 pub struct Helper {
@@ -89,10 +97,45 @@ impl Helper {
     }
 
     /// Push EVENT of PAGE, after the page's state so the session reads the
-    /// state the event ends.
+    /// state the event ends, with the serial of the load it ends.
     pub fn event(&mut self, page: u64, event: PageEvent, status: i64) {
+        let Some(load) = self.pages.get(&page).map(|entry| entry.started) else { return };
         self.flush_page(page);
-        self.push(&Push::Event { page, event, status });
+        self.push(&Push::Event { page, event, status, load });
+    }
+
+    /// PAGE's main frame started a load at URL. CEF reports a start after
+    /// the fact: the load of an earlier request (the page's first, say) may
+    /// start after a later one was asked for. So the load is the latest
+    /// waiting request for URL (the same URL asked twice loads the same
+    /// page), else (a redirect, a URL CEF rewrote) the latest; a start the
+    /// session asked nothing for keeps the serial.
+    pub fn load_started(&mut self, page: u64, url: &str) {
+        let Some(entry) = self.pages.get_mut(&page) else { return };
+        let Some(last) = entry.requested.len().checked_sub(1) else { return };
+        let at = entry.requested.iter().rposition(|(_, asked)| asked.as_deref() == Some(url)).unwrap_or(last);
+        entry.started = entry.requested[at].0;
+        entry.requested.drain(..=at);
+    }
+
+    /// PAGE's main frame finished its load with STATUS. When no newer load
+    /// was asked for, the page is done loading, and the state pushed before
+    /// the event says so: CEF's own word comes after it.
+    pub fn load_finished(&mut self, page: u64, status: i64) {
+        if let Some(entry) = self.pages.get_mut(&page).filter(|entry| entry.requested.is_empty()) {
+            let before = entry.state.clone();
+            (entry.state.loading, entry.state.progress) = (false, 1.0);
+            entry.dirty |= entry.state != before;
+        }
+        self.event(page, PageEvent::LoadFinished, status);
+    }
+
+    /// The session asked PAGE for a load with serial LOAD, of URL when it
+    /// named one. A request that keeps the serial (a stop) starts none.
+    pub fn load_requested(&mut self, page: u64, load: u32, url: Option<&str>) {
+        let Some(entry) = self.pages.get_mut(&page).filter(|entry| entry.latest != load) else { return };
+        entry.latest = load;
+        entry.requested.push((load, url.map(str::to_owned)));
     }
 
     /// Forget PAGE, now gone: fail its calls, and say it closed. The page

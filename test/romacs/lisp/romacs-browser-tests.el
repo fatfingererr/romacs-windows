@@ -81,8 +81,20 @@ BODY sees `dir', a temporary directory."
          (state (romacs-browser-wait-load page 30)))
     (should (equal (plist-get state :title) "First fixture"))
     (should (equal (plist-get state :url) url))
+    (should-not (plist-get state :loading))
     (should-not (plist-get state :dead))
     (should (plist-get (romacs-browser-status) :running))))
+
+(romacs-browser-tests--deftest romacs-browser-wait-follows-the-latest-load
+  "A navigation sent at once after the open is the load a wait ends on:
+the blank page's end, which may come after it, does not end the wait."
+  (let* ((url (romacs-browser-tests--page dir "b.html" "Second"))
+         (page (romacs-browser-open-page "about:blank")))
+    (romacs-browser-navigate page url)
+    (let ((state (romacs-browser-wait-load page 30)))
+      (should (equal (plist-get state :url) url))
+      (should (equal (plist-get state :title) "Second"))
+      (should-not (plist-get state :loading)))))
 
 (romacs-browser-tests--deftest romacs-browser-call-evaluates
   "A DevTools call answers with its result as Lisp data."

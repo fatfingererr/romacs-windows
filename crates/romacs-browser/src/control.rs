@@ -116,7 +116,7 @@ mod tests {
     fn requests_arrive_and_pushes_leave_after_the_hello() {
         let (helper, mut session) = UnixStream::pair().expect("pair");
         let mut wire = session_hello(vec![romacs_browser_proto::class()]);
-        let open = Request::Open { page: 1, url: "about:blank".into(), viewport: Viewport { width: 8, height: 8, scale: 1.0 }, hidden: false };
+        let open = Request::Open { page: 1, url: "about:blank".into(), viewport: Viewport { width: 8, height: 8, scale: 1.0 }, hidden: false, load: 1 };
         let (open_kind, payload) = open.encode();
         romacs_record::record::encode(1, romacs_browser_proto::CLASS, open_kind, &payload, &mut wire);
         romacs_record::record::encode(2, 99, 1, &[], &mut wire);

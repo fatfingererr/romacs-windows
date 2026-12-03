@@ -44,13 +44,17 @@ fn host(page: u64) -> Option<BrowserHost> { browser(page)?.host() }
 
 fn carry(request: Request) {
     match request {
-        Request::Open { page, url, viewport, hidden } => open(page, &url, viewport, hidden),
-        Request::Navigate { page, url } => {
+        Request::Open { page, url, viewport, hidden, load } => open(page, &url, viewport, hidden, load),
+        Request::Navigate { page, url, load } => {
+            state::with(|helper| helper.load_requested(page, load, Some(&url)));
             if let Some(frame) = browser(page).and_then(|browser| browser.main_frame()) {
                 frame.load_url(Some(&CefString::from(url.as_str())));
             }
         }
-        Request::Go { page, go } => go_to(page, go),
+        Request::Go { page, go, load } => {
+            state::with(|helper| helper.load_requested(page, load, None));
+            go_to(page, go);
+        }
         Request::Resize { page, viewport } => resize(page, viewport),
         Request::Hidden { page, hidden } => {
             if let Some(host) = host(page) {
@@ -75,12 +79,12 @@ fn carry(request: Request) {
     }
 }
 
-fn open(page: u64, url: &str, viewport: Viewport, hidden: bool) {
+fn open(page: u64, url: &str, viewport: Viewport, hidden: bool, load: u32) {
     let fresh = state::with(|helper| {
         let fresh = !helper.pages.contains_key(&page) && !helper.ending;
         if fresh {
             let state = PageState { url: url.to_owned(), loading: true, ..PageState::default() };
-            helper.pages.insert(page, Page { browser: None, viewport, state, dirty: true, observer: None });
+            helper.pages.insert(page, Page { browser: None, viewport, state, dirty: true, observer: None, requested: vec![(load, Some(url.to_owned()))], latest: load, started: 0 });
         }
         fresh.then_some(helper.frames.is_some())
     }).flatten();
