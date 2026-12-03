@@ -22,6 +22,16 @@ pub struct Column {
     pub width: f32,
 }
 
+/// A place in a column that outlives its layout: a zero-based page, the
+/// points down it, and the logical pixels of gap above the page when the
+/// place is in the gap before it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Anchor {
+    pub page: usize,
+    pub down: f32,
+    pub above: f32,
+}
+
 /// The scale FIT gives pages of SIZES (points) in a surface of SURFACE
 /// logical pixels.
 #[must_use]
@@ -82,6 +92,30 @@ impl Column {
         Some((i, ((y - self.tops[i]) / self.scale).clamp(0.0, self.sizes[i].1 / self.scale)))
     }
 
+    /// Where column height Y lies, as a place a new layout can find again:
+    /// the page it is on, or the page whose gap above it holds Y.
+    #[must_use]
+    pub fn anchor(&self, y: f32) -> Option<Anchor> {
+        let last = self.tops.len().checked_sub(1)?;
+        let starts = self.tops.partition_point(|&t| t <= y);
+        let on = starts.checked_sub(1).filter(|&i| y < self.tops[i] + self.sizes[i].1);
+        Some(match on {
+            Some(page) => Anchor { page, down: (y - self.tops[page]) / self.scale, above: 0.0 },
+            None if starts <= last => Anchor { page: starts, down: 0.0, above: self.tops[starts] - y },
+            None => Anchor { page: last, down: self.sizes[last].1 / self.scale, above: 0.0 },
+        })
+    }
+
+    /// The column height of ANCHOR in this layout: as far down its page,
+    /// at most the page's height, or as far above it in the gap.
+    #[must_use]
+    pub fn height_at(&self, anchor: Anchor) -> f32 {
+        let Some(last) = self.tops.len().checked_sub(1) else { return 0.0 };
+        let page = anchor.page.min(last);
+        let down = anchor.down.min(self.sizes[page].1 / self.scale);
+        self.tops[page] + down * self.scale - anchor.above
+    }
+
     /// The column height of point Y down zero-based page I.
     #[must_use]
     pub fn height_of(&self, i: usize, y: f32) -> f32 {
@@ -138,5 +172,21 @@ mod tests {
         let page = fit_scale(DocumentFit::Page, &sizes, (424.0, 224.0));
         assert_eq!(page, 1.0);
         assert_eq!(fit_scale(DocumentFit::Scale(100.0), &sizes, (1.0, 1.0)), 16.0);
+    }
+
+    #[test]
+    fn an_anchor_finds_its_place_in_a_new_layout() {
+        let old = column(&[(100.0, 200.0), (100.0, 200.0), (100.0, 200.0)], 1.0, 124.0);
+        let new = column(&[(100.0, 50.0), (100.0, 200.0), (100.0, 200.0)], 1.0, 124.0);
+        let inside = old.anchor(old.tops[1] + 30.0).unwrap();
+        assert_eq!(inside, Anchor { page: 1, down: 30.0, above: 0.0 });
+        assert_eq!(new.height_at(inside), new.tops[1] + 30.0);
+        let gap = old.anchor(old.tops[2] - GAP).unwrap();
+        assert_eq!(gap, Anchor { page: 2, down: 0.0, above: GAP });
+        assert_eq!(new.height_at(gap), new.tops[2] - GAP);
+        assert_eq!(old.anchor(0.0), Some(Anchor { page: 0, down: 0.0, above: GAP }));
+        let low = old.anchor(old.tops[0] + 150.0).unwrap();
+        assert_eq!(new.height_at(low), new.tops[0] + 50.0, "down at most the page's new height");
+        assert_eq!(column(&[], 1.0, 124.0).anchor(0.0), None);
     }
 }
