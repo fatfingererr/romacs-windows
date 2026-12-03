@@ -462,6 +462,51 @@ impl PaintSender {
         self.send_asset(crate::thread_comm::AssetCommand::ModelFree { id })
     }
 
+    /// The browser helper's frame socket: the display reads its paints
+    /// from now on, and the last socket's thread ends. False while the
+    /// channel is full.
+    ///
+    /// # Errors
+    /// The render thread is gone.
+    #[cfg(target_os = "linux")]
+    pub fn attach_browser_frames(&self, stream: std::os::unix::net::UnixStream) -> Result<bool, String> {
+        romacs_display_protocol::call_count::count("sender.attach_browser_frames");
+        self.send_asset(crate::thread_comm::AssetCommand::BrowserFramesAttach { stream })
+    }
+
+    /// Paints of browser PAGE draw as SURFACE, from the next one on. False
+    /// while the channel is full.
+    ///
+    /// # Errors
+    /// The render thread is gone.
+    pub fn bind_browser_surface(&self, page: u64, surface: u32) -> Result<bool, String> {
+        romacs_display_protocol::call_count::count("sender.bind_browser_surface");
+        self.send_asset(crate::thread_comm::AssetCommand::BrowserBind { page, surface })
+    }
+
+    /// Browser PAGE's paints are dropped and its surface freed. False while
+    /// the channel is full.
+    ///
+    /// # Errors
+    /// The render thread is gone.
+    pub fn unbind_browser_surface(&self, page: u64) -> Result<bool, String> {
+        romacs_display_protocol::call_count::count("sender.unbind_browser_surface");
+        self.send_asset(crate::thread_comm::AssetCommand::BrowserUnbind { page })
+    }
+
+    /// The renderer device's DRM render node and the DMA-BUF (fourcc,
+    /// modifier) pairs it imports, for the browser helper's
+    /// `Request::Display`. It never waits: the render thread tells it as
+    /// each device is made, and until then, or on a device that cannot
+    /// import (another backend, a driver without the extensions), it is
+    /// `None`. A caller starting the helper early waits for the window's
+    /// first render (`wait_for_render`), by which the device exists.
+    #[must_use]
+    pub fn browser_display(&self) -> Option<(u64, Vec<(u32, u64)>)> {
+        romacs_display_protocol::call_count::count("sender.browser_display");
+        self.facts.browser_display()
+    }
+
     /// Send Lisp's model request COMMAND within `MODEL_REQUEST_ROOM`: false
     /// once that many commands wait, so requests never fill the channel a
     /// frame needs.

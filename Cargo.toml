@@ -36,6 +36,7 @@ members = [
     "crates/romacs-documents",
     "crates/romacs-browser-proto",
     "crates/romacs-browser",
+    "crates/romacs-dmabuf",
 ]
 default-members = [
     "crates/romacs-vm",
@@ -84,6 +85,7 @@ romacs-imaging = { path = "crates/romacs-imaging" }
 romacs-renderer-wgpu = { path = "crates/romacs-renderer-wgpu", default-features = false }
 romacs-scene = { path = "crates/romacs-scene" }
 romacs-infra = { path = "crates/romacs-infra" }
+romacs-dmabuf = { path = "crates/romacs-dmabuf" }
 
 # Logging / tracing
 tracing = { version = "0.1", features = ["attributes"] }
