@@ -125,8 +125,13 @@ JOURNEYS = [
     j('notmuch-show', ['M-x', '"notmuch-search"', 'RET', '"tag:unread"', 'RET', {'until': SEARCH_DONE},
                        'M-<', 'RET', {'until': '(derived-mode-p (quote notmuch-show-mode))'}, 'n', 'n'],
       'notmuch', prepare=mail),
-    # From the search: replying after notmuch-show, which marks the thread
-    # read and so renames its files, finds the old file gone (12-03 beta).
+    # Reply from the thread just shown: the key after RET must run once
+    # notmuch-show has finished (and marked the message read, renaming its
+    # file), as in GNU.  A build that reads the next key during show's
+    # process wait replies to a half-built buffer or a renamed file.
+    j('notmuch-show-reply', ['M-x', '"notmuch-search"', 'RET', '"tag:unread"', 'RET', {'until': SEARCH_DONE},
+                             'M-<', 'RET', {'until': '(derived-mode-p (quote notmuch-show-mode))'}, 'r',
+                             {'until': '(derived-mode-p (quote message-mode))'}], 'notmuch', prepare=mail),
     j('notmuch-reply', ['M-x', '"notmuch-search"', 'RET', '"tag:unread"', 'RET', {'until': SEARCH_DONE},
                         'M-<', 'n', 'r', {'until': '(derived-mode-p (quote message-mode))'}], 'notmuch', prepare=mail),
     j('notmuch-hello-refresh', [{'raw': '<f8> <f10>'}, {'sleep': 1}], 'notmuch', setup=HELLO_REFRESH),
