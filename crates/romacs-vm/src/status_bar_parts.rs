@@ -1,8 +1,9 @@
-//! The default status bar from its parts (V21): `romacs-mode-line-format'
-//! read once into segments, and each part either native, computed here
-//! from the window and its buffer for every bar (position, selection,
+//! The status bar from its parts (V21): `romacs-mode-line-format' read
+//! once into segments, and each part either native, computed here from
+//! the window and its buffer for every bar (position, selection,
 //! narrowing, modified state), or Lisp, expanded again only when what it
-//! read moved (`mode_line::Piece'). No format is walked for a key.
+//! read moved (`mode_line::Piece'). No format is walked for a key. Another
+//! format is read and expanded whole for every bar.
 use super::mode_line::{self, Band, Piece, SpecState};
 use super::BarKey;
 use crate::*;
@@ -144,19 +145,22 @@ fn fitted(priorities: &[Option<i64>], widths: &[usize], columns: usize) -> Vec<b
 }
 
 impl Vm {
-    /// The bar FORMAT (`romacs-mode-line-format''s value, by its bits)
-    /// draws for STATE at COLUMNS: its plan read again when what it was read
-    /// from moved, its Lisp parts again when STABLE (`BarKey::stable')
-    /// moved or what they read did; a part that read what no set covers
-    /// only when STABLE or the buffer's tick, MODIFF, moved.
-    pub(super) fn bar_drawn(&mut self, format: u64, state: &SpecState, columns: usize, stable: BarKey, modiff: u64) -> Result<Drawn> {
+    /// The bar FORMAT draws for STATE at COLUMNS. Romacs's own,
+    /// `romacs-mode-line-format''s value: its plan read again when what it
+    /// was read from moved, its Lisp parts again when STABLE
+    /// (`BarKey::stable') moved or what they read did, a part that read
+    /// what no set covers only when STABLE or the buffer's tick, MODIFF,
+    /// moved. Any other format is read and expanded whole every time, as a
+    /// package may change it in place.
+    pub(super) fn bar_drawn(&mut self, format: Value, state: &SpecState, columns: usize, stable: BarKey, modiff: u64) -> Result<Drawn> {
+        let own = format != Value::NIL && self.var(self.known_slot(Known::RomacsModeLineFormat)) == format;
         let mut parts = match self.status_bar_parts.take() {
-            Some(super::super::BarParts(parts)) if self.plan_holds(&parts, format)? => parts,
+            Some(super::super::BarParts(parts)) if own && self.plan_holds(&parts, format.0)? => parts,
             _ => self.bar_plan(format)?,
         };
         let (fresh, moved) = match &parts.under {
-            Some((key, tick)) => (*key != stable, *tick != modiff),
-            None => (true, true),
+            Some((key, tick)) if own => (*key != stable, *tick != modiff),
+            _ => (true, true),
         };
         let mut drawn = self.bar_draw(&mut parts, state, columns, fresh, moved);
         if !fresh && self.display_check() && let Ok(kept) = &drawn {
@@ -189,12 +193,11 @@ impl Vm {
         Ok(true)
     }
 
-    /// The plan of the format in `romacs-mode-line-format' (its bits
-    /// FORMAT): a segment for each of its elements, each part of a segment
-    /// a native one where a native's symbol names it, else Lisp.
-    fn bar_plan(&mut self, format: u64) -> Result<Parts> {
-        let slot = self.known_slot(Known::RomacsModeLineFormat);
-        let form = self.band_format_form(self.var(slot));
+    /// The plan of FORMAT: a segment for each of its elements, each part
+    /// of a segment a native one where a native's symbol names it, else
+    /// Lisp.
+    fn bar_plan(&mut self, format: Value) -> Result<Parts> {
+        let form = self.band_format_form(format);
         let mut read: Vec<(usize, u64)> = vec![];
         for name in GLYPHS {
             let slot = self.slot(name);
@@ -216,7 +219,7 @@ impl Vm {
             });
         }
         let icons = self.bar_icons()?;
-        Ok(Parts { source: (format, self.gc_stats.collections, read), segs, icons, under: None, shown: vec![] })
+        Ok(Parts { source: (format.0, self.gc_stats.collections, read), segs, icons, under: None, shown: vec![] })
     }
 
     /// The segment INNER makes with the properties PLIST.
@@ -346,7 +349,7 @@ impl Vm {
         }).collect()
     }
 
-    /// What the default bar last showed, as a band a click reads.
+    /// What the bar last showed, as a band a click reads.
     pub(super) fn bar_click_band(&mut self) -> Result<Option<Band>> {
         let rule = self.width_rule()?;
         let Some(super::super::BarParts(parts)) = &self.status_bar_parts else { return Ok(None) };

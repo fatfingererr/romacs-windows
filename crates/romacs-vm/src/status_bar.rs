@@ -247,32 +247,19 @@ impl Vm {
         Ok(Some(bar.shown_text(&places, column)))
     }
     /// The bar's line (VM2-STATUS-BAR): OWNER's at COLUMNS, under KEY,
-    /// with what it shows recorded for a click. The default format is
-    /// drawn from its parts (`Vm::bar_drawn'); any other is expanded whole.
-    /// None when it has no line. Only OWNER's: another window's own
+    /// drawn from its format's parts (`Vm::bar_drawn'), with what it shows
+    /// recorded for a click. None when it has no line. Only OWNER's: another window's own
     /// format, a terminal's or a popup's, describes a buffer the bar does
     /// not.
     fn status_bar_band(&mut self, owner: Value, columns: usize, key: &BarKey) -> Result<Option<parts::Drawn>> {
         let id = self.window(owner)?.id;
         let Some(format) = self.window_mode_line_format(owner)? else {
             self.display_state.bar_line = None;
-            self.status_bar_line = None;
+            self.status_bar_parts = None;
             return Ok(None);
         };
-        let slot = self.known_slot(Known::RomacsModeLineFormat);
-        let own = format != Value::NIL && self.var(slot) == format;
-        let whole = (!own).then(|| self.band_format_form(format));
         let (stable, modiff) = (key.stable(), key.line.modiff);
-        let drawn = self.window_line(owner, columns, |vm, state| match &whole {
-            None => vm.bar_drawn(format.0, state, columns, stable, modiff),
-            Some(form) => {
-                let band = vm.mode_line_band(form, state)?;
-                let drawn = parts::Drawn { text: band.text.clone(), runs: band.runs.clone(), segments: vec![] };
-                vm.status_bar_line = Some(super::BarLine(band));
-                Ok(drawn)
-            }
-        })?;
-        if own { self.status_bar_line = None; }
+        let drawn = self.window_line(owner, columns, |vm, state| vm.bar_drawn(format, state, columns, stable, modiff))?;
         self.display_state.bar_line = Some((drawn.text.chars().count(), id));
         Ok(Some(drawn))
     }
@@ -366,14 +353,8 @@ impl crate::window::Windows<'_> {
         let at = column.integer_value().and_then(|c| usize::try_from(c).ok()).unwrap_or(0);
         let Some(id) = self.vm.display_state.bar_target(at) else { return Ok(Value::NIL) };
         // The kept line as a string, built now: no Lisp runs, it allocates.
-        let kept = match self.vm.status_bar_line.take() {
-            Some(line) => Some(line),
-            None => self.vm.bar_click_band().map_err(crate::prim::Fault::Error)?.map(super::BarLine),
-        };
-        let Some(line) = kept else { return Ok(Value::NIL) };
-        let string = self.vm.mode_line_string(&line.0, Value::NIL);
-        self.vm.status_bar_line = Some(line);
-        let string = string.map_err(crate::prim::Fault::Error)?;
+        let Some(line) = self.vm.bar_click_band().map_err(crate::prim::Fault::Error)? else { return Ok(Value::NIL) };
+        let string = self.vm.mode_line_string(&line, Value::NIL).map_err(crate::prim::Fault::Error)?;
         let slot = self.vm.slot("#:vm2-status-bar-string");
         self.vm.set_var(slot, string);
         let window = self.window_of_id(Value::integer(id as i64).map_err(crate::prim::Fault::Error)?)?;

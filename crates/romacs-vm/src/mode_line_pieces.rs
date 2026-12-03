@@ -51,6 +51,7 @@ impl Band {
 impl Vm {
     /// ITEM, a part of the bar, expanded for STATE, with what it read.
     pub(in super::super) fn bar_piece(&mut self, item: &Form, state: &SpecState) -> Result<Piece> {
+        self.display_state.stats.bands += 1;
         let max_cols = 4 * state.clip.unwrap_or(state.frame_cols);
         let mut band = Band::new(Target::Display, &super::PROJECTED, max_cols, self.width_rule()?);
         band.reads = Some(vec![]);

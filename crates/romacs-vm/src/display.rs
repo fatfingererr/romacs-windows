@@ -5,12 +5,7 @@ use crate::{coordinates::ByteOffset, data::Object, overlay_order::SortItem, prop
 mod tests;
 #[path = "mode_line.rs"]
 mod mode_line;
-/// The status bar's last fitted band, kept for a click to read
-/// (`Vm::status_bar_line`, `status_bar_target`).
-#[derive(Clone)]
-pub(crate) struct BarLine(mode_line::Band);
-/// The default status bar's plan and its parts as last drawn
-/// (`Vm::bar_drawn').
+/// The status bar's plan and its parts as last drawn (`Vm::bar_drawn').
 pub(crate) struct BarParts(status_bar::Parts);
 #[path = "status_bar.rs"]
 mod status_bar;

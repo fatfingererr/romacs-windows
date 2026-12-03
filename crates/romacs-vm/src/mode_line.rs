@@ -51,7 +51,7 @@ struct Own {
 }
 
 /// `Send`, as a `Vm` moving to another thread needs its status bar's
-/// last band (`Vm::status_bar_line`) to be.
+/// parts (`Vm::status_bar_parts`) to be.
 const _: fn() = || { fn send<T: Send>() {} send::<Band>(); };
 
 /// One expanded mode line: text plus face-name runs over its bytes.

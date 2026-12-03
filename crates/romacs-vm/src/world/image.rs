@@ -93,7 +93,7 @@ impl Vm {
             ("string_pool", self.string_pool_empty()),
             ("mode_line_forms", self.mode_line_forms.is_empty()),
             ("lambda_lists", self.lambda_lists.is_empty()),
-            ("status_bar_line", self.status_bar_line.is_none()),
+            ("status_bar_parts", self.status_bar_parts.is_none()),
             ("idle_since", self.idle_since.is_none()),
             ("profiler", self.profiler.is_idle()),
             // A thread of this process: the running parse of a visit.
