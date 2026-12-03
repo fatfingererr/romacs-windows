@@ -254,38 +254,10 @@ fn mapped<V: Value>(
             id,
             at: Some((pos(p, bias), bias)),
         }],
-        Op::Overlay {
+        Op::Overlay { id, edit } => vec![Op::Overlay {
             id,
-            edit:
-                OverlayEdit::Make {
-                    range,
-                    front_advance,
-                    rear_advance,
-                },
-        } => {
-            let side = |advance: bool| if advance { Bias::Right } else { Bias::Left };
-            let range = pos(range.start, side(front_advance))..pos(range.end, side(rear_advance));
-            vec![Op::Overlay {
-                id,
-                edit: OverlayEdit::Make {
-                    range,
-                    front_advance,
-                    rear_advance,
-                },
-            }]
-        }
-        Op::Overlay {
-            id,
-            edit: OverlayEdit::Move { range },
-        } => {
-            let (front, rear) = biases(id);
-            vec![Op::Overlay {
-                id,
-                edit: OverlayEdit::Move {
-                    range: pos(range.start, front)..pos(range.end, rear),
-                },
-            }]
-        }
+            edit: mapped_overlay(id, edit, concurrent, biases),
+        }],
         Op::Narrow { range } => vec![Op::Narrow {
             range: pos(range.start, Bias::Left)..pos(range.end, Bias::Right),
         }],
@@ -293,6 +265,39 @@ fn mapped<V: Value>(
             at: pos(at, Bias::Left),
         }],
         other => vec![other],
+    }
+}
+
+/// Overlay ID's EDIT with its positions mapped over CONCURRENT: a new
+/// overlay's ends by its own advance types, a moved one's by its current.
+fn mapped_overlay<V: Value>(
+    id: AnchorId,
+    edit: OverlayEdit<V>,
+    concurrent: &[Change],
+    biases: &dyn Fn(AnchorId) -> (Bias, Bias),
+) -> OverlayEdit<V> {
+    let pos = |p: usize, bias: Bias| ops::map_pos(p, bias, concurrent);
+    match edit {
+        OverlayEdit::Make {
+            range,
+            front_advance,
+            rear_advance,
+        } => {
+            let side = |advance: bool| if advance { Bias::Right } else { Bias::Left };
+            let range = pos(range.start, side(front_advance))..pos(range.end, side(rear_advance));
+            OverlayEdit::Make {
+                range,
+                front_advance,
+                rear_advance,
+            }
+        }
+        OverlayEdit::Move { range } => {
+            let (front, rear) = biases(id);
+            OverlayEdit::Move {
+                range: pos(range.start, front)..pos(range.end, rear),
+            }
+        }
+        other => other,
     }
 }
 

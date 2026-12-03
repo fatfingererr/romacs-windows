@@ -2,6 +2,7 @@
 //! ops: an undo is logged and recorded like any change, so undoing it
 //! redoes.
 
+use crate::anchors::AnchorId;
 use crate::buffer::{Buffer, Error};
 use crate::ops::{Insert, Op, PropEdit};
 use crate::props::Value;
@@ -39,16 +40,7 @@ impl<V: Value> Buffer<V> {
             }
             Entry::Deleted { .. } => self.undo_deletion(entries, rank),
             Entry::Marker { id, adjustment } => {
-                let moved = self
-                    .markers
-                    .resolve(*id)
-                    .map(|pos| self.marker_back(pos, *adjustment));
-                if let (Some(to), Some(bias)) = (moved, self.markers.bias(*id)) {
-                    self.apply(Op::Marker {
-                        id: *id,
-                        at: Some((to, bias)),
-                    })?;
-                }
+                self.undo_marker(*id, *adjustment)?;
                 Ok(1)
             }
             Entry::Prop {
@@ -81,6 +73,21 @@ impl<V: Value> Buffer<V> {
         }
     }
 
+    /// Move marker ID back by ADJUSTMENT characters, if it still exists.
+    fn undo_marker(&mut self, id: AnchorId, adjustment: isize) -> Result<(), Error> {
+        let moved = self
+            .markers
+            .resolve(id)
+            .map(|pos| self.marker_back(pos, adjustment));
+        if let (Some(to), Some(bias)) = (moved, self.markers.bias(id)) {
+            self.apply(Op::Marker {
+                id,
+                at: Some((to, bias)),
+            })?;
+        }
+        Ok(())
+    }
+
     /// The byte a marker at byte POS moves to, ADJUSTMENT characters back.
     fn marker_back(&self, pos: usize, adjustment: isize) -> usize {
         let c = isize::try_from(self.text.char_of_byte(pos)).unwrap_or(isize::MAX) - adjustment;
@@ -100,16 +107,7 @@ impl<V: Value> Buffer<V> {
             return Ok(0);
         };
         let (pos, _) = self.visible_chars(*at, *at)?;
-        let adjustments: Vec<_> = entries[1..]
-            .iter()
-            .map_while(|e| {
-                if let Entry::Marker { id, adjustment } = e {
-                    Some((*id, *adjustment))
-                } else {
-                    None
-                }
-            })
-            .collect();
+        let adjustments = marker_adjustments(&entries[1..]);
         let valid = adjustments
             .iter()
             .all(|(id, _)| self.markers.resolve(*id) == Some(pos));
@@ -128,18 +126,20 @@ impl<V: Value> Buffer<V> {
         }
         if valid {
             for (id, adjustment) in &adjustments {
-                let to = self
-                    .markers
-                    .resolve(*id)
-                    .map(|p| self.marker_back(p, *adjustment));
-                if let (Some(to), Some(bias)) = (to, self.markers.bias(*id)) {
-                    self.apply(Op::Marker {
-                        id: *id,
-                        at: Some((to, bias)),
-                    })?;
-                }
+                self.undo_marker(*id, *adjustment)?;
             }
         }
         Ok(1 + adjustments.len())
     }
+}
+
+/// The (MARKER . ADJUSTMENT) entries that lead ENTRIES.
+fn marker_adjustments<V>(entries: &[Entry<V>]) -> Vec<(AnchorId, isize)> {
+    entries
+        .iter()
+        .map_while(|e| match e {
+            Entry::Marker { id, adjustment } => Some((*id, *adjustment)),
+            _ => None,
+        })
+        .collect()
 }
