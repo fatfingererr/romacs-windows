@@ -138,3 +138,14 @@ fn a_newline_that_ends_no_row_starts_no_line() {
     assert_eq!(ask(&mut vm, "(insert \"a\\nB\") (put-text-property 2 3 'display \"\") (goto-char 3) (list (vertical-motion 0) (point))"), "(0 1)");
     assert_eq!(ask(&mut vm, "(insert \"a\\nB\\nc\") (put 'display-table 'char-table-extra-slots 18) (setq buffer-display-table (make-char-table 'display-table)) (aset buffer-display-table ?\\n [?$]) (goto-char 4) (list (vertical-motion 0) (point) (vertical-motion 1) (point))"), "(0 1 0 6)");
 }
+
+/// What shows between a line's start and point counts with no motion: a
+/// display string's newline there makes point's row start at the string,
+/// in a window that truncates its lines.
+#[test]
+fn vertical_motion_by_no_rows_reads_the_text_before_point() {
+    let mut vm = batch_vm(false);
+    let source = "(progn (set-buffer (get-buffer-create \"vm\")) (set-window-buffer nil (current-buffer)) \
+      (insert \"aaXbb\\n\") (setq truncate-lines t) (put-text-property 3 4 'display \"1\\n2\") (goto-char 5) (list (vertical-motion 0) (point)))";
+    assert_eq!(vm.eval_source(source).unwrap().display().unwrap(), "(0 3)");
+}

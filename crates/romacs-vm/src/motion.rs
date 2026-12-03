@@ -64,8 +64,12 @@ impl Vm {
         // window shows it: a long line costs a window, not the line.
         let anchor = if line < start && start <= pt { start } else { line };
         // Where rows are lines, the line index answers: a long line costs
-        // nothing past its first row.
-        let reach = if lines >= 0 { (anchor, self.line_motion(buffer, anchor, lines)?.0) } else { (self.line_motion(buffer, line, lines)?.0, pt) };
+        // nothing past its first row. The rows it crosses reach point.
+        let reach = match lines {
+            0 => (anchor, pt),
+            1.. => (anchor, self.line_motion(buffer, anchor, lines)?.0.max(pt)),
+            _ => (self.line_motion(buffer, line, lines)?.0, pt),
+        };
         if self.rows_are_lines(window, buffer, reach.0..reach.1)? {
             if lines == 0 { return Ok(Some((anchor, 0))); }
             return self.line_motion(buffer, if lines > 0 { anchor } else { pt }, lines).map(Some);
