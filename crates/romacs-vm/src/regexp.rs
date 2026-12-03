@@ -1583,6 +1583,11 @@ thread_local! {
     static ARMED: std::cell::Cell<Armed> = const { std::cell::Cell::new(Armed::idle(false)) };
 }
 
+pub(super) fn search_armed() -> bool {
+    let armed = ARMED.with(std::cell::Cell::get);
+    !armed.quit.is_null() || armed.debug_events != 0 || armed.frames.is_some()
+}
+
 /// The matcher's quit probe (romacs_regex::host): a C-g the host
 /// counted for the searching VM, or a debug event.
 fn regexp_quit_probe() -> bool {

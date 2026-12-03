@@ -249,8 +249,7 @@ pub(super) struct MarkView<'a> {
     functions: &'a [Arc<Function>],
     generated_symbols: &'a HashMap<GeneratedName, usize>,
     cell_pairs: &'a crate::cell_pairs::CellPairs,
-    execution: &'a threaded::Program,
-    spare_programs: &'a [threaded::Program],
+    programs: Vec<&'a threaded::Program>,
     /// The running engine's register stack, then the suspended ones'.
     stacks: Vec<&'a [Value]>,
     in_obarray: &'a [bool],
@@ -265,7 +264,7 @@ impl Vm {
             written_slots,
             slots: &self.slots, variable_redirects: &self.variable_redirects, functions: &self.functions,
             generated_symbols: &self.generated_symbols, cell_pairs: &self.cell_pairs,
-            execution: &self.mutator_rest.execution, spare_programs: &self.mutator_rest.spare_programs,
+            programs: self.programs().collect(),
             stacks: self.register_roots(),
             in_obarray, code_marks,
         }
@@ -886,7 +885,7 @@ impl Marking {
     fn trace_code(&self, view: &MarkView<'_>, id: usize, w: &mut Worker) -> usize {
         let function = &view.functions[id];
         function_edges(function, view.in_obarray, view.generated_symbols, &mut w.stack, &mut w.code);
-        for program in std::iter::once(view.execution).chain(view.spare_programs) {
+        for program in &view.programs {
             program.trace_function(id, &mut w.stack, &mut w.code);
         }
         // A lazily held body has no ops yet, but a queue of them is still work.

@@ -1357,7 +1357,7 @@ impl Vm {
         mut f: impl FnMut(std::ops::Range<ByteOffset>, Value) -> Option<T>,
     ) -> std::result::Result<RunWalk<T>, crate::prim::Fault> {
         let properties = match self.object_if(object) {
-            Some(Object::String(s) | Object::RawString(s)) => &s.properties,
+            Some(Object::String(s) | Object::RawString(s)) => &*s.properties,
             Some(Object::Buffer(b)) => &b.properties,
             _ => return Ok(RunWalk::ByPosition),
         };

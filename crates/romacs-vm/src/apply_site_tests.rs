@@ -108,3 +108,79 @@ fn a_direct_apply_survives_moving_collections() {
     assert_eq!(result, "(1 2 (20049) \"s\")");
     assert!(vm.heap_stats().collections > before, "moving collector was not exercised");
 }
+
+// The spread's callee named by a symbol is resolved once and remembered
+// (`SymbolEntry`) for as long as no function cell is written: a closure, a
+// site leaf and a legacy primitive alike.
+
+fn text_or_error(vm: &mut Vm, source: &str) -> String {
+    match vm.eval_source_raw(source) {
+        Ok(value) => vm.display(value).unwrap(),
+        Err(error) => format!("error: {error}"),
+    }
+}
+
+#[test]
+fn an_apply_of_a_symbol_skips_resolving_it_again() {
+    let mut vm = Vm::new();
+    text(&mut vm, RUN);
+    // A closure, a legacy primitive and a site leaf, each in a loop of its own.
+    for (symbol, value) in [("apply-sum", "6"), ("+", "6"), ("cons", "(1 . 2)")] {
+        let before = vm.symbol_entry_hits;
+        let result = text(
+            &mut vm,
+            &format!(
+                "(defun apply-sum (&rest xs) (let ((n 0)) (while xs (setq n (+ n (car xs)) xs (cdr xs))) n))
+                 (let ((i 0) (v nil)) (while (< i 1000) (setq v (apply-run '{symbol} (if (eq '{symbol} 'cons) nil '(3)))) (setq i (1+ i))) v)"
+            ),
+        );
+        assert_eq!(result, value, "{symbol}");
+        let hits = vm.symbol_entry_hits - before;
+        assert!(hits >= 999, "only {hits} spreads of {symbol} skipped resolving");
+    }
+}
+
+#[test]
+fn an_applied_symbol_redefined_between_calls_runs_its_new_definition() {
+    let mut vm = Vm::new();
+    text(&mut vm, RUN);
+    let result = text(
+        &mut vm,
+        "(defun apply-f (&rest xs) (cons 'old xs))
+         (let ((a (apply-run 'apply-f nil)) (b (apply-run 'apply-f nil)))
+           (fset 'apply-f (lambda (&rest xs) (cons 'new xs)))
+           (let ((c (apply-run 'apply-f nil)))
+             (fset 'apply-f #'list)
+             (list a b c (apply-run 'apply-f nil))))",
+    );
+    assert_eq!(result, "((old 1 2) (old 1 2) (new 1 2) (1 2))");
+}
+
+#[test]
+fn an_applied_alias_follows_its_target() {
+    let mut vm = Vm::new();
+    text(&mut vm, RUN);
+    let result = text(
+        &mut vm,
+        "(defun apply-t (&rest xs) (cons 'one xs))
+         (defalias 'apply-al 'apply-t)
+         (let ((a (apply-run 'apply-al nil)) (b (apply-run 'apply-al nil)))
+           (defun apply-t (&rest xs) (cons 'two xs))
+           (list a b (apply-run 'apply-al nil)))",
+    );
+    assert_eq!(result, "((one 1 2) (one 1 2) (two 1 2))");
+}
+
+#[test]
+fn an_applied_macro_or_autoload_fails_as_before() {
+    let mut vm = Vm::new();
+    text(&mut vm, RUN);
+    let macro_spread = text_or_error(&mut vm, "(defmacro apply-m (&rest _) nil) (apply-run 'apply-m nil)");
+    assert!(macro_spread.contains("macro apply-m is not callable"), "{macro_spread}");
+    let autoload_spread = text_or_error(
+        &mut vm,
+        "(fset 'apply-au '(autoload \"apply-no-such-file\" nil nil nil))
+         (condition-case e (apply-run 'apply-au nil) (error (car e)))",
+    );
+    assert_eq!(autoload_spread, "file-missing");
+}

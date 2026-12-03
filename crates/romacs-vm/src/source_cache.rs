@@ -206,13 +206,21 @@ impl Vm {
     /// symbols it names, and which of its calls are macro calls.
     fn compile_guarded(&mut self, form: &Form) -> Result<(usize, Vec<usize>, Entry)> {
         self.macro_record.expansions = 0;
-        self.mutator.expanded_symbols.clear();
+        // Only a guarded compile collects what its expansions name: a load
+        // or `eval` keeps no guard, so it pays no walk.
+        let outer = self.mutator.expanded_symbols.replace(NameSet::default());
         // REENTRY(compile_request, held): an open compiler builder holds collection
-        let (function, compiled) = self.compile_request(form)?;
+        let compiled = self.compile_request(form);
+        let expanded = std::mem::replace(&mut self.mutator.expanded_symbols, outer).unwrap_or_default();
+        // An enclosing guarded compile depends on these expansions too.
+        if let Some(outer) = &mut self.mutator.expanded_symbols {
+            outer.extend(expanded.iter().cloned());
+        }
+        let (function, compiled) = compiled?;
         self.source_cache.stats.compilations += 1;
         let mut names = NameSet::default();
         collect_symbols(form, &mut names);
-        names.extend(self.mutator.expanded_symbols.iter().cloned());
+        names.extend(expanded);
         for f in compiled.iter().map(|&id| &self.functions[id]) {
             for op in &f.code {
                 if let Op::Global(_, s) | Op::Bind(s, _) | Op::SetGlobal(s, _)
@@ -521,6 +529,105 @@ impl Vm {
         let Some(head) = items.first().and_then(|head| self.head_slot(head)) else {
             return Ok(None);
         };
+        // REENTRY(call_macro, clean): ITEMS are forms; the macro is looked up again after the load
+        let Some((slot, function)) = self.call_macro(head)? else {
+            return Ok(None);
+        };
+        // The standard backquote needs no call: a malformed template goes
+        // on to signal from it (VM2-BACKQUOTE). Only by its reader spelling,
+        // which `datum_form' keeps as a template; a `backquote' in an `eval'
+        // datum may have had its quotations taken whole.
+        if let [Form::Sym(head), template] = items.as_slice()
+            && head == "`"
+            && self.standard_backquote(function)
+            && let Ok(part) = expand::Walk::standard().template(template, 0)
+        {
+            if let Some(names) = &mut self.mutator.expanded_symbols {
+                collect_symbols(&part.form, names);
+            }
+            return Ok(Some(part.form));
+        }
+        // Inside a compilation, the open builder holds collection while it
+        // keeps unrooted constants. ITEMS are forms, whose objects are
+        // rooted, and the expander roots FUNCTION and the arguments.
+        let arguments = items[1..].iter().map(|form| self.literal(form)).collect::<Result<Vec<_>>>()?;
+        // REENTRY(run_expander, clean): FUNCTION and the literal arguments are the call's own, rooted by it
+        let value = self.run_expander(slot, function, &arguments)?;
+        // Converting the expansion runs no Lisp; its objects are rooted.
+        let form = self.expansion_form(value, 0)?;
+        if let Some(names) = &mut self.mutator.expanded_symbols {
+            collect_symbols(&form, names);
+        }
+        Ok(Some(form))
+    }
+    /// `expand_macro` for a top-level form, a Lisp value: the form rooted at
+    /// FRAME's slot I is replaced by its expansion there; false when it has
+    /// none. Nothing holds collection at a form's top level, so the form is
+    /// read from its root again after anything that may run Lisp, and its
+    /// arguments go to the expander as the reader made them, as GNU's
+    /// `macroexpand' passes them. SOURCE when the form is the reader's datum
+    /// as read: only the backquote's template needs its spelling.
+    pub(super) fn expand_rooted(&mut self, frame: &crate::gc::RootFrame, i: usize, source: bool) -> Result<bool> {
+        let Ok((head, _)) = self.cons_pair(self.rooted(frame, i)) else {
+            return Ok(false);
+        };
+        let Some(head) = head.index_if(7).and_then(|slot| slot.checked_sub(1)) else {
+            return Ok(false);
+        };
+        // REENTRY(call_macro, rooted): the form is FRAME's, read again below
+        let Some((slot, function)) = self.call_macro(head)? else {
+            return Ok(false);
+        };
+        let form = self.rooted(frame, i);
+        if head == self.known_slot(Known::Backquote) && self.standard_backquote(function) {
+            let datum = if source { self.source_form(form, 0) } else { self.expansion_form(form, 0) };
+            if let Ok(Form::List(items)) = datum
+                && let [_, template] = items.as_slice()
+                && let Ok(part) = expand::Walk::standard().template(template, 0)
+            {
+                let value = self.literal(&part.form)?;
+                self.set_rooted(frame, i, value);
+                return Ok(true);
+            }
+        }
+        // The argument list, walked without allocating: no collection can
+        // move it before the expander roots it. An improper or circular one
+        // is no macro call here, as a dotted form is none; converting the
+        // form reports it.
+        let Some(arguments) = self.proper_list(self.cons_pair(form)?.1) else {
+            return Ok(false);
+        };
+        // REENTRY(run_expander, rooted): the arguments were read from FRAME's form just before; the call roots them
+        let value = self.run_expander(slot, function, &arguments)?;
+        if self.mutator.expanded_symbols.is_some() {
+            let expanded = self.expansion_form(value, 0)?;
+            if let Some(names) = &mut self.mutator.expanded_symbols {
+                collect_symbols(&expanded, names);
+            }
+        }
+        self.set_rooted(frame, i, value);
+        Ok(true)
+    }
+    /// LIST's elements, or None when it is improper or circular.
+    pub(crate) fn proper_list(&self, list: Value) -> Option<Vec<Value>> {
+        let mut items = vec![];
+        let (mut tail, mut tortoise) = (list, list);
+        while let Ok((item, next)) = self.cons_pair(tail) {
+            items.push(item);
+            tail = next;
+            if items.len() % 2 == 0 {
+                tortoise = self.cons_pair(tortoise).ok()?.1;
+                if tail == tortoise {
+                    return None;
+                }
+            }
+        }
+        (tail == Value::NIL).then_some(items)
+    }
+    /// The macro a call headed by the symbol at HEAD expands through now,
+    /// its macro autoload loaded first, and the expansion counted and
+    /// recorded; None when the call is no macro call.
+    fn call_macro(&mut self, head: usize) -> Result<Option<(usize, Value)>> {
         // GNU Fmacroexpand (eval.c:1290-1305) follows symbol aliases to the
         // last symbol whose cell is not a symbol, then (eval.c:1326)
         // `autoload_do_load (def, sym, Qmacro)' loads that symbol's file if
@@ -531,18 +638,14 @@ impl Vm {
             let fundef = self.slots[slot].function;
             let symbol = Value::reference(slot + 1, 7);
             let macro_only = self.intern("macro");
-            // REENTRY(autoload_do_load, clean): ITEMS are forms; the macro is looked up again after the load
+            // REENTRY(autoload_do_load, clean): the caller's form is a form or rooted; the macro is looked up again after the load
             let loaded = self.autoload_do_load(fundef, symbol, macro_only);
             if let Err(error) = loaded {
                 // Compilation fails here with the load's condition as text;
                 // its structured escape belongs to no engine and must not
                 // outlive this request (it would replace a later signal).
                 return Err(match self.mutator.propagated_escape.take() {
-                    Some(threaded::Escape::Signal(condition, data)) => {
-                        let name = self.display(condition).unwrap_or_default();
-                        let data = self.display(data).unwrap_or_default();
-                        format!("({name}{})", data.strip_prefix('(').and_then(|d| d.strip_suffix(')')).filter(|d| !d.is_empty()).map(|d| format!(" {d}")).unwrap_or_default())
-                    }
+                    Some(threaded::Escape::Signal(condition, data)) => self.condition_text(condition, data),
                     _ => error,
                 });
             }
@@ -560,55 +663,34 @@ impl Vm {
             return Err("macro expansion limit exceeded".into());
         }
         self.record_alias_chain(head, slot);
-        let function = self.slots[slot].function;
-        // The standard backquote needs no call: a malformed template goes
-        // on to signal from it (VM2-BACKQUOTE). Only by its reader spelling,
-        // which `datum_form' keeps as a template; a `backquote' in an `eval'
-        // datum may have had its quotations taken whole.
-        if let [Form::Sym(head), template] = items.as_slice()
-            && head == "`"
-            && self.standard_backquote(function)
-            && let Ok(part) = expand::Walk::standard().template(template, 0)
-        {
-            collect_symbols(&part.form, &mut self.mutator.expanded_symbols);
-            return Ok(Some(part.form));
-        }
+        Ok(Some((slot, self.slots[slot].function)))
+    }
+    /// Call the expander FUNCTION of the macro at SLOT on ARGUMENTS.
+    fn run_expander(&mut self, slot: usize, function: Value, arguments: &[Value]) -> Result<Value> {
         self.mutator.expanding.push(slot);
-        // Inside a compilation, the open builder holds collection while it
-        // keeps unrooted constants. At a load's top level nothing does: ITEMS
-        // are forms, whose objects are rooted, and the expander roots
-        // FUNCTION and the arguments.
-        let result = (|| {
-            let arguments = items[1..].iter().map(|form| self.literal(form)).collect::<Result<Vec<_>>>()?;
-            // R215: in GNU's non-eager regime an expansion runs when the form
-            // is reached, so the macro's own condition is what the caller
-            // sees. Keep it structured instead of flattening it to text.
-            // Eager expansion can also run inside `eval`: its Lisp condition
-            // must cross back to the calling engine, not become plain text.
-            self.mutator.propagate_next = true;
-            // REENTRY(call_macro_expander, clean): FUNCTION and the literal arguments are the call's own, rooted by it
-            let value = self.call_macro_expander(function, &arguments);
-            self.mutator.propagate_next = false;
-            let value = match value {
-                Err(error) => Err(match &self.mutator.propagated_escape {
-                    Some(threaded::Escape::Signal(condition, data)) => {
-                        let (condition, data) = (*condition, *data);
-                        let name = self.display(condition).unwrap_or_default();
-                        let data = self.display(data).unwrap_or_default();
-                        format!("({name}{})", data.strip_prefix('(').and_then(|d| d.strip_suffix(')')).filter(|d| !d.is_empty()).map(|d| format!(" {d}")).unwrap_or_default())
-                    }
-                    _ => error,
-                }),
-                value => value,
-            }?;
-            // Converting the expansion runs no Lisp; its objects are rooted.
-            self.expansion_form(value, 0)
-        })();
+        // R215: in GNU's non-eager regime an expansion runs when the form
+        // is reached, so the macro's own condition is what the caller
+        // sees. Keep it structured instead of flattening it to text.
+        // Eager expansion can also run inside `eval`: its Lisp condition
+        // must cross back to the calling engine, not become plain text.
+        self.mutator.propagate_next = true;
+        // REENTRY(call_macro_expander, clean): FUNCTION and the arguments are the call's own, rooted by it
+        let value = self.call_macro_expander(function, arguments);
+        self.mutator.propagate_next = false;
         self.mutator.expanding.pop();
-        if let Ok(form) = &result {
-            collect_symbols(form, &mut self.mutator.expanded_symbols);
-        }
-        result.map(Some)
+        value.map_err(|error| match &self.mutator.propagated_escape {
+            Some(threaded::Escape::Signal(condition, data)) => {
+                let (condition, data) = (*condition, *data);
+                self.condition_text(condition, data)
+            }
+            _ => error,
+        })
+    }
+    /// A signal's condition and data as compilation reports it: `(NAME DATA...)'.
+    fn condition_text(&self, condition: Value, data: Value) -> String {
+        let name = self.display(condition).unwrap_or_default();
+        let data = self.display(data).unwrap_or_default();
+        format!("({name}{})", data.strip_prefix('(').and_then(|d| d.strip_suffix(')')).filter(|d| !d.is_empty()).map(|d| format!(" {d}")).unwrap_or_default())
     }
 }
 impl Vm {

@@ -40,6 +40,38 @@ pub(crate) struct MacroRecord {
     pub(crate) invalidations: Invalidations,
 }
 
+/// The macro expansions and compilation records open on one turn.
+pub(super) struct MacroActive {
+    uses: Vec<MacroUse>,
+    scopes: Vec<Scope>,
+    expansions: usize,
+    pre_expanded: usize,
+    request: Vec<MacroUse>,
+    captures: Vec<Capture>,
+}
+
+impl MacroRecord {
+    pub(super) fn take_active(&mut self) -> MacroActive {
+        MacroActive {
+            uses: std::mem::take(&mut self.uses),
+            scopes: std::mem::take(&mut self.scopes),
+            expansions: std::mem::take(&mut self.expansions),
+            pre_expanded: std::mem::take(&mut self.pre_expanded),
+            request: std::mem::take(&mut self.request),
+            captures: std::mem::take(&mut self.captures),
+        }
+    }
+
+    pub(super) fn restore_active(&mut self, active: MacroActive) {
+        self.uses = active.uses;
+        self.scopes = active.scopes;
+        self.expansions = active.expansions;
+        self.pre_expanded = active.pre_expanded;
+        self.request = active.request;
+        self.captures = active.captures;
+    }
+}
+
 /// The cells a call about to run resolves through: those of SYMBOLS, read
 /// when the capture opened and again after each autoload a call of one of
 /// them loads, so they are the ones that run (`Vm::refresh_macro_captures`).

@@ -186,7 +186,7 @@ impl ConcatOutput {
         } else {
             LispString::from_bytes(self.bytes, false)
         };
-        string.properties = self.properties;
+        string.properties.set(self.properties);
         string
     }
 

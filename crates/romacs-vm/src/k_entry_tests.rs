@@ -1,5 +1,5 @@
 //! A continuation's call (`K_CODE[0]`, a hook member's) remembers the
-//! symbols whose closures it entered (`KEntry`) and enters them again
+//! symbols whose closures it entered (`SymbolEntry`) and enters them again
 //! without resolving the symbol, for as long as no function cell is
 //! written: a redefinition is seen on the next call, a running call keeps
 //! its target, and an alias, a macro, an autoload and a private obarray's

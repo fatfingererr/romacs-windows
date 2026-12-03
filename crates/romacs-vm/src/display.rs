@@ -408,6 +408,12 @@ pub(super) struct DisplayState {
     check_told: std::collections::BTreeMap<u64, u16>,
 }
 
+impl DisplayState {
+    pub(super) fn turn_switch_blocked(&self) -> bool {
+        self.stats.cycle_open() || self.converting.is_some() || self.building_band
+    }
+}
+
 /// `Send`, as a `Vm` moving to another thread needs its display state to be.
 const _: fn() = || { fn send<T: Send>() {} send::<DisplayState>(); };
 
@@ -1127,6 +1133,16 @@ impl Vm {
         let top = if start <= window_start { -lines } else { lines };
         Ok((top, -top < rows as i32 && top < window_rows as i32))
     }
+    /// The selected top-level frame at the start of a host redisplay.
+    pub(crate) fn freeze_host_frame(&mut self) -> (std::time::Instant, Result<romacs_layout_input::FrameSnapshot>) {
+        let native = self.ensure_windows().and_then(|()| self.top_geometry(self.selected_top_frame()));
+        let (width, height) = native.map_or((0, 0), |native| (native.width, native.height));
+        let started = crate::host::monotonic();
+        self.redisplay_begin();
+        // REENTRY(frame_snapshot, clean): the dimensions and snapshot are plain data.
+        (started, self.frame_snapshot(width, height))
+    }
+
     /// Freeze every live leaf and the inactive minibuffer of the selected
     /// frame's top-level frame, WIDTH by HEIGHT; no heap handles escape.
     pub fn frame_snapshot(&mut self, width: u32, height: u32) -> Result<romacs_layout_input::FrameSnapshot> {
@@ -1140,7 +1156,6 @@ impl Vm {
     pub(crate) fn frame_snapshot_of(&mut self, frame: u64, width: u32, height: u32) -> Result<romacs_layout_input::FrameSnapshot> {
         self.prepare_redisplay()?;
         let font_alternatives = self.font_alternative_state()?;
-        let place = |(x, y, snapshot)| romacs_layout_input::PlacedWindowSnapshot { x, y, snapshot };
         let mut windows = self.frame_window_snapshots(frame, width, height)?;
         // The bar is laid out around once more when its row's height changed.
         let mut status_bar = self.status_bar_snapshot(frame)?;
@@ -1149,7 +1164,6 @@ impl Vm {
             status_bar = self.status_bar_snapshot(frame)?;
         }
         let status_bar = self.status_bar_shown(self.frame_of_id(frame)?, status_bar);
-        let windows = windows.into_iter().map(place).collect();
         let mut echo_plate = None;
         let children = self.child_frame_snapshots(frame, &mut echo_plate);
         // Child windows measured with their own sizes; the frame's stand.
@@ -1282,7 +1296,6 @@ impl Vm {
     fn child_frame_snapshots(&mut self, top: u64, echo_plate: &mut Option<([u8; 3], f32)>) -> Result<Vec<romacs_layout_input::ChildFrameSnapshot>> {
         let root = self.frame_of_id(top)?;
         let style = self.frame_style(root)?;
-        let place = |(x, y, snapshot)| romacs_layout_input::PlacedWindowSnapshot { x, y, snapshot };
         let ids: Vec<u64> = self.child_frames_bottom_up(root).into_iter().filter_map(|f| self.frame(f).ok().map(|f| f.id)).collect();
         let mut children = vec![];
         for id in ids {
@@ -1330,13 +1343,14 @@ impl Vm {
                 Some(face) if face != "nil" => Some(self.display_face(&face)?.foreground),
                 _ => None,
             };
-            let mut windows: Vec<_> = self.snapshot_leaves(self.leaf_ids(root)?)?.into_iter().map(place).collect();
+            let mut windows = self.snapshot_leaves(self.leaf_ids(root)?, false)?;
             // The hosted mini-window is placed in the top-level frame; drawn in this one.
             if hosts {
                 *echo_plate = Some((background, radius as f32));
                 let mini = self.window(self.mini_window())?.id;
                 let local = |n: u32, origin: i32| u32::try_from(i64::from(n) - i64::from(origin)).unwrap_or(0);
-                windows.extend(self.snapshot_leaves(vec![mini])?.into_iter().map(|(wx, wy, snapshot)| place((local(wx, x), local(wy, y), snapshot))));
+                windows.extend(self.snapshot_leaves(vec![mini], false)?.into_iter().map(|placed|
+                    romacs_layout_input::PlacedWindowSnapshot { x: local(placed.x, x), y: local(placed.y, y), ..placed }));
             }
             // The frame's `background-color' is its default face's background
             // (frame.c gui_set_background_color): text whose faces leave the
@@ -2402,7 +2416,7 @@ impl Vm {
         let (width, height) = (snapshot.width, snapshot.height);
         let frame = romacs_layout_input::FrameSnapshot { font_selection: self.display_state.font_selection_order,
             font_alternatives: self.font_alternative_state()?, fontsets: self.fontset_state(), width, height,
-            background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(), status_bar: None, windows: vec![romacs_layout_input::PlacedWindowSnapshot { x: 0, y: 0, snapshot }],
+            background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(), status_bar: None, windows: vec![romacs_layout_input::PlacedWindowSnapshot { buffer_id: None, x: 0, y: 0, snapshot }],
             no_font: self.no_font_display() };
         self.host_lay_out(&frame)?.into_iter().next().ok_or_else(|| "layout host laid out no window".into())
     }
