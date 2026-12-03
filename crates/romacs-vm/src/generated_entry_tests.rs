@@ -53,3 +53,19 @@ fn a_generated_entry_sees_a_redefinition_on_the_next_call() {
     assert_eq!(result, "(mine generated-h 1)");
     assert_eq!(text(&mut vm, "(generated-run)"), "nil");
 }
+
+#[test]
+fn a_funcall_of_a_t2_primitive_s_symbol_follows_its_cell() {
+    let mut vm = Vm::new();
+    let result = text(
+        &mut vm,
+        "(defvar generated-h nil)
+         (defun generated-run () (funcall 'run-hook-with-args 'generated-h 1))
+         (generated-run) (generated-run)
+         (let ((original (symbol-function 'run-hook-with-args)))
+           (fset 'run-hook-with-args (lambda (&rest args) (cons 'mine args)))
+           (prog1 (list (generated-run) (progn (fset 'run-hook-with-args original) (generated-run)))
+             (fset 'run-hook-with-args original)))",
+    );
+    assert_eq!(result, "((mine generated-h 1) nil)");
+}
