@@ -219,6 +219,7 @@ mod control_tests {
             entries: vec![],
             inline_bodies: vec![],
             free_entries: vec![],
+            k_entry: KEntry::default(),
             #[cfg(debug_assertions)]
             resume: None,
         }
@@ -346,6 +347,7 @@ mod control_tests {
             entries: vec![],
             inline_bodies: vec![],
             free_entries: vec![],
+            k_entry: KEntry::default(),
             #[cfg(debug_assertions)]
             resume: None,
         };
@@ -1489,6 +1491,8 @@ pub(super) struct Engine<'a> {
     entries: Vec<EntryCache>,
     inline_bodies: Vec<Option<InlineBody>>,
     free_entries: Vec<usize>,
+    /// What a continuation's call last entered through a symbol (`KEntry`).
+    k_entry: KEntry,
     #[cfg(debug_assertions)]
     resume: Option<(*mut Value, *const Inst)>,
 }
@@ -1799,6 +1803,7 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor
         entries: program.entries,
         inline_bodies: program.inline_bodies,
         free_entries: program.free_entries,
+        k_entry: KEntry::default(),
         #[cfg(debug_assertions)]
         resume: None,
     };
@@ -3127,6 +3132,11 @@ unsafe fn enter_closure(
         enter_frame_marked(e, r, pc, new, function, mark)
     }
 }
+/// The arity at which a call of F only copies its arguments
+/// (`enter_closure`): F's, when it has no captures, optionals or `&rest`.
+fn simple_arity(f: &Function) -> usize {
+    if f.captures == 0 && !f.rest && f.required == f.arity { f.arity } else { GENERAL_ENTRY }
+}
 /// Move N arguments from SRC to DST, which may overlap it (`apply`'s spread
 /// lies where a frame goes): the common counts read all before writing, so
 /// no call to `memmove`.
@@ -3187,8 +3197,7 @@ unsafe fn resolve_entry(
                     return Value::UNBOUND;
                 }
             }
-            let f = &en.vm.functions[function];
-            let simple_arity = if f.captures == 0 && !f.rest && f.required == f.arity { f.arity } else { GENERAL_ENTRY };
+            let simple_arity = simple_arity(&en.vm.functions[function]);
             let world_version = direct_site_version(en.vm, matches!((*pc).op, Op::Direct(..)), (*pc).b, target);
             if let Err(error) = lower_function(
                 en.vm,
@@ -4183,13 +4192,66 @@ fn unprotect(e: &mut Engine<'_>) {
 /// R is the running engine's current frame (`Engine::regs`) and PC an
 /// instruction of the function running in it: the registers and constants
 /// its operands name lie in that frame and code, as lowering checked.
-unsafe fn t2_call(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
+unsafe fn t2_call(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
         let saved = k_count(*r.add(K_SAVED_N));
         let argc = k_count(*r.add(K_ARGS_N));
-        t2_dispatch(e, r, pc, *r.add(K_F), K_SAVED + saved, argc)
+        let target = *r.add(K_F);
+        if let Some((closure, function, simple_arity)) = k_remembered(&mut e, target) {
+            let width = K_SAVED + saved + argc;
+            return enter_closure(e, r, pc, closure, function, simple_arity, width, K_SAVED + saved, argc);
+        }
+        t2_dispatch(e, r, pc, target, K_SAVED + saved, argc)
     }
+}
+/// A continuation's call of a symbol's closure, remembered from the last
+/// one (`t2_enter_closure`) so the next enters it without resolving the
+/// symbol: integers alone, so it holds no Value across a lend. SLOT's cell
+/// held a closure of FUNCTION, lowered, at WORLD_VERSION; every function
+/// cell write advances the version, and a hit reads the closure from the
+/// cell again. Only on `remember_symbol`'s terms: no alias, macro or
+/// private obarray's symbol.
+#[derive(Clone, Copy, Default)]
+struct KEntry {
+    slot: usize,
+    world_version: u64,
+    function: usize,
+    simple_arity: usize,
+}
+/// The closure TARGET's cell holds, its function and entry arity, when the
+/// engine's `KEntry` remembers TARGET.
+#[inline(always)]
+fn k_remembered(e: &mut Engine<'_>, target: Value) -> Option<(Value, usize, usize)> {
+    let k = e.k_entry;
+    if k.world_version != e.vm.world_version || target != Value::reference(k.slot + 1, 7) {
+        return None;
+    }
+    let closure = e.vm.slots.get(k.slot)?.function;
+    let function = closure.index_if(4).and_then(|i| e.vm.closures.get(i))?.function;
+    if function != k.function {
+        return None;
+    }
+    #[cfg(test)]
+    {
+        e.vm.k_entry_hits += 1;
+    }
+    Some((closure, function, k.simple_arity))
+}
+/// Remember for the engine's continuation calls that SYMBOL's cell holds
+/// CLOSURE, of the lowered FUNCTION entered with SIMPLE_ARITY (`KEntry`).
+/// Out of line: `HashSet::contains` takes its key's address, which would
+/// keep its caller's dispatch from being a tail call.
+#[inline(never)]
+fn remember_k_entry(e: &mut Engine<'_>, symbol: Value, closure: Value, function: usize, simple_arity: usize) {
+    let Some(slot) = symbol.index_if(7).and_then(|i| i.checked_sub(1)) else { return };
+    if e.vm.slots.get(slot).is_none_or(|cell| cell.function != closure)
+        || e.vm.macros.contains(&slot)
+        || e.vm.own_symbol_names.contains_key(&slot)
+    {
+        return;
+    }
+    e.k_entry = KEntry { slot, world_version: e.vm.world_version, function, simple_arity };
 }
 /// `K_CODE[1]`: run the continuation on `K_RES` and the saved registers;
 /// `K_CODE[3]` (`K_CAUGHT`): run a protected call's `caught` continuation
@@ -4433,7 +4495,9 @@ fn t2_prepare_apply(
     }
 }
 /// A continuation's closure call: TARGET forced and lowered if need be, then
-/// entered as `invoke` enters one, its frame after the activation.
+/// entered as `invoke` enters one, its frame after the activation; the
+/// symbol the activation calls, `K_F`, remembered for the next (`KEntry`)
+/// when its cell holds TARGET.
 #[inline(never)]
 /// # Safety
 /// R is the running engine's current frame (`Engine::regs`) and PC an
@@ -4475,8 +4539,10 @@ unsafe fn t2_enter_closure(
             en.error = Some(error);
             return Value::UNBOUND;
         }
+        let simple_arity = simple_arity(&en.vm.functions[function]);
+        remember_k_entry(en, *r.add(K_F), target, function, simple_arity);
         let width = k_width(*r.add(K_SAVED_N), *r.add(K_ARGS_N));
-        enter_closure(e, r, pc, target, function, GENERAL_ENTRY, width, start, argc)
+        enter_closure(e, r, pc, target, function, simple_arity, width, start, argc)
     }
 }
 // Resolve the ordinary primitive family once per call site. Each cached call
