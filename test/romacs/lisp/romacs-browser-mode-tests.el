@@ -53,6 +53,7 @@
   `(let* ((file (make-temp-file "romacs-browser-history"))
           (romacs-browser-history-file file)
           (romacs-browser--history nil)
+          (romacs-browser--history-cells (make-hash-table :test #'equal))
           (romacs-browser--history-loaded nil)
           (romacs-browser--history-lines 0))
      (unwind-protect (progn ,@body) (delete-file file))))
@@ -93,6 +94,40 @@ oldest first; one within it is left as it is."
       (should (= (length (romacs-browser-tests--lines file)) 4))
       (romacs-browser-history-add "https://5.example/" "T5")
       (should (equal (romacs-browser-tests--lines file) '("https://4.example/\tT4" "https://5.example/\tT5"))))))
+
+(ert-deftest romacs-browser-history-compaction-keeps-other-sessions-visits ()
+  "Compaction rewrites the file from a fresh read, so a visit another
+session appended after this one read the file survives it, in the file
+and in this session's history; the file is replaced, not written in place."
+  (romacs-browser-tests--with-history
+    (let ((romacs-browser-history-max 3))
+      (romacs-browser-history-add "https://1.example/" "T1")
+      (should (equal (mapcar #'car (romacs-browser-history)) '("https://1.example/")))
+      (let ((inode (file-attribute-inode-number (file-attributes file))))
+        (dolist (n '(2 3 4 5)) (romacs-browser-history-add (format "https://%d.example/" n) (format "T%d" n)))
+        (write-region "https://other.example/\tOther\n" nil file 'append 'silent)
+        (dolist (n '(6 7)) (romacs-browser-history-add (format "https://%d.example/" n) (format "T%d" n)))
+        (should-not (equal inode (file-attribute-inode-number (file-attributes file)))))
+      (should (equal (romacs-browser-tests--lines file)
+                     '("https://other.example/\tOther" "https://6.example/\tT6" "https://7.example/\tT7")))
+      (should (equal (mapcar #'car (romacs-browser-history))
+                     '("https://7.example/" "https://6.example/" "https://other.example/"))))))
+
+(ert-deftest romacs-browser-history-visit-keeps-the-built-candidates ()
+  "A visit puts a new candidate in front and leaves the others as they
+were built; a URL visited again is offered once, at its newest place."
+  (romacs-browser-tests--with-history
+    (romacs-browser-history-add "https://a.example/" "A")
+    (romacs-browser-history-add "https://b.example/" "B")
+    (let* ((before (romacs-browser--history-candidates))
+           (b (car before)))
+      (romacs-browser-history-add "https://c.example/" "C")
+      (romacs-browser-history-add "https://a.example/" "A2")
+      (should (memq b (romacs-browser--history-candidates)))
+      (should (equal (romacs-browser-history)
+                     '(("https://a.example/" . "A2") ("https://c.example/" . "C") ("https://b.example/" . "B"))))
+      (should (equal (all-completions "" (romacs-browser--completion-table (romacs-browser--history-candidates)))
+                     '("https://a.example/  A2" "https://c.example/  C" "https://b.example/  B"))))))
 
 (ert-deftest romacs-browser-prompt-offers-bookmarks-then-history ()
   "The URL prompt's candidates are bookmarks then history, each with its
@@ -433,6 +468,7 @@ the history in it; skip without CEF."
           (romacs-browser-cef-path '("/usr/lib/cef"))
           (romacs-browser-history-file (expand-file-name "history" dir))
           (romacs-browser--history nil)
+          (romacs-browser--history-cells (make-hash-table :test #'equal))
           (romacs-browser--history-loaded nil))
      (unless (file-exists-p "/usr/lib/cef/libcef.so") (ert-skip "no CEF at /usr/lib/cef"))
      (unless romacs-browser-helper-program (ert-skip "no browser helper (ROMACS_BROWSER_TEST_HELPER)"))

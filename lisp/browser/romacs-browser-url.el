@@ -11,9 +11,15 @@
 ;; engine.
 ;;
 ;; History is one append-only file of `URL TAB TITLE' lines, a line per
-;; finished load.  It is read on the first prompt, deduplicated by URL
-;; (the newest visit wins), capped at `romacs-browser-history-max', and
-;; rewritten only once the file holds twice the cap.
+;; finished load, shared by every session.  It is read on the first
+;; prompt, deduplicated by URL (the newest visit wins) and capped at
+;; `romacs-browser-history-max', each entry made a prompt candidate once.
+;; A visit after that puts its candidate in front in constant time: a
+;; hash table finds the URL's older one, which becomes a nil the prompt
+;; skips.  Once a session has seen twice the cap in lines, it compacts:
+;; it reads the file afresh, so other sessions' visits survive, writes
+;; the kept entries to a temporary file and renames that over it, and
+;; makes its candidates again from what it kept.
 
 ;;; Code:
 
@@ -42,18 +48,24 @@ text at the URL prompt that is neither a URL nor a host."
   :group 'romacs-browser)
 
 (defcustom romacs-browser-history-max 10000
-  "How many distinct URLs the browser's history keeps, newest first."
+  "How many distinct URLs the browser's history keeps, newest first.
+A session's history may hold as many again, visited since it was read,
+until it compacts."
   :type 'natnum
   :group 'romacs-browser)
 
 (defvar romacs-browser--history nil
-  "The history as read: ((URL . TITLE) ...), newest first.")
+  "The history's prompt candidates (`romacs-browser--candidate'), newest
+first; nil in place of one whose URL was visited again since.")
+
+(defvar romacs-browser--history-cells (make-hash-table :test #'equal)
+  "Each URL in `romacs-browser--history', to its cell there.")
 
 (defvar romacs-browser--history-loaded nil
   "Whether `romacs-browser--history' holds the history file's entries.")
 
 (defvar romacs-browser--history-lines 0
-  "The lines in the history file, as last read and appended.")
+  "The lines in the history file, as this session last read and appended.")
 
 ;;;; URLs
 
@@ -134,32 +146,72 @@ A missing FILE has none."
   "ENTRIES, newest first, as the history file's text, oldest first."
   (mapconcat (lambda (entry) (concat (car entry) "\t" (cdr entry) "\n")) (reverse entries) ""))
 
-(defun romacs-browser--history-write (file entries)
-  "Write ENTRIES, newest first, as FILE's whole history; their count."
-  (make-directory (file-name-directory (expand-file-name file)) t)
-  (let ((coding-system-for-write 'utf-8-unix))
-    (write-region (romacs-browser--history-format entries) nil file nil 'silent))
-  (length entries))
+(defun romacs-browser--history-size (file)
+  "FILE's size in bytes, or nil when it does not exist."
+  (file-attribute-size (file-attributes file)))
+
+(defun romacs-browser--history-rewrite (file max)
+  "Rewrite FILE as its entries deduplicated and capped at MAX, from a fresh
+read: a temporary file beside it, renamed over it.  When FILE grew while
+this ran (another session's visit), the temporary file is dropped and
+it reads again, three times at most.  (ENTRIES . COUNT), the kept
+entries newest first and their count, or nil when FILE kept growing."
+  (let ((tries 3) (kept nil) (done nil)
+        (coding-system-for-write 'utf-8-unix))
+    (make-directory (file-name-directory (expand-file-name file)) t)
+    (while (and (not done) (> tries 0))
+      (let* ((size (romacs-browser--history-size file))
+             (entries (romacs-browser--history-dedupe (car (romacs-browser--history-read file)) max))
+             (temp (make-temp-file (expand-file-name ".browser-history-" (file-name-directory (expand-file-name file))))))
+        (write-region (romacs-browser--history-format entries) nil temp nil 'silent)
+        (if (not (equal size (romacs-browser--history-size file)))
+            (delete-file temp)
+          (rename-file temp file t)
+          (setq kept entries done t)))
+      (setq tries (1- tries)))
+    (and done (cons kept (length kept)))))
+
+(defun romacs-browser--history-set (entries lines)
+  "Make ENTRIES, ((URL . TITLE) ...) newest first and each URL once, the
+history's candidates, read from a file of LINES lines."
+  (clrhash romacs-browser--history-cells)
+  (setq romacs-browser--history (mapcar (lambda (entry) (romacs-browser--candidate entry "History")) entries)
+        romacs-browser--history-lines lines
+        romacs-browser--history-loaded t)
+  (let ((cell romacs-browser--history))
+    (while cell
+      (puthash (get-text-property 0 'romacs-browser-url (car cell)) cell romacs-browser--history-cells)
+      (setq cell (cdr cell)))))
 
 (defun romacs-browser--history-compact ()
-  "Rewrite the history file with the kept entries once it holds more
-than twice `romacs-browser-history-max' lines."
+  "Once the history file has more than twice `romacs-browser-history-max'
+lines, rewrite it from a fresh read (`romacs-browser--history-rewrite')
+and make the candidates again from what it kept."
   (when (> romacs-browser--history-lines (* 2 romacs-browser-history-max))
-    (setq romacs-browser--history-lines
-          (romacs-browser--history-write romacs-browser-history-file romacs-browser--history))))
+    (when-let* ((kept (romacs-browser--history-rewrite romacs-browser-history-file romacs-browser-history-max)))
+      (romacs-browser--history-set (car kept) (cdr kept)))))
 
-(defun romacs-browser-history ()
-  "The browser's history, ((URL . TITLE) ...) newest first: read from
-`romacs-browser-history-file' the first time, deduplicated by URL and
-capped at `romacs-browser-history-max', compacting the file when it has
-grown past twice the cap."
+(defun romacs-browser--history-candidates ()
+  "The history's prompt candidates, newest first, nil in place of a stale
+one: read from `romacs-browser-history-file' the first time, deduplicated
+by URL and capped at `romacs-browser-history-max', compacting the file
+when it has grown past twice the cap."
   (unless romacs-browser--history-loaded
     (let ((read (romacs-browser--history-read romacs-browser-history-file)))
-      (setq romacs-browser--history (romacs-browser--history-dedupe (car read) romacs-browser-history-max)
-            romacs-browser--history-lines (cdr read)
-            romacs-browser--history-loaded t)
+      (romacs-browser--history-set (romacs-browser--history-dedupe (car read) romacs-browser-history-max) (cdr read))
       (romacs-browser--history-compact)))
   romacs-browser--history)
+
+(defun romacs-browser-history ()
+  "The browser's history, ((URL . TITLE) ...) newest first, each URL once
+\(`romacs-browser--history-candidates')."
+  (let ((entries nil))
+    (dolist (candidate (romacs-browser--history-candidates))
+      (when candidate
+        (push (cons (get-text-property 0 'romacs-browser-url candidate)
+                    (get-text-property 0 'romacs-browser-title candidate))
+              entries)))
+    (nreverse entries)))
 
 (defun romacs-browser--history-recordable-p (url)
   "Whether a visit to URL belongs in the history: not about: or data:."
@@ -168,17 +220,24 @@ grown past twice the cap."
 
 (defun romacs-browser-history-add (url title)
   "Append a visit to URL titled TITLE to the history file.
-A read history moves URL to its front; one not yet read stays unread."
+A read history puts URL at its front; one not yet read stays unread."
   (when (romacs-browser--history-recordable-p url)
     (let ((entry (cons url (romacs-browser--sanitize-title title))))
       (make-directory (file-name-directory (expand-file-name romacs-browser-history-file)) t)
       (let ((coding-system-for-write 'utf-8-unix))
         (write-region (concat (car entry) "\t" (cdr entry) "\n") nil romacs-browser-history-file 'append 'silent))
       (when romacs-browser--history-loaded
-        (setq romacs-browser--history
-              (romacs-browser--history-dedupe (cons entry romacs-browser--history) romacs-browser-history-max)
-              romacs-browser--history-lines (1+ romacs-browser--history-lines))
+        (romacs-browser--history-push entry)
         (romacs-browser--history-compact)))))
+
+(defun romacs-browser--history-push (entry)
+  "Put ENTRY, (URL . TITLE), at the front of the read history as a new
+candidate, the URL's older one made nil, and count its line."
+  (let ((older (gethash (car entry) romacs-browser--history-cells)))
+    (when older (setcar older nil))
+    (push (romacs-browser--candidate entry "History") romacs-browser--history)
+    (puthash (car entry) romacs-browser--history romacs-browser--history-cells)
+    (setq romacs-browser--history-lines (1+ romacs-browser--history-lines))))
 
 ;;;; The prompt
 
@@ -193,19 +252,22 @@ A read history moves URL to its front; one not yet read stays unread."
 
 (defun romacs-browser--candidate (entry group)
   "ENTRY, (URL . TITLE), as a prompt candidate in GROUP: `URL  TITLE',
-the title in a face, the URL and GROUP as properties."
+the title in a face, the URL, title and GROUP as properties."
   (let ((text (if (string-empty-p (cdr entry)) (car entry)
                 (concat (car entry) "  " (propertize (cdr entry) 'face 'completions-annotations)))))
-    (propertize text 'romacs-browser-url (car entry) 'romacs-browser-group group)))
+    (propertize text 'romacs-browser-url (car entry) 'romacs-browser-title (cdr entry)
+                'romacs-browser-group group)))
 
 (defun romacs-browser--candidates ()
-  "The URL prompt's candidates: bookmarks, then history newest first."
+  "The URL prompt's candidates: bookmarks, then history newest first,
+whose list this shares (`romacs-browser--history-candidates'), so it has
+nils in place of stale ones."
   (append (mapcar (lambda (entry) (romacs-browser--candidate entry "Bookmarks")) (romacs-browser--bookmarks))
-          (mapcar (lambda (entry) (romacs-browser--candidate entry "History")) (romacs-browser-history))))
+          (romacs-browser--history-candidates)))
 
 (defun romacs-browser--completion-table (candidates)
-  "A completion table over CANDIDATES, kept in order and grouped by their
-`romacs-browser-group' property."
+  "A completion table over CANDIDATES, kept in order, grouped by their
+`romacs-browser-group' property, and skipping a nil."
   (lambda (string predicate action)
     (if (eq action 'metadata)
         `(metadata (display-sort-function . identity) (cycle-sort-function . identity)
@@ -213,7 +275,8 @@ the title in a face, the URL and GROUP as properties."
                    (group-function . ,(lambda (candidate transform)
                                         (if transform candidate
                                           (get-text-property 0 'romacs-browser-group candidate)))))
-      (complete-with-action action candidates string predicate))))
+      (complete-with-action action candidates string
+                            (lambda (candidate) (and candidate (or (null predicate) (funcall predicate candidate))))))))
 
 (defun romacs-browser--candidate-url (text)
   "The URL of TEXT when it is a candidate's text, `URL  TITLE' (as the
