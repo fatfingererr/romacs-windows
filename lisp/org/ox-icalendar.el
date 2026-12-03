@@ -595,7 +595,9 @@ event, its UID made of UID and the day."
 		   (org-icalendar-dtstamp) uid (org-icalendar--day date)
 		   (org-icalendar--day date) (org-icalendar--day next)
 		   (let ((name (if (listp entry) (string-join entry "; ") entry)))
-		     (if stamp name (org-icalendar-cleanup-string name)))))))
+		     (if (and stamp (eq entry text))
+			 name
+		       (org-icalendar-cleanup-string name)))))))
      (number-sequence today (+ today org-icalendar-sexp-days -1)) "")))
 
 (defun org-icalendar--day (date)

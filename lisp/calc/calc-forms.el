@@ -29,9 +29,7 @@
 (require 'calc-macs)
 
 ;; Declare functions which are defined elsewhere.
-(declare-function calendar-current-time-zone "cal-dst" ())
 (declare-function calendar-absolute-from-gregorian "calendar" (date))
-(declare-function dst-in-effect "cal-dst" (date))
 
 
 (defun calc-time ()
@@ -1500,13 +1498,13 @@ instead of relying on this variable's contents."
 The result should be a list of two items about the current time zone:
 first, the number of seconds difference from GMT
 second, the number of seconds offset for daylight savings."
-  (if math-calendar-tzinfo
-      math-calendar-tzinfo
-    (require 'cal-dst)
-    (let ((tzinfo (calendar-current-time-zone)))
-      (setq math-calendar-tzinfo
-            (list (* 60 (- (nth 0 tzinfo)))
-                  (* 60 (nth 1 tzinfo)))))))
+  (or math-calendar-tzinfo
+      (let* ((year (decoded-time-year (decode-time)))
+             (jan (or (car (current-time-zone (encode-time (list 0 0 12 1 1 year nil -1 nil)))) 0))
+             (jul (or (car (current-time-zone (encode-time (list 0 0 12 1 7 year nil -1 nil)))) 0))
+             (std (min jan jul))
+             (dst (abs (- jul jan))))
+        (setq math-calendar-tzinfo (list (- std) dst)))))
 
 (defun calcFunc-tzone (&optional zone date)
   (if zone
@@ -1565,22 +1563,14 @@ second, the number of seconds offset for daylight savings."
 ;;; For calcFunc-dst, when zone=nil
 (defun math-cal-daylight-savings-adjust (date)
   "Return -1 if DATE is using daylight saving, 0 otherwise."
-  (require 'cal-dst)
   (unless date (setq date (calcFunc-now)))
   (let* ((dt (math-date-to-dt date))
-         (time (cond
-                ((nth 3 dt)
-                 (nth 3 dt))
-                ((nth 4 dt)
-                 (+ (nth 3 dt) (/ (nth 4 dt) 60.0)))
-                (t
-                 0)))
-         (rounded-abs-date
-          (+
-           (calendar-absolute-from-gregorian
-            (list (nth 1 dt) (nth 2 dt) (nth 0 dt)))
-           (/ (round (* 60 time)) 60.0 24.0))))
-    (if (dst-in-effect rounded-abs-date)
+         (time (condition-case nil
+                   (encode-time (list 0 (or (nth 4 dt) 0) (or (nth 3 dt) 0)
+                                      (nth 2 dt) (nth 1 dt) (nth 0 dt)
+                                      nil -1 nil))
+                 (error nil))))
+    (if (and time (decoded-time-dst (decode-time time)))
         -1
       0)))
 

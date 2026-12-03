@@ -198,12 +198,180 @@ and the months either side."
     (let* ((org-icalendar-sexp-days 60)
            (calendar-date-style 'iso)
            (line (org-icalendar-transcode-diary-sexp "%%(diary-float t 1 -1) Last Monday" "UID" "unused"))
-           (stamp (org-icalendar-transcode-diary-sexp "<%%(diary-anniversary 1990 12 3)>" "UID" "Alice turns %d")))
+           (stamp (org-icalendar-transcode-diary-sexp "<%%(diary-anniversary 1990 12 3)>" "UID" "Alice turns %d"))
+           (newline (org-icalendar-transcode-diary-sexp
+                     "<%%(and (equal date '(12 3 2026)) \"Line 1\\nLine 2\")>" "UID" "Fallback")))
       (should (equal (romacs-calendar-floater-tests--fields line "DTSTART;VALUE=DATE") '("20261228" "20270125")))
       (should (equal (romacs-calendar-floater-tests--fields line "UID") '("UID-20261228" "UID-20270125")))
       (should (equal (romacs-calendar-floater-tests--fields line "SUMMARY") '("Last Monday" "Last Monday")))
       (should (equal (romacs-calendar-floater-tests--fields stamp "SUMMARY") '("Alice turns 36")))
-      (should (equal (romacs-calendar-floater-tests--fields stamp "DTEND;VALUE=DATE") '("20261204"))))))
+      (should (equal (romacs-calendar-floater-tests--fields stamp "DTEND;VALUE=DATE") '("20261204")))
+      (should (equal (romacs-calendar-floater-tests--fields newline "SUMMARY") '("Line 1\\nLine 2"))))))
+
+(ert-deftest romacs-calendar-floater-prefix-keys-through-popup ()
+  "Prefix bindings (`C-x ]', `C-x [', `g d') run through popup key dispatch;
+an unbound completion (`C-x C-f') dismisses the floater and replays all keys."
+  (require 'romacs-popup)
+  (romacs-calendar-floater-tests--on (12 3 2026)
+    (calendar)
+    (let* ((home (selected-window))
+           (window (split-window home))
+           (cal (get-buffer calendar-buffer))
+           (romacs-popup--keys-buffer nil)
+           (romacs-popup--keys-exit nil)
+           (overriding-terminal-local-map overriding-terminal-local-map)
+           (hidden nil))
+      (set-window-buffer window cal)
+      (unwind-protect
+          (cl-letf (((symbol-function 'romacs-popup-hide) (lambda (buf) (push buf hidden)))
+                    ((symbol-function 'calendar-read-date) (lambda (&rest _) '(5 10 2028))))
+            (romacs-popup-take-keys cal #'calendar-floater--keys-ended)
+            (let ((unread-command-events (list ?\])))
+              (romacs-popup--menu-key (kbd "C-x")))
+            (should (equal (calendar-cursor-to-date) '(12 3 2027)))
+            (let ((unread-command-events (list ?\[)))
+              (romacs-popup--menu-key (kbd "C-x")))
+            (should (equal (calendar-cursor-to-date) '(12 3 2026)))
+            (let ((unread-command-events (list ?d)))
+              (romacs-popup--menu-key (kbd "g")))
+            (should (equal (calendar-cursor-to-date) '(5 10 2028)))
+            (let ((unread-command-events (list ?\C-f)))
+              (romacs-popup--menu-key (kbd "C-x"))
+              (should (equal unread-command-events (listify-key-sequence (kbd "C-x C-f"))))
+              (should (equal hidden (list cal)))))
+        (when romacs-popup--keys-exit (funcall romacs-popup--keys-exit))
+        (delete-window window)))))
+
+(ert-deftest romacs-calendar-org-read-date-follows-unnormalized-relative ()
+  "Relative Org date input (like `++1m' on Dec 10, yielding month 13)
+normalizes before updating the floater."
+  (romacs-calendar-floater-tests--on (12 10 2026)
+    (calendar)
+    (let* ((def (encode-time 0 0 12 10 12 2026))
+           (defdecode (decode-time def))
+           (raw (org-read-date-analyze "++1m" def defdecode)))
+      (org-read-date--follow raw)
+      (should (equal (calendar-cursor-to-date) '(1 10 2027))))))
+
+(ert-deftest romacs-calendar-floater-dismissal-cleans-hooks ()
+  "Automatic popup dismissal removes hooks and leaves visibility checks side-effect free."
+  (romacs-calendar-floater-tests--on (12 3 2026)
+    (add-hook 'minibuffer-setup-hook #'calendar-floater--follow-prompt 90)
+    (calendar-floater--keys-ended)
+    (should-not (memq #'calendar-floater--follow-prompt minibuffer-setup-hook))
+    (when (get-buffer calendar-buffer) (kill-buffer calendar-buffer))
+    (should-not (calendar-floater--shown-p))
+    (calendar-floater--follow-prompt)
+    (should-not (get-buffer calendar-buffer))))
+
+(ert-deftest romacs-calendar-floater-picks-consecutive-dates-when-sticky ()
+  "Consecutive RET picks update the agenda even with `org-agenda-sticky' non-nil."
+  (romacs-calendar-floater-tests--on (12 3 2026)
+    (let ((org-agenda-files (list romacs-calendar-floater-tests--agenda))
+          (org-agenda-window-setup 'current-window)
+          (org-agenda-sticky t)
+          (calendar-date-style 'iso))
+      (save-window-excursion
+        (unwind-protect
+            (progn
+              (calendar)
+              (calendar-goto-date '(12 15 2026))
+              (calendar-floater-pick)
+              (should (string-search "Conference" (buffer-string)))
+              (calendar)
+              (calendar-goto-date '(12 10 2026))
+              (calendar-floater-pick)
+              (should (string-search "Renew the passport" (buffer-string)))
+              (should-not (string-search "Conference" (buffer-string))))
+          (when (get-buffer org-agenda-buffer-name)
+            (kill-buffer org-agenda-buffer-name)))))))
+
+(ert-deftest romacs-calendar-floater-refreshes-holidays-on-reopen ()
+  "Reopening the calendar invalidates the month's cached holidays."
+  (romacs-calendar-floater-tests--on (12 3 2026)
+    (let ((calendar-holidays nil))
+      (calendar)
+      (should (equal (car (romacs-calendar-floater-tests--cell '(12 25 2026))) " 25 "))
+      (calendar-exit)
+      (setq calendar-holidays '((holiday-fixed 12 25 "Christmas")))
+      (calendar)
+      (should (equal (car (romacs-calendar-floater-tests--cell '(12 25 2026)))
+                     (concat " 25" (alist-get 'holiday calendar-floater-glyphs)))))))
+
+(ert-deftest romacs-calendar-icalendar-recurrence-overnight-duration-and-quoted-tzid ()
+  "iCalendar reader handles multi-day BYDAY COUNT, YEARLY COUNT=1, overnight
+timed events, DURATION, and quoted TZIDs containing colons."
+  (require 'icalendar)
+  (require 'diary-lib)
+  (let ((zone (getenv "TZ"))
+        (calendar-date-style 'iso))
+    (unwind-protect
+        (progn
+          (set-time-zone-rule "UTC")
+          ;; Multi-weekday COUNT=3: Mon Jan 4, Wed Jan 6, Mon Jan 11 only.
+          (let* ((ics (concat "BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\n"
+                              "DTSTART:20270104T090000Z\nDTEND:20270104T100000Z\n"
+                              "RRULE:FREQ=WEEKLY;BYDAY=MO,WE;COUNT=3\nSUMMARY:Standup\n"
+                              "END:VEVENT\nEND:VCALENDAR\n"))
+                 (entry (car (icalendar-entries ics)))
+                 (sexp (progn (string-match "\\`%%\\((.*)\\) \\(.*\\)\\'" entry)
+                              (match-string 1 entry)))
+                 (days (cl-loop for d from 1 to 25
+                                when (diary-sexp-entry sexp "Standup" (list 1 d 2027))
+                                collect d)))
+            (should (equal days '(4 6 11))))
+          ;; YEARLY COUNT=1 matches starting year.
+          (let* ((ics (concat "BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\n"
+                              "DTSTART;VALUE=DATE:20270104\nDTEND;VALUE=DATE:20270105\n"
+                              "RRULE:FREQ=YEARLY;COUNT=1\nSUMMARY:Launch\n"
+                              "END:VEVENT\nEND:VCALENDAR\n"))
+                 (entry (car (icalendar-entries ics)))
+                 (sexp (progn (string-match "\\`%%\\((.*)\\) \\(.*\\)\\'" entry)
+                              (match-string 1 entry)))
+                 (years (cl-loop for y in '(2026 2027 2028)
+                                 when (diary-sexp-entry sexp "Launch" (list 1 4 y))
+                                 collect y)))
+            (should (equal years '(2027))))
+          ;; Overnight timed event and DURATION:PT1H keep times.
+          (let* ((ics (concat "BEGIN:VCALENDAR\nVERSION:2.0\n"
+                              "BEGIN:VEVENT\nDTSTART:20261208T230000Z\nDTEND:20261209T010000Z\nSUMMARY:Late deploy\nEND:VEVENT\n"
+                              "BEGIN:VEVENT\nDTSTART:20261208T100000Z\nDURATION:PT1H\nSUMMARY:Short sync\nEND:VEVENT\n"
+                              "END:VCALENDAR\n"))
+                 (entries (icalendar-entries ics)))
+            (should (equal entries '("2026/12/8 23:00-01:00 Late deploy"
+                                     "2026/12/8 10:00-11:00 Short sync"))))
+          ;; Quoted TZID with colon imports cleanly.
+          (let* ((ics (concat "BEGIN:VCALENDAR\nVERSION:2.0\n"
+                              "BEGIN:VTIMEZONE\nTZID:Custom:Office\n"
+                              "BEGIN:STANDARD\nDTSTART:19700101T000000\nTZOFFSETFROM:+0200\nTZOFFSETTO:+0200\nEND:STANDARD\n"
+                              "END:VTIMEZONE\n"
+                              "BEGIN:VEVENT\nDTSTART;TZID=\"Custom:Office\":20261208T100000\n"
+                              "DTEND;TZID=\"Custom:Office\":20261208T110000\nSUMMARY:Quoted zone\nEND:VEVENT\n"
+                              "END:VCALENDAR\n"))
+                 (entries (icalendar-entries ics)))
+            (should (equal entries '("2026/12/8 08:00-09:00 Quoted zone")))))
+      (set-time-zone-rule zone))))
+
+(ert-deftest romacs-calendar-calc-local-timezone-without-cal-dst ()
+  "Calc's local timezone and DST queries work without `cal-dst'."
+  (require 'calc-forms)
+  (let ((zone (getenv "TZ"))
+        (jan (calcFunc-date 2026 1 15))
+        (jul (calcFunc-date 2026 7 15)))
+    (unwind-protect
+        (dolist (case '(("America/New_York" (18000 3600) 18000 14400 0 -1)
+                        ("Europe/Athens" (-7200 3600) -7200 -10800 0 -1)
+                        ("UTC" (0 0) 0 0 0 0)))
+          (pcase-let ((`(,tz ,info ,tjan ,tjul ,djan ,djul) case))
+            (set-time-zone-rule tz)
+            (let ((math-calendar-tzinfo nil)
+                  (var-TimeZone nil))
+              (should (equal (math-get-calendar-tzinfo) info))
+              (should (equal (calcFunc-tzone nil jan) tjan))
+              (should (equal (calcFunc-tzone nil jul) tjul))
+              (should (equal (calcFunc-dsadj jan) djan))
+              (should (equal (calcFunc-dsadj jul) djul)))))
+      (set-time-zone-rule zone))))
 
 (provide 'romacs-calendar-floater-tests)
 

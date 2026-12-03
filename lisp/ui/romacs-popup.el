@@ -1294,12 +1294,11 @@ less the one a fringe-less window keeps for its continuation glyph."
                              modifiers (aref plain 0))))))
 
 (defun romacs-popup--menu-command (keys map)
-  "The command KEYS run in a menu whose buffer's local map is MAP: MAP's
-own, or one MAP remaps (a menu's buffer may remap `self-insert-command'),
-for a function key the binding of what it reads as; else nil.  The menu
-reads one event: a prefix key is not the menu's."
+  "The binding of KEYS in a menu whose buffer's local map is MAP: a
+command or prefix keymap in MAP, or a remapped global command, for a
+function key the binding of what it reads as; else nil."
   (let ((own (and map (lookup-key map keys))))
-    (cond ((commandp own) own)
+    (cond ((or (commandp own) (keymapp own)) own)
           ((not map) nil)
           ;; The global command MAP remaps, not one the user's buffer
           ;; binds the key to (a chat's own letters).
@@ -1351,9 +1350,12 @@ window the user was in, and LEAVE is called: the menu is to hide."
 (defun romacs-popup--menu-key (keys)
   "Run KEYS in the menu taking keys, or hide it and run them as typed anew."
   (let* ((window (romacs-popup--keys-window))
-         (command (and window (romacs-popup--menu-command
-                               keys (with-current-buffer (window-buffer window) (current-local-map)))))
+         (map (and window (with-current-buffer (window-buffer window) (current-local-map))))
+         (command (and window (romacs-popup--menu-command keys map)))
          (leave nil))
+    (while (keymapp command)
+      (setq keys (vconcat keys (vector (read-event (concat (key-description keys) "-"))))
+            command (romacs-popup--menu-command keys map)))
     (cond ((not command)
            (romacs-popup--keys-done)
            (setq unread-command-events (append (listify-key-sequence keys) unread-command-events)))

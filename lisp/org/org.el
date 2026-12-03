@@ -14458,7 +14458,8 @@ user."
                        (and (boundp 'org-time-was-given) org-time-was-given))
                    org-read-date-inactive
                    org-display-custom-times))
-	     (txt (format-time-string fmt (org-encode-time f)))
+	     (encoded (org-encode-time f))
+	     (txt (format-time-string fmt encoded))
 	     (txt (concat "=> " txt)))
 	(when (and org-end-time-was-given
 		   (string-match org-plain-time-of-day-regexp txt))
@@ -14467,7 +14468,7 @@ user."
 			    (substring txt (match-end 0)))))
 	(when org-read-date-analyze-futurep
 	  (setq txt (concat txt " (=>F)")))
-	(org-read-date--follow f)
+	(org-read-date--follow (decode-time encoded))
 	(setq org-read-date-overlay
               (make-overlay (1- (line-end-position)) (line-end-position)))
         ;; Avoid priority race with overlay used by calendar.el.
@@ -14478,8 +14479,10 @@ user."
 (defun org-read-date--follow (time)
   "Select in the calendar the day of TIME, a decoded time, if another.
 The calendar then shows the date the prompt's answer gives."
-  (let ((date (list (nth 4 time) (nth 3 time) (nth 5 time))))
+  (let* ((norm (decode-time (org-encode-time time)))
+	 (date (list (nth 4 norm) (nth 3 norm) (nth 5 norm))))
     (when (and (get-buffer calendar-buffer)
+	       (calendar-date-is-valid-p date)
 	       (not (equal date (calendar-cursor-to-date))))
       (org-funcall-in-calendar #'calendar-goto-date t date))))
 

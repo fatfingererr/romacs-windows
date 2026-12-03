@@ -29,6 +29,7 @@
 (declare-function romacs-chrome-top "romacs-chrome" (&optional frame))
 (declare-function romacs--minibuffer-host "crates/romacs-vm/src/prims/frame.rs" (&optional frame))
 (declare-function org-agenda-list "org-agenda" (&optional arg start-day span with-hour))
+(defvar org-agenda-sticky)
 (defvar romacs-popup-look)
 
 ;;;; Options
@@ -273,7 +274,8 @@ day and names) marked, and the key hints when HINTS."
 
 (defun calendar-floater--shown-p ()
   "Non-nil while the floater shows."
-  (get-buffer-window (calendar-floater--buffer) 'visible))
+  (when-let* ((buffer (get-buffer calendar-buffer)))
+    (get-buffer-window buffer 'visible)))
 
 (defun calendar-floater--root ()
   "The frame floaters show over: the selected frame's outermost parent."
@@ -318,14 +320,18 @@ prompt open, make it take its keys and show their hints."
     (romacs-popup-take-keys (calendar-floater--buffer) #'calendar-floater--keys-ended)))
 
 (defun calendar-floater--keys-ended ()
-  "Forget the hints once the floater no longer takes keys."
-  (with-current-buffer (calendar-floater--buffer)
-    (setq calendar-floater--hints nil)))
+  "Clean up hooks and forget hints once the floater no longer takes keys."
+  (remove-hook 'minibuffer-setup-hook #'calendar-floater--follow-prompt)
+  (remove-hook 'post-command-hook #'calendar-floater--take-keys)
+  (when-let* ((buffer (get-buffer calendar-buffer)))
+    (with-current-buffer buffer
+      (setq calendar-floater--hints nil))))
 
 (defun calendar-floater--show (date)
   "Draw DATE's month and show the floater, when it can show."
   (with-current-buffer (calendar-floater--buffer)
-    (setq calendar-floater--hints nil))
+    (setq calendar-floater--hints nil
+          calendar-floater--holidays nil))
   (calendar-floater--draw date)
   (when (calendar-floater--graphic-p)
     (calendar-floater--place)
@@ -513,7 +519,8 @@ three-month calendar scrolled.  EVENT is ignored."
 
 (defun calendar-floater-agenda (date)
   "Show the Org agenda of DATE, (MONTH DAY YEAR), alone."
-  (org-agenda-list nil (calendar-absolute-from-gregorian date) 'day))
+  (let ((org-agenda-sticky nil))
+    (org-agenda-list nil (calendar-absolute-from-gregorian date) 'day)))
 
 (provide 'calendar-floater)
 

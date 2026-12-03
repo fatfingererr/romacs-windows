@@ -12,8 +12,8 @@
 ;; way mail readers (notmuch's text/calendar parts) show an invitation.
 ;; Times move to the local zone (through the VTIMEZONE's rule, else the
 ;; TZID's name); dates are in `calendar-date-style''s order; recurring
-;; events become `diary-cyclic', `diary-date' or `diary-anniversary'
-;; sexps within a `diary-block'.  GNU's iCalendar parser, exporter and
+;; events become `diary-cyclic' or `diary-date' sexps within a
+;; `diary-block'.  GNU's iCalendar parser, exporter and
 ;; mode are gone (ledger/divergences/CAL-FLOATER.md).
 
 ;;; Code:
@@ -46,7 +46,7 @@ status, `%c' the class, each in its own format below when present."
 alist of upper-case parameter names and values."
   (let ((unfolded (replace-regexp-in-string "\r?\n[ \t]" "" text)))
     (delq nil (mapcar (lambda (line)
-                        (when (string-match "\\`\\([-A-Za-z0-9]+\\)\\(\\(?:;[^:]*\\)?\\):\\(.*\\)\\'" line)
+                        (when (string-match "\\`\\([-A-Za-z0-9]+\\)\\(\\(?:;\\(?:[^\":]+\\|\"[^\"]*\"\\)*\\)?\\):\\(.*\\)\\'" line)
                           (let ((name (match-string 1 line))
                                 (params (match-string 2 line))
                                 (value (match-string 3 line)))
@@ -56,10 +56,13 @@ alist of upper-case parameter names and values."
 
 (defun icalendar--params (text)
   "The parameters in TEXT, \";NAME=VALUE...\", as an alist."
-  (mapcar (lambda (param)
-            (let ((parts (split-string param "=")))
-              (cons (upcase (car parts)) (string-trim (or (cadr parts) "") "\"" "\""))))
-          (cdr (split-string text ";"))))
+  (let ((pos 0) params)
+    (while (string-match ";\\([^=;]+\\)=\\(\"[^\"]*\"\\|[^;]*\\)" text pos)
+      (push (cons (upcase (match-string 1 text))
+                  (string-trim (match-string 2 text) "\"" "\""))
+            params)
+      (setq pos (match-end 0)))
+    (nreverse params)))
 
 (defun icalendar--components (lines)
   "The components LINES hold, as (NAME PROPERTIES CHILDREN), PROPERTIES the
@@ -137,9 +140,31 @@ nil; its zone is its TZID's rule in ZONES, else the TZID's name."
     (let ((tzid (cdr (assoc "TZID" (nth 1 line)))))
       (icalendar--decode (nth 2 line) (and tzid (or (cdr (assoc tzid zones)) tzid)) days))))
 
+(defun icalendar--duration (value)
+  "RFC 5545 duration VALUE (such as \"PT1H30M\" or \"P2D\") as a decoded
+time delta, or nil."
+  (when (and value
+             (string-match
+              "\\`\\([+-]\\)?P\\(?:\\([0-9]+\\)W\\|\\(?:\\([0-9]+\\)D\\)?\\(?:T\\(?:\\([0-9]+\\)H\\)?\\(?:\\([0-9]+\\)M\\)?\\(?:\\([0-9]+\\)S\\)?\\)?\\)\\'"
+              value))
+    (let* ((sign (if (equal (match-string 1 value) "-") -1 1))
+           (n (lambda (i) (if (match-string i value) (* sign (string-to-number (match-string i value))) 0))))
+      (make-decoded-time :day (+ (* 7 (funcall n 2)) (funcall n 3))
+                         :hour (funcall n 4) :minute (funcall n 5) :second (funcall n 6)))))
+
+(defun icalendar--end (event start zones &optional days)
+  "EVENT's end time from DTEND or DURATION, as a local decoded time DAYS
+days on, or nil."
+  (or (icalendar--time event "DTEND" zones days)
+      (when-let* ((delta (icalendar--duration (icalendar--value event "DURATION"))))
+        (let* ((end (decoded-time-add start delta))
+               (end (if days (decoded-time-add end (make-decoded-time :day days)) end)))
+          (decode-time (encode-time end))))))
+
 (defun icalendar--all-day-p (event)
   "Non-nil when EVENT's DTSTART is a date with no time."
-  (not (string-search "T" (nth 2 (icalendar--prop event "DTSTART")))))
+  (when-let* ((prop (icalendar--prop event "DTSTART")))
+    (not (string-search "T" (nth 2 prop)))))
 
 ;;;; Writing diary text: pure
 
@@ -180,18 +205,57 @@ joined by SEPARATOR."
     (mapcar (lambda (part) (let ((kv (split-string part "="))) (cons (car kv) (cadr kv))))
             (split-string rule ";"))))
 
-(defun icalendar--repeat-sexp (rule start)
-  "The diary sexp repeating RULE's frequency from decoded START."
-  (let ((every (string-to-number (or (cdr (assoc "INTERVAL" rule)) "1")))
-        (date (icalendar--date start " "))
-        (days (mapcar (lambda (d) (seq-position '("SU" "MO" "TU" "WE" "TH" "FR" "SA") (substring d -2)))
-                      (split-string (or (cdr (assoc "BYDAY" rule)) "") "," t))))
+(defun icalendar--bydays (rule)
+  "Weekday numbers (0 Sunday .. 6 Saturday) in RULE's BYDAY, or nil."
+  (delq nil (mapcar (lambda (d)
+                      (and (>= (length d) 2)
+                           (seq-position '("SU" "MO" "TU" "WE" "TH" "FR" "SA") (substring d -2))))
+                    (split-string (or (cdr (assoc "BYDAY" rule)) "") "," t))))
+
+(defun icalendar--weekly-end (start days every count)
+  "Decoded date of the COUNT-th weekly occurrence from START on DAYS every
+EVERY weeks."
+  (let* ((d0 (calendar-absolute-from-gregorian
+              (list (decoded-time-month start) (decoded-time-day start) (decoded-time-year start))))
+         (days (or days (list (mod d0 7))))
+         (week0 (calendar-dayname-on-or-before 1 d0))
+         (count (max 1 count))
+         (every (max 1 every))
+         (day d0)
+         (seen 0))
+    (while (< seen count)
+      (when (and (zerop (% (/ (- day week0) 7) every))
+                 (memq (mod day 7) days))
+        (setq seen (1+ seen)))
+      (when (< seen count) (setq day (1+ day))))
+    (pcase-let ((`(,m ,d ,y) (calendar-gregorian-from-absolute day)))
+      (make-decoded-time :year y :month m :day d))))
+
+(defun icalendar--repeat-sexp (rule start stop)
+  "The diary sexp repeating RULE's frequency from decoded START, with
+ending decoded date STOP or nil."
+  (let* ((every (max 1 (string-to-number (or (cdr (assoc "INTERVAL" rule)) "1"))))
+         (date (icalendar--date start " "))
+         (days (icalendar--bydays rule))
+         (d0 (calendar-absolute-from-gregorian
+              (list (decoded-time-month start) (decoded-time-day start) (decoded-time-year start)))))
     (pcase (cdr (assoc "FREQ" rule))
       ("DAILY" (format "(diary-cyclic %d %s)" every date))
-      ((and "WEEKLY" (guard (cdr days))) (format "(memq (calendar-day-of-week date) '%S)" days))
+      ((and "WEEKLY" (guard (cdr days)))
+       (if (= every 1)
+           (format "(memq (calendar-day-of-week date) '%S)" days)
+         (format "(and (memq (calendar-day-of-week date) '%S) (zerop (%% (/ (- (calendar-absolute-from-gregorian date) %d) 7) %d)))"
+                 days (calendar-dayname-on-or-before 1 d0) every)))
       ("WEEKLY" (format "(diary-cyclic %d %s)" (* 7 every) date))
       ("MONTHLY" (format "(diary-date %s)" (icalendar--date-args "t" (number-to-string (decoded-time-day start)) "t")))
-      ("YEARLY" (format "(diary-anniversary %s)" date)))))
+      ("YEARLY"
+       (let ((match (format "(diary-date %s)"
+                            (icalendar--date-args (number-to-string (decoded-time-month start))
+                                                  (number-to-string (decoded-time-day start))
+                                                  "t"))))
+         (if stop match
+           (format "(and (>= (calendar-extract-year date) %d) %s)"
+                   (decoded-time-year start) match)))))))
 
 (defun icalendar--date-args (month day year)
   "MONTH DAY YEAR, strings, in `calendar-date-style''s order."
@@ -202,53 +266,58 @@ joined by SEPARATOR."
 (defun icalendar--last (rule start)
   "The decoded day RULE's COUNT or UNTIL ends on, from decoded START, or nil."
   (let ((count (cdr (assoc "COUNT" rule)))
-        (until (cdr (assoc "UNTIL" rule))))
+        (until (cdr (assoc "UNTIL" rule)))
+        (every (max 1 (string-to-number (or (cdr (assoc "INTERVAL" rule)) "1")))))
     (cond (until (icalendar--decode until nil))
+          ((and count (equal (cdr (assoc "FREQ" rule)) "WEEKLY"))
+           (icalendar--weekly-end start (icalendar--bydays rule) every (string-to-number count)))
           (count
-           (let* ((n (* (1- (string-to-number count))
-                        (string-to-number (or (cdr (assoc "INTERVAL" rule)) "1"))))
+           (let* ((n (* (max 0 (1- (string-to-number count))) every))
                   (step (pcase (cdr (assoc "FREQ" rule))
-                          ("DAILY" (make-decoded-time :day n)) ("WEEKLY" (make-decoded-time :day (* 7 n)))
-                          ("MONTHLY" (make-decoded-time :month n)) ("YEARLY" (make-decoded-time :year n)))))
+                          ("DAILY" (make-decoded-time :day n))
+                          ("MONTHLY" (make-decoded-time :month n))
+                          ("YEARLY" (make-decoded-time :year n)))))
              (and step (decoded-time-add start step)))))))
 
-(defun icalendar--head (event zones start start-t end-t)
-  "The date part of EVENT's diary entry from decoded START, with ZONES:
-a repeating sexp, a block over the days it spans, or its date and its
-times START-T to END-T."
-  (let ((end (icalendar--time event "DTEND" zones))
-        (rule (icalendar--rule event))
-        (times (concat start-t (if end-t (concat "-" end-t) ""))))
+(defun icalendar--head (event zones start end start-t end-t)
+  "The date part of EVENT's diary entry from decoded START and END, with
+ZONES: a repeating sexp, a block over an all-day span, or its date and
+its times START-T to END-T."
+  (let ((rule (icalendar--rule event))
+        (times (concat start-t (if (and end-t (not (equal start-t end-t)))
+                                   (concat "-" end-t)
+                                 ""))))
     (cond (rule
            (let ((stop (icalendar--last rule start)))
-             (format "%%%%(and %s%s)%s" (icalendar--repeat-sexp rule start)
+             (format "%%%%(and %s%s)%s" (icalendar--repeat-sexp rule start stop)
                      (if stop (format " (diary-block %s %s)" (icalendar--date start " ")
                                       (icalendar--date stop " "))
                        "")
                      (if start-t (concat " " times) ""))))
-          ((and end (not (equal (icalendar--date start "/") (icalendar--date end "/"))))
+          ((and (not start-t) end
+                (not (equal (icalendar--date start "/") (icalendar--date end "/"))))
            (format "%%%%(and (diary-block %s %s))" (icalendar--date start " ")
-                   (icalendar--date (icalendar--time event "DTEND" zones -1) " ")))
-          ((and start-t (not (equal start-t end-t)))
-           (concat (icalendar--date start "/") " " times))
+                   (icalendar--date (icalendar--end event start zones -1) " ")))
+          (start-t (concat (icalendar--date start "/") " " times))
           (t (icalendar--date start "/")))))
 
 (defun icalendar--entry (event zones)
-  "EVENT as a diary entry, with ZONES for its times."
-  (let* ((start (icalendar--time event "DTSTART" zones))
-         (timed (not (icalendar--all-day-p event)))
-         (end (and timed (icalendar--time event "DTEND" zones))))
-    (concat (icalendar--head event zones start (and timed (icalendar--clock start))
-                             (and end (icalendar--clock end)))
-            " " (icalendar--text event))))
+  "EVENT as a diary entry, with ZONES for its times, or nil without DTSTART."
+  (when-let* ((start (icalendar--time event "DTSTART" zones)))
+    (let* ((timed (not (icalendar--all-day-p event)))
+           (end (icalendar--end event start zones)))
+      (concat (icalendar--head event zones start end
+                               (and timed (icalendar--clock start))
+                               (and timed end (icalendar--clock end)))
+              " " (icalendar--text event)))))
 
 (defun icalendar-entries (text)
   "The diary entries of the events in the iCalendar TEXT, a list of strings."
   (let ((calendar (car (icalendar--components (icalendar--lines text)))))
     (when calendar
       (let ((zones (icalendar--zones calendar)))
-        (mapcar (lambda (event) (icalendar--entry event zones))
-                (icalendar--children calendar "VEVENT"))))))
+        (delq nil (mapcar (lambda (event) (icalendar--entry event zones))
+                          (icalendar--children calendar "VEVENT")))))))
 
 ;;;; Importing: the effects
 
