@@ -339,6 +339,31 @@ gives them, and a key with Super is not sent."
           (should (equal (append (romacs-browser-tests--js "seen") nil) expected))))
       (kill-buffer buffer))))
 
+(ert-deftest romacs-browser-hidden-page-gets-its-keys-cef ()
+  "A page loaded while hidden has not painted, and Chromium drops its
+input: its keys are held, not lost, and reach it within 600 ms of its
+being shown.  A page hidden after it painted gets keys at once."
+  (unless (fboundp 'romacs-browser--key) (ert-skip "no romacs-browser--key in this build"))
+  (romacs-browser-tests--with-cef
+    (let ((buffer (romacs-browser-tests--open (romacs-browser-tests--file dir "a.html" "<!doctype html><title>A</title>")))
+          (seen (lambda (keys) (lambda () (equal (romacs-browser-tests--js "seen") keys)))))
+      (with-current-buffer buffer
+        (romacs-browser--hidden romacs-browser-page t)
+        (romacs-browser-navigate romacs-browser-page
+                                 (romacs-browser-tests--file dir "b.html" "<!doctype html><title>B</title><input autofocus>
+<script>window.seen=[];addEventListener('keydown',e=>seen.push(e.key),true)</script>"))
+        (romacs-browser-wait-load romacs-browser-page 30)
+        (romacs-browser--key romacs-browser-page ?a)
+        (should-not (romacs-browser-tests--until (funcall seen ["a"]) 0.8))
+        (let ((start (float-time)))
+          (romacs-browser--hidden romacs-browser-page nil)
+          (should (romacs-browser-tests--until (funcall seen ["a"]) 2))
+          (should (< (- (float-time) start) 0.6)))
+        (romacs-browser--hidden romacs-browser-page t)
+        (romacs-browser--key romacs-browser-page ?b)
+        (should (romacs-browser-tests--until (funcall seen ["a" "b"]) 0.6)))
+      (kill-buffer buffer))))
+
 (ert-deftest romacs-browser-insert-types-into-a-field-cef ()
   "Insert focuses the first text field, which the page's state reports;
 keys and text sent there are typed into it, and C-g blurs it."

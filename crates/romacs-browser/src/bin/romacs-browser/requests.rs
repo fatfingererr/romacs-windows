@@ -11,6 +11,12 @@ use romacs_browser_proto::{Go, PageState, Push, Request, Viewport};
 use crate::client;
 use crate::state::{self, Page};
 
+/// The longest a shown page's keys wait for it to paint, so a load that
+/// does not paint still gets them. A hidden page's wait until it is
+/// shown and paints: Chromium drops input to a hidden document that has
+/// not painted.
+const HOLD_MS: i64 = 500;
+
 /// How long the helper waits for its pages to close once asked to end.
 const END_GRACE_MS: i64 = 5000;
 
@@ -22,6 +28,13 @@ wrap_task! {
     struct Carry { request: Request }
     impl Task {
         fn execute(&self) { carry(self.request.clone()); }
+    }
+}
+
+wrap_task! {
+    struct Release { page: u64, hold: u64 }
+    impl Task {
+        fn execute(&self) { release(self.page, Some(self.hold)); }
     }
 }
 
@@ -53,6 +66,7 @@ fn carry(request: Request) {
         Request::Go { page, go } => go_to(page, go),
         Request::Resize { page, viewport } => resize(page, viewport),
         Request::Hidden { page, hidden } => {
+            state::with(|helper| helper.pages.get_mut(&page).map(|entry| entry.hidden = hidden));
             if let Some(host) = host(page) {
                 host.was_hidden(i32::from(hidden));
             }
@@ -73,8 +87,12 @@ fn carry(request: Request) {
         // gave a frame socket; once pages run it changes nothing.
         Request::Display { .. } => {}
         Request::Key { page, .. } | Request::Text { page, .. } => {
-            if let Some(input) = state::with(|helper| helper.input(page, request)).flatten() {
-                give(page, &input);
+            match state::with(|helper| helper.input(page, request)) {
+                Some(state::Input::Now(input)) => give(page, &input),
+                Some(state::Input::Hold(hold)) => {
+                    cef::post_delayed_task(ThreadId::UI, Some(&mut Release::new(page, hold)), HOLD_MS);
+                }
+                _ => {}
             }
         }
     }
@@ -91,8 +109,12 @@ fn give(page: u64, input: &Request) {
 }
 
 /// PAGE painted: carry out the input held for it, after this callback.
-pub fn painted(page: u64) {
-    for input in state::with(|helper| helper.painted(page)).unwrap_or_default() {
+pub fn painted(page: u64) { release(page, None); }
+
+/// Carry out the input held for PAGE, once it painted (HOLD `None`) or
+/// hold HOLD's deadline passed, after the current callback.
+fn release(page: u64, hold: Option<u64>) {
+    for input in state::with(|helper| helper.release(page, hold)).unwrap_or_default() {
         post(input);
     }
 }
@@ -102,7 +124,7 @@ fn open(page: u64, url: &str, viewport: Viewport, hidden: bool) {
         let fresh = !helper.pages.contains_key(&page) && !helper.ending;
         if fresh {
             let state = PageState { url: url.to_owned(), loading: true, ..PageState::default() };
-            helper.pages.insert(page, Page { browser: None, viewport, state, dirty: true, observer: None, painted: false, held: Vec::new() });
+            helper.pages.insert(page, Page { browser: None, viewport, state, dirty: true, observer: None, painted: false, held: Vec::new(), holds: 0, hidden });
         }
         fresh.then_some(helper.frames.is_some())
     }).flatten();
