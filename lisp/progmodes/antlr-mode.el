@@ -3363,8 +3363,8 @@ Argument BOA is the start position of the action."
   "Value for `antlr-init-submode' when using language `antlr-python'.")
 
 (defvar antlr-python-action-font-lock-keywords
-  '(antlr-no-action-keywords
-    python-font-lock-keywords)
+  ;; Romacs's Python mode highlights with tree-sitter: no keywords to share.
+  '(antlr-no-action-keywords)
   "Value for `antlr-action-font-lock-keywords' when using language `antlr-python'.")
 
 (defvar antlr-python-indent-action-line #'antlr-python-indent-action-line

@@ -27500,14 +27500,6 @@ this mode runs the hook `python-base-mode-hook', as the final or
 penultimate step during initialization.
 
 \\{python-base-mode-map}" t)
-(autoload 'python-mode "python"
-"Major mode for editing Python files.
-
-\\{python-mode-map}
-
-In addition to any hooks its parent mode `python-base-mode' might have
-run, this mode runs the hook `python-mode-hook', as the final or
-penultimate step during initialization." t)
 (autoload 'python-ts-mode "python"
 "Major mode for editing Python files, using tree-sitter library.
 
@@ -27516,6 +27508,7 @@ penultimate step during initialization." t)
 In addition to any hooks its parent mode `python-base-mode' might have
 run, this mode runs the hook `python-ts-mode-hook', as the final or
 penultimate step during initialization." t)
+(defalias 'python-mode #'python-ts-mode)
 (when (boundp 'treesit-major-mode-remap-alist) (add-to-list 'treesit-major-mode-remap-alist '(python-mode . python-ts-mode)))
 (add-to-list 'auto-mode-alist '("/\\(?:Pipfile\\|\\.?flake8\\)\\'" . conf-mode))
 (register-definition-prefixes "python" '("inferior-python-mode" "python-" "run-python-internal" "subword-mode"))
