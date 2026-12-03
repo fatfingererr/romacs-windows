@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use romacs_browser_proto::FRAME_CLASS;
 use romacs_browser_proto::frame::{self, Paint, Plane};
 use romacs_dmabuf::testing::{Exported, Tiling, export, read_back, verdict};
-use romacs_record::Decoder;
+use romacs_record::{Decoder, Hello};
 use romacs_renderer_wgpu::gpu_policy::test_gpu;
 
 use super::{Gpu, Shared, run};
@@ -50,6 +50,9 @@ impl Helper {
     fn ack(&mut self) -> (u64, u64) {
         loop {
             if let Some(record) = self.decoder.pop().expect("a record") {
+                if Hello::read(&record).is_ok() {
+                    continue;
+                }
                 assert_eq!((record.class, record.kind), (FRAME_CLASS, frame::ACK));
                 return frame::read_ack(&record.payload).expect("an ack");
             }
@@ -137,6 +140,17 @@ fn a_closed_socket_ends_the_thread() {
 }
 
 #[test]
+fn a_helper_that_speaks_another_frame_version_ends_the_thread() {
+    let (ours, theirs) = UnixStream::pair().expect("a socketpair");
+    let thread = std::thread::spawn(move || run(&theirs, Arc::new(Shared::default()), || {}));
+    let other = romacs_record::ClassRange::new(FRAME_CLASS, romacs_browser_proto::FRAME_NAME, 9..=9);
+    let mut bytes = Vec::new();
+    Hello { epoch: 0, pid: 1, classes: vec![other] }.record().encode_into(&mut bytes);
+    romacs_record::channel::send_all(&ours, &bytes, &[]).expect("sent");
+    thread.join().expect("ended");
+}
+
+#[test]
 fn a_paint_short_of_descriptors_ends_the_thread() {
     let (ours, theirs) = UnixStream::pair().expect("a socketpair");
     let thread = std::thread::spawn(move || run(&theirs, Arc::new(Shared::default()), || {}));
@@ -145,8 +159,16 @@ fn a_paint_short_of_descriptors_ends_the_thread() {
     romacs_record::record::encode(1, FRAME_CLASS, frame::PAINT, &paint.encode(), &mut bytes);
     romacs_record::channel::send_all(&ours, &bytes, &[]).expect("sent");
     thread.join().expect("ended");
-    let mut buffer = [0u8; 8];
-    assert_eq!(romacs_record::channel::receive(&ours, &mut buffer, &mut Vec::new()).expect("read"), 0, "no ack, the thread hung up");
+    let mut rest = Vec::new();
+    let mut buffer = [0u8; 256];
+    while let Ok(count @ 1..) = romacs_record::channel::receive(&ours, &mut buffer, &mut Vec::new()) {
+        rest.extend_from_slice(&buffer[..count]);
+    }
+    let mut decoder = Decoder::default();
+    decoder.push(&rest);
+    let hello = decoder.pop().expect("records").expect("the display's hello");
+    assert!(Hello::read(&hello).is_ok());
+    assert!(decoder.pop().expect("records").is_none(), "no ack: the thread hung up");
 }
 
 /// Bar 2: callback → ack at 1080p and 4K, measured on the helper's side

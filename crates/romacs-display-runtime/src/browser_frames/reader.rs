@@ -4,9 +4,9 @@ use std::collections::VecDeque;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 
-use romacs_browser_proto::FRAME_CLASS;
+use romacs_browser_proto::{FRAME_CLASS, frame_class};
 use romacs_browser_proto::frame::{self, Paint};
-use romacs_record::Decoder;
+use romacs_record::{Decoder, Hello};
 
 pub(super) struct Reader<'a> {
     stream: &'a UnixStream,
@@ -25,6 +25,10 @@ impl<'a> Reader<'a> {
     pub fn next_paint(&mut self) -> Option<(Paint, Vec<OwnedFd>)> {
         loop {
             while let Some(record) = self.decoder.pop().ok()? {
+                if let Ok(hello) = Hello::read(&record) {
+                    romacs_record::hello::agree(&frame_class(), &hello.classes).version().ok()?;
+                    continue;
+                }
                 if record.class != FRAME_CLASS || record.kind != frame::PAINT {
                     continue;
                 }

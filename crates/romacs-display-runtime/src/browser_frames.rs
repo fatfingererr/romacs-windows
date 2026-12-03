@@ -2,8 +2,9 @@
 //!
 //! The browser helper sends each accelerated paint of a page over the frame
 //! socket: a [`Paint`] record of class [`FRAME_CLASS`] with the DMA-BUF's
-//! plane descriptors beside it, then waits for its ack. Neither side sends a
-//! hello on this socket; records of another class or kind are passed over.
+//! plane descriptors beside it, then waits for its ack. Each side sends its
+//! hello first; a helper's that does not agree on the frame class ends the
+//! thread, and records of another class or kind are passed over.
 //!
 //! One import thread reads the socket. For each paint of a page bound to a
 //! surface it copies the buffer into the page's texture, waits for the copy,
@@ -94,6 +95,11 @@ struct Importer<W> {
 /// each, until the stream ends, breaks or carries what is not a paint.
 /// WAKE is called after each copy, for the render thread.
 pub(crate) fn run(stream: &UnixStream, shared: Arc<Shared>, wake: impl Fn()) {
+    let mut hello = Vec::new();
+    romacs_record::Hello { epoch: 0, pid: std::process::id(), classes: vec![romacs_browser_proto::frame_class()] }.record().encode_into(&mut hello);
+    if romacs_record::channel::send_all(stream, &hello, &[]).is_err() {
+        return;
+    }
     let mut reader = reader::Reader::new(stream);
     let mut importer = Importer { shared, pages: HashMap::new(), wake };
     let mut seq = 0;
