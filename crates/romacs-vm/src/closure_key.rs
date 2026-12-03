@@ -78,24 +78,51 @@ pub(crate) struct Context<'a> {
     pub(crate) specials: &'a [usize],
 }
 
-/// The key of a lambda compiled from PARAMS and its executable BODY forms
-/// (its docstring, which `equal` compares apart, already out), with the
-/// interactive spec and modes its closure keeps apart from the body
-/// (INTERACTIVE: empty, or SPEC and MODES).
-pub(crate) fn of_forms(vm: &Vm, cx: &Context<'_>, params: &[Form], body: &[Form], interactive: &[Form]) -> Option<u128> {
-    let mut canon = Canon::new(vm, cx);
-    forms(vm, &mut canon, params, 0)?;
-    forms(vm, &mut canon, body, 0)?;
-    match interactive {
-        [] => canon.tag(b'n'),
-        items => { canon.tag(b'i'); for item in items { form(vm, &mut canon, item, 1)?; } }
+/// The key of a lambda compiled from PARAMS and its executable BODY nodes,
+/// each written as its form or its datum (its docstring, which `equal`
+/// compares apart, already out), with the interactive spec and modes its
+/// closure keeps apart from the body (INTERACTIVE: empty, or SPEC and MODES).
+pub(crate) fn of_nodes(vm: &Vm, cx: &Context<'_>, params: &[Form], body: &[crate::node::Node<'_>], interactive: &[Form]) -> Option<u128> {
+    Some(of_source(vm, cx, &Source::of(vm, params, body, interactive)?))
+}
+
+/// What a lambda's key reads of its source, written before its body
+/// compiles: a macro may edit the datum it is handed in place, and the key
+/// is the source as written. The context, known only after, goes in front
+/// (`of_source`).
+pub(crate) struct Source(Vec<u8>);
+
+impl Source {
+    pub(crate) fn of(vm: &Vm, params: &[Form], body: &[crate::node::Node<'_>], interactive: &[Form]) -> Option<Self> {
+        use crate::node::Node;
+        let mut canon = Canon(Vec::with_capacity(256));
+        forms(vm, &mut canon, params, 0)?;
+        canon.tag(b'(');
+        for &item in body {
+            match item {
+                Node::F(item) => form(vm, &mut canon, item, 1)?,
+                Node::V(item) => value(vm, &mut canon, item, 1)?,
+            }
+        }
+        canon.tag(b')');
+        match interactive {
+            [] => canon.tag(b'n'),
+            items => { canon.tag(b'i'); for item in items { form(vm, &mut canon, item, 1)?; } }
+        }
+        Some(Self(canon.0))
     }
-    Some(canon.finish())
+}
+
+/// The key of a lambda whose SOURCE was written in CX.
+pub(crate) fn of_source(vm: &Vm, cx: &Context<'_>, source: &Source) -> u128 {
+    let mut canon = Canon::new(vm, cx);
+    canon.0.extend_from_slice(&source.0);
+    canon.finish()
 }
 
 /// The key of a closure `make-interpreted-closure` makes from PARAMS forms,
 /// the Lisp list BODY and its interactive slot IFORM, `(interactive SPEC .
-/// MODES)` or nil, written as `of_forms` writes a lambda's.
+/// MODES)` or nil, written as `of_nodes` writes a lambda's.
 pub(crate) fn of_lazy(vm: &Vm, cx: &Context<'_>, params: &[Form], body: Value, iform: Value) -> Option<u128> {
     let mut canon = Canon::new(vm, cx);
     forms(vm, &mut canon, params, 0)?;
@@ -218,7 +245,7 @@ fn form(vm: &Vm, canon: &mut Canon, item: &Form, depth: usize) -> Option<()> {
 fn list_value(vm: &Vm, canon: &mut Canon, body: Value, depth: usize) -> Option<()> {
     canon.tag(b'(');
     let (mut tail, mut length) = (body, 0);
-    while let Ok((item, rest)) = vm.cons_pair(tail) {
+    while let Some((item, rest)) = vm.cons_pair_if(tail) {
         length += 1;
         if length > LENGTH { return None; }
         value(vm, canon, item, depth + 1)?;
@@ -242,7 +269,7 @@ fn value(vm: &Vm, canon: &mut Canon, item: Value, depth: usize) -> Option<()> {
         canon.int(n);
         return Some(());
     }
-    if vm.cons_pair(item).is_ok() {
+    if vm.cons_pair_if(item).is_some() {
         return list_value(vm, canon, item, depth);
     }
     if let Some(name) = interned_name(vm, item) {

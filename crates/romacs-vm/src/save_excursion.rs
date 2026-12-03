@@ -21,7 +21,7 @@ impl Vm {
         dest
     }
 
-    pub(super) fn save_excursion(&mut self, b: &mut Builder, body: &[Form]) -> Result<usize> {
+    pub(super) fn save_excursion(&mut self, b: &mut Builder, body: &[crate::node::Node<'_>]) -> Result<usize> {
         use Primitive::*;
         let subr = |name| crate::prim::subr_named(name).expect("save-excursion subr");
         let marker = Self::native_call(b, subr("romacs--save-excursion"), &[]);
@@ -31,7 +31,7 @@ impl Vm {
         let was_shown = Self::excursion_call(b, Eq, &[shown, original]);
         let dest = b.reg();
         let protect = b.emit(Op::Protect(dest, 0, 0));
-        let result = self.progn(b, body)?;
+        let result = self.progn_nodes(b, body)?;
         b.emit(Op::LeaveProtect(result));
         let cleanup = b.code.len();
         let buffer = Self::native_call(b, subr("romacs--restore-excursion"), &[marker]);
@@ -133,12 +133,12 @@ impl Vm {
 
     /// GNU editfns.c Fsave_restriction: save the restriction, run BODY, and
     /// restore it on every exit. Cleanup does not change the current buffer.
-    pub(super) fn save_restriction(&mut self, b: &mut Builder, body: &[Form]) -> Result<usize> {
+    pub(super) fn save_restriction(&mut self, b: &mut Builder, body: &[crate::node::Node<'_>]) -> Result<usize> {
         let subr = |name| crate::prim::subr_named(name).expect("save-restriction subr");
         let saved = Self::native_call(b, subr("romacs--save-restriction"), &[]);
         let dest = b.reg();
         let protect = b.emit(Op::Protect(dest, 0, 0));
-        let result = self.progn(b, body)?;
+        let result = self.progn_nodes(b, body)?;
         b.emit(Op::LeaveProtect(result));
         let cleanup = b.code.len();
         Self::native_call(b, subr("romacs--restore-restriction"), &[saved]);
