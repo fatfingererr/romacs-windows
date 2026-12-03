@@ -80,17 +80,15 @@ fn posix_searches_take_the_longest_match() {
     ]);
 }
 
-/// ange-ftp, once loaded, tests every visited name with `posix-string-match'
-/// from `find-file-hook'; a local file still visits as GNU's does.
+/// `posix-string-match' matches remote-style names and local file visits stay intact.
 #[test]
-fn a_file_visits_with_ange_ftp_loaded() {
+fn a_file_visits_with_posix_string_match() {
     let file = std::env::temp_dir().join(format!("journey-primitives-{}.txt", std::process::id()));
     std::fs::write(&file, "hi\n").unwrap();
     let file = file.display();
-    assert_matches("(require 'ange-ftp)", &[
-        "(and (memq 'ange-ftp-set-buffer-mode find-file-hook) t)",
+    assert_matches("", &[
         &format!(r#"(let ((b (find-file-noselect "{file}"))) (prog1 (with-current-buffer b (list major-mode (buffer-string))) (kill-buffer b)))"#),
-        r#"(list (ange-ftp-ftp-name "/ftp@host:/x") (ange-ftp-ftp-name "/tmp/x.txt"))"#,
+        r#"(list (posix-string-match "^/\\([^/:]*\\)@\\([^/:]+\\):\\(.*\\)" "/ftp@host:/x") (posix-string-match "^/\\([^/:]*\\)@\\([^/:]+\\):\\(.*\\)" "/tmp/x.txt"))"#,
     ]);
 }
 

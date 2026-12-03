@@ -48,24 +48,6 @@
 
 (defvar menu-bar-print-menu
   (let ((menu (make-sparse-keymap "Print")))
-    (define-key menu [ps-print-region]
-      '(menu-item "PostScript Print Region (B+W)" ps-print-region
-                  :enable mark-active
-                  :help "Pretty-print marked region in black and white to PostScript printer"))
-    (define-key menu [ps-print-buffer]
-      '(menu-item "PostScript Print Buffer (B+W)" ps-print-buffer
-                  :enable (menu-bar-menu-frame-live-and-visible-p)
-                  :help "Pretty-print current buffer in black and white to PostScript printer"))
-    (define-key menu [ps-print-region-faces]
-      '(menu-item "PostScript Print Region"
-                  ps-print-region-with-faces
-                  :enable mark-active
-                  :help "Pretty-print marked region to PostScript printer"))
-    (define-key menu [ps-print-buffer-faces]
-      '(menu-item "PostScript Print Buffer"
-                  ps-print-buffer-with-faces
-                  :enable (menu-bar-menu-frame-live-and-visible-p)
-                  :help "Pretty-print current buffer to PostScript printer"))
     (define-key menu [print-region]
       '(menu-item "Print Region" print-region
                   :enable mark-active
@@ -1720,9 +1702,6 @@ mail status in mode line"))
     (define-key menu [simple-calculator]
       '(menu-item "Simple Calculator" calculator
                   :help "Invoke the Emacs built-in quick calculator"))
-    (define-key menu [calc]
-      '(menu-item "Programmable Calculator" calc
-                  :help "Invoke the Emacs built-in full scientific calculator"))
     (define-key menu [calendar]
       '(menu-item "Calendar" calendar
                   :help "Invoke the Emacs built-in calendar"))

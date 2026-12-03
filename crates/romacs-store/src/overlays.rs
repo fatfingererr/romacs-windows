@@ -6,9 +6,11 @@
 //! An owner is the buffer an overlay belongs to: indirect buffers share a
 //! text, and each sees only its own overlays. Each owner's overlays are a
 //! tree of their own, so a query reads one tree and an edit shifts every
-//! owner's (a text has one or two); a tree goes with its last overlay. An
-//! edit costs O(owners + (1 + k) log o) for the k overlays it moves: the
-//! owners are a list it scans.
+//! owner's (a text has one or two); a tree goes with its last overlay. The
+//! owners are a list each scans: a query costs O(owners + (1 + k) log o)
+//! for the k overlays it finds, and an edit the same for the k it moves
+//! and, for a delete, the empty ones at its start the evaporation search
+//! meets (as GNU's).
 
 use crate::anchors::AnchorId;
 use crate::itree::{Hit, Itree};
