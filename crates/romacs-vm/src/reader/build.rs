@@ -109,33 +109,29 @@ impl Vm {
     fn reader_buffer_chars(&self, source: Value, mut at: usize, n: usize) -> Result<Vec<(u32, u8)>> {
         let (buffer, _, _) = self.reader_buffer_location(source)?;
         let mut out = Vec::with_capacity(n);
-        match self.object(buffer)? {
-            Object::Buffer(b) => {
-                let end = b.accessible().end.0;
-                while out.len() < n && at < end {
-                    // An ASCII run is taken from the text where it lies; ASCII
-                    // is never a raw byte's placeholder, so it is its own code.
-                    let room = (end - at).min(n - out.len());
-                    let ascii = push_ascii(&mut out, b.chunk_from(at), room);
-                    if ascii > 0 {
-                        at += ascii;
-                        continue;
-                    }
-                    let c = b.character_at(ByteOffset(at))?.ok_or("invalid buffer reader point")? as u32;
-                    let width = crate::lstring::char_string(c, &mut [0; 5]);
-                    out.push((c, width_u8(width)));
-                    at += width;
-                }
+        let text = self.text(buffer)?;
+        let end = text.accessible().end.0;
+        let multibyte = text.multibyte();
+        while out.len() < n && at < end {
+            // An ASCII run is taken from the text where it lies; ASCII
+            // is never a raw byte's placeholder, so it is its own code.
+            let room = (end - at).min(n - out.len());
+            let ascii = push_ascii(&mut out, text.chunk_from(at), room);
+            if ascii > 0 {
+                at += ascii;
+                continue;
             }
-            Object::ByteBuffer(b) => {
-                let end = b.restriction.end.0;
-                while out.len() < n && at < end {
-                    let c = *b.bytes.get(at).ok_or("invalid byte buffer reader point")? as u32;
-                    out.push((if c >= 128 { c + 0x3fff00 } else { c }, 1));
-                    at += 1;
-                }
+            let c = text
+                .char_at(ByteOffset(at))?
+                .ok_or("invalid buffer reader point")? as u32;
+            if multibyte {
+                let width = crate::lstring::char_string(c, &mut [0; 5]);
+                out.push((c, width_u8(width)));
+                at += width;
+            } else {
+                out.push((if c >= 128 { c + 0x3fff00 } else { c }, 1));
+                at += 1;
             }
-            _ => unreachable!(),
         }
         Ok(out)
     }
@@ -146,9 +142,10 @@ impl Vm {
     }
     fn reader_buffer_unget(&mut self, source: Value, code: u32) -> Result<()> {
         let (buffer, at, marker) = self.reader_buffer_location(source)?;
-        let width = match self.object(buffer)? {
-            Object::Buffer(_) => crate::lstring::char_string(code, &mut [0; 5]),
-            _ => 1,
+        let width = if self.text(buffer)?.multibyte() {
+            crate::lstring::char_string(code, &mut [0; 5])
+        } else {
+            1
         };
         self.reader_buffer_position(
             source,

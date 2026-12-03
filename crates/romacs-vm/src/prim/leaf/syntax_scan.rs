@@ -143,16 +143,30 @@ impl<'a> View<'a> {
         let (mut base, mut bytes) = self.window.get();
         if !(end > base && end <= base + bytes.len()) {
             let (chunk, start) = t.chunk_before(end);
+            if chunk.is_empty() {
+                return t.char_start_before(end);
+            }
             (base, bytes) = (start, chunk);
             self.window.set((base, bytes));
         }
         crate::text::char_start_in(bytes, base, end)
     }
+    /// The bytes from BYTE to the end of its chunk in a unibyte buffer.
+    #[inline]
+    fn ahead_unibyte(&self, b: &'a crate::bytes::ByteBuffer, byte: usize) -> &'a [u8] {
+        let (base, bytes) = self.window.get();
+        if byte >= base && byte < base + bytes.len() {
+            return &bytes[byte - base..];
+        }
+        let bytes = b.chunk_from(byte);
+        self.window.set((byte, bytes));
+        bytes
+    }
     #[inline]
     fn len(&self) -> usize {
         match self.body {
             Body::Multibyte(t, _) => t.len_bytes(),
-            Body::Unibyte(b) => b.bytes.len(),
+            Body::Unibyte(b) => b.len_bytes(),
         }
     }
     /// SYNTAX_WITH_FLAGS of C, the character at AT: its `syntax-table'
@@ -195,17 +209,18 @@ impl scan::Text for View<'_> {
         match self.body {
             Body::Multibyte(t, _) => {
                 let bytes = self.ahead(t, at.byte);
-                let Some(&lead) = bytes.first() else { return 0 };
-                if lead < 0x80 { return u32::from(lead); }
+                if let Some(&lead) = bytes.first()
+                    && lead < 0x80
+                {
+                    return u32::from(lead);
+                }
                 let (byte, code) = self.last.get();
                 if byte == at.byte { return code; }
-                let width = utf8_width(lead).min(bytes.len());
-                let code = std::str::from_utf8(&bytes[..width]).ok().and_then(|s| s.chars().next())
-                    .map_or(0, |c| t.code_at(at.byte, c));
+                let code = t.store_text().code_at(at.byte).unwrap_or(0);
                 self.last.set((at.byte, code));
                 code
             }
-            Body::Unibyte(b) => b.bytes.get(at.byte).map_or(0, |&byte| {
+            Body::Unibyte(b) => self.ahead_unibyte(b, at.byte).first().map_or(0, |&byte| {
                 if byte < 128 { u32::from(byte) } else { u32::from(byte) + crate::lstring::BYTE8_OFFSET }
             }),
         }
@@ -215,7 +230,11 @@ impl scan::Text for View<'_> {
         let width = match self.body {
             // A placeholder's UTF-8 width is its raw byte's internal width.
             Body::Multibyte(..) if at.byte >= self.len() => 1,
-            Body::Multibyte(t, _) => self.ahead(t, at.byte).first().map_or(1, |&lead| utf8_width(lead)),
+            Body::Multibyte(t, _) => match self.ahead(t, at.byte).first() {
+                Some(&lead) if lead < 0x80 => 1,
+                Some(&lead) => utf8_width(lead),
+                None => t.char_width_at(at.byte).max(1),
+            },
             Body::Unibyte(_) => 1,
         };
         Pos { char: at.char + 1, byte: at.byte + width }
@@ -239,7 +258,7 @@ impl scan::Text for View<'_> {
                 Pos { char: c, byte }
             }
             Body::Unibyte(b) => {
-                let c = charpos.clamp(1, b.bytes.len() as i64 + 1);
+                let c = charpos.clamp(1, b.len_bytes() as i64 + 1);
                 Pos { char: c, byte: c as usize - 1 }
             }
         }

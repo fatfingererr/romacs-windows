@@ -2693,7 +2693,7 @@ impl Vm {
         // An overlay ending at the start shows its after-string there, one
         // starting at the end its before-string: the characters around.
         let low = b.char_start_before(shown.start);
-        let high = b.byte_at(shown.end).map_or(shown.end, |lead| shown.end + utf8_width(lead));
+        let high = b.char_end_at(shown.end);
         let around = ByteOffset(low)..ByteOffset(high);
         for name in names {
             if b.properties.is_empty() { break; }
@@ -2719,7 +2719,9 @@ impl Vm {
             // Printable ASCII, newlines and TABs show as themselves: only
             // other bytes, or a display table, need the iterator's look.
             let Ok(b) = self.shown_text(buffer) else { return Ok(false) };
-            let plain = b.chunks_in(shown.clone()).all(plain_bytes);
+            let plain = b.store_text().chunks(shown.clone()).is_ok_and(|mut it| {
+                it.all(|(slice, _)| plain_bytes(slice.as_bytes()))
+            });
             let tables = [Known::BufferDisplayTable, Known::StandardDisplayTable].into_iter()
                 .map(|k| { let slot = self.known_slot(k); self.value_in_buffer(slot, buffer) })
                 .any(|v| v.is_ok_and(|v| v != Value::NIL && v != Value::UNBOUND));
@@ -3361,7 +3363,7 @@ impl Vm {
         // A byte of the text the record laid out: an edit since can leave
         // it inside a character.
         let mut byte = end.min(b.accessible().end.0);
-        if b.byte_at(byte).is_some_and(|c| c & 0xc0 == 0x80) { byte = b.char_start_before(byte); }
+        if byte < b.len_bytes() && b.boundary(ByteOffset(byte)).is_err() { byte = b.char_start_before(byte); }
         let end = b.char_of_byte(ByteOffset(byte))?.0 + 1;
         let point = usize::try_from(self.window_point_value(window)?.as_integer()?).unwrap_or(0);
         if start >= end || !(forced || (start..=end).contains(&point)) { return Ok(Ahead::Not); }
@@ -3897,8 +3899,7 @@ impl Vm {
         let end_byte = match found.last { Some(last) if found.count == displayed => last + 1, _ if displayed == 0 => start_byte, _ => zv_byte };
         let line_start = crate::window::line_start(b, begv_byte, point_byte);
         // GNU current_column, by the width rule (width_rule.rs).
-        let column = b.slice(ByteOffset(line_start)..ByteOffset(point_byte))?.char_indices()
-            .fold(0, |column, (at, c)| column + rule.columns(b.column_code(line_start + at, c), column));
+        let column = b.column_range(line_start..point_byte, &rule, None)?.unwrap_or(0);
         Ok(mode_line::SpecState {
             buffer_name,
             start: char_at(start_byte)?,
@@ -4500,13 +4501,12 @@ fn face_box(slot: &FaceSlot, background: [u8; 3]) -> Option<romacs_layout_input:
 /// The byte AHEAD characters past byte BYTE of TEXT, read where it lies;
 /// its end when fewer follow.
 fn byte_ahead(text: &crate::text::TextBody, byte: usize, ahead: usize) -> usize {
-    text.chunks_in(byte..text.len_bytes()).flat_map(|chunk| chunk.iter()).enumerate()
-        .filter(|&(_, &c)| c & 0xc0 != 0x80).nth(ahead).map_or(text.len_bytes(), |(i, _)| byte + i)
-}
-
-/// The bytes of the UTF-8 character LEAD starts.
-pub(crate) fn utf8_width(lead: u8) -> usize {
-    match lead { 0x00..0x80 => 1, 0xc0..0xe0 => 2, 0xe0..0xf0 => 3, _ => 4 }
+    let Ok(start) = text.char_of_byte(ByteOffset(byte)) else {
+        return text.len_bytes();
+    };
+    let target = start.0.saturating_add(ahead).min(text.len_chars());
+    text.byte_of_char(crate::coordinates::CharOffset(target))
+        .map_or(text.len_bytes(), |b| b.0)
 }
 
 fn decorated(face: &Face) -> bool {

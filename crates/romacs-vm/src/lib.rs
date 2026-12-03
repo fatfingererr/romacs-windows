@@ -3837,6 +3837,7 @@ impl Vm {
                             | data::Object::Finalizer(_)
                             | data::Object::Thread
                             | data::Object::Backing(_)
+                            | data::Object::FileChunks(_)
                             | data::Object::Process(_)
                             | data::Object::HashTable(_) => {
                                 return Err("sequence required".into());
@@ -3886,6 +3887,7 @@ impl Vm {
                 data::Object::Finalizer(function) => Ok(if *function == Value::NIL { "#<finalizer used>" } else { "#<finalizer>" }.into()),
                 data::Object::Thread => Ok("#<thread>".into()),
                 data::Object::Backing(b) => Ok(format!("#<frozen-backing {} bytes>", b.len())),
+                data::Object::FileChunks(_) => Err("private file chunks".into()),
                 data::Object::Process(p) => Ok(format!("#<process {}>", self.process_name_text(p))),
                 data::Object::Marker(_) => Ok(self.marker_text(v, false).unwrap_or_else(|| "#<marker>".into())),
                 data::Object::Overlay(_) => Ok("#<overlay>".into()),

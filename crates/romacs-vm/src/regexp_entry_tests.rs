@@ -5,15 +5,12 @@
 use crate::{Vm, data::Object};
 
 #[test]
-fn entry_barrier_regexp_flat_window_stays_clean() {
+fn entry_barrier_regexp_warm_search_view_stays_clean() {
     let mut vm = Vm::new();
-    vm.eval_source_raw("(insert \"aéza\") (narrow-to-region 2 4)")
+    vm.eval_source_raw("(insert \"aéza\") (goto-char 1) (re-search-forward \"z\") (narrow-to-region 2 4)")
         .unwrap();
     vm.check_buffer_entry_store(false, |vm, index| {
-        let Object::Buffer(text) = &vm.objects[index] else {
-            panic!("expected a multibyte buffer")
-        };
-        assert_eq!(text.bytes(), "aéza".as_bytes());
+        assert_eq!(vm.text_at(index).unwrap().all_internal_bytes().as_ref(), "aéza".as_bytes());
         let window = vm.regexp_buffer_window(index, 1..3);
         assert_eq!(window, 1..4);
         assert_eq!(vm.regexp_buffer_input(index, window).bytes, "éz".as_bytes());
@@ -63,6 +60,16 @@ fn entry_barrier_regexp_building_a_search_view_dirties_the_buffer() {
         assert_eq!(crate::text::copied_bytes() - before, "aéza".len());
         assert_eq!(vm.regexp_buffer_input(index, window).bytes, "éz".as_bytes());
     });
+}
+
+#[test]
+fn looking_at_fastmap_rejection_builds_no_search_view() {
+    let mut vm = Vm::new();
+    vm.eval_source_raw("(insert \"hello world\") (goto-char 1)").unwrap();
+    let before = crate::text::copied_bytes();
+    let v = vm.eval_source_raw("(looking-at \"Content-[Tt]ype:[ \\t]*text/enriched\")").unwrap();
+    assert_eq!(vm.display(v).unwrap(), "nil");
+    assert_eq!(crate::text::copied_bytes() - before, 0);
 }
 
 /// What the calls of one form cost.

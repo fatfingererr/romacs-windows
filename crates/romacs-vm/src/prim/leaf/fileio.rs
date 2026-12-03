@@ -12,6 +12,22 @@ use super::*;
 use crate::coordinates::{ByteOffset, CharOffset};
 use crate::properties::Key;
 
+/// Append byte range RANGE across CHUNKS into OUT.
+fn copy_chunk_range(chunks: &[Vec<u8>], range: std::ops::Range<usize>, out: &mut Vec<u8>) {
+    if range.is_empty() { return; }
+    let mut off = 0usize;
+    for chunk in chunks {
+        let end = off + chunk.len();
+        if end > range.start && off < range.end {
+            let lo = range.start.saturating_sub(off);
+            let hi = range.end.min(end) - off;
+            out.extend_from_slice(&chunk[lo..hi]);
+        }
+        off = end;
+        if off >= range.end { break; }
+    }
+}
+
 /// What GNU's insert/write code reads about `current_buffer` before it acts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BufferShape {
@@ -248,16 +264,23 @@ impl Leaf<'_> {
     /// Insert decoded text at point of the current buffer and leave point
     /// BEFORE it, as `insert-file-contents' does (it inserts into the gap at
     /// PT and never moves PT). BYTES are internal multibyte text when
-    /// MULTIBYTE, else octets; a multibyte buffer takes octets above 127 as
-    /// raw-byte characters, a unibyte buffer takes octets only. Markers follow
-    /// their insertion type. The insertion is recorded for undo
-    /// (insert_from_gap's record_insert). Returns the number of characters
-    /// inserted.
+    /// MULTIBYTE, else octets. Returns the number of characters inserted.
     pub fn insert_before_point(&mut self, bytes: &[u8], multibyte: bool) -> std::result::Result<usize, Fault> {
+        let piece = self
+            .vm
+            .current_text()
+            .and_then(|t| t.piece_from_bytes(bytes, multibyte))
+            .map_err(Fault::Error)?;
+        self.insert_piece_before_point(piece)
+    }
+
+    /// Insert a pre-built store PIECE before point (never moving PT), owning
+    /// family-marker tracking, display version bump and undo. Returns characters inserted.
+    pub fn insert_piece_before_point(&mut self, piece: romacs_store::Piece) -> std::result::Result<usize, Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         let unmodified = !self.vm.buffer_state(Value::reference(index + 1, 0)).map_err(Fault::Error)?.modified();
         let marks = self.vm.family_record(index);
-        let inserted = self.insert_raw_before_point(index, bytes, multibyte);
+        let inserted = self.insert_raw_piece_before_point(index, piece);
         self.vm.family_fetch(marks);
         let (inserted, at) = inserted?;
         if inserted > 0 {
@@ -267,31 +290,96 @@ impl Leaf<'_> {
         Ok(inserted)
     }
 
-    /// `insert_before_point`'s edit of buffer INDEX: the characters
-    /// inserted and their position.
-    fn insert_raw_before_point(&mut self, index: usize, bytes: &[u8], multibyte: bool) -> std::result::Result<(usize, i64), Fault> {
-        Ok(match self.vm.objects.entry_mut(index) {
-            data::Object::Buffer(t) => {
-                let internal;
-                let bytes = if multibyte || bytes.is_ascii() { bytes } else {
-                    internal = crate::text::octets_to_multibyte(bytes);
-                    &internal
-                };
-                let at = t.point;
-                let before = t.len_chars();
-                t.replace(at..at, bytes).map_err(Fault::Error)?;
-                t.point = at;
-                (t.len_chars() - before, t.char_of_byte(at).map_err(Fault::Error)?.0 as i64 + 1)
-            }
-            data::Object::ByteBuffer(b) => {
-                if multibyte { return Err(Fault::Error("multibyte text for a unibyte buffer".into())); }
-                let at = b.point;
-                b.replace(at..at, bytes).map_err(Fault::Error)?;
-                b.point = at;
-                (bytes.len(), at.0 as i64 + 1)
-            }
-            _ => return Err(Fault::Error("buffer required".into())),
-        })
+    fn insert_raw_piece_before_point(&mut self, index: usize, piece: romacs_store::Piece) -> std::result::Result<(usize, i64), Fault> {
+        let mut target = self.vm.text_at_mut(index).map_err(Fault::Error)?;
+        let at = target.read().point();
+        let before = target.read().len_chars();
+        target.replace_piece(at..at, piece).map_err(Fault::Error)?;
+        target.set_point(at);
+        let inserted = target.read().len_chars() - before;
+        let pos = target.read().position(at).map_err(Fault::Error)?;
+        Ok((inserted, pos))
+    }
+
+    /// Allocate a GC-managed `FileChunks` holder for streamed file reads.
+    pub fn make_file_chunks(&mut self, chunks: Vec<Vec<u8>>) -> Value {
+        self.vm.allocate_object(data::Object::FileChunks(Box::new(chunks)))
+    }
+
+    /// Whether VALUE is a `FileChunks` holder.
+    pub fn is_file_chunks(&self, value: Value) -> bool {
+        matches!(self.vm.object_if(value), Some(data::Object::FileChunks(_)))
+    }
+
+    /// Total byte length of a `FileChunks` or string VALUE.
+    pub fn file_bytes_len(&self, value: Value) -> std::result::Result<usize, Fault> {
+        if let Some(data::Object::FileChunks(chunks)) = self.vm.object_if(value) {
+            return Ok(chunks.iter().map(Vec::len).sum());
+        }
+        Ok(self.string_view(value)?.bytes().len())
+    }
+
+    /// Take the owned chunk buffers out of a `FileChunks` value without copying.
+    pub fn take_file_chunks(&mut self, value: Value) -> Option<Vec<Vec<u8>>> {
+        let index = value.index_if(0)?.checked_sub(1)?;
+        if !matches!(self.vm.objects.get(index), Some(data::Object::FileChunks(_))) {
+            return None;
+        }
+        let data::Object::FileChunks(chunks) = self.vm.objects.entry_mut(index) else {
+            return None;
+        };
+        Some(std::mem::take(&mut **chunks))
+    }
+
+    /// Scan a `FileChunks` value for `\r` and `\n` bytes without copying.
+    /// Returns `None` if VALUE is not a `FileChunks` object.
+    pub fn file_chunks_scan_eol(&self, value: Value) -> Option<(bool, bool)> {
+        let Some(data::Object::FileChunks(chunks)) = self.vm.object_if(value) else {
+            return None;
+        };
+        let (mut has_cr, mut has_lf) = (false, false);
+        for chunk in chunks.iter() {
+            if !has_cr && memchr::memchr(b'\r', chunk).is_some() { has_cr = true; }
+            if !has_lf && memchr::memchr(b'\n', chunk).is_some() { has_lf = true; }
+            if has_cr && has_lf { break; }
+        }
+        Some((has_cr, has_lf))
+    }
+
+    /// Copy the 1 KiB head and optional 15 KiB tail sample from a `FileChunks`
+    /// (or unibyte string) value for `set-auto-coding-function`.
+    pub fn file_chunks_sample(&self, value: Value, tail: Option<usize>) -> std::result::Result<Vec<u8>, Fault> {
+        let Some(data::Object::FileChunks(chunks)) = self.vm.object_if(value) else {
+            let view = self.string_view(value)?;
+            let bytes = view.bytes();
+            return Ok(match tail {
+                Some(t) => [&bytes[..bytes.len().min(1024)], &bytes[t.min(bytes.len())..bytes.len().min(t.saturating_add(15 * 1024))]].concat(),
+                None => bytes.to_vec(),
+            });
+        };
+        let total: usize = chunks.iter().map(Vec::len).sum();
+        if total == 0 { return Ok(Vec::new()); }
+        let Some(tail_start) = tail else {
+            let mut out = Vec::with_capacity(total);
+            for chunk in chunks.iter() { out.extend_from_slice(chunk); }
+            return Ok(out);
+        };
+        let tail_end = total.min(tail_start.saturating_add(15 * 1024));
+        let mut out = Vec::with_capacity(1024 + tail_end.saturating_sub(tail_start));
+        copy_chunk_range(chunks, 0..total.min(1024), &mut out);
+        copy_chunk_range(chunks, tail_start..tail_end, &mut out);
+        Ok(out)
+    }
+
+    /// Flatten a `FileChunks` value into a unibyte Lisp string for fallback decoding.
+    pub fn file_chunks_into_string(&mut self, value: Value) -> std::result::Result<Value, Fault> {
+        let Some(chunks) = self.take_file_chunks(value) else {
+            return Ok(value);
+        };
+        let total: usize = chunks.iter().map(Vec::len).sum();
+        let mut flat = Vec::with_capacity(total);
+        for chunk in chunks { flat.extend_from_slice(&chunk); }
+        Ok(self.make_string(flat, false))
     }
 
     /// The text properties of decoded STRING (the `charset' runs of a
@@ -344,7 +432,7 @@ impl Leaf<'_> {
                 data::Object::ByteBuffer(Box::new(b))
             }
             data::Object::ByteBuffer(b) if multibyte => {
-                if !b.bytes.is_empty() {
+                if !b.is_empty() {
                     return Err(fileio_refusal("insert-file-contents multibyte toggle of a buffer with text"));
                 }
                 let mut a: crate::annotations::AnnotatedBuffer = match &b.held {
@@ -367,65 +455,46 @@ impl Leaf<'_> {
         Ok(())
     }
 
+    /// GNU insert_from_gap_1 into the empty current unibyte buffer from a store PIECE.
+    pub fn fileio_fill_piece(&mut self, piece: romacs_store::Piece) -> std::result::Result<(), Fault> {
+        self.vm.current_text_mut().and_then(|mut t| t.fill_raw_piece(piece)).map_err(Fault::Error)
+    }
+
+    /// decide_coding_unwind's chunk-preserving text half: returns `(chunks, multibyte)`.
+    pub fn fileio_take_chunks(&mut self) -> std::result::Result<(Vec<Vec<u8>>, bool), Fault> {
+        let index = self.vm.buffer_index().map_err(Fault::Error)?;
+        let marks = self.vm.family_record(index);
+        let taken = self.vm.text_at_mut(index).and_then(|mut t| t.take_raw_chunks());
+        self.vm.family_fetch(marks);
+        taken.map_err(Fault::Error)
+    }
+
     /// GNU insert_from_gap_1 into the empty current unibyte buffer: BYTES
     /// become its text with point at BEG, recording neither a modification
     /// nor undo (decide_coding_unwind takes them back).
     pub fn fileio_fill_raw(&mut self, bytes: &[u8]) -> std::result::Result<(), Fault> {
-        let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        let data::Object::ByteBuffer(b) = self.vm.objects.entry_mut(index) else {
-            return Err(Fault::Error("unibyte buffer required".into()));
-        };
-        // Its markers stay at BEG, as insert_from_gap_1 leaves them.
-        if !b.anchors.grow(u32::try_from(bytes.len()).map_err(|_| Fault::Error("buffer too large".into()))?) {
-            return Err(Fault::Error("buffer too large".into()));
-        }
-        b.fill(bytes).map_err(Fault::Error)
+        self.vm.current_text_mut().and_then(|mut t| t.fill_raw(bytes)).map_err(Fault::Error)
     }
 
-    /// decide_coding_unwind's text half: move every byte of the current
-    /// buffer back out (markers and point return to BEG, properties go)
-    /// without recording a modification, and return them. A buffer Lisp made
-    /// multibyte gives back its internal bytes, as GNU's gap does.
-    pub fn fileio_take_raw(&mut self) -> std::result::Result<Vec<u8>, Fault> {
+    /// Widen and empty the current buffer (markers and point return to BEG,
+    /// properties go) without recording a modification or flattening text.
+    pub fn fileio_clear(&mut self) -> std::result::Result<(), Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        match self.vm.objects.entry_mut(index) {
-            data::Object::ByteBuffer(b) => {
-                let (state, bytes) = (b.state.clone(), b.bytes.clone());
-                b.restriction = ByteOffset(0)..ByteOffset(bytes.len());
-                b.replace(ByteOffset(0)..ByteOffset(bytes.len()), &[]).map_err(Fault::Error)?;
-                b.state = state;
-                Ok(bytes)
-            }
-            data::Object::Buffer(_) => {
-                let marks = self.vm.family_record(index);
-                let data::Object::Buffer(t) = self.vm.objects.entry_mut(index) else { unreachable!("text buffer") };
-                let (modification, bytes) = (*t.state.modification, t.bytes().to_vec());
-                t.widen();
-                let edited = t.replace(ByteOffset(0)..ByteOffset(bytes.len()), &[]);
-                *t.state.modification = modification;
-                self.vm.family_fetch(marks);
-                edited.map_err(Fault::Error)?;
-                Ok(bytes)
-            }
-            _ => Err(Fault::Error("buffer required".into())),
-        }
+        let marks = self.vm.family_record(index);
+        let cleared = self.vm.text_at_mut(index).and_then(|mut t| t.clear_unmodified());
+        self.vm.family_fetch(marks);
+        cleared.map_err(Fault::Error)
     }
 
     /// The bytes of characters FROM..TO (1-based, FROM <= TO, already
     /// validated against the widened buffer) of the current buffer: the
     /// internal UTF-8 of a multibyte buffer, the octets of a unibyte one.
     pub fn buffer_text_bytes(&mut self, from: i64, to: i64) -> std::result::Result<Vec<u8>, Fault> {
-        let index = self.vm.buffer_index().map_err(Fault::Error)?;
+        let text = self.vm.current_text().map_err(Fault::Error)?;
         let char_of = |p: i64| CharOffset((p - 1).max(0) as usize);
-        match &self.vm.objects[index] {
-            data::Object::Buffer(t) => {
-                let a: ByteOffset = t.byte_of_char(char_of(from)).map_err(Fault::Error)?;
-                let b: ByteOffset = t.byte_of_char(char_of(to)).map_err(Fault::Error)?;
-                Ok(t.bytes()[a.0..b.0].to_vec())
-            }
-            data::Object::ByteBuffer(b) => Ok(b.bytes[char_of(from).0..char_of(to).0].to_vec()),
-            _ => Err(Fault::Error("buffer required".into())),
-        }
+        let a = text.byte_of_char(char_of(from)).map_err(Fault::Error)?;
+        let b = text.byte_of_char(char_of(to)).map_err(Fault::Error)?;
+        Ok(text.internal_bytes(a..b).map_err(Fault::Error)?.into_owned())
     }
 
     /// GNU `Ffboundp`: the function cell is not void.

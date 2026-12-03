@@ -1130,31 +1130,22 @@ impl Vm {
         };
         let key = if p == GetProperty { Some(Key::of(args[1]).ok_or("symbol required")?) } else { None };
         let marks = if matches!(p, Insert | DeleteRegion) { self.family_record(index) } else { None };
-        let Object::Buffer(t) = self.objects.entry_mut(index) else {
-            unreachable!()
-        };
-        let accessible = t.accessible();
-        let region = |a: Value, b: Value| -> Result<std::ops::Range<ByteOffset>> {
-            let a = t.byte_of_char(position(a)?)?;
-            let b = t.byte_of_char(position(b)?)?;
-            let r = a.min(b)..a.max(b);
-            if r.start < accessible.start || r.end > accessible.end {
-                return Err("index out of range".into());
-            }
-            Ok(r)
-        };
         match p {
             Insert => {
-                let at = t.point;
-                let edited = t.replace(at..at, &inserted);
-                if edited.is_ok() { t.properties.copy_into(at, &inserted_properties); }
+                let at = self.text_at(index)?.point();
+                let edited = self.text_at_mut(index)?.replace(at..at, &inserted);
+                if edited.is_ok()
+                    && let Object::Buffer(t) = self.objects.entry_mut(index)
+                {
+                    t.properties.copy_into(at, &inserted_properties);
+                }
                 self.family_fetch(marks);
                 edited.map(|()| Value::NIL)
             }
             DeleteRegion => {
-                let deleted = region(args[0], args[1]);
+                let deleted = self.checked_text_region(index, args[0], args[1]);
                 let at = deleted.as_ref().ok().map(|r| r.start);
-                let edited = match deleted { Ok(r) => t.replace(r, b""), Err(error) => Err(error) };
+                let edited = match deleted { Ok(r) => self.text_at_mut(index)?.replace(r, b""), Err(error) => Err(error) };
                 self.family_fetch(marks);
                 edited?;
                 if let Some(at) = at {
@@ -1163,9 +1154,8 @@ impl Vm {
                 Ok(Value::NIL)
             }
             Substring => {
-                let r = region(args[0], args[1])?;
-                let string = data::LispString::from_bytes(t.internal(r)?.into_owned(), true);
-                let object = self.string_object(string);
+                let r = self.checked_text_region(index, args[0], args[1])?;
+                let object = self.text_substring_object(index, r, false)?;
                 Ok(self.allocate_object(object))
             }
             CharToByte | ByteToChar => {
@@ -1174,22 +1164,25 @@ impl Vm {
                     return Ok(Value::NIL);
                 }
                 let at = (value - 1) as usize;
+                let text = self.text_at(index)?;
                 let result = if p == CharToByte {
-                    t.byte_of_char(CharOffset(at)).map(|b| b.0)
+                    text.byte_of_char(CharOffset(at)).map(|b| b.0)
                 } else {
                     let mut b = at;
-                    if b <= t.len_bytes() {
-                        while b > 0 && b < t.len_bytes() && t.bytes()[b] & 0xc0 == 0x80 {
+                    if b <= text.len_bytes() {
+                        while b > 0 && !text.is_boundary(ByteOffset(b)) {
                             b -= 1;
                         }
                     }
-                    t.char_of_byte(ByteOffset(b)).map(|c| c.0)
+                    text.char_of_byte(ByteOffset(b)).map(|c| c.0)
                 };
                 result
                     .map(|p| Value::integer((p + 1) as i64))
                     .unwrap_or(Ok(Value::NIL))
             }
             GetProperty => {
+                let Object::Buffer(t) = &self.objects[index] else { unreachable!() };
+                let accessible = t.accessible();
                 let at = t.byte_of_char(position(args[0])?)?;
                 if at < accessible.start || at > accessible.end {
                     return Err("index out of range".into());
@@ -1208,6 +1201,19 @@ impl Vm {
     /// The arguments of a legacy buffer primitive, a marker in a position
     /// slot replaced by its position (CHECK_FIXNUM_COERCE_MARKER); other
     /// arguments, such as a property value, are left alone.
+    /// Ordered accessible byte range for Lisp character positions A and B of buffer INDEX.
+    fn checked_text_region(&self, index: usize, a: Value, b: Value) -> Result<std::ops::Range<ByteOffset>> {
+        let t = self.text_at(index)?;
+        let accessible = t.accessible();
+        let a = t.byte_of_char(position(a)?)?;
+        let b = t.byte_of_char(position(b)?)?;
+        let r = a.min(b)..a.max(b);
+        if r.start < accessible.start || r.end > accessible.end {
+            return Err("index out of range".into());
+        }
+        Ok(r)
+    }
+
     fn buffer_primitive_args(&self, p: Primitive, start: usize, n: usize) -> Result<Vec<Value>> {
         use Primitive::*;
         let positions: &[usize] = match p {
@@ -1302,11 +1308,8 @@ impl Vm {
         }
         let index = self.buffer_index()?;
         if p == BufferString {
-            let o = match &self.objects[index] {
-                Object::Buffer(t) => self.string_object(t.lisp_string(t.accessible())?),
-                Object::ByteBuffer(b) => b.text_object(b.restriction.clone()),
-                _ => unreachable!(),
-            };
+            let accessible = self.text_at(index)?.accessible();
+            let o = self.text_substring_object(index, accessible, true)?;
             return Ok(self.allocate_object(o));
         }
         if p == InsertFileBytes {
@@ -1352,34 +1355,7 @@ impl Vm {
                 }
                 Some(Object::ByteBuffer(Box::new(b)))
             }
-            (Object::ByteBuffer(b), true) => {
-                // VM2-IFC-HELD1: insert-file-contents holds its text buffer.
-                if b.held.is_some() {
-                    return Err("cannot decode buffer while insert-file-contents decides its coding".into());
-                }
-                let (text, grown) = Text::decode_binary(b)?;
-                let mut a: crate::annotations::AnnotatedBuffer = text.into();
-                // The markers keep their bytes, moved past the raw bytes
-                // that grew (str_as_multibyte); one inside a character
-                // moves past it, as GNU's does.
-                let text = a.as_str().as_bytes();
-                let map = |i: usize| i + grown.partition_point(|&g| g < i);
-                let mut anchors = b.anchors.clone();
-                markers_past_characters(&mut anchors, b.bytes.len(), |i| (text[map(i)] & 0xc0) == 0x80);
-                // An overlay's end inside a character moves past it.
-                let character = |i: usize| (map(i)..).find(|&at| text.get(at).is_none_or(|c| c & 0xc0 != 0x80)).unwrap_or(text.len());
-                for (_, start, end) in &mut overlays { (*start, *end) = (character(*start), character(*end)); }
-                *a.anchors = anchors;
-                for &g in grown.iter().rev() {
-                    assert!(a.anchors.insert(g as u32 + 1, 1, true));
-                }
-                Self::pins_to_characters(&mut a);
-                a.state = b.state.clone();
-                a.per_buffer = b.per_buffer.clone();
-                a.case_tables = b.case_tables;
-                a.local_keymap = b.local_keymap;
-                Some(Object::Buffer(Box::new(a)))
-            }
+            (Object::ByteBuffer(b), true) => Some(Object::Buffer(Box::new(Self::multibyte_storage(b, &mut overlays)?))),
             _ => None,
         };
         if let Some(o) = replacement {
@@ -1389,12 +1365,46 @@ impl Vm {
         }
         Ok(if text { Value::TRUE } else { Value::NIL })
     }
+    /// B decoded to a multibyte buffer, advancing its markers, pins and OVERLAYS
+    /// past any character a raw byte's expansion leaves them inside.
+    fn multibyte_storage(b: &bytes::ByteBuffer, overlays: &mut [(Value, usize, usize)]) -> Result<crate::annotations::AnnotatedBuffer> {
+        // VM2-IFC-HELD1: insert-file-contents holds its text buffer.
+        if b.held.is_some() {
+            return Err("cannot decode buffer while insert-file-contents decides its coding".into());
+        }
+        let (text, grown) = Text::decode_binary(b)?;
+        let mut a: crate::annotations::AnnotatedBuffer = text.into();
+        let len = a.len_bytes();
+        let map = |i: usize| i + grown.partition_point(|&g| g < i);
+        let mut anchors = b.anchors.clone();
+        markers_past_characters(&mut anchors, b.len_bytes(), |i| {
+            let at = map(i);
+            at < len && a.boundary(ByteOffset(at)).is_err()
+        });
+        let character = |i: usize| {
+            (map(i)..=len).find(|&at| a.boundary(ByteOffset(at)).is_ok()).unwrap_or(len)
+        };
+        for (_, start, end) in overlays { (*start, *end) = (character(*start), character(*end)); }
+        *a.anchors = anchors;
+        for &g in grown.iter().rev() {
+            assert!(a.anchors.insert(g as u32 + 1, 1, true));
+        }
+        Self::pins_to_characters(&mut a);
+        a.state = b.state.clone();
+        a.per_buffer = b.per_buffer.clone();
+        a.case_tables = b.case_tables;
+        a.local_keymap = b.local_keymap;
+        Ok(a)
+    }
     /// A's pins moved past any character they now fall inside, as GNU's
     /// set-buffer-multibyte moves markers (advance_to_char_boundary).
     fn pins_to_characters(a: &mut crate::annotations::AnnotatedBuffer) {
         if !a.anchors.has_pins() { return; }
-        let text = a.as_str().as_bytes().to_vec();
-        a.anchors.move_pins(|at| (at as usize..).find(|&i| text.get(i).is_none_or(|c| c & 0xc0 != 0x80)).unwrap_or(text.len()) as u32);
+        let text = &a.text;
+        let len = text.len_bytes();
+        a.anchors.move_pins(|at| {
+            (at as usize..=len).find(|&i| text.boundary(ByteOffset(i)).is_ok()).unwrap_or(len) as u32
+        });
     }
     /// T's unibyte storage, where its overlays cannot follow (VM2-MD2).
     fn unibyte_buffer(t: &crate::annotations::AnnotatedBuffer) -> Result<bytes::ByteBuffer> {
@@ -1539,27 +1549,16 @@ impl Vm {
             vec![]
         };
         let key = if p == GetProperty { Some(Key::of(args[1]).ok_or("symbol required")?) } else { None };
-        let Object::ByteBuffer(b) = self.objects.entry_mut(index) else {
-            unreachable!()
-        };
-        let r = b.restriction.clone();
         let pos = |v: Value| -> Result<ByteOffset> { Ok(ByteOffset(position(v)?.0)) };
-        let region = |a: Value, z: Value| -> Result<std::ops::Range<ByteOffset>> {
-            let a = pos(a)?;
-            let z = pos(z)?;
-            let range = a.min(z)..a.max(z);
-            if range.start < r.start || range.end > r.end {
-                return Err("index out of range".into());
-            }
-            Ok(range)
-        };
         match p {
             Insert | InsertFileBytes => {
-                let at = b.point;
-                b.replace(at..at, &inserted)?;
-                b.graft_properties(at, grafted);
+                let at = self.text_at(index)?.point();
+                self.text_at_mut(index)?.replace(at..at, &inserted)?;
+                if let Object::ByteBuffer(b) = self.objects.entry_mut(index) {
+                    b.graft_properties(at, grafted);
+                }
                 if p == InsertFileBytes {
-                    b.point = at;
+                    self.text_at_mut(index)?.set_point(at);
                     let count = Value::integer(inserted.len() as i64)?;
                     Ok(self.list_value(&[args[0], count]))
                 } else {
@@ -1567,26 +1566,28 @@ impl Vm {
                 }
             }
             DeleteRegion => {
-                let deleted = region(args[0], args[1])?;
+                let deleted = self.checked_text_region(index, args[0], args[1])?;
                 let at = deleted.start;
-                b.replace(deleted, b"")?;
+                self.text_at_mut(index)?.replace(deleted, b"")?;
                 self.evaporate_unibyte(self.buffer_cell(), at..at)?;
                 Ok(Value::NIL)
             }
             Substring => {
-                let r = region(args[0], args[1])?;
-                let bytes = b.bytes[r.start.0..r.end.0].to_vec();
-                Ok(self.allocate_object(data::unibyte_object(bytes)))
+                let r = self.checked_text_region(index, args[0], args[1])?;
+                let object = self.text_substring_object(index, r, false)?;
+                Ok(self.allocate_object(object))
             }
             CharToByte | ByteToChar => {
                 let p = args[0].as_integer()?;
-                if p < 1 || p as u64 > b.bytes.len() as u64 + 1 {
+                if p < 1 || p as u64 > self.text_at(index)?.len_bytes() as u64 + 1 {
                     Ok(Value::NIL)
                 } else {
                     Ok(args[0])
                 }
             }
             GetProperty => {
+                let Object::ByteBuffer(b) = &self.objects[index] else { unreachable!() };
+                let r = b.restriction.clone();
                 let p = pos(args[0])?;
                 if p < r.start || p > r.end {
                     return Err("index out of range".into());
@@ -1687,22 +1688,8 @@ mod tests {
         let leaf = vm.allocate_object(Object::String(Box::new(data::LispString::new(
             "retained",
         ))));
-        let mut b = bytes::ByteBuffer {
-            state: Default::default(),
-            syntax_table: Value::NIL,
-            category_table: Value::NIL,
-            case_tables: [Value::NIL; 4],
-            local_keymap: Value::NIL,
-            bytes: vec![0xce, 0xbb],
-            point: ByteOffset(1),
-            restriction: ByteOffset(0)..ByteOffset(2),
-            anchors: crate::anchors::AnchorTree::new(2),
-            properties: Default::default(),
-            had_intervals: false,
-            per_buffer: Default::default(),
-            held: None,
-            mirror: None,
-        };
+        let mut b = bytes::ByteBuffer::from_bytes(Default::default(), Default::default(), &[0xce, 0xbb]);
+        b.point = ByteOffset(1);
         b.properties
             .entry(ByteOffset(1))
             .or_default()
@@ -1721,7 +1708,7 @@ mod tests {
         let Object::ByteBuffer(b) = vm.object(roots[0]).unwrap() else {
             panic!()
         };
-        assert_eq!(b.bytes, [0xce, 0xbb]);
+        assert_eq!(b.all_bytes().as_ref(), [0xce, 0xbb]);
         assert_eq!(b.point, ByteOffset(1));
         let leaf = *b.properties[&ByteOffset(1)].get(vm.property_key("x").unwrap()).unwrap();
         assert_eq!(vm.display(leaf).unwrap(), "\"retained\"");
@@ -1732,10 +1719,7 @@ mod tests {
         b.properties.clear();
         assert!(vm.execute_raw(f).is_ok());
         assert!(vm.buffer_text_p());
-        let Object::Buffer(t) = vm.object(roots[0]).unwrap() else {
-            panic!()
-        };
-        assert_eq!(t.as_str(), "λ");
+        assert_eq!(vm.text(roots[0]).unwrap().all_internal_bytes().as_ref(), "λ".as_bytes());
     }
     #[test]
     fn byte_string_shims_keep_encoding_distinct_from_checked_octets() {

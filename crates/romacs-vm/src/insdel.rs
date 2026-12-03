@@ -388,7 +388,7 @@ impl Vm {
         // original bounds; GNU still selects with those bounds.
         let z = match self.object_if(buffer) {
             Some(Object::Buffer(b)) => b.len_chars() as i64 + 1,
-            Some(Object::ByteBuffer(b)) => b.bytes.len() as i64 + 1,
+            Some(Object::ByteBuffer(b)) => b.len_bytes() as i64 + 1,
             _ => return Ok(Vec::new()),
         };
         if start > z || end > z {
@@ -562,8 +562,10 @@ impl Vm {
         if s.is_empty() { return Ok(true); }
         let Some(quiet) = self.quiet_insertion() else { return Ok(false) };
         let index = self.buffer_index().map_err(Fault::Error)?;
-        let Object::Buffer(text) = self.objects.entry_mut(index) else { return Ok(false) };
-        if text.base != Value::NIL || !text.indirect.is_empty() || !text.quiet_insert_utf8(s, false) {
+        if matches!(&self.objects[index], Object::Buffer(t) if t.base != Value::NIL || !t.indirect.is_empty()) {
+            return Ok(false);
+        }
+        if !self.text_at_mut(index).map_err(Fault::Error)?.quiet_insert_utf8(s, false) {
             return Ok(false);
         }
         self.quiet_inserted(quiet, s.chars().count())?;
@@ -585,9 +587,10 @@ impl Vm {
         let source = arg.index(0).map_err(Fault::Error)? - 1;
         // A frozen region's string is past the private table: the general path.
         if source >= self.objects.len() { return Ok(false); }
-        let (Object::Buffer(text), Object::String(chars)) = self.objects.entry_mut_with(index, source) else { return Ok(false) };
+        let (target, Object::String(chars)) = self.objects.entry_mut_with(index, source) else { return Ok(false) };
+        let Ok(mut text) = crate::text_access::TextMut::of(target) else { return Ok(false) };
         let length = chars.len();
-        if !text.quiet_insert_utf8(chars.as_str(), before) { return Ok(false); }
+        if !text.quiet_insert_utf8(chars.as_str(), before) { return Ok(false) }
         self.quiet_inserted(quiet, length)?;
         self.display_state.version += 1;
         Ok(true)
@@ -684,9 +687,9 @@ impl Vm {
         }
         let unmodified = !b.state.modified();
         let point = self.point_char()?;
-        let Object::Buffer(b) = self.objects.entry_mut(index) else { return Ok(false) };
-        let at = b.point;
-        let stored = if propertied { b.replace(at..at, text.as_bytes()).is_ok() } else { b.insert_utf8_at_point(text, before_markers) };
+        let mut target = self.text_at_mut(index).map_err(Fault::Error)?;
+        let at = target.read().point();
+        let stored = if propertied { target.replace(at..at, text.as_bytes()).is_ok() } else { target.insert_utf8_at_point(text, before_markers) };
         if !stored { return Ok(false); }
         #[cfg(test)]
         PLAIN_INSERTS.with(|n| n.set(n.get() + 1));
@@ -718,10 +721,12 @@ impl Vm {
         let unmodified = !self.buffer_state(buffer).map_err(Fault::Error)?.modified();
         let point = self.point_char()?;
         self.edit_kernel(&[], |vm, _| {
-            let Object::Buffer(t) = vm.objects.entry_mut(index) else { return Err("multibyte buffer required".into()) };
-            let at = t.point;
-            t.replace_with_bias(at..at, text, before)?;
-            t.properties.graft(at, text.len(), layers);
+            let mut target = vm.text_at_mut(index)?;
+            let at = target.read().point();
+            target.replace_with_bias(at..at, text, before)?;
+            if let Object::Buffer(t) = vm.objects.entry_mut(index) {
+                t.properties.graft(at, text.len(), layers);
+            }
             vm.display_state.version += 1;
             Ok(Value::NIL)
         })?;
@@ -796,8 +801,7 @@ impl Vm {
             // ByteBuffer::replace moves the saved positions as
             // adjust_markers_for_replace does.
             let (a, z) = (self.change_byte(buffer, from)?, self.change_byte(buffer, to)?);
-            let Object::ByteBuffer(b) = self.objects.entry_mut(index) else { unreachable!("unibyte buffer") };
-            b.replace(a..z, &bytes).map_err(Fault::Error)?;
+            self.text_at_mut(index).map_err(Fault::Error)?.replace(a..z, &bytes).map_err(Fault::Error)?;
             self.evaporate_unibyte(buffer, a..ByteOffset(a.0 + bytes.len())).map_err(Fault::Error)?;
             self.display_state.version += 1;
         } else {
@@ -855,15 +859,13 @@ impl Vm {
     }
     fn buffer_string(&mut self, buffer: Value, from: i64, to: i64, properties: bool) -> Faulty<Value> {
         let (a, b) = (self.change_byte(buffer, from)?, self.change_byte(buffer, to)?);
-        let object = match self.object_if(buffer) {
-            Some(Object::Buffer(t)) if properties => self.string_object(t.lisp_string(a..b).map_err(Fault::Error)?),
-            Some(Object::Buffer(t)) => self.string_object(data::LispString::from_bytes(t.internal(a..b).map_err(Fault::Error)?.into_owned(), true)),
-            Some(Object::ByteBuffer(t)) => {
-                if t.bytes.get(a.0..b.0).is_none() { return Err(Fault::Error("position out of range".into())); }
-                if properties { t.text_object(a..b) } else { data::unibyte_object(t.bytes[a.0..b.0].to_vec()) }
-            }
-            _ => return Err(Fault::Error("buffer required".into())),
-        };
+        let index = buffer
+            .index_if(0)
+            .and_then(|i| i.checked_sub(1))
+            .ok_or_else(|| Fault::Error("buffer required".into()))?;
+        let object = self
+            .text_substring_object(index, a..b, properties)
+            .map_err(Fault::Error)?;
         Ok(self.allocate_object(object))
     }
 

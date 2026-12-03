@@ -682,7 +682,7 @@ impl Vm {
     fn unibyte_insert_inherit(&mut self, index: usize, start: usize, n: usize, before: bool) -> Result<Value> {
         let Object::ByteBuffer(b) = &self.objects[index] else { unreachable!("unibyte buffer") };
         // The neighbours are the whole text's, a narrowing's edges included.
-        let (at, end) = (b.point, b.bytes.len());
+        let (at, end) = (b.point, b.len_bytes());
         let same_run = at.0 > 0 && at.0 < end && b.properties.get(&ByteOffset(at.0 - 1)) == b.properties.get(&at);
         let pairs = |p: usize| b.properties.get(&ByteOffset(p)).map(|m| m.iter().map(|(&k, &v)| (k, v)).collect()).unwrap_or_default();
         let left: Vec<(Key, Value)> = if at.0 > 0 { pairs(at.0 - 1) } else { vec![] };
@@ -909,10 +909,10 @@ impl Vm {
             Object::Bytes(_) => Ok(None),
             Object::Buffer(t) => runs(&t.properties, t.len_bytes(), |b| Ok(t.char_of_byte(ByteOffset(b))?.0)),
             Object::ByteBuffer(t) => {
-                if t.had_intervals && t.properties.is_empty() && !t.bytes.is_empty() {
-                    return Ok(Some(vec![(0, t.bytes.len(), Vec::new())]));
+                if t.had_intervals && t.properties.is_empty() && !t.is_empty() {
+                    return Ok(Some(vec![(0, t.len_bytes(), Vec::new())]));
                 }
-                runs(&crate::properties::Properties::from_map(&t.properties), t.bytes.len(), Ok)
+                runs(&crate::properties::Properties::from_map(&t.properties), t.len_bytes(), Ok)
             }
             _ => Err("buffer-or-string-p".into()),
         }
@@ -1093,36 +1093,21 @@ impl Vm {
             let a = self.scalar_position(self.mutator.stack[start])?;
             let b = self.scalar_position(self.mutator.stack[start + 1])?;
             let index = self.buffer_index()?;
-            if let Object::ByteBuffer(bb) = &self.objects[index] {
-                // A unibyte buffer's substring is unibyte, its positions
-                // bytes, its properties the text's (make_buffer_string_both).
-                let at = |v: i64| usize::try_from(v).ok().and_then(|v| v.checked_sub(1)).ok_or("index out of range");
-                let (a, b) = (at(a)?, at(b)?);
-                let range = ByteOffset(a.min(b))..ByteOffset(a.max(b));
-                if range.start < bb.restriction.start || range.end > bb.restriction.end {
-                    return Err("index out of range".into());
-                }
-                let object = bb.text_object(range);
-                return Ok(self.allocate_object(object));
-            }
-            let Object::Buffer(t) = &self.objects[index] else {
-                return Err("text buffer required".into());
+            let text = self.text_at(index)?;
+            let at = |v: i64| {
+                let c = usize::try_from(v)
+                    .ok()
+                    .and_then(|v| v.checked_sub(1))
+                    .ok_or("index out of range")?;
+                text.byte_of_char(CharOffset(c))
             };
-            let a = usize::try_from(a)
-                .ok()
-                .and_then(|v| v.checked_sub(1))
-                .ok_or("index out of range")?;
-            let b = usize::try_from(b)
-                .ok()
-                .and_then(|v| v.checked_sub(1))
-                .ok_or("index out of range")?;
-            let a = t.byte_of_char(CharOffset(a))?;
-            let b = t.byte_of_char(CharOffset(b))?;
+            let (a, b) = (at(a)?, at(b)?);
             let range = a.min(b)..a.max(b);
-            if range.start < t.accessible().start || range.end > t.accessible().end {
+            let accessible = text.accessible();
+            if range.start < accessible.start || range.end > accessible.end {
                 return Err("index out of range".into());
             }
-            let object = self.string_object(t.lisp_string(range)?);
+            let object = self.text_substring_object(index, range, true)?;
             return Ok(self.allocate_object(object));
         }
         if matches!(p, Get | Put) {
@@ -1252,7 +1237,7 @@ use std::ops::{Deref, DerefMut, Range};
 #[derive(Clone, romacs_snapshot::Snapshot)]
 // GC_PUBLIC: buffer accessors
 pub(crate) struct AnnotatedBuffer {
-    text: Text,
+    pub(crate) text: Text,
     /// The markers and overlay ends of the text, shared with the buffer's
     /// indirect buffers as GNU's marker chain is (`BUF_MARKERS`).
     // CELL(Plain)
@@ -1307,6 +1292,12 @@ impl Deref for AnnotatedBuffer {
     #[inline]
     fn deref(&self) -> &Text {
         &self.text
+    }
+}
+impl AnnotatedBuffer {
+    #[inline]
+    pub(crate) fn step_chars_mut(&mut self, from: ByteOffset, n: i64) -> Option<ByteOffset> {
+        self.text.step_chars_mut(from, n)
     }
 }
 impl DerefMut for AnnotatedBuffer {
@@ -1389,6 +1380,26 @@ impl AnnotatedBuffer {
         assert!(self.anchors.delete(a, b));
         self.insert_anchors(a, len, before);
 
+        Ok(())
+    }
+    /// Replace RANGE with a pre-built multibyte store PIECE.
+    pub(crate) fn replace_piece_with_bias(
+        &mut self,
+        range: Range<ByteOffset>,
+        piece: romacs_store::Piece,
+        before: bool,
+    ) -> Result<()> {
+        let a = u32::try_from(range.start.0).map_err(|_| "buffer too large")?;
+        let b = u32::try_from(range.end.0).map_err(|_| "buffer too large")?;
+        let len = u32::try_from(piece.len()).map_err(|_| "buffer too large")?;
+        self.anchors
+            .extent()
+            .checked_sub(b.checked_sub(a).ok_or("invalid range")?)
+            .and_then(|n| n.checked_add(len))
+            .ok_or("buffer too large")?;
+        self.text.replace_piece(range, piece)?;
+        assert!(self.anchors.delete(a, b));
+        self.insert_anchors(a, len, before);
         Ok(())
     }
     fn insert_anchors(&mut self, pos: u32, len: u32, before: bool) {

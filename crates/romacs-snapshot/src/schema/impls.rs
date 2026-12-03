@@ -131,44 +131,80 @@ impl Schema for String {
     }
 }
 
-/// A rope's clone shares its nodes: a copy is built again from its text.
-impl Schema for ropey::Rope {
+fn store_slice_bytes(slice: romacs_store::Slice<'_>, multibyte: bool) -> Vec<u8> {
+    match slice {
+        romacs_store::Slice::Utf8(s) => s.as_bytes().to_vec(),
+        romacs_store::Slice::Verbatim(b) => b.to_vec(),
+        romacs_store::Slice::Raw(b) if !multibyte => b.to_vec(),
+        romacs_store::Slice::Raw(b) => romacs_store::Piece::raw_multibyte(b).to_internal().into_owned(),
+    }
+}
+
+fn store_chunks_buffer(chunks: Vec<Vec<u8>>, multibyte: bool) -> romacs_store::Buffer<()> {
+    let piece = if chunks.is_empty() {
+        romacs_store::Piece::default()
+    } else if !multibyte {
+        romacs_store::Piece::from_raw_chunks(chunks, false)
+    } else {
+        romacs_store::Piece::from_internal_chunks(chunks)
+            .unwrap_or_else(|_| crate::copy::broken("store buffer held unrepresentable internal bytes"))
+    };
+    romacs_store::Buffer::new(&piece, multibyte)
+}
+
+/// A store buffer's clone shares its chunks: a copy rebuilds them freshly in
+/// the target allocator so no `Arc` points outside the world arena.
+impl Schema for romacs_store::Buffer<()> {
     fn walk(&self, w: &mut Walk<'_>) {
-        w.own(self.capacity());
+        w.own(self.text().len_bytes());
     }
     fn any(&self) -> Option<&dyn Any> {
         Some(self)
     }
     fn settle(&mut self, _: &mut Settle) {}
     fn copy(&self, _: &mut Copier) -> Self {
-        let mut built = ropey::RopeBuilder::new();
-        for chunk in self.chunks() {
-            built.append(chunk);
-        }
-        built.finish()
+        let text = self.text();
+        let multibyte = text.is_multibyte();
+        let iter = text
+            .chunks(0..text.len_bytes())
+            .unwrap_or_else(|_| crate::copy::broken("store buffer chunk boundary corrupted"));
+        let chunks = iter.map(|(slice, _)| store_slice_bytes(slice, multibyte)).collect();
+        store_chunks_buffer(chunks, multibyte)
     }
-    // A chunk of 64 bytes an element.
     fn weigh(&self, budget: &mut usize) {
-        *budget = budget.saturating_sub(self.len_bytes() / 64);
+        *budget = budget.saturating_sub(self.text().len_bytes() / 64);
     }
-    // Chunk by chunk, from the byte P is at.
     fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
-        let mut built = p.made.take().map_or_else(ropey::RopeBuilder::new, crate::copy::unbox::<ropey::RopeBuilder>);
-        if p.at < self.len_bytes() {
-            let (chunks, start, _, _) = self.chunks_at_byte(p.at);
-            // The chunk P is in starts at START: what of it was built is skipped.
-            let mut skip = p.at - start;
-            for chunk in chunks {
-                built.append(&chunk[skip..]);
-                p.at += chunk.len() - skip;
-                skip = 0;
-                if p.at < self.len_bytes() && c.tick() {
-                    p.made = Some(Box::new(built));
+        let text = self.text();
+        let multibyte = text.is_multibyte();
+        let len = text.len_bytes();
+        let mut chunks: Vec<Vec<u8>> = p.made.take().map_or_else(Vec::new, crate::copy::unbox::<Vec<Vec<u8>>>);
+        if p.at < len {
+            let iter = text
+                .chunks(p.at..len)
+                .unwrap_or_else(|_| crate::copy::broken("store buffer chunk boundary corrupted"));
+            for (slice, _) in iter {
+                let bytes = store_slice_bytes(slice, multibyte);
+                p.at += bytes.len();
+                chunks.push(bytes);
+                if p.at < len && c.tick() {
+                    p.made = Some(Box::new(chunks));
                     return None;
                 }
             }
         }
-        Some(built.finish())
+        Some(store_chunks_buffer(chunks, multibyte))
+    }
+}
+
+impl Schema for romacs_store::ReadCursor {
+    fn walk(&self, _: &mut Walk<'_>) {}
+    fn any(&self) -> Option<&dyn Any> {
+        Some(self)
+    }
+    fn settle(&mut self, _: &mut Settle) {}
+    fn copy(&self, _: &mut Copier) -> Self {
+        Self::default()
     }
 }
 
@@ -844,5 +880,33 @@ impl<H: 'static> Schema for std::hash::BuildHasherDefault<H> {
     fn settle(&mut self, _: &mut Settle) {}
     fn copy(&self, _: &mut Copier) -> Self {
         Self::default()
+    }
+}
+
+#[cfg(test)]
+mod store_tests {
+    use super::*;
+
+    #[test]
+    fn store_buffer_copy_and_copy_step_preserve_both_kinds() {
+        let mut raw = vec![0x80u8, b'a', 0xFF];
+        raw.extend_from_slice(&romacs_store::internal::encode(0x110000).unwrap());
+        let mb = romacs_store::Buffer::new(&romacs_store::Piece::from_bytes(raw.clone(), true), true);
+        let ub = romacs_store::Buffer::new(&romacs_store::Piece::octets(&raw), false);
+        let mut copier = Copier::new();
+        for buf in [&mb, &ub] {
+            let copied = buf.copy(&mut copier);
+            assert_eq!(copied.text().is_multibyte(), buf.text().is_multibyte());
+            assert_eq!(copied.text().internal(0..copied.text().len_bytes()), buf.text().internal(0..buf.text().len_bytes()));
+            let mut partial = Partial::default();
+            let stepped = buf.copy_step(&mut partial, &mut copier).unwrap();
+            assert_eq!(stepped.text().internal(0..stepped.text().len_bytes()), buf.text().internal(0..buf.text().len_bytes()));
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "store buffer held unrepresentable internal bytes")]
+    fn store_chunks_buffer_rejects_unrepresentable_internal_bytes() {
+        let _ = store_chunks_buffer(vec![vec![0xF8, 0x88, 0x80, 0x80, 0x80]], true);
     }
 }
