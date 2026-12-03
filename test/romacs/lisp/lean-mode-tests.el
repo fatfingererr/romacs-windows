@@ -124,6 +124,9 @@ files to it (a batch world loads no bundled autoloads)."
           (should (string-match-p "lake build" note))))
       (cl-letf (((symbol-function 'lean-toolchain) (lambda (_dir) '(:status missing :name "leanprover/lean4:v4.9.0"))))
         (should (string-match-p "elan toolchain install leanprover/lean4:v4.9.0"
+                                (plist-get (lean-agent-session-extras default-directory) :note))))
+      (cl-letf (((symbol-function 'lean-toolchain) (lambda (_dir) '(:status missing :name nil))))
+        (should (string-match-p "elan default stable"
                                 (plist-get (lean-agent-session-extras default-directory) :note))))))
   ;; Outside a Lean project, nothing.
   (lean-mode-tests--project '(("README" . ""))
@@ -202,6 +205,20 @@ files to it (a batch world loads no bundled autoloads)."
   ;; Outside one, the expected type.
   (should (string-match-p "\\`Expected type\nNat\\'" (lean-goal--text nil "Nat")))
   (should (equal (lean-goal--text nil nil) "No goal here")))
+
+(ert-deftest lean-mode-goal-without-a-server-says-so ()
+  ;; A Lean buffer without a file, as Org's source editing gives.
+  (with-temp-buffer
+    (lean-mode)
+    (let ((source (current-buffer)))
+      (cl-letf (((symbol-function 'get-buffer-window) (lambda (&rest _) t)))
+        (lean-goal--buffer)
+        (unwind-protect
+            (progn (lean-goal--ask source)
+                   (should (equal (with-current-buffer lean-goal-buffer-name
+                                    (buffer-substring-no-properties (point-min) (point-max)))
+                                  "No Lean server serves this buffer")))
+          (kill-buffer lean-goal-buffer-name))))))
 
 (ert-deftest lean-mode-real-server-gives-diagnostics-and-the-goal ()
   :tags '(:expensive-test)

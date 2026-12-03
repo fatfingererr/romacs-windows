@@ -114,8 +114,11 @@ to use instead."
                             root root))
       ('none (format "%s is a Lean project, but no Lean toolchain is installed: install elan (https://github.com/leanprover/elan) for `lake' and `lean'."
                      root))
-      ('missing (format "%s is a Lean project pinned to %s, which is not installed: `elan toolchain install %s' installs it; check proofs with `lake build'."
-                        root (or name "a toolchain elan does not resolve") (or name "TOOLCHAIN")))
+      ('missing (if name
+                    (format "%s is a Lean project pinned to %s, which is not installed: `elan toolchain install %s' installs it; once it is, check proofs with `lake build'."
+                            root name name)
+                  (format "%s is a Lean project, but elan selects no toolchain for it: `elan default stable' installs one; once it is, check proofs with `lake build'."
+                          root)))
       ('unresolved (format "%s is a Lean project, but elan cannot say which toolchain serves it: check its lean-toolchain file."
                            root))
       (_ (format "%s is a Lean project pinned to %s, whose toolchain has no Lean MCP server (lean-beam-mcp): check proofs with `lake build' and `lake env lean FILE'."

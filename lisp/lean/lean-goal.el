@@ -15,7 +15,6 @@
 
 (require 'cl-lib)
 (require 'eglot)
-(require 'jsonrpc)
 
 (defvar lean-font-lock-keywords)
 
@@ -88,6 +87,11 @@ newest."
   "Show request ID's ERROR, a JSON-RPC error plist, in the goal window."
   (lean-goal--show id (propertize (format "Lean: %s" (plist-get error :message)) 'font-lock-face 'error)))
 
+(defun lean-goal--late (id)
+  "Say in the goal window that request ID had no answer in time: Lean is
+still elaborating up to the point."
+  (lean-goal--show id (lean-goal--heading "No answer from Lean yet")))
+
 (defun lean-goal--ask-term (server params id)
   "Ask SERVER for the expected type at PARAMS, a position, request ID's
 second step, while ID is the newest."
@@ -96,6 +100,7 @@ second step, while ID is the newest."
      server :$/lean/plainTermGoal params
      :success-fn (lambda (term) (lean-goal--show id (lean-goal--text nil (plist-get term :goal))))
      :error-fn (lambda (error) (lean-goal--failed id error))
+     :timeout-fn (lambda () (lean-goal--late id))
      :hint :$/lean/plainTermGoal)))
 
 (defun lean-goal--ask (buffer)
@@ -105,19 +110,21 @@ Answers come once the server has BUFFER's edits, and are dropped when
 BUFFER is gone or a newer request was made."
   (when (and (buffer-live-p buffer) (get-buffer-window lean-goal-buffer-name 'visible))
     (with-current-buffer buffer
-      (let ((server (eglot-current-server))
-            (params (eglot--TextDocumentPositionParams))
-            (id (cl-incf lean-goal--request)))
-        (if (not server)
-            (lean-goal--show id (lean-goal--heading "No Lean server serves this buffer"))
-          (eglot--async-request
-           server :$/lean/plainGoal params
-           :success-fn (lambda (goal)
-                         (if goal
-                             (lean-goal--show id (lean-goal--text goal nil))
-                           (lean-goal--ask-term server params id)))
-           :error-fn (lambda (error) (lean-goal--failed id error))
-           :hint :$/lean/plainGoal))))))
+      (let ((id (cl-incf lean-goal--request)))
+        ;; A buffer without a file, as Org's source editing gives, has no
+        ;; server even in a project that has one.
+        (if-let* ((server (and (eglot-managed-p) (eglot-current-server))))
+            (let ((params (eglot--TextDocumentPositionParams)))
+              (eglot--async-request
+               server :$/lean/plainGoal params
+               :success-fn (lambda (goal)
+                             (if goal
+                                 (lean-goal--show id (lean-goal--text goal nil))
+                               (lean-goal--ask-term server params id)))
+               :error-fn (lambda (error) (lean-goal--failed id error))
+               :timeout-fn (lambda () (lean-goal--late id))
+               :hint :$/lean/plainGoal))
+          (lean-goal--show id (lean-goal--heading "No Lean server serves this buffer")))))))
 
 (defun lean-goal--follow ()
   "Ask for the goal at point once it rests, when the goal window shows:
