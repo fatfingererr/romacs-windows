@@ -1,51 +1,41 @@
-;;; holidays.el --- holiday functions for the calendar package  -*- lexical-binding:t -*-
+;;; holidays.el --- Holidays: the forms, the lists, and which fall on a day  -*- lexical-binding: t -*-
 
-;; Copyright (C) 1989-1990, 1992-1994, 1997, 2001-2026 Free Software
-;; Foundation, Inc.
+;; Copyright (C) 1989-1990, 1992-1994, 1997, 2001-2026 Free Software Foundation, Inc.
+;; SPDX-License-Identifier: GPL-3.0-or-later
 
-;; Author: Edward M. Reingold <reingold@cs.uiuc.edu>
-;; Maintainer: emacs-devel@gnu.org
 ;; Keywords: holidays, calendar
-;; Package: calendar
-
-;; This file is part of Romacs.
-
-;; Romacs is free software: you can redistribute it and/or modify
-;; it under the terms of the GNU General Public License as published by
-;; the Free Software Foundation, either version 3 of the License, or
-;; (at your option) any later version.
-
-;; Romacs is distributed in the hope that it will be useful,
-;; but WITHOUT ANY WARRANTY; without even the implied warranty of
-;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-;; GNU General Public License for more details.
-
-;; You should have received a copy of the GNU General Public License
-;; along with Romacs.  If not, see <https://www.gnu.org/licenses/>.
 
 ;;; Commentary:
 
-;; See calendar.el.
+;; `calendar-holidays' lists holiday forms; `calendar-check-holidays'
+;; says which fall on a date (Org's `%%(org-calendar-holiday)' calls it).
+;; A form runs with `displayed-month' and `displayed-year' bound to the
+;; middle of a window of `calendar-total-months' months, as GNU's did,
+;; and returns the ((MONTH DAY YEAR) STRING) entries visible there, so
+;; users' own forms keep working.  The forms are Gregorian and Julian:
+;; fixed and floating days, Easter (Western and Orthodox), Advent and
+;; sexps.  The Hebrew, Islamic, Bahá'í, Chinese and solar holidays are
+;; gone with their calendars (ledger/divergences/CAL-FLOATER.md).
 
 ;;; Code:
 
 (require 'calendar)
-(load "holiday-loaddefs" nil t)
 
 (defgroup holidays nil
-  "Holidays support in calendar."
-  :group 'calendar
-  :prefix "holidays-"
-  :group 'local)
+  "Holidays support in the calendar."
+  :prefix "holiday-"
+  :group 'calendar)
+
+(defcustom calendar-christian-all-holidays-flag nil
+  "Non-nil means `holiday-christian-holidays' lists the minor holidays too."
+  :type 'boolean
+  :group 'holidays)
 
 (defun holidays--set-calendar-holidays (sym val)
+  "Set SYM to VAL and recompute `calendar-holidays' unless customized."
   (custom-set-default sym val)
   (when (get 'calendar-holidays 'standard-value)
     (custom-reevaluate-setting 'calendar-holidays)))
-
-;; The various holiday variables are autoloaded because people
-;; are used to using them to set calendar-holidays without having to
-;; explicitly load this file.
 
 ;;;###autoload
 (defcustom holiday-general-holidays
@@ -66,87 +56,35 @@
     (holiday-fixed 10 31 "Halloween")
     (holiday-fixed 11 11 "Veteran's Day")
     (holiday-float 11 4 4 "Thanksgiving"))
-  "General holidays.  Default value is for the United States.
-See the documentation for `calendar-holidays' for details.
-
-Do not set this variable with `setq'; instead, use `setopt'
-or `customize-option'."
+  "General holidays; the default is the United States'.
+See `calendar-holidays' for the forms.  Set it with `setopt' or Customize."
   :set #'holidays--set-calendar-holidays
-  :type 'sexp)
+  :type 'sexp
+  :group 'holidays)
 ;;;###autoload
 (put 'holiday-general-holidays 'risky-local-variable t)
 
 ;;;###autoload
-(defcustom holiday-oriental-holidays
-  '((holiday-chinese-new-year)
-    (if calendar-chinese-all-holidays-flag
-        (append
-         (holiday-chinese 1 15 "Lantern Festival")
-         (holiday-chinese-qingming)
-         (holiday-chinese 5  5 "Dragon Boat Festival")
-         (holiday-chinese 7  7 "Double Seventh Festival")
-         (holiday-chinese 8 15 "Mid-Autumn Festival")
-         (holiday-chinese 9  9 "Double Ninth Festival")
-         (holiday-chinese-winter-solstice))))
-  "Oriental holidays.
-See the documentation for `calendar-holidays' for details.
-
-Do not set this variable with `setq'; instead, use `setopt'
-or `customize-option'."
-  :version "23.1"                       ; added more holidays
-  :set #'holidays--set-calendar-holidays
-  :type 'sexp)
-;;;###autoload
-(put 'holiday-oriental-holidays 'risky-local-variable t)
-
-;;;###autoload
 (defcustom holiday-local-holidays nil
-  "Local holidays.
-See the documentation for `calendar-holidays' for details.
-
-Do not set this variable with `setq'; instead, use `setopt'
-or `customize-option'."
+  "Local holidays.  See `calendar-holidays' for the forms."
   :set #'holidays--set-calendar-holidays
-  :type 'sexp)
+  :type 'sexp
+  :group 'holidays)
 ;;;###autoload
 (put 'holiday-local-holidays 'risky-local-variable t)
 
 ;;;###autoload
 (defcustom holiday-other-holidays nil
-  "User defined holidays.
-See the documentation for `calendar-holidays' for details.
-
-Do not set this variable with `setq'; instead, use `setopt'
-or `customize-option'."
+  "Your own holidays.  See `calendar-holidays' for the forms."
   :set #'holidays--set-calendar-holidays
-  :type 'sexp)
+  :type 'sexp
+  :group 'holidays)
 ;;;###autoload
 (put 'holiday-other-holidays 'risky-local-variable t)
 
 ;;;###autoload
-(defcustom holiday-hebrew-holidays
-  '((holiday-hebrew-passover)
-    (holiday-hebrew-rosh-hashanah)
-    (holiday-hebrew-hanukkah)
-    (if calendar-hebrew-all-holidays-flag
-        (append
-         (holiday-hebrew-tisha-b-av)
-         (holiday-hebrew-misc))))
-  "Jewish holidays.
-See the documentation for `calendar-holidays' for details.
-
-Do not set this variable with `setq'; instead, use `setopt'
-or `customize-option'."
-  :set #'holidays--set-calendar-holidays
-  :type 'sexp
-  :version "23.1")            ; removed dependency on hebrew-holidays-N
-
-;;;###autoload
-(put 'holiday-hebrew-holidays 'risky-local-variable t)
-
-;;;###autoload
 (defcustom holiday-christian-holidays
-  '((holiday-easter-etc)    ; respects calendar-christian-all-holidays-flag
+  '((holiday-easter-etc)
     (holiday-fixed 12 25 "Christmas")
     (if calendar-christian-all-holidays-flag
         (append
@@ -155,709 +93,291 @@ or `customize-option'."
          (holiday-greek-orthodox-easter)
          (holiday-fixed 8 15 "Assumption")
          (holiday-advent 0 "Advent"))))
-  "Christian holidays.
-See the documentation for `calendar-holidays' for details.
-
-Do not set this variable with `setq'; instead, use `setopt'
-or `customize-option'."
+  "Christian holidays; the minor ones when `calendar-christian-all-holidays-flag'.
+See `calendar-holidays' for the forms."
   :set #'holidays--set-calendar-holidays
-  :type 'sexp)
+  :type 'sexp
+  :group 'holidays)
 ;;;###autoload
 (put 'holiday-christian-holidays 'risky-local-variable t)
 
 ;;;###autoload
-(defcustom holiday-islamic-holidays
-  '((holiday-islamic-new-year)
-    (holiday-islamic 9 1 "Ramadan Begins")
-    (if calendar-islamic-all-holidays-flag
-        (append
-         (holiday-islamic 1 10 "Ashura")
-         (holiday-islamic 3 12 "Mulad-al-Nabi")
-         (holiday-islamic 7 26 "Shab-e-Mi'raj")
-         (holiday-islamic 8 15 "Shab-e-Bara't")
-         (holiday-islamic 9 27 "Shab-e Qadr")
-         (holiday-islamic 10 1 "Id-al-Fitr")
-         (holiday-islamic 12 10 "Id-al-Adha"))))
-  "Islamic holidays.
-See the documentation for `calendar-holidays' for details.
-
-Do not set this variable with `setq'; instead, use `setopt'
-or `customize-option'."
-  :set #'holidays--set-calendar-holidays
-  :type 'sexp)
-;;;###autoload
-(put 'holiday-islamic-holidays 'risky-local-variable t)
-
-;;;###autoload
-(defcustom holiday-bahai-holidays
-  '((holiday-bahai-new-year)
-    (holiday-bahai-ridvan)      ; respects calendar-bahai-all-holidays-flag
-    (holiday-bahai  4  8 "Declaration of the Báb")
-    (holiday-bahai  4 13 "Ascension of Bahá’u’lláh")
-    (holiday-bahai  6 17 "Martyrdom of the Báb")
-    (holiday-bahai-twin-holy-birthdays) ; dates vary based on lunar calendar
-    (if calendar-bahai-all-holidays-flag
-        (append
-         (holiday-bahai 14  4 "Day of the Covenant")
-         (holiday-bahai 14  6 "Ascension of ‘Abdu’l-Bahá"))))
-  "Bahá’í holidays.
-See the documentation for `calendar-holidays' for details."
-  :set #'holidays--set-calendar-holidays
-  :type 'sexp)
-;;;###autoload
-(put 'holiday-bahai-holidays 'risky-local-variable t)
-
-;;;###autoload
-(defcustom holiday-solar-holidays
-  '((solar-equinoxes-solstices)
-    (holiday-sexp calendar-daylight-savings-starts
-                  (format "Daylight Saving Time Begins %s"
-                          (solar-time-string
-                           (/ calendar-daylight-savings-starts-time (float 60))
-                           calendar-standard-time-zone-name)))
-    (holiday-sexp calendar-daylight-savings-ends
-                  (format "Daylight Saving Time Ends %s"
-                          (solar-time-string
-                           (/ calendar-daylight-savings-ends-time (float 60))
-                           calendar-daylight-time-zone-name))))
-  "Sun-related holidays.
-See the documentation for `calendar-holidays' for details.
-
-Do not set this variable with `setq'; instead, use `setopt'
-or `customize-option'."
-  :set #'holidays--set-calendar-holidays
-  :type 'sexp)
-;;;###autoload
-(put 'holiday-solar-holidays 'risky-local-variable t)
-
-;; This one should not be autoloaded, else .emacs changes of
-;; holiday-general-holidays etc have no effect.
 (defcustom calendar-holidays
   (append holiday-general-holidays holiday-local-holidays
-          holiday-other-holidays holiday-christian-holidays
-          holiday-hebrew-holidays holiday-islamic-holidays
-          holiday-bahai-holidays holiday-oriental-holidays
-          holiday-solar-holidays)
-  "List of notable days for the command \\[holidays].
-
-Additional holidays are easy to add to the list, just put them in the
-list `holiday-other-holidays' in your init file.  Similarly, by setting
-any of `holiday-general-holidays', `holiday-local-holidays',
-`holiday-christian-holidays', `holiday-hebrew-holidays',
-`holiday-islamic-holidays', `holiday-bahai-holidays',
-`holiday-oriental-holidays', or `holiday-solar-holidays' to nil in your
-init file, you can eliminate unwanted categories of holidays.
-
-The aforementioned variables control the holiday choices offered
-by the function `holiday-list' when it is called interactively.
-
-They also initialize the default value of `calendar-holidays',
-which is the default list of holidays used by the function
-`holiday-list' in the non-interactive case.
-
-The intention is that (in the US) `holiday-local-holidays' be set in
-site-init.el and `holiday-other-holidays' be set by the user.
-
-Entries on the list are expressions that return (possibly empty) lists of
-items of the form ((month day year) string) of a holiday in the
-three-month period centered around `displayed-month' of `displayed-year'.
-Several basic functions are provided for this purpose:
-
-    (holiday-fixed MONTH DAY STRING) is a fixed date on the Gregorian calendar
-    (holiday-float MONTH DAYNAME K STRING &optional DAY) is the Kth DAYNAME
-                               (0 for Sunday, etc.) after/before Gregorian
-                               MONTH DAY.  K<0 means count back from the end
-                               of the month.  Optional DAY defaults to 1 if
-                               K>0, and MONTH's last day otherwise.
-    (holiday-hebrew MONTH DAY STRING)  a fixed date on the Hebrew calendar
-    (holiday-islamic MONTH DAY STRING) a fixed date on the Islamic calendar
-    (holiday-bahai MONTH DAY STRING)   a fixed date on the Bahá’í calendar
-    (holiday-julian MONTH DAY STRING)  a fixed date on the Julian calendar
-    (holiday-sexp SEXP STRING) SEXP is a Gregorian-date-valued expression
-                               in the variable `year'; if it evaluates to
-                               a visible date, that's the holiday; if it
-                               evaluates to nil, there's no holiday.  STRING
-                               is an expression in the variable `date'.
-
-For example, to add Bastille Day, celebrated in France on July 14, add
-
-     (holiday-fixed 7 14 \"Bastille Day\")
-
-to the list.  To add Hurricane Supplication Day, celebrated in the Virgin
-Islands on the fourth Monday in July, add
-
-     (holiday-float 7 1 4 \"Hurricane Supplication Day\")
-
-to the list (the last Monday would be specified with `-1' instead of `4').
-To add the last day of Hanukkah to the list, use
-
-     (holiday-hebrew 10 2 \"Last day of Hanukkah\")
-
-since the Hebrew months are numbered with 1 starting from Nisan.
-To add the Islamic feast celebrating Mohammed's birthday, use
-
-     (holiday-islamic 3 12 \"Mohammed's Birthday\")
-
-since the Islamic months are numbered from 1 starting with Muharram.
-To add an entry for the Bahá’í festival of Ridvan, use
-
-     (holiday-bahai 2 13 \"Festival of Ridvan\")
-
-since the Bahá’í months are numbered from 1 starting with Bahá.
-To add Thomas Jefferson's birthday, April 2, 1743 (Julian), use
-
-     (holiday-julian 4 2 \"Jefferson's Birthday\")
-
-To include a holiday conditionally, use the sexp form or a conditional.  For
-example, to include American presidential elections, which occur on the first
-Tuesday after the first Monday in November of years divisible by 4, add
-
-     (holiday-sexp
-       \\='(if (zerop (% year 4))
-           (calendar-gregorian-from-absolute
-             (1+ (calendar-dayname-on-or-before
-                   1 (+ 6 (calendar-absolute-from-gregorian
-                            (list 11 1 year)))))))
-       \"US Presidential Election\")
-
-or
-
-     (if (zerop (% displayed-year 4))
-         (holiday-fixed 11
-                (calendar-extract-day
-                 (calendar-gregorian-from-absolute
-                  (1+ (calendar-dayname-on-or-before
-                       1 (+ 6 (calendar-absolute-from-gregorian
-                               (list 11 1 displayed-year)))))))
-                \"US Presidential Election\"))
-
-to the list.  To include the phases of the moon, add
-
-     (lunar-phases)
-
-to the holiday list, where `lunar-phases' is an Emacs Lisp function that
-you've written to return a (possibly empty) list of the relevant VISIBLE dates
-with descriptive strings such as
-
-     (((2 6 1989) \"New Moon\") ((2 12 1989) \"First Quarter Moon\") ... )."
-  :type 'sexp)
+          holiday-other-holidays holiday-christian-holidays)
+  "The holiday forms `calendar-check-holidays' runs.
+Each form returns a list of ((MONTH DAY YEAR) STRING) entries for the
+dates it gives in the window of months round `displayed-month' and
+`displayed-year': (holiday-fixed MONTH DAY STRING), (holiday-float MONTH
+DAYNAME N STRING &optional DAY), (holiday-easter-etc N STRING),
+\(holiday-greek-orthodox-easter N STRING), (holiday-advent N STRING),
+\(holiday-julian MONTH DAY STRING), (holiday-sexp SEXP STRING), or any
+form returning such entries."
+  :type 'sexp
+  :group 'holidays)
 ;;;###autoload
 (put 'calendar-holidays 'risky-local-variable t)
 
-;;; End of user options.
+;;;; The window the forms answer for
 
+(defvar displayed-month nil "The middle month of the window holiday forms answer for.")
+(defvar displayed-year nil "The year of `displayed-month'.")
+(defvar calendar-total-months 3 "How many months the holiday forms' window holds.")
 
-;; FIXME name that makes sense
-;;;###diary-autoload
+(defun calendar-get-month-range ()
+  "The window's first and last months, as (M1 Y1 M2 Y2)."
+  (let* ((y1 displayed-year)
+         (y2 displayed-year)
+         (m1 (1- displayed-month))
+         (m2 (% (+ (1- m1) calendar-total-months) 12)))
+    (if (= m2 0) (setq m2 12))
+    (cond ((> m1 1) (when (< m2 m1) (setq y2 (1+ y1))))
+          ((= m1 0) (setq m1 12 y1 (1- y1))))
+    (list m1 y1 m2 y2)))
+
+(defun calendar--month-overlap-p (m1 m2 mon n)
+  "Return non-nil if months [M1, M2] meet [MON, MON+N]."
+  (if (zerop n)
+      (<= m1 mon m2)
+    (setq n (+ mon n))
+    (if (<= n 12)
+        (<= (max m1 mon) (min m2 n))
+      (or (<= (max m1 1) (min m2 (- n 12)))
+          (<= (max m1 mon) (min m2 12))))))
+
+(defun calendar-month-visible-p (month &optional n)
+  "The year MONTH is in when it is in the window; with N non-zero, the
+list of years in the window of MONTH through MONTH+N."
+  (or n (setq n 0))
+  (pcase-let ((`(,m1 ,y1 ,m2 ,y2) (calendar-get-month-range))
+              (r nil))
+    (if (= y1 y2)
+        (if (calendar--month-overlap-p m1 m2 month n) (push y1 r))
+      (if (calendar--month-overlap-p 1 m2 month n) (push y2 r))
+      (if (calendar--month-overlap-p m1 12 month n) (push y1 r)))
+    (if (zerop n) (car r) r)))
+
+(defun calendar-date-is-visible-p (date)
+  "Return non-nil if DATE is valid and in the window."
+  (and (calendar-date-is-valid-p date)
+       (< -2 (calendar-interval displayed-month displayed-year
+                                (calendar-extract-month date) (calendar-extract-year date))
+          (1- calendar-total-months))))
+
+(defun holiday-filter-visible-calendar (hlist)
+  "The entries of HLIST, ((DATE) TEXT) lists, whose dates are in the window."
+  (delq nil (mapcar (lambda (p) (and (car p) (calendar-date-is-visible-p (car p)) p)) hlist)))
+
+;;;; Which holidays fall when
+
+(defvar holiday--reported nil
+  "Failing holiday forms already reported, so each is reported once.")
+
+(defun holiday--run (form)
+  "The entries holiday FORM gives, or nil, reported once, when it fails."
+  (if calendar-debug-sexp
+      (let ((debug-on-error t)) (eval form t))
+    (condition-case err
+        (eval form t)
+      (error
+       (unless (member form holiday--reported)
+         (push form holiday--reported)
+         (display-warning 'holidays (format "Bad holiday list item: %s\nError: %s\n" form err) :error))
+       nil))))
+
 (defun calendar-holiday-list ()
-  "Form the list of holidays that occur on dates in the calendar window.
-The holidays are those in the list `calendar-holidays'."
-  (let (res h)
-    (sort
-     (dolist (p calendar-holidays res)
-       (if (setq h (if calendar-debug-sexp
-                       (let ((debug-on-error t))
-                         (eval p t))
-                     (condition-case err
-                         (eval p t)
-                       (error
-                        (display-warning
-                         'holidays
-                         (format "Bad holiday list item: %s\nError: %s\n"
-                                 p err)
-                         :error)
-                        nil))))
-           (setq res (append h res))))
-     'calendar-date-compare)))
-
-(defvar displayed-month)                ; from calendar-generate
-(defvar displayed-year)
-
-;; FIXME name that makes sense
-;;;###cal-autoload
-(defun calendar-list-holidays (&optional event)
-  "Create a buffer containing the holidays for the current calendar window.
-The holidays are those in the list `calendar-notable-days'.
-Returns non-nil if any holidays are found.
-If EVENT is non-nil, it's an event indicating the buffer position to
-use instead of point."
-  (interactive (list last-nonmenu-event))
-  ;; If called from a menu, with the calendar window not selected.
-  (with-current-buffer
-      (if event (calendar-event-buffer event)
-        (current-buffer))
-    (message "Looking up holidays...")
-    (pcase-let ((holiday-list (calendar-holiday-list))
-                (`(,m1 ,y1 ,m2 ,y2) (calendar-get-month-range)))
-      (if (not holiday-list)
-          (message "Looking up holidays...none found")
-        (calendar-in-read-only-buffer holiday-buffer
-          (calendar-set-mode-line
-           (if (= y1 y2)
-               (format "Notable Dates from %s to %s, %d%%-"
-                       (calendar-month-name m1) (calendar-month-name m2) y2)
-             (format "Notable Dates from %s, %d to %s, %d%%-"
-                     (calendar-month-name m1) y1 (calendar-month-name m2) y2)))
-          (insert
-           (mapconcat
-            (lambda (x) (concat (calendar-date-string (car x))
-                                ": " (cadr x)))
-            holiday-list "\n")))
-        (message "Looking up holidays...done"))
-      holiday-list)))
+  "The holidays `calendar-holidays' gives in the window, sorted by date."
+  (let (res)
+    (dolist (form calendar-holidays)
+      (when-let* ((h (holiday--run form)))
+        (setq res (append h res))))
+    (sort res #'calendar-date-compare)))
 
 ;;;###autoload
-(defun holidays (&optional arg)
-  "Display the holidays for last month, this month, and next month.
-If called with an optional prefix argument ARG, prompts for month and year.
-This function is suitable for execution in an init file."
-  (interactive "P")
-  (save-excursion
-    (let* ((completion-ignore-case t)
-           (date (if arg (calendar-read-date t)
-                   (calendar-current-date)))
-           (displayed-month (calendar-extract-month date))
-           (displayed-year (calendar-extract-year date))
-           (calendar-total-months 3))
-      (calendar-list-holidays))))
-
-(defun holiday-available-holiday-lists ()
-  "Return a list of all holiday lists.
-This is used by `list-holidays', and you can customize the return
-value by using `add-function'."
-  (delq
-   nil
-   (list
-    (cons "All" calendar-holidays)
-    (cons "Equinoxes/Solstices"
-          (list (list 'solar-equinoxes-solstices)))
-    (if holiday-general-holidays
-        (cons "General" holiday-general-holidays))
-    (if holiday-local-holidays
-        (cons "Local" holiday-local-holidays))
-    (if holiday-other-holidays
-        (cons "Other" holiday-other-holidays))
-    (if holiday-christian-holidays
-        (cons "Christian" holiday-christian-holidays))
-    (if holiday-hebrew-holidays
-        (cons "Hebrew" holiday-hebrew-holidays))
-    (if holiday-islamic-holidays
-        (cons "Islamic" holiday-islamic-holidays))
-    (if holiday-bahai-holidays
-        (cons "Bahá’í" holiday-bahai-holidays))
-    (if holiday-oriental-holidays
-        (cons "Oriental" holiday-oriental-holidays))
-    (if holiday-solar-holidays
-        (cons "Solar" holiday-solar-holidays))
-    (cons "Ask" nil))))
-
-;; rms: "Emacs commands to display a list of something generally start
-;; with `list-'.  Please make `list-holidays' the principal name."
-;;;###autoload
-(defun list-holidays (y1 &optional y2 l label)
-  "Display holidays for years Y1 to Y2 (inclusive).
-Y2 defaults to Y1.  The optional list of holidays L defaults to
-`calendar-holidays'.  If you want to control what holidays are
-displayed, use a different list.  For example,
-
-  (list-holidays 2006 2006
-    (append holiday-general-holidays holiday-local-holidays))
-
-will display holidays for the year 2006 defined in the two
-mentioned lists, and nothing else.
-
-When called interactively, this command offers a choice of
-holidays, based on the variables `holiday-solar-holidays' etc.  See the
-documentation of `calendar-holidays' for a list of the variables
-that control the choices, as well as a description of the format
-of a holiday list.
-
-The optional LABEL is used to label the buffer created.
-
-The list of holiday lists is computed by the
-`holiday-available-holiday-lists' and you can alter the results
-by redefining that function, or use `add-function' to add
-values."
-  (interactive
-   (let* ((start-year (calendar-read-sexp
-                       "Starting year of holidays (>0)"
-                       (lambda (x) (> x 0))
-                       (calendar-extract-year (calendar-current-date))))
-          (end-year (calendar-read-sexp
-                     "Ending year (inclusive) of holidays (>=%s)"
-                     (lambda (x) (>= x start-year))
-                     start-year
-                     start-year))
-          (completion-ignore-case t)
-          (lists (holiday-available-holiday-lists))
-          (choice (capitalize
-                   (completing-read "List (TAB for choices): " lists nil t)))
-          (which (if (string-equal choice "Ask")
-                     (symbol-value (read-variable "Enter list name: "))
-                   (cdr (assoc choice lists))))
-          (name (if (string-equal choice "Equinoxes/Solstices")
-                    choice
-                  (if (member choice '("Ask" ""))
-                      "Holidays"
-                    (format "%s Holidays" choice)))))
-     (list start-year end-year which name)))
-  (unless y2 (setq y2 y1))
-  (message "Computing holidays...")
-  (let ((calendar-holidays (or l calendar-holidays))
-        (title (or label "Holidays"))
-        (displayed-month 2)
-        (displayed-year y1)
-        (calendar-total-months 12)
-        holiday-list)
-    (while (<= displayed-year y2)
-      (setq holiday-list (append holiday-list (calendar-holiday-list)))
-      (setq displayed-year (1+ displayed-year)))
-    (save-current-buffer
-      (calendar-in-read-only-buffer holiday-buffer
-        (calendar-set-mode-line
-         (if (= y1 y2)
-             (format "%s for %s" title y1)
-           (format "%s for %s-%s" title y1 y2)))
-        (insert
-         (mapconcat
-          (lambda (x) (concat (calendar-date-string (car x))
-                              ": " (cadr x)))
-          holiday-list "\n")))
-      (message "Computing holidays...done"))))
-
-;;;###autoload
-(defalias 'holiday-list 'list-holidays)
-
-;;;###diary-autoload
 (defun calendar-check-holidays (date)
-  "Check the list of holidays for any that occur on DATE.
-DATE is a list (month day year).  This function considers the
-holidays from the list `calendar-holidays', and returns a list of
-strings describing those holidays that apply on DATE, or nil if none do."
+  "The names of the holidays in `calendar-holidays' that fall on DATE,
+\(MONTH DAY YEAR), or nil."
   (let ((displayed-month (calendar-extract-month date))
         (displayed-year (calendar-extract-year date))
         (calendar-total-months 1)
         holiday-list)
     (calendar-increment-month displayed-month displayed-year 1)
     (dolist (h (calendar-holiday-list) holiday-list)
-      (if (calendar-date-equal date (car h))
-          (setq holiday-list (append holiday-list (cdr h)))))))
+      (when (calendar-date-equal date (car h))
+        (setq holiday-list (append holiday-list (cdr h)))))))
 
-
+;;;###autoload
 (defun holiday-in-range (d1 d2)
-  "Generate a list of all holidays in range from absolute date D1 to D2."
+  "The holidays from absolute day D1 to D2, as ((MONTH DAY YEAR) STRING)."
   (let* ((start (calendar-gregorian-from-absolute d1))
+         (end (calendar-gregorian-from-absolute d2))
          (displayed-month (calendar-extract-month start))
          (displayed-year (calendar-extract-year start))
          (calendar-total-months 3)
-         (end (calendar-gregorian-from-absolute d2))
-         (end-month (calendar-extract-month end))
-         (end-year (calendar-extract-year end))
-         (number-of-intervals
-          (1+ (/ (calendar-interval displayed-month displayed-year
-                                    end-month end-year)
-                 3)))
-         holidays in-range a)
+         (windows (1+ (/ (calendar-interval displayed-month displayed-year
+                                            (calendar-extract-month end) (calendar-extract-year end))
+                         3)))
+         holidays)
     (calendar-increment-month displayed-month displayed-year 1)
-    (dotimes (_ number-of-intervals)
+    (dotimes (_ windows)
       (setq holidays (append holidays (calendar-holiday-list)))
       (calendar-increment-month displayed-month displayed-year 3))
-    (dolist (hol holidays)
-      (and (car hol)
-           (setq a (calendar-absolute-from-gregorian (car hol)))
-           (and (<= d1 a) (<= a d2))
-           (setq in-range (append (list hol) in-range))))
-    in-range))
+    (seq-filter (lambda (h) (<= d1 (calendar-absolute-from-gregorian (car h)) d2)) holidays)))
 
+;;;; The forms
 
-(declare-function x-popup-menu "menu.c" (position menu))
-
-;;;###cal-autoload
-(defun calendar-cursor-holidays (&optional date event)
-  "Find holidays for the date specified by the cursor in the calendar window.
-Optional DATE is a list (month day year) to use instead of the
-cursor position.  EVENT specifies a buffer position to use for a date."
-  (interactive (list nil last-nonmenu-event))
-  (message "Checking holidays...")
-  (or date (setq date (calendar-cursor-to-date t event)))
-  (let ((date-string (calendar-date-string date))
-        (holiday-list (calendar-check-holidays date))
-        selection msg)
-    (if (mouse-event-p event)
-        (and (setq selection (cal-menu-x-popup-menu event
-                                 (format "Holidays for %s" date-string)
-                               (if holiday-list
-                                   (mapcar 'list holiday-list)
-                                 '("None"))))
-             (call-interactively selection))
-    (if (not holiday-list)
-        (message "No holidays known for %s" date-string)
-      (if (<= (length (setq msg
-                            (format "%s:  %s" date-string
-                                    (mapconcat 'identity holiday-list ";  "))))
-              (frame-width))
-          (message "%s" msg)
-        (calendar-in-read-only-buffer holiday-buffer
-          (calendar-set-mode-line date-string)
-          (insert (mapconcat 'identity holiday-list "\n")))
-        (message "Checking holidays...done"))))))
-
-;; FIXME move to calendar?
-;;;###cal-autoload
-(defun calendar-mark-holidays (&optional event)
-  "Mark notable days in the calendar window.
-If EVENT is non-nil, it's an event indicating the buffer position to
-use instead of point."
-  (interactive (list last-nonmenu-event))
-  ;; If called from a menu, with the calendar window not selected.
-  (with-current-buffer
-      (if event (calendar-event-buffer event)
-        (current-buffer))
-    (setq calendar-mark-holidays t)
-    (message "Marking holidays...")
-    (dolist (holiday (calendar-holiday-list))
-      (calendar-mark-visible-date (car holiday) calendar-holiday-marker))
-    (message "Marking holidays...done")))
-
-;; Below are the functions that calculate the dates of holidays; these
-;; are eval'ed in the function calendar-holiday-list.  If you
-;; write other such functions, be sure to imitate the style used below.
-;; Remember that each function must return a list of items of the form
-;; ((month day year) string) of VISIBLE dates in the calendar window.
-
+;;;###autoload
 (defun holiday-fixed (month day string)
-  "Holiday on MONTH, DAY (Gregorian) called STRING.
-If MONTH, DAY is visible, the value returned is the list (((MONTH DAY year)
-STRING)).  Returns nil if it is not visible in the current calendar window."
-  ;; Previously, when the calendar only displays 3 months, the following
-  ;; code was used to determine whether a given month is visible:
-  ;;
-  ;;   (let ((m displayed-month)
-  ;;         (y displayed-year))
-  ;;     (calendar-increment-month m y (- 11 month))
-  ;;     (if (> m 9)                         ; Is November visible?
-  ;;         (list (list (list month day y) string))))
-  ;;
-  ;; Month N is visible if displayed-month = N-1, N, N+1.
-  ;; In particular, November is visible if d-m = 10, 11, 12.
-  ;; This is useful, because we can do a one-sided test:
-  ;; November is visible if d-m > 9. (Similarly, February is visible if
-  ;; d-m < 4.)
-  ;; To determine if December is visible, we can shift the calendar
-  ;; back a month and ask if November is visible; to determine if
-  ;; October is visible, we can shift it forward a month and ask if
-  ;; November is visible; etc.
-  (if-let* ((y (calendar-month-visible-p month)))
-      (list (list (list month day y) string))))
+  "Holiday STRING on MONTH DAY (Gregorian), as (((MONTH DAY YEAR) STRING))
+when that month is in the window, else nil."
+  (when-let* ((y (calendar-month-visible-p month)))
+    (list (list (list month day y) string))))
 
+;;;###autoload
 (defun holiday-float (month dayname n string &optional day)
-  "Holiday called STRING on the Nth DAYNAME after/before MONTH DAY.
-DAYNAME = 0 means Sunday, DAYNAME = 1 means Monday, and so on.  DAY
-defaults to 1 if N > 0, and MONTH's last day otherwise.
-
-If N > 0, use the Nth DAYNAME after MONTH DAY.
-If N < 0, use the Nth DAYNAME before MONTH DAY.
-
-When MONTH DAY falls on DAYNAME, the holiday will be |N|-1 weeks before
-or after MONTH DAY.  For example, with N = +1 (-1) the holiday falls on
-MONTH DAY, and with N = +2 (-2) the holiday falls 1 week after (before)
-MONTH DAY.
-
-If the holiday is visible in the calendar window, returns a
-list (((month day year) STRING)).  Otherwise returns nil."
-  ;; This is messy because the holiday may be visible, while the date
-  ;; on which it is based is not.  For example, the first Monday after
-  ;; December 30 may be visible when January is not.  For large values
-  ;; of |n| the problem is more grotesque.  If we didn't have to worry
-  ;; about such cases, we could just use the original version of this
-  ;; function:
-  ;;  (let ((m displayed-month)
-  ;;        (y displayed-year))
-  ;;    (calendar-increment-month m y (- 11 month))
-  ;;    (if (> m 9); month in year y is visible
-  ;;      (list (list (calendar-nth-named-day n dayname month y day) string)))))
+  "Holiday STRING on the Nth DAYNAME (0 for Sunday) after MONTH DAY when N
+is positive, before it when negative; DAY is 1 by default for a positive N,
+else the month's last day.  As a list of ((MONTH DAY YEAR) STRING) in the
+window."
   (pcase-let*
       ((`(,m1 ,y1 ,m2 ,y2) (calendar-get-month-range))
-       (d1                        ; first possible base date for holiday
-        (+ (calendar-nth-named-absday 1 dayname m1 y1)
-           (* -7 n)
-           (if (> n 0) 1 -7)))
-       (d2                     ; last possible base date for holiday
-        (+ (calendar-nth-named-absday -1 dayname m2 y2)
-           (* -7 n)
-           (if (> n 0) 7 -1)))
+       ;; The first and last base dates whose holiday is in the window.
+       (d1 (+ (calendar-nth-named-absday 1 dayname m1 y1) (* -7 n) (if (> n 0) 1 -7)))
+       (d2 (+ (calendar-nth-named-absday -1 dayname m2 y2) (* -7 n) (if (> n 0) 7 -1)))
        (`(,d1m ,_ ,d1y) (calendar-gregorian-from-absolute d1))
        (`(,d2m ,_ ,d2y) (calendar-gregorian-from-absolute d2)))
-    (let (years dates date d)
-      ;; possible years of base date
+    (let (years dates)
       (if (or (= d1y d2y) (>= month d1m)) (push d1y years))
       (if (and (/= d1y d2y) (<= month d2m)) (push d2y years))
       (dolist (y years)
-        (setq d (or day (if (> n 0)     ; day of base date
-                            1
-                          (calendar-last-day-of-month month y))))
-        (setq date                      ; base date for holiday
-              (calendar-absolute-from-gregorian (list month d y)))
-        (when (and (<= d1 date) (<= date d2))
-          (push (list (calendar-nth-named-day n dayname month y d)
-                      string)
-                dates)))
+        (let* ((d (or day (if (> n 0) 1 (calendar-last-day-of-month month y))))
+               (base (calendar-absolute-from-gregorian (list month d y))))
+          (when (<= d1 base d2)
+            (push (list (calendar-nth-named-day n dayname month y d) string) dates))))
       dates)))
 
-(defun holiday-filter-visible-calendar (hlist)
-  "Filter list of holidays HLIST, and return only the visible ones.
-HLIST is a list of elements of the form (DATE) TEXT."
-  (delq nil (mapcar (lambda (p)
-                      (and (car p) (calendar-date-is-visible-p (car p)) p))
-                    hlist)))
-
+;;;###autoload
 (defun holiday-sexp (sexp string)
-  "Sexp holiday for dates in the calendar window.
-SEXP is an expression in variable `year' that is evaluated to
-give `date'.  STRING is an expression in `date' that evaluates to
-the holiday description of `date'.  If `date' is visible in the
-calendar window, the holiday STRING is on that date.  If date is
-nil, or if the date is not visible, there is no holiday."
+  "Holiday STRING on the date SEXP gives for `year', in the window.
+SEXP and STRING are forms over `year' and `date' respectively; a nil date
+is no holiday."
   (pcase-let ((`(,_ ,y1 ,_ ,y2) (calendar-get-month-range)))
     (holiday-filter-visible-calendar
      (calendar-dlet (year date)
-       (list
-        (progn
-          (setq year y1
-                date (eval sexp t))
-          (list date (if date (eval string t))))
-        (when (/= y1 y2)
-          (setq year y2
-                date (eval sexp t))
-          (list date (if date (eval string t)))))))))
+       (list (progn (setq year y1 date (eval sexp t))
+                    (list date (if date (eval string t))))
+             (when (/= y1 y2)
+               (setq year y2 date (eval sexp t))
+               (list date (if date (eval string t)))))))))
 
 (defun holiday-after (ref n string)
-  "Holiday called STRING on the Nth day after/before REF in the calendar.
-REF is a function that accepts the Year as the argument and returns the
-absolute date of the reference day.  Negative values of N are
-interpreted as days before the reference day."
+  "Holiday STRING N days after (before, when negative) the absolute day
+REF gives for a year, for each year in the window."
   (pcase-let ((`(,_ ,y1 ,_ ,y2) (calendar-get-month-range)))
     (holiday-filter-visible-calendar
-     (list
-      (list (calendar-gregorian-from-absolute (+ n (funcall ref y1)))
-            string)
-      (when (/= y1 y2)
-        (list (calendar-gregorian-from-absolute (+ n (funcall ref y2)))
-              string))))))
+     (list (list (calendar-gregorian-from-absolute (+ n (funcall ref y1))) string)
+           (when (/= y1 y2)
+             (list (calendar-gregorian-from-absolute (+ n (funcall ref y2))) string))))))
 
+;;;###autoload
 (defun holiday-advent (&optional n string)
-  "Date of Nth day after advent (named STRING), if visible in calendar window.
-Negative values of N are interpreted as days before advent.
-STRING is used purely for display purposes.  The return value has
-the form ((MONTH DAY YEAR) STRING), where the date is that of the
-Nth day before or after advent.
-
-For backwards compatibility, if this function is called with no
-arguments, then it returns the value appropriate for advent itself."
-  ;; Backwards compatibility layer.
+  "Holiday STRING N days after Advent Sunday (before, when negative); with
+no N, Advent itself."
   (if (not n)
       (holiday-advent 0 "Advent")
-    (holiday-after
-     ;; The absolute date of Advent in YEAR.
-     (lambda (year)
-       (calendar-dayname-on-or-before
-        0
-        (calendar-absolute-from-gregorian
-         (list 12 3 year))))
-     n string)))
+    (holiday-after (lambda (year)
+                     (calendar-dayname-on-or-before 0 (calendar-absolute-from-gregorian (list 12 3 year))))
+                   n string)))
 
+(defconst holiday--easter-days
+  '((-46 "Ash Wednesday") (-2 "Good Friday") (0 "Easter Sunday"))
+  "The days round Easter `holiday-easter-etc' lists by default.")
+
+(defconst holiday--easter-all-days
+  '((-63 "Septuagesima Sunday") (-56 "Sexagesima Sunday") (-49 "Shrove Sunday")
+    (-48 "Shrove Monday") (-47 "Shrove Tuesday") (-14 "Passion Sunday") (-7 "Palm Sunday")
+    (-3 "Maundy Thursday") (35 "Rogation Sunday") (39 "Ascension Day")
+    (49 "Pentecost (Whitsunday)") (50 "Whitmonday") (56 "Trinity Sunday") (60 "Corpus Christi"))
+  "The days round Easter it lists too when `calendar-christian-all-holidays-flag'.")
+
+;;;###autoload
 (defun holiday-easter-etc (&optional n string)
-  "Date of Nth day after Easter (named STRING), if visible in calendar window.
-Negative values of N are interpreted as days before Easter.
-STRING is used purely for display purposes.  The return value has
-the form ((MONTH DAY YEAR) STRING), where the date is that of the
-Nth day before or after Easter.
-
-For backwards compatibility, if this function is called with no
-arguments, then it returns a list of \"standard\" Easter-related
-holidays (with more entries if `calendar-christian-all-holidays-flag'
-is non-nil)."
-  ;; Backwards compatibility layer.
-  (if (not n)
-      (apply 'append
-             (mapcar (lambda (e)
-                       (apply 'holiday-easter-etc e))
-                     ;; The combined list is not in order.
-                     (append
-                      (if calendar-christian-all-holidays-flag
-                          '((-63 "Septuagesima Sunday")
-                            (-56 "Sexagesima Sunday")
-                            (-49 "Shrove Sunday")
-                            (-48 "Shrove Monday")
-                            (-47 "Shrove Tuesday")
-                            (-14 "Passion Sunday")
-                            (-7 "Palm Sunday")
-                            (-3 "Maundy Thursday")
-                            (35 "Rogation Sunday")
-                            (39 "Ascension Day")
-                            (49 "Pentecost (Whitsunday)")
-                            (50 "Whitmonday")
-                            (56 "Trinity Sunday")
-                            (60 "Corpus Christi")))
-                      '((-46 "Ash Wednesday")
-                        (-2 "Good Friday")
-                        (0 "Easter Sunday")))))
-    (holiday-after #'holiday-easter-etc-abs n string)))
+  "Holiday STRING N days after Western Easter (before, when negative).
+With no N, the days round Easter: `holiday--easter-days', and
+`holiday--easter-all-days' when `calendar-christian-all-holidays-flag'."
+  (if n
+      (holiday-after #'holiday-easter-etc-abs n string)
+    (mapcan (lambda (e) (apply #'holiday-easter-etc e))
+            (append (and calendar-christian-all-holidays-flag holiday--easter-all-days)
+                    holiday--easter-days))))
 
 (defun holiday-easter-etc-abs (y)
-  "Return the absolute date of Easter in Year."
+  "The absolute day of Western Easter in year Y."
   (let* ((century (1+ (/ y 100)))
-         (shifted-epact               ; age of moon for April 5...
-          (% (+ 14 (* 11 (% y 19)) ; ...by Nicaean rule
-                (-     ; ...corrected for the Gregorian century rule
-                 (/ (* 3 century) 4))
-                (/       ; ...corrected for Metonic cycle inaccuracy
-                 (+ 5 (* 8 century)) 25)
-                (* 30 century))       ; keeps value positive
-             30))
-         (adjusted-epact              ; adjust for 29.5 day month
-          (if (or (zerop shifted-epact)
-                  (and (= shifted-epact 1) (< 10 (% y 19))))
-              (1+ shifted-epact)
-            shifted-epact))
-         (paschal-moon ; day after the full moon on or after March 21
-          (- (calendar-absolute-from-gregorian (list 4 19 y))
-             adjusted-epact))
-         (abs-easter (calendar-dayname-on-or-before 0 (+ paschal-moon 7))))
-    abs-easter))
+         ;; The age of the moon for April 5, by the Nicaean rule, with
+         ;; Gregorian century and Metonic corrections.
+         (shifted-epact (% (+ 14 (* 11 (% y 19)) (- (/ (* 3 century) 4))
+                              (/ (+ 5 (* 8 century)) 25) (* 30 century))
+                           30))
+         (adjusted-epact (if (or (zerop shifted-epact)
+                                 (and (= shifted-epact 1) (< 10 (% y 19))))
+                             (1+ shifted-epact)
+                           shifted-epact))
+         (paschal-moon (- (calendar-absolute-from-gregorian (list 4 19 y)) adjusted-epact)))
+    (calendar-dayname-on-or-before 0 (+ paschal-moon 7))))
 
-
-;; Prior call to calendar-julian-from-absolute will autoload cal-julian.
-(declare-function calendar-julian-to-absolute "cal-julian" (date))
-
+;;;###autoload
 (defun holiday-greek-orthodox-easter (&optional n string)
-  "Date of Nth day after Easter (named STRING), if visible in calendar window.
-It is calculated according to the rule of the Council of Nicaea.
-Negative values of N are interpreted as days before Easter.
-STRING is used purely for display purposes.  The return value has
-the form ((MONTH DAY YEAR) STRING), where the date is that of the
-Nth day before or after Easter.
-
-For backwards compatibility, if this function is called with no
-arguments, it returns the date of Pascha (Greek Orthodox Easter)."
-  (or string (setq string "Pascha (Greek Orthodox Easter)"))
-  (holiday-after #'holiday-greek-orthodox-easter-abs (or n 0) string))
+  "Holiday STRING N days after Orthodox Easter (before, when negative),
+by the rule of the Council of Nicaea; with no N, Pascha itself."
+  (holiday-after #'holiday-greek-orthodox-easter-abs (or n 0)
+                 (or string "Pascha (Greek Orthodox Easter)")))
 
 (defun holiday-greek-orthodox-easter-abs (y)
-  "Return the absolute date of Easter in Year."
+  "The absolute day of Orthodox Easter in Gregorian year Y."
   (let* ((julian-year (calendar-extract-year
-                       (calendar-julian-from-absolute
-                        (calendar-absolute-from-gregorian
-                         (list 3 31 y)))))
-         (shifted-epact                 ; age of moon for April 5
-          (% (+ 14
-                (* 11 (% julian-year 19)))
-             30))
-         (paschal-moon      ; day after full moon on or after March 21
-          (- (calendar-julian-to-absolute (list 4 19 julian-year))
-             shifted-epact))
-	 (abs-easter (calendar-dayname-on-or-before 0 (+ paschal-moon 7))))
-    abs-easter))
+                       (calendar-julian-from-absolute (calendar-absolute-from-gregorian (list 3 31 y)))))
+         (shifted-epact (% (+ 14 (* 11 (% julian-year 19))) 30))
+         (paschal-moon (- (calendar-julian-to-absolute (list 4 19 julian-year)) shifted-epact)))
+    (calendar-dayname-on-or-before 0 (+ paschal-moon 7))))
+
+;;;; The Julian calendar
+
+(defun calendar-julian-to-absolute (date)
+  "The absolute day of the Julian DATE, (MONTH DAY YEAR)."
+  (let ((month (calendar-extract-month date))
+        (year (calendar-extract-year date)))
+    (+ (calendar-day-number date)
+       ;; A Julian leap year that is no Gregorian one.
+       (if (and (zerop (% year 100)) (not (zerop (% year 400))) (> month 2)) 1 0)
+       (* 365 (1- year))
+       (/ (1- year) 4)
+       -2)))
+
+(defun calendar-julian-from-absolute (date)
+  "The Julian date (MONTH DAY YEAR) of the absolute day DATE."
+  (let* ((approx (/ (+ date 2) 366))
+         (year (+ approx (calendar-sum y approx
+                                       (>= date (calendar-julian-to-absolute (list 1 1 (1+ y))))
+                                       1)))
+         (month (1+ (calendar-sum m 1
+                                  (> date (calendar-julian-to-absolute
+                                           (list m (if (and (= m 2) (zerop (% year 4))) 29
+                                                     (aref [31 28 31 30 31 30 31 31 30 31 30 31] (1- m)))
+                                                 year)))
+                                  1))))
+    (list month (- date (1- (calendar-julian-to-absolute (list month 1 year)))) year)))
+
+;;;###autoload
+(defun holiday-julian (month day string)
+  "Holiday STRING on the Julian MONTH DAY, at the Gregorian dates in the window."
+  (pcase-let ((`(,_ ,y1 ,_ ,y2) (calendar-get-month-range)))
+    (holiday-filter-visible-calendar
+     (mapcar (lambda (year)
+               (list (calendar-gregorian-from-absolute
+                      (calendar-julian-to-absolute (list month day year)))
+                     string))
+             (delete-dups (list (1- y1) y1 y2))))))
 
 (provide 'holidays)
 

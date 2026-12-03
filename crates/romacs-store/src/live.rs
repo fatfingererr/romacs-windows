@@ -380,6 +380,162 @@ mod tests {
         assert!(counts().iter().all(|&n| n == 0));
     }
 
+    /// What a lifecycle run holds besides its two stores' heads: buffers
+    /// taken out or cloned, snapshots and open transactions.
+    #[derive(Default)]
+    struct Held {
+        loose: Vec<Buffer<H>>,
+        snaps: Vec<Arc<Buffer<H>>>,
+        txns: Vec<Txn<H>>,
+    }
+
+    /// The ids a lifecycle run's texts take, in each store.
+    const TEXTS: [TextId; 3] = [TextId(1), TextId(2), TextId(3)];
+    /// Handles a log without its open chunk's append token writes from.
+    const SPECULATIVE: u32 = 100;
+
+    /// Every buffer STORES and HELD hold.
+    fn buffers<'a>(stores: &'a [Store<H>; 2], held: &'a Held) -> Vec<&'a Buffer<H>> {
+        let heads = stores
+            .iter()
+            .flat_map(|s| TEXTS.iter().filter_map(|&id| s.head(id)));
+        heads
+            .chain(&held.loose)
+            .chain(held.snaps.iter().map(|s| &**s))
+            .chain(held.txns.iter().map(Txn::buffer))
+            .collect()
+    }
+
+    /// The lifecycle invariant: one append token at most for an open
+    /// chunk; no slot that no live buffer reads holds an op of a log
+    /// without the token (a transaction's, a writable clone's), so what
+    /// one abandons is freed; and each handle's copies are what the walk
+    /// finds.
+    fn check_lifecycle(stores: &[Store<H>; 2], held: &Held, step: usize) {
+        let all = buffers(stores, held);
+        let mut tokens: Vec<_> = all.iter().filter_map(|b| b.log.token()).collect();
+        tokens.sort_unstable();
+        let n = tokens.len();
+        tokens.dedup();
+        assert_eq!(tokens.len(), n, "step {step}: two logs append to one chunk");
+        let mut read = rustc_hash::FxHashMap::default();
+        for (chunk, len) in all.iter().flat_map(|b| b.log.chunks()) {
+            let at = read.entry(std::ptr::from_ref(chunk)).or_insert((chunk, 0));
+            at.1 = at.1.max(len);
+        }
+        for (chunk, len) in read.into_values() {
+            for (_, op) in chunk.items_from(len) {
+                let mut unread = |v: &H| {
+                    assert!(
+                        !matches!(v, H::Handle(id) if *id >= SPECULATIVE),
+                        "step {step}: {v:?} is unread in a chunk"
+                    );
+                };
+                op_values(&mut Seen::default(), &mut unread, op);
+            }
+        }
+        let met = walked(|w| {
+            for b in &all {
+                w.buffer(b);
+            }
+            held.txns.iter().flat_map(Txn::ops).for_each(|op| w.op(op));
+        });
+        assert_eq!(met, counts(), "step {step}");
+    }
+
+    /// One random lifecycle step: insert, remove, put a buffer or its
+    /// clone back, clone, snapshot, begin, edit, commit (to its store or
+    /// another, from a base current or stale), abort or drop.
+    fn life_step(
+        next: &mut impl FnMut(usize) -> usize,
+        stores: &mut [Store<H>; 2],
+        held: &mut Held,
+    ) {
+        let (s, id) = (next(2), TEXTS[next(3)]);
+        let seed = next(1 << 30) as u64;
+        let edit = |b: &mut Buffer<H>, off: u32| {
+            let op = random_op(&mut stream(seed), b.text(), off);
+            let mut place = b.whole();
+            let _ = b.apply(op, &mut place);
+        };
+        // A log without the token writes from SPECULATIVE on.
+        let off = |b: &Buffer<H>| {
+            if b.log.token().is_some() {
+                0
+            } else {
+                SPECULATIVE
+            }
+        };
+        match next(12) {
+            0 => stores[s].insert(id, Buffer::new(&Piece::plain(&"x".repeat(16)), true)),
+            1 => held.loose.extend(stores[s].remove(id)),
+            2 if !held.loose.is_empty() => {
+                let k = next(held.loose.len());
+                let b = if next(2) == 0 {
+                    held.loose.swap_remove(k)
+                } else {
+                    held.loose[k].clone()
+                };
+                stores[s].insert(id, b);
+            }
+            3 => {
+                let all = buffers(stores, held);
+                if !all.is_empty() {
+                    let b = all[next(all.len())].clone();
+                    held.loose.push(b);
+                }
+            }
+            4 => held.snaps.extend(stores[s].snapshot(id)),
+            5 => held.txns.extend(stores[s].begin(id, Place::whole(0))),
+            6 if !held.txns.is_empty() => {
+                let k = next(held.txns.len());
+                let t = &mut held.txns[k];
+                let op = random_op(&mut stream(seed), t.buffer().text(), SPECULATIVE);
+                let _ = t.apply(op);
+            }
+            7 if !held.txns.is_empty() => {
+                let t = held.txns.swap_remove(next(held.txns.len()));
+                let _ = stores[s].commit(t);
+            }
+            8 if !held.txns.is_empty() => drop(held.txns.swap_remove(next(held.txns.len()))),
+            9 => {
+                let edit = stores[s]
+                    .head(id)
+                    .map(|b| (random_op(&mut stream(seed), b.text(), off(b)), b.whole()));
+                if let Some((op, mut place)) = edit {
+                    let _ = stores[s].apply(id, op, &mut place);
+                }
+            }
+            10 if !held.loose.is_empty() => {
+                let k = next(held.loose.len());
+                let b = &mut held.loose[k];
+                let o = off(b);
+                edit(b, o);
+            }
+            _ if !held.snaps.is_empty() && next(2) == 0 => {
+                drop(held.snaps.swap_remove(next(held.snaps.len())));
+            }
+            _ if !held.loose.is_empty() => drop(held.loose.swap_remove(next(held.loose.len()))),
+            _ => {}
+        }
+    }
+
+    /// Two stores of three texts through 4,000 random lifecycle steps: the
+    /// lifecycle invariant after each, and with everything dropped, every
+    /// count zero.
+    #[test]
+    fn a_random_lifecycle_keeps_one_appender_and_frees_what_it_abandons() {
+        let mut stores = [store(), store()];
+        let mut held = Held::default();
+        let mut next = stream(23);
+        for step in 0..4_000 {
+            life_step(&mut next, &mut stores, &mut held);
+            check_lifecycle(&stores, &held, step);
+        }
+        drop((stores, held));
+        assert!(counts().iter().all(|&n| n == 0));
+    }
+
     /// A walk keeps alive what it walked, until it ends: a buffer it was
     /// lent and dropped after cannot be freed and its address reused.
     #[test]
@@ -502,6 +658,38 @@ mod tests {
         }
         assert!(s.head(ID).is_some_and(|b| b.since(0).is_none()), "trimmed");
         assert!(clones() - first <= 20_000);
+        eprintln!("held snapshot: {} clones over 10000 puts", clones() - first);
+        drop(snap);
+    }
+
+    /// A snapshot taken before every put, as a reader's slot published
+    /// each frame holds: the head still appends in place, so each put
+    /// clones only what its op makes, never the open chunk's earlier puts.
+    #[test]
+    fn a_push_after_a_fresh_snapshot_clones_only_what_its_op_makes() {
+        let mut s = store();
+        let first = clones();
+        let mut snap = s.snapshot(ID);
+        for k in 0..10_000_u32 {
+            let before = clones();
+            snap = s.snapshot(ID);
+            apply(
+                &mut s,
+                Op::Props {
+                    range: 0..1,
+                    edit: PropEdit::Put {
+                        key: KEY,
+                        value: H::new(k % 30),
+                        typed: Typed::None,
+                    },
+                },
+            );
+            assert!(clones() - before <= 2, "op {k}: {}", clones() - before);
+        }
+        eprintln!(
+            "snapshot each put: {} clones over 10000 puts",
+            clones() - first
+        );
         drop(snap);
     }
 
@@ -511,7 +699,9 @@ mod tests {
     fn a_trim_copies_no_retained_page() {
         let empty = || Op::Props {
             range: 0..0,
-            edit: PropEdit::Remove { keys: vec![] },
+            edit: PropEdit::Remove {
+                keys: Arc::from([]),
+            },
         };
         for n in [1_000_usize, 100_000] {
             let shared = set(1);

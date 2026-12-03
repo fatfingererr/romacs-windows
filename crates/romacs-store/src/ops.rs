@@ -32,8 +32,9 @@ pub struct Insert<V> {
 pub enum PropEdit<V> {
     /// `put-text-property`.
     Put { key: Key, value: V, typed: Typed },
-    /// `remove-text-properties` / `remove-list-of-text-properties`.
-    Remove { keys: Vec<Key> },
+    /// `remove-text-properties` / `remove-list-of-text-properties`; shared,
+    /// as runs are, so cloning an op is O(1).
+    Remove { keys: Arc<[Key]> },
     /// `set-text-properties`, or a restore: these runs over the range.
     Set { runs: PropRuns<V> },
 }

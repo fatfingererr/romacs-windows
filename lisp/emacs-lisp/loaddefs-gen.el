@@ -24,7 +24,7 @@
 ;;; Commentary:
 
 ;; This package generates the main lisp/loaddefs.el file, as well as
-;; all the other loaddefs files, like calendar/diary-loaddefs.el, etc.
+;; all the other loaddefs files, like org/org-loaddefs.el, etc.
 
 ;; The main entry point is `loaddefs-generate' (normally called
 ;; from loaddefs-generate-batch via lisp/Makefile).
