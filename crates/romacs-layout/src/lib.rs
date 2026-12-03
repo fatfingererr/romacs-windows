@@ -21,12 +21,17 @@ mod fringe;
 mod px;
 mod glyphless;
 mod line;
+pub mod query;
 mod rows;
 mod whole;
 mod window;
 mod wrap;
 #[cfg(test)]
 mod differential_tests;
+pub use query::{
+    place_truncated_left, place_truncated_right, position_at, position_at_xy, query, rows,
+    rows_between, slices_to_text, visible, visible_line_start, x_of,
+};
 pub use rows::Counts;
 use glyphless::Glyphless;
 use fringe::RowMarks;
@@ -339,6 +344,16 @@ impl LayoutEngine {
         let asked = store.kept(columns, |kept| window::ask_window(&placed.snapshot, kept, (px::of(placed.x), px::of(placed.y)), question));
         store.cache.finish();
         asked
+    }
+    /// Answer pure layout QUERY over VIEW and CTX without building a snapshot.
+    pub fn query(
+        &mut self,
+        view: &dyn romacs_layout_input::TextView,
+        ctx: &romacs_layout_input::WindowCtx<'_>,
+        columns: &dyn Columns,
+        q: romacs_layout_input::Query,
+    ) -> Result<romacs_layout_input::Reply, String> {
+        query::query(self, view, ctx, columns, q)
     }
     /// What the layouts so far did (`Counts`), and how often a layout
     /// checked against the whole one differed from it.
