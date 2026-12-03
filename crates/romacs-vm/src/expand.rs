@@ -380,11 +380,21 @@ impl Walk {
     }
 }
 
+/// Whether `expand` rewrites a call headed HEAD: its only gate, so a datum
+/// the compiler meets (`Vm::expr_call`) is rewritten exactly when a tree is.
+pub(crate) fn rewrites(head: &str) -> bool {
+    matches!(head, "`" | "and" | "cl-decf" | "cl-incf" | "cond" | "declare" | "declare-function" | "defface"
+        | "dolist" | "dotimes" | "funcall" | "maphash" | "or" | "pop" | "prog1" | "prog2" | "push"
+        | "save-current-buffer" | "setf" | "unless" | "when" | "with-current-buffer" | "with-temp-buffer")
+}
 pub(crate) fn expand(f: &Form) -> Result<Option<Form>> {
     let Form::List(a) = f else { return Ok(None) };
     let Some(Form::Sym(head)) = a.first() else {
         return Ok(None);
     };
+    if !rewrites(head) {
+        return Ok(None);
+    }
     let args = &a[1..];
     let mut fresh = Fresh;
     let expanded = match head.as_str() {

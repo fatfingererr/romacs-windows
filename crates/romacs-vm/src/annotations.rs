@@ -189,7 +189,7 @@ impl Vm {
             let macros = std::mem::take(&mut self.macros);
             let compiled = self.function(
                 items[0].list().unwrap(),
-                &items[1..],
+                &crate::node::form_nodes(&items[1..]),
                 &NameMap::default(),
                 &crate::LocalSpecials::default(),
             );

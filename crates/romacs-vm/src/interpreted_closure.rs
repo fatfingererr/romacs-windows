@@ -736,7 +736,7 @@ impl Vm {
                         .map(|v| self.expansion_form(v, 0)).collect::<Result<Vec<_>>>()?;
                     let saved_scope = std::mem::replace(&mut self.mutator.dynamic_scope, a[2] == Value::NIL);
                     let saved_captures = std::mem::replace(&mut self.mutator.keep_captures, true);
-                    let result = self.function(&args, &body, &outer, &specials);
+                    let result = self.function(&args, &crate::node::form_nodes(&body), &outer, &specials);
                     self.mutator.dynamic_scope = saved_scope;
                     self.mutator.keep_captures = saved_captures;
                     result?
@@ -780,7 +780,7 @@ impl Vm {
                     } else {
                         let form = self.expansion_form(spec, 0)?;
                         self.mutator.keep_captures = true;
-                        let (function, names) = self.function(&[], &[form], &outer, &specials)?;
+                        let (function, names) = self.function(&[], &[crate::node::Node::F(&form)], &outer, &specials)?;
                         let captures = names.iter().map(|name| values[name]).collect();
                         let body = self.list_value(&[spec]);
                         let thunk = self.alloc_closure(Closure {
