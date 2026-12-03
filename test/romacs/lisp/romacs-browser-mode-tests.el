@@ -280,6 +280,27 @@ without acting; a two-key label narrows on its first key."
         (should (romacs-browser-tests--until (lambda () (equal (romacs-browser-tests--js "document.title") "clicked")))))
       (kill-buffer buffer))))
 
+(ert-deftest romacs-browser-hint-to-a-field-enters-insert-cef ()
+  "Following a hint to a text field enters Insert, and C-g blurs the
+field and returns to Normal.  CEF reports no `:editable-focus' for a
+focus a script makes, which is what a hint does."
+  (romacs-browser-tests--with-cef
+    (let ((buffer (romacs-browser-tests--open
+                   (romacs-browser-tests--file dir "a.html" (format romacs-browser-tests--links "about:blank")))))
+      (with-current-buffer buffer
+        (should (eq romacs-browser-key-state 'normal))
+        (let ((unread-command-events (list ?a)))
+          (should (romacs-browser-hint 'inputs 'follow)))
+        (should (eq romacs-browser-key-state 'insert))
+        (should (romacs-browser-tests--js "document.activeElement.id === 'field'"))
+        (romacs-browser-normal)
+        (should (eq romacs-browser-key-state 'normal))
+        (should (romacs-browser-tests--js "document.activeElement === document.body"))
+        (let ((unread-command-events (list ?s)))
+          (should (romacs-browser-hint 'all 'follow)))
+        (should (eq romacs-browser-key-state 'normal)))
+      (kill-buffer buffer))))
+
 (ert-deftest romacs-browser-insert-types-into-a-field-cef ()
   "Insert focuses the first text field, which the page's state reports;
 keys and text sent there are typed into it, and C-g blurs it."

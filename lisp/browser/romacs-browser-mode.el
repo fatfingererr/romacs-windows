@@ -396,13 +396,17 @@ C-g, for a web app's own shortcuts."
   "Label the page's elements of GROUP, read a label, and do ACTION to its
 element.  GROUP is `links', `inputs' or `all'.  ACTION is `follow'
 \(click it), `new-buffer' (open its link in a new buffer), `yank' (copy
-its link's URL) or `focus' (focus it, and enter Insert)."
+its link's URL) or `focus' (focus it).  Following or focusing a text
+field enters Insert."
   (let* ((page (romacs-browser--page))
          (element (romacs-browser-hint-select page group)))
     (when element
       (pcase action
-        ('follow (romacs-browser-hint-act page element 'follow))
-        ('focus (romacs-browser-hint-act page element 'focus) (romacs-browser--set-key-state 'insert))
+        ((or 'follow 'focus)
+         ;; A focus a script makes is no user's: CEF reports no editable
+         ;; focus for it, so Insert is entered here.
+         (when (eq (romacs-browser-hint-act page element action) 'editable)
+           (romacs-browser--set-key-state 'insert)))
         ('new-buffer (if (plist-get element :href) (romacs-browser-open-url (plist-get element :href) t)
                        (romacs-browser-hint-act page element 'follow)))
         ('yank (let ((url (or (plist-get element :href) (plist-get element :name))))

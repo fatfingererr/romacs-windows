@@ -55,6 +55,8 @@
   };
   const name = (el) => (el.getAttribute('aria-label') || el.innerText || el.value || el.title || el.alt || el.placeholder || '').trim().slice(0, 200);
   const role = (el) => el.getAttribute('role') || el.tagName.toLowerCase();
+  const typesText = (el) => !!el && (el.isContentEditable || el.tagName === 'TEXTAREA' ||
+    (el.tagName === 'INPUT' && !/^(button|checkbox|color|file|hidden|image|radio|range|reset|submit)$/i.test(el.type)));
   let refs = [], host = null, labels = [];
   window.__romacsHints = {
     index(group) {
@@ -109,10 +111,9 @@
     act(ref, action) {
       const el = refs[ref];
       if (!el || !el.isConnected) return false;
-      if (action === 'focus') { el.focus(); return true; }
-      el.click();
-      if (el.matches(selectors.inputs)) el.focus();
-      return true;
+      if (action !== 'focus') el.click();
+      if (action === 'focus' || el.matches(selectors.inputs)) el.focus();
+      return typesText(document.activeElement) ? 'editable' : true;
     }
   };
   return true;
@@ -257,8 +258,11 @@ The labels are removed however the read ends."
                (ignore-errors (romacs-browser--hint-call page "remove")))))))
 
 (defun romacs-browser-hint-act (page element action)
-  "Do ACTION to ELEMENT of PAGE: `follow' clicks it, `focus' focuses it."
-  (romacs-browser--hint-call page "act" (plist-get element :ref) (symbol-name action)))
+  "Do ACTION to ELEMENT of PAGE: `follow' clicks it, `focus' focuses it.
+Returns `editable' when the page's focus is then in a text field, nil
+when the element is gone, else t."
+  (let ((result (romacs-browser--hint-call page "act" (plist-get element :ref) (symbol-name action))))
+    (if (equal result "editable") 'editable result)))
 
 (provide 'romacs-browser-hint)
 ;;; romacs-browser-hint.el ends here
