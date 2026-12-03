@@ -283,9 +283,10 @@ fn first_display_and_margin_changes_scroll_without_point_moving() {
 /// text's start, and cannot add a line's rows to those below it. Five
 /// lines of 70 characters run on across the 100 columns: one row up from
 /// the sixth line's start, on the fourth row, stands at the third row's
-/// start, inside the third line. The iterator port, which as GNU's
-/// iterator passes back over no such newline, laid out from the fourth
-/// line and answered its start, 214, inside that same third row.
+/// start, inside the third line. The iterator port, which passes back
+/// over no such newline, laid out from the fourth line and answered its
+/// start, 214, inside that same third row; pinned GNU -nw, 100 columns of
+/// text, answers (0 214) while its display starts the third row at 201.
 #[test]
 fn rows_over_newlines_shown_as_spaces_do_not_add_up_by_line() {
     let mut s = session();
