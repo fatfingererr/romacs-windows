@@ -404,6 +404,9 @@ impl Newlines for romacs_store::Text {
         if count == 0 || from >= to {
             return Found::default();
         }
+        if count <= 4 {
+            return scan_newlines_forward_small(self, from, to, count);
+        }
         let l0 = self.line_of_byte(from);
         let l1 = self.line_of_byte(to);
         let taken = (l1 - l0).min(count);
@@ -420,6 +423,9 @@ impl Newlines for romacs_store::Text {
         if count == 0 || from <= to {
             return Found::default();
         }
+        if count <= 4 {
+            return scan_newlines_backward_small(self, from, to, count);
+        }
         let l0 = self.line_of_byte(to);
         let l1 = self.line_of_byte(from);
         let taken = (l1 - l0).min(count);
@@ -431,6 +437,42 @@ impl Newlines for romacs_store::Text {
             last: Some(self.byte_of_line(l1 - taken + 1) - 1),
         }
     }
+}
+
+fn scan_newlines_forward_small(
+    text: &romacs_store::Text,
+    mut pos: usize,
+    to: usize,
+    count: usize,
+) -> Found {
+    let mut found = Found::default();
+    while found.count < count {
+        let Some(nl) = text.newline_after(pos, to) else {
+            break;
+        };
+        found.count += 1;
+        found.last = Some(nl);
+        pos = nl + 1;
+    }
+    found
+}
+
+fn scan_newlines_backward_small(
+    text: &romacs_store::Text,
+    mut pos: usize,
+    to: usize,
+    count: usize,
+) -> Found {
+    let mut found = Found::default();
+    while found.count < count {
+        let Some(nl) = text.newline_before(pos, to) else {
+            break;
+        };
+        found.count += 1;
+        found.last = Some(nl);
+        pos = nl;
+    }
+    found
 }
 impl Newlines for TextBody {
     fn next_newline(&self, from: usize, to: usize) -> Option<usize> {

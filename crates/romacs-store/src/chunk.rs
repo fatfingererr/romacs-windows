@@ -386,7 +386,12 @@ impl Chunk {
 
     pub(crate) fn byte_after_newline(&self, k: usize) -> usize {
         let bytes = self.raw_slice();
-        let Some(raw_nl) = memchr::memchr_iter(b'\n', bytes).nth(k) else {
+        let raw_nl = if k + 1 == self.newlines {
+            memchr::memrchr(b'\n', bytes)
+        } else {
+            memchr::memchr_iter(b'\n', bytes).nth(k)
+        };
+        let Some(raw_nl) = raw_nl else {
             return self.gnu_len();
         };
         if self.is_expanded_raw() {
@@ -394,6 +399,22 @@ impl Chunk {
         } else {
             raw_nl + 1
         }
+    }
+
+    pub(crate) fn newline_after_local(&self, from: usize, limit: usize) -> Option<usize> {
+        let limit = limit.min(self.gnu_len());
+        if from >= limit || self.newlines == 0 || self.is_expanded_raw() {
+            return None;
+        }
+        memchr::memchr(b'\n', &self.raw_slice()[from..limit]).map(|i| from + i)
+    }
+
+    pub(crate) fn newline_before_local(&self, lo: usize, hi: usize) -> Option<usize> {
+        let hi = hi.min(self.gnu_len());
+        if lo >= hi || self.newlines == 0 || self.is_expanded_raw() {
+            return None;
+        }
+        memchr::memrchr(b'\n', &self.raw_slice()[lo..hi]).map(|i| lo + i)
     }
 
     pub(crate) fn char_at(&self, local: usize) -> Option<(u32, usize)> {

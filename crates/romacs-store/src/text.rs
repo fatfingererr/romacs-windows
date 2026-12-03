@@ -584,6 +584,23 @@ impl Text {
         if at >= limit {
             return None;
         }
+        let (chunk, before) = self.tree.seek_by(|s| at < s.bytes)?;
+        let start = before.bytes;
+        if !chunk.is_expanded_raw() {
+            let local_end = (limit - start).min(chunk.gnu_len());
+            if let Some(nl) = chunk.newline_after_local(at - start, local_end) {
+                return Some(start + nl);
+            }
+            if start + chunk.gnu_len() >= limit {
+                return None;
+            }
+            let next_line = before.newlines + chunk.summary().newlines;
+            if next_line >= self.tree.summary().newlines {
+                return None;
+            }
+            let nl = self.byte_of_line(next_line + 1) - 1;
+            return (nl < limit).then_some(nl);
+        }
         let line = self.line_of_byte(at);
         if line >= self.tree.summary().newlines {
             return None;
@@ -599,15 +616,24 @@ impl Text {
             return None;
         }
         let prev = at - 1;
-        if self
-            .tree
-            .seek(prev)
-            .is_some_and(|(chunk, start)| chunk.is_newline_at(prev - start))
-        {
+        let (chunk, before) = self.tree.seek_by(|s| prev < s.bytes)?;
+        let start = before.bytes;
+        if !chunk.is_expanded_raw() {
+            let lo = limit.saturating_sub(start);
+            if let Some(nl) = chunk.newline_before_local(lo, prev - start + 1) {
+                return Some(start + nl);
+            }
+            if start <= limit || before.newlines == 0 {
+                return None;
+            }
+            let nl = self.byte_of_line(before.newlines) - 1;
+            return (nl >= limit).then_some(nl);
+        }
+        if chunk.is_newline_at(prev - start) {
             return Some(prev);
         }
-        let start = self.byte_of_line(self.line_of_byte(prev));
-        (start > limit).then(|| start - 1)
+        let line_start = self.byte_of_line(self.line_of_byte(prev));
+        (line_start > limit).then(|| line_start - 1)
     }
 
     /// A reader's cursor over the text: sequential forward and backward reads
@@ -949,6 +975,47 @@ mod tests {
         assert_eq!(pos, 0);
         backward.reverse();
         assert_eq!(backward, expected);
+    }
+
+    #[test]
+    fn newline_after_and_before_cross_chunks_limits_and_raw() {
+        let mut c0 = vec![b'a'; CHUNK_BYTES];
+        c0[10] = b'\n';
+        c0[CHUNK_BYTES - 5] = b'\n';
+        let c1 = vec![b'b'; CHUNK_BYTES]; // no newlines
+        let mut c2 = vec![b'c'; 64];
+        c2[12] = b'\n';
+        c2[50] = b'\n';
+        let text = Text::new(&Piece::from_bytes_chunks([c0, c1, c2], true), true);
+        let nl0 = 10;
+        let nl1 = CHUNK_BYTES - 5;
+        let nl2 = 2 * CHUNK_BYTES + 12;
+        let nl3 = 2 * CHUNK_BYTES + 50;
+        let end = text.len_bytes();
+
+        assert_eq!(text.newline_after(0, end), Some(nl0));
+        assert_eq!(text.newline_after(nl0, end), Some(nl0));
+        assert_eq!(text.newline_after(nl0 + 1, end), Some(nl1));
+        assert_eq!(text.newline_after(nl1 + 1, end), Some(nl2));
+        assert_eq!(text.newline_after(nl1 + 1, nl2), None);
+        assert_eq!(text.newline_after(nl1 + 1, nl2 + 1), Some(nl2));
+        assert_eq!(text.newline_after(nl2 + 1, end), Some(nl3));
+        assert_eq!(text.newline_after(nl3 + 1, end), None);
+
+        assert_eq!(text.newline_before(end, 0), Some(nl3));
+        assert_eq!(text.newline_before(nl3, 0), Some(nl2));
+        assert_eq!(text.newline_before(nl2, 0), Some(nl1));
+        assert_eq!(text.newline_before(nl2, nl1 + 1), None);
+        assert_eq!(text.newline_before(nl2, nl1), Some(nl1));
+        assert_eq!(text.newline_before(nl1, 0), Some(nl0));
+        assert_eq!(text.newline_before(nl0, 0), None);
+
+        let raw = Text::new(&Piece::from_raw_chunks([vec![0x80, b'\n', 0xFF, b'\n', b'x']], true), true);
+        assert_eq!(raw.newline_after(0, raw.len_bytes()), Some(2));
+        assert_eq!(raw.newline_after(3, raw.len_bytes()), Some(5));
+        assert_eq!(raw.newline_before(raw.len_bytes(), 0), Some(5));
+        assert_eq!(raw.newline_before(5, 0), Some(2));
+        assert_eq!(raw.newline_before(2, 0), None);
     }
 
     #[test]
