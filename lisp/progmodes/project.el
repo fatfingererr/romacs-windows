@@ -1956,15 +1956,15 @@ displayed."
   (interactive (list (project--read-project-buffer)))
   (display-buffer-other-frame buffer-or-name))
 
-(defcustom project-buffers-viewer 'project-list-buffers-buffer-menu
+(defcustom project-buffers-viewer 'project-list-buffers-ibuffer
   "Function to use in `project-list-buffers' to render the list.
 
 It should accept two arguments: PROJECT and FILES-ONLY.  The latter
 means that only file-visiting buffers should be displayed."
   :group 'project
   :version "30.1"
-  :type '(radio (function-item project-list-buffers-buffer-menu)
-                (function-item project-list-buffers-ibuffer)))
+  :type '(radio (function-item project-list-buffers-ibuffer)
+                (function-item project-list-buffers-buffer-menu)))
 
 ;;;###autoload
 (defun project-list-buffers (&optional arg)
@@ -1979,36 +1979,9 @@ ARG, show only buffers that are visiting files."
     (funcall project-buffers-viewer pr arg)))
 
 (defun project-list-buffers-buffer-menu (project &optional files-only)
-  "List buffers for PROJECT in Buffer-menu mode.
+  "List buffers for PROJECT using Ibuffer.
 If FILES-ONLY is non-nil, only show the file-visiting buffers."
-  (let ((buffer-list-function
-         (lambda ()
-           (seq-filter
-            (lambda (buffer)
-              (let ((name (buffer-name buffer))
-                    (file (buffer-file-name buffer)))
-                (and (or Buffer-menu-show-internal
-                         (not (string= (substring name 0 1) " "))
-                         file)
-                     (not (eq buffer (current-buffer)))
-                     (or file (not Buffer-menu-files-only)))))
-            (project-buffers project)))))
-    (display-buffer
-     (if (version< emacs-version "29.0.50")
-         (let ((buf (list-buffers-noselect
-                     files-only (with-current-buffer
-                                    (get-buffer-create "*Buffer List*")
-                                  (setq-local Buffer-menu-show-internal nil)
-                                  (let ((Buffer-menu-files-only files-only))
-                                    (funcall buffer-list-function))))))
-           (with-current-buffer buf
-             (setq-local revert-buffer-function
-                         (lambda (&rest _ignored)
-                           (list-buffers--refresh
-                            (funcall buffer-list-function))
-                           (tabulated-list-print t))))
-           buf)
-       (list-buffers-noselect files-only buffer-list-function)))))
+  (project-list-buffers-ibuffer project files-only))
 
 (defun project-list-buffers-ibuffer (project &optional files-only)
   "List buffers for PROJECT using Ibuffer.

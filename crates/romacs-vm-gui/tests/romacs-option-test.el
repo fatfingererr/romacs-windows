@@ -102,9 +102,14 @@ types, choices and hooks.")
       (romacs-should (= (symbol-value option) 3)))))
 
 (romacs-deftest romacs-option-faces-are-read-not-written ()
-  (let ((record (romacs-option-describe 'Buffer-menu-buffer)))
-    (romacs-should (eq (plist-get record :kind) 'face))
-    (romacs-should (eq (plist-get record :name) 'buffer-menu-buffer)))
+  (let ((alias 'romacs-option-test-bold))
+    (unwind-protect
+        (progn
+          (put alias 'face-alias 'bold)
+          (let ((record (romacs-option-describe alias)))
+            (romacs-should (eq (plist-get record :kind) 'face))
+            (romacs-should (eq (plist-get record :name) 'bold))))
+      (put alias 'face-alias nil)))
   (romacs-should-error (romacs-option-set 'bold '((t :weight bold))) :type 'user-error)
   (romacs-should (assq 'bold (romacs-option-search "bold" :kind 'face))))
 

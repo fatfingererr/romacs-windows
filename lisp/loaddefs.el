@@ -14448,33 +14448,6 @@ mode.
 (register-definition-prefixes "hilit-chg" '("highlight-" "hilit-chg-"))
 
 
-;;; Generated autoloads from hippie-exp.el
-
-(defvar hippie-expand-try-functions-list '(try-complete-file-name-partially try-complete-file-name try-expand-all-abbrevs try-expand-list try-expand-line try-expand-dabbrev try-expand-dabbrev-all-buffers try-expand-dabbrev-from-kill try-complete-lisp-symbol-partially try-complete-lisp-symbol)
-"The list of expansion functions tried in order by `hippie-expand'.
-To change the behavior of `hippie-expand', remove, change the order of,
-or insert functions in this list.")
-(custom-autoload 'hippie-expand-try-functions-list "hippie-exp" t)
-(autoload 'hippie-expand "hippie-exp"
-"Try to expand text before point, using multiple methods.
-The expansion functions in `hippie-expand-try-functions-list' are
-tried in order, until a possible expansion is found.  Repeated
-application of `hippie-expand' inserts successively possible
-expansions.
-With a positive numeric argument, jumps directly to the ARG next
-function in this list.  With a negative argument or just \\[universal-argument],
-undoes the expansion.
-
-(fn ARG)" t)
-(autoload 'make-hippie-expand-function "hippie-exp"
-"Construct a function similar to `hippie-expand'.
-Make it use the expansion functions in TRY-LIST.  An optional second
-argument VERBOSE non-nil makes the function verbose.
-
-(fn TRY-LIST &optional VERBOSE)")
-(register-definition-prefixes "hippie-exp" '("he-" "hippie-expand-" "try-"))
-
-
 ;;; Generated autoloads from hl-line.el
 
 (autoload 'hl-line-mode "hl-line"
@@ -14824,6 +14797,16 @@ If optional argument FILES-ONLY is non-nil, then add a filter for
 buffers which are visiting a file.
 
 (fn &optional FILES-ONLY)" t)
+(defalias 'list-buffers #'ibuffer)
+(defalias 'buffer-menu #'ibuffer)
+(defalias 'buffer-menu-other-window #'ibuffer-other-window)
+(autoload 'list-buffers-noselect "ibuffer"
+"Create and return an Ibuffer buffer listing buffers without selecting it.
+If FILES-ONLY is non-nil, list only file-visiting buffers.
+If BUFFER-LIST is non-nil (a list of buffers or a function returning one),
+restrict the listing to those buffers.
+
+(fn &optional FILES-ONLY BUFFER-LIST)")
 (autoload 'ibuffer-other-window "ibuffer"
 "Like `ibuffer', but displayed in another window by default.
 If optional argument FILES-ONLY is non-nil, then add a filter for
