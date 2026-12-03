@@ -368,15 +368,21 @@ impl Itree {
         self.fix(t);
     }
 
-    /// POS..POS+LEN deleted (GNU's `itree_delete_gap`); the overlays it
-    /// emptied that evaporate.
+    /// POS..POS+LEN deleted (GNU's `itree_delete_gap`); then, as buffer.c's
+    /// `adjust_overlays_for_delete_in_buffer`, the empty evaporating
+    /// overlays at POS.
     pub(crate) fn delete_gap(&mut self, pos: usize, len: usize) -> Vec<AnchorId> {
+        self.del_in(self.root, narrow(pos), narrow(len));
         let mut emptied = Vec::new();
-        self.del_in(self.root, narrow(pos), narrow(len), &mut emptied);
+        self.walk(&|limit| limit >= pos, &|b| b <= pos, &mut |h| {
+            if h.begin == pos && h.end == pos && h.ov.evaporate {
+                emptied.push(h.id);
+            }
+        });
         emptied
     }
 
-    fn del_in(&mut self, t: u32, pos: u32, len: u32, out: &mut Vec<AnchorId>) {
+    fn del_in(&mut self, t: u32, pos: u32, len: u32) {
         if t == NIL {
             return;
         }
@@ -395,18 +401,15 @@ impl Itree {
         if begin > pos.saturating_add(len) {
             self.apply(r, len.wrapping_neg());
         } else {
-            self.del_in(r, pos, len, out);
+            self.del_in(r, pos, len);
         }
-        self.del_in(l, pos, len, out);
+        self.del_in(l, pos, len);
         let n = self.n_mut(t);
         if pos < begin {
             n.begin = pos.max(begin.saturating_sub(len));
         }
         if end > pos {
             n.end = pos.max(end.saturating_sub(len));
-            if n.begin == n.end && n.ov.evaporate {
-                out.extend(n.id);
-            }
         }
         self.fix(t);
     }

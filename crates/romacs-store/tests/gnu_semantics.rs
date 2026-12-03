@@ -572,6 +572,47 @@ fn set_buffer_multibyte_moves_positions_with_their_characters() {
     assert_eq!(places(&b), (0, 2, 4));
 }
 
+/// A deletion evaporates the empty evaporating overlays at its start
+/// once positions are updated (buffer.c's
+/// `adjust_overlays_for_delete_in_buffer`), and no other. Decoding unibyte
+/// `E3 81 82 x` leaves an evaporating overlay over 2..4 empty at 2:
+/// deleting the `x` detaches it. With an `a` before, deleting the `a`
+/// moves it to 2 and keeps it. GNU: `(nil nil)` and `(buffer 2)`.
+#[test]
+fn a_deletion_evaporates_the_empty_overlays_at_its_start() {
+    for (prefix, cut, kept) in [(&b""[..], 3..4, None), (b"a", 0..1, Some(3..3))] {
+        let octets = [prefix, &b"\xe3\x81\x82x"[..]].concat();
+        let mut b = unibyte(&octets);
+        let at = |b: &Shown, c: usize| b.text().byte_of_char(c);
+        let range = at(&b, prefix.len() + 1)..at(&b, prefix.len() + 3);
+        b.ok(Op::Overlay {
+            id: id(1),
+            edit: OverlayEdit::Make {
+                range,
+                front_advance: false,
+                rear_advance: false,
+                owner: 0,
+            },
+        });
+        b.ok(Op::Overlay {
+            id: id(1),
+            edit: OverlayEdit::Evaporate(true),
+        });
+        b.ok(Op::SetMultibyte(Recode::Decode));
+        let p = prefix.len() + 3;
+        assert_eq!(b.overlays().range(id(1)), Some(p..p));
+        let gone = b
+            .apply(Op::Delete {
+                range: cut,
+                keep: false,
+            })
+            .expect("in range")
+            .evaporated;
+        assert_eq!(gone.is_empty(), kept.is_some());
+        assert_eq!(b.overlays().range(id(1)), kept);
+    }
+}
+
 /// An empty overlay at `overlays-in`'s end counts only at the text's end
 /// (buffer.c's `overlays_in` tests Z): in `abcd` narrowed to 1..3, one at
 /// 3 is not in `(overlays-in 1 3)`; at 5, unnarrowed, it is in
