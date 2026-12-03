@@ -19,7 +19,8 @@ a Lean project.
 - When elan cannot say which toolchain serves a project (`unresolved`), no
   program runs: the person or the agent is told to check `lean-toolchain`.
 - An agent's Lean tools are the pinned toolchain's `lean-beam-mcp`, attached
-  as is, with a note on its call shape (the workspace root) and its first
+  as is under the name `lean-beam` (not `lean`, a name people give their own
+  Lean MCP servers), with a note on its call shape (the workspace root) and its first
   tools. A toolchain without it gives the session a note naming the pin and
   `lake build` instead; never a beam from another toolchain (each bundles
   its own Lean).
@@ -42,5 +43,10 @@ a Lean project.
   the same file; the oleans are mapped and shared, so it costs its own heap
   (about 300 MiB over 1.7 GiB on a file that imports Lean).
 - Colours past the keywords are the server's semantic tokens.
+- Indentation is meaning in Lean, so RET never reindents the line it ends
+  (`electric-indent-inhibit`).
+- Lake itself may change a project's pin and install it when a dependency
+  needs a newer Lean (`lake serve` without a manifest): that is Lake's, as in
+  every Lean editor, not a program Romacs runs.
 - The goal window is on `C-c C-i`, Lean's usual key for it; not on a `C-g`
   chord, since a `C-g` that reaches a busy editor quits.

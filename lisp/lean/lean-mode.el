@@ -185,12 +185,16 @@ and \\[lean-build] builds the project.  The input method
   (setq-local comment-end "")
   (setq-local font-lock-defaults '(lean-font-lock-keywords))
   (setq-local indent-line-function #'lean-indent-line)
+  ;; Indentation is meaning in Lean: RET indents the new line only.
+  (setq-local electric-indent-inhibit t)
   (setq-local eglot-extend-to-xref t)
   ;; Lake may build before it answers: never wait for it while the file
   ;; opens, and Flymake shows its diagnostics as they come.
   (setq-local eglot-sync-connect nil)
   (add-hook 'project-find-functions #'lean--lsp-project nil t)
   (add-hook 'post-command-hook #'lean-goal--follow nil t)
+  ;; A goal asked for before the server came is asked for again.
+  (add-hook 'eglot-managed-mode-hook #'lean-goal--follow nil t)
   (when lean-input-method (activate-input-method lean-input-method))
   (add-hook 'hack-local-variables-hook #'lean--start-server nil t))
 

@@ -110,7 +110,7 @@ TOOLCHAIN's Lean MCP server, or, with no BEAM, why there is none and what
 to use instead."
   (let ((name (plist-get toolchain :name)))
     (pcase (plist-get toolchain :status)
-      ((guard beam) (format "%s is a Lean project.  Lean's own MCP server is attached as `lean': pass it {\"workspace\":{\"root\":%S}}.  lean_todo lists the file's sorries with their goals, lean_run_at tries a tactic without saving, and lean_sync checks the saved file."
+      ((guard beam) (format "%s is a Lean project.  Lean's own MCP server is attached as `lean-beam': pass it {\"workspace\":{\"root\":%S}}.  lean_todo lists the file's sorries with their goals, lean_run_at tries a tactic without saving, and lean_sync checks the saved file."
                             root root))
       ('none (format "%s is a Lean project, but no Lean toolchain is installed: install elan (https://github.com/leanprover/elan) for `lake' and `lean'."
                      root))
@@ -136,7 +136,7 @@ instead."
            (beam (lean-toolchain-program toolchain "lean-beam-mcp"))
            (note (lean-agent--note (directory-file-name root) toolchain beam)))
       (if beam
-          (list :mcp-servers (list (list "lean" :command beam)) :note note)
+          (list :mcp-servers (list (list "lean-beam" :command beam)) :note note)
         (list :note note)))))
 
 ;;;###autoload (add-hook 'romacs-agent-directory-functions #'lean-agent-session-extras)

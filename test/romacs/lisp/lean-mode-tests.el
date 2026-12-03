@@ -113,7 +113,7 @@ files to it (a batch world loads no bundled autoloads)."
       (cl-letf (((symbol-function 'lean-toolchain) (lambda (_dir) ready)))
         (let ((extras (lean-agent-session-extras default-directory)))
           (should (equal (plist-get extras :mcp-servers)
-                         `(("lean" :command ,(expand-file-name "bin/lean-beam-mcp")))))
+                         `(("lean-beam" :command ,(expand-file-name "bin/lean-beam-mcp")))))
           ;; The agent is told the root its calls name.
           (should (string-match-p (regexp-quote (format "{\"root\":%S}" root)) (plist-get extras :note)))))
       ;; An older toolchain, with no beam: the agent is told to use Lake.
@@ -176,6 +176,19 @@ files to it (a batch world loads no bundled autoloads)."
             (should (= (current-indentation) 2))
             (should (looking-at "ial"))
             (should (= (current-column) column))))
+      (kill-buffer))))
+
+(ert-deftest lean-mode-return-keeps-the-line-it-ends ()
+  ;; The outer proof's last step stays out of the inner `by' block.
+  (with-current-buffer (lean-mode-tests--buffer
+                        "theorem t : True := by\n  have h : True := by\n    trivial\n  exact h")
+    (unwind-protect
+        (let ((electric-indent-mode t) (last-command-event ?\n))
+          (add-hook 'post-self-insert-hook #'electric-indent-post-self-insert-function nil t)
+          (goto-char (point-max))
+          (newline nil t)
+          (forward-line -1)
+          (should (= (current-indentation) 2)))
       (kill-buffer))))
 
 (ert-deftest lean-mode-input-method-types-leans-symbols ()
