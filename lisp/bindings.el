@@ -1369,10 +1369,13 @@ if `inhibit-field-text-motion' is non-nil."
   "i"   #'imenu)
 (define-key esc-map "g" goto-map)
 
+;; Romacs's runtime files are autoloaded after loadup.
+(autoload 'romacs-browser-search-words "romacs-browser-mode" nil t)
+
 (defvar-keymap search-map
   :doc "Keymap for search related commands."
   "o"   #'occur
-  "M-w" #'eww-search-words
+  "M-w" #'romacs-browser-search-words
   "h r" #'highlight-regexp
   "h p" #'highlight-phrase
   "h l" #'highlight-lines-matching-regexp

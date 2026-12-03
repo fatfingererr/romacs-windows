@@ -250,6 +250,7 @@ pub(crate) struct PrimDesc {
 /// otherwise see `prim`'s private fields): a leaf body cannot name `Vm`, so it
 /// cannot call `collect`, `execute` or `load`. Proven by compile-fail probe.
 pub(crate) use leaf::graphics::{IMAGE_ERROR_LOG, ImageEnv};
+pub(crate) use leaf::agent_log::AgentLogs;
 mod leaf {
     use super::super::*;
     use super::Fault;
@@ -2311,6 +2312,7 @@ mod leaf {
     mod foreign;
     pub(crate) mod treesit;
     pub(crate) mod inotify;
+    pub(crate) mod agent_log;
     mod process;
     mod process_output;
     mod process_wait;

@@ -628,7 +628,12 @@ pub fn ready_now(fds: &[(RawFd, i16)]) -> bool {
 
 /// FDS's events now, without waiting: a query, which any caller may make.
 pub(crate) fn poll_now(fds: &[(RawFd, i16)]) -> io::Result<Vec<i16>> {
-    woken(poll_millis(fds, 0, raw_poll), fds.len())
+    loop {
+        match poll_millis(fds, 0, raw_poll) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            polled => return polled,
+        }
+    }
 }
 
 /// POLLED, with an interrupted poll a wake with no events on its N
@@ -640,8 +645,45 @@ fn woken(polled: io::Result<Vec<i16>>, n: usize) -> io::Result<Vec<i16>> {
     }
 }
 
+/// Retry STEP on EINTR with the remaining time until DEADLINE, unless STOP
+/// says the wait owner has a cancellation or debug condition to act on.
+fn poll_with(
+    count: usize,
+    timeout: Option<std::time::Duration>,
+    mut stop: impl FnMut() -> bool,
+    mut step: impl FnMut(i32) -> io::Result<Vec<i16>>,
+) -> io::Result<Vec<i16>> {
+    let deadline = timeout.map(|d| crate::host::monotonic() + d);
+    loop {
+        let millis = match deadline {
+            None => -1,
+            Some(end) => {
+                let left = end.saturating_duration_since(crate::host::monotonic());
+                // Round up, so a wait never returns before its deadline.
+                i32::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(i32::MAX)
+            }
+        };
+        match step(millis) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                if stop() || deadline.is_some_and(|end| crate::host::monotonic() >= end) {
+                    return Ok(vec![0; count]);
+                }
+            }
+            polled => return polled,
+        }
+    }
+}
+
+/// FDS polled for at most TIMEOUT, retrying EINTR with the remaining time
+/// until STOP says the wait owner has a cancellation or debug condition.
+pub(crate) fn poll_retrying(fds: &[(RawFd, i16)], timeout: Option<std::time::Duration>, stop: impl FnMut() -> bool) -> io::Result<Vec<i16>> {
+    poll_with(fds.len(), timeout, stop, |millis| poll_millis(fds, millis, raw_poll))
+}
+
 /// FDS polled for at most TIMEOUT: a wait, which its caller runs in
-/// `Vm::wait` (or off the mutator).
+/// `Vm::wait` (or off the mutator). Returns zeroed events on EINTR so callers
+/// without a stop predicate can act on pending signals and debug-on-event
+/// immediately; wait owners that want EINTR retries call `poll_retrying`.
 pub(crate) fn poll(fds: &[(RawFd, i16)], timeout: Option<std::time::Duration>) -> io::Result<Vec<i16>> {
     let millis = match timeout {
         None => -1,
@@ -884,5 +926,27 @@ mod tests {
         assert_eq!(rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::NOHANG).err(), Some(rustix::io::Errno::CHILD));
         assert!(!file.exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn poll_with_retries_eintr_until_ready_or_stopped() {
+        let mut calls = 0;
+        let revents = poll_with(1, Some(std::time::Duration::from_millis(200)), || false, |millis| {
+            calls += 1;
+            assert!(millis > 0, "remaining time must stay positive while retrying");
+            if calls < 3 { Err(io::Error::from(io::ErrorKind::Interrupted)) } else { Ok(vec![libc::POLLIN]) }
+        }).unwrap();
+        assert_eq!(calls, 3);
+        assert_eq!(revents, vec![libc::POLLIN]);
+
+        let stopped = std::cell::Cell::new(false);
+        let mut stop_calls = 0;
+        let revents = poll_with(2, Some(std::time::Duration::from_millis(500)), || stopped.get(), |_| {
+            stop_calls += 1;
+            stopped.set(true);
+            Err(io::Error::from(io::ErrorKind::Interrupted))
+        }).unwrap();
+        assert_eq!(stop_calls, 1, "must return immediately on EINTR when owner stop fires");
+        assert_eq!(revents, vec![0, 0]);
     }
 }

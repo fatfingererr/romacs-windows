@@ -3294,6 +3294,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "romacs-agent-log"
+version = "0.0.22"
+dependencies = [
+ "memchr",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "romacs-allocator"
 version = "0.0.22"
 dependencies = [
@@ -3332,6 +3342,7 @@ dependencies = [
  "cc",
  "cef",
  "romacs-browser-proto",
+ "romacs-infra",
  "romacs-record",
  "rustix",
  "serde_json",
@@ -3586,6 +3597,7 @@ name = "romacs-infra"
 version = "0.0.22"
 dependencies = [
  "getrandom 0.4.3",
+ "rustix",
  "tempfile",
 ]
 
@@ -3791,6 +3803,7 @@ dependencies = [
  "num-integer",
  "pulldown-cmark",
  "rayon",
+ "romacs-agent-log",
  "romacs-allocator",
  "romacs-brand",
  "romacs-display-protocol",

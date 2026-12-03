@@ -101,6 +101,35 @@ journals what its harness writes."
              "result" (romacs-mcp--object "protocolVersion" 1)))
   (funcall last-written))
 
+(ert-deftest romacs-agent-agy-not-signed-in-fails-its-launch-at-once ()
+  ;; agy acp with no sign-in answers `session/new' with ACP's auth_required
+  ;; (its answer as a probe of it recorded): the launch ends then, its
+  ;; deadline disarmed, not 120 s later as a run that never came up.
+  (romacs-agent-agy-tests--with ()
+    (let ((seen nil) (token (romacs-agent--attempt session)))
+      (add-hook 'romacs-agent-event-functions #'romacs-agent--attempt-ended)
+      (add-hook 'romacs-agent-event-functions (lambda (_s event) (push event seen)))
+      (let ((start (romacs-agent-agy-tests--handshake session #'last-written #'echo #'out)))
+        (should (equal (gethash "method" start) "session/new"))
+        (echo)
+        (out "jsonrpc" "2.0" "id" (gethash "id" start)
+             "error" (romacs-mcp--object "code" -32000 "message" "Authentication required")))
+      (let ((unstarted (cl-find 'unstarted seen :key (lambda (e) (plist-get e :type)))))
+        (should unstarted)
+        (should (eq (plist-get unstarted :failure) 'authentication))
+        (should (string-match-p "auth_required" (plist-get unstarted :text))))
+      (should (eq (romacs-agent-state session) 'unstarted))
+      (should (romacs-agent-failed session))
+      (should (string-match-p "not signed in" (romacs-agent-reply session)))
+      (should-not (romacs-agent--attempt-current-p session token))))
+  ;; Any other refusal of a start request ends the launch too.
+  (let ((events (romacs-agent--agy-answer
+                 '(:state nil) "session/resume:2"
+                 (romacs-agent-agy-tests--json
+                  (romacs-mcp--object "jsonrpc" "2.0" "id" "session/resume:2"
+                                      "error" (romacs-mcp--object "code" -32602 "message" "unknown session"))))))
+    (should (equal events '((:type unstarted :text "Antigravity could not start: unknown session" :failure nil))))))
+
 (ert-deftest romacs-agent-agy-argv-and-mcp-servers ()
   (let ((romacs-agent-providers '(("agy" . "~/.gemini")
                                   ("agy-work" . "/tmp/agy-work")))

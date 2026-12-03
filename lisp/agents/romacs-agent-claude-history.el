@@ -75,42 +75,66 @@ project it was run, or nil."
         (list (list :type 'meta :permission-mode mode)
               (list :type 'input :text prompt))))))
 
-(defun romacs-agent-claude-history--events (objects)
-  "A Claude Code transcript's OBJECTS as chat events."
-  (let ((events nil) (turn nil) (last nil) (model nil))
+(defun romacs-agent-claude-history--events (objects &optional above below)
+  "A Claude Code transcript's OBJECTS as chat events: each a line's hash
+table, `(AT . TABLE)' with its transcript coordinate `(SEGMENT . OFFSET)',
+or an event a page made between them, drawn as it is.  ABOVE when the
+transcript goes on before OBJECTS, which may begin inside a turn; BELOW
+when it goes on after them, so their last turn has not ended."
+  (let ((events nil) (turn (and above 'above)) (last nil) (model nil))
     (cl-flet ((close ()
-                (when turn
-                  (push (list :type 'done :duration (romacs-agent-transcript-duration turn last))
-                        events)
-                  (setq turn nil))))
-      (dolist (line objects)
-        (unless (or (eq (gethash "isSidechain" line) t) (eq (gethash "isMeta" line) t))
-          (pcase (gethash "type" line)
-            ((and "user" (guard (eq (gethash "isCompactSummary" line) t)))
-             (push (list :type 'compacted :text (romacs-agent--text-of (gethash "content" (gethash "message" line))))
-                   events))
-            ("user"
-             (let* ((content (gethash "content" (gethash "message" line)))
-                    (begun (romacs-agent-claude-history--turn-start content (gethash "permissionMode" line))))
-               (cond (begun
-                      (close)
-                      (setq turn (gethash "timestamp" line))
-                      (dolist (event begun) (push event events)))
-                     ((vectorp content)
-                      (dolist (event (romacs-agent--claude-user-events line (romacs-agent--value (gethash "parent_tool_use_id" line)) nil))
-                        (when (eq (plist-get event :type) 'tool) (push event events)))))))
-            ("assistant"
-             (let* ((message (gethash "message" line))
-                    (name (gethash "model" message))
-                    (parent (romacs-agent--value (gethash "parent_tool_use_id" line))))
-               (when (and (stringp name) (not (equal name model)) (not (string-prefix-p "<" name)))
-                 (setq model name)
-                 (push (list :type 'meta :model name) events))
-               (dolist (event (romacs-agent--claude-message-events message parent nil))
-                 (push event events)))))
-          (setq last (or (gethash "timestamp" line) last))))
-      (close))
+                ;; A turn begun above ends here when it showed anything.
+                (when (if (eq turn 'above) events turn)
+                  (push (list :type 'done :duration (and (stringp turn) (romacs-agent-transcript-duration turn last)))
+                        events))
+                (setq turn nil))
+              (emit (event at) (push (if at (append event (list :at at)) event) events)))
+      (dolist (entry objects)
+        (let* ((tagged (and (consp entry) (hash-table-p (cdr entry))))
+               (at (and tagged (car entry)))
+               (line (if tagged (cdr entry) entry)))
+          (cond
+           ((not (hash-table-p line)) (push line events))
+           ((or (eq (gethash "isSidechain" line) t) (eq (gethash "isMeta" line) t)))
+           (t
+            (pcase (gethash "type" line)
+              ((and "user" (guard (eq (gethash "isCompactSummary" line) t)))
+               (emit (list :type 'compacted :text (romacs-agent--text-of (gethash "content" (gethash "message" line)))) at))
+              ("user"
+               (let* ((content (gethash "content" (gethash "message" line)))
+                      (begun (romacs-agent-claude-history--turn-start content (gethash "permissionMode" line))))
+                 (cond (begun (close) (setq turn (gethash "timestamp" line)) (dolist (event begun) (emit event at)))
+                       ((vectorp content)
+                        (dolist (event (romacs-agent--claude-user-events line (romacs-agent--value (gethash "parent_tool_use_id" line)) nil))
+                          (when (eq (plist-get event :type) 'tool) (emit event at)))))))
+              ("assistant"
+               (let* ((message (gethash "message" line))
+                      (name (gethash "model" message))
+                      (parent (romacs-agent--value (gethash "parent_tool_use_id" line))))
+                 (when (and (stringp name) (not (equal name model)) (not (string-prefix-p "<" name)))
+                   (setq model name)
+                   (push (list :type 'meta :model name) events))
+                 (dolist (event (romacs-agent--claude-message-events message parent nil)) (emit event at)))))
+            (setq last (or (gethash "timestamp" line) last))))))
+      (unless below (close)))
     (nreverse events)))
+
+(defun romacs-agent-claude-history--page-events (items above below)
+  "A page's ITEMS (`romacs--harness-log-fill') as chat events: its lines read
+as `romacs-agent-claude-history--events' reads a transcript's, ABOVE and
+BELOW as it takes them, with a seam before a line that goes on from an
+earlier point, and a record too long to show, as rows between them.  A
+compaction's seam draws nothing: its summary's line says it."
+  (romacs-agent-claude-history--events
+   (delq nil (mapcar (lambda (item)
+                       (pcase item
+                         (`(line ,seg ,off ,text)
+                          (when-let* ((table (romacs-agent-transcript-parse text)))
+                            (cons (cons seg off) table)))
+                         (`(seam ,seg ,off earlier) (list :type 'seam :at (cons seg off)))
+                         (`(large ,seg ,off ,bytes) (list :type 'large :bytes bytes :at (cons seg off)))))
+                     items))
+   above below))
 
 (provide 'romacs-agent-claude-history)
 ;;; romacs-agent-claude-history.el ends here

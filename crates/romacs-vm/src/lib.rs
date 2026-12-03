@@ -64,6 +64,7 @@ mod terminal_edits;
 mod terminal_host;
 mod browser_host;
 mod terminal_keys;
+mod browser_keys;
 mod process_jobs;
 mod subprocess;
 mod framing;
@@ -92,7 +93,10 @@ pub use graphics::{ImageFacts, ImageQuery, ImageSource};
 pub use session_host::SessionHost;
 pub use romacs_layout_input::WindowEnd;
 pub use terminal_edits::{TerminalBatch, TerminalDelta, TerminalEdit, TerminalPublication};
-pub use browser_host::{BrowserEvent, BrowserEventKind, BrowserGo, BrowserHost, BrowserOpen, BrowserPageState, BrowserStatus, BrowserTicket};
+pub use browser_host::{
+    BrowserButton, BrowserEvent, BrowserEventKind, BrowserGo, BrowserHost, BrowserKey, BrowserMouse, BrowserOpen, BrowserPageState, BrowserPointer,
+    BrowserStatus, BrowserTicket,
+};
 pub use terminal_host::{DEFAULT_ANSI, TerminalColor, TerminalFallback, TerminalHost, TerminalInputState, TerminalPalette, TerminalSnapshot, TerminalStyle, TerminalStyleRun};
 // Maps keyed by slots and ids the VM allocates use FxHash. Maps keyed by
 // names, which Lisp, files and the network supply, use foldhash with a random
@@ -238,6 +242,7 @@ mod text_access;
 mod backtrace;
 mod binding_exchange;
 mod inspect;
+pub mod stall_sample;
 mod profiler;
 mod threaded;
 
@@ -1429,6 +1434,11 @@ pub(crate) const ATTEND_REGION_COLLECT: u8 = 1;
 // The image's root (`#[snapshot(root)]`), not itself SnapshotSafe: a VM
 // enters an image only as the primary, which `world::image::capture`
 // validates, never inside a carry, where nothing would.
+/// `Vm::call_flags` bit: profiler, debug-on-next-call, or debug-on-exit is active.
+pub(crate) const CALL_PROFILER: u8 = 1 << 0;
+/// `Vm::call_flags` bit: startup call observation is active (`Backtrace::observe`).
+pub(crate) const CALL_OBSERVING: u8 = 1 << 1;
+
 #[derive(romacs_snapshot::Snapshot)]
 #[snapshot(root)]
 pub struct Vm {
@@ -1462,6 +1472,10 @@ pub struct Vm {
     window_state: window::WindowState,
     // GC_CLASS(Free)
     world_version: u64,
+    /// Nonzero while a rare VM-wide call hook is active (`CALL_PROFILER`,
+    /// `CALL_OBSERVING`), tested once with `Engine::call_flags` on frame entry.
+    // GC_CLASS(Free)
+    call_flags: u8,
     // CELL(Plain)
     #[cfg(test)]
     // GC_CLASS(Free)
@@ -1730,6 +1744,11 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     inotify: Option<std::os::fd::OwnedFd>,
+    /// The harness logs open for paging, by handle (`prim/leaf/agent_log.rs`):
+    /// this process's files.
+    #[snapshot(at_rest)]
+    // GC_CLASS(Free)
+    agent_logs: prim::AgentLogs,
     // GC_CLASS(Free)
     buffer_slot: usize,
     /// The internal variable whose bindings are an edit's holds (`change_hold.rs`).
@@ -2043,6 +2062,7 @@ impl Vm {
             display_state: display::DisplayState::new(),
             window_state: window::WindowState::default(),
             world_version: 1,
+            call_flags: 0,
             #[cfg(test)]
             variable_read_probes: std::cell::Cell::new(0),
             #[cfg(test)]
@@ -2116,6 +2136,7 @@ impl Vm {
             keeper: None,
             live_image: world::save::Saver::default(),
             inotify: None,
+            agent_logs: prim::AgentLogs::default(),
             buffer_slot: 0,
             hold_slot: 0,
             multibyte_slot: 0,
@@ -2334,6 +2355,17 @@ impl Vm {
             self.known_slot(k);
         }
         for k in crate::prim::prims::process_wait::WAIT_NAMES { self.known_slot(k); }
+    }
+    /// Update one bit of `Vm::call_flags`, keeping the call fast-path summary in sync.
+    #[inline]
+    pub(crate) fn set_call_flag(&mut self, bit: u8, on: bool) {
+        if on { self.call_flags |= bit; } else { self.call_flags &= !bit; }
+    }
+    /// Recompute `Vm::call_flags` from `profiler` and `backtrace` after restoring
+    /// a snapshot whose `#[snapshot(at_rest)]` profiler was renewed idle.
+    pub(crate) fn sync_call_flags(&mut self) {
+        self.call_flags = (u8::from(self.profiler.active) * CALL_PROFILER)
+            | (u8::from(self.mutator.backtrace.observing()) * CALL_OBSERVING);
     }
     /// Publish a semantic function-cell write atomically with both invalidators.
     /// Slot stamps retain precise source-macro dependencies; the world epoch
