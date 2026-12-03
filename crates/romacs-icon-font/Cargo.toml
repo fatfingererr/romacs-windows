@@ -3,14 +3,18 @@ name = "romacs-icon-font"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Romacs Icons, the mode line's icon font, built from assets/icons when the package builds"
+description = "Romacs Icons, Romacs's icon font, and its glyphs' names, built from assets/icons when the package builds"
 
 [lints]
 workspace = true
 
 [build-dependencies]
-# Each table's bytes; build.rs lays out the font file around them.
+# Symbols Nerd Font Mono's tables in, each table's bytes out; build.rs lays
+# out the font file around them.
 allsorts.workspace = true
-# The drawings' outlines and bounds.
+# The outlines' exact bounds, and the R's drawing.
 kurbo.workspace = true
 svgtypes.workspace = true
+# glyphnames.json, and the upstream files' SHA-256.
+serde_json.workspace = true
+sha2.workspace = true
