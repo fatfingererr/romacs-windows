@@ -2,7 +2,9 @@
 use std::ops::Range;
 pub mod cluster;
 pub mod fontset;
+pub mod view;
 pub use fontset::{Alternative, Alternatives, FontDef, Fontset, FontsetMode, FontsetState, FontsetTarget, OpenedDefFont, OtfSpec};
+pub use view::{HitPos, MotionRows, PlacedPos, Query, Reply, Slice, SliceView, SpanRows, TextView, WindowCtx};
 
 /// GNU font-sort attributes. Height scoring remains deferred (ledger/divergences).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
