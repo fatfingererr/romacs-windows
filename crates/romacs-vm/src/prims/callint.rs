@@ -236,7 +236,7 @@ fn subr_intspec(subr: Value) -> Option<Option<&'static str>> {
         "kill-local-variable" => "vKill Local Variable: ",
         "forward-word" => "^p",
         // Lisp in GNU (window.el), with a native twin here.
-        "other-window" => "p\ni\np",
+        "other-window" => "p\ni\np", "keyboard-quit" => "",
         "upcase-word" | "downcase-word" | "capitalize-word" => "p",
         "search-backward" => "MSearch backward: ",
         "posix-search-forward" => "sPosix search: ",
