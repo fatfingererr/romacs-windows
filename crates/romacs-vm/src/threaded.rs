@@ -49,6 +49,9 @@ mod world_epoch_tests;
 #[path = "general_entry_tests.rs"]
 mod general_entry_tests;
 #[cfg(test)]
+#[path = "generated_entry_tests.rs"]
+mod generated_entry_tests;
+#[cfg(test)]
 #[path = "apply_site_tests.rs"]
 mod apply_site_tests;
 // The reading of machine code knows x86-64 alone.
