@@ -1,0 +1,559 @@
+//! Text property sets: GNU's interval plists, with Lisp values as handles
+//! and the display subset the core reads as typed data.
+
+use std::fmt::Debug;
+use std::sync::Arc;
+
+/// A Lisp value the store holds for its owner: a counted handle, which
+/// the owning VM's collector roots while a copy of it lives. The store
+/// compares values with `==` (GNU's `eq`) and asks two things of them.
+///
+/// The store clones a value when it makes a property set (a put copies
+/// the set's other values with the new one) and when a `Txn` keeps an op;
+/// never for a snapshot, a publish, a path copy or a log trim, which
+/// share or drop `Arc`s. Two clones of a buffer that both edit (a
+/// transaction and its head) copy the newest log chunk's ops once. Clone and Drop run on whichever thread lets
+/// go of a copy (a reader, the rows writer), so they never touch the Lisp
+/// heap.
+pub trait Value: Clone + PartialEq + Debug + Send + Sync + 'static {
+    /// Whether the value is nil.
+    fn is_nil(&self) -> bool;
+    /// A list of the symbols KEYS (an inherited `front-sticky` or
+    /// `rear-nonsticky` value).
+    fn key_list(keys: &[Key]) -> Self;
+    /// The fixnum N (a hole's token): an immediate, so a writer thread
+    /// with no Lisp heap can make it.
+    fn fixnum(n: u64) -> Self;
+    /// nil: the empty list.
+    #[must_use]
+    fn nil() -> Self {
+        Self::key_list(&[])
+    }
+}
+
+/// A symbol, by the owning VM's number for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Key(pub u32);
+
+/// The face a property names, interned by the VM's face-spec table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FaceKey(pub u32);
+
+/// An `invisible` value, interned by the VM.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct InvisibleKey(pub u32);
+
+/// A `display` value, interned by the VM.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DisplayKey(pub u32);
+
+/// Which properties a `front-sticky` or `rear-nonsticky` value names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Sticky {
+    /// t: every property.
+    All,
+    /// A list of property names.
+    Keys(Arc<[Key]>),
+}
+
+impl Sticky {
+    /// GNU's TMEM: whether KEY is named.
+    #[must_use]
+    pub fn names(&self, key: Key) -> bool {
+        match self {
+            Sticky::All => true,
+            Sticky::Keys(keys) => keys.contains(&key),
+        }
+    }
+}
+
+/// What the core reads of a property's value, set by the VM when the
+/// property is (`Typed::None` for anything else).
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum Typed {
+    #[default]
+    None,
+    Face(FaceKey),
+    Invisible(InvisibleKey),
+    Display(DisplayKey),
+    /// A non-nil `read-only`.
+    ReadOnly,
+    /// `modification-hooks`, `insert-in-front-hooks`, `insert-behind-hooks`.
+    Hooks,
+    FrontSticky(Sticky),
+    RearNonsticky(Sticky),
+    /// A part of a log not read yet (`rows`), by the adapter's token.
+    Hole(u64),
+}
+
+/// One property.
+#[derive(Clone, Debug)]
+pub struct Prop<V> {
+    pub key: Key,
+    pub value: V,
+    pub typed: Typed,
+}
+
+/// The properties of a run of text, in GNU's plist order (newest first).
+#[derive(Clone, Debug)]
+pub struct PropSet<V>(Option<Arc<[Prop<V>]>>);
+
+impl<V> Default for PropSet<V> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<V: Value> PartialEq for PropSet<V> {
+    /// GNU's `intervals_equal`: the same keys with `eq` values, any order.
+    fn eq(&self, other: &Self) -> bool {
+        let (a, b) = (self.props(), other.props());
+        a.len() == b.len()
+            && a.iter()
+                .all(|p| other.get(p.key).is_some_and(|q| q.value == p.value))
+    }
+}
+
+impl<V: Value> PropSet<V> {
+    fn of(props: Vec<Prop<V>>) -> Self {
+        if props.is_empty() {
+            Self(None)
+        } else {
+            Self(Some(Arc::from(props)))
+        }
+    }
+
+    /// The properties, newest first.
+    #[must_use]
+    pub fn props(&self) -> &[Prop<V>] {
+        self.0.as_deref().unwrap_or(&[])
+    }
+
+    /// Whether there are none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+
+    /// The shared slice's address: runs that share a set share it.
+    #[cfg(test)]
+    pub(crate) fn shared(&self) -> Option<*const [Prop<V>]> {
+        self.0.as_ref().map(Arc::as_ptr)
+    }
+
+    /// How many sets share the slice.
+    #[cfg(test)]
+    pub(crate) fn sharers(&self) -> usize {
+        self.0.as_ref().map_or(0, Arc::strong_count)
+    }
+
+    /// KEY's property.
+    #[must_use]
+    pub fn get(&self, key: Key) -> Option<&Prop<V>> {
+        self.props().iter().find(|p| p.key == key)
+    }
+
+    /// The set with KEY bound to VALUE: in place when present, else first.
+    #[must_use]
+    pub fn put(&self, key: Key, value: &V, typed: &Typed) -> Self {
+        let mut props = self.props().to_vec();
+        if let Some(p) = props.iter_mut().find(|p| p.key == key) {
+            p.value = value.clone();
+            p.typed = typed.clone();
+        } else {
+            props.insert(
+                0,
+                Prop {
+                    key,
+                    value: value.clone(),
+                    typed: typed.clone(),
+                },
+            );
+        }
+        Self::of(props)
+    }
+
+    /// The set without KEYS.
+    #[must_use]
+    pub fn without(&self, keys: &[Key]) -> Self {
+        Self::of(
+            self.props()
+                .iter()
+                .filter(|p| !keys.contains(&p.key))
+                .cloned()
+                .collect(),
+        )
+    }
+
+    /// The first property whose typed value F picks.
+    pub fn find_typed<T>(&self, f: impl Fn(&Typed) -> Option<T>) -> Option<T> {
+        self.props().iter().find_map(|p| f(&p.typed))
+    }
+
+    /// The face the set names.
+    #[must_use]
+    pub fn face(&self) -> Option<FaceKey> {
+        self.find_typed(|t| {
+            if let Typed::Face(f) = t {
+                Some(*f)
+            } else {
+                None
+            }
+        })
+    }
+
+    /// The `invisible` value the set holds.
+    #[must_use]
+    pub fn invisible(&self) -> Option<InvisibleKey> {
+        self.find_typed(|t| {
+            if let Typed::Invisible(i) = t {
+                Some(*i)
+            } else {
+                None
+            }
+        })
+    }
+
+    /// The `display` value the set holds.
+    #[must_use]
+    pub fn display(&self) -> Option<DisplayKey> {
+        self.find_typed(|t| {
+            if let Typed::Display(d) = t {
+                Some(*d)
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Whether the text is read-only or hooked: the core sends a key there
+    /// to Lisp (design section 3).
+    #[must_use]
+    pub fn guarded(&self) -> bool {
+        self.props()
+            .iter()
+            .any(|p| matches!(p.typed, Typed::ReadOnly | Typed::Hooks))
+    }
+
+    /// The set's own `front-sticky` (FRONT) or `rear-nonsticky` property.
+    fn stickiness(&self, front: bool) -> Option<(Key, &Sticky)> {
+        self.props().iter().find_map(|p| match (&p.typed, front) {
+            (Typed::FrontSticky(s), true) | (Typed::RearNonsticky(s), false) => Some((p.key, s)),
+            _ => None,
+        })
+    }
+
+    fn sticky_meta(&self, key: Key) -> bool {
+        self.get(key)
+            .is_some_and(|p| matches!(p.typed, Typed::FrontSticky(_) | Typed::RearNonsticky(_)))
+    }
+}
+
+/// `text-property-default-nonsticky` lowered: (key, nonsticky).
+pub type DefaultNonsticky = [(Key, bool)];
+
+/// What the VM supplies for `insert-and-inherit`.
+pub struct Inherit<'a, V> {
+    /// The keys of `front-sticky` and `rear-nonsticky`: the merged lists go
+    /// under them.
+    pub front_sticky: Key,
+    pub rear_nonsticky: Key,
+    /// `text-property-default-nonsticky`, lowered.
+    pub defaults: &'a DefaultNonsticky,
+    /// A set's `front-sticky` (true) or `rear-nonsticky` (false) through its
+    /// `category`, asked only when the set has no such property of its own
+    /// (an explicit nil is `Sticky::Keys([])`, and shadows the category).
+    /// GNU reads the category's plist at insert time, so the VM answers then.
+    pub category: &'a dyn Fn(&PropSet<V>, bool) -> Option<Sticky>,
+}
+
+fn no_category<V>(_: &PropSet<V>, _: bool) -> Option<Sticky> {
+    None
+}
+
+impl<V: Value> Inherit<'_, V> {
+    /// No defaults and no categories, the stickiness keys FRONT and REAR.
+    #[must_use]
+    pub fn plain(front_sticky: Key, rear_nonsticky: Key) -> Self {
+        Inherit {
+            front_sticky,
+            rear_nonsticky,
+            defaults: &[],
+            category: &no_category::<V>,
+        }
+    }
+
+    fn stickiness(&self, set: &PropSet<V>, front: bool) -> Option<Sticky> {
+        match set.stickiness(front) {
+            Some((_, s)) => Some(s.clone()),
+            None => (self.category)(set, front),
+        }
+    }
+}
+
+fn tmem(set: Option<&Sticky>, key: Key) -> bool {
+    set.is_some_and(|s| s.names(key))
+}
+
+fn default_of(defaults: &DefaultNonsticky, key: Key) -> Option<bool> {
+    defaults
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|&(_, nonsticky)| nonsticky)
+}
+
+/// What an inserted character inherits between LEFT and RIGHT (GNU's
+/// `merge_properties_sticky`, intervals.c), for `insert-and-inherit`.
+#[must_use]
+pub fn inherit<V: Value>(left: &PropSet<V>, right: &PropSet<V>, how: &Inherit<V>) -> PropSet<V> {
+    let mut merge = Merge {
+        left,
+        right,
+        how,
+        lfront: how.stickiness(left, true),
+        lrear: how.stickiness(left, false),
+        rfront: how.stickiness(right, true),
+        rrear: how.stickiness(right, false),
+        props: Vec::new(),
+        front: Vec::new(),
+        rear: Vec::new(),
+    };
+    merge.right_side();
+    merge.left_side();
+    merge.finish()
+}
+
+struct Merge<'a, V> {
+    left: &'a PropSet<V>,
+    right: &'a PropSet<V>,
+    how: &'a Inherit<'a, V>,
+    lfront: Option<Sticky>,
+    lrear: Option<Sticky>,
+    rfront: Option<Sticky>,
+    rrear: Option<Sticky>,
+    props: Vec<Prop<V>>,
+    front: Vec<Key>,
+    rear: Vec<Key>,
+}
+
+impl<V: Value> Merge<'_, V> {
+    fn right_side(&mut self) {
+        for p in self.right.props() {
+            if self.right.sticky_meta(p.key) {
+                continue;
+            }
+            let l = self.left.get(p.key);
+            let default = default_of(self.how.defaults, p.key);
+            let mut use_left =
+                l.is_some() && !(tmem(self.lrear.as_ref(), p.key) || default == Some(true));
+            let mut use_right = tmem(self.rfront.as_ref(), p.key) || default == Some(false);
+            if use_left && use_right {
+                if l.is_some_and(|l| l.value.is_nil()) {
+                    use_left = false;
+                } else if p.value.is_nil() {
+                    use_right = false;
+                }
+            }
+            if let (true, Some(l)) = (use_left, l) {
+                self.take(l, true);
+            } else if use_right {
+                self.take(p, false);
+            }
+        }
+    }
+
+    /// Takes P from the LEFT side or the right, with that side's stickiness.
+    fn take(&mut self, p: &Prop<V>, left: bool) {
+        let (front, rear) = if left {
+            (&self.lfront, &self.lrear)
+        } else {
+            (&self.rfront, &self.rrear)
+        };
+        let (front, rear) = (tmem(front.as_ref(), p.key), tmem(rear.as_ref(), p.key));
+        self.props.push(p.clone());
+        if front {
+            self.front.push(p.key);
+        }
+        if rear {
+            self.rear.push(p.key);
+        }
+    }
+
+    fn left_side(&mut self) {
+        for p in self.left.props() {
+            if self.left.sticky_meta(p.key) || self.right.get(p.key).is_some() {
+                continue;
+            }
+            let default = default_of(self.how.defaults, p.key);
+            if !(tmem(self.lrear.as_ref(), p.key) || default == Some(true)) {
+                self.props.push(p.clone());
+                if tmem(self.lfront.as_ref(), p.key) {
+                    self.front.push(p.key);
+                }
+            } else if tmem(self.rfront.as_ref(), p.key) || default == Some(false) {
+                self.front.push(p.key);
+                if tmem(self.rrear.as_ref(), p.key) {
+                    self.rear.push(p.key);
+                }
+            }
+        }
+    }
+
+    /// GNU's tail: `rear-nonsticky` when its list is not empty, then
+    /// `front-sticky` the same unless a `category` already makes every
+    /// property front-sticky.
+    fn finish(mut self) -> PropSet<V> {
+        let props = PropSet::of(std::mem::take(&mut self.props));
+        let props = self.sticky(props, false, self.how.rear_nonsticky);
+        if (self.how.category)(&props, true) == Some(Sticky::All) {
+            return props;
+        }
+        self.sticky(props, true, self.how.front_sticky)
+    }
+
+    fn sticky(&self, props: PropSet<V>, front: bool, key: Key) -> PropSet<V> {
+        let keys = if front { &self.front } else { &self.rear };
+        if keys.is_empty() {
+            return props;
+        }
+        let sticky = Sticky::Keys(Arc::from(keys.as_slice()));
+        let typed = if front {
+            Typed::FrontSticky(sticky)
+        } else {
+            Typed::RearNonsticky(sticky)
+        };
+        props.put(key, &V::key_list(keys), &typed)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// A test value: nil, a symbol-like number, or a list of keys.
+    #[derive(Clone, Debug, PartialEq)]
+    pub(crate) enum V {
+        Nil,
+        N(u32),
+        List(Vec<Key>),
+    }
+
+    impl Value for V {
+        fn is_nil(&self) -> bool {
+            *self == V::Nil
+        }
+        fn key_list(keys: &[Key]) -> Self {
+            V::List(keys.to_vec())
+        }
+        fn fixnum(n: u64) -> Self {
+            V::N(u32::try_from(n).unwrap_or(u32::MAX))
+        }
+    }
+
+    const FACE: Key = Key(1);
+    const MOUSE: Key = Key(2);
+    const FRONT: Key = Key(10);
+    const REAR: Key = Key(11);
+
+    fn set(props: &[(Key, V, Typed)]) -> PropSet<V> {
+        props
+            .iter()
+            .rev()
+            .fold(PropSet::default(), |s, (k, v, t)| s.put(*k, v, t))
+    }
+
+    #[test]
+    fn rear_sticky_by_default_and_front_sticky_by_request() {
+        let left = set(&[(FACE, V::N(1), Typed::Face(FaceKey(1)))]);
+        let right = set(&[(MOUSE, V::N(2), Typed::None)]);
+        let got = inherit(&left, &right, &Inherit::plain(FRONT, REAR));
+        assert_eq!(got, set(&[(FACE, V::N(1), Typed::None)]));
+        let front = Typed::FrontSticky(Sticky::Keys(Arc::from([MOUSE])));
+        let right = set(&[
+            (MOUSE, V::N(2), Typed::None),
+            (FRONT, V::List(vec![MOUSE]), front),
+        ]);
+        let got = inherit(&left, &right, &Inherit::plain(FRONT, REAR));
+        assert_eq!(got.get(MOUSE).map(|p| p.value.clone()), Some(V::N(2)));
+        assert_eq!(
+            got.get(FRONT).map(|p| p.value.clone()),
+            Some(V::List(vec![MOUSE]))
+        );
+    }
+
+    #[test]
+    fn rear_nonsticky_and_the_default_alist() {
+        let rear = Typed::RearNonsticky(Sticky::All);
+        let left = set(&[(FACE, V::N(1), Typed::None), (REAR, V::N(99), rear)]);
+        assert!(inherit(&left, &PropSet::default(), &Inherit::plain(FRONT, REAR)).is_empty());
+        let left = set(&[(FACE, V::N(1), Typed::None)]);
+        assert!(
+            inherit(
+                &left,
+                &PropSet::default(),
+                &Inherit {
+                    defaults: &[(FACE, true)],
+                    ..Inherit::plain(FRONT, REAR)
+                }
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn category_stickiness_is_written_out_unless_the_category_has_t() {
+        // GNU's tail: the merged lists go under front-sticky and
+        // rear-nonsticky even when only a category supplied them, but
+        // front-sticky is left out when the category's is t.
+        const CAT: Key = Key(20);
+        let right = set(&[(MOUSE, V::N(2), Typed::None), (CAT, V::N(1), Typed::None)]);
+        let named = |s: &PropSet<V>, front: bool| {
+            (front && s.get(CAT).is_some()).then(|| Sticky::Keys(Arc::from([MOUSE, CAT])))
+        };
+        let how = Inherit {
+            category: &named,
+            ..Inherit::plain(FRONT, REAR)
+        };
+        let got = inherit(&PropSet::default(), &right, &how);
+        assert_eq!(
+            got.get(FRONT).map(|p| p.value.clone()),
+            Some(V::List(vec![MOUSE, CAT]))
+        );
+        let all =
+            |s: &PropSet<V>, front: bool| (front && s.get(CAT).is_some()).then_some(Sticky::All);
+        let how = Inherit {
+            category: &all,
+            ..Inherit::plain(FRONT, REAR)
+        };
+        let got = inherit(&PropSet::default(), &right, &how);
+        assert_eq!(
+            (got.get(MOUSE).is_some(), got.get(FRONT).is_none()),
+            (true, true)
+        );
+    }
+
+    #[test]
+    fn an_explicit_nil_rear_nonsticky_shadows_the_category() {
+        let nil = Typed::RearNonsticky(Sticky::Keys(Arc::from([])));
+        let left = set(&[(FACE, V::N(1), Typed::None), (REAR, V::Nil, nil)]);
+        let every = |_: &PropSet<V>, front: bool| (!front).then_some(Sticky::All);
+        let how = Inherit {
+            category: &every,
+            ..Inherit::plain(FRONT, REAR)
+        };
+        assert!(
+            inherit(&left, &PropSet::default(), &how)
+                .get(FACE)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn equality_ignores_order_and_compares_values() {
+        let a = set(&[(FACE, V::N(1), Typed::None), (MOUSE, V::N(2), Typed::None)]);
+        let b = set(&[(MOUSE, V::N(2), Typed::None), (FACE, V::N(1), Typed::None)]);
+        assert_eq!(a, b);
+        assert_ne!(a, a.put(FACE, &V::N(3), &Typed::None));
+        assert_eq!(a.put(FACE, &V::N(3), &Typed::None).props()[0].key, FACE);
+    }
+}

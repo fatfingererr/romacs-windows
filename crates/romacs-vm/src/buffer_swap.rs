@@ -175,11 +175,8 @@ impl Vm {
 
     /// BUFFER's accessible start as a character position.
     fn buffer_begv(&self, buffer: Value) -> Result<i64> {
-        match self.object(buffer)? {
-            Object::Buffer(b) => Ok(b.char_of_byte(b.accessible().start)?.0 as i64 + 1),
-            Object::ByteBuffer(b) => Ok(b.restriction.start.0 as i64 + 1),
-            _ => Err("buffer required".into()),
-        }
+        let text = self.text(buffer)?;
+        text.position(text.accessible().start)
     }
 }
 
@@ -196,5 +193,15 @@ mod tests {
         let swapped = vm.eval_source_raw("(let ((b (get-buffer-create \"swap-target\" t))) (buffer-swap-text b) (insert \"here\") \
             (list (buffer-name) (buffer-string) (buffer-size b)))").unwrap();
         assert_eq!(vm.display(swapped).unwrap(), "(\"*scratch*\" \"here\" 0)");
+    }
+    /// A window reset reads BEGV alone: one byte-to-character conversion, not
+    /// one for ZV as well.
+    #[test]
+    fn begv_converts_only_the_start() {
+        let mut vm = Vm::new();
+        let buffer = vm.eval_source_raw("(progn (insert \"aéλz\") (narrow-to-region 2 4) (current-buffer))").unwrap();
+        let before = crate::text::char_conversions();
+        assert_eq!(vm.buffer_begv(buffer).unwrap(), 2);
+        assert_eq!(crate::text::char_conversions() - before, 1);
     }
 }
