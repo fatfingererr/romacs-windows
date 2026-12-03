@@ -27,7 +27,7 @@ fn diagnostic_line(value: &serde_json::Value) {
     romacs_vm_gui::stderr::line(&value.to_string());
 }
 
-use romacs_vm_gui::{command, echo, fonts, grammars, live_image, loading, loadup, measure, native, presentation, startup, terminal_service, terminal_wait};
+use romacs_vm_gui::{browser_service, command, echo, fonts, grammars, live_image, loading, loadup, measure, native, presentation, startup, terminal_service, terminal_wait};
 mod latency;
 mod title;
 mod trigger;
@@ -1598,7 +1598,8 @@ fn evaluate(
     // SIGTERM and SIGHUP end the session through `kill-emacs' (terminate):
     // the signal wakes the same wait.
     if live { romacs_vm::host::catch_termination_signals(terminal_service.waker()).map_err(|e| e.to_string())?; }
-    if live { vm.set_terminal_host(Some(Box::new(terminal_service)))?; }
+    // Pages' events wake the same wait as a terminal; their helper starts at the first page.
+    if live { vm.set_browser_host(Some(Box::new(browser_service::Service::new(terminal_service.waker())))); vm.set_terminal_host(Some(Box::new(terminal_service)))?; }
     // The window shows an echo area: printing to `t' goes there, as on GNU's terminal.
     if live { vm.set_echo_area_host(true); }
     if let Some(floor) = floor {

@@ -1,0 +1,88 @@
+//! Web pages through the session's browser helper (Romacs only), over
+//! `prim/leaf/browser.rs` and `prim/leaf/browser_wait.rs`.
+//! lisp/browser/romacs-browser.el is what uses them.
+use super::Value;
+
+// Open a page at URL, WIDTH x HEIGHT device pixels at SCALE, painting
+// nothing while HIDDEN: its id.  PLIST: `:cef-path' (the directories to
+// look for CEF in), `:profile' (a directory; nil for a temporary profile)
+// and `:helper' (the program; nil for `romacs-browser' beside Romacs).
+// The first page starts the helper.  Its events come from
+// `romacs-browser--take-events'.
+defsubr! { name = "romacs-browser--open", gnu = "romacs:browser", effect = Global,
+fn romacs_browser_open(cx, url: Value, width: Value, height: Value, scale: Value, hidden: Value, plist: Value) {
+    cx.browser_open(url, (width, height), scale, hidden, plist)
+}}
+
+// Load URL in page ID.
+defsubr! { name = "romacs-browser--navigate", gnu = "romacs:browser", effect = Global,
+fn romacs_browser_navigate(cx, id: Value, url: Value) { cx.browser_navigate(id, url) }}
+
+// Move page ID through its history: HOW is back, forward, reload or stop.
+defsubr! { name = "romacs-browser--go", gnu = "romacs:browser", effect = Global,
+fn romacs_browser_go(cx, id: Value, how: Value) { cx.browser_go(id, how) }}
+
+// Make page ID WIDTH x HEIGHT device pixels at SCALE.
+defsubr! { name = "romacs-browser--resize", gnu = "romacs:browser", effect = Global,
+fn romacs_browser_resize(cx, id: Value, width: Value, height: Value, scale: Value) { cx.browser_resize(id, width, height, scale) }}
+
+// Hide page ID when FLAG (it paints nothing), else show it.
+defsubr! { name = "romacs-browser--hidden", gnu = "romacs:browser", effect = Global,
+fn romacs_browser_hidden(cx, id: Value, flag: Value) {
+    let page = crate::prim::leaf::browser_page(id)?;
+    cx.browser_do(|host| host.set_hidden(page, flag != Value::NIL))
+}}
+
+// Give page ID the keyboard focus when FLAG, else take it away.
+defsubr! { name = "romacs-browser--focus", gnu = "romacs:browser", effect = Global,
+fn romacs_browser_focus(cx, id: Value, flag: Value) {
+    let page = crate::prim::leaf::browser_page(id)?;
+    cx.browser_do(|host| host.focus(page, flag != Value::NIL))
+}}
+
+// Close page ID.
+defsubr! { name = "romacs-browser--close", gnu = "romacs:browser", effect = Global,
+fn romacs_browser_close(cx, id: Value) {
+    let page = crate::prim::leaf::browser_page(id)?;
+    cx.browser_do(|host| host.close(page))
+}}
+
+// Page ID's state as last pushed, never waiting: (:url URL :title TITLE
+// :loading BOOL :progress FLOAT :can-go-back BOOL :can-go-forward BOOL
+// :editable-focus BOOL :dead BOOL).
+defsubr! { name = "romacs-browser-page-state", gnu = "romacs:browser", effect = Global,
+fn romacs_browser_page_state(cx, id: Value) { cx.browser_page_state(id) }}
+
+// Call the DevTools METHOD with PARAMS-JSON, a JSON object, on page ID and
+// wait for its result's JSON, at most TIMEOUT seconds (nil: no limit).
+// Nothing else runs meanwhile; C-g quits the wait and drops the request.
+// Signals an error with the browser's message when the call fails.
+defsubr! { name = "romacs-browser--call", gnu = "romacs:browser", effect = Global,
+fn romacs_browser_call(call, id: Value, method: Value, params: Value; optional timeout: Value) -> Reader {
+    crate::prim::leaf::browser_call(call)
+}}
+
+// Wait until page ID's current load ends (finished, failed, or the page is
+// dead), at most TIMEOUT seconds, and return its state as
+// `romacs-browser-page-state' does.  C-g quits the wait.
+defsubr! { name = "romacs-browser--wait", gnu = "romacs:browser", effect = Global,
+fn romacs_browser_wait(call, id: Value; optional timeout: Value) -> Reader {
+    crate::prim::leaf::browser_wait(call)
+}}
+
+// The page events queued since the last call, each (ID TYPE . PLIST),
+// drained.  TYPE `state' carries the page's state plist, one per page
+// however often it changed; `load-finished', `load-failed', `crashed',
+// `dead' and `closed' carry (:status N).
+defsubr! { name = "romacs-browser--take-events", gnu = "romacs:browser", effect = Global,
+fn romacs_browser_take_events(cx) { cx.browser_take_events() }}
+
+// End the browser helper: every page is dead, each with a `dead' event,
+// and the next page starts another.
+defsubr! { name = "romacs-browser--shutdown", gnu = "romacs:browser", effect = Global,
+fn romacs_browser_shutdown(cx) { cx.browser_do(|host| { host.shutdown(); Ok(()) }) }}
+
+// The browser helper: (:running BOOL :cef-dir DIR :cef-version VERSION
+// :note TEXT :error TEXT), :error saying why the last start failed.
+defsubr! { name = "romacs-browser-status", gnu = "romacs:browser", effect = Global,
+fn romacs_browser_status(cx) { cx.browser_status() }}

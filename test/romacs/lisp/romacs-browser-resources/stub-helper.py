@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""A stand-in for the browser helper (romacs-browser), for romacs-browser-tests.el.
+
+It speaks the control records of crates/romacs-browser-proto/src/lib.rs on
+the socket --control-fd names, with no CEF: a page's load reads a file://
+URL's <title>, `Runtime.evaluate' answers "1+1" with 2 and never answers a
+promise it is told to await.  Its hello is the session's own, echoed, so it
+needs no copy of the framing hash.
+
+What it finds in the directory it runs from (the staged runtime, whose files
+are links to the runtime's) changes how it starts: STUB-ABI exits as a
+mismatched libcef does, STUB-LOCKED as a locked profile does unless the
+profile is temporary.
+"""
+import os
+import re
+import struct
+import sys
+import urllib.parse
+
+CLASS = 3
+OPEN, NAVIGATE, GO, RESIZE, HIDDEN, FOCUS, CALL, CLOSE, SHUTDOWN = range(1, 10)
+READY, STATE, EVENT, REPLY, CLOSED = range(20, 25)
+LOAD_FINISHED = 0
+
+
+def u8(v): return struct.pack('<B', v)
+def u32(v): return struct.pack('<I', v)
+def u64(v): return struct.pack('<Q', v)
+def i64(v): return struct.pack('<q', v)
+def text(s):
+    b = s.encode()
+    return u32(len(b)) + b
+
+
+class Reader:
+    def __init__(self, data): self.data, self.at = data, 0
+    def take(self, n):
+        chunk = self.data[self.at:self.at + n]
+        self.at += n
+        return chunk
+    def u8(self): return self.take(1)[0]
+    def u64(self): return struct.unpack('<Q', self.take(8))[0]
+    def str(self):
+        n = struct.unpack('<I', self.take(4))[0]
+        return self.take(n).decode()
+
+
+def record(sock, cls, kind, payload, seq=[0]):
+    seq[0] += 1
+    os.write(sock, u64(seq[0]) + struct.pack('<HHI', cls, kind, len(payload)) + payload)
+
+
+def records(sock):
+    buf = b''
+    while True:
+        while len(buf) >= 16:
+            _, cls, kind, n = struct.unpack('<QHHI', buf[:16])
+            if len(buf) < 16 + n:
+                break
+            yield cls, kind, buf[16:16 + n]
+            buf = buf[16 + n:]
+        chunk = os.read(sock, 65536)
+        if not chunk:
+            return
+        buf += chunk
+
+
+def title_of(url):
+    if url.startswith('file://'):
+        try:
+            with open(urllib.parse.unquote(url[7:]), encoding='utf-8') as f:
+                found = re.search(r'<title>(.*?)</title>', f.read(), re.S)
+            return found.group(1) if found else ''
+        except OSError:
+            return ''
+    return url
+
+
+def state(sock, page, url, title, loading):
+    flags = 1 if loading else 0
+    record(sock, CLASS, STATE, u64(page) + text(url) + text(title) + struct.pack('<f', 1.0 if not loading else 0.1) + u8(flags))
+
+
+def load(sock, page, url):
+    state(sock, page, url, '', True)
+    state(sock, page, url, title_of(url), True)
+    record(sock, CLASS, EVENT, u64(page) + u8(LOAD_FINISHED) + i64(200))
+    state(sock, page, url, title_of(url), False)
+
+
+def call(sock, request, method, params):
+    if method == 'Runtime.evaluate' and 'new Promise' in params:
+        return
+    if method == 'Runtime.evaluate' and '1+1' in params.replace(' ', ''):
+        record(sock, CLASS, REPLY, u64(request) + u8(1) + text('{"result":{"type":"number","value":2,"description":"2"}}'))
+        return
+    record(sock, CLASS, REPLY, u64(request) + u8(0) + text(f"'{method}' wasn't found"))
+
+
+def serve(sock):
+    pages = {}
+    for cls, kind, payload in records(sock):
+        r = Reader(payload)
+        if kind in (OPEN, NAVIGATE):
+            page, url = r.u64(), r.str()
+            pages[page] = url
+            load(sock, page, url)
+        elif kind == CALL:
+            page, request, method, params = r.u64(), r.u64(), r.str(), r.str()
+            call(sock, request, method, params)
+        elif kind == CLOSE:
+            page = r.u64()
+            pages.pop(page, None)
+            record(sock, CLASS, CLOSED, u64(page))
+        elif kind == SHUTDOWN:
+            return
+
+
+def main():
+    args = sys.argv[1:]
+    sock = int(args[args.index('--control-fd') + 1])
+    profile = args[args.index('--profile') + 1]
+    here = os.path.dirname(os.path.abspath(sys.argv[0]))
+    if os.path.exists(os.path.join(here, 'STUB-ABI')):
+        print('cef_api_hash(15100) is NULL: libcef 0.0 does not serve API 15100', file=sys.stderr)
+        sys.exit(3)
+    hello = next(records(sock))
+    record(sock, hello[0], hello[1], hello[2])
+    if os.path.exists(os.path.join(here, 'STUB-LOCKED')) and 'romacs-browser-' not in os.path.basename(profile.rstrip('/')):
+        print(f'profile-locked: {profile}', file=sys.stderr)
+        sys.exit(4)
+    record(sock, CLASS, READY, text('0.0.0+stub') + text('0.0.0.0') + u32(15100))
+    serve(sock)
+
+
+main()
