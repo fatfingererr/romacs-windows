@@ -2465,8 +2465,11 @@ impl Vm {
             data::Object::Marker(m) => m.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
             data::Object::Overlay(o) => o.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
             data::Object::String(s) | data::Object::RawString(s) => s.properties.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
-            data::Object::HashTable(t) if t.weakness == hash::Weakness::None => t.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
-            data::Object::HashTable(_) => state.weak_tables.push(i),
+            // A strong table the workers trace (`gc_mark::Seen::Table`).
+            data::Object::HashTable(t) => {
+                debug_assert!(t.weakness != hash::Weakness::None, "a strong table handed over");
+                state.weak_tables.push(i);
+            }
             _ => unreachable!("a kind the workers trace"),
         }
     }

@@ -118,6 +118,8 @@ enum Seen<'a> {
     Float,
     /// A vector or record: its slots, and its spare capacity.
     Values(&'a [Value], usize),
+    /// A strong hash table: its keys and its values (`HashTable::strong_slots`).
+    Table(&'a [Value], &'a [Value]),
     /// A string: its bytes, and whether it has properties to hand over.
     Text { bytes: usize, properties: bool },
     /// A bignum, bytes, a bool vector: memory, and no Values, its payload.
@@ -137,9 +139,10 @@ impl RawTable<data::Object> {
     /// an object is a `&mut` visitor holding a `Handed` for it, and an object is
     /// handed over only after its one claim, by the worker that claimed it and
     /// has called this for it already. So a call here and a `Handed` never meet
-    /// on one entry: a vector or record is read only through shared views (its
-    /// `VectorPart`s go to whichever worker adopts them) and is never handed to
-    /// a `&mut` visitor, and the scan for the dead runs after the mark.
+    /// on one entry: a vector, record or strong hash table is read only through
+    /// shared views (its `VectorPart`s or `TablePart`s go to whichever worker
+    /// adopts them) and is never handed to a `&mut` visitor, and the scan for
+    /// the dead runs after the mark.
     fn seen(&self, i: usize) -> Seen<'_> {
         // SAFETY: as above, no `Handed` exists for I, and only plain data is read below.
         Seen::of(unsafe { self.get_unsync(i) })
@@ -172,12 +175,13 @@ impl<'a> Seen<'a> {
             Vector(values) | Record(values) => Seen::Values(values, values.capacity() - values.len()),
             String(s) | RawString(s) => Seen::Text { bytes: s.bytes().len(), properties: !s.properties.is_empty() },
             Bignum(_) | Bytes(..) | BoolVector(_) => Seen::Memory(data::payload_bytes(object)),
+            HashTable(t) => t.strong_slots().map_or(Seen::Other, |(keys, values)| Seen::Table(keys, values)),
             SyntaxTable(_) | Sqlite(_) | Thread | Backing(_) => Seen::Inert,
             Finalizer(function) => Seen::Finalizer(*function),
             Buffer(_) | ByteBuffer(_) => Seen::Buffer,
             // Each kind is named, so a new one is classified before it compiles.
             Window(_) | Frame(_) | Terminal(_) | WindowConfiguration(_) | Treesit(_) | Process(_) | CharTable(_)
-            | SubCharTable(_) | MapKeymapCursor(_) | Marker(_) | Overlay(_) | HashTable(_) | Obarray(_) => Seen::Other,
+            | SubCharTable(_) | MapKeymapCursor(_) | Marker(_) | Overlay(_) | Obarray(_) => Seen::Other,
         }
     }
 }
@@ -190,7 +194,7 @@ pub(super) fn census_of(object: &data::Object) -> crate::gc::Census {
         Seen::Text { bytes, .. } => (census.strings, census.string_bytes) = (1, bytes),
         Seen::Float => census.floats = 1,
         Seen::Buffer => census.buffers = 1,
-        Seen::Free | Seen::Memory(_) | Seen::Inert | Seen::Finalizer(_) | Seen::Other => {}
+        Seen::Free | Seen::Memory(_) | Seen::Table(..) | Seen::Inert | Seen::Finalizer(_) | Seen::Other => {}
     }
     census
 }
@@ -295,6 +299,19 @@ enum Work {
     Registers(usize, Range<usize>),
     /// Part of a claimed vector or record too long to trace in one go.
     VectorPart(usize, Range<usize>),
+    /// Part of a claimed strong hash table too big to trace in one go.
+    TablePart(usize, Range<usize>),
+}
+
+/// The parts, of `RANGE` slots, that LEN slots are traced in.
+fn parts(len: usize) -> impl Iterator<Item = Range<usize>> {
+    (0..len).step_by(RANGE).map(move |from| from..(from + RANGE).min(len))
+}
+
+/// What the slots KEYS and VALUES of a strong hash table hold: each used
+/// slot's key and value.
+fn table_entries<'a>(keys: &'a [Value], values: &'a [Value]) -> impl Iterator<Item = Value> + 'a {
+    keys.iter().zip(values).filter(|(k, _)| **k != crate::hash::UNUSED).flat_map(|(&k, &v)| [k, v])
 }
 
 /// One thread's state.
@@ -630,6 +647,13 @@ impl Marking {
                 }
                 units
             }
+            Work::TablePart(i, range) => {
+                let units = range.len();
+                if let Seen::Table(keys, values) = self.objects.seen(i) {
+                    w.stack.extend(table_entries(&keys[range.clone()], &values[range]).filter(keep));
+                }
+                units
+            }
         }
     }
     /// Give the coordinator what W claimed for it.
@@ -863,9 +887,15 @@ impl Marking {
                             } else {
                                 // In parts, which threads share and a key poll
                                 // comes between.
-                                for from in (0..values.len()).step_by(RANGE) {
-                                    self.publish(Work::VectorPart(i, from..(from + RANGE).min(values.len())));
-                                }
+                                for part in parts(values.len()) { self.publish(Work::VectorPart(i, part)); }
+                            }
+                        }
+                        Seen::Table(keys, values) => {
+                            if keys.len() <= RANGE {
+                                limit = limit.saturating_sub(keys.len());
+                                w.stack.extend(table_entries(keys, values).filter(keep));
+                            } else {
+                                for part in parts(keys.len()) { self.publish(Work::TablePart(i, part)); }
                             }
                         }
                         Seen::Text { bytes, properties } => {

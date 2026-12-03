@@ -365,6 +365,12 @@ impl HashTable {
             }
         }
     }
+    /// A strong table's slots, its keys and its values in step, which the
+    /// mark reads in parts; None for a weak one, whose entries the mark's
+    /// rounds decide. A free slot's key is `UNUSED`.
+    pub(super) fn strong_slots(&self) -> Option<(&[Value], &[Value])> {
+        (self.weakness == Weakness::None).then_some((&self.keys, &self.values))
+    }
     /// Strong edges. Weak tables are visited by the collector's fixpoint.
     pub(super) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
         for i in 0..self.keys.len() {

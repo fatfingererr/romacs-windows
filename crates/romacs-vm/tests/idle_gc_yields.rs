@@ -2,9 +2,9 @@
 //! the first, one in its mark or the last before its sweep, ends it at once;
 //! and on a big heap of conses or vectors its mark looks within a frame of
 //! the evaluator's CPU time (CPU time, so load on the host does not count).
-//! A weak table's rounds look too. A single object is traced whole, so one
-//! big hash table or a buffer's properties go between two looks unbroken:
-//! those shapes are printed, not held to the frame.
+//! A big vector or strong hash table is traced in parts and a weak table's
+//! rounds look too. A buffer's properties are traced whole, between two
+//! looks unbroken: that shape is printed, not held to the frame.
 use romacs_vm::{HostEvent, HostFrame, HostInput, Vm, WindowEnd};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -78,9 +78,9 @@ fn idle_collection(setup: &str, threads: usize) -> (Duration, Duration, usize) {
     (mark.iter().copied().max().unwrap_or_default(), *tail, gaps.len())
 }
 
-/// The shapes whose mark a look comes between: many small objects, or a
-/// weak table's rounds.
-const BROKEN_UP: [&str; 3] = ["list", "vector", "weak"];
+/// The shapes whose mark a look comes between: many small objects, a big
+/// object in parts, or a weak table's rounds.
+const BROKEN_UP: [&str; 4] = ["list", "vector", "hash", "weak"];
 
 /// A frame at 120 Hz.
 const FRAME: Duration = Duration::from_millis(8);
