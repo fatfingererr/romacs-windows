@@ -128,6 +128,9 @@ state and runtime directories its own."
   (romacs-agent-notes-host-tests--with
    (lambda (session)
      (let ((real (symbol-function 'call-process)))
+       ;; Journal-mode supervisor handoff uses a non-ring harness.
+       (setf (romacs-agent-harness session) 'codex
+             (romacs-agent-driver session) nil)
        (cl-letf (((symbol-function 'call-process)
                   ;; No user manager: detached, as in a session without one.
                   (lambda (program &rest args) (if (equal program "systemd-run") 1 (apply real program args)))))

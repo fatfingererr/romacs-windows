@@ -215,8 +215,9 @@ and nothing nested can stand at a line's start or end."
 
 (defun romacs-agent--recorded-p (session)
   "Whether SESSION has any record: a supervisor ran it."
-  (if (romacs-agent-events-p session) (> (romacs-agent-events-end session) 1)
-    (file-exists-p (expand-file-name "journal.jsonl" (romacs-agent-dir session)))))
+  (or (file-exists-p (expand-file-name "status.json" (romacs-agent-dir session)))
+      (if (romacs-agent-events-p session) (> (romacs-agent-events-end session) 1)
+        (file-exists-p (expand-file-name "journal.jsonl" (romacs-agent-dir session))))))
 
 (defun romacs-agent--journal-end (session)
   "The place after SESSION's last record (`romacs-agent--read-journal')."
@@ -643,6 +644,32 @@ folded yet."
     (romacs-agent--set-segments session (romacs-agent--segments-of (gethash "segments" manifest)))
     session))
 
+(defun romacs-agent--load-live-cutover (session manifest)
+  "Fast-load SESSION when a live supervisor listens, avoiding full folds.
+Ring hosts initialize from `status.json' and attach from 0; old hosts whose
+kept state is absent or stale attach from the old store's last turn start."
+  (when (romacs-agent--supervisor-listens-p session)
+    (cond
+     ((romacs-agent--ring-host-p session)
+      (when-let* ((status (romacs-agent--read-status session)))
+        (romacs-agent--apply-status session status t))
+      (romacs-agent--load-rest session manifest)
+      t)
+     (t
+      (let ((from (romacs-agent--restore-kept session (and (romacs-agent--fold-aside-p session 0)
+                                                           romacs-agent-fold-bytes))))
+        (if (or (eq from 'beyond) (romacs-agent--fold-aside-p session from))
+            (progn
+              (when-let* ((turn-seq (romacs-agent--old-host-turn-seq session)))
+                (setf (romacs-agent-seq session) turn-seq)
+                (when (romacs-agent-events-p session)
+                  (setf (romacs-agent-journal-start session) turn-seq)))
+              (romacs-agent--load-rest session manifest)
+              t)
+          (when from (setf (romacs-agent-journal-start session) from))
+          (romacs-agent--load-rest session manifest)
+          t))))))
+
 (defun romacs-agent--load (dir)
   "The session recorded in DIR, attached when its supervisor runs.  A long
 journal past its kept state (or with none this build reads) is folded by
@@ -662,12 +689,13 @@ once, and loads on once its kept state is written."
         ;; supervisor's replay from that record, or here.  A read that
         ;; fails leaves it unknown, not half loaded: the next ask loads it.
         (condition-case err
-            (let ((from (romacs-agent--restore-kept session (and (romacs-agent--fold-aside-p session 0)
-                                                                 romacs-agent-fold-bytes))))
-              (if (or (eq from 'beyond) (romacs-agent--fold-aside-p session from))
-                  (romacs-agent--fold-aside session manifest)
-                (when from (setf (romacs-agent-journal-start session) from))
-                (romacs-agent--load-rest session manifest)))
+            (unless (romacs-agent--load-live-cutover session manifest)
+              (let ((from (romacs-agent--restore-kept session (and (romacs-agent--fold-aside-p session 0)
+                                                                   romacs-agent-fold-bytes))))
+                (if (or (eq from 'beyond) (romacs-agent--fold-aside-p session from))
+                    (romacs-agent--fold-aside session manifest)
+                  (when from (setf (romacs-agent-journal-start session) from))
+                  (romacs-agent--load-rest session manifest))))
           ((error quit)
            (romacs-agent--unpublish session)
            (signal (car err) (cdr err))))
@@ -741,10 +769,14 @@ supervisor runs, else its journal read on here."
     ;; read.  Read or not, its state is not a supervisor's.
     (unwind-protect
         (progn
-          (let ((romacs-agent-event-functions nil))
-            (romacs-agent--read-journal session (lambda (record) (romacs-agent--record session record))
-                                        (romacs-agent-journal-start session)))
-          (romacs-agent--keep-soon session))
+          (if (and (not (romacs-agent-events-p session))
+                   (not (file-exists-p (expand-file-name "journal.jsonl" (romacs-agent-dir session))))
+                   (romacs-agent--read-status session))
+              (romacs-agent--apply-status session (romacs-agent--read-status session))
+            (let ((romacs-agent-event-functions nil))
+              (romacs-agent--read-journal session (lambda (record) (romacs-agent--record session record))
+                                          (romacs-agent-journal-start session)))
+            (romacs-agent--keep-soon session)))
       (romacs-agent--unsupervised session))
     ;; A cancelled or settled one's goes nowhere.
     ;; Nor one a journaled renewal, a switch to another harness say, replaces.
