@@ -269,6 +269,13 @@ impl Vm {
     pub(crate) fn selected_window_buffer_peek(&self) -> Option<Value> {
         self.window(self.window_root_peek(SELECTED)).ok().filter(|window| window.live()).map(|window| window.buffer)
     }
+
+    pub(super) fn set_frame_window_selection(&mut self, frame: Value, window: Value) -> Result<()> {
+        self.frame_mut(frame)?.selected = window;
+        self.sync_owner_quit_target();
+        Ok(())
+    }
+
     /// Whether top-level frame ROOT's minibuffer window is its own, not
     /// one it borrows from another frame (`(minibuffer . nil)').
     pub(super) fn owns_minibuffer(&self, root: Value) -> Result<bool> {
@@ -570,8 +577,7 @@ impl Vm {
             let frame = self.window(v)?.frame;
             let slot = self.known_slot(crate::known::Known::SelectedFrame);
             self.set_var(slot, frame);
-            self.frame_mut(frame)?.selected = v;
-            self.sync_owner_quit_target();
+            self.set_frame_window_selection(frame, v)?;
         }
         let buffer = self.window(v)?.buffer;
         self.set_buffer_cell(buffer);
@@ -760,8 +766,7 @@ impl Vm {
         let frame = self.window(v)?.frame;
         if !self.window(self.frame(frame)?.selected)?.live() {
             let next = self.first_leaf(self.frame(frame)?.root)?;
-            self.frame_mut(frame)?.selected = next;
-            self.sync_owner_quit_target();
+            self.set_frame_window_selection(frame, next)?;
             if self.window(selected)?.dead {
                 self.set_buffer_cell(self.window(next)?.buffer);
                 let point = self.marker_position_value(self.window(next)?.point)?;
