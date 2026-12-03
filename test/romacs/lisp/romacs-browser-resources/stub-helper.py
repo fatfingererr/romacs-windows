@@ -9,7 +9,11 @@ to a new fragment ends at once with no load, `Stub.crash' says the
 page's renderer crashed, `Stub.exit' ends it at once, as a crash would,
 and `Stub.hang-up' closes its socket and lingers three seconds before it
 exits, as a helper slow to die does.  Its hello is the session's own, echoed, so it
-needs no copy of the framing hash.
+needs no copy of the framing hash.  Started with --frames-fd it wants the
+display (`Display') first, as the helper does, and writes on the frame socket
+the line "display NODE FOURCC:MODIFIER ..." it was told, and its CEF version
+says so ("0.0.0+stub-framed"); started with neither that nor --headless, it
+exits.
 
 What it finds in the directory it runs from (the staged runtime, whose files
 are links to the runtime's) changes how it starts: STUB-ABI exits as a
@@ -31,6 +35,7 @@ import urllib.parse
 
 CLASS = 3
 OPEN, NAVIGATE, GO, RESIZE, HIDDEN, FOCUS, CALL, CLOSE, SHUTDOWN = range(1, 10)
+DISPLAY = 10
 MOUSE = 13
 READY, STATE, EVENT, REPLY, CLOSED = range(20, 25)
 LOAD_FINISHED, LOAD_FAILED, CRASHED = 0, 1, 2
@@ -206,6 +211,18 @@ def serve(sock):
             return
 
 
+def show_display(sock, frames):
+    """Read the session's `Display', which comes first, and write it on FRAMES."""
+    _, kind, payload = next(records(sock))
+    if kind != DISPLAY:
+        print(f'display-missing: request {kind} before the display', file=sys.stderr)
+        sys.exit(2)
+    r = Reader(payload)
+    node, count = r.u64(), r.u32()
+    formats = ' '.join(f'{r.u32():#x}:{r.u64():#x}' for _ in range(count))
+    os.write(frames, f'display {node} {formats}\n'.encode())
+
+
 def main():
     args = sys.argv[1:]
     sock = int(args[args.index('--control-fd') + 1])
@@ -224,7 +241,13 @@ def main():
         sys.exit(4)
     if os.path.exists(os.path.join(here, 'STUB-SLOW')):
         time.sleep(2)
-    record(sock, CLASS, READY, text('0.0.0+stub') + text('0.0.0.0') + u32(15100))
+    if '--frames-fd' in args:
+        show_display(sock, int(args[args.index('--frames-fd') + 1]))
+    elif '--headless' not in args:
+        print('neither --headless nor --frames-fd', file=sys.stderr)
+        sys.exit(2)
+    version = '0.0.0+stub-framed' if '--frames-fd' in args else '0.0.0+stub'
+    record(sock, CLASS, READY, text(version) + text('0.0.0.0') + u32(15100))
     serve(sock)
 
 

@@ -22,8 +22,8 @@ use romacs_browser_proto::{Push, Request, Viewport};
 use romacs_dmabuf::testing::{read_back, verdict};
 use romacs_infra::display::DisplaySession;
 use romacs_record::{Decoder, Hello};
-use romacs_renderer_wgpu::gpu_policy::test_gpu;
 
+use super::testing::helper_binary;
 use super::{Gpu, Shared, lock, run};
 
 const CEF: &str = "/usr/lib/cef";
@@ -38,16 +38,6 @@ fn skip(why: &str) {
     let _ = writeln!(std::io::stderr(), "skipped: {why}");
 }
 
-/// The helper binary: `ROMACS_BROWSER_HELPER`, or the one built into this
-/// test's target directory.
-fn helper_binary() -> Option<PathBuf> {
-    let path = std::env::var_os("ROMACS_BROWSER_HELPER").map(PathBuf::from).or_else(|| {
-        let exe = std::env::current_exe().ok()?;
-        Some(exe.parent()?.parent()?.join(stage::HELPER))
-    })?;
-    path.is_file().then_some(path)
-}
-
 /// What a real-helper test needs, or a visible skip.
 struct Rig {
     runtime: Runtime,
@@ -58,7 +48,7 @@ struct Rig {
 
 /// The renderer's device, when it imports DMA-BUFs, or a visible skip.
 pub(crate) fn importing_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-    let device = test_gpu::renderer_device("Romacs Browser Helper Test").filter(|(device, _)| romacs_dmabuf::device_has_interop(device));
+    let device = super::testing::importing_device();
     if device.is_none() {
         skip("no GPU that imports DMA-BUFs");
     }

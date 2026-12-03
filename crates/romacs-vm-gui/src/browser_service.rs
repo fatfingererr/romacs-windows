@@ -36,7 +36,7 @@ use romacs_vm::{BrowserEvent, BrowserGo, BrowserHost, BrowserKey, BrowserOpen, B
 use crate::browser_link::{self, Link, Owned, Retired, lock, wire};
 pub use crate::browser_link::Shutdown;
 use crate::browser_mirror::Mirror;
-use crate::browser_start::{self, Helper, Start};
+use crate::browser_start::{self, Framed, Helper, Start};
 
 /// What the reader thread and the session share.
 struct Shared {
@@ -73,10 +73,47 @@ enum Job {
     Start { open: BrowserOpen, generation: u64 },
 }
 
+/// The display a GUI session's helper paints for.
+pub trait Frames: Send + Sync {
+    /// The renderer's DRM render node and the (fourcc, modifier) pairs it
+    /// imports; None while it has no device that imports DMA-BUFs.
+    fn display(&self) -> Option<(u64, Vec<(u32, u64)>)>;
+    /// Hand the display end of a helper's frame socket to the display,
+    /// which reads the helper's paints from it.
+    ///
+    /// # Errors
+    /// The display did not take it.
+    fn attach(&self, stream: UnixStream) -> Result<(), String>;
+}
+
+/// The window's renderer: it imports the helper's frames and reads its
+/// paints.
+impl Frames for romacs_display_runtime::paint_host::PaintSender {
+    fn display(&self) -> Option<(u64, Vec<(u32, u64)>)> { self.browser_display() }
+
+    fn attach(&self, stream: UnixStream) -> Result<(), String> {
+        self.attach_browser_frames(stream)?.then_some(()).ok_or_else(|| "the display's channel is full".to_owned())
+    }
+}
+
+/// The note for `romacs-browser-status` when a GUI session's helper starts
+/// headless.
+const HEADLESS: &str = "The browser runs headless: the renderer has no device that imports its frames yet.";
+
+/// Where the service's helpers run: the directory their staged runtimes
+/// and temporary profiles go in, and the display they paint for, in a GUI
+/// session.
+#[derive(Clone)]
+struct Place {
+    root: PathBuf,
+    frames: Option<Arc<dyn Frames>>,
+}
+
 /// The session's pages, behind one helper.
 pub struct Service {
     shared: Arc<Shared>,
     owned: Arc<Mutex<Owned>>,
+    place: Place,
     /// The service thread's queue, once it runs.
     jobs: Option<Sender<Job>>,
     next_page: u64,
@@ -88,7 +125,14 @@ impl Service {
     #[must_use]
     pub fn new(wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let shared = Arc::new(Shared { mirror: Mutex::default(), pending: Arc::default(), wake });
-        Self { shared, owned: Arc::default(), jobs: None, next_page: 0, next_request: 0 }
+        Self { shared, owned: Arc::default(), place: Place { root: runtime_root(), frames: None }, jobs: None, next_page: 0, next_request: 0 }
+    }
+
+    /// The service with its helpers painting for FRAMES.
+    #[must_use]
+    pub fn with_frames(mut self, frames: Arc<dyn Frames>) -> Self {
+        self.place.frames = Some(frames);
+        self
     }
 
     /// The handle that ends the helper where the session exits without
@@ -102,8 +146,8 @@ impl Service {
     fn post(&mut self, job: Job) -> Result<(), String> {
         if self.jobs.is_none() {
             let (jobs, queue) = std::sync::mpsc::channel();
-            let (shared, owned) = (self.shared.clone(), self.owned.clone());
-            std::thread::Builder::new().name("browser-service".into()).spawn(move || serve(&queue, &shared, &owned))
+            let (shared, owned, place) = (self.shared.clone(), self.owned.clone(), self.place.clone());
+            std::thread::Builder::new().name("browser-service".into()).spawn(move || serve(&queue, &shared, &owned, &place))
                 .map_err(|e| format!("No browser service thread: {e}"))?;
             self.jobs = Some(jobs);
         }
@@ -121,6 +165,18 @@ impl Service {
         let wire = wire(request)?;
         let mut owned = self.owned();
         owned.enqueue(wire).map_err(|()| self.shared.mirror().gone.clone().unwrap_or_else(|| "The browser is not running".to_owned()))
+    }
+
+    /// Send the request MAKE gives for PAGE's load serial, a new one when it
+    /// starts a load (LOADS). The serial is taken only once the request has
+    /// passed the size check: one refused must leave the page settled, or
+    /// a wait on it would never end. A serial's width is fixed, so the
+    /// request with the current one is the size of the one sent.
+    fn send_load(&self, page: u64, loads: bool, make: impl Fn(u32) -> Request) -> Result<(), String> {
+        let current = self.shared.mirror().load_serial(page, false)?;
+        wire(&make(current))?;
+        let load = self.shared.mirror().load_serial(page, loads)?;
+        self.send(&make(load))
     }
 
     /// PAGE, if it is one of this session's.
@@ -152,13 +208,13 @@ impl Drop for Service {
 
 /// The service thread: end and start helpers as the jobs say, until the
 /// service is dropped.
-fn serve(jobs: &Receiver<Job>, shared: &Arc<Shared>, owned: &Arc<Mutex<Owned>>) {
+fn serve(jobs: &Receiver<Job>, shared: &Arc<Shared>, owned: &Arc<Mutex<Owned>>, place: &Place) {
     for job in jobs {
         match job {
             Job::End(retired) => browser_link::end(retired, owned),
             Job::Start { open, generation } => {
                 let made = RefCell::new(Vec::new());
-                let started = start(&open, shared, owned, generation, &made);
+                let started = start(&open, shared, owned, generation, place, &made);
                 settle(shared, owned, generation, started, &made.into_inner());
             }
         }
@@ -166,12 +222,16 @@ fn serve(jobs: &Receiver<Job>, shared: &Arc<Shared>, owned: &Arc<Mutex<Owned>>) 
 }
 
 /// A ready helper for OPEN, from the first runtime that gives one, unless
-/// the session gives up on start GENERATION first. Each temporary profile
-/// it makes is noted in MADE.
-fn start(open: &BrowserOpen, shared: &Shared, owned: &Arc<Mutex<Owned>>, generation: u64, made: &RefCell<Vec<PathBuf>>) -> Result<Helper, String> {
+/// the session gives up on start GENERATION first, staged and with any
+/// temporary profile in PLACE: framed for its display when that imports,
+/// else headless, with a note saying why when there was a display. Each
+/// temporary profile it makes is noted in MADE.
+fn start(open: &BrowserOpen, shared: &Shared, owned: &Arc<Mutex<Owned>>, generation: u64, place: &Place,
+         made: &RefCell<Vec<PathBuf>>) -> Result<Helper, String> {
     let helper = open.helper.clone().unwrap_or_else(default_helper);
+    let frames = place.frames.as_deref();
     let temporary = || {
-        let dir = temporary_profile()?;
+        let dir = temporary_profile(&place.root)?;
         lock(owned).temporary.push(dir.clone());
         made.borrow_mut().push(dir.clone());
         Ok(dir)
@@ -184,8 +244,16 @@ fn start(open: &BrowserOpen, shared: &Shared, owned: &Arc<Mutex<Owned>>, generat
         lock(owned).waiting = child.and_then(|child| Some((child.pid, child.pidfd.try_clone().ok()?)));
     };
     let wanted = || matches!(lock(owned).link, Link::Starting(_)) && shared.mirror().generation == generation;
-    browser_start::start(&Start { cef_path: &open.cef_path, helper: &helper, profile: &profile, stage_root: &stage_root(),
-                                  temporary: &temporary, waiting: &waiting, wanted: &wanted })
+    let display = frames.and_then(Frames::display);
+    let headless = frames.is_some() && display.is_none();
+    let attach = |stream| frames.ok_or_else(|| "no display".to_owned())?.attach(stream);
+    let painting = display.map(|(render_node, formats)| Framed { render_node, formats, attach: &attach });
+    let mut helper = browser_start::start(&Start { cef_path: &open.cef_path, helper: &helper, profile: &profile, stage_root: &place.root.join("stage"),
+                                                   temporary: &temporary, waiting: &waiting, wanted: &wanted, framed: painting })?;
+    if headless {
+        helper.note = Some(helper.note.map_or_else(|| HEADLESS.to_owned(), |note| format!("{note}\n{HEADLESS}")));
+    }
+    Ok(helper)
 }
 
 /// Settle the start of GENERATION: a ready helper takes the queued
@@ -199,16 +267,21 @@ fn settle(shared: &Arc<Shared>, owned: &Arc<Mutex<Owned>>, generation: u64, star
         Ok(Ok(running)) => (running, None),
         Ok(Err(error)) | Err(error) => (false, Some(error)),
     };
-    if let Some(error) = failure {
-        let mut link = lock(owned);
-        let mut mirror = shared.mirror();
-        if mirror.generation == generation && matches!(link.link, Link::Starting(_)) {
-            (link.link, link.error) = (Link::Idle, Some(error.clone()));
-            mirror.fail_start(&error);
-            shared.publish(&mirror);
-        }
-    }
+    if let Some(error) = failure { fail_start(shared, owned, generation, &error); }
     for dir in made.iter().filter(|dir| !running || Some(*dir) != kept.as_ref()) { browser_link::remove_profile(owned, dir); }
+}
+
+/// The start of GENERATION failed with ERROR, if the session still waits
+/// on it: the link is idle with the error, and every waiting page ends
+/// with a `start-failed` event.
+fn fail_start(shared: &Shared, owned: &Mutex<Owned>, generation: u64, error: &str) {
+    let mut link = lock(owned);
+    let mut mirror = shared.mirror();
+    if mirror.generation == generation && matches!(link.link, Link::Starting(_)) {
+        (link.link, link.error) = (Link::Idle, Some(error.to_owned()));
+        mirror.fail_start(error);
+        shared.publish(&mirror);
+    }
 }
 
 /// HELPER, ready, as the running helper of GENERATION, if the session
@@ -252,15 +325,12 @@ fn runtime_root() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from).join("romacs/browser")
 }
 
-/// Where staged runtimes go.
-fn stage_root() -> PathBuf { runtime_root().join("stage") }
-
-/// A fresh, private profile directory, removed at shutdown: made here,
-/// never one that was already there.
-fn temporary_profile() -> std::io::Result<PathBuf> {
+/// A fresh, private profile directory under ROOT, removed at shutdown:
+/// made here, never one that was already there.
+fn temporary_profile(root: &Path) -> std::io::Result<PathBuf> {
     use std::os::unix::fs::DirBuilderExt;
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let parent = runtime_root().join("profiles");
+    let parent = root.join("profiles");
     std::fs::DirBuilder::new().mode(0o700).recursive(true).create(&parent)?;
     loop {
         let name = format!("romacs-browser-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
@@ -312,16 +382,13 @@ impl BrowserHost for Service {
         let (retired, generation) = self.enter(page, open, wire);
         self.retire(retired);
         if let Some(generation) = generation && let Err(error) = self.post(Job::Start { open: open.clone(), generation }) {
-            let mut mirror = self.shared.mirror();
-            mirror.fail_start(&error);
-            self.shared.publish(&mirror);
+            fail_start(&self.shared, &self.owned, generation, &error);
         }
         Ok(page)
     }
 
     fn navigate(&mut self, page: u64, url: &str) -> Result<(), String> {
-        let load = self.shared.mirror().load_serial(page, true)?;
-        self.send(&Request::Navigate { page, url: url.to_owned(), load })
+        self.send_load(page, true, |load| Request::Navigate { page, url: url.to_owned(), load })
     }
 
     fn go(&mut self, page: u64, go: BrowserGo) -> Result<(), String> {
@@ -330,8 +397,7 @@ impl BrowserHost for Service {
         let state = self.shared.mirror().state(page)?;
         // A move the history allows starts a load; a stop starts none.
         let loads = match go { proto::Go::Back => state.can_go_back, proto::Go::Forward => state.can_go_forward, proto::Go::Reload => true, proto::Go::Stop => false };
-        let load = self.shared.mirror().load_serial(page, loads)?;
-        self.send(&Request::Go { page, go, load })
+        self.send_load(page, loads, |load| Request::Go { page, go, load })
     }
 
     fn resize(&mut self, page: u64, width: u32, height: u32, scale: f32) -> Result<(), String> {
@@ -426,4 +492,194 @@ impl BrowserHost for Service {
     }
 
     fn pending_flag(&mut self) -> Arc<AtomicBool> { self.shared.pending.clone() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use romacs_vm::BrowserEventKind;
+    use std::time::Instant;
+
+    fn open() -> BrowserOpen {
+        BrowserOpen { url: "about:blank".into(), width: 8, height: 8, scale: 1.0, hidden: false, cef_path: vec![], profile: None, helper: None }
+    }
+
+    /// A start the service thread cannot take fails as a start does: the
+    /// page ends with `start-failed`, and the link is idle again, with the
+    /// error, so the next open starts afresh.
+    #[test]
+    fn a_start_the_service_cannot_take_fails_the_start() {
+        let mut service = Service::new(Arc::new(|| {}));
+        let (jobs, queue) = std::sync::mpsc::channel();
+        drop(queue);
+        service.jobs = Some(jobs);
+        let page = service.open(&open()).expect("the open returns");
+        let events = service.take_events();
+        assert!(events.iter().any(|event| event.page == page && event.kind == BrowserEventKind::StartFailed), "{events:?}");
+        let status = service.status();
+        assert!(!status.starting && !status.running, "{status:?}");
+        assert_eq!(status.error.as_deref(), Some("The browser service thread ended"));
+        assert!(matches!(service.owned().link, Link::Idle));
+    }
+
+    /// The stand-in helper of romacs-browser-tests.el, which needs no CEF.
+    const STUB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/romacs/lisp/romacs-browser-resources/stub-helper.py");
+
+    /// A display with DISPLAY, which keeps the line each frame socket it
+    /// is handed carries: the stub writes there the display it was told.
+    struct Display {
+        display: Option<(u64, Vec<(u32, u64)>)>,
+        seen: Mutex<Vec<String>>,
+    }
+
+    impl Frames for Display {
+        fn display(&self) -> Option<(u64, Vec<(u32, u64)>)> { self.display.clone() }
+
+        fn attach(&self, stream: UnixStream) -> Result<(), String> {
+            use std::io::BufRead;
+            stream.set_read_timeout(Some(Duration::from_secs(5))).map_err(|e| e.to_string())?;
+            let mut line = String::new();
+            std::io::BufReader::new(stream).read_line(&mut line).map_err(|e| e.to_string())?;
+            self.seen.lock().expect("the lines").push(line.trim_end().to_owned());
+            Ok(())
+        }
+    }
+
+    /// A private directory for test NAME, with a directory in it that looks
+    /// like a CEF runtime to the stub: (it, the runtime).
+    fn scratch(name: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("romacs-browser-service-{}-{name}", std::process::id()));
+        let cef = dir.join("cef");
+        std::fs::create_dir_all(&cef).expect("the runtime's directory");
+        for file in ["libcef.so", "icudtl.dat"] { std::fs::write(cef.join(file), "").expect("the runtime's file"); }
+        (dir, cef)
+    }
+
+    /// A service whose helpers stage under DIR, painting for FRAMES.
+    fn service(dir: &Path, frames: Option<Arc<dyn Frames>>) -> Service {
+        let mut service = Service::new(Arc::new(|| {}));
+        service.place = Place { root: dir.join("run"), frames };
+        service
+    }
+
+    /// SERVICE's status once a start on the stub has settled.
+    fn started(service: &mut Service, cef: &Path) -> BrowserStatus {
+        service.open(&BrowserOpen { cef_path: vec![cef.to_path_buf()], helper: Some(STUB.into()), ..open() }).expect("the open returns");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let status = service.status();
+            if !status.starting || Instant::now() > deadline { return status; }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// A GUI session's helper starts framed: it is told the display first,
+    /// and its frame socket's other end is handed to the display; a start
+    /// after a shutdown hands over a new one.
+    #[test]
+    fn a_gui_start_tells_the_helper_its_display_and_hands_over_its_frames() {
+        let (dir, cef) = scratch("framed");
+        let display = Arc::new(Display { display: Some((0xe280, vec![(0x3432_5241, 0), (0x3432_5241, 0x0100_0000_0000_0001)])), seen: Mutex::default() });
+        let mut service = service(&dir, Some(display.clone()));
+        for _ in 0..2 {
+            let status = started(&mut service, &cef);
+            assert!(status.running && status.note.is_none() && status.cef_version.as_deref().is_some_and(|v| v.starts_with("0.0.0+stub-framed ")), "{status:?}");
+            service.shutdown();
+        }
+        let line = "display 57984 0x34325241:0x0 0x34325241:0x100000000000001";
+        assert_eq!(*display.seen.lock().expect("the lines"), [line, line]);
+        drop(service);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The display side of a window, as the render thread runs it: its
+    /// import thread reads each frame socket handed over.
+    struct Importing(romacs_display_runtime::browser_testing::Import);
+
+    impl Frames for Importing {
+        fn display(&self) -> Option<(u64, Vec<(u32, u64)>)> { Some(self.0.display()) }
+
+        fn attach(&self, stream: UnixStream) -> Result<(), String> {
+            self.0.attach(stream);
+            Ok(())
+        }
+    }
+
+    /// Run the test NAME again as a child whose environment names no
+    /// display: the helper inherits this process's, and a test's must never
+    /// reach the session's display. True in the child.
+    fn in_child_without_a_display(name: &str) -> bool {
+        const CHILD: &str = "ROMACS_BROWSER_SERVICE_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() { return true; }
+        let exe = std::env::current_exe().expect("the test binary");
+        let mut command = std::process::Command::new(exe);
+        command.args(["--exact", &format!("browser_service::tests::{name}"), "--nocapture", "--test-threads=1"]).env(CHILD, "1");
+        for variable in ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_SESSION_TYPE"] { command.env_remove(variable); }
+        let output = command.output().expect("the child ran");
+        // Straight to stderr, which the harness does not capture: a skip
+        // must never read as a pass of the body.
+        let _ = std::io::Write::write_all(&mut std::io::stderr(), &output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "the child failed: {}\n{stdout}", output.status);
+        assert!(stdout.contains("test result: ok. 1 passed"), "the child ran no test: {stdout}");
+        false
+    }
+
+    /// The real helper, started by the service for a window, paints a page
+    /// into the display's import thread: a paint of the page the service
+    /// opened lands in the surface it is bound to. Skipped, saying so,
+    /// without a CEF at /usr/lib/cef, the helper built beside this test
+    /// (`cargo build -p romacs-browser`, or `ROMACS_BROWSER_HELPER`), or a GPU
+    /// that imports DMA-BUFs.
+    #[test]
+    fn a_window_helper_paints_its_page_into_the_import_thread() {
+        use romacs_display_runtime::browser_testing::{Import, helper_binary};
+        use std::io::Write;
+        if !in_child_without_a_display("a_window_helper_paints_its_page_into_the_import_thread") { return; }
+        let skip = |why: &str| drop(writeln!(std::io::stderr(), "skipped: {why}"));
+        let cef = PathBuf::from("/usr/lib/cef");
+        if romacs_browser_proto::stage::Runtime::at(&cef).is_none() { return skip("no CEF at /usr/lib/cef"); }
+        let Some(helper) = helper_binary() else { return skip("no romacs-browser helper beside the test") };
+        let Some(import) = Import::new() else { return skip("no GPU that imports DMA-BUFs") };
+        let (dir, _) = scratch("real");
+        let page_file = dir.join("page.html");
+        std::fs::write(&page_file, "<!doctype html><title>Page</title><body style=background:#204080>").expect("the page");
+        let importing = Arc::new(Importing(import));
+        let mut service = service(&dir, Some(importing.clone()));
+        let open = BrowserOpen { url: format!("file://{}", page_file.display()), width: 320, height: 200, cef_path: vec![cef], helper: Some(helper),
+                                 profile: Some(dir.join("profile")), ..open() };
+        let page = service.open(&open).expect("the open returns");
+        importing.0.bind(page, 7);
+        let deadline = Instant::now() + Duration::from_mins(1);
+        let landed = loop {
+            if importing.0.take_installs().contains(&(page, 7)) { break true; }
+            if Instant::now() > deadline { break false; }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let status = service.status();
+        service.shutdown();
+        drop(service);
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(status.running && status.note.is_none(), "{status:?}");
+        assert!(landed, "no paint of page {page} was imported within a minute: {status:?}");
+    }
+
+    /// A GUI session whose renderer cannot import yet starts its helper
+    /// headless and says why; a batch session's starts headless and says
+    /// nothing.
+    #[test]
+    fn a_start_with_no_display_that_imports_is_headless() {
+        let (dir, cef) = scratch("headless");
+        let display = Arc::new(Display { display: None, seen: Mutex::default() });
+        let mut gui = service(&dir, Some(display.clone()));
+        let status = started(&mut gui, &cef);
+        assert!(status.running && status.note.as_deref() == Some(HEADLESS) && status.cef_version.as_deref().is_some_and(|v| v.starts_with("0.0.0+stub ")), "{status:?}");
+        assert!(display.seen.lock().expect("the lines").is_empty());
+        drop(gui);
+        let mut batch = service(&dir, None);
+        let status = started(&mut batch, &cef);
+        assert!(status.running && status.note.is_none() && status.cef_version.as_deref().is_some_and(|v| v.starts_with("0.0.0+stub ")), "{status:?}");
+        drop(batch);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

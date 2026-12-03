@@ -113,7 +113,7 @@ pub struct BrowserStatus {
     pub cef_dir: Option<String>,
     pub cef_version: Option<String>,
     /// Something the user should know of a running helper (a temporary
-    /// profile in place of a locked one).
+    /// profile in place of a locked one, or a window's helper headless).
     pub note: Option<String>,
     /// Why the last start failed, as plain text.
     pub error: Option<String>,
