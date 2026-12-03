@@ -183,7 +183,7 @@ fn attempt(start: &Start<'_>, program: &Path, profile: &Path, cef_dir: &Path) ->
 /// with its frame socket at 4, else headless.
 fn spawn_helper(program: &Path, profile: &Path, framed: bool) -> std::io::Result<spawn::Child> {
     use std::os::unix::ffi::OsStringExt;
-    let env = romacs_vm::host::inherited_env().into_iter().map(|(name, value)| [name.into_vec(), b"=".to_vec(), value.into_vec()].concat()).collect();
+    let env = helper_env(romacs_vm::host::inherited_env()).into_iter().map(|(name, value)| [name.into_vec(), b"=".to_vec(), value.into_vec()].concat()).collect();
     let cwd = program.parent().unwrap_or(Path::new("/")).as_os_str().as_bytes().to_vec();
     let (argv, fds) = helper_argv(program, profile, framed);
     let spec = Spec { argv, env, cwd, umask: 0o022, setsid: true, fds, ..Spec::default() };
@@ -200,6 +200,20 @@ fn spawn_helper(program: &Path, profile: &Path, framed: bool) -> std::io::Result
             spawned => return spawned,
         }
     }
+}
+
+/// The most bytes of a `TMPDIR` the helper can use: Chromium binds its
+/// singleton socket at `TMPDIR/org.chromium.Chromium.XXXXXX/SingletonSocket`
+/// (45 bytes more), which a socket address holds only below 108.
+const TMPDIR_MAX: usize = 62;
+
+/// The session's environment ENV as the helper gets it: a `TMPDIR` too
+/// long for Chromium's singleton socket, which would end it at start, is
+/// `/tmp`.
+pub(crate) fn helper_env(env: Vec<(std::ffi::OsString, std::ffi::OsString)>) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    env.into_iter().map(|(name, value)| {
+        if name == "TMPDIR" && value.len() > TMPDIR_MAX { (name, "/tmp".into()) } else { (name, value) }
+    }).collect()
 }
 
 /// The helper's arguments and descriptors: its control socket at 3, and
@@ -303,6 +317,17 @@ pub(crate) fn exits_within(pidfd: &std::os::fd::OwnedFd, limit: Duration) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A TMPDIR too long for Chromium's singleton socket is /tmp for the
+    /// helper; a short one, and the rest of the environment, stay.
+    #[test]
+    fn the_helper_gets_a_tmpdir_its_socket_fits_in() {
+        let long = format!("/{}", "d".repeat(TMPDIR_MAX));
+        let env = |tmp: &str| vec![("HOME".into(), "/h".into()), ("TMPDIR".into(), tmp.into())];
+        assert_eq!(helper_env(env(&long)), env("/tmp"));
+        assert_eq!(helper_env(env("/run/user/1000/t")), env("/run/user/1000/t"));
+        assert_eq!(helper_env(env(&long[..TMPDIR_MAX])), env(&long[..TMPDIR_MAX]));
+    }
 
     #[test]
     fn the_start_error_names_each_directory_and_what_to_do() {
