@@ -608,7 +608,7 @@ pub trait InputInterrupt: Send + Sync {
     fn interrupt(&self, event: &InputEvent) -> bool;
     /// A physical key was published to the evaluator's input queue.
     fn key_queued(&self) {}
-    /// A native window closed while the evaluator may be holding input.
+    /// The last native window requested a close.
     fn window_closed(&self) {}
     /// How long the evaluator has been busy, while it is: since it last
     /// left a wait for input.
@@ -728,7 +728,12 @@ impl RenderComms {
         let delivery = is_pointer_action(&event).then(|| {
             romacs_display_protocol::input_progress::InputDelivery::with_ingress(Some(romacs_display_protocol::frame_time::observe_platform_now()))
         });
-        self.queue_input(event, delivery);
+        let terminal = matches!(event, InputEvent::WindowClose { emacs_frame_id: 0 });
+        self.queue_input(event, delivery, terminal);
+    }
+
+    pub(super) fn send_window_close(&self, emacs_frame_id: u64, terminal: bool) {
+        self.queue_input(InputEvent::WindowClose { emacs_frame_id }, None, terminal);
     }
 
     /// Native key repeats use evaluator consumption, not bridge dequeueing,
@@ -744,7 +749,7 @@ impl RenderComms {
         let delivery = matches!(&event, InputEvent::Key { pressed: true, .. })
             .then(|| romacs_display_protocol::input_progress::InputDelivery::with_ingress(ingress));
         let receipt = delivery.as_ref().map(|delivery| delivery.receipt());
-        self.queue_input(event, delivery);
+        self.queue_input(event, delivery, false);
         if receipt.is_some() && let Some(hook) = &self.input_interrupt { hook.key_queued(); }
         receipt
     }
@@ -753,12 +758,12 @@ impl RenderComms {
         &self,
         event: InputEvent,
         delivery: Option<romacs_display_protocol::input_progress::InputDelivery>,
+        terminal: bool,
     ) {
         // A close orders with the render facts before it on their stream.
-        let close = if let InputEvent::WindowClose { emacs_frame_id } = event {
+        if let InputEvent::WindowClose { emacs_frame_id } = event {
             self.tell(Fact::FrameClosed(emacs_frame_id));
-            true
-        } else { false };
+        }
         Self::trace_input_received(&event);
         let event = match delivery {
             Some(delivery) => InputEvent::Tracked { delivery, event: Box::new(event) },
@@ -789,9 +794,11 @@ impl RenderComms {
             return;
         }
 
+        // A full keyboard queue must not keep the close behind the turn
+        // that needs it before it can read another event.
+        if terminal && let Some(hook) = &self.input_interrupt { hook.window_closed(); }
         match self.input_tx.send(event) {
             Ok(()) => {
-                if close && let Some(hook) = &self.input_interrupt { hook.window_closed(); }
                 if log_delivery {
                     tracing::debug!("send_input: queued {}", event_name);
                 }

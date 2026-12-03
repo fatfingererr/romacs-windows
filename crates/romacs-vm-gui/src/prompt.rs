@@ -365,7 +365,10 @@ impl HostInput for GuiHost {
     fn peek_input(&mut self) -> PendingInput {
         self.drain();
         let shared = self.shared.borrow();
-        let mut peek = PendingInput { closed: shared.closed || shared.pending.iter().any(closes), ..PendingInput::default() };
+        let mut peek = PendingInput {
+            closed: shared.closed || shared.pending.iter().any(|event| matches!(event, InputEvent::WindowClose { emacs_frame_id: 0 })),
+            ..PendingInput::default()
+        };
         for raw in &shared.pending {
             match classify(raw, shared.on_screen(), shared.pressed) {
                 Some(HostEvent::Key(key) | HostEvent::NativeKey(key, _)) if !matches!(key, CommandEvent::Pointer(_)) => peek.keys.push(key),

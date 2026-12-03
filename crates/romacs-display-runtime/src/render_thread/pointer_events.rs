@@ -525,6 +525,10 @@ impl RenderApp {
 
     /// Chrome is a projection of controller state, never the switch authority.
     fn dispatch_pointer_input(&mut self, event: InputEvent, parent: WindowId) {
+        if let InputEvent::WindowClose { emacs_frame_id } = event {
+            self.send_window_close(emacs_frame_id);
+            return;
+        }
         if let InputEvent::MenuBarClick {
             index,
             key,

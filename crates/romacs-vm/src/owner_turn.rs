@@ -85,7 +85,6 @@ impl Vm {
         next.process_signals = false;
         next.current_stream = self.mutator.current_stream;
         if self.owner_turns.input_signal.is_none() {
-            self.mutator.quit.set_turn_parked(true);
             self.owner_turns.input_signal = Some(self.mutator.quit.clone());
         }
         self.publish_parked_owner();
@@ -118,6 +117,7 @@ impl Vm {
         self.owner_turns.parked.push(parked);
         self.owner_turns.switches += 1;
         self.set_var(self.buffer_slot, owner);
+        self.sync_owner_quit_target();
         self.set_var(self.known_captured(Known::QuitFlag), Value::NIL);
         let zero = Value::integer(0).unwrap_or(Value::NIL);
         let reset = self.restore_turn_command_variables([Value::NIL, Value::NIL, zero, zero, Value::NIL, Value::NIL, Value::NIL, Value::NIL, Value::NIL]);
@@ -132,7 +132,6 @@ impl Vm {
         };
         self.record_buried_wait(&parked);
         self.mutator.backtrace.hand_off_tokens(&mut parked.mutator.backtrace);
-        self.clear_native_quit_route();
         self.mutator = parked.mutator;
         let rest = std::mem::replace(&mut self.mutator_rest, parked.rest);
         self.owner_turns.spare.push(rest);
@@ -152,8 +151,10 @@ impl Vm {
         let restored = self.restore_turn_command_variables(parked.command_variables);
         debug_assert!(restored.is_ok(), "unwatched command cells accept the saved values");
         if self.owner_turns.parked.is_empty() {
-            self.mutator.quit.set_turn_parked(false);
+            self.mutator.quit.route_turn_quit(None, None);
             self.owner_turns.input_signal = None;
+        } else {
+            self.sync_owner_quit_target();
         }
     }
 
@@ -207,9 +208,7 @@ impl Vm {
         let attention = if let Some(bus) = &self.owner_turns.input_signal {
             (word & !crate::quit::TURN_ATTENTION) | (bus.poll_word() & crate::quit::TURN_ATTENTION)
         } else { word };
-        if self.owner_turns.held_input.is_none() { return attention; }
-        let attention = attention & !crate::quit::INPUT_PENDING;
-        if self.turn_input_signal().held_input_closed() { attention | crate::quit::TURN_EXIT } else { attention }
+        if self.owner_turns.held_input.is_some() { attention & !crate::quit::INPUT_PENDING } else { attention }
     }
 
     pub(super) fn owner_quantum_elapsed(&mut self) -> bool {
@@ -232,7 +231,7 @@ impl Vm {
         let idle = wait.is_some_and(|wait| !wait.pumps) && !transport && self.has_host_input();
         self.owner_turns.since = None;
         self.turn_input_signal().clear_input();
-        while idle || self.nested_input_pending(transport) {
+        while !self.terminal_stopping() && (idle || self.nested_input_pending(transport)) {
             if wait.is_some_and(|wait| self.turn_wait_ready(wait).is_ok_and(|ready| ready.is_some())) { break; }
             // REENTRY(owner_input_step, clean): the wait and its outcome are native
             match self.owner_input_step(wait, transport) {
@@ -342,10 +341,7 @@ impl Vm {
             *self.owner_turns.unswitchable.entry(reason).or_default() += 1;
             // The inline path already counts the cases the collector also refuses.
             if self.may_collect(0) { self.unswitchable_waits += 1; }
-            let routed = self.begin_native_quit_route();
-            let ready = self.block(wait);
-            self.end_native_quit_route(routed);
-            return ready;
+            return self.block(wait);
         }
         if let Some(events) = self.turn_wait_ready(wait)? { return Ok(events); }
         if wait.pumps && self.owner_turns.held_input.is_some() {
@@ -439,7 +435,6 @@ impl Vm {
     pub(super) fn clear_command_owner(&mut self) {
         self.owner_turns.owner = None;
         if self.owner_turns.held_input == Some(self.owner_turns.parked.len()) {
-            self.turn_input_signal().release_held_input();
             self.owner_turns.held_input = None;
         }
         if self.owner_turns.owner_published {
@@ -459,12 +454,6 @@ impl Vm {
 
     fn hold_owner_input(&mut self, owner: usize) {
         self.owner_turns.held_input = Some(owner);
-        self.turn_input_signal().hold_input_for(&self.owner_turns.parked[owner].mutator.quit);
-        // The channel publishes a close before raising the quit word.
-        // Observe closes already queued when the held route was installed.
-        if self.with_host_input(|host| host.peek_input().closed).unwrap_or(false) {
-            self.note_owner_terminal_closed();
-        }
     }
 
     fn busy_input_admission(&mut self, transport: bool) -> Admission {
@@ -571,9 +560,11 @@ impl Vm {
     }
 
     pub(crate) fn session_stopping_at_wait(&self) -> bool {
-        (self.owner_turns.stop.is_some() || self.owner_turns.held_input.is_some() && self.turn_input_signal().held_input_closed())
+        (self.owner_turns.stop.is_some() || self.terminal_stopping())
             && !self.mutator.quit_unwinding && !self.aftermath_held()
     }
+
+    pub(crate) fn terminal_stopping(&self) -> bool { self.turn_input_signal().terminal_closed() }
 
     fn record_session_stop(&mut self, stop: SessionStop) -> bool {
         if self.owner_turns.parked.is_empty() { return false; }
@@ -583,8 +574,12 @@ impl Vm {
     }
 
     pub(crate) fn note_owner_terminal_closed(&mut self) {
-        self.record_session_stop(SessionStop::Closed);
+        self.owner_turns.stop.get_or_insert(SessionStop::Closed);
+        self.turn_input_signal().note_turn_exit();
     }
+
+    /// The GUI has reached the last window's ordinary close handler.
+    pub fn acknowledge_terminal_close(&self) { self.turn_input_signal().clear_turn_exit(); }
 
     pub(crate) fn defer_turn_exit(&mut self, code: i32) -> bool {
         if !self.record_session_stop(SessionStop::Exit(code)) { return false; }
@@ -600,19 +595,15 @@ impl Vm {
         if let SessionStop::Exit(code) = stop { let _ = self.end_session(code); }
     }
 
-    pub(crate) fn begin_native_quit_route(&mut self) -> bool {
-        if self.owner_turns.parked.is_empty() { return false; }
-        let owner = self.owner_turns.owner.unwrap_or(self.command_point.1);
-        let selected = self.selected_window_value().and_then(|window| self.window(window));
-        if !selected.is_ok_and(|window| window.buffer == owner) { return false; }
-        self.turn_input_signal().route_native_quit(&self.mutator.quit)
+    /// Selection can change inside a running turn, including one that
+    /// cannot lend to a reader. Publish that choice with the active turn.
+    pub(crate) fn sync_owner_quit_target(&self) {
+        let Some(signal) = &self.owner_turns.input_signal else { return; };
+        let selected = self.selected_window_buffer_peek().and_then(|buffer| {
+            self.owner_turns.parked.iter().rev().find(|turn| turn.owner == Some(buffer))
+        });
+        signal.route_turn_quit(Some(&self.mutator.quit), selected.map(|turn| &turn.mutator.quit));
     }
-
-    pub(crate) fn end_native_quit_route(&self, routed: bool) {
-        if routed { self.clear_native_quit_route(); }
-    }
-
-    fn clear_native_quit_route(&self) { self.turn_input_signal().clear_native_quit(); }
 
 }
 

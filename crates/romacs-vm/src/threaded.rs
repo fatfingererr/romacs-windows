@@ -2376,6 +2376,7 @@ fn poll_quit(e: &mut Engine<'_>, word: u32) -> bool {
     // safepoint unless `inhibit-quit' is bound.
     crate::gap_probe::safepoint(Some(e.vm));
     if word & crate::quit::TURN_EXIT != 0 && !e.in_cleanup() && !e.vm.aftermath_held() {
+        if word & crate::quit::TURN_CLOSED != 0 { e.vm.note_owner_terminal_closed(); }
         e.vm.mutator.quit_unwinding = true;
         raise(e, "quit", &[]);
         return true;

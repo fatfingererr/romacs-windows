@@ -351,6 +351,7 @@ impl Vm {
     pub(crate) fn show_in_window(&mut self, v: Value, buffer: Value) -> Result<()> {
         self.window_mut(v)?.show(buffer);
         self.note_window_named(buffer);
+        if self.window_root_peek(SELECTED) == v { self.sync_owner_quit_target(); }
         Ok(())
     }
     pub(super) fn allocate_window(&mut self, buffer: Value) -> Result<Value> {
@@ -570,6 +571,7 @@ impl Vm {
             let slot = self.known_slot(crate::known::Known::SelectedFrame);
             self.set_var(slot, frame);
             self.frame_mut(frame)?.selected = v;
+            self.sync_owner_quit_target();
         }
         let buffer = self.window(v)?.buffer;
         self.set_buffer_cell(buffer);
@@ -759,6 +761,7 @@ impl Vm {
         if !self.window(self.frame(frame)?.selected)?.live() {
             let next = self.first_leaf(self.frame(frame)?.root)?;
             self.frame_mut(frame)?.selected = next;
+            self.sync_owner_quit_target();
             if self.window(selected)?.dead {
                 self.set_buffer_cell(self.window(next)?.buffer);
                 let point = self.marker_position_value(self.window(next)?.point)?;

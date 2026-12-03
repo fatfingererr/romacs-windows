@@ -16,7 +16,7 @@ impl InputInterrupt for QuitHook {
         is_quit_char(event) && self.0.interrupt_from_host()
     }
     fn key_queued(&self) { self.0.note_busy_input(); }
-    fn window_closed(&self) { self.0.close_held_input(); }
+    fn window_closed(&self) { self.0.close_terminal(); }
     fn busy_for_at(&self, now: romacs_display_protocol::frame_time::EventTime) -> Option<std::time::Duration> {
         self.0.busy_for_at(now)
     }

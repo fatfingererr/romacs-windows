@@ -25,7 +25,7 @@ use crate::{Known, Value, Vm, threaded::Escape};
 /// evaluator's quit polls read, resolved as the VM starts.
 pub(crate) const QUIT_NAMES: [Known; 3] = [Known::QuitFlag, Known::InhibitQuit, Known::ThrowOnInput];
 use romacs_display_protocol::frame_time::EventTime;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Weak, atomic::{AtomicU32, AtomicU64, Ordering}};
 use std::time::Duration;
 
 /// The evaluator's half of the host's `C-g': whether it is busy and how
@@ -47,7 +47,13 @@ pub struct QuitSignal {
     nested_owners: std::sync::Mutex<Vec<u64>>,
     // CELL(Plain)
     #[snapshot(fresh)]
-    native_quit: std::sync::Mutex<Option<std::sync::Weak<Self>>>,
+    turn_route: std::sync::Mutex<Option<TurnRoute>>,
+}
+
+#[derive(Debug, romacs_snapshot::Snapshot)]
+struct TurnRoute {
+    running: Weak<QuitSignal>,
+    selected_parked: Option<Weak<QuitSignal>>,
 }
 
 /// How long a quittable wait blocks between looks at the press count.
@@ -124,9 +130,8 @@ const DEADLINE: u32 = 1 << 30;
 pub(super) const INPUT_PENDING: u32 = 1 << 29;
 pub(super) const TURN_EXIT: u32 = 1 << 28;
 const TURN_PARKED: u32 = 1 << 27;
-const TURN_HELD: u32 = 1 << 26;
-const TURN_CLOSED: u32 = 1 << 25;
-pub(super) const TURN_ATTENTION: u32 = INPUT_PENDING | TURN_EXIT;
+pub(super) const TURN_CLOSED: u32 = 1 << 26;
+pub(super) const TURN_ATTENTION: u32 = INPUT_PENDING | TURN_EXIT | TURN_CLOSED;
 const PRESSES: u32 = 0xffff;
 
 /// Nanoseconds of the host's monotonic clock since this process first
@@ -159,7 +164,7 @@ impl QuitSignal {
     pub(super) fn note_input(&self) { self.word.fetch_or(INPUT_PENDING, Ordering::Release); }
     pub(super) fn clear_input(&self) { self.word.fetch_and(!INPUT_PENDING, Ordering::Relaxed); }
     pub(super) fn note_turn_exit(&self) { self.word.fetch_or(TURN_EXIT, Ordering::Relaxed); }
-    pub(super) fn clear_turn_exit(&self) { self.word.fetch_and(!TURN_EXIT, Ordering::Relaxed); }
+    pub(super) fn clear_turn_exit(&self) { self.word.fetch_and(!(TURN_EXIT | TURN_CLOSED), Ordering::Release); }
 
     #[inline(always)]
     pub(super) fn poll_word(&self) -> u32 {
@@ -170,7 +175,7 @@ impl QuitSignal {
     /// A signal for an evaluator that is busy: in batch every evaluation may
     /// quit; a host with a keyboard marks its waits idle.
     pub fn new() -> Self {
-        Self { word: AtomicU32::new(BUSY), since: AtomicU64::new(0), busy_owner: AtomicU64::new(0), nested_owners: Default::default(), native_quit: Default::default() }
+        Self { word: AtomicU32::new(BUSY), since: AtomicU64::new(0), busy_owner: AtomicU64::new(0), nested_owners: Default::default(), turn_route: Default::default() }
     }
 
     pub(super) fn set_busy_owner(&self, depth: usize, owner: u64) {
@@ -204,48 +209,38 @@ impl QuitSignal {
         self.count_interrupt(BUSY)
     }
 
-    /// Once the VM has parked turns, read the key in the selected window
-    /// so the command loop can choose the turn to interrupt.
+    /// The host targets a parked owner selected in its window, or the
+    /// active turn. A turn waiting for its own key still reads C-g normally.
     pub fn interrupt_from_host(&self) -> bool {
-        if self.poll_word() & TURN_HELD == 0 && self.count_interrupt(BUSY | TURN_PARKED) { return true; }
-        self.native_quit.lock().is_ok_and(|route| route.as_ref().and_then(std::sync::Weak::upgrade).is_some_and(|active| active.interrupt()))
+        if self.count_interrupt(BUSY | TURN_PARKED) { return true; }
+        self.turn_route.lock().is_ok_and(|route| match route.as_ref() {
+            Some(route) => route.selected_parked.as_ref().and_then(Weak::upgrade)
+                .or_else(|| route.running.upgrade()).is_some_and(|target| target.interrupt()),
+            None => self.interrupt(),
+        })
     }
 
-    pub(super) fn hold_input_for(&self, owner: &std::sync::Arc<Self>) {
-        if let Ok(mut route) = self.native_quit.lock() {
-            *route = Some(std::sync::Arc::downgrade(owner));
-            self.word.fetch_or(TURN_HELD, Ordering::Release);
+    /// The terminal stops the running turn, including child cleanup. The
+    /// root also carries the stop when the scheduler restores its callers.
+    pub fn close_terminal(&self) {
+        let route = self.turn_route.lock();
+        self.word.fetch_or(TURN_EXIT | TURN_CLOSED, Ordering::Release);
+        if let Ok(route) = route {
+            if let Some(running) = route.as_ref().and_then(|route| route.running.upgrade()) {
+                running.word.fetch_or(TURN_EXIT | TURN_CLOSED, Ordering::Release);
+            }
         }
     }
 
-    pub(super) fn release_held_input(&self) {
-        if let Ok(mut route) = self.native_quit.lock() {
-            self.word.fetch_and(!(TURN_HELD | TURN_CLOSED), Ordering::Release);
-            *route = None;
-        }
-    }
+    pub(super) fn terminal_closed(&self) -> bool { self.poll_word() & TURN_CLOSED != 0 }
 
-    /// A closed terminal still stops a reader whose keyboard head is held.
-    pub fn close_held_input(&self) {
-        let _ = self.word.fetch_update(Ordering::AcqRel, Ordering::Acquire, |word| {
-            (word & TURN_HELD != 0).then_some(word | TURN_CLOSED)
-        });
-    }
-
-    pub(super) fn held_input_closed(&self) -> bool { self.poll_word() & TURN_CLOSED != 0 }
-
-    pub(super) fn route_native_quit(&self, active: &std::sync::Arc<Self>) -> bool {
-        let Ok(mut route) = self.native_quit.lock() else { return false; };
-        if route.is_some() || std::ptr::eq(self, active.as_ref()) { return false; }
-        *route = Some(std::sync::Arc::downgrade(active));
-        true
-    }
-
-    pub(super) fn clear_native_quit(&self) {
-        if let Ok(mut route) = self.native_quit.lock()
-            && self.poll_word() & TURN_HELD == 0
-        {
-            *route = None;
+    pub(super) fn route_turn_quit(&self, running: Option<&Arc<Self>>, selected: Option<&Arc<Self>>) {
+        if let Ok(mut route) = self.turn_route.lock() {
+            *route = running.map(|running| TurnRoute {
+                running: Arc::downgrade(running), selected_parked: selected.map(Arc::downgrade),
+            });
+            if route.is_some() { self.word.fetch_or(TURN_PARKED, Ordering::Release); }
+            else { self.word.fetch_and(!TURN_PARKED, Ordering::Release); }
         }
     }
 
@@ -253,11 +248,6 @@ impl QuitSignal {
         self.word.fetch_update(Ordering::AcqRel, Ordering::Acquire, |word| {
             (word & mask == BUSY).then(|| if word & PRESSES == PRESSES { word } else { word + 1 })
         }).is_ok()
-    }
-
-    pub(super) fn set_turn_parked(&self, parked: bool) {
-        if parked { self.word.fetch_or(TURN_PARKED, Ordering::Release); }
-        else { self.word.fetch_and(!TURN_PARKED, Ordering::Release); }
     }
 
     /// Mark the evaluator busy (it runs Lisp that may quit) or waiting for
@@ -271,7 +261,7 @@ impl QuitSignal {
         // Pair the idle publication with the host's completion-watch load.
         let order = if busy { Ordering::AcqRel } else { Ordering::SeqCst };
         let previous = self.word.fetch_update(order, Ordering::Acquire, |word| {
-            Some(if busy { word | BUSY } else { word & (DEADLINE | TURN_EXIT | TURN_PARKED | TURN_HELD | TURN_CLOSED) })
+            Some(if busy { word | BUSY } else { word & (DEADLINE | TURN_EXIT | TURN_PARKED | TURN_CLOSED) })
         }).expect("the update always answers");
         if busy { 0 } else { previous & PRESSES }
     }
@@ -519,6 +509,7 @@ impl Vm {
     pub(crate) fn native_poll_child(&mut self) -> (Option<crate::prim::Fault>, bool) {
         if crate::host::inspect_pending() { self.with_site_leaf(|vm| vm.inspect_capture()); }
         if self.session_stopping_at_wait() {
+            if self.terminal_stopping() { self.note_owner_terminal_closed(); }
             self.mutator.quit_unwinding = true;
             return (Some(crate::prim::Fault::Signal(self.intern("quit"), Value::NIL)), true);
         }
@@ -857,8 +848,8 @@ impl Vm {
         let quit = self.mutator.quit.clone();
         let pending = || match wait.quit {
             Quit::Never => false,
-            Quit::Pressed => quit.pressed(),
-            Quit::Due => quit.due(),
+            Quit::Pressed => quit.pressed() || quit.terminal_closed(),
+            Quit::Due => quit.due() || quit.terminal_closed(),
         };
         let wake = self.worker_wake_fd();
         let set: Vec<_> = fds.iter().copied().chain(wake.map(|fd| (fd, libc::POLLIN))).collect();
@@ -1016,20 +1007,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn held_input_keeps_the_parked_owners_quit_route() {
-        let signal = std::sync::Arc::new(QuitSignal::new());
-        let owner = std::sync::Arc::new(QuitSignal::new());
-        signal.set_turn_parked(true);
-        signal.hold_input_for(&owner);
-        signal.clear_native_quit();
+    fn quit_targets_the_selected_parked_owner_and_close_stops_the_running_turn() {
+        let signal = Arc::new(QuitSignal::new());
+        let owner = Arc::new(QuitSignal::new());
+        let running = Arc::new(QuitSignal::new());
+        signal.route_turn_quit(Some(&running), Some(&owner));
         assert!(signal.interrupt_from_host());
         assert_eq!(owner.take(), 1);
+        assert_eq!(running.take(), 0);
         assert_eq!(signal.take(), 0);
-        signal.close_held_input();
-        assert!(signal.held_input_closed());
-        signal.release_held_input();
-        assert!(!signal.interrupt_from_host());
-        assert!(!signal.held_input_closed());
+        signal.route_turn_quit(Some(&running), None);
+        assert!(signal.interrupt_from_host());
+        assert_eq!(running.take(), 1);
+        signal.route_turn_quit(Some(&running), Some(&owner));
+        signal.close_terminal();
+        assert!(signal.terminal_closed());
+        assert!(running.terminal_closed());
+        assert!(!owner.terminal_closed());
     }
 
     #[test]

@@ -366,6 +366,154 @@ fn a_second_control_g_reaches_the_nested_child_stop() {
     assert_eq!(got.unwrap(), "(b-quit)");
 }
 
+#[derive(Clone)]
+struct PhysicalKeyboard(std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<CommandEvent>>>);
+
+impl PhysicalKeyboard {
+    fn new(command: &str) -> Self {
+        Self(std::sync::Arc::new(std::sync::Mutex::new([CommandEvent::Named(command.into())].into())))
+    }
+
+    fn control_g(&self, signal: &romacs_vm::QuitSignal) -> bool {
+        let delivered = signal.interrupt_from_host();
+        if !delivered {
+            self.0.lock().unwrap().push_back(CommandEvent::Character(romacs_vm::QUIT_CHAR));
+            signal.note_busy_input();
+        }
+        delivered
+    }
+}
+
+impl HostInput for PhysicalKeyboard {
+    fn input_pending(&mut self) -> bool { !self.0.lock().unwrap().is_empty() }
+
+    fn peek_input(&mut self) -> romacs_vm::PendingInput {
+        romacs_vm::PendingInput { keys: self.0.lock().unwrap().iter().cloned().collect(), ..Default::default() }
+    }
+
+    fn redisplay(&mut self, _: HostFrame<'_>) -> Result<Vec<WindowEnd>, String> { Ok(Vec::new()) }
+
+    fn next_event(&mut self, _: Option<Duration>) -> Result<HostEvent, String> {
+        Ok(self.0.lock().unwrap().pop_front().map_or(HostEvent::Timeout, HostEvent::Key))
+    }
+}
+
+fn wait_for_marker(path: &std::path::Path) -> bool {
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    while !path.exists() && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    path.exists()
+}
+
+fn nested_child_host_stop(close: bool) -> (bool, bool, bool) {
+    let mut vm = bootstrap();
+    let signal = vm.quit_signal();
+    vm.share_quit_signal(signal.clone());
+    let keyboard = PhysicalKeyboard::new("f8");
+    vm.set_host_input(Some(Box::new(keyboard.clone())));
+    let seed = std::process::id();
+    let [ready, stopping, committed] = ["ready", "stopping", "committed"].map(|part| {
+        std::env::temp_dir().join(format!("romacs-s1-native-host-{seed}-{close}-{part}"))
+    });
+    text(&mut vm, &format!(r#"(global-set-key [f8] (lambda () (interactive)
+      (call-process "sh" nil nil nil "-c"
+        "trap 'printf int > \"$2\"' INT; printf go > \"$1\"; i=0; while [ \"$i\" -lt 100 ]; do i=$((i + 1)); sleep .025; done; printf ran > \"$3\""
+        "romacs-test" {:?} {:?} {:?})))"#,
+        ready.to_string_lossy(), stopping.to_string_lossy(), committed.to_string_lossy()));
+    let stop = std::thread::spawn({
+        let (ready, stopping) = (ready.clone(), stopping.clone());
+        move || {
+            let first = wait_for_marker(&ready) && keyboard.control_g(&signal);
+            let next = if close {
+                let cleaning = wait_for_marker(&stopping);
+                signal.close_terminal();
+                cleaning
+            } else {
+                keyboard.control_g(&signal)
+            };
+            (first, next)
+        }
+    });
+    vm.enter_busy();
+    let _ = vm.run_owner_form("turn-A", r#"(call-process "sleep" nil nil nil "3.5")"#);
+    let (first, next) = stop.join().unwrap();
+    let child_returned = committed.exists();
+    for path in [ready, stopping, committed] {
+        if path.exists() { std::fs::remove_file(path).unwrap(); }
+    }
+    (first, next, child_returned)
+}
+
+#[test]
+fn two_physical_control_g_presses_reach_the_running_child_with_an_owner_parked() {
+    assert_eq!(nested_child_host_stop(false), (true, true, false));
+}
+
+#[test]
+fn closing_the_last_window_stops_nested_child_cleanup() {
+    assert_eq!(nested_child_host_stop(true), (true, true, false));
+}
+
+#[test]
+fn a_physical_control_g_quits_macro_playback_with_an_owner_parked() {
+    let mut vm = bootstrap();
+    let signal = vm.quit_signal();
+    vm.share_quit_signal(signal.clone());
+    let keyboard = PhysicalKeyboard::new("f8");
+    vm.set_host_input(Some(Box::new(keyboard.clone())));
+    let ready = std::env::temp_dir().join(format!("romacs-s1-macro-quit-{}", std::process::id()));
+    text(&mut vm, &format!(r#"(progn
+      (global-set-key [f7] (lambda () (interactive)
+        (with-temp-file {:?} (insert "running"))
+        (let ((n 0)) (dotimes (i 40000000) (setq n (1+ n))))
+        (push 'completed s1-events)))
+      (global-set-key [f8] (lambda () (interactive)
+        (condition-case nil (execute-kbd-macro [f7]) (quit (push 'quit s1-events))))))"#,
+        ready.to_string_lossy()));
+    let press = std::thread::spawn({
+        let ready = ready.clone();
+        move || wait_for_marker(&ready) && keyboard.control_g(&signal)
+    });
+    vm.enter_busy();
+    let got = vm.run_owner_form("turn-A", r#"(progn (call-process "sleep" nil nil nil "0.7") s1-events)"#);
+    let delivered = press.join().unwrap();
+    if ready.exists() { std::fs::remove_file(ready).unwrap(); }
+    assert!(delivered, "C-g waited for a reader during macro playback: {got:?}");
+    assert_eq!(got.unwrap(), "(quit)");
+}
+
+#[test]
+fn selection_routes_physical_control_g_to_the_parked_command() {
+    let mut vm = bootstrap();
+    select_a_and_show_b(&mut vm);
+    let signal = vm.quit_signal();
+    vm.share_quit_signal(signal.clone());
+    let keyboard = PhysicalKeyboard::new("f8");
+    vm.set_host_input(Some(Box::new(keyboard.clone())));
+    let ready = std::env::temp_dir().join(format!("romacs-s1-parked-quit-{}", std::process::id()));
+    text(&mut vm, &format!(r#"(progn
+      (defvar s1-window-a (selected-window))
+      (other-window 1)
+      (global-set-key [f8] (lambda () (interactive)
+        (select-window s1-window-a)
+        (with-temp-file {:?} (insert "running"))
+        (let ((n 0)) (dotimes (i 40000000) (setq n (1+ n))))
+        (push 'b-completed s1-events))))"#, ready.to_string_lossy()));
+    let press = std::thread::spawn({
+        let ready = ready.clone();
+        move || wait_for_marker(&ready) && keyboard.control_g(&signal)
+    });
+    vm.enter_busy();
+    let got = vm.run_owner_form("turn-A", r#"(list
+      (condition-case nil (call-process "sleep" nil nil nil "2") (quit 'a-quit))
+      s1-events)"#);
+    let delivered = press.join().unwrap();
+    if ready.exists() { std::fs::remove_file(ready).unwrap(); }
+    assert!(delivered, "C-g waited for a reader to pick the parked owner: {got:?}");
+    assert_eq!(got.unwrap(), "(a-quit (b-completed))");
+}
+
 // A child cannot exit normally before a nested command or filter releases it.
 fn run_held_child(vm: &mut Vm, observation: &str) -> String {
     vm.run_owner_form("turn-A", &format!(r#"
