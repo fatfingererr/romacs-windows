@@ -1047,9 +1047,6 @@ document with \\[rst-compile].")
 (custom-put-if-not 'soap-client 'group-documentation "Access SOAP web services from Emacs.")
 (custom-put-if-not 'socks 'custom-version '"22.2")
 (custom-put-if-not 'socks 'group-documentation "SOCKS support.")
-Use the functions to build a dictionary of words and their statistical
-distribution in spam and non-spam mails.  Then use a function to determine
-whether a buffer contains spam or not.")
 (custom-put-if-not 'system-sleep 'custom-version '"31.1")
 (custom-put-if-not 'system-sleep 'group-documentation "System sleep/wake blocking and event management.")
 (custom-put-if-not 'system-taskbar 'custom-version '"31.1")

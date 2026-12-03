@@ -2429,11 +2429,11 @@ See the documentation for `calculator-mode' for more information." t)
 
 (autoload 'calendar "calendar-floater"
 "Show today's month in a floater, today selected.
-With prefix ARG, read the month to show.  The floater takes the keys of
-`calendar-mode-map' (\\<calendar-mode-map>\\[calendar-forward-day] and \\[calendar-backward-day] move a day, \\[calendar-forward-week] and \\[calendar-backward-week] a week, \\[calendar-scroll-left] and \\[calendar-scroll-right] a month,
-\\[calendar-goto-today] goes to today, \\[calendar-floater-pick] picks the day, \\[calendar-exit] closes it); any other key
-closes it and runs.  The calendar buffer is current after the call, as
-GNU's `calendar' leaves it, for callers that move it.
+With prefix ARG, read the month to show.  The floater takes the keys
+of `calendar-mode-map', which move the selected day, pick it or close
+the floater; any other key closes it and runs.  The calendar buffer is
+current after the call, as GNU's `calendar' leaves it, for callers
+that move it.
 
 (fn &optional ARG)" t)
 (register-definition-prefixes "calendar-floater" '("calendar-"))
