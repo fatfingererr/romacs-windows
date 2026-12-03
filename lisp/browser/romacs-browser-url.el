@@ -79,15 +79,17 @@ when `romacs-browser-search-engines' has no such engine."
 
 (defun romacs-browser-url-from-input (input)
   "The URL to open for INPUT, text typed at the URL prompt.
-A URL with a scheme is itself.  A host (with a port or path) gets
+Only text with no space in it is a URL or a host.  A URL with a scheme
+is itself.  A host (with a port or path) gets
 https://, or http:// when it is localhost or an IP address.  `KEYWORD
 TERMS' searches TERMS with the engine of `romacs-browser-search-engines'
 KEYWORD names; any other text searches the default engine.  Signals a
 `user-error' for blank INPUT."
-  (let ((text (string-trim input)))
+  (let* ((text (string-trim input))
+         (one-word (not (string-match-p "[[:space:]]" text))))
     (cond ((string-empty-p text) (user-error "No URL"))
-          ((string-match-p romacs-browser--scheme-regexp text) text)
-          ((string-match-p romacs-browser--host-regexp text)
+          ((and one-word (string-match-p romacs-browser--scheme-regexp text)) text)
+          ((and one-word (string-match-p romacs-browser--host-regexp text))
            (concat (if (romacs-browser--local-host-p text) "http://" "https://") text))
           ((and (string-match "\\`\\(\\S-+\\)\\s-+\\(.+\\)\\'" text)
                 (romacs-browser-search-url (match-string 1 text) (match-string 2 text))))
@@ -213,6 +215,15 @@ the title in a face, the URL and GROUP as properties."
                                           (get-text-property 0 'romacs-browser-group candidate)))))
       (complete-with-action action candidates string predicate))))
 
+(defun romacs-browser--candidate-url (text)
+  "The URL of TEXT when it is a candidate's text, `URL  TITLE' (as the
+prompt's history recalls one whose title has changed since), else nil."
+  (let ((field (car (split-string text "  "))))
+    (and (not (equal field text))
+         (not (string-match-p "[[:space:]]" field))
+         (string-match-p romacs-browser--scheme-regexp field)
+         field)))
+
 (defvar romacs-browser-url-history nil
   "Text typed at the browser's URL prompt, for `completing-read'.")
 
@@ -225,6 +236,7 @@ starting text."
                                 'romacs-browser-url-history))
          (chosen (car (member text candidates))))
     (or (and chosen (get-text-property 0 'romacs-browser-url chosen))
+        (romacs-browser--candidate-url text)
         (romacs-browser-url-from-input text))))
 
 (provide 'romacs-browser-url)
