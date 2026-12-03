@@ -27171,54 +27171,6 @@ of each directory.
 (register-definition-prefixes "range" '("range-"))
 
 
-;;; Generated autoloads from net/rcirc.el
-
-(autoload 'rcirc "rcirc"
-"Connect to all servers in `rcirc-server-alist'.
-
-Do not connect to a server if it is already connected.
-
-If ARG is non-nil, instead prompt for connection parameters.
-
-(fn ARG)" t)
-(defalias 'irc 'rcirc)
-(autoload 'rcirc-connect "rcirc"
-"Connect to SERVER.
-The arguments PORT, NICK, USER-NAME, FULL-NAME, PASSWORD,
-ENCRYPTION, CERTFP, SERVER-ALIAS are interpreted as in
-`rcirc-server-alist'.  STARTUP-CHANNELS is a list of channels
-that are joined after authentication.
-
-(fn SERVER &optional PORT NICK USER-NAME FULL-NAME STARTUP-CHANNELS PASSWORD ENCRYPTION SERVER-ALIAS CERTFP)")
-(defvar rcirc-track-minor-mode nil
-"Non-nil if Rcirc-Track minor mode is enabled.
-See the `rcirc-track-minor-mode' command
-for a description of this minor mode.
-Setting this variable directly does not take effect;
-either customize it (see the info node `Easy Customization')
-or call the function `rcirc-track-minor-mode'.")
-(custom-autoload 'rcirc-track-minor-mode "rcirc" nil)
-(autoload 'rcirc-track-minor-mode "rcirc"
-"Global minor mode for tracking activity in rcirc buffers.
-
-This is a global minor mode.  If called interactively, toggle the
-`Rcirc-Track minor mode' mode.  If the prefix argument is positive,
-enable the mode, and if it is zero or negative, disable the mode.
-
-If called from Lisp, toggle the mode if ARG is `toggle'.  Enable the
-mode if ARG is nil, omitted, or is a positive number.  Disable the mode
-if ARG is a negative number.
-
-To check whether the minor mode is enabled in the current buffer,
-evaluate `(default-value \\='rcirc-track-minor-mode)'.
-
-The mode's hook is called both when the mode is enabled and when it is
-disabled.
-
-(fn &optional ARG)" t)
-(register-definition-prefixes "rcirc" '("rcirc-" "with-rcirc-"))
-
-
 ;;; Generated autoloads from emacs-lisp/re-builder.el
 
 (defalias 'regexp-builder 're-builder)
