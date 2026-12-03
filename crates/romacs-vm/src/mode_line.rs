@@ -8,11 +8,6 @@ use crate::width_rule::WidthRule;
 use crate::*;
 use std::ops::Range;
 
-#[path = "mode_line_pieces.rs"]
-mod pieces;
-pub(super) use pieces::Piece;
-use pieces::Read;
-
 /// GNU's `mode_line_target`: the band a window paints, or the string
 /// `format-mode-line' returns, with face properties or without.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -83,8 +78,6 @@ pub(super) struct Band {
     max_cols: usize,
     /// How many columns a character takes (width_rule.rs), read once.
     pub(super) rule: WidthRule,
-    /// While a piece of the status bar is expanded, what it reads.
-    reads: Option<Vec<Read>>,
 }
 
 /// What `decode_mode_spec` reads from the window and its buffer, taken once
@@ -105,8 +98,6 @@ pub(super) struct SpecState {
     /// The status bar's columns, which its `%-' fills; a painted band is
     /// clipped at four times them, or at `4 * frame_cols'.
     pub clip: Option<usize>,
-    /// Point, as a 1-based character position.
-    pub point: usize,
 }
 
 /// Field widths and precisions, after GNU's C `int` wrap, are clamped here:
@@ -267,13 +258,9 @@ fn face_of(props: &Form) -> Option<String> {
 
 impl Band {
     /// An empty band for TARGET, projecting PROJECTED, at most MAX_COLS wide.
-    fn new(target: Target, projected: &'static [&'static str], max_cols: usize, rule: WidthRule) -> Band {
+    pub(super) fn new(target: Target, projected: &'static [&'static str], max_cols: usize, rule: WidthRule) -> Band {
         Band { text: String::new(), runs: vec![], props: vec![], projected, target, elt: 0, elts: vec![],
-               element_starts: vec![], cols: 0, max_cols, rule, reads: None }
-    }
-    /// Note READ while a piece is expanded.
-    fn note(&mut self, read: Read) {
-        if let Some(reads) = &mut self.reads { reads.push(read); }
+               element_starts: vec![], cols: 0, max_cols, rule }
     }
     /// `n` columns of padding, never more than can still be shown.
     fn pad(&mut self, n: i64, face: Option<&String>) {
@@ -346,9 +333,8 @@ fn own_at(own: &[(usize, Own)], k: usize) -> Option<&Own> {
 }
 
 impl Vm {
-    /// SYMBOL's value as a form, None while it is void; the read noted in
-    /// BAND (`Band::note').
-    fn ml_form_symbol_value(&mut self, band: &mut Band, symbol: &Form) -> Result<Option<Form>> {
+    /// SYMBOL's value as a form, None while it is void.
+    fn ml_form_symbol_value(&mut self, symbol: &Form) -> Result<Option<Form>> {
         let (slot, own) = match symbol {
             Form::Sym(name) if is_constant(name) => return Ok(Some(Form::Sym(name.clone()))),
             Form::Sym(name) => (self.slot(name), name.starts_with("romacs-mode-line-")),
@@ -356,7 +342,6 @@ impl Vm {
             _ => return Ok(None),
         };
         let value = self.variable_value(slot)?;
-        band.note(Read::Var(slot, value.0));
         Ok((value != Value::UNBOUND).then(|| self.ml_slot_form(slot, value, own)))
     }
 
@@ -511,6 +496,16 @@ impl Vm {
         self.mode_line_expand(format, state, Target::Display)
     }
 
+    /// Expand FORMAT for the status bar's custom-format / compatibility cache,
+    /// keeping click properties (`PROJECTED`) and display clipping.
+    pub(super) fn mode_line_bar_band(&mut self, format: &Form, state: &SpecState) -> Result<Band> {
+        self.display_state.stats.bands += 1;
+        let max_cols = 4 * state.clip.unwrap_or(state.frame_cols);
+        let mut band = Band::new(Target::Display, &PROJECTED, max_cols, self.width_rule()?);
+        self.mode_line_element(&mut band, state, 0, 0, 0, format.clone(), None, false)?;
+        Ok(band)
+    }
+
     pub(super) fn mode_line_expand(&mut self, format: &Form, state: &SpecState, target: Target) -> Result<Band> {
         // The status bar's painter clips what it shows (a right side shows
         // whole), so its text is clipped where a window band's is.
@@ -610,15 +605,11 @@ impl Vm {
                     let Some(c) = rest.chars().next() else { break };
                     rest = &rest[c.len_utf8()..];
                     if c == 'M' {
-                        let value = self.ml_form_symbol_value(band, &Form::Sym("global-mode-string".into()))?.unwrap_or(Form::Sym("nil".into()));
+                        let value = self.ml_form_symbol_value(&Form::Sym("global-mode-string".into()))?.unwrap_or(Form::Sym("nil".into()));
                         n += self.mode_line_element(band, state, depth, field, prec, value, props.clone(), risky)?;
                         continue;
                     }
                     let spec = self.decode_mode_spec(state, c, field, band.target)?;
-                    if band.reads.is_some() {
-                        // `%s' and `%@' run Lisp, which no read set covers.
-                        band.note(if matches!(c, 's' | '@') { Read::Untracked } else { Read::Spec(c, field, spec.clone()) });
-                    }
                     let shown = if prec > 0 { char_prefix(&spec, prec as usize) } else { spec.as_str() };
                     let mut written = chars(shown);
                     band.push_piece(shown, props.as_deref(), at);
@@ -637,7 +628,7 @@ impl Vm {
                     if !risky && !self.ml_risky_marked(&symbol) {
                         risky = true;
                     }
-                    let Some(value) = self.ml_form_symbol_value(band, &symbol)? else { break };
+                    let Some(value) = self.ml_form_symbol_value(&symbol)? else { break };
                     if self.ml_string(&value)?.is_some() {
                         literal = true;
                     }
@@ -655,7 +646,6 @@ impl Vm {
                                 break;
                             }
                             if let Some((expression, _)) = split(cdr) {
-                                band.note(Read::Untracked);
                                 // GNU `dsafe_eval`: an error displays as nil.
                                 self.ml_elt_restarted();
                                 self.display_state.mode_line_evals += 1;
@@ -682,7 +672,7 @@ impl Vm {
                             break;
                         }
                         Head::Symbol => {
-                            let truthy = self.ml_form_symbol_value(band, &car)?.is_some_and(|v| !is_nil(&v));
+                            let truthy = self.ml_form_symbol_value(&car)?.is_some_and(|v| !is_nil(&v));
                             let Some((then, rest)) = split(cdr) else {
                                 elt = Form::String("*invalid*".into());
                                 continue;

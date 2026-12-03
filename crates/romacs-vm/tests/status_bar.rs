@@ -270,7 +270,6 @@ fn another_windows_own_line_stays_out_of_the_bar() {
 fn the_owners_pill_reads_its_modified_state() {
     let mut vm = romacs_lines();
     eval(&mut vm, "(set-face-attribute 'romacs-mode-line-modified nil :foreground \"#ff0000\")");
-    eval(&mut vm, "(setopt romacs-mode-line-left (cons '(:eval (progn (garbage-collect) \"\")) romacs-mode-line-left))");
     vm.set_gc_stress(1);
     eval(&mut vm, "(insert \"x\")");
     let shown = bar(&mut vm);
@@ -370,7 +369,7 @@ fn the_native_parts_read_the_window_and_its_buffer() {
 fn a_full_bar_drops_segments_by_priority() {
     let mut vm = romacs_lines();
     // A name the bar does not cut in its middle.
-    eval(&mut vm, "(setq romacs-mode-line-buffer-name-width 200)");
+    eval(&mut vm, "(setq romacs-status-bar-name-width 200)");
     eval(&mut vm, &format!("(rename-buffer \"{}\")", "n".repeat(100)));
     let shown = bar(&mut vm);
     let names: Vec<&str> = shown.marks.segments.iter().map(|s| s.name.as_str()).collect();
@@ -517,7 +516,7 @@ fn the_buffer_pill_names_its_text_and_leaves_the_mark_its_face() {
     eval(&mut vm, "(progn (setq romacs-icons--font t) (romacs-mode-line-mode 1)
                      (set-face-attribute 'romacs-mode-line-pill nil :background \"#5a1414\" :foreground \"#d4c5a0\")
                      (set-face-attribute 'romacs-mode-line-mark nil :foreground \"#e06c75\")
-                     (fundamental-mode) (romacs-mode-line-refresh-mode-icon))");
+                     (fundamental-mode))");
     let shown = bar(&mut vm);
     let foreground = |byte: usize| {
         let run = shown.text.face_runs.iter().find(|run| run.bytes.contains(&byte)).expect("a face");
@@ -570,8 +569,7 @@ fn the_bar_marks_its_segments_pills_and_icons() {
     eval(&mut vm, "(progn (setq noninteractive nil clicked nil)
                      (defvar right-map (let ((m (make-sparse-keymap))) (define-key m [mode-line mouse-1] (lambda () (interactive) (setq clicked 'right))) m))
                      (defvar right-probe (propertize \"RIGHT\" 'local-map right-map))
-                     (put 'right-probe 'risky-local-variable t)
-                     (setopt romacs-mode-line-right (append romacs-mode-line-right '(right-probe))))");
+                     (setopt romacs-status-bar-segments (append romacs-status-bar-segments '((right-probe :var right-probe)))))");
     // The column the GUI maps the pointer to counts what the bar shows.
     let shown = bar(&mut vm);
     let at = shown.text.utf8.find("RIGHT").expect("shown");
@@ -584,11 +582,11 @@ fn the_bar_marks_its_segments_pills_and_icons() {
     // source, though the font is there, where the modified state shows `*'.
     // An option's change shows when the mode line is updated, as GNU's.
     let modified = |vm: &mut Vm| bar(vm).text.utf8.contains('\u{FE001}');
-    eval(&mut vm, "(setq romacs-icons-ascii t) (romacs-mode-line--refresh-glyphs) (force-mode-line-update)");
+    eval(&mut vm, "(setq romacs-icons-ascii t)");
     assert!(!modified(&mut vm) && bar(&mut vm).text.utf8.contains(" *"));
-    eval(&mut vm, "(setq romacs-icons-ascii nil romacs-icons-source 'text) (romacs-mode-line--refresh-glyphs) (force-mode-line-update)");
+    eval(&mut vm, "(setq romacs-icons-ascii nil romacs-icons-source 'text)");
     assert!(!modified(&mut vm));
-    eval(&mut vm, "(setq romacs-icons-source 'romacs) (romacs-mode-line--refresh-glyphs) (force-mode-line-update)");
+    eval(&mut vm, "(setq romacs-icons-source 'romacs)");
     assert!(modified(&mut vm));
     // Flymake's counts, each after its glyph (error 1, warning 1, note 0),
     // refreshed when flymake reports.
@@ -635,7 +633,7 @@ fn the_bar_string_follows_the_painter() {
         vm.load_file(&root.with_file_name(file)).unwrap();
     }
     eval(&mut vm, "(progn (kill-local-variable 'mode-line-format) (romacs-mode-line-mode 1))");
-    let zoned = |l: &str, c: &str, r: &str| format!("(setopt romacs-mode-line-left '({l:?}) romacs-mode-line-centre '({c:?}) romacs-mode-line-right '({r:?}))");
+    let zoned = |l: &str, c: &str, r: &str| format!("(setopt romacs-status-bar-segments (list {l:?} 'centre-align {c:?} 'right-align {r:?}))");
     eval(&mut vm, &zoned("L", "", &"R".repeat(30)));
     assert_eq!(shows(&mut vm), format!("{:?}", "R".repeat(9)));
     eval(&mut vm, &zoned("LL", "", "RRR"));
@@ -812,39 +810,61 @@ fn a_mode_line_update_for_a_hidden_buffer_leaves_the_frame_current() {
     assert!(stale(&mut vm, "(setq header-line-format \"head\") (force-mode-line-update)", &shown, &accepted).is_stale());
 }
 
-/// Romacs's own line is drawn from its parts, each Lisp part kept with
-/// what it read (`Vm::bar_drawn`): across a scripted session, every bar
-/// drawn reusing parts is the one drawn with every part expanded again
-/// (`romacs-display-check` compares them), and the bars reuse parts. The steps move point, edit, change the modified
-/// flag, read-only state, name, narrowing and `global-mode-string`, run an
-/// `:eval` element, collect, cut the line at its columns and switch buffers.
+/// V21R Rust status bar contracts: zero Lisp evaluation per cursor move,
+/// buffer-local `mode-line-format' nil hides the bar, custom buffer-local
+/// format caches across cursor moves, `:var' and `:function :on' segments
+/// invalidate only on their triggers, and `global-mode-string' `:eval'
+/// (jabber-modeline pattern) updates on `force-mode-line-update' only.
 #[test]
-fn a_bar_drawn_from_kept_parts_is_drawn_whole() {
+fn v21r_bar_contracts_and_zero_eval_on_motion() {
     let mut vm = romacs_lines();
-    eval(&mut vm, "(progn (setq romacs-display-check t) (switch-to-buffer (get-buffer-create \"splice\")) (insert \"one two\\nthree four\\nfive\\n\") (goto-char 1))");
+    eval(&mut vm, "(progn (switch-to-buffer (get-buffer-create \"v21r\")) (insert \"one two\\nthree four\\nfive\\n\") (goto-char 1))");
     bar(&mut vm);
-    let read = |vm: &mut Vm, name: &str| -> i64 {
-        eval(vm, &format!("(cdr (assq '{name} (romacs--display-stats)))")).parse().unwrap()
-    };
-    eval(&mut vm, "(romacs--display-stats t)");
-    let steps = [
-        "(forward-char 1)", "(forward-char 1)", "(forward-line 1)", "(end-of-line)", "(insert \"x\")", "(insert \"y\")",
-        "(set-buffer-modified-p nil)", "(forward-char -1)", "(insert \"z\")", "(setq buffer-read-only t)", "(forward-char -1)",
-        "(setq buffer-read-only nil)", "(narrow-to-region 1 5)", "(goto-char 2)", "(widen)", "(forward-line 1)",
-        "(setq global-mode-string \"GMS\")", "(forward-char 1)", "(setq global-mode-string nil)",
-        "(progn (transient-mark-mode 1) (set-mark 1))", "(forward-char 1)", "(forward-char 1)", "(deactivate-mark)",
-        "(setq-local mode-name \"Other\")", "(forward-char -1)", "(rename-buffer \"spliced\")", "(forward-char 1)",
-        "(garbage-collect)", "(forward-char 1)",
-        "(setq-local mode-line-format (append (default-value 'mode-line-format) '((:eval (number-to-string (point))))))",
-        "(forward-char -1)", "(forward-char -1)", "(kill-local-variable 'mode-line-format)",
-        "(setq global-mode-string (make-string 600 ?w))", "(forward-char 1)", "(setq global-mode-string nil)",
-        "(forward-char 1)", "(switch-to-buffer \"*scratch*\")", "(insert \";; x\")", "(forward-char -1)",
-        "(switch-to-buffer \"spliced\")", "(goto-char (point-max))", "(forward-line -1)",
-    ];
-    for step in steps {
-        eval(&mut vm, step);
+    // 1. Zero mode-line evals across C-f motion with full bar + jabber-style global-mode-string.
+    eval(&mut vm, "(progn (defvar j-status \"Online\") (defvar j-runs 0)
+                     (setq global-mode-string '(\"\" (:eval (progn (setq j-runs (1+ j-runs)) (concat \" [\" j-status \"]\"))))))");
+    assert!(bar(&mut vm).text.utf8.contains("[Online]"));
+    let runs_before: i64 = eval(&mut vm, "j-runs").parse().unwrap();
+    let evals_before = vm.mode_line_evals();
+    for _ in 0..5 {
+        eval(&mut vm, "(forward-char 1)");
         bar(&mut vm);
-        assert_eq!(read(&mut vm, "check-mismatches"), 0, "after {step}: {:?}", vm.take_display_diagnostics());
     }
-    assert!(read(&mut vm, "band-pieces-reused") > 0, "the session reused no part");
+    assert_eq!(eval(&mut vm, "j-runs").parse::<i64>().unwrap(), runs_before, "jabber :eval must not run on C-f");
+    assert_eq!(vm.mode_line_evals(), evals_before, "zero mode_line_evals on C-f");
+    eval(&mut vm, "(progn (setq j-status \"Away\") (force-mode-line-update t))");
+    assert!(bar(&mut vm).text.utf8.contains("[Away]"));
+    eval(&mut vm, "(setq global-mode-string nil)");
+    // 2. Buffer-local mode-line-format nil hides the bar.
+    eval(&mut vm, "(setq-local mode-line-format nil)");
+    assert!(snapshot(&mut vm).status_bar.is_none(), "nil hides the bar");
+    // 3. Buffer-local custom mode-line-format caches across motion, updates on force-mode-line-update.
+    eval(&mut vm, "(progn (defvar c-runs 0) (setq-local mode-line-format '(\"CUST:\" (:eval (progn (setq c-runs (1+ c-runs)) \"ok\")))))");
+    assert_eq!(bar(&mut vm).text.utf8, "CUST:ok");
+    let c0: i64 = eval(&mut vm, "c-runs").parse().unwrap();
+    eval(&mut vm, "(forward-char 1)");
+    assert_eq!(bar(&mut vm).text.utf8, "CUST:ok");
+    assert_eq!(eval(&mut vm, "c-runs").parse::<i64>().unwrap(), c0, "custom format does not re-eval on C-f");
+    eval(&mut vm, "(force-mode-line-update)");
+    bar(&mut vm);
+    assert_eq!(eval(&mut vm, "c-runs").parse::<i64>().unwrap(), c0 + 1, "custom format updates on force-mode-line-update");
+    eval(&mut vm, "(kill-local-variable 'mode-line-format)");
+    // 4. User :var and :function :on segments invalidate on their variable/hook only.
+    eval(&mut vm, "(progn (defvar u-var \"V1\") (defvar u-src \"S1\") (defvar u-calls 0)
+                     (defun u-fn () (setq u-calls (1+ u-calls)) (concat \" F:\" u-src))
+                     (setopt romacs-status-bar-segments (append romacs-status-bar-segments '((uv :var u-var) (uf :function u-fn :on (u-src))))))");
+    let shown = bar(&mut vm).text.utf8;
+    assert!(shown.contains("V1") && shown.contains(" F:S1"), "{shown:?}");
+    let u0: i64 = eval(&mut vm, "u-calls").parse().unwrap();
+    eval(&mut vm, "(forward-char 1)");
+    bar(&mut vm);
+    assert_eq!(eval(&mut vm, "u-calls").parse::<i64>().unwrap(), u0, ":function does not run on C-f");
+    eval(&mut vm, "(setq u-var \"V2\" u-src \"S2\")");
+    let shown = bar(&mut vm).text.utf8;
+    assert!(shown.contains("V2") && shown.contains(" F:S2"), "{shown:?}");
+    // 5. VC, mode-line-process, and minor-modes segment.
+    eval(&mut vm, "(progn (setq vc-mode \" Git-main\" mode-line-process \":run\" minor-mode-alist '((t \" Min\")))
+                     (setopt romacs-status-bar-segments (append romacs-status-bar-segments '(minor-modes))))");
+    let shown = bar(&mut vm).text.utf8;
+    assert!(shown.contains("main") && !shown.contains("Git-") && shown.contains(":run") && shown.contains(" Min"), "{shown:?}");
 }

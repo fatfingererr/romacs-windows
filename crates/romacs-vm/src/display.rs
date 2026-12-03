@@ -5,8 +5,8 @@ use crate::{coordinates::ByteOffset, data::Object, overlay_order::SortItem, prop
 mod tests;
 #[path = "mode_line.rs"]
 mod mode_line;
-/// The status bar's plan and its parts as last drawn (`Vm::bar_drawn').
-pub(crate) struct BarParts(status_bar::Parts);
+/// The status bar's compiled spec, caches and last click state (`status_bar_render.rs`).
+pub(crate) struct BarParts(status_bar::BarState);
 #[path = "status_bar.rs"]
 mod status_bar;
 #[path = "mini_window.rs"]
@@ -349,8 +349,8 @@ pub(super) struct DisplayState {
     bases: std::collections::BTreeMap<u64, usize>,
     /// Advances when what fonts faces realize may change.
     pub(crate) face_revision: u64,
-    /// The status bar's row height for its faces, for a face revision.
-    pub(super) bar_fit: Option<(u64, Vec<Face>, u32)>,
+    /// The status bar's row height for `(face_revision, table_id, used_mask)`.
+    pub(super) bar_fit: Option<(u64, u64, u64, u32)>,
     /// The status bar's last line as fitted (`Vm::status_bar_target'):
     /// its characters, and its window's id.
     bar_line: Option<(usize, u64)>,
@@ -3845,7 +3845,6 @@ impl Vm {
             frame_cols,
             command_loop_level,
             clip: None,
-            point: char_at(point_byte)?,
         })
     }
     /// GNU's `CURRENT_MODE_LINE_ACTIVE_FACE_ID`: the selected window
