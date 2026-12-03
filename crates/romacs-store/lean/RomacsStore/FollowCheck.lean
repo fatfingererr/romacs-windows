@@ -56,6 +56,25 @@ def keepsSome (K : Nat) (ops : List LoggedOp) : Bool :=
   (List.range s.droppedUpto).any fun v =>
     (List.range 50).any fun pos => (follow s v pos).isSome && pos ≠ 0
 
+/-- History' with a trim to a seeded size after every few ops: a
+retention rule other than today's. -/
+def trimmed' (seed n : Nat) : List Event :=
+  ((history' seed n).zipIdx.flatMap fun (o, i) =>
+    if (i * 7 + seed) % 5 = 0 then [.op o, .trim ((i * 13 + seed) % 9)] else [.op o])
+
+/-- Exactness and soundness of the store EVENTS make, at every version. -/
+def replayed (events : List Event) : Bool :=
+  let s := replay events
+  let ops := opsOf events
+  (List.range (s.version + 1)).all fun v =>
+    (List.range 50).all fun pos =>
+      if s.droppedUpto ≤ v then follow s v pos == mapAll (history ops v) pos
+      else match follow s v pos with
+        | some p => mapAll (history ops v) pos == some p
+        | none => true
+
+#guard (List.range 6).all fun seed => replayed (trimmed' seed 80)
+#guard (List.range 6).all fun seed => (replay (trimmed' seed 80)).droppedUpto > 40
 #guard (List.range 6).all fun seed => exact 3 (history' seed 80)
 #guard (List.range 6).all fun seed => sound 3 (history' seed 80)
 #guard (List.range 6).all fun seed => boundBelowTouches 3 (history' seed 80)

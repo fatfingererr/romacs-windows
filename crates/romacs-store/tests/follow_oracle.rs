@@ -1,7 +1,9 @@
 //! `follow` and `dropped_since` against the Lean model's oracle
 //! (`crates/romacs-store/lean/`), on seeded histories that trim the log
-//! several times. Ignored: `ROMACS_FOLLOW_ORACLE` names the oracle binary
-//! that `lake build follow-oracle` in `lean/` makes.
+//! several times. The oracle is told each trim the store made, read from
+//! `dropped_since`, so it follows whatever retention rule the store has.
+//! Ignored: `ROMACS_FOLLOW_ORACLE` names the oracle binary that
+//! `lake build follow-oracle` in `lean/` makes.
 
 #[expect(
     dead_code,
@@ -56,17 +58,20 @@ struct Run {
     lost: usize,
     /// Recodes that bumped the version.
     recodes: usize,
+    /// The version the log held every op from, at the last trim.
+    upto: u64,
+    /// Trims, and the fewest ops one kept.
+    trims: usize,
+    least_kept: u64,
 }
 
 impl Run {
     fn new(seed: u64) -> Self {
         let b = Buffer::new(&Piece::plain(&"y".repeat(1_000)), true);
-        let mut script = String::new();
-        let _ = writeln!(script, "k {LOG_KEEP}");
         Run {
             b,
             rng: Rng(seed),
-            script,
+            script: String::new(),
             answers: vec![],
             touches: vec![],
             lens: vec![1_000],
@@ -74,7 +79,15 @@ impl Run {
             kept: 0,
             lost: 0,
             recodes: 0,
+            upto: 0,
+            trims: 0,
+            least_kept: u64::MAX,
         }
+    }
+
+    /// The version from which the log holds every op.
+    fn dropped_upto(&self) -> u64 {
+        self.b.dropped_since(0).map_or(0, |(_, upto)| upto)
     }
 
     /// A position to edit at: mostly near the end, as rows grow, now and
@@ -144,6 +157,15 @@ impl Run {
         self.recodes += usize::from(line == "r");
         self.touches.push(touch);
         self.lens.push(self.b.text().len_bytes());
+        let upto = self.dropped_upto();
+        if upto != self.upto {
+            assert!(upto > self.upto, "a trim moves the boundary forward");
+            let keep = self.b.version() - upto;
+            let _ = writeln!(self.script, "t {keep}");
+            self.upto = upto;
+            self.trims += 1;
+            self.least_kept = self.least_kept.min(keep);
+        }
     }
 
     /// Queries at a checkpoint: the bound at every trimmed version, held
@@ -253,6 +275,7 @@ fn follow_agrees_with_the_lean_model() {
         PathBuf::from(std::env::var_os(ORACLE).expect("ROMACS_FOLLOW_ORACLE names the oracle"));
     assert!(binary.is_file(), "no oracle at {}", binary.display());
     let (mut kept, mut lost, mut merged, mut recodes, mut queries) = (0, 0, 0, 0, 0);
+    let (mut trims, mut least_kept) = (0, u64::MAX);
     for seed in 1..=SEEDS {
         let mut run = Run::new(seed);
         for i in 1..=OPS {
@@ -275,12 +298,14 @@ fn follow_agrees_with_the_lean_model() {
         lost += run.lost;
         merged += run.merged;
         recodes += run.recodes;
+        trims += run.trims;
+        least_kept = least_kept.min(run.least_kept);
     }
     eprintln!(
-        "{queries} answers agree; from trimmed versions {kept} positions kept, {lost} given up; {merged} bounds below the lowest touch; {recodes} recodes"
+        "{queries} answers agree; from trimmed versions {kept} positions kept, {lost} given up; {merged} bounds below the lowest touch; {recodes} recodes; {trims} trims keeping at least {least_kept} ops"
     );
     assert!(
-        kept > 0 && lost > 0 && merged > 0 && recodes > 0,
+        kept > 0 && lost > 0 && merged > 0 && recodes > 0 && trims > 0,
         "the histories reach every case"
     );
 }

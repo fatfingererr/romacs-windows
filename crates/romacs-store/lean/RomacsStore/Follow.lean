@@ -84,25 +84,50 @@ def touchOf (e : Nat × LoggedOp) : Option (Nat × Nat) :=
 def touched (gone : List (Nat × LoggedOp)) : List (Nat × Nat) :=
   (gone.filterMap touchOf).reverse
 
-/-- `trim_log`: keep the newest K ops and fold the rest into the steps. -/
-def trim (K : Nat) (s : Store) : Store :=
+/-- A trim of the log to its newest KEEP ops, folding the rest into the
+steps. Any retention rule is a choice of when to trim and what to keep. -/
+def trim (keep : Nat) (s : Store) : Store :=
   { s with
-    log := s.log.take K
-    logLen := K
-    droppedUpto := s.version - K
-    steps := foldSteps s.steps (touched (s.log.drop K)) }
+    log := s.log.take keep
+    logLen := keep
+    droppedUpto := s.version - keep
+    steps := foldSteps s.steps (touched (s.log.drop keep)) }
 
-/-- `Buffer::apply` for an op that bumps the version. -/
-def apply (K : Nat) (s : Store) (op : LoggedOp) : Store :=
-  let s := { s with
+/-- An op that bumps the version, logged. -/
+def push (s : Store) (op : LoggedOp) : Store :=
+  { s with
     version := s.version + 1
     log := (s.version + 1, op) :: s.log
     logLen := s.logLen + 1 }
+
+/-- `Buffer::apply` with today's rule: past 2K logged ops, keep the newest K. -/
+def apply (K : Nat) (s : Store) (op : LoggedOp) : Store :=
+  let s := push s op
   if s.logLen > 2 * K then trim K s else s
 
-/-- The store after OPS, from an empty buffer. -/
+/-- The store after OPS under today's rule, from an empty buffer. -/
 def run (K : Nat) (ops : List LoggedOp) : Store :=
   ops.foldl (apply K) {}
+
+/-- What happens to a store under any retention rule: an op is logged, or
+the log is trimmed to its newest KEEP ops. -/
+inductive Event where
+  | op (o : LoggedOp)
+  | trim (keep : Nat)
+  deriving Repr, Inhabited
+
+/-- One event applied; a trim that would keep everything does nothing. -/
+def Event.apply (s : Store) : Event → Store
+  | .op o => push s o
+  | .trim keep => if keep < s.logLen then Follow.trim keep s else s
+
+/-- The store after EVENTS, from an empty buffer. -/
+def replay (events : List Event) : Store :=
+  events.foldl Event.apply {}
+
+/-- The op history of EVENTS. -/
+def opsOf (events : List Event) : List LoggedOp :=
+  events.filterMap fun | .op o => some o | .trim _ => none
 
 /-- `since`: the ops after version V, oldest first, while the log holds them. -/
 def since (s : Store) (v : Nat) : Option (List LoggedOp) :=

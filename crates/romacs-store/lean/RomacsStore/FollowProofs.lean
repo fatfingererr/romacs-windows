@@ -3,7 +3,8 @@ import RomacsStore.Follow
 /-!
 # Proofs: `follow` is exact over the log and sound over the steps
 
-For every op history `ops`, `K` and the store `run K ops`:
+For every op history `ops` and any store `s` holding it (`Inv ops s`), as
+every retention rule makes one (`inv_replay`; today's rule, `inv_run`):
 
 - `follow_exact`: from a version the log holds, `follow` is `mapAll` over the
   history after it;
@@ -409,24 +410,26 @@ theorem inv_trim (K : Nat) (ops : List LoggedOp) (s : Store) (h : Inv ops s)
     · exact f3 t (hc t ht)
     · exact f4 t ht
 
+theorem inv_push (ops : List LoggedOp) (s : Store) (o : LoggedOp) (h : Inv ops s) :
+    Inv (ops ++ [o]) (push s o) := by
+  obtain ⟨hv, hd, hlog, hlen, hr, hsl, hc⟩ := h
+  unfold push
+  refine ⟨by simp [hv], by simp; omega, ?_, by simp [hlen]; omega, hr, hsl, ?_⟩
+  · simp only
+    rw [List.drop_append_of_le_length hd, tagged_append, List.reverse_append, hlog]
+    rw [show tagged [o] (s.droppedUpto + (List.drop s.droppedUpto ops).length)
+        = [(s.version + 1, o)] by simp [tagged, hv]; omega]
+    rfl
+  · simp only [trimmedTouches] at hc ⊢
+    rw [List.take_append_of_le_length hd]; exact hc
+
 theorem inv_apply (K : Nat) (ops : List LoggedOp) (s : Store) (o : LoggedOp) (h : Inv ops s) :
     Inv (ops ++ [o]) (apply K s o) := by
-  obtain ⟨hv, hd, hlog, hlen, hr, hsl, hc⟩ := h
-  have h1 : Inv (ops ++ [o])
-      { s with version := s.version + 1, log := (s.version + 1, o) :: s.log,
-               logLen := s.logLen + 1 } := by
-    refine ⟨by simp [hv], by simp; omega, ?_, by simp [hlen]; omega, hr, hsl, ?_⟩
-    · simp only
-      rw [List.drop_append_of_le_length hd, tagged_append, List.reverse_append, hlog]
-      rw [show tagged [o] (s.droppedUpto + (List.drop s.droppedUpto ops).length)
-          = [(s.version + 1, o)] by simp [tagged, hv]; omega]
-      rfl
-    · simp only [trimmedTouches] at hc ⊢
-      rw [List.take_append_of_le_length hd]; exact hc
+  have h1 := inv_push ops s o h
   unfold apply
   dsimp only
   split
-  next hgt => exact inv_trim K _ _ h1 (by simp only at hgt ⊢; omega)
+  next hgt => exact inv_trim K _ _ h1 (by omega)
   next => exact h1
 
 theorem inv_foldl (K : Nat) (ops pre : List LoggedOp) (s : Store) (h : Inv pre s) :
@@ -440,6 +443,32 @@ theorem inv_foldl (K : Nat) (ops pre : List LoggedOp) (s : Store) (h : Inv pre s
 theorem inv_run (K : Nat) (ops : List LoggedOp) : Inv ops (run K ops) := by
   unfold run
   simpa using inv_foldl K ops [] {} inv_nil
+
+theorem inv_event (ops : List LoggedOp) (s : Store) (e : Event) (h : Inv ops s) :
+    Inv (ops ++ opsOf [e]) (e.apply s) := by
+  cases e with
+  | op o => exact inv_push ops s o h
+  | trim keep =>
+    simp only [Event.apply, opsOf, List.filterMap_cons, List.filterMap_nil, List.append_nil]
+    split
+    next hk => exact inv_trim keep ops s h hk
+    next => exact h
+
+/-- Any retention rule keeps the invariant: whatever the trims, the store
+holds the history of its ops. -/
+theorem inv_replay (events : List Event) : Inv (opsOf events) (replay events) := by
+  suffices ∀ (pre : List LoggedOp) (s : Store), Inv pre s →
+      Inv (pre ++ opsOf events) (events.foldl Event.apply s) by
+    unfold replay
+    simpa using this [] {} inv_nil
+  induction events with
+  | nil => intro pre s h; simpa [opsOf] using h
+  | cons e es ih =>
+    intro pre s h
+    have := ih _ _ (inv_event pre s e h)
+    have hsplit : opsOf (e :: es) = opsOf [e] ++ opsOf es := by
+      cases e <;> simp [opsOf]
+    simpa [hsplit] using this
 
 /-! ## Mapping -/
 
@@ -495,10 +524,9 @@ theorem changesSince_eq {ops : List LoggedOp} {s : Store} (h : Inv ops s) {v : N
 /-! ## Exactness over the log -/
 
 /-- From a version the log holds, `follow` maps through every change after it. -/
-theorem follow_exact (K : Nat) (ops : List LoggedOp) (v pos : Nat)
-    (hd : (run K ops).droppedUpto ≤ v) (hv : v ≤ ops.length) :
-    follow (run K ops) v pos = mapAll (history ops v) pos := by
-  have h := inv_run K ops
+theorem follow_exact {ops : List LoggedOp} {s : Store} (h : Inv ops s) (v pos : Nat)
+    (hd : s.droppedUpto ≤ v) (hv : v ≤ ops.length) :
+    follow s v pos = mapAll (history ops v) pos := by
   simp [follow, droppedSince, hd, changesSince_eq h hd hv]
 
 /-! ## Soundness of the steps -/
@@ -554,40 +582,36 @@ theorem trimmed_touch (ops : List LoggedOp) {v d : Nat} (hvd : v ≤ d) (hd : d 
 
 /-- The steps never keep a position that a trimmed op after V may have moved:
 their bound at V is no higher than any such op's touch. -/
-theorem droppedSince_le_touch (K : Nat) (ops : List LoggedOp) {v : Nat}
-    (hv : v < (run K ops).droppedUpto) {c : Change}
-    (hc : c ∈ trimmedAfter ops v (run K ops).droppedUpto) :
-    ∃ low, droppedSince (run K ops) v = some (some low, (run K ops).droppedUpto) ∧
-      low ≤ touch c := by
-  have h := inv_run K ops
+theorem droppedSince_le_touch {ops : List LoggedOp} {s : Store} (h : Inv ops s) {v : Nat}
+    (hv : v < s.droppedUpto) {c : Change} (hc : c ∈ trimmedAfter ops v s.droppedUpto) :
+    ∃ low, droppedSince s v = some (some low, s.droppedUpto) ∧ low ≤ touch c := by
   obtain ⟨u, hu, ht⟩ := trimmed_touch ops (Nat.le_of_lt hv) h.dropped_le hc
   obtain ⟨st, hf, hle⟩ := find_covers _ h.rising _ (h.covers _ ht) v hu
   refine ⟨st.2, ?_, hle⟩
   simp [droppedSince, Nat.not_le.mpr hv, hf]
 
 /-- From any version, a `some` answer of `follow` is the exact mapped position. -/
-theorem follow_sound (K : Nat) (ops : List LoggedOp) (v pos p : Nat)
-    (hf : follow (run K ops) v pos = some p) : mapAll (history ops v) pos = some p := by
-  have h := inv_run K ops
-  by_cases hd : (run K ops).droppedUpto ≤ v
+theorem follow_sound {ops : List LoggedOp} {s : Store} (h : Inv ops s) (v pos p : Nat)
+    (hf : follow s v pos = some p) : mapAll (history ops v) pos = some p := by
+  by_cases hd : s.droppedUpto ≤ v
   · by_cases hv : v ≤ ops.length
-    · rwa [follow_exact K ops v pos hd hv] at hf
+    · rwa [follow_exact h v pos hd hv] at hf
     · simp [follow, droppedSince, hd, changesSince, since_none h (Nat.lt_of_not_le hv)] at hf
-  · have hvd : v < (run K ops).droppedUpto := Nat.lt_of_not_le hd
+  · have hvd : v < s.droppedUpto := Nat.lt_of_not_le hd
     have hdl := h.dropped_le
     -- The guard held, and the answer is the log's from the trim boundary.
-    have hguard : ∀ low, droppedSince (run K ops) v = some (some low, (run K ops).droppedUpto) →
+    have hguard : ∀ low, droppedSince s v = some (some low, s.droppedUpto) →
         pos ≤ low := by
       intro low hl
       simp only [follow, hl] at hf
       by_cases hle : pos ≤ low
       · exact hle
       · simp [hle] at hf
-    have hkeep : ∀ c ∈ trimmedAfter ops v (run K ops).droppedUpto, pos ≤ touch c := by
+    have hkeep : ∀ c ∈ trimmedAfter ops v s.droppedUpto, pos ≤ touch c := by
       intro c hc
-      obtain ⟨low, hl, hle⟩ := droppedSince_le_touch K ops hvd hc
+      obtain ⟨low, hl, hle⟩ := droppedSince_le_touch h hvd hc
       exact Nat.le_trans (hguard low hl) hle
-    obtain ⟨b, hb⟩ : ∃ b, droppedSince (run K ops) v = some (b, (run K ops).droppedUpto) :=
+    obtain ⟨b, hb⟩ : ∃ b, droppedSince s v = some (b, s.droppedUpto) :=
       ⟨_, by simp only [droppedSince, hd, ↓reduceIte]; rfl⟩
     have hall : b.all (pos ≤ ·) = true := by
       cases b with
