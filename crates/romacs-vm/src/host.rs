@@ -4062,6 +4062,12 @@ pub fn inspect_request() {
     inspect_target_here();
     INSPECT_REQUESTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 }
+/// Make the calling thread the one that answers inspections, for a request
+/// another thread raises (`inspect_raise').
+#[cfg(test)]
+pub fn inspect_target() {
+    inspect_target_here();
+}
 /// Whether native loops poll for requests, as a listener makes them.
 #[cfg(test)]
 pub fn inspect_enable(on: bool) {
@@ -4091,6 +4097,69 @@ fn inspect_forget_inherited() {
     INSPECT_SERVED.store(INSPECT_REQUESTED.load(SeqCst), SeqCst);
     INSPECT_ENABLED.store(false, SeqCst);
     INSPECT_WATCHED.store(false, SeqCst);
+    STALL_SAMPLE_THREAD.store(0, SeqCst);
+    STALL_SAMPLE_CLOCK.store(i64::MIN, SeqCst);
+    crate::stall_sample::clear();
+}
+
+/// The evaluator's thread id, whose `/proc` state the stall watchdog reads
+/// (`stall_sample_watch`); 0 for none.
+static STALL_SAMPLE_THREAD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+/// The evaluator's CPU-time clock (`clockid_t` widened to `i64`, `i64::MIN`
+/// when unwatched), read lock-free from the watchdog's thread.
+static STALL_SAMPLE_CLOCK: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(i64::MIN);
+
+/// Let the stall watchdog read the calling evaluator thread's `/proc` state
+/// and CPU clock (no signal is installed or sent).
+///
+/// # Errors
+/// Returns an error in world-build capture mode or if reading this thread's
+/// CPU clock id fails.
+// HOST(acquisition): keeps the evaluator thread's id and CPU clock for /proc stall sampling
+pub fn stall_sample_watch() -> io::Result<()> {
+    gate(|| "stall sampler".into())?;
+    let clock = sys::ThreadCpuClock::of_this_thread()?;
+    STALL_SAMPLE_CLOCK.store(i64::from(clock.0), std::sync::atomic::Ordering::SeqCst);
+    STALL_SAMPLE_THREAD.store(rustix::thread::gettid().as_raw_nonzero().get(), std::sync::atomic::Ordering::SeqCst);
+    Ok(())
+}
+
+/// Stop watching the evaluator thread at session teardown and clear the
+/// active native marker.
+// HOST(pure): clears in-process thread-watch and active-native atomics
+pub fn stall_sample_unwatch() {
+    STALL_SAMPLE_THREAD.store(0, std::sync::atomic::Ordering::SeqCst);
+    STALL_SAMPLE_CLOCK.store(i64::MIN, std::sync::atomic::Ordering::SeqCst);
+    crate::stall_sample::clear();
+}
+
+/// The watched evaluator thread's Linux scheduler state (`R`, `S`, `D`, ...)
+/// and, when not running (`!= 'R'`), the kernel function it waits in (`wchan`).
+// HOST(pure): reads this process's own /proc/self/task/TID state and wchan
+#[must_use]
+pub fn stall_sample_state() -> Option<(char, String)> {
+    let tid = STALL_SAMPLE_THREAD.load(std::sync::atomic::Ordering::SeqCst);
+    if tid == 0 { return None; }
+    let stat = std::fs::read(format!("/proc/self/task/{tid}/stat")).ok()?;
+    // stat's third field, after the parenthesized command name.
+    let state = stat.iter().rposition(|&b| b == b')').and_then(|close| stat.get(close + 2)).map_or('?', |&b| b as char);
+    let wchan = if state == 'R' {
+        String::new()
+    } else {
+        std::fs::read_to_string(format!("/proc/self/task/{tid}/wchan")).unwrap_or_default().trim().to_owned()
+    };
+    Some((state, wchan))
+}
+
+/// The evaluator thread's CPU time, read from any thread, once watched.
+// HOST(acquisition): reads the evaluator thread's CPU-time clock
+#[must_use]
+pub fn stall_sample_cpu() -> Option<std::time::Duration> {
+    if STALL_SAMPLE_THREAD.load(std::sync::atomic::Ordering::Acquire) == 0 { return None; }
+    let raw = STALL_SAMPLE_CLOCK.load(std::sync::atomic::Ordering::Acquire);
+    let clock = libc::clockid_t::try_from(raw).ok()?;
+    let (seconds, nanos) = sys::ThreadCpuClock(clock).now()?;
+    Some(std::time::Duration::new(u64::try_from(seconds).ok()?, u32::try_from(nanos).ok()?))
 }
 /// Raise a request, as the stall watchdog does from its own thread, for
 /// the target's evaluator to answer at its next safe point: its generation.

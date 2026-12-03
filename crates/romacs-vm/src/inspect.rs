@@ -226,13 +226,13 @@ impl Vm {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// One process, one inspection target: these tests take turns at it.
     static INSPECTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    fn inspection() -> std::sync::MutexGuard<'static, ()> {
+    pub(crate) fn inspection() -> std::sync::MutexGuard<'static, ()> {
         INSPECTION.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
@@ -351,6 +351,68 @@ mod tests {
         assert_eq!(count(), left, "the writer pruned after the stop");
         assert!(left > 1_000, "the stop waited for the whole prune: {left} files left");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A native stretch that never polls, then Lisp that polls often: an
+    /// inspection asked during the stretch is answered at the next poll, in
+    /// the Lisp after it, while `stall_sample::current_native()` names the
+    /// stuck primitive immediately (for both named calls and direct primitive
+    /// objects via `funcall`).
+    #[test]
+    fn a_stall_sample_blames_the_loop_a_poll_would_miss() {
+        let _turn = inspection();
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        let probe_iters = 500u64;
+        let t0 = std::time::Instant::now();
+        vm.eval_source(&format!("(romacs-pbkdf2-hmac 'sha256 \"p\" \"s\" {probe_iters})")).unwrap();
+        let probe_us = (t0.elapsed().as_micros() as u64).max(1);
+        let iters = (probe_iters.saturating_mul(400_000) / probe_us).max(1_000);
+        vm.eval_source(&format!("(progn
+          (defun burn () (funcall (symbol-function 'romacs-pbkdf2-hmac) 'sha256 \"p\" \"s\" {iters}))
+          (defun poll-often () (let ((i 0)) (while (< i 50000) (setq i (1+ i)))))
+          (defun repro () (burn) (poll-often))
+          (garbage-collect))")).unwrap();
+        crate::host::inspect_target();
+        crate::host::stall_sample_watch().unwrap();
+        let sampler = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            let generation = crate::host::inspect_raise();
+            let state = crate::host::stall_sample_state();
+            let native = crate::stall_sample::current_native();
+            (generation, state, native)
+        });
+        vm.eval_source("(repro)").unwrap();
+        let (generation, state, native) = sampler.join().unwrap();
+        crate::host::stall_sample_unwatch();
+        let polled = crate::host::inspect_answer_since(generation).expect("the poll's answer");
+        let polled: serde_json::Value = serde_json::from_str(&polled).unwrap();
+        assert_eq!(polled["frames"][0]["fn"], "poll-often", "the poll blamed {polled}");
+        assert_eq!(state.as_ref().map(|(c, _)| *c), Some('R'), "evaluator state was {state:?}");
+        assert_eq!(native, Some("romacs-pbkdf2-hmac"), "direct sample blamed {native:?}");
+    }
+
+    /// A blocked evaluator thread reports state `S` and a kernel `wchan`.
+    #[test]
+    fn a_blocked_evaluator_reports_waiting_state() {
+        let _turn = inspection();
+        crate::host::stall_sample_watch().unwrap();
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let sampler = {
+            let done = done.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(60));
+                let state = crate::host::stall_sample_state();
+                done.store(true, std::sync::atomic::Ordering::Release);
+                state
+            })
+        };
+        while !done.load(std::sync::atomic::Ordering::Acquire) {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+        }
+        let state = sampler.join().unwrap();
+        crate::host::stall_sample_unwatch();
+        assert!(matches!(state, Some(('S', _))), "expected state S, got {state:?}");
     }
 
     /// A display span's end is found past every other run inside it: the walk

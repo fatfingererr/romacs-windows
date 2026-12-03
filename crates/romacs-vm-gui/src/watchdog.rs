@@ -6,19 +6,26 @@
 //! request, startup itself) is one span of work.  A span past the
 //! threshold (`ROMACS_STALL_MS`, one second) is a stall: [`waiting`] keeps
 //! its start and end, so none is missed however short its excess.  A thread
-//! of its own looks ten times a second: while a stall lasts it asks the
-//! evaluator for its call stack once a second, through the debugger's
-//! inspection (`romacs_vm::host::inspect_*`: answered at the next safe
-//! point, native loops included, read with no Lisp run); once it ended, its
+//! of its own looks ten times a second: while a stall lasts it takes a
+//! sample four times a second. It reads the evaluator's `/proc` scheduler
+//! state (`romacs_vm::host::stall_sample_state`) and the static active-native
+//! atomic (`romacs_vm::stall_sample::current_native`) directly with no signal,
+//! so a non-polling native stretch or GC is blamed immediately without waiting
+//! for a poll; when running Lisp it asks cooperative inspection
+//! (`romacs_vm::host::inspect_*`) for a full backtrace without blocking later
+//! samples; once the stall ends, its
 //! record is one JSON line, on stderr at once (a server's journal) and kept
 //! for the usage log, which takes it with its counts (`romacs--take-stalls`).
 //! A stall still going is kept as an `ongoing` record the usage log takes
 //! too (so a session that ends inside one still says it), and is said on
 //! stderr at [`ONGOING`], so a wedged session leaves a trace.
 //!
-//!   {"kind":"stall","ms":MS,"cpu_ms":CPU,"run_delay_ms":D,"gc_ms":GC,
-//!    "t":T,"met_ms":WAIT,"met":"key"|"command",
-//!    "instructions":N,"during":"startup"|"session","buffer":B,"samples":[[FUNCTION...],...]}
+//! ```text
+//! {"kind":"stall","ms":MS,"cpu_ms":CPU,"run_delay_ms":D,"gc_ms":GC,
+//!  "t":T,"met_ms":WAIT,"met":"key"|"command",
+//!  "instructions":N,"during":"startup"|"session","buffer":B,"samples":[[FUNCTION...],...],
+//!  "sample_info":[{"at_ms":AT,"in":IN,"cpu_ms":C,"state":S,"wchan":W},...]}
+//! ```
 //!
 //! MS is how long the span ran; CPU the evaluator thread's CPU time in it;
 //! D the time it was ready to run and kept from the processors (this
@@ -43,17 +50,25 @@
 //! wheel events, keys without an ingress (including IME commits and busy
 //! C-g), redisplay without a key, and input discarded during startup do
 //! not count.
-//! Each sample is the stack's functions, innermost first, a second apart
-//! from the first second.
+//! Each sample is the stack's functions, innermost first, a quarter second
+//! apart from the first second. Its info, at the same index: AT ms into the
+//! span; IN `native` (the active primitive or `<gc>` read directly from
+//! `ACTIVE_NATIVE`), `lisp` (cooperative inspection answered while running
+//! Lisp), `waiting` (blocked in a call, with S its scheduler state and W its
+//! kernel `wchan`), or `polled` (cooperative inspection fallback); C the
+//! evaluator's CPU ms since the sample before.
 use romacs_display_protocol::frame_time::EventTime;
 use std::collections::VecDeque;
 use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-/// How often a stall's stack is asked for.
-const SAMPLE: Duration = Duration::from_secs(1);
+/// How often a stall's stack is sampled.
+const SAMPLE: Duration = Duration::from_millis(250);
 /// The samples a stall keeps.
-const SAMPLES: usize = 8;
+const SAMPLES: usize = 32;
+/// How long a cooperative Lisp inspection is waited for inline before
+/// leaving it for the next tick.
+const SAMPLE_ANSWER: Duration = Duration::from_millis(5);
 /// The functions a sample keeps, innermost first.
 const FRAMES: usize = 24;
 /// A stall this long is said on stderr while it goes on.
@@ -233,6 +248,13 @@ pub fn threshold() -> Duration {
 struct Stall {
     since: u64,
     samples: Vec<Vec<String>>,
+    /// Per sample, parallel to `samples`: offset in span, where the evaluator
+    /// was (`lisp`, `native`, `waiting`, `polled`), and CPU ms since previous.
+    sample_info: Vec<serde_json::Value>,
+    /// Info for an in-flight cooperative inspection.
+    pending_info: Option<serde_json::Value>,
+    /// Evaluator CPU time at the previous sample.
+    cpu_last: Option<Duration>,
     buffer: Option<String>,
     asked: Option<u64>,
     last: Option<Instant>,
@@ -247,10 +269,84 @@ impl Stall {
             && let Ok(answer) = serde_json::from_str::<serde_json::Value>(&answer)
         {
             let (frames, buffer) = stack(&answer);
-            self.samples.push(frames);
+            if self.samples.len() < SAMPLES {
+                self.samples.push(frames);
+                self.sample_info.push(self.pending_info.take().unwrap_or_default());
+            } else {
+                self.pending_info = None;
+            }
             self.buffer = self.buffer.take().or(buffer);
             self.asked = None;
         }
+    }
+
+    /// Take a sample RAN ns into the span using `/proc` state, the static
+    /// `ACTIVE_NATIVE` atomic, and cooperative inspection for Lisp loops.
+    fn sample(&mut self, ran: u64) {
+        let since = self.since;
+        let cpu = romacs_vm::host::stall_sample_cpu();
+        let state = romacs_vm::host::stall_sample_state();
+        let native = romacs_vm::stall_sample::current_native();
+        if SINCE.load(Ordering::Relaxed) != since { return; }
+        let mut info = serde_json::json!({"at_ms": ran / 1_000_000});
+        if let (Some(now), Some(last)) = (cpu, self.cpu_last) {
+            info["cpu_ms"] = u64::try_from(now.saturating_sub(last).as_millis()).unwrap_or(u64::MAX).into();
+        }
+        self.cpu_last = cpu.or(self.cpu_last);
+        let watched = state.is_some();
+        if let Some((ch, wchan)) = state && ch != 'R' {
+            info["in"] = "waiting".into();
+            info["state"] = ch.to_string().into();
+            if !wchan.is_empty() { info["wchan"] = wchan.into(); }
+            self.samples.push(native.map_or_else(Vec::new, |name| vec![name.to_owned()]));
+            self.sample_info.push(info);
+            self.asked = None;
+            self.pending_info = None;
+            return;
+        }
+        if let Some(name) = native {
+            info["in"] = "native".into();
+            self.samples.push(vec![name.to_owned()]);
+            self.sample_info.push(info);
+            self.asked = None;
+            self.pending_info = None;
+            return;
+        }
+        self.sample_lisp(since, watched, info);
+    }
+
+    /// Ask cooperative inspection while running Lisp, waiting briefly so a
+    /// Lisp loop's poll (`poll_resume`, every 10k steps) answers inline.
+    fn sample_lisp(&mut self, since: u64, watched: bool, mut info: serde_json::Value) {
+        let generation = self.asked.unwrap_or_else(romacs_vm::host::inspect_raise);
+        let asked = Instant::now();
+        let mut answer = None;
+        while answer.is_none() && asked.elapsed() < SAMPLE_ANSWER {
+            answer = romacs_vm::host::inspect_answer_since(generation);
+            if answer.is_none() { std::thread::sleep(Duration::from_micros(100)); }
+        }
+        if SINCE.load(Ordering::Relaxed) != since { return; }
+        if let Some(raw) = answer && let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) {
+            let (frames, buffer) = stack(&parsed);
+            info["in"] = if watched { "lisp" } else { "polled" }.into();
+            self.samples.push(frames);
+            self.sample_info.push(info);
+            self.buffer = self.buffer.take().or(buffer);
+            self.asked = None;
+            self.pending_info = None;
+            return;
+        }
+        if let Some(name) = romacs_vm::stall_sample::current_native() {
+            info["in"] = "native".into();
+            self.samples.push(vec![name.to_owned()]);
+            self.sample_info.push(info);
+            self.asked = None;
+            self.pending_info = None;
+            return;
+        }
+        info["in"] = "polled".into();
+        self.pending_info = Some(info);
+        self.asked = Some(generation);
     }
 }
 
@@ -274,7 +370,7 @@ fn stack(snapshot: &serde_json::Value) -> (Vec<String>, Option<String>) {
 fn record(stall: &Stall, ns: u64, startup: bool, ended: Option<&Ended>) -> String {
     let mut line = serde_json::json!({
         "kind": "stall", "ms": Duration::from_nanos(ns).as_millis(), "during": if startup { "startup" } else { "session" },
-        "buffer": stall.buffer, "samples": stall.samples,
+        "buffer": stall.buffer, "samples": stall.samples, "sample_info": stall.sample_info,
     });
     match ended {
         Some(ended) => {
@@ -331,8 +427,8 @@ fn look(stall: &mut Option<Stall>, startup: u64, flush: bool) {
     };
     if stall.as_ref().is_some_and(|s| s.since != since) { stall.take(); }
     let watched = stall.get_or_insert_with(|| Stall { since, ..Stall::default() });
-    if watched.asked.is_none() && watched.samples.len() < SAMPLES && watched.last.is_none_or(|last| last.elapsed() >= SAMPLE) {
-        watched.asked = Some(romacs_vm::host::inspect_raise());
+    if watched.samples.len() < SAMPLES && watched.last.is_none_or(|last| last.elapsed() >= SAMPLE) {
+        watched.sample(ran);
         watched.last = Some(Instant::now());
     }
     let line = record(watched, ran, since == startup, None);
@@ -354,6 +450,7 @@ fn look_now() { look_held(true); }
 
 /// Flush any held stalls as the GUI host exits, even with usage logging off.
 pub fn flush() {
+    romacs_vm::host::stall_sample_unwatch();
     // A periodic look can already have taken a ready record without writing
     // it yet. Wait for that look as well as for any records still held.
     if THRESHOLD.load(Ordering::Relaxed) != u64::MAX { look_now(); }
@@ -366,6 +463,7 @@ pub fn start(threshold: Duration, input_epoch: Instant) {
     let _ = EPOCH.set(input_epoch);
     THRESHOLD.store(u64::try_from(threshold.as_nanos()).unwrap_or(u64::MAX), Ordering::Relaxed);
     romacs_vm::host::inspect_watch();
+    if let Err(error) = romacs_vm::host::stall_sample_watch() { crate::stderr::line(&format!("romacs: stall sampler: {error}")); }
     working();
     WATCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).1 = SINCE.load(Ordering::Relaxed);
     romacs_vm::host::on_stall_take(look_now);

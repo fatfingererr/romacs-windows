@@ -1802,6 +1802,7 @@ fn execute_args_on(vm: &mut Vm, function: usize, args: &[Value], floor: usize, o
         // An entry runs: no world is captured (`world_quiescent`). A caught
         // panic's count is `Vm::catching`'s to put back, as `eval_depth` is.
         vm.mutator.entries += 1;
+        let _lisp = crate::stall_sample::NativeGuard::enter(0);
         let result = vm.outside_quit_scope(|vm| execute_args_inner(vm, function, args, floor, once));
         vm.mutator.entries -= 1;
         result
@@ -3842,7 +3843,9 @@ unsafe fn apply_leaf(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst, start: 
         let args = std::slice::from_raw_parts(r.add(offset - base), count);
         // Lisp the leaf reaches sees `apply`'s activation (`record_site_leaf`).
         en.vm.mutator_rest.site_leaf = (pc as usize, r as usize);
+        crate::stall_sample::set_leaf(target.0);
         let value = en.vm.leaf_value(leaf, args, &mut en.leaf_fault);
+        crate::stall_sample::clear_leaf();
         en.vm.mutator_rest.site_leaf = (0, 0);
         if value == Value::UNBOUND && en.leaf_fault.is_some() {
             let (apply_start, apply_argc) = match (*pc).op {
@@ -4219,7 +4222,10 @@ unsafe fn generated_step(
             debug_assert_eq!(r, e.regs, "a call runs in the current frame");
             return Continue::Read(Box::new((Pc::new(pc), Imm::new(e.vm, target).expect("a primitive"), base + start, argc)));
         }
-        let step = e.vm.call_generated(target, base + start, argc);
+        let step = {
+            let _native = crate::stall_sample::NativeGuard::enter(target.0);
+            e.vm.call_generated(target, base + start, argc)
+        };
         // The step path's one test (`Vm::attention`): a region attached
         // under id pressure (`frozen.rs`), poll and collect soon. A poll the call
         // asked for (`Vm::poll_requested') is `leave_native''s, which every
@@ -4989,6 +4995,7 @@ fn feature_call(vm: &mut Vm, p: Primitive, start: usize, argc: usize) -> Result<
 /// including an error return.
 #[inline]
 fn measured_primitive_value(e: &mut Engine<'_>, p: Primitive, start: usize, argc: usize, desc: &crate::prim_call::CallDesc) -> Option<Value> {
+    let _native = crate::stall_sample::NativeGuard::enter(Value::reference(p as usize, 6).0);
     crate::gap_probe::enter(e.vm, move || crate::legacy_primitive_name(p));
     let value = primitive_value(e, p, start, argc, desc);
     crate::gap_probe::exit(e.vm);
@@ -5126,6 +5133,7 @@ unsafe fn leaf_call(
         }
         let leaf: prim::LeafBody = std::mem::transmute(en.entries.get_unchecked((*pc).site).function);
         en.vm.mutator_rest.site_leaf = (pc as usize, r as usize);
+        crate::stall_sample::set_leaf(target.0);
         crate::gap_probe::enter(en.vm, move || prim::generated(target).map_or("(site leaf)", |d| d.name));
         // SAFETY: the leaf reads its arguments in place: R + START holds ARGC live
         // registers (`# Safety`), which nothing writes while it runs
@@ -5133,6 +5141,7 @@ unsafe fn leaf_call(
         let args = std::slice::from_raw_parts(r.add(start), argc);
         let value = en.vm.leaf_value(leaf, args, &mut en.leaf_fault);
         crate::gap_probe::exit(en.vm);
+        crate::stall_sample::clear_leaf();
         en.vm.mutator_rest.site_leaf = (0, 0);
         if value == Value::UNBOUND && en.leaf_fault.is_some() {
             return leaf_failed(e, r, pc, target, start, argc);
@@ -5740,6 +5749,7 @@ fn loader_body<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (pc, cal
         e.vm.loader.propagate += 1;
         (frame, e.swap_eval_depth())
     });
+    let _native = crate::stall_sample::NativeGuard::enter(Value::reference(p as usize, 6).0);
     let ok = lend::nested(&mut m, gc.by_ref(), Nested::Loader(p, &frame), (pc.a(), p, (start, argc), saved_depth),
         |e, (dest, p, (start, argc), saved_depth), result| {
         e.vm.loader.propagate -= 1;
