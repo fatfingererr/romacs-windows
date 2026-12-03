@@ -9517,49 +9517,6 @@ says where to report: `romacs-project-url'.
 (register-definition-prefixes "emacsbug" '("report-emacs-bug-" "submit-emacs-patch-excluded-maintainers"))
 
 
-;;; Generated autoloads from vc/emerge.el
-
-(autoload 'emerge-files "emerge"
-"Run Emerge on two files FILE-A and FILE-B.
-
-(fn ARG FILE-A FILE-B FILE-OUT &optional STARTUP-HOOKS QUIT-HOOKS)" t)
-(autoload 'emerge-files-with-ancestor "emerge"
-"Run Emerge on two files, giving another file as the ancestor.
-
-(fn ARG FILE-A FILE-B FILE-ANCESTOR FILE-OUT &optional STARTUP-HOOKS QUIT-HOOKS)" t)
-(autoload 'emerge-buffers "emerge"
-"Run Emerge on two buffers BUFFER-A and BUFFER-B.
-
-(fn BUFFER-A BUFFER-B &optional STARTUP-HOOKS QUIT-HOOKS)" t)
-(autoload 'emerge-buffers-with-ancestor "emerge"
-"Run Emerge on two buffers, giving another buffer as the ancestor.
-
-(fn BUFFER-A BUFFER-B BUFFER-ANCESTOR &optional STARTUP-HOOKS QUIT-HOOKS)" t)
-(autoload 'emerge-files-command "emerge")
-(autoload 'emerge-files-with-ancestor-command "emerge")
-(autoload 'emerge-files-remote "emerge"
-"
-
-(fn FILE-A FILE-B FILE-OUT)")
-(autoload 'emerge-files-with-ancestor-remote "emerge"
-"
-
-(fn FILE-A FILE-B FILE-ANC FILE-OUT)")
-(autoload 'emerge-revisions "emerge"
-"Emerge two RCS revisions of a file.
-
-(fn ARG FILE REVISION-A REVISION-B &optional STARTUP-HOOKS QUIT-HOOKS)" t)
-(autoload 'emerge-revisions-with-ancestor "emerge"
-"Emerge two RCS revisions of a file, with another revision as ancestor.
-
-(fn ARG FILE REVISION-A REVISION-B ANCESTOR &optional STARTUP-HOOKS QUIT-HOOKS)" t)
-(autoload 'emerge-merge-directories "emerge"
-"
-
-(fn A-DIR B-DIR ANCESTOR-DIR OUTPUT-DIR)" t)
-(register-definition-prefixes "emerge" '("emerge-"))
-
-
 ;;; Generated autoloads from international/emoji.el
 
 (autoload 'emoji-insert "emoji"

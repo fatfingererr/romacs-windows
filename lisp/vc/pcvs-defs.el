@@ -219,13 +219,9 @@ the directory name of the cvs buffer.")
   "Name of the cvs temporary buffer.
 Output from cvs is placed here for asynchronous commands.")
 
-(defcustom cvs-idiff-imerge-handlers
-  (if (fboundp 'ediff)
-      '(cvs-ediff-diff . cvs-ediff-merge)
-    '(cvs-emerge-diff . cvs-emerge-merge))
+(defcustom cvs-idiff-imerge-handlers '(cvs-ediff-diff . cvs-ediff-merge)
   "Pair of functions to be used for resp. diff'ing and merg'ing interactively."
-  :type '(choice (const :tag "Ediff" (cvs-ediff-diff . cvs-ediff-merge))
-		 (const :tag "Emerge" (cvs-emerge-diff . cvs-emerge-merge))))
+  :type '(choice (const :tag "Ediff" (cvs-ediff-diff . cvs-ediff-merge))))
 
 (defvar cvs-mode-hook nil
   "Run after `cvs-mode' was setup.")
