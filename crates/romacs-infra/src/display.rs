@@ -681,7 +681,13 @@ pub fn start_sway(artifact_root: &Path, config: &str) -> io::Result<DisplaySessi
 /// Software rendering is the default; set `ROMACS_TEST_LABWC_RENDERER=gles2`
 /// (and, if needed, `WLR_RENDER_DRM_DEVICE`) for a compositor on the GPU, on
 /// which a client's Vulkan presents: under pixman it gets no surface and
-/// falls back to a software adapter.
+/// falls back to a software adapter.  A labwc built against another libc
+/// than the host's mesa takes its drivers from `ROMACS_DISPLAY_MESA`, a
+/// mesa install prefix (`mesa_env`).
+///
+/// # Errors
+///
+/// When the config cannot be written or labwc does not come up.
 pub fn start_labwc(artifact_root: &Path, config: &str) -> io::Result<DisplaySession> {
     let config_path = artifact_root.join("rc.xml");
     fs::write(&config_path, config)?;
@@ -692,7 +698,20 @@ pub fn start_labwc(artifact_root: &Path, config: &str) -> io::Result<DisplaySess
     if let Some(device) = std::env::var_os("WLR_RENDER_DRM_DEVICE") {
         command.env("WLR_RENDER_DRM_DEVICE", device);
     }
+    if let Some(mesa) = std::env::var_os("ROMACS_DISPLAY_MESA") {
+        command.envs(mesa_env(Path::new(&mesa)));
+    }
     start_headless_wlroots(artifact_root, command, "labwc", &renderer)
+}
+
+/// The environment that has a compositor load EGL, GBM and the DRI drivers
+/// from the mesa installed under PREFIX.
+fn mesa_env(prefix: &Path) -> [(&'static str, PathBuf); 3] {
+    [
+        ("__EGL_VENDOR_LIBRARY_FILENAMES", prefix.join("share/glvnd/egl_vendor.d/50_mesa.json")),
+        ("GBM_BACKENDS_PATH", prefix.join("lib/gbm")),
+        ("LIBGL_DRIVERS_PATH", prefix.join("lib/dri")),
+    ]
 }
 
 fn start_headless_wlroots(
@@ -895,6 +914,21 @@ fn path_to_string(path: &Path) -> String {
 /// precedence, so one assignment pins every consumer of the session env.
 fn locale_pin() -> (String, String) {
     ("LC_ALL".to_string(), "C.UTF-8".to_string())
+}
+
+#[cfg(test)]
+mod mesa_tests {
+    use super::*;
+
+    #[test]
+    fn mesa_env_points_egl_gbm_and_dri_into_the_prefix() {
+        let env = mesa_env(Path::new("/m"));
+        assert_eq!(env, [
+            ("__EGL_VENDOR_LIBRARY_FILENAMES", PathBuf::from("/m/share/glvnd/egl_vendor.d/50_mesa.json")),
+            ("GBM_BACKENDS_PATH", PathBuf::from("/m/lib/gbm")),
+            ("LIBGL_DRIVERS_PATH", PathBuf::from("/m/lib/dri")),
+        ]);
+    }
 }
 
 #[cfg(test)]

@@ -48,7 +48,7 @@ def args_for(argv=None):
         parser.add_argument(f"--{app}", default="zeditor" if app == "zed" else app)
     parser.add_argument("--compositor", default=os.environ.get("ROMACS_KEYPATH_LABWC"))
     parser.add_argument("--randr", default=os.environ.get("ROMACS_KEYPATH_RANDR", "wlr-randr"))
-    parser.add_argument("--mesa", type=Path, default=os.environ.get("ROMACS_KEYPATH_MESA"))
+    parser.add_argument("--mesa", type=Path, default=os.environ.get("ROMACS_DISPLAY_MESA"))
     parser.add_argument("--render-node", type=Path)
     parser.add_argument("--runtime", type=Path, default=os.environ.get("ROMACS_RUNTIME_ROOT", HERE.parents[3]))
     parser.add_argument("--lisp", type=Path, default=os.environ.get("ROMACS_LISP_DIR"))
