@@ -17,6 +17,10 @@
 ;; A page that dies (its renderer crashed, or the helper ended) frees its
 ;; surface, and its buffer shows one line saying so.
 ;;
+;; A window's helper that runs headless paints nothing the window shows:
+;; its buffers show the reason, `romacs-browser-status''s :headless, in
+;; place of the object, and the page still takes the window's size.
+;;
 ;; A session with no display (`--batch') binds no surface: the object's
 ;; id is 0, which draws nothing.  Its frames' unit is a character cell,
 ;; which a headless page takes as `romacs-browser-text-cell' pixels.
@@ -40,9 +44,18 @@
 FOCUSED), SIZE (WIDTH . HEIGHT) in the frame's units, PIXELS the device
 pixels in one (X . Y), SCALE the page's device pixels per CSS pixel.")
 
+(defvar-local romacs-browser--headless nil
+  "Why this buffer's page paints nothing its window shows, the line the
+buffer shows in its place; nil when it paints.")
+
 (defface romacs-browser-gone
   '((t :inherit shadow))
   "Face of the line a browser buffer shows once its page is gone."
+  :group 'romacs-browser)
+
+(defface romacs-browser-headless
+  '((t :inherit shadow))
+  "Face of the line a browser buffer shows while its page runs headless."
   :group 'romacs-browser)
 
 (defconst romacs-browser-text-cell '(8 . 16)
@@ -87,13 +100,24 @@ the device pixels in one unit (X . Y)."
   (cons (max 1 (round (* (car size) (car pixels)))) (max 1 (round (* (cdr size) (cdr pixels))))))
 
 (defun romacs-browser--draw ()
-  "Make this buffer's text the page's display object, at its view's size."
+  "Make this buffer's text the page's display object, at its view's size,
+or while the page runs headless the line saying why."
   (let ((size (car romacs-browser--view)) (inhibit-read-only t))
     (with-silent-modifications
       (erase-buffer)
-      (insert (propertize " " 'display `(surface :id ,(or romacs-browser--surface 0)
-                                                 :width ,(car size) :height ,(cdr size))))
+      (insert (if romacs-browser--headless
+                  (propertize romacs-browser--headless 'face 'romacs-browser-headless)
+                (propertize " " 'display `(surface :id ,(or romacs-browser--surface 0)
+                                                   :width ,(car size) :height ,(cdr size)))))
       (goto-char (point-min)))))
+
+(defun romacs-browser-view-headless (reason)
+  "Show REASON, why this buffer's page runs headless, in place of the
+page, or the page again when REASON is nil; nothing when that is what
+the buffer shows already, or once the page is gone."
+  (unless (or (equal reason romacs-browser--headless) (null romacs-browser--view))
+    (setq romacs-browser--headless reason)
+    (romacs-browser--draw)))
 
 (defun romacs-browser--tell-view (page want)
   "Tell PAGE what of WANT (as `romacs-browser--view' says it) differs from

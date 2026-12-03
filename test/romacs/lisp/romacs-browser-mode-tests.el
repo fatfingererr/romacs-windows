@@ -166,6 +166,24 @@ Each state has its map."
       (should (equal (string-trim (substring-no-properties (romacs-browser--badge))) "Normal"))
       (should (equal (buffer-name) "*T*")))))
 
+(ert-deftest romacs-browser-headless-page-shows-why ()
+  "A page whose helper runs headless shows the reason, in its face, in
+place of the page; the page comes back once it paints, and a gone
+page's line stays."
+  (with-temp-buffer
+    (romacs-browser-mode)
+    (setq romacs-browser--view '((640 . 480) (1.0 . 1.0) 1.0 nil t))
+    (romacs-browser--draw)
+    (should (eq (car (get-text-property (point-min) 'display)) 'surface))
+    (romacs-browser-view-headless "No device imports its frames.")
+    (should (equal (buffer-string) "No device imports its frames."))
+    (should (eq (get-text-property (point-min) 'face) 'romacs-browser-headless))
+    (romacs-browser-view-headless nil)
+    (should (eq (car (get-text-property (point-min) 'display)) 'surface))
+    (romacs-browser-view-gone "Gone.")
+    (romacs-browser-view-headless "No device imports its frames.")
+    (should (equal (buffer-string) "Gone."))))
+
 ;; The page fills the window; the buffer's cursor would sit on it.
 (ert-deftest romacs-browser-mode-draws-no-cursor ()
   "A browser buffer draws no cursor over its page."

@@ -239,9 +239,11 @@ impl Leaf<'_> {
             .unwrap_or_else(|error| BrowserStatus { error: Some(error), ..BrowserStatus::default() });
         let mut text = |value: &Option<String>| value.as_deref().map_or(Value::NIL, |text| self.browser_text(text));
         let (dir, version, note, error) = (text(&status.cef_dir), text(&status.cef_version), text(&status.note), text(&status.error));
+        let headless = text(&status.headless);
         let flag = |on: bool| if on { Value::TRUE } else { Value::NIL };
         let pages = Value::integer(i64::try_from(status.pages).unwrap_or(i64::MAX)).map_err(Fault::Error)?;
         Ok(self.browser_plist(vec![(":running", flag(status.running)), (":starting", flag(status.starting)), (":pages", pages),
-                                   (":cef-dir", dir), (":cef-version", version), (":note", note), (":error", error)]))
+                                   (":cef-dir", dir), (":cef-version", version), (":note", note), (":headless", headless),
+                                   (":error", error)]))
     }
 }

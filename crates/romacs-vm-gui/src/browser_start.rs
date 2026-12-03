@@ -41,6 +41,8 @@ pub(crate) struct Helper {
     /// A note for `romacs-browser-status`: a temporary profile in place of
     /// a locked one.
     pub(crate) note: Option<String>,
+    /// Why a window's helper runs headless, for `romacs-browser-status`.
+    pub(crate) headless: Option<String>,
     /// The profile it runs on.
     pub(crate) profile: PathBuf,
 }
@@ -164,7 +166,7 @@ fn attempt(start: &Start<'_>, program: &Path, profile: &Path, cef_dir: &Path) ->
     });
     (start.waiting)(None);
     match ready {
-        Ok((decoder, cef_version)) => Ok(Helper { child, stream, decoder, cef_dir: cef_dir.to_path_buf(), cef_version, note: None, profile: profile.to_path_buf() }),
+        Ok((decoder, cef_version)) => Ok(Helper { child, stream, decoder, cef_dir: cef_dir.to_path_buf(), cef_version, note: None, headless: None, profile: profile.to_path_buf() }),
         Err(why) => {
             // Its own exit says why; one it would not make, the wait's error.
             let on_its_own = exited_within(&child, Duration::from_secs(2));

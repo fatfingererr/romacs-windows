@@ -224,14 +224,16 @@ area too."
 
 (defun romacs-browser--on-event (_page type plist)
   "React to this buffer's page event TYPE with PLIST: a state's title and
-focus edge; a finished load's history entry, and outside Passthrough the
+focus edge and whether the page runs headless (`romacs-browser-status');
+a finished load's history entry, and outside Passthrough the
 key state the loaded page's focus calls for (Insert in a text field the
 page focused, such as an `autofocus' one, else Normal); a death's line
 in place of the page."
   (pcase type
     ((or 'crashed 'dead 'start-failed) (romacs-browser--gone type plist))
     ('state (romacs-browser--retitle (plist-get plist :title))
-            (romacs-browser--focus-edge (and (plist-get plist :editable-focus) t)))
+            (romacs-browser--focus-edge (and (plist-get plist :editable-focus) t))
+            (romacs-browser-view-headless (plist-get (romacs-browser-status) :headless)))
     ('load-finished (let ((state (romacs-browser-page-state romacs-browser-page)))
                       (romacs-browser-history-add (plist-get state :url) (plist-get state :title)))
                     (unless (eq romacs-browser-key-state 'passthrough)

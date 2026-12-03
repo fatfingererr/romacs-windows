@@ -31,6 +31,7 @@ pub(crate) struct Connection {
     pub(crate) cef_dir: PathBuf,
     pub(crate) cef_version: String,
     pub(crate) note: Option<String>,
+    pub(crate) headless: Option<String>,
     /// The temporary profile it runs on, removed once it has exited.
     temporary: Option<PathBuf>,
 }
@@ -165,8 +166,8 @@ pub(crate) fn connect(helper: Helper, queued: Vec<Vec<u8>>, temporary: bool) -> 
     let stream = match helper.stream.try_clone() { Ok(stream) => stream, Err(error) => return Err((helper, error.to_string())) };
     let writer = match writer(stream) { Ok(writer) => writer, Err(error) => return Err((helper, error.to_string())) };
     for wire in queued { let _ = writer.send(wire); }
-    let Helper { child, cef_dir, cef_version, note, profile, .. } = helper;
-    Ok(Connection { writer, child, cef_dir, cef_version, note, temporary: temporary.then_some(profile) })
+    let Helper { child, cef_dir, cef_version, note, headless, profile, .. } = helper;
+    Ok(Connection { writer, child, cef_dir, cef_version, note, headless, temporary: temporary.then_some(profile) })
 }
 
 /// Ends the session's helper from wherever the session ends.

@@ -112,9 +112,13 @@ pub struct BrowserStatus {
     /// The CEF directory the helper runs from, and its version.
     pub cef_dir: Option<String>,
     pub cef_version: Option<String>,
-    /// Something the user should know of a running helper (a temporary
-    /// profile in place of a locked one, or a window's helper headless).
+    /// Something the user should know of a running helper: a temporary
+    /// profile in place of a locked one.
     pub note: Option<String>,
+    /// Why a window's helper runs headless, its pages painting nothing
+    /// the window shows; None when it paints for the window, and in a
+    /// session with no display.
+    pub headless: Option<String>,
     /// Why the last start failed, as plain text.
     pub error: Option<String>,
 }
