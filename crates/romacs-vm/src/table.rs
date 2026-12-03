@@ -645,6 +645,18 @@ impl<T> Table<T> {
     pub(crate) fn iter(&self) -> std::slice::Iter<'_, T> {
         self.entries.iter()
     }
+    /// Read one entry a page, and its colour, through PROBE, from entry FROM
+    /// for PAGES pages of entries: the pages a sweep writes come into memory
+    /// before it (gc.rs `fault_in_sweep`). The entry it stopped before.
+    pub(crate) fn fault_in(&self, from: usize, pages: usize, probe: impl Fn(&T) -> bool) -> usize {
+        const PAGE: usize = 4096;
+        let stride = (PAGE / std::mem::size_of::<T>().max(1)).max(1);
+        let end = from.saturating_add(pages.saturating_mul(stride)).min(self.entries.len());
+        for i in (from..end).step_by(stride) {
+            std::hint::black_box((probe(&self.entries[i]), self.colors[i]));
+        }
+        end
+    }
     /// Every entry, past the barrier: the collector's own writes, which only
     /// `gc*.rs` and this file make (`tests/no_remote_references.rs`).
     pub(crate) fn collector_entries_mut(&mut self) -> &mut [T] {

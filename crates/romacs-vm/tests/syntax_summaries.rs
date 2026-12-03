@@ -114,10 +114,11 @@ fn closes_past_the_bottom_and_deep_nesting_are_served_from_kept_summaries() {
     }
 }
 
-/// Two tables holding one sub-char-table: a write through either changes
-/// both, so summaries read under the other are not used again.
+/// Two tables holding one sub-char-table: a write through either makes
+/// that table its own nodes (GNU writes the shared one in place), so the
+/// other reads as it did and its summaries still serve.
 #[test]
-fn a_write_through_a_shared_node_is_seen() {
+fn a_write_through_a_shared_node_leaves_the_other_table() {
     let source = r##"(let* ((leaf (car (read-from-string (let ((s "#^^[3 0") (i 0)) (while (< i 128) (setq s (concat s " (2)") i (1+ i))) (concat s "]")))))
             (a (make-char-table 'syntax-table))
             (b (make-char-table 'syntax-table)))
@@ -135,7 +136,7 @@ fn a_write_through_a_shared_node_is_seen() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
     let shown = vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap();
-    assert_eq!(shown, "(1 1 2)", "depth served, depth scanned, parses served");
+    assert_eq!(shown, "(0 0 2)", "depth served, depth scanned, parses served");
 }
 
 /// What `parse-partial-sexp' gives over the current buffer with summaries
@@ -158,16 +159,16 @@ fn served_and_plain(setup: &str, form: &str) -> String {
 }
 
 /// Two literals holding one detached ASCII node (not reached from their
-/// roots), the reader's own reference collected: a write through either is
-/// a write into a shared node.
+/// roots), the reader's own reference collected: a write through either
+/// gives it a node of its own, and the other reads as it did.
 #[test]
-fn a_write_through_a_shared_detached_ascii_node_is_seen() {
+fn a_write_through_a_shared_detached_ascii_node_leaves_the_other_table() {
     let setup = r#"(let ((tables (car (read-from-string (concat "(#^[nil nil syntax-table #1=#^^[3 0" (rep "(2)" 128) "]" (rep "(2)" 64)
                                                          "] #^[nil nil syntax-table #1#" (rep "(2)" 64) "])")))))
                       (setq other (car (cdr tables)))
                       (garbage-collect)
                       (car tables))"#;
-    assert_eq!(served_and_plain(setup, "(aset other ?y '(4 . 41))"), "(1 1)");
+    assert_eq!(served_and_plain(setup, "(aset other ?y '(4 . 41))"), "(0 0)");
 }
 
 /// `optimize-char-table' reads ASCII from the root again, which changes a

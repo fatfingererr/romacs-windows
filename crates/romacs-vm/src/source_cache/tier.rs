@@ -3,6 +3,19 @@
 use super::*;
 pub const DIRECT_NODE_LIMIT: usize = 8;
 impl Vm {
+    /// Whether VALUE may be a form `direct_form` runs: a short proper list of
+    /// a symbol and numbers or symbols.
+    pub(crate) fn direct_candidate(&self, value: Value) -> bool {
+        let mut tail = value;
+        for n in 0..DIRECT_NODE_LIMIT {
+            let Some((item, rest)) = self.cons_pair_if(tail) else { return n > 0 && tail == Value::NIL };
+            let atom = item.index_if(7).is_some() || item.integer_value().is_some()
+                || matches!(self.object_if(item), Some(crate::data::Object::Float(_)));
+            if !atom { return false; }
+            tail = rest;
+        }
+        false
+    }
     pub(crate) fn direct_form(&mut self, form: &Form) -> Option<Result<Value>> {
         let Form::List(a) = form else { return None };
         if a.is_empty() || a.len() + 1 > DIRECT_NODE_LIMIT {

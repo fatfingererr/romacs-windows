@@ -46,6 +46,9 @@ romacs-font.workspace = true
 romacs-font-materializer.workspace = true
 romacs-scene.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+romacs-dmabuf.workspace = true
+
 [dev-dependencies]
 # Its own integration tests share one test GPU (gpu_policy::test_gpu).
 romacs-renderer-wgpu = { path = ".", features = ["test-gpu"] }

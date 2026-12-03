@@ -1,0 +1,15 @@
+[package]
+name = "romacs-browser-proto"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "What the browser helper and a Romacs session say to each other: control records and frame records"
+
+[dependencies]
+romacs-record = { path = "../romacs-record" }
+rustix = { workspace = true, features = ["fs"] }
+
+[lints]
+workspace = true

@@ -1,8 +1,5 @@
 //! What reading and writing one character of a char table costs, by the
-//! evaluating thread's instruction count (`romacs-instructions`). In a
-//! process of its own: a char-table write renews what is derived from
-//! every table (`char_table::writes`), so these writes would cost the
-//! cached syntax and regexp lookups other tests measure.
+//! evaluating thread's instruction count (`romacs-instructions`).
 use romacs_vm::Vm;
 
 fn eval(vm: &mut Vm, source: &str) -> String {
@@ -25,19 +22,20 @@ fn per_call(vm: &mut Vm, body: &str) -> f64 {
     with - without
 }
 
-/// A character read from or written into a char table walks the nodes on
-/// its path once, and allocates nothing: `ucs-normalize` builds its
-/// translation tables with tens of thousands of `aset`s at load.
+/// A character read from a char table walks the nodes on its path once and
+/// allocates nothing; a write copies that path alone: `ucs-normalize`
+/// builds its translation tables with tens of thousands of `aset`s at load.
 #[test]
 fn a_char_table_access_walks_only_its_path() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
     eval(&mut vm, "(defvar ct (make-char-table 'test))");
-    // 1,353 when written; 8,642 when a write cloned every node it checked.
-    // Pinned GNU's is about 300; an ASCII write here costs 967, which is the
-    // primitive call's own share.
+    // A write copies its path from the root (nodes are immutable): four
+    // nodes, 240 slots, 78,912 in this unoptimised build (8,353 in a
+    // release one, where GNU's is 113). One that copied the whole table
+    // would cost hundreds of times that.
     let write = per_call(&mut vm, "(aset ct (+ #x4e00 (* 3 i)) i)");
-    assert!(write < 1600.0, "a char-table write costs {write:.0} instructions");
+    assert!(write < 100_000.0, "a char-table write costs {write:.0} instructions");
     // 1,474 when written; 2,696 when a read allocated a set of the nodes seen.
     let read = per_call(&mut vm, "(aref ct (+ #x4e00 (* 3 i)))");
     assert!(read < 1700.0, "a char-table read costs {read:.0} instructions");

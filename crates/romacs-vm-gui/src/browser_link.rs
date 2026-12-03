@@ -1,0 +1,167 @@
+//! The session's link to its browser helper: whether one runs, starts or
+//! none does, the requests on their way to it, and its ending.
+//!
+//! Requests are encoded on the evaluator's thread and handed to the
+//! helper's writer thread by an unbounded channel: nothing here writes to
+//! the socket on the evaluator's thread, and no lock is held across socket
+//! I/O. While a helper starts, they queue in the link, in order.
+//!
+//! Letting go of a helper (a restart, a shutdown) never waits: it drops the
+//! link, kills the group of a helper not ready yet, and returns what is
+//! left to end, which the service thread ends (`browser_service.rs`). Only
+//! the session's own exit ends a helper in place ([`Shutdown`]).
+
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use romacs_browser_proto::{self as proto, Request};
+use romacs_record::{channel, record};
+
+use crate::browser_start::{self, Helper};
+
+/// A running helper.
+pub(crate) struct Connection {
+    /// The writer thread's queue; dropping it ends the thread.
+    writer: Sender<Vec<u8>>,
+    child: romacs_keeper::spawn::Child,
+    pub(crate) cef_dir: PathBuf,
+    pub(crate) cef_version: String,
+    pub(crate) note: Option<String>,
+    /// The temporary profile it runs on, removed once it has exited.
+    temporary: Option<PathBuf>,
+}
+
+/// How the session's link to its helper stands.
+#[derive(Default)]
+pub(crate) enum Link {
+    /// No helper: the next open starts one.
+    #[default]
+    Idle,
+    /// The service thread is starting one; the encoded requests wait, in order.
+    Starting(Vec<Vec<u8>>),
+    Running(Connection),
+}
+
+/// The link, the helper a start waits on, the temporary profiles not yet
+/// removed and the last start's failure, shared by the session, the
+/// service thread and [`Shutdown`]. Taken before the mirror when both are.
+#[derive(Default)]
+pub(crate) struct Owned {
+    pub(crate) link: Link,
+    /// The helper a start waits on to be ready: its pid and pidfd.
+    pub(crate) waiting: Option<(i32, OwnedFd)>,
+    pub(crate) temporary: Vec<PathBuf>,
+    pub(crate) error: Option<String>,
+}
+
+pub(crate) fn lock(owned: &Mutex<Owned>) -> MutexGuard<'_, Owned> { owned.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }
+
+/// REQUEST as one record on the wire.
+///
+/// # Errors
+/// It is over the record limit (a huge URL or call parameters).
+pub(crate) fn wire(request: &Request) -> Result<Vec<u8>, String> {
+    let (kind, payload) = request.encode();
+    if u32::try_from(payload.len()).map_or(true, |len| len > record::MAX_PAYLOAD) {
+        return Err(format!("The browser request is {} bytes, over the {} byte limit", payload.len(), record::MAX_PAYLOAD));
+    }
+    let mut wire = Vec::new();
+    record::encode(0, proto::CLASS, kind, &payload, &mut wire);
+    Ok(wire)
+}
+
+/// What a helper let go of leaves to end: its connection, and the helper a
+/// start was waiting on, its group killed.
+#[derive(Default)]
+pub(crate) struct Retired {
+    connection: Option<Connection>,
+    waiting: Option<OwnedFd>,
+}
+
+impl Retired {
+    pub(crate) fn is_empty(&self) -> bool { self.connection.is_none() && self.waiting.is_none() }
+}
+
+impl Owned {
+    /// Send WIRE to the helper, or queue it behind its start. A writer that
+    /// is gone means the helper is: the reader says so to the pages.
+    pub(crate) fn enqueue(&mut self, wire: Vec<u8>) -> Result<(), ()> {
+        match &mut self.link {
+            Link::Running(connection) => { let _ = connection.writer.send(wire); Ok(()) }
+            Link::Starting(queue) => { queue.push(wire); Ok(()) }
+            Link::Idle => Err(()),
+        }
+    }
+
+    /// Let go of the helper, waiting on nothing: the link drops, and a
+    /// helper not ready yet has its group killed (its start then fails, and
+    /// reaps it).
+    pub(crate) fn let_go(&mut self) -> Retired {
+        let waiting = self.waiting.take().map(|(pid, pidfd)| {
+            let _ = romacs_keeper::spawn::signal(&pidfd, Some(pid), libc::SIGKILL);
+            pidfd
+        });
+        let connection = match std::mem::take(&mut self.link) { Link::Running(connection) => Some(connection), _ => None };
+        Retired { connection, waiting }
+    }
+}
+
+/// Remove the temporary profile DIR, which no helper uses any more.
+pub(crate) fn remove_profile(owned: &Mutex<Owned>, dir: &PathBuf) {
+    let _ = std::fs::remove_dir_all(dir);
+    lock(owned).temporary.retain(|kept| kept != dir);
+}
+
+/// End RETIRED: a running helper gets `Shutdown`, a moment's grace, then
+/// its group killed; its temporary profile goes once it has exited.
+pub(crate) fn end(retired: Retired, owned: &Mutex<Owned>) {
+    let Some(Connection { writer, child, temporary, .. }) = retired.connection else { return };
+    if let Ok(wire) = wire(&Request::Shutdown) { let _ = writer.send(wire); }
+    drop(writer);
+    browser_start::end(&child, Duration::from_secs(1));
+    if let Some(dir) = temporary { remove_profile(owned, &dir); }
+}
+
+/// The writer thread of STREAM: each record its queue gets, in order,
+/// until the queue's sender is dropped or the socket fails.
+fn writer(stream: UnixStream) -> std::io::Result<Sender<Vec<u8>>> {
+    let (writer, queue) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::Builder::new().name("browser-send".into()).spawn(move || {
+        for wire in queue {
+            if channel::send_all(&stream, &wire, &[]).is_err() { break }
+        }
+    })?;
+    Ok(writer)
+}
+
+/// HELPER, ready, as the link's connection: its writer started, and
+/// QUEUED (the requests made while it started) handed to it, in order.
+/// TEMPORARY says whether its profile is a temporary one.
+pub(crate) fn connect(helper: Helper, queued: Vec<Vec<u8>>, temporary: bool) -> Result<Connection, (Helper, String)> {
+    let stream = match helper.stream.try_clone() { Ok(stream) => stream, Err(error) => return Err((helper, error.to_string())) };
+    let writer = match writer(stream) { Ok(writer) => writer, Err(error) => return Err((helper, error.to_string())) };
+    for wire in queued { let _ = writer.send(wire); }
+    let Helper { child, cef_dir, cef_version, note, profile, .. } = helper;
+    Ok(Connection { writer, child, cef_dir, cef_version, note, temporary: temporary.then_some(profile) })
+}
+
+/// Ends the session's helper from wherever the session ends.
+#[derive(Clone)]
+pub struct Shutdown(pub(crate) Arc<Mutex<Owned>>);
+
+impl Shutdown {
+    /// End the helper here, as the session exits: up to two seconds or so.
+    /// A helper not ready yet is killed, and every temporary profile goes
+    /// once its helper has exited.
+    pub fn run(&self) {
+        let retired = lock(&self.0).let_go();
+        if let Some(pidfd) = &retired.waiting { browser_start::exits_within(pidfd, Duration::from_secs(1)); }
+        end(retired, &self.0);
+        let dirs = std::mem::take(&mut lock(&self.0).temporary);
+        for dir in dirs { let _ = std::fs::remove_dir_all(dir); }
+    }
+}

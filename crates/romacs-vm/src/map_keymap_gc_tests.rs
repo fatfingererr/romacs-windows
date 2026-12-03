@@ -52,7 +52,7 @@ mod tests {
             let mut table = char_table::CharTable::new(Value::NIL);
             table.set(65537, payload).unwrap();
             let root = table.root().clone();
-            let CharTableSlot::Node(child) = root.lock().unwrap().slots()[1].clone() else {
+            let CharTableSlot::Node(child) = root.slots()[1].clone() else {
                 panic!()
             };
             if detached {

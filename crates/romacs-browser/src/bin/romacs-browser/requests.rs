@@ -1,0 +1,186 @@
+//! The session's requests, carried out on CEF's UI thread.
+//!
+//! The reader thread posts each request as a task ([`post`]). Every
+//! function here reads what it needs from the state, lets go of it, and
+//! only then calls CEF.
+
+// cef-rs's wrap macros name its traits and types unqualified.
+use cef::*;
+use romacs_browser_proto::{Go, PageState, Push, Request, Viewport};
+
+use crate::client;
+use crate::state::{self, Page};
+
+/// How long the helper waits for its pages to close once asked to end.
+const END_GRACE_MS: i64 = 5000;
+
+/// The most paints a second a framed page makes: a display's rate, and
+/// what the frame socket is measured at.
+const FRAME_RATE: i32 = 120;
+
+wrap_task! {
+    struct Carry { request: Request }
+    impl Task {
+        fn execute(&self) { carry(self.request.clone()); }
+    }
+}
+
+wrap_task! {
+    struct Quit;
+    impl Task {
+        fn execute(&self) { cef::quit_message_loop(); }
+    }
+}
+
+/// Carry out REQUEST on the UI thread. Callable from any thread once CEF
+/// runs.
+pub fn post(request: Request) { cef::post_task(ThreadId::UI, Some(&mut Carry::new(request))); }
+
+fn browser(page: u64) -> Option<Browser> {
+    state::with(|helper| helper.pages.get(&page).and_then(|entry| entry.browser.clone())).flatten()
+}
+
+fn host(page: u64) -> Option<BrowserHost> { browser(page)?.host() }
+
+fn carry(request: Request) {
+    match request {
+        Request::Open { page, url, viewport, hidden, load } => open(page, &url, viewport, hidden, load),
+        Request::Navigate { page, url, load } => {
+            state::with(|helper| helper.load_requested(page, load, Some(&url)));
+            if let Some(frame) = browser(page).and_then(|browser| browser.main_frame()) {
+                frame.load_url(Some(&CefString::from(url.as_str())));
+            }
+        }
+        Request::Go { page, go, load } => {
+            state::with(|helper| helper.load_requested(page, load, None));
+            go_to(page, go);
+        }
+        Request::Resize { page, viewport } => resize(page, viewport),
+        Request::Hidden { page, hidden } => {
+            if let Some(host) = host(page) {
+                host.was_hidden(i32::from(hidden));
+            }
+        }
+        Request::Focus { page, focused } => {
+            if let Some(host) = host(page) {
+                host.set_focus(i32::from(focused));
+            }
+        }
+        Request::Call { page, request, method, params } => call(page, request, &method, &params),
+        Request::Close { page } => {
+            if let Some(host) = host(page) {
+                host.close_browser(1);
+            }
+        }
+        Request::Shutdown => end(),
+        // A display arrives only before CEF starts, from a session that
+        // gave a frame socket; once pages run it changes nothing.
+        Request::Display { .. } => {}
+    }
+}
+
+fn open(page: u64, url: &str, viewport: Viewport, hidden: bool, load: u32) {
+    let fresh = state::with(|helper| {
+        let fresh = !helper.pages.contains_key(&page) && !helper.ending;
+        if fresh {
+            let state = PageState { url: url.to_owned(), loading: true, ..PageState::default() };
+            helper.pages.insert(page, Page { browser: None, viewport, state, dirty: true, observer: None, requested: vec![(load, Some(url.to_owned()))], latest: load, started: 0, started_url: None, failed: None });
+        }
+        fresh.then_some(helper.frames.is_some())
+    }).flatten();
+    let Some(framed) = fresh else { return };
+    let (window, settings) = windowless(framed);
+    let made = cef::browser_host_create_browser_sync(
+        Some(&window), Some(&mut client::client(page)), Some(&CefString::from(url)), Some(&settings), None, None,
+    );
+    let Some(host) = made.as_ref().and_then(ImplBrowser::host) else {
+        let gone = state::with(|helper| helper.closed(page));
+        drop(gone);
+        return;
+    };
+    if hidden {
+        host.was_hidden(1);
+    }
+    let observer = host.add_dev_tools_message_observer(Some(&mut client::observer(page)));
+    // A page closed while its browser was made keeps no entry: its
+    // handles stay out here, to be closed and dropped outside the borrow.
+    let mut handles = Some((made, observer));
+    state::with(|helper| {
+        if let Some(entry) = helper.pages.get_mut(&page) {
+            if let Some((made, observer)) = handles.take() { (entry.browser, entry.observer) = (made, observer); }
+            helper.flush_page(page);
+        }
+    });
+    if handles.is_some() {
+        host.close_browser(1);
+    }
+}
+
+/// A page's window and settings: a framed one paints into shared textures,
+/// at most [`FRAME_RATE`] a second.
+fn windowless(framed: bool) -> (WindowInfo, BrowserSettings) {
+    let mut window = WindowInfo::default().set_as_windowless(0);
+    let mut settings = BrowserSettings::default();
+    if framed {
+        window.shared_texture_enabled = 1;
+        settings.windowless_frame_rate = FRAME_RATE;
+    }
+    (window, settings)
+}
+
+fn go_to(page: u64, go: Go) {
+    let Some(browser) = browser(page) else { return };
+    match go {
+        Go::Back => browser.go_back(),
+        Go::Forward => browser.go_forward(),
+        Go::Reload => browser.reload(),
+        Go::Stop => browser.stop_load(),
+    }
+}
+
+fn resize(page: u64, viewport: Viewport) {
+    let before = state::with(|helper| helper.pages.get_mut(&page).map(|entry| std::mem::replace(&mut entry.viewport, viewport))).flatten();
+    let (Some(before), Some(host)) = (before, host(page)) else { return };
+    if romacs_browser::view::scale(before).to_bits() != romacs_browser::view::scale(viewport).to_bits() {
+        host.notify_screen_info_changed();
+    }
+    host.was_resized();
+}
+
+fn call(page: u64, request: u64, method: &str, params: &str) {
+    let fail = |result: String| state::with(|helper| helper.push(&Push::Reply { request, ok: false, result }));
+    let Some(host) = host(page) else {
+        fail(format!("no page {page}"));
+        return;
+    };
+    let Some(id) = state::with(state::Helper::call_id) else { return };
+    let message = match romacs_browser::cdp::message(id, method, params) {
+        Ok(message) => message,
+        Err(error) => {
+            fail(error);
+            return;
+        }
+    };
+    state::with(|helper| helper.calls.insert(id, (page, request)));
+    if host.send_dev_tools_message(Some(message.as_bytes())) == 0 {
+        state::with(|helper| helper.calls.remove(&id));
+        fail(format!("{method}: CEF refused the message"));
+    }
+}
+
+/// Close every page, and end the loop once they are gone, or after
+/// [`END_GRACE_MS`] whatever is left.
+fn end() {
+    let browsers: Vec<Option<Browser>> = state::with(|helper| {
+        helper.ending = true;
+        helper.pages.values().map(|entry| entry.browser.clone()).collect()
+    }).unwrap_or_default();
+    if browsers.is_empty() {
+        cef::quit_message_loop();
+        return;
+    }
+    for host in browsers.iter().flatten().filter_map(ImplBrowser::host) {
+        host.close_browser(1);
+    }
+    cef::post_delayed_task(ThreadId::UI, Some(&mut Quit::new()), END_GRACE_MS);
+}

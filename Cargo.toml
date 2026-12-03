@@ -34,6 +34,9 @@ members = [
     "crates/romacs-infra",
     "crates/romacs-gnu-tests",
     "crates/romacs-documents",
+    "crates/romacs-browser-proto",
+    "crates/romacs-browser",
+    "crates/romacs-dmabuf",
 ]
 default-members = [
     "crates/romacs-vm",
@@ -82,6 +85,7 @@ romacs-imaging = { path = "crates/romacs-imaging" }
 romacs-renderer-wgpu = { path = "crates/romacs-renderer-wgpu", default-features = false }
 romacs-scene = { path = "crates/romacs-scene" }
 romacs-infra = { path = "crates/romacs-infra" }
+romacs-dmabuf = { path = "crates/romacs-dmabuf" }
 
 # Logging / tracing
 tracing = { version = "0.1", features = ["attributes"] }
@@ -362,6 +366,10 @@ cosmic-text = { git = "https://github.com/eval-exec/cosmic-text", rev = "5951ae9
 # The eval-exec fork's freetype-sys, built from its FreeType and libpng
 # sources with hidden symbols: crates/vendor/freetype-sys/ROMACS.md.
 freetype-sys = { path = "crates/vendor/freetype-sys" }
+# cef-rs's bindings at CEF 151, cut to the API floor the browser helper
+# checks for, and building and linking nothing: crates/vendor/cef/ROMACS.md.
+cef = { path = "crates/vendor/cef" }
+cef-dll-sys = { path = "crates/vendor/cef-dll-sys" }
 # Fork branch: patch (based on the 0.5.15 release revision, 31d81fed).
 # Row-wise baseline JPEG: `McuRowReader` hands back one MCU row at a time, and
 # `is_progressive` is public so a progressive image can be routed to the
