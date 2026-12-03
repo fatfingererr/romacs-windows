@@ -2,8 +2,39 @@
 # Any session lands on beta itself: merge beta into its branch, check, then
 # move beta forward (git update-ref refs/heads/beta NEW OLD).  beta only moves
 # forward and is never deleted.  master moves only at a release, which sets
-# ROMACS_LAND=1.  `tools/git-setup` installs this hook.
-[ "$1" = prepared ] || exit 0
+# ROMACS_LAND=1.  Once beta has moved, the main checkout, parked at beta's
+# commit, follows it.  `tools/git-setup` installs this hook.
+zero=0000000000000000000000000000000000000000
+
+# The main checkout follows beta when it is parked (detached), has no changes,
+# and is behind beta.  Otherwise it is left alone, with one line saying so.
+follow_beta() {
+  main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+  # Inside a hook Git exports the landing worktree's paths; the main checkout
+  # is another worktree.
+  in_main() { env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u GIT_PREFIX git -C "$main" "$@"; }
+  head=$(in_main rev-parse -q --verify HEAD) || return 0
+  [ "$head" = "$1" ] && return 0
+  if in_main symbolic-ref -q HEAD >/dev/null; then
+    echo "romacs: the main checkout is on a branch, not parked at beta; run tools/git-setup there." >&2
+  elif [ -n "$(in_main status --porcelain --untracked-files=no)" ]; then
+    echo "romacs: the main checkout has changes, so it stays behind beta." >&2
+  elif in_main merge-base --is-ancestor "$head" "$1"; then
+    in_main checkout -q --detach "$1" ||
+      echo "romacs: the main checkout could not follow beta." >&2
+  fi
+  return 0
+}
+
+case "$1" in
+  committed)
+    while read -r old new ref; do
+      [ "$ref" = refs/heads/beta ] && [ "$new" != "$zero" ] && follow_beta "$new"
+    done
+    exit 0 ;;
+  prepared) ;;
+  *) exit 0 ;;
+esac
 [ "${ROMACS_LAND:-}" = 1 ] && exit 0
 # Packing refs (git pack-refs, run by gc and maintenance) moves a ref between
 # storage files, never to another commit.
@@ -17,10 +48,11 @@ command=$(xargs -0 sh -c 'shift
     esac
   done' git < /proc/$PPID/cmdline 2>/dev/null)
 [ "$command" = pack-refs ] && exit 0
-zero=0000000000000000000000000000000000000000
 while read -r old new ref; do
   case "$ref" in
     refs/heads/master)
+      # An update that leaves master where it is (git stash, a reset to it) passes.
+      [ "$new" = "$(git rev-parse -q --verify refs/heads/master)" ] && continue
       echo "romacs: master moves only at a release (ROMACS_LAND=1)." >&2
       exit 1 ;;
     refs/heads/beta)
