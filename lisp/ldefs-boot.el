@@ -4747,18 +4747,6 @@ GROUP is a symbol or its name; it defaults to `emacs'.
 (register-definition-prefixes "cus-theme" '("describe-theme-"))
 
 
-;;; Generated autoloads from vc/cvs-status.el
-
-(autoload 'cvs-status-mode "cvs-status"
-"Mode used for cvs status output.
-
-This mode runs the hook `cvs-status-mode-hook', as the final or
-penultimate step during initialization.
-
-\\{cvs-status-mode-map}" t)
-(register-definition-prefixes "cvs-status" '("cvs-"))
-
-
 ;;; Generated autoloads from progmodes/cwarn.el
 
 (autoload 'cwarn-mode "cwarn"
@@ -20722,93 +20710,6 @@ this is `comint-dynamic-complete-functions'.
 (register-definition-prefixes "pcomplete" '("pcomplete-"))
 
 
-;;; Generated autoloads from vc/pcvs.el
-
-(autoload 'cvs-checkout "pcvs"
-"Run a `cvs checkout MODULES' in DIR.
-Feed the output to a *cvs* buffer, display it in the current window,
-and run `cvs-mode' on it.
-
-With a prefix argument, prompt for cvs FLAGS to use.
-
-(fn MODULES DIR FLAGS &optional ROOT)" t)
-(autoload 'cvs-quickdir "pcvs"
-"Open a *cvs* buffer on DIR without running cvs.
-With a prefix argument, prompt for a directory to use.
-A prefix arg >8 (ex: \\[universal-argument] \\[universal-argument]),
-  prevents reuse of an existing *cvs* buffer.
-Optional argument NOSHOW if non-nil means not to display the buffer.
-FLAGS is ignored.
-
-(fn DIR &optional FLAGS NOSHOW)" t)
-(autoload 'cvs-examine "pcvs"
-"Run a `cvs -n update' in the specified DIRECTORY.
-That is, check what needs to be done, but don't change the disc.
-Feed the output to a *cvs* buffer and run `cvs-mode' on it.
-With a prefix argument, prompt for a directory and cvs FLAGS to use.
-A prefix arg >8 (ex: \\[universal-argument] \\[universal-argument]),
-  prevents reuse of an existing *cvs* buffer.
-Optional argument NOSHOW if non-nil means not to display the buffer.
-
-(fn DIRECTORY FLAGS &optional NOSHOW)" t)
-(autoload 'cvs-update "pcvs"
-"Run a `cvs update' in the current working DIRECTORY.
-Feed the output to a *cvs* buffer and run `cvs-mode' on it.
-With a \\[universal-argument] prefix argument, prompt for a directory to use.
-A prefix arg >8 (ex: \\[universal-argument] \\[universal-argument]),
-  prevents reuse of an existing *cvs* buffer.
-The prefix is also passed to `cvs-flags-query' to select the FLAGS
-  passed to cvs.
-
-(fn DIRECTORY FLAGS)" t)
-(autoload 'cvs-status "pcvs"
-"Run a `cvs status' in the current working DIRECTORY.
-Feed the output to a *cvs* buffer and run `cvs-mode' on it.
-With a prefix argument, prompt for a directory and cvs FLAGS to use.
-A prefix arg >8 (ex: \\[universal-argument] \\[universal-argument]),
-  prevents reuse of an existing *cvs* buffer.
-Optional argument NOSHOW if non-nil means not to display the buffer.
-
-(fn DIRECTORY FLAGS &optional NOSHOW)" t)
-(defvar cvs-dired-action 'cvs-quickdir
-"The action to be performed when opening a CVS directory.
-Sensible values are `cvs-examine', `cvs-status' and `cvs-quickdir'.")
-(custom-autoload 'cvs-dired-action "pcvs" t)
-(defvar cvs-dired-use-hook '(4)
-"Whether or not opening a CVS directory should run PCL-CVS.
-A value of nil means never do it.
-`always' means to always do it unless a prefix argument is given to the
-  command that prompted the opening of the directory.
-Anything else means to do it only if the prefix arg is equal to this value.")
-(custom-autoload 'cvs-dired-use-hook "pcvs" t)
-(defun cvs-dired-noselect (dir)
-"Run `cvs-examine' if DIR is a CVS administrative directory.
-The exact behavior is determined also by `cvs-dired-use-hook'." (when (stringp dir) (setq dir (directory-file-name dir)) (when (and (string= "CVS" (file-name-nondirectory dir)) (file-readable-p (expand-file-name "Entries" dir)) cvs-dired-use-hook (if (eq cvs-dired-use-hook 'always) (not current-prefix-arg) (equal current-prefix-arg cvs-dired-use-hook))) (save-excursion (funcall cvs-dired-action (file-name-directory dir) t t)))))
-(register-definition-prefixes "pcvs" '("cvs-" "defun-cvs-mode"))
-
-
-;;; Generated autoloads from vc/pcvs-defs.el
-
-(defvar cvs-global-menu (let ((m (make-sparse-keymap "PCL-CVS"))) (define-key m [status] '(menu-item "Directory Status" cvs-status :help "A more verbose status of a workarea")) (define-key m [checkout] '(menu-item "Checkout Module" cvs-checkout :help "Check out a module from the repository")) (define-key m [update] '(menu-item "Update Directory" cvs-update :help "Fetch updates from the repository")) (define-key m [examine] '(menu-item "Examine Directory" cvs-examine :help "Examine the current state of a workarea")) (fset 'cvs-global-menu m))
-"Global menu used by PCL-CVS.")
-(register-definition-prefixes "pcvs-defs" '("cvs-"))
-
-
-;;; Generated autoloads from vc/pcvs-info.el
-
-(register-definition-prefixes "pcvs-info" '("cvs-"))
-
-
-;;; Generated autoloads from vc/pcvs-parse.el
-
-(register-definition-prefixes "pcvs-parse" '("cvs-"))
-
-
-;;; Generated autoloads from vc/pcvs-util.el
-
-(register-definition-prefixes "pcvs-util" '("cvs-"))
-
-
 ;;; Generated autoloads from progmodes/peg.el
 
 (push '(peg 1 0 1) package--builtin-versions)
@@ -30537,31 +30438,6 @@ should be applied to the background or to the foreground.
 (register-definition-prefixes "vc-annotate" '("vc-"))
 
 
-;;; Generated autoloads from vc/vc-bzr.el
-
-(defconst vc-bzr-admin-dirname ".bzr"
-"Name of the directory containing Bzr repository status files.")
-(defconst vc-bzr-admin-checkout-format-file (concat vc-bzr-admin-dirname "/checkout/format")
-"Name of the format file in a .bzr directory.")
- (defun vc-bzr-registered (file)
-  (if (vc-find-root file vc-bzr-admin-checkout-format-file)
-      (progn
-        (load "vc-bzr" nil t)
-        (vc-bzr-registered file))))
-(register-definition-prefixes "vc-bzr" '("vc-bzr-"))
-
-
-;;; Generated autoloads from vc/vc-cvs.el
-
-(defun vc-cvs-registered (f)
-  "Return non-nil if file F is registered with CVS."
-  (when (file-readable-p (expand-file-name
-			  "CVS/Entries" (file-name-directory f)))
-      (load "vc-cvs" nil t)
-      (vc-cvs-registered f)))
-(register-definition-prefixes "vc-cvs" '("vc-cvs-"))
-
-
 ;;; Generated autoloads from vc/vc-dir.el
 
 (autoload 'vc-dir-root "vc-dir"
@@ -30628,11 +30504,6 @@ that is inserted into the command line before the filename.
 (register-definition-prefixes "vc-dispatcher" '("vc-"))
 
 
-;;; Generated autoloads from vc/vc-filewise.el
-
-(register-definition-prefixes "vc-filewise" '("vc-"))
-
-
 ;;; Generated autoloads from vc/vc-git.el
 
 (put 'vc-git-annotate-switches 'safe-local-variable (lambda (switches) (equal switches "-w")))
@@ -30662,64 +30533,6 @@ This command shares argument histories with \\[rgrep] and \\[grep].
 
 (fn REGEXP &optional FILES DIR)" t)
 (register-definition-prefixes "vc-git" '("vc-"))
-
-
-;;; Generated autoloads from vc/vc-hg.el
-
- (defun vc-hg-registered (file)
-  "Return non-nil if FILE is registered with hg."
-  (if (vc-find-root file ".hg")       ; short cut
-      (progn
-        (load "vc-hg" nil t)
-        (vc-hg-registered file))))
-(register-definition-prefixes "vc-hg" '("vc-hg-"))
-
-
-;;; Generated autoloads from vc/vc-rcs.el
-
-(defvar vc-rcs-master-templates '("%sRCS/%s,v" "%s%s,v" "%sRCS/%s")
-"Where to look for RCS master files.
-For a description of possible values, see `vc-check-master-templates'.")
-(custom-autoload 'vc-rcs-master-templates "vc-rcs" t)
-(defun vc-rcs-registered (f) (vc-default-registered 'RCS f))
-(register-definition-prefixes "vc-rcs" '("vc-r"))
-
-
-;;; Generated autoloads from vc/vc-sccs.el
-
-(defvar vc-sccs-master-templates '("%sSCCS/s.%s" "%ss.%s" vc-sccs-search-project-dir)
-"Where to look for SCCS master files.
-For a description of possible values, see `vc-check-master-templates'.")
-(custom-autoload 'vc-sccs-master-templates "vc-sccs" t)
-(defun vc-sccs-registered (f) (vc-default-registered 'SCCS f))
-(defun vc-sccs-search-project-dir (_dirname basename)
-"Return the name of a master file in the SCCS project directory.
-Does not check whether the file exists but returns nil if it does not
-find any project directory." (let ((project-dir (getenv "PROJECTDIR")) dirs dir) (when project-dir (if (file-name-absolute-p project-dir) (setq dirs '("SCCS" "")) (setq dirs '("src/SCCS" "src" "source/SCCS" "source")) (setq project-dir (expand-file-name (concat "~" project-dir)))) (while (and (not dir) dirs) (setq dir (expand-file-name (car dirs) project-dir)) (unless (file-directory-p dir) (setq dir nil) (setq dirs (cdr dirs)))) (and dir (expand-file-name (concat "s." basename) dir)))))
-(register-definition-prefixes "vc-sccs" '("vc-sccs-"))
-
-
-;;; Generated autoloads from vc/vc-src.el
-
-(defvar vc-src-master-templates '("%s.src/%s,v")
-"Where to look for SRC master files.
-For a description of possible values, see `vc-check-master-templates'.")
-(custom-autoload 'vc-src-master-templates "vc-src" t)
-(defun vc-src-registered (f) (vc-default-registered 'src f))
-(register-definition-prefixes "vc-src" '("vc-src-"))
-
-
-;;; Generated autoloads from vc/vc-svn.el
-
- (defun vc-svn-registered (f)
-  (let ((admin-dir (cond ((and (eq system-type 'windows-nt)
-                               (getenv "SVN_ASP_DOT_NET_HACK"))
-                          "_svn")
-                         (t ".svn"))))
-    (when (vc-find-root f admin-dir)
-      (load "vc-svn" nil t)
-      (vc-svn-registered f))))
-(register-definition-prefixes "vc-svn" '("vc-svn-"))
 
 
 ;;; Generated autoloads from vcursor.el

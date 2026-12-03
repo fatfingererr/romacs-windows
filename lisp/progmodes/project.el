@@ -770,7 +770,6 @@ in the `project-current' call, the timeout is determined by
 
 (declare-function vc-git--program-version "vc-git")
 (declare-function vc-git-command "vc-git")
-(declare-function vc-hg-command "vc-hg")
 
 (defun vc-default-project-list-files (backend dir extra-ignores)
   (project--files-in-directory
@@ -860,31 +859,6 @@ in the `project-current' call, the timeout is determined by
                 (apply #'nconc files sub-files))))
       ;; 'git ls-files' returns duplicate entries for merge conflicts.
       (if dedup files (delete-consecutive-dups files)))))
-
-(defun vc-hg-project-list-files (dir extra-ignores)
-  (let* ((default-directory (expand-file-name (file-name-as-directory dir)))
-         (include-untracked (project--value-in-dir
-                             'project-vc-include-untracked
-                             dir
-                             nil))
-         (args (list (concat "-mcard" (and include-untracked "u"))
-                     "--no-status"
-                     "-0"))
-         files)
-    (when extra-ignores
-      (setq args (nconc args
-                        (mapcan
-                         (lambda (i)
-                           (list "--exclude" i))
-                         extra-ignores))))
-    (with-temp-buffer
-      (apply #'vc-hg-command t 0 "." "status" args)
-      (setq files (split-string (buffer-string) "\0" t))
-      (unless project-files-relative-names
-        (setq files (mapcar
-                     (lambda (s) (concat default-directory s))
-                     files)))
-      files)))
 
 (defun project--vc-merge-submodules-p (dir timeout)
   (project--value-in-dir
