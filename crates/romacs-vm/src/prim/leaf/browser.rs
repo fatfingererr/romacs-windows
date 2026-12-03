@@ -3,7 +3,7 @@
 //! and the host's answers made plain lists. The waits are in
 //! `browser_wait.rs`.
 use super::{Fault, Leaf, Value};
-use crate::browser_host::{BrowserEvent, BrowserGo, BrowserOpen, BrowserPageState, BrowserStatus};
+use crate::browser_host::{BrowserEvent, BrowserGo, BrowserKey, BrowserOpen, BrowserPageState, BrowserStatus};
 use crate::prim::Out;
 use std::path::PathBuf;
 
@@ -78,6 +78,32 @@ impl Leaf<'_> {
             _ => return Err(Fault::Error("How to go is one of back, forward, reload or stop".into())),
         };
         self.browser_do(|host| host.go(page, go))
+    }
+
+    /// EVENT, a Lisp input event, as a press on a page (`browser_keys`).
+    fn browser_event_key(&mut self, event: Value) -> R<BrowserKey> {
+        use crate::terminal_keys::{character_event, symbol_event};
+        if let Ok(code) = event.as_integer() {
+            let key = character_event(code).ok_or_else(|| Fault::Error("Invalid character event".into()))?;
+            return crate::browser_keys::page_key(key).map_err(Fault::Error);
+        }
+        if event.tag() == 7 || event == Value::NIL || event == Value::TRUE {
+            let name = self.symbol_name(event)?;
+            return crate::browser_keys::page_key(symbol_event(&name)).map_err(Fault::Error);
+        }
+        Err(Fault::Error("A page key is a character or a key symbol".into()))
+    }
+
+    /// `romacs-browser--key` ID EVENT: press EVENT's key on the page.
+    pub(crate) fn browser_key(&mut self, id: Value, event: Value) -> Out {
+        let (page, key) = (page_id(id)?, self.browser_event_key(event)?);
+        self.browser_do(|host| host.key(page, &key))
+    }
+
+    /// `romacs-browser--text` ID STRING: type STRING into the page.
+    pub(crate) fn browser_type_text(&mut self, id: Value, text: Value) -> Out {
+        let (page, text) = (page_id(id)?, self.string_text(text)?);
+        self.browser_do(|host| host.text(page, &text))
     }
 
     pub(crate) fn browser_resize(&mut self, id: Value, width: Value, height: Value, scale: Value) -> Out {

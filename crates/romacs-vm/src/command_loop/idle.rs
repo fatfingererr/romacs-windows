@@ -694,6 +694,8 @@ mod tests {
         fn resize(&mut self, _: u64, _: u32, _: u32, _: f32) -> Result<(), String> { Err("none".into()) }
         fn set_hidden(&mut self, _: u64, _: bool) -> Result<(), String> { Err("none".into()) }
         fn focus(&mut self, _: u64, _: bool) -> Result<(), String> { Err("none".into()) }
+        fn key(&mut self, _: u64, _: &crate::BrowserKey) -> Result<(), String> { Err("none".into()) }
+        fn text(&mut self, _: u64, _: &str) -> Result<(), String> { Err("none".into()) }
         fn close(&mut self, _: u64) -> Result<(), String> { Err("none".into()) }
         fn page_state(&mut self, _: u64) -> Result<crate::BrowserPageState, String> { Err("none".into()) }
         fn settled(&mut self, _: u64) -> Result<bool, String> { Err("none".into()) }

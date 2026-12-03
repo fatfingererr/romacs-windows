@@ -111,6 +111,21 @@ pub enum Request {
     /// helper reads this before anything else and before it starts CEF: its
     /// private Wayland endpoint advertises exactly these.
     Display { render_node: u64, formats: Vec<(u32, u64)> },
+    /// One press of a key on the page, down and up: KEY is its Windows
+    /// key code (Chromium's `VKEY_*`), MODS its [`modifier`] bits, and TEXT
+    /// what it types, empty for a key that types nothing.
+    Key { page: u64, key: u16, mods: u8, text: String },
+    /// TEXT typed into the page's focused element at once, as an input
+    /// method commits it.
+    Text { page: u64, text: String },
+}
+
+/// The modifier bits of a [`Request::Key`].
+pub mod modifier {
+    pub const SHIFT: u8 = 1;
+    pub const CONTROL: u8 = 2;
+    /// Alt, which Emacs calls Meta.
+    pub const ALT: u8 = 4;
 }
 
 /// Request kinds. Each line: the body.
@@ -135,6 +150,10 @@ pub mod kind {
     pub const SHUTDOWN: u16 = 9;
     /// render node u64, count u32, then count × (fourcc u32, modifier u64).
     pub const DISPLAY: u16 = 10;
+    /// page u64, key u16, mods u8, text str.
+    pub const KEY: u16 = 11;
+    /// page u64, text str.
+    pub const TEXT: u16 = 12;
 
     /// Helper: cef version str, chromium version str, api version u32.
     /// Sent once, after libcef initialised.
@@ -168,6 +187,8 @@ impl Request {
                 let w = formats.iter().take(count as usize).fold(w.u64(*render_node).u32(count), |w, (fourcc, modifier)| w.u32(*fourcc).u64(*modifier));
                 (kind::DISPLAY, w)
             }
+            Request::Key { page, key, mods, text } => (kind::KEY, w.u64(*page).u16(*key).u8(*mods).str(text)),
+            Request::Text { page, text } => (kind::TEXT, w.u64(*page).str(text)),
         };
         (kind, w.finish())
     }
@@ -198,6 +219,8 @@ impl Request {
                 let formats = (0..count).map(|_| Ok((r.u32()?, r.u64()?))).collect::<Result<_, Error>>()?;
                 Request::Display { render_node, formats }
             }
+            kind::KEY => Request::Key { page: r.u64()?, key: r.u16()?, mods: r.u8()?, text: r.str()?.to_owned() },
+            kind::TEXT => Request::Text { page: r.u64()?, text: r.str()?.to_owned() },
             _ => return Ok(None),
         }))
     }

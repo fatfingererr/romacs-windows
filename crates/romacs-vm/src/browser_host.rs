@@ -118,6 +118,18 @@ pub struct BrowserTicket {
     pub ready: OwnedFd,
 }
 
+/// One press of a key on a page: its Windows key code (Chromium's
+/// `VKEY_*`, 0 for a key with none), its modifiers (Emacs's Meta is Alt),
+/// and the text it types, empty for none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BrowserKey {
+    pub code: u16,
+    pub shift: bool,
+    pub control: bool,
+    pub alt: bool,
+    pub text: String,
+}
+
 /// The embedder's browser. Its pages are its own; the VM holds ids.
 /// Each failing call's error is the message Lisp signals.
 #[expect(clippy::missing_errors_doc, reason = "every error is the message Lisp signals, said once above")]
@@ -133,6 +145,10 @@ pub trait BrowserHost {
     fn resize(&mut self, page: u64, width: u32, height: u32, scale: f32) -> Result<(), String>;
     fn set_hidden(&mut self, page: u64, hidden: bool) -> Result<(), String>;
     fn focus(&mut self, page: u64, focused: bool) -> Result<(), String>;
+    /// Press KEY on PAGE: down, its text, up.
+    fn key(&mut self, page: u64, key: &BrowserKey) -> Result<(), String>;
+    /// Type TEXT into PAGE's focused element at once.
+    fn text(&mut self, page: u64, text: &str) -> Result<(), String>;
     fn close(&mut self, page: u64) -> Result<(), String>;
     /// PAGE's state from the mirror; never waits.
     fn page_state(&mut self, page: u64) -> Result<BrowserPageState, String>;

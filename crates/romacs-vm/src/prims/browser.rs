@@ -40,6 +40,18 @@ fn romacs_browser_focus(cx, id: Value, flag: Value) {
     cx.browser_do(|host| host.focus(page, flag != Value::NIL))
 }}
 
+// Press the key of EVENT, a Lisp input event, on page ID: down, the text it
+// types, up.  A character is the US-layout key that types it, Meta is
+// Alt, and a control character is its letter with Control.  An event a
+// page has no key for (Super, Hyper, a mouse event) signals an error.
+defsubr! { name = "romacs-browser--key", gnu = "romacs:browser", effect = Global,
+fn romacs_browser_key(cx, id: Value, event: Value) { cx.browser_key(id, event) }}
+
+// Type STRING into page ID's focused element at once, as an input method
+// commits text.
+defsubr! { name = "romacs-browser--text", gnu = "romacs:browser", effect = Global,
+fn romacs_browser_text(cx, id: Value, string: Value) { cx.browser_type_text(id, string) }}
+
 // Close page ID.
 defsubr! { name = "romacs-browser--close", gnu = "romacs:browser", effect = Global,
 fn romacs_browser_close(cx, id: Value) {

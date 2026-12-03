@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use romacs_browser_proto::{self as proto, Request, Viewport};
 use romacs_record::{Decoder, channel, record};
-use romacs_vm::{BrowserEvent, BrowserGo, BrowserHost, BrowserOpen, BrowserPageState, BrowserStatus, BrowserTicket};
+use romacs_vm::{BrowserEvent, BrowserGo, BrowserHost, BrowserKey, BrowserOpen, BrowserPageState, BrowserStatus, BrowserTicket};
 
 use crate::browser_mirror::Mirror;
 use crate::browser_start::{self, Helper, Start};
@@ -265,6 +265,14 @@ impl BrowserHost for Service {
     fn set_hidden(&mut self, page: u64, hidden: bool) -> Result<(), String> { self.send(&Request::Hidden { page: self.page(page)?, hidden }) }
 
     fn focus(&mut self, page: u64, focused: bool) -> Result<(), String> { self.send(&Request::Focus { page: self.page(page)?, focused }) }
+
+    fn key(&mut self, page: u64, key: &BrowserKey) -> Result<(), String> {
+        let mods = [(key.shift, proto::modifier::SHIFT), (key.control, proto::modifier::CONTROL), (key.alt, proto::modifier::ALT)]
+            .into_iter().filter(|(on, _)| *on).fold(0, |mods, (_, bit)| mods | bit);
+        self.send(&Request::Key { page: self.page(page)?, key: key.code, mods, text: key.text.clone() })
+    }
+
+    fn text(&mut self, page: u64, text: &str) -> Result<(), String> { self.send(&Request::Text { page: self.page(page)?, text: text.to_owned() }) }
 
     fn close(&mut self, page: u64) -> Result<(), String> { self.send(&Request::Close { page: self.page(page)? }) }
 

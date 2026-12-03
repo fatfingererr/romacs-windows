@@ -246,6 +246,8 @@ impl crate::BrowserHost for Counted<Box<dyn crate::BrowserHost>> {
         fn resize(&mut self, page: u64, width: u32, height: u32, scale: f32) -> Result<(), String>;
         fn set_hidden(&mut self, page: u64, hidden: bool) -> Result<(), String>;
         fn focus(&mut self, page: u64, focused: bool) -> Result<(), String>;
+        fn key(&mut self, page: u64, key: &crate::BrowserKey) -> Result<(), String>;
+        fn text(&mut self, page: u64, text: &str) -> Result<(), String>;
         fn close(&mut self, page: u64) -> Result<(), String>;
         fn page_state(&mut self, page: u64) -> Result<crate::BrowserPageState, String>;
         fn settled(&mut self, page: u64) -> Result<bool, String>;

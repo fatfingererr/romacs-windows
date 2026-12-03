@@ -72,6 +72,16 @@ fn carry(request: Request) {
         // A display arrives only before CEF starts, from a session that
         // gave a frame socket; once pages run it changes nothing.
         Request::Display { .. } => {}
+        Request::Key { page, key, mods, text } => {
+            if let Some(host) = host(page) {
+                crate::keys::press(&host, key, mods, &text);
+            }
+        }
+        Request::Text { page, text } => {
+            if let Some(host) = host(page) {
+                crate::keys::commit(&host, &text);
+            }
+        }
     }
 }
 

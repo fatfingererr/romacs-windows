@@ -18,6 +18,7 @@
 mod client;
 mod ffi;
 mod gui;
+mod keys;
 mod paint;
 mod requests;
 mod state;
