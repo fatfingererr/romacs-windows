@@ -1,10 +1,11 @@
-//! What a transaction holds: its edits are its own until it commits, so an
-//! abandoned one frees them (S15), and forking a log shares what earlier
+//! What a transaction holds: its edits are its own until it commits, and
+//! a reader of it holds only what it read, so an abandoned one frees them
+//! (S15), and forking a log shares what earlier
 //! ops carry (S16). `H` counts its holders by its `Arc`.
 
 use romacs_store::rows::follow;
 use romacs_store::{
-    Buffer, Insert, Key, Op, Piece, PropEdit, PropSet, Store, TextId, Typed, Value,
+    Buffer, Insert, Key, Op, Piece, PropEdit, PropSet, Recode, Store, TextId, Typed, Value,
 };
 use std::sync::Arc;
 
@@ -139,6 +140,119 @@ fn an_abandoned_bulk_insert_keeps_no_page() {
         assert_eq!(page.strong_count(), 0, "snapshot held: {snapshot}");
         drop((s, snap));
     }
+}
+
+/// A reader cloned from a transaction after its first edit holds only
+/// that edit: the put after it, abandoned, has no holder.
+#[test]
+fn a_reader_of_a_transaction_holds_only_what_it_read() {
+    let mut s = store();
+    let mut t = s.begin(ID, head(&s).whole()).expect("begins");
+    assert!(t.apply(empty()).is_ok());
+    let reader = t.buffer().clone();
+    let later = Arc::new(());
+    assert!(t.apply(put(&later)).is_ok());
+    drop(t);
+    assert_eq!(holders(&later), 0);
+    assert_eq!((head(&s).version(), reader.version()), (0, 1));
+    assert!(reader.props_at(0).get(KEY).is_none());
+    drop((s, reader));
+}
+
+/// The same for a writable clone of a published snapshot: a 4 MiB insert
+/// after its reader was taken, abandoned, keeps no page.
+#[test]
+fn a_reader_of_a_writable_clone_holds_only_what_it_read() {
+    let s = store();
+    let published = s.snapshot(ID).expect("held");
+    let mut fork = published.as_ref().clone();
+    let mut place = fork.whole();
+    assert!(fork.apply(empty(), &mut place).is_ok());
+    let reader = fork.clone();
+    let piece = Piece::plain(&"x".repeat(4 << 20));
+    let page = Arc::downgrade(&piece.text);
+    assert!(fork.apply(insert(0, piece, None), &mut place).is_ok());
+    drop(fork);
+    assert_eq!((reader.text().len_bytes(), reader.version()), (26, 1));
+    assert_eq!(page.strong_count(), 0);
+    drop((s, published, reader));
+}
+
+/// 63 puts fill the open chunk but one (BASE holders: theirs and the
+/// text's). A read-only commit copies none of
+/// them; a transaction's first edit copies them once and its next 100
+/// none; an abort frees the copy, and the head then writes in place.
+#[test]
+fn a_transaction_copies_the_open_chunk_once() {
+    let mut s = store();
+    let h = Arc::new(());
+    for _ in 0..63 {
+        apply(&mut s, put(&h));
+    }
+    let base = holders(&h);
+    let snap = s.snapshot(ID);
+    let idle = s.begin(ID, head(&s).whole()).expect("begins");
+    assert_eq!(s.commit(idle), Ok(63));
+    let after_idle = holders(&h);
+    let mut t = s.begin(ID, head(&s).whole()).expect("begins");
+    assert!(t.apply(empty()).is_ok());
+    let after_first = holders(&h);
+    for _ in 0..100 {
+        assert!(t.apply(empty()).is_ok());
+    }
+    let after_more = holders(&h);
+    drop(t);
+    let after_abort = holders(&h);
+    apply(&mut s, empty());
+    let counts = (
+        after_idle,
+        after_first,
+        after_more,
+        after_abort,
+        holders(&h),
+    );
+    assert_eq!(counts, (base, base + 63, base + 63, base, base));
+    drop((s, snap));
+    assert_eq!(holders(&h), 0);
+}
+
+/// The head a commit makes appends in place under a snapshot, copying
+/// none of the 32 puts the transaction left in its open chunk.
+#[test]
+fn the_head_a_commit_makes_appends_in_place() {
+    let mut s = store();
+    let h = Arc::new(());
+    let mut t = s.begin(ID, head(&s).whole()).expect("begins");
+    for _ in 0..32 {
+        assert!(t.apply(put(&h)).is_ok());
+    }
+    assert_eq!(s.commit(t), Ok(32));
+    let base = holders(&h);
+    let snap = s.snapshot(ID);
+    apply(&mut s, empty());
+    assert_eq!(holders(&h), base);
+    drop((s, snap));
+}
+
+/// A transaction whose ops leave the version as it was (a same-mode
+/// `set-buffer-multibyte`): after its commit the head appends in place,
+/// copying none of the 63 puts before it.
+#[test]
+fn a_commit_that_leaves_the_version_copies_nothing() {
+    let mut s = store();
+    let h = Arc::new(());
+    for _ in 0..63 {
+        apply(&mut s, put(&h));
+    }
+    let base = holders(&h);
+    let snap = s.snapshot(ID);
+    let mut t = s.begin(ID, head(&s).whole()).expect("begins");
+    assert!(t.apply(Op::SetMultibyte(Recode::Decode)).is_ok());
+    assert_eq!(t.buffer().version(), 63);
+    assert_eq!(s.commit(t), Ok(63));
+    apply(&mut s, empty());
+    assert_eq!(holders(&h), base);
+    drop((s, snap));
 }
 
 /// A committed transaction's edits become the head's; a rejected one's

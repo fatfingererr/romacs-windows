@@ -1,13 +1,14 @@
 //! A buffer's op log: the newest ops, in chunks of `CHUNK` slots each
 //! written once. Cloning it (a snapshot, a transaction's base) shares
-//! every chunk. The log cloned from writes on into its open chunk's next
-//! slot, which no clone reads, so a push copies and clones nothing. A clone
-//! never writes a chunk it shares: its first push, unless it seals, forks
-//! the open chunk, copying its prefix once (O(1) a clone, as ops share
-//! their payloads). So what a transaction pushes is its own until it
-//! commits, and an abandoned one frees it all. A full chunk is sealed by
-//! moving it, and a trim drops the oldest whole chunk: no kept op is
-//! copied, cloned or freed.
+//! every chunk. Only the head appends to an open chunk others hold: it
+//! writes the next slot, which no clone reads, so its push copies and
+//! clones nothing. Any other log (a transaction, a writable clone) writes
+//! only an open chunk it alone holds, forking a shared one first, which
+//! copies its prefix (O(1) an op, as ops share their payloads). So what a
+//! transaction pushes is its own, and its readers' only up to what they
+//! read; an abandoned one frees it all, and a commit makes it the head. A
+//! full chunk is sealed by moving it, and a trim drops the oldest whole
+//! chunk: no kept op is copied, cloned or freed.
 
 #[cfg(test)]
 use crate::live::Seen;
@@ -38,8 +39,9 @@ pub(crate) struct OpLog<T> {
     /// The open chunk's slots this log holds; the log it was cloned from
     /// may have set more.
     open_len: usize,
-    /// Whether this log is a clone that has not forked the open chunk.
-    shared_open: bool,
+    /// Whether it appends to an open chunk others hold: a new log does,
+    /// a clone does not until `become_head`.
+    appends: bool,
 }
 
 impl<T> Clone for OpLog<T> {
@@ -48,7 +50,7 @@ impl<T> Clone for OpLog<T> {
             sealed: Arc::clone(&self.sealed),
             open: Arc::clone(&self.open),
             open_len: self.open_len,
-            shared_open: true,
+            appends: false,
         }
     }
 }
@@ -59,7 +61,7 @@ impl<T> Default for OpLog<T> {
             sealed: Arc::default(),
             open: Arc::new(Chunk::new()),
             open_len: 0,
-            shared_open: false,
+            appends: true,
         }
     }
 }
@@ -93,13 +95,14 @@ impl<T: Clone> OpLog<T> {
             if (sealed.len() - 1) * CHUNK >= keep {
                 gone = sealed.pop_front();
             }
-            (self.open_len, self.shared_open) = (0, false);
+            self.open_len = 0;
         }
-        if self.shared_open {
+        if !self.appends && Arc::strong_count(&self.open) > 1 {
             self.fork();
         }
         if let Err(item) = self.open.0[self.open_len].set(item) {
-            // Only a clone could have set it, and clones fork first.
+            // Only a second appender to this chunk could have set it, and
+            // there is none; forking keeps it safe if there were.
             self.fork();
             let _ = self.open.0[self.open_len].set(item);
         }
@@ -114,7 +117,13 @@ impl<T: Clone> OpLog<T> {
         for (slot, item) in fresh.0.iter().zip(self.open.items().take(self.open_len)) {
             let _ = slot.set(item.clone());
         }
-        (self.open, self.shared_open) = (Arc::new(fresh), false);
+        self.open = Arc::new(fresh);
+    }
+
+    /// Make it the head: from now on it appends to an open chunk its
+    /// clones hold (`Store::commit`).
+    pub(crate) fn become_head(&mut self) {
+        self.appends = true;
     }
 
     /// Calls F on the items whose slot SEEN has not met, newest first:
@@ -182,6 +191,16 @@ mod tests {
         assert_eq!(items(&head)[..2], [200, 69]);
         assert_eq!(items(&snap)[0], 69);
         assert_eq!((snap.len(), txn.len(), head.len()), (70, 71, 71));
+        let own = Arc::as_ptr(&txn.open);
+        let _ = txn.push(101, 1_000);
+        assert_eq!(Arc::as_ptr(&txn.open), own, "alone, it writes in place");
+        let reader = txn.clone();
+        let _ = txn.push(102, 1_000);
+        assert!(
+            reader.open.0[8].get().is_none(),
+            "it wrote its reader's slot"
+        );
+        assert_eq!((items(&reader)[0], items(&txn)[0]), (101, 102));
         let mut full = head.clone();
         for i in 0..57 {
             let _ = full.push(300 + i, 1_000);
