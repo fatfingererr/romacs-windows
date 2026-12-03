@@ -4219,24 +4219,26 @@ struct SymbolEntry {
     function: usize,
     simple_arity: usize,
 }
-/// The `SymbolEntry`s an engine keeps, each for the symbols whose slot is
-/// its index modulo their count: a hook's few members each keep their own.
-const SYMBOL_ENTRIES: usize = 8;
+/// The `SymbolEntry`s an engine keeps: two for the symbols whose slot is
+/// the same modulo `SYMBOL_ENTRIES / 2`, so two that meet there both stay,
+/// as a hook's two members or an apply and the function it applies do.
+const SYMBOL_ENTRIES: usize = 16;
 /// A `SymbolEntry`'s FUNCTION when its cell held no lowered closure.
 const NO_FUNCTION: usize = usize::MAX;
-/// The slot of the symbol TARGET when its resolution is remembered.
+/// The slot of the symbol TARGET and its `SymbolEntry` when its resolution
+/// is remembered.
 #[inline(always)]
-fn remembered_slot(e: &Engine<'_>, target: Value) -> Option<usize> {
+fn remembered_slot(e: &Engine<'_>, target: Value) -> Option<(usize, SymbolEntry)> {
     let slot = target.index_if(7)?.checked_sub(1)?;
-    let entry = e.symbol_entries[slot % SYMBOL_ENTRIES];
-    (entry.world_version == e.vm.world_version && entry.slot == slot).then_some(slot)
+    let set = slot % (SYMBOL_ENTRIES / 2) * 2;
+    let current = |entry: &SymbolEntry| entry.slot == slot && entry.world_version == e.vm.world_version;
+    e.symbol_entries[set..set + 2].iter().find(|entry| current(entry)).map(|&entry| (slot, entry))
 }
 /// The closure TARGET's cell holds, its function and entry arity, when a
 /// `SymbolEntry` remembers them.
 #[inline(always)]
 fn k_remembered(e: &mut Engine<'_>, target: Value) -> Option<(Value, usize, usize)> {
-    let slot = remembered_slot(e, target)?;
-    let entry = e.symbol_entries[slot % SYMBOL_ENTRIES];
+    let (slot, entry) = remembered_slot(e, target)?;
     let closure = e.vm.slots.get(slot)?.function;
     let function = closure.index_if(4).and_then(|i| e.vm.closures.get(i))?.function;
     if function != entry.function {
@@ -4256,7 +4258,7 @@ fn resolve_function(e: &mut Engine<'_>, target: Value) -> Option<Value> {
     if !symbol_entry(target) {
         return Some(target);
     }
-    let Some(slot) = remembered_slot(e, target) else {
+    let Some((slot, _)) = remembered_slot(e, target) else {
         return resolve_and_remember(e, target);
     };
     #[cfg(test)]
@@ -4285,7 +4287,12 @@ fn remember_symbol_entry(e: &mut Engine<'_>, symbol: Value, resolved: Value, fun
     {
         return;
     }
-    e.symbol_entries[slot % SYMBOL_ENTRIES] = SymbolEntry { slot, world_version: e.vm.world_version, function, simple_arity };
+    // The set's newer entry, unless it is SLOT's own, becomes its older.
+    let set = slot % (SYMBOL_ENTRIES / 2) * 2;
+    if e.symbol_entries[set].slot != slot {
+        e.symbol_entries[set + 1] = e.symbol_entries[set];
+    }
+    e.symbol_entries[set] = SymbolEntry { slot, world_version: e.vm.world_version, function, simple_arity };
 }
 /// `K_CODE[1]`: run the continuation on `K_RES` and the saved registers;
 /// `K_CODE[3]` (`K_CAUGHT`): run a protected call's `caught` continuation
