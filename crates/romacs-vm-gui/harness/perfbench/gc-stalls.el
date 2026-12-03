@@ -48,7 +48,7 @@
     (re-search-forward (concat field ":[ \t]*\\([0-9]+\\)"))
     (/ (string-to-number (match-string 1)) 1024)))
 (defun gap-real (tree)
-  (dolist (library '(org dired eshell gnus calc cc-mode)) (require library))
+  (dolist (library '(org dired eshell message calc cc-mode)) (require library))
   (dolist (file '("src/xdisp.c" "lisp/subr.el" "etc/ORG-NEWS"))
     (find-file (expand-file-name file tree))
     (let ((failed (condition-case e (progn (font-lock-ensure) nil) (error e))) (runs 0) (at (point-min)))

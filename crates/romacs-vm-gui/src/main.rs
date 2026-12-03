@@ -1653,8 +1653,8 @@ fn evaluate(
                 if let Err(error) = vm.eval_source("(setq romacs--load-path-at-start load-path)") {
                     eprintln!("romacs: user shadows: {error}");
                 }
-                if let Err(error) = user_init::start_saved_settings(&mut vm, &path) {
-                    eprintln!("romacs: saved settings: {error}");
+                if let Err(error) = user_init::identify(&mut vm, &path) {
+                    eprintln!("romacs: init name: {error}");
                 }
                 // GNU's step before the init (startup.el:1560): installed
                 // packages activate.
@@ -1809,6 +1809,7 @@ fn evaluate(
         // This pass handles the input that arrived before it, and any a read
         // inside it took from the channel; later input waits for the next.
         let available = sender.input().len();
+        romacs_vm_gui::watchdog::input_taken();
         presentation::admit(&mut queue(&host), sender.input().try_iter(), available);
         loop {
             // read_char returns the quit character for a quit still pending

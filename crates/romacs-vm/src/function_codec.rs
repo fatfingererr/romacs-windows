@@ -339,6 +339,8 @@ fn write_plain_op(refs: &mut impl CodeRefs, out: &mut Writer, op: Op, deps: &mut
         Op::Define(x, r) => { out.byte(12); n(out, &[s(x)?, r]) }
         Op::DefineMacro(x, r) => { out.byte(13); n(out, &[s(x)?, r]) }
         Op::Call(d, x, start, k) => { out.byte(15); n(out, &[d, x, start, k]) }
+        Op::MapCall(d, x, start, t) => { out.byte(30); n(out, &[d, x, start, t]) }
+        Op::MapNext(start, t) => { out.byte(31); n(out, &[start, t]) }
         Op::Sealed(d, x, start, k) => { out.byte(17); n(out, &[d, s(x)?, start, k]) }
         Op::Return(r) => { out.byte(18); n(out, &[r]) }
         Op::Catch(d, x, t) => { out.byte(19); n(out, &[d, x, t]) }
@@ -720,6 +722,8 @@ fn read_register_op(r: &mut Reader, op: u8) -> Result<Op> {
         24 => Op::ResumeExit,
         26 => Op::UnbindLate(v()?),
         29 => Op::LateForwarded(v()?, v()?),
+        30 => Op::MapCall(v()?, v()?, v()?, v()?),
+        31 => Op::MapNext(v()?, v()?),
         _ => return Err(bad("op")),
     })
 }
@@ -774,6 +778,8 @@ fn operands_valid(f: &Function, op: Op, captures: &impl Fn(usize) -> Option<usiz
             captures(id) == Some(regs.len()) && regs.iter().all(|x| r(*x))
         }),
         Op::Call(d, x, start, n) => r(d) && r(x) && window(start, n),
+        Op::MapCall(d, x, start, t) => r(d) && r(x) && window(start, 3) && jump(t),
+        Op::MapNext(start, t) => window(start, 3) && jump(t),
         Op::Direct(d, x, c, start, n) => r(d) && s(x) && c < caches && window(start, n),
         Op::Sealed(d, x, start, n) => r(d) && s(x) && window(start, n),
     }

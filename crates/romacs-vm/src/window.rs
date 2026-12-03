@@ -1572,6 +1572,17 @@ impl Vm {
         }
         Ok(())
     }
+    /// Fset_window_start on live window V: its start marker to POSITION,
+    /// its end stale, and unless NOFORCE redisplay held to that start.
+    /// POSITION, answered.
+    pub(crate) fn set_window_start(&mut self, v: Value, position: Value, noforce: bool) -> Result<Value> {
+        self.set_marker_object(self.window(v)?.start, position, self.window(v)?.buffer)?;
+        let w = self.window_mut(v)?;
+        w.end_valid = false;
+        // NOFORCE lets redisplay move the start to keep point visible.
+        if !noforce { w.force_start = true; }
+        Ok(position)
+    }
     pub(super) fn window_primitive(
         &mut self,
         p: Primitive,
@@ -1683,16 +1694,7 @@ impl Vm {
                 }
             }
             WindowStart => self.marker_position_value(self.window(v)?.start)?,
-            SetWindowStart => {
-                self.set_marker_object(self.window(v)?.start, b, self.window(v)?.buffer)?;
-                let w = self.window_mut(v)?;
-                w.end_valid = false;
-                // NOFORCE lets redisplay move the start to keep point visible.
-                if c == Value::NIL {
-                    w.force_start = true;
-                }
-                b
-            }
+            SetWindowStart => self.set_window_start(v, b, c != Value::NIL)?,
             WindowParent => self.window(v)?.parent,
             WindowChild => self
                 .window(v)?
@@ -2933,6 +2935,18 @@ impl<'a> Windows<'a> {
     }
     pub(crate) fn selected_window(&mut self) -> Out {
         self.vm.selected_window_value().map_err(Fault::Error)
+    }
+    /// The buffer live WINDOW shows.
+    pub(crate) fn buffer(&mut self, window: Value) -> Out {
+        let window = self.live(window)?;
+        Ok(self.get(window)?.buffer)
+    }
+    /// `set-window-start' of live WINDOW to POSITION, forced.
+    pub(crate) fn set_start(&mut self, window: Value, position: i64) -> std::result::Result<(), Fault> {
+        let window = self.live(window)?;
+        let position = Value::integer(position).map_err(Fault::Error)?;
+        self.vm.set_window_start(window, position, false).map_err(Fault::Error)?;
+        Ok(())
     }
     /// `window-parameter' of WINDOW, a window, for KEY: nil when unset.
     pub(crate) fn parameter(&mut self, window: Value, key: Value) -> Out {

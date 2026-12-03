@@ -16,6 +16,16 @@ pub(crate) struct BarKey {
     line: LineKey,
 }
 
+impl BarKey {
+    /// This key less what only the line's `%'-specs read, which each
+    /// piece's read set holds (`Vm::mode_line_spliced'): its window's point
+    /// and start, and its buffer's tick, modified flag and narrowing.
+    fn stable(&self) -> BarKey {
+        let line = LineKey { point: 0, start: 0, modiff: 0, modified: false, accessible: (0, 0), ..self.line.clone() };
+        BarKey { line, ..self.clone() }
+    }
+}
+
 /// What the owner's line depends on (`Vm::line_key').
 #[derive(Clone, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) struct LineKey {
@@ -94,7 +104,7 @@ impl Vm {
         // bar's faces as it would the window's own mode line.
         let table = self.window_faces(owner)?;
         let modified = matches!(self.object(buffer)?, Object::Buffer(b) if b.state.modified());
-        let band = self.status_bar_band(owner, columns)?;
+        let band = self.status_bar_band(owner, columns, key.stable())?;
         // Kept for a click, which reads it as a string (`status_bar_target').
         self.status_bar_line = band.clone().map(super::BarLine);
         let ft = self.face_table(&table);
@@ -397,10 +407,19 @@ impl Vm {
     /// The bar's band (VM2-STATUS-BAR): OWNER's line at COLUMNS, fitted
     /// there, and the click map of what it shows recorded. None when it has
     /// no line. Only OWNER's: another window's own format, a terminal's or
-    /// a popup's, describes a buffer the bar does not.
-    fn status_bar_band(&mut self, owner: Value, columns: usize) -> Result<Option<mode_line::Band>> {
+    /// a popup's, describes a buffer the bar does not. The line's pieces
+    /// are kept under STABLE (`BarKey::stable'), and the last ones reused
+    /// when they were kept under it too.
+    fn status_bar_band(&mut self, owner: Value, columns: usize, stable: BarKey) -> Result<Option<mode_line::Band>> {
         let id = self.window(owner)?.id;
-        let mut band = self.window_line(owner, columns)?;
+        let last = match self.status_bar_pieces.take() {
+            Some(super::BarPieces(known, pieces)) if known == stable => pieces,
+            _ => vec![],
+        };
+        let mut band = self.window_line(owner, columns, last)?.map(|(band, pieces)| {
+            self.status_bar_pieces = Some(super::BarPieces(stable, pieces));
+            band
+        });
         if let Some(band) = band.as_mut() { self.fit_band(band, columns)?; }
         self.display_state.bar_line = band.as_ref().map(|band| (band.text.chars().count(), id));
         Ok(band)
@@ -410,7 +429,9 @@ impl Vm {
     /// display_mode_lines selects it (frame-local, without select-window's
     /// point effects, restored), reading its own point and start. Unlike
     /// GNU's, no window's point is installed in its buffer: nothing moves.
-    fn window_line(&mut self, window: Value, columns: usize) -> Result<Option<mode_line::Band>> {
+    /// Spliced from LAST, the pieces of its last expansion
+    /// (`Vm::mode_line_spliced'), and its pieces now beside it.
+    fn window_line(&mut self, window: Value, columns: usize, last: Vec<mode_line::Piece>) -> Result<Option<(mode_line::Band, Vec<mode_line::Piece>)>> {
         let Some(format) = self.window_mode_line_format(window)? else { return Ok(None) };
         let format = self.band_format_form(format);
         let [root, buffer_slot, saved, selection] = ["#:vm2-status-bar-window", "#:vm2-status-bar-buffer", "#:vm2-status-bar-current", "#:vm2-status-bar-selected"].map(|name| self.slot(name));
@@ -430,7 +451,10 @@ impl Vm {
             let selected = self.frame(frame)?.selected;
             self.set_var(selection, selected);
             self.frame_mut(frame)?.selected = window;
-            let band = self.mode_line_band(&format, &state);
+            let band = self.mode_line_spliced(&format, &state, last).and_then(|(band, pieces)| {
+                if !pieces.is_empty() && self.display_check() { self.check_splice(&band, &format, &state)?; }
+                Ok((band, pieces))
+            });
             let frame = self.frame_value_peek();
             self.frame_mut(frame)?.selected = self.var(selection);
             band

@@ -67,6 +67,23 @@ before it.  A command read in the minibuffer or during a search is named
 with that (`minibuffer self-insert-command').  Each of the two prompts
 is also reported whole (`host_calls_per_prompt_key'): its calls from the
 key that opens it to the command that ends it, over the keys typed.
+With --stream PACE an agent chat (agent_stream/stream.el, its synthetic
+stream --stream-journal: claude.jsonl, or codex.jsonl for a Codex
+thread) is in a window below the typed buffer,
+following its end (--stream-hidden: in no window).  `shown' is the
+control: the chat there, its session idle.  With `real' or `fast' its
+stream starts at the first character typed outside the minibuffer, at
+the recorded pace or as fast as the editor takes it (--stream-loops
+times), and runs through the key phases: from then on a phase's
+collection does not wait for a quiet evaluator, which never comes while
+a stream runs, and the last idle waits for its end (within --timeout).
+Its phases are net of the first idle only, so they hold the stream's
+work over them; the second idle, after the stream has ended
+(`after_stream_idle', instructions and seconds), is its finished chat at
+rest.
+The session keeps stream.progress and stream.progress.log: how far the
+feed and the chat got; with --setup "(setq agent-stream-profile t)",
+stream.progress.profile, a Lisp CPU profile from its start to its end.
 With --sample FILE the session visits a copy of FILE, under its name (so
 its extension picks the major mode, e.g. a tree-sitter mode), instead of
 --lines lines of prose; FILE must have no tabs, as C-n's expected point
@@ -83,6 +100,7 @@ usage: perkey_live.py --binary PATH --output DIR [--regime loadup|workspace]
                       [--record PHASE] [--tools DIR:DIR] [--classic] [--state]
                       [--mode WxH] [--populate] [--line-numbers TYPE] [--sample FILE]
                       [--host-calls] [--setup FORM]... [--inherit] [--home DIR]
+                      [--stream shown|real|fast [--stream-hidden] [--stream-journal FILE] [--stream-loops N]]
 """
 import argparse
 import bisect
@@ -123,6 +141,17 @@ class Invalid(Exception):
 
 
 # Pure parts: text, expectations, validation and summaries.
+
+def typing_failure(status, stderr):
+    """Why a wtype run typed nothing, or None.  A compositor that refuses
+    wtype's keymap (`wl_display#1: error 2: no memory', when the /tmp wtype
+    writes it to is full) leaves wtype exiting 0, so its stderr counts too:
+    a key it never typed is a typing failure, not a key Romacs lost."""
+    stderr = stderr.strip()
+    if status or stderr:
+        return f'wtype exited {status}: {stderr}' if stderr else f'wtype exited {status}'
+    return None
+
 
 def text_of(lines):
     return ''.join(f'line {i} of some ordinary prose text, about sixty bytes long\n' for i in range(lines))
@@ -416,6 +445,7 @@ class Session:
         # options naming `inherit'.
         self.inherit = getattr(args, 'inherit', False)
         self.compositor = self.keyboard = self.process = None
+        self.streaming = False
 
     @property
     def home(self):
@@ -506,6 +536,13 @@ class Session:
                          ' (switch-to-buffer (car others))'
                          f'{" (select-window (split-window-below)) (switch-to-buffer (cadr others))" if getattr(self.args, 'split', 1) > 2 else ""}))')
         forms += getattr(self.args, 'setup', None) or []
+        stream = getattr(self.args, 'stream', None)
+        if stream:
+            here = Path(__file__).resolve().parent / 'agent_stream'
+            pace = 'nil' if stream == 'shown' else f'"{stream}"'
+            forms += [f'(load "{here / "stream.el"}")',
+                      f'(agent-stream-gui "{(here / self.args.stream_journal).resolve()}" {pace} {self.args.stream_loops}'
+                      f' "{self.root / "stream.progress"}" {"t" if self.args.stream_hidden else "nil"})']
         # Last, a full collection: what the world image's own allocation history left for the
         # first minor collection would otherwise land in the counted keys, so two sessions of
         # one binary, each restoring an image of its own, differed by up to 60% per key.
@@ -562,7 +599,8 @@ class Session:
         self.type(['-k', 'Return'])
         done = lambda: [r for r in records(self.stdout)[before:] if r.get('native_command') == 'eval-expression']
         self.wait(done, self.args.timeout, 'M-: (garbage-collect)')
-        self.quiesce()
+        if not self.streaming:
+            self.quiesce()
 
     def evaluator(self):
         for task in Path(f'/proc/{self.process.pid}/task').iterdir():
@@ -595,7 +633,12 @@ class Session:
         raise Invalid(f'timed out waiting for {what}')
 
     def type(self, parts):
-        subprocess.run(['wtype', *parts], env=self.environ, check=True, timeout=30)
+        try:
+            done = subprocess.run(['wtype', *parts], env=self.environ, capture_output=True, text=True, timeout=30)
+        except subprocess.TimeoutExpired as error:
+            raise Invalid(f'typing failed: wtype {parts} timed out') from error
+        if why := typing_failure(done.returncode, done.stderr):
+            raise Invalid(f'typing failed: {why}')
 
     def run_keys(self, parts, count):
         """Type COUNT keys; return their replies once a later presentation has
@@ -654,6 +697,9 @@ class Session:
             latencies, unchanged, missing = latency_check(
                 [r for r in new if r.get('diagnostic') == 'latency-key'], keys)
             problems += missing
+        # --stream's stream began with this phase's first key: no quiet comes before the next.
+        if name == 'self-insert' and getattr(self.args, 'stream', None) in ('real', 'fast'):
+            self.streaming = True
         return {'instructions': count, 'seconds': seconds, 'replies': replies,
                 'paints': len(paints), 'point': text_point(stderr_records), 'latency_ns': latencies,
                 'unchanged_keys': unchanged, 'problems': problems}
@@ -685,7 +731,15 @@ class Session:
         # for blink-cursor-blinks after the last key, then stops.
         self.quiesce()
         second = self.counted(idle, idle=True)
-        if not self.latency:
+        if self.latency:
+            pass
+        elif self.streaming:
+            # The second idle comes once the stream has ended (quiesce), its
+            # finished chat still there: the keys' phases are net of the
+            # quiet first only, the stream's work over them theirs.
+            result['idle'] = [(first[0], first[1])]
+            result['after_stream_idle'] = (second[0], second[1])
+        else:
             result['idle'] = [(first[0], first[1]), (second[0], second[1])]
         counting = getattr(self.args, 'host_calls', False)
         if counting:
@@ -750,7 +804,8 @@ def session(args, index, latency):
             live_session.stop()
             kept = args.output / f"{'latency' if latency else 'counted'}-{index}"
             kept.mkdir()
-            for name in ('binary.stdout', 'binary.stderr', 'compositor.log', 'state.el', 'host-calls.el'):
+            for name in ('binary.stdout', 'binary.stderr', 'compositor.log', 'state.el', 'host-calls.el',
+                         'stream.progress', 'stream.progress.log', 'stream.progress.profile'):
                 if (root / name).exists():
                     shutil.copy(root / name, kept / name)
     return result
@@ -840,11 +895,19 @@ def arguments(argv=None):
     parser.add_argument('--mode', default='1600x1000', help="the output's size")
     parser.add_argument('--setup', action='append', help='a form the M-: setup also evaluates (--regime loadup)')
     parser.add_argument('--host-calls', action='store_true', help='count the calls out of the VM per command, by side')
+    parser.add_argument('--stream', choices=('shown', 'real', 'fast'),
+                        help='an agent chat below the typed buffer: shown idle, or streaming through the phases')
+    parser.add_argument('--stream-hidden', action='store_true', help="--stream's chat in no window")
+    parser.add_argument('--stream-journal', default='claude.jsonl',
+                        help='the journal --stream feeds, in agent_stream/ or a path (codex.jsonl: a Codex thread)')
+    parser.add_argument('--stream-loops', type=int, help='times the stream is fed (default: real 1, fast 10)')
     parser.add_argument('--inherit', action='store_true',
                         help='also count the threads the evaluator starts during a phase (default: the evaluator alone)')
     args = parser.parse_args(argv)
-    if (args.line_numbers or args.setup) and args.regime != 'loadup':
-        parser.error('--line-numbers and --setup need --regime loadup, whose M-: setup evaluates them')
+    if (args.line_numbers or args.setup or args.stream) and args.regime != 'loadup':
+        parser.error('--line-numbers, --setup and --stream need --regime loadup, whose M-: setup evaluates them')
+    if args.stream_loops is None:
+        args.stream_loops = 10 if args.stream == 'fast' else 1
     return args
 
 
@@ -867,6 +930,9 @@ def main():
                                  for kind, rs in (('counted', counted), ('latency', timed))
                                  for i, r in enumerate(rs) if r['valid']},
               'latency_ms': latencies([r for r in timed if not invalid(r)]),
+              'after_stream_instructions_per_s': spread([r['after_stream_idle'][0] / r['after_stream_idle'][1] for r in good
+                                                         if 'after_stream_idle' in r])
+              if any('after_stream_idle' in r for r in good) else None,
               'host_calls_per_command': host_calls_per_command(
                   [tuple(s) for r in counted + timed if not invalid(r) for s in r.get('host_calls', [])]) or None,
               'major_mode': sorted({r['major_mode'] for r in counted + timed if 'major_mode' in r}),
@@ -878,7 +944,7 @@ def main():
                                    for name, p in r['phases'].items() if p['coalesced']}),
               'valid_sessions': len(good), 'rejected': rejected, 'sessions': counted, 'latency_sessions': timed}
     (args.output / 'report.json').write_text(json.dumps(report, indent=1) + '\n')
-    print(json.dumps({k: report[k] for k in ('regime', 'lines', 'instructions_per_key', 'latency_ms', 'major_mode', 'host_calls_per_command', 'host_calls_per_prompt_key',
+    print(json.dumps({k: report[k] for k in ('regime', 'lines', 'instructions_per_key', 'latency_ms', 'after_stream_instructions_per_s', 'major_mode', 'host_calls_per_command', 'host_calls_per_prompt_key',
                                              'renderer', 'coalesced', 'valid_sessions', 'rejected')}, indent=1))
     refused = any(report['refused_phases'].values())
     return 0 if len(good) == args.sessions and not rejected and not refused else 1

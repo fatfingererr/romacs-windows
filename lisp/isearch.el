@@ -660,7 +660,6 @@ This is like `describe-bindings', but displays only Isearch keys."
     ;; People expect to be able to paste with the mouse.
     (define-key map [mouse-2] #'isearch-mouse-2)
     (define-key map [down-mouse-2] nil)
-    (define-key map [xterm-paste] #'isearch-xterm-paste)
 
     ;; Some bindings you may want to put in your isearch-mode-hook.
     ;; Suggest some alternates...
@@ -2726,15 +2725,6 @@ is bound to outside of Isearch."
         (isearch-yank-x-selection)
       (when (functionp binding)
 	(call-interactively binding)))))
-
-(declare-function xterm--pasted-text "term/xterm" ())
-
-(defun isearch-xterm-paste (event)
-  "Pull terminal paste into search string."
-  (interactive "e")
-  (when (eq (car-safe event) 'xterm-paste)
-    (let ((pasted-text (nth 1 event)))
-      (isearch-yank-string pasted-text))))
 
 (defvar isearch--yank-prev-point nil)
 

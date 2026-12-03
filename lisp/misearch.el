@@ -237,20 +237,16 @@ set in `multi-isearch-buffers' or `multi-isearch-buffers-regexp'."
 	(car buffers)
       (cadr (member buffer buffers)))))
 
-(defvar ido-ignore-item-temp-list)  ; from ido.el
-
 (defun multi-isearch-read-buffers ()
   "Return a list of buffers specified interactively, one by one."
   ;; Most code from `multi-occur'.
   (let* ((bufs (list (read-buffer "First buffer to search: "
 				  (current-buffer) t)))
-	 (buf nil)
-	 (ido-ignore-item-temp-list bufs))
+	 (buf nil))
     (while (not (string-equal
 		 (setq buf (read-buffer (multi-occur--prompt) nil t))
 		 ""))
-      (cl-pushnew buf bufs :test #'equal)
-      (setq ido-ignore-item-temp-list bufs))
+      (cl-pushnew buf bufs :test #'equal))
     (nreverse bufs)))
 
 (defun multi-isearch-read-matching-buffers ()

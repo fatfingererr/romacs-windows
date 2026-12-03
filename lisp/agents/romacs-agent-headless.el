@@ -25,7 +25,6 @@
 
 (require 'romacs-init-load)
 
-(declare-function romacs-saved-settings-start "romacs-saved-settings" ())
 (declare-function romacs--activate-packages "romacs-loadup-bootstrap" ())
 (declare-function romacs--after-init "romacs-loadup-bootstrap" ())
 (defvar romacs-loadup-delayed-init-variables)
@@ -67,8 +66,6 @@ on."
     (romacs-agent-headless--step "per-user settings"
       (let ((user-emacs-directory-warning nil))
         (mapc #'custom-reevaluate-setting romacs-loadup-delayed-init-variables)))
-    (romacs-agent-headless--step "saved settings"
-      (when (fboundp 'romacs-saved-settings-start) (romacs-saved-settings-start)))
     (romacs-agent-headless--step "packages"
       (when (fboundp 'romacs--activate-packages) (romacs--activate-packages)))
     (when (file-exists-p file)

@@ -24,7 +24,7 @@ impl Leaf<'_> {
             })
         })?;
         let index = table.index_if(0).unwrap() - 1;
-        if let data::Object::CharTable(t) = self.vm.objects.entry_mut(index) {
+        if let Some(t) = self.vm.char_table_at_mut(index) {
             t.set_root(optimized);
         }
         Ok(())
@@ -32,7 +32,7 @@ impl Leaf<'_> {
     /// set_char_table_ascii (table, char_table_ascii (table)).
     pub(crate) fn uniprop_reset_ascii(&mut self, table: Value) {
         let index = table.index_if(0).unwrap() - 1;
-        if let data::Object::CharTable(t) = self.vm.objects.entry_mut(index) {
+        if let Some(t) = self.vm.char_table_at_mut(index) {
             t.reset_ascii();
         }
     }
@@ -81,9 +81,7 @@ impl Leaf<'_> {
         }
         let values = char_table::uniprop_block(&codes).map_err(Fault::Error)?;
         let table = table.index_if(0).unwrap() - 1;
-        let data::Object::CharTable(table) = self.vm.objects.entry_mut(table) else {
-            unreachable!()
-        };
+        let table = self.vm.char_table_at_mut(table).expect("a char-table");
         table.expand(node.min_char() + index * 128, values).map_err(Fault::Error)
     }
     /// GNU sub_char_table_set's uniprop_table_uncompress: expand C's

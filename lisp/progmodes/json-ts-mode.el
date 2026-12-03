@@ -236,7 +236,11 @@ PATH is a list of keys (strings) and indices (numbers)."
   (kill-local-variable 'outline-search-function)
   (kill-local-variable 'outline-level))
 
-(derived-mode-add-parents 'json-ts-mode '(json-mode))
+(derived-mode-add-parents 'json-ts-mode '(json-mode js-json-mode))
+
+;; Romacs deleted the regex JSON mode: its name is this mode's.
+;;;###autoload
+(defalias 'js-json-mode #'json-ts-mode)
 
 ;;;###autoload
 (when (boundp 'treesit-major-mode-remap-alist)

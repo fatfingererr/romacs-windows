@@ -1016,9 +1016,9 @@ impl Leaf<'_> {
             buffer.sync_syntax_properties();
         }
         let properties = options.propertize_done.is_some();
-        // A `syntax-table' property may name any table, whose writes only
-        // the process's count of them sees.
-        let writes = self.vm.char_table_versions(table) ^ if properties { crate::char_table::writes().rotate_left(32) } else { 0 };
+        // A `syntax-table' property may name any of the VM's tables, whose
+        // writes only its count of them sees.
+        let writes = self.vm.char_table_versions(table) ^ if properties { self.vm.char_table_writes().rotate_left(32) } else { 0 };
         let context = Context {
             table: self.vm.char_table_serial(table),
             writes,
@@ -1211,7 +1211,7 @@ impl Leaf<'_> {
             ("context-evictions", int(stats.context_evictions)), ("context-invalidations", int(stats.context_invalidations)),
             ("unsafe-cuts", unsafe_cuts),
             ("log-overflows", int(stats.log_overflows)),
-            ("bytes", int(bytes as u64)), ("char-table-writes", int(crate::char_table::writes())),
+            ("bytes", int(bytes as u64)), ("char-table-writes", int(self.vm.char_table_writes())),
         ];
         let mut plist = Value::NIL;
         for (key, value) in items.into_iter().rev() {

@@ -311,7 +311,7 @@ Custom delayed, gets its record's position as `variable-documentation'."
 ;; starts again from that state, as a fresh process starts from its dump's.
 (defconst romacs--locale-variables
   '(current-language-environment current-locale-environment current-iso639-language
-    system-messages-locale system-time-locale woman-locale locale-coding-system
+    system-messages-locale system-time-locale locale-coding-system
     default-sendmail-coding-system default-process-coding-system
     default-file-name-coding-system default-terminal-coding-system
     default-keyboard-coding-system keyboard-coding-system default-input-method
@@ -527,9 +527,6 @@ form whose feature is loaded."
 ;; (`romacs--setup-fontsets'), made once here so no launch pays for them.
 (romacs--make-default-fontsets)
 (romacs--stage-fontsets)
-
-;; Saved settings stay out of the user's init, in every launch of this chain.
-(require 'romacs-saved-settings)
 
 ;; startup.el command-line (startup.el:1479): variables whose standard value
 ;; depends on the runtime (user-mail-address and friends) get it once the
