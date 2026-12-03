@@ -4,9 +4,17 @@
 use std::fmt::Debug;
 use std::sync::Arc;
 
-/// A Lisp value the store holds for its owner: a handle the owning VM's
-/// collector traces. The store compares values with `==` (GNU's `eq`) and
-/// asks two things of them.
+/// A Lisp value the store holds for its owner: a counted handle, which
+/// the owning VM's collector roots while a copy of it lives. The store
+/// compares values with `==` (GNU's `eq`) and asks two things of them.
+///
+/// The store clones a value when it makes a property set (a put copies
+/// the set's other values with the new one), when a `Txn` keeps an op,
+/// and when a log trim copies the ops it keeps (each logged value once a
+/// trim, amortized one an op); never for a snapshot, a publish or a path
+/// copy, which clone `Arc`s. Clone and Drop run on whichever thread lets
+/// go of a copy (a reader, the rows writer), so they never touch the Lisp
+/// heap.
 pub trait Value: Clone + PartialEq + Debug + Send + Sync + 'static {
     /// Whether the value is nil.
     fn is_nil(&self) -> bool;
@@ -128,6 +136,7 @@ impl<V: Value> PropSet<V> {
     }
 
     /// The shared slice's address: runs that share a set share it.
+    #[cfg(test)]
     pub(crate) fn shared(&self) -> Option<*const [Prop<V>]> {
         self.0.as_ref().map(Arc::as_ptr)
     }

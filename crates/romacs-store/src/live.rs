@@ -1,65 +1,52 @@
-//! Which Lisp values the store holds, for the VM's major collection: what
-//! a head, its op log, an open transaction or a live snapshot names. A
-//! node shared between versions is walked once, so the cost is the heads'
-//! runs plus what changed since the oldest live snapshot.
+//! A walk over the Lisp values a buffer holds, for tests: the reference
+//! the counted handles are checked against. The VM roots a value while a
+//! copy of it lives (its handle counts clones and drops), so production
+//! walks nothing; the invariant below holds the counts to this walk.
 //!
-//! The VM frees a handle the walk did not report only when it was made
-//! before the walk began: an op not applied yet may hold a newer one. A
-//! buffer the store did not hand out through `Store::snapshot` or
-//! `Rows::publish` (a plain clone, a removed head) and the sets in a
-//! `Delta` the VM keeps are the holder's to walk, with `LiveWalk::buffer`.
+//! A node shared between versions is walked once. The walk holds a copy
+//! of what it walked until it ends, so no address it remembers is freed
+//! and reused by a node walked later.
 
 use crate::buffer::Buffer;
 use crate::ops::{Op, PropEdit};
 use crate::props::{PropSet, Value};
 use rustc_hash::FxHashSet;
-use std::sync::{Arc, Weak};
 
-/// The nodes a walk has met, by address, and how many it touched.
+/// The nodes a walk has met, by address.
 #[derive(Default)]
-pub(crate) struct Seen {
-    nodes: FxHashSet<usize>,
-    touched: usize,
-}
+pub(crate) struct Seen(FxHashSet<usize>);
 
 impl Seen {
     /// Whether the node at P is new to the walk; it is not, after.
     pub(crate) fn first<T: ?Sized>(&mut self, p: *const T) -> bool {
-        self.touched += 1;
-        self.nodes.insert(p.cast::<()>().addr())
+        self.0.insert(p.cast::<()>().addr())
     }
 }
 
-/// One walk over what the store holds: it calls its function on each
-/// value it meets, a value of a shared node or set once.
-pub struct LiveWalk<'a, V> {
+/// One walk: it calls its function on each value it meets, a value of a
+/// shared node or set once.
+pub(crate) struct LiveWalk<'a, V> {
     nodes: Seen,
     sets: Seen,
     f: &'a mut dyn FnMut(&V),
-    /// The snapshots walked, held until the walk ends: an address it keeps
-    /// must not be freed and reused by a node walked later.
-    held: Vec<Arc<Buffer<V>>>,
+    held: Vec<Buffer<V>>,
+    held_ops: Vec<Op<V>>,
 }
 
 impl<'a, V: Value> LiveWalk<'a, V> {
     /// A walk that reports each value to F.
-    pub fn new(f: &'a mut dyn FnMut(&V)) -> Self {
+    pub(crate) fn new(f: &'a mut dyn FnMut(&V)) -> Self {
         Self {
             nodes: Seen::default(),
             sets: Seen::default(),
             f,
             held: Vec::new(),
+            held_ops: Vec::new(),
         }
     }
 
-    /// How many nodes and sets the walk touched: what it cost.
-    #[must_use]
-    pub fn visits(&self) -> usize {
-        self.nodes.touched + self.sets.touched
-    }
-
     /// The values BUFFER names: its text properties and its log's ops.
-    pub fn buffer(&mut self, buffer: &Buffer<V>) {
+    pub(crate) fn buffer(&mut self, buffer: &Buffer<V>) {
         let Self { nodes, sets, f, .. } = self;
         buffer
             .props
@@ -67,11 +54,13 @@ impl<'a, V: Value> LiveWalk<'a, V> {
         buffer
             .log
             .walk_new(nodes, &mut |(_, op)| op_values(sets, &mut **f, op));
+        self.held.push(buffer.clone());
     }
 
     /// The values OP carries.
-    pub fn op(&mut self, op: &Op<V>) {
+    pub(crate) fn op(&mut self, op: &Op<V>) {
         op_values(&mut self.sets, &mut *self.f, op);
+        self.held_ops.push(op.clone());
     }
 }
 
@@ -97,133 +86,350 @@ fn props<V: Value>(sets: &mut Seen, f: &mut dyn FnMut(&V), set: &PropSet<V>) {
     }
 }
 
-/// The snapshots handed out, held weakly: a live one's values are live.
-pub(crate) struct Snapshots<V>(Vec<Weak<Buffer<V>>>);
-
-impl<V> Default for Snapshots<V> {
-    fn default() -> Self {
-        Self(Vec::new())
-    }
-}
-
-impl<V: Value> Snapshots<V> {
-    /// Hold SNAP weakly; the dead are dropped as the list doubles.
-    pub(crate) fn register(&mut self, snap: &Arc<Buffer<V>>) {
-        if self.0.len() == self.0.capacity() {
-            self.0.retain(|w| w.strong_count() > 0);
-        }
-        self.0.push(Arc::downgrade(snap));
-    }
-
-    /// Walk the live snapshots and drop the dead. WALK holds each until
-    /// it ends, so no address it keeps is freed meanwhile.
-    pub(crate) fn walk(&mut self, walk: &mut LiveWalk<'_, V>) {
-        let live: Vec<Arc<Buffer<V>>> = self.0.iter().filter_map(Weak::upgrade).collect();
-        self.0.retain(|w| w.strong_count() > 0);
-        for snap in &live {
-            walk.buffer(snap);
-        }
-        walk.held.extend(live);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ops::Op;
-    use crate::props::tests::V;
+    use crate::buffer::Place;
+    use crate::ops::{Insert, Op};
     use crate::props::{Key, Typed};
-    use crate::store::{Store, TextId};
+    use crate::rows::{Item, Row, Rows, load};
+    use crate::store::{Store, TextId, Txn};
     use crate::text::Piece;
+    use std::cell::{Cell, RefCell};
+    use std::sync::Arc;
 
     const ID: TextId = TextId(1);
+    const KEY: Key = Key(1);
+    /// The twin's handles: its id, plus this.
+    const TWIN: u32 = 1_000;
 
-    /// A store holding one text of LEN bytes.
-    fn store(len: usize) -> Store<V> {
+    thread_local! {
+        /// Live copies of each handle on this thread.
+        static COUNTS: RefCell<Vec<i64>> = RefCell::new(vec![0; 2 * TWIN as usize]);
+        /// Handle clones on this thread.
+        static CLONES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// A counted handle, as the VM's: making or cloning one adds a live
+    /// copy, dropping one takes it away.
+    #[derive(Debug, PartialEq)]
+    enum H {
+        Imm(u64),
+        Keys(Vec<Key>),
+        Handle(u32),
+    }
+
+    fn bump(id: u32, by: i64) {
+        COUNTS.with(|c| c.borrow_mut()[id as usize] += by);
+    }
+
+    fn count(id: u32) -> i64 {
+        COUNTS.with(|c| c.borrow()[id as usize])
+    }
+
+    fn clones() -> usize {
+        CLONES.with(Cell::get)
+    }
+
+    /// The handles with a live copy, those below TWIN or the twin's.
+    fn counted(twin: bool) -> Vec<u32> {
+        let ids = if twin { TWIN..2 * TWIN } else { 0..TWIN };
+        ids.filter(|&id| count(id) > 0).collect()
+    }
+
+    impl H {
+        fn new(id: u32) -> Self {
+            bump(id, 1);
+            H::Handle(id)
+        }
+    }
+
+    impl Clone for H {
+        fn clone(&self) -> Self {
+            match self {
+                H::Imm(n) => H::Imm(*n),
+                H::Keys(k) => H::Keys(k.clone()),
+                H::Handle(id) => {
+                    CLONES.with(|c| c.set(c.get() + 1));
+                    H::new(*id)
+                }
+            }
+        }
+    }
+
+    impl Drop for H {
+        fn drop(&mut self) {
+            if let H::Handle(id) = self {
+                bump(*id, -1);
+            }
+        }
+    }
+
+    impl Value for H {
+        fn is_nil(&self) -> bool {
+            matches!(self, H::Keys(k) if k.is_empty())
+        }
+        fn key_list(keys: &[Key]) -> Self {
+            H::Keys(keys.to_vec())
+        }
+        fn fixnum(n: u64) -> Self {
+            H::Imm(n)
+        }
+    }
+
+    fn set(id: u32) -> PropSet<H> {
+        PropSet::default().put(KEY, &H::new(id), &Typed::None)
+    }
+
+    /// The handles WALKING reports, the walk dropped before they are read.
+    fn walked(walking: impl FnOnce(&mut LiveWalk<'_, H>)) -> Vec<u32> {
+        let mut ids = Vec::new();
+        let mut report = |v: &H| {
+            if let H::Handle(id) = v {
+                ids.push(*id);
+            }
+        };
+        walking(&mut LiveWalk::new(&mut report));
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
+    /// A deterministic stream of numbers below N.
+    fn stream(seed: u64) -> impl FnMut(usize) -> usize {
+        let mut s = seed;
+        move |n| {
+            s = s.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            usize::try_from(s >> 33).unwrap_or(0) % n
+        }
+    }
+
+    /// A random edit, its handles OFF past their ids.
+    fn random_op(next: &mut impl FnMut(usize) -> usize, len: usize, off: u32) -> Op<H> {
+        let id = u32::try_from(next(40)).unwrap_or(0) + off;
+        let a = next(len);
+        let b = a + 1 + next((len - a).min(8));
+        match next(4) {
+            0 => Op::Props {
+                range: a..b,
+                edit: PropEdit::Put {
+                    key: KEY,
+                    value: H::new(id),
+                    typed: Typed::None,
+                },
+            },
+            1 => Op::Props {
+                range: a..b,
+                edit: PropEdit::Set {
+                    runs: vec![(b - a, set(id))],
+                },
+            },
+            2 => Op::Insert(Insert {
+                at: a,
+                piece: Piece::plain("yy"),
+                props: vec![(2, set(id))],
+                before_markers: false,
+                moves_point: false,
+            }),
+            _ => Op::Delete {
+                range: a..(a + 1).min(len),
+                keep: false,
+            },
+        }
+    }
+
+    /// A store of one text, 64 bytes.
+    fn store() -> Store<H> {
         let mut store = Store::default();
-        store.insert(ID, Buffer::new(&Piece::plain(&"x".repeat(len)), true));
+        store.insert(ID, Buffer::new(&Piece::plain(&"x".repeat(64)), true));
         store
     }
 
-    fn put(store: &mut Store<V>, at: usize, n: u32) {
-        let op = Op::Props {
-            range: at..at + 1,
-            edit: PropEdit::Put {
-                key: Key(1),
-                value: V::N(n),
-                typed: Typed::None,
-            },
-        };
-        let mut place = store.head(ID).map(Buffer::whole).expect("held");
+    fn whole(store: &Store<H>) -> Place {
+        store.head(ID).map_or(Place::whole(0), Buffer::whole)
+    }
+
+    fn apply(store: &mut Store<H>, op: Op<H>) {
+        let mut place = whole(store);
         assert!(matches!(store.apply(ID, op, &mut place), Some(Ok(_))));
     }
 
-    /// Enough ops elsewhere that the log drops what came before.
-    fn push_out_of_the_log(store: &mut Store<V>) {
-        for k in 0..9_000 {
-            put(store, 1, 1_000 + k % 7);
+    /// What the walk finds in the store, its snapshots and an open
+    /// transaction is exactly what the counts keep live.
+    fn check(store: &Store<H>, snaps: &[Arc<Buffer<H>>], txn: Option<&Txn<H>>, twin: bool) {
+        let found = walked(|w| {
+            store
+                .head(ID)
+                .into_iter()
+                .chain(snaps.iter().map(|s| &**s))
+                .for_each(|b| w.buffer(b));
+            if let Some(txn) = txn {
+                w.buffer(txn.buffer());
+                txn.ops().iter().for_each(|op| w.op(op));
+            }
+        });
+        assert_eq!(counted(twin), found);
+    }
+
+    /// One random step on STORE (snapshots and transactions too) and the
+    /// same edit on TWIN, which takes neither.
+    fn step(
+        next: &mut impl FnMut(usize) -> usize,
+        (store, twin): (&mut Store<H>, &mut Store<H>),
+        snaps: &mut Vec<Arc<Buffer<H>>>,
+    ) {
+        let len = store.head(ID).map_or(1, |b| b.text().len_bytes()).max(2) - 1;
+        let seed = next(1 << 30) as u64;
+        let op = |off| random_op(&mut stream(seed), len, off);
+        match next(10) {
+            0 => snaps.extend(store.snapshot(ID)),
+            1 if !snaps.is_empty() => drop(snaps.swap_remove(next(snaps.len()))),
+            2 => {
+                let mut txn = store.begin(ID, whole(store)).expect("held");
+                assert!(txn.apply(op(0)).is_ok());
+                check(store, snaps, Some(&txn), false);
+                if next(2) == 0 {
+                    assert!(store.commit(txn).is_ok());
+                    apply(twin, op(TWIN));
+                }
+            }
+            3 => {
+                for k in 0..3_000_u32 {
+                    let n = k % 3;
+                    let put = |off| Op::Props {
+                        range: 0..1,
+                        edit: PropEdit::Put {
+                            key: KEY,
+                            value: H::new(39 - n + off),
+                            typed: Typed::None,
+                        },
+                    };
+                    apply(store, put(0));
+                    apply(twin, put(TWIN));
+                }
+            }
+            _ => {
+                apply(store, op(0));
+                apply(twin, op(TWIN));
+            }
         }
     }
 
-    fn reported(store: &mut Store<V>) -> (Vec<V>, usize) {
-        let mut out = Vec::new();
-        let mut report = |v: &V| out.push(v.clone());
+    /// The counts keep live exactly what the walk finds, through edits,
+    /// snapshots, transactions and log trims; with the snapshots gone they
+    /// are a twin's that never took one, and with everything gone, zero.
+    #[test]
+    fn counted_handles_keep_live_exactly_what_the_store_holds() {
+        let (mut main, mut twin) = (store(), store());
+        let mut snaps = Vec::new();
+        let mut next = stream(11);
+        for _ in 0..300 {
+            step(&mut next, (&mut main, &mut twin), &mut snaps);
+            check(&main, &snaps, None, false);
+            check(&twin, &[], None, true);
+        }
+        snaps.clear();
+        for id in 0..TWIN {
+            assert_eq!(count(id), count(id + TWIN), "handle {id}");
+        }
+        drop((main, twin));
+        assert!(counted(false).is_empty() && counted(true).is_empty());
+    }
+
+    /// A walk keeps alive what it walked, until it ends: a buffer it was
+    /// lent and dropped after cannot be freed and its address reused.
+    #[test]
+    fn a_walk_holds_what_it_walked_until_it_ends() {
+        let mut b = Buffer::new(&Piece::plain("ab"), true);
+        let mut place = b.whole();
+        let op = Op::Props {
+            range: 0..1,
+            edit: PropEdit::Set {
+                runs: vec![(1, set(7))],
+            },
+        };
+        assert!(b.apply(op, &mut place).is_ok());
+        let mut report = |_: &H| {};
         let mut walk = LiveWalk::new(&mut report);
-        store.live_handles(&mut walk);
-        let visits = walk.visits();
-        (out, visits)
+        walk.buffer(&b);
+        drop(b);
+        assert!(count(7) > 0);
+        drop(walk);
+        assert_eq!(count(7), 0);
     }
 
+    fn row(text: &str, id: u32, token: u64) -> Item<H> {
+        Item::Row(Row {
+            text: text.to_owned(),
+            runs: vec![(1, set(id))],
+            token: Some(token),
+        })
+    }
+
+    /// A reader's text keeps its values live past a log trim, the slot's
+    /// replacement and the writer's teardown, whether it loaded before or
+    /// first loads after; once every reader lets go, nothing is.
     #[test]
-    fn every_value_the_head_or_its_log_holds_is_reported() {
-        let mut s = store(8);
-        put(&mut s, 0, 1);
-        put(&mut s, 0, 2);
-        put(&mut s, 3, 3);
-        let (values, _) = reported(&mut s);
-        for n in [1, 2, 3] {
-            assert!(values.contains(&V::N(n)), "{n}");
+    fn a_reader_keeps_its_values_past_the_writers_teardown() {
+        let mut rows = Rows::open(Key(30), &[row("started", 5, 1)]).expect("opens");
+        let slot = rows.slot();
+        let before = load(&slot);
+        rows.replace(1, &[row("ended", 6, 1)]).expect("row 1");
+        for k in 0..9_000 {
+            rows.append(&[row("x", 7 + k % 2, 2 + u64::from(k))])
+                .expect("appends");
         }
-        push_out_of_the_log(&mut s);
-        let (values, _) = reported(&mut s);
-        assert!(
-            !values.contains(&V::N(1)),
-            "overwritten, and out of the log"
-        );
-        assert!(values.contains(&V::N(2)) && values.contains(&V::N(3)));
-    }
-
-    #[test]
-    fn a_value_only_a_dropped_snapshot_held_is_not_reported() {
-        let mut s = store(8);
-        put(&mut s, 0, 5);
-        push_out_of_the_log(&mut s);
-        let snap = s.snapshot(ID);
-        put(&mut s, 0, 6);
-        let (values, _) = reported(&mut s);
-        assert!(values.contains(&V::N(5)) && values.contains(&V::N(6)));
-        drop(snap);
-        let (values, _) = reported(&mut s);
-        assert!(!values.contains(&V::N(5)));
-        assert!(values.contains(&V::N(6)));
-    }
-
-    #[test]
-    fn nodes_two_snapshots_share_are_visited_once() {
-        let mut s = store(20_000);
-        for at in (0..20_000).step_by(2) {
-            put(&mut s, at, u32::try_from(at).unwrap_or(0));
-        }
-        let (_, head) = reported(&mut s);
-        let snaps: Vec<_> = (0..8)
-            .map(|k| {
-                put(&mut s, 2 * k + 1, 7);
-                s.snapshot(ID)
+        assert!(rows.head().since(before.version()).is_none(), "trimmed");
+        rows.publish();
+        let both = |after: &Buffer<H>| {
+            walked(|w| {
+                w.buffer(&before);
+                w.buffer(after);
             })
-            .collect();
-        let (_, all) = reported(&mut s);
-        assert!(head > 10_000, "{head}");
-        assert!(all - head < 8 * 100, "{head} alone, {all} with 8 snapshots");
-        drop(snaps);
+        };
+        assert_eq!(counted(false), both(rows.head()));
+        drop(rows);
+        let after = load(&slot);
+        assert_eq!(counted(false), both(&after));
+        assert!(count(5) > 0 && count(6) > 0);
+        drop((before, after, slot));
+        assert!(counted(false).is_empty());
+    }
+
+    /// What a snapshot, a publish and a put under a held snapshot clone:
+    /// no handle for the first two, and for the put only the sets it
+    /// makes, whatever the text's runs.
+    #[test]
+    fn a_handle_is_cloned_only_when_a_set_or_an_op_is_made() {
+        let mut s = Store::default();
+        s.insert(ID, Buffer::new(&Piece::plain(&"x".repeat(20_000)), true));
+        for at in (0..20_000).step_by(2) {
+            let op = Op::Props {
+                range: at..at + 1,
+                edit: PropEdit::Set {
+                    runs: vec![(1, set(u32::try_from(at % 900).unwrap_or(0)))],
+                },
+            };
+            apply(&mut s, op);
+        }
+        let before = clones();
+        let snap = s.snapshot(ID);
+        assert_eq!(clones(), before, "a snapshot");
+        let put = |at| Op::Props {
+            range: at..at + 1,
+            edit: PropEdit::Put {
+                key: Key(2),
+                value: H::new(901),
+                typed: Typed::None,
+            },
+        };
+        apply(&mut s, put(4_000));
+        assert!(clones() - before <= 2, "{} for one put", clones() - before);
+        drop(snap);
+        let mut rows = Rows::open(Key(30), &[row("a", 5, 1)]).expect("opens");
+        rows.append(&[row("b", 6, 2)]).expect("appends");
+        let before = clones();
+        rows.publish();
+        assert_eq!(clones(), before, "a publish");
     }
 }

@@ -4,6 +4,7 @@
 //! copies only the nodes on its path (`Arc::make_mut`), so a snapshot taken
 //! before the write keeps its own. Nothing a reader does mutates a node.
 
+#[cfg(test)]
 use crate::live::Seen;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -131,6 +132,7 @@ fn grow<T: Item>(link: &mut Link<T>, at: usize, by: usize) {
     n.fix();
 }
 
+#[cfg(test)]
 fn walk_new<T>(link: Option<&Arc<Node<T>>>, seen: &mut Seen, f: &mut impl FnMut(&T)) {
     let Some(n) = link else { return };
     if seen.first(Arc::as_ptr(n)) {
@@ -156,6 +158,7 @@ impl<T: Item> Tree<T> {
     /// Calls F on the items of the nodes SEEN has not met, in order,
     /// skipping a subtree whose root it has: one shared whole with a
     /// version walked before.
+    #[cfg(test)]
     pub(crate) fn walk_new(&self, seen: &mut Seen, f: &mut impl FnMut(&T)) {
         walk_new(self.root.as_ref(), seen, f);
     }
