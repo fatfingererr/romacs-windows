@@ -26,7 +26,7 @@ pub use anchors::{AnchorId, Bias};
 pub use apply::{Delta, PropChange, Removed};
 pub use buffer::{Buffer, Error, Place};
 pub use ops::{Insert, Op, OverlayEdit, PropEdit};
-pub use props::{Key, PropSet, Typed, Value};
+pub use props::{Inherit, Key, PropSet, Typed, Value};
 pub use runs::Runs;
 pub use store::{CommitError, Store, TextId, Txn};
 pub use text::{Cursor, Piece, Text};

@@ -8,7 +8,7 @@ use crate::apply::Delta;
 use crate::ops::{Change, Insert, Op};
 use crate::overlays::Overlays;
 use crate::plist::PList;
-use crate::props::{self, DefaultNonsticky, PropSet, Value};
+use crate::props::{self, Inherit, PropSet, Value};
 use crate::runs::Runs;
 use crate::text::{Piece, Text};
 use std::ops::Range;
@@ -238,22 +238,21 @@ impl<V: Value> Buffer<V> {
     }
 
     /// An insertion of PIECE at PLACE's point, as GNU's `insert` makes it: the
-    /// text's own runs PROPS (none: no properties), or, when INHERIT gives
-    /// `text-property-default-nonsticky` (a buffer-local the VM reads), the
-    /// sticky properties around point merged under them
-    /// (`insert-and-inherit`).
+    /// text's own runs PROPS (none: no properties), or, given INHERIT
+    /// (`insert-and-inherit`), the sticky properties around point merged
+    /// under them.
     #[must_use]
     pub fn insert_op(
         &self,
         piece: Piece,
         props: Option<Vec<(usize, PropSet<V>)>>,
-        inherit: Option<&DefaultNonsticky>,
+        inherit: Option<&Inherit<V>>,
         place: &Place,
     ) -> Op<V> {
         let at = place.point;
         let own = props.unwrap_or_else(|| vec![(piece.len(), PropSet::default())]);
         let props = match inherit {
-            Some(defaults) => self.inherited(at, own, defaults),
+            Some(how) => self.inherited(at, own, how),
             None => own,
         };
         Op::Insert(Insert {
@@ -269,7 +268,7 @@ impl<V: Value> Buffer<V> {
         &self,
         at: usize,
         own: Vec<(usize, PropSet<V>)>,
-        defaults: &DefaultNonsticky,
+        how: &Inherit<V>,
     ) -> Vec<(usize, PropSet<V>)> {
         // The neighbours in the whole text: GNU inherits from text hidden by
         // the narrowing too (review S8).
@@ -284,7 +283,7 @@ impl<V: Value> Buffer<V> {
         let sticky = if at > 0 && left == right {
             left
         } else {
-            props::inherit(&left, &right, defaults)
+            props::inherit(&left, &right, how)
         };
         own.into_iter()
             .map(|(len, set)| {

@@ -6,7 +6,8 @@ use romacs_store::internal::encode;
 use romacs_store::ops::{OverlayEdit, PropEdit};
 use romacs_store::props::{FaceKey, Sticky, Typed};
 use romacs_store::{
-    AnchorId, Bias, Buffer, CommitError, Delta, Error, Insert, Key, Op, Piece, Place, Store, TextId,
+    AnchorId, Bias, Buffer, CommitError, Delta, Error, Inherit, Insert, Key, Op, Piece, Place,
+    Store, TextId,
 };
 use std::ops::{Deref, Range};
 use std::sync::Arc;
@@ -14,6 +15,8 @@ use support::{V, insert, text};
 
 const FACE: Key = Key(1);
 const REAR: Key = Key(2);
+const CATEGORY: Key = Key(3);
+const FRONT: Key = Key(4);
 
 fn id(serial: u32) -> AnchorId {
     AnchorId { origin: 0, serial }
@@ -46,9 +49,10 @@ impl Shown {
         assert!(self.b.narrow(&mut self.p, range).is_ok());
     }
     fn insert_here(&mut self, s: &str, inherit: bool) {
-        let op = self
-            .b
-            .insert_op(Piece::plain(s), None, inherit.then_some(&[][..]), &self.p);
+        self.insert_with(s, inherit.then(|| Inherit::plain(FRONT, REAR)).as_ref());
+    }
+    fn insert_with(&mut self, s: &str, how: Option<&Inherit<V>>) {
+        let op = self.b.insert_op(Piece::plain(s), None, how, &self.p);
         self.ok(op);
     }
 }
@@ -359,7 +363,7 @@ fn inheriting_sees_hidden_neighbours_and_keeps_a_run_whole() {
     assert_eq!(b.props_at(1).face(), Some(FaceKey(7)));
     let mut c = buffer("ab");
     let all = PropEdit::Put {
-        key: REAR,
+        key: FRONT,
         value: V::N(1),
         typed: Typed::FrontSticky(Sticky::All),
     };
@@ -387,4 +391,45 @@ fn a_parked_place_moves_with_another_buffers_edits() {
     let back = base.b.unpark(7).expect("parked");
     assert_eq!((back.point, back.begv, back.zv), (5, 2, 10));
     assert_eq!(base.b.unpark(7), None);
+}
+
+#[test]
+fn a_category_supplies_stickiness_at_insert_time() {
+    // `rear-nonsticky (face)` on the category's plist stops `face` at the
+    // end of the buffer; the VM answers the lookup when the insert runs.
+    let mut b = buffer("ab");
+    let face = PropEdit::Put {
+        key: FACE,
+        value: V::N(7),
+        typed: Typed::Face(FaceKey(7)),
+    };
+    let cat = PropEdit::Put {
+        key: CATEGORY,
+        value: V::N(1),
+        typed: Typed::None,
+    };
+    b.ok(Op::Props {
+        range: 0..2,
+        edit: face,
+    });
+    b.ok(Op::Props {
+        range: 0..2,
+        edit: cat,
+    });
+    let category = |set: &romacs_store::PropSet<V>, front: bool| {
+        (!front && set.get(CATEGORY).is_some()).then(|| Sticky::Keys(Arc::from([FACE])))
+    };
+    let how = Inherit {
+        category: &category,
+        ..Inherit::plain(FRONT, REAR)
+    };
+    let mut plain = buffer("");
+    plain.b = b.b.clone();
+    b.goto(2);
+    b.insert_with("X", Some(&how));
+    assert_eq!(b.props_at(2).face(), None);
+    assert!(b.props_at(2).get(CATEGORY).is_some());
+    plain.goto(2);
+    plain.insert_here("X", true);
+    assert_eq!(plain.props_at(2).face(), Some(FaceKey(7)));
 }

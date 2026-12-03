@@ -35,9 +35,8 @@ data, edited by serializable ops and transactions.
 
 ## Tests
 
-- `cargo test --offline -p romacs-store`: unit tests per module (the run
-  tree's depth over 100k alternating appends among them), and GNU semantics
-  in `crates/romacs-store/tests/gnu_semantics.rs`.
+- `cargo test --offline -p romacs-store`: unit tests per module, and GNU
+  semantics in `crates/romacs-store/tests/gnu_semantics.rs`.
 
 ## Traps
 
@@ -51,7 +50,8 @@ data, edited by serializable ops and transactions.
   insert. No replicas, ever.
 - Treap priorities come from one process-wide stream: per-tree seeds made
   appended one-run trees a spine.
-- Category stickiness is the VM's to lower: the store reads typed keys only.
+- Category stickiness is a lookup the VM answers at an inheriting insert
+  (`Inherit`), not a lowered value: GNU reads the plist at insert time.
 - Step 2's `buffer-undo-list` view keeps `eq`: one cons per op, made the
   first time Lisp reads it and kept by op id, so a second read returns the
   same cells. A `setcar` or `setcdr` on a view cell is found by a header bit
