@@ -32,6 +32,30 @@ mod tests {
         WROTE.with(std::cell::Cell::get) - before
     }
 
+    /// A write to an old char table stores into its entry, as any table
+    /// write does: `DIRTY` and its card, so a forked job sees it wrote.
+    /// The nodes are immutable, so the entry's new root is the write.
+    #[test]
+    fn a_write_dirties_the_char_tables_entry() {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        run(&mut vm, "(progn (defvar dirty-ct (make-char-table 'x)) (defvar dirty-st (copy-syntax-table)))");
+        let writes = [
+            ("dirty-ct", "(aset dirty-ct ?a 1)"),
+            ("dirty-ct", "(aset dirty-ct ?é 1)"),
+            ("dirty-ct", "(set-char-table-range dirty-ct '(#x3000 . #x23000) 'r)"),
+            ("dirty-st", "(modify-syntax-entry ?é \"w\" dirty-st)"),
+        ];
+        for (table, write) in writes {
+            vm.collect_compacting();
+            let index = run(&mut vm, table).index(0).unwrap() - 1;
+            assert!(vm.objects.old(index) && !vm.objects.stored_into(index), "{write}: clean before");
+            run(&mut vm, write);
+            let card = vm.objects.touched().iter().any(|run| run.contains(&index));
+            assert!(vm.objects.stored_into(index) && card, "{write}: the entry and its card are stored into");
+        }
+    }
+
     /// A table whose root lands where a freed table's was is still another
     /// table to what keys on serials; a copy, which shares its template's
     /// root, and a new table and a literal read each take a serial of their own.
@@ -808,7 +832,8 @@ pub(crate) fn writes_here() -> usize {
 
 use crate::epoch::born;
 /// The writes to char tables so far in this process, all tables counted
-/// together: what the collector's minor reads tables' nodes by.
+/// together: what the collector's minor reads tables' nodes by, and a
+/// flat view's fast check that no table it reads was written.
 static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub(crate) fn writes() -> u64 {
     WRITES.load(std::sync::atomic::Ordering::Relaxed)
@@ -1013,6 +1038,10 @@ impl CharTable {
     /// This table among all others, and how often it was written.
     pub(super) fn edits(&self) -> (u64, u64) {
         (self.serial, self.edits.get())
+    }
+    /// The table's identity: never another table's, its copies' included.
+    pub(super) fn serial(&self) -> u64 {
+        self.serial
     }
     pub(super) fn purpose(&self) -> Value {
         self.purpose

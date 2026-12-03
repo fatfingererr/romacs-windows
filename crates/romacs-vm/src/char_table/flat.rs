@@ -33,6 +33,10 @@ pub(crate) struct FlatTable {
     /// The versions it read: each table of the chain's, TABLE's first, and
     /// what each was then.
     chain: Box<[(Version, u64)]>,
+    /// The process's char table writes (`super::writes`) when CHAIN was
+    /// last found current: while none is made since, it still is.
+    // CELL(Plain)
+    checked: Cell<u64>,
     ascii: [Value; 128],
     // CELL(Passing): A char table's view, filled under a shared borrow with copies of the table's
     // entries; the VM drops its views as every collection starts (`clear_collection_caches`), so
@@ -99,7 +103,14 @@ impl FlatTables {
     /// Value and no other object takes it.
     #[inline]
     fn place(&self, table: Value) -> Option<usize> {
-        let current = |view: &FlatTable| view.chain.iter().all(|(version, read)| version.get() == *read);
+        let current = |view: &FlatTable| {
+            let now = super::writes();
+            view.checked.get() == now
+                || (view.chain.iter().all(|(version, read)| version.get() == *read) && {
+                    view.checked.set(now);
+                    true
+                })
+        };
         if let Some(view) = self.views.get(self.last.get()).filter(|view| view.table == table) {
             return current(view).then(|| self.last.get());
         }
@@ -264,6 +275,7 @@ impl Vm {
             self.flat_tables.views[place].used = used;
             return true;
         }
+        let checked = Cell::new(super::writes());
         let mut ascii = [Value::NIL; 128];
         if !self.char_table_flattens(table) || self.char_table_fill(table, 0, &mut ascii).is_err() {
             self.flat_tables.views.retain(|view| view.table != table);
@@ -276,7 +288,7 @@ impl Vm {
             at = t.parent();
         }
         let planes = [const { OnceCell::new() }; CharTable::LEN >> 16];
-        let view = FlatTable { table, chain: chain.into_boxed_slice(), ascii, planes, pages: Cell::new(0), used };
+        let view = FlatTable { table, chain: chain.into_boxed_slice(), checked, ascii, planes, pages: Cell::new(0), used };
         let views = &mut self.flat_tables.views;
         let stale = views.iter().position(|view| view.table == table);
         match stale.or_else(|| views.iter().enumerate().min_by_key(|(_, view)| view.used).map(|(oldest, _)| oldest)) {

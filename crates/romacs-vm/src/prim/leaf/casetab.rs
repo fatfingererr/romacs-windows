@@ -227,7 +227,7 @@ impl Leaf<'_> {
 
     pub(crate) fn native_case_mapping(&self, table: Value, kind: usize) -> bool {
         let Some(Object::CharTable(table)) = self.vm.object_if(table) else { return false };
-        self.vm.native_case_serials[kind] == table.edits().0
+        self.vm.native_case_serials[kind] == table.serial()
     }
 
     /// The current buffer's downcase (DOWN) or upcase table to read a
