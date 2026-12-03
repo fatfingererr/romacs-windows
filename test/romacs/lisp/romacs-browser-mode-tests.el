@@ -359,12 +359,37 @@ a press selects the window."
 clicks and drags, and the wheel to the page."
   (dolist (state '(normal insert passthrough))
     (let ((map (romacs-browser--state-map state)))
-      (dolist (event '(down-mouse-1 double-down-mouse-1 S-down-mouse-3))
+      (dolist (event '(down-mouse-1 double-down-mouse-1 S-down-mouse-3 C-down-mouse-1 M-down-mouse-2))
         (should (eq (lookup-key map (vector event)) 'romacs-browser-mouse-down)))
       (dolist (event '(mouse-1 drag-mouse-1 double-mouse-1 triple-mouse-1 mouse-2 mouse-3))
         (should (eq (lookup-key map (vector event)) 'romacs-browser-mouse-up)))
-      (dolist (event '(wheel-up wheel-down wheel-left wheel-right))
+      (dolist (event '(wheel-up wheel-down wheel-left wheel-right C-wheel-up M-wheel-down))
         (should (eq (lookup-key map (vector event)) 'romacs-browser-mouse-wheel))))))
+
+(ert-deftest romacs-browser-drag-ends-in-its-own-window ()
+  "A drag that ends in another window, or outside any, moves and releases
+on the page it began on, in that page's window's coordinates, clamped to
+its body."
+  (romacs-browser-tests--with-stub
+    (save-window-excursion
+      (delete-other-windows)
+      (let* ((buffer (romacs-browser-make-buffer (romacs-browser-tests--file dir "a.html" "<title>A</title>")))
+             (page (buffer-local-value 'romacs-browser-page buffer))
+             (cell romacs-browser-text-cell))
+        (switch-to-buffer buffer)
+        (let* ((left (selected-window))
+               (right (split-window-right))
+               (at (lambda (window x y) (list window 1 (cons x y) 0 nil 1 (cons 0 0) nil (cons 0 0) cell))))
+          (set-window-buffer right (get-buffer-create "*scratch*"))
+          (pcase-let ((`(,l ,top ,r ,bottom) (window-body-pixel-edges left))
+                      (`(,rl ,rt) (window-body-pixel-edges right)))
+            (romacs-browser-mouse-up (list 'drag-mouse-1 (funcall at left 3 2) (funcall at right 1 1)))
+            (should (romacs-browser-tests--logged
+                     log (format "mouse %d up %d %d" page (* 8 (min (- r l 1) (- (+ rl 1) l)))
+                                 (* 16 (max 0 (min (- bottom top 1) (- (+ rt 1) top)))))))
+            (romacs-browser-mouse-up (list 'drag-mouse-1 (funcall at left 3 2) (list (selected-frame) nil (cons 2 9999) 0)))
+            (should (romacs-browser-tests--logged log (format "mouse %d up %d %d" page (* 8 (- 2 l)) (* 16 (- bottom top 1)))))))
+        (kill-buffer buffer)))))
 
 ;;;; Pages on the real helper
 
