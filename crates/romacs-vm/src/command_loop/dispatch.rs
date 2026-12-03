@@ -24,7 +24,7 @@ fn own(vm: &mut Vm, name: Known) -> bool {
 const NATIVE: &[(Known, &str, &[Known])] = &[
     (Known::OtherWindow, "other-window",
      &[Known::WindowNoOtherP, Known::NextWindow, Known::PreviousWindow, Known::WindowParameter, Known::SelectWindow]),
-    (Known::KeyboardQuit, "keyboard-quit", &[Known::DeactivateMark, Known::RegionActiveP]),
+    (Known::KeyboardQuit, "keyboard-quit", &[]),
 ];
 
 /// The native twin to call for COMMAND, a symbol: its subr while COMMAND

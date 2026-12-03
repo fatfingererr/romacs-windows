@@ -109,4 +109,19 @@ variables it may change and the watcher calls it made."
           (unless (equal want got) (push (list setup :lisp want :native got) differences))))
       (should-not differences))))
 
+;; `deactivate-mark' is also a variable every command sets, so its
+;; function cell cannot be told unwritten: the twin calls it, advice and
+;; all, instead of standing in for it.
+(ert-deftest native-commands-keyboard-quit-calls-deactivate-mark ()
+  (setq deactivate-mark nil)
+  (let ((native (romacs--native-command 'keyboard-quit)) calls)
+    (should native)
+    (advice-add 'deactivate-mark :before (lambda (&rest _) (push 'deactivate calls)) '((name . native-commands-test)))
+    (unwind-protect
+        (with-temp-buffer
+          (let ((mark-active nil) (defining-kbd-macro nil) (debug-on-quit nil))
+            (should (equal (condition-case err (funcall native) (quit err)) '(quit)))))
+      (advice-remove 'deactivate-mark 'native-commands-test))
+    (should (equal calls '(deactivate)))))
+
 ;;; native-commands-tests.el ends here
