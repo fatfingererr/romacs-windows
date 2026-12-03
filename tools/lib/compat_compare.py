@@ -97,7 +97,10 @@ def journey_keys(run, unit):
 
 
 def compare(base, cand):
-    """The verdicts: packages, interface journeys and interface suites."""
+    """The verdicts: packages, interface journeys and interface suites.
+    A run of the journeys alone has no ERT part: it reads as empty."""
+    empty = dict(units={}, files={}, loads={})
+    base, cand = dict(base, ert=base.get('ert') or empty), dict(cand, ert=cand.get('ert') or empty)
     packages, interface = [], []
     for name, unit in sorted(base['ert']['units'].items()):
         if unit['part'] == 'packages':
@@ -159,11 +162,12 @@ def run_summary(run):
     """One run's counts, per part: its ERT tests (selected, started, passed,
     failed, skipped, missing), its files' classes, its load checks, and its
     journeys per display (selected, run, stable, flaky, errors)."""
-    units = run['ert']['units']
+    ert = run.get('ert') or dict(units={}, files={}, loads={})
+    units = ert['units']
     lines = []
     for part in ('packages', 'interface'):
         files = sorted({f for u in units.values() if u['part'] == part for f in u['files']})
-        entries = [run['ert']['files'][f] for f in files if f in run['ert']['files']]
+        entries = [ert['files'][f] for f in files if f in ert['files']]
         outcomes = [o for e in entries for o in e['tests'].values()]
         count = {o: outcomes.count(o) for o in ('passed', 'failed', 'skipped', 'quit', 'missing')}
         classes = {c: sum(e['status'] == c for e in entries) for c in ('pass', 'fail', 'timeout', 'incomplete', 'empty')}
@@ -172,7 +176,7 @@ def run_summary(run):
                      f"started={len(outcomes) - count['missing']} passed={count['passed']} "
                      f"failed={count['failed'] + count['quit']} skipped={count['skipped']} "
                      f"files: {' '.join(f'{k}={v}' for k, v in classes.items() if v)}")
-    loads = run['ert'].get('loads', {})
+    loads = ert.get('loads', {})
     lines.append(f"load checks: {len(loads)}, loaded {sum(v['loaded'] for v in loads.values())}")
     journeys = run.get('journeys', {})
     for display in sorted({k.split(':', 1)[0] for k in journeys}):

@@ -65,6 +65,12 @@ class CompareTest(unittest.TestCase):
         self.assertIn('MISS suite test test/gnu/test/lisp/simple-tests.el: s2: skipped', text)
         self.assertIn('interface suites: 1/2', text)
 
+    def test_runs_of_the_journeys_alone_compare(self):
+        base = run_record()
+        del base['ert']
+        text = compat_compare.render(compat_compare.compare(base, copy.deepcopy(base)))
+        self.assertIn('interface journeys: 1/1 pass (100.0%)', text)
+
     def test_a_test_the_baseline_failed_is_not_owed(self):
         base, cand = run_record(), run_record()
         cand['ert']['files']['test/pkg-tests.el']['tests'].pop('t2')

@@ -7,7 +7,8 @@
 ;; point, mark and modified flag; the window tree with each window's buffer,
 ;; point and start; the head of the kill ring; the echo area and the
 ;; minibuffer; and the files under the private HOME.  It reads state only.
-;; Paths under HOME read as "~".  Buffers whose text is a log of the
+;; Paths under HOME read as "~", and a position or size counts the text
+;; so read, so a longer path to the private HOME moves no position.  Buffers whose text is a log of the
 ;; session rather than the journey's result (*Messages*, the probe's) and
 ;; the session's own state files are left out: they vary between two runs
 ;; of one build.
@@ -55,6 +56,11 @@ UUIDs as <uuid>, and the matches of `compat-capture-volatile' replaced."
   (let ((home (file-name-as-directory (expand-file-name "~"))))
     (replace-regexp-in-string (regexp-quote home) "~/" string t t)))
 
+(defun compat-capture--at (position)
+  "POSITION in the current buffer (widened) as a position in its steady text."
+  (and position
+       (1+ (length (compat-capture--steady (buffer-substring-no-properties (point-min) position))))))
+
 (defun compat-capture--buffer (buffer)
   (with-current-buffer buffer
     (save-restriction
@@ -62,19 +68,24 @@ UUIDs as <uuid>, and the matches of `compat-capture-volatile' replaced."
       (let ((text (compat-capture--steady (buffer-substring-no-properties (point-min) (point-max)))))
         (list :name (compat-capture--steady (buffer-name))
               :mode (symbol-name major-mode)
-              :size (buffer-size)
+              :size (length text)
               :hash (secure-hash 'sha1 (encode-coding-string text 'utf-8-emacs))
               :head (substring text 0 (min (length text) compat-capture-text-head))
-              :point (point)
-              :mark (mark t)
+              :point (compat-capture--at (point))
+              :mark (compat-capture--at (mark t))
               :mark-active (and mark-active t)
               :modified (and (buffer-modified-p) t)
               :file (and buffer-file-name (compat-capture--steady buffer-file-name)))))))
 
+(defun compat-capture--window-at (window position)
+  "POSITION in WINDOW's buffer as `compat-capture--at' counts it."
+  (with-current-buffer (window-buffer window)
+    (save-restriction (widen) (compat-capture--at position))))
+
 (defun compat-capture--window (window)
   (list :buffer (compat-capture--steady (buffer-name (window-buffer window)))
-        :point (window-point window)
-        :start (window-start window)
+        :point (compat-capture--window-at window (window-point window))
+        :start (compat-capture--window-at window (window-start window))
         :lines (window-total-height window)
         :columns (window-total-width window)
         :selected (eq window (selected-window))))
