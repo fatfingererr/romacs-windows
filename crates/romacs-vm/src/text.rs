@@ -909,6 +909,11 @@ impl Text {
         let piece = Piece::internal(inserted).map_err(|unheld| self.body.unheld(r.start, unheld))?;
         self.replace_piece_checked(r, piece)
     }
+    /// Replace character-boundary range R with a pre-built store PIECE.
+    pub(crate) fn replace_piece(&mut self, r: Range<ByteOffset>, piece: Piece) -> Result<()> {
+        self.validate_range(&r)?;
+        self.replace_piece_checked(r, piece)
+    }
     fn replace_piece_checked(&mut self, r: Range<ByteOffset>, piece: Piece) -> Result<()> {
         if r.is_empty() && piece.is_empty() {
             return Ok(());

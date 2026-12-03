@@ -553,7 +553,7 @@ impl TextDigests {
 }
 
 /// The digest of the text in CHUNKS, read where they lie.
-fn chunks_digest<'a>(chunks: impl Iterator<Item = &'a [u8]>) -> u64 {
+pub(crate) fn chunks_digest<'a>(chunks: impl Iterator<Item = &'a [u8]>) -> u64 {
     chunks.fold(0xcbf2_9ce4_8422_2325u64, |hash, chunk| {
         chunk.iter().fold(hash, |hash, b| (hash ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
     })

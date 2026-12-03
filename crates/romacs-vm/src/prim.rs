@@ -1979,6 +1979,7 @@ mod leaf {
                 Some(data::Object::Finalizer(_)) => Kind::Finalizer,
                 Some(data::Object::Thread) => Kind::Thread,
                 Some(data::Object::Backing(_)) => Kind::Backing,
+                Some(data::Object::FileChunks(_)) => Kind::Invalid,
                 Some(data::Object::Treesit(t)) => match &**t {
                     crate::treesit::Object::Parser(_) => Kind::TreesitParser,
                     crate::treesit::Object::Node(_) => Kind::TreesitNode,

@@ -1376,6 +1376,26 @@ impl AnnotatedBuffer {
 
         Ok(())
     }
+    /// Replace RANGE with a pre-built multibyte store PIECE.
+    pub(crate) fn replace_piece_with_bias(
+        &mut self,
+        range: Range<ByteOffset>,
+        piece: romacs_store::Piece,
+        before: bool,
+    ) -> Result<()> {
+        let a = u32::try_from(range.start.0).map_err(|_| "buffer too large")?;
+        let b = u32::try_from(range.end.0).map_err(|_| "buffer too large")?;
+        let len = u32::try_from(piece.len()).map_err(|_| "buffer too large")?;
+        self.anchors
+            .extent()
+            .checked_sub(b.checked_sub(a).ok_or("invalid range")?)
+            .and_then(|n| n.checked_add(len))
+            .ok_or("buffer too large")?;
+        self.text.replace_piece(range, piece)?;
+        assert!(self.anchors.delete(a, b));
+        self.insert_anchors(a, len, before);
+        Ok(())
+    }
     fn insert_anchors(&mut self, pos: u32, len: u32, before: bool) {
         let adjust = !before && len != 0 && !self.reversed_pairs.is_empty();
         if adjust {

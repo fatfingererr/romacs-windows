@@ -1237,6 +1237,50 @@ impl Input {
         Ok(bytes)
     }
 
+    /// At most LIMIT bytes from OFFSET, read directly into CHUNK_BYTES-sized
+    /// buffers so the buffer store can take them without copying.
+    // HOST(block): reads what open_input opened: blocks on a FIFO, socket or device, pure on a regular file
+    pub fn read_range_chunks(&mut self, offset: u64, limit: u64, chunk_bytes: usize) -> io::Result<Vec<Vec<u8>>> {
+        let read = blocking("read-range", "block", || self.live_read_range_chunks(offset, limit, chunk_bytes));
+        crate::flight::checked("read-range", || self.3.what(), || (), |()| {
+            crate::flight::outcome(&read, |chunks| crate::flight::chunks_digest(chunks.iter().map(Vec::as_slice)))
+        });
+        read
+    }
+
+    fn live_read_range_chunks(&mut self, offset: u64, limit: u64, chunk_bytes: usize) -> io::Result<Vec<Vec<u8>>> {
+        use std::io::{Read, Seek, SeekFrom};
+        let step = chunk_bytes.max(1);
+        if let Some(captured) = &mut self.2 {
+            captured.at = usize::try_from(offset).unwrap_or(usize::MAX);
+            let slice = captured.take(usize::try_from(limit).unwrap_or(usize::MAX))?;
+            return Ok(slice.chunks(step).map(<[u8]>::to_vec).collect());
+        }
+        self.0.seek(SeekFrom::Start(offset))?;
+        let size = self.0.metadata().map_or(0, |m| m.len()).saturating_sub(offset).min(limit);
+        let mut remaining = limit;
+        let mut chunks = Vec::with_capacity(usize::try_from(size).unwrap_or(0).div_ceil(step));
+        while remaining > 0 {
+            let want = usize::try_from(remaining.min(step as u64)).unwrap_or(step);
+            let mut buf = vec![0u8; want];
+            let mut filled = 0;
+            while filled < want {
+                match self.0.read(&mut buf[filled..]) {
+                    Ok(0) => break,
+                    Ok(n) => filled += n,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+            if filled == 0 { break; }
+            buf.truncate(filled);
+            remaining -= filled as u64;
+            chunks.push(buf);
+            if filled < want { break; }
+        }
+        Ok(chunks)
+    }
+
     /// One read into BUFFER: the count, 0 at the end.
     // HOST(block): reads what open_input opened: blocks on a FIFO, socket or device, pure on a regular file
     pub fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {

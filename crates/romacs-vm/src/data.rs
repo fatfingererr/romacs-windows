@@ -140,6 +140,10 @@ pub(super) enum Object {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     Backing(crate::frozen::Backing),
+    /// Chunked raw bytes read by `insert-file-contents` before coding
+    /// completes, moved zero-copy into `romacs_store::Piece`.
+    // GC_CLASS(Free)
+    FileChunks(Box<Vec<Vec<u8>>>),
     /// A free table entry (table.rs `sweep`): no Value names it but a
     /// stale one, which finds no object here. Never in an image, whose
     /// tables are dense (gc.rs `collect_compacting`).
@@ -179,7 +183,7 @@ impl Object {
             | Object::WindowConfiguration(_) | Object::String(_) | Object::RawString(_) | Object::Vector(_)
             | Object::BoolVector(_) | Object::Record(_) | Object::CharTable(_) | Object::SubCharTable(_)
             | Object::MapKeymapCursor(_) | Object::Buffer(_) | Object::Marker(_) | Object::Overlay(_) | Object::Bytes(_)
-            | Object::ByteBuffer(_) | Object::HashTable(_) | Object::Obarray(_) | Object::Finalizer(_) | Object::Thread | Object::Free => None,
+            | Object::FileChunks(_) | Object::ByteBuffer(_) | Object::HashTable(_) | Object::Obarray(_) | Object::Finalizer(_) | Object::Thread | Object::Free => None,
         }
     }
 }
@@ -1659,6 +1663,7 @@ impl Vm {
                             | Object::Finalizer(_)
                             | Object::Thread
                             | Object::Backing(_)
+                            | Object::FileChunks(_)
                             | Object::Process(_)
                         | Object::HashTable(_)
                         | Object::SyntaxTable(_) => Err("array required".into()),
@@ -1717,6 +1722,7 @@ impl Vm {
                             | Object::Finalizer(_)
                             | Object::Thread
                             | Object::Backing(_)
+                            | Object::FileChunks(_)
                             | Object::Process(_)
                         | Object::HashTable(_)
                     | Object::SyntaxTable(_) => {
@@ -1763,6 +1769,7 @@ impl Vm {
                             | Object::Finalizer(_)
                             | Object::Thread
                             | Object::Backing(_)
+                            | Object::FileChunks(_)
                             | Object::Process(_)
                         | Object::HashTable(_)
                         | Object::SyntaxTable(_)

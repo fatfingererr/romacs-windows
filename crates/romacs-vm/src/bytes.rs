@@ -382,6 +382,7 @@ impl ByteBuffer {
         Ok(())
     }
     /// BYTES become the empty buffer's text, every marker staying at BEG.
+    #[cfg(test)]
     pub(crate) fn fill(&mut self, bytes: &[u8]) -> Result<()> {
         self.fill_piece(Piece::octets(bytes))
     }

@@ -12,6 +12,22 @@ use super::*;
 use crate::coordinates::{ByteOffset, CharOffset};
 use crate::properties::Key;
 
+/// Append byte range RANGE across CHUNKS into OUT.
+fn copy_chunk_range(chunks: &[Vec<u8>], range: std::ops::Range<usize>, out: &mut Vec<u8>) {
+    if range.is_empty() { return; }
+    let mut off = 0usize;
+    for chunk in chunks {
+        let end = off + chunk.len();
+        if end > range.start && off < range.end {
+            let lo = range.start.saturating_sub(off);
+            let hi = range.end.min(end) - off;
+            out.extend_from_slice(&chunk[lo..hi]);
+        }
+        off = end;
+        if off >= range.end { break; }
+    }
+}
+
 /// What GNU's insert/write code reads about `current_buffer` before it acts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BufferShape {
@@ -267,6 +283,114 @@ impl Leaf<'_> {
         Ok(inserted)
     }
 
+    /// Insert a pre-built store PIECE before point (never moving PT), recording
+    /// undo and bumping display version. Returns characters inserted.
+    pub fn insert_piece_before_point(&mut self, piece: romacs_store::Piece) -> std::result::Result<usize, Fault> {
+        let index = self.vm.buffer_index().map_err(Fault::Error)?;
+        let unmodified = !self.vm.buffer_state(Value::reference(index + 1, 0)).map_err(Fault::Error)?.modified();
+        let marks = self.vm.family_record(index);
+        let inserted = self.insert_raw_piece_before_point(index, piece);
+        self.vm.family_fetch(marks);
+        let (inserted, at) = inserted?;
+        if inserted > 0 {
+            self.vm.display_state.version += 1;
+            self.vm.record_insert(index, at, inserted as i64, unmodified).map_err(Fault::Error)?;
+        }
+        Ok(inserted)
+    }
+
+    fn insert_raw_piece_before_point(&mut self, index: usize, piece: romacs_store::Piece) -> std::result::Result<(usize, i64), Fault> {
+        let mut target = self.vm.text_at_mut(index).map_err(Fault::Error)?;
+        let at = target.read().point();
+        let before = target.read().len_chars();
+        target.replace_piece(at..at, piece).map_err(Fault::Error)?;
+        target.set_point(at);
+        let inserted = target.read().len_chars() - before;
+        let pos = target.read().position(at).map_err(Fault::Error)?;
+        Ok((inserted, pos))
+    }
+
+    /// Allocate a GC-managed `FileChunks` holder for streamed file reads.
+    pub fn make_file_chunks(&mut self, chunks: Vec<Vec<u8>>) -> Value {
+        self.vm.allocate_object(data::Object::FileChunks(Box::new(chunks)))
+    }
+
+    /// Whether VALUE is a `FileChunks` holder.
+    pub fn is_file_chunks(&self, value: Value) -> bool {
+        matches!(self.vm.object_if(value), Some(data::Object::FileChunks(_)))
+    }
+
+    /// Total byte length of a `FileChunks` or string VALUE.
+    pub fn file_bytes_len(&self, value: Value) -> std::result::Result<usize, Fault> {
+        if let Some(data::Object::FileChunks(chunks)) = self.vm.object_if(value) {
+            return Ok(chunks.iter().map(Vec::len).sum());
+        }
+        Ok(self.string_view(value)?.bytes().len())
+    }
+
+    /// Take the owned chunk buffers out of a `FileChunks` value without copying.
+    pub fn take_file_chunks(&mut self, value: Value) -> Option<Vec<Vec<u8>>> {
+        let index = value.index_if(0)?.checked_sub(1)?;
+        if !matches!(self.vm.objects.get(index), Some(data::Object::FileChunks(_))) {
+            return None;
+        }
+        let data::Object::FileChunks(chunks) = self.vm.objects.entry_mut(index) else {
+            return None;
+        };
+        Some(std::mem::take(&mut **chunks))
+    }
+
+    /// Scan a `FileChunks` value for `\r` and `\n` bytes without copying.
+    /// Returns `None` if VALUE is not a `FileChunks` object.
+    pub fn file_chunks_scan_eol(&self, value: Value) -> Option<(bool, bool)> {
+        let Some(data::Object::FileChunks(chunks)) = self.vm.object_if(value) else {
+            return None;
+        };
+        let (mut has_cr, mut has_lf) = (false, false);
+        for chunk in chunks.iter() {
+            if !has_cr && memchr::memchr(b'\r', chunk).is_some() { has_cr = true; }
+            if !has_lf && memchr::memchr(b'\n', chunk).is_some() { has_lf = true; }
+            if has_cr && has_lf { break; }
+        }
+        Some((has_cr, has_lf))
+    }
+
+    /// Copy the 1 KiB head and optional 15 KiB tail sample from a `FileChunks`
+    /// (or unibyte string) value for `set-auto-coding-function`.
+    pub fn file_chunks_sample(&self, value: Value, tail: Option<usize>) -> std::result::Result<Vec<u8>, Fault> {
+        let Some(data::Object::FileChunks(chunks)) = self.vm.object_if(value) else {
+            let view = self.string_view(value)?;
+            let bytes = view.bytes();
+            return Ok(match tail {
+                Some(t) => [&bytes[..bytes.len().min(1024)], &bytes[t.min(bytes.len())..bytes.len().min(t.saturating_add(15 * 1024))]].concat(),
+                None => bytes.to_vec(),
+            });
+        };
+        let total: usize = chunks.iter().map(Vec::len).sum();
+        if total == 0 { return Ok(Vec::new()); }
+        let Some(tail_start) = tail else {
+            let mut out = Vec::with_capacity(total);
+            for chunk in chunks.iter() { out.extend_from_slice(chunk); }
+            return Ok(out);
+        };
+        let tail_end = total.min(tail_start.saturating_add(15 * 1024));
+        let mut out = Vec::with_capacity(1024 + tail_end.saturating_sub(tail_start));
+        copy_chunk_range(chunks, 0..total.min(1024), &mut out);
+        copy_chunk_range(chunks, tail_start..tail_end, &mut out);
+        Ok(out)
+    }
+
+    /// Flatten a `FileChunks` value into a unibyte Lisp string for fallback decoding.
+    pub fn file_chunks_into_string(&mut self, value: Value) -> std::result::Result<Value, Fault> {
+        let Some(chunks) = self.take_file_chunks(value) else {
+            return Ok(value);
+        };
+        let total: usize = chunks.iter().map(Vec::len).sum();
+        let mut flat = Vec::with_capacity(total);
+        for chunk in chunks { flat.extend_from_slice(&chunk); }
+        Ok(self.make_string(flat, false))
+    }
+
     /// `insert_before_point`'s edit of buffer INDEX: the characters
     /// inserted and their position.
     fn insert_raw_before_point(&mut self, index: usize, bytes: &[u8], multibyte: bool) -> std::result::Result<(usize, i64), Fault> {
@@ -362,6 +486,20 @@ impl Leaf<'_> {
         };
         *self.vm.objects.entry_mut(index) = replacement;
         Ok(())
+    }
+
+    /// GNU insert_from_gap_1 into the empty current unibyte buffer from a store PIECE.
+    pub fn fileio_fill_piece(&mut self, piece: romacs_store::Piece) -> std::result::Result<(), Fault> {
+        self.vm.current_text_mut().and_then(|mut t| t.fill_raw_piece(piece)).map_err(Fault::Error)
+    }
+
+    /// decide_coding_unwind's chunk-preserving text half: returns `(chunks, multibyte)`.
+    pub fn fileio_take_chunks(&mut self) -> std::result::Result<(Vec<Vec<u8>>, bool), Fault> {
+        let index = self.vm.buffer_index().map_err(Fault::Error)?;
+        let marks = self.vm.family_record(index);
+        let taken = self.vm.text_at_mut(index).and_then(|mut t| t.take_raw_chunks());
+        self.vm.family_fetch(marks);
+        taken.map_err(Fault::Error)
     }
 
     /// GNU insert_from_gap_1 into the empty current unibyte buffer: BYTES

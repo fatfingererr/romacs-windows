@@ -99,8 +99,8 @@ fn count(r: &[Value]) -> i64 { r[INSERTED].integer_value().expect("inserted regi
 pub(super) struct Read {
     pub orig: Value,
     pub args: [Value; 4],
-    /// The file's bytes; None for a visited file that could not be opened.
-    pub bytes: Option<Vec<u8>>,
+    /// The file's bytes in 32 KiB chunks; None for a visited missing file.
+    pub bytes: Option<Vec<Vec<u8>>>,
     pub modtime: VisitedModtime,
     pub errno: i32,
     pub empty_undo: bool,
@@ -143,8 +143,8 @@ pub(super) fn start(cx: &mut Leaf<'_>, read: Read) -> Next {
     let mut r = vec![Value::NIL; REGISTERS];
     r[ORIG] = read.orig;
     r[VISIT..=REPLACE].copy_from_slice(&read.args);
-    let inserted = read.bytes.as_ref().map_or(0, Vec::len);
-    if let Some(bytes) = read.bytes { r[BYTES] = cx.make_string(bytes, false); }
+    let inserted = read.bytes.as_ref().map_or(0, |chunks| chunks.iter().map(Vec::len).sum());
+    if let Some(chunks) = read.bytes { r[BYTES] = cx.make_file_chunks(chunks); }
     r[INSERTED] = fixnum(inserted as i64)?;
     r[MODTIME] = modtime_value(cx, read.modtime)?;
     r[ERRNO] = fixnum(read.errno.into())?;
@@ -273,15 +273,8 @@ pub(super) fn closure_then(cx: &mut Leaf<'_>, source: &str, then: crate::prim::T
 /// sees the first 1 KiB and the last 3 KiB of the range (as GNU reads them
 /// into a 16 KiB buffer) as the unibyte text of " *code-converting-work*".
 fn auto_coding_work(cx: &mut Leaf<'_>, r: Vec<Value>) -> Next {
-    let bytes = cx.string_view(r[BYTES])?.bytes().to_vec();
-    if bytes.is_empty() { return alist(cx, r, Value::NIL); }
-    let sample = match r[TAIL].integer_value() {
-        Some(tail) => {
-            let tail = &bytes[tail as usize..bytes.len().min(tail as usize + 16 * 1024 - 1024)];
-            [&bytes[..1024], tail].concat()
-        }
-        None => bytes,
-    };
+    let sample = cx.file_chunks_sample(r[BYTES], r[TAIL].integer_value().map(|t| t as usize))?;
+    if sample.is_empty() { return alist(cx, r, Value::NIL); }
     let mut r = r;
     r[DATA] = cx.make_string(sample, false);
     closure_then(cx, "(lambda (romacs--name romacs--n romacs--directory romacs--sample)
@@ -382,10 +375,16 @@ fn decide_closure(cx: &mut Leaf<'_>, closure: Value, saved: &[Value]) -> Next {
     let undo = var(cx, "buffer-undo-list")?;
     let tail = cx.cons(undo, buffer);
     r[DATA] = cx.cons(multibyte, tail);
-    let bytes = if r[BYTES] == Value::NIL { vec![] } else { cx.string_view(r[BYTES])?.bytes().to_vec() };
     cx.fileio_set_multibyte_flag(false)?;
     cx.bset("buffer-undo-list", Value::TRUE)?;
-    cx.fileio_fill_raw(&bytes)?;
+    if r[BYTES] != Value::NIL {
+        if let Some(chunks) = cx.take_file_chunks(r[BYTES]) {
+            cx.fileio_fill_piece(romacs_store::Piece::from_raw_chunks(chunks, false))?;
+        } else {
+            let bytes = cx.string_view(r[BYTES])?.bytes().to_vec();
+            cx.fileio_fill_raw(&bytes)?;
+        }
+    }
     let args = vec![name, r[INSERTED], r[ORIG], r[VISIT], r[BEG], r[END], buffer, r[DATA]];
     Ok(Step::Call { f: closure, args, then: empty_decided, saved: r })
 }
@@ -394,7 +393,7 @@ fn empty_decided(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     let mut r = saved.to_vec();
     // decide_coding_unwind left the bytes, possibly edited, in DATA's car.
     let (bytes, _) = cx.pair(r[DATA]).expect("decide data");
-    let n = cx.string_view(bytes)?.bytes().len();
+    let n = cx.file_bytes_len(bytes)?;
     if r[BYTES] != Value::NIL { r[BYTES] = bytes; }
     r[INSERTED] = fixnum(n as i64)?;
     r[DATA] = Value::NIL;
@@ -409,10 +408,13 @@ fn empty_decided(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
 fn undecide_now(cx: &mut Leaf<'_>, data: Value) -> std::result::Result<(), Fault> {
     let (multibyte, rest) = cx.pair(data).ok_or_else(|| Fault::Wrong("consp", data))?;
     let (undo, _) = cx.pair(rest).ok_or_else(|| Fault::Wrong("consp", rest))?;
-    let bytes = cx.fileio_take_raw()?;
-    let unibyte = cx.buffer_shape()?.unibyte;
+    let (chunks, multibyte_text) = cx.fileio_take_chunks()?;
     // Text Lisp left multibyte goes back as its internal bytes.
-    let bytes = cx.make_string(bytes, !unibyte);
+    let bytes = if multibyte_text {
+        cx.make_string(chunks.into_iter().next().unwrap_or_default(), true)
+    } else {
+        cx.make_file_chunks(chunks)
+    };
     cx.fileio_set_multibyte_flag(multibyte != Value::NIL)?;
     cx.bset("buffer-undo-list", undo)?;
     cx.setcar(data, bytes)?;
@@ -514,12 +516,122 @@ fn decided(cx: &mut Leaf<'_>, r: Vec<Value>) -> Next {
             let f = cx.intern("set-buffer-multibyte");
             return Ok(Step::Call { f, args: vec![Value::NIL], then: made_unibyte, saved: r });
         }
+        let mut r = r;
+        if let Some(inserted) = try_stream_insert(cx, &mut r, true)? {
+            return after_inserted(cx, r, inserted);
+        }
         let decoded = decode(cx, &r)?;
         cx.fileio_set_multibyte_flag(false)?;
         return insert_decoded(cx, r, decoded);
     }
+    let mut r = r;
+    if let Some(inserted) = try_stream_insert(cx, &mut r, false)? {
+        return after_inserted(cx, r, inserted);
+    }
     let decoded = decode(cx, &r)?;
     insert_decoded(cx, r, decoded)
+}
+
+#[derive(Clone, Copy)]
+enum StreamKind {
+    Raw,
+    Utf8,
+}
+
+/// Check whether `r[CODING]` is an identity-on-bytes coding with Unix (or
+/// inhibited/CR-free) EOL so chunks can stream straight into `romacs-store`.
+fn stream_plan(cx: &mut Leaf<'_>, r: &[Value]) -> std::result::Result<Option<(StreamKind, Value)>, Fault> {
+    if r[BYTES] == Value::NIL || count(r) == 0 || !cx.is_file_chunks(r[BYTES]) {
+        return Ok(None);
+    }
+    let coding = r[CODING];
+    let spec = cx.coding_spec(coding)?;
+    let attrs = cx.vector_get(spec, fixnum(0)?)?;
+    if cx.vector_get(attrs, fixnum(9)?)? != Value::NIL {
+        return Err(refuse("insert-file-contents with a post-read-conversion coding system"));
+    }
+    if cx.vector_get(attrs, fixnum(6)?)? != Value::NIL {
+        return Err(refuse("insert-file-contents with a decoding translation table"));
+    }
+    if cx.vector_get(attrs, fixnum(7)?)? != Value::NIL
+        || cx.vector_get(attrs, fixnum(10)?)? != Value::NIL
+        || cx.vector_get(attrs, fixnum(24)?)? != Value::NIL
+    {
+        return Ok(None);
+    }
+    let kind = cx.vector_get(attrs, fixnum(3)?)?;
+    let stream_kind = if kind == cx.intern("raw-text") {
+        StreamKind::Raw
+    } else if kind == cx.intern("utf-8") {
+        StreamKind::Utf8
+    } else {
+        return Ok(None);
+    };
+    let eols = cx.vector_get(spec, fixnum(2)?)?;
+    let inhibit_eol = var(cx, "inhibit-eol-conversion")? != Value::NIL;
+    if inhibit_eol || eols == cx.intern("unix") {
+        return Ok(Some((stream_kind, coding)));
+    }
+    if cx.kind(eols) == crate::prim::leaf::Kind::Vector {
+        let Some((has_cr, has_lf)) = cx.file_chunks_scan_eol(r[BYTES]) else { return Ok(None) };
+        if has_cr { return Ok(None); }
+        let final_coding = if has_lf { cx.vector_get(eols, fixnum(0)?)? } else { coding };
+        return Ok(Some((stream_kind, final_coding)));
+    }
+    Ok(None)
+}
+
+/// If a mixed UTF-8/raw piece contains an Emacs-extended `0xf4..=0xfb` raw byte,
+/// recover the exact original octets so the fallback decoder handles `>U+10FFFF`
+/// and five-byte refusals identically to GNU.
+fn extended_utf8_raw_octets(piece: &romacs_store::Piece) -> Option<Vec<u8>> {
+    let internal = piece.to_internal();
+    let has_extended = internal
+        .windows(2)
+        .any(|w| w[0] == 0xc1 && (0xb4..=0xbb).contains(&w[1]));
+    if !has_extended {
+        return None;
+    }
+    let mut raw = Vec::with_capacity(internal.len());
+    let mut i = 0;
+    while i < internal.len() {
+        if matches!(internal[i], 0xc0 | 0xc1) && i + 1 < internal.len() {
+            raw.push(((internal[i] & 1) << 6) | (internal[i + 1] & 0x3f) | 0x80);
+            i += 2;
+        } else {
+            raw.push(internal[i]);
+            i += 1;
+        }
+    }
+    Some(raw)
+}
+
+/// Stream 32 KiB file chunks directly into the current buffer's `romacs-store`
+/// without flattening when the decided coding is identity on bytes.
+fn try_stream_insert(cx: &mut Leaf<'_>, r: &mut [Value], switch_unibyte: bool) -> std::result::Result<Option<usize>, Fault> {
+    let Some((kind, final_coding)) = stream_plan(cx, r)? else { return Ok(None) };
+    let Some(chunks) = cx.take_file_chunks(r[BYTES]) else { return Ok(None) };
+    let target_multibyte = !cx.buffer_shape()?.unibyte && !switch_unibyte;
+    let piece = match kind {
+        StreamKind::Raw => romacs_store::Piece::from_raw_chunks(chunks, target_multibyte),
+        StreamKind::Utf8 => {
+            let piece = romacs_store::Piece::from_bytes_chunks(chunks, target_multibyte);
+            if target_multibyte && piece.has_raw()
+                && let Some(raw) = extended_utf8_raw_octets(&piece)
+            {
+                r[BYTES] = cx.make_string(raw, false);
+                return Ok(None);
+            }
+            piece
+        }
+    };
+    if switch_unibyte {
+        cx.fileio_set_multibyte_flag(false)?;
+    }
+    let inserted = cx.insert_piece_before_point(piece)?;
+    r[CODING] = final_coding;
+    r[BYTES] = Value::NIL;
+    Ok(Some(inserted))
 }
 
 /// fileio.c:4684-4880, REPLACE of a non-empty accessible region: the
@@ -644,7 +756,7 @@ fn decode(cx: &mut Leaf<'_>, r: &[Value]) -> std::result::Result<Option<(Value, 
 }
 
 fn decode_bytes(cx: &mut Leaf<'_>, r: &[Value]) -> std::result::Result<Option<(Value, Value)>, Fault> {
-    let (bytes, coding) = (r[BYTES], r[CODING]);
+    let (bytes, coding) = (cx.file_chunks_into_string(r[BYTES])?, r[CODING]);
     let spec = cx.coding_spec(coding)?;
     let attrs = cx.vector_get(spec, fixnum(0)?)?;
     if cx.vector_get(attrs, fixnum(9)?)? != Value::NIL {
@@ -698,6 +810,10 @@ fn insert_decoded(cx: &mut Leaf<'_>, mut r: Vec<Value>, decoded: Option<(Value, 
         if multibyte { cx.fileio_copy_string_properties(text)?; }
         r[CODING] = name;
     }
+    after_inserted(cx, r, inserted)
+}
+
+fn after_inserted(cx: &mut Leaf<'_>, mut r: Vec<Value>, inserted: usize) -> Next {
     r[INSERTED] = fixnum(inserted as i64)?;
     // fileio.c:5132: signal_after_change (PT, 0, INSERTED), point before the
     // text; a REPLACE's insert_from_buffer (4859) signals with point after
@@ -966,4 +1082,150 @@ fn format_done(cx: &mut Leaf<'_>, f: &[Value]) -> Next {
         cx.bset("buffer-undo-list", if old_undo == Value::TRUE { Value::TRUE } else { Value::NIL })?;
     }
     Ok(Step::Done(f[F_INSERTED]))
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use crate::Vm;
+    use std::io::Write;
+
+    fn temp_file(tag: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("romacs-ifc-stream-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{tag}.bin"));
+        let mut f = std::fs::File::create(&path).unwrap();
+        f.write_all(bytes).unwrap();
+        path
+    }
+
+    fn eval(form: &str) -> String {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        vm.eval_source_raw(
+            "(progn
+               (define-coding-system-internal 'raw-text ?t 'raw-text nil t nil nil nil nil 0 nil nil nil)
+               (define-coding-system-internal 'no-conversion ?= 'raw-text nil t nil nil nil nil 0 t nil 'unix)
+               (define-coding-system-alias 'binary 'no-conversion)
+               (define-coding-system-internal 'utf-8 ?U 'utf-8 nil t nil nil nil nil 0 nil nil nil nil)
+               (defun format-decode (_format length &optional _visit) length)
+               (defun insert-file-contents-literally (filename &optional visit beg end replace)
+                 (let ((coding-system-for-read 'no-conversion)
+                       (format-alist nil)
+                       (after-insert-file-functions nil))
+                   (insert-file-contents filename visit beg end replace))))",
+        )
+        .unwrap();
+        let v = vm.eval_source_raw(form).unwrap_or_else(|e| panic!("{form}: {e}"));
+        vm.display(v).unwrap()
+    }
+
+    /// 2-, 3-, and 4-byte UTF-8 sequences split right across 32 KiB chunk
+    /// boundaries decode as single characters under both `utf-8-unix` and `utf-8`.
+    #[test]
+    fn utf8_sequences_split_across_chunk_boundaries_decode_as_one_char() {
+        let mut data = Vec::new();
+        // Place a 2-byte char (é = C3 A9) across byte 32768 (starts at 32767).
+        data.resize(32 * 1024 - 1, b'a');
+        data.extend_from_slice("é".as_bytes());
+        // Place a 3-byte char (日 = E6 97 A5) across byte 65536 (starts at 65535).
+        data.resize(64 * 1024 - 1, b'b');
+        data.extend_from_slice("日".as_bytes());
+        // Place a 4-byte char (😀 = F0 9F 98 80) across byte 98304 (starts at 98302).
+        data.resize(96 * 1024 - 2, b'c');
+        data.extend_from_slice("😀".as_bytes());
+        data.extend_from_slice(b"\n");
+        let path = temp_file("split-utf8", &data);
+        let p = path.to_str().unwrap();
+        for coding in ["utf-8-unix", "utf-8"] {
+            let form = format!(
+                "(with-temp-buffer
+                   (let ((coding-system-for-read '{coding}))
+                     (let ((res (insert-file-contents {p:?})))
+                       (list (car (cdr res)) (buffer-size) last-coding-system-used
+                             (char-after 32768) (char-after 65535) (char-after 98300)))))"
+            );
+            // Byte 32767 is char 32768 (é = 233).
+            // Before 日 (byte 65535): 32767 'a' + 1 'é' (2 bytes) + 32766 'b' = 65534 chars -> char 65535 is 日 (26085).
+            // Before 😀 (byte 98302): 65534 + 1 '日' (3 bytes) + 32764 'c' = 98299 chars -> char 98300 is 😀 (128512).
+            // Total chars: 98299 + 1 '😀' + 1 '\n' = 98301.
+            assert_eq!(
+                eval(&form),
+                "(98301 98301 utf-8-unix 233 26085 128512)",
+                "coding {coding}"
+            );
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Multi-chunk raw-text, no-conversion, binary and literal reads preserve
+    /// raw bytes >= 0x80 and EOL rules across 32 KiB boundaries.
+    #[test]
+    fn raw_and_literal_streaming_across_chunks_matches_gnu() {
+        let mut data = vec![b'x'; 32 * 1024];
+        data.extend_from_slice(&[0xff, 0x80, b'\r', b'\n', 0xc3, 0xa9]);
+        let path = temp_file("raw-multi", &data);
+        let p = path.to_str().unwrap();
+        let form = format!(
+            "(list
+               (with-temp-buffer
+                 (let ((coding-system-for-read 'raw-text-unix))
+                   (let ((r (insert-file-contents {p:?})))
+                     (list (car (cdr r)) last-coding-system-used (char-after 32769) (char-after 32771)))))
+               (with-temp-buffer
+                 (let ((coding-system-for-read 'no-conversion))
+                   (let ((r (insert-file-contents {p:?})))
+                     (list (car (cdr r)) last-coding-system-used (char-after 32769) enable-multibyte-characters))))
+               (with-temp-buffer
+                 (set-buffer-multibyte nil)
+                 (let ((r (insert-file-contents-literally {p:?})))
+                   (list (car (cdr r)) last-coding-system-used (char-after 32769) enable-multibyte-characters)))
+               (with-temp-buffer
+                 (let ((coding-system-for-read 'raw-text))
+                   (let ((r (insert-file-contents {p:?})))
+                     (list (car (cdr r)) last-coding-system-used (char-after 32771))))))"
+        );
+        // 32768 + 6 = 32774 bytes; CRLF under raw-text -> raw-text-dos strips \r -> 32773 chars, char 32771 is \n (10).
+        // Under raw-text-unix, char 32769 is #x3fffff (4194303), char 32771 is \r (13).
+        assert_eq!(
+            eval(&form),
+            "((32774 raw-text-unix 4194303 13) (32774 no-conversion 4194303 t) (32774 no-conversion 255 nil) (32773 raw-text-dos 10))"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// `after-insert-file-functions` and `format-decode` run on streamed text
+    /// in GNU's order, and Emacs-extended UTF-8 (> U+10FFFF) falls back cleanly.
+    #[test]
+    fn streamed_insert_runs_hooks_and_extended_utf8_fallback() {
+        let mut data = vec![b'a'; 32 * 1024 + 5];
+        data.push(b'\n');
+        let path = temp_file("hooks", &data);
+        let p = path.to_str().unwrap();
+        let form = format!(
+            "(let ((seen nil))
+               (with-temp-buffer
+                 (let ((coding-system-for-read 'utf-8-unix)
+                       (after-insert-file-functions
+                         (list (lambda (n)
+                                 (setq seen (cons (list n (buffer-size)) seen))
+                                 (save-excursion (goto-char (point-max)) (insert \"!\"))
+                                 (+ n 1)))))
+                   (let ((r (insert-file-contents {p:?})))
+                     (list (car (cdr r)) (buffer-size) (char-before (point-max)) seen)))))"
+        );
+        assert_eq!(eval(&form), "(32775 32775 33 ((32774 32774)))");
+        let _ = std::fs::remove_file(&path);
+
+        // Emacs extended UTF-8 (> U+10FFFF: F4 90 80 80 = #x110000) falls back to decode_bytes.
+        let ext = temp_file("ext-utf8", b"a\xf4\x90\x80\x80\n");
+        let ep = ext.to_str().unwrap();
+        let ext_form = format!(
+            "(with-temp-buffer
+               (let ((coding-system-for-read 'utf-8-unix))
+                 (insert-file-contents {ep:?})
+                 (list (buffer-size) (char-after 2) last-coding-system-used)))"
+        );
+        assert_eq!(eval(&ext_form), "(3 1114112 utf-8-unix)");
+        let _ = std::fs::remove_file(&ext);
+    }
 }

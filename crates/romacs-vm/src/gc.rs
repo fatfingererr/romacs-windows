@@ -1162,6 +1162,34 @@ impl Vm {
     /// Allocated heap accounting; unreachable objects are included until collection.
     /// After collection these are retained/live counts, excluding compiler and image.
     pub fn heap_stats(&self) -> HeapStats {
+        fn object_storage_bytes(o: &data::Object, capacity: bool, native_nodes: &mut HashSet<usize>) -> usize {
+            match o {
+                data::Object::Float(_) | data::Object::Finalizer(_) | data::Object::Thread | data::Object::Backing(_) | data::Object::Free => 0,
+                data::Object::Bignum(n) => size_of::<num_bigint::BigInt>() + n.bits().div_ceil(64) as usize * size_of::<u64>(),
+                data::Object::Window(w) => w.storage_bytes(),
+                data::Object::Frame(f) => f.storage_bytes(),
+                data::Object::Terminal(t) => t.storage_bytes(),
+                data::Object::WindowConfiguration(c) => c.storage_bytes(),
+                data::Object::Sqlite(h) => h.storage_bytes(),
+                data::Object::Treesit(t) => t.storage_bytes(),
+                data::Object::Process(p) => p.storage_bytes(),
+                data::Object::String(v) | data::Object::RawString(v) => v.storage_bytes(capacity),
+                data::Object::Bytes(v) => if capacity { v.capacity() } else { v.len() },
+                data::Object::FileChunks(chunks) => chunks.iter().map(|c| if capacity { c.capacity() } else { c.len() }).sum(),
+                data::Object::BoolVector(v) => size_of::<data::BoolVector>() + if capacity { v.bytes.capacity() } else { v.bytes.len() },
+                data::Object::ByteBuffer(b) => size_of::<bytes::ByteBuffer>() + b.storage_bytes(capacity),
+                data::Object::Marker(_) => size_of::<annotations::Marker>(),
+                data::Object::Overlay(o) => size_of::<annotations::Overlay>() + (if capacity { o.properties.capacity() } else { o.properties.len() }) * size_of::<(Value, Value)>(),
+                data::Object::Vector(v) | data::Object::Record(v) => (if capacity { v.capacity() } else { v.len() }) * size_of::<Value>(),
+                data::Object::CharTable(t) => t.storage_bytes_seen(capacity, native_nodes),
+                data::Object::SubCharTable(node) => char_table::CharTableNode::storage_bytes(node, capacity, native_nodes),
+                data::Object::MapKeymapCursor(c) => c.storage_bytes(capacity, native_nodes),
+                data::Object::Buffer(t) => size_of::<annotations::AnnotatedBuffer>() + t.storage_bytes(capacity),
+                data::Object::SyntaxTable(t) => size_of_val(t) + t.len() * size_of::<(u32, romacs_regex::SyntaxClass)>(),
+                data::Object::HashTable(t) => t.storage_bytes(capacity),
+                data::Object::Obarray(t) => t.storage_bytes(capacity),
+            }
+        }
         let mut s = self.gc_stats;
         s.allocations += (self.heap_objects() - self.gc_retained) as u64;
         s.live_objects = self.heap_objects();
@@ -1177,43 +1205,7 @@ impl Vm {
         s.live_bytes += self
             .objects
             .iter()
-            .map(|o| match o {
-                data::Object::Float(_) => 0,
-                data::Object::Bignum(n) => size_of::<num_bigint::BigInt>()
-                    + n.bits().div_ceil(64) as usize * size_of::<u64>(),
-                data::Object::Window(w) => w.storage_bytes(),
-                data::Object::Frame(f) => f.storage_bytes(),
-                data::Object::Terminal(t) => t.storage_bytes(),
-                data::Object::WindowConfiguration(c) => c.storage_bytes(),
-                data::Object::Sqlite(h) => h.storage_bytes(),
-                data::Object::Treesit(t) => t.storage_bytes(),
-                data::Object::Finalizer(_) | data::Object::Thread | data::Object::Backing(_) | data::Object::Free => 0,
-                data::Object::Process(p) => p.storage_bytes(),
-                data::Object::String(v) | data::Object::RawString(v) => v.storage_bytes(false),
-                data::Object::Bytes(v) => v.len(),
-                data::Object::BoolVector(v) => size_of::<data::BoolVector>() + v.bytes.len(),
-                data::Object::ByteBuffer(b) => {
-                    size_of::<bytes::ByteBuffer>() + b.storage_bytes(false)
-                }
-                data::Object::Marker(_) => size_of::<annotations::Marker>(),
-                data::Object::Overlay(o) => {
-                    size_of::<annotations::Overlay>()
-                        + o.properties.len() * size_of::<(Value, Value)>()
-                }
-                data::Object::Vector(v) | data::Object::Record(v) => v.len() * std::mem::size_of::<Value>(),
-                data::Object::CharTable(t) => t.storage_bytes_seen(false, &mut native_nodes),
-                data::Object::SubCharTable(node) => char_table::CharTableNode::storage_bytes(node, false, &mut native_nodes),
-                data::Object::MapKeymapCursor(c) => c.storage_bytes(false, &mut native_nodes),
-                data::Object::Buffer(t) => {
-                    size_of::<annotations::AnnotatedBuffer>() + t.storage_bytes(false)
-                }
-                data::Object::SyntaxTable(t) => {
-                    size_of_val(t)
-                        + t.len() * size_of::<(u32, romacs_regex::SyntaxClass)>()
-                }
-                data::Object::HashTable(t) => t.storage_bytes(false),
-                data::Object::Obarray(t) => t.storage_bytes(false),
-            })
+            .map(|o| object_storage_bytes(o, false, &mut native_nodes))
             .sum::<usize>();
         s.capacity_bytes = self.conses.capacity_bytes()
             + self.cells.capacity_bytes()
@@ -1228,43 +1220,7 @@ impl Vm {
             + self
                 .objects
                 .iter()
-                .map(|o| match o {
-                    data::Object::Float(_) => 0,
-                    data::Object::Bignum(n) => size_of::<num_bigint::BigInt>()
-                        + n.bits().div_ceil(64) as usize * size_of::<u64>(),
-                    data::Object::Window(w) => w.storage_bytes(),
-                    data::Object::Frame(f) => f.storage_bytes(),
-                    data::Object::Terminal(t) => t.storage_bytes(),
-                    data::Object::WindowConfiguration(c) => c.storage_bytes(),
-                    data::Object::Sqlite(h) => h.storage_bytes(),
-                    data::Object::Treesit(t) => t.storage_bytes(),
-                    data::Object::Finalizer(_) | data::Object::Thread | data::Object::Backing(_) | data::Object::Free => 0,
-                    data::Object::Process(p) => p.storage_bytes(),
-                    data::Object::String(v) | data::Object::RawString(v) => v.storage_bytes(true),
-                    data::Object::Bytes(v) => v.capacity(),
-                    data::Object::BoolVector(v) => size_of::<data::BoolVector>() + v.bytes.capacity(),
-                    data::Object::ByteBuffer(b) => {
-                        size_of::<bytes::ByteBuffer>() + b.storage_bytes(true)
-                    }
-                    data::Object::Marker(_) => size_of::<annotations::Marker>(),
-                    data::Object::Overlay(o) => {
-                        size_of::<annotations::Overlay>()
-                            + o.properties.capacity() * size_of::<(Value, Value)>()
-                    }
-                    data::Object::Vector(v) | data::Object::Record(v) => v.capacity() * std::mem::size_of::<Value>(),
-                    data::Object::CharTable(t) => t.storage_bytes_seen(true, &mut native_nodes),
-                    data::Object::SubCharTable(node) => char_table::CharTableNode::storage_bytes(node, true, &mut native_nodes),
-                    data::Object::MapKeymapCursor(c) => c.storage_bytes(true, &mut native_nodes),
-                    data::Object::Buffer(t) => {
-                        size_of::<annotations::AnnotatedBuffer>() + t.storage_bytes(true)
-                    }
-                    data::Object::SyntaxTable(t) => {
-                        size_of_val(t)
-                            + t.len() * size_of::<(u32, romacs_regex::SyntaxClass)>()
-                    }
-                    data::Object::HashTable(t) => t.storage_bytes(true),
-                    data::Object::Obarray(t) => t.storage_bytes(true),
-                })
+                .map(|o| object_storage_bytes(o, true, &mut native_nodes))
                 .sum::<usize>();
         s
     }
@@ -1714,7 +1670,7 @@ impl Vm {
                     data::Object::Frame(f) => f.visit_values(&mut |v| rewrite(v)),
                     data::Object::Terminal(t) => t.visit_values(&mut |v| rewrite(v)),
                     data::Object::WindowConfiguration(c) => c.visit_values(&mut |v| rewrite(v)),
-                    data::Object::Sqlite(_) | data::Object::Thread | data::Object::Backing(_) | data::Object::Free => {}
+                    data::Object::Sqlite(_) | data::Object::Thread | data::Object::Backing(_) | data::Object::FileChunks(_) | data::Object::Free => {}
                     data::Object::Treesit(t) => t.visit_values(&mut |v| rewrite(v)),
                     data::Object::Finalizer(function) => rewrite(function),
                     data::Object::Process(p) => p.visit_values(&mut |v| rewrite(v)),

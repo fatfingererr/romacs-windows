@@ -383,6 +383,13 @@ impl<'a> TextMut<'a> {
             Self::Unibyte(b) => b.replace(r, inserted),
         }
     }
+    /// Replace byte range R with a pre-built store PIECE.
+    pub(crate) fn replace_piece(&mut self, r: Range<ByteOffset>, piece: romacs_store::Piece) -> Result<()> {
+        match self {
+            Self::Multibyte(b) => b.replace_piece_with_bias(r, piece, false),
+            Self::Unibyte(b) => b.replace_piece(r, piece, false),
+        }
+    }
     /// Replace R with INSERTED; with BEFORE_MARKERS an insertion leaves
     /// every marker at it after the new bytes.
     pub(crate) fn replace_with_bias(
@@ -438,14 +445,55 @@ impl<'a> TextMut<'a> {
     }
     /// Fill an empty unibyte buffer with raw BYTES, leaving point and markers at BEG.
     pub(crate) fn fill_raw(&mut self, bytes: &[u8]) -> Result<()> {
+        self.fill_raw_piece(romacs_store::Piece::octets(bytes))
+    }
+    /// Fill an empty unibyte buffer with a unibyte store PIECE, leaving point
+    /// and markers at BEG.
+    pub(crate) fn fill_raw_piece(&mut self, piece: romacs_store::Piece) -> Result<()> {
         let Self::Unibyte(b) = self else {
             return Err("unibyte buffer required".into());
         };
-        let len = u32::try_from(bytes.len()).map_err(|_| "buffer too large")?;
+        let len = u32::try_from(piece.len()).map_err(|_| "buffer too large")?;
         if !b.anchors.grow(len) {
             return Err("buffer too large".into());
         }
-        b.fill(bytes)
+        b.fill_piece(piece)
+    }
+    /// Empty the buffer without recording a modification and return its text
+    /// as chunk buffers (unibyte octets) or a single internal-byte chunk
+    /// (when Lisp switched the buffer to multibyte), plus whether multibyte.
+    pub(crate) fn take_raw_chunks(&mut self) -> Result<(Vec<Vec<u8>>, bool)> {
+        match self {
+            Self::Unibyte(b) => {
+                let state = b.state.clone();
+                let len = b.len_bytes();
+                let mut chunks = Vec::new();
+                if let Ok(iter) = b.store_text().chunks(0..len) {
+                    for (slice, _) in iter {
+                        let bytes = match slice {
+                            romacs_store::Slice::Utf8(s) => s.as_bytes(),
+                            romacs_store::Slice::Raw(raw) | romacs_store::Slice::Verbatim(raw) => raw,
+                        };
+                        if !bytes.is_empty() {
+                            chunks.push(bytes.to_vec());
+                        }
+                    }
+                }
+                b.restriction = ByteOffset(0)..ByteOffset(len);
+                b.replace(ByteOffset(0)..ByteOffset(len), &[])?;
+                b.state = state;
+                Ok((chunks, false))
+            }
+            Self::Multibyte(t) => {
+                let modification = *t.state.modification;
+                let bytes = t.internal(ByteOffset(0)..ByteOffset(t.len_bytes()))?.into_owned();
+                t.widen();
+                let edited = t.replace(ByteOffset(0)..ByteOffset(bytes.len()), &[]);
+                *t.state.modification = modification;
+                edited?;
+                Ok((if bytes.is_empty() { Vec::new() } else { vec![bytes] }, true))
+            }
+        }
     }
     /// Empty the buffer without recording a modification and return all its
     /// bytes (internal bytes for multibyte, octets for unibyte).
