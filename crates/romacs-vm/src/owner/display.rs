@@ -14,7 +14,7 @@ use romacs_display_protocol::pane_picture::{PaneFrame, PaneHead, PanePicture};
 use romacs_display_protocol::submission::SubmittedWindow;
 use romacs_display_protocol::text_animation::TextAnimation;
 use romacs_display_protocol::{Color, DisplayWindowId, FrameGlyphBuffer};
-use romacs_layout_input::{FrameChrome, FrameSnapshot, PlacedWindowSnapshot, WindowEnd};
+use romacs_layout_input::{FrameChrome, FrameSnapshot, WindowEnd};
 use std::collections::{HashMap, HashSet};
 
 /// The host's half of an owner's display: the engine that lays its
@@ -172,10 +172,10 @@ impl Vm {
         let w = self.window(window)?;
         let (width, height, top) = (w.width, w.height, self.frame(self.top_frame(w.frame))?.id);
         let displayed = (self.display_state.width, self.display_state.height);
-        let leaves = self.snapshot_leaves(vec![id]);
+        let leaves = self.snapshot_leaves(vec![id], false);
         (self.display_state.width, self.display_state.height) = displayed;
-        let (x, y, mut snapshot) = leaves?.pop().ok_or("the pane's window has no lines")?;
-        snapshot.cursor_off = false;
+        let mut placed = leaves?.pop().ok_or("the pane's window has no lines")?;
+        placed.snapshot.cursor_off = false;
         let root = self.frame_of_id(top)?;
         let shown = self.pane_chrome(root)?;
         let chrome = FrameChrome { cursor: shown.cursor, style: shown.style, selected: shown.selected, minibuffer: shown.minibuffer, ..FrameChrome::default() };
@@ -185,7 +185,7 @@ impl Vm {
             fontsets: self.fontset_state(),
             width,
             height,
-            windows: vec![PlacedWindowSnapshot { x, y, snapshot }],
+            windows: vec![placed],
             background_alpha: self.frame_background_alpha(root)?,
             children: Vec::new(),
             tab_bar: None,

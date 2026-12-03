@@ -25,7 +25,7 @@ pub(crate) mod stream;
 mod dispatch;
 mod idle;
 mod keyremap;
-mod keyseq;
+pub(super) mod keyseq;
 mod read_char;
 mod step;
 mod turn;
@@ -36,12 +36,25 @@ pub(crate) use keyseq::{read_key_sequence, read_key_sequence_vs};
 pub(crate) use idle::idle_round;
 pub use idle::IdleRound;
 pub(crate) use read_char::read_filtered_event;
+pub(crate) use idle::special as special_host_key;
 pub(crate) use step::{command_loop_step, finish, reset};
 pub(crate) use turn::command_loop_prologue;
 pub(crate) use stream::{MAIN, Reads, Store, StreamId, Streams};
 use stream::Act;
 
 impl Vm {
+    /// The in-flight command variables parked with its keys.
+    pub(crate) fn turn_command_variables(&mut self) -> [Value; 9] {
+        TURN_COMMAND_VARIABLES.map(|name| get(self, name))
+    }
+
+    pub(crate) fn restore_turn_command_variables(&mut self, values: [Value; 9]) -> crate::Result<()> {
+        for (name, value) in TURN_COMMAND_VARIABLES.into_iter().zip(values) {
+            put_raw(self, name, value)?;
+        }
+        Ok(())
+    }
+
     /// The input streams.
     #[inline]
     pub(crate) fn streams(&self) -> &Streams {
@@ -135,6 +148,12 @@ impl Vm {
     }
 }
 
+impl Vm {
+    pub(crate) fn unread_before_owner_input(&mut self) -> bool {
+        self.deferred_event.is_some() || read_char::unread_p(self)
+    }
+}
+
 /// A step of the reader: `Err(())` when an escape waits in
 /// `propagated_escape` for the reader's caller.
 type Done<T> = std::result::Result<T, ()>;
@@ -177,6 +196,10 @@ fn var(vm: &mut Vm, name: impl Named) -> Value {
         _ => Value::NIL,
     }
 }
+
+const TURN_COMMAND_VARIABLES: [Known; 9] = [Known::DeactivateMark, Known::ThisCommandKeysShiftTranslated,
+    Known::RomacsCommandLoopLevel, Known::RomacsMinibufLevel, Known::ThisCommand,
+    Known::RealThisCommand, Known::ThisOriginalCommand, Known::CurrentPrefixArg, Known::LastCommandEvent];
 
 /// The input-stream cell the variable at SLOT is, when its redirect is that
 /// cell's: not while a world build tracks it, nor before its first access

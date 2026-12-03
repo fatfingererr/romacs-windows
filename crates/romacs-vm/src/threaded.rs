@@ -931,55 +931,29 @@ impl Vm {
     /// kernel's, or the stack outside any engine). Read while every engine is
     /// suspended, as in a collection (`may_collect(0)`).
     pub(crate) fn register_tops(&self) -> Vec<usize> {
-        let mut tops: Vec<Option<usize>> = vec![None; self.mutator.stack.depth() + 1];
-        for record in &self.mutator_rest.suspended {
-            debug_assert!(tops[record.file].is_none(), "one engine to a register file");
-            tops[record.file] = Some(record.top(self.register_file(record.file), &self.functions));
-        }
-        tops.into_iter().enumerate().map(|(i, top)| top.unwrap_or(self.register_file(i).len())).collect()
+        register_tops(&self.mutator, &self.mutator_rest, &self.functions)
     }
-    /// Register file I, in file order (`Registers::file`). A record's
-    /// `file` always names one (`suspend_code`).
-    fn register_file(&self, i: usize) -> &[Value] {
-        self.mutator.stack.file(i)
-    }
-    /// Every register slot a collection traces, file by file: each from 0 to
-    /// its traced end (`register_tops`). Every Value in them is valid.
+    /// All active and parked register roots, through each engine's live top.
     pub(crate) fn register_roots(&self) -> Vec<&[Value]> {
-        let tops = self.register_tops();
-        self.mutator.stack.files().zip(tops).map(|(f, t)| &f[..t]).collect()
+        std::iter::once((&self.mutator, &self.mutator_rest))
+            .chain(self.owner_turns.parked.iter().map(|turn| (&turn.mutator, &turn.rest)))
+            .flat_map(|(m, rest)| m.stack.files().zip(register_tops(m, rest, &self.functions)).map(|(f, t)| &f[..t]))
+            .collect()
     }
     /// Before marking: NIL over every slot an engine wrote above its top since
     /// the last collection, and its `stack_used` down to the top, and over
     /// what idle programs' last runs left in their registers, so no stale
     /// register keeps an object alive and none is traced later as a root.
     pub(crate) fn clear_dead_tails(&mut self) {
-        #[cfg(test)]
-        let mut cleared = 0;
-        for record in &mut self.mutator_rest.suspended {
-            let file = self.mutator.stack.file_mut(record.file);
-            let top = record.top(file, &self.functions);
-            let end = record.stack_used.clamp(top, file.len());
-            file[top..end].fill(Value::NIL);
-            #[cfg(test)]
-            { cleared += end - top; }
-            record.stack_used = top;
-            // Above `stack_used` a file holds NIL already: a missed raise of
-            // it fails here, over a window in every build (a stale slot there
-            // would outlive this collection's moves), the whole file under verify.
-            let above = &file[end..(end + WINDOW).min(file.len())];
-            assert!(above.iter().all(|&v| v == Value::NIL), "a register file holds a value above its engine's extent");
-            if self.gc_stress.verify || cfg!(debug_assertions) {
-                assert!(file[top..].iter().all(|&v| v == Value::NIL), "a register file holds a value above its engine's top");
-            }
+        let whole = self.gc_stress.verify || cfg!(debug_assertions);
+        clear_registers(&mut self.mutator, &mut self.mutator_rest, &self.functions, whole);
+        for turn in &mut self.owner_turns.parked {
+            clear_registers(&mut turn.mutator, &mut turn.rest, &self.functions, whole);
         }
-        #[cfg(test)]
-        CLEARED.with(|log| log.borrow_mut().push(cleared));
         // Idle programs' registers are not traced: what their last runs left
         // goes before anything moves (`Program::dirty`). Every idle program
         // must be reached here (`programs_mut`): one held anywhere else
         // across a collection would keep stale references.
-        let whole = self.gc_stress.verify || cfg!(debug_assertions);
         for program in self.programs_mut() {
             program.clear_registers(whole);
         }
@@ -1001,6 +975,39 @@ impl Vm {
         self.list_value(&rows)
     }
 }
+pub(super) fn register_tops(m: &mutator::Mutator, rest: &mutator::MutatorRest, functions: &[Arc<Function>]) -> Vec<usize> {
+    let mut tops = vec![None; m.stack.depth() + 1];
+    for record in &rest.suspended {
+        debug_assert!(tops[record.file].is_none(), "one engine to a register file");
+        tops[record.file] = Some(record.top(m.stack.file(record.file), functions));
+    }
+    tops.into_iter().enumerate().map(|(i, top)| top.unwrap_or(m.stack.file(i).len())).collect()
+}
+
+fn clear_registers(m: &mut mutator::Mutator, rest: &mut mutator::MutatorRest, functions: &[Arc<Function>], whole: bool) {
+    #[cfg(test)]
+    let mut cleared = 0;
+    for record in &mut rest.suspended {
+        let file = m.stack.file_mut(record.file);
+        let top = record.top(file, functions);
+        let end = record.stack_used.clamp(top, file.len());
+        file[top..end].fill(Value::NIL);
+        #[cfg(test)]
+        { cleared += end - top; }
+        record.stack_used = top;
+        // Above `stack_used` a file holds NIL already: a missed raise of
+        // it fails here, over a window in every build (a stale slot there
+        // would outlive this collection's moves), the whole file under verify.
+        let above = &file[end..(end + WINDOW).min(file.len())];
+        assert!(above.iter().all(|&v| v == Value::NIL), "a register file holds a value above its engine's extent");
+        if whole {
+            assert!(file[top..].iter().all(|&v| v == Value::NIL), "a register file holds a value above its engine's top");
+        }
+    }
+    #[cfg(test)]
+    CLEARED.with(|log| log.borrow_mut().push(cleared));
+}
+
 fn visit_code(code: &mut [Code], visit: &mut impl FnMut(&mut Value)) {
     for code in code {
         code.visit_values(visit);
@@ -1648,8 +1655,18 @@ impl Vm {
         }
     }
     /// Every retained program: the current one and the nested spares.
+    pub(super) fn programs(&self) -> impl Iterator<Item = &Program> {
+        std::iter::once(&self.mutator_rest)
+            .chain(self.owner_turns.parked.iter().map(|turn| &turn.rest))
+            .chain(&self.owner_turns.spare)
+            .flat_map(|rest| std::iter::once(&rest.execution).chain(&rest.spare_programs))
+    }
+
     pub(super) fn programs_mut(&mut self) -> impl Iterator<Item = &mut Program> {
-        std::iter::once(&mut self.mutator_rest.execution).chain(self.mutator_rest.spare_programs.iter_mut())
+        std::iter::once(&mut self.mutator_rest)
+            .chain(self.owner_turns.parked.iter_mut().map(|turn| &mut turn.rest))
+            .chain(&mut self.owner_turns.spare)
+            .flat_map(|rest| std::iter::once(&mut rest.execution).chain(&mut rest.spare_programs))
     }
 
     pub(crate) fn pending_eval_escape(&self) -> Option<(Value, Value)> {
@@ -2348,14 +2365,34 @@ fn polled<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (pc, collect)
     if let Some(runner) = runner && !aftermath(&mut m, gc.by_ref(), runner) {
         return Continue::Stop;
     }
+    use crate::quit::{INPUT_PENDING, TURN_ATTENTION};
+    let word = m.leaf((), |e, ()| e.vm.turn_poll_word());
+    if m.leaf(word, poll_quit) { return Continue::Stop; }
+    if word & TURN_ATTENTION == INPUT_PENDING && m.leaf((), |e, ()| e.vm.owner_quantum_elapsed()) {
+        if let Err(error) = lend::nested_input(&mut m) {
+            m.leaf(error, |e, error| e.error = Some(error));
+            return Continue::Stop;
+        }
+        if m.leaf((), |e, ()| { let word = e.vm.turn_poll_word(); poll_quit(e, word) }) {
+            return Continue::Stop;
+        }
+    }
+    Continue::At(pc)
+}
+
+#[inline]
+fn poll_quit(e: &mut Engine<'_>, word: u32) -> bool {
     // GNU's maybe_quit: a host's C-g (quit.rs), a debug event, or an
     // isolate's interrupt (SIGUSR1, `isolate.rs`) is `quit` at this
     // safepoint unless `inhibit-quit' is bound.
-    let quit = m.leaf((), |e, ()| {
-        crate::gap_probe::safepoint(Some(e.vm));
-        (e.vm.process_safepoint_pending() || e.vm.quit_poll_due()) && interrupt_quit(e).is_some()
-    });
-    if quit { Continue::Stop } else { Continue::At(pc) }
+    crate::gap_probe::safepoint(Some(e.vm));
+    if word & crate::quit::TURN_EXIT != 0 && !e.in_cleanup() && !e.vm.aftermath_held() {
+        if word & crate::quit::TURN_CLOSED != 0 { e.vm.note_owner_terminal_closed(); }
+        e.vm.mutator.quit_unwinding = true;
+        raise(e, "quit", &[]);
+        return true;
+    }
+    (e.vm.process_safepoint_pending() || e.vm.quit_poll_with(word)) && interrupt_quit(e).is_some()
 }
 /// GNU maybe_quit at a safepoint: an isolate's pending interrupt as a
 /// `quit` signal, else the host's C-g or `quit-flag' (`Vm::maybe_quit').

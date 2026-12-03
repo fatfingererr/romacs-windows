@@ -25,7 +25,7 @@ fn window(text: &str, faces: Vec<Face>) -> WindowSnapshot {
 
 fn frame(text: &str, no_font: NoFont) -> FrameSnapshot {
     FrameSnapshot { font_selection: Default::default(), font_alternatives: Default::default(), fontsets: Default::default(), width: 400, height: 100,
-        windows: vec![PlacedWindowSnapshot { x: 0, y: 0, snapshot: window(text, vec![face("Liberation Mono")]) }], background_alpha: 1.0,
+        windows: vec![PlacedWindowSnapshot { buffer_id: None, x: 0, y: 0, snapshot: window(text, vec![face("Liberation Mono")]) }], background_alpha: 1.0,
         children: vec![], tab_bar: None, chrome: Default::default(), status_bar: None, no_font }
 }
 

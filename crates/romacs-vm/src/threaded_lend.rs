@@ -253,12 +253,8 @@ pub(crate) fn call_source<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Gc
 pub(crate) fn redisplay<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, b: B,
     then: impl FnOnce(&mut Vm, B, (std::time::Instant, Result<romacs_layout_input::FrameSnapshot>)) -> R + Copy + 'static) -> R {
     m.request(&EngineKey, gc, |vm| {
-        let native = vm.ensure_windows().and_then(|()| vm.top_geometry(vm.selected_top_frame()));
-        let (width, height) = native.map_or((0, 0), |native| (native.width, native.height));
-        let started = crate::host::monotonic();
-        vm.redisplay_begin();
-        // REENTRY(frame_snapshot, clean): the size is plain, read before; the requester holds no Value and takes the frame, plain data, at once
-        (started, vm.frame_snapshot(width, height))
+        // REENTRY(freeze_host_frame, clean): the requester holds no Value and takes the owned snapshot at once.
+        vm.freeze_host_frame()
     }, b, then)
 }
 /// The top-level frame whose id is FRAME (None, the selected frame's)
@@ -291,7 +287,8 @@ fn rooted_writer<T>(vm: &mut Vm, run: impl FnOnce(&mut Vm) -> T) -> T {
 /// holds and its engine is suspended. The poll's events, one per descriptor,
 /// or its errno.
 pub(crate) fn block<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, wait: &crate::quit::WaitRecord) -> std::result::Result<Vec<i16>, i32> {
-    m.request(&EngineKey, gc, |vm| vm.block(wait), (), |_, (), ready| ready.map_err(|e| e.raw_os_error().unwrap_or(libc::EIO)))
+    // REENTRY(block_at_turn_lend, suspended): the wait carries descriptors and the requester's heap roots stay in its suspended pair
+    m.request(&EngineKey, gc, |vm| vm.block_at_turn_lend(wait), (), |_, (), ready| ready.map_err(|e| e.raw_os_error().unwrap_or(libc::EIO)))
 }
 
 /// Bind SLOT's variable to the value rooted in FRAME at I, as `let` does.
@@ -420,6 +417,11 @@ pub(super) fn deferred(e: &mut Engine<'_>, function: usize) -> Result<()> {
 pub(super) fn collect<'b>(m: &mut Orch<'_, 'b, '_>, _gc: Gc<'_, 'b>, until_key: bool) -> bool {
     // REENTRY(collect_until_key, collector): the facade's collection: the code is suspended, its roots traced
     m.raw(&EngineKey).code_suspended(|vm| vm.collect_until_key(&mut [], until_key))
+}
+
+pub(super) fn nested_input(m: &mut Orch<'_, '_, '_>) -> Result<()> {
+    // REENTRY(run_nested_input, suspended): the lend stores this engine's code and live roots in the parked pair
+    m.raw(&EngineKey).code_suspended(|vm| vm.run_nested_input(None))
 }
 
 /// A variable write whose watchers may run Lisp, and so collect.
