@@ -22568,63 +22568,6 @@ gnutls-boot (as returned by `gnutls-boot-parameters').
 (register-definition-prefixes "network-stream" '("network-stream-"))
 
 
-;;; Generated autoloads from net/newst-backend.el
-
-(autoload 'newsticker-running-p "newst-backend"
-"Check whether newsticker is running.
-Return t if newsticker is running, nil otherwise.  Newsticker is
-considered to be running if the newsticker timer list is not empty.")
-(autoload 'newsticker-start "newst-backend"
-"Start the newsticker.
-Start the timers for display and retrieval.  If the newsticker, i.e. the
-timers, are running already a warning message is printed unless
-DO-NOT-COMPLAIN-IF-RUNNING is not nil.
-Run `newsticker-start-hook' if newsticker was not running already.
-
-(fn &optional DO-NOT-COMPLAIN-IF-RUNNING)" t)
-(register-definition-prefixes "newst-backend" '("newsticker-"))
-
-
-;;; Generated autoloads from net/newst-plainview.el
-
-(autoload 'newsticker-plainview "newst-plainview"
-"Start newsticker plainview." t)
-(register-definition-prefixes "newst-plainview" '("newsticker-"))
-
-
-;;; Generated autoloads from net/newst-reader.el
-
-(autoload 'newsticker-show-news "newst-reader"
-"Start reading news.  You may want to bind this to a key." t)
-(register-definition-prefixes "newst-reader" '("newsticker-"))
-
-
-;;; Generated autoloads from net/newst-ticker.el
-
-(autoload 'newsticker-ticker-running-p "newst-ticker"
-"Check whether newsticker's actual ticker is running.
-Return t if ticker is running, nil otherwise.  Newsticker is
-considered to be running if the newsticker timer list is not
-empty.")
-(autoload 'newsticker-start-ticker "newst-ticker"
-"Start newsticker's ticker (but not the news retrieval).
-Start display timer for the actual ticker if wanted and not
-running already." t)
-(register-definition-prefixes "newst-ticker" '("newsticker-"))
-
-
-;;; Generated autoloads from net/newst-treeview.el
-
-(autoload 'newsticker-treeview "newst-treeview"
-"Start newsticker treeview." t)
-(register-definition-prefixes "newst-treeview" '("newsticker-"))
-
-
-;;; Generated autoloads from net/newsticker.el
-
-(register-definition-prefixes "newsticker" '("newsticker-version"))
-
-
 ;;; Generated autoloads from gnus/nnagent.el
 
 (register-definition-prefixes "nnagent" '("nnagent-"))
