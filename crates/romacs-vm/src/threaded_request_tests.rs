@@ -297,3 +297,55 @@ fn a_collection_clears_what_a_call_from_rust_left() {
         }
     }
 }
+
+/// A continuation (`run-hooks`, `run-hook-with-args`, `run-hook-with-args-until-success`)
+/// that remembers a generated leaf in `SymbolEntry` honours arity changes,
+/// aliases, direct subr values, faults, and redefinition to a closure or void.
+#[test]
+fn a_hook_member_leaf_follows_arity_and_redefinition() {
+    let mut vm = vm_with(
+        "(defvar rq-hk nil)
+         (defvar rq-seen nil)
+         (defalias 'rq-leaf-alias 'always)
+         (defun rq-run-hk ()
+           (let ((res nil))
+             (fset 'rq-m (symbol-function 'always))
+             (setq rq-hk '(rq-m))
+             ;; Warm leaf at arity 0, then call at arity 1 and 2, then with direct subr and alias.
+             (push (run-hook-with-args-until-success 'rq-hk) res)
+             (push (run-hook-with-args-until-success 'rq-hk) res)
+             (push (run-hook-with-args-until-success 'rq-hk 1) res)
+             (push (run-hook-with-args-until-success 'rq-hk 1 2) res)
+             (setq rq-hk (list (symbol-function 'always) 'rq-leaf-alias))
+             (push (run-hook-with-args-until-success 'rq-hk) res)
+             ;; Faulting leaf through a hook still signals with proper error:
+             ;; both arity mismatch (`identity` at 0 args) and a site-leaf fault (`car` on 1).
+             (setq rq-hk '(identity))
+             (push (condition-case e (run-hooks 'rq-hk) (error (car e))) res)
+             (setq rq-hk '(car))
+             (push (condition-case e (run-hook-with-args 'rq-hk 1) (error (car e))) res)
+             ;; Redefine remembered leaf symbol to a closure, then back to ignore, then void.
+             (setq rq-hk '(rq-m))
+             (fset 'rq-m (lambda () (setq rq-seen (cons 'c rq-seen)) 'from-closure))
+             (push (run-hook-with-args-until-success 'rq-hk) res)
+             (fset 'rq-m (symbol-function 'ignore))
+             (push (run-hook-with-args-until-success 'rq-hk) res)
+             (fmakunbound 'rq-m)
+             (push (condition-case e (run-hooks 'rq-hk) (error (car e))) res)
+             ;; Watched/spread continuation calls (`run-hook-wrapped` with `apply`)
+             ;; must not take `leaf_call` (which reads `K_F`, holding `apply`).
+             (defvar review-hook '(identity))
+             (push (run-hook-wrapped 'review-hook #'apply '(7)) res)
+             (setq review-hook (list (symbol-function 'identity)))
+             (push (run-hook-wrapped 'review-hook #'apply '(8)) res)
+             (setq review-hook '(car))
+             (push (condition-case e (run-hook-wrapped 'review-hook #'apply '(1)) (error (car e))) res)
+             (list (nreverse res) rq-seen)))",
+    );
+    let function = vm.compile_source("(rq-run-hk)").unwrap();
+    let value = vm.execute_raw(function).unwrap();
+    assert_eq!(
+        vm.display(value).unwrap(),
+        "((t t t t t wrong-number-of-arguments wrong-type-argument from-closure nil void-function 7 8 wrong-type-argument) (c))"
+    );
+}
