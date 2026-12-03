@@ -776,94 +776,12 @@ See also `user-login-name'."
 	  (setq host-users (cdr host-users))
 	  (cdr (assoc user host-users))))))
 
-(eval-when-compile
-  (require 'ange-ftp))		; ange-ftp-parse-filename
-
-(defvar tramp-file-name-structure)
-(declare-function ange-ftp-ls "ange-ftp"
-		  (file lsargs parse &optional no-error wildcard))
-(declare-function ange-ftp-file-modtime "ange-ftp" (file))
-
-(defun eshell-parse-ange-ls (dir)
-  (require 'ange-ftp)
-  (require 'tramp)
-  (let ((ange-ftp-name-format
-	 (list (nth 0 tramp-file-name-structure)
-	       (nth 3 tramp-file-name-structure)
-	       (nth 2 tramp-file-name-structure)
-	       (nth 4 tramp-file-name-structure)))
-	;; ange-ftp uses `ange-ftp-ftp-name-arg' and `ange-ftp-ftp-name-res'
-	;; for optimization in `ange-ftp-ftp-name'. If Tramp wasn't active,
-	;; there could be incorrect values from previous calls in case the
-	;; "ftp" method is used in the Tramp file name. So we unset
-	;; those values.
-	(ange-ftp-ftp-name-arg "")
-	(ange-ftp-ftp-name-res nil)
-	entry)
-    (with-temp-buffer
-      (insert (ange-ftp-ls dir "-la" nil))
-      (goto-char (point-min))
-      (if (looking-at "^total [0-9]+$")
-	  (forward-line 1))
-      ;; Some systems put in a blank line here.
-      (if (eolp) (forward-line 1))
-      (while (looking-at
-	      `,(concat "\\([dlscb-][rwxst-]+\\)"
-			"\\s-*" "\\([0-9]+\\)" "\\s-+"
-			"\\(\\S-+\\)" "\\s-+"
-			"\\(\\S-+\\)" "\\s-+"
-			"\\([0-9]+\\)" "\\s-+" "\\(.*\\)"))
-	(let* ((perms (match-string 1))
-	       (links (string-to-number (match-string 2)))
-	       (user (match-string 3))
-	       (group (match-string 4))
-	       (size (string-to-number (match-string 5)))
-	       (name (ange-ftp-parse-filename))
-	       (mtime
-		(let ((moment (parse-time-string (match-string 6))))
-		  (if (decoded-time-second moment)
-		      (setf (decoded-time-year moment)
-			    (decoded-time-year (decode-time)))
-		    (setf (decoded-time-second moment) 0)
-		    (setf (decoded-time-minute moment) 0)
-                    (setf (decoded-time-hour moment) 0))
-		  (encode-time moment)))
-	       symlink)
-	  (if (string-match "\\(.+\\) -> \\(.+\\)" name)
-	      (setq symlink (match-string 2 name)
-		    name (match-string 1 name)))
-	  (setq entry
-		(cons
-		 (cons name
-		       (list (if (eq (aref perms 0) ?d)
-				 t
-			       symlink)
-			     links user group
-			     nil mtime nil
-			     size perms nil nil)) entry)))
-	(forward-line)))
-    entry))
-
 (defun eshell-file-attributes (file &optional id-format)
-  "Return the attributes of FILE, playing tricks if it's over ange-ftp.
+  "Return the attributes of FILE.
 The optional argument ID-FORMAT specifies the preferred uid and
 gid format.  Valid values are `string' and `integer', defaulting to
 `integer'.  See `file-attributes'."
-  (let* ((expanded-file (expand-file-name file))
-	 entry)
-    (if (string-equal (file-remote-p expanded-file 'method) "ftp")
-	(let ((base (file-name-nondirectory expanded-file))
-	      (dir (file-name-directory expanded-file)))
-	  (if (string-equal "" base) (setq base "."))
-	  (unless entry
-	    (setq entry (eshell-parse-ange-ls dir))
-	    (if entry
-		(let ((fentry (assoc base (cdr entry))))
-		  (if fentry
-		      (setq entry (cdr fentry))
-		    (setq entry nil)))))
-	  entry)
-      (file-attributes file id-format))))
+  (file-attributes file id-format))
 
 (defsubst eshell-processp (proc)
   "If the `processp' function does not exist, PROC is not a process."
