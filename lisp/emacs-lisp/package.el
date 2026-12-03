@@ -995,19 +995,6 @@ installed package."
 
 
 ;;;; Autoload
-(declare-function autoload-rubric "autoload" (file &optional type feature))
-
-(defun package-autoload-ensure-default-file (file)
-  "Make sure that the autoload file FILE exists and if not create it."
-  (declare (obsolete nil "29.1"))
-  (unless (file-exists-p file)
-    (require 'autoload)
-    (let ((coding-system-for-write 'utf-8-emacs-unix))
-      (with-suppressed-warnings ((obsolete autoload-rubric))
-        (write-region (autoload-rubric file "package" nil)
-                      nil file nil 'silent))))
-  file)
-
 (defvar autoload-timestamps)
 (defvar version-control)
 

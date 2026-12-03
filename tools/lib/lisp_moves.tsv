@@ -78,7 +78,6 @@ rule	romacs-popup.el	lisp/ui/
 rule	romacs-precompile.el	lisp/session/
 rule	romacs-project.el	lisp/progmodes/
 rule	romacs-sasl-scram.el	lisp/net/
-rule	romacs-saved-settings.el	lisp/session/
 rule	romacs-scanner.el	lisp/emacs-lisp/
 rule	romacs-server.el	lisp/session/
 rule	romacs-startup.el	lisp/session/

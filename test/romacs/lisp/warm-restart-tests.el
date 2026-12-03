@@ -129,6 +129,12 @@
                 (while (not (eq (plist-get (alist-get 'restore romacs-progress-state) :status) 'done))
                   (accept-process-output nil 0.05)))))
           (setq order (nreverse order))
+          ;; The report times each record's step, and its wait for its turn.
+          (let ((steps (cl-remove-if-not (lambda (s) (member (plist-get s :name) '("wr-shown" "wr-unseen")))
+                                         (plist-get warm-restart-last-report :steps))))
+            (should (equal (mapcar (lambda (s) (list (plist-get s :name) (plist-get s :mode))) steps)
+                           '(("wr-shown" text-mode) ("wr-unseen" emacs-lisp-mode))))
+            (should (cl-every (lambda (s) (and (>= (plist-get s :wait) 0) (>= (plist-get s :seconds) 0))) steps)))
           (should (equal (assoc "wr-shown" order) '("wr-shown" nil nil)))
           ;; Restored after the windows were laid out, its modes waiting.
           (should (equal (assoc "wr-unseen" order) '("wr-unseen" t t)))

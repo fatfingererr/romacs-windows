@@ -2282,12 +2282,6 @@ instead; it will indirectly limit the specpdl stack size as well.")
 (make-obsolete 'point-at-bol "use `line-beginning-position' or `pos-bol' instead." "29.1")
 (define-obsolete-function-alias 'user-original-login-name #'user-login-name "28.1")
 
-;; These are in obsolete/autoload.el, but are commonly used by
-;; third-party scripts that assume that they exist without requiring
-;; autoload.  These should be removed when obsolete/autoload.el is
-;; removed.
-(autoload 'make-directory-autoloads "autoload" nil t)
-(autoload 'update-directory-autoloads "autoload" nil t)
 
 
 ;;;; Hook manipulation functions.
@@ -3691,12 +3685,9 @@ calls `read-key' or `read-event'.")
 
 This function exists for backward compatibility in code packaged
 with Emacs.  Do not call it directly in your own packages."
-  ;; `xterm-mouse-mode' events must go through `read-key' as they
-  ;; are decoded via `input-decode-map'.
-  (if (or xterm-mouse-mode
-          ;; If a touch screen is being employed, then mouse events
-          ;; are subject to translation as well.
-          touch-screen-events-received)
+  ;; If a touch screen is being employed, then mouse events are
+  ;; decoded via `input-decode-map', so they must go through `read-key'.
+  (if touch-screen-events-received
       (read-key nil
                 ;; Normally `read-key' discards all mouse button
                 ;; down events.  However, we want them here.
