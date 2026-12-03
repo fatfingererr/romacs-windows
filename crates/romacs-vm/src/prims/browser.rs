@@ -7,7 +7,9 @@ use super::Value;
 // nothing while HIDDEN: its id.  PLIST: `:cef-path' (the directories to
 // look for CEF in), `:profile' (a directory; nil for a temporary profile)
 // and `:helper' (the program; nil for `romacs-browser' beside Romacs).
-// The first page starts the helper.  Its events come from
+// Returns at once: the first page starts the helper in the background,
+// and its requests wait for it; a helper that cannot start ends the page
+// with a `start-failed' event.  Its events come from
 // `romacs-browser--take-events'.
 defsubr! { name = "romacs-browser--open", gnu = "romacs:browser", effect = Global,
 fn romacs_browser_open(cx, url: Value, width: Value, height: Value, scale: Value, hidden: Value, plist: Value) {

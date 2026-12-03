@@ -41,8 +41,9 @@ pub(crate) struct Mirror {
     replies: HashMap<u64, Reply>,
     /// Watches: the page each is on, and its descriptor.
     watchers: HashMap<u64, (u64, OwnedFd)>,
-    /// The helper is gone: every page is dead, every request failed.
-    pub(crate) dead: bool,
+    /// Why no helper serves the pages (it exited, or none could start):
+    /// every page is dead, and every request fails with this.
+    pub(crate) gone: Option<String>,
     /// Which helper the mirror follows: a reader thread of an earlier one
     /// changes nothing.
     pub(crate) generation: u64,
@@ -130,7 +131,7 @@ impl Mirror {
     }
 
     fn push_edge(&mut self, page: u64, kind: BrowserEventKind, status: i64) {
-        self.edges.push(BrowserEvent { page, kind, status, state: None });
+        self.edges.push(BrowserEvent { page, kind, status, state: None, message: None });
         self.wake_watchers(page);
     }
 
@@ -148,8 +149,16 @@ impl Mirror {
 
     /// The helper ended: every page dead and settled, each with a `dead`
     /// event, and every waiter woken, its request failed.
-    pub(crate) fn die(&mut self) {
-        self.dead = true;
+    pub(crate) fn die(&mut self) { self.end(BrowserEventKind::Dead, "browser helper exited"); }
+
+    /// No helper could start, for MESSAGE: every page waiting for it ends
+    /// with a `start-failed` event saying so.
+    pub(crate) fn fail_start(&mut self, message: &str) { self.end(BrowserEventKind::StartFailed, message); }
+
+    /// No helper serves the pages: each live one dies with a KIND event, and
+    /// each request fails, for WHY.
+    fn end(&mut self, kind: BrowserEventKind, why: &str) {
+        self.gone = Some(why.to_owned());
         let mut ids: Vec<u64> = self.pages.keys().copied().collect();
         ids.sort_unstable();
         for id in ids {
@@ -157,17 +166,19 @@ impl Mirror {
             if page.state.dead { continue }
             (page.state.dead, page.state.loading) = (true, false);
             self.mark_changed(id);
-            self.push_edge(id, BrowserEventKind::Dead, 0);
+            let message = (kind == BrowserEventKind::StartFailed).then(|| why.to_owned());
+            self.edges.push(BrowserEvent { page: id, kind, status: 0, state: None, message });
+            self.wake_watchers(id);
         }
         for reply in self.replies.values_mut().filter(|reply| reply.answer.is_none()) {
-            reply.answer = Some(Err("browser helper exited".into()));
+            reply.answer = Some(Err(why.to_owned()));
             signal(&reply.ready);
         }
     }
 
     /// Await request ID's answer on READY.
     pub(crate) fn expect_reply(&mut self, id: u64, ready: OwnedFd) {
-        let answer = self.dead.then(|| Err("browser helper exited".to_owned()));
+        let answer = self.gone.clone().map(Err);
         if answer.is_some() { signal(&ready); }
         self.replies.insert(id, Reply { ready, answer });
     }
@@ -192,7 +203,7 @@ impl Mirror {
         let states = changed.into_iter().filter_map(|id| {
             let page = self.pages.get_mut(&id)?;
             page.changed = false;
-            Some(BrowserEvent { page: id, kind: BrowserEventKind::State, status: 0, state: Some(page.state.clone()) })
+            Some(BrowserEvent { page: id, kind: BrowserEventKind::State, status: 0, state: Some(page.state.clone()), message: None })
         });
         states.collect::<Vec<_>>().into_iter().chain(std::mem::take(&mut self.edges)).collect()
     }
@@ -299,5 +310,19 @@ mod tests {
         assert!(mirror.state(1).is_ok_and(|s| s.dead) && mirror.settled(2) == Ok(true));
         let kinds: Vec<_> = mirror.take_events().iter().map(|e| (e.page, e.kind)).collect();
         assert_eq!(kinds, [(1, BrowserEventKind::State), (2, BrowserEventKind::State), (1, BrowserEventKind::Dead), (2, BrowserEventKind::Dead)]);
+    }
+
+    #[test]
+    fn a_failed_start_ends_its_pages_with_the_message() {
+        let mut mirror = Mirror::default();
+        mirror.open(1, "file:///a");
+        let reply = eventfd();
+        mirror.expect_reply(2, reply.try_clone().unwrap());
+        mirror.fail_start("The browser could not start.");
+        assert!(readable(&reply));
+        assert_eq!(mirror.take_reply(2), Some(Err("The browser could not start.".into())));
+        let edge = mirror.take_events().into_iter().find(|e| e.kind == BrowserEventKind::StartFailed);
+        assert_eq!(edge.and_then(|e| e.message).as_deref(), Some("The browser could not start."));
+        assert!(mirror.settled(1) == Ok(true) && mirror.state(1).is_ok_and(|s| s.dead));
     }
 }

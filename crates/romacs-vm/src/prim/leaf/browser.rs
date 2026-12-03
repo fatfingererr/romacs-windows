@@ -114,7 +114,9 @@ impl Leaf<'_> {
         let kind = self.intern(event.kind.name());
         let plist = if let Some(state) = &event.state { self.browser_state_plist(state) } else {
             let status = Value::integer(event.status).map_err(Fault::Error)?;
-            self.browser_plist(vec![(":status", status)])
+            let mut fields = vec![(":status", status)];
+            if let Some(message) = &event.message { fields.push((":message", self.browser_text(message))); }
+            self.browser_plist(fields)
         };
         let tail = self.cons(kind, plist);
         Ok(self.cons(id, tail))
@@ -134,7 +136,8 @@ impl Leaf<'_> {
             .unwrap_or_else(|error| BrowserStatus { error: Some(error), ..BrowserStatus::default() });
         let mut text = |value: &Option<String>| value.as_deref().map_or(Value::NIL, |text| self.browser_text(text));
         let (dir, version, note, error) = (text(&status.cef_dir), text(&status.cef_version), text(&status.note), text(&status.error));
-        let running = if status.running { Value::TRUE } else { Value::NIL };
-        Ok(self.browser_plist(vec![(":running", running), (":cef-dir", dir), (":cef-version", version), (":note", note), (":error", error)]))
+        let flag = |on: bool| if on { Value::TRUE } else { Value::NIL };
+        Ok(self.browser_plist(vec![(":running", flag(status.running)), (":starting", flag(status.starting)), (":cef-dir", dir),
+                                   (":cef-version", version), (":note", note), (":error", error)]))
     }
 }

@@ -10,12 +10,13 @@ needs no copy of the framing hash.
 What it finds in the directory it runs from (the staged runtime, whose files
 are links to the runtime's) changes how it starts: STUB-ABI exits as a
 mismatched libcef does, STUB-LOCKED as a locked profile does unless the
-profile is temporary.
+profile is temporary, and STUB-SLOW takes two seconds to be ready.
 """
 import os
 import re
 import struct
 import sys
+import time
 import urllib.parse
 
 CLASS = 3
@@ -140,6 +141,8 @@ def main():
     if os.path.exists(os.path.join(here, 'STUB-LOCKED')) and 'romacs-browser-' not in os.path.basename(profile.rstrip('/')):
         print(f'profile-locked: {profile}', file=sys.stderr)
         sys.exit(4)
+    if os.path.exists(os.path.join(here, 'STUB-SLOW')):
+        time.sleep(2)
     record(sock, CLASS, READY, text('0.0.0+stub') + text('0.0.0.0') + u32(15100))
     serve(sock)
 

@@ -13,6 +13,7 @@
 ;;; Code:
 
 (require 'ert)
+(require 'seq)
 (require 'romacs-browser)
 
 (declare-function romacs-browser-status "prims/browser.rs" ())
@@ -45,6 +46,13 @@
   (let ((file (expand-file-name name dir)))
     (write-region (format "<!doctype html><title>%s</title><p>%s</p>" title title) nil file nil 'silent)
     (concat "file://" file)))
+
+(defun romacs-browser-tests--start-failure (page)
+  "Wait for PAGE's start to fail; the message its `start-failed' event gives."
+  (should (plist-get (romacs-browser-wait-load page 30) :dead))
+  (plist-get (cddr (seq-find (lambda (event) (and (eql (car event) page) (eq (cadr event) 'start-failed)))
+                             (romacs-browser--take-events)))
+             :message))
 
 (defmacro romacs-browser-tests--with (kind &rest body)
   "Run BODY with the browser on KIND, `stub' or `cef', in a fresh helper.
@@ -163,16 +171,33 @@ never answers; the next call still works."
     (should (equal (plist-get (plist-get (romacs-browser-call page "Runtime.evaluate" '(:expression "1+1") 30) :result) :value) 2))))
 
 (ert-deftest romacs-browser-no-cef-says-what-to-do ()
-  "With no CEF runtime on the path, opening a page signals the plain
-message, and `romacs-browser-status' keeps it."
+  "With no CEF runtime on the path, opening a page gives it a
+`start-failed' event with the plain message, and `romacs-browser-status'
+keeps it."
   (romacs-browser-tests--with 'stub
     (let* ((romacs-browser-cef-path (list (expand-file-name "not-cef" dir)))
            (expected (format "The browser could not start.\nNo CEF runtime (libcef.so beside icudtl.dat) in %s.\n\
 Install your distribution's cef package (Arch: pacman -S cef), or add its directory to `romacs-browser-cef-path'."
-                             (expand-file-name "not-cef" dir))))
-      (should (equal (cadr (should-error (romacs-browser-open-page "about:blank"))) expected))
+                             (expand-file-name "not-cef" dir)))
+           (page (romacs-browser-open-page "about:blank")))
+      (should (equal (romacs-browser-tests--start-failure page) expected))
       (should (equal (plist-get (romacs-browser-status) :error) expected))
-      (should-not (plist-get (romacs-browser-status) :running)))))
+      (should-not (plist-get (romacs-browser-status) :running))
+      (should (equal (cadr (should-error (romacs-browser-call page "Runtime.evaluate" nil 5))) expected)))))
+
+(ert-deftest romacs-browser-open-returns-at-once ()
+  "Opening a page never waits for the helper to start: its requests wait
+for it, and a wait on the page waits for its load."
+  (romacs-browser-tests--with 'stub
+    (let* ((romacs-browser-cef-path (list (romacs-browser-tests--fake-cef (expand-file-name "cef-slow" dir) "STUB-SLOW")))
+           (url (romacs-browser-tests--page dir "a.html" "A"))
+           (started (float-time))
+           (page (romacs-browser-open-page "about:blank")))
+      (should (< (- (float-time) started) 0.05))
+      (should (plist-get (romacs-browser-status) :starting))
+      (romacs-browser-navigate page url)
+      (should (equal (plist-get (romacs-browser-wait-load page 30) :title) "A"))
+      (should (plist-get (romacs-browser-status) :running)))))
 
 (ert-deftest romacs-browser-falls-back-past-a-mismatched-cef ()
   "A runtime whose helper exits for its ABI is noted and the next is used;
@@ -185,7 +210,7 @@ when none starts, each is named with the helper's reason."
       (should (equal (plist-get (romacs-browser-status) :cef-dir) (car (last romacs-browser-cef-path)))))
     (romacs-browser-shutdown)
     (let* ((romacs-browser-cef-path (list (romacs-browser-tests--fake-cef (expand-file-name "old-cef" dir) "STUB-ABI")))
-           (message (cadr (should-error (romacs-browser-open-page "about:blank")))))
+           (message (romacs-browser-tests--start-failure (romacs-browser-open-page "about:blank"))))
       (should (string-match-p "old-cef: this libcef does not serve the API the helper was built for: cef_api_hash" message)))))
 
 (ert-deftest romacs-browser-locked-profile-uses-a-temporary-one ()
