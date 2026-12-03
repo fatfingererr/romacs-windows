@@ -335,4 +335,13 @@ pub(crate) struct MutatorRest {
     /// Emptied `Step::Call` Vecs for the next request (`Leaf::step_vec`).
     // GC_CLASS(Free)
     pub(crate) step_vecs: crate::step_call::StepVecs,
+    /// Every running and suspended engine's Lisp activations, oldest first:
+    /// each engine owns those from its `frames_base`. A frame holds no
+    /// Value: the registers and code it points at are traced where they live.
+    // GC_CLASS(Free)
+    pub(crate) frames: Vec<crate::threaded::Frame>,
+    /// How many of `frames` hold a debug-on-exit flag
+    /// (`threaded::Frame::exit_flag`), for `Vm::debug_hooks_changed`.
+    // GC_CLASS(Free)
+    pub(crate) flagged_frames: usize,
 }

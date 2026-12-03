@@ -621,6 +621,8 @@ impl Vm {
         self.macro_record.restore(&mark.macro_record);
         // Outside any engine, these are all at rest.
         self.mutator_rest.suspended.clear();
+        // Frames point into the files `reset` drops.
+        self.drop_frames(0);
         self.mutator.stack.reset();
         self.mutator.running_engines = 0;
         self.mutator.unwinding = 0;

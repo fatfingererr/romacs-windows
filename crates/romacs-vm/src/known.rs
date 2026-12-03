@@ -457,6 +457,10 @@ known! {
     PreviousWindow = "previous-window",
     WindowParameter = "window-parameter",
     IgnoreWindowParameters = "ignore-window-parameters",
+    KeyboardQuit = "keyboard-quit",
+    KmacroKeyboardQuit = "kmacro-keyboard-quit",
+    CompletionInRegionMode = "completion-in-region-mode",
+    DebugOnQuit = "debug-on-quit",
 }
 
 impl Known {
