@@ -66,7 +66,7 @@ romacs-dmabuf = { workspace = true, features = ["testing"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 smithay-clipboard.workspace = true
-rustix = { workspace = true, features = ["process", "time"] }
+rustix = { workspace = true, features = ["time"] }
 wayland-backend.workspace = true
 wayland-client.workspace = true
 wayland-protocols.workspace = true
