@@ -2946,6 +2946,11 @@ impl<'a> Windows<'a> {
     pub(crate) fn selected_window(&mut self) -> Out {
         self.vm.selected_window_value().map_err(Fault::Error)
     }
+    /// `window-parameter' of WINDOW, a window, for KEY: nil when unset.
+    pub(crate) fn parameter(&mut self, window: Value, key: Value) -> Out {
+        let window = self.vm.window(window).map_err(Fault::Error)?;
+        Ok(window.parameters.iter().find(|(k, _)| *k == key).map_or(Value::NIL, |(_, v)| *v))
+    }
     /// Whether live WINDOW's point is at its old point.
     pub(crate) fn old_point_is_point(&mut self, window: Value) -> std::result::Result<bool, Fault> {
         let old = self.window_old_point(window)?;

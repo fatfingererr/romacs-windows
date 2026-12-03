@@ -2771,3 +2771,23 @@ fn translate_key_names_the_media_launch_and_ime_families() {
         );
     }
 }
+
+/// A pointer over a `(surface :id ID ...)` glyph names the surface and the
+/// place in it in device pixels from its top-left, what a page's producer
+/// lays its pixels out in: at scale 2, 20 × 10 logical pixels in is 40 × 20.
+#[test]
+fn a_pointer_over_a_surface_says_where_in_it_in_device_pixels() {
+    use romacs_display_protocol::types::{Color, DisplayFrameId};
+    let mut app = make_test_app(800, 600, 2.0);
+    let window = app.frame_windows.primary_window_mut().unwrap();
+    window.render.set_emacs_frame_id(0x42);
+    let mut frame = FrameGlyphBuffer::with_size(800.0, 600.0);
+    frame.set_frame_identity(DisplayFrameId::new(0x42), DisplayFrameId::new(0), 0.0, 0.0, 0, false, 0.0, Color::BLACK, false, 1.0);
+    frame.presentation_id = PresentationId::new(5);
+    frame.add_surface(romacs_display_protocol::SurfaceId::new(9), 240.0, 20.0, 80.0, 40.0);
+    window.render.set_current_frame(Some(frame));
+    let window = app.frame_windows.primary_window().unwrap();
+    assert_eq!(RenderApp::surface_at_window_point(window, 260.0, 30.0), Some((9, 40.0, 20.0)));
+    assert_eq!(RenderApp::surface_at_window_point(window, 10.0, 10.0), None, "no surface there");
+    assert_eq!(RenderApp::surface_target_for_frame_window(&window.render, 0x42, 260.0, 30.0), Some((9, 0.25, 0.25)), "the shader's fraction, as before");
+}

@@ -73,8 +73,15 @@ impl RenderApp {
 
     pub(super) fn process_commands_with_waker(
         &mut self,
-        _waker: Option<winit::event_loop::EventLoopProxy>,
+        waker: Option<winit::event_loop::EventLoopProxy>,
     ) -> bool {
+        // A frame socket attached in this drain is read at once.
+        #[cfg(target_os = "linux")]
+        if let Some(waker) = &waker {
+            self.note_browser_waker(waker);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = waker;
         if self.comms.cmd_rx.take_shutdown() {
             self.lifecycle_flags
                 .request_shutdown(super::state::RenderShutdownReason::EvaluatorShutdown);

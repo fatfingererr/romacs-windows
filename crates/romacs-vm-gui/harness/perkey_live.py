@@ -107,6 +107,11 @@ KEYS = {'self-insert': ['a'], 'C-n': ['-M', 'ctrl', 'n', '-m', 'ctrl'],
         'save': ['-M', 'ctrl', '-k', 'x', '-k', 's', '-m', 'ctrl'],
         'scroll': ['-M', 'ctrl', 'v', '-m', 'ctrl'], 'M-x': ['-M', 'alt', 'x', '-m', 'alt'],
         'C-s': ['-M', 'ctrl', 's', '-m', 'ctrl'], 'RET': ['-k', 'Return']}
+# Phases a session runs only when asked (--extra), after the others: each
+# key's command, with point recorded but not predicted.
+EXTRA = {'C-v': 'scroll-up-command', 'C-x o': 'other-window'}
+KEYS['C-v'] = KEYS['scroll']
+KEYS['C-x o'] = ['-M', 'ctrl', '-k', 'x', '-m', 'ctrl', '-k', 'o']
 SCROLLS = 4
 EXTENDED = 'auto-fill-mode'
 IDLE_SLACK = 1_000_000
@@ -144,8 +149,9 @@ def next_line(text, point, goal):
 
 
 def phases(args):
-    """The key phases a session runs: --populate adds the region phase."""
-    return PHASES + (('region',) if args.populate else ())
+    """The key phases a session runs: --populate adds the region phase,
+    --extra its own."""
+    return PHASES + (('region',) if args.populate else ()) + tuple(getattr(args, 'extra', None) or ())
 
 
 def expected_point(name, text, start, keys):
@@ -662,13 +668,14 @@ class Session:
         first = self.counted(idle, idle=True)
         commands = {'self-insert': 'self-insert-command', 'C-f': 'forward-char', 'C-n': self.commands.get('[14]')}
         commands['region'] = 'forward-char'
+        commands.update(EXTRA)
         for name in phases(self.args):
             self.collect()
             if name == 'region':
                 mark = self.run_keys(KEYS['mark'], 1)
                 result['mark'] = delivery(mark, 'set-mark-command', 1)
             phase = self.phase(name, commands[name], keys)
-            want = expected_point(name, text, point, keys)
+            want = phase['point'] if name in EXTRA else expected_point(name, text, point, keys)
             if phase['point'] != want:
                 phase['problems'].append(f"point {phase['point']}, expected {want}")
             point = phase['point']
@@ -826,6 +833,8 @@ def arguments(argv=None):
     parser.add_argument('--classic', action='store_true', help="measure under `romacs-classic-chrome'")
     parser.add_argument('--line-numbers', choices=('t', 'relative'), help='number the buffer\'s lines of this type')
     parser.add_argument('--populate', action='store_true', help='a Git-tracked flymake buffer, and a region phase')
+    parser.add_argument('--extra', action='append', choices=tuple(EXTRA),
+                        help='also run this phase, last (C-x o wants an even --keys and --split 2 or more)')
     parser.add_argument('--split', type=int, default=1, choices=(1, 2, 3), help='windows in the frame, each with its own buffer')
     parser.add_argument('--state', action='store_true', help='record collections and the window around each phase')
     parser.add_argument('--mode', default='1600x1000', help="the output's size")

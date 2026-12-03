@@ -110,13 +110,15 @@ impl RenderApp {
         let scale = self.frame_windows.windows.values().filter(|w| w.window().is_some())
             .map(|w| w.scale_factor() as f32).fold(0.0f32, f32::max);
         self.documents.set_scale(scale);
+        // A view drawn is a surface written: the windows showing it redraw
+        // (`redraw_written_surfaces`), and a scroll still moving keeps the
+        // loop awake (`documents_busy`).
         let mut documents = std::mem::take(&mut self.documents);
-        let ticked = self.document_host().map(|host| documents.tick(now, host));
+        if let Some(host) = self.document_host() {
+            documents.tick(now, host);
+        }
         self.documents = documents;
         self.flush_document_events();
-        if ticked.is_some_and(|t| t.moving || t.redrawn) {
-            self.request_documents_redraw();
-        }
     }
 
     /// Whether a view needs the loop again soon: a scroll still moving, or

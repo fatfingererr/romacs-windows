@@ -146,6 +146,22 @@ impl RawTable<data::Object> {
     }
 }
 
+/// The kinds of entry no visitor writes during a mark: conses, closures and
+/// cells. Only an object has a `&mut` visitor (`Handed`).
+trait UnwrittenInMark {}
+impl UnwrittenInMark for (Value, Value) {}
+impl UnwrittenInMark for Closure {}
+impl UnwrittenInMark for Value {}
+
+/// Entry I of TABLE, read by the mark. Private to this file, whose every
+/// call is in a mark, after the entry's claim.
+fn marked<T: UnwrittenInMark + Sync>(table: &RawTable<T>, i: usize) -> &T {
+    // SAFETY: nothing writes a cons, closure or cell during a mark (a lexical
+    // pair's cell takes its value after it), and T: Sync lets any of its
+    // threads read one.
+    unsafe { table.get(i) }
+}
+
 impl<'a> Seen<'a> {
     /// What the mark and the sweep may read of OBJECT.
     fn of(object: &'a data::Object) -> Self {
@@ -292,6 +308,22 @@ pub(super) struct Worker {
     /// The payload (`data::payload_bytes`) of what this thread marked.
     payload: usize,
     graves: Vec<Grave>,
+    /// Dead strings' boxes kept for the VM's pool (`Vm::string_pool`), at
+    /// most `string_room`: the collecting thread's alone, whose room the
+    /// VM gives it before the sweep.
+    strings: data::KeptStrings,
+    string_room: usize,
+}
+
+impl Worker {
+    /// Keep up to ROOM dead strings' boxes for the VM's pool.
+    pub(super) fn keep_strings(&mut self, room: usize) {
+        self.string_room = room;
+    }
+    /// The boxes kept.
+    pub(super) fn kept_strings(&mut self) -> data::KeptStrings {
+        std::mem::take(&mut self.strings)
+    }
 }
 
 /// What a sweep did: each table's figures (`RangeSwept`), and the dead
@@ -735,7 +767,14 @@ impl Marking {
                 1 => self.closures.sweep_range(range, self.verify, |_, c| *c = Closure { function: usize::MAX, captures: vec![], metadata: vec![], document: dead }),
                 2 => self.cells.sweep_range(range, self.verify, |_, cell| *cell = dead),
                 _ => self.objects.sweep_range(range, self.verify, |i, object| {
-                    if !Grave::takes(object) { return kept.push(i as u32); }
+                    let keep = match &*object {
+                        data::Object::String(s) | data::Object::RawString(s) => w.strings.len() < w.string_room && s.reusable(),
+                        other if !Grave::takes(other) => return kept.push(i as u32),
+                        _ => false,
+                    };
+                    if keep && let data::Object::String(s) | data::Object::RawString(s) = std::mem::replace(object, data::Object::Free) {
+                        return w.strings.push(s);
+                    }
                     if let Some(grave) = Grave::of(std::mem::replace(object, data::Object::Free)) && defer {
                         w.graves.push(grave);
                     }
@@ -787,8 +826,7 @@ impl Marking {
                     if self.verify && self.conses.is_free(i) { self.refuse_stale("cons", i); }
                     break;
                 }
-                // SAFETY: nothing writes a cons during a mark.
-                let (a, b) = *unsafe { self.conses.get(i) };
+                let (a, b) = *marked(&self.conses, i);
                 if keep(&a) {
                     w.stack.push(a);
                     if w.stack.len() > 2 * CHUNK { self.share(w); }
@@ -858,8 +896,7 @@ impl Marking {
                         if self.verify && self.closures.is_free(i) { self.refuse_stale("closure", i); }
                         continue;
                     }
-                    // SAFETY: as for an object.
-                    let closure = unsafe { self.closures.get(i) };
+                    let closure = marked(&self.closures, i);
                     w.stack.extend(closure.captures.iter().copied().filter(keep));
                     w.stack.extend_from_slice(&closure.metadata);
                     w.stack.push(closure.document);
@@ -871,9 +908,9 @@ impl Marking {
                         if self.verify && self.cells.is_free(i) { self.refuse_stale("cell", i); }
                         continue;
                     }
-                    // SAFETY: as for an object. A cell of a lexical pair reads
-                    // the pair, and takes its value after the mark.
-                    w.stack.push(view.cell_pairs.get(i).unwrap_or(*unsafe { self.cells.get(i) }));
+                    // A cell of a lexical pair reads the pair, and takes its
+                    // value after the mark.
+                    w.stack.push(view.cell_pairs.get(i).unwrap_or(*marked(&self.cells, i)));
                 }
                 _ => {}
             }

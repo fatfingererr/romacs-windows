@@ -253,7 +253,11 @@ fn command<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>) -> Done<()> {
     // REENTRY(execute, clean): dispatch::execute decides on the command's symbol and plist in a leaf, writing debug-on-next-call and the prefix variables only when no watcher sees them and both functions are Romacs's own (`ready`): no Lisp; nothing heap is used after
     if m.leaf((), |vm, ()| super::dispatch::execute(vm))? {
         let mark = m.leaf((), |vm, ()| super::dispatch::enter_command_execute(vm));
-        let called = call_named(m, gc, Known::CallInteractively, (), |vm, ()| Args::one(get(vm, Known::ThisCommand)));
+        // A command with a native twin runs it in place of its Lisp.
+        let called = call_named(m, gc, Known::CallInteractively, (), |vm, ()| {
+            let command = get(vm, Known::ThisCommand);
+            Args::one(super::dispatch::native(vm, command).unwrap_or(command))
+        });
         m.leaf(mark, |vm, mark| vm.mutator.backtrace.leave(mark));
         return called;
     }

@@ -211,6 +211,7 @@ known! {
     RomacsInotifyWatchList = "romacs--inotify-watch-list",
     RomacsProcessIdle = "romacs--process-idle",
     RomacsIsolateIdle = "romacs--isolate-idle",
+    RomacsBrowserDispatch = "romacs--browser-dispatch",
     RomacsIsolates = "romacs--isolates",
     RomacsIsolateWaiting = "romacs--isolate-waiting",
     RomacsAutoSave = "romacs--auto-save",
@@ -447,6 +448,15 @@ known! {
     // The options `show-paren--locate-near-paren' reads (prims/show_paren.rs).
     ShowParenWhenPointInsideParen = "show-paren-when-point-inside-paren",
     ShowParenWhenPointInPeriphery = "show-paren-when-point-in-periphery",
+    // The native commands the loop calls in place of their Lisp, and what
+    // that Lisp calls (command_loop/dispatch.rs `native', prims/window_commands.rs).
+    OtherWindow = "other-window",
+    NoOtherWindow = "no-other-window",
+    WindowNoOtherP = "window-no-other-p",
+    NextWindow = "next-window",
+    PreviousWindow = "previous-window",
+    WindowParameter = "window-parameter",
+    IgnoreWindowParameters = "ignore-window-parameters",
 }
 
 impl Known {

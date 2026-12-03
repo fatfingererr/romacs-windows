@@ -58,6 +58,21 @@ impl RenderApp {
         });
     }
 
+    /// A renderer is up on a new device: the models it draws and the
+    /// browser's frames it imports use it from now on.
+    fn note_renderer_ready(&mut self) {
+        self.note_models_renderer_ready();
+        #[cfg(target_os = "linux")]
+        self.note_browser_device_ready();
+    }
+
+    /// The renderer and its device are gone (a loss, or the loop's end).
+    pub(super) fn note_renderer_lost(&mut self) {
+        self.note_models_renderer_lost();
+        #[cfg(target_os = "linux")]
+        self.note_browser_device_lost();
+    }
+
     pub(super) fn install_wgpu(&mut self, prepared: super::gpu_startup::PreparedGpu) {
         let super::gpu_startup::PreparedGpu {
             window,
@@ -210,7 +225,7 @@ impl RenderApp {
         }
         self.renderer = Some(renderer);
         self.publish_image_cache_usage();
-        self.note_models_renderer_ready();
+        self.note_renderer_ready();
 
         self.frame_windows
             .populate_primary_native(self.comms.pixel_policy, GuiFrameNativeWindowState {
@@ -278,7 +293,7 @@ impl RenderApp {
         // shader surfaces, frame post shader) hold old-device
         // objects.
         self.renderer = None;
-        self.note_models_renderer_lost();
+        self.note_renderer_lost();
         self.publish_image_cache_usage();
 
         // Per-window GPU-resident compositor state. `current_frame` (CPU
