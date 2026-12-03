@@ -3905,9 +3905,16 @@ Asked to another account while at its limit, it goes on there first
     (when (and (plist-get switch :provider) (not (equal (plist-get switch :provider) (plist-get from :provider))))
       (romacs-agent--moved session (plist-get from :provider) (plist-get to :provider) limited))
     ;; One write: a stop before it leaves the selection to apply again.
-    (romacs-agent--manifest-put session "options" (romacs-agent--options-object (romacs-agent-options session))
-                                "switch" :null "provider" (romacs-agent-provider session)
-                                "configDir" (or (romacs-agent-config-dir session) :null))
+    (when (and (romacs-agent-segments session) (romacs-agent-harness-session session))
+      (romacs-agent--record-segment session (romacs-agent-harness session)
+                                    (romacs-agent-config-dir session)
+                                    (romacs-agent-harness-session session)))
+    (apply #'romacs-agent--manifest-put session
+           "options" (romacs-agent--options-object (romacs-agent-options session))
+           "switch" :null "provider" (romacs-agent-provider session)
+           "configDir" (or (romacs-agent-config-dir session) :null)
+           (when (romacs-agent-segments session)
+             (list "segments" (romacs-agent--segments-object (romacs-agent-segments session)))))
     (romacs-agent--changed session)
     (romacs-agent--note session (romacs-mcp--object "type" "selection"
                                                     "from" (romacs-agent--selection-object from)
@@ -5048,25 +5055,62 @@ or nil when malformed."
                    segments)))
 
 (defun romacs-agent--record-segment (session harness config-dir id)
-  "Append segment (HARNESS CONFIG-DIR ID) to SESSION's segments when ID is
-non-empty and differs from its latest segment.  Return non-nil if added."
+  "Record segment (HARNESS CONFIG-DIR ID) in SESSION's segments.
+Segments are keyed by (HARNESS, ID): an existing entry with the same
+HARNESS and ID has its `:config-dir' replaced in place; otherwise the
+segment is appended.  Return non-nil if SESSION's segments changed."
   (when (and harness (stringp id) (not (string-empty-p id)))
     (let* ((seg (list :harness harness :config-dir config-dir :id id))
-           (current (romacs-agent-segments session)))
-      (unless (equal (car (last current)) seg)
+           (current (romacs-agent-segments session))
+           (found (cl-position-if (lambda (item)
+                                    (and (eq (plist-get item :harness) harness)
+                                         (equal (plist-get item :id) id)))
+                                  current)))
+      (cond
+       (found
+        (unless (equal (nth found current) seg)
+          (let ((copy (copy-sequence current)))
+            (setcar (nthcdr found copy) seg)
+            (romacs-agent--set-segments session copy))
+          t))
+       (t
         (romacs-agent--set-segments session (append current (list seg)))
-        t))))
+        t)))))
+
+(defun romacs-agent--seed-segments (session)
+  "Seed SESSION's segments from its on-disk `manifest.json' when empty.
+Skips seeding for legacy manifests that already recorded `startHarness'
+without `segments', since earlier switched conversations are unknown."
+  (unless (romacs-agent-segments session)
+    (when-let* ((manifest (romacs-agent--manifest-of session)))
+      (if-let* ((existing (romacs-agent--segments-of (gethash "segments" manifest))))
+          (romacs-agent--set-segments session existing)
+        (let ((start (romacs-agent--value (gethash "startHarness" manifest)))
+              (harness (romacs-agent--value (gethash "harness" manifest)))
+              (id (romacs-agent--value (gethash "harnessSession" manifest)))
+              (config-dir (romacs-agent--value (gethash "configDir" manifest))))
+          (when (and (not start)
+                     (stringp harness) (not (string-empty-p harness))
+                     (stringp id) (not (string-empty-p id)))
+            (romacs-agent--record-segment session (intern harness) config-dir id)))))))
+
+(defun romacs-agent--legacy-switched-p (session)
+  "Non-nil when SESSION switched harnesses before `segments' existed."
+  (and (not (romacs-agent-segments session))
+       (romacs-agent--switched-from session)))
 
 (defun romacs-agent--put-harness-session (session native &rest extra)
   "Write NATIVE as SESSION's `harnessSession' (and any EXTRA manifest fields),
-recording NATIVE in `segments' in `manifest.json' when non-empty."
-  (when native
+seeding any prior conversation and recording NATIVE in `segments'."
+  (romacs-agent--seed-segments session)
+  (when (and native (not (romacs-agent--legacy-switched-p session)))
     (romacs-agent--record-segment session (romacs-agent-harness session)
                                   (romacs-agent-config-dir session) native))
   (apply #'romacs-agent--manifest-put session
          "harnessSession" (or native :null)
-         "segments" (romacs-agent--segments-object (romacs-agent-segments session))
-         extra))
+         (append (when (romacs-agent-segments session)
+                   (list "segments" (romacs-agent--segments-object (romacs-agent-segments session))))
+                 extra)))
 
 (defun romacs-agent--session-segments (session)
   "SESSION's harness segments, oldest first: each (:harness :config-dir :id).
@@ -5088,9 +5132,12 @@ without recorded segments.  Returns nil when segments cannot be derived."
            (romacs-agent--supervisor-listens-p session))))
 
 (defun romacs-agent--manifest (session argv)
-  (when-let* ((native (romacs-agent-harness-session session)))
+  (romacs-agent--seed-segments session)
+  (when (and (romacs-agent-harness-session session)
+             (not (romacs-agent--legacy-switched-p session)))
     (romacs-agent--record-segment session (romacs-agent-harness session)
-                                  (romacs-agent-config-dir session) native))
+                                  (romacs-agent-config-dir session)
+                                  (romacs-agent-harness-session session)))
   (romacs-agent--write-json
    (expand-file-name "manifest.json" (romacs-agent-dir session))
    (romacs-mcp--object "id" (romacs-agent-id session) "harness" (symbol-name (romacs-agent-harness session))
@@ -5108,7 +5155,9 @@ without recorded segments.  Returns nil when segments cannot be derived."
                        "startHarness" (or (romacs-agent--switched-from session) :null)
                        ;; A per-turn harness's thread, known before any turn when imported.
                        "harnessSession" (or (romacs-agent-harness-session session) :null)
-                       "segments" (romacs-agent--segments-object (romacs-agent-segments session))
+                       "segments" (if (romacs-agent-segments session)
+                                      (romacs-agent--segments-object (romacs-agent-segments session))
+                                    :null)
                        "created" (float-time) "argv" (vconcat argv)
                        "unit" (or (romacs-agent-unit session) :null)
                        "options" (romacs-agent--options-object (romacs-agent-options session))

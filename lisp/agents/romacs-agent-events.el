@@ -196,6 +196,19 @@ over (`romacs-agent--read-journal'): with it they are all held at once."
       (1+ last)
     1))
 
+(defun romacs-agent-events-first-in (session)
+  "SESSION's first user `in' record in SQLite, parsed, or nil.
+Uses the `events_kind' index with no table scan."
+  (when-let* ((db (romacs-agent-events--db))
+              (row (car (sqlite-select
+                         db (concat "select record from events indexed by events_kind"
+                                    " where session = ? and kind = 'in'"
+                                    " and (json_extract(record, '$.in.type') = 'user'"
+                                    "      or json_extract(record, '$.in.prompt') is not null)"
+                                    " order by seq, rowid limit 1")
+                         (list (romacs-agent-id session))))))
+    (romacs-agent-events--parse (car row))))
+
 (defun romacs-agent-events-notes (session type &optional end)
   "SESSION's notes of TYPE (a string) before place END, oldest first."
   (when-let* ((db (romacs-agent-events--db)))

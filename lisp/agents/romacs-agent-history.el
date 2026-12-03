@@ -356,24 +356,106 @@ by HARNESS's history, or nil."
   "Whether HARNESS's history reads its transcripts a page at a time."
   (and (romacs-agent-history--get harness :page-events) t))
 
+(declare-function romacs-agent-events-p "romacs-agent-events" (session))
+(declare-function romacs-agent-events-first-in "romacs-agent-events" (session))
+(declare-function romacs-agent--claude-incoming "romacs-agent-claude" (text))
+
+(defun romacs-agent-history--normalize-prompt (text)
+  "Normalize user prompt or incoming arrival TEXT for matching, or nil."
+  (when (and (stringp text) (not (string-empty-p (string-trim text))))
+    (let* ((incoming (and (fboundp 'romacs-agent--claude-incoming)
+                          (romacs-agent--claude-incoming text)))
+           (shown (if incoming (plist-get (car incoming) :text) text)))
+      (and (stringp shown) (string-trim shown)))))
+
+(defun romacs-agent-history--in-prompt (in)
+  "Normalized user prompt text from journal `in' hash table IN, or nil."
+  (when (hash-table-p in)
+    (let ((raw (cond
+                ((stringp (gethash "prompt" in)) (gethash "prompt" in))
+                ((equal (gethash "type" in) "user")
+                 (when-let* ((msg (gethash "message" in))
+                             ((hash-table-p msg)))
+                   (let ((content (gethash "content" msg)))
+                     (cond ((stringp content) content)
+                           ((vectorp content) (romacs-agent--text-of content)))))))))
+      (romacs-agent-history--normalize-prompt raw))))
+
+(defun romacs-agent-history--journal-first-prompt (session)
+  "Normalized first user prompt in SESSION's journal, or nil.
+Uses one indexed SQLite query when imported, or a bounded 512 KiB head
+read of `journal.jsonl' otherwise."
+  (if (and (fboundp 'romacs-agent-events-p) (romacs-agent-events-p session))
+      (when-let* ((record (romacs-agent-events-first-in session)))
+        (romacs-agent-history--in-prompt (gethash "in" record)))
+    (let ((file (and (romacs-agent-dir session)
+                     (expand-file-name "journal.jsonl" (romacs-agent-dir session)))))
+      (when (and file (file-readable-p file))
+        (let ((end (min (or (file-attribute-size (file-attributes file)) 0) (* 512 1024))))
+          (when (> end 0)
+            (with-temp-buffer
+              (set-buffer-multibyte nil)
+              (insert-file-contents-literally file nil 0 end)
+              (goto-char (point-min))
+              (let ((found nil))
+                (while (and (not found) (not (eobp)))
+                  (let ((eol (line-end-position)))
+                    (when (save-excursion (search-forward "\"in\"" eol t))
+                      (when-let* ((record (ignore-errors
+                                            (json-parse-string
+                                             (decode-coding-region (point) eol 'utf-8 t)
+                                             :object-type 'hash-table :null-object :null :false-object :false)))
+                                  ((hash-table-p record)))
+                        (setq found (romacs-agent-history--in-prompt (gethash "in" record)))))
+                    (forward-line 1)))
+                found))))))))
+
+(defun romacs-agent-history--log-first-prompt (harness path)
+  "Normalized first user prompt in HARNESS log PATH (bounded head read), or nil."
+  (when (file-readable-p path)
+    (let* ((end (min (or (file-attribute-size (file-attributes path)) 0) (* 512 1024)))
+           (events (funcall (romacs-agent-history--get harness :events)
+                            (romacs-agent-transcript-read path 0 end (romacs-agent-history--get harness :keep))))
+           (first (cl-find-if (lambda (e) (memq (plist-get e :type) '(input arrival))) events)))
+      (romacs-agent-history--normalize-prompt (plist-get first :text)))))
+
+(defun romacs-agent-history--verify-legacy-segments (session harness path segments)
+  "Verify derived SEGMENTS for legacy SESSION by comparing first prompts.
+On match, persist SEGMENTS into `manifest.json' so later opens skip the
+check and return non-nil; on mismatch or unreadable data, return nil."
+  (let ((journal-first (romacs-agent-history--journal-first-prompt session))
+        (log-first (romacs-agent-history--log-first-prompt harness path)))
+    (when (and journal-first log-first (equal journal-first log-first))
+      (romacs-agent--set-segments session segments)
+      (ignore-errors
+        (romacs-agent--manifest-put session "segments" (romacs-agent--segments-object segments)))
+      t)))
+
 (defun romacs-agent-history-segment-logs (session)
   "Resolved harness log paths for SESSION's segments, oldest first:
 \(HARNESS . PATHS) when every segment belongs to one paged harness, every
-file is readable on disk, and at least one file holds bytes; nil otherwise."
-  (when-let* ((segments (romacs-agent--session-segments session))
-              (harness (plist-get (car segments) :harness))
-              ((romacs-agent-history-paged-p harness))
-              ((cl-every (lambda (seg) (eq (plist-get seg :harness) harness)) segments))
-              (finder (romacs-agent-history--get harness :find)))
-    (let ((paths nil) (ok t) (bytes 0))
-      (dolist (seg segments)
-        (let* ((dir (romacs-agent--home harness (plist-get seg :config-dir)))
-               (path (and dir (funcall finder dir (plist-get seg :id))))
-               (size (and path (file-readable-p path) (file-attribute-size (file-attributes path)))))
-          (if size
-              (progn (push path paths) (setq bytes (+ bytes size)))
-            (setq ok nil))))
-      (and ok (> bytes 0) paths (cons harness (nreverse paths))))))
+file is readable on disk, and at least one file holds bytes; nil otherwise.
+For a legacy manifest without explicit `segments', verifies the derived
+log against the journal's first user prompt once and persists `segments'."
+  (let ((explicit (romacs-agent-segments session)))
+    (when-let* ((segments (or explicit (romacs-agent--session-segments session)))
+                (harness (plist-get (car segments) :harness))
+                ((romacs-agent-history-paged-p harness))
+                ((cl-every (lambda (seg) (eq (plist-get seg :harness) harness)) segments))
+                (finder (romacs-agent-history--get harness :find)))
+      (let ((paths nil) (ok t) (bytes 0))
+        (dolist (seg segments)
+          (let* ((dir (romacs-agent--home harness (plist-get seg :config-dir)))
+                 (path (and dir (funcall finder dir (plist-get seg :id))))
+                 (size (and path (file-readable-p path) (file-attribute-size (file-attributes path)))))
+            (if size
+                (progn (push path paths) (setq bytes (+ bytes size)))
+              (setq ok nil))))
+        (setq paths (nreverse paths))
+        (when (and ok (> bytes 0) paths
+                   (or explicit
+                       (romacs-agent-history--verify-legacy-segments session harness (car paths) segments)))
+          (cons harness paths))))))
 
 (defun romacs-agent-history-page (harness handle &optional budget below)
   "The page above what is drawn of HANDLE's transcript, read by HARNESS's
