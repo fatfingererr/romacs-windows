@@ -1250,7 +1250,7 @@ impl TextBody {
         let (chunk, start, ..) = self.rope.chunk_at_byte(end - 1);
         (&chunk.as_bytes()[..end - start], start)
     }
-    pub fn as_str(&self) -> &str {
+    fn as_str(&self) -> &str {
         self.flat_moved.set(0);
         self.flat.get_or_init(|| {
             count_copied(self.bytes_len);
@@ -1281,7 +1281,7 @@ impl TextBody {
         Ok(self.properties.next_change(at, limit))
     }
     /// The text in GNU's internal form (raw bytes as C0/C1 forms).
-    pub fn bytes(&self) -> &[u8] {
+    fn bytes(&self) -> &[u8] {
         if self.raw.is_empty() {
             return self.as_str().as_bytes();
         }
@@ -1337,6 +1337,9 @@ impl TextBody {
     /// R of the text in GNU's internal form; borrowed unless a raw byte
     /// is in it.
     pub fn internal(&self, r: Range<ByteOffset>) -> Result<Cow<'_, [u8]>> {
+        if r.start.0 == 0 && r.end.0 == self.len_bytes() {
+            return Ok(Cow::Borrowed(self.bytes()));
+        }
         let text = self.slice(r.clone())?;
         if raw_in(&self.raw, r.start.0..r.end.0).is_empty() {
             return Ok(match text {
@@ -1663,7 +1666,7 @@ impl TextBody {
         cur.scalar = 0;
         cur.chars = 0;
     }
-    fn boundary(&self, b: ByteOffset) -> Result<()> {
+    pub(crate) fn boundary(&self, b: ByteOffset) -> Result<()> {
         if b.0 > self.len_bytes() {
             return Err("index out of range".into());
         }

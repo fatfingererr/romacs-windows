@@ -140,16 +140,10 @@ impl Leaf<'_> {
         }
 
         let end = self.message_log_end(index);
-        let duplicate = match &self.vm.objects[index] {
-            Object::Buffer(b) => {
-                let text: &crate::text::TextBody = b;
-                duplicate_lines(text, end, |r| {
-                    b.internal(ByteOffset(r.start)..ByteOffset(r.end))
-                })
-            }
-            Object::ByteBuffer(b) => duplicate_lines(&b.bytes, end, |r| Ok((&b.bytes[r]).into())),
-            _ => unreachable!("buffer_index validates"),
-        }
+        let text = self.vm.text_at(index).map_err(Fault::Error)?;
+        let duplicate = duplicate_lines(&text, end, |r| {
+            text.internal_bytes(ByteOffset(r.start)..ByteOffset(r.end))
+        })
         .map_err(Fault::Error)?;
         if let Some((old, count)) = duplicate {
             self.edit_log_bytes(index, old, b"", false)?;
@@ -164,24 +158,12 @@ impl Leaf<'_> {
 
         if let Some(max) = max {
             let end = self.message_log_end(index);
-            let keep = match &self.vm.objects[index] {
-                Object::Buffer(b) => {
-                    let lines = b.line_of_byte(ByteOffset(end)).map_err(Fault::Error)?;
-                    if lines <= max {
-                        0
-                    } else {
-                        b.byte_of_line(lines - max).map_err(Fault::Error)?.0
-                    }
-                }
-                Object::ByteBuffer(b) => {
-                    let wanted = max.saturating_add(1);
-                    let found = b.bytes.newlines_before(end, 0, wanted);
-                    found
-                        .last
-                        .filter(|_| found.count == wanted)
-                        .map_or(0, |at| at + 1)
-                }
-                _ => unreachable!("buffer_index validates"),
+            let text = self.vm.text_at(index).map_err(Fault::Error)?;
+            let lines = text.line_of_byte(ByteOffset(end)).map_err(Fault::Error)?;
+            let keep = if lines <= max {
+                0
+            } else {
+                text.byte_of_line(lines - max).map_err(Fault::Error)?.0
             };
             self.edit_log_bytes(index, 0..keep, b"", false)?;
         }

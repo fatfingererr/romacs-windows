@@ -1093,36 +1093,21 @@ impl Vm {
             let a = self.scalar_position(self.mutator.stack[start])?;
             let b = self.scalar_position(self.mutator.stack[start + 1])?;
             let index = self.buffer_index()?;
-            if let Object::ByteBuffer(bb) = &self.objects[index] {
-                // A unibyte buffer's substring is unibyte, its positions
-                // bytes, its properties the text's (make_buffer_string_both).
-                let at = |v: i64| usize::try_from(v).ok().and_then(|v| v.checked_sub(1)).ok_or("index out of range");
-                let (a, b) = (at(a)?, at(b)?);
-                let range = ByteOffset(a.min(b))..ByteOffset(a.max(b));
-                if range.start < bb.restriction.start || range.end > bb.restriction.end {
-                    return Err("index out of range".into());
-                }
-                let object = bb.text_object(range);
-                return Ok(self.allocate_object(object));
-            }
-            let Object::Buffer(t) = &self.objects[index] else {
-                return Err("text buffer required".into());
+            let text = self.text_at(index)?;
+            let at = |v: i64| {
+                let c = usize::try_from(v)
+                    .ok()
+                    .and_then(|v| v.checked_sub(1))
+                    .ok_or("index out of range")?;
+                text.byte_of_char(CharOffset(c))
             };
-            let a = usize::try_from(a)
-                .ok()
-                .and_then(|v| v.checked_sub(1))
-                .ok_or("index out of range")?;
-            let b = usize::try_from(b)
-                .ok()
-                .and_then(|v| v.checked_sub(1))
-                .ok_or("index out of range")?;
-            let a = t.byte_of_char(CharOffset(a))?;
-            let b = t.byte_of_char(CharOffset(b))?;
+            let (a, b) = (at(a)?, at(b)?);
             let range = a.min(b)..a.max(b);
-            if range.start < t.accessible().start || range.end > t.accessible().end {
+            let accessible = text.accessible();
+            if range.start < accessible.start || range.end > accessible.end {
                 return Err("index out of range".into());
             }
-            let object = self.string_object(t.lisp_string(range)?);
+            let object = self.text_substring_object(index, range, true)?;
             return Ok(self.allocate_object(object));
         }
         if matches!(p, Get | Put) {
@@ -1252,7 +1237,7 @@ use std::ops::{Deref, DerefMut, Range};
 #[derive(Clone, romacs_snapshot::Snapshot)]
 // GC_PUBLIC: buffer accessors
 pub(crate) struct AnnotatedBuffer {
-    text: Text,
+    pub(crate) text: Text,
     /// The markers and overlay ends of the text, shared with the buffer's
     /// indirect buffers as GNU's marker chain is (`BUF_MARKERS`).
     // CELL(Plain)

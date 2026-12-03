@@ -392,7 +392,12 @@ impl Leaf<'_> {
             data::Object::Buffer(_) => {
                 let marks = self.vm.family_record(index);
                 let data::Object::Buffer(t) = self.vm.objects.entry_mut(index) else { unreachable!("text buffer") };
-                let (modification, bytes) = (*t.state.modification, t.bytes().to_vec());
+                let (modification, bytes) = (
+                    *t.state.modification,
+                    t.internal(ByteOffset(0)..ByteOffset(t.len_bytes()))
+                        .map_err(Fault::Error)?
+                        .into_owned(),
+                );
                 t.widen();
                 let edited = t.replace(ByteOffset(0)..ByteOffset(bytes.len()), &[]);
                 *t.state.modification = modification;
@@ -408,17 +413,11 @@ impl Leaf<'_> {
     /// validated against the widened buffer) of the current buffer: the
     /// internal UTF-8 of a multibyte buffer, the octets of a unibyte one.
     pub fn buffer_text_bytes(&mut self, from: i64, to: i64) -> std::result::Result<Vec<u8>, Fault> {
-        let index = self.vm.buffer_index().map_err(Fault::Error)?;
+        let text = self.vm.current_text().map_err(Fault::Error)?;
         let char_of = |p: i64| CharOffset((p - 1).max(0) as usize);
-        match &self.vm.objects[index] {
-            data::Object::Buffer(t) => {
-                let a: ByteOffset = t.byte_of_char(char_of(from)).map_err(Fault::Error)?;
-                let b: ByteOffset = t.byte_of_char(char_of(to)).map_err(Fault::Error)?;
-                Ok(t.bytes()[a.0..b.0].to_vec())
-            }
-            data::Object::ByteBuffer(b) => Ok(b.bytes[char_of(from).0..char_of(to).0].to_vec()),
-            _ => Err(Fault::Error("buffer required".into())),
-        }
+        let a = text.byte_of_char(char_of(from)).map_err(Fault::Error)?;
+        let b = text.byte_of_char(char_of(to)).map_err(Fault::Error)?;
+        Ok(text.internal_bytes(a..b).map_err(Fault::Error)?.into_owned())
     }
 
     /// GNU `Ffboundp`: the function cell is not void.

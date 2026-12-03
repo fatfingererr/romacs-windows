@@ -9,8 +9,10 @@ use crate::{
     annotations::AnnotatedBuffer,
     bytes::{BufferState, ByteBuffer},
     coordinates::{ByteOffset, CharOffset},
-    data::Object,
+    data::{self, Object},
+    text::{Found, Newlines},
 };
+use std::borrow::Cow;
 use std::ops::Range;
 
 /// A buffer's text, read.
@@ -110,6 +112,213 @@ impl<'a> TextRef<'a> {
             Self::Unibyte(b) => &b.state,
         }
     }
+
+    /// Whether byte offset AT starts a character (the end included).
+    pub(crate) fn is_boundary(self, at: ByteOffset) -> bool {
+        match self {
+            Self::Multibyte(b) => b.boundary(at).is_ok(),
+            Self::Unibyte(b) => at.0 <= b.bytes.len(),
+        }
+    }
+
+    /// Character code at byte offset AT, or None at the end.
+    pub(crate) fn char_at(self, at: ByteOffset) -> Result<Option<i64>> {
+        match self {
+            Self::Multibyte(b) => b.character_at(at),
+            Self::Unibyte(b) => Ok(b.bytes.get(at.0).map(|&c| i64::from(c))),
+        }
+    }
+
+    /// Character code at 0-based character offset AT, or None past the end.
+    pub(crate) fn char_of_char(self, at: CharOffset) -> Result<Option<u32>> {
+        match self {
+            Self::Multibyte(b) => b.character_of_char(at),
+            Self::Unibyte(b) => Ok(b.bytes.get(at.0).map(|&c| u32::from(c))),
+        }
+    }
+
+    /// Byte offset where the character ending at byte AT starts; 0 at 0.
+    pub(crate) fn char_start_before(self, at: usize) -> usize {
+        match self {
+            Self::Multibyte(b) => b.char_start_before(at),
+            Self::Unibyte(_) => at.saturating_sub(1),
+        }
+    }
+
+    /// Character code immediately before byte offset AT, or None at 0.
+    pub(crate) fn char_before(self, at: ByteOffset) -> Result<Option<i64>> {
+        if at.0 == 0 {
+            return Ok(None);
+        }
+        self.char_at(ByteOffset(self.char_start_before(at.0)))
+    }
+
+    /// Whether byte offset AT holds a newline byte (`\n`).
+    pub(crate) fn newline_at(self, at: usize) -> bool {
+        match self {
+            Self::Multibyte(b) => b.newline_at(at),
+            Self::Unibyte(b) => b.bytes.get(at) == Some(&b'\n'),
+        }
+    }
+
+    /// Number of newlines before byte AT (0-based line index).
+    pub(crate) fn line_of_byte(self, at: ByteOffset) -> Result<usize> {
+        match self {
+            Self::Multibyte(b) => b.line_of_byte(at),
+            Self::Unibyte(b) => {
+                if at.0 > b.bytes.len() {
+                    return Err("index out of range".into());
+                }
+                Ok(memchr::memchr_iter(b'\n', &b.bytes[..at.0]).count())
+            }
+        }
+    }
+
+    /// Byte offset where 0-based line LINE starts; end when past the last line.
+    pub(crate) fn byte_of_line(self, line: usize) -> Result<ByteOffset> {
+        match self {
+            Self::Multibyte(b) => b.byte_of_line(line),
+            Self::Unibyte(b) => {
+                if line == 0 {
+                    return Ok(ByteOffset(0));
+                }
+                let found = b.bytes.as_slice().newlines_after(0, b.bytes.len(), line);
+                Ok(ByteOffset(
+                    found
+                        .last
+                        .filter(|_| found.count == line)
+                        .map_or(b.bytes.len(), |at| at + 1),
+                ))
+            }
+        }
+    }
+
+    /// GNU internal bytes of checked character-boundary byte range R.
+    pub(crate) fn internal_bytes(self, r: Range<ByteOffset>) -> Result<Cow<'a, [u8]>> {
+        match self {
+            Self::Multibyte(b) => b.internal(r),
+            Self::Unibyte(b) => b
+                .bytes
+                .get(r.start.0..r.end.0)
+                .map(Cow::Borrowed)
+                .ok_or_else(|| "index out of range".into()),
+        }
+    }
+
+    /// Whole buffer in GNU internal bytes without populating a flat cache.
+    pub(crate) fn all_internal_bytes(self) -> Cow<'a, [u8]> {
+        let len = self.len_bytes();
+        self.internal_bytes(ByteOffset(0)..ByteOffset(len))
+            .unwrap_or(Cow::Borrowed(&[]))
+    }
+
+    /// Visit raw chunks of byte range R (ASCII bytes match GNU internal bytes).
+    /// Stops early if VISIT returns false.
+    pub(crate) fn for_each_chunk<E>(
+        self,
+        r: Range<usize>,
+        mut visit: impl FnMut(&[u8], usize) -> std::result::Result<bool, E>,
+    ) -> std::result::Result<bool, E> {
+        let end = r.end.min(self.len_bytes());
+        let start = r.start.min(end);
+        if start == end {
+            return Ok(true);
+        }
+        match self {
+            Self::Multibyte(b) => {
+                let mut at = start;
+                for chunk in b.chunks_in(start..end) {
+                    if !visit(chunk, at)? {
+                        return Ok(false);
+                    }
+                    at += chunk.len();
+                }
+            }
+            Self::Unibyte(b) => {
+                let mut at = start;
+                for chunk in b.bytes[start..end].chunks(1 << 14) {
+                    if !visit(chunk, at)? {
+                        return Ok(false);
+                    }
+                    at += chunk.len();
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// Character codes of checked byte range R, promoting unibyte bytes >= 128
+    /// to raw-byte characters (`make_char_multibyte`).
+    pub(crate) fn char_codes(self, r: Range<ByteOffset>) -> Result<Vec<u32>> {
+        match self {
+            Self::Multibyte(b) => {
+                let chars = b.char_of_byte(r.end)?.0 - b.char_of_byte(r.start)?.0;
+                let bytes = b.internal(r)?;
+                Ok(crate::lstring::StrView {
+                    bytes: &bytes,
+                    chars,
+                    multibyte: true,
+                }
+                .chars()
+                .collect())
+            }
+            Self::Unibyte(b) => {
+                let slice = b
+                    .bytes
+                    .get(r.start.0..r.end.0)
+                    .ok_or("index out of range")?;
+                Ok(slice
+                    .iter()
+                    .map(|&c| {
+                        if c < 0x80 {
+                            u32::from(c)
+                        } else {
+                            u32::from(c) + crate::lstring::BYTE8_OFFSET
+                        }
+                    })
+                    .collect())
+            }
+        }
+    }
+
+    /// Borrow a single chunk starting at byte AT (up to the chunk's end);
+    /// empty at EOF. ASCII bytes in the returned slice are exact.
+    pub(crate) fn chunk_from(self, at: usize) -> &'a [u8] {
+        match self {
+            Self::Multibyte(b) => b.chunk_from(at),
+            Self::Unibyte(b) => b.bytes.get(at..).unwrap_or(&[]),
+        }
+    }
+}
+
+impl Newlines for TextRef<'_> {
+    fn next_newline(&self, from: usize, to: usize) -> Option<usize> {
+        match self {
+            Self::Multibyte(b) => b.body().next_newline(from, to),
+            Self::Unibyte(b) => b.bytes.as_slice().next_newline(from, to),
+        }
+    }
+
+    fn previous_newline(&self, from: usize, to: usize) -> Option<usize> {
+        match self {
+            Self::Multibyte(b) => b.body().previous_newline(from, to),
+            Self::Unibyte(b) => b.bytes.as_slice().previous_newline(from, to),
+        }
+    }
+
+    fn newlines_after(&self, from: usize, to: usize, count: usize) -> Found {
+        match self {
+            Self::Multibyte(b) => b.body().newlines_after(from, to, count),
+            Self::Unibyte(b) => b.bytes.as_slice().newlines_after(from, to, count),
+        }
+    }
+
+    fn newlines_before(&self, from: usize, to: usize, count: usize) -> Found {
+        match self {
+            Self::Multibyte(b) => b.body().newlines_before(from, to, count),
+            Self::Unibyte(b) => b.bytes.as_slice().newlines_before(from, to, count),
+        }
+    }
 }
 
 impl<'a> TextMut<'a> {
@@ -182,6 +391,40 @@ impl Vm {
     pub(crate) fn current_text(&mut self) -> Result<TextRef<'_>> {
         let index = self.buffer_index()?;
         self.text_at(index)
+    }
+    /// Byte range R of buffer INDEX as a Lisp string object, keeping text
+    /// properties when WITH_PROPERTIES is true.
+    pub(crate) fn text_substring_object(
+        &mut self,
+        index: usize,
+        r: Range<ByteOffset>,
+        with_properties: bool,
+    ) -> Result<Object> {
+        enum Made {
+            Boxed(data::LispString),
+            Direct(Object),
+        }
+        let made = match self.text_at(index)? {
+            TextRef::Multibyte(t) if with_properties => Made::Boxed(t.lisp_string(r)?),
+            TextRef::Multibyte(t) => Made::Boxed(data::LispString::from_bytes(
+                t.internal(r)?.into_owned(),
+                true,
+            )),
+            TextRef::Unibyte(b) => {
+                if b.bytes.get(r.start.0..r.end.0).is_none() {
+                    return Err("index out of range".into());
+                }
+                if with_properties {
+                    Made::Direct(b.text_object(r))
+                } else {
+                    Made::Direct(data::unibyte_object(b.bytes[r.start.0..r.end.0].to_vec()))
+                }
+            }
+        };
+        Ok(match made {
+            Made::Boxed(s) => self.string_object(s),
+            Made::Direct(o) => o,
+        })
     }
 }
 

@@ -45,18 +45,11 @@ impl Leaf<'_> {
         let mut hits = Vec::new();
         for start in span.clone().step_by(chunk) {
             let part = start..span.end.min(start + chunk);
-            match &self.vm.objects[index] {
-                data::Object::Buffer(b) => {
-                    for at in part {
-                        if b.character_of_char(CharOffset(at)).map_err(Fault::Error)? == Some(from) {
-                            hits.push(at as i64 + 1);
-                        }
-                    }
+            let text = self.vm.text_at(index).map_err(Fault::Error)?;
+            for at in part {
+                if text.char_of_char(CharOffset(at)).map_err(Fault::Error)? == Some(from) {
+                    hits.push(at as i64 + 1);
                 }
-                data::Object::ByteBuffer(b) => {
-                    hits.extend(part.filter(|&at| u32::from(b.bytes[at]) == from).map(|at| at as i64 + 1));
-                }
-                _ => unreachable!("buffer checked above"),
             }
             self.native_poll()?;
         }

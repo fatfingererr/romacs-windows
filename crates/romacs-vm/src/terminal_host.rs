@@ -291,9 +291,9 @@ fn viewport_start(text: &str, screen: usize, cursor: usize, rows: usize) -> usiz
 }
 
 /// The single replacement used by the original, unidentified protocol:
-/// OLD's PLACEHOLDERS (`shared_ends`) are always replaced.
-fn snapshot_edit(old: &str, new: &str, placeholders: &[u32]) -> TerminalEdit {
-    let (prefix, suffix) = shared_ends(old, new, placeholders);
+/// non-UTF-8 bytes in OLD (raw bytes, surrogates, etc.) are always replaced.
+fn snapshot_edit(old: &[u8], new: &str) -> TerminalEdit {
+    let (prefix, suffix) = shared_ends(old, new);
     TerminalEdit { bytes: prefix..old.len() - suffix, text: new[prefix..new.len() - suffix].to_owned() }
 }
 
@@ -435,10 +435,12 @@ impl Vm {
     fn apply_terminal_snapshot(&mut self, index: usize, snapshot: TerminalSnapshot) -> Result<(), String> {
         snapshot.validate()?;
         let buffer = self.terminal_bindings[index].buffer;
-        let Object::Buffer(text) = self.object(buffer)? else {
+        let text = self.text(buffer)?;
+        if !text.multibyte() {
             return Err("Terminal requires a Unicode buffer".into());
-        };
-        let edit = snapshot_edit(text.as_str(), &snapshot.text, text.raw_in(0..text.as_str().len()));
+        }
+        let old = text.all_internal_bytes();
+        let edit = snapshot_edit(&old, &snapshot.text);
         let edits = if edit.bytes.is_empty() && edit.text.is_empty() { &[][..] } else { std::slice::from_ref(&edit) };
         self.update_terminal_buffer(index, edits, snapshot.cursor_byte, snapshot.screen_start_byte,
                                     snapshot.alternate_screen, false)?;
@@ -1105,15 +1107,15 @@ mod tests {
 /// placeholder of OLD (PLACEHOLDERS, its offsets) is not the Unicode
 /// character it borrows, which NEW may hold: what lies from the first to
 /// past the last is never shared.
-fn shared_ends(old: &str, new: &str, placeholders: &[u32]) -> (usize, usize) {
-    let mut prefix = old.bytes().zip(new.bytes()).take_while(|(a, b)| a == b).count();
-    while !old.is_char_boundary(prefix) || !new.is_char_boundary(prefix) { prefix -= 1; }
-    if let Some(&first) = placeholders.first() { prefix = prefix.min(first as usize); }
-    let mut suffix = old[prefix..].bytes().rev().zip(new[prefix..].bytes().rev()).take_while(|(a, b)| a == b).count();
-    while !old.is_char_boundary(old.len() - suffix) || !new.is_char_boundary(new.len() - suffix) { suffix -= 1; }
-    if let Some(&last) = placeholders.last() {
-        let last_end = last as usize + crate::text::placeholder_len(old.as_bytes()[last as usize]);
-        suffix = suffix.min(old.len() - last_end.max(prefix));
-    }
+fn is_internal_boundary(bytes: &[u8], at: usize) -> bool {
+    at == bytes.len() || (bytes[at] & 0xC0) != 0x80
+}
+
+fn shared_ends(old: &[u8], new: &str) -> (usize, usize) {
+    let new_bytes = new.as_bytes();
+    let mut prefix = old.iter().zip(new_bytes).take_while(|(a, b)| a == b).count();
+    while !is_internal_boundary(old, prefix) || !new.is_char_boundary(prefix) { prefix -= 1; }
+    let mut suffix = old[prefix..].iter().rev().zip(new_bytes[prefix..].iter().rev()).take_while(|(a, b)| a == b).count();
+    while !is_internal_boundary(old, old.len() - suffix) || !new.is_char_boundary(new.len() - suffix) { suffix -= 1; }
     (prefix, suffix)
 }

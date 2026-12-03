@@ -855,15 +855,13 @@ impl Vm {
     }
     fn buffer_string(&mut self, buffer: Value, from: i64, to: i64, properties: bool) -> Faulty<Value> {
         let (a, b) = (self.change_byte(buffer, from)?, self.change_byte(buffer, to)?);
-        let object = match self.object_if(buffer) {
-            Some(Object::Buffer(t)) if properties => self.string_object(t.lisp_string(a..b).map_err(Fault::Error)?),
-            Some(Object::Buffer(t)) => self.string_object(data::LispString::from_bytes(t.internal(a..b).map_err(Fault::Error)?.into_owned(), true)),
-            Some(Object::ByteBuffer(t)) => {
-                if t.bytes.get(a.0..b.0).is_none() { return Err(Fault::Error("position out of range".into())); }
-                if properties { t.text_object(a..b) } else { data::unibyte_object(t.bytes[a.0..b.0].to_vec()) }
-            }
-            _ => return Err(Fault::Error("buffer required".into())),
-        };
+        let index = buffer
+            .index_if(0)
+            .and_then(|i| i.checked_sub(1))
+            .ok_or_else(|| Fault::Error("buffer required".into()))?;
+        let object = self
+            .text_substring_object(index, a..b, properties)
+            .map_err(Fault::Error)?;
         Ok(self.allocate_object(object))
     }
 

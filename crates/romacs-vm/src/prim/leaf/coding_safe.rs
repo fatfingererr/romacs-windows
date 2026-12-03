@@ -2,7 +2,6 @@
 //! as `select-safe-coding-system' asks before writing or hashing.
 use super::*;
 use crate::coordinates::CharOffset;
-use crate::data::Object;
 
 /// Text a primitive scans: internal bytes, their character count, and
 /// whether they are multibyte.
@@ -88,18 +87,15 @@ impl Leaf<'_> {
         let buffer = if swap { Some(self.current_buffer()?) } else { None };
         let out_of_range = || buffer.map_or_else(|| Fault::Range(start, end), |b| Fault::Range3(b, start, end));
         if s > e { return Err(out_of_range()); }
-        let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        let Object::Buffer(b) = &self.vm.objects[index] else {
-            let bytes = match &self.vm.objects[index] { Object::ByteBuffer(b) => b.bytes.as_slice(), _ => &[] };
-            if !(1 <= s && e <= bytes.len() as i64 + 1) { return Err(out_of_range()); }
-            let bytes = bytes[s as usize - 1..e as usize - 1].to_vec();
-            return Ok(TextSpan { chars: bytes.len(), bytes, multibyte: false });
-        };
-        if !(1 <= s && e <= b.len_chars() as i64 + 1) { return Err(out_of_range()); }
-        let byte = |c: i64| b.byte_of_char(CharOffset(c as usize - 1)).map_err(Fault::Error);
-        let (from, to) = (byte(s)?, byte(e)?);
-        let text: &crate::text::Text = b;
-        Ok(TextSpan { bytes: text.internal(from..to).map_err(Fault::Error)?.to_vec(), chars: (e - s) as usize, multibyte: true })
+        let text = self.vm.current_text().map_err(Fault::Error)?;
+        if !(1 <= s && e <= text.len_chars() as i64 + 1) { return Err(out_of_range()); }
+        let from = text.byte_of_char(CharOffset(s as usize - 1)).map_err(Fault::Error)?;
+        let to = text.byte_of_char(CharOffset(e as usize - 1)).map_err(Fault::Error)?;
+        Ok(TextSpan {
+            bytes: text.internal_bytes(from..to).map_err(Fault::Error)?.into_owned(),
+            chars: (e - s) as usize,
+            multibyte: text.multibyte(),
+        })
     }
     /// One side of compare-buffer-substrings (editfns.c:1752): BUFFER (nil,
     /// a buffer or its name) from START to END, each nil for that end of its
@@ -118,29 +114,14 @@ impl Leaf<'_> {
             found
         };
         let position = |leaf: &Self, v: Value, default: i64| if v == Value::NIL { Ok(default) } else { leaf.fix_position(v) };
-        match self.vm.object_if(buffer) {
-            Some(Object::Buffer(b)) => {
-                let r = b.accessible();
-                let char_pos = |byte| b.char_of_byte(byte).map(|c| c.0 as i64 + 1).map_err(Fault::Error);
-                let (begv, zv) = (char_pos(r.start)?, char_pos(r.end)?);
-                let (s, e) = (position(self, start, begv)?, position(self, end, zv)?);
-                let (s, e) = (s.min(e), s.max(e));
-                if !(begv <= s && e <= zv) { return Err(Fault::Range(start, end)); }
-                let byte = |c: i64| b.byte_of_char(CharOffset(c as usize - 1)).map_err(Fault::Error);
-                let text: &crate::text::Text = b;
-                let bytes = text.internal(byte(s)?..byte(e)?).map_err(Fault::Error)?;
-                Ok(crate::lstring::StrView { bytes: &bytes, chars: (e - s) as usize, multibyte: true }.chars().collect())
-            }
-            Some(Object::ByteBuffer(b)) => {
-                let (begv, zv) = (b.restriction.start.0 as i64 + 1, b.restriction.end.0 as i64 + 1);
-                let (s, e) = (position(self, start, begv)?, position(self, end, zv)?);
-                let (s, e) = (s.min(e), s.max(e));
-                if !(begv <= s && e <= zv) { return Err(Fault::Range(start, end)); }
-                Ok(b.bytes[s as usize - 1..e as usize - 1].iter()
-                    .map(|&c| if c < 0x80 { u32::from(c) } else { u32::from(c) + crate::lstring::BYTE8_OFFSET }).collect())
-            }
-            _ => unreachable!("a live buffer"),
-        }
+        let text = self.vm.text(buffer).map_err(Fault::Error)?;
+        let (begv, zv) = text.bounds().map_err(Fault::Error)?;
+        let (s, e) = (position(self, start, begv)?, position(self, end, zv)?);
+        let (s, e) = (s.min(e), s.max(e));
+        if !(begv <= s && e <= zv) { return Err(Fault::Range(start, end)); }
+        let from = text.byte_of_char(CharOffset(s as usize - 1)).map_err(Fault::Error)?;
+        let to = text.byte_of_char(CharOffset(e as usize - 1)).map_err(Fault::Error)?;
+        text.char_codes(from..to).map_err(Fault::Error)
     }
     /// Funencodable_char_position (coding.c:9209) once CODING is defined:
     /// the positions of the first COUNT characters (one when COUNT is nil,

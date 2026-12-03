@@ -265,7 +265,9 @@ fn a_unibyte_buffers_mirror_follows_every_edit() {
     ] {
         vm.eval_source(edit).unwrap();
         let crate::data::Object::ByteBuffer(b) = vm.object(buffer).unwrap() else { panic!("unibyte buffer") };
-        assert_eq!(b.shown().unwrap().bytes().to_vec(), crate::text::octets_to_multibyte(&b.bytes), "after {edit}");
+        let shown = b.shown().unwrap();
+        let all = crate::coordinates::ByteOffset(0)..crate::coordinates::ByteOffset(shown.len_bytes());
+        assert_eq!(shown.internal(all).unwrap().as_ref(), crate::text::octets_to_multibyte(&b.bytes).as_slice(), "after {edit}");
     }
 }
 

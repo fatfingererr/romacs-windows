@@ -231,7 +231,10 @@ mod tests {
             let end = crate::coordinates::ByteOffset(text.len_bytes());
             text.set_view(crate::coordinates::ByteOffset(0)..end, end);
             assert!(text.append_utf8("\ntail\nend"));
-            let bytes = text.as_str().as_bytes().to_vec();
+            let bytes = text
+                .internal(crate::coordinates::ByteOffset(0)..crate::coordinates::ByteOffset(text.len_bytes()))
+                .unwrap()
+                .into_owned();
             let len = bytes.len();
             assert!(text.chunks_in(0..len).count() > 20, "a rope of many chunks");
             let starts: Vec<usize> = std::iter::once(0).chain(memchr::memchr_iter(b'\n', &bytes).map(|i| i + 1)).collect();

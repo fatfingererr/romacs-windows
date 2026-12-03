@@ -10,10 +10,7 @@ fn entry_barrier_regexp_flat_window_stays_clean() {
     vm.eval_source_raw("(insert \"aéza\") (narrow-to-region 2 4)")
         .unwrap();
     vm.check_buffer_entry_store(false, |vm, index| {
-        let Object::Buffer(text) = &vm.objects[index] else {
-            panic!("expected a multibyte buffer")
-        };
-        assert_eq!(text.bytes(), "aéza".as_bytes());
+        assert_eq!(vm.text_at(index).unwrap().all_internal_bytes().as_ref(), "aéza".as_bytes());
         let window = vm.regexp_buffer_window(index, 1..3);
         assert_eq!(window, 1..4);
         assert_eq!(vm.regexp_buffer_input(index, window).bytes, "éz".as_bytes());

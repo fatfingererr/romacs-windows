@@ -585,18 +585,14 @@ mod leaf {
                     None => return Err(Fault::Wrong("integerp", count)),
                 }
             };
-            let index = self.vm.buffer_index().map_err(Fault::Error)?;
-            // Byte scans: a newline byte is never part of another character.
-            let (text, point, low, high): (&dyn crate::text::Newlines, usize, usize, usize) = match &self.vm.objects[index] {
-                data::Object::Buffer(b) => { let range = b.accessible(); (b.body(), b.point.0, range.start.0, range.end.0) }
-                data::Object::ByteBuffer(b) => (&b.bytes, b.point.0, b.restriction.start.0, b.restriction.end.0),
-                _ => unreachable!(),
-            };
+            let text = self.vm.current_text().map_err(Fault::Error)?;
+            let (point, range) = (text.point().0, text.accessible());
+            let (low, high) = (range.start.0, range.end.0);
             // editfns.c eol: find_before_next_newline (PT, 0, N - (N <= 0)):
             // the COUNTth newline from point, or the accessible end when
             // there are fewer; bol: the start of the line COUNT - 1 lines on.
-            Ok(if end { crate::prim::line_end_after(text, low, high, point, count - i64::from(count <= 0)) }
-                else { crate::prim::line_beginning(text, low, high, point, count.saturating_sub(1)) })
+            Ok(if end { crate::prim::line_end_after(&text, low, high, point, count - i64::from(count <= 0)) }
+                else { crate::prim::line_beginning(&text, low, high, point, count.saturating_sub(1)) })
         }
         /// Point of the current buffer as a 1-based character position.
         pub(crate) fn point(&mut self) -> std::result::Result<i64, Fault> {

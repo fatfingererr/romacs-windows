@@ -1164,8 +1164,7 @@ impl Vm {
             }
             Substring => {
                 let r = region(args[0], args[1])?;
-                let string = data::LispString::from_bytes(t.internal(r)?.into_owned(), true);
-                let object = self.string_object(string);
+                let object = self.text_substring_object(index, r, false)?;
                 Ok(self.allocate_object(object))
             }
             CharToByte | ByteToChar => {
@@ -1174,16 +1173,17 @@ impl Vm {
                     return Ok(Value::NIL);
                 }
                 let at = (value - 1) as usize;
+                let text = self.text_at(index)?;
                 let result = if p == CharToByte {
-                    t.byte_of_char(CharOffset(at)).map(|b| b.0)
+                    text.byte_of_char(CharOffset(at)).map(|b| b.0)
                 } else {
                     let mut b = at;
-                    if b <= t.len_bytes() {
-                        while b > 0 && b < t.len_bytes() && t.bytes()[b] & 0xc0 == 0x80 {
+                    if b <= text.len_bytes() {
+                        while b > 0 && !text.is_boundary(ByteOffset(b)) {
                             b -= 1;
                         }
                     }
-                    t.char_of_byte(ByteOffset(b)).map(|c| c.0)
+                    text.char_of_byte(ByteOffset(b)).map(|c| c.0)
                 };
                 result
                     .map(|p| Value::integer((p + 1) as i64))
@@ -1302,11 +1302,8 @@ impl Vm {
         }
         let index = self.buffer_index()?;
         if p == BufferString {
-            let o = match &self.objects[index] {
-                Object::Buffer(t) => self.string_object(t.lisp_string(t.accessible())?),
-                Object::ByteBuffer(b) => b.text_object(b.restriction.clone()),
-                _ => unreachable!(),
-            };
+            let accessible = self.text_at(index)?.accessible();
+            let o = self.text_substring_object(index, accessible, true)?;
             return Ok(self.allocate_object(o));
         }
         if p == InsertFileBytes {
@@ -1352,34 +1349,7 @@ impl Vm {
                 }
                 Some(Object::ByteBuffer(Box::new(b)))
             }
-            (Object::ByteBuffer(b), true) => {
-                // VM2-IFC-HELD1: insert-file-contents holds its text buffer.
-                if b.held.is_some() {
-                    return Err("cannot decode buffer while insert-file-contents decides its coding".into());
-                }
-                let (text, grown) = Text::decode_binary(b)?;
-                let mut a: crate::annotations::AnnotatedBuffer = text.into();
-                // The markers keep their bytes, moved past the raw bytes
-                // that grew (str_as_multibyte); one inside a character
-                // moves past it, as GNU's does.
-                let text = a.as_str().as_bytes();
-                let map = |i: usize| i + grown.partition_point(|&g| g < i);
-                let mut anchors = b.anchors.clone();
-                markers_past_characters(&mut anchors, b.bytes.len(), |i| (text[map(i)] & 0xc0) == 0x80);
-                // An overlay's end inside a character moves past it.
-                let character = |i: usize| (map(i)..).find(|&at| text.get(at).is_none_or(|c| c & 0xc0 != 0x80)).unwrap_or(text.len());
-                for (_, start, end) in &mut overlays { (*start, *end) = (character(*start), character(*end)); }
-                *a.anchors = anchors;
-                for &g in grown.iter().rev() {
-                    assert!(a.anchors.insert(g as u32 + 1, 1, true));
-                }
-                Self::pins_to_characters(&mut a);
-                a.state = b.state.clone();
-                a.per_buffer = b.per_buffer.clone();
-                a.case_tables = b.case_tables;
-                a.local_keymap = b.local_keymap;
-                Some(Object::Buffer(Box::new(a)))
-            }
+            (Object::ByteBuffer(b), true) => Some(Object::Buffer(Box::new(Self::multibyte_storage(b, &mut overlays)?))),
             _ => None,
         };
         if let Some(o) = replacement {
@@ -1389,12 +1359,46 @@ impl Vm {
         }
         Ok(if text { Value::TRUE } else { Value::NIL })
     }
+    /// B decoded to a multibyte buffer, advancing its markers, pins and OVERLAYS
+    /// past any character a raw byte's expansion leaves them inside.
+    fn multibyte_storage(b: &bytes::ByteBuffer, overlays: &mut [(Value, usize, usize)]) -> Result<crate::annotations::AnnotatedBuffer> {
+        // VM2-IFC-HELD1: insert-file-contents holds its text buffer.
+        if b.held.is_some() {
+            return Err("cannot decode buffer while insert-file-contents decides its coding".into());
+        }
+        let (text, grown) = Text::decode_binary(b)?;
+        let mut a: crate::annotations::AnnotatedBuffer = text.into();
+        let len = a.len_bytes();
+        let map = |i: usize| i + grown.partition_point(|&g| g < i);
+        let mut anchors = b.anchors.clone();
+        markers_past_characters(&mut anchors, b.bytes.len(), |i| {
+            let at = map(i);
+            at < len && a.boundary(ByteOffset(at)).is_err()
+        });
+        let character = |i: usize| {
+            (map(i)..=len).find(|&at| a.boundary(ByteOffset(at)).is_ok()).unwrap_or(len)
+        };
+        for (_, start, end) in overlays { (*start, *end) = (character(*start), character(*end)); }
+        *a.anchors = anchors;
+        for &g in grown.iter().rev() {
+            assert!(a.anchors.insert(g as u32 + 1, 1, true));
+        }
+        Self::pins_to_characters(&mut a);
+        a.state = b.state.clone();
+        a.per_buffer = b.per_buffer.clone();
+        a.case_tables = b.case_tables;
+        a.local_keymap = b.local_keymap;
+        Ok(a)
+    }
     /// A's pins moved past any character they now fall inside, as GNU's
     /// set-buffer-multibyte moves markers (advance_to_char_boundary).
     fn pins_to_characters(a: &mut crate::annotations::AnnotatedBuffer) {
         if !a.anchors.has_pins() { return; }
-        let text = a.as_str().as_bytes().to_vec();
-        a.anchors.move_pins(|at| (at as usize..).find(|&i| text.get(i).is_none_or(|c| c & 0xc0 != 0x80)).unwrap_or(text.len()) as u32);
+        let text = &a.text;
+        let len = text.len_bytes();
+        a.anchors.move_pins(|at| {
+            (at as usize..=len).find(|&i| text.boundary(ByteOffset(i)).is_ok()).unwrap_or(len) as u32
+        });
     }
     /// T's unibyte storage, where its overlays cannot follow (VM2-MD2).
     fn unibyte_buffer(t: &crate::annotations::AnnotatedBuffer) -> Result<bytes::ByteBuffer> {
@@ -1575,8 +1579,8 @@ impl Vm {
             }
             Substring => {
                 let r = region(args[0], args[1])?;
-                let bytes = b.bytes[r.start.0..r.end.0].to_vec();
-                Ok(self.allocate_object(data::unibyte_object(bytes)))
+                let object = self.text_substring_object(index, r, false)?;
+                Ok(self.allocate_object(object))
             }
             CharToByte | ByteToChar => {
                 let p = args[0].as_integer()?;
@@ -1732,10 +1736,7 @@ mod tests {
         b.properties.clear();
         assert!(vm.execute_raw(f).is_ok());
         assert!(vm.buffer_text_p());
-        let Object::Buffer(t) = vm.object(roots[0]).unwrap() else {
-            panic!()
-        };
-        assert_eq!(t.as_str(), "λ");
+        assert_eq!(vm.text(roots[0]).unwrap().all_internal_bytes().as_ref(), "λ".as_bytes());
     }
     #[test]
     fn byte_string_shims_keep_encoding_distinct_from_checked_octets() {
