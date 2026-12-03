@@ -601,7 +601,7 @@ fn materialise(vm: &mut Vm, nodes: &[Node], ids: &[usize], names: &[usize], unin
                 if parent != Value::NIL && !matches!(vm.object(parent), Ok(Object::CharTable(_))) {
                     return Err("compiled Lisp artifact: bad char-table parent".into());
                 }
-                let Object::CharTable(table) = vm.object_mut(v)? else { unreachable!("allocated a char-table") };
+                let table = vm.char_table_mut(v)?;
                 let plain = table.storage_bytes(false);
                 table.set_purpose(purpose);
                 table.set_default(default);
