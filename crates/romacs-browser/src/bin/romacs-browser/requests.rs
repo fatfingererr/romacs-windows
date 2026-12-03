@@ -11,6 +11,12 @@ use romacs_browser_proto::{Go, PageState, Push, Request, Viewport};
 use crate::client;
 use crate::state::{self, Page};
 
+/// The longest a shown page's input (keys, text, the pointer) waits for
+/// it to paint, so a load that does not paint still gets it. A hidden
+/// page's waits until it is shown and paints: Chromium drops input to a hidden document that has
+/// not painted.
+const HOLD_MS: i64 = 500;
+
 /// How long the helper waits for its pages to close once asked to end.
 const END_GRACE_MS: i64 = 5000;
 
@@ -22,6 +28,13 @@ wrap_task! {
     struct Carry { request: Request }
     impl Task {
         fn execute(&self) { carry(self.request.clone()); }
+    }
+}
+
+wrap_task! {
+    struct Release { page: u64, hold: u64 }
+    impl Task {
+        fn execute(&self) { release(self.page, Some(self.hold)); }
     }
 }
 
@@ -57,6 +70,7 @@ fn carry(request: Request) {
         }
         Request::Resize { page, viewport } => resize(page, viewport),
         Request::Hidden { page, hidden } => {
+            state::with(|helper| helper.pages.get_mut(&page).map(|entry| entry.hidden = hidden));
             if let Some(host) = host(page) {
                 host.was_hidden(i32::from(hidden));
             }
@@ -76,6 +90,40 @@ fn carry(request: Request) {
         // A display arrives only before CEF starts, from a session that
         // gave a frame socket; once pages run it changes nothing.
         Request::Display { .. } => {}
+        Request::Key { page, .. } | Request::Text { page, .. } | Request::Mouse { page, .. } => {
+            match state::with(|helper| helper.input(page, request)) {
+                Some(state::Input::Now(input)) => give(page, &input),
+                Some(state::Input::Hold(hold)) => {
+                    cef::post_delayed_task(ThreadId::UI, Some(&mut Release::new(page, hold)), HOLD_MS);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Give PAGE the key, text or pointer INPUT.
+fn give(page: u64, input: &Request) {
+    let Some(host) = host(page) else { return };
+    match input {
+        Request::Key { key, mods, text, .. } => crate::keys::press(&host, *key, *mods, text),
+        Request::Text { text, .. } => crate::keys::commit(&host, text),
+        Request::Mouse { action, x, y, mods, .. } => {
+            let held = state::with(|helper| helper.buttons(page, *action)).unwrap_or(0);
+            crate::pointer::act(&host, *action, (*x, *y), *mods, held);
+        }
+        _ => {}
+    }
+}
+
+/// PAGE painted: carry out the input held for it, after this callback.
+pub fn painted(page: u64) { release(page, None); }
+
+/// Carry out the input held for PAGE, once it painted (HOLD `None`) or
+/// hold HOLD's deadline passed, after the current callback.
+fn release(page: u64, hold: Option<u64>) {
+    for input in state::with(|helper| helper.release(page, hold)).unwrap_or_default() {
+        post(input);
     }
 }
 
@@ -84,7 +132,10 @@ fn open(page: u64, url: &str, viewport: Viewport, hidden: bool, load: u32) {
         let fresh = !helper.pages.contains_key(&page) && !helper.ending;
         if fresh {
             let state = PageState { url: url.to_owned(), loading: true, ..PageState::default() };
-            helper.pages.insert(page, Page { browser: None, viewport, state, dirty: true, observer: None, requested: vec![(load, Some(url.to_owned()))], latest: load, started: 0, started_url: None, failed: None });
+            helper.pages.insert(page, Page {
+                browser: None, viewport, state, dirty: true, observer: None, requested: vec![(load, Some(url.to_owned()))], latest: load, started: 0,
+                started_url: None, failed: None, painted: false, held: Vec::new(), holds: 0, hidden, buttons: 0,
+            });
         }
         fresh.then_some(helper.frames.is_some())
     }).flatten();

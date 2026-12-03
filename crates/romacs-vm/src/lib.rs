@@ -64,6 +64,7 @@ mod terminal_edits;
 mod terminal_host;
 mod browser_host;
 mod terminal_keys;
+mod browser_keys;
 mod process_jobs;
 mod subprocess;
 mod framing;
@@ -92,7 +93,10 @@ pub use graphics::{ImageFacts, ImageQuery, ImageSource};
 pub use session_host::SessionHost;
 pub use romacs_layout_input::WindowEnd;
 pub use terminal_edits::{TerminalBatch, TerminalDelta, TerminalEdit, TerminalPublication};
-pub use browser_host::{BrowserEvent, BrowserEventKind, BrowserGo, BrowserHost, BrowserOpen, BrowserPageState, BrowserStatus, BrowserTicket};
+pub use browser_host::{
+    BrowserButton, BrowserEvent, BrowserEventKind, BrowserGo, BrowserHost, BrowserKey, BrowserMouse, BrowserOpen, BrowserPageState, BrowserPointer,
+    BrowserStatus, BrowserTicket,
+};
 pub use terminal_host::{DEFAULT_ANSI, TerminalColor, TerminalFallback, TerminalHost, TerminalInputState, TerminalPalette, TerminalSnapshot, TerminalStyle, TerminalStyleRun};
 // Maps keyed by slots and ids the VM allocates use FxHash. Maps keyed by
 // names, which Lisp, files and the network supply, use foldhash with a random

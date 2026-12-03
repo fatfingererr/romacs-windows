@@ -127,6 +127,50 @@ pub struct BrowserTicket {
     pub ready: OwnedFd,
 }
 
+/// One press of a key on a page: its Windows key code (Chromium's
+/// `VKEY_*`, 0 for a key with none), its modifiers (Emacs's Meta is Alt),
+/// and the text it types, empty for none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BrowserKey {
+    pub code: u16,
+    pub shift: bool,
+    pub control: bool,
+    pub alt: bool,
+    pub text: String,
+}
+
+/// A mouse button: Emacs's 1, 2 and 3.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrowserButton {
+    Left,
+    Middle,
+    Right,
+}
+
+/// What the pointer did on a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrowserPointer {
+    Move,
+    /// BUTTON went down, the CLICKS-th time in a row.
+    Down { button: BrowserButton, clicks: u8 },
+    Up { button: BrowserButton, clicks: u8 },
+    /// The wheel turned DX, DY CSS pixels, positive DY scrolling up.
+    Wheel { dx: i32, dy: i32 },
+    Leave,
+}
+
+/// The pointer's ACTION at (X, Y) of a page's view, in CSS pixels, with
+/// its modifiers (Emacs's Meta is Alt).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BrowserMouse {
+    pub action: BrowserPointer,
+    pub x: i32,
+    pub y: i32,
+    pub shift: bool,
+    pub control: bool,
+    pub alt: bool,
+}
+
 /// The embedder's browser. Its pages are its own; the VM holds ids.
 /// Each failing call's error is the message Lisp signals.
 #[expect(clippy::missing_errors_doc, reason = "every error is the message Lisp signals, said once above")]
@@ -140,6 +184,12 @@ pub trait BrowserHost {
     fn resize(&mut self, page: u64, width: u32, height: u32, scale: f32) -> Result<(), String>;
     fn set_hidden(&mut self, page: u64, hidden: bool) -> Result<(), String>;
     fn focus(&mut self, page: u64, focused: bool) -> Result<(), String>;
+    /// Press KEY on PAGE: down, its text, up.
+    fn key(&mut self, page: u64, key: &BrowserKey) -> Result<(), String>;
+    /// Type TEXT into PAGE's focused element at once.
+    fn text(&mut self, page: u64, text: &str) -> Result<(), String>;
+    /// Do the pointer's MOUSE on PAGE.
+    fn mouse(&mut self, page: u64, mouse: &BrowserMouse) -> Result<(), String>;
     /// Close PAGE: a `Closed` event follows, and the page leaves. A dead
     /// page stays, with its last state, until it is closed.
     fn close(&mut self, page: u64) -> Result<(), String>;

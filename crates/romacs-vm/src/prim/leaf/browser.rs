@@ -3,7 +3,7 @@
 //! and the host's answers made plain lists. The waits are in
 //! `browser_wait.rs`.
 use super::{Fault, Leaf, Value};
-use crate::browser_host::{BrowserEvent, BrowserGo, BrowserOpen, BrowserPageState, BrowserStatus};
+use crate::browser_host::{BrowserButton, BrowserEvent, BrowserGo, BrowserKey, BrowserMouse, BrowserOpen, BrowserPageState, BrowserPointer, BrowserStatus};
 use crate::prim::Out;
 use std::path::PathBuf;
 
@@ -16,6 +16,21 @@ pub(crate) fn page_id(value: Value) -> R<u64> {
 
 fn dimension(value: Value) -> R<u32> {
     value.integer_value().and_then(|n| u32::try_from(n).ok()).map(|n| n.max(1)).ok_or_else(|| Fault::Wrong("natnump", value))
+}
+
+/// VALUE as a pixel coordinate.
+fn coordinate(value: Value) -> R<i32> {
+    value.integer_value().and_then(|n| i32::try_from(n).ok()).ok_or_else(|| Fault::Wrong("fixnump", value))
+}
+
+/// Emacs's mouse button NUMBER as the page's.
+fn button(number: Value) -> R<BrowserButton> {
+    match number.integer_value() {
+        Some(1) => Ok(BrowserButton::Left),
+        Some(2) => Ok(BrowserButton::Middle),
+        Some(3) => Ok(BrowserButton::Right),
+        _ => Err(Fault::Error("A page's mouse button is 1, 2 or 3".into())),
+    }
 }
 
 impl Leaf<'_> {
@@ -78,6 +93,95 @@ impl Leaf<'_> {
             _ => return Err(Fault::Error("How to go is one of back, forward, reload or stop".into())),
         };
         self.browser_do(|host| host.go(page, go))
+    }
+
+    /// EVENT, a Lisp input event, as a press on a page (`browser_keys`):
+    /// none for a key that stays Romacs's.
+    fn browser_event_key(&mut self, event: Value) -> R<Option<BrowserKey>> {
+        use crate::terminal_keys::{character_event, symbol_event};
+        if let Ok(code) = event.as_integer() {
+            let key = character_event(code).ok_or_else(|| Fault::Error("Invalid character event".into()))?;
+            return crate::browser_keys::page_key(key).map_err(Fault::Error);
+        }
+        if event.tag() == 7 || event == Value::NIL || event == Value::TRUE {
+            let name = self.symbol_name(event)?;
+            return crate::browser_keys::page_key(symbol_event(&name)).map_err(Fault::Error);
+        }
+        Err(Fault::Error("A page key is a character or a key symbol".into()))
+    }
+
+    /// `romacs-browser--key` ID EVENT: press EVENT's key on the page.
+    pub(crate) fn browser_key(&mut self, id: Value, event: Value) -> Out {
+        let (page, key) = (page_id(id)?, self.browser_event_key(event)?);
+        let Some(key) = key else { return Ok(Value::NIL) };
+        self.browser_do(|host| host.key(page, &key))
+    }
+
+    /// A pointer action as Lisp gives it: `move`, `leave`, `(down BUTTON
+    /// CLICKS)`, `(up BUTTON CLICKS)` or `(wheel DX DY)`.
+    fn browser_pointer(&mut self, action: Value) -> R<BrowserPointer> {
+        let items = if self.pair(action).is_some() { self.vm.list_values(action).map_err(|_| Fault::Wrong("listp", action))? } else { vec![action] };
+        let name = self.symbol_name(items[0])?;
+        let clicks = |v: Option<&Value>| v.and_then(|v| v.integer_value()).and_then(|n| u8::try_from(n.clamp(1, 255)).ok());
+        let pixels = |v: Option<&Value>| v.and_then(|v| v.integer_value()).and_then(|n| i32::try_from(n).ok());
+        Ok(match (name.as_str(), items.len()) {
+            ("move", 1) => BrowserPointer::Move,
+            ("leave", 1) => BrowserPointer::Leave,
+            ("down" | "up", 3) => {
+                let (button, clicks) = (button(items[1])?, clicks(items.get(2)).ok_or(Fault::Wrong("natnump", items[2]))?);
+                if name == "down" { BrowserPointer::Down { button, clicks } } else { BrowserPointer::Up { button, clicks } }
+            }
+            ("wheel", 3) => match (pixels(items.get(1)), pixels(items.get(2))) {
+                (Some(dx), Some(dy)) => BrowserPointer::Wheel { dx, dy },
+                _ => return Err(Fault::Wrong("fixnump", action)),
+            },
+            _ => return Err(Fault::Error("A pointer action is move, leave, (down BUTTON CLICKS), (up BUTTON CLICKS) or (wheel DX DY)".into())),
+        })
+    }
+
+    /// `romacs-browser--mouse` ID ACTION X Y MODS: the pointer's ACTION at
+    /// (X, Y) of page ID's view, in CSS pixels, with MODS, a list of
+    /// `shift`, `control` and `meta`.
+    pub(crate) fn browser_mouse(&mut self, id: Value, action: Value, (x, y): (Value, Value), mods: Value) -> Out {
+        let (page, action, x, y) = (page_id(id)?, self.browser_pointer(action)?, coordinate(x)?, coordinate(y)?);
+        let mods = self.vm.list_values(mods).map_err(|_| Fault::Wrong("listp", mods))?;
+        let names = mods.into_iter().map(|m| self.symbol_name(m)).collect::<R<Vec<String>>>()?;
+        let has = |name: &str| names.iter().any(|m| m == name);
+        let mouse = BrowserMouse { action, x, y, shift: has("shift"), control: has("control"), alt: has("meta") };
+        self.browser_do(|host| host.mouse(page, &mouse))
+    }
+
+    /// `romacs-browser--bind-surface` ID: a fresh surface on the open
+    /// display that page ID's paints draw as, or nil with no display.
+    pub(crate) fn browser_bind_surface(&mut self, id: Value) -> Out {
+        let page = page_id(id)?;
+        let surface = self.vm.with_display(|display| -> R<Option<u32>> {
+            if !display.open { return Ok(None) }
+            let surface = display.surfaces.allocate();
+            display.host.bind_browser_surface(page, surface).map_err(Fault::Error)?;
+            display.surfaces.insert(surface, 0);
+            Ok(Some(surface))
+        }).transpose()?.flatten();
+        surface.map_or(Ok(Value::NIL), |surface| Value::integer(i64::from(surface)).map_err(Fault::Error))
+    }
+
+    /// `romacs-browser--unbind-surface` ID SURFACE: page ID's paints are
+    /// dropped and SURFACE freed.
+    pub(crate) fn browser_unbind_surface(&mut self, id: Value, surface: Value) -> Out {
+        let page = page_id(id)?;
+        let surface = surface.integer_value().and_then(|n| u32::try_from(n).ok()).ok_or(Fault::Wrong("natnump", surface))?;
+        self.vm.with_display(|display| {
+            if display.surfaces.remove(surface) {
+                display.host.unbind_browser_surface(page);
+            }
+        });
+        Ok(Value::NIL)
+    }
+
+    /// `romacs-browser--text` ID STRING: type STRING into the page.
+    pub(crate) fn browser_type_text(&mut self, id: Value, text: Value) -> Out {
+        let (page, text) = (page_id(id)?, self.string_text(text)?);
+        self.browser_do(|host| host.text(page, &text))
     }
 
     pub(crate) fn browser_resize(&mut self, id: Value, width: Value, height: Value, scale: Value) -> Out {

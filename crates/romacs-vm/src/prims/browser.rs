@@ -42,6 +42,37 @@ fn romacs_browser_focus(cx, id: Value, flag: Value) {
     cx.browser_do(|host| host.focus(page, flag != Value::NIL))
 }}
 
+// Press the key of EVENT, a Lisp input event, on page ID: down, the text it
+// types, up.  A character is the US-layout key that types it, Meta is
+// Alt, and a control character is its letter with Control.  A key with
+// Super or Hyper is not sent.  A symbol that names no key (a mouse
+// event's) signals an error.
+defsubr! { name = "romacs-browser--key", gnu = "romacs:browser", effect = Global,
+fn romacs_browser_key(cx, id: Value, event: Value) { cx.browser_key(id, event) }}
+
+// Type STRING into page ID's focused element at once, as an input method
+// commits text.
+defsubr! { name = "romacs-browser--text", gnu = "romacs:browser", effect = Global,
+fn romacs_browser_text(cx, id: Value, string: Value) { cx.browser_type_text(id, string) }}
+
+// Do the pointer's ACTION on page ID at (X, Y) of its view, in CSS pixels,
+// with MODS, a list of `shift', `control' and `meta': ACTION is `move',
+// `leave', (down BUTTON CLICKS), (up BUTTON CLICKS), BUTTON 1, 2 or 3, or
+// (wheel DX DY), positive DY scrolling up.
+defsubr! { name = "romacs-browser--mouse", gnu = "romacs:browser", effect = Global,
+fn romacs_browser_mouse(cx, id: Value, action: Value, x: Value, y: Value, mods: Value) { cx.browser_mouse(id, action, (x, y), mods) }}
+
+// Draw page ID's paints in a fresh surface on the open display, and
+// return its id for a `(surface :id ID ...)' display object; nil when
+// the session has no display (`--batch').
+defsubr! { name = "romacs-browser--bind-surface", gnu = "romacs:browser", effect = Global,
+fn romacs_browser_bind_surface(cx, id: Value) { cx.browser_bind_surface(id) }}
+
+// Drop page ID's paints and free SURFACE, which `romacs-browser--bind-surface'
+// gave it.  Nil.
+defsubr! { name = "romacs-browser--unbind-surface", gnu = "romacs:browser", effect = Global,
+fn romacs_browser_unbind_surface(cx, id: Value, surface: Value) { cx.browser_unbind_surface(id, surface) }}
+
 // Close page ID.
 defsubr! { name = "romacs-browser--close", gnu = "romacs:browser", effect = Global,
 fn romacs_browser_close(cx, id: Value) {

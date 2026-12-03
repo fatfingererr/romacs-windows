@@ -50,6 +50,7 @@ const SIDES: &[(&str, Side)] = &[
     // fonts.rs: native models and document views go to the renderer through the paint sender.
     ("display.model_available", Through), ("display.create_model", Through), ("display.update_model", Through),
     ("display.create_document", Through), ("display.update_document", Through),
+    ("display.bind_browser_surface", Through), ("display.unbind_browser_surface", Through),
     // fonts.rs: noted in the evaluator's own residency list; the command
     // goes later, as `sender.free_surface`.
     ("display.free_surface", Own),
@@ -83,7 +84,8 @@ const SIDES: &[(&str, Side)] = &[
     // browser_service.rs: the pages' mirror is locked against the thread
     // that reads the helper's pushes, and requests go down its socket.
     ("browser.open", Cross), ("browser.navigate", Cross), ("browser.go", Cross), ("browser.resize", Cross),
-    ("browser.set_hidden", Cross), ("browser.focus", Cross), ("browser.close", Cross), ("browser.page_state", Cross),
+    ("browser.set_hidden", Cross), ("browser.focus", Cross), ("browser.key", Cross), ("browser.text", Cross), ("browser.mouse", Cross),
+    ("browser.close", Cross), ("browser.page_state", Cross),
     ("browser.settled", Cross), ("browser.call", Cross), ("browser.take_reply", Cross), ("browser.cancel", Cross),
     ("browser.watch", Cross), ("browser.unwatch", Cross), ("browser.take_events", Cross), ("browser.status", Cross), ("browser.shutdown", Cross),
     ("browser.pending_flag", Own),
@@ -202,6 +204,8 @@ impl DisplayHost for Counted<Box<dyn DisplayHost>> {
         fn free_surface(&mut self, id: u32);
         fn create_document(&mut self, id: u32, document: crate::DocumentCreate) -> Result<(), String>;
         fn update_document(&mut self, id: u32, change: romacs_display_protocol::document::DocumentChange) -> Result<(), String>;
+        fn bind_browser_surface(&mut self, page: u64, id: u32) -> Result<(), String>;
+        fn unbind_browser_surface(&mut self, page: u64);
     }
 }
 
@@ -255,6 +259,9 @@ impl crate::BrowserHost for Counted<Box<dyn crate::BrowserHost>> {
         fn resize(&mut self, page: u64, width: u32, height: u32, scale: f32) -> Result<(), String>;
         fn set_hidden(&mut self, page: u64, hidden: bool) -> Result<(), String>;
         fn focus(&mut self, page: u64, focused: bool) -> Result<(), String>;
+        fn key(&mut self, page: u64, key: &crate::BrowserKey) -> Result<(), String>;
+        fn mouse(&mut self, page: u64, mouse: &crate::BrowserMouse) -> Result<(), String>;
+        fn text(&mut self, page: u64, text: &str) -> Result<(), String>;
         fn close(&mut self, page: u64) -> Result<(), String>;
         fn page_state(&mut self, page: u64) -> Result<crate::BrowserPageState, String>;
         fn settled(&mut self, page: u64) -> Result<bool, String>;

@@ -47,6 +47,10 @@ Chromium runs it again as each subprocess.
   with ETXTBSY: stage and spawn under one lock.
 - `PR_SET_PDEATHSIG` fires when the spawning thread ends: spawn the helper
   from a thread that lives as long as the session.
+- Chromium drops input to a document it has not painted: a page's keys,
+  text and pointer wait in `state.rs` from a main-frame load start to its paint.
+- A script's `.focus()` raises no `OnVirtualKeyboardRequested`; the render
+  process's `OnFocusedNodeChanged` (`render.rs`) reports every focus.
 - Chromium on Ozone Wayland waits forever without `wl_compositor` and a
   `wl_output` whose `done` came, and paints nothing without DMA-BUF feedback.
 

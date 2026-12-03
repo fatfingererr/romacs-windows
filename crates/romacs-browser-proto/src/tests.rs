@@ -15,6 +15,14 @@ fn every_request_reads_back() {
         Request::Close { page: 8 },
         Request::Shutdown,
         Request::Display { render_node: 0xe280, formats: vec![(0x3432_5241, 0), (0x3432_5258, 0x0200_0000_1876_7b03)] },
+        Request::Key { page: 9, key: 0x41, mods: modifier::SHIFT | modifier::CONTROL, text: String::new() },
+        Request::Key { page: 9, key: 0, mods: 0, text: "λ".into() },
+        Request::Text { page: 10, text: "naïve 🙂".into() },
+        Request::Mouse { page: 11, action: Mouse::Move, x: -3, y: 40, mods: 0 },
+        Request::Mouse { page: 11, action: Mouse::Down { button: Button::Left, clicks: 2 }, x: 5, y: 6, mods: modifier::SHIFT },
+        Request::Mouse { page: 11, action: Mouse::Up { button: Button::Right, clicks: 1 }, x: 5, y: 6, mods: 0 },
+        Request::Mouse { page: 11, action: Mouse::Wheel { dx: 0, dy: -120 }, x: 1, y: 2, mods: modifier::CONTROL },
+        Request::Mouse { page: 11, action: Mouse::Leave, x: 0, y: 0, mods: 0 },
     ];
     for request in requests {
         let (kind, payload) = request.encode();

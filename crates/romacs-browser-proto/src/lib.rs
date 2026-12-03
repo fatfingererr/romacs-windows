@@ -32,7 +32,7 @@ pub const NAME: &str = "browser";
 pub const FRAME_CLASS: u16 = 4;
 pub const FRAME_NAME: &str = "browser-frames";
 /// The version both sides built from this source speak.
-pub const VERSION: u16 = 2;
+pub const VERSION: u16 = 3;
 
 #[must_use]
 pub fn class() -> ClassRange { ClassRange::new(CLASS, NAME, VERSION..=VERSION) }
@@ -119,6 +119,86 @@ pub enum Request {
     /// helper reads this before anything else and before it starts CEF: its
     /// private Wayland endpoint advertises exactly these.
     Display { render_node: u64, formats: Vec<(u32, u64)> },
+    /// One press of a key on the page, down and up: KEY is its Windows
+    /// key code (Chromium's `VKEY_*`), MODS its [`modifier`] bits, and TEXT
+    /// what it types, empty for a key that types nothing.
+    Key { page: u64, key: u16, mods: u8, text: String },
+    /// TEXT typed into the page's focused element at once, as an input
+    /// method commits it.
+    Text { page: u64, text: String },
+    /// The pointer did ACTION at (X, Y) of the page's view, in CSS pixels,
+    /// with MODS its [`modifier`] bits.
+    Mouse { page: u64, action: Mouse, x: i32, y: i32, mods: u8 },
+}
+
+/// A mouse button, as CEF numbers them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    Left,
+    Middle,
+    Right,
+}
+
+impl Button {
+    fn code(self) -> u8 {
+        match self {
+            Button::Left => 0,
+            Button::Middle => 1,
+            Button::Right => 2,
+        }
+    }
+    fn of(code: u8) -> Result<Self, Error> {
+        Ok(match code {
+            0 => Button::Left,
+            1 => Button::Middle,
+            2 => Button::Right,
+            _ => return Err(Error::Truncated),
+        })
+    }
+}
+
+/// What the pointer did, in a [`Request::Mouse`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mouse {
+    Move,
+    /// BUTTON went down, the CLICKS-th time in a row (2 for a double click).
+    Down { button: Button, clicks: u8 },
+    Up { button: Button, clicks: u8 },
+    /// The wheel turned by DX, DY CSS pixels; positive DY scrolls up, as
+    /// CEF takes it.
+    Wheel { dx: i32, dy: i32 },
+    /// The pointer left the view.
+    Leave,
+}
+
+impl Mouse {
+    fn write(self, w: Writer) -> Writer {
+        match self {
+            Mouse::Move => w.u8(0),
+            Mouse::Down { button, clicks } => w.u8(1).u8(button.code()).u8(clicks),
+            Mouse::Up { button, clicks } => w.u8(2).u8(button.code()).u8(clicks),
+            Mouse::Wheel { dx, dy } => w.u8(3).u32(dx.cast_unsigned()).u32(dy.cast_unsigned()),
+            Mouse::Leave => w.u8(4),
+        }
+    }
+    fn read(r: &mut Reader<'_>) -> Result<Self, Error> {
+        Ok(match r.u8()? {
+            0 => Mouse::Move,
+            1 => Mouse::Down { button: Button::of(r.u8()?)?, clicks: r.u8()? },
+            2 => Mouse::Up { button: Button::of(r.u8()?)?, clicks: r.u8()? },
+            3 => Mouse::Wheel { dx: r.u32()?.cast_signed(), dy: r.u32()?.cast_signed() },
+            4 => Mouse::Leave,
+            _ => return Err(Error::Truncated),
+        })
+    }
+}
+
+/// The modifier bits of a [`Request::Key`].
+pub mod modifier {
+    pub const SHIFT: u8 = 1;
+    pub const CONTROL: u8 = 2;
+    /// Alt, which Emacs calls Meta.
+    pub const ALT: u8 = 4;
 }
 
 /// Request kinds. Each line: the body.
@@ -143,6 +223,14 @@ pub mod kind {
     pub const SHUTDOWN: u16 = 9;
     /// render node u64, count u32, then count × (fourcc u32, modifier u64).
     pub const DISPLAY: u16 = 10;
+    /// page u64, key u16, mods u8, text str.
+    pub const KEY: u16 = 11;
+    /// page u64, text str.
+    pub const TEXT: u16 = 12;
+    /// page u64, action (tag u8: 0 move, 1 down and 2 up with button u8
+    /// and clicks u8, 3 wheel with dx u32 and dy u32, 4 leave), x u32,
+    /// y u32 (both two's complement), mods u8.
+    pub const MOUSE: u16 = 13;
 
     /// Helper: cef version str, chromium version str, api version u32.
     /// Sent once, after libcef initialised.
@@ -176,6 +264,11 @@ impl Request {
                 let w = formats.iter().take(count as usize).fold(w.u64(*render_node).u32(count), |w, (fourcc, modifier)| w.u32(*fourcc).u64(*modifier));
                 (kind::DISPLAY, w)
             }
+            Request::Key { page, key, mods, text } => (kind::KEY, w.u64(*page).u16(*key).u8(*mods).str(text)),
+            Request::Text { page, text } => (kind::TEXT, w.u64(*page).str(text)),
+            Request::Mouse { page, action, x, y, mods } => {
+                (kind::MOUSE, action.write(w.u64(*page)).u32(x.cast_unsigned()).u32(y.cast_unsigned()).u8(*mods))
+            }
         };
         (kind, w.finish())
     }
@@ -206,6 +299,11 @@ impl Request {
                 let formats = (0..count).map(|_| Ok((r.u32()?, r.u64()?))).collect::<Result<_, Error>>()?;
                 Request::Display { render_node, formats }
             }
+            kind::KEY => Request::Key { page: r.u64()?, key: r.u16()?, mods: r.u8()?, text: r.str()?.to_owned() },
+            kind::TEXT => Request::Text { page: r.u64()?, text: r.str()?.to_owned() },
+            kind::MOUSE => Request::Mouse {
+                page: r.u64()?, action: Mouse::read(&mut r)?, x: r.u32()?.cast_signed(), y: r.u32()?.cast_signed(), mods: r.u8()?,
+            },
             _ => return Ok(None),
         }))
     }
