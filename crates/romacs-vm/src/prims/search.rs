@@ -53,7 +53,7 @@ fn moved(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 // The return value and START-POS are nevertheless character coordinates.
 defsubr! { name = "string-search", gnu = "fns.c:6576", effect = Pure,
 fn string_search(cx, needle: Value, haystack: Value; optional start_pos: Value) {
-    let needle = cx.string_view(needle)?;
+    let needle = cx.string_ref(needle).ok_or_else(|| Fault::Wrong("stringp", needle))?;
     let (len, multibyte) = cx.string_shape(haystack)?;
     let start = if start_pos == Value::NIL { 0 } else {
         start_pos.integer_value().ok_or_else(|| Fault::Wrong("fixnump", start_pos))?
@@ -63,31 +63,36 @@ fn string_search(cx, needle: Value, haystack: Value; optional start_pos: Value) 
     }
     let start = start as usize;
     if needle.len() > len - start { return Ok(Value::NIL); }
-    let mut pattern = needle.bytes().to_vec();
-    if multibyte && !needle.is_multibyte() && !pattern.is_ascii() {
-        pattern.clear();
+    // The needle's bytes as they lie, re-encoded only when its
+    // representation differs from the haystack's.
+    let pattern: std::borrow::Cow<'_, [u8]> = if multibyte && !needle.is_multibyte() && !needle.bytes().is_ascii() {
+        let mut pattern = Vec::new();
         for code in needle.chars() {
             let code = if code >= 128 { code + crate::lstring::BYTE8_OFFSET } else { code };
             let mut encoded = [0; 5];
             let width = crate::lstring::char_string(code, &mut encoded);
             pattern.extend_from_slice(&encoded[..width]);
         }
+        pattern.into()
     } else if !multibyte && needle.is_multibyte() {
-        pattern.clear();
+        let mut pattern = Vec::new();
         for code in needle.chars() {
             if code < 128 { pattern.push(code as u8); }
             else if code >= crate::lstring::BYTE8_OFFSET + 128 {
                 pattern.push((code - crate::lstring::BYTE8_OFFSET) as u8);
             } else { return Ok(Value::NIL); }
         }
-    }
+        pattern.into()
+    } else {
+        needle.bytes().into()
+    };
     // The haystack from START, found through its own cursor, so a scan at
     // increasing STARTs reads each character once; a match's position counts
     // the characters before it with the canonical GNU decoder (raw-byte
     // characters, surrogates and five-byte characters are characters here).
     let rest = cx.string_view_from(haystack, start)?;
     let found = if pattern.is_empty() { Some(0) } else {
-        rest.bytes().windows(pattern.len()).position(|window| window == pattern)
+        rest.bytes().windows(pattern.len()).position(|window| window == &*pattern)
     };
     Ok(match found {
         None => Value::NIL,

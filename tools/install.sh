@@ -57,6 +57,12 @@ check_platform() {
     [ -n "$glibc" ] || die "releases need glibc; this system has another C library. See README.md to build from source."
     version_at_least "$glibc" "$min_glibc" ||
         die "releases need glibc $min_glibc or newer; this system has $glibc (Ubuntu 24.04, Debian 13 or newer work)."
+    local flags flag
+    flags=$(grep -m1 '^flags' /proc/cpuinfo 2>/dev/null) || true
+    for flag in cx16 lahf_lm popcnt pni sse4_1 sse4_2 ssse3; do
+        [[ " ${flags#*:} " = *" $flag "* ]] ||
+            die "releases need an x86-64-v2 CPU (2009 or later); this one lacks $flag. See README.md to build from source."
+    done
 }
 
 # The system libraries from `libraries' the dynamic linker can't find.

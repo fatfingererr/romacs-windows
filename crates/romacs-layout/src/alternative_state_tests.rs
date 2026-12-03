@@ -13,6 +13,7 @@ fn alternative_snapshot_skipped_round_trip_reaches_retained_resolver() {
         width: 400,
         height: 300,
         children: vec![], tab_bar: None, chrome: Default::default(), status_bar: None, windows: vec![PlacedWindowSnapshot {
+            buffer_id: None,
             x: 0,
             y: 0,
             snapshot: WindowSnapshot { underline_rules: Default::default(), band_stretches: Default::default(),
@@ -55,7 +56,7 @@ fn alternative_snapshot_skipped_round_trip_reaches_retained_resolver() {
     );
     engine.layout_frame(&snapshot, 2, None).unwrap();
     assert_eq!(
-        engine.store.resolver.alternative_state(),
+        engine.store.fonts().alternative_state(),
         &snapshot.font_alternatives,
         "LAYOUT_ADOPTS_ALTERNATIVE_REVISION_ON_SKIPPED_ROUND_TRIP"
     );

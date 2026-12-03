@@ -387,9 +387,9 @@ impl Vm {
         let window = data.current_window;
         let mut recorded = None;
         if self.window(window)?.live() {
-            self.frame_mut(frame)?.selected = window;
             let slot = self.known_slot(crate::known::Known::SelectedFrame);
             self.set_var(slot, frame);
+            self.set_frame_window_selection(frame, window)?;
             let point = self.marker_position_value(self.window(window)?.point)?;
             self.set_buffer_point_for_window(window, point)?;
             self.window_state.select_count += 1;

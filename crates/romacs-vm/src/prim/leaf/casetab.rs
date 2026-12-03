@@ -227,7 +227,9 @@ impl Leaf<'_> {
 
     pub(crate) fn native_case_mapping(&self, table: Value, kind: usize) -> bool {
         let Some(Object::CharTable(table)) = self.vm.object_if(table) else { return false };
-        self.vm.native_case_roots[kind].upgrade().is_some_and(|root| std::sync::Arc::ptr_eq(&root, table.root()))
+        // The Weak keeps the root's allocation, so no other node can have
+        // its address: comparing addresses needs no upgrade.
+        std::ptr::eq(self.vm.native_case_roots[kind].as_ptr(), std::sync::Arc::as_ptr(table.root()))
     }
 
     /// The current buffer's downcase (DOWN) or upcase table to read a

@@ -64,6 +64,19 @@ fn a_variable_bound_twice_comes_back_level_by_level() {
     assert_eq!(show(&mut vm, "ex-twice"), "foreign");
 }
 
+#[test]
+fn a_parked_edit_hold_keeps_its_payload_in_the_mutator() {
+    let mut vm = Vm::new();
+    let hook = vm.intern("turn-test-edit-hook");
+    let hold = vm.hold_reset(hook);
+    let parked = vm.park_bindings(0).unwrap();
+    assert_eq!(vm.var(vm.hold_slot), Value::NIL);
+    assert_eq!(vm.mutator.dynamic[hold].1, hook);
+    vm.restore_bindings(parked).unwrap();
+    vm.unbind_unused().unwrap();
+    assert!(vm.mutator.dynamic.is_empty());
+}
+
 /// A buffer's local binding whose buffer is killed while parked binds
 /// nothing once restored, and its unbinding changes nothing.
 #[test]

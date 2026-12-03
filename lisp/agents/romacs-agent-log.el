@@ -1996,7 +1996,10 @@ FROM, nil at the session's start."
 ;;; The chat
 
 (defun romacs-agent-log--buffer-name (session)
-  (format "*agent: %s*" (or (romacs-agent-title session) (romacs-agent-id session))))
+  "SESSION's chat buffer name: *subagent: TITLE* when another session
+delegated it, else *agent: TITLE*."
+  (format (if (plist-get (romacs-agent-options session) :parent) "*subagent: %s*" "*agent: %s*")
+          (or (romacs-agent-title session) (romacs-agent-id session))))
 
 (defun romacs-agent-log--unregister-chat ()
   "Release this chat if it still owns its source's registration."

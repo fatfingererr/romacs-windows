@@ -137,7 +137,7 @@ struct Held {
 pub(crate) type StepId = u64;
 
 /// A running command step.
-struct Active {
+pub(crate) struct Active {
     id: StepId,
     began: Option<(View, u64)>,
     bounds: Bounds,
@@ -231,6 +231,14 @@ pub(crate) struct Typing {
 }
 
 impl Typing {
+    pub(crate) fn park_active(&mut self) -> Vec<Active> {
+        std::mem::take(&mut self.active)
+    }
+
+    pub(crate) fn restore_active(&mut self, active: Vec<Active>) {
+        self.active = active;
+    }
+
     fn settle(&mut self, keys: Vec<EventTime>, outcome: &Outcome) {
         self.settled.extend(keys.into_iter().map(|ingress| KeyOutcome { ingress, outcome: outcome.clone() }));
     }
