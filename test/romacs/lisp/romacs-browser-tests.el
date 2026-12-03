@@ -91,15 +91,21 @@ BODY sees `dir', a temporary directory."
                '(stub cef))))
 
 (romacs-browser-tests--deftest romacs-browser-load-gives-title-and-url
-  "A page's load ends with its title and URL in its state."
+  "A page's load ends with its title and URL in its state.  The status
+counts the display's paints, and a session with no display's helper is
+not called headless: there is no window it fails to paint."
   (let* ((url (romacs-browser-tests--page dir "a.html" "First fixture"))
          (page (romacs-browser-open-page url))
-         (state (romacs-browser-wait-load page 30)))
+         (state (romacs-browser-wait-load page 30))
+         (status (romacs-browser-status)))
     (should (equal (plist-get state :title) "First fixture"))
     (should (equal (plist-get state :url) url))
     (should-not (plist-get state :loading))
     (should-not (plist-get state :dead))
-    (should (plist-get (romacs-browser-status) :running))))
+    (should (plist-get status :running))
+    (should (natnump (plist-get status :paints)))
+    (should (natnump (plist-get status :paints-dropped)))
+    (should-not (plist-get status :headless))))
 
 (romacs-browser-tests--deftest romacs-browser-wait-follows-the-latest-load
   "A navigation sent at once after the open is the load a wait ends on:

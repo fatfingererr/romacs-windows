@@ -119,6 +119,10 @@ pub struct BrowserStatus {
     /// the window shows; None when it paints for the window, and in a
     /// session with no display.
     pub headless: Option<String>,
+    /// The paints the display imported into pages, and those it dropped,
+    /// since the session started.
+    pub paints: u64,
+    pub paints_dropped: u64,
     /// Why the last start failed, as plain text.
     pub error: Option<String>,
 }

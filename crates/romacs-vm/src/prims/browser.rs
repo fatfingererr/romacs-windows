@@ -117,10 +117,13 @@ defsubr! { name = "romacs-browser--shutdown", gnu = "romacs:browser", effect = G
 fn romacs_browser_shutdown(cx) { cx.browser_do(|host| { host.shutdown(); Ok(()) }) }}
 
 // The browser helper: (:running BOOL :starting BOOL :pages N :cef-dir DIR
-// :cef-version VERSION :note TEXT :headless TEXT :error TEXT).  :starting
-// says a helper is being started, :pages counts the pages held, live or
-// dead and not yet closed, :note tells of a temporary profile, :headless
-// says why a window's helper paints nothing the window shows, and :error
-// says why the last start failed.
+// :cef-version VERSION :note TEXT :headless TEXT :paints N :paints-dropped N
+// :error TEXT).  :starting says a helper is being started, :pages counts
+// the pages held, live or dead and not yet closed, :note tells of a
+// temporary profile, :headless says why a window's helper paints nothing
+// the window shows, :paints and :paints-dropped count the paints the
+// display imported into pages and dropped since the session started (two
+// samples give the paints per second), and :error says why the last
+// start failed.
 defsubr! { name = "romacs-browser-status", gnu = "romacs:browser", effect = Global,
 fn romacs_browser_status(cx) { cx.browser_status() }}

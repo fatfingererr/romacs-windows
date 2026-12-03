@@ -81,6 +81,7 @@ fn a_bound_pages_paint_lands_in_its_surface_and_is_acked() {
     let Some((gpu, (producer, producer_queue))) = devices() else { return };
     let (device, queue) = (gpu.device.clone(), gpu.queue.clone());
     let (mut helper, shared, wakes, thread) = start(gpu);
+    let (imported, _) = super::paint_counts();
     shared.bind(7, 40);
     let colour = [0x30, 0x60, 0x90, 0xff];
     let buffer = export(&producer, &producer_queue, (320, 200), AR24, Tiling::Driver, colour).expect("exported");
@@ -99,6 +100,7 @@ fn a_bound_pages_paint_lands_in_its_surface_and_is_acked() {
     assert!(mail.installs.is_empty() && mail.painted.contains(&40), "the same size is written in place");
     assert!(verdict("surface 40 again", [1, 2, 3, 0xff], &read_back(&device, &queue, &install.texture).expect("read back")));
     assert_eq!(wakes.load(Ordering::Relaxed), 2);
+    assert!(super::paint_counts().0 >= imported + 2, "each copy is counted, as the status reports it");
     drop(helper);
     thread.join().expect("the thread ends when the helper hangs up");
 }

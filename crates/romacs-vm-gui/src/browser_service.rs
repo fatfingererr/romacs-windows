@@ -471,7 +471,8 @@ impl BrowserHost for Service {
         let (gone, (pages, _, _)) = { let mirror = self.shared.mirror(); (mirror.gone.is_some(), mirror.sizes()) };
         let owned = self.owned();
         let running = match &owned.link { Link::Running(connection) if !gone => Some(connection), _ => None };
-        BrowserStatus { pages, running: running.is_some(), starting: matches!(owned.link, Link::Starting(_)),
+        let (paints, paints_dropped) = romacs_display_runtime::browser_paint_counts();
+        BrowserStatus { pages, paints, paints_dropped, running: running.is_some(), starting: matches!(owned.link, Link::Starting(_)),
                         cef_dir: running.map(|c| c.cef_dir.display().to_string()), cef_version: running.map(|c| c.cef_version.clone()),
                         note: running.and_then(|c| c.note.clone()), headless: running.and_then(|c| c.headless.clone()),
                         error: owned.error.clone() }
