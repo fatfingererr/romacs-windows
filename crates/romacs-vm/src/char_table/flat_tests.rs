@@ -11,25 +11,16 @@ fn vm() -> Vm {
 
 /// SOURCE's printed value, and how many characters it read alone by
 /// descending a table's nodes and how many rows it read, in a run after a
-/// first (which makes what is made on first use) during which no other
-/// thread wrote a char table. The count of writes is the process's: a
-/// write by another test's VM drops this one's views, which costs their
-/// rows again and, between the making of a view and its first read, a
-/// call's characters read alone.
+/// first (which makes what is made on first use).
 fn counted(vm: &mut Vm, source: &str) -> (String, [usize; 2]) {
     let run = |vm: &mut Vm| {
-        let before = (reads(), writes(), writes_here());
+        let before = reads();
         let value = vm.eval_source_raw(source).unwrap_or_else(|error| panic!("{source}: {error}"));
         let after = reads();
-        let foreign = writes() - before.1 != u64::try_from(writes_here() - before.2).unwrap();
-        ((vm.display(value).unwrap(), [after[0] - before.0[0], after[1] - before.0[1]]), foreign)
+        (vm.display(value).unwrap(), [after[0] - before[0], after[1] - before[1]])
     };
     run(vm);
-    loop {
-        let (counted, foreign) = run(vm);
-        if !foreign { return counted; }
-        std::thread::yield_now();
-    }
+    run(vm)
 }
 
 /// SOURCE's printed value.

@@ -199,6 +199,24 @@ too.")
   "What the last restore did, as a plist: the image, the buffers restored,
 what the image did not carry (:lost), problems, and timings.")
 
+(defvar warm-restart--steps nil
+  "What the restore from the command loop spent, newest first: per part
+(:part READER :seconds S), per record (:name NAME :mode MODE :wait W
+:seconds S), W how long it waited for its turn after the step before.")
+
+(defvar warm-restart--step-end nil
+  "When the restore's last step ended, as `float-time'; nil when no
+restore from the command loop is running.")
+
+(defun warm-restart--timed (entry start)
+  "Note ENTRY, a step begun at START, in `warm-restart--steps', while a
+restore from the command loop runs."
+  (when warm-restart--step-end
+    (let ((now (float-time)))
+      (push (append entry (list :wait (- start warm-restart--step-end) :seconds (- now start)))
+            warm-restart--steps)
+      (setq warm-restart--step-end now))))
+
 ;;;; Portable data
 
 (defun warm-restart--portable-p (object)
@@ -747,11 +765,16 @@ undefined or signalled."
     (cl-labels ((next ()
                   (if (null parts)
                       (funcall then (nreverse problems))
-                    (pcase-let ((`(,reader . ,data) (pop parts)) (called nil))
-                      (condition-case err
-                          (funcall reader data (lambda () (unless called (setq called t) (next))))
-                        (error (push (list :part reader :reason (error-message-string err)) problems)
-                               (unless called (setq called t) (next))))))))
+                    (pcase-let ((`(,reader . ,data) (pop parts)) (called nil) (start (float-time)))
+                      (cl-flet ((through ()
+                                  (unless called
+                                    (setq called t)
+                                    (warm-restart--timed (list :part reader) start)
+                                    (next))))
+                        (condition-case err
+                            (funcall reader data #'through)
+                          (error (push (list :part reader :reason (error-message-string err)) problems)
+                                 (through))))))))
       (next))))
 
 (defcustom warm-restart-part-wait 30
@@ -1671,6 +1694,7 @@ windows are laid out, then the rest come back while no key waits, their
 modes waiting for each to be shown (`warm-restart--defer').  Its progress
 is the `restore' stage of `romacs-startup-progress'."
   (let ((start (float-time)))
+    (setq warm-restart--steps nil warm-restart--step-end start)
     (condition-case err
         (pcase-let* ((`(,form . ,blobs) (progn (warm-restart--claim-pending file) (warm-restart--read file)))
                      (records (warm-restart--prepare form)))
@@ -1723,8 +1747,10 @@ it to be shown; with none left, finish the restore."
   "Restore RECORD of RECORDS with BLOBS into BUFFERS, DEFER its modes when
 non-nil, say how far the restore begun at START is, and call NEXT with
 the count done and the problems."
-  (let ((problems (nconc (let ((warm-restart--defer defer)) (warm-restart--restore-one record blobs buffers)) problems))
-        (message-log-max nil))
+  (let* ((begun (float-time))
+         (problems (nconc (let ((warm-restart--defer defer)) (warm-restart--restore-one record blobs buffers)) problems))
+         (message-log-max nil))
+    (warm-restart--timed (list :name (plist-get record :name) :mode (plist-get record :mode)) begun)
     (romacs-startup-progress 'restore (format "Restoring buffers %d/%d" (1+ done) (length records))
                              (list :status 'running :done (1+ done) :of (length records)
                                    :name (plist-get record :name) :seconds (- (float-time) start)))
@@ -1821,7 +1847,8 @@ Either way it names each buffer whose unsaved text the image left out."
                         (if (plist-get state :error) state
                           (condition-case err (warm-restart--finish state)
                             (error (list :error (error-message-string err))))))))
-    (setq report (append (list :seconds (- (float-time) start)) report))
+    (setq report (append (list :seconds (- (float-time) start) :steps (reverse warm-restart--steps)) report))
+    (setq warm-restart--steps nil warm-restart--step-end nil)
     (unless (warm-restart--keep-p report)
       (condition-case err (warm-restart--consume file)
         (error (setq report (plist-put report :problems
@@ -1910,6 +1937,12 @@ not have arrived."
                 (mapconcat #'warm-restart--describe (plist-get report :lost) "\n")
                 "\n\nProblems:\n"
                 (mapconcat #'warm-restart--describe (append (plist-get report :problems) (plist-get report :locks)) "\n")
+                (format "\n\nSteps (%.2f s in all; waited, took):\n" (or (plist-get report :seconds) 0))
+                (mapconcat (lambda (step)
+                             (format "  %6.3f %6.3f  %s" (plist-get step :wait) (plist-get step :seconds)
+                                     (if (plist-member step :part) (format "part %s" (plist-get step :part))
+                                       (format "%s (%s)" (plist-get step :name) (plist-get step :mode)))))
+                           (plist-get report :steps) "\n")
                 "\n"))
       (special-mode)
       (display-buffer (current-buffer)))))
