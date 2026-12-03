@@ -22,8 +22,8 @@ const SCROLL_EASE: Duration = Duration::from_millis(55);
 const LINE: f32 = 40.0;
 /// Page pictures a surface keeps beyond those it shows.
 const KEPT_PICTURES: usize = 16;
-/// The widest page picture asked for, in device pixels.
-const MAX_PICTURE: u32 = 8192;
+/// Maximum width and height of a page texture, in device pixels.
+pub const MAX_PICTURE: u32 = 8192;
 /// A press that moves less than this (logical pixels) is a click.
 const CLICK_SLOP: f32 = 4.0;
 const SELECTION: [f32; 4] = [0.35, 0.55, 1.0, 0.35];
@@ -203,6 +203,18 @@ impl Doc {
         let at = self.column.height_of(i, y.unwrap_or(0.0));
         let at = if center { at - self.surface().1 / 3.0 } else if y.is_none() { at - layout::GAP } else { at };
         self.jump(at);
+    }
+
+    fn ask_sizes(&mut self, id: u32, sender: &Sender<Message>) {
+        if self.sizes_from != Sizes::Estimated {
+            return;
+        }
+        let Some(source) = self.source.clone() else { return };
+        self.sizes_from = Sizes::Asked;
+        let sender = sender.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(Message::Sizes(id, source.page_sizes()));
+        });
     }
 
     fn place(&self) -> Option<DocumentPlace> {
@@ -408,25 +420,14 @@ impl DocumentStore {
                 doc.held.push(key);
                 doc.dirty = true;
             }
-            Err(error) => tracing::warn!("document {id} page {}: {error}", key.page),
+            Err(error) => {
+                tracing::warn!("document {id} page {}: {error}", key.page);
+                let index = key.page as usize - 1;
+                if doc.column.visible(doc.top, doc.top + doc.surface().1).contains(&index) {
+                    doc.ask_sizes(id, &self.sender);
+                }
+            }
         }
-        let index = key.page as usize - 1;
-        if doc.column.visible(doc.top, doc.top + doc.surface().1).contains(&index) {
-            self.ask_sizes(id);
-        }
-    }
-
-    /// Once a page shown has come back, drawn or failed, ask for every
-    /// page's size: reading them all can take a cold disk a minute, which
-    /// must not delay that page. A page ahead coming back first asks nothing.
-    fn ask_sizes(&mut self, id: u32) {
-        let Some(doc) = self.docs.get_mut(&id) else { return };
-        let Some(source) = doc.source.clone().filter(|_| doc.sizes_from == Sizes::Estimated) else { return };
-        doc.sizes_from = Sizes::Asked;
-        let sender = self.sender.clone();
-        std::thread::spawn(move || {
-            let _ = sender.send(Message::Sizes(id, source.page_sizes()));
-        });
     }
 
     /// Every page's size came: lay the pages out at them, the place at the
@@ -438,11 +439,11 @@ impl DocumentStore {
         doc.sizes_from = Sizes::Settled;
         let goal = doc.goal.take();
         match sizes {
-            Ok(sizes) if sizes.is_empty() || sizes == doc.sizes => return,
-            Ok(sizes) => {
+            Ok(sizes) if !sizes.is_empty() && sizes != doc.sizes => {
                 doc.sizes = sizes;
                 doc.relayout();
             }
+            Ok(_) => {}
             Err(error) => return tracing::warn!("document {id} page sizes: {error}"),
         }
         if let Some((page, y, center)) = goal {
@@ -518,7 +519,11 @@ fn redraw(id: u32, doc: &mut Doc, scale: f32, sender: &Sender<Message>, host: &m
     ask(id, doc, &shown, scale, sender);
     forget(id, doc, &shown, scale, host);
     let draw = drawing(doc, &shown, scale);
-    match host.document_draw(id, &draw) {
+    let result = host.document_draw(id, &draw);
+    if !draw.pages.is_empty() {
+        doc.ask_sizes(id, sender);
+    }
+    match result {
         Ok(()) => true,
         Err(error) => {
             tracing::warn!("document {id}: {error}");

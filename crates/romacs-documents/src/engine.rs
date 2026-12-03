@@ -237,10 +237,22 @@ impl Engine {
         job: RenderJob,
         done: Box<dyn FnOnce(Result<Pixels, Error>) + Send>,
     ) -> JobHandle {
+        self.render_with_limit(job, None, done)
+    }
+
+    /// Queues a render at the requested width, scaled down to fit both
+    /// dimensions within `max_edge` pixels when a limit is supplied.
+    #[expect(clippy::must_use_candidate, reason = "a caller may queue a render it never cancels")]
+    pub fn render_with_limit(
+        &self,
+        job: RenderJob,
+        max_edge: Option<u32>,
+        done: Box<dyn FnOnce(Result<Pixels, Error>) + Send>,
+    ) -> JobHandle {
         let cancelled = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&cancelled);
         let work = Box::new(move |handles: &mut Handles| {
-            let result = handles.guarded(job.doc, |handles| render_page(handles, job));
+            let result = handles.guarded(job.doc, |handles| render_page(handles, job, max_edge));
             if !flag.load(Ordering::Acquire) {
                 done(result);
             }
@@ -254,10 +266,10 @@ impl Engine {
     }
 }
 
-fn render_page(handles: &mut Handles, job: RenderJob) -> Result<Pixels, Error> {
+fn render_page(handles: &mut Handles, job: RenderJob, max_edge: Option<u32>) -> Result<Pixels, Error> {
     let doc = handles.document(job.doc)?;
     let page = mupdf_doc::load_page(doc, job.page)?;
-    render::render(&page, job.width, job.invert)
+    render::render(&page, job.width, max_edge, job.invert)
 }
 
 fn catch_panic<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {

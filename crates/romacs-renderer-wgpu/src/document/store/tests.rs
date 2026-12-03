@@ -50,6 +50,7 @@ struct Source {
     pages: usize,
     real: Option<Vec<(f32, f32)>>,
     hold: Option<u32>,
+    sizes_release: Option<Mutex<Receiver<()>>>,
     held: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
 }
 
@@ -78,6 +79,9 @@ impl PageSource for Source {
     }
     fn page_sizes(&self) -> Result<Vec<(f32, f32)>, String> {
         self.calls.lock().unwrap().push("sizes".to_owned());
+        if let Some(release) = &self.sizes_release {
+            release.lock().unwrap().recv_timeout(Duration::from_secs(10)).unwrap();
+        }
         Ok(self.real.clone().unwrap_or_else(|| vec![(576.0, 776.0); self.pages]))
     }
 }
@@ -313,15 +317,74 @@ fn a_place_lisp_sent_the_view_to_is_found_again_in_the_real_sizes() {
     assert_eq!((page + 1, y.round()), (7, 1000.0));
 }
 
-/// A page ahead coming back before the page shown asks no page sizes.
+#[test]
+fn a_centered_jump_keeps_its_point_when_the_preceding_page_shrinks() {
+    let (mut store, _, mut host, now) = opened_uneven(&[6]);
+    store.tick(now, &mut host);
+    store.update(1, DocumentChange::Goto { page: 7, y: Some(60.0), center: true });
+    let doc = &store.docs[&1];
+    assert_eq!(doc.column.page_at(doc.top).unwrap().0 + 1, 6);
+    until_sized(&mut store, &mut host, now);
+    let doc = &store.docs[&1];
+    let (page, y) = doc.column.page_at(doc.top + doc.surface().1 / 3.0).unwrap();
+    assert_eq!((page + 1, y.round()), (7, 60.0));
+}
+
+#[test]
+fn a_pending_jump_centers_in_the_resized_view_even_if_the_estimate_was_right() {
+    let (mut store, _, mut host, now) = opened_uneven(&[]);
+    store.tick(now, &mut host);
+    store.update(1, DocumentChange::Goto { page: 7, y: Some(60.0), center: true });
+    store.update(1, DocumentChange::Resize { width: 600, height: 480 });
+    until_sized(&mut store, &mut host, now);
+    let doc = &store.docs[&1];
+    let (page, y) = doc.column.page_at(doc.top + doc.surface().1 / 3.0).unwrap();
+    assert_eq!((page + 1, y.round()), (7, 60.0));
+}
+
+#[test]
+fn scrolling_supersedes_a_pending_bookmark() {
+    let (mut store, _, mut host, now) = opened_uneven(&[2]);
+    store.update(1, DocumentChange::Goto { page: 7, y: Some(50.0), center: false });
+    store.tick(now, &mut host);
+    store.wheel(1, 80.0);
+    until_sized(&mut store, &mut host, now);
+    let doc = &store.docs[&1];
+    let (page, y) = doc.column.page_at(doc.top).unwrap();
+    assert_eq!((page + 1, y.round()), (7, 130.0));
+}
+
 #[test]
 fn page_sizes_wait_for_the_page_shown() {
-    let (mut store, source, mut host, now) = opening_source(Source { pages: 10, hold: Some(1), ..Source::default() });
+    let (release, wait) = channel();
+    let (mut store, source, mut host, now) = opening_source(Source {
+        pages: 10, hold: Some(1), sizes_release: Some(Mutex::new(wait)), ..Source::default()
+    });
     store.tick(now, &mut host);
     store.tick(now, &mut host);
-    assert!(source.calls.lock().unwrap().contains(&"render 2".to_owned()), "page 2 came back");
-    assert_eq!(store.docs[&1].sizes_from, Sizes::Estimated, "no sizes asked before page 1");
-    let held: Vec<_> = source.held.lock().unwrap().drain(..).collect();
-    held.into_iter().for_each(|finish| finish());
+    assert!(store.docs[&1].held.iter().any(|key| key.page == 2));
+    assert!(host.draws.last().unwrap().pages.is_empty());
+    assert_eq!(store.docs[&1].sizes_from, Sizes::Estimated);
+    let finish = source.held.lock().unwrap().pop().unwrap();
+    finish();
+    store.tick(now, &mut host);
+    assert_eq!(host.draws.last().unwrap().pages[0].key.page, 1);
+    assert!(store.docs[&1].asked.is_empty());
+    assert_eq!(store.docs[&1].sizes_from, Sizes::Asked);
+    assert!(store.busy());
+    release.send(()).unwrap();
     until_sized(&mut store, &mut host, now);
+    assert!(!store.busy());
+}
+
+#[test]
+fn showing_an_already_uploaded_page_starts_the_size_scan() {
+    let (mut store, _, mut host, now) = opening_source(Source { pages: 10, hold: Some(1), ..Source::default() });
+    store.tick(now, &mut host);
+    store.tick(now, &mut host);
+    assert_eq!(store.docs[&1].sizes_from, Sizes::Estimated);
+    store.update(1, DocumentChange::Goto { page: 2, y: None, center: false });
+    store.tick(now, &mut host);
+    assert_eq!(host.draws.last().unwrap().pages[0].key.page, 2);
+    assert_eq!(store.docs[&1].sizes_from, Sizes::Asked);
 }

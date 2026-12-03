@@ -11,6 +11,7 @@ use std::sync::Arc;
 use romacs_display_protocol::document::{DocumentChange, DocumentEvent, PageRect};
 use romacs_documents::{DocId, Engine, Priority, RenderJob, Target};
 use romacs_renderer_wgpu::document::{DocumentGpuHost, Message, Opened, Opening, PageKey, PageSource, Pending, Picture};
+use romacs_renderer_wgpu::document::store::MAX_PICTURE;
 
 use super::RenderApp;
 
@@ -35,7 +36,7 @@ impl PageSource for Source {
     fn render(&self, key: PageKey, ahead: bool, done: Box<dyn FnOnce(Result<Picture, String>) + Send>) -> Box<dyn Pending> {
         let priority = if ahead { Priority::Ahead } else { Priority::Visible };
         let job = RenderJob { doc: self.doc, page: key.page, width: key.width, invert: key.invert, priority };
-        Box::new(Job(self.engine.render(job, Box::new(move |pixels| {
+        Box::new(Job(self.engine.render_with_limit(job, Some(MAX_PICTURE), Box::new(move |pixels| {
             done(pixels.map(|p| Picture { width: p.width, height: p.height, rgba: p.rgba }).map_err(|e| e.to_string()));
         }))))
     }
