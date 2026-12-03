@@ -5,9 +5,11 @@
 
 use crate::anchors::AnchorId;
 use crate::buffer::{Buffer, Error, Place};
+use crate::live::{LiveWalk, Snapshots};
 use crate::ops::Op;
 use crate::props::Value;
 use rustc_hash::FxHashMap;
+use std::sync::Arc;
 
 /// A text's identity in the store. It names the text, never a buffer:
 /// indirect buffers share one, and `buffer-swap-text` swaps two buffers'
@@ -28,6 +30,7 @@ pub enum CommitError {
 pub struct Store<V> {
     heads: FxHashMap<TextId, Buffer<V>>,
     origins: u32,
+    snapshots: Snapshots<V>,
 }
 
 impl<V> Default for Store<V> {
@@ -35,6 +38,7 @@ impl<V> Default for Store<V> {
         Self {
             heads: FxHashMap::default(),
             origins: 0,
+            snapshots: Snapshots::default(),
         }
     }
 }
@@ -76,6 +80,13 @@ impl<V: Value> Txn<V> {
         &self.ops
     }
 
+    /// The values it holds, through WALK: what it sees and its ops. The VM
+    /// walks each open transaction after the store.
+    pub fn live_handles(&self, walk: &mut LiveWalk<'_, V>) {
+        walk.buffer(&self.working);
+        self.ops.iter().for_each(|op| walk.op(op));
+    }
+
     /// A new marker or overlay id, unique to this transaction.
     pub fn new_id(&mut self) -> AnchorId {
         self.serial += 1;
@@ -113,10 +124,21 @@ impl<V: Value> Store<V> {
         self.heads.get(&id)
     }
 
-    /// A snapshot of ID's head: a clone, O(1).
-    #[must_use]
-    pub fn snapshot(&self, id: TextId) -> Option<Buffer<V>> {
-        self.heads.get(&id).cloned()
+    /// A snapshot of ID's head: a clone, O(1). Its values stay live while
+    /// it does.
+    pub fn snapshot(&mut self, id: TextId) -> Option<Arc<Buffer<V>>> {
+        let snap = Arc::new(self.heads.get(&id)?.clone());
+        self.snapshots.register(&snap);
+        Some(snap)
+    }
+
+    /// The values the store holds, through WALK: every head with its log,
+    /// and every snapshot still held (the dropped ones are forgotten).
+    pub fn live_handles(&mut self, walk: &mut LiveWalk<'_, V>) {
+        for head in self.heads.values() {
+            walk.buffer(head);
+        }
+        self.snapshots.walk(walk);
     }
 
     /// Apply the core's OP to ID's head, and give the new version.

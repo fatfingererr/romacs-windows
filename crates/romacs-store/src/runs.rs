@@ -3,6 +3,7 @@
 //! Adjacent runs always hold different values (`==`), so a run boundary is a
 //! change: `next_change` is GNU's `next-property-change` over these runs.
 
+use crate::live::Seen;
 use crate::tree::{Item, Tree};
 use std::ops::Range;
 
@@ -76,6 +77,11 @@ impl<V: Clone + PartialEq> Runs<V> {
     #[must_use]
     pub fn len(&self) -> usize {
         self.tree.len()
+    }
+
+    /// Calls F on the values of the runs SEEN has not met.
+    pub(crate) fn walk_new(&self, seen: &mut Seen, f: &mut impl FnMut(&V)) {
+        self.tree.walk_new(seen, &mut |run| f(&run.value));
     }
 
     /// Whether nothing is covered.

@@ -4,6 +4,7 @@
 //! copies only the nodes on its path (`Arc::make_mut`), so a snapshot taken
 //! before the write keeps its own. Nothing a reader does mutates a node.
 
+use crate::live::Seen;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -130,6 +131,15 @@ fn grow<T: Item>(link: &mut Link<T>, at: usize, by: usize) {
     n.fix();
 }
 
+fn walk_new<T>(link: Option<&Arc<Node<T>>>, seen: &mut Seen, f: &mut impl FnMut(&T)) {
+    let Some(n) = link else { return };
+    if seen.first(Arc::as_ptr(n)) {
+        walk_new(n.left.as_ref(), seen, f);
+        f(&n.item);
+        walk_new(n.right.as_ref(), seen, f);
+    }
+}
+
 /// A persistent sequence of items, addressed by offset.
 #[derive(Clone)]
 pub(crate) struct Tree<T> {
@@ -143,6 +153,13 @@ impl<T: Item> Default for Tree<T> {
 }
 
 impl<T: Item> Tree<T> {
+    /// Calls F on the items of the nodes SEEN has not met, in order,
+    /// skipping a subtree whose root it has: one shared whole with a
+    /// version walked before.
+    pub(crate) fn walk_new(&self, seen: &mut Seen, f: &mut impl FnMut(&T)) {
+        walk_new(self.root.as_ref(), seen, f);
+    }
+
     /// A tree of ITEMS, in order.
     #[cfg(test)]
     pub(crate) fn from_items(items: impl IntoIterator<Item = T>) -> Self {

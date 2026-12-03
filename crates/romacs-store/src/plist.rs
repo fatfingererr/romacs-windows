@@ -1,6 +1,7 @@
 //! A persistent list, newest first: pushing and cloning are O(1), as
 //! GNU's cons lists are. The undo history and the op log are these.
 
+use crate::live::Seen;
 use std::sync::Arc;
 
 struct Cell<T> {
@@ -48,6 +49,18 @@ impl<T: Clone> PList<T> {
     #[must_use]
     pub fn len(&self) -> usize {
         self.len
+    }
+
+    /// Calls F on the items newest first, up to the first cell SEEN has
+    /// met: the tail from there is shared with a list walked before.
+    pub(crate) fn walk_new(&self, seen: &mut Seen, f: &mut impl FnMut(&T)) {
+        let mut cell = self.head.as_ref();
+        while let Some(c) = cell
+            && seen.first(Arc::as_ptr(c))
+        {
+            f(&c.item);
+            cell = c.next.as_ref();
+        }
     }
 
     /// Whether there are none.

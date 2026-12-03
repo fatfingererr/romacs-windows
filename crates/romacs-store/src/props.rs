@@ -127,6 +127,11 @@ impl<V: Value> PropSet<V> {
         self.0.is_none()
     }
 
+    /// The shared slice's address: runs that share a set share it.
+    pub(crate) fn shared(&self) -> Option<*const [Prop<V>]> {
+        self.0.as_ref().map(Arc::as_ptr)
+    }
+
     /// KEY's property.
     #[must_use]
     pub fn get(&self, key: Key) -> Option<&Prop<V>> {
