@@ -165,8 +165,8 @@ impl Vm {
     /// The request function a function cell's VALUE runs: a private closure's,
     /// also as a macro's `(macro . CLOSURE)'.
     fn cell_code(&self, value: Value) -> Option<usize> {
-        let value = match self.cons_pair(value) {
-            Ok((head, tail)) if head == Value::reference(self.names.get("macro").copied()? + 1, 7) => tail,
+        let value = match self.cons_pair_if(value) {
+            Some((head, tail)) if head == Value::reference(self.names.get("macro").copied()? + 1, 7) => tail,
             _ => value,
         };
         if Self::image_value(value) {

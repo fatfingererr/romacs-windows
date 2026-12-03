@@ -754,17 +754,6 @@ Can be overridden by the value of `font-lock-maximum-decoration'.")
   `("F90"
     ("Customization"
      ,(custom-menu-create 'f90)
-     ;; FIXME useless?
-     ["Set"  Custom-set :active t
-      :help "Set current value of all edited settings in the buffer"]
-     ["Save" Custom-save :active t
-      :help "Set and save all edited settings"]
-     ["Reset to Current" Custom-reset-current :active t
-      :help "Reset all edited settings to current"]
-     ["Reset to Saved" Custom-reset-saved :active t
-      :help "Reset all edited or set settings to saved"]
-     ["Reset to Standard Settings" Custom-reset-standard :active t
-      :help "Erase all customizations in buffer"]
      )
     "--"
     ["Indent Subprogram" f90-indent-subprogram t]
