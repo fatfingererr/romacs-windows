@@ -187,7 +187,6 @@ and load nothing when none is."
 (romacs-follow-gnu-file 'help-fns "completion/romacs-help-completion")
 (load "frame.el" nil t t)
 (load "startup.el" nil t t)
-(load "term/tty-colors.el" nil t t)
 ;; Romacs owns the display layer of frame.el and faces.el (VM2-DISPLAY1).
 (load "romacs-frame.el" nil t t)
 ;; ... and `enable-theme' and `disable-theme' loop over faces natively.
