@@ -6,7 +6,9 @@
 //! An owner is the buffer an overlay belongs to: indirect buffers share a
 //! text, and each sees only its own overlays. Each owner's overlays are a
 //! tree of their own, so a query reads one tree and an edit shifts every
-//! owner's (a text has one or two); a tree goes with its last overlay.
+//! owner's (a text has one or two); a tree goes with its last overlay. An
+//! edit costs O(owners + (1 + k) log o) for the k overlays it moves: the
+//! owners are a list it scans.
 
 use crate::anchors::AnchorId;
 use crate::itree::{Hit, Itree};
@@ -75,9 +77,17 @@ impl Overlays {
         self.holding(id)?.get(id)
     }
 
-    /// ID's record, to set its typed fields.
-    pub fn get_mut(&mut self, id: OverlayId) -> Option<&mut Overlay> {
-        self.holding_mut(id)?.get_mut(id)
+    /// Sets ID's `evaporate`; false when there is no ID. The fields that
+    /// place it (its advances and owner) are fixed at `make`.
+    pub fn set_evaporate(&mut self, id: OverlayId, on: bool) -> bool {
+        self.holding_mut(id)
+            .is_some_and(|t| t.set_evaporate(id, on))
+    }
+
+    /// Sets ID's `invisible`; false when there is no ID.
+    pub fn set_invisible(&mut self, id: OverlayId, key: Option<InvisibleKey>) -> bool {
+        self.holding_mut(id)
+            .is_some_and(|t| t.set_invisible(id, key))
     }
 
     /// ID's start and end.
@@ -327,9 +337,7 @@ mod tests {
         let mut o = Overlays::default();
         o.make(id(1), 2..4, false, false, 0);
         o.make(id(2), 6..6, false, false, 0);
-        if let Some(rec) = o.get_mut(id(1)) {
-            rec.evaporate = true;
-        }
+        assert!(o.set_evaporate(id(1), true));
         assert_eq!(o.overlays_in(0, 0, 10, 10), vec![id(1), id(2)]);
         assert_eq!(o.overlays_at(0, 3), vec![id(1)]);
         assert_eq!(o.next_change(0, 2, 100), 4);
@@ -488,9 +496,7 @@ mod tests {
             }
             4 if !model.is_empty() => {
                 let k = pick(model, rng(1 << 20));
-                if let Some(rec) = ovs.get_mut(id(k)) {
-                    rec.evaporate = true;
-                }
+                assert!(ovs.set_evaporate(id(k), true));
                 model
                     .iter_mut()
                     .filter(|x| x.id == k)
@@ -579,13 +585,25 @@ mod tests {
         }
     }
 
+    /// Nodes visited and snapshot chunks copied by F on O.
+    fn edit_cost(o: &mut Overlays, f: impl FnOnce(&mut Overlays)) -> (usize, usize) {
+        let snap = o.clone();
+        crate::itree::tests::VISITS.with(|v| v.set(0));
+        f(o);
+        let visits = crate::itree::tests::VISITS.with(Cell::get);
+        let copied = crate::itree::tests::unshared(&o.trees[0].1, &snap.trees[0].1);
+        (visits, copied)
+    }
+
     /// N overlays over 0..10 that do not advance at their rear: a query
-    /// just past them, or an insert at their end, meets none of them, and
-    /// the insert copies nothing a snapshot holds.
+    /// just past them, an insert at their end and a delete from it meet
+    /// O(log N) of them and copy nothing a snapshot holds, and so does an
+    /// insert where N empty overlays sit beside one it moves. With K that
+    /// advance there, the insert meets O((1 + K) log N).
     #[test]
-    fn work_at_a_boundary_meets_only_hits() {
-        for n in [1_000_u32, 10_000] {
-            let mut o = Overlays::default();
+    fn work_at_a_boundary_meets_only_what_moves() {
+        for n in [1_000_u32, 10_000, 100_000] {
+            let (mut o, log) = (Overlays::default(), n.ilog2() as usize);
             for i in 0..n {
                 o.make(id(i), 0..10, false, false, 0);
             }
@@ -593,12 +611,41 @@ mod tests {
             assert_eq!(o.overlays_in(0, 10, 11, 12), vec![]);
             assert_eq!(o.overlays_at(0, 10), vec![]);
             let visits = crate::itree::tests::VISITS.with(Cell::get);
-            assert!(visits <= 8 * n.ilog2() as usize, "{n}: {visits} visited");
-            let snap = o.clone();
-            o.insert(10, 1, false);
+            assert!(visits <= 8 * log, "{n}: a query visited {visits}");
+            let (visits, copied) = edit_cost(&mut o, |o| o.insert(10, 1, false));
             assert_eq!(o.range(id(0)), Some(0..10));
-            let copied = crate::itree::tests::unshared(&o.trees[0].1, &snap.trees[0].1);
+            assert!(visits <= 4 * log, "{n}: an insert visited {visits}");
             assert_eq!(copied, 0, "{n}: an insert that moves nothing copied");
+            let (visits, copied) = edit_cost(&mut o, |o| {
+                assert_eq!(o.delete_text(10, 11), vec![]);
+            });
+            assert!(visits <= 8 * log, "{n}: a delete visited {visits}");
+            assert_eq!(copied, 0, "{n}: a delete that moves nothing copied");
+            let mut e = Overlays::default();
+            for i in 0..n {
+                e.make(id(i), 10..10, true, false, 0);
+            }
+            e.make(id(n), 10..20, true, false, 0);
+            let (visits, _) = edit_cost(&mut e, |e| e.insert(10, 1, false));
+            assert_eq!(
+                (e.range(id(0)), e.range(id(n))),
+                (Some(10..10), Some(11..21))
+            );
+            assert!(
+                visits <= 8 * log,
+                "{n}: an insert past {n} empty visited {visits}"
+            );
+            let k = 3;
+            for i in n..n + k {
+                o.make(id(i), 0..10, false, true, 0);
+            }
+            let (visits, _) = edit_cost(&mut o, |o| o.insert(10, 1, false));
+            assert_eq!((o.range(id(0)), o.range(id(n))), (Some(0..10), Some(0..11)));
+            let bound = 8 * (1 + k as usize) * log;
+            assert!(
+                visits <= bound,
+                "{n}: an insert moving {k} visited {visits}"
+            );
         }
     }
 
@@ -611,7 +658,7 @@ mod tests {
         }
         o.make(id(100), 1..2, false, false, 100);
         o.make(id(101), 1..3, false, false, 101);
-        o.get_mut(id(100)).expect("made").evaporate = true;
+        assert!(o.set_evaporate(id(100), true));
         assert_eq!(o.delete_text(1, 2), vec![id(100)]);
         assert_eq!(o.trees.len(), 1);
     }

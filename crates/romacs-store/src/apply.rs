@@ -319,16 +319,14 @@ impl<V: Value> Buffer<V> {
                 return Ok(Vec::new());
             }
             OverlayEdit::Evaporate(on) => {
-                let rec = Arc::make_mut(&mut self.overlays)
-                    .get_mut(id)
-                    .ok_or(Error::Unknown(id))?;
-                rec.evaporate = *on;
+                if !Arc::make_mut(&mut self.overlays).set_evaporate(id, *on) {
+                    return Err(Error::Unknown(id));
+                }
             }
             OverlayEdit::Invisible(key) => {
-                let rec = Arc::make_mut(&mut self.overlays)
-                    .get_mut(id)
-                    .ok_or(Error::Unknown(id))?;
-                rec.invisible = *key;
+                if !Arc::make_mut(&mut self.overlays).set_invisible(id, *key) {
+                    return Err(Error::Unknown(id));
+                }
                 return Ok(Vec::new());
             }
         }

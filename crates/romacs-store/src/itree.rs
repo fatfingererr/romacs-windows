@@ -1,19 +1,25 @@
 //! The overlays' interval tree: GNU's itree (itree.c) as a treap. Nodes
-//! are ordered by start and carry their end and the largest end below them
-//! (`limit`), all three shifted by one pending offset (`lazy`, applied to
-//! descendants, not the node). An edit visits only the subtrees whose limit
-//! reaches it (as itree.c's `pos > node->limit`) and shifts the rest in one
-//! tag, so it costs O((1 + k) log o) for the k overlays reaching it, and
-//! writes only the nodes that move; queries prune by start and limit alike.
+//! are ordered by start and carry their end, the largest end below them
+//! (`limit`) and the largest end of the rear-advancing ones below them
+//! (`rear`), all shifted by one pending offset (`lazy`, applied to
+//! descendants, not the node). An edit visits only the subtrees holding an
+//! overlay it moves: one whose limit passes it, or, for an insert at that
+//! limit, whose `rear` is there. It shifts the rest in one tag, so it costs
+//! O((1 + k) log o) for the k overlays it moves, and writes only them; the
+//! search for overlays a delete empties is a query of its own. Queries
+//! prune by start and limit alike.
 //! Nodes live in a chunked arena and ids in a hash trie (`persist`), so a
 //! snapshot shares them. Positions are below 4 GiB, as the anchors'.
 
 use crate::anchors::AnchorId;
 use crate::overlays::Overlay;
 use crate::persist::{PMap, PVec};
+use crate::props::InvisibleKey;
 use std::ops::RangeInclusive;
 
 const NIL: u32 = u32::MAX;
+/// No rear-advancing overlay below a node.
+const NO_REAR: u32 = u32::MAX;
 
 #[derive(Clone, Copy)]
 struct Node {
@@ -23,6 +29,9 @@ struct Node {
     begin: u32,
     end: u32,
     limit: u32,
+    /// The largest end of the rear-advancing overlays in the subtree: an
+    /// insert at a subtree's limit moves it only when this is there.
+    rear: u32,
     lazy: u32,
     /// None for a free slot, whose `l` is the next free one.
     id: Option<AnchorId>,
@@ -72,12 +81,20 @@ impl Default for Itree {
     }
 }
 
+/// Counts a node a walk or an edit visits, in tests.
+fn visit() {
+    #[cfg(test)]
+    tests::VISITS.with(|v| v.set(v.get() + 1));
+}
+
 impl Itree {
     fn n(&self, t: u32) -> &Node {
         self.arena.get(t as usize)
     }
 
     fn n_mut(&mut self, t: u32) -> &mut Node {
+        #[cfg(test)]
+        tests::WRITES.with(|w| w.borrow_mut().as_mut().map(|w| w.push(t)));
         self.arena.get_mut(t as usize)
     }
 
@@ -87,6 +104,9 @@ impl Itree {
             n.begin = n.begin.wrapping_add(d);
             n.end = n.end.wrapping_add(d);
             n.limit = n.limit.wrapping_add(d);
+            if n.rear != NO_REAR {
+                n.rear = n.rear.wrapping_add(d);
+            }
             n.lazy = n.lazy.wrapping_add(d);
         }
     }
@@ -100,17 +120,26 @@ impl Itree {
         }
     }
 
-    /// T's limit from its end and its children's (T pushed).
+    /// T's limit and rear from its own and its children's (T pushed).
     fn fix(&mut self, t: u32) {
-        let Node { l, r, end, .. } = *self.n(t);
-        let mut limit = end;
+        let Node { l, r, end, ov, .. } = *self.n(t);
+        let (mut limit, mut rear) = (end, if ov.rear_advance { end } else { NO_REAR });
         for c in [l, r] {
             if c != NIL {
-                limit = limit.max(self.n(c).limit);
+                let n = self.n(c);
+                limit = limit.max(n.limit);
+                if n.rear != NO_REAR {
+                    rear = if rear == NO_REAR {
+                        n.rear
+                    } else {
+                        rear.max(n.rear)
+                    };
+                }
             }
         }
-        if self.n(t).limit != limit {
-            self.n_mut(t).limit = limit;
+        if (self.n(t).limit, self.n(t).rear) != (limit, rear) {
+            let n = self.n_mut(t);
+            (n.limit, n.rear) = (limit, rear);
         }
     }
 
@@ -172,6 +201,7 @@ impl Itree {
     }
 
     fn place(&mut self, slot: u32) {
+        self.fix(slot);
         let begin = self.n(slot).begin;
         let (before, after) = self.split(self.root, begin);
         let joined = self.merge(before, slot);
@@ -229,9 +259,20 @@ impl Itree {
         Some(&self.n(self.slot(id)?).ov)
     }
 
-    pub(crate) fn get_mut(&mut self, id: AnchorId) -> Option<&mut Overlay> {
+    /// ID's record, for a field no aggregate reads; None when it is not here.
+    fn flags_mut(&mut self, id: AnchorId) -> Option<&mut Overlay> {
         let slot = self.slot(id)?;
         Some(&mut self.n_mut(slot).ov)
+    }
+
+    /// Sets ID's `evaporate`; false when it is not here.
+    pub(crate) fn set_evaporate(&mut self, id: AnchorId, on: bool) -> bool {
+        self.flags_mut(id).map(|ov| ov.evaporate = on).is_some()
+    }
+
+    /// Sets ID's `invisible`; false when it is not here.
+    pub(crate) fn set_invisible(&mut self, id: AnchorId, key: Option<InvisibleKey>) -> bool {
+        self.flags_mut(id).map(|ov| ov.invisible = key).is_some()
     }
 
     /// ID's start and end.
@@ -252,7 +293,7 @@ impl Itree {
         if let Some(slot) = self.slot(id) {
             self.detach(slot);
             let n = self.n_mut(slot);
-            (n.begin, n.end, n.limit, n.ov) = (begin, end, end, ov);
+            (n.begin, n.end, n.limit, n.rear, n.ov) = (begin, end, end, NO_REAR, ov);
             self.place(slot);
             return;
         }
@@ -263,6 +304,7 @@ impl Itree {
             begin,
             end,
             limit: end,
+            rear: NO_REAR,
             lazy: 0,
             id: Some(id),
             ov,
@@ -307,7 +349,7 @@ impl Itree {
             let n = self.n_mut(slot);
             n.begin = n.begin.wrapping_add(len);
             n.end = n.end.wrapping_add(len);
-            n.limit = n.end;
+            (n.limit, n.rear) = (n.end, NO_REAR);
             self.place(slot);
         }
     }
@@ -318,8 +360,11 @@ impl Itree {
         if t == NIL {
             return;
         }
+        visit();
         let n = self.n(t);
-        if n.limit.wrapping_add(off) < pos {
+        let limit = n.limit.wrapping_add(off);
+        let rear = (n.rear != NO_REAR).then(|| n.rear.wrapping_add(off));
+        if limit < pos || (limit == pos && rear != Some(pos)) {
             return;
         }
         let (b, e, child) = (
@@ -338,29 +383,34 @@ impl Itree {
         }
     }
 
+    /// LEN bytes at POS for subtree T. A subtree that ends before POS, or
+    /// at it with no rear-advancing overlay ending there (and not before
+    /// markers), holds nothing that moves: it is left unread past its root.
     fn gap_in(&mut self, t: u32, pos: u32, len: u32, bm: bool) {
         if t == NIL {
             return;
         }
-        self.push(t);
+        visit();
         let Node {
             l,
             r,
             begin,
             end,
             limit,
+            rear,
+            ov,
             ..
         } = *self.n(t);
-        if limit < pos {
+        if limit < pos || (limit == pos && !bm && rear != pos) {
             return;
         }
+        self.push(t);
         if begin > pos || (bm && begin >= pos) {
             self.apply(r, len);
         } else {
             self.gap_in(r, pos, len, bm);
         }
         self.gap_in(l, pos, len, bm);
-        let rear = self.n(t).ov.rear_advance;
         let shift = |at: u32, here: bool| {
             if at > pos || (at == pos && here) {
                 at.wrapping_add(len)
@@ -368,7 +418,7 @@ impl Itree {
                 at
             }
         };
-        let after = (shift(begin, bm), shift(end, bm || rear));
+        let after = (shift(begin, bm), shift(end, bm || ov.rear_advance));
         if after != (begin, end) {
             let n = self.n_mut(t);
             (n.begin, n.end) = after;
@@ -390,11 +440,13 @@ impl Itree {
         emptied
     }
 
+    /// POS..POS+LEN deleted for subtree T. One that ends at or before POS
+    /// holds nothing that moves.
     fn del_in(&mut self, t: u32, pos: u32, len: u32) {
         if t == NIL {
             return;
         }
-        self.push(t);
+        visit();
         let Node {
             l,
             r,
@@ -403,21 +455,31 @@ impl Itree {
             limit,
             ..
         } = *self.n(t);
-        if limit < pos {
+        if limit <= pos {
             return;
         }
+        self.push(t);
         if begin > pos.saturating_add(len) {
             self.apply(r, len.wrapping_neg());
         } else {
             self.del_in(r, pos, len);
         }
         self.del_in(l, pos, len);
-        let n = self.n_mut(t);
-        if pos < begin {
-            n.begin = pos.max(begin.saturating_sub(len));
-        }
-        if end > pos {
-            n.end = pos.max(end.saturating_sub(len));
+        let after = (
+            if pos < begin {
+                pos.max(begin.saturating_sub(len))
+            } else {
+                begin
+            },
+            if end > pos {
+                pos.max(end.saturating_sub(len))
+            } else {
+                end
+            },
+        );
+        if after != (begin, end) {
+            let n = self.n_mut(t);
+            (n.begin, n.end) = after;
         }
         self.fix(t);
     }
@@ -467,8 +529,7 @@ impl Itree {
         if t == NIL {
             return;
         }
-        #[cfg(test)]
-        tests::VISITS.with(|v| v.set(v.get() + 1));
+        visit();
         let n = self.n(t);
         let (begin, limit) = (
             wide(n.begin.wrapping_add(off)),
@@ -531,12 +592,59 @@ impl Itree {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::Itree;
-    use std::cell::Cell;
+    use super::{Itree, NIL};
+    use crate::anchors::AnchorId;
+    use crate::overlays::Overlay;
+    use std::cell::{Cell, RefCell};
+    use std::collections::HashSet;
 
     thread_local! {
-        /// Nodes the walks on this thread visited.
+        /// Nodes the walks and edits on this thread visited.
         pub(crate) static VISITS: Cell<usize> = const { Cell::new(0) };
+        /// The nodes written while it is Some.
+        pub(super) static WRITES: RefCell<Option<Vec<u32>>> = const { RefCell::new(None) };
+    }
+
+    /// N overlays over 5..10, shifted by an insert before them so pending
+    /// offsets sit below, and one more at 100..110. An insert at 50 moves
+    /// only that one: it writes it, its ancestors and their children (an
+    /// ancestor's offset pushed), never inside a subtree it leaves.
+    #[test]
+    fn an_edit_writes_only_the_paths_to_what_moves() {
+        let id = |serial| AnchorId { origin: 0, serial };
+        let ov = Overlay {
+            front_advance: false,
+            rear_advance: false,
+            inserted: 0,
+            evaporate: false,
+            invisible: None,
+            owner: 0,
+        };
+        let mut t = Itree::default();
+        let n = 10_000;
+        for i in 0..n {
+            t.set(id(i), 5, 10, ov);
+        }
+        t.insert_gap(0, 1, false);
+        t.set(id(n), 100, 110, ov);
+        let mover = t.slot(id(n)).expect("made");
+        let (mut path, mut x) = (HashSet::new(), mover);
+        while x != NIL {
+            path.insert(x);
+            x = t.n(x).p;
+        }
+        let near: HashSet<u32> = path.iter().flat_map(|&a| [a, t.n(a).l, t.n(a).r]).collect();
+        let pending = near
+            .iter()
+            .filter(|&&c| c != NIL && !path.contains(&c) && t.n(c).lazy != 0)
+            .count();
+        assert!(pending > 0, "no subtree left with an offset pending");
+        WRITES.with(|w| *w.borrow_mut() = Some(Vec::new()));
+        t.insert_gap(50, 1, false);
+        let written = WRITES.with(|w| w.borrow_mut().take()).unwrap_or_default();
+        assert_eq!(t.range(id(n)), Some((101, 111)));
+        let stray: Vec<_> = written.iter().filter(|s| !near.contains(s)).collect();
+        assert!(stray.is_empty(), "wrote {} nodes off the path", stray.len());
     }
 
     /// Chunks of A's arena not shared with B's.
