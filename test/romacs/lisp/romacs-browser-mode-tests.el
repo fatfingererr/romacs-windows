@@ -607,6 +607,30 @@ element index gives it, follows the link."
                  (lambda () (equal (plist-get (romacs-browser-page-state romacs-browser-page) :title) "Second")))))
       (kill-buffer buffer))))
 
+(ert-deftest romacs-browser-held-input-keeps-its-order-cef ()
+  "Keys, a click and a navigation sent before the page has painted reach
+it in the order they were sent."
+  (unless (fboundp 'romacs-browser--mouse) (ert-skip "no romacs-browser--mouse in this build"))
+  (romacs-browser-tests--with-cef
+    (let* ((url (romacs-browser-tests--file
+                 dir "order.html"
+                 "<!doctype html><title>Order</title><style>body{margin:0}</style>
+<script>var log=[];addEventListener('keydown',e=>log.push(e.key),true);addEventListener('hashchange',()=>log.push('hash'));</script>
+<input autofocus style='display:block;width:300px;height:40px'>
+<button style='display:block;width:300px;height:100px' onclick='log.push(\"click\")'>B</button>"))
+           (buffer (romacs-browser-make-buffer url)))
+      (save-window-excursion
+        (switch-to-buffer buffer)
+        (let ((page romacs-browser-page) (posn (romacs-browser-tests--posn 100 100)))
+          (romacs-browser--key page ?a)
+          (romacs-browser--key page ?b)
+          (romacs-browser-mouse-down (list 'down-mouse-1 posn))
+          (romacs-browser-mouse-up (list 'mouse-1 posn))
+          (romacs-browser-navigate page (concat url "#after"))
+          (should (romacs-browser-tests--until
+                   (lambda () (equal (ignore-errors (romacs-browser-tests--js "log.join(' ')")) "a b click hash"))))))
+      (kill-buffer buffer))))
+
 (ert-deftest romacs-browser-wheel-scrolls-the-page-cef ()
   "A wheel turn down scrolls the page under the pointer down, and one
 up scrolls it back."
