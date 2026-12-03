@@ -9,8 +9,7 @@ data, edited by serializable ops and transactions.
   supplies it and owns rooting. The store never reads a `V` beyond `is_nil`.
 - A Lisp marker or overlay is a handle to an `AnchorId`. The VM keeps the
   handle; the position lives here.
-- Readers (snapshots, `LineView`) never mutate a tree node: a snapshot is a
-  clone, and a write copies the path it touches.
+- Readers (snapshots, `LineView`) never mutate a node; a write copies its path.
 
 ## Contracts
 
@@ -31,6 +30,7 @@ data, edited by serializable ops and transactions.
 - Overlays are geometry plus typed fields (`evaporate`, `invisible`) the VM
   lowers from its plists, in GNU's itree as a treap, one per owner (buffer):
   O(log o + k) a query or edit. An empty evaporating overlay goes at once.
+- `set-buffer-multibyte` is one O(n + m) op; `follow` across it gives None.
 - Undo and locals stay in the VM; step 2's undo view reads the op log.
 - `Rows` is its text's one writer: rows go at the tail, a page replaces a
   hole or named row, a named row grows, and `publish` swaps the slot readers

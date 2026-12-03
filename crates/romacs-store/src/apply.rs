@@ -5,6 +5,7 @@ use crate::buffer::{Buffer, Error, Place};
 use crate::ops::{Insert, Op, OverlayEdit, PropEdit};
 use crate::overlays::OverlayId;
 use crate::props::{PropSet, Value};
+use crate::recode::{Recode, recode};
 use crate::runs::Runs;
 use crate::text::Piece;
 use std::ops::Range;
@@ -90,7 +91,56 @@ impl<V: Value> Buffer<V> {
                 delta.evaporated = self.edit_overlay(*id, edit)?;
                 Ok(delta)
             }
+            Op::SetMultibyte(how) => self.set_multibyte(*how, place),
         }
+    }
+
+    /// The text read again under HOW, every position moved with its
+    /// character. GNU keeps the modified flag as it was, and so does this.
+    fn set_multibyte(&mut self, how: Recode, place: &mut Place) -> Result<Delta<V>, Error> {
+        if how.multibyte() == self.text.is_multibyte() {
+            return Ok(Delta::none());
+        }
+        let old_len = self.text.len_bytes();
+        let wanted = self.positions(place);
+        let (text, moved) = recode(&self.text, how, &wanted).map_err(Error::Unheld)?;
+        let f = |p: usize| wanted.binary_search(&p).map_or(p, |i| moved[i]);
+        let runs: Vec<_> = self
+            .props
+            .iter(0..old_len)
+            .map(|(r, set)| (f(r.end) - f(r.start), set.clone()))
+            .collect();
+        self.props = Runs::from_runs(runs);
+        if !self.markers.is_empty() {
+            Arc::make_mut(&mut self.markers).remap(&f);
+        }
+        if !self.overlays.is_empty() {
+            Arc::make_mut(&mut self.overlays).remap(&f);
+        }
+        (place.point, place.begv, place.zv) = (f(place.point), f(place.begv), f(place.zv));
+        self.text = text;
+        let unmodified = !self.modified();
+        self.modiff += 1;
+        self.chars_modiff = self.modiff;
+        if unmodified {
+            self.save_modiff = self.modiff;
+        }
+        Ok(Delta::text(0..old_len, self.text.len_bytes()))
+    }
+
+    /// Every position the buffer keeps, PLACE's too, sorted once each.
+    fn positions(&self, place: &Place) -> Vec<usize> {
+        let mut out = vec![place.point, place.begv, place.zv, self.text.len_bytes()];
+        out.extend(
+            self.props
+                .iter(0..self.text.len_bytes())
+                .map(|(r, _)| r.start),
+        );
+        out.extend(self.markers.positions());
+        out.extend(self.overlays.positions());
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     fn insert(&mut self, ins: &Insert<V>, place: &mut Place) -> Result<Delta<V>, Error> {

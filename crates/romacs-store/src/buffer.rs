@@ -5,6 +5,7 @@
 
 use crate::anchors::{AnchorId, Anchors, Bias};
 use crate::apply::Delta;
+use crate::internal::Unheld;
 use crate::ops::{Change, Insert, Op};
 use crate::overlays::Overlays;
 use crate::plist::PList;
@@ -26,6 +27,8 @@ pub enum Error {
     Range(Range<usize>),
     /// A marker or overlay the buffer does not hold.
     Unknown(AnchorId),
+    /// Text the buffer cannot hold (a five-byte character).
+    Unheld(Unheld),
 }
 
 /// One Lisp buffer's place in a text: point and narrowing, plain byte
@@ -266,6 +269,7 @@ impl<V: Value> Buffer<V> {
             .skip(LOG_KEEP)
             .filter_map(|(v, op)| match op.change()? {
                 Change::Ins { at, .. } | Change::Del { at, .. } => Some((*v, at)),
+                Change::Recode => Some((*v, 0)),
             })
             .collect();
         touched.reverse();

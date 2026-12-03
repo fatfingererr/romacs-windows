@@ -317,6 +317,17 @@ impl Text {
         }
     }
 
+    /// The same characters under the other flag, which reads them alike
+    /// (a unibyte text's bytes above 127 are raw bytes either way).
+    pub(crate) fn set_multibyte(&mut self, on: bool) {
+        self.multibyte = on;
+    }
+
+    /// The characters of the rope, placeholders as their scalars.
+    pub(crate) fn chars(&self) -> impl Iterator<Item = char> + '_ {
+        self.rope.chars()
+    }
+
     /// Insert PIECE at byte AT, a character boundary, which is character C.
     pub(crate) fn insert(&mut self, at: usize, c: usize, piece: &Piece) {
         if piece.is_empty() {

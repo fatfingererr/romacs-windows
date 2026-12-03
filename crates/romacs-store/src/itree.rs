@@ -411,6 +411,27 @@ impl Itree {
         self.fix(t);
     }
 
+    /// Moves every start and end to F of it; F keeps their order, so the
+    /// tree keeps its shape, and limits are made again: O(o).
+    pub(crate) fn remap(&mut self, f: &impl Fn(usize) -> usize) {
+        self.remap_in(self.root, f);
+    }
+
+    fn remap_in(&mut self, t: u32, f: &impl Fn(usize) -> usize) {
+        if t == NIL {
+            return;
+        }
+        self.push(t);
+        let Node {
+            l, r, begin, end, ..
+        } = *self.n(t);
+        let n = self.n_mut(t);
+        (n.begin, n.end) = (narrow(f(wide(begin))), narrow(f(wide(end))));
+        self.remap_in(l, f);
+        self.remap_in(r, f);
+        self.fix(t);
+    }
+
     /// Calls `f` on each overlay of the subtrees whose limit `keep` admits,
     /// skipping the right side of a node whose start `go_right` refuses:
     /// the walk under every query, which `f` then filters exactly.

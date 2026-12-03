@@ -2,12 +2,12 @@
 
 mod support;
 
-use romacs_store::internal::encode;
+use romacs_store::internal::{Unheld, encode};
 use romacs_store::ops::{OverlayEdit, PropEdit};
 use romacs_store::props::{FaceKey, Sticky, Typed};
 use romacs_store::{
     AnchorId, Bias, Buffer, CommitError, Delta, Error, Inherit, Insert, Key, Op, Piece, Place,
-    Store, TextId,
+    Recode, Store, TextId,
 };
 use std::ops::{Deref, Range};
 use std::sync::Arc;
@@ -434,4 +434,161 @@ fn a_category_supplies_stickiness_at_insert_time() {
     plain.goto(2);
     plain.insert_here("X", true);
     assert_eq!(plain.props_at(2).face(), Some(FaceKey(7)));
+}
+
+fn unibyte(octets: &[u8]) -> Shown {
+    let b = Buffer::new(&Piece::octets(octets), false);
+    let p = b.whole();
+    Shown { b, p }
+}
+
+/// The text's rope and placeholders, to compare two texts whole.
+fn whole(b: &Buffer<V>) -> (String, Vec<usize>) {
+    (text(b), b.text().raw_in(0..b.text().len_bytes()))
+}
+
+#[test]
+fn set_buffer_multibyte_round_trips_every_byte() {
+    let all: Vec<u8> = (0..=255).collect();
+    let mut b = unibyte(&all);
+    let before = whole(&b);
+    b.ok(Op::SetMultibyte(Recode::Raw));
+    assert!(b.text().is_multibyte());
+    assert_eq!(b.text().len_chars(), 256);
+    assert_eq!(
+        b.text().code_at(b.text().byte_of_char(0x90)),
+        Some(0x3F_FF90)
+    );
+    b.ok(Op::SetMultibyte(Recode::Unibyte));
+    assert_eq!(whole(&b), before);
+    for byte in 0..=255_u8 {
+        let mut one = unibyte(&[byte]);
+        one.ok(Op::SetMultibyte(Recode::Decode));
+        let code = if byte < 0x80 {
+            u32::from(byte)
+        } else {
+            0x3F_FF00 + u32::from(byte)
+        };
+        assert_eq!(one.text().code_at(0), Some(code));
+        one.ok(Op::SetMultibyte(Recode::Unibyte));
+        assert_eq!(whole(&one), whole(&unibyte(&[byte])), "{byte:x}");
+    }
+    let mut bytes = "aé日😀".as_bytes().to_vec();
+    for code in [0x3F_FF90, 0xD800, 0x11_0000] {
+        bytes.extend(encode(code).expect("encodable"));
+    }
+    bytes.push(b'z');
+    let mut m = Shown {
+        b: Buffer::new(&Piece::internal(&bytes).expect("held"), true),
+        p: Place::whole(0),
+    };
+    m.p = m.b.whole();
+    m.ok(Op::SetMultibyte(Recode::Unibyte));
+    let raw_bytes = 1;
+    assert_eq!(
+        m.text().len_chars(),
+        bytes.len() - raw_bytes,
+        "a byte a character"
+    );
+    m.ok(Op::SetMultibyte(Recode::Decode));
+    assert_eq!(m.text().internal(0..m.text().len_bytes()), bytes);
+}
+
+#[test]
+fn set_buffer_multibyte_moves_positions_with_their_characters() {
+    let mut b = buffer("aé日b");
+    for (k, at) in [0, 1, 3, 6, 7].into_iter().enumerate() {
+        let serial = u32::try_from(k).unwrap_or(0);
+        b.ok(Op::Marker {
+            id: id(serial),
+            at: Some((at, Bias::Left)),
+        });
+    }
+    let face = PropEdit::Put {
+        key: FACE,
+        value: V::N(7),
+        typed: Typed::Face(FaceKey(7)),
+    };
+    b.ok(Op::Props {
+        range: 1..6,
+        edit: face,
+    });
+    b.ok(Op::Overlay {
+        id: id(10),
+        edit: OverlayEdit::Make {
+            range: 3..6,
+            front_advance: false,
+            rear_advance: false,
+            owner: 0,
+        },
+    });
+    b.narrow(1..6);
+    b.goto(3);
+    b.b.mark_saved();
+    let v = b.version();
+    let chars = |b: &Shown, at: usize| b.text().char_of_byte(at);
+    let marks = |b: &Shown| -> Vec<usize> {
+        (0..5)
+            .filter_map(|k| b.markers().resolve(id(k)))
+            .map(|at| chars(b, at))
+            .collect()
+    };
+    let face_run = |b: &Shown| -> Vec<Range<usize>> {
+        let len = b.text().len_bytes();
+        b.prop_runs(0..len)
+            .filter(|(_, set)| set.face().is_some())
+            .map(|(r, _)| chars(b, r.start)..chars(b, r.end))
+            .collect()
+    };
+    let places = |b: &Shown| (chars(b, b.p.begv), chars(b, b.p.point), chars(b, b.p.zv));
+    b.ok(Op::SetMultibyte(Recode::Unibyte));
+    assert_eq!(b.text().len_chars(), 7);
+    assert_eq!(marks(&b), vec![0, 1, 3, 6, 7]);
+    assert_eq!(face_run(&b), vec![1..6]);
+    let ov = b.overlays().range(id(10)).expect("kept");
+    assert_eq!(chars(&b, ov.start)..chars(&b, ov.end), 3..6);
+    assert_eq!(places(&b), (1, 3, 6));
+    assert!(!b.modified() && b.chars_modiff() > 0);
+    assert_eq!(romacs_store::rows::follow(&b.b, v, 0), None);
+    b.ok(Op::SetMultibyte(Recode::Decode));
+    assert_eq!(text(&b), "aé日b");
+    assert_eq!(marks(&b), vec![0, 1, 2, 3, 4]);
+    assert_eq!(face_run(&b), vec![1..3]);
+    assert_eq!(b.overlays().range(id(10)), Some(3..6));
+    assert_eq!(places(&b), (1, 2, 3));
+}
+
+#[test]
+fn a_position_inside_a_decoded_character_goes_to_its_end() {
+    let mut b = unibyte("é".as_bytes());
+    b.ok(Op::Marker {
+        id: id(1),
+        at: Some((2, Bias::Left)),
+    });
+    b.ok(Op::Marker {
+        id: id(2),
+        at: Some((2, Bias::Right)),
+    });
+    b.goto(2);
+    b.ok(Op::SetMultibyte(Recode::Decode));
+    assert_eq!(text(&b), "é");
+    assert_eq!(b.markers().resolve(id(1)), Some(2));
+    assert_eq!(b.markers().resolve(id(2)), Some(2));
+    assert_eq!(b.p.point, 2);
+}
+
+#[test]
+fn a_five_byte_character_is_refused_and_nothing_changes() {
+    let mut b = unibyte(b"a\xf8\x88\x80\x80\x80");
+    let before = whole(&b);
+    let refused = b.apply(Op::SetMultibyte(Recode::Decode)).err();
+    assert_eq!(
+        refused,
+        Some(Error::Unheld(Unheld::FiveByte {
+            code: 0x20_0000,
+            chars: 1
+        }))
+    );
+    assert!(!b.text().is_multibyte());
+    assert_eq!((whole(&b), b.version()), (before, 0));
 }

@@ -441,6 +441,28 @@ impl Anchors {
         out
     }
 
+    /// Every anchor's position, in no order.
+    #[must_use]
+    pub fn positions(&self) -> Vec<usize> {
+        let mut found = Vec::with_capacity(self.len());
+        for root in self.roots {
+            self.collect(root, KEEP, (0, u32::MAX), &mut found);
+        }
+        found.into_iter().map(|(_, pos)| pos as usize).collect()
+    }
+
+    /// Moves every anchor to F of its position; F keeps their order, so
+    /// the trees keep their shape: O(m).
+    pub fn remap(&mut self, f: &impl Fn(usize) -> usize) {
+        let mut todo: Vec<u32> = self.roots.into_iter().filter(|&t| t != NIL).collect();
+        while let Some(t) = todo.pop() {
+            self.push(t);
+            let Entry { l, r, pos, .. } = *self.e(t);
+            self.e_mut(t).pos = narrow(f(pos as usize));
+            todo.extend([l, r].into_iter().filter(|&c| c != NIL));
+        }
+    }
+
     /// The anchors at positions A..=B in the order they were made: GNU's
     /// marker chain and overlay order.
     #[must_use]

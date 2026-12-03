@@ -99,7 +99,8 @@ pub fn hole_at<V: Value>(text: &Buffer<V>, pos: usize) -> Option<u64> {
 /// type nil. How a reader keeps point and window-start as plain offsets in
 /// a text it does not write. A reader the log no longer reaches keeps POS
 /// when every dropped op since FROM touched only text after it (a chat
-/// scrolled up while its agent streams); None when one may have moved it.
+/// scrolled up while its agent streams); None when one may have moved it,
+/// or when `set-buffer-multibyte` read the text again.
 #[must_use]
 pub fn follow<V: Value>(text: &Buffer<V>, from: u64, pos: usize) -> Option<usize> {
     let from = match text.dropped_since(from) {
@@ -108,11 +109,14 @@ pub fn follow<V: Value>(text: &Buffer<V>, from: u64, pos: usize) -> Option<usize
         None => from,
     };
     let changes = text.changes_since(from)?;
-    Some(changes.into_iter().fold(pos, |pos, change| match change {
-        Change::Ins { at, len } if at < pos => pos + len,
-        Change::Del { at, len } if at < pos => at.max(pos.saturating_sub(len)),
-        _ => pos,
-    }))
+    changes
+        .into_iter()
+        .try_fold(pos, |pos, change| match change {
+            Change::Ins { at, len } if at < pos => Some(pos + len),
+            Change::Del { at, len } if at < pos => Some(at.max(pos.saturating_sub(len))),
+            Change::Recode => None,
+            _ => Some(pos),
+        })
 }
 
 /// A hole's line.

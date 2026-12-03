@@ -58,6 +58,30 @@ pub fn decode(bytes: &[u8]) -> Option<(u32, usize)> {
     Some(((bits << shift) | tail, width))
 }
 
+/// The width of the character whose internal form starts BYTES, as GNU's
+/// `multibyte_length` checks it without raw-byte heads (C0, C1): 0 when
+/// BYTES start none. What `set-buffer-multibyte` t reads as one character.
+#[must_use]
+pub fn sequence_len(bytes: &[u8]) -> usize {
+    let cont = |n: usize| {
+        bytes
+            .get(1..n)
+            .is_some_and(|t| t.iter().all(|b| b & 0xC0 == 0x80))
+    };
+    let second = bytes.get(1).copied().unwrap_or(0);
+    match bytes.first().copied() {
+        Some(0..0x80) => 1,
+        Some(0xC2..0xE0) if cont(2) => 2,
+        Some(lead @ 0xE0..0xF0) if (lead > 0xE0 || second >= 0xA0) && cont(3) => 3,
+        Some(lead @ 0xF0..0xF8) if (lead > 0xF0 || second >= 0x90) && cont(4) => 4,
+        Some(0xF8) if second >= 0x88 && cont(5) => {
+            let code = decode(bytes).map_or(u32::MAX, |(code, _)| code);
+            if code <= 0x3F_FF7F { 5 } else { 0 }
+        }
+        _ => 0,
+    }
+}
+
 /// The lead byte of the placeholder for a character whose internal form
 /// starts with LEAD.
 fn placeholder_lead(lead: u8) -> u8 {
@@ -204,6 +228,27 @@ mod tests {
             })
         );
         assert_eq!(to_rope(&[0xFF]).err(), Some(Unheld::Malformed));
+    }
+
+    #[test]
+    fn sequences_are_read_as_gnu_reads_them() {
+        let cases: [(&[u8], usize); 12] = [
+            (b"a", 1),
+            (b"\xc3\xa9", 2),
+            (b"\xc0\x80", 0),
+            (b"\xc3", 0),
+            (b"\xe0\x80\x80", 0),
+            (b"\xe0\xa0\x80", 3),
+            (b"\xed\xa0\x80", 3),
+            (b"\xf0\x80\x80\x80", 0),
+            (b"\xf7\xbf\xbf\xbf", 4),
+            (b"\xf8\x88\x80\x80\x80", 5),
+            (b"\xf8\x8f\xbf\xbe\x80", 0),
+            (b"\xf8\x87\xbf\xbf\xbf", 0),
+        ];
+        for (bytes, len) in cases {
+            assert_eq!(sequence_len(bytes), len, "{bytes:x?}");
+        }
     }
 
     #[test]

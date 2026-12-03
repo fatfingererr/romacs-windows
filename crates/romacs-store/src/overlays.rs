@@ -243,6 +243,23 @@ impl Overlays {
         }
         out
     }
+
+    /// Every owner's starts and ends, in no order.
+    #[must_use]
+    pub fn positions(&self) -> Vec<usize> {
+        let mut out = Vec::with_capacity(2 * self.len());
+        for (_, tree) in &self.trees {
+            tree.walk(&|_| true, &|_| true, &mut |h| out.extend([h.begin, h.end]));
+        }
+        out
+    }
+
+    /// Moves every start and end to F of it; F keeps their order.
+    pub fn remap(&mut self, f: &impl Fn(usize) -> usize) {
+        for (_, tree) in &mut self.trees {
+            tree.remap(f);
+        }
+    }
 }
 
 #[cfg(test)]

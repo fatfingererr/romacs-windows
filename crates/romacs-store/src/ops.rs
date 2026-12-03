@@ -5,6 +5,7 @@
 use crate::anchors::{AnchorId, Bias};
 use crate::overlays::OverlayId;
 use crate::props::{InvisibleKey, Key, PropSet, Typed};
+use crate::recode::Recode;
 use crate::text::Piece;
 use std::ops::Range;
 
@@ -75,13 +76,25 @@ pub enum Op<V> {
         id: OverlayId,
         edit: OverlayEdit,
     },
+    /// `set-buffer-multibyte` over the whole text: every position moves
+    /// with the character it was at.
+    SetMultibyte(Recode),
 }
 
 /// The positional shadow of a text op: what readers map ranges over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
-    Ins { at: usize, len: usize },
-    Del { at: usize, len: usize },
+    Ins {
+        at: usize,
+        len: usize,
+    },
+    Del {
+        at: usize,
+        len: usize,
+    },
+    /// The whole text read again (`set-buffer-multibyte`): no offset from
+    /// before it means anything after it.
+    Recode,
 }
 
 impl<V> Op<V> {
@@ -96,6 +109,7 @@ impl<V> Op<V> {
                 at: range.start,
                 len: range.len(),
             }),
+            Op::SetMultibyte(_) => Some(Change::Recode),
             _ => None,
         }
     }
