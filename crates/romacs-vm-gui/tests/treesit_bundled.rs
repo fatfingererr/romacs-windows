@@ -64,8 +64,6 @@ fn bundled_grammars_load_unless_overridden_and_before_the_systems() {
         let mut vm = bootstrapped(&user);
         let exe = std::env::current_exe().unwrap().display().to_string();
         vec![
-            printed(&mut vm, "(let ((treesit-load-name-override-list '((rust \"libtree-sitter-nosuch\" \"tree_sitter_rust\"))))
-                (list (treesit-language-available-p 'rust) (car (cdr (treesit-language-available-p 'rust t)))))"),
             printed(&mut vm, &format!("(equal (treesit-grammar-location 'python) {exe:?})")),
             printed(&mut vm, "(mapcar (lambda (g) (plist-get g :name)) (romacs-treesit-bundled-grammars))"),
             printed(&mut vm, &format!("(delq nil (mapcar (lambda (g)
@@ -89,7 +87,6 @@ fn bundled_grammars_load_unless_overridden_and_before_the_systems() {
         ]
     });
     assert_eq!(report, [
-        "(nil not-found)",
         "t",
         "(bash c cpp css go html java javascript jsdoc json kotlin python rust toml tsx typescript yaml)",
         "nil",
@@ -97,6 +94,20 @@ fn bundled_grammars_load_unless_overridden_and_before_the_systems() {
         r#"("program" "class_declaration")"#,
         r#"("block_comment" "object_declaration" nil)"#,
     ]);
+}
+
+/// An override naming a missing library hides the bundled grammar. In its
+/// own process: a grammar loaded once stays loaded for the session, and
+/// the other tests here load rust's.
+#[test]
+fn an_override_hides_the_bundled_grammar() {
+    let user = scratch("override");
+    let form = "(princ (let ((treesit-load-name-override-list '((rust \"libtree-sitter-nosuch\" \"tree_sitter_rust\"))))
+        (list (treesit-language-available-p 'rust) (car (cdr (treesit-language-available-p 'rust t))))))";
+    let output = std::process::Command::new(installed::romacs())
+        .args(["-Q", "--batch", "--eval", form]).env("HOME", &user).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "(nil not-found)");
 }
 
 /// A library in the user's grammar directory is tried before the bundled

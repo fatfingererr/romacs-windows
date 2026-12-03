@@ -9887,14 +9887,11 @@ specification for `play-sound'."
     (play-sound sound)))
 
 
-(defcustom read-mail-command 'rmail
+(defcustom read-mail-command 'notmuch
   "Your preference for a mail reading package.
 This is used by some keybindings that support reading mail.
 See also `mail-user-agent' concerning sending mail."
-  :type '(radio (function-item :tag "Rmail" :format "%t\n" rmail)
-                (function-item :tag "Gnus" :format "%t\n" gnus)
-                (function-item :tag "Emacs interface to MH"
-                               :format "%t\n" mh-rmail)
+  :type '(radio (function-item :tag "Notmuch" :format "%t\n" notmuch)
                 (function :tag "Other"))
   :version "21.1"
   :group 'mail)
@@ -9911,11 +9908,6 @@ Valid values include:
                            See Info node `(message)'.
   `sendmail-user-agent' -- use the Mail package.
                            See Info node `(emacs)Sending Mail'.
-  `mh-e-user-agent'     -- use the Emacs interface to the MH mail system.
-                           See Info node `(mh-e)'.
-  `gnus-user-agent'     -- like `message-user-agent', but with Gnus
-                           paraphernalia if Gnus is running, particularly
-                           the Gcc: header for archiving.
 
 Additional valid symbols may be available; check in the manual of
 your mail user agent package for details.  You may also define
@@ -9929,12 +9921,6 @@ See also `read-mail-command' concerning reading mail."
 		(function-item :tag "Mail package"
 			       :format "%t\n"
 			       sendmail-user-agent)
-		(function-item :tag "Emacs interface to MH"
-			       :format "%t\n"
-			       mh-e-user-agent)
-		(function-item :tag "Message with full Gnus features"
-			       :format "%t\n"
-			       gnus-user-agent)
 		(symbol :tag "Other"))
   :version "23.2"                       ; sendmail->message
   :group 'mail)

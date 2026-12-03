@@ -984,7 +984,6 @@ underlying shell."
     (define-key map [S-insert] 'term-paste)
     (define-key map [prior] 'term-send-prior)
     (define-key map [next] 'term-send-next)
-    (define-key map [xterm-paste] #'term--xterm-paste)
     (define-key map [?\C-/] #'term-send-C-_)
     (define-key map [?\C- ] #'term-send-C-@)
     (define-key map [?\C-\M-/] #'term-send-C-M-_)
@@ -1434,18 +1433,6 @@ Entry to this mode runs the hooks on `term-mode-hook'."
   "Insert the last stretch of killed text at point."
   (interactive)
    (term-send-raw-string (current-kill 0)))
-
-(defun term--xterm-paste (event)
-  "Insert the text pasted in an XTerm bracketed paste operation."
-  (interactive "e")
-  (unless (eq (car-safe event) 'xterm-paste)
-    (error "term--xterm-paste must be found to xterm-paste event"))
-  (let ((str (nth 1 event)))
-    (unless (stringp str)
-      (error "term--xterm-paste provided event does not contain paste text"))
-    (term-send-raw-string str)))
-
-(declare-function xterm--pasted-text "term/xterm" ())
 
 ;; Which would be better:  "\e[A" or "\eOA"? readline accepts either.
 ;; For my configuration it's definitely better \eOA but YMMV. -mm

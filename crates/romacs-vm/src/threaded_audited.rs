@@ -71,6 +71,9 @@ pub(super) enum Wides {}
 pub(super) enum Kernel {}
 /// A jump: no operand but its branch.
 pub(super) enum Branch {}
+/// `romacs--map-list`'s ops: the cursor's three registers (argument, tail,
+/// count) and the branch, and for `MapCall` its call behind `invoke`.
+pub(super) enum Map {}
 
 /// A register operand of a frame wider than a byte, which validation
 /// proved lies inside the frame: made only from a `Pc`'s operand.
@@ -93,6 +96,12 @@ impl Hot<'_, '_, '_> {
     #[inline]
     pub(super) fn pair(&self, i: usize) -> Option<(Value, Value)> {
         self.e.vm.conses.get(i).copied()
+    }
+    /// The car and cdr of X, any cons, a mapped image's included; None for
+    /// anything else.
+    #[inline]
+    pub(super) fn cons(&self, x: Value) -> Option<(Value, Value)> {
+        super::traversal::pair(self.e.vm, x)
     }
 }
 
@@ -198,6 +207,23 @@ impl Pc<'_, Kernel> {
     }
 }
 
+impl<'f> Pc<'f, Map> {
+    /// The cursor's registers, from the window validation held inside the
+    /// frame (`Op::window`, `code::install_typed`).
+    #[inline]
+    pub(super) fn argument(self) -> Wide<'f> {
+        Wide(self.inst().c as usize, PhantomData)
+    }
+    #[inline]
+    pub(super) fn tail(self) -> Wide<'f> {
+        Wide(self.inst().c as usize + 1, PhantomData)
+    }
+    #[inline]
+    pub(super) fn count(self) -> Wide<'f> {
+        Wide(self.inst().c as usize + 2, PhantomData)
+    }
+}
+
 impl<'f> Pc<'f, Wides> {
     /// The full operands, registers of a frame wider than a byte (`Regs::slot`).
     #[inline]
@@ -232,6 +258,12 @@ pub(super) fn go<'f>(hot: Hot<'f, '_, '_>, r: Regs<'f>, to: Next<'f>) -> Value {
 #[inline(never)]
 #[cold]
 pub(super) fn legacy<'f>(hot: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Kernel>) -> Value {
+    call(pc.inst().kernel, hot, r, pc.0)
+}
+/// Hand PC to the call validation put behind it (`Inst::kernel`): a
+/// `MapCall`'s turn. Inlined: it is that op's hot path.
+#[inline]
+pub(super) fn invoke<'f>(hot: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Map>) -> Value {
     call(pc.inst().kernel, hot, r, pc.0)
 }
 /// Poll, then run TO.
@@ -295,7 +327,7 @@ macro_rules! handlers {
 }
 handlers!(
     t_mov: Bytes, t_mov_wide: Wides, t_constant: Bytes, t_constant_wide: Wides,
-    t_unless: Bytes, t_unless_wide: Wides, t_jump: Branch,
+    t_unless: Bytes, t_unless_wide: Wides, t_jump: Branch, t_map_call: Map, t_map_next: Map,
     t_car: Kernel, t_cdr: Kernel, t_add: Kernel, t_sub: Kernel, t_inc: Kernel, t_dec: Kernel,
     t_less: Kernel, t_greater: Kernel, t_equal: Kernel, t_null: Kernel, t_consp: Kernel, t_eq: Kernel,
 );

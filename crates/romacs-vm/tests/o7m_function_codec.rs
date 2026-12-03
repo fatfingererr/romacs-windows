@@ -95,9 +95,13 @@ fn artifact_payload_unchanged() {
         for byte in Sha256::digest(payload(&bytes)) {
             write!(digest, "{byte:02x}").unwrap();
         }
+        // The payload names a primitive by its Value bits, which hold its
+        // index in the kernel table, so removing table entries before it
+        // changes the payload: 30717330d (point motion to leaves) and later
+        // table edits took it 1878 -> 1774.  Loading still gives (7) below.
         assert_eq!(
             digest,
-            "8621e51f2b7e90f14829862d6106dcda034cf39837a1dee46dd72ba6f330ee97"
+            "535f96b3de000d75c84bbedde51a856cb34f890efd5b88cdd2497fb63146a590"
         );
         load_and_probe(&source, "(o7m-call t)", "(7)");
     });

@@ -162,7 +162,6 @@ Whether the passphrase is cached at all is controlled by
       (delete-file tmp)))
   (goto-char (point-max)))
 
-(defvar gnus-extract-address-components)
 
 (defun mml-smime-openssl-sign-query ()
   ;; query information (what certificate) from user when MML tag is
@@ -220,7 +219,7 @@ Whether the passphrase is cached at all is controlled by
 	(while (not result)
 	  (setq who (read-from-minibuffer
 		     (format "%sLookup certificate for: " (or bad ""))
-		     (cadr (funcall gnus-extract-address-components
+		     (cadr (mail-extract-address-components
 				    (or (save-excursion
 					  (save-restriction
 					    (message-narrow-to-headers)

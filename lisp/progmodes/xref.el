@@ -2049,21 +2049,16 @@ and just use etags."
         (kill-local-variable 'xref-backend-functions))
     (setq-local xref-backend-functions xref-etags-mode--saved)))
 
-(declare-function semantic-symref-instantiate "semantic/symref")
-(declare-function semantic-symref-perform-search "semantic/symref")
 (declare-function grep-expand-template "grep")
-(defvar ede-minor-mode) ;; ede.el
 
 (defcustom xref-references-in-directory-function
-  #'xref-references-in-directory-semantic
+  #'xref-references-in-directory-grep
   "Function to find all references to a symbol in a directory.
 It should take two string arguments: SYMBOL and DIR.
 And return a list of xref values representing all code references to
 SYMBOL in files under DIR."
   :type '(choice
           (const :tag "Using Grep via Find" xref-references-in-directory-grep)
-          (const :tag "Using Semantic Symbol Reference API"
-                 xref-references-in-directory-semantic)
           function)
   :version "31.1")
 
@@ -2083,36 +2078,6 @@ to its project's list of ignore patterns (as returned by
   (let ((ignores (project-ignores (project-current nil dir) dir)))
     (xref-matches-in-directory (regexp-quote symbol) "*" dir ignores
                                'symbol)))
-
-(defun xref-references-in-directory-semantic (symbol dir)
-  "Find all references to SYMBOL in directory DIR.
-Return a list of xref values.
-
-This function uses the Semantic Symbol Reference API, see
-`semantic-symref-tool-alist' for details on which tools are used,
-and when."
-  (require 'semantic/symref)
-  (defvar semantic-symref-tool)
-
-  ;; Some symref backends use `ede-project-root-directory' as the root
-  ;; directory for the search, rather than `default-directory'. Since
-  ;; the caller has specified `dir', we bind `ede-minor-mode' to nil
-  ;; to force the backend to use `default-directory'.
-  (let* ((ede-minor-mode nil)
-         (default-directory dir)
-         ;; FIXME: Remove CScope and Global from the recognized tools?
-         ;; The current implementations interpret the symbol search as
-         ;; "find all calls to the given function", but not function
-         ;; definition. And they return nothing when passed a variable
-         ;; name, even a global one.
-         (semantic-symref-tool 'detect)
-         (case-fold-search nil)
-         (inst (semantic-symref-instantiate :searchfor symbol
-                                            :searchtype 'symbol
-                                            :searchscope 'subdirs
-                                            :resulttype 'line-and-text)))
-    (xref--convert-hits (semantic-symref-perform-search inst)
-                        (format "\\_<%s\\_>" (regexp-quote symbol)))))
 
 (define-obsolete-function-alias
   'xref-collect-references

@@ -2,7 +2,7 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
-;; lisp/session/romacs-saved-settings.el, cus-edit.el and novice.el in a
+;; Nothing reads or writes a settings file: cus-edit.el and novice.el in a
 ;; `--loadup' session (gnu_completion.rs `romacs_saved_settings_lisp_tests_pass').  The journey through
 ;; a real session: harness/options_live.py.
 
@@ -55,36 +55,14 @@ Saved buffers go with it; `custom-file' starts nil."
       (romacs-should-not (file-exists-p default))
       (romacs-should-not (file-exists-p (expand-file-name ".emacs" dir))))))
 
-(romacs-deftest romacs-saved-settings-start-does-not-run-the-init-through-a-link ()
-  (romacs-saved-settings-test--with (dir init default)
-    (defvar romacs-saved-settings-test--runs 0)
-    (setq romacs-saved-settings-test--runs 0)
-    (write-region "(setq romacs-saved-settings-test--runs (1+ romacs-saved-settings-test--runs))\n" nil init nil 'silent)
-    (make-symbolic-link init default)
-    (romacs-saved-settings-start)
-    (romacs-should (= romacs-saved-settings-test--runs 0))))
-
 (romacs-deftest romacs-saved-settings-an-invalid-command-is-refused-without-a-file ()
   (romacs-saved-settings-test--with (dir init default)
     (let ((user-init-file nil))
       (romacs-should-error (disable-command 'romacs-saved-settings-no-such))
       (romacs-should-not (get 'romacs-saved-settings-no-such 'disabled)))))
 
-(romacs-deftest romacs-saved-settings-start-loads-the-default-and-keeps-a-choice ()
-  (romacs-saved-settings-test--with (dir init default)
-    (write-region "(setq romacs-saved-settings-test--loaded 'default)\n" nil default nil 'silent)
-    (defvar romacs-saved-settings-test--loaded nil)
-    (romacs-saved-settings-start)
-    (romacs-should (equal custom-file default))
-    (romacs-should (eq romacs-saved-settings-test--loaded 'default))
-    (let ((custom-file (expand-file-name "mine.el" dir)))
-      (write-region "(setq romacs-saved-settings-test--loaded 'mine)\n" nil custom-file nil 'silent)
-      (romacs-saved-settings-start)
-      (romacs-should (eq romacs-saved-settings-test--loaded 'mine)))))
-
-(romacs-deftest romacs-saved-settings-a-broken-file-does-not-stop-the-session ()
-  (romacs-saved-settings-test--with (dir init default)
-    (write-region "(error \"broken settings\")\n" nil default nil 'silent)
-    (romacs-saved-settings-start)
-    (romacs-should (equal custom-file default))))
+(romacs-deftest romacs-saved-settings-no-file-is-read-at-startup ()
+  "A session names no settings file and has nothing that loads one."
+  (romacs-should-not custom-file)
+  (romacs-should-not (fboundp 'romacs-saved-settings-start)))
 ;;; romacs-saved-settings-test.el ends here

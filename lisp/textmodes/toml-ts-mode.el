@@ -175,7 +175,11 @@ Return nil if there is no name or if NODE is not a defun node."
 
     (treesit-major-mode-setup)))
 
-(derived-mode-add-parents 'toml-ts-mode '(toml-mode))
+(derived-mode-add-parents 'toml-ts-mode '(toml-mode conf-toml-mode))
+
+;; Romacs deleted the regex TOML mode: its name is this mode's.
+;;;###autoload
+(defalias 'conf-toml-mode #'toml-ts-mode)
 
 ;;;###autoload
 (when (boundp 'treesit-major-mode-remap-alist)

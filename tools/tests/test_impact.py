@@ -234,7 +234,9 @@ class Select(unittest.TestCase):
         for paths in ((), ('doc/x.org', 'AGENTS.md', 'README.md', 'tools/tests/test_x.py',
                            'crates/romacs-vm-gui/harness/perfbench/readme.py',
                            'crates/romacs-vm-gui/harness/bench/bench.py',
-                           'crates/romacs-vm-gui/harness/keypath/measure.py')):
+                           'crates/romacs-vm-gui/harness/keypath/measure.py',
+                           'tools/compat', 'tools/lib/compat_ert.py',
+                           'crates/romacs-vm-gui/harness/compat/journeys_live.py')):
             for landing in (False, True):
                 with self.subTest(paths=paths, landing=landing):
                     found = self.select(*paths, landing=landing)

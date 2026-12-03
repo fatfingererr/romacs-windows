@@ -32,6 +32,50 @@ mod tests {
         WROTE.with(std::cell::Cell::get) - before
     }
 
+    /// Every write to a table the VM holds is counted (`Vm::char_table_at_mut`):
+    /// what its flat views and syntax summaries stand on.
+    #[test]
+    fn every_write_to_a_held_table_moves_the_vms_count() {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        run(&mut vm, "(progn (defvar count-ct (make-char-table 'x)) (put 'x 'char-table-extra-slots 1)
+          (defvar count-ex (make-char-table 'x)) (defvar count-st (copy-syntax-table))
+          (defvar count-cat (copy-category-table)) (defvar count-map (make-keymap))
+          (define-category ?Z \"test\" count-cat))");
+        let writes = [
+            "(aset count-ct ?a 1)", "(aset count-ct ?é 1)", "(set-char-table-range count-ct '(#x3000 . #x23000) 'r)",
+            "(set-char-table-range count-ct nil 'd)", "(set-char-table-parent count-ct count-st)",
+            "(set-char-table-extra-slot count-ex 0 'e)", "(modify-syntax-entry ?é \"w\" count-st)",
+            "(modify-category-entry ?é ?Z count-cat)", "(define-key count-map \"a\" 'ignore)",
+            "(optimize-char-table count-ct)",
+        ];
+        for write in writes {
+            let before = vm.char_table_writes();
+            run(&mut vm, write);
+            assert!(vm.char_table_writes() > before, "{write} is not counted");
+        }
+    }
+
+    /// A write in place to an old table's own nodes restamps them, so a
+    /// minor reads the young values it gave them.
+    #[test]
+    fn a_minor_keeps_what_a_write_in_place_gave() {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        vm.set_gc_verify(true);
+        run(&mut vm, "(setq gc-cons-threshold 1000000000 own-table (make-char-table 'own))
+          (aset own-table ?a 0) (aset own-table ?é 0)");
+        vm.collect(&mut []);
+        assert!(vm.collect_minor(&[]));
+        run(&mut vm, "(aset own-table ?a (list 'young-a)) (aset own-table ?é (list 'young-e))");
+        assert!(vm.collect_minor(&[]));
+        run(&mut vm, "(dotimes (i 2000) (setq own-junk (list i i)))");
+        assert!(vm.collect_minor(&[]));
+        let kept = run(&mut vm, "(list (aref own-table ?a) (aref own-table ?é))");
+        assert_eq!(vm.display(kept).unwrap(), "((young-a) (young-e))");
+        vm.collect(&mut []);
+    }
+
     /// A write to an old char table stores into its entry, as any table
     /// write does: `DIRTY` and its card, so a forked job sees it wrote.
     /// The nodes are immutable, so the entry's new root is the write.
@@ -436,6 +480,24 @@ mod tests {
 
 
 impl Vm {
+    /// Entry I to write as the char table it is: every write to a table
+    /// this VM made goes through here or `char_table_mut`, and is counted.
+    pub(crate) fn char_table_at_mut(&mut self, i: usize) -> Option<&mut CharTable> {
+        self.char_table_writes += 1;
+        match self.objects.entry_mut(i) {
+            data::Object::CharTable(table) => Some(table),
+            _ => None,
+        }
+    }
+    /// `char_table_at_mut` of the char table TABLE names.
+    pub(crate) fn char_table_mut(&mut self, table: Value) -> Result<&mut CharTable> {
+        let i = self.writable_object(table)?;
+        self.char_table_at_mut(i).ok_or_else(|| "char-table required".into())
+    }
+    /// What `char_table_writes` stands at.
+    pub(crate) fn char_table_writes(&self) -> u64 {
+        self.char_table_writes
+    }
     pub(super) fn initialize_case_table_slot(&mut self, name: &str, slot: usize) {
         // The syms_of_* Fput (PURPOSE, Qchar_table_extra_slots, N) calls
         // (casetab.c, coding.c, character.c, xdisp.c).
@@ -759,6 +821,93 @@ impl CharTableNode {
         Self::made(depth, self.min_char, slots)
     }
 
+    /// HANDLE with FROM..=TO as VALUE: written in place down the path while
+    /// no one else holds its nodes (each restamped, so a minor reads it),
+    /// copied from the first node that is shared. Only the table's own
+    /// `&mut`, through its entry, reaches here, so the write marks it.
+    fn write_range(handle: &mut CharTableNodeHandle, from: usize, to: usize, value: &CharTableSlot) {
+        match Arc::get_mut(handle) {
+            Some(node) => node.set_range_in_place(from, to, value),
+            None => *handle = handle.set_range(from, to, value),
+        }
+    }
+    /// `write_range` of the one character C: the path's geometry checked
+    /// node by node as it goes down (GNU char_table_set), a shared node's
+    /// before it is copied.
+    fn write_char(handle: &mut CharTableNodeHandle, depth: usize, min_char: usize, c: usize, value: &CharTableSlot) -> Result<()> {
+        let Some(node) = Arc::get_mut(handle) else {
+            handle.validate_geometry(depth, min_char, c, c)?;
+            *handle = handle.set_range(c, c, value);
+            return Ok(());
+        };
+        let width = Self::WIDTHS[depth];
+        let i = (c - min_char) / width;
+        if node.depth != depth || node.min_char != min_char || i >= node.slots.len() {
+            return Err("invalid sub-char-table geometry".into());
+        }
+        node.stamp = born();
+        let slot = &mut node.slots[i];
+        if depth == 3 {
+            node.leaf &= matches!(value, CharTableSlot::Value(_));
+            *slot = value.clone();
+        } else if let CharTableSlot::Node(child) = slot {
+            return Self::write_char(child, depth + 1, min_char + i * width, c, value);
+        } else {
+            let old = slot.get().expect("a value slot");
+            let mut child = Self::filled(depth + 1, min_char + i * width, old);
+            Self::write_char(&mut child, depth + 1, min_char + i * width, c, value)?;
+            *slot = CharTableSlot::Node(child);
+            node.leaf = false;
+        }
+        Ok(())
+    }
+    /// `write_char` of the ASCII character C, when the path down slot 0 is
+    /// the table's alone and whole and ASCII, the table's ASCII slot, is
+    /// its leaf: written in the leaf. Whether it was; when not, nothing is
+    /// written.
+    fn write_ascii(handle: &mut CharTableNodeHandle, ascii: &mut CharTableSlot, c: usize, value: &CharTableSlot) -> bool {
+        let mut handle = handle;
+        for depth in 0..3 {
+            let Some(node) = Arc::get_mut(handle) else { return false };
+            if node.depth != depth || node.min_char != 0 { return false; }
+            let CharTableSlot::Node(child) = &mut node.slots[0] else { return false };
+            handle = child;
+        }
+        if !matches!(ascii, CharTableSlot::Node(node) if Arc::ptr_eq(node, handle)) { return false; }
+        *ascii = CharTableSlot::value(Value::NIL);
+        let written = match Arc::get_mut(handle) {
+            Some(leaf) if leaf.depth == 3 && leaf.min_char == 0 && c < leaf.slots.len() => {
+                leaf.stamp = born();
+                leaf.leaf &= matches!(value, CharTableSlot::Value(_));
+                leaf.slots[c] = value.clone();
+                true
+            }
+            _ => false,
+        };
+        *ascii = CharTableSlot::Node(Arc::clone(handle));
+        written
+    }
+    fn set_range_in_place(&mut self, from: usize, to: usize, value: &CharTableSlot) {
+        let (depth, width, min_char) = (self.depth, Self::WIDTHS[self.depth], self.min_char);
+        self.stamp = born();
+        let first = (from.max(min_char) - min_char) / width;
+        for (i, slot) in self.slots.iter_mut().enumerate().skip(first) {
+            let start = min_char + i * width;
+            if start > to { break; }
+            if from <= start && start + width - 1 <= to {
+                *slot = value.clone();
+            } else if let CharTableSlot::Node(child) = slot {
+                Self::write_range(child, from, to, value);
+            } else {
+                let old = slot.get().expect("a value slot");
+                let mut child = Self::filled(depth + 1, start, old);
+                Self::write_range(&mut child, from, to, value);
+                *slot = CharTableSlot::Node(child);
+            }
+            self.leaf &= matches!(slot, CharTableSlot::Value(_));
+        }
+    }
+
     pub(super) fn storage_bytes(handle: &CharTableNodeHandle, capacity: bool, seen: &mut HashSet<usize>) -> usize {
         if !seen.insert(char_table_node_id(handle)) { return 0; }
         2 * size_of::<usize>() + size_of::<Self>()
@@ -800,11 +949,9 @@ fn optimize_node<E>(node: &CharTableNode, same: &mut impl FnMut(Value, Value) ->
     Ok(CharTableSlot::value(first))
 }
 
-/// A table's write, past its edits: for the collector's minor (`gc.rs`
-/// `node_holders`) until it reads tables by their entries alone.
+/// A table's write, for the tests to count.
 #[inline]
 fn wrote() {
-    WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     #[cfg(test)]
     tests::WROTE.with(|n| n.set(n.get() + 1));
 }
@@ -831,13 +978,6 @@ pub(crate) fn writes_here() -> usize {
 }
 
 use crate::epoch::born;
-/// The writes to char tables so far in this process, all tables counted
-/// together: what the collector's minor reads tables' nodes by, and a
-/// flat view's fast check that no table it reads was written.
-static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub(crate) fn writes() -> u64 {
-    WRITES.load(std::sync::atomic::Ordering::Relaxed)
-}
 
 /// The next table serial: one per table made, copied or read, never handed
 /// out twice in a process or across the world image it restores.
@@ -845,14 +985,13 @@ static SERIALS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new
 fn fresh_serial() -> u64 {
     SERIALS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
-/// The counters a world image records: the next serial and the writes.
-pub(crate) fn image_counters() -> [u64; 2] {
-    [SERIALS.load(std::sync::atomic::Ordering::Relaxed), writes()]
+/// The next table serial, as a world image records it.
+pub(crate) fn image_serials() -> u64 {
+    SERIALS.load(std::sync::atomic::Ordering::Relaxed)
 }
-/// Continue a restored world's COUNTERS: a table in it keeps its serial.
-pub(crate) fn restore_counters([serials, writes]: [u64; 2]) {
+/// Continue a restored world's SERIALS: a table in it keeps its serial.
+pub(crate) fn restore_serials(serials: u64) {
     SERIALS.fetch_max(serials, std::sync::atomic::Ordering::Relaxed);
-    WRITES.fetch_max(writes, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The collector's own visit of HANDLE's Values, which forwarding rewrites in
@@ -1005,12 +1144,15 @@ impl Clone for CharTable {
 impl CharTable {
     pub const LEN: usize = 0x400000;
     pub(super) fn ascii_from_root(root: &CharTableNodeHandle) -> CharTableSlot {
-        let mut slot = root.slots[0].clone();
+        Self::root_ascii(root).clone()
+    }
+    fn root_ascii(root: &CharTableNodeHandle) -> &CharTableSlot {
+        let mut slot = &root.slots[0];
         for _ in 0..2 {
-            slot = match slot {
-                CharTableSlot::Value(_) => return slot,
-                CharTableSlot::Node(node) => node.slots[0].clone(),
-            };
+            match slot {
+                CharTableSlot::Value(_) => break,
+                CharTableSlot::Node(node) => slot = &node.slots[0],
+            }
         }
         slot
     }
@@ -1153,8 +1295,12 @@ impl CharTable {
             return Ok(());
         }
         if from == to && from < 128 {
+            if CharTableNode::write_ascii(&mut self.root, &mut self.ascii, from, &value) {
+                self.touched();
+                return Ok(());
+            }
             if let CharTableSlot::Node(node) = &self.ascii {
-                if !self.ascii.same(&Self::ascii_from_root(&self.root)) {
+                if !self.ascii.same(Self::root_ascii(&self.root)) {
                     if node.depth != 3 || node.min_char != 0 || from >= node.slots.len() {
                         return Err("invalid ASCII sub-char-table".into());
                     }
@@ -1166,10 +1312,20 @@ impl CharTable {
                 }
             }
         }
-        self.root.validate_geometry(0, 0, from, to)?;
+        // A refused single write finds the bad node before it writes a slot.
+        if from != to { self.root.validate_geometry(0, 0, from, to)?; }
+        // The ASCII slot shares the root's first leaf: let go of it, so the
+        // write may find the path its own, and read it again after.
+        if from < 128 { self.ascii = CharTableSlot::value(Value::NIL); }
+        let wrote = if from == to {
+            CharTableNode::write_char(&mut self.root, 0, 0, from, &value)
+        } else {
+            CharTableNode::write_range(&mut self.root, from, to, &value);
+            Ok(())
+        };
+        if from < 128 { self.ascii = Self::ascii_from_root(&self.root); }
+        wrote?;
         self.touched();
-        let root = self.root.set_range(from, to, &value);
-        if from < 128 { self.replace_root(root) } else { self.root = root }
         Ok(())
     }
     /// Every root slot SLOT, as a new table's are.

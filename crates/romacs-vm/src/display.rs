@@ -9,6 +9,9 @@ mod mode_line;
 /// (`Vm::status_bar_line`, `status_bar_target`).
 #[derive(Clone)]
 pub(crate) struct BarLine(mode_line::Band);
+/// The pieces of the status bar's last line, and the key they were
+/// expanded under less what only `%'-specs read (`BarKey::stable').
+pub(crate) struct BarPieces(status_bar::BarKey, Vec<mode_line::Piece>);
 #[path = "status_bar.rs"]
 mod status_bar;
 #[path = "mini_window.rs"]
@@ -3215,11 +3218,21 @@ impl Vm {
         match plan {
             None | Some(Plain::Kept) => return Ok(true),
             Some(Plain::First) => {
-                self.treesit_stopgap(root, text_height)?;
-                return Ok(true);
+                let Some(view) = self.treesit_view_tree(root, buffer_slot, text_height)? else {
+                    self.treesit_stopgap(root, text_height)?;
+                    return Ok(true);
+                };
+                let shown = self.redisplay_window_fontify_range(root, buffer_slot, text_height, Ahead::Not);
+                Vm::treesit_view_end(view);
+                return shown;
             }
             Some(Plain::No) => {}
         }
+        self.redisplay_window_fontify_range(root, buffer_slot, text_height, ahead)
+    }
+    /// Fontify the rows the window in ROOT shows, the walk
+    /// `redisplay_window_fontify' describes.
+    fn redisplay_window_fontify_range(&mut self, root: usize, buffer_slot: usize, text_height: u32, ahead: Ahead) -> Result<bool> {
         let mut range = self.displayed_range(self.var(root), text_height)?;
         if let (Ahead::Done { start, end, state }, Some((from, to))) = (ahead, range)
             && from == start && self.window_text_state(root)? == state {
@@ -3305,6 +3318,21 @@ impl Vm {
         if switched || (after.1, after.2) != (before.1, before.2) { return Ok(Ahead::Not); }
         Ok(Ahead::Done { start, end, state: after })
     }
+    /// The view tree the window in ROOT fontifies from while its buffer's
+    /// first whole parse runs (`treesit::view`): none when the rows it
+    /// shows are fontified already, or its parsers can take none.
+    fn treesit_view_tree(&mut self, root: usize, buffer_slot: usize, text_height: u32) -> Result<Option<crate::treesit::view::View>> {
+        let window = self.var(root);
+        let Some((start, end)) = self.displayed_range(window, text_height)? else { return Ok(None) };
+        let at = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
+        if !matches!(crate::prim::fontify_next(self, window, at(start), at(end), false), Ok(Some(_))) {
+            return Ok(None);
+        }
+        let buffer = self.var(buffer_slot);
+        let Ok(b) = self.shown_text(buffer) else { return Ok(None) };
+        let (from, to) = (b.byte_of_char(crate::coordinates::CharOffset(start - 1))?.0, b.byte_of_char(crate::coordinates::CharOffset(end - 1))?.0);
+        self.treesit_view_begin(buffer, from, to)
+    }
     /// The window in ROOT, waiting for its first parse, takes the stopgap
     /// faces of the rows it shows (`romacs-treesit--stopgap`,
     /// `lisp/romacs-treesit.el`): lexical faces from the syntax table
@@ -3365,11 +3393,15 @@ impl Vm {
         let Some(text) = self.treesit_text_of(buffer)? else { return Ok(Plain::No) };
         text.unshown.fontified();
         if self.process_jobs.wake().is_none() {
+            self.treesit_view_landed(buffer)?;
             return Ok(Plain::No);
         }
         let pending = self.treesit_early_pending(buffer)?;
         if pending && !self.treesit_plain.contains(&id) {
             self.treesit_plain.push(id);
+        }
+        if !pending {
+            self.treesit_view_landed(buffer)?;
         }
         Ok(if pending { Plain::First } else { Plain::No })
     }

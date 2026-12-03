@@ -136,20 +136,6 @@ fn repeated(vm: &mut Vm, body: &str) -> (String, Work) {
     (value, spent)
 }
 
-/// [`repeated`] while no char table was written: a write to any table, in
-/// any VM of the process (other tests' included), has what is held of a
-/// syntax table read again.
-fn repeated_undisturbed(vm: &mut Vm, body: &str) -> (String, Work) {
-    for _ in 0..50 {
-        let writes = crate::char_table::writes();
-        let result = repeated(vm, body);
-        if crate::char_table::writes() == writes {
-            return result;
-        }
-    }
-    panic!("{body}: char tables were written throughout fifty runs");
-}
-
 /// What a hundred calls may pay together: less than one each.
 const ONCE: usize = 8;
 
@@ -213,7 +199,7 @@ fn a_scan_reads_its_variables_and_its_table_once() {
         ("(progn (goto-char 12) (backward-prefix-chars) (point))", "12"),
         ("(nth 0 (parse-partial-sexp 1 12))", "1"),
     ] {
-        let (value, spent) = repeated_undisturbed(&mut vm, body);
+        let (value, spent) = repeated(&mut vm, body);
         assert_eq!(value, expected, "{body}");
         assert!(spent.variables <= ONCE && spent.names <= ONCE, "{body}: {spent:?}");
         assert!(spent.table_reads <= ONCE, "{body}: {spent:?}");
