@@ -3219,7 +3219,6 @@ It is probably better to automatically deduce the TAB setting."
 ;;;  JavaScript
 ;;;===========================================================================
 
-(declare-function js-indent-line "js")
 ;; TODO: better support for js2-mode?
 
 (defvar antlr-js-language-mode-name "Js"
@@ -3232,21 +3231,18 @@ It is probably better to automatically deduce the TAB setting."
   "Value for `antlr-init-submode' when using language `antlr-js'.")
 
 (defvar antlr-js-action-font-lock-keywords
-  '(antlr-no-action-keywords
-    ;; do not use `js--font-lock-keywords-3' !
-    js--font-lock-keywords-1 js--font-lock-keywords-2)
+  ;; Romacs's JavaScript mode highlights with tree-sitter: no keywords to share.
+  '(antlr-no-action-keywords)
   "Value for `antlr-action-font-lock-keywords' when using language `antlr-js'.")
 
-(defvar antlr-js-indent-action-line #'antlr-js-indent-action-line
-  "Value for `antlr-indent-action-line' when using language `antlr-js'.")
+(defvar antlr-js-indent-action-line nil
+  "Value for `antlr-indent-action-line' when using language `antlr-js'.
+Romacs's JavaScript mode indents with tree-sitter, which needs a whole
+JavaScript buffer.")
 
 (defun antlr-init-js ()
   "Initialize action language `antlr-js'."
   (require 'js))
-
-(defun antlr-js-indent-action-line (_boa)
-  "Indent the current line in an JavaScript action."
-  (js-indent-line))
 
 
 ;;;===========================================================================

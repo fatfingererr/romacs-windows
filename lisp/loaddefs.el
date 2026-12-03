@@ -19922,14 +19922,6 @@ this mode runs the hook `js-base-mode-hook', as the final or
 penultimate step during initialization.
 
 \\{js-base-mode-map}" t)
-(autoload 'js-mode "js"
-"Major mode for editing JavaScript.
-
-In addition to any hooks its parent mode `js-base-mode' might have
-run, this mode runs the hook `js-mode-hook', as the final or
-penultimate step during initialization.
-
-\\{js-mode-map}" t)
 (autoload 'js-ts-mode "js"
 "Major mode for editing JavaScript.
 
@@ -19940,25 +19932,9 @@ run, this mode runs the hook `js-ts-mode-hook', as the final or
 penultimate step during initialization.
 
 \\{js-ts-mode-map}" t)
+(defalias 'js-mode #'js-ts-mode)
+(defalias 'js-jsx-mode #'js-ts-mode)
 (when (boundp 'treesit-major-mode-remap-alist) (add-to-list 'treesit-major-mode-remap-alist '(javascript-mode . js-ts-mode)))
-(autoload 'js-jsx-mode "js"
-"Major mode for editing JavaScript+JSX.
-
-Simply makes `js-jsx-syntax' buffer-local and sets it to t.
-
-`js-mode' may detect and enable support for JSX automatically if
-it appears to be used in a JavaScript file.  You could also
-customize `js-jsx-regexps' to improve that detection; or, you
-could set `js-jsx-syntax' to t in your init file, or in a
-.dir-locals.el file, or using file variables; or, you could call
-`js-jsx-enable' in `js-mode-hook'.  You may be better served by
-one of the aforementioned options instead of using this mode.
-
-In addition to any hooks its parent mode might have run, this mode
-runs the hook `js-jsx-mode-hook', as the final or penultimate step
-during initialization.
-
-\\{js-jsx-mode-map}" t)
  (defalias 'javascript-mode 'js-mode)
 (dolist (name (list "node" "nodejs" "gjs" "rhino")) (add-to-list 'interpreter-mode-alist (cons name 'js-mode)))
 (register-definition-prefixes "js" '("js-"))
