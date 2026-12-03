@@ -3444,10 +3444,22 @@ answer not handled leaves its session starting)."
                     (meta (romacs-agent--read-json (expand-file-name "host.json" dir))))
           (eq (gethash "ring" meta) t)))))
 
+(defun romacs-agent--dir-status (dir)
+  "Read host-written `status.json' in DIR as a hash table, or nil."
+  (when dir
+    (let ((file (expand-file-name "status.json" dir)))
+      (when (file-exists-p file)
+        (romacs-agent--read-json file)))))
+
 (defun romacs-agent--read-status (session)
   "Read SESSION's host-written `status.json' hash table, or nil."
-  (when-let* ((dir (romacs-agent-dir session)))
-    (romacs-agent--read-json (expand-file-name "status.json" dir))))
+  (romacs-agent--dir-status (romacs-agent-dir session)))
+
+(defun romacs-agent--status-active-p (status)
+  "Whether host STATUS hash table shows running, starting, or attention."
+  (and (hash-table-p status)
+       (or (member (gethash "state" status) '("starting" "running" "ask"))
+           (> (or (gethash "attention" status) 0) 0))))
 
 (defun romacs-agent--status-state (name)
   "Map host status string NAME to a `romacs-agent' state symbol, or nil."
@@ -3508,14 +3520,21 @@ Return `(:meta HASH :records LIST)' for a ring host, or nil otherwise."
               (when (process-live-p proc) (delete-process proc))))
         (error nil)))))
 
+(defun romacs-agent--turn-start-in-p (in)
+  "Whether hash table IN is a user-prompt turn start, not a control reply."
+  (and (hash-table-p in)
+       (or (equal (gethash "type" in) "user")
+           (member (gethash "method" in) '("turn/start" "session/prompt"))
+           (not (eq (gethash "prompt" in :absent) :absent)))))
+
 (defun romacs-agent--old-host-turn-seq (session)
-  "Seq of SESSION's last turn start in its old store or journal, or nil.
+  "Seq of SESSION's last user-prompt turn start in its old store or journal.
 Used for old-host cut-over so attaching skips folding the full store."
   (if (romacs-agent-events-p session)
       (romacs-agent-events-last-turn-seq session)
     (when-let* ((rec (romacs-agent--journal-last
                       session '("\"in\":")
-                      (lambda (r) (not (eq (gethash "in" r :absent) :absent)))))
+                      (lambda (r) (romacs-agent--turn-start-in-p (gethash "in" r)))))
                 (seq (gethash "seq" rec))
                 ((integerp seq)))
       seq)))
@@ -5900,6 +5919,12 @@ A presented plan is allowed once: its ALLOW is t, no rule for the session."
   (let ((host (romacs-agent--read-json (expand-file-name "host.json" (romacs-agent-dir session)))))
     (and host (gethash "pid" host))))
 
+(defun romacs-agent--host-pid-gone-p (session)
+  "Whether SESSION's `host.json' names a supervisor pid that is no longer alive."
+  (when-let* ((pid (romacs-agent--host-pid session))
+              ((integerp pid)))
+    (not (eql (signal-process pid 0) 0))))
+
 (defun romacs-agent-harness-pid (session)
   "The pid of SESSION's harness, from its supervisor's record."
   (let ((host (romacs-agent--read-json (expand-file-name "host.json" (romacs-agent-dir session)))))
@@ -5991,11 +6016,16 @@ reads idle, and its next message resumes it."
         ((eq (romacs-agent-state session) 'starting)
          (romacs-agent--when-attached session (lambda () (romacs-agent--stop-harness session))))))
 
+(declare-function romacs-agent-history-conversation-log-p "romacs-agent-history" (session))
+
 (defun romacs-agent--conversation-p (session)
   "Whether SESSION's harness has a conversation to resume: one imported or
-forked, or one a message was sent to."
+forked, one a message was sent to, or one with a non-empty segment log."
   (or (romacs-agent-imported session) (plist-get (romacs-agent-options session) :fork)
-      (romacs-agent-input-seq session) (> (romacs-agent-turns session) 0)))
+      (romacs-agent-input-seq session) (> (romacs-agent-turns session) 0)
+      (and (or (romacs-agent-segments session) (romacs-agent-harness-session session))
+           (progn (require 'romacs-agent-history)
+                  (romacs-agent-history-conversation-log-p session)))))
 
 (defvar romacs-agent--resuming (make-hash-table :test #'equal)
   "The ids of the sessions resumed whose launch waits for their move.")

@@ -357,36 +357,116 @@ by HARNESS's history, or nil."
   (and (romacs-agent-history--get harness :page-events) t))
 
 (declare-function romacs-agent--record-answer "romacs-agent-record" (note))
+(declare-function romacs-agent-events--db "romacs-agent-events" ())
 
-(defun romacs-agent-history-segment-logs (session)
-  "Resolved harness log paths for SESSION's segments, oldest first:
-\(HARNESS . PATHS) when every segment belongs to one paged harness, every
-file is readable on disk, and at least one file holds bytes; nil otherwise.
-For a legacy manifest without explicit `segments', derives them from exact
-`renew' notes once and persists `segments' when all files resolve."
+(defun romacs-agent-history--unpaged-turns (session harness)
+  "Count turn-start inputs for non-paged HARNESS in SESSION's store or journal."
+  (let ((count 0)
+        (method (pcase harness ('codex "turn/start") ('agy "session/prompt"))))
+    (when method
+      (cond
+       ((and (romacs-agent-events-p session) (fboundp 'romacs-agent-events--db))
+        (when-let* ((db (romacs-agent-events--db))
+                    (n (caar (sqlite-select
+                              db (concat "select count(*) from events indexed by events_kind"
+                                         " where session = ? and kind = 'in'"
+                                         " and json_extract(record, '$.in.method') = ?")
+                              (list (romacs-agent-id session) method)))))
+          (setq count n)))
+       ((romacs-agent-dir session)
+        (let* ((file (expand-file-name "journal.jsonl" (romacs-agent-dir session)))
+               (size (and (file-readable-p file) (file-attribute-size (file-attributes file)))))
+          (when (and size (<= size (* 2 1024 1024)))
+            (with-temp-buffer
+              (insert-file-contents file)
+              (let ((needle (format "\"method\":\"%s\"" method)))
+                (while (search-forward needle nil t) (cl-incf count)))))))))
+    count))
+
+(defun romacs-agent-history--resolve-segment (session seg)
+  "Resolve manifest segment SEG of SESSION into a paged or unpaged entry."
+  (let ((harness (plist-get seg :harness)))
+    (if (romacs-agent-history-paged-p harness)
+        (when-let* ((finder (romacs-agent-history--get harness :find))
+                    (dir (romacs-agent--home harness (plist-get seg :config-dir)))
+                    (path (funcall finder dir (plist-get seg :id)))
+                    (size (and (file-readable-p path) (file-attribute-size (file-attributes path)))))
+          (list :kind 'paged :harness harness :path path :size size))
+      (list :kind 'unpaged :harness harness
+            :turns (romacs-agent-history--unpaged-turns session harness)))))
+
+(defun romacs-agent-history--coalesce-plan (items)
+  "Coalesce adjacent paged ITEMS of the same harness into multi-path runs."
+  (let ((runs nil))
+    (dolist (item items)
+      (if (and (eq (plist-get item :kind) 'paged)
+               (eq (plist-get (car runs) :kind) 'paged)
+               (eq (plist-get (car runs) :harness) (plist-get item :harness)))
+          (setcar runs (plist-put (car runs) :paths
+                                  (append (plist-get (car runs) :paths) (list (plist-get item :path)))))
+        (push (if (eq (plist-get item :kind) 'paged)
+                  (list :kind 'paged :harness (plist-get item :harness)
+                        :paths (list (plist-get item :path)))
+                item)
+              runs)))
+    (nreverse runs)))
+
+(defun romacs-agent-history-segment-plan (session)
+  "Ordered segment rendering plan for SESSION, oldest first, or nil.
+Each entry is `(:kind paged :harness H :paths PATHS)' or
+`(:kind unpaged :harness H :turns N)'.  Returns non-nil when every paged
+segment resolves on disk and at least one paged log file holds bytes.
+Persists derived legacy `segments' on first resolution."
   (let ((explicit (romacs-agent-segments session)))
-    (when-let* ((segments (or explicit (romacs-agent--derive-legacy-segments session)))
-                (harness (plist-get (car segments) :harness))
-                ((romacs-agent-history-paged-p harness))
-                ((cl-every (lambda (seg) (eq (plist-get seg :harness) harness)) segments))
-                (finder (romacs-agent-history--get harness :find)))
-      (let ((paths nil) (ok t) (bytes 0))
+    (when-let* ((segments (or explicit (romacs-agent--derive-legacy-segments session))))
+      (let ((items nil) (ok t) (bytes 0))
         (dolist (seg segments)
-          (let* ((dir (romacs-agent--home harness (plist-get seg :config-dir)))
-                 (path (and dir (funcall finder dir (plist-get seg :id))))
-                 (size (and path (file-readable-p path) (file-attribute-size (file-attributes path)))))
-            (if size
-                (progn (push path paths) (setq bytes (+ bytes size)))
-              (setq ok nil))))
-        (setq paths (nreverse paths))
-        (when (and ok (> bytes 0) paths)
+          (let ((resolved (romacs-agent-history--resolve-segment session seg)))
+            (if (null resolved)
+                (setq ok nil)
+              (when (eq (plist-get resolved :kind) 'paged)
+                (setq bytes (+ bytes (plist-get resolved :size))))
+              (push resolved items))))
+        (when (and ok (> bytes 0))
           (unless explicit
             (romacs-agent--set-segments session segments)
             (when (and (romacs-agent-dir session)
                        (file-exists-p (expand-file-name "manifest.json" (romacs-agent-dir session))))
               (ignore-errors
                 (romacs-agent--manifest-put session "segments" (romacs-agent--segments-object segments)))))
-          (cons harness paths))))))
+          (romacs-agent-history--coalesce-plan (nreverse items)))))))
+
+(defun romacs-agent-history-segment-logs (session)
+  "Resolved harness log paths for SESSION's segments, oldest first:
+\(HARNESS . PATHS) when every segment belongs to one paged harness, every
+file is readable on disk, and at least one file holds bytes; nil otherwise."
+  (when-let* ((plan (romacs-agent-history-segment-plan session))
+              ((= (length plan) 1))
+              ((eq (plist-get (car plan) :kind) 'paged)))
+    (cons (plist-get (car plan) :harness) (plist-get (car plan) :paths))))
+
+(defun romacs-agent-history-last-paged-logs (session)
+  "Resolved `(HARNESS . PATHS)' for the last paged run of SESSION, or nil."
+  (when-let* ((plan (romacs-agent-history-segment-plan session))
+              (last-paged (car (last (seq-filter (lambda (r) (eq (plist-get r :kind) 'paged)) plan)))))
+    (cons (plist-get last-paged :harness) (plist-get last-paged :paths))))
+
+(defun romacs-agent-history-conversation-log-p (session)
+  "Whether SESSION's active harness segment has a non-empty log file on disk."
+  (let* ((harness (romacs-agent-harness session))
+         (segments (romacs-agent-segments session))
+         (last-seg (car (last segments)))
+         (seg (cond ((and last-seg (eq (plist-get last-seg :harness) harness)) last-seg)
+                    ((romacs-agent-harness-session session)
+                     (list :harness harness :config-dir (romacs-agent-config-dir session)
+                           :id (romacs-agent-harness-session session))))))
+    (when-let* ((seg seg)
+                (finder (romacs-agent-history--get harness :find))
+                (dir (romacs-agent--home harness (plist-get seg :config-dir)))
+                (path (funcall finder dir (plist-get seg :id)))
+                ((file-readable-p path))
+                (size (file-attribute-size (file-attributes path))))
+      (> size 0))))
 
 (defconst romacs-agent-history-page-answers-limit 20
   "Maximum approval answer notes from `romacs.jsonl' shown on one page.")

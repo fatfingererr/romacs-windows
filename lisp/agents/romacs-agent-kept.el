@@ -661,9 +661,10 @@ kept state is absent or stale attach from the old store's last turn start."
         (if (or (eq from 'beyond) (romacs-agent--fold-aside-p session from))
             (progn
               (when-let* ((turn-seq (romacs-agent--old-host-turn-seq session)))
-                (setf (romacs-agent-seq session) turn-seq)
-                (when (romacs-agent-events-p session)
-                  (setf (romacs-agent-journal-start session) turn-seq)))
+                (let ((before (max 0 (1- turn-seq))))
+                  (setf (romacs-agent-seq session) before)
+                  (when (romacs-agent-events-p session)
+                    (setf (romacs-agent-journal-start session) before))))
               (romacs-agent--load-rest session manifest)
               t)
           (when from (setf (romacs-agent-journal-start session) from))
@@ -769,10 +770,13 @@ supervisor runs, else its journal read on here."
     ;; read.  Read or not, its state is not a supervisor's.
     (unwind-protect
         (progn
-          (if (and (not (romacs-agent-events-p session))
-                   (not (file-exists-p (expand-file-name "journal.jsonl" (romacs-agent-dir session))))
-                   (romacs-agent--read-status session))
-              (romacs-agent--apply-status session (romacs-agent--read-status session))
+          (if-let* (((romacs-agent--ring-host-p session))
+                    (status (romacs-agent--read-status session)))
+              (let ((st (romacs-agent--apply-status session status)))
+                (setf (romacs-agent-state session)
+                      (if (or (eq st 'ended) (romacs-agent--host-pid-gone-p session))
+                          'ended
+                        (or st 'detached))))
             (let ((romacs-agent-event-functions nil))
               (romacs-agent--read-journal session (lambda (record) (romacs-agent--record session record))
                                           (romacs-agent-journal-start session)))
