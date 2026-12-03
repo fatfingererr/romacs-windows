@@ -283,6 +283,10 @@ pub enum Fact {
     /// This frame's window closed: its render state goes, after every
     /// render fact told before it.
     FrameClosed(u64),
+    /// What the renderer's device imports of the browser's frames: its
+    /// render node and its (fourcc, modifier) pairs. `None` without a
+    /// device, or on one that cannot import DMA-BUFs.
+    BrowserDisplay(Option<(u64, Vec<(u32, u64)>)>),
 }
 
 pub(crate) type PopupAnchorRect = romacs_display_protocol::Rect;
@@ -442,6 +446,14 @@ pub(crate) enum AssetCommand {
     /// a healthy device. Sent by the hidden `romacs--debug-lose-device`
     /// builtin; never used in production paths.
     DebugSimulateDeviceLoss,
+    /// The browser helper's frame socket (`crate::browser_frames`); it
+    /// replaces the last.
+    #[cfg(target_os = "linux")]
+    BrowserFramesAttach { stream: std::os::unix::net::UnixStream },
+    /// Paints of browser PAGE show as SURFACE.
+    BrowserBind { page: u64, surface: u32 },
+    /// Browser PAGE's paints are dropped and its surface freed.
+    BrowserUnbind { page: u64 },
 }
 
 

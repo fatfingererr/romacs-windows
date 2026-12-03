@@ -53,6 +53,8 @@ pub(crate) struct State {
     /// Each frame's window size, in logical pixels, as its last resize said.
     sizes: HashMap<u64, (u32, u32)>,
     key_repeats: KeyRepeatLog,
+    /// What the renderer's device imports of the browser's frames.
+    browser_display: Option<(u64, Vec<(u32, u64)>)>,
 }
 
 /// What answers a request when its reply comes: called once, on the bridge.
@@ -110,6 +112,7 @@ fn apply(state: &mut State, fact: Fact) -> Notice {
             state.sizes.remove(&frame);
             Notice::Nothing
         }
+        Fact::BrowserDisplay(display) => { state.browser_display = display; Notice::Nothing }
         Fact::Reply { .. } => Notice::Nothing,
     }
 }
@@ -164,6 +167,8 @@ impl Facts {
     pub(crate) fn software_adapter(&self) -> Option<bool> { self.state().software }
 
     pub(crate) fn model_renderer(&self) -> bool { self.state().model_renderer }
+
+    pub(crate) fn browser_display(&self) -> Option<(u64, Vec<(u32, u64)>)> { self.state().browser_display.clone() }
 
     pub(crate) fn pointer(&self) -> Option<(u64, (i32, i32))> { self.state().pointer }
 

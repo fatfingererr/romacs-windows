@@ -62,6 +62,7 @@ png.workspace = true
 # Pane pictures laid out as an owner lays them out (render_pass/tests/panes_test.rs).
 romacs-layout = { path = "../romacs-layout" }
 romacs-layout-input = { path = "../romacs-layout-input" }
+romacs-dmabuf = { workspace = true, features = ["testing"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 smithay-clipboard.workspace = true
@@ -69,6 +70,9 @@ rustix = { workspace = true, features = ["time"] }
 wayland-backend.workspace = true
 wayland-client.workspace = true
 wayland-protocols.workspace = true
+romacs-browser-proto = { path = "../romacs-browser-proto" }
+romacs-dmabuf.workspace = true
+romacs-record = { path = "../romacs-record" }
 
 [lints]
 workspace = true
