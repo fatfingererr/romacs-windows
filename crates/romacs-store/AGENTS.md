@@ -19,17 +19,17 @@ data, edited by serializable ops and transactions.
   ticks), logs it and returns a `Delta` (old range, new length, removed text
   with its runs, changed property segments) for the VM's undo records and
   indexes; `since(V)` gives the ops after V while the log holds them.
-- A `Txn` edits a clone of the head and commits only when nothing landed
-  since its base; otherwise `CommitError::Conflict`, and the caller
-  serializes by the buffer's lock. Merging concurrent edits is parked.
+- A `Txn` edits a clone of the head and commits if nothing landed since its
+  base, else `CommitError::Conflict`; callers serialize by the buffer's lock.
 - A `TextId` names a text, which indirect buffers share. Each buffer's
   point and narrowing are a plain `Place` the VM keeps; `apply` shifts the
   one it is given, and other buffers' places are parked as anchors.
 - Edits and property changes stay inside the place's narrowing (GNU
   signals `args-out-of-range`); markers and overlays may lie outside it.
-- Overlays are geometry plus typed fields (`evaporate`, `invisible`) the VM
-  lowers from its plists, in GNU's itree as a treap, one per owner (buffer):
-  O(log o + k) a query or edit. An empty evaporating overlay goes at once.
+- Overlays: geometry and typed fields (`evaporate`, `invisible`) the VM
+  lowers, a treap per owner (gone with its last overlay). A query costs
+  O(log o + k log k), an edit O(log o + k) and O(log o) a front-advancing
+  hit it moves; an empty evaporating overlay goes at once.
 - `set-buffer-multibyte`: O(1) keeping bytes, else O(n + m log m); no `follow`.
 - Undo and locals stay in the VM; step 2's undo view reads the op log.
 - `Rows` is its text's one writer: rows go at the tail, a page replaces a

@@ -6,12 +6,12 @@
 //! An owner is the buffer an overlay belongs to: indirect buffers share a
 //! text, and each sees only its own overlays. Each owner's overlays are a
 //! tree of their own, so a query reads one tree and an edit shifts every
-//! owner's (a text has one or two).
+//! owner's (a text has one or two); a tree goes with its last overlay.
 
 use crate::anchors::AnchorId;
 use crate::itree::{Hit, Itree};
 use crate::props::InvisibleKey;
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 /// An overlay's identity: its maker and serial, as an anchor's.
 pub type OverlayId = AnchorId;
@@ -126,9 +126,14 @@ impl Overlays {
         true
     }
 
-    /// Drop ID; its record.
+    /// Drop ID; its record. An owner's tree goes with its last overlay.
     pub fn delete(&mut self, id: OverlayId) -> Option<Overlay> {
-        self.holding_mut(id)?.remove(id)
+        let at = self.trees.iter().position(|(_, t)| t.get(id).is_some())?;
+        let gone = self.trees[at].1.remove(id);
+        if self.trees[at].1.len() == 0 {
+            self.trees.swap_remove(at);
+        }
+        gone
     }
 
     /// Delete ID when it is empty and evaporates (GNU does at once, on
@@ -162,33 +167,41 @@ impl Overlays {
                 }
             }
         }
+        if !gone.is_empty() {
+            self.trees.retain(|(_, t)| t.len() != 0);
+        }
         gone
     }
 
-    /// OWNER's overlays the walk finds and KEEP admits, by start, then
-    /// creation order.
-    fn sorted<'a>(
+    /// OWNER's overlays that KEEP admits among those ending at or after
+    /// REACH and starting in BEGINS (`Itree::walk`).
+    fn found<'a>(
         &'a self,
         owner: u32,
-        prune: &impl Fn(usize) -> bool,
-        go_right: &impl Fn(usize) -> bool,
+        (reach, begins): (usize, RangeInclusive<usize>),
         keep: impl Fn(&Hit<'a>) -> bool,
-    ) -> Vec<OverlayId> {
-        let mut hits = Vec::new();
+        out: &mut Vec<(usize, u64, OverlayId)>,
+    ) {
         if let Some(tree) = self.tree(owner) {
-            tree.walk(prune, go_right, &mut |h| {
+            tree.walk(reach, begins, &mut |h| {
                 if keep(&h) {
-                    hits.push((h.begin, h.ov.inserted, h.id));
+                    out.push((h.begin, h.ov.inserted, h.id));
                 }
             });
         }
+    }
+
+    /// HITS by start, then creation order: O(k log k).
+    fn sorted(mut hits: Vec<(usize, u64, OverlayId)>) -> Vec<OverlayId> {
         hits.sort_unstable();
         hits.into_iter().map(|(.., id)| id).collect()
     }
 
     /// GNU's `overlays-in` for OWNER: overlapping BEG..END, or empty at
     /// BEG, or at END when END is the text's end Z (not a narrowed end, as
-    /// buffer.c's `overlays_in`).
+    /// buffer.c's `overlays_in`). O(log o + k log k) for k found, besides
+    /// the non-empty overlays starting at BEG when BEG is END (GNU walks
+    /// those too).
     #[must_use]
     pub(crate) fn overlays_in(
         &self,
@@ -197,22 +210,31 @@ impl Overlays {
         end: usize,
         z: usize,
     ) -> Vec<OverlayId> {
-        self.sorted(owner, &|limit| limit >= beg, &|b| b <= end, |h| {
-            (h.begin < end && h.end > beg)
-                || (h.begin == h.end
-                    && (h.begin == beg
-                        || (beg < h.begin && h.begin < end)
-                        || (h.begin == end && end == z)))
-        })
+        let mut hits = Vec::new();
+        if let Some(last) = end.checked_sub(1) {
+            let overlap = |h: &Hit| h.begin < end && h.end > beg;
+            self.found(owner, (beg + 1, 0..=last), overlap, &mut hits);
+        }
+        let ends = if end == z && end != beg {
+            vec![beg, end]
+        } else {
+            vec![beg]
+        };
+        for at in ends {
+            let empty = |h: &Hit| h.begin == at && h.end == at;
+            self.found(owner, (at, at..=at), empty, &mut hits);
+        }
+        Self::sorted(hits)
     }
 
     /// GNU's `overlays-at` for OWNER: the overlays holding the character
     /// at POS.
     #[must_use]
     pub fn overlays_at(&self, owner: u32, pos: usize) -> Vec<OverlayId> {
-        self.sorted(owner, &|limit| limit > pos, &|b| b <= pos, |h| {
-            h.begin <= pos && pos < h.end
-        })
+        let mut hits = Vec::new();
+        let holds = |h: &Hit| h.begin <= pos && pos < h.end;
+        self.found(owner, (pos + 1, 0..=pos), holds, &mut hits);
+        Self::sorted(hits)
     }
 
     /// The first start or end of OWNER's overlays after POS, else LIMIT.
@@ -220,7 +242,7 @@ impl Overlays {
     pub fn next_change(&self, owner: u32, pos: usize, limit: usize) -> usize {
         let mut best = limit;
         if let Some(tree) = self.tree(owner) {
-            tree.walk(&|l| l > pos, &|b| b <= pos, &mut |h| {
+            tree.walk(pos + 1, 0..=pos, &mut |h| {
                 for p in [h.begin, h.end] {
                     if p > pos {
                         best = best.min(p);
@@ -244,7 +266,10 @@ impl Overlays {
     pub fn ends_in(&self, owner: u32, range: Range<usize>) -> Vec<usize> {
         let mut out = Vec::new();
         if let Some(tree) = self.tree(owner) {
-            tree.walk(&|l| l >= range.start, &|b| b < range.end, &mut |h| {
+            let Some(last) = range.end.checked_sub(1) else {
+                return out;
+            };
+            tree.walk(range.start, 0..=last, &mut |h| {
                 out.extend([h.begin, h.end].into_iter().filter(|p| range.contains(p)));
             });
         }
@@ -256,7 +281,7 @@ impl Overlays {
     pub fn positions(&self) -> Vec<usize> {
         let mut out = Vec::with_capacity(2 * self.len());
         for (_, tree) in &self.trees {
-            tree.walk(&|_| true, &|_| true, &mut |h| out.extend([h.begin, h.end]));
+            tree.walk(0, 0..=usize::MAX, &mut |h| out.extend([h.begin, h.end]));
         }
         out
     }
@@ -552,5 +577,42 @@ mod tests {
             assert!(visits <= 40 * log, "{m}: {visits} nodes visited");
             assert!(copied <= 10 * log, "{m}: {copied} chunks copied");
         }
+    }
+
+    /// N overlays over 0..10 that do not advance at their rear: a query
+    /// just past them, or an insert at their end, meets none of them, and
+    /// the insert copies nothing a snapshot holds.
+    #[test]
+    fn work_at_a_boundary_meets_only_hits() {
+        for n in [1_000_u32, 10_000] {
+            let mut o = Overlays::default();
+            for i in 0..n {
+                o.make(id(i), 0..10, false, false, 0);
+            }
+            crate::itree::tests::VISITS.with(|v| v.set(0));
+            assert_eq!(o.overlays_in(0, 10, 11, 12), vec![]);
+            assert_eq!(o.overlays_at(0, 10), vec![]);
+            let visits = crate::itree::tests::VISITS.with(Cell::get);
+            assert!(visits <= 8 * n.ilog2() as usize, "{n}: {visits} visited");
+            let snap = o.clone();
+            o.insert(10, 1, false);
+            assert_eq!(o.range(id(0)), Some(0..10));
+            let copied = crate::itree::tests::unshared(&o.trees[0].1, &snap.trees[0].1);
+            assert_eq!(copied, 0, "{n}: an insert that moves nothing copied");
+        }
+    }
+
+    #[test]
+    fn an_owner_leaves_with_its_last_overlay() {
+        let mut o = Overlays::default();
+        for owner in 0..100 {
+            o.make(id(owner), 0..2, false, false, owner);
+            assert!(o.delete(id(owner)).is_some());
+        }
+        o.make(id(100), 1..2, false, false, 100);
+        o.make(id(101), 1..3, false, false, 101);
+        o.get_mut(id(100)).expect("made").evaporate = true;
+        assert_eq!(o.delete_text(1, 2), vec![id(100)]);
+        assert_eq!(o.trees.len(), 1);
     }
 }

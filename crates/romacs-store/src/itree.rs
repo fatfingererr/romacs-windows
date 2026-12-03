@@ -10,6 +10,7 @@
 use crate::anchors::AnchorId;
 use crate::overlays::Overlay;
 use crate::persist::{PMap, PVec};
+use std::ops::RangeInclusive;
 
 const NIL: u32 = u32::MAX;
 
@@ -358,12 +359,18 @@ impl Itree {
             self.gap_in(r, pos, len, bm);
         }
         self.gap_in(l, pos, len, bm);
-        let n = self.n_mut(t);
-        if begin > pos || (bm && begin == pos) {
-            n.begin = begin.wrapping_add(len);
-        }
-        if end > pos || (end == pos && (bm || n.ov.rear_advance)) {
-            n.end = end.wrapping_add(len);
+        let rear = self.n(t).ov.rear_advance;
+        let shift = |at: u32, here: bool| {
+            if at > pos || (at == pos && here) {
+                at.wrapping_add(len)
+            } else {
+                at
+            }
+        };
+        let after = (shift(begin, bm), shift(end, bm || rear));
+        if after != (begin, end) {
+            let n = self.n_mut(t);
+            (n.begin, n.end) = after;
         }
         self.fix(t);
     }
@@ -374,7 +381,7 @@ impl Itree {
     pub(crate) fn delete_gap(&mut self, pos: usize, len: usize) -> Vec<AnchorId> {
         self.del_in(self.root, narrow(pos), narrow(len));
         let mut emptied = Vec::new();
-        self.walk(&|limit| limit >= pos, &|b| b <= pos, &mut |h| {
+        self.walk(pos, pos..=pos, &mut |h| {
             if h.begin == pos && h.end == pos && h.ov.evaporate {
                 emptied.push(h.id);
             }
@@ -435,24 +442,25 @@ impl Itree {
         self.fix(t);
     }
 
-    /// Calls `f` on each overlay of the subtrees whose limit `keep` admits,
-    /// skipping the right side of a node whose start `go_right` refuses:
-    /// the walk under every query, which `f` then filters exactly.
+    /// Calls `f` on the overlays a search for those ending at or after
+    /// REACH and starting in BEGINS meets: each one in range, and the
+    /// nodes on the paths to them, which `f` filters. A subtree ending
+    /// before REACH is skipped, and so is a side whose starts lie outside
+    /// BEGINS, so a query costs O(log o) besides its overlays.
     pub(crate) fn walk<'a>(
         &'a self,
-        keep: &impl Fn(usize) -> bool,
-        go_right: &impl Fn(usize) -> bool,
+        reach: usize,
+        begins: RangeInclusive<usize>,
         f: &mut impl FnMut(Hit<'a>),
     ) {
-        self.walk_in(self.root, 0, keep, go_right, f);
+        self.walk_in(self.root, 0, (reach, &begins), f);
     }
 
     fn walk_in<'a>(
         &'a self,
         t: u32,
         off: u32,
-        keep: &impl Fn(usize) -> bool,
-        go_right: &impl Fn(usize) -> bool,
+        (reach, begins): (usize, &RangeInclusive<usize>),
         f: &mut impl FnMut(Hit<'a>),
     ) {
         if t == NIL {
@@ -465,11 +473,13 @@ impl Itree {
             wide(n.begin.wrapping_add(off)),
             wide(n.limit.wrapping_add(off)),
         );
-        if !keep(limit) {
+        if limit < reach {
             return;
         }
         let child = off.wrapping_add(n.lazy);
-        self.walk_in(n.l, child, keep, go_right, f);
+        if begin >= *begins.start() {
+            self.walk_in(n.l, child, (reach, begins), f);
+        }
         if let Some(id) = n.id {
             let end = wide(n.end.wrapping_add(off));
             f(Hit {
@@ -479,8 +489,8 @@ impl Itree {
                 ov: &n.ov,
             });
         }
-        if go_right(begin) {
-            self.walk_in(n.r, child, keep, go_right, f);
+        if begin <= *begins.end() {
+            self.walk_in(n.r, child, (reach, begins), f);
         }
     }
 
