@@ -210,10 +210,10 @@ them inherits."
       (goto-char (point-min))
       (search-forward "install")
       (romacs-agent-log-copy)
-      (should (equal (car kill-ring) "  make check\nmake install"))
+      (should (equal (car kill-ring) "  make check\nmake install\n"))
       (search-backward "```sh")
       (romacs-agent-log-copy)
-      (should (equal (car kill-ring) "  make check\nmake install"))
+      (should (equal (car kill-ring) "  make check\nmake install\n"))
       (search-forward "Then")
       (romacs-agent-log-copy)
       (should (equal (car kill-ring) "Run:\n\n```sh\n  make check\nmake install\n```\n\nThen done.")))))
@@ -253,6 +253,40 @@ them inherits."
     (search-forward "yet")
     (should (memq 'romacs-markdown-code-block (ensure-list (get-text-property (match-beginning 0) 'face))))
     (should-not (memq 'romacs-markdown-emphasis (ensure-list (get-text-property (match-beginning 0) 'face))))))
+
+(ert-deftest romacs-agent-eye-closing-fence-band-reaches-edge ()
+  ;; A reply ending on its closing fence faces the transcript's reserved
+  ;; newline with `romacs-markdown-code-block' both before and after
+  ;; `message-end', so the band extends to the window edge.
+  (romacs-agent-eye-tests--chat
+    (draw :type 'delta :text "Here:\n\n```rust\nfn x() {}\n```")
+    (romacs-agent-log-faces--batch (current-buffer))
+    (goto-char (point-min))
+    (search-forward "```rust\nfn x() {}\n```")
+    (let ((nl (point)))
+      (should (eq (char-after nl) ?\n))
+      (should (memq 'romacs-markdown-code-block (ensure-list (get-text-property nl 'face))))
+      (draw :type 'message-end)
+      (should (memq 'romacs-markdown-code-block (ensure-list (get-text-property nl 'face))))))
+  ;; Without an earlier batch, `message-end' also faces that newline.
+  (romacs-agent-eye-tests--chat
+    (draw :type 'delta :text "```rust\nfn x() {}\n```")
+    (draw :type 'message-end)
+    (goto-char (point-min))
+    (search-forward "fn x() {}\n```")
+    (should (memq 'romacs-markdown-code-block (ensure-list (get-text-property (point) 'face)))))
+  ;; Further prose after the closing fence leaves the closing fence banded
+  ;; and clears the band off the new trailing newline.
+  (romacs-agent-eye-tests--chat
+    (draw :type 'delta :text "```rust\nfn x() {}\n```")
+    (romacs-agent-log-faces--batch (current-buffer))
+    (draw :type 'delta :text "\n\nAfter.")
+    (draw :type 'message-end)
+    (goto-char (point-min))
+    (search-forward "fn x() {}\n```")
+    (should (memq 'romacs-markdown-code-block (ensure-list (get-text-property (point) 'face))))
+    (search-forward "After.")
+    (should-not (memq 'romacs-markdown-code-block (ensure-list (get-text-property (point) 'face))))))
 
 (ert-deftest romacs-agent-eye-a-preview-dims-over-its-faces ()
   (let ((line (romacs-markdown-plain-string "see `code`")))

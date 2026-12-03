@@ -2674,7 +2674,7 @@ When MODE is one of those symbols, set it directly."
 the entry at point."
   (interactive nil romacs-agent-log-mode)
   (if-let* ((code (romacs-agent-log--code-at (point))))
-      (progn (kill-new (string-remove-suffix "\n" (romacs-markdown-code-text code)))
+      (progn (kill-new (romacs-markdown-code-text code))
              (message "Copied the code"))
     (pcase-let ((`(,start . ,end) (romacs-agent-log--entry-at (point))))
       ;; Its text, its bars and other decoration left out.

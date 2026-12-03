@@ -203,12 +203,22 @@ fn blocks_name_structure() {
     let kinds: Vec<_> = blocks.iter().map(|b| (b.kind.clone(), &text[b.range.clone()], b.depth)).collect();
     assert_eq!(kinds[0], (BlockKind::Heading(1), "# T\n", 0));
     match &blocks[1].kind {
-        BlockKind::Code { language, body } => {
+        BlockKind::Code { language, body, lines } => {
             assert_eq!(language.as_deref(), Some("py"));
             assert_eq!(&text[body.clone()], "x = 1\n");
+            let line_texts: Vec<&str> = lines.iter().map(|r| &text[r.clone()]).collect();
+            assert_eq!(line_texts, ["x = 1\n"]);
         }
         other => panic!("{other:?}"),
     }
+    // A quoted code block with irregular quote prefixes keeps each line's content range.
+    let quoted = "> ```elisp\n > (foo)\n>\n>(bar)\n> ```\n";
+    let code = super::blocks(quoted).into_iter().find_map(|b| match b.kind {
+        BlockKind::Code { lines, .. } => Some(lines),
+        _ => None,
+    }).expect("code block");
+    let line_texts: Vec<&str> = code.iter().map(|r| &quoted[r.clone()]).collect();
+    assert_eq!(line_texts, ["(foo)\n", "\n", "(bar)\n"]);
     assert!(matches!(blocks[2].kind, BlockKind::Item { ordered: true }));
     assert_eq!((blocks[3].kind.clone(), blocks[3].depth), (BlockKind::Item { ordered: false }, 1));
     assert_eq!(blocks[4].kind, BlockKind::Table);

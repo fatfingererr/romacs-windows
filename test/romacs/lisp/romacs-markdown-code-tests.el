@@ -76,10 +76,26 @@ after the first `|' in TEXT, which is taken out."
   (should (eq (romacs-markdown-code-mode "read-only") 'fundamental-mode))
   (should (eq (romacs-markdown-code-mode "auto-fill") 'fundamental-mode)))
 
+(defmacro romacs-markdown-code-tests--editing (&rest body)
+  "BODY in the edit buffer `romacs-markdown-edit-code' opens; the buffer
+killed after, should BODY not close it."
+  (declare (indent 0))
+  `(let ((edit (save-window-excursion (romacs-markdown-edit-code) (current-buffer))))
+     (unwind-protect
+         (with-current-buffer edit
+           (save-window-excursion ,@body))
+       (when (buffer-live-p edit) (kill-buffer edit)))))
+
 (ert-deftest romacs-markdown-code-prefix-round-trips ()
-  (dolist (case '(("> int x;\n> int y;\n>\n> z;\n" "> ") ("  a\n  b\n\n  c\n" "  ") ("a\nb" "") ("> a\n> b" "> ")))
-    (pcase-let ((`(,written ,prefix) case))
-      (should (equal (romacs-markdown--prefixed (romacs-markdown--unprefixed written prefix) prefix) written)))))
+  (dolist (text '("> ```c\n> int x;\n> int y;\n>\n> z;\n> ```\n"
+                  "> ```elisp\n > (foo)\n>\n>(bar)\n> ```\n"
+                  "- item\n\n  ```py\n  a = 1\n\n  b = 2\n  ```\n"
+                  "```py\na = 1\nb = 2\n```\n"))
+    (romacs-markdown-code-tests--with text
+      (search-forward "```")
+      (romacs-markdown-code-tests--editing
+        (romacs-markdown-code-finish))
+      (should (equal (buffer-string) text)))))
 
 ;;; The language's mode
 
@@ -90,24 +106,27 @@ after the first `|' in TEXT, which is taken out."
     (should (eq (romacs-markdown-code-mode "py") (ts 'python 'python-ts-mode 'python-mode)))
     (should (eq (romacs-markdown-code-mode "Python") (ts 'python 'python-ts-mode 'python-mode)))
     (should (eq (romacs-markdown-code-mode "rs") (ts 'rust 'rust-ts-mode 'fundamental-mode)))
-    (should (eq (romacs-markdown-code-mode "sh") (ts 'bash 'bash-ts-mode 'fundamental-mode)))
-    (should (eq (romacs-markdown-code-mode "bash") (ts 'bash 'bash-ts-mode 'fundamental-mode)))
+    (should (eq (romacs-markdown-code-mode "sh") (ts 'bash 'bash-ts-mode 'sh-mode)))
+    (should (eq (romacs-markdown-code-mode "bash") (ts 'bash 'bash-ts-mode 'sh-mode)))
     (should (eq (romacs-markdown-code-mode "js") (ts 'javascript 'js-ts-mode 'js-mode)))
     (should (eq (romacs-markdown-code-mode "ts") (ts 'typescript 'typescript-ts-mode 'fundamental-mode)))
     (should (eq (romacs-markdown-code-mode "no-such-language") 'fundamental-mode))
     (should (eq (romacs-markdown-code-mode nil) 'fundamental-mode))))
 
-;;; Editing
+(ert-deftest romacs-markdown-code-mode-fallbacks-aliases-and-autoloads ()
+  ;; Without the bash grammar, sh and bash fall back to sh-mode, and
+  ;; aliases and unloaded autoloaded major modes are accepted while minor
+  ;; modes stay fundamental-mode.
+  (cl-letf (((symbol-function 'treesit-language-available-p) (lambda (_) nil)))
+    (should (eq (romacs-markdown-code-mode "sh") 'sh-mode))
+    (should (eq (romacs-markdown-code-mode "bash") 'sh-mode))
+    (should (eq (romacs-markdown-code-mode "shell-script") 'shell-script-mode))
+    (should (eq (romacs-markdown-code-mode "ruby") 'ruby-mode))
+    (should (eq (romacs-markdown-code-mode "read-only") 'fundamental-mode))
+    (should (eq (romacs-markdown-code-mode "auto-fill") 'fundamental-mode))
+    (should (eq (romacs-markdown-code-mode "whitespace") 'fundamental-mode))))
 
-(defmacro romacs-markdown-code-tests--editing (&rest body)
-  "BODY in the edit buffer `romacs-markdown-edit-code' opens; the buffer
-killed after, should BODY not close it."
-  (declare (indent 0))
-  `(let ((edit (save-window-excursion (romacs-markdown-edit-code) (current-buffer))))
-     (unwind-protect
-         (with-current-buffer edit
-           (save-window-excursion ,@body))
-       (when (buffer-live-p edit) (kill-buffer edit)))))
+;;; Editing
 
 (ert-deftest romacs-markdown-code-edit-writes-back ()
   (romacs-markdown-code-tests--with "Text\n\n```elisp\n(foo|)\n```\n"
@@ -207,7 +226,7 @@ killed after, should BODY not close it."
   (romacs-markdown-code-tests--with "```sh\nma|ke\n```\n"
     (romacs-markdown-code-tests--editing
       ;; The same block again: the same buffer.
-      (should (eq (with-current-buffer (marker-buffer (car romacs-markdown-code--source))
+      (should (eq (with-current-buffer (romacs-markdown-code--source-buffer)
                     (save-window-excursion (romacs-markdown-edit-code) (current-buffer)))
                   edit))
       (insert "dropped ")
@@ -227,6 +246,90 @@ killed after, should BODY not close it."
 (ert-deftest romacs-markdown-code-edit-needs-a-block ()
   (romacs-markdown-code-tests--with "Just te|xt\n"
     (should-error (romacs-markdown-edit-code) :type 'user-error)))
+
+(ert-deftest romacs-markdown-code-edit-refuses-deleted-or-changed-block ()
+  ;; Deleting the block while its edit buffer is open refuses write-back and
+  ;; keeps the edit buffer open without corrupting surrounding Markdown.
+  (romacs-markdown-code-tests--with "Before\n\n```elisp\n(fo|o)\n```\n\nAfter\n"
+    (let ((source (current-buffer)))
+      (romacs-markdown-code-tests--editing
+        (insert " bar")
+        (with-current-buffer source
+          (goto-char (point-min))
+          (search-forward "```elisp")
+          (delete-region (line-beginning-position) (progn (search-forward "```\n") (point))))
+        (should-error (romacs-markdown-code-finish) :type 'user-error)
+        (should (buffer-live-p edit))
+        (should (equal (with-current-buffer source (buffer-string)) "Before\n\n\nAfter\n")))))
+  ;; Modifying the block's body in the source buffer also refuses write-back.
+  (romacs-markdown-code-tests--with "```elisp\n(fo|o)\n```\n"
+    (let ((source (current-buffer)))
+      (romacs-markdown-code-tests--editing
+        (insert " bar")
+        (with-current-buffer source
+          (goto-char (point-min))
+          (search-forward "foo")
+          (replace-match "baz"))
+        (should-error (romacs-markdown-code-finish) :type 'user-error)
+        (should (buffer-live-p edit))
+        (should (equal (with-current-buffer source (buffer-string)) "```elisp\n(baz)\n```\n")))))
+  ;; Edits outside the block still write back cleanly.
+  (romacs-markdown-code-tests--with "Before\n\n```elisp\n(fo|o)\n```\n"
+    (let ((source (current-buffer)))
+      (romacs-markdown-code-tests--editing
+        (insert " bar")
+        (with-current-buffer source
+          (goto-char (point-min))
+          (insert "Header\n\n"))
+        (romacs-markdown-code-finish))
+      (should (equal (buffer-string) "Header\n\nBefore\n\n```elisp\n(fo baro)\n```\n")))))
+
+(ert-deftest romacs-markdown-code-irregular-quote-prefix ()
+  ;; Leading space before `>` is stripped on extraction, preserved on
+  ;; write-back and TAB indentation, and maps point accurately.
+  (romacs-markdown-code-tests--with "> ```elisp\n > (f|oo)\n> ```\n"
+    (should (equal (romacs-markdown-code-tests--code) '("elisp" "(foo)\n")))
+    (romacs-markdown-code-tests--editing
+      (should (equal (buffer-string) "(foo)\n"))
+      (should (looking-at "oo)"))
+      (romacs-markdown-code-finish))
+    (should (equal (buffer-string) "> ```elisp\n > (foo)\n> ```\n"))
+    (should (looking-at "oo)"))
+    (romacs-markdown-code-tests--editing
+      (goto-char (point-min))
+      (search-forward "foo")
+      (replace-match "bar")
+      (romacs-markdown-code-finish))
+    (should (equal (buffer-string) "> ```elisp\n > (bar)\n> ```\n")))
+  (romacs-markdown-code-tests--with "> ```elisp\n> (defun f ()\n > |(foo))\n> ```\n"
+    (romacs-markdown-indent)
+    (should (equal (buffer-string) "> ```elisp\n> (defun f ()\n >   (foo))\n> ```\n"))
+    (should (looking-at "(foo))"))))
+
+(ert-deftest romacs-markdown-code-edit-lengthens-fence-on-backticks ()
+  ;; Inserting a bare closing fence lengthens both fences on write-back as
+  ;; one undoable edit so the block stays intact.
+  (romacs-markdown-code-tests--with "```md\nhe|llo\n```\n\nafter\n"
+    (let ((source (current-buffer)))
+      (romacs-markdown-code-tests--editing
+        (goto-char (point-max))
+        (insert "```\nmore\n")
+        (with-current-buffer source (undo-boundary))
+        (romacs-markdown-code-finish))
+      (should (equal (buffer-string) "````md\nhello\n```\nmore\n````\n\nafter\n"))
+      (goto-char (point-min))
+      (search-forward "more")
+      (should (equal (romacs-markdown-code-tests--code) '("md" "hello\n```\nmore\n")))
+      (undo-boundary)
+      (undo)
+      (should (equal (buffer-string) "```md\nhello\n```\n\nafter\n"))))
+  ;; Same for tilde fences and quoted blocks.
+  (romacs-markdown-code-tests--with "> ~~~md\n> a|\n> ~~~\n"
+    (romacs-markdown-code-tests--editing
+      (goto-char (point-max))
+      (insert "~~~\nb\n")
+      (romacs-markdown-code-finish))
+    (should (equal (buffer-string) "> ~~~~md\n> a\n> ~~~\n> b\n> ~~~~\n"))))
 
 ;;; Indenting
 
@@ -280,6 +383,88 @@ killed after, should BODY not close it."
                                        (insert "```elisp\n(f)\n```\n") (text-mode)
                                        (goto-char (point-min)) (forward-line 2)
                                        (indent-for-tab-command) (buffer-string)))))))
+
+(ert-deftest romacs-markdown-code-tab-in-narrowed-buffer ()
+  ;; Narrowed inside a paragraph, TAB falls back without args-out-of-range.
+  (romacs-markdown-code-tests--with "First line\nsecond |line\nthird line\n"
+    (let ((beg (line-beginning-position)) (end (line-end-position)))
+      (narrow-to-region beg end)
+      (romacs-markdown-indent)
+      (should (= (point-min) beg))
+      (should (= (point-max) end))))
+  ;; Narrowed to code lines inside a block, TAB still indents as the language.
+  (romacs-markdown-code-tests--with "```elisp\n(defun f ()\nx|)\n```\n"
+    (let ((beg (save-excursion (goto-char (point-min)) (forward-line 1) (point)))
+          (end (save-excursion (end-of-line) (1+ (point)))))
+      (narrow-to-region beg end)
+      (romacs-markdown-indent)
+      (should (equal (buffer-string) "(defun f ()\n  x)\n")))))
+
+(ert-deftest romacs-markdown-code-tab-after-unclosed-quoted-block ()
+  ;; A blank line after a quote ends is outside the unclosed block, so TAB
+  ;; falls back to ordinary text indentation and never inserts a quote prefix.
+  (let* ((text "> ```elisp\n> (defun f ()\n\noutside\n")
+         (plain (with-temp-buffer
+                  (insert text) (text-mode)
+                  (goto-char (point-min)) (forward-line 2)
+                  (indent-for-tab-command) (buffer-string))))
+    (romacs-markdown-code-tests--with "> ```elisp\n> (defun f ()\n|\noutside\n"
+      (romacs-markdown-indent)
+      (should (equal (buffer-string) plain))
+      (should-not (string-search "\n>\n" (buffer-string)))
+      (should-not (string-search "\n>  " (buffer-string))))))
+
+;;; Executing blocks
+
+(ert-deftest romacs-markdown-code-execute-elisp-and-rerun ()
+  (romacs-markdown-code-tests--with "```elisp\n(+ 1| 2)\n```\n"
+    (should (eq (key-binding (kbd "C-c C-c")) #'romacs-markdown-ctrl-c-ctrl-c))
+    (romacs-markdown-ctrl-c-ctrl-c)
+    (should (equal (buffer-string) "```elisp\n(+ 1 2)\n```\n\n```results\n3\n```\n"))
+    ;; Point stayed in the source block.
+    (should (looking-at " 2)"))
+    ;; Edit and rerun replaces the next `results' fence.
+    (search-backward "1")
+    (replace-match "40")
+    (romacs-markdown-ctrl-c-ctrl-c)
+    (should (equal (buffer-string) "```elisp\n(+ 40 2)\n```\n\n```results\n42\n```\n")))
+  ;; A later `results' fence separated by prose is not replaced.
+  (romacs-markdown-code-tests--with "```elisp\n(+ |1 1)\n```\n\nProse.\n\n```results\nkeep\n```\n"
+    (romacs-markdown-ctrl-c-ctrl-c)
+    (should (equal (buffer-string)
+                   "```elisp\n(+ 1 1)\n```\n\n```results\n2\n```\n\nProse.\n\n```results\nkeep\n```\n")))
+  ;; Output containing a bare closing fence lengthens the `results' fence.
+  (romacs-markdown-code-tests--with "```elisp\n(format \"a\\n```\\nb\")|\n```\n"
+    (romacs-markdown-ctrl-c-ctrl-c)
+    (should (string-search "````results\n" (buffer-string)))))
+
+(ert-deftest romacs-markdown-code-execute-shell-and-rerun ()
+  (romacs-markdown-code-tests--with "```sh\necho |hello\n```\n"
+    (romacs-markdown-ctrl-c-ctrl-c)
+    (should (equal (buffer-string) "```sh\necho hello\n```\n\n```results\nhello\n```\n"))
+    (goto-char (point-min))
+    (search-forward "echo hello")
+    (replace-match "printf 'one\\ntwo\\n'" t t)
+    (romacs-markdown-ctrl-c-ctrl-c)
+    (should (equal (buffer-string) "```sh\nprintf 'one\\ntwo\\n'\n```\n\n```results\none\ntwo\n```\n"))))
+
+(ert-deftest romacs-markdown-code-execute-no-executor-and-dispatch ()
+  ;; Unknown language and untagged block give clear user-errors.
+  (romacs-markdown-code-tests--with "```no-such-lang\nfoo|\n```\n"
+    (let ((err (should-error (romacs-markdown-ctrl-c-ctrl-c) :type 'user-error)))
+      (should (string-search "no-such-lang" (error-message-string err)))))
+  (romacs-markdown-code-tests--with "```\nfoo|\n```\n"
+    (should-error (romacs-markdown-ctrl-c-ctrl-c) :type 'user-error))
+  ;; C-c C-c on a table still aligns it.
+  (with-temp-buffer
+    (insert "| a|bb|\n|-|-|\n|ccc|d|\n")
+    (romacs-markdown-mode)
+    (goto-char (point-min))
+    (romacs-markdown-ctrl-c-ctrl-c)
+    (should (equal (buffer-string) "| a   | bb  |\n| --- | --- |\n| ccc | d   |\n")))
+  ;; Outside code block and table signals user-error.
+  (romacs-markdown-code-tests--with "Plain |text\n"
+    (should-error (romacs-markdown-ctrl-c-ctrl-c) :type 'user-error)))
 
 ;;; The band
 

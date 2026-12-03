@@ -37,6 +37,8 @@
 (declare-function romacs-treesit-fontify-code "romacs-treesit-code" (language block-beg block-end &optional start end replace))
 (declare-function romacs-treesit-fontify-string "romacs-treesit-code" (language string))
 
+(defvar romacs-treesit--mode-languages)
+
 (require 'romacs-lexical)
 (require 'seq)
 (require 'romacs-theme)        ; `romacs-color-band'
@@ -295,7 +297,8 @@ Each is (KIND START END . PLIST), in document order, a nested block
 after its container.  KIND is `heading', `code', `table', `item',
 `quote', `rule' or `html'.  PLIST has `:depth', the block's nesting in
 lists and quotes; a heading's `:level'; a code block's `:language' (a
-string, or nil) and `:body' (START . END); an item's `:ordered'."
+string, or nil), `:body' (START . END) and `:lines' (list of
+\(START . END) per line of code content); an item's `:ordered'."
   (romacs-markdown--blocks beg end))
 
 ;;; A code block as code
@@ -315,6 +318,7 @@ the spaces it stands for (a quote's `> ' stays)."
   (let ((beg (save-excursion (goto-char start) (min (1+ (line-end-position)) (point-max)))))
     (list :language (plist-get plist :language) :start start :end stop
           :body (cons beg (max beg (cdr (plist-get plist :body))))
+          :lines (plist-get plist :lines)
           :prefix (romacs-markdown--fence-prefix start))))
 
 (defun romacs-markdown-code-at (pos &optional beg end)
@@ -325,58 +329,78 @@ fence's language name or nil; `:start' and `:end', from its opening fence
 to the end of its closing one, or of the text when it is not closed;
 `:body', the lines of its code as written, (START . END), START at the
 line after the opening fence, or the text's end when there is none;
+`:lines', each code line's content range (START . END) as parsed;
 `:prefix', what each of those lines follows (a quote's `> ', a list
 item's indentation)."
-  (pcase-let ((`(,beg . ,end) (if beg (cons beg end) (romacs-markdown--block-at pos))))
-    (seq-some (pcase-lambda (`(,kind ,start ,stop . ,plist))
-                ;; Fenced: its code after its opening fence.
-                (and (eq kind 'code) (< start (car (plist-get plist :body))) (<= start pos) (<= pos stop)
-                     (romacs-markdown--code-block start stop plist)))
-              (romacs-markdown-blocks beg end))))
-
-(defun romacs-markdown--shared (line prefix)
-  "How many characters LINE starts with that PREFIX starts with too."
-  (let ((at (compare-strings line nil nil prefix nil nil)))
-    (if (eq at t) (length line) (1- (abs at)))))
-
-(defun romacs-markdown--unprefixed (text prefix)
-  "TEXT, lines of a code block as written, without PREFIX before each
-line: of each, as much of PREFIX as it starts with."
-  (if (string-empty-p prefix) text
-    (mapconcat (lambda (line) (substring line (romacs-markdown--shared line prefix)))
-               (split-string text "\n") "\n")))
-
-(defun romacs-markdown--prefixed (text prefix)
-  "TEXT, code, as a code block's lines that follow PREFIX: PREFIX before
-each line, without its trailing spaces before an empty one, and nothing
-after a last newline, where the closing fence brings its own."
-  (if (string-empty-p prefix) text
-    (let* ((lines (split-string text "\n")) (n (length lines)) (i 0))
-      (mapconcat (lambda (line)
-                   (setq i (1+ i))
-                   (cond ((not (string-empty-p line)) (concat prefix line))
-                         ((= i n) "")
-                         (t (string-trim-right prefix))))
-                 lines "\n"))))
+  (save-restriction
+    (unless beg (widen))
+    (pcase-let ((`(,beg . ,end) (if beg (cons beg end) (romacs-markdown--block-at pos))))
+      (seq-some (pcase-lambda (`(,kind ,start ,stop . ,plist))
+                  ;; Fenced: its code after its opening fence.
+                  (and (eq kind 'code) (< start (car (plist-get plist :body))) (<= start pos) (<= pos stop)
+                       (romacs-markdown--code-block start stop plist)))
+                (romacs-markdown-blocks beg end)))))
 
 (defun romacs-markdown-code-text (code)
   "CODE's code, a block `romacs-markdown-code-at' returned, as its
 language reads it: without the prefix its lines are written after."
-  (pcase-let ((`(,beg . ,end) (plist-get code :body)))
-    (romacs-markdown--unprefixed (buffer-substring-no-properties beg end) (plist-get code :prefix))))
+  (save-restriction
+    (widen)
+    (mapconcat (pcase-lambda (`(,beg . ,end)) (buffer-substring-no-properties beg end))
+               (plist-get code :lines) "")))
+
+(defconst romacs-markdown--fallback-modes
+  '((bash . sh-mode) (cpp . c++-mode) (javascript . js-mode)
+    (html . mhtml-mode) (toml . conf-toml-mode)
+    (markdown . romacs-markdown-mode) (md . romacs-markdown-mode))
+  "Major modes whose names do not match LANGUAGE-mode.")
+
+(defun romacs-markdown--resolve-mode (mode)
+  "Follow symbol aliases from MODE, loading an autoloaded target once."
+  (let ((target mode) (seen nil))
+    (while (and (symbolp target) (not (memq target seen)) (fboundp target)
+                (symbolp (symbol-function target)))
+      (push target seen)
+      (setq target (symbol-function target)))
+    (when (and (symbolp target) (fboundp target) (not (memq target minor-mode-list))
+               (autoloadp (symbol-function target)))
+      (ignore-errors (autoload-do-load (symbol-function target) target))
+      (while (and (symbolp target) (not (memq target seen)) (fboundp target)
+                  (symbolp (symbol-function target)))
+        (push target seen)
+        (setq target (symbol-function target))))
+    target))
+
+(defun romacs-markdown--major-mode-p (mode)
+  "Whether MODE, resolved through aliases and autoloads, is a major mode."
+  (when (and mode (fboundp mode))
+    (let ((target (romacs-markdown--resolve-mode mode)))
+      (and (symbolp target) (fboundp target)
+           (not (memq target minor-mode-list))
+           (or (get target 'derived-mode-parent)
+               (memq target '(text-mode prog-mode special-mode)))
+           t))))
 
 (defun romacs-markdown-code-mode (name)
   "The major mode for code whose fence names language NAME: the
 language's tree-sitter mode when its grammar is there, as the block is
-coloured, else LANGUAGE-mode as `major-mode-remap' remaps it when that
-is a major mode derived from another (so no minor mode), else
-`fundamental-mode'."
+coloured, else a fallback major mode resolved through `major-mode-remap',
+aliases and autoloads, else `fundamental-mode'."
   (require 'romacs-treesit-code)
   (let* ((language (romacs-markdown--language name))
-         (named (and language (intern-soft (format "%s-mode" language))))
-         (named (and named (major-mode-remap named))))
+         (candidates (delq nil (list (alist-get language romacs-markdown--fallback-modes)
+                                     (and language (intern-soft (format "%s-mode" language)))
+                                     (and name (not (string-empty-p name))
+                                          (intern-soft (format "%s-mode" (downcase name))))))))
     (or (and language (romacs-treesit-code-mode language))
-        (and named (fboundp named) (get named 'derived-mode-parent) named)
+        (seq-some (lambda (cand)
+                    (let ((remapped (major-mode-remap cand)))
+                      (when (and (not (eq remapped cand))
+                                 (when-let* ((ts-lang (alist-get remapped romacs-treesit--mode-languages)))
+                                   (not (treesit-language-available-p ts-lang))))
+                        (setq remapped cand))
+                      (and (romacs-markdown--major-mode-p remapped) remapped)))
+                  candidates)
         'fundamental-mode)))
 
 (defun romacs-markdown-string (text)

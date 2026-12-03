@@ -15,11 +15,11 @@
 ;;   C-c C-n, C-c C-p, C-c C-u, C-c C-f and C-c C-b move between them.  A
 ;;   `#' line is a heading only where a top-level block starts, so a shell
 ;;   comment in a code block is none.
-;; - M-RET continues the list item at point; C-c C-c aligns the table at
-;;   point; C-c C-o follows the link at point.
+;; - M-RET continues the list item at point; C-c C-c runs the code block or
+;;   aligns the table at point; C-c C-o follows the link at point.
 ;; - In a fenced code block, as in an Org src block: C-c ' edits its code
-;;   in its language's mode, and TAB indents a line of it as the language
-;;   does (romacs-markdown-code.el).
+;;   in its language's mode, C-c C-c runs it through Org Babel, and TAB
+;;   indents a line of it as the language does (romacs-markdown-code.el).
 ;; - `romacs-markdown-view-mode' shows Markdown read-only.
 
 ;;; Code:
@@ -115,10 +115,12 @@ number when ordered, an empty box when a task.  Outside a list, a newline."
 
 (defun romacs-markdown--table-at (pos)
   "The table holding POS, as (BEG . END), or nil."
-  (pcase-let ((`(,beg . ,end) (romacs-markdown--block-at pos)))
-    (seq-some (pcase-lambda (`(,kind ,tbeg ,tend . ,_))
-                (and (eq kind 'table) (<= tbeg pos) (<= pos tend) (cons tbeg tend)))
-              (romacs-markdown-blocks beg end))))
+  (save-restriction
+    (widen)
+    (pcase-let ((`(,beg . ,end) (romacs-markdown--block-at pos)))
+      (seq-some (pcase-lambda (`(,kind ,tbeg ,tend . ,_))
+                  (and (eq kind 'table) (<= tbeg pos) (<= pos tend) (cons tbeg tend)))
+                (romacs-markdown-blocks beg end)))))
 
 (defun romacs-markdown-align-table ()
   "Align the columns of the table at point, its cells padded to each
@@ -172,12 +174,19 @@ column's widest on the side its delimiter row names."
           ((string-prefix-p "#" dest) (user-error "A link within the file: %s" dest))
           (t (find-file (expand-file-name (car (split-string dest "#")) default-directory))))))
 
+(defun romacs-markdown-ctrl-c-ctrl-c ()
+  "Run the fenced code block at point, or align the table at point."
+  (interactive "*" romacs-markdown-mode)
+  (cond ((romacs-markdown-code-at (point)) (romacs-markdown-execute-code))
+        ((romacs-markdown--table-at (point)) (romacs-markdown-align-table))
+        (t (user-error "No code block or table at point"))))
+
 ;;; Modes
 
 (defvar-keymap romacs-markdown-mode-map
   :doc "Keys of `romacs-markdown-mode'."
   "M-RET" #'romacs-markdown-insert-item
-  "C-c C-c" #'romacs-markdown-align-table
+  "C-c C-c" #'romacs-markdown-ctrl-c-ctrl-c
   "C-c C-o" #'romacs-markdown-follow-link
   "C-c '" #'romacs-markdown-edit-code
   "<remap> <indent-for-tab-command>" #'romacs-markdown-indent
