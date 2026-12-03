@@ -1,8 +1,11 @@
 //! Shared storage for the anchor registry, so a snapshot does not copy it:
-//! a vector of chunks (a clone copies a pointer per 64 entries, a write
-//! one chunk) and a hash trie (a clone is O(1), a write copies one path of
-//! 32-wide nodes). The vector is flat because a trie's levels cost a
-//! `make_mut` each on every tree write: 1.6x the markers row.
+//! a vector of 128-entry chunks under a 32-wide trie of chunk pointers,
+//! whose top level (at most 32 pointers) is held inline (a clone copies
+//! it, the first write after it one path), and a hash trie of entries (a
+//! clone is O(1), a write copies one path of 32-wide nodes). The trie is
+//! over chunks, not entries: one over entries paid a `make_mut` a level on
+//! every tree write, 1.6x the markers row; a flat directory of chunks made
+//! the first write after each snapshot copy a pointer per chunk.
 
 use std::hash::{BuildHasher, Hash};
 use std::sync::Arc;
@@ -11,21 +14,100 @@ const BITS: u32 = 5;
 const WIDTH: usize = 1 << BITS;
 const MASK: usize = WIDTH - 1;
 
-const CHUNK: usize = 64;
+/// Entries a chunk holds.
+const CHUNK: usize = 128;
 
-/// A vector of 64-entry chunks, each shared until written: a clone copies
-/// one pointer per chunk, and a write copies one chunk.
-#[derive(Clone)]
+/// A chunk of entries, or up to 32 children by the chunk number's bits.
+enum VNode<T> {
+    Leaf(Vec<T>),
+    Inner(Vec<Arc<VNode<T>>>),
+}
+
+impl<T: Clone> Clone for VNode<T> {
+    fn clone(&self) -> Self {
+        match self {
+            VNode::Leaf(items) => VNode::Leaf(items.clone()),
+            VNode::Inner(kids) => {
+                #[cfg(test)]
+                tests::count_refs(kids.len());
+                VNode::Inner(kids.clone())
+            }
+        }
+    }
+}
+
+/// A vector of chunks under a trie of chunk pointers, each node shared
+/// until written: a clone copies the top level (at most 32 pointers), and
+/// a write copies the O(log m) nodes above the chunk it touches, and it.
 pub(crate) struct PVec<T> {
-    chunks: Vec<Arc<Vec<T>>>,
+    /// Up to 32 subtrees, each `height` levels above its chunks.
+    top: Vec<Arc<VNode<T>>>,
+    height: u32,
     len: usize,
+}
+
+impl<T> Clone for PVec<T> {
+    fn clone(&self) -> Self {
+        #[cfg(test)]
+        tests::count_refs(self.top.len());
+        Self {
+            top: self.top.clone(),
+            height: self.height,
+            len: self.len,
+        }
+    }
 }
 
 impl<T> Default for PVec<T> {
     fn default() -> Self {
         Self {
-            chunks: Vec::new(),
+            top: Vec::new(),
+            height: 0,
             len: 0,
+        }
+    }
+}
+
+/// Chunk C's entries under NODE, SHIFT the bits its levels take.
+#[inline]
+fn chunk<T>(mut node: &VNode<T>, c: usize, mut shift: u32) -> &[T] {
+    loop {
+        match node {
+            VNode::Leaf(items) => return items,
+            VNode::Inner(kids) => {
+                shift -= BITS;
+                match kids.get((c >> shift) & MASK) {
+                    Some(kid) => node = kid,
+                    None => return &[],
+                }
+            }
+        }
+    }
+}
+
+/// A node at SHIFT bits above the chunks, empty.
+fn fresh<T>(shift: u32) -> Arc<VNode<T>> {
+    Arc::new(if shift == 0 {
+        VNode::Leaf(Vec::with_capacity(CHUNK))
+    } else {
+        VNode::Inner(Vec::with_capacity(WIDTH))
+    })
+}
+
+/// Chunk C's entries under NODE, unshared, made when it is the next one.
+#[inline]
+fn chunk_mut<T: Clone>(mut node: &mut Arc<VNode<T>>, c: usize, mut shift: u32) -> &mut Vec<T> {
+    loop {
+        match Arc::make_mut(node) {
+            VNode::Leaf(items) => return items,
+            VNode::Inner(kids) => {
+                shift -= BITS;
+                let k = (c >> shift) & MASK;
+                if k == kids.len() {
+                    kids.push(fresh(shift));
+                }
+                node = &mut kids[k];
+            }
         }
     }
 }
@@ -35,32 +117,58 @@ impl<T: Clone> PVec<T> {
         self.len
     }
 
+    #[inline]
     pub(crate) fn get(&self, i: usize) -> &T {
-        &self.chunks[i / CHUNK][i % CHUNK]
+        let (c, shift) = (i / CHUNK, BITS * self.height);
+        &chunk(&self.top[c >> shift], c, shift)[i % CHUNK]
     }
 
+    #[inline]
     pub(crate) fn get_mut(&mut self, i: usize) -> &mut T {
-        &mut Arc::make_mut(&mut self.chunks[i / CHUNK])[i % CHUNK]
+        let (c, shift) = (i / CHUNK, BITS * self.height);
+        &mut chunk_mut(&mut self.top[c >> shift], c, shift)[i % CHUNK]
     }
 
     pub(crate) fn push(&mut self, x: T) {
-        if self.len.is_multiple_of(CHUNK) {
-            self.chunks.push(Arc::new(Vec::with_capacity(CHUNK)));
+        let c = self.len / CHUNK;
+        if c >> (BITS * self.height) == WIDTH {
+            let below = std::mem::take(&mut self.top);
+            self.top = vec![Arc::new(VNode::Inner(below))];
+            self.height += 1;
         }
-        if let Some(last) = self.chunks.last_mut() {
-            Arc::make_mut(last).push(x);
+        let shift = BITS * self.height;
+        if c >> shift == self.top.len() {
+            self.top.push(fresh(shift));
         }
+        chunk_mut(&mut self.top[c >> shift], c, shift).push(x);
         self.len += 1;
     }
 
     /// How many of this vector's chunks are not shared with OTHER's.
     #[cfg(test)]
     pub(crate) fn unshared(&self, other: &Self) -> usize {
-        self.chunks
+        let same = other.height == self.height;
+        self.top
             .iter()
             .enumerate()
-            .filter(|(i, c)| !other.chunks.get(*i).is_some_and(|o| Arc::ptr_eq(c, o)))
-            .count()
+            .map(|(i, t)| unshared(t, other.top.get(i).filter(|_| same)))
+            .sum()
+    }
+}
+
+#[cfg(test)]
+fn unshared<T>(mine: &Arc<VNode<T>>, theirs: Option<&Arc<VNode<T>>>) -> usize {
+    if theirs.is_some_and(|t| Arc::ptr_eq(mine, t)) {
+        return 0;
+    }
+    match (&**mine, theirs.map(|t| &**t)) {
+        (VNode::Leaf(_), _) => 1,
+        (VNode::Inner(kids), Some(VNode::Inner(other))) => kids
+            .iter()
+            .enumerate()
+            .map(|(i, k)| unshared(k, other.get(i)))
+            .sum(),
+        (VNode::Inner(kids), _) => kids.iter().map(|k| unshared(k, None)).sum(),
     }
 }
 
@@ -204,8 +312,23 @@ fn put<K: Clone + Eq, V: Clone>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        static REFS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// A clone of the chunk directory copied N pointers.
+    pub(crate) fn count_refs(n: usize) {
+        REFS.with(|r| r.set(r.get() + n));
+    }
+
+    /// The pointers chunk directories copied since the last call.
+    pub(crate) fn take_copied_refs() -> usize {
+        REFS.with(|r| r.replace(0))
+    }
 
     #[test]
     fn a_vector_grows_and_shares_untouched_nodes() {
@@ -218,6 +341,25 @@ mod tests {
         *v.get_mut(1_234) = 7;
         assert_eq!((*v.get(1_234), *snap.get(1_234)), (7, 1_234));
         assert_eq!(v.unshared(&snap), 1);
+    }
+
+    #[test]
+    fn a_write_after_a_clone_copies_one_path_whatever_the_size() {
+        for n in [1_000, 100_000, 300_000] {
+            let mut v = PVec::default();
+            for i in 0..n {
+                v.push(i);
+            }
+            assert!((0..n).all(|i| *v.get(i) == i));
+            let _ = take_copied_refs();
+            let snap = v.clone();
+            *v.get_mut(n / 2) = 0;
+            v.push(n);
+            let copied = take_copied_refs();
+            assert!(copied <= WIDTH + 2 * 3 * WIDTH, "{n}: {copied}");
+            assert_eq!((*snap.get(n / 2), *v.get(n)), (n / 2, n));
+            assert!(v.unshared(&snap) <= 2);
+        }
     }
 
     #[test]

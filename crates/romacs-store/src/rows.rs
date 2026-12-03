@@ -502,4 +502,26 @@ mod tests {
         assert_eq!(follow(rows.head(), later, 2), Some(2));
         assert_eq!(follow(rows.head(), later, tail), None);
     }
+
+    /// Sol's probe (S1): one named row and one publish a frame. A flat
+    /// directory copied a pointer per 64 anchors a frame (Θ(n²) over n
+    /// frames); the trie copies its top level and the paths a frame
+    /// writes, at most 3 × 32 pointers whatever the transcript's size.
+    #[test]
+    fn frame_writes_do_not_copy_the_whole_anchor_directory() {
+        use crate::persist::tests::take_copied_refs;
+        fn copies(frames: usize) -> usize {
+            let mut rows = Rows::<V>::open(HOLE_KEY, &[]).expect("opens");
+            let _ = take_copied_refs();
+            for token in 0..frames as u64 {
+                rows.append(&[named("tool", token)]).expect("appends");
+                rows.publish();
+            }
+            take_copied_refs()
+        }
+        for frames in [64, 128, 4_096, 16_384] {
+            let copied = copies(frames);
+            assert!(copied <= frames * 3 * 32, "{frames} frames copied {copied}");
+        }
+    }
 }

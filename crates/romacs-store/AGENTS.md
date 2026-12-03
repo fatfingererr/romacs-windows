@@ -43,8 +43,8 @@ data, edited by serializable ops and transactions.
 
 ## Traps
 
-- A snapshot copies a pointer per 64 anchors or overlays; then each edit
-  copies the chunks its paths touch.
+- A snapshot shares the anchors' and overlays' chunks under a trie; its first
+  edit copies the trie's top (32 pointers) and the paths and chunks it touches.
 
 ## Decisions
 
