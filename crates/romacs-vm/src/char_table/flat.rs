@@ -35,7 +35,7 @@ pub(crate) struct FlatTable {
     chain: Box<[(Version, u64)]>,
     /// The process's char table writes (`super::writes`) when CHAIN was
     /// last found current: while none is made since, it still is.
-    // CELL(Plain)
+    // CELL(Plain): a write count.
     checked: Cell<u64>,
     ascii: [Value; 128],
     // CELL(Passing): A char table's view, filled under a shared borrow with copies of the table's
@@ -85,7 +85,7 @@ pub(crate) struct FlatTables {
     /// Counts the times a view was made current.
     clock: u64,
     /// The view found last: the one a run of reads asks for again.
-    // CELL(Plain)
+    // CELL(Plain): an index into `views`.
     last: Cell<usize>,
     views: Vec<FlatTable>,
 }

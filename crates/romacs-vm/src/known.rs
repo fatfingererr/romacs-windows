@@ -194,6 +194,7 @@ known! {
     AutoSaveTimeout = "auto-save-timeout",
     NumNonmacroInputEvents = "num-nonmacro-input-events",
     SpecialEventMap = "special-event-map",
+    RomacsCommandLoopLevel = "romacs--command-loop-level",
     RomacsMinibufLevel = "romacs--minibuf-level",
     RomacsLastAutoSave = "romacs--last-auto-save",
     RomacsLastNonMinibufferSize = "romacs--last-non-minibuffer-size",
@@ -443,6 +444,9 @@ known! {
     BufferDisplayTable = "buffer-display-table",
     StandardDisplayTable = "standard-display-table",
     DisplayTable = "display-table",
+    // The options `show-paren--locate-near-paren' reads (prims/show_paren.rs).
+    ShowParenWhenPointInsideParen = "show-paren-when-point-inside-paren",
+    ShowParenWhenPointInPeriphery = "show-paren-when-point-in-periphery",
 }
 
 impl Known {

@@ -82,7 +82,7 @@ mod on {
         fn charge(&mut self, now: std::time::Instant, frames: impl FnOnce() -> String) {
             let wall = now.duration_since(self.last);
             self.last = now;
-            let leaf = self.mutator.stack.last().copied().unwrap_or("-");
+            let leaf = self.stack.last().copied().unwrap_or("-");
             match self.segments.iter_mut().find(|s| s.leaf == leaf) {
                 Some(segment) => {
                     segment.wall += wall;
@@ -127,6 +127,10 @@ mod on {
         static PROBE: RefCell<Probe> = RefCell::new(Probe::new());
     }
 
+    pub(crate) fn recording() -> bool {
+        PROBE.with(|probe| probe.try_borrow().map_or(true, |probe| probe.out.is_some()))
+    }
+
     fn frames(vm: Option<&crate::Vm>) -> String {
         let Some(vm) = vm else { return "(no-vm)".into() };
         let names: Vec<&str> = vm.mutator.backtrace.frames.iter().rev().take(4)
@@ -167,7 +171,10 @@ mod on {
 }
 
 #[cfg(feature = "safepoint-gap-probe")]
-pub(crate) use on::{enter, exit, safepoint};
+pub(crate) use on::{enter, exit, recording, safepoint};
+
+#[cfg(not(feature = "safepoint-gap-probe"))]
+pub(crate) fn recording() -> bool { false }
 
 #[cfg(not(feature = "safepoint-gap-probe"))]
 #[inline]

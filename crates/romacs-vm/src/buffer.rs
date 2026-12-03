@@ -633,6 +633,22 @@ impl Vm {
             _ => Err("buffer required".into()),
         }
     }
+    /// The published owner identity, as read by the display.
+    pub(super) fn busy_buffer_id(&self, buffer: Value) -> Option<u64> {
+        let id = self.buffer_state(buffer).ok()?.display_id;
+        (id != 0).then_some(id)
+    }
+
+    /// Publish an identity on the first parked turn in BUFFER.
+    pub(super) fn assign_busy_buffer_id(&mut self, buffer: Value) -> Option<u64> {
+        if let Some(id) = self.busy_buffer_id(buffer) { return Some(id); }
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let state = self.buffer_state_mut(buffer).ok()?;
+        state.display_id = NEXT.fetch_add(1, Ordering::Relaxed);
+        Some(state.display_id)
+    }
+
     /// BUFFER's point as a character position, multibyte or unibyte.
     pub(crate) fn buffer_point_position(&self, buffer: Value) -> Result<i64> {
         match self.object(buffer)? {
@@ -948,6 +964,7 @@ impl Vm {
                 state.kill();
                 **b = bytes::ByteBuffer::empty(state, retained);
             }
+            // HOST(pure): the buffer's own state, not a process
             Object::Buffer(b) => b.kill(retained),
             _ => unreachable!("buffer"),
         }

@@ -155,6 +155,19 @@ impl<'a> View<'a> {
             Body::Unibyte(b) => b.bytes.len(),
         }
     }
+    /// SYNTAX_WITH_FLAGS of C, the character at AT: its `syntax-table'
+    /// property's when the scan honours them, else the table's.
+    #[inline]
+    fn syntax_of(&self, c: u32, at: Pos) -> i32 {
+        #[cfg(test)]
+        READS.with(|n| n.set(n.get() + 1));
+        if self.properties
+            && let Some(value) = self.property(at.byte) {
+            if self.vm.is_syntax_table(value) { return cons_code(self.vm, self.vm.char_table_get(value, c as usize).unwrap_or(Value::NIL)); }
+            if value.tag_is(3) { return cons_code(self.vm, value); }
+        }
+        scan::Text::table_syntax(self, c)
+    }
     #[inline]
     fn property(&self, byte: usize) -> Option<Value> {
         match self.body {
@@ -233,16 +246,12 @@ impl scan::Text for View<'_> {
     }
     #[inline]
     fn syntax(&self, at: Pos) -> i32 {
-        #[cfg(test)]
-        READS.with(|n| n.set(n.get() + 1));
+        self.read(at).1
+    }
+    #[inline]
+    fn read(&self, at: Pos) -> (u32, i32) {
         let c = self.char_at(at);
-        if self.properties {
-            if let Some(value) = self.property(at.byte) {
-                if self.vm.is_syntax_table(value) { return cons_code(self.vm, self.vm.char_table_get(value, c as usize).unwrap_or(Value::NIL)); }
-                if value.tag_is(3) { return cons_code(self.vm, value); }
-            }
-        }
-        self.table_syntax(c)
+        (c, self.syntax_of(c, at))
     }
     #[inline]
     fn table_syntax(&self, c: u32) -> i32 {
@@ -259,6 +268,10 @@ impl scan::Text for View<'_> {
     fn pass(&self, at: Pos, limit: i64, plain: impl Fn(u8, i32) -> bool) -> scan::Passed {
         let nothing = scan::Passed { to: at, last: None, before: None };
         let Body::Multibyte(text, ref reader) = self.body else { return nothing };
+        // An armed handover counts each character passed as a step, so the
+        // summaries take over where a char-by-char scan would have.
+        let armed = self.handover.get() == 1;
+        let limit = if armed { limit.min(at.char + i64::from(self.countdown.get()) - 1) } else { limit };
         let accepts = |byte: u8| byte < 0x80 && plain(byte, self.table_syntax(u32::from(byte)));
         // Most runs in code are short: one that ends at once reads no more.
         if at.char >= limit || !self.ahead(text, at.byte).first().is_some_and(|&byte| accepts(byte)) {
@@ -292,6 +305,10 @@ impl scan::Text for View<'_> {
                 break;
             }
         }
+        if armed {
+            let passed = u32::try_from(pos.char - at.char).unwrap_or(u32::MAX);
+            self.countdown.set(self.countdown.get().saturating_sub(passed).max(1));
+        }
         #[cfg(test)]
         PASSED.with(|n| n.set(n.get() + usize::try_from(pos.char - at.char).unwrap_or(0)));
         let syntax = |byte: Option<u8>| byte.map(|byte| self.table_syntax(u32::from(byte)));
@@ -310,6 +327,12 @@ impl Op {
             [code.integer_value().expect("saved scan operation") as usize]
     }
 }
+
+/// A paren query of `crate::prims::show_paren`: is the paren after a
+/// position unescaped, is that character an unescaped paren, or which
+/// paren is near point, also just inside it (INSIDE) or at the code's edge
+/// of its line (PERIPHERY).
+pub(crate) enum NearParen { Unescaped(Value), Categorize(Value), Locate { inside: bool, periphery: bool } }
 
 /// What a scan asks for next.
 pub(crate) enum Outcome {
@@ -703,6 +726,39 @@ impl Leaf<'_> {
         }
         Ok(())
     }
+    /// paren.el's paren near point (`crate::syntax_scan::near_paren`) in the
+    /// current buffer, read through the scan's view: t or nil for
+    /// `Unescaped', else (DIR . OUTSIDE) or nil.
+    pub(crate) fn near_paren(&mut self, query: NearParen) -> super::super::Out {
+        use crate::syntax_scan::near_paren::{self as near, Bounds, Line};
+        let line = match query {
+            NearParen::Locate { periphery: true, .. } => {
+                let edge = |leaf: &mut Self, end| leaf.line_field_position(Value::NIL, end)
+                    .map(|v| v.integer_value().expect("line position"));
+                Some(Line { bol: edge(self, false)?, eol: edge(self, true)? })
+            }
+            _ => None,
+        };
+        let (_, options) = self.syntax_options(None)?;
+        let index = self.vm.buffer_index().map_err(Fault::Error)?;
+        let (begv, zv, point) = self.syntax_bounds(index)?;
+        let table = self.vm.buffer_syntax_table(index);
+        self.vm.flatten_table(table);
+        let view = View::new(self.vm, index, table, options.propertize_done.is_some(), false);
+        let bounds = Bounds { begv, zv };
+        let paren = match query {
+            NearParen::Unescaped(pos) => {
+                let unescaped = near::unescaped(&view, bounds, self.fix_position(pos)?);
+                return Ok(if unescaped { Value::TRUE } else { Value::NIL });
+            }
+            NearParen::Categorize(pos) => near::categorize(&view, bounds, self.fix_position(pos)?),
+            NearParen::Locate { inside, .. } => near::locate(&view, bounds, point.char, inside, line),
+        };
+        let Some((dir, outside)) = paren else { return Ok(Value::NIL) };
+        let int = |n: i64| Value::integer(n).expect("buffer position");
+        Ok(self.cons(int(dir), int(outside)))
+    }
+
     /// parse_sexp_propertize's check after `internal--syntax-propertize'.
     pub(crate) fn syntax_propertize_check(&mut self, charpos: i64, chars_modiff: i64) -> std::result::Result<(), Fault> {
         if self.syntax_chars_modiff()? != chars_modiff {

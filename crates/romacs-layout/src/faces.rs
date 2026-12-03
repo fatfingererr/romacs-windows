@@ -3,18 +3,39 @@
 //! the face's content, for as long as the font rules hold; a frame then
 //! publishes the faces its windows show from what is kept, binding the
 //! characters their text draws, and no layout resolves a font it has
-//! resolved before.
+//! resolved before. A batch session realises its faces in character cells
+//! instead (`Cells`): no font is asked, and each character takes the
+//! columns the VM's width rule gives it.
 use crate::glyphless::{self, Glyphless};
 use crate::{Metrics, color, font_request, is_icon, px, underline_placement, warn_once};
 use romacs_display_protocol::font::{ResolvedCharGlyph, ResolvedFont, ResolvedFontId, ResolvedGlyphId};
 use romacs_display_protocol::{Color, FaceId, FrameGlyphBuffer};
 use romacs_font::{FontRequest, FontResolver};
 use romacs_layout_input::cluster::is_composition_joiner;
-use romacs_layout_input::{Face, NoFont, UnderlineRules};
+use romacs_layout_input::{Columns, Face, NoFont, UnderlineRules};
 use rustc_hash::FxHashMap;
 use std::cell::{OnceCell, RefCell};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
+
+/// What one layout realises faces in: the fonts a resolver finds, or a
+/// batch session's character cells LINE tall and COL wide, a character
+/// taking the COLUMNS the VM's width rule gives it for this layout.
+pub(crate) enum Fonts<'a> {
+    Resolver(&'a mut FontResolver),
+    Cells { line: f32, col: f32, columns: &'a dyn Columns },
+}
+
+impl Fonts<'_> {
+    /// The resolver fonts come from; none for cells.
+    pub(crate) fn resolver(&mut self) -> Option<&mut FontResolver> {
+        match self { Fonts::Resolver(resolver) => Some(resolver), Fonts::Cells { .. } => None }
+    }
+    /// The same fonts, borrowed for less.
+    pub(crate) fn reborrow(&mut self) -> Fonts<'_> {
+        match self { Fonts::Resolver(resolver) => Fonts::Resolver(resolver), Fonts::Cells { line, col, columns } => Fonts::Cells { line: *line, col: *col, columns: *columns } }
+    }
+}
 
 /// A character as one face shows it.
 #[derive(Clone, Debug)]
@@ -38,15 +59,19 @@ struct Boxes {
     digits: Option<Rc<Realized>>,
 }
 
-/// One face as layout uses it: the font it asked for after its fallbacks,
-/// the font it got, its metrics, and what each character asked of it so
-/// far shows as.
+/// The font a face asked for after its fallbacks, and the font it got.
+struct Font {
+    request: FontRequest,
+    primary: ResolvedFont,
+}
+
+/// One face as layout uses it: its font (none in cells), its metrics, and
+/// what each character asked of it so far shows as.
 pub(crate) struct Realized {
     face: Face,
     /// The default face's family and size, tried when its own fail.
     fallback: Option<(String, u32)>,
-    request: FontRequest,
-    pub(crate) primary: ResolvedFont,
+    font: Option<Font>,
     pub(crate) metrics: Metrics,
     /// Its font has an advance per glyph: ASCII is bound too.
     per_glyph: bool,
@@ -116,12 +141,16 @@ impl Faces {
     /// had falls back to DEFAULT's family and then to `monospace` (GNU
     /// falls back to the frame's font), a font without a positive advance
     /// to its space or half its size.
-    pub(crate) fn realize(&mut self, face: &Face, default: Option<&Face>, resolver: &mut FontResolver) -> Result<Rc<Realized>, String> {
+    pub(crate) fn realize(&mut self, face: &Face, default: Option<&Face>, fonts: &mut Fonts<'_>) -> Result<Rc<Realized>, String> {
         let fallback = fallback_of(default);
         let hash = key_hash(face, fallback);
         let same = |kept: &&Rc<Realized>| kept.face == *face && kept.fallback.as_ref().map(|(family, size)| (family.as_str(), *size)) == fallback;
         if let Some(kept) = self.by_key.get(&hash).and_then(|kept| kept.iter().find(same)) { return Ok(kept.clone()); }
-        let made = Rc::new(realize(face, fallback, resolver)?);
+        let made = match fonts {
+            Fonts::Cells { line, col, .. } => Realized::cell(face, fallback, (*line, *col)),
+            Fonts::Resolver(resolver) => realize(face, fallback, resolver)?,
+        };
+        let made = Rc::new(made);
         self.by_key.entry(hash).or_default().push(made.clone());
         Ok(made)
     }
@@ -171,14 +200,33 @@ fn realize(face: &Face, fallback: Option<(&str, u32)>, resolver: &mut FontResolv
         foreground: color(face.foreground),
         background: color(face.background),
         face: face.clone(),
-        request,
-        primary,
+        font: Some(Font { request, primary }),
         chars: RefCell::default(),
         boxes: OnceCell::new(),
     })
 }
 
 impl Realized {
+    /// FACE in character cells LINE tall and COL wide: its baseline at
+    /// the row's bottom, no font, and no box that grows the row.
+    fn cell(face: &Face, fallback: Option<(&str, u32)>, (line, col): (f32, f32)) -> Realized {
+        Realized {
+            fallback: fallback.map(|(family, size)| (family.to_owned(), size)),
+            metrics: (line, line, col, col),
+            per_glyph: false,
+            foreground: color(face.foreground),
+            background: color(face.background),
+            face: face.clone(),
+            font: None,
+            chars: RefCell::default(),
+            boxes: OnceCell::new(),
+        }
+    }
+
+    /// Its font; only a face realised in cells has none, and nothing that
+    /// needs a font (publishing, a glyphless box) reaches one.
+    fn font(&self) -> &Font { self.font.as_ref().expect("a face in character cells asked for its font") }
+
     /// Its box, when it has one.
     pub(crate) fn boxed(&self) -> Option<romacs_layout_input::BoxLine> { self.face.decor.boxed }
 
@@ -192,11 +240,13 @@ impl Realized {
     }
 
     /// What CH shows as in this face: kept, or resolved now.
-    pub(crate) fn bound(&self, ch: char, faces: &mut Faces, resolver: &mut FontResolver) -> Bound {
+    pub(crate) fn bound(&self, ch: char, faces: &mut Faces, fonts: &mut Fonts<'_>) -> Bound {
         // ASCII is the face's own font (face_for_char); only a font with
         // an advance per glyph binds it, and never a control character.
         if ch.is_ascii() && (!self.per_glyph || ch.is_ascii_control()) { return Bound::Cell; }
         if let Some(kept) = self.chars.borrow().get(&ch) { return kept.clone(); }
+        // In cells, every character is one: its columns make its advance.
+        let Some(resolver) = fonts.resolver() else { return Bound::Cell };
         let bound = self.resolve(ch, faces, resolver);
         self.chars.borrow_mut().insert(ch, bound.clone());
         bound
@@ -206,7 +256,8 @@ impl Realized {
         let icon = is_icon(ch);
         if !ch.is_ascii() && !icon && is_composition_joiner(ch) { return Bound::Cell; }
         // Icons are bound from the resolver's one answer for them.
-        let answer = if icon { resolver.resolve_sole(&self.request, ch).cloned() } else { resolver.resolve_char(&self.request, ch) };
+        let request = &self.font().request;
+        let answer = if icon { resolver.resolve_sole(request, ch).cloned() } else { resolver.resolve_char(request, ch) };
         match answer {
             Ok(resolution) => {
                 let rise = rise_of(&resolution.font);
@@ -214,7 +265,7 @@ impl Realized {
                 Bound::Font(resolution.glyph, rise)
             }
             Err(error) if ch.is_ascii() => {
-                warn_once(format!("{ch:?} in {:?}: {error}", self.request.family));
+                warn_once(format!("{ch:?} in {:?}: {error}", self.font().request.family));
                 Bound::Cell
             }
             Err(error) => {
@@ -228,30 +279,34 @@ impl Realized {
     /// `glyphless-char` and its box in the face's foreground.
     fn glyphless(&self, ch: char, faces: &mut Faces, resolver: &mut FontResolver) -> Bound {
         let boxes = self.boxes(faces, resolver);
-        let digit_font = boxes.digits.as_ref().map(|digits| &digits.primary);
+        let digit_font = boxes.digits.as_ref().map(|digits| &digits.font().primary);
         let mut extents = |text: &str| digit_font.and_then(|font| resolver.ink_extents(font, text));
         let glyph = glyphless::layout(&faces.no_font, ch, boxes.base, &mut extents);
-        let binding = ResolvedCharGlyph { resolved_font_id: self.primary.id, glyph_id: ResolvedGlyphId::new(0), advance_px: px::signed(i64::from(glyph.width)) };
-        Bound::Glyphless(binding, rise_of(&self.primary), Rc::new(glyph))
+        let primary = &self.font().primary;
+        let binding = ResolvedCharGlyph { resolved_font_id: primary.id, glyph_id: ResolvedGlyphId::new(0), advance_px: px::signed(i64::from(glyph.width)) };
+        Bound::Glyphless(binding, rise_of(primary), Rc::new(glyph))
     }
 
     fn boxes(&self, faces: &mut Faces, resolver: &mut FontResolver) -> &Boxes {
         self.boxes.get_or_init(|| {
             let face = &self.face;
             let small = Face { pixel_size: (face.pixel_size * glyphless::DIGIT_SCALE).round().max(1.0), decor: romacs_layout_input::Decor::default(), ..face.clone() };
-            let digits = faces.realize(&small, None, resolver).ok();
-            let width = resolver.ink_extents(&self.primary, "x").map_or(self.metrics.2, |x| x.width);
+            let digits = faces.realize(&small, None, &mut Fonts::Resolver(resolver)).ok();
+            let primary = &self.font().primary;
+            let width = resolver.ink_extents(primary, "x").map_or(self.metrics.2, |x| x.width);
             let width = px::whole(width);
-            Boxes { base: glyphless::Base { ascent: px::whole(self.primary.ascent_px), descent: px::whole(self.primary.descent_px), width }, digits }
+            Boxes { base: glyphless::Base { ascent: px::whole(primary.ascent_px), descent: px::whole(primary.descent_px), width }, digits }
         })
     }
 
     /// The advance CH takes in this face: its glyph's, else the face's
-    /// nominal one; an icon is one column in any family and size.
-    pub(crate) fn advance(&self, ch: char, faces: &mut Faces, resolver: &mut FontResolver) -> f32 {
+    /// nominal one; an icon is one column in any family and size. In
+    /// cells, the columns the width rule gives it.
+    pub(crate) fn advance(&self, ch: char, faces: &mut Faces, fonts: &mut Fonts<'_>) -> f32 {
         let cell = self.metrics.2;
         if ch.is_ascii() && !self.per_glyph || is_icon(ch) { return cell; }
-        match self.bound(ch, faces, resolver) {
+        if let Fonts::Cells { columns, .. } = fonts { return px::of(columns.columns(ch)) * cell; }
+        match self.bound(ch, faces, fonts) {
             Bound::Cell => cell,
             Bound::Font(glyph, _) | Bound::Glyphless(glyph, ..) => glyph.advance_px,
         }
@@ -261,26 +316,27 @@ impl Realized {
     /// those of the font it is shown in, which a character outside this
     /// face's font takes from its fontset; the face's otherwise, as for
     /// every ASCII character.
-    pub(crate) fn rise(&self, ch: char, faces: &mut Faces, resolver: &mut FontResolver) -> (f32, f32) {
+    pub(crate) fn rise(&self, ch: char, faces: &mut Faces, fonts: &mut Fonts<'_>) -> (f32, f32) {
         let face = (self.metrics.0, self.metrics.1);
         if ch.is_ascii() { return face; }
-        match self.bound(ch, faces, resolver) {
+        match self.bound(ch, faces, fonts) {
             Bound::Cell => face,
             Bound::Font(_, rise) | Bound::Glyphless(_, rise, _) => rise,
         }
     }
 
     /// CH's box, when no font has CH.
-    pub(crate) fn boxed_char(&self, ch: char, faces: &mut Faces, resolver: &mut FontResolver) -> Option<Rc<glyphless::Glyph>> {
+    pub(crate) fn boxed_char(&self, ch: char, faces: &mut Faces, fonts: &mut Fonts<'_>) -> Option<Rc<glyphless::Glyph>> {
         if ch.is_ascii() { return None; }
-        match self.bound(ch, faces, resolver) {
+        match self.bound(ch, faces, fonts) {
             Bound::Glyphless(_, _, glyph) => Some(glyph),
             _ => None,
         }
     }
 
-    /// The face a glyphless glyph's text shows in and its nominal advance.
-    pub(crate) fn digits(&self, faces: &mut Faces, resolver: &mut FontResolver) -> Option<Rc<Realized>> {
+    /// The face a glyphless glyph's text shows in; none in cells.
+    pub(crate) fn digits(&self, faces: &mut Faces, fonts: &mut Fonts<'_>) -> Option<Rc<Realized>> {
+        let resolver = fonts.resolver()?;
         self.boxes(faces, resolver).digits.clone()
     }
 
@@ -288,16 +344,17 @@ impl Realized {
     /// font, and where RULES put its underline.
     fn publish(&self, frame: &mut FrameGlyphBuffer, id: FaceId, rules: UnderlineRules) {
         let face = &self.face;
+        let Font { request, primary } = self.font();
         let line = |line: Option<romacs_layout_input::Line>| line.map_or((0, None), |l| (l.style, l.color.map(color)));
         let ((underline, underline_color), (strike, strike_color), (overline, overline_color)) =
             (line(face.decor.underline), line(face.decor.strike), line(face.decor.overline));
-        frame.set_face_with_font(id, self.foreground, Some(self.background), &self.request.family, face.weight, face.italic, self.request.pixel_size,
+        frame.set_face_with_font(id, self.foreground, Some(self.background), &request.family, face.weight, face.italic, request.pixel_size,
             underline, underline_color, strike, strike_color, overline, overline_color, false);
-        frame.fonts.entry(self.primary.id).or_insert_with(|| self.primary.clone());
-        let placement = underline_placement(face, &self.primary, rules);
+        frame.fonts.entry(primary.id).or_insert_with(|| primary.clone());
+        let placement = underline_placement(face, primary, rules);
         let Some(published) = frame.faces.get_mut(&id) else { return };
-        published.default_resolved_font_id = Some(self.primary.id);
-        (published.font_ascent, published.font_descent) = (px::whole(self.primary.ascent_px), px::whole(self.primary.descent_px));
+        published.default_resolved_font_id = Some(primary.id);
+        (published.font_ascent, published.font_descent) = (px::whole(primary.ascent_px), px::whole(primary.descent_px));
         (published.underline_placement, published.underline_thickness) = placement;
         if let Some(boxed) = face.decor.boxed {
             use romacs_display_protocol::face::{BoxLineWidth, BoxType};
@@ -309,8 +366,8 @@ impl Realized {
     }
 
     /// Bind CH in ID of FRAME as this face shows it; false when no font has it.
-    fn bind(&self, frame: &mut FrameGlyphBuffer, id: FaceId, ch: char, faces: &mut Faces, resolver: &mut FontResolver) -> bool {
-        match self.bound(ch, faces, resolver) {
+    fn bind(&self, frame: &mut FrameGlyphBuffer, id: FaceId, ch: char, faces: &mut Faces, fonts: &mut Fonts<'_>) -> bool {
+        match self.bound(ch, faces, fonts) {
             Bound::Cell => true,
             Bound::Glyphless(..) => false,
             Bound::Font(glyph, _) => {
@@ -375,10 +432,10 @@ impl<'a> Table<'a> {
     pub(crate) fn len(&self) -> usize { self.faces.len() }
 
     /// The face at INDEX, realised.
-    pub(crate) fn get(&mut self, index: usize, faces: &mut Faces, resolver: &mut FontResolver) -> Result<Rc<Realized>, String> {
+    pub(crate) fn get(&mut self, index: usize, faces: &mut Faces, fonts: &mut Fonts<'_>) -> Result<Rc<Realized>, String> {
         if let Some(kept) = self.realized.get(index).and_then(Option::as_ref) { return Ok(kept.clone()); }
         let face = self.faces.get(index).ok_or("missing face")?;
-        let made = faces.realize(face, self.faces.first(), resolver)?;
+        let made = faces.realize(face, self.faces.first(), fonts)?;
         self.realized[index] = Some(made.clone());
         Ok(made)
     }
@@ -393,7 +450,7 @@ impl<'a> Table<'a> {
 /// not published answers zeros.
 #[allow(clippy::too_many_arguments, reason = "one window's publication: its table, what it shows, and where it goes")]
 pub(crate) fn publish(table: &mut Table, shown: &[Shows], keep: impl Fn(usize) -> bool, frame: &mut FrameGlyphBuffer, face_base: u32,
-                      rules: UnderlineRules, faces: &mut Faces, resolver: &mut FontResolver) -> Result<(Vec<Metrics>, Glyphless), String> {
+                      rules: UnderlineRules, faces: &mut Faces, resolver: &mut Fonts<'_>) -> Result<(Vec<Metrics>, Glyphless), String> {
     let count = table.len();
     let mut metrics = Vec::with_capacity(count);
     let mut glyphless = Glyphless::default();
@@ -435,7 +492,7 @@ pub(crate) fn publish(table: &mut Table, shown: &[Shows], keep: impl Fn(usize) -
         let shown_in = glyphless::Faces { digits: digit_face.as_ref().map(|d| (digits, d.metrics.2)), line, spare };
         for ch in unresolved {
             if let Bound::Glyphless(_, _, glyph) = real.bound(ch, faces, resolver) {
-                glyphless.bind(frame, (index, id), &real.primary, ch, (*glyph).clone(), shown_in);
+                glyphless.bind(frame, (index, id), &real.font().primary, ch, (*glyph).clone(), shown_in);
             }
         }
     }
@@ -443,7 +500,7 @@ pub(crate) fn publish(table: &mut Table, shown: &[Shows], keep: impl Fn(usize) -
 }
 
 /// Bind the printable ASCII characters of ASCII, a bit each, in ID.
-fn bind_ascii(real: &Realized, frame: &mut FrameGlyphBuffer, id: FaceId, ascii: u128, faces: &mut Faces, resolver: &mut FontResolver) {
+fn bind_ascii(real: &Realized, frame: &mut FrameGlyphBuffer, id: FaceId, ascii: u128, faces: &mut Faces, resolver: &mut Fonts<'_>) {
     for code in (0x20u8..0x7f).filter(|&code| ascii >> code & 1 == 1) {
         real.bind(frame, id, char::from(code), faces, resolver);
     }

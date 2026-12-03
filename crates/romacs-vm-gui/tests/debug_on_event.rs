@@ -82,6 +82,8 @@ fn sigusr2_breaks_a_long_motion_into_the_debugger() {
     assert_eq!(debugger_line_after("motion", r#"(switch-to-buffer (generate-new-buffer "big"))
 (insert (make-string 100000000 ?\n))
 (goto-char 1)"#, "(vertical-motion 100000000)"), "DEBUGGER (error (quit))");
+    assert_eq!(debugger_line_after("motion-up", r#"(switch-to-buffer (generate-new-buffer "big"))
+(insert (make-string 100000000 ?\n))"#, "(vertical-motion -100000000)"), "DEBUGGER (error (quit))");
 }
 
 #[test]

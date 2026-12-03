@@ -49,8 +49,27 @@ impl Default for InputStream {
     }
 }
 
+impl InputStream {
+    pub(crate) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
+        self.cells.iter_mut().chain(&mut self.keys).chain(&mut self.raw_keys).for_each(visit);
+    }
+}
+
+/// The keys of one in-flight command, kept with that command across lends.
+#[derive(Default)]
+pub(crate) struct CommandKeys {
+    keys: Vec<Value>,
+    single_key_start: usize,
+    raw_keys: Vec<Value>,
+}
+
+impl CommandKeys {
+    pub(crate) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
+        self.keys.iter_mut().chain(&mut self.raw_keys).for_each(visit);
+    }
+}
+
 /// A write to a stream: the one door its fields have.
-#[derive(Clone, Copy)]
 pub(crate) enum Store<'a> {
     /// Context cell I becomes the value.
     Cell(u16, Value),
@@ -64,6 +83,8 @@ pub(crate) enum Store<'a> {
     SingleStart(usize),
     /// The raw keys of the read that ended.
     RawKeys(&'a [Value]),
+    /// Exchange an in-flight command's keys at an owner turn's lend.
+    ExchangeKeys(&'a mut CommandKeys),
 }
 
 /// The streams (GNU's `all_kboards`), reached through `Vm::streams` and
@@ -123,12 +144,17 @@ impl Streams {
             Store::TruncateKeys(n) => stream.keys.truncate(n),
             Store::SingleStart(n) => stream.single_key_start = n,
             Store::RawKeys(keys) => stream.raw_keys = keys.to_vec(),
+            Store::ExchangeKeys(state) => {
+                std::mem::swap(&mut stream.keys, &mut state.keys);
+                std::mem::swap(&mut stream.single_key_start, &mut state.single_key_start);
+                std::mem::swap(&mut stream.raw_keys, &mut state.raw_keys);
+            },
         }
     }
     /// Every Value the streams hold, for the collector to mark and rewrite.
     pub(crate) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
         for stream in &mut self.table {
-            stream.cells.iter_mut().chain(stream.keys.iter_mut()).chain(stream.raw_keys.iter_mut()).for_each(&mut *visit);
+            stream.visit_values(visit);
         }
     }
 }
@@ -161,6 +187,7 @@ impl Act {
 #[derive(Default)]
 pub(crate) struct Reads {
     acts: Vec<Act>,
+    pub(super) preview: Option<super::keyseq::Preview>,
     /// The reader's Lisp calls so far: a map taken at one count is current
     /// while the count stays (no Lisp ran since).
     pub(super) callouts: u64,
@@ -185,8 +212,12 @@ impl Reads {
     pub(crate) fn idle(&self) -> bool {
         self.acts.is_empty()
     }
+    pub(crate) fn waiting_for_first_command_key(&self) -> bool {
+        matches!(&self.acts[..], [act] if act.keyseq.as_ref().is_some_and(KeyseqFrame::waiting_for_first_command_key))
+    }
     /// Every Value the live reads hold, for the collector to mark and rewrite.
     pub(crate) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
+        if let Some(preview) = &mut self.preview { preview.pending.iter_mut().for_each(&mut *visit); }
         for act in &mut self.acts {
             visit(&mut act.result);
             if let Some((_, value)) = &mut act.write { visit(value); }

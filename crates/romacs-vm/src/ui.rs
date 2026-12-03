@@ -86,6 +86,17 @@ impl Drop for UiKey {
 const _: fn() = || { fn send<T: Send>() {} send::<UiKey>(); };
 
 impl Vm {
+    /// Refuse a nested turn while a host call has borrowed the map, this
+    /// entry, or owns the input during a read.
+    pub(super) fn ui_switch_blocked(&self) -> bool {
+        UIS.with(|uis| {
+            let Ok(entries) = uis.try_borrow_mut() else { return true };
+            self.ui_key.as_ref().and_then(|key| entries.get(&key.0)).is_some_and(|entry| {
+                entry.try_borrow_mut().map_or(true, |ui| ui.host_wait.is_some())
+            })
+        })
+    }
+
     /// This VM's entry on this thread, if it has one.
     fn ui_lookup(&self) -> Option<UiEntry> {
         let key = self.ui_key.as_ref()?.0;
@@ -189,8 +200,8 @@ mod tests {
 
     struct NoLayout;
     impl LayoutHost for NoLayout {
-        fn measure(&mut self, _: &MeasureInput) -> Result<Measured, String> { Err("none".into()) }
-        fn lay_out(&mut self, _: &FrameSnapshot) -> Result<Vec<WindowEnd>, String> { Err("none".into()) }
+        fn measure(&mut self, _: &MeasureInput, _: &dyn romacs_layout_input::Columns) -> Result<Measured, String> { Err("none".into()) }
+        fn lay_out(&mut self, _: &FrameSnapshot, _: &dyn romacs_layout_input::Columns) -> Result<Vec<WindowEnd>, String> { Err("none".into()) }
     }
 
     struct NoKeys;

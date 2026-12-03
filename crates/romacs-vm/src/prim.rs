@@ -1145,7 +1145,7 @@ mod leaf {
             string: Value,
             properties: &[(crate::properties::Key, Value)],
         ) -> std::result::Result<Value, Fault> {
-            let view = self.string_ref(string).ok_or(Fault::Wrong("stringp", string))?;
+            let view = self.string_ref(string).ok_or_else(|| Fault::Wrong("stringp", string))?;
             let mut copy = data::LispString::from_bytes(data::StrBytes::from_slice(view.bytes), view.multibyte);
             if let Some(data::Object::String(s) | data::Object::RawString(s)) = self.vm.object_if(string) {
                 copy.properties = s.properties.clone();
@@ -2290,7 +2290,7 @@ mod leaf {
     mod word_motion;
     mod field;
     mod syntax_scan;
-    pub(crate) use syntax_scan::{Op as SyntaxOp, Outcome as SyntaxOutcome};
+    pub(crate) use syntax_scan::{NearParen, Op as SyntaxOp, Outcome as SyntaxOutcome};
     mod face;
     pub(crate) use face::{FaceKeys, FaceProps};
     mod font;
@@ -2354,17 +2354,9 @@ thread_local! {
 pub(crate) fn name_lookups() -> usize {
     NAME_LOOKUPS.with(std::cell::Cell::get)
 }
-pub(crate) use leaf::{Leaf, Kind, SyntaxOp, SyntaxOutcome, CallOutput, Target, strerror, TextSizeArgs, FaceKey, FaceKeys, FaceProps, Shown, ShownKind, LineLabels};
+pub(crate) use leaf::{Leaf, Kind, NearParen, SyntaxOp, SyntaxOutcome, CallOutput, Target, strerror, TextSizeArgs, FaceKey, FaceKeys, FaceProps, Shown, ShownKind, LineLabels};
 #[cfg(test)]
 pub(crate) use leaf::{NO_RUNS, NO_TAILS, RUN_CHARS, TAILS_PASSED};
-
-/// Redisplay's window start over the host's layout (Leaf::hosted_window_start).
-pub(crate) fn hosted_window_start(vm: &mut Vm, window: Value, start: i64, point: i64, minimal: bool, back: i64) -> std::result::Result<Option<i64>, String> {
-    Leaf::new(vm).hosted_window_start(window, start, point, minimal, back).map_err(|fault| match fault {
-        Fault::Error(text) => text,
-        _ => "the host's layout cannot choose this window start".into(),
-    })
-}
 
 /// The stretches SPECS, a list, make in WINDOW's header or mode line
 /// (Leaf::band_stretches).
@@ -2392,12 +2384,6 @@ pub(crate) fn window_text_shows_glyphs(vm: &mut Vm, window: Value, from: usize, 
 /// The line numbers WINDOW shows from position FIRST (`Leaf::window_line_numbers`).
 pub(crate) fn window_line_numbers(vm: &mut Vm, window: Value, first: i64) -> std::result::Result<Option<LineLabels>, Fault> {
     Leaf::new(vm).window_line_numbers(window, first)
-}
-
-/// Where the screen lines a window shows end over the host's layout
-/// (Leaf::hosted_rows_end).
-pub(crate) fn hosted_rows_end(vm: &mut Vm, window: Value, start: i64, rows: i64) -> std::result::Result<i64, Fault> {
-    Leaf::new(vm).hosted_rows_end(window, start, rows)
 }
 
 /// The first position from POS before END where redisplay calls

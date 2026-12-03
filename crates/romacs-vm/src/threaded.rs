@@ -931,55 +931,29 @@ impl Vm {
     /// kernel's, or the stack outside any engine). Read while every engine is
     /// suspended, as in a collection (`may_collect(0)`).
     pub(crate) fn register_tops(&self) -> Vec<usize> {
-        let mut tops: Vec<Option<usize>> = vec![None; self.mutator.stack.depth() + 1];
-        for record in &self.mutator_rest.suspended {
-            debug_assert!(tops[record.file].is_none(), "one engine to a register file");
-            tops[record.file] = Some(record.top(self.register_file(record.file), &self.functions));
-        }
-        tops.into_iter().enumerate().map(|(i, top)| top.unwrap_or(self.register_file(i).len())).collect()
+        register_tops(&self.mutator, &self.mutator_rest, &self.functions)
     }
-    /// Register file I, in file order (`Registers::file`). A record's
-    /// `file` always names one (`suspend_code`).
-    fn register_file(&self, i: usize) -> &[Value] {
-        self.mutator.stack.file(i)
-    }
-    /// Every register slot a collection traces, file by file: each from 0 to
-    /// its traced end (`register_tops`). Every Value in them is valid.
+    /// All active and parked register roots, through each engine's live top.
     pub(crate) fn register_roots(&self) -> Vec<&[Value]> {
-        let tops = self.register_tops();
-        self.mutator.stack.files().zip(tops).map(|(f, t)| &f[..t]).collect()
+        std::iter::once((&self.mutator, &self.mutator_rest))
+            .chain(self.owner_turns.parked.iter().map(|turn| (&turn.mutator, &turn.rest)))
+            .flat_map(|(m, rest)| m.stack.files().zip(register_tops(m, rest, &self.functions)).map(|(f, t)| &f[..t]))
+            .collect()
     }
     /// Before marking: NIL over every slot an engine wrote above its top since
     /// the last collection, and its `stack_used` down to the top, and over
     /// what idle programs' last runs left in their registers, so no stale
     /// register keeps an object alive and none is traced later as a root.
     pub(crate) fn clear_dead_tails(&mut self) {
-        #[cfg(test)]
-        let mut cleared = 0;
-        for record in &mut self.mutator_rest.suspended {
-            let file = self.mutator.stack.file_mut(record.file);
-            let top = record.top(file, &self.functions);
-            let end = record.stack_used.clamp(top, file.len());
-            file[top..end].fill(Value::NIL);
-            #[cfg(test)]
-            { cleared += end - top; }
-            record.stack_used = top;
-            // Above `stack_used` a file holds NIL already: a missed raise of
-            // it fails here, over a window in every build (a stale slot there
-            // would outlive this collection's moves), the whole file under verify.
-            let above = &file[end..(end + WINDOW).min(file.len())];
-            assert!(above.iter().all(|&v| v == Value::NIL), "a register file holds a value above its engine's extent");
-            if self.gc_stress.verify || cfg!(debug_assertions) {
-                assert!(file[top..].iter().all(|&v| v == Value::NIL), "a register file holds a value above its engine's top");
-            }
+        let whole = self.gc_stress.verify || cfg!(debug_assertions);
+        clear_registers(&mut self.mutator, &mut self.mutator_rest, &self.functions, whole);
+        for turn in &mut self.owner_turns.parked {
+            clear_registers(&mut turn.mutator, &mut turn.rest, &self.functions, whole);
         }
-        #[cfg(test)]
-        CLEARED.with(|log| log.borrow_mut().push(cleared));
         // Idle programs' registers are not traced: what their last runs left
         // goes before anything moves (`Program::dirty`). Every idle program
         // must be reached here (`programs_mut`): one held anywhere else
         // across a collection would keep stale references.
-        let whole = self.gc_stress.verify || cfg!(debug_assertions);
         for program in self.programs_mut() {
             program.clear_registers(whole);
         }
@@ -1001,6 +975,39 @@ impl Vm {
         self.list_value(&rows)
     }
 }
+pub(super) fn register_tops(m: &mutator::Mutator, rest: &mutator::MutatorRest, functions: &[Arc<Function>]) -> Vec<usize> {
+    let mut tops = vec![None; m.stack.depth() + 1];
+    for record in &rest.suspended {
+        debug_assert!(tops[record.file].is_none(), "one engine to a register file");
+        tops[record.file] = Some(record.top(m.stack.file(record.file), functions));
+    }
+    tops.into_iter().enumerate().map(|(i, top)| top.unwrap_or(m.stack.file(i).len())).collect()
+}
+
+fn clear_registers(m: &mut mutator::Mutator, rest: &mut mutator::MutatorRest, functions: &[Arc<Function>], whole: bool) {
+    #[cfg(test)]
+    let mut cleared = 0;
+    for record in &mut rest.suspended {
+        let file = m.stack.file_mut(record.file);
+        let top = record.top(file, functions);
+        let end = record.stack_used.clamp(top, file.len());
+        file[top..end].fill(Value::NIL);
+        #[cfg(test)]
+        { cleared += end - top; }
+        record.stack_used = top;
+        // Above `stack_used` a file holds NIL already: a missed raise of
+        // it fails here, over a window in every build (a stale slot there
+        // would outlive this collection's moves), the whole file under verify.
+        let above = &file[end..(end + WINDOW).min(file.len())];
+        assert!(above.iter().all(|&v| v == Value::NIL), "a register file holds a value above its engine's extent");
+        if whole {
+            assert!(file[top..].iter().all(|&v| v == Value::NIL), "a register file holds a value above its engine's top");
+        }
+    }
+    #[cfg(test)]
+    CLEARED.with(|log| log.borrow_mut().push(cleared));
+}
+
 fn visit_code(code: &mut [Code], visit: &mut impl FnMut(&mut Value)) {
     for code in code {
         code.visit_values(visit);
@@ -1648,8 +1655,18 @@ impl Vm {
         }
     }
     /// Every retained program: the current one and the nested spares.
+    pub(super) fn programs(&self) -> impl Iterator<Item = &Program> {
+        std::iter::once(&self.mutator_rest)
+            .chain(self.owner_turns.parked.iter().map(|turn| &turn.rest))
+            .chain(&self.owner_turns.spare)
+            .flat_map(|rest| std::iter::once(&rest.execution).chain(&rest.spare_programs))
+    }
+
     pub(super) fn programs_mut(&mut self) -> impl Iterator<Item = &mut Program> {
-        std::iter::once(&mut self.mutator_rest.execution).chain(self.mutator_rest.spare_programs.iter_mut())
+        std::iter::once(&mut self.mutator_rest)
+            .chain(self.owner_turns.parked.iter_mut().map(|turn| &mut turn.rest))
+            .chain(&mut self.owner_turns.spare)
+            .flat_map(|rest| std::iter::once(&mut rest.execution).chain(&mut rest.spare_programs))
     }
 
     pub(crate) fn pending_eval_escape(&self) -> Option<(Value, Value)> {
@@ -2348,14 +2365,34 @@ fn polled<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (pc, collect)
     if let Some(runner) = runner && !aftermath(&mut m, gc.by_ref(), runner) {
         return Continue::Stop;
     }
+    use crate::quit::{INPUT_PENDING, TURN_ATTENTION};
+    let word = m.leaf((), |e, ()| e.vm.turn_poll_word());
+    if m.leaf(word, poll_quit) { return Continue::Stop; }
+    if word & TURN_ATTENTION == INPUT_PENDING && m.leaf((), |e, ()| e.vm.owner_quantum_elapsed()) {
+        if let Err(error) = lend::nested_input(&mut m) {
+            m.leaf(error, |e, error| e.error = Some(error));
+            return Continue::Stop;
+        }
+        if m.leaf((), |e, ()| { let word = e.vm.turn_poll_word(); poll_quit(e, word) }) {
+            return Continue::Stop;
+        }
+    }
+    Continue::At(pc)
+}
+
+#[inline]
+fn poll_quit(e: &mut Engine<'_>, word: u32) -> bool {
     // GNU's maybe_quit: a host's C-g (quit.rs), a debug event, or an
     // isolate's interrupt (SIGUSR1, `isolate.rs`) is `quit` at this
     // safepoint unless `inhibit-quit' is bound.
-    let quit = m.leaf((), |e, ()| {
-        crate::gap_probe::safepoint(Some(e.vm));
-        (e.vm.process_safepoint_pending() || e.vm.quit_poll_due()) && interrupt_quit(e).is_some()
-    });
-    if quit { Continue::Stop } else { Continue::At(pc) }
+    crate::gap_probe::safepoint(Some(e.vm));
+    if word & crate::quit::TURN_EXIT != 0 && !e.in_cleanup() && !e.vm.aftermath_held() {
+        if word & crate::quit::TURN_CLOSED != 0 { e.vm.note_owner_terminal_closed(); }
+        e.vm.mutator.quit_unwinding = true;
+        raise(e, "quit", &[]);
+        return true;
+    }
+    (e.vm.process_safepoint_pending() || e.vm.quit_poll_with(word)) && interrupt_quit(e).is_some()
 }
 /// GNU maybe_quit at a safepoint: an isolate's pending interrupt as a
 /// `quit` signal, else the host's C-g or `quit-flag' (`Vm::maybe_quit').
@@ -2941,6 +2978,11 @@ unsafe fn direct(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
             #[cfg(test)]
             {
                 e.vm.apply_hits += 1;
+            }
+            // The entry holds the spread's callee: a leaf may run with no
+            // activation.
+            if entry.simple_arity.wrapping_sub(LEAF_ENTRY) <= prim::LEAF_ARGUMENTS {
+                return apply_remembered(e, r, pc, i.d, i.e as usize);
             }
             return apply(e, r, pc, i.d, i.e as usize);
         }
@@ -3536,7 +3578,7 @@ fn raise_uncallable(e: &mut Engine<'_>, function: Value, target: Value) -> Value
 /// The apply adapter, a direct site's own (`direct`) or a resolved call's.
 /// The spread goes at this caller's end, where the callee's window starts,
 /// so the callee takes it as its arguments; nothing keeps a pointer into it
-/// past the call. A leaf's apply runs with no activation (`apply_leaf`).
+/// past the call.
 /// # Safety
 /// R is the running engine's current frame (`Engine::regs`) and PC an
 /// instruction of the function running in it: the registers and constants
@@ -3550,21 +3592,6 @@ unsafe fn apply(
 ) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
-        // The cheap tests first: most applied functions are not primitives.
-        if argc > 1 {
-            let target = *r.add(start);
-            let function = if target.tag_is(7) && target != Value::UNBOUND {
-                (target.payload() as usize).checked_sub(1).and_then(|slot| e.vm.slots.get(slot)).map_or(Value::NIL, |cell| cell.function)
-            } else {
-                target
-            };
-            if let Some(d) = prim::generated(function)
-                && !watched(&e)
-                && let Some(leaf) = applied_leaf(&e, target, d, *r.add(start + argc - 1), argc - 2)
-            {
-                return apply_leaf(e, r, pc, start, argc, leaf);
-            }
-        }
         enter_native::<true>(&mut e, r, pc, Value::reference(Primitive::Apply as usize, 6), start, argc);
         let base = r.offset_from(e.vm.mutator.stack.as_ptr()) as usize;
         let at = base + e.vm.functions.get_unchecked(e.function).regs.max(1);
@@ -3577,15 +3604,65 @@ unsafe fn apply(
         invoke_full(e, r, pc, target, offset - base, count)
     }
 }
-/// The leaf `apply` runs with no activation (`apply_leaf`): TARGET's
-/// generated primitive D, a site leaf for FIXED arguments and those of LIST,
-/// a proper list short enough that its spread neither polls nor grows the
-/// file, so nothing sees the frame missing; TARGET's cell unadvised and the
-/// call not stepped into (`remember_leaf`'s conditions). Out of line:
-/// inlined, its lookups' `&slot` escapes and `apply` could no longer
-/// tail-call.
+/// `apply` at a direct site whose entry holds its spread's callee as a leaf
+/// (`direct`, which tests the entry it has loaded, so any other apply pays
+/// nothing): the leaf with no activation (`apply_leaf`) while it is still
+/// the one applied (`remembered_leaf`), else `apply`.
+/// # Safety
+/// As `apply`'s.
+unsafe fn apply_remembered(
+    e: Eng<'_, '_>,
+    r: *mut Value,
+    pc: *const Inst,
+    start: usize,
+    argc: usize,
+) -> Value {
+    // SAFETY: R and PC as the function's contract (`# Safety`).
+    unsafe {
+        if argc > 1
+            && let Some(leaf) = remembered_leaf(&e, (*pc).site, *r.add(start), *r.add(start + argc - 1), argc - 2)
+        {
+            // The entry holds the leaf's body (`resolve_entry`, `remember_leaf`).
+            let leaf: prim::LeafBody = std::mem::transmute(leaf);
+            return apply_leaf(e, r, pc, start, argc, leaf);
+        }
+        apply(e, r, pc, start, argc)
+    }
+}
+/// The leaf body SITE's entry remembers as its spread's callee, when it is
+/// still the leaf this call applies, nothing watches calls, and FIXED
+/// arguments and LIST, a proper list short enough that its spread neither
+/// polls nor grows the file, give the count it remembers. A direct site's
+/// entry names the primitive (`resolve_entry`): TARGET, or the function of
+/// TARGET's symbol, must still be it, the symbol no macro and unadvised.
+/// A generic site's names the symbol (`remember_leaf`), and holds while no
+/// function cell has been written since.
 #[inline(never)]
-fn applied_leaf(e: &Engine<'_>, target: Value, d: &'static prim::PrimDesc, list: Value, fixed: usize) -> Option<prim::LeafBody> {
+fn remembered_leaf(e: &Engine<'_>, site: usize, target: Value, list: Value, fixed: usize) -> Option<usize> {
+    let entry = e.entries.get(site)?;
+    let count = if let Some(count) = entry.simple_arity.checked_sub(LEAF_ENTRY) {
+        let slot = target.index_if(7).and_then(|i| i.checked_sub(1));
+        let function = match slot {
+            Some(slot) => e.vm.slots.get(slot)?.function,
+            None => target,
+        };
+        if function != entry.target
+            || slot.is_some_and(|slot| e.vm.macros.contains(&slot) || e.vm.own_symbol_names.contains_key(&slot))
+        {
+            return None;
+        }
+        count
+    } else {
+        if entry.world_version != e.vm.world_version || entry.target != target {
+            return None;
+        }
+        entry.simple_arity - SYMBOL_LEAF_ENTRY
+    };
+    (!watched(e) && !e.vm.profiler.next_call && spread_count(e, list, fixed) == Some(count)).then_some(entry.function)
+}
+/// FIXED arguments and those of LIST, a proper list, while they stay within
+/// a leaf's (`prim::LEAF_ARGUMENTS`); None past that or for an improper list.
+fn spread_count(e: &Engine<'_>, list: Value, fixed: usize) -> Option<usize> {
     let mut count = fixed;
     let mut rest = list;
     while rest != Value::NIL {
@@ -3595,16 +3672,7 @@ fn applied_leaf(e: &Engine<'_>, target: Value, d: &'static prim::PrimDesc, list:
             return None;
         }
     }
-    let leaf = prim::site_leaf(d, count)?;
-    if e.vm.profiler.next_call {
-        return None;
-    }
-    if target.tag_is(7) && let Some(slot) = (target.payload() as usize).checked_sub(1) {
-        if e.vm.macros.contains(&slot) || e.vm.own_symbol_names.contains_key(&slot) {
-            return None;
-        }
-    }
-    Some(leaf)
+    Some(count)
 }
 /// `apply`'s activation, made late (`apply_leaf`): its arguments where the
 /// call at PC left them in the current frame, START..START+ARGC, the
@@ -3630,7 +3698,7 @@ fn apply_leaf_fault(e: &mut Engine<'_>, pc: *const Inst, start: usize, argc: usi
     record_apply(e, pc, start, argc);
     e.apply_function = Some(target);
 }
-/// `apply` of a leaf LEAF (`applied_leaf`), its arguments START..START+ARGC:
+/// `apply` of a leaf LEAF (`remembered_leaf`), its arguments START..START+ARGC:
 /// the spread, then the leaf, with no activation, `apply`'s or the leaf's,
 /// unless it faults, when both are recorded before its fault is reported,
 /// as `leaf_failed` records one.

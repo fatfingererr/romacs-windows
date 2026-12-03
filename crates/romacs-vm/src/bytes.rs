@@ -7,6 +7,9 @@ pub(crate) struct BufferState {
     pub(crate) name: Option<String>,
     /// The slot registering it under NAME (`#:vm2-buffer:NAME`), while live.
     pub(crate) name_slot: Option<usize>,
+    /// Session-local identity in the host's window snapshots, assigned on use.
+    #[snapshot(fresh)]
+    pub(crate) display_id: u64,
     pub(crate) live: bool,
     pub(crate) inhibit_buffer_hooks: bool,
     /// A window has named this buffer: shown it, held it in its previous or
@@ -31,7 +34,7 @@ pub(crate) struct BufferState {
 }
 impl Default for BufferState {
     fn default() -> Self {
-        Self { name: None, name_slot: None, live: true, inhibit_buffer_hooks: false, window_named: false, order_node: None, modification: Default::default(), defun_start: None, terminal: None }
+        Self { name: None, name_slot: None, display_id: 0, live: true, inhibit_buffer_hooks: false, window_named: false, order_node: None, modification: Default::default(), defun_start: None, terminal: None }
     }
 }
 impl BufferState {

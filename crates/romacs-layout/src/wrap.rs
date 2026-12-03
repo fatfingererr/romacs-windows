@@ -11,7 +11,7 @@ use crate::faces::{Bound, Faces};
 use crate::line::LineText;
 use crate::{Shown, px, relief_strips, shown};
 use romacs_display_protocol::BoxVerticalEdges as Edges;
-use romacs_font::FontResolver;
+use crate::faces::Fonts;
 use romacs_font::cluster::representative_char_for_cluster;
 use romacs_layout_input::cluster::cluster_end;
 use romacs_layout_input::{InlineImage, PointPlace, stretch_advance, tab_advance};
@@ -289,7 +289,7 @@ pub(crate) struct Walk<'a> {
     pub(crate) line: &'a LineText,
     pub(crate) context: &'a Context,
     pub(crate) faces: &'a mut Faces,
-    pub(crate) resolver: &'a mut FontResolver,
+    pub(crate) fonts: Fonts<'a>,
 }
 
 impl Walk<'_> {
@@ -321,7 +321,7 @@ impl Walk<'_> {
     }
 
     fn advance(&mut self, slot: u16, ch: char) -> f32 {
-        self.line.faces[slot as usize].advance(ch, self.faces, self.resolver)
+        self.line.faces[slot as usize].advance(ch, self.faces, &mut self.fonts)
     }
 
     /// What the character CH at BYTE shows as, STRETCH the line's stretch
@@ -353,10 +353,10 @@ impl Walk<'_> {
         match shown {
             // An escape draws ASCII, never the character itself.
             Shown::Glyphs(_) if ch.is_ascii() || ch.is_control() || self.line.is_raw(byte) => face,
-            Shown::Glyphs(_) => real.rise(ch, self.faces, self.resolver),
+            Shown::Glyphs(_) => real.rise(ch, self.faces, &mut self.fonts),
             Shown::Composed { end, .. } => {
                 let representative = representative_char_for_cluster(&self.line.text[byte..*end]).unwrap_or(ch);
-                *cluster = if representative.is_ascii() { face } else { real.rise(representative, self.faces, self.resolver) };
+                *cluster = if representative.is_ascii() { face } else { real.rise(representative, self.faces, &mut self.fonts) };
                 *cluster
             }
             Shown::Inside => *cluster,
@@ -797,11 +797,12 @@ impl Walk<'_> {
     /// box when no font has it. An escape's glyphs are ASCII.
     fn glyph_of(&mut self, slot: u16, c: char) -> (f32, Option<Rc<crate::glyphless::Glyph>>) {
         let real = &self.line.faces[slot as usize];
-        if c.is_ascii() { return (real.advance(c, self.faces, self.resolver), None); }
+        if c.is_ascii() { return (real.advance(c, self.faces, &mut self.fonts), None); }
         let cell = real.metrics.2;
-        match real.bound(c, self.faces, self.resolver) {
-            _ if crate::is_icon(c) => (cell, real.boxed_char(c, self.faces, self.resolver)),
-            Bound::Cell => (cell, None),
+        match real.bound(c, self.faces, &mut self.fonts) {
+            _ if crate::is_icon(c) => (cell, real.boxed_char(c, self.faces, &mut self.fonts)),
+            // A cell is its columns in a batch session's cells.
+            Bound::Cell => (real.advance(c, self.faces, &mut self.fonts), None),
             Bound::Font(glyph, _) => (glyph.advance_px, None),
             Bound::Glyphless(glyph, _, boxed) => (glyph.advance_px, Some(boxed)),
         }
@@ -864,11 +865,11 @@ impl Walk<'_> {
                 ops.push(stretch(rx, ry, rw, rh, Fill::Foreground(slot), Ink::Line(slot)));
             }
         }
-        let Some(digits) = self.line.faces[slot as usize].digits(self.faces, self.resolver) else { return cell };
+        let Some(digits) = self.line.faces[slot as usize].digits(self.faces, &mut self.fonts) else { return cell };
         for half in &glyph.halves {
             let mut at = x + px::signed(i64::from(half.x));
             for c in half.text.chars() {
-                let advance = digits.advance(c, self.faces, self.resolver);
+                let advance = digits.advance(c, self.faces, &mut self.fonts);
                 ops.push(Op::Char { ch: c, x: at, y: top, dy: 0.0, width: advance, height: inside, ascent: ascent + px::signed(i64::from(half.y)) - top, ink: Ink::Digits(slot), edges: Edges::Both });
                 at += advance;
             }

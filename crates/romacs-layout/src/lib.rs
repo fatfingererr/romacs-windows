@@ -36,7 +36,7 @@ use romacs_display_protocol::{
     PresentationId, PresentedFramePlacement, Rect,
 };
 use romacs_font::{FontRequest, FontResolver, publish_face_text};
-use romacs_layout_input::{NoFont, ChildFrameSnapshot, PlacedWindowSnapshot, STATUS_BAR_ACCENT, STATUS_BAR_PAD, StatusBarSnapshot, TabBarSnapshot, TextSlice, WindowSnapshot, FrameSnapshot, Face, FaceHandle, MeasureInput, Measured, LineWrap, PointPlace, Row, WindowEnd, StretchWidth, stretch_advance, tab_advance};
+use romacs_layout_input::{Columns, NoFont, ChildFrameSnapshot, PlacedWindowSnapshot, STATUS_BAR_ACCENT, STATUS_BAR_PAD, StatusBarSnapshot, TabBarSnapshot, TextSlice, WindowSnapshot, FrameSnapshot, Face, FaceHandle, MeasureInput, Measured, LineWrap, PointPlace, Row, WindowEnd, StretchWidth, stretch_advance, tab_advance};
 
 /// Resolve the actual default monospace geometry before window sizing.
 pub fn frame_metrics(face: &Face) -> Result<(u32, u32), String> {
@@ -64,12 +64,21 @@ pub struct LayoutEngine { store: Store, last: Option<Laid> }
 /// CHECK lays every window out whole beside and counts where the two
 /// differ (`ROMACS_LAYOUT_CHECK`).
 struct Store {
-    resolver: FontResolver,
+    backend: Backend,
     faces: faces::Faces,
     cache: rows::Cache,
     retired: u64,
     check: bool,
     mismatches: u64,
+}
+
+/// What a store realises its faces in.
+#[expect(clippy::large_enum_variant, reason = "a store holds one backend for its life, in place")]
+enum Backend {
+    Fonts(FontResolver),
+    /// A batch session's character cells, LINE tall and COL wide, and the
+    /// key of the width rule (`Columns`) its lines were laid out under.
+    Cells { line: f32, col: f32, key: u64 },
 }
 
 /// The realised faces kept before they, and the lines that name them, start over.
@@ -79,46 +88,88 @@ impl Store {
     fn new(base: romacs_font::instance::FontIdBase) -> Result<Self, String> {
         let resolver = FontResolver::with_font_base(base).map_err(|e| e.to_string())?;
         let check = cfg!(test) || std::env::var_os("ROMACS_LAYOUT_CHECK").is_some_and(|v| v != "0");
-        Ok(Store { retired: resolver.retired(), resolver, faces: faces::Faces::default(), cache: rows::Cache::default(), check, mismatches: 0 })
+        Ok(Store { retired: resolver.retired(), backend: Backend::Fonts(resolver), faces: faces::Faces::default(), cache: rows::Cache::default(), check, mismatches: 0 })
+    }
+
+    /// A store of faces in character cells LINE tall and COL wide, which
+    /// opens no font; it lays out and paints nothing whole.
+    fn cells(line: f32, col: f32) -> Self {
+        Store { retired: 0, backend: Backend::Cells { line, col, key: 0 }, faces: faces::Faces::default(), cache: rows::Cache::default(), check: false, mismatches: 0 }
+    }
+
+    /// The resolver, which a store in cells has none of.
+    fn resolver(&mut self) -> Result<&mut FontResolver, String> {
+        match &mut self.backend {
+            Backend::Fonts(resolver) => Ok(resolver),
+            Backend::Cells { .. } => Err("a layout in character cells has no fonts".into()),
+        }
+    }
+
+    /// The resolver of a store in fonts, for tests of what it keeps.
+    #[cfg(test)]
+    fn fonts(&mut self) -> &mut FontResolver {
+        match &mut self.backend {
+            Backend::Fonts(resolver) => resolver,
+            Backend::Cells { .. } => panic!("a store in cells has no fonts"),
+        }
     }
 
     /// Adopt the font rules SNAPSHOT lays out under: what was realised or
     /// laid out under others goes.
     fn rules(&mut self, selection: romacs_layout_input::FontSelectionState, alternatives: &romacs_layout_input::FontAlternativeState,
              fontsets: &std::sync::Arc<romacs_layout_input::FontsetState>, no_font: &NoFont) {
-        self.resolver.set_selection_state(selection);
-        self.resolver.set_alternative_state(alternatives.clone());
-        self.resolver.set_fontsets(fontsets.clone());
+        let retired = match &mut self.backend {
+            Backend::Fonts(resolver) => {
+                resolver.set_selection_state(selection);
+                resolver.set_alternative_state(alternatives.clone());
+                resolver.set_fontsets(fontsets.clone());
+                resolver.retired()
+            }
+            Backend::Cells { .. } => 0,
+        };
         let renamed = self.faces.set_no_font(no_font);
         // Faces whose colours keep changing (a fade, terminal colours) mint
         // a face each: past a bound, faces and the lines naming them go.
-        if renamed || self.resolver.retired() != self.retired || self.faces.len() > MAX_FACES {
-            self.retired = self.resolver.retired();
+        if renamed || retired != self.retired || self.faces.len() > MAX_FACES {
+            self.retired = retired;
             self.faces.clear();
             self.cache.clear();
         }
     }
 
-    fn kept(&mut self) -> window::Kept<'_> {
-        window::Kept { cache: &mut self.cache, faces: &mut self.faces, resolver: &mut self.resolver }
+    /// WITH given what a layout keeps, its faces in the backend's fonts or
+    /// in cells whose characters take COLUMNS. Lines laid out under
+    /// another width rule go.
+    fn kept<T>(&mut self, columns: &dyn Columns, with: impl FnOnce(&mut window::Kept) -> T) -> T {
+        let Store { backend, cache, faces, .. } = self;
+        let mut fonts = match backend {
+            Backend::Fonts(resolver) => faces::Fonts::Resolver(resolver),
+            Backend::Cells { line, col, key } => {
+                if *key != columns.key() { cache.clear(); *key = columns.key(); }
+                faces::Fonts::Cells { line: *line, col: *col, columns }
+            }
+        };
+        with(&mut window::Kept { cache, faces, fonts: &mut fonts })
     }
 
-    /// SNAPSHOT's window laid out, and painted into FRAME at OX, OY with
-    /// CURSOR when given; under CHECK, laid out whole beside and compared.
-    fn window(&mut self, snapshot: &WindowSnapshot, frame: Option<&mut FrameGlyphBuffer>, (ox, oy): (f32, f32), cursor: Option<(bool, Color)>, no_font: &NoFont) -> Result<WindowEnd, String> {
+    /// SNAPSHOT's window laid out, its characters in cells taking COLUMNS,
+    /// and painted into FRAME at OX, OY with CURSOR when given; under
+    /// CHECK, laid out whole beside and compared.
+    fn window(&mut self, snapshot: &WindowSnapshot, frame: Option<&mut FrameGlyphBuffer>, (ox, oy): (f32, f32), cursor: Option<(bool, Color)>, no_font: &NoFont, columns: &dyn Columns) -> Result<WindowEnd, String> {
         let Some(frame) = frame else {
-            let end = window::append_window(snapshot, None, &mut self.kept(), ox, oy, None, window::Paint::No)?;
+            let end = self.kept(columns, |kept| window::append_window(snapshot, None, kept, ox, oy, None, window::Paint::No))?;
             if self.check {
                 let mut whole = new_frame(snapshot.width.max(1), snapshot.height.max(1), 1)?;
-                let oracle = whole::append_window(snapshot, &mut whole, &mut self.resolver, ox, oy, None, no_font)?;
+                let oracle = whole::append_window(snapshot, &mut whole, self.resolver()?, ox, oy, None, no_font)?;
                 if oracle != end { self.mismatch(&format!("window {} ends {end:?}, whole {oracle:?}", snapshot.id)); }
             }
             return Ok(end);
         };
+        self.resolver()?;
         let before = self.check.then(|| frame.clone());
-        let end = window::append_window(snapshot, Some(frame), &mut self.kept(), ox, oy, cursor, window::Paint::Whole)?;
+        let end = self.kept(columns, |kept| window::append_window(snapshot, Some(frame), kept, ox, oy, cursor, window::Paint::Whole))?;
         if let Some(mut whole) = before {
-            let oracle = whole::append_window(snapshot, &mut whole, &mut self.resolver, ox, oy, cursor, no_font)?;
+            let oracle = whole::append_window(snapshot, &mut whole, self.resolver()?, ox, oy, cursor, no_font)?;
             if oracle != end { self.mismatch(&format!("window {} ends {end:?}, whole {oracle:?}", snapshot.id)); }
             else if whole != *frame { self.mismatch(&format!("window {} paints otherwise than whole: {}", snapshot.id, differ(&whole, frame))); }
         }
@@ -188,6 +239,14 @@ impl LayoutEngine {
     pub fn new() -> Result<Self, String> {
         Ok(Self { store: Store::new(romacs_font::instance::FontIdBase::MASTER)?, last: None })
     }
+    /// An engine that lays out in character cells LINE tall and COL wide,
+    /// as a batch session's frame counts them: each character takes the
+    /// columns its layout's width rule gives it, each row a line. It opens
+    /// no font, and paints nothing.
+    #[must_use]
+    pub fn cells(line: u32, col: u32) -> Self {
+        Self { store: Store::cells(px::of(line.max(1)), px::of(col.max(1))), last: None }
+    }
     /// An engine whose fonts intern from owner slot SLOT's base,
     /// `(SLOT+1) << 24` (`FontIdBase::owner`): an owner VM's, whose frames
     /// cross to the master as pane pictures.
@@ -213,8 +272,7 @@ impl LayoutEngine {
             // which come after the table's: a frame like another needs only
             // the faces both show agree.
             && last.snapshot.windows.iter().zip(&snapshot.windows).all(|(a, b)| a.snapshot.faces.len() == b.snapshot.faces.len()));
-        if moved {
-            let last = self.last.as_mut().expect("compared above");
+        if moved && let Some(last) = self.last.as_mut() {
             let bars = last.snapshot.tab_bar != snapshot.tab_bar || last.snapshot.status_bar != snapshot.status_bar;
             last.ends = cursors_moved(snapshot, &mut last.frame, &last.bars, cursor, &mut self.store)?;
             // Only cursors moved: the same layout. Bars painted again: another.
@@ -256,21 +314,26 @@ impl LayoutEngine {
     }
     /// What laying SNAPSHOT out reports, presenting nothing and leaving the
     /// last painted frame, which a cursor-only repaint reuses, in place.
-    pub fn lay_out(&mut self, snapshot: &FrameSnapshot) -> Result<Vec<WindowEnd>, String> {
+    /// In cells, a character takes the COLUMNS given.
+    pub fn lay_out(&mut self, snapshot: &FrameSnapshot, columns: &dyn Columns) -> Result<Vec<WindowEnd>, String> {
         let store = &mut self.store;
         store.rules(snapshot.font_selection, &snapshot.font_alternatives, &snapshot.fontsets, &snapshot.no_font);
         snapshot.windows.first().ok_or("empty frame")?;
         store.cache.begin();
-        let ends = placed_windows(snapshot).map(|placed| placed.and_then(|placed| store.window(&placed.snapshot, None, (px::of(placed.x), px::of(placed.y)), None, &snapshot.no_font))).collect();
+        let ends = placed_windows(snapshot).map(|placed| placed.and_then(|placed| store.window(&placed.snapshot, None, (px::of(placed.x), px::of(placed.y)), None, &snapshot.no_font, columns))).collect();
         store.cache.finish();
         ends
     }
     /// What the layouts so far did (`Counts`), and how often a layout
     /// checked against the whole one differed from it.
     pub fn counts(&self) -> (Counts, u64) { (self.store.cache.counts, self.store.mismatches) }
-    /// The host layout hook: INPUT's geometry as painting would lay it out.
-    pub fn measure(&mut self, input: &MeasureInput) -> Result<Measured, String> {
-        whole::measure_inner(input, &mut self.store.resolver)
+    /// The host layout hook: INPUT's geometry as painting would lay it
+    /// out; in cells, a character takes the COLUMNS given.
+    pub fn measure(&mut self, input: &MeasureInput, columns: &dyn Columns) -> Result<Measured, String> {
+        match self.store.backend {
+            Backend::Fonts(ref mut resolver) => whole::measure_inner(input, resolver),
+            Backend::Cells { line, col, .. } => Ok(measure_cells(input, (line, col), columns)),
+        }
     }
     /// `frame_metrics`, from this engine's fonts.
     pub fn frame_metrics(&mut self, face: &Face) -> Result<(u32, u32), String> {
@@ -279,16 +342,35 @@ impl LayoutEngine {
     }
     /// The files this engine's answers came from (`FontResolver::font_inputs`).
     pub fn font_inputs(&self) -> Vec<String> {
-        self.store.resolver.font_inputs()
+        match &self.store.backend {
+            Backend::Fonts(resolver) => resolver.font_inputs(),
+            Backend::Cells { .. } => vec![],
+        }
     }
     pub fn layout(&mut self, snapshot: &WindowSnapshot, presentation: u64) -> Result<FrameGlyphBuffer, String> {
         let mut frame = new_frame(snapshot.width, snapshot.height, presentation)?;
         frame.background = color(snapshot.faces.first().ok_or("missing face")?.background);
         self.store.cache.begin();
-        self.store.window(snapshot, Some(&mut frame), (0.0, 0.0), None, &NoFont::default())?;
+        self.store.window(snapshot, Some(&mut frame), (0.0, 0.0), None, &NoFont::default(), &romacs_layout_input::OneColumn)?;
         self.store.cache.finish();
         Ok(frame)
     }
+}
+
+/// INPUT measured in cells LINE tall and COL wide: each character its
+/// COLUMNS (a newline none, a TAB one, its face's space), each face a line
+/// tall with its baseline at the bottom.
+fn measure_cells(input: &MeasureInput, (line, col): (f32, f32), columns: &dyn Columns) -> Measured {
+    let whole = |v: f32| u32::try_from(px::cells(v)).unwrap_or(u32::MAX);
+    let (line, col) = (whole(line), whole(col));
+    let glyphs: Vec<(u32, u32)> = input.text.utf8.chars().map(|ch| (match ch {
+        '\n' => 0,
+        '\t' => col,
+        _ if ch.is_ascii() => col * if ch.is_ascii_control() { 2 } else { 1 },
+        _ => col * columns.columns(ch),
+    }, line)).collect();
+    let n = glyphs.len();
+    Measured { glyphs, face_heights: vec![line; input.faces.len()], ascents: vec![line; n], face_ascents: vec![line; input.faces.len()], fallback: vec![false; n] }
 }
 
 /// A fresh `FrameGlyphBuffer::layout_identity`: every new layout gets
@@ -322,10 +404,10 @@ fn cursors_moved(snapshot: &FrameSnapshot, frame: &mut FrameGlyphBuffer, bars: &
     for placed in &snapshot.windows {
         let owns = |&(id, _): &(u64, Color)| placed.snapshot.mode_line.is_some() || id == placed.snapshot.id;
         let cursor = cursor.filter(owns).map(|(id, color)| (id == placed.snapshot.id, color));
-        ends.push(window::append_window(&placed.snapshot, Some(frame), &mut store.kept(), px::of(placed.x), px::of(placed.y), cursor, window::Paint::Cursor)?);
+        ends.push(store.kept(&romacs_layout_input::OneColumn, |kept| window::append_window(&placed.snapshot, Some(frame), kept, px::of(placed.x), px::of(placed.y), cursor, window::Paint::Cursor))?);
     }
     store.cache.finish();
-    paint_bars(frame, snapshot, &mut store.resolver)?;
+    paint_bars(frame, snapshot, store.resolver()?)?;
     Ok(ends)
 }
 
@@ -357,7 +439,7 @@ fn layout_frame_inner(snapshot: &FrameSnapshot, presentation: u64, cursor: Optio
         let cursor = cursor.filter(owns).map(|(id, color)| (id == placed.snapshot.id, color));
         let echo_face = (placed.snapshot.id == snapshot.chrome.minibuffer)
             .then(|| frame.faces.keys().map(|id| id.get() + 1).max().unwrap_or(0));
-        ends.push(store.window(&placed.snapshot, Some(&mut frame), (px::of(placed.x), px::of(placed.y)), cursor, &snapshot.no_font)?);
+        ends.push(store.window(&placed.snapshot, Some(&mut frame), (px::of(placed.x), px::of(placed.y)), cursor, &snapshot.no_font, &romacs_layout_input::OneColumn)?);
         if let (Some(ink), Some(face)) = (snapshot.chrome.busy_caption, echo_face.map(FaceId::new))
             && frame.faces.contains_key(&face)
         {
@@ -366,18 +448,23 @@ fn layout_frame_inner(snapshot: &FrameSnapshot, presentation: u64, cursor: Optio
     }
     store.cache.finish();
     let bars = Bars::of(&frame);
-    paint_bars(&mut frame, snapshot, &mut store.resolver)?;
-    frame.busy_logo_text_area = busy_logo_text_area(snapshot, &ends);
+    paint_bars(&mut frame, snapshot, store.resolver()?)?;
+    place_busy_logo(&mut frame, snapshot, &ends);
     Ok(((frame, bars), ends))
 }
 
-fn busy_logo_text_area(snapshot: &FrameSnapshot, ends: &[WindowEnd]) -> Option<Rect> {
-    let (placed, end) = snapshot.windows.iter().zip(ends)
-        .filter(|(placed, _)| placed.snapshot.id != snapshot.chrome.minibuffer)
-        .max_by_key(|(placed, _)| {
-            (placed.y + placed.snapshot.height, placed.x + placed.snapshot.width)
-        })?;
-    Some(Rect::new(placed.x as f32, end.origin_y, placed.snapshot.width as f32, end.body_height))
+fn place_busy_logo(frame: &mut FrameGlyphBuffer, snapshot: &FrameSnapshot, ends: &[WindowEnd]) {
+    let mut corner = (0, 0);
+    for (placed, end) in snapshot.windows.iter().zip(ends) {
+        if placed.snapshot.id == snapshot.chrome.minibuffer { continue; }
+        let area = Rect::new(placed.x as f32, end.origin_y, placed.snapshot.width as f32, end.body_height);
+        let edge = (placed.y + placed.snapshot.height, placed.x + placed.snapshot.width);
+        if edge >= corner {
+            corner = edge;
+            frame.busy_logo_text_area = Some(area);
+        }
+        if let Some(id) = placed.buffer_id { frame.busy_logo_owner_areas.push((id, area)); }
+    }
 }
 
 /// SNAPSHOT's tab bar, status bar and panes over its windows in FRAME.

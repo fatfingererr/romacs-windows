@@ -927,11 +927,18 @@ impl Vm {
     /// A new object: the lowest free entry of an open card of the table,
     /// else a new one (`table/open.rs'). Every object enters here.
     pub(super) fn allocate_object(&mut self, object: Object) -> Value {
-        // A string's two sizes from one look at it.
-        let (payload, profiled) = match &object {
-            Object::String(s) | Object::RawString(s) => (s.bytes.len(), size_of::<Object>() + s.storage_bytes(false)),
-            other => (payload_bytes(other), profiled_bytes(other)),
-        };
+        // A string, the most frequent object, is counted from one look at it,
+        // and names no buffer for the referrers to list.
+        if let Object::String(s) | Object::RawString(s) = &object {
+            let length = s.bytes.len();
+            let profiled = size_of::<Object>() + s.storage_bytes(false);
+            self.charge_payload(length);
+            self.allocation.allocated += profiled as u64;
+            self.allocation.consed.strings += 1;
+            self.allocation.consed.string_chars += length as u64;
+            return Value::reference(self.objects.alloc(object) + 1, 0);
+        }
+        let (payload, profiled) = (payload_bytes(&object), profiled_bytes(&object));
         self.charge_payload(payload);
         self.allocation.allocated += profiled as u64;
         self.allocation.consed.count(&object);
