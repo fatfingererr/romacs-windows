@@ -1819,16 +1819,15 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     tracking: Option<Box<world::Tracking>>,
-    /// glibc's localtime_offset: the last mktime result's difference from
-    /// its local time, where the next encode-time starts its search.
-    // GC_CLASS(Free)
-    mktime_offset: i64,
-    /// glibc's rule_dstoff, which __tzfile_default lends a rule-less TZ.
-    // GC_CLASS(Free)
-    tz_rule_dstoff: i64,
     /// The local time zone set-time-zone-rule installed.
     // GC_CLASS(Free)
     local_zone: LocalZone,
+    /// The zone rule last read, by the TZ rule it was read for (None:
+    /// /etc/localtime, with that file's mtime and inode): another TZ or a
+    /// changed file misses it, set-time-zone-rule drops it.
+    #[snapshot(at_rest)]
+    // GC_CLASS(Free)
+    zone_cache: Option<(Option<String>, Option<(i64, i64, u64)>, std::sync::Arc<prim::prims::time::ZoneRule>)>,
     /// keyboard.c recent_keys: the last input events and the commands they
     /// ran, as names (the heap may compact under the command loop).
     // GC_CLASS(Free)
@@ -2029,9 +2028,8 @@ impl Vm {
             cell_pairs: cell_pairs::CellPairs::default(),
             random: random::Random::from_entropy(),
             tracking: None,
-            mktime_offset: 0,
-            tz_rule_dstoff: 0,
             local_zone: LocalZone::Process,
+            zone_cache: None,
             recent_keys: std::collections::VecDeque::new(),
             lossage_limit: RECENT_KEYS,
             conses: Default::default(),

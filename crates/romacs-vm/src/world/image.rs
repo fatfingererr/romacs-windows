@@ -192,8 +192,6 @@ impl Vm {
     /// The process's own state, rebuilt after a restore of either kind.
     fn process_reinit(&mut self) {
         self.random = crate::random::Random::from_entropy();
-        self.mktime_offset = 0;
-        self.tz_rule_dstoff = 0;
         self.doc_file = None;
         self.rooted = crate::handle::RootSet::default();
         self.gc_stress.rearm();
