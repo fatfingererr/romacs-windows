@@ -260,8 +260,7 @@ fn build_row(
     dir: String,
     manifest: &Json,
     status: Option<&Json>,
-    cancelled: bool,
-    has_journal: bool,
+    state: String,
     mtime_secs: f64,
 ) -> Option<SessionRow> {
     if !manifest.is_object() {
@@ -279,7 +278,7 @@ fn build_row(
         title: json_str(manifest, "title"),
         cwd: json_str(manifest, "cwd"),
         parent: options.and_then(|o| json_str(o, "parent")),
-        state: derive_state(status, cancelled, has_journal, seen_seq.is_some()),
+        state,
         last_time: Some(mtime_secs).or_else(|| json_f64(manifest, "created")),
         cost: None,
         input_seq: seen_seq,
@@ -302,10 +301,38 @@ fn build_row(
     Some(row)
 }
 
-/// Derive a session's state string from `cancelled`, `status.json`, or legacy files.
-fn derive_state(status: Option<&Json>, cancelled: bool, has_journal: bool, has_seen: bool) -> String {
+/// Read `dir/stopped` marker when present: `"idle"` for `"reaped"`, else `"ended"`.
+fn read_stopped_state(root_fd: &OwnedFd, id: &str, rel: &mut String, buf: &mut Vec<u8>) -> Option<&'static str> {
+    rel.clear();
+    rel.push_str(id);
+    rel.push_str("/stopped");
+    if !statx_exists(root_fd, rel) {
+        return None;
+    }
+    let flags = rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NONBLOCK;
+    // HOST(rustix::file, acquisition): open stopped marker file relative to root fd
+    let Ok(fd) = rustix::fs::openat(root_fd, rel.as_str(), flags, rustix::fs::Mode::empty()) else {
+        return Some("ended");
+    };
+    buf.clear();
+    let _ = File::from(fd).take(64).read_to_end(buf);
+    Some(if buf.as_slice() == b"reaped" { "idle" } else { "ended" })
+}
+
+/// Derive a session's state string from `cancelled`, `stopped`, `status.json`,
+/// or legacy files.
+fn derive_state(
+    status: Option<&Json>,
+    cancelled: bool,
+    stopped: Option<&'static str>,
+    has_journal: bool,
+    has_seen: bool,
+) -> String {
     if cancelled {
         return "ended".to_owned();
+    }
+    if let Some(st) = stopped {
+        return st.to_owned();
     }
     if let Some(s) = status
         && let Some(raw) = s.get("state").and_then(Json::as_str)
@@ -337,18 +364,22 @@ fn read_dir_row(
     rel.truncate(entry.id.len());
     rel.push_str("/cancelled");
     let cancelled = statx_exists(root_fd, rel);
+    let stopped = if cancelled { None } else { read_stopped_state(root_fd, &entry.id, rel, buf) };
     let (has_journal, effective_stamp) = if status.is_some() {
         (false, entry.stamp)
     } else {
-        rel.truncate(entry.id.len());
+        rel.clear();
+        rel.push_str(&entry.id);
         rel.push_str("/journal.jsonl");
         match statx_mtime(root_fd, rel) {
             Some(jm) => (true, entry.stamp.max(jm)),
             None => (false, entry.stamp),
         }
     };
+    let has_seen = json_i64(&manifest, "seenSeq").is_some();
+    let state = derive_state(status.as_ref(), cancelled, stopped, has_journal, has_seen);
     let dir = root.join(&entry.id).to_string_lossy().into_owned();
-    build_row(&entry.id, dir, &manifest, status.as_ref(), cancelled, has_journal, stamp_secs(effective_stamp))
+    build_row(&entry.id, dir, &manifest, status.as_ref(), state, stamp_secs(effective_stamp))
 }
 
 /// Sort rows newest-first by `last_time`, breaking ties by `id` descending.
