@@ -34,8 +34,8 @@ them.  Non-nil when its records are in SQLite."
   ;; Its id may have been another test's session's, imported elsewhere.
   (remhash (romacs-agent-id session) romacs-agent-events--imported)
   (when (romacs-agent-events-import session t)
-    ;; Its row, which a chat restored shows it from.
-    (romacs-agent-store-put session)
+    ;; Its disk row, which a chat restored shows it from.
+    (romacs-agent-test-write-row session)
     (romacs-agent-turns-fill session)
     t))
 

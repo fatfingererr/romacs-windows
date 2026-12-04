@@ -27,31 +27,14 @@ import restart_live
 import transcript_fixture
 
 COUNTS = (250, 2500)
-PROFILES = (('ring', 250), ('ring', 2500), ('legacy', 2500))
+PROFILES = (('ring', 250), ('ring', 2500), ('mixed', 250), ('mixed', 2500))
 PROJECTS = 15
 BASE_TIME = 1700000000.0
 SCHEMA_VERSION = 7
-FIXTURE_VERSION = 4
+FIXTURE_VERSION = 5
 INIT = restart_live.INIT.format(extra='', probe=parity_live.lisp_string(str(parity_live.PROBE)))
 
 SCHEMA = (
-    '''create table if not exists sessions (
-         id text primary key, dir text not null, harness text, provider text, model text,
-         title text, cwd text, parent text, state text, last_time real, cost real, transcript text,
-         input_seq integer, done_seq integer, seen_seq integer, settled_seq integer,
-         attention integer, effort text, plan integer, permission_mode text, context_used integer,
-         context_window integer, resume_time real, seq integer, request text, failed integer,
-         plan_offer integer)''',
-    'create index if not exists sessions_state on sessions (state)',
-    'create index if not exists sessions_recent on sessions (last_time desc)',
-    '''create index if not exists sessions_attention on sessions (id, state, attention, plan_offer)
-         where state in ('starting', 'running', 'waiting-approval') or attention = 1 or plan_offer is not null''',
-    '''create index if not exists sessions_recent_roots on sessions (parent, last_time desc, id desc, settled_seq)
-         where settled_seq is null or settled_seq != -1''',
-    'create index if not exists sessions_recent_parent on sessions (parent, last_time desc, id desc)',
-    'create index if not exists sessions_cwd on sessions (cwd)',
-    'create index if not exists sessions_parent on sessions (parent, request)',
-    'create table if not exists board_folds (project text primary key)',
     '''create table if not exists queued (session text not null, id text not null,
          position real not null, item text not null, primary key (session, id))''',
     '''create table if not exists commands (key text primary key, digest text not null,
@@ -129,53 +112,42 @@ def write_session_files(agents_dir, spec):
     mpath = sdir / 'manifest.json'
     mpath.write_text(json.dumps(manifest) + '\n')
     os.utime(mpath, (spec['mtime'], spec['mtime']))
-    if spec['ring']:
-        host_state = 'exited' if spec['state'] == 'ended' else 'idle'
-        host_run = f"1-{spec['id'][:8]}"
-        status = {
-            'state': host_state,
-            'harness': spec['harness'],
-            'hostRun': host_run,
-            'seq': 4,
-            'seqReserved': 64,
-            'turnSeq': 4,
-            'doneSeq': 4,
-            'attention': 0,
-            'asksBytes': 0,
-            'failed': None,
-            'exitCode': 0 if host_state == 'exited' else None,
-            'updated': spec['mtime'],
-        }
-        spath = sdir / 'status.json'
-        spath.write_text(json.dumps(status) + '\n')
-        os.utime(spath, (spec['mtime'], spec['mtime']))
-        hpath = sdir / 'host.json'
-        hpath.write_text(json.dumps({'ring': True, 'hostRun': host_run}) + '\n')
-        os.utime(hpath, (spec['mtime'], spec['mtime']))
-    else:
+    host_state = 'exited' if spec['state'] == 'ended' else 'idle'
+    host_run = f"1-{spec['id'][:8]}"
+    status = {
+        'state': host_state,
+        'harness': spec['harness'],
+        'hostRun': host_run,
+        'seq': 4,
+        'seqReserved': 64,
+        'turnSeq': 4,
+        'doneSeq': 4,
+        'attention': 0,
+        'asksBytes': 0,
+        'failed': None,
+        'exitCode': 0 if host_state == 'exited' else None,
+        'updated': spec['mtime'],
+    }
+    spath = sdir / 'status.json'
+    spath.write_text(json.dumps(status) + '\n')
+    os.utime(spath, (spec['mtime'], spec['mtime']))
+    hpath = sdir / 'host.json'
+    hpath.write_text(json.dumps({'ring': spec['ring'], 'hostRun': host_run}) + '\n')
+    os.utime(hpath, (spec['mtime'], spec['mtime']))
+    if not spec['ring']:
         jpath = sdir / 'journal.jsonl'
         jpath.write_text(json.dumps({'seq': 4, 't': spec['mtime'], 'kind': 'meta'}) + '\n')
         os.utime(jpath, (spec['mtime'], spec['mtime']))
     return sdir
 
 
-def populate_sqlite(agents_dir, rows):
+def populate_sqlite(agents_dir, _rows):
     db_path = agents_dir / 'sessions.sqlite'
     conn = sqlite3.connect(str(db_path))
     try:
         conn.execute('pragma journal_mode = wal')
         for stmt in SCHEMA:
             conn.execute(stmt)
-        conn.executemany(
-            '''insert into sessions (
-                 id, dir, harness, provider, model, title, cwd, parent, state,
-                 last_time, cost, transcript, input_seq, done_seq, seen_seq,
-                 settled_seq, attention, effort, plan, permission_mode,
-                 context_used, context_window, resume_time, seq, request,
-                 failed, plan_offer)
-               values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
-            rows,
-        )
         conn.execute(f'pragma user_version = {SCHEMA_VERSION}')
         conn.commit()
         conn.execute('pragma wal_checkpoint(truncate)')
@@ -243,20 +215,11 @@ def ensure(cache, profiles=PROFILES):
 
 
 def install(fixture, home):
-    """Copy FIXTURE's agents directory into HOME and rewrite SQLite dir paths."""
+    """Copy FIXTURE's agents directory into HOME."""
     src = fixture / '.local/state/romacs/agents'
     dst = home / '.local/state/romacs/agents'
     dst.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(['cp', '-a', '--reflink=auto', str(src), str(dst)], check=True, timeout=600)
-    db_path = dst / 'sessions.sqlite'
-    if db_path.is_file():
-        conn = sqlite3.connect(str(db_path))
-        try:
-            conn.execute('update sessions set dir = replace(dir, ?, ?)', (str(src), str(dst)))
-            conn.commit()
-            conn.execute('pragma wal_checkpoint(truncate)')
-        finally:
-            conn.close()
     return dst
 
 

@@ -140,11 +140,11 @@ plan of seq 43."
     (should-not (romacs-agent-summary-plan-offer (romacs-agent-summary id)))
     (should-not (eq (romacs-agent-plan-offer-rules-tests--key) 'question))
     (should-error (romacs-agent-proceed id 43) :type 'user-error)
-    ;; As its row says it, after a restart: plan 0, plan_offer 43.
+    ;; As its disk row says it, after a restart: plan 0, plan_offer 43.
     (romacs-agent-test-write-row session)
-    (should (romacs-agent-store--put session nil))
     (remhash id romacs-agent--sessions)
-    (should (equal (sqlite-select (romacs-agent-store--open) "select plan, plan_offer from sessions") '((0 43))))
+    (let ((row (romacs-agent-index-one id)))
+      (should (equal (list (nth 16 row) (nth 22 row)) '(0 43))))
     (should-not (romacs-agent-summary-plan-offer (romacs-agent-summary id)))
     (should-not (romacs-agent-summary-user-wait-kind (romacs-agent-summary id)))
     (should-not (eq (romacs-agent-plan-offer-rules-tests--key) 'question))))

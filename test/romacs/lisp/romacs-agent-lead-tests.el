@@ -432,7 +432,6 @@ wait gives the end it waited for once, in place of its wake."
     (make-directory (romacs-agent-dir task) t)
     (romacs-agent-test-write-row task)
     (puthash id task romacs-agent--sessions)
-    (romacs-agent-store-put task)
     (should (romacs-agent-index-session id))
     task))
 
