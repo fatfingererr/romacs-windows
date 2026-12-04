@@ -5,7 +5,7 @@
 //! [`Table`] and waking main via an eventfd only when deliveries are ready.
 //! `add`, `remove` and `valid` run synchronously on main under the table's
 //! lock so `file-notify-add-watch` and `file-notify-valid-p` answer at once.
-use super::table::{Delivery, Spec, Table, WatchId, push_delivery};
+use super::table::{Delivery, IN_Q_OVERFLOW, Spec, Table, WatchId, push_delivery};
 use crate::prim::inotify_records as records;
 use std::ffi::CString;
 use std::io::{self, Read, Write};
@@ -44,9 +44,15 @@ struct Worker {
 
 /// Native file-watch instance for `filenotify.el` and `autorevert.el`, kept
 /// apart from the raw `inotify-*` descriptor on `Vm`.
-#[derive(Default)]
 pub(crate) struct FileWatch {
+    next_id: WatchId,
     worker: Option<Worker>,
+}
+
+impl Default for FileWatch {
+    fn default() -> Self {
+        Self { next_id: 1, worker: None }
+    }
 }
 
 impl FileWatch {
@@ -76,11 +82,14 @@ impl FileWatch {
     }
 
     /// Synchronously register SPEC on main, starting the watcher thread on
-    /// the first watch.
+    /// the first watch. IDs are allocated monotonically for the VM's lifetime
+    /// so stopped descriptors can never alias later watches after a restart.
     pub(crate) fn add(&mut self, spec: Spec) -> io::Result<WatchId> {
         let dir_cstr = CString::new(spec.target.dir())
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "file name contains NUL"))?;
         self.ensure_worker()?;
+        let id = self.next_id;
+        self.next_id = self.next_id.checked_add(1).unwrap_or(1);
         let result = {
             let Some(worker) = self.worker.as_ref() else {
                 return Err(io::Error::other("file-watch worker unavailable"));
@@ -89,7 +98,7 @@ impl FileWatch {
             if let Some(mask) = shared.table.needed_kernel_mask(spec.target.dir(), spec.change, spec.attributes) {
                 match crate::host::inotify_add_watch(shared.inotify.as_fd(), &dir_cstr, mask) {
                     Ok(wd) => {
-                        let id = shared.table.add(wd, mask, spec);
+                        let id = shared.table.add(id, wd, mask, spec);
                         worker.state.has_watches.store(true, Ordering::Release);
                         Ok(id)
                     }
@@ -99,7 +108,7 @@ impl FileWatch {
                 let Some(wd) = shared.table.wd_for_dir(spec.target.dir()) else {
                     return Err(io::Error::other("missing cached watch descriptor"));
                 };
-                let id = shared.table.add(wd, 0, spec);
+                let id = shared.table.add(id, wd, 0, spec);
                 worker.state.has_watches.store(true, Ordering::Release);
                 Ok(id)
             }
@@ -115,45 +124,36 @@ impl FileWatch {
         }
     }
 
-    /// Synchronously remove watch ID, flushing any pending rename or queued
-    /// deliveries for ID so callers can deliver them before `stopped`.
-    pub(crate) fn remove(&mut self, id: WatchId) -> Vec<Delivery> {
-        let Some(worker) = self.worker.as_ref() else {
-            return Vec::new();
-        };
-        let (mut for_id, should_stop) = {
+    /// Synchronously remove watch ID, cancelling any undelivered ordinary
+    /// events queued for ID without reading from inotify on main. Returns an
+    /// already-read pending `moved-from` for ID as `deleted` (matching GNU's
+    /// `file-notify--pending-rename`), and wakes the reader thread if
+    /// registration changes cleared its rename deadline.
+    pub(crate) fn remove(&mut self, id: WatchId) -> Option<Delivery> {
+        let worker = self.worker.as_ref()?;
+        let (pending_deleted, should_stop, wake_reader) = {
             let mut shared = worker.state.lock();
-            drain_locked(&mut shared, &worker.state, true);
-            let mut kept = Vec::with_capacity(shared.deliveries.len());
-            let mut mine = Vec::new();
-            for delivery in shared.deliveries.drain(..) {
-                if delivery.id == id {
-                    mine.push(delivery);
-                } else {
-                    kept.push(delivery);
-                }
-            }
-            shared.deliveries = kept;
-            let (rm_wd, flushed) = shared.table.remove(id);
+            shared.deliveries.retain(|d| d.id != id);
+            let (rm_wd, pending_deleted, deadline_changed) = shared.table.remove(id);
             if let Some(wd) = rm_wd {
                 let _ = crate::host::inotify_rm_watch(shared.inotify.as_fd(), wd);
             }
-            mine.extend(flushed);
             if shared.deliveries.is_empty() {
                 worker.state.has_deliveries.store(false, Ordering::Release);
                 drain_eventfd(&worker.main_wake);
             }
             let empty_table = shared.table.is_empty();
             worker.state.has_watches.store(!empty_table, Ordering::Release);
-            (mine, empty_table && shared.deliveries.is_empty())
+            let stop = empty_table && shared.deliveries.is_empty();
+            (pending_deleted, stop, !stop && deadline_changed)
         };
+        if wake_reader {
+            signal_eventfd(&worker.ctrl_wake);
+        }
         if should_stop {
             self.stop_worker();
         }
-        // Preserve only non-stopped deliveries: `file-notify-rm-watch` emits
-        // `stopped` itself after removing the descriptor.
-        for_id.retain(|d| d.action != super::table::Action::Stopped);
-        for_id
+        pending_deleted
     }
 
     /// Synchronously answer whether ID is currently watched.
@@ -262,15 +262,20 @@ fn drain_locked(shared: &mut Shared, state: &State, readable: bool) {
     let now = crate::host::monotonic();
     let mut out = Vec::new();
     let mut rm_wds = Vec::new();
+    let mut saw_overflow = false;
     if readable && let Ok(bytes) = crate::host::inotify_read(shared.inotify.as_fd()) {
         if bytes.is_empty() {
             shared.table.expire(now, &mut out, &mut rm_wds);
         } else {
             let recs = records(&bytes);
+            saw_overflow = recs.iter().any(|r| r.mask & IN_Q_OVERFLOW != 0);
             shared.table.route(&recs, now, &mut out, &mut rm_wds);
         }
     } else {
         shared.table.expire(now, &mut out, &mut rm_wds);
+    }
+    if saw_overflow {
+        revalidate_dirs(shared, &mut out, &mut rm_wds);
     }
     for wd in rm_wds {
         let _ = crate::host::inotify_rm_watch(shared.inotify.as_fd(), wd);
@@ -286,10 +291,102 @@ fn drain_locked(shared: &mut Shared, state: &State, readable: bool) {
     }
 }
 
+/// After `IN_Q_OVERFLOW` (which may have dropped `IN_IGNORED` or
+/// `IN_MOVE_SELF`), probe every watched directory to confirm its kernel WD
+/// still refers to the same directory inode at its registered path.
+fn revalidate_dirs(shared: &mut Shared, out: &mut Vec<Delivery>, rm_wds: &mut Vec<i32>) {
+    for (wd, dir_bytes, mask) in shared.table.dir_probes() {
+        let Ok(dir_cstr) = CString::new(dir_bytes) else {
+            shared.table.invalidate_dir(wd, true, out, rm_wds);
+            continue;
+        };
+        match crate::host::inotify_add_watch(shared.inotify.as_fd(), &dir_cstr, mask) {
+            Ok(got) if got == wd => {}
+            Ok(got) => {
+                let _ = crate::host::inotify_rm_watch(shared.inotify.as_fd(), got);
+                shared.table.invalidate_dir(wd, true, out, rm_wds);
+            }
+            Err(_) => {
+                shared.table.invalidate_dir(wd, true, out, rm_wds);
+            }
+        }
+    }
+}
+
 fn signal_eventfd(fd: &std::fs::File) {
     let _ = (&*fd).write(&1u64.to_ne_bytes());
 }
 
 fn drain_eventfd(fd: &std::fs::File) {
     let _ = (&*fd).read(&mut [0u8; 8]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::file_watch::table::{Action, Client, Target};
+    use std::os::unix::ffi::OsStrExt;
+
+    #[test]
+    fn watch_ids_never_recycle_across_worker_restarts() {
+        let dir = std::env::temp_dir().join(format!("romacs-fw-id-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_bytes = dir.as_os_str().as_bytes().to_vec();
+        let spec = || Spec {
+            target: Target::Directory(dir_bytes.clone()),
+            change: true,
+            attributes: false,
+            client: Client::Callback,
+        };
+        let mut fw = FileWatch::default();
+        let id1 = fw.add(spec()).unwrap();
+        fw.remove(id1);
+        assert!(fw.is_empty(), "worker stops when last watch leaves");
+
+        let id2 = fw.add(spec()).unwrap();
+        assert!(id2 > id1, "replacement watch must get a fresh VM-lifetime ID");
+        // Removing the stale stopped ID must not touch the new watch.
+        fw.remove(id1);
+        assert!(fw.valid(id2));
+        fw.remove(id2);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn overflow_revalidation_invalidates_replaced_directory() {
+        let base = std::env::temp_dir().join(format!("romacs-fw-ovf-{}", std::process::id()));
+        let watched = base.join("d");
+        let moved = base.join("d-moved");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&watched).unwrap();
+        let dir_bytes = watched.as_os_str().as_bytes().to_vec();
+
+        let mut fw = FileWatch::default();
+        let id = fw
+            .add(Spec {
+                target: Target::Directory(dir_bytes),
+                change: true,
+                attributes: false,
+                client: Client::Buffer,
+            })
+            .unwrap();
+        // Hold the shared lock while replacing the directory so the reader
+        // thread does not consume IN_MOVE_SELF first, simulating a lost
+        // IN_MOVE_SELF / IN_IGNORED during IN_Q_OVERFLOW.
+        let mut out = Vec::new();
+        let mut rm_wds = Vec::new();
+        {
+            let worker = fw.worker.as_ref().unwrap();
+            let mut shared = worker.state.lock();
+            std::fs::rename(&watched, &moved).unwrap();
+            std::fs::create_dir_all(&watched).unwrap();
+            revalidate_dirs(&mut shared, &mut out, &mut rm_wds);
+            for wd in &rm_wds {
+                let _ = crate::host::inotify_rm_watch(shared.inotify.as_fd(), *wd);
+            }
+        }
+        assert!(!fw.valid(id), "replaced directory watch must be invalidated");
+        assert!(out.iter().any(|d| d.id == id && d.action == Action::Stopped));
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

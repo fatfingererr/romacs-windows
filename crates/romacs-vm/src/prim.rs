@@ -2235,6 +2235,7 @@ mod leaf {
     mod where_is;
     mod category;
     mod fileio;
+    pub(crate) use fileio::{metadata_modtime, visited_modtime_matches};
     mod filelock;
     mod file_attributes;
     mod accounts;

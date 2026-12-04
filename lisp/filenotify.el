@@ -72,19 +72,18 @@ A key in this hash table is the descriptor as returned from
 handler.  The value in the hash table is a `file-notify--watch'
 struct.")
 
-(defvar romacs--file-watch-callbacks (make-hash-table :test 'eql)
-  "Hash table mapping native file-watch descriptors to callbacks.")
-
-(defun romacs--file-watch-stopped (event)
-  "Finalize a stopped native file watch and invoke its callback with EVENT."
+(defun romacs--file-watch-event (event)
+  "Dispatch a native file-watch EVENT through `file-notify-descriptors'.
+Checks registration identity in `file-notify-descriptors' before invoking
+the callback, and settles bookkeeping before a terminal `stopped' callback."
   (let* ((desc (car event))
+         (action (nth 1 event))
          (watch (gethash desc file-notify-descriptors))
-         (cb (or (and watch (file-notify--watch-callback watch))
-                 (gethash desc romacs--file-watch-callbacks))))
-    (when watch
-      (setf (file-notify--watch-callback watch) nil))
-    (remhash desc file-notify-descriptors)
-    (remhash desc romacs--file-watch-callbacks)
+         (cb (and watch (file-notify--watch-callback watch))))
+    (when (eq action 'stopped)
+      (when watch
+        (setf (file-notify--watch-callback watch) nil))
+      (remhash desc file-notify-descriptors))
     (when cb
       (funcall cb event))))
 
@@ -464,9 +463,7 @@ When BUFFER is non-nil and FILE is local, register a native buffer watch."
                     (file-name-unquote dir)
                     (unless is-dir (file-name-nondirectory file))
                     callback)))
-        (puthash desc watch file-notify-descriptors)
-        (when native
-          (puthash desc callback romacs--file-watch-callbacks)))
+        (puthash desc watch file-notify-descriptors))
       ;; Return descriptor.
       (when file-notify-debug
 	(message "file-notify-add-watch %S %S %S %S" desc file flags callback))
@@ -519,15 +516,19 @@ DESCRIPTOR should be an object returned by `file-notify-add-watch'."
     (let* ((native (and (integerp descriptor)
                         (fboundp 'romacs--file-watch-rm)))
            (cb (file-notify--watch-callback watch))
-           (flushed (when native (romacs--file-watch-rm descriptor))))
+           (abs-file (file-notify--watch-absolute-filename watch))
+           (pending nil))
+      ;; Settle descriptor bookkeeping and cancel undelivered ordinary events
+      ;; before invoking any callback.
+      (setf (file-notify--watch-callback watch) nil)
+      (remhash descriptor file-notify-descriptors)
+      (when native
+        (setq pending (romacs--file-watch-rm descriptor)))
       ;; If we are called from a `stopped' event, skip the synthetic stop.
       (when cb
         (when file-notify-debug
           (message "file-notify-rm-watch %S" descriptor))
-        (if native
-            (dolist (ev flushed)
-              (file-notify-handle-event
-               (make-file-notify :-event ev :-callback cb)))
+        (unless native
           (let ((handler (find-file-name-handler
                           (file-notify--watch-directory watch)
                           'file-notify-rm-watch)))
@@ -544,22 +545,24 @@ DESCRIPTOR should be an object returned by `file-notify-add-watch'."
                     ((eq file-notify--library 'gfilenotify) 'gfile-rm-watch)
                     ((eq file-notify--library 'w32notify) 'w32notify-rm-watch))
                    descriptor))
-              (file-notify-error nil))))
-
-        ;; Send a `stopped' event.
-        (unwind-protect
-            ;; Insert `stopped' event.
-            (file-notify-handle-event
-             (make-file-notify
-              :-event `(,descriptor stopped
-                        ,(file-notify--watch-absolute-filename watch))
-              :-callback 'file-notify-callback))
-          ;; Make sure this is the last time the callback was invoked.
-          (setf (file-notify--watch-callback watch) nil)))
-
-      ;; Remove descriptor.
-      (remhash descriptor romacs--file-watch-callbacks)
-      (remhash descriptor file-notify-descriptors))))
+              (file-notify-error nil)))
+          ;; Flush a pending `renamed-from' on this watch before `stopped',
+          ;; matching `file-notify--handle-event'.
+          (when (and file-notify--pending-rename
+                     (equal (file-notify--rename-desc file-notify--pending-rename)
+                            descriptor))
+            (setq pending
+                  `(,descriptor deleted
+                    ,(file-notify--rename-from-file file-notify--pending-rename))
+                  file-notify--pending-rename nil)))
+        (when pending
+          (file-notify-handle-event
+           (make-file-notify :-event pending :-callback cb)))
+        ;; Send the terminal `stopped' event.
+        (file-notify-handle-event
+         (make-file-notify
+          :-event `(,descriptor stopped ,abs-file)
+          :-callback cb))))))
 
 (defun file-notify-rm-all-watches ()
   "Remove all existing file notification watches from Emacs."
@@ -568,8 +571,7 @@ DESCRIPTOR should be an object returned by `file-notify-add-watch'."
    (lambda (key _value)
      (file-notify-rm-watch key))
    file-notify-descriptors)
-  (setq file-notify-descriptors (clrhash file-notify-descriptors))
-  (clrhash romacs--file-watch-callbacks))
+  (setq file-notify-descriptors (clrhash file-notify-descriptors)))
 
 (defun file-notify-valid-p (descriptor)
   "Check a watch specified by its DESCRIPTOR.

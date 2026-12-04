@@ -159,25 +159,12 @@ struct PendingRename {
     deadline: std::time::Instant,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct Table {
-    next_id: WatchId,
     watches: HashMap<WatchId, Watch>,
     dirs: HashMap<i32, DirEntry>,
     wd_by_dir: HashMap<Vec<u8>, i32>,
     pending_rename: Option<PendingRename>,
-}
-
-impl Default for Table {
-    fn default() -> Self {
-        Self {
-            next_id: 1,
-            watches: HashMap::new(),
-            dirs: HashMap::new(),
-            wd_by_dir: HashMap::new(),
-            pending_rename: None,
-        }
-    }
 }
 
 impl Table {
@@ -210,11 +197,10 @@ impl Table {
         self.wd_by_dir.get(dir).copied()
     }
 
-    /// Register SPEC under kernel descriptor WD (after `inotify_add_watch`
-    /// succeeded with `added_mask`, or reusing an existing WD).
-    pub(crate) fn add(&mut self, wd: i32, added_mask: u32, spec: Spec) -> WatchId {
-        let id = self.next_id;
-        self.next_id = self.next_id.wrapping_add(1).max(1);
+    /// Register SPEC under caller-allocated ID and kernel descriptor WD
+    /// (after `inotify_add_watch` succeeded with `added_mask`, or reusing an
+    /// existing WD).
+    pub(crate) fn add(&mut self, id: WatchId, wd: i32, added_mask: u32, spec: Spec) -> WatchId {
         let (dir_vec, name) = match spec.target {
             Target::File { dir, name } => (dir, Some(name)),
             Target::Directory(dir) => (dir, None),
@@ -249,17 +235,20 @@ impl Table {
         id
     }
 
-    /// Remove watch ID, flushing any pending `moved-from` belonging to it
-    /// as `deleted` before returning. Returns the kernel WD to remove when
-    /// that directory's last watch just left, plus flushed deliveries for ID.
-    pub(crate) fn remove(&mut self, id: WatchId) -> (Option<i32>, Vec<Delivery>) {
-        let mut flushed = Vec::new();
+    /// Remove watch ID, returning `(rm_wd, pending_deleted, deadline_changed)`:
+    /// the kernel WD to remove when that directory's last watch left, an
+    /// already-read pending `moved-from` for ID converted to `deleted` (matching
+    /// GNU `file-notify--pending-rename`), and whether the rename deadline was
+    /// cleared.
+    pub(crate) fn remove(&mut self, id: WatchId) -> (Option<i32>, Option<Delivery>, bool) {
+        let mut pending_deleted = None;
+        let mut deadline_changed = false;
         if let Some(pending) = &mut self.pending_rename
             && let Some(pos) = pending.watches.iter().position(|&w| w == id)
         {
             pending.watches.swap_remove(pos);
             if let Some(watch) = self.watches.get(&id) {
-                flushed.push(Delivery {
+                pending_deleted = Some(Delivery {
                     id,
                     action: Action::Deleted,
                     file: join_path(&watch.dir, &pending.name),
@@ -269,10 +258,36 @@ impl Table {
             }
             if pending.watches.is_empty() {
                 self.pending_rename = None;
+                deadline_changed = true;
             }
         }
         let rm_wd = self.unlink_watch(id);
-        (rm_wd, flushed)
+        (rm_wd, pending_deleted, deadline_changed)
+    }
+
+    /// Snapshot of `(wd, path, kernel_mask)` for every active directory watch,
+    /// used to revalidate kernel subscriptions after `IN_Q_OVERFLOW`.
+    pub(crate) fn dir_probes(&self) -> Vec<(i32, Vec<u8>, u32)> {
+        self.dirs
+            .iter()
+            .filter_map(|(&wd, entry)| {
+                entry.paths.first().map(|p| (wd, p.clone(), entry.kernel_mask))
+            })
+            .collect()
+    }
+
+    /// Stop all watches on directory WD after overflow revalidation finds it
+    /// gone or replaced, dropping any queued `Overflow` for those watches.
+    pub(crate) fn invalidate_dir(
+        &mut self,
+        wd: i32,
+        need_rm_wd: bool,
+        out: &mut Vec<Delivery>,
+        rm_wds: &mut Vec<i32>,
+    ) {
+        let stopped: Vec<WatchId> = self.dirs.get(&wd).map(DirEntry::all_watches).unwrap_or_default();
+        out.retain(|d| !(d.action == Action::Overflow && stopped.contains(&d.id)));
+        self.route_stopped_dir(wd, need_rm_wd, out, rm_wds);
     }
 
     /// Next expiry time of a pending rename that still has interested watches.
@@ -318,7 +333,7 @@ impl Table {
             if watch.client != Client::Buffer {
                 continue;
             }
-            if out.iter().any(|d| d.id == watch.id) {
+            if out.iter().any(|d| d.id == watch.id && d.action == Action::Overflow) {
                 continue;
             }
             out.push(Delivery {
@@ -349,8 +364,11 @@ impl Table {
         if mask & IN_ATTRIB != 0 {
             self.route_simple(record, Action::AttributeChanged, false, true, scratch, out, rm_wds);
         }
-        if mask & (IN_DELETE | IN_DELETE_SELF | IN_MOVE_SELF) != 0 {
+        if mask & IN_DELETE != 0 {
             self.route_simple(record, Action::Deleted, true, false, scratch, out, rm_wds);
+        }
+        if mask & (IN_DELETE_SELF | IN_MOVE_SELF) != 0 {
+            self.route_dir_gone(record.wd, mask & IN_IGNORED == 0, out, rm_wds);
         }
         if mask & IN_MOVED_FROM != 0 {
             self.route_moved_from(record, now, scratch, out, rm_wds);
@@ -506,6 +524,46 @@ impl Table {
         }
     }
 
+    /// Stop every watch under WD when the watched directory itself is deleted
+    /// or moved (`IN_DELETE_SELF` / `IN_MOVE_SELF`): directory watches with
+    /// `change` receive `Deleted` before `Stopped`, and every file watch under
+    /// that directory receives `Stopped` so auto-revert rebinds or polls.
+    fn route_dir_gone(&mut self, wd: i32, need_rm_wd: bool, out: &mut Vec<Delivery>, rm_wds: &mut Vec<i32>) {
+        if self.pending_rename.as_ref().is_some_and(|p| p.wd == wd) {
+            self.flush_pending_rename(out, rm_wds);
+        }
+        let Some(entry) = self.dirs.remove(&wd) else { return };
+        for path in &entry.paths {
+            if self.wd_by_dir.get(path) == Some(&wd) {
+                self.wd_by_dir.remove(path);
+            }
+        }
+        for id in entry.all_watches() {
+            if let Some(watch) = self.watches.remove(&id) {
+                let file = watch.full_path();
+                if watch.is_dir_watch() && watch.change {
+                    out.push(Delivery {
+                        id,
+                        action: Action::Deleted,
+                        file: file.clone(),
+                        file1: None,
+                        client: watch.client,
+                    });
+                }
+                out.push(Delivery {
+                    id,
+                    action: Action::Stopped,
+                    file,
+                    file1: None,
+                    client: watch.client,
+                });
+            }
+        }
+        if need_rm_wd {
+            rm_wds.push(wd);
+        }
+    }
+
     fn route_stopped_dir(&mut self, wd: i32, need_rm_wd: bool, out: &mut Vec<Delivery>, rm_wds: &mut Vec<i32>) {
         if self.pending_rename.as_ref().is_some_and(|p| p.wd == wd) {
             self.flush_pending_rename(out, rm_wds);
@@ -605,7 +663,7 @@ fn can_fold(out: &[Delivery], delivery: &Delivery, is_dir_watch: bool) -> bool {
         return false;
     };
     match delivery.action {
-        Action::Overflow => true,
+        Action::Overflow => last.action == Action::Overflow,
         Action::Changed | Action::AttributeChanged | Action::Created if !is_dir_watch => {
             matches!(last.action, Action::Created | Action::Changed | Action::AttributeChanged)
         }
@@ -652,8 +710,8 @@ mod tests {
     #[test]
     fn routes_by_name_and_ignores_unwatched_siblings() {
         let mut table = Table::default();
-        let w1 = table.add(10, request_mask(true, true), file_spec(b"/d", b"a.txt", true, true, Client::Buffer));
-        let w2 = table.add(10, request_mask(true, true), file_spec(b"/d", b"b.txt", true, true, Client::Buffer));
+        let w1 = table.add(1, 10, request_mask(true, true), file_spec(b"/d", b"a.txt", true, true, Client::Buffer));
+        let w2 = table.add(2, 10, request_mask(true, true), file_spec(b"/d", b"b.txt", true, true, Client::Buffer));
         assert!(table.needed_kernel_mask(b"/d", true, true).is_none());
 
         let t0 = Instant::now();
@@ -672,10 +730,10 @@ mod tests {
     #[test]
     fn save_by_temp_file_and_rename_delivers_one_event_to_target() {
         let mut table = Table::default();
-        let target = table.add(1, request_mask(true, true), file_spec(b"/d", b"f0.txt", true, true, Client::Buffer));
-        for i in 1..50 {
+        let target = table.add(1, 1, request_mask(true, true), file_spec(b"/d", b"f0.txt", true, true, Client::Buffer));
+        for i in 1..50u64 {
             let name = format!("f{i}.txt");
-            table.add(1, request_mask(true, true), file_spec(b"/d", name.as_bytes(), true, true, Client::Buffer));
+            table.add(i + 1, 1, request_mask(true, true), file_spec(b"/d", name.as_bytes(), true, true, Client::Buffer));
         }
 
         let t0 = Instant::now();
@@ -702,8 +760,8 @@ mod tests {
     #[test]
     fn rename_pairs_across_watched_dirs_and_unpaired_sides() {
         let mut table = Table::default();
-        let d1 = table.add(1, request_mask(true, false), dir_spec(b"/d1", true, false, Client::Callback));
-        let d2 = table.add(2, request_mask(true, false), dir_spec(b"/d2", true, false, Client::Callback));
+        let d1 = table.add(1, 1, request_mask(true, false), dir_spec(b"/d1", true, false, Client::Callback));
+        let d2 = table.add(2, 2, request_mask(true, false), dir_spec(b"/d2", true, false, Client::Callback));
 
         let t0 = Instant::now();
         let (mut out, mut rm) = (Vec::new(), Vec::new());
@@ -739,7 +797,7 @@ mod tests {
     #[test]
     fn stop_rule_keeps_backup_rename_and_stops_normal_rename_or_delete() {
         let mut table = Table::default();
-        let w = table.add(1, request_mask(true, false), file_spec(b"/d", b"a", true, false, Client::Callback));
+        let w = table.add(1, 1, request_mask(true, false), file_spec(b"/d", b"a", true, false, Client::Callback));
         let t0 = Instant::now();
         let (mut out, mut rm) = (Vec::new(), Vec::new());
 
@@ -759,9 +817,29 @@ mod tests {
     }
 
     #[test]
+    fn dir_move_self_stops_file_and_dir_watches() {
+        let mut table = Table::default();
+        let wf = table.add(1, 10, request_mask(true, true), file_spec(b"/d", b"a.txt", true, true, Client::Buffer));
+        let wd = table.add(2, 10, request_mask(true, false), dir_spec(b"/d", true, false, Client::Callback));
+        let t0 = Instant::now();
+        let (mut out, mut rm) = (Vec::new(), Vec::new());
+
+        table.route(&[rec(10, IN_MOVE_SELF, 0, b"")], t0, &mut out, &mut rm);
+        assert!(!table.valid(wf));
+        assert!(!table.valid(wd));
+        assert!(table.is_empty());
+        assert_eq!(rm, vec![10]);
+        assert!(out.iter().any(|d| d.id == wf && d.action == Action::Stopped && d.file == b"/d/a.txt"));
+        assert_eq!(
+            out.iter().filter(|d| d.id == wd).map(|d| d.action).collect::<Vec<_>>(),
+            vec![Action::Deleted, Action::Stopped]
+        );
+    }
+
+    #[test]
     fn attribute_only_watch_ignores_delete_and_in_ignored_stops_all() {
         let mut table = Table::default();
-        let w_attr = table.add(1, request_mask(false, true), file_spec(b"/d", b"a", false, true, Client::Callback));
+        let w_attr = table.add(1, 1, request_mask(false, true), file_spec(b"/d", b"a", false, true, Client::Callback));
         let t0 = Instant::now();
         let (mut out, mut rm) = (Vec::new(), Vec::new());
 
@@ -778,45 +856,64 @@ mod tests {
     }
 
     #[test]
-    fn overflow_notifies_only_buffer_watches_and_folds_buffer_changes() {
+    fn overflow_emits_rescan_after_earlier_events_and_invalidate_dir_stops_dead() {
         let mut table = Table::default();
-        let wb = table.add(1, request_mask(true, true), file_spec(b"/d", b"a", true, true, Client::Buffer));
-        let wc = table.add(1, request_mask(true, true), file_spec(b"/d", b"a", true, true, Client::Callback));
+        let wf = table.add(1, 1, request_mask(true, true), file_spec(b"/d", b"a", true, true, Client::Buffer));
+        let wd = table.add(2, 1, request_mask(true, false), dir_spec(b"/d", true, false, Client::Buffer));
+        let wc = table.add(3, 1, request_mask(true, true), file_spec(b"/d", b"a", true, true, Client::Callback));
         let t0 = Instant::now();
         let (mut out, mut rm) = (Vec::new(), Vec::new());
 
-        table.route(&[rec(-1, IN_Q_OVERFLOW, 0, b"")], t0, &mut out, &mut rm);
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0].id, wb);
-        assert_eq!(out[0].action, Action::Overflow);
+        // Earlier event in the same batch must not suppress Overflow for wf or wd.
+        table.route(&[rec(1, IN_MODIFY, 0, b"a"), rec(-1, IN_Q_OVERFLOW, 0, b"")], t0, &mut out, &mut rm);
+        assert!(out.iter().any(|d| d.id == wf && d.action == Action::Overflow));
+        assert!(out.iter().any(|d| d.id == wd && d.action == Action::Overflow));
+        assert!(!out.iter().any(|d| d.id == wc && d.action == Action::Overflow));
 
-        // Multiple modifies fold to 1 for Buffer, stay 2 for Callback.
-        out.clear();
-        table.route(&[rec(1, IN_MODIFY, 0, b"a"), rec(1, IN_MODIFY, 0, b"a")], t0, &mut out, &mut rm);
-        assert_eq!(out.iter().filter(|d| d.id == wb).count(), 1);
-        assert_eq!(out.iter().filter(|d| d.id == wc).count(), 2);
+        // Folding across queues must keep Overflow even after an earlier Changed.
+        let mut queued = vec![Delivery {
+            id: wd, action: Action::Changed, file: b"/d/a".to_vec(), file1: None, client: Client::Buffer,
+        }];
+        push_delivery(
+            &mut queued,
+            Delivery { id: wd, action: Action::Overflow, file: b"/d".to_vec(), file1: None, client: Client::Buffer },
+            true,
+        );
+        assert_eq!(queued.len(), 2);
+        assert_eq!(queued[1].action, Action::Overflow);
+
+        // Invalidating a dead dir after overflow drops its Overflow and emits Stopped for all watches.
+        table.invalidate_dir(1, true, &mut out, &mut rm);
+        assert!(!table.valid(wf) && !table.valid(wd) && !table.valid(wc));
+        assert!(!out.iter().any(|d| d.action == Action::Overflow));
+        assert_eq!(out.iter().filter(|d| d.action == Action::Stopped).count(), 3);
+        assert_eq!(rm, vec![1]);
     }
 
     #[test]
-    fn remove_flushes_pending_rename_and_refcounts_directory() {
+    fn remove_cancels_pending_rename_and_refcounts_directory() {
         let mut table = Table::default();
-        let w1 = table.add(1, request_mask(true, false), dir_spec(b"/d", true, false, Client::Callback));
-        let w2 = table.add(1, request_mask(true, false), file_spec(b"/d", b"x", true, false, Client::Callback));
+        let w1 = table.add(1, 1, request_mask(true, false), dir_spec(b"/d", true, false, Client::Callback));
+        let w2 = table.add(2, 1, request_mask(true, false), file_spec(b"/d", b"x", true, false, Client::Callback));
         let t0 = Instant::now();
         let (mut out, mut rm) = (Vec::new(), Vec::new());
 
         table.route(&[rec(1, IN_MOVED_FROM, 9, b"y")], t0, &mut out, &mut rm);
         assert!(out.is_empty());
+        assert!(table.deadline().is_some());
 
-        let (rm1, flushed1) = table.remove(w1);
+        let (rm1, pending1, deadline_changed1) = table.remove(w1);
         assert_eq!(rm1, None);
-        assert_eq!(flushed1.len(), 1);
-        assert_eq!(flushed1[0].action, Action::Deleted);
-        assert_eq!(flushed1[0].file, b"/d/y");
+        assert!(deadline_changed1);
+        assert!(table.deadline().is_none());
+        let pending1 = pending1.expect("pending moved-from flushed as deleted");
+        assert_eq!(pending1.action, Action::Deleted);
+        assert_eq!(pending1.file, b"/d/y");
 
-        let (rm2, flushed2) = table.remove(w2);
+        let (rm2, pending2, deadline_changed2) = table.remove(w2);
         assert_eq!(rm2, Some(1));
-        assert!(flushed2.is_empty());
+        assert!(pending2.is_none());
+        assert!(!deadline_changed2);
         assert!(table.is_empty());
     }
 }

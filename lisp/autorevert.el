@@ -689,27 +689,36 @@ will use an up-to-date value of `auto-revert-interval'."
 (defun auto-revert-notify-add-watch ()
   "Enable file notification for current buffer's associated file."
   ;; We can assume that `auto-revert-notify-watch-descriptor' is nil.
-  (unless (or auto-revert-notify-watch-descriptor
-              (string-match auto-revert-notify-exclude-dir-regexp
-			    (expand-file-name default-directory))
-	      (file-symlink-p (or buffer-file-name default-directory)))
-    (let ((file (if buffer-file-name
-		    (expand-file-name buffer-file-name default-directory)
-	          (expand-file-name default-directory))))
+  (let* ((file (if buffer-file-name
+                   (expand-file-name buffer-file-name default-directory)
+                 (expand-file-name default-directory)))
+         (dir (directory-file-name
+               (if buffer-file-name
+                   (file-name-directory file)
+                 file))))
+    (unless (or auto-revert-notify-watch-descriptor
+                (string-match auto-revert-notify-exclude-dir-regexp
+                              (expand-file-name default-directory))
+                (file-symlink-p (or buffer-file-name dir))
+                ;; Fall back to polling when any parent directory is a symlink,
+                ;; since `IN_DONT_FOLLOW' does not follow a symlinked parent.
+                (and (not (file-remote-p dir))
+                     (not (string-equal
+                           dir (directory-file-name (file-truename dir))))))
       (setq auto-revert-notify-watch-descriptor
-	    (ignore-errors
-	      (file-notify--add-watch
-	       file
+            (ignore-errors
+              (file-notify--add-watch
+               file
                (if buffer-file-name '(change attribute-change) '(change))
                'auto-revert-notify-handler
-               (current-buffer)))))
-    (if (null auto-revert-notify-watch-descriptor)
-        (setq-local auto-revert-use-notify nil)
-      (setq auto-revert-notify-modified-p t)
-      (puthash auto-revert-notify-watch-descriptor
-               (current-buffer)
-               auto-revert--buffer-by-watch-descriptor)
-      (add-hook 'kill-buffer-hook #'auto-revert-notify-rm-watch nil t))))
+               (current-buffer))))
+      (if (null auto-revert-notify-watch-descriptor)
+          (setq-local auto-revert-use-notify nil)
+        (setq auto-revert-notify-modified-p t)
+        (puthash auto-revert-notify-watch-descriptor
+                 (current-buffer)
+                 auto-revert--buffer-by-watch-descriptor)
+        (add-hook 'kill-buffer-hook #'auto-revert-notify-rm-watch nil t)))))
 
 ;; If we have file notifications, we want to update the auto-revert buffers
 ;; immediately when a notification occurs. Since file updates can happen very
@@ -749,9 +758,13 @@ system.")
 
       (when (buffer-live-p buffer)
         (with-current-buffer buffer
-          (if (eq action 'stopped)
-              ;; File notification has stopped.  Continue with polling.
+          (if (or (eq action 'stopped)
+                  (and (eq action 'rescan)
+                       (not (file-notify-valid-p descriptor))))
+              ;; File notification has stopped or failed revalidation.
+              ;; Continue with polling.
               (when (or
+                     (eq action 'rescan)
                      ;; A buffer associated with a file.
                      (and (stringp buffer-file-name)
                           (string-equal
@@ -765,6 +778,8 @@ system.")
                   (auto-revert-set-timer)))
 
             (when (or
+                   ;; Queue overflow: rescan both file and directory buffers.
+                   (eq action 'rescan)
                    ;; A buffer associated with a file.
                    (and (stringp buffer-file-name)
                         (or

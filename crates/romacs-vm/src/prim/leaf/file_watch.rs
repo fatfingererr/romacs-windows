@@ -56,21 +56,24 @@ impl Leaf<'_> {
         }
     }
 
-    /// Remove watch ID, returning any flushed deliveries for ID (such as a
-    /// pending `moved-from` converted to `deleted`) as Lisp event lists.
+    /// Remove watch ID and cancel any undelivered ordinary events for ID
+    /// queued on the watcher thread or in `romacs--special-events`. Returns
+    /// an already-read pending `moved-from` for ID as a `(ID deleted FILE)`
+    /// event list, or nil.
     pub(crate) fn file_watch_rm(&mut self, id: i64) -> Value {
-        let Ok(id) = u64::try_from(id) else { return Value::NIL };
-        if id == 0 {
+        let Ok(raw_id) = u64::try_from(id) else { return Value::NIL };
+        if raw_id == 0 {
             return Value::NIL;
         }
-        let flushed = self.vm.file_watch.remove(id);
-        let mut events = Vec::with_capacity(flushed.len());
-        for delivery in flushed {
-            if let Some(ev) = self.delivery_event_list(&delivery) {
-                events.push(ev);
-            }
+        let pending = self.vm.file_watch.remove(raw_id);
+        self.cancel_special_events_for_watch(id);
+        match pending.and_then(|d| {
+            let desc = Value::integer(d.id.cast_signed()).ok()?;
+            Some(self.delivery_event_with_action(desc, d.action, &d.file, d.file1.as_deref()))
+        }) {
+            Some(ev) => ev,
+            None => Value::NIL,
         }
-        self.vm.list_value(&events)
     }
 
     /// Whether watch ID is currently registered.
@@ -112,29 +115,23 @@ impl Leaf<'_> {
 
     fn build_special_event(&mut self, delivery: &Delivery, ctx: &DrainContext) -> Option<Value> {
         let desc = Value::integer(delivery.id.cast_signed()).ok()?;
-        let action = if delivery.client == Client::Buffer
-            && !matches!(delivery.action, Action::Stopped | Action::Deleted)
-        {
-            if !self.buffer_delivery_needed(desc, ctx) {
-                return None;
-            }
-            if delivery.action == Action::Overflow { Action::Changed } else { delivery.action }
-        } else if delivery.action == Action::Overflow {
+        if self.lookup_hash(ctx.descriptors, desc) == Value::NIL {
             return None;
-        } else {
-            delivery.action
-        };
-        let cb = if action == Action::Stopped {
-            ctx.stopped_cb
-        } else {
-            let cb = self.lookup_hash(ctx.callbacks, desc);
-            if cb == Value::NIL {
-                return None;
+        }
+        let action = match delivery.action {
+            Action::Overflow if delivery.client == Client::Buffer => Action::Overflow,
+            Action::Overflow => return None,
+            Action::Stopped | Action::Deleted => delivery.action,
+            other if delivery.client == Client::Buffer => {
+                if !self.buffer_delivery_needed(desc, ctx) {
+                    return None;
+                }
+                other
             }
-            cb
+            other => other,
         };
         let event = self.delivery_event_with_action(desc, action, &delivery.file, delivery.file1.as_deref());
-        let fields = [ctx.file_notify_sym, event, cb];
+        let fields = [ctx.file_notify_sym, event, ctx.dispatch_cb];
         Some(self.vm.list_value(&fields))
     }
 
@@ -162,8 +159,7 @@ impl Leaf<'_> {
             return true;
         };
         let bytes = raw_bytes.strip_prefix(b"/:").unwrap_or(&raw_bytes);
-        let actual = stat_modtime(Path::new(OsStr::from_bytes(bytes)));
-        !modtimes_equal(state, actual)
+        !super::fileio::visited_modtime_matches(state, Path::new(OsStr::from_bytes(bytes)))
     }
 
     fn lookup_hash(&mut self, table: Value, key: Value) -> Value {
@@ -173,9 +169,35 @@ impl Leaf<'_> {
         self.vm.hash_get(table, key, Value::NIL).unwrap_or(Value::NIL)
     }
 
-    fn delivery_event_list(&mut self, delivery: &Delivery) -> Option<Value> {
-        let desc = Value::integer(delivery.id.cast_signed()).ok()?;
-        Some(self.delivery_event_with_action(desc, delivery.action, &delivery.file, delivery.file1.as_deref()))
+    fn cancel_special_events_for_watch(&mut self, id: i64) {
+        let slot = self.vm.known_slot(crate::known::Known::RomacsSpecialEvents);
+        let existing = self.vm.var(slot);
+        if existing == Value::NIL {
+            return;
+        }
+        let file_notify_sym = self.intern("file-notify");
+        let mut kept = Vec::new();
+        let mut cur = existing;
+        let mut dropped = false;
+        while let Some((car, cdr)) = self.pair(cur) {
+            let matches_id = self.pair(car).is_some_and(|(tag, rest)| {
+                tag == file_notify_sym
+                    && self
+                        .pair(rest)
+                        .and_then(|(ev, _)| self.pair(ev))
+                        .is_some_and(|(desc, _)| desc.integer_value() == Some(id))
+            });
+            if matches_id {
+                dropped = true;
+            } else {
+                kept.push(car);
+            }
+            cur = cdr;
+        }
+        if dropped {
+            let list = self.vm.list_value(&kept);
+            self.vm.set_var(slot, list);
+        }
     }
 
     fn delivery_event_with_action(&mut self, desc: Value, action: Action, file: &[u8], file1: Option<&[u8]>) -> Value {
@@ -205,9 +227,9 @@ impl Leaf<'_> {
 }
 
 struct DrainContext {
-    callbacks: Value,
+    descriptors: Value,
     buffers: Value,
-    stopped_cb: Value,
+    dispatch_cb: Value,
     file_notify_sym: Value,
     tail_mode_sym: Value,
     stale_fn_sym: Value,
@@ -216,12 +238,12 @@ struct DrainContext {
 
 impl DrainContext {
     fn new(cx: &mut Leaf<'_>) -> Self {
-        let cb_sym = cx.intern("romacs--file-watch-callbacks");
+        let desc_sym = cx.intern("file-notify-descriptors");
         let buf_sym = cx.intern("auto-revert--buffer-by-watch-descriptor");
         Self {
-            callbacks: cx.variable_value(cb_sym).ok().flatten().unwrap_or(Value::NIL),
+            descriptors: cx.variable_value(desc_sym).ok().flatten().unwrap_or(Value::NIL),
             buffers: cx.variable_value(buf_sym).ok().flatten().unwrap_or(Value::NIL),
-            stopped_cb: cx.intern("romacs--file-watch-stopped"),
+            dispatch_cb: cx.intern("romacs--file-watch-event"),
             file_notify_sym: cx.intern("file-notify"),
             tail_mode_sym: cx.intern("auto-revert-tail-mode"),
             stale_fn_sym: cx.intern("buffer-stale-function"),
@@ -233,11 +255,12 @@ impl DrainContext {
 fn action_symbol(action: Action) -> &'static str {
     match action {
         Action::Created => "created",
-        Action::Changed | Action::Overflow => "changed",
+        Action::Changed => "changed",
         Action::AttributeChanged => "attribute-changed",
         Action::Deleted => "deleted",
         Action::Renamed => "renamed",
         Action::Stopped => "stopped",
+        Action::Overflow => "rescan",
     }
 }
 
@@ -246,28 +269,5 @@ fn decode_file_bytes(cx: &mut Leaf<'_>, bytes: &[u8]) -> Value {
         cx.make_string(bytes.to_vec(), false)
     } else {
         cx.make_string(crate::text::octets_as_multibyte(bytes).0, true)
-    }
-}
-
-fn stat_modtime(path: &Path) -> VisitedModtime {
-    use std::os::unix::fs::MetadataExt;
-    match crate::host::metadata(path) {
-        Ok(meta) => VisitedModtime::Known {
-            seconds: meta.mtime(),
-            nanos: meta.mtime_nsec(),
-            size: Some(meta.len()),
-        },
-        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) => VisitedModtime::Missing,
-        Err(_) => VisitedModtime::Unknown,
-    }
-}
-
-fn modtimes_equal(state: VisitedModtime, actual: VisitedModtime) -> bool {
-    match (state, actual) {
-        (
-            VisitedModtime::Known { seconds: s, nanos: n, size },
-            VisitedModtime::Known { seconds, nanos, size: actual_size },
-        ) => s == seconds && n == nanos && (size.is_none() || size == actual_size),
-        _ => state == actual,
     }
 }

@@ -11,8 +11,8 @@ fn file_watch_add(cx, dir: Value, name: Value, change: Value, attributes: Value;
     cx.file_watch_add(dir, name, change != Value::NIL, attributes != Value::NIL, buffer)
 }}
 
-// (romacs--file-watch-rm ID): remove watch ID and return any flushed
-// pre-stop events (such as a pending rename converted to `deleted').
+// (romacs--file-watch-rm ID): remove watch ID and cancel any undelivered
+// events for ID queued on the watcher thread or in `romacs--special-events'.
 defsubr! { name = "romacs--file-watch-rm", gnu = "inotify.c:272", effect = Global,
 fn file_watch_rm(cx, id: Integer) {
     Ok(cx.file_watch_rm(id.0))
