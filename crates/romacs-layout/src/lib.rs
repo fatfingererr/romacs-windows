@@ -341,62 +341,28 @@ impl LayoutEngine {
         query::query(self, view, ctx, columns, q)
     }
     /// Window start `n` screen rows below (`n > 0`) or above (`n < 0`) `from`.
-    ///
     /// # Errors
-    ///
     /// Returns an error if font resolution or layout fails.
-    pub fn start_for_rows(
-        &mut self,
-        view: &dyn romacs_layout_input::TextView,
-        ctx: &romacs_layout_input::WindowCtx<'_>,
-        columns: &dyn Columns,
-        from: usize,
-        n: i64,
-    ) -> Result<usize, String> {
+    pub fn start_for_rows(&mut self, view: &dyn romacs_layout_input::TextView, ctx: &romacs_layout_input::WindowCtx<'_>, columns: &dyn Columns, from: usize, n: i64) -> Result<usize, String> {
         match self.query(view, ctx, columns, romacs_layout_input::Query::StartForRows { from, n })? {
             romacs_layout_input::Reply::Start(pos) => Ok(pos),
             _ => unreachable!(),
         }
     }
-    /// Window start putting `pos` on visual row `row` (or the middle when `None`),
-    /// respecting `margin` px; `None` when a negative `row` asks for more below `pos` than fits.
-    ///
+    /// Window start putting `pos` on visual row `row` (middle when `None`), inside `margin` px.
     /// # Errors
-    ///
     /// Returns an error if font resolution or layout fails.
-    pub fn centre(
-        &mut self,
-        view: &dyn romacs_layout_input::TextView,
-        ctx: &romacs_layout_input::WindowCtx<'_>,
-        columns: &dyn Columns,
-        pos: usize,
-        row: Option<i64>,
-        margin: f32,
-    ) -> Result<Option<usize>, String> {
+    pub fn centre(&mut self, view: &dyn romacs_layout_input::TextView, ctx: &romacs_layout_input::WindowCtx<'_>, columns: &dyn Columns, pos: usize, row: Option<i64>, margin: f32) -> Result<Option<usize>, String> {
         match self.query(view, ctx, columns, romacs_layout_input::Query::Centre { pos, row, margin })? {
             romacs_layout_input::Reply::Centre(start) => Ok(start),
             _ => unreachable!(),
         }
     }
-    /// Point visibility rule over `view` and `ctx`: least scroll showing `pos`
-    /// inside `margin` px when near (or `never_centre`), else centre; keeps `start`
-    /// and moves `pos` to the nearest shown row inside `margin` under `force_start`.
-    ///
+    /// Point visibility rule over `view` and `ctx`: least scroll inside `margin` px when near, else centre.
     /// # Errors
-    ///
     /// Returns an error if font resolution or layout fails.
     #[expect(clippy::too_many_arguments, reason = "direct layout entrypoint mirroring Query::JustVisible")]
-    pub fn just_visible(
-        &mut self,
-        view: &dyn romacs_layout_input::TextView,
-        ctx: &romacs_layout_input::WindowCtx<'_>,
-        columns: &dyn Columns,
-        start: usize,
-        pos: usize,
-        margin: f32,
-        force_start: bool,
-        never_centre: bool,
-    ) -> Result<romacs_layout_input::Visibility, String> {
+    pub fn just_visible(&mut self, view: &dyn romacs_layout_input::TextView, ctx: &romacs_layout_input::WindowCtx<'_>, columns: &dyn Columns, start: usize, pos: usize, margin: f32, force_start: bool, never_centre: bool) -> Result<romacs_layout_input::Visibility, String> {
         let q = romacs_layout_input::Query::JustVisible { start, pos, margin, force_start, never_centre };
         match self.query(view, ctx, columns, q)? {
             romacs_layout_input::Reply::JustVisible(vis) => Ok(vis),

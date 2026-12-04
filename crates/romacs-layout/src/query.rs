@@ -82,7 +82,8 @@ pub(crate) fn query(
     store.rules(ctx.font_selection, ctx.font_alternatives, ctx.fontsets, ctx.no_font);
     store.cache.begin();
     let res = store.kept(columns, |kept| {
-        let mut env = Env::new(ctx, view, kept)?;
+        let fast_rows = matches!(q, Query::Rows { .. } | Query::RowsBetween { .. } | Query::StartForRows { .. } | Query::Centre { .. } | Query::JustVisible { .. });
+        let mut env = Env::new(ctx, view, kept, fast_rows)?;
         let b = view.bounds();
         match q {
             Query::Rows { from, n, anchor, row_start } => Ok(Reply::Rows(rows(&mut env, view, kept, from.clamp(b.start, b.end), n, anchor, row_start)?)),
@@ -115,14 +116,17 @@ struct Env<'a, 'v> {
     metrics0: Metrics,
     geom: WrapGeom,
     point_line: Option<usize>,
+    fast_rows: bool,
 }
 
 impl<'a, 'v> Env<'a, 'v> {
-    fn new(ctx: &'a WindowCtx<'a>, view: &'v dyn TextView, kept: &mut Kept<'_, '_>) -> Result<Self, String> {
+    fn new(ctx: &'a WindowCtx<'a>, view: &'v dyn TextView, kept: &mut Kept<'_, '_>, fast_rows: bool) -> Result<Self, String> {
         if ctx.faces.is_empty() { return Err("missing face".into()); }
         let mut table = Table::new(ctx.faces);
         let default = table.get(0, kept.faces, kept.fonts)?;
         let metrics0 = default.metrics;
+        let fast_rows = fast_rows && ctx.vscroll_px == 0 && ctx.line_numbers.is_none()
+            && !default.binds_ascii() && default.boxed().is_none() && metrics0.2 > 0.0;
         let numbers_cell = match ctx.line_numbers {
             Some(numbers) => table.get(numbers.face.0 as usize, kept.faces, kept.fonts)?.metrics.2,
             None => 0.0,
@@ -136,7 +140,7 @@ impl<'a, 'v> Env<'a, 'v> {
             .flatten();
         Ok(Self {
             ctx, table, line_view: LineView::default(), scratch: ViewScratch::default(), slices: Vec::new(),
-            metrics0, geom, point_line,
+            metrics0, geom, point_line, fast_rows,
         })
     }
 
@@ -221,6 +225,40 @@ impl<'a, 'v> Env<'a, 'v> {
         }
     }
 
+    #[expect(clippy::cast_precision_loss, reason = "line length in fast ASCII path is <= 256")]
+    fn try_fast_ascii(&mut self, view: &'v dyn TextView, span: ViewSpan<'_>, context: &Context) -> Option<Wrapped> {
+        let len = span.end - span.start;
+        let cell = self.metrics0.2;
+        let bound = context.last_x.min(self.geom.width);
+        if !self.fast_rows || context.shift != 0.0 || len > 256 || context.x0 + (len as f32) * cell >= bound {
+            return None;
+        }
+        let range = span.start..span.end;
+        self.scratch.runs.clear();
+        view.face_runs(range.clone(), &mut self.scratch.runs);
+        if !self.scratch.runs.is_empty() { return None; }
+        self.scratch.stretches.clear();
+        view.stretches(range.clone(), &mut self.scratch.stretches);
+        if !self.scratch.stretches.is_empty() { return None; }
+        self.scratch.images.clear();
+        view.images(range.clone(), &mut self.scratch.images);
+        if !self.scratch.images.is_empty() { return None; }
+        self.scratch.flips.clear();
+        view.wrap_flips(range.clone(), &mut self.scratch.flips);
+        if !self.scratch.flips.is_empty() { return None; }
+        self.slices.clear();
+        view.slices(range, &mut self.slices);
+        if !self.slices.iter().all(|s| matches!(s, Slice::Utf8(t) if t.bytes().all(|b| (0x20..=0x7E).contains(&b)))) {
+            return None;
+        }
+        let (ascent, height) = (self.metrics0.0, self.metrics0.1);
+        Some(Wrapped {
+            restart: Restart::start((ascent, height)), end: len, horizon: usize::MAX,
+            raw_height: height, height, settled: None, continued: false, truncated: false,
+            mixed: false, pen: context.x0 + (len as f32) * cell, x0: context.x0, ops: None,
+        })
+    }
+
     fn make_line(
         &mut self,
         view: &'v dyn TextView,
@@ -229,6 +267,12 @@ impl<'a, 'v> Env<'a, 'v> {
         whole: bool,
         context: Context,
     ) -> Result<LineHandle, String> {
+        if let Some(row) = self.try_fast_ascii(view, span, &context) {
+            return Ok(LineHandle {
+                start: span.start, end: span.end, has_newline: span.has_newline, cut_short: false,
+                kind: LineKind::Fast { row, context },
+            });
+        }
         let text = self.line_view.read_from_view(view, span, &mut self.scratch, &mut self.slices, &mut self.table, kept)?;
         let kind = if whole {
             let key = kept.cache.key(&self.line_view, &text, self.ctx.window_id);
@@ -244,9 +288,10 @@ impl<'a, 'v> Env<'a, 'v> {
 enum LineKind {
     Cached { key: u64, layout: usize, context: Context },
     Direct { line: Rc<LineText>, context: Context, first: Option<Wrapped> },
+    Fast { row: Wrapped, context: Context },
 }
 
-/// One laid-out line (either cached in `rows::Cache` or direct/bypassed).
+/// One laid-out line (either cached in `rows::Cache`, direct, or single-row plain ASCII).
 struct LineHandle {
     start: usize,
     end: usize,
@@ -258,7 +303,7 @@ struct LineHandle {
 impl LineHandle {
     fn context(&self) -> &Context {
         match &self.kind {
-            LineKind::Cached { context, .. } | LineKind::Direct { context, .. } => context,
+            LineKind::Cached { context, .. } | LineKind::Direct { context, .. } | LineKind::Fast { context, .. } => context,
         }
     }
 
@@ -266,6 +311,7 @@ impl LineHandle {
         match &self.kind {
             LineKind::Cached { key, .. } => kept.cache.line(*key),
             LineKind::Direct { line, .. } => line.clone(),
+            LineKind::Fast { .. } => unreachable!("fast ASCII rows are only built for row-only queries"),
         }
     }
 
@@ -282,6 +328,7 @@ impl LineHandle {
                 if index == 0 && let Some(row) = first { return Some(row.clone()); }
                 direct_row(line, context, index, kept)
             }
+            LineKind::Fast { row, .. } => (index == 0).then(|| row.clone()),
         }
     }
 
@@ -803,7 +850,7 @@ fn centre_middle<'v>(
     pos: usize, body: f32,
 ) -> Result<usize, String> {
     let (top, _) = rows_above_while(env, view, kept, pos, |above, h, _, p_h| {
-        above + h <= (body / 2.0).min((body - p_h).max(0.0))
+        body / 2.0 - above > h * (2.0 / 3.0) && above + h + p_h <= body
     })?;
     Ok(top)
 }
@@ -888,6 +935,7 @@ fn within_height<'v>(
 #[derive(Default)]
 struct ScreenScan {
     hit: Option<(bool, bool)>,
+    hit_full: bool,
     good: (Option<usize>, Option<usize>),
     full: (Option<usize>, Option<usize>),
     any: (Option<usize>, Option<usize>),
@@ -927,6 +975,7 @@ fn scan_screen<'v>(
         scan.end_after = if vis.row.continued { Some(handle.start + vis.row.end) } else { next_line() };
         if row_contains(handle, &vis.row, pos, next_line, zv) {
             scan.hit = Some(fit);
+            scan.hit_full = full;
             if !force_start && fit == (true, true) { return ControlFlow::Break(()); }
         }
         ControlFlow::Continue(())
@@ -954,7 +1003,7 @@ fn just_visible<'v>(
     if scan.hit == Some((true, true)) {
         return Ok(Visibility { start, point: pos, clear_vscroll: false });
     }
-    if force_start {
+    if force_start && !scan.hit_full {
         let above = pos < start || scan.hit.is_some_and(|(top_ok, _)| !top_ok);
         return Ok(Visibility { start, point: scan.nearest(above, start), clear_vscroll: false });
     }

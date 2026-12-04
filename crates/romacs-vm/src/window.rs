@@ -2327,7 +2327,7 @@ impl<'a> Windows<'a> {
     /// the column of the bar right of a window that is not rightmost
     /// (window_body_width, window.c:1095; window_box_width keeps it); or
     /// its height less its mode and header lines and bottom divider.
-    fn text_area_pixels(&mut self, w: Value, width: bool, border: bool) -> std::result::Result<i64, Fault> {
+    pub(crate) fn text_area_pixels(&mut self, w: Value, width: bool, border: bool) -> std::result::Result<i64, Fault> {
         let column = i64::from(self.vm.window_state.column);
         Ok(if width {
             let (right, margins, pixels) = {

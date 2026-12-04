@@ -214,16 +214,17 @@ impl Vm {
     /// Pure `centre`: window start putting `pos` on visual `row` (or middle
     /// when `None`), respecting `margin` px. `Some(None)` keeps the start;
     /// `None` without a layout host.
-    pub(crate) fn window_centre(&mut self, window: Value, pos: usize, row: Option<i64>, margin: f32) -> Result<Option<Option<usize>>> {
+    pub(crate) fn window_centre(&mut self, window: Value, pos: usize, row: Option<i64>, body: u32, margin: f32) -> Result<Option<Option<usize>>> {
         if !self.has_layout_host() { return Ok(None); }
         self.with_window_buffer(window, |vm, buffer| {
+            let opts = QueryOpts { body_height: Some(px_f32(body)), ..ZERO_VSCROLL };
             if vm.is_plain_for_query(window, buffer)? {
-                return Ok(match vm.query_plain(window, buffer, ZERO_VSCROLL, Query::Centre { pos, row, margin })? {
+                return Ok(match vm.query_plain(window, buffer, opts, Query::Centre { pos, row, margin })? {
                     Some(Reply::Centre(opt)) => Some(opt),
                     _ => None,
                 });
             }
-            vm.shown_centre(window, buffer, pos, row, margin)
+            vm.shown_centre(window, buffer, pos, row, body, margin)
         })
     }
 
@@ -257,7 +258,9 @@ impl Vm {
         loop {
             let (from, to) = {
                 let b = self.shown_text(buffer)?;
-                let from = if up == 0 { anchor } else {
+                let from = if up == 0 {
+                    if anchor == pos { crate::window::line_start(b, begv, anchor) } else { anchor }
+                } else {
                     let line = crate::window::line_start(b, begv, anchor);
                     let f = b.newlines_before(line, begv, up.saturating_add(1));
                     if f.count <= up { begv } else { f.last.map_or(begv, |n| n + 1) }
@@ -268,11 +271,12 @@ impl Vm {
                 };
                 (from, to)
             };
-            let from = if up == 0 { from } else { self.visible_line_start(window, buffer, from)? };
+            let from = if up == 0 && anchor != pos { from } else { self.visible_line_start(window, buffer, from)? };
             let to = self.visible_line_end(window, buffer, to, zv)?;
             let shown = self.window_text_kept(window, 0, Some(from..to), true, Some(pos))?;
-            let up_vis = shown.text.utf8[..shown.point_byte].bytes().filter(|&b| b == b'\n').count();
-            let down_vis = shown.text.utf8[shown.point_byte..].bytes().filter(|&b| b == b'\n').count();
+            let anchor_off = shown.display_byte(anchor);
+            let up_vis = shown.text.utf8[..anchor_off].bytes().filter(|&b| b == b'\n').count();
+            let down_vis = shown.text.utf8[anchor_off..].bytes().filter(|&b| b == b'\n').count();
             let need_up = from > begv && up_need > 0 && up_vis < up_need;
             let need_down = to < zv && down_need > 0 && down_vis < down_need;
             if !need_up && !need_down { return Ok((from, to, shown)); }
@@ -282,13 +286,13 @@ impl Vm {
         }
     }
 
-    fn shown_centre(&mut self, window: Value, buffer: Value, pos: usize, row: Option<i64>, margin: f32) -> Result<Option<Option<usize>>> {
-        let body = self.window_body_size(window)?.1;
+    fn shown_centre(&mut self, window: Value, buffer: Value, pos: usize, row: Option<i64>, body: u32, margin: f32) -> Result<Option<Option<usize>>> {
         let up_need = match row { Some(k) if k >= 0 => usize::try_from(k).unwrap_or(0) + 2, _ => self.rows_held(window, body)? + 2 };
         let down_need = match row { Some(k) if k < 0 => usize::try_from(k.saturating_neg()).unwrap_or(0) + 2, _ => 0 };
         let (from, _, shown) = self.shown_span_around(window, buffer, pos, pos, up_need, down_need)?;
+        let opts = QueryOpts { body_height: Some(px_f32(body)), ..ZERO_VSCROLL };
         let q = Query::Centre { pos: shown.point_byte, row, margin };
-        let Some(Reply::Centre(opt)) = self.query_shown(window, buffer, &shown, ZERO_VSCROLL, q)? else { return Ok(None) };
+        let Some(Reply::Centre(opt)) = self.query_shown(window, buffer, &shown, opts, q)? else { return Ok(None) };
         let b = self.shown_text(buffer)?;
         Ok(Some(opt.map(|off| shown_row_start(&shown, b, from, off))))
     }
@@ -305,21 +309,20 @@ impl Vm {
         if !force_start && pos < start {
             return self.shown_just_visible_above(window, buffer, start, pos, body, body_rows, margin, margin_rows, never_centre);
         }
-        let (from, to, shown) = self.shown_span_around(window, buffer, start, pos, 0, screen_rows)?;
+        let up_need = if margin > 0.0 && start > begv { margin_rows } else { 0 };
+        let (from, to, shown) = self.shown_span_around(window, buffer, start, pos, up_need, screen_rows)?;
+        let start_off = shown.display_byte(start);
         let in_span = pos >= shown.range.start && (pos < shown.range.end || to >= zv);
         let q_pos = if in_span { shown.point_byte } else { shown.text.utf8.len() };
         let opts = QueryOpts { body_height: Some(px_f32(body)), vscroll_px: Some(vscroll), point_byte: in_span.then_some(shown.point_byte), width: None };
-        let q = Query::JustVisible { start: shown.start_byte(), pos: q_pos, margin, force_start, never_centre };
+        let q = Query::JustVisible { start: start_off, pos: q_pos, margin, force_start, never_centre };
         let Some(Reply::JustVisible(vis)) = self.query_shown(window, buffer, &shown, opts, q)? else { return Ok(None) };
-        if force_start {
+        if force_start && vis.start == start_off {
             let pt = if vis.point == q_pos && in_span { pos } else { shown_row_start(&shown, self.shown_text(buffer)?, from, vis.point) };
             return Ok(Some(Visibility { start, point: pt, clear_vscroll: false }));
         }
         if in_span && !vis.clear_vscroll { return Ok(Some(Visibility { start, point: pos, clear_vscroll: false })); }
         if in_span {
-            if vis.start == shown.start_byte() && margin > 0.0 && start > begv {
-                return self.shown_just_visible_above(window, buffer, start, pos, body, body_rows, margin, margin_rows, true);
-            }
             let mapped = shown_row_start(&shown, self.shown_text(buffer)?, from, vis.start);
             return Ok(Some(Visibility { start: mapped, point: pos, clear_vscroll: true }));
         }
@@ -331,7 +334,7 @@ impl Vm {
                 let Some(Reply::JustVisible(v2)) = self.query_shown(window, buffer, &shown2, opts2, q2)? else { return Ok(None) };
                 return Ok(Some(Visibility { start: shown_row_start(&shown2, self.shown_text(buffer)?, from2, v2.start), point: pos, clear_vscroll: true }));
             }
-            let new_start = self.shown_centre(window, buffer, pos, None, 0.0)?.flatten().unwrap_or(pos);
+            let new_start = self.shown_centre(window, buffer, pos, None, body, 0.0)?.flatten().unwrap_or(pos);
             return Ok(Some(Visibility { start: new_start, point: pos, clear_vscroll: true }));
         }
         let (from_p, _, shown_p) = self.shown_span_around(window, buffer, pos, pos, body_rows, 0)?;
@@ -362,12 +365,12 @@ impl Vm {
             }
         };
         if !near {
-            let new_start = self.shown_centre(window, buffer, pos, None, 0.0)?.flatten().unwrap_or(pos);
+            let new_start = self.shown_centre(window, buffer, pos, None, body, 0.0)?.flatten().unwrap_or(pos);
             return Ok(Some(Visibility { start: new_start, point: pos, clear_vscroll: true }));
         }
         let (from, _, shown) = self.shown_span_around(window, buffer, pos, pos, margin_rows, 0)?;
         let opts = QueryOpts { body_height: Some(px_f32(body)), vscroll_px: Some(0), point_byte: Some(shown.point_byte), width: None };
-        let q = Query::JustVisible { start: shown.text.utf8.len(), pos: shown.point_byte, margin, force_start: false, never_centre: true };
+        let q = Query::JustVisible { start: shown.text.utf8.len().saturating_add(1), pos: shown.point_byte, margin, force_start: false, never_centre: true };
         let Some(Reply::JustVisible(vis)) = self.query_shown(window, buffer, &shown, opts, q)? else { return Ok(None) };
         Ok(Some(Visibility { start: shown_row_start(&shown, self.shown_text(buffer)?, from, vis.start), point: pos, clear_vscroll: true }))
     }

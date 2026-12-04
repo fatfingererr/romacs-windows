@@ -192,7 +192,8 @@ impl Vm {
         let top_ok = row.is_some_and(|r| at_bob || r >= margin);
         let bot_ok = row.is_some_and(|r| r + margin < rows);
         if top_ok && bot_ok { return Ok(Visibility { start, point: pos, clear_vscroll: false }); }
-        if forced {
+        let on_screen = row.is_some_and(|r| r < rows);
+        if forced && !on_screen {
             let above = pos < start || !top_ok;
             let step = if above { if at_bob { 0 } else { margin } } else { rows.saturating_sub(1 + margin) };
             let chosen = self.line_motion(buffer, start, i64::try_from(step).unwrap_or(i64::MAX))?.0;
@@ -264,7 +265,7 @@ impl Vm {
         let window = self.selected_window_value().map_err(crate::prim::Fault::Error)?;
         let buffer = self.window(window).map_err(crate::prim::Fault::Error)?.buffer;
         if buffer != self.buffer_cell() {
-            return Err(crate::prim::Fault::Error("`recenter'ing a window that does not display current-buffer".into()));
+            return Err(crate::prim::Fault::Error("\u{2018}recenter\u{2019}ing a window that does not display current-buffer".into()));
         }
         if redraw {
             let opt = self.buffer_known(buffer, Known::RecenterRedisplay).map_err(crate::prim::Fault::Error)?;
@@ -273,7 +274,7 @@ impl Vm {
             }
         }
         self.mirror_shown(buffer).map_err(crate::prim::Fault::Error)?;
-        let body_px = self.window_body_size(window).map_err(crate::prim::Fault::Error)?.1;
+        let body_px = self.window_text_body_height(window).map_err(crate::prim::Fault::Error)?;
         let line_h = self.window_state.line.max(1);
         let margin_rows = self.scroll_margin_rows(window, body_px).map_err(crate::prim::Fault::Error)?;
         let margin_px = (margin_rows * i64::from(line_h)) as f32;
@@ -282,7 +283,7 @@ impl Vm {
             let r = b.accessible();
             (r.start.0, r.end.0, b.point.0.clamp(r.start.0, r.end.0))
         };
-        let chosen = if let Some(opt) = self.window_centre(window, point_byte, target, margin_px).map_err(crate::prim::Fault::Error)? {
+        let chosen = if let Some(opt) = self.window_centre(window, point_byte, target, body_px, margin_px).map_err(crate::prim::Fault::Error)? {
             opt
         } else {
             let body_rows = i64::from(body_px / line_h).max(1);
@@ -315,15 +316,13 @@ impl Vm {
         Ok(())
     }
 
-    #[expect(clippy::cast_precision_loss, reason = "scroll margin pixels fit in f32")]
     fn scroll_window_in(&mut self, window: Value, buffer: Value, whole: bool, n: i64) -> std::result::Result<(), crate::prim::Fault> {
         self.mirror_shown(buffer).map_err(crate::prim::Fault::Error)?;
-        let body_px = self.window_body_size(window).map_err(crate::prim::Fault::Error)?.1;
+        let body_px = self.window_text_body_height(window).map_err(crate::prim::Fault::Error)?;
         let line_h = self.window_state.line.max(1);
         let body_rows = i64::from(body_px / line_h).max(1);
         let context = self.buffer_known(buffer, Known::NextScreenContextLines).map_err(crate::prim::Fault::Error)?.integer_value().unwrap_or(2).max(0);
         let margin = self.scroll_margin_rows(window, body_px).map_err(crate::prim::Fault::Error)?;
-        let margin_px = (margin * i64::from(line_h)) as f32;
         let preserve = self.buffer_known(buffer, Known::ScrollPreserveScreenPosition).map_err(crate::prim::Fault::Error)?;
         let (start_marker, vscroll) = {
             let w = self.window(window).map_err(crate::prim::Fault::Error)?;
@@ -344,7 +343,7 @@ impl Vm {
         let visible = (point_byte == start_byte && vscroll == 0)
             || (point_byte >= start_byte && self.scroll_point_visible(window, buffer, start_byte, point_byte, body_px).map_err(crate::prim::Fault::Error)?);
         if !visible {
-            start_byte = self.scroll_centre_byte(window, buffer, point_byte, body_rows).map_err(crate::prim::Fault::Error)?;
+            start_byte = self.scroll_centre_byte(window, buffer, point_byte, body_px, body_rows).map_err(crate::prim::Fault::Error)?;
         }
         let step = if whole { n * (body_rows - context).max(1) } else { n };
         if step < 0 && start_byte <= begv {
@@ -357,7 +356,7 @@ impl Vm {
         let new_start_pos = i64::try_from(self.shown_text(buffer).map_err(crate::prim::Fault::Error)?.char_of_byte(ByteOffset(new_start)).map_err(crate::prim::Fault::Error)?.0).unwrap_or(i64::MAX) + 1;
         self.set_window_start(window, Value::integer(new_start_pos).map_err(crate::prim::Fault::Error)?, false).map_err(crate::prim::Fault::Error)?;
         self.clear_window_vscroll(window).map_err(crate::prim::Fault::Error)?;
-        let new_point = self.scroll_place_point(window, buffer, new_start, point_byte, (step, whole, body_px, body_rows, margin, margin_px), (preserve, saved_pos)).map_err(crate::prim::Fault::Error)?;
+        let new_point = self.scroll_place_point(window, buffer, new_start, point_byte, (step, whole, body_rows, margin), (preserve, saved_pos)).map_err(crate::prim::Fault::Error)?;
         if new_point != point_byte {
             let pos = i64::try_from(self.shown_text(buffer).map_err(crate::prim::Fault::Error)?.char_of_byte(ByteOffset(new_point.clamp(begv, zv))).map_err(crate::prim::Fault::Error)?.0).unwrap_or(i64::MAX) + 1;
             self.set_window_point_position(window, Value::integer(pos).map_err(crate::prim::Fault::Error)?).map_err(crate::prim::Fault::Error)?;
@@ -368,7 +367,7 @@ impl Vm {
     #[expect(clippy::too_many_arguments, reason = "internal point placement helper for scroll_window")]
     fn scroll_place_point(
         &mut self, window: Value, buffer: Value, new_start: usize, point_byte: usize,
-        (step, whole, body_px, body_rows, margin, margin_px): (i64, bool, u32, i64, i64, f32),
+        (step, whole, body_rows, margin): (i64, bool, i64, i64),
         (preserve, saved_pos): (Value, Option<(i64, f32)>),
     ) -> Result<usize> {
         if let Some((vpos, gx)) = saved_pos && margin == 0 && (whole || preserve != Value::TRUE) {
@@ -381,14 +380,21 @@ impl Vm {
             return Ok(top);
         }
         if step < 0 {
-            let vis = if let Some(v) = self.window_just_visible(window, new_start, point_byte, body_px, margin_px, true, true)? {
-                v
+            let last_idx = (body_rows - margin - 1).max(0);
+            let (last, moved) = if let Some(pair) = self.rows_vertical_motion(window, new_start, last_idx, None)? {
+                pair
             } else {
-                self.lines_just_visible(buffer, body_px, new_start, point_byte, usize::try_from(margin).unwrap_or(0), true, true)?
+                self.line_motion(buffer, new_start, last_idx)?
             };
-            if vis.point == point_byte { return Ok(point_byte); }
+            if moved < last_idx || point_byte < last { return Ok(point_byte); }
+            let (next, m1) = if let Some(pair) = self.rows_vertical_motion(window, last, 1, None)? {
+                pair
+            } else {
+                self.line_motion(buffer, last, 1)?
+            };
+            if m1 == 0 || point_byte < next { return Ok(point_byte); }
             if let Some((vpos, gx)) = saved_pos { return self.scroll_to_preserved(window, buffer, new_start, vpos, gx, body_rows, margin); }
-            return Ok(vis.point);
+            return Ok(last);
         }
         Ok(point_byte)
     }
@@ -458,11 +464,18 @@ impl Vm {
         Ok(point >= start && newlines(b, start, point, rows + 1) < rows)
     }
 
-    fn scroll_centre_byte(&mut self, window: Value, buffer: Value, point: usize, body_rows: i64) -> Result<usize> {
-        if let Some(Some(b)) = self.window_centre(window, point, None, 0.0)? { return Ok(b); }
+    fn scroll_centre_byte(&mut self, window: Value, buffer: Value, point: usize, body_px: u32, body_rows: i64) -> Result<usize> {
+        if let Some(Some(b)) = self.window_centre(window, point, None, body_px, 0.0)? { return Ok(b); }
         let begv = self.shown_text(buffer)?.accessible().start.0;
         let line = line_start(self.shown_text(buffer)?, begv, point);
         Ok(self.line_motion(buffer, line, -(body_rows / 2))?.0)
+    }
+
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "window text area height is non-negative pixels")]
+    fn window_text_body_height(&mut self, window: Value) -> Result<u32> {
+        if let Some(h) = self.window_text_area_height(window)? { return Ok(h.max(0.0).round() as u32); }
+        let px = crate::window::Windows::new(self).text_area_pixels(window, false, true).map_err(crate::forwarded::fault_text)?;
+        Ok(u32::try_from(px.max(0)).unwrap_or(0))
     }
 
     fn scroll_step_byte(&mut self, window: Value, buffer: Value, from: usize, n: i64) -> Result<usize> {
@@ -480,7 +493,7 @@ impl Vm {
             return Err(crate::prim::Fault::Error("move-to-window-line called from unrelated buffer".into()));
         }
         self.mirror_shown(buffer).map_err(crate::prim::Fault::Error)?;
-        let body_px = self.window_body_size(window).map_err(crate::prim::Fault::Error)?.1;
+        let body_px = self.window_text_body_height(window).map_err(crate::prim::Fault::Error)?;
         let line_h = self.window_state.line.max(1);
         let body_rows = i64::from(body_px / line_h).max(1);
         let (start_char, vscroll) = {
@@ -494,7 +507,7 @@ impl Vm {
              b.char_of_byte(r.end).map_err(crate::prim::Fault::Error)?.0 as i64 + 1, b.point.0.clamp(r.start.0, r.end.0))
         };
         let start_byte = if start_char < begv_pos || start_char > zv_pos {
-            let centered = self.scroll_centre_byte(window, buffer, point_byte, body_rows).map_err(crate::prim::Fault::Error)?;
+            let centered = self.scroll_centre_byte(window, buffer, point_byte, body_px, body_rows).map_err(crate::prim::Fault::Error)?;
             let pos = i64::try_from(self.shown_text(buffer).map_err(crate::prim::Fault::Error)?.char_of_byte(ByteOffset(centered)).map_err(crate::prim::Fault::Error)?.0).unwrap_or(i64::MAX) + 1;
             self.set_window_start(window, Value::integer(pos).map_err(crate::prim::Fault::Error)?, false).map_err(crate::prim::Fault::Error)?;
             centered

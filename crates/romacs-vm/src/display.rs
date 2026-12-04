@@ -288,6 +288,23 @@ impl ShownText {
         romacs_layout_input::SliceView::with_elements(&self.text, &self.stretches, &self.images, &self.wrap_flips)
     }
     pub(crate) fn start_byte(&self) -> usize { self.start_byte }
+    /// The display byte where buffer byte `buffer` begins in this `ShownText`.
+    pub(crate) fn display_byte(&self, buffer: usize) -> usize {
+        let len = self.text.utf8.len();
+        let Some(segs) = self.segments.as_deref() else {
+            return buffer.saturating_sub(self.base).min(len);
+        };
+        for s in segs {
+            if s.string {
+                if s.buffer >= buffer { return s.display; }
+            } else if buffer < s.buffer {
+                return s.display;
+            } else if buffer < s.buffer + s.len {
+                return s.display + (buffer - s.buffer);
+            }
+        }
+        len
+    }
     pub(crate) fn line_numbers(&self) -> Option<&romacs_layout_input::LineNumbers> { self.line_numbers.as_ref() }
     pub(crate) fn published_faces(&self, vm: &Vm) -> Vec<Face> { self.faces.published(vm.face_table(&self.table)) }
     pub(crate) fn has_segments(&self) -> bool { self.segments.is_some() }
