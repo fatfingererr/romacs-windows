@@ -390,5 +390,85 @@ Binds `dir', `port', and `log-file' for BODY."
             (should-not (romacs-browser-adblock-tests--eval page "Boolean(window.__ad2Loaded)")))
         (when (buffer-live-p buf) (kill-buffer buf))))))
 
+(defun romacs-browser-adblock-tests--wait-until (pred &optional seconds)
+  "Poll PRED until it returns non-nil or SECONDS (default 5) elapse."
+  (let ((deadline (+ (float-time) (or seconds 5.0)))
+        (val nil))
+    (while (and (not (setq val (funcall pred))) (< (float-time) deadline))
+      (sleep-for 0.02))
+    val))
+
+(ert-deftest romacs-browser-adblock-first-load-no-reload-cef ()
+  "Opening a new page runs main-world scriptlets and cosmetic CSS on the first load without reload."
+  (romacs-browser-adblock-tests--with-cef
+    (let* ((res-file (expand-file-name "resources.json" dir))
+           (res-json (json-serialize
+                      (vector
+                       (list :name "set-constant.js" :aliases []
+                             :kind (list :mime "application/javascript")
+                             :content (base64-encode-string "function setConstant(k, v) { self[k] = v; }" t)
+                             :dependencies [] :permission 0))))
+           (ctrl (romacs-browser-open-page "about:blank"))
+           (target (format "http://127.0.0.1:%d/page" port)))
+      (write-region res-json nil res-file nil 'silent)
+      (romacs-browser-wait-load ctrl 30)
+      (romacs-browser-call ctrl "Romacs.adblock.configure"
+                           (list :enabled t
+                                 :cacheDir (expand-file-name "cache" dir)
+                                 :resourcesPath res-file
+                                 :rulesText (concat "||127.0.0.1^*/ad.js$script\n"
+                                                    "127.0.0.1###ad-box\n"
+                                                    "127.0.0.1##+js(set-constant, __adFlag, firstload)\n"))
+                           10)
+      (dotimes (_ 20)
+        (let* ((p (romacs-browser-open-page target))
+               (st (romacs-browser-wait-load p 30)))
+          (unwind-protect
+              (progn
+                (should (equal (plist-get st :url) target))
+                (should-not (plist-get st :can-go-back))
+                (should-not (romacs-browser-adblock-tests--eval p "Boolean(window.__adLoaded)"))
+                (should (equal (romacs-browser-adblock-tests--eval p "window.__seenMain") "firstload"))
+                (should (equal (romacs-browser-adblock-tests--eval p "getComputedStyle(document.getElementById('ad-box')).display")
+                               "none"))
+                (should (= (romacs-browser-adblock-tests--eval p "document.adoptedStyleSheets.length") 1)))
+            (romacs-browser-close-page p))))
+      (romacs-browser-close-page ctrl))))
+
+(ert-deftest romacs-browser-adblock-cold-refresh-live-css-cef ()
+  "Cold-cache background refresh live-injects cosmetic CSS without reloading or duplicating sheets."
+  (romacs-browser-adblock-tests--with-cef
+    (let* ((list-file (expand-file-name "live.txt" dir))
+           (list-url (concat "file://" list-file))
+           (page (romacs-browser-open-page (format "http://127.0.0.1:%d/page" port))))
+      (unwind-protect
+          (progn
+            (romacs-browser-wait-load page 30)
+            (should (equal (romacs-browser-adblock-tests--eval page "getComputedStyle(document.getElementById('ad-box')).display")
+                           "block"))
+            (should (= (romacs-browser-adblock-tests--eval page "document.adoptedStyleSheets.length") 0))
+            (write-region "127.0.0.1###ad-box\n" nil list-file nil 'silent)
+            (romacs-browser-call page "Romacs.adblock.configure"
+                                 (list :enabled t
+                                       :cacheDir (expand-file-name "cache" dir)
+                                       :lists (vector list-url)
+                                       :refreshSeconds 0)
+                                 10)
+            (romacs-browser-call page "Romacs.adblock.refresh" '(:wait t) 30)
+            (should (romacs-browser-adblock-tests--wait-until
+                     (lambda ()
+                       (equal (romacs-browser-adblock-tests--eval page "getComputedStyle(document.getElementById('ad-box')).display")
+                              "none"))))
+            (should (= (romacs-browser-adblock-tests--eval page "document.adoptedStyleSheets.length") 1))
+            ;; Second refresh updates the existing sheet in place without stacking duplicates.
+            (write-region "127.0.0.1###ad-box\n127.0.0.1##.extra-ad\n" nil list-file nil 'silent)
+            (romacs-browser-call page "Romacs.adblock.refresh" '(:wait t) 30)
+            (should (romacs-browser-adblock-tests--wait-until
+                     (lambda ()
+                       (and (equal (romacs-browser-adblock-tests--eval page "getComputedStyle(document.getElementById('ad-box')).display")
+                                   "none")
+                            (= (romacs-browser-adblock-tests--eval page "document.adoptedStyleSheets.length") 1))))))
+        (romacs-browser-close-page page)))))
+
 (provide 'romacs-browser-adblock-tests)
 ;;; romacs-browser-adblock-tests.el ends here

@@ -59,10 +59,17 @@ pub fn build_css_js<S: std::hash::BuildHasher>(
 const h=location.hostname.toLowerCase().replace(/\\.$/,'');\
 if(h!=={host_json})return;\
 const css={css_json};\
-try{{const sheet=new CSSStyleSheet();sheet.replaceSync(css);\
-document.adoptedStyleSheets=[...document.adoptedStyleSheets,sheet];return;}}catch(_){{}}\
+try{{let sheet=globalThis.__romacsAdblockSheet;\
+if(!sheet){{sheet=new CSSStyleSheet();globalThis.__romacsAdblockSheet=sheet;}}\
+sheet.replaceSync(css);\
+if(!document.adoptedStyleSheets.includes(sheet))\
+document.adoptedStyleSheets=[...document.adoptedStyleSheets,sheet];\
+return;}}catch(_){{}}\
 const put=()=>{{const r=document.head||document.documentElement;if(!r)return false;\
-const s=document.createElement('style');s.textContent=css;r.appendChild(s);return true;}};\
+let s=globalThis.__romacsAdblockStyle;\
+if(!s||!s.isConnected){{s=document.createElement('style');\
+s.setAttribute('data-romacs-adblock','');globalThis.__romacsAdblockStyle=s;r.appendChild(s);}}\
+s.textContent=css;return true;}};\
 if(!put()){{const o=new MutationObserver(()=>{{if(put())o.disconnect();}});\
 o.observe(document,{{childList:true,subtree:true}});}}}})();"
     ))
@@ -106,6 +113,7 @@ mod tests {
         assert!(css.contains("if(self!==top)return;"));
         assert!(css.contains(r#"if(h!=="example.com")return;"#));
         assert!(css.contains("adoptedStyleSheets"));
+        assert!(css.contains("__romacsAdblockSheet"));
         assert!(css.contains(".banner{display:none!important}"));
         let js = scripts.scriptlet_js.expect("scriptlet");
         assert!(js.contains("if(self!==top)return;"));

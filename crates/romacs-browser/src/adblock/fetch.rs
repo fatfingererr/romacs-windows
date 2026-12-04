@@ -30,6 +30,9 @@ const MIN_RETRY_BACKOFF_SECS: u64 = 600;
 /// Callback invoked when a refresh finishes (or fails).
 pub type Waiter = Box<dyn FnOnce(Result<(), String>) + Send>;
 
+/// Callback invoked whenever a background refresh publishes a new engine.
+pub type OnPublish = Arc<dyn Fn() + Send + Sync>;
+
 struct WorkerState {
     config: BlockerConfig,
     refresh_needed: bool,
@@ -67,6 +70,17 @@ impl Blocker {
     /// the default cache directory without blocking on the network.
     #[must_use]
     pub fn new() -> Self {
+        Self::create(None)
+    }
+
+    /// Start a new blocker that calls `on_publish` after each background refresh
+    /// publishes a newly compiled engine.
+    #[must_use]
+    pub fn with_on_publish(on_publish: OnPublish) -> Self {
+        Self::create(Some(on_publish))
+    }
+
+    fn create(on_publish: Option<OnPublish>) -> Self {
         let config = BlockerConfig::default();
         let initial = match load_cached(&config.cache_dir, config.resources_path.as_deref()) {
             Ok(Some((engine, meta))) => BlockerState {
@@ -96,7 +110,7 @@ impl Blocker {
             }),
             Condvar::new(),
         ));
-        let thread = spawn_worker(&state, &updating, &stop_flag, &publish, &worker);
+        let thread = spawn_worker(&state, &updating, &stop_flag, &publish, &worker, on_publish);
         Self { state, updating, stop_flag, publish, worker, thread }
     }
 
@@ -285,6 +299,7 @@ fn spawn_worker(
     stop_flag: &Arc<AtomicBool>,
     publish: &Arc<Mutex<PublishState>>,
     worker: &Arc<(Mutex<WorkerState>, Condvar)>,
+    on_publish: Option<OnPublish>,
 ) -> Option<JoinHandle<()>> {
     let state_bg = Arc::clone(state);
     let updating_bg = Arc::clone(updating);
@@ -293,7 +308,9 @@ fn spawn_worker(
     let worker_bg = Arc::clone(worker);
     thread::Builder::new()
         .name("romacs-adblock".into())
-        .spawn(move || worker_loop(&state_bg, &updating_bg, &stop_bg, &publish_bg, &worker_bg))
+        .spawn(move || {
+            worker_loop(&state_bg, &updating_bg, &stop_bg, &publish_bg, &worker_bg, on_publish.as_deref());
+        })
         .ok()
 }
 
@@ -316,6 +333,7 @@ fn worker_loop(
     stop: &AtomicBool,
     publish: &Mutex<PublishState>,
     worker: &(Mutex<WorkerState>, Condvar),
+    on_publish: Option<&(dyn Fn() + Send + Sync)>,
 ) {
     let (lock, cv) = worker;
     loop {
@@ -330,8 +348,14 @@ fn worker_loop(
                 updating.store(false, Ordering::Release);
             }
         }
+        if result == Ok(true)
+            && let Some(notify) = on_publish
+        {
+            notify();
+        }
+        let waiter_result = result.map(|_| ());
         for waiter in waiters {
-            waiter(result.clone());
+            waiter(waiter_result.clone());
         }
     }
 }
@@ -396,7 +420,7 @@ fn run_refresh(
     stop: &AtomicBool,
     publish: &Mutex<PublishState>,
     epoch: u64,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let prev = state.load();
     let prev_lists: HashMap<&str, &ListMeta> =
         prev.meta.lists.iter().map(|m| (m.url.as_str(), m)).collect();
@@ -423,8 +447,7 @@ fn run_refresh(
         error: None,
         ready: true,
     };
-    publish_built_engine(state, publish, epoch, &config.cache_dir, engine, &mut meta);
-    Ok(())
+    Ok(publish_built_engine(state, publish, epoch, &config.cache_dir, engine, &mut meta))
 }
 
 fn publish_built_engine(
@@ -434,10 +457,10 @@ fn publish_built_engine(
     cache_dir: &Path,
     engine: Engine,
     meta: &mut EngineMeta,
-) {
+) -> bool {
     let pub_guard = publish.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if pub_guard.config_epoch != epoch {
-        return;
+        return false;
     }
     if let Err(err) = save_cached(cache_dir, &engine, meta) {
         meta.error = Some(err);
@@ -450,6 +473,7 @@ fn publish_built_engine(
         generation: next_gen,
         meta: meta.clone(),
     }));
+    true
 }
 
 fn record_error(
