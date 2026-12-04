@@ -47,6 +47,16 @@ impl ReadCursor {
         self.chunk.as_ref().map_or(0, Chunk::raw_len)
     }
 
+    /// Forward iterator of `(Slice, byte_offset)` starting at `at`, reusing the
+    /// cached chunk when it covers `at` and skipping `Text::check_range`.
+    pub fn chunks_from<'a>(&'a mut self, text: &'a Text, at: usize) -> crate::text::ChunksFrom<'a, 'a> {
+        let end = text.len_bytes();
+        let first = (at < end && self.ensure_byte(text, at, false))
+            .then(|| self.chunk.as_ref().map(|c| (c, self.chunk_byte)))
+            .flatten();
+        crate::text::ChunksFrom::with_first(text, first, at.min(end), end)
+    }
+
     /// Byte offset where 0-based character C starts (the length at/past the end).
     pub fn byte_of_char(&mut self, text: &Text, c: usize) -> usize {
         if c == 0 || text.is_ascii() {
