@@ -42,6 +42,24 @@ pub(crate) struct BufferShape {
     pub z: i64,
 }
 
+/// Move all byte-0 markers between empty buffers when toggling multibyte mode.
+fn move_empty_markers(
+    from: &mut romacs_store::Buffer<()>,
+    to: &mut romacs_store::Buffer<()>,
+    remove: bool,
+) -> std::result::Result<(), Fault> {
+    let markers: Vec<_> = from.markers().in_range(0, 0).into_iter()
+        .filter_map(|id| Some((id, from.markers().bias(id)?)))
+        .collect();
+    for (id, bias) in markers {
+        if remove {
+            let _ = crate::text::apply_store_marker(from, id, None);
+        }
+        crate::text::apply_store_marker(to, id, Some((0, bias))).map_err(Fault::Error)?;
+    }
+    Ok(())
+}
+
 impl Leaf<'_> {
     /// Whether the regexp cache already establishes a file name pattern's validity.
     #[inline]
@@ -427,7 +445,7 @@ impl Leaf<'_> {
                 // aside would keep alive what a local then dropped.
                 let mut held = t.clone();
                 b.per_buffer = std::mem::take(&mut held.per_buffer);
-                b.anchors = std::mem::replace(&mut *held.anchors, crate::anchors::AnchorTree::new(0));
+                move_empty_markers(held.store_mut(), b.store_mut(), true)?;
                 b.held = Some(held);
                 data::Object::ByteBuffer(Box::new(b))
             }
@@ -440,7 +458,8 @@ impl Leaf<'_> {
                     // The buffer is empty: nothing grows.
                     None => crate::text::Text::decode_binary(b).map_err(Fault::Error)?.0.into(),
                 };
-                *a.anchors = b.anchors.clone();
+                let mut from = b.store().clone();
+                move_empty_markers(&mut from, a.store_mut(), false)?;
                 a.state = b.state.clone();
                 a.per_buffer = b.per_buffer.clone();
                 a.case_tables = b.case_tables;

@@ -1892,6 +1892,9 @@ pub struct Vm {
     /// Counted-handle pool for Lisp values stored inside `romacs-store`.
     // GC_CLASS(Root)
     pub(crate) store_pool: store_val::StorePool,
+    /// Monotonic serial counter for `romacs_store::AnchorId` handles.
+    // GC_CLASS(Free)
+    pub(crate) next_anchor_serial: u32,
     // GC_CLASS(Free)
     obarray_free_slots: Vec<usize>,
     // GC_CLASS(Free)
@@ -2099,6 +2102,7 @@ impl Vm {
             caches_filled: Vec::new(),
             names_added: Vec::new(),
             store_pool: store_val::StorePool::default(),
+            next_anchor_serial: 1,
             payload_settled: 0,
             mode_line_forms: Default::default(),
             images: Default::default(),

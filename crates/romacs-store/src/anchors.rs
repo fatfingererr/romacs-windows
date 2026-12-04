@@ -264,6 +264,20 @@ impl Anchors {
         }
     }
 
+    fn has_in_range(&self, t: u32, above: Tag, (a, b): (u32, u32)) -> bool {
+        if t == NIL {
+            return false;
+        }
+        let e = self.e(t);
+        let pos = above.on(e.pos);
+        if (a..=b).contains(&pos) {
+            return true;
+        }
+        let below = e.tag.then(above);
+        (pos >= a && self.has_in_range(e.l, below, (a, b)))
+            || (pos <= b && self.has_in_range(e.r, below, (a, b)))
+    }
+
     fn collect(&self, t: u32, above: Tag, (a, b): (u32, u32), out: &mut Vec<(u32, u32)>) {
         if t == NIL {
             return;
@@ -411,6 +425,16 @@ impl Anchors {
         }
     }
 
+    /// Whether any anchor lies at positions A..=B.
+    #[must_use]
+    pub fn any_between(&self, a: usize, b: usize) -> bool {
+        if self.is_empty() || a > b {
+            return false;
+        }
+        let range = (narrow(a), narrow(b));
+        self.roots.iter().any(|&root| self.has_in_range(root, KEEP, range))
+    }
+
     /// The anchors at positions A..=B, ordered by position, left-biased
     /// first at a position, with position and bias.
     #[must_use]
@@ -530,6 +554,10 @@ mod tests {
         assert_eq!(t.resolve(id(1)), None);
         assert_eq!(t.resolve(id(2)), Some(7));
         assert!(t.birth(id(2)) > Some(0));
+        assert!(!t.any_between(0, 6));
+        assert!(t.any_between(7, 7));
+        assert!(t.any_between(0, 10));
+        assert!(!t.any_between(8, 10));
     }
 
     /// A plain model: every anchor's position and bias, edited by walking.

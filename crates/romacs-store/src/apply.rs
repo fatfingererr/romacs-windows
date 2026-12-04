@@ -91,6 +91,7 @@ impl<V: Value> Buffer<V> {
                 delta.evaporated = self.edit_overlay(*id, edit)?;
                 Ok(delta)
             }
+            Op::Overwrite { range, piece } => self.overwrite(range, piece, place),
             Op::SetMultibyte(how) => self.set_multibyte(*how, place),
         }
     }
@@ -216,6 +217,26 @@ impl<V: Value> Buffer<V> {
         delta.removed = removed;
         delta.evaporated = evaporated;
         Ok(delta)
+    }
+
+    fn overwrite(
+        &mut self,
+        range: &Range<usize>,
+        piece: &Piece,
+        place: &Place,
+    ) -> Result<Delta<V>, Error> {
+        self.check_visible_range(range, place)?;
+        if piece.len() != range.len() {
+            return Err(Error::Range(range.clone()));
+        }
+        if range.is_empty() {
+            return Ok(Delta::text(range.clone(), 0));
+        }
+        self.text.remove(range.clone(), false);
+        self.text.insert(range.start, piece);
+        self.modiff += 1;
+        self.chars_modiff = self.modiff;
+        Ok(Delta::text(range.clone(), piece.len()))
     }
 
     /// A property edit: `modiff` moves only when something changed, and

@@ -75,8 +75,8 @@ impl Vm {
     fn labeled_entry(&mut self, index: usize, label: Value) -> Result<Value> {
         let bounds = self.text_at(index)?.accessible();
         let buffer = self.buffer_cell();
-        let tree = self.marker_anchors_mut(buffer)?;
-        let [begv, zv] = [bounds.start, bounds.end].map(|at| tree.create(u32::try_from(at.0).expect("an anchor offset"), Bias::Left).expect("restriction anchor"));
+        let begv = self.create_buffer_marker(buffer, 0, bounds.start.0, Bias::Left)?;
+        let zv = self.create_buffer_marker(buffer, 0, bounds.end.0, Bias::Left)?;
         let [begv, zv] = [begv, zv].map(|anchor| {
             self.allocate_object(Object::Marker(Box::new(Marker { buffer, anchor: Some(anchor), bias: Bias::Left, last_position: 0 })))
         });

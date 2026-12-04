@@ -138,20 +138,45 @@ impl TextBody {
     pub(crate) fn store_text(&self) -> &romacs_store::Text {
         self.store.text()
     }
+    /// The underlying store buffer.
+    #[inline]
+    pub(crate) fn store(&self) -> &StoreBuffer<()> {
+        &self.store
+    }
+    /// Mutable access to the underlying store buffer.
+    #[inline]
+    pub(crate) fn store_mut(&mut self) -> &mut StoreBuffer<()> {
+        &mut self.store
+    }
     /// Borrow the reusable store cursor (for tight sequential scans like skip-chars).
     #[inline]
     pub(crate) fn cursor_mut(&self) -> std::cell::RefMut<'_, romacs_store::ReadCursor> {
         self.cursor.borrow_mut()
     }
-    fn apply_store_replace(&mut self, r: Range<usize>, piece: Piece) -> Result<()> {
-        apply_store_replace(&mut self.store, r, piece)?;
+    fn apply_store_replace(&mut self, r: Range<usize>, piece: Piece, before_markers: bool) -> Result<()> {
+        apply_store_replace(&mut self.store, r, piece, before_markers)?;
+        self.cursor.get_mut().reset();
+        Ok(())
+    }
+    fn apply_store_rewrite(&mut self, r: Range<usize>, piece: Piece) -> Result<()> {
+        apply_store_rewrite(&mut self.store, r, piece)?;
+        self.cursor.get_mut().reset();
+        Ok(())
+    }
+    fn apply_store_overwrite(&mut self, r: Range<usize>, piece: Piece) -> Result<()> {
+        apply_store_overwrite(&mut self.store, r, piece)?;
         self.cursor.get_mut().reset();
         Ok(())
     }
 }
 
 /// Apply a delete+insert edit to any store buffer (shared by multibyte and unibyte buffers).
-pub(crate) fn apply_store_replace(store: &mut StoreBuffer<()>, r: Range<usize>, piece: Piece) -> Result<()> {
+pub(crate) fn apply_store_replace(
+    store: &mut StoreBuffer<()>,
+    r: Range<usize>,
+    piece: Piece,
+    before_markers: bool,
+) -> Result<()> {
     let len = store.text().len_bytes();
     let after = len
         .checked_sub(r.len())
@@ -174,7 +199,7 @@ pub(crate) fn apply_store_replace(store: &mut StoreBuffer<()>, r: Range<usize>, 
                     at: r.start,
                     piece,
                     props,
-                    before_markers: false,
+                    before_markers,
                     moves_point: false,
                 }),
                 &mut place,
@@ -184,6 +209,66 @@ pub(crate) fn apply_store_replace(store: &mut StoreBuffer<()>, r: Range<usize>, 
                 _ => "index out of range".to_owned(),
             })?;
     }
+    Ok(())
+}
+
+/// GNU `adjust_markers_for_replace`: insert PIECE at `r.end` before all markers,
+/// then delete `r` so markers at `r.start` stay and markers at `r.end` follow PIECE.
+pub(crate) fn apply_store_rewrite(store: &mut StoreBuffer<()>, r: Range<usize>, piece: Piece) -> Result<()> {
+    let len = store.text().len_bytes();
+    let after = len
+        .checked_sub(r.len())
+        .and_then(|n| n.checked_add(piece.len()))
+        .ok_or("buffer too large")?;
+    if after > romacs_store::buffer::MAX_LEN {
+        return Err("buffer too large".into());
+    }
+    let mut place = Place::whole(len);
+    if !piece.is_empty() {
+        let props = Arc::from([(piece.len(), PropSet::default())]);
+        store
+            .apply(
+                Op::Insert(Insert {
+                    at: r.end,
+                    piece,
+                    props,
+                    before_markers: true,
+                    moves_point: false,
+                }),
+                &mut place,
+            )
+            .map_err(|e| match e {
+                romacs_store::Error::TooLong(_) => "buffer too large".to_owned(),
+                _ => "index out of range".to_owned(),
+            })?;
+    }
+    if !r.is_empty() {
+        store
+            .apply(Op::Delete { range: r, keep: false }, &mut place)
+            .map_err(|_| "index out of range")?;
+    }
+    Ok(())
+}
+
+/// Overwrite R in place with a same-byte-length PIECE without moving markers or overlays.
+pub(crate) fn apply_store_overwrite(store: &mut StoreBuffer<()>, r: Range<usize>, piece: Piece) -> Result<()> {
+    let mut place = Place::whole(store.text().len_bytes());
+    store
+        .apply(Op::Overwrite { range: r, piece }, &mut place)
+        .map_err(|_| "index out of range".to_owned())?;
+    Ok(())
+}
+
+/// Place or detach a marker in STORE.
+pub(crate) fn apply_store_marker(
+    store: &mut StoreBuffer<()>,
+    id: romacs_store::AnchorId,
+    at: Option<(usize, romacs_store::Bias)>,
+) -> Result<()> {
+    let mut place = Place::whole(store.text().len_bytes());
+    store
+        .apply(Op::Marker { id, at }, &mut place)
+        .map_err(|_| "position out of range".to_owned())?;
     Ok(())
 }
 
@@ -817,7 +902,6 @@ impl Text {
         let len = self.len_bytes();
         let (bytes, raw_bytes) = collect_unibyte_bytes(self.store.text());
         let map = |at: ByteOffset| ByteOffset(at.0 - raw_bytes.partition_point(|&p| p < at.0));
-        let anchor_extent = u32::try_from(len).unwrap_or(u32::MAX);
         let properties = self
             .properties
             .to_map()
@@ -834,7 +918,6 @@ impl Text {
         out.category_table = self.category_table;
         out.point = map(self.point);
         out.restriction = map(self.restriction.start)..map(self.restriction.end);
-        out.anchors = crate::anchors::AnchorTree::new(anchor_extent);
         out.properties = properties;
         out.had_intervals = self.properties.has_intervals();
         out
@@ -933,8 +1016,12 @@ impl Text {
         self.restriction = restriction;
         self.point = point;
     }
-    #[inline(never)]
+    #[cfg(test)]
     pub(crate) fn append_utf8(&mut self, s: &str) -> bool {
+        self.append_utf8_with_bias(s, false)
+    }
+    #[inline(never)]
+    pub(crate) fn append_utf8_with_bias(&mut self, s: &str, before_markers: bool) -> bool {
         if s.len() > 512 || self.point.0 != self.len_bytes() {
             return false;
         }
@@ -947,7 +1034,7 @@ impl Text {
         }
         let at = self.point.0;
         let linecols = self.ts_linecols_before(at..at);
-        if self.body.append_body(s, chars).is_err() {
+        if self.body.append_body(s, chars, before_markers).is_err() {
             return false;
         }
         self.point.0 += s.len();
@@ -957,16 +1044,23 @@ impl Text {
         true
     }
     pub fn replace(&mut self, r: Range<ByteOffset>, inserted: &[u8]) -> Result<()> {
+        self.replace_with_bias(r, inserted, false)
+    }
+    pub(crate) fn replace_with_bias(&mut self, r: Range<ByteOffset>, inserted: &[u8], before_markers: bool) -> Result<()> {
         self.validate_range(&r)?;
         let piece = Piece::internal(inserted).map_err(|unheld| self.body.unheld(r.start, unheld))?;
-        self.replace_piece_checked(r, piece)
+        self.replace_piece_checked(r, piece, before_markers)
     }
-    /// Replace character-boundary range R with a pre-built store PIECE.
+    #[cfg(test)]
     pub(crate) fn replace_piece(&mut self, r: Range<ByteOffset>, piece: Piece) -> Result<()> {
-        self.validate_range(&r)?;
-        self.replace_piece_checked(r, piece)
+        self.replace_piece_with_bias(r, piece, false)
     }
-    fn replace_piece_checked(&mut self, r: Range<ByteOffset>, piece: Piece) -> Result<()> {
+    /// Replace character-boundary range R with a pre-built store PIECE and explicit marker bias.
+    pub(crate) fn replace_piece_with_bias(&mut self, r: Range<ByteOffset>, piece: Piece, before_markers: bool) -> Result<()> {
+        self.validate_range(&r)?;
+        self.replace_piece_checked(r, piece, before_markers)
+    }
+    fn replace_piece_checked(&mut self, r: Range<ByteOffset>, piece: Piece, before_markers: bool) -> Result<()> {
         if r.is_empty() && piece.is_empty() {
             return Ok(());
         }
@@ -981,7 +1075,7 @@ impl Text {
             })
         };
         let linecols = self.ts_linecols_before(r.start.0..r.end.0);
-        let changed = self.body.replace_body(&r, piece)?;
+        let changed = self.body.replace_body(&r, piece, before_markers)?;
         self.ts_record(r.start.0..r.end.0, ins_len, linecols, r.end.0 - r.start.0 + ins_len);
         self.point = shift(self.point);
         let old = self.restriction.clone();
@@ -1071,24 +1165,24 @@ impl TextBody {
         self.syntax.get_mut().edit(start, end, inserted);
         self.markdown.get_mut().edit(start, end, inserted);
     }
-    fn append_body(&mut self, s: &str, chars: usize) -> Result<()> {
+    fn append_body(&mut self, s: &str, chars: usize, before_markers: bool) -> Result<()> {
         self.sync_syntax_properties();
         let end = self.len_bytes();
         let end_chars = self.len_chars();
         let piece = Piece::plain(s);
-        self.apply_store_replace(end..end, piece)?;
+        self.apply_store_replace(end..end, piece, before_markers)?;
         self.search.replace(end..end, || Cow::Borrowed(s.as_bytes()));
         self.edit_derived(end_chars, end_chars, chars);
         Ok(())
     }
-    fn replace_body(&mut self, r: &Range<ByteOffset>, piece: Piece) -> Result<usize> {
+    fn replace_body(&mut self, r: &Range<ByteOffset>, piece: Piece, before_markers: bool) -> Result<usize> {
         self.sync_syntax_properties();
         let start = self.store.text().char_of_byte(r.start.0);
         let end = self.store.text().char_of_byte(r.end.0);
         let inserted = piece.len_chars();
         let ins_bytes = piece.len();
         self.search.replace(r.start.0..r.end.0, || piece.to_internal());
-        self.apply_store_replace(r.start.0..r.end.0, piece)?;
+        self.apply_store_replace(r.start.0..r.end.0, piece, before_markers)?;
         let property_work = self.properties.replace(r.clone(), ins_bytes);
         #[cfg(test)]
         {
@@ -1106,7 +1200,7 @@ impl TextBody {
         let inserted = piece.len_chars();
         let ins_bytes = piece.len();
         self.search.replace(r.start.0..r.end.0, || piece.to_internal());
-        self.apply_store_replace(r.start.0..r.end.0, piece)?;
+        self.apply_store_rewrite(r.start.0..r.end.0, piece)?;
         self.properties.resize_character(r, ins_bytes);
         self.edit_derived(start, end, inserted);
         Ok(())
@@ -1500,7 +1594,7 @@ impl TextBody {
         let end = self.store.text().char_of_byte(r.end.0);
         let inserted = piece.len_chars();
         self.search.overwrite(r.start.0..r.end.0, || piece.to_internal());
-        self.apply_store_replace(r.start.0..r.end.0, piece)?;
+        self.apply_store_overwrite(r.start.0..r.end.0, piece)?;
         self.edit_derived(start, end, inserted);
         Ok(())
     }

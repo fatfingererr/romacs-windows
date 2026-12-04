@@ -877,14 +877,15 @@ impl Vm {
     /// listed, so only what is listed is gathered.
     pub(crate) fn marker_adjustments(&mut self, index: usize, from: i64, to: i64) -> Result<Vec<(Value, i64)>> {
         let Object::Buffer(b) = &self.objects[index] else { return Ok(Vec::new()) };
-        let (a, z) = (b.byte_of_char(CharOffset((from - 1) as usize))?.0 as u32, b.byte_of_char(CharOffset((to - 1) as usize))?.0 as u32);
-        if !b.anchors.any_between(a, z) {
+        let (a, z) = (b.byte_of_char(CharOffset((from - 1) as usize))?.0, b.byte_of_char(CharOffset((to - 1) as usize))?.0);
+        if !b.store().markers().any_between(a, z) {
             return Ok(Vec::new());
         }
         let (one, shared) = ([index], self.text_family(index));
         let family: &[usize] = if shared.is_empty() { &one } else { &shared };
         self.referrers();
         let Object::Buffer(b) = &self.objects[index] else { unreachable!("buffer above") };
+        let markers = b.store().markers();
         // (birth, marker, byte, advances). A marker that moved between the
         // family's buffers is in each chain, so each chain gives only its
         // own buffer's; a chain may still list one twice.
@@ -894,11 +895,10 @@ impl Vm {
             for &i in self.referrer_chain(owner) {
                 let Some(Object::Marker(m)) = self.objects.get(i) else { continue };
                 if m.buffer != buffer { continue; }
-                let Some(at) = m.anchor.and_then(|anchor| b.anchors.resolve(anchor).map(|at| (anchor, at))) else { continue };
-                let (anchor, at) = at;
-                let advances = m.bias == anchors::Bias::Right;
+                let Some((anchor, at)) = m.anchor.and_then(|anchor| markers.resolve(anchor).map(|at| (anchor, at))) else { continue };
+                let advances = m.bias == romacs_store::Bias::Right;
                 if at < a || at > z || at == if advances { z } else { a } { continue; }
-                moved.push((b.anchors.birth(anchor), Value::reference(i + 1, 0), at, advances));
+                moved.push((markers.birth(anchor).unwrap_or(0), Value::reference(i + 1, 0), at, advances));
             }
         }
         // An edit's holds are GNU's temporary markers (`change_hold'), in
@@ -906,13 +906,13 @@ impl Vm {
         // moves is recorded as a marker in no buffer.
         let mut held = Vec::new();
         for anchor in self.held_anchors(family) {
-            if let Some(at) = b.anchors.resolve(anchor) && at > a && at <= z {
-                held.push((b.anchors.birth(anchor), at));
+            if let Some(at) = markers.resolve(anchor) && at > a && at <= z {
+                held.push((markers.birth(anchor).unwrap_or(0), at));
             }
         }
         for (birth, at) in held {
             let marker = self.allocate_object(Object::Marker(Box::new(crate::annotations::Marker {
-                buffer: Value::NIL, anchor: None, bias: anchors::Bias::Left, last_position: 0,
+                buffer: Value::NIL, anchor: None, bias: romacs_store::Bias::Left, last_position: 0,
             })));
             moved.push((birth, marker, at, false));
         }
@@ -923,7 +923,7 @@ impl Vm {
         moved.dedup_by_key(|&mut (_, marker, ..)| marker);
         let Object::Buffer(b) = &self.objects[index] else { unreachable!("buffer above") };
         moved.into_iter().map(|(_, marker, at, advances)| {
-            let position = b.char_of_byte(ByteOffset(at as usize))?.0 as i64 + 1;
+            let position = b.char_of_byte(ByteOffset(at))?.0 as i64 + 1;
             Ok((marker, if advances { to } else { from } - position))
         }).collect()
     }

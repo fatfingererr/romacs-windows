@@ -1,22 +1,21 @@
 //! `save-match-data` (subr.el) as the compiler makes it: the macro's
 //! `(match-data)` copies each register of a buffer match into a new marker
 //! and `(set-match-data SAVED t)` reads them back, so an edit in the body
-//! moves them. Here a buffer match's registers are pinned in its text's
-//! anchor tree (`AnchorTree::pin`), which every edit of that text moves as
-//! it moves a left-biased marker: through the base and indirect buffers
-//! sharing it, `set-buffer-multibyte` and a unibyte file insertion, which
-//! carry the tree, and `buffer-swap-text`, which hands the tree, and the
-//! pins, to the other buffer. Restoring reads them where they went and
-//! leaves the registers as `set-match-data` would from those markers.
-//! A string match's registers are kept as they are: no edit moves them.
+//! moves them. Here a buffer match's registers are pinned in its store's
+//! markers under `PIN_ORIGIN`, which every edit of that text moves as it
+//! moves a left-biased marker: through base and indirect buffers sharing it,
+//! `set-buffer-multibyte`, unibyte file insertion, and `buffer-swap-text`.
 //!
 //! The record of a save holds no Lisp value: the compiled form keeps the
 //! match buffer in a register of its own, a root, and passes it back.
 use crate::{Result, Value, Vm, coordinates::{ByteOffset, CharOffset}, data::Object};
+use romacs_store::{AnchorId, Bias};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// The next save's id, unique across VMs: an indirect buffer's text, and
-/// so its pins, can be another mutator's too.
+/// Anchor origin reserved for `save-match-data` pins.
+pub(crate) const PIN_ORIGIN: u32 = 1;
+
+/// The next save's id, unique across VMs.
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// What a save holds of the registers.
@@ -26,8 +25,8 @@ enum Held {
     Unset,
     /// A string's positions, kept as numbers.
     Numbers,
-    /// A live buffer's, pinned in its text: the saved groups say which
-    /// registers are set, the pins where they are.
+    /// A live buffer's, pinned in its store: the saved groups say which
+    /// registers are set, `pins` hold their `AnchorId`s.
     Pinned,
     /// A dead buffer's: its markers would point nowhere.
     Nowhere,
@@ -40,6 +39,9 @@ struct Saved {
     /// Its registers in `Saves::groups`, from START, LEN of them.
     start: usize,
     len: usize,
+    /// Its pinned `AnchorId`s in `Saves::pins`, from `pin_start`, `pin_len` of them.
+    pin_start: usize,
+    pin_len: usize,
 }
 
 /// The saves whose bodies are running, innermost last.
@@ -47,22 +49,32 @@ struct Saved {
 pub(crate) struct Saves {
     saved: Vec<Saved>,
     groups: Vec<Option<(usize, usize)>>,
-    /// Pins taken back, reused from one restore to the next.
+    pins: Vec<AnchorId>,
+    /// Positions taken back, reused from one restore to the next.
     taken: Vec<u32>,
 }
 
 impl Saves {
-    /// The save ID, its registers moved to the end of `groups`, where the
-    /// restore reads and then drops them; None when no save has that id.
+    /// The save ID, its registers and pins moved to the end, where the restore
+    /// reads and then drops them; None when no save has that id.
     fn take(&mut self, id: u64) -> Option<Saved> {
         let at = self.saved.iter().rposition(|s| s.id == id)?;
         let saved = self.saved.remove(at);
         if at < self.saved.len() {
             let held: Vec<_> = self.groups.drain(saved.start..saved.start + saved.len).collect();
-            for later in &mut self.saved[at..] { later.start -= saved.len; }
+            let held_pins: Vec<_> = self.pins.drain(saved.pin_start..saved.pin_start + saved.pin_len).collect();
+            for later in &mut self.saved[at..] {
+                later.start -= saved.len;
+                later.pin_start -= saved.pin_len;
+            }
             self.groups.extend(held);
+            self.pins.extend(held_pins);
         }
-        Some(Saved { start: self.groups.len() - saved.len, ..saved })
+        Some(Saved {
+            start: self.groups.len() - saved.len,
+            pin_start: self.pins.len() - saved.pin_len,
+            ..saved
+        })
     }
 }
 
@@ -85,32 +97,34 @@ impl Vm {
         let len = if held == Held::Unset { 0 } else { len };
         let crate::mutator::Mutator { regexp, match_saves: saves, .. } = &mut self.mutator;
         let start = saves.groups.len();
+        let pin_start = saves.pins.len();
         saves.groups.extend_from_slice(&regexp.groups[..len]);
-        saves.saved.push(Saved { id, held, start, len });
-        if held == Held::Pinned { self.pin_groups(buffer, id, start..start + len)?; }
+        let pin_len = if held == Held::Pinned { self.pin_groups(buffer, start..start + len)? } else { 0 };
+        self.mutator.match_saves.saved.push(Saved { id, held, start, len, pin_start, pin_len });
         Value::integer(id as i64)
     }
 
-    /// Pin under ID the saved registers at SAVED, one-based positions in
-    /// BUFFER, clamped to the whole text as `set-marker` clamps them.
-    fn pin_groups(&mut self, buffer: Value, id: u64, saved: std::ops::Range<usize>) -> Result<()> {
+    /// Pin the saved registers at SAVED, one-based positions in BUFFER, clamped
+    /// to the whole text as `set-marker` clamps them; returns how many pins were added.
+    fn pin_groups(&mut self, buffer: Value, saved: std::ops::Range<usize>) -> Result<usize> {
+        let mut count = 0;
         for at in saved {
             let Some((start, end)) = self.mutator.match_saves.groups[at] else { continue };
             for position in [start, end] {
                 let byte = self.match_byte(buffer, position)?;
-                self.marker_anchors_mut(buffer)?.pin(id, byte);
+                let anchor = self.create_buffer_marker(buffer, PIN_ORIGIN, byte, Bias::Left)?;
+                self.mutator.match_saves.pins.push(anchor);
+                count += 1;
             }
         }
-        Ok(())
+        Ok(count)
     }
 
     /// The byte offset in BUFFER of one-based position AT, clamped to 1..=Z.
-    /// A register holds a signed position in its bits (`set-match-data`).
-    fn match_byte(&self, buffer: Value, at: usize) -> Result<u32> {
+    fn match_byte(&self, buffer: Value, at: usize) -> Result<usize> {
         let clamped = |z: usize| (at as i64).clamp(1, z as i64 + 1) as usize - 1;
         let text = self.text(buffer)?;
-        let byte = text.byte_of_char(CharOffset(clamped(text.len_chars())))?.0;
-        u32::try_from(byte).map_err(|_| "buffer too large".into())
+        Ok(text.byte_of_char(CharOffset(clamped(text.len_chars())))?.0)
     }
 
     /// `save-match-data` ends: the match data the save SAVED (its id) held,
@@ -119,9 +133,10 @@ impl Vm {
     pub(crate) fn match_data_restore(&mut self, saved: Value, buffer: Value) -> Result<()> {
         let id = u64::try_from(saved.as_integer()?).map_err(|_| "match data save id")?;
         let Some(saved) = self.mutator.match_saves.take(id) else { return Ok(()) };
+        let pins: Vec<AnchorId> = self.mutator.match_saves.pins.drain(saved.pin_start..).collect();
         let mut taken = std::mem::take(&mut self.mutator.match_saves.taken);
         taken.clear();
-        let found = if saved.held == Held::Pinned { self.take_pins(buffer, id, &mut taken) } else { None };
+        let found = if saved.held == Held::Pinned { self.take_pins(buffer, &pins, &mut taken) } else { None };
         match found {
             Some(at) => self.match_positions(at, &mut taken)?,
             None => taken.clear(),
@@ -131,16 +146,24 @@ impl Vm {
         Ok(())
     }
 
-    /// The pins held under ID, into OUT, from BUFFER's text, or wherever
-    /// `buffer-swap-text` took it: the live buffer they are in, or None
-    /// when they are in no live buffer (a killed one's markers point
-    /// nowhere).
-    fn take_pins(&mut self, buffer: Value, id: u64, out: &mut Vec<u32>) -> Option<Value> {
-        if self.marker_anchors_mut(buffer).is_ok_and(|tree| tree.take_pins(id, out)) {
+    /// Resolve and remove PINS from BUFFER's store, or wherever `buffer-swap-text`
+    /// moved it: returns the live buffer they were found in, or None.
+    fn take_pins(&mut self, buffer: Value, pins: &[AnchorId], out: &mut Vec<u32>) -> Option<Value> {
+        let Some(&first) = pins.first() else {
             return self.live_buffer_value(buffer).then_some(buffer);
+        };
+        let owner = if self.marker_anchors(buffer).is_ok_and(|a| a.resolve(first).is_some()) {
+            Some(buffer)
+        } else {
+            let live: Vec<Value> = self.buffer_order.iter().collect();
+            live.into_iter().find(|&other| self.marker_anchors(other).is_ok_and(|a| a.resolve(first).is_some()))
+        }?;
+        for &pin in pins {
+            let pos = self.marker_anchors(owner).ok().and_then(|a| a.resolve(pin))?;
+            out.push(pos as u32);
+            let _ = self.remove_buffer_marker(owner, pin);
         }
-        let live: Vec<Value> = self.buffer_order.iter().collect();
-        live.into_iter().find(|&other| self.marker_anchors_mut(other).is_ok_and(|tree| tree.take_pins(id, out)))
+        self.live_buffer_value(owner).then_some(owner)
     }
 
     /// AT, offsets in BUFFER's text, as one-based positions.
@@ -158,10 +181,7 @@ impl Vm {
         Ok(())
     }
 
-    /// Set the registers as `set-match-data` sets them from SAVED's list:
-    /// its set registers at POSITIONS in turn (a string's as kept; a
-    /// register whose marker points nowhere at 0), the rest unset, and
-    /// BUFFER, the buffer its markers are in or nil, the match buffer.
+    /// Set the registers as `set-match-data` sets them from SAVED's list.
     fn set_saved_groups(&mut self, saved: Saved, buffer: Value, positions: &[u32]) {
         let slot = self.names["#:vm2-match-buffer"];
         self.set_var(slot, buffer);

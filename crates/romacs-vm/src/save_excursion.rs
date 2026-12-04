@@ -100,7 +100,7 @@ impl Vm {
         let index = self.buffer_index()?;
         let buffer = self.buffer_cell();
         let point = self.text_at(index)?.point();
-        let anchor = self.marker_anchors_mut(buffer)?.create(point.0 as u32, Bias::Left).expect("excursion anchor");
+        let anchor = self.create_buffer_marker(buffer, 0, point.0, Bias::Left)?;
         Ok(self.allocate_object(Object::Marker(Box::new(Marker { buffer, anchor: Some(anchor), bias: Bias::Left , last_position: 0 }))))
     }
 
@@ -161,9 +161,8 @@ impl Vm {
         if bounds == (ByteOffset(0)..ByteOffset(text.len_bytes())) {
             return Ok(buffer);
         }
-        let tree = self.marker_anchors_mut(buffer)?;
-        let beg = tree.create(bounds.start.0 as u32, Bias::Left).expect("restriction anchor");
-        let end = tree.create(bounds.end.0 as u32, Bias::Right).expect("restriction anchor");
+        let beg = self.create_buffer_marker(buffer, 0, bounds.start.0, Bias::Left)?;
+        let end = self.create_buffer_marker(buffer, 0, bounds.end.0, Bias::Right)?;
         let [beg, end] = [(beg, Bias::Left), (end, Bias::Right)].map(|(anchor, bias)| {
             self.allocate_object(Object::Marker(Box::new(Marker { buffer, anchor: Some(anchor), bias, last_position: 0 })))
         });

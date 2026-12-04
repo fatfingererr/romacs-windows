@@ -82,6 +82,12 @@ pub enum Op<V> {
         id: OverlayId,
         edit: OverlayEdit,
     },
+    /// Replace RANGE with a same-byte-length PIECE without moving markers,
+    /// overlays, or text properties (GNU's in-place character overwrite).
+    Overwrite {
+        range: Range<usize>,
+        piece: Piece,
+    },
     /// `set-buffer-multibyte` over the whole text: every position moves
     /// with the character it was at.
     SetMultibyte(Recode),
@@ -95,6 +101,10 @@ pub enum Change {
         len: usize,
     },
     Del {
+        at: usize,
+        len: usize,
+    },
+    Overwrite {
         at: usize,
         len: usize,
     },
@@ -112,6 +122,10 @@ impl<V> Op<V> {
                 len: i.piece.len(),
             }),
             Op::Delete { range, .. } => Some(Change::Del {
+                at: range.start,
+                len: range.len(),
+            }),
+            Op::Overwrite { range, .. } => Some(Change::Overwrite {
                 at: range.start,
                 len: range.len(),
             }),

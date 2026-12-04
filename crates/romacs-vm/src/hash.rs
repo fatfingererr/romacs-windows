@@ -491,8 +491,8 @@ impl Vm {
     fn moving_reference(v: Value) -> bool {
         !Self::image_value(v) && (matches!(v.tag(), 3..=5) || v.tag() == 0 && v != Value::NIL)
     }
-    fn anchor_byte(&self, buffer: Value, anchor: anchors::Anchor) -> Option<u32> {
-        self.marker_anchors(buffer).ok()?.resolve(anchor)
+    fn anchor_byte(&self, buffer: Value, anchor: romacs_store::AnchorId) -> Option<u32> {
+        u32::try_from(self.marker_anchors(buffer).ok()?.resolve(anchor)?).ok()
     }
     /// Whether closures of functions F and G are of one lambda for `equal`:
     /// the same compiled function, or two whose source keys agree
@@ -558,10 +558,8 @@ impl Vm {
                 Some(data::Object::Overlay(o)) => Shape::Overlay(
                     o.buffer,
                     o.start.zip(o.end).and_then(|(a, b)| {
-                        Some((
-                            self.anchor_byte(o.buffer, a)?,
-                            self.anchor_byte(o.buffer, b)?,
-                        ))
+                        let anchors = &self.overlay_store(o.buffer)?.anchors;
+                        Some((anchors.resolve(a)?, anchors.resolve(b)?))
                     }),
                     &o.properties,
                 ),

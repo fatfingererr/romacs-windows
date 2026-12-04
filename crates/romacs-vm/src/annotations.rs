@@ -1376,7 +1376,7 @@ impl AnnotatedBuffer {
             .checked_sub(b.checked_sub(a).ok_or("invalid range")?)
             .and_then(|n| n.checked_add(len))
             .ok_or("buffer too large")?;
-        self.text.replace(range, bytes)?;
+        self.text.replace_with_bias(range, bytes, before)?;
         assert!(self.anchors.delete(a, b));
         self.insert_anchors(a, len, before);
 
@@ -1397,7 +1397,7 @@ impl AnnotatedBuffer {
             .checked_sub(b.checked_sub(a).ok_or("invalid range")?)
             .and_then(|n| n.checked_add(len))
             .ok_or("buffer too large")?;
-        self.text.replace_piece(range, piece)?;
+        self.text.replace_piece_with_bias(range, piece, before)?;
         assert!(self.anchors.delete(a, b));
         self.insert_anchors(a, len, before);
         Ok(())
@@ -1461,7 +1461,7 @@ impl AnnotatedBuffer {
         let Some(extent) = pos.checked_add(len) else {
             return false;
         };
-        if !self.text.append_utf8(s) {
+        if !self.text.append_utf8_with_bias(s, before) {
             return false;
         }
         // Before markers, the pins at the end (`save-match-data''s) move
@@ -1532,8 +1532,8 @@ impl AnnotatedBuffer {
 // GC_PUBLIC: marker accessors
 pub(crate) struct Marker {
     pub buffer: Value,
-    pub anchor: Option<Anchor>,
-    pub bias: Bias,
+    pub anchor: Option<romacs_store::AnchorId>,
+    pub bias: romacs_store::Bias,
     /// GNU's charpos where a marker left its buffer: what
     /// `marker-last-position' answers; 0 for one never placed.
     pub last_position: i64,

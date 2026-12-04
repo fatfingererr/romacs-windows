@@ -10,7 +10,7 @@
 //! `zv_marker` move: [`Vm::family_record`] gives each other member's
 //! positions anchors before the edit and [`Vm::family_fetch`] reads them
 //! back after it.
-use crate::anchors::{Anchor, Bias};
+use crate::anchors::Anchor;
 use crate::coordinates::ByteOffset;
 use crate::data::Object;
 use crate::{Result, Value, Vm};
@@ -119,10 +119,9 @@ fn arena(value: Value) -> Result<usize> {
     value.index(0)?.checked_sub(1).ok_or_else(|| "buffer required".into())
 }
 
-/// Other members' point and narrowing across an edit of their shared text:
-/// for each, anchors at its BEGV, PT and ZV, of GNU's `begv_marker`,
-/// `pt_marker` and `zv_marker` insertion types.
-pub(crate) struct FamilyMarks(Vec<(usize, [Anchor; 3])>);
+/// Other members' point and narrowing across an edit of their shared text,
+/// parked in the shared store (`Buffer::park`).
+pub(crate) struct FamilyMarks(Vec<usize>);
 
 impl Vm {
     /// The arena indexes of the buffers sharing buffer INDEX's text, its
@@ -137,8 +136,8 @@ impl Vm {
         std::iter::once(base).chain(base_buffer.indirect.iter().map(|&v| arena(v).expect("indirect buffer"))).collect()
     }
 
-    /// Before an edit of buffer INDEX's text: anchors for the positions of
-    /// every other buffer sharing it, or None when no other does.
+    /// Before an edit of buffer INDEX's text: park the positions of every
+    /// other buffer sharing it in the shared store, or None when no other does.
     pub(crate) fn family_record(&mut self, index: usize) -> Option<FamilyMarks> {
         let family = self.text_family(index);
         if family.is_empty() {
@@ -148,23 +147,21 @@ impl Vm {
         for member in family.into_iter().filter(|&m| m != index) {
             let Object::Buffer(b) = self.objects.entry_mut(member) else { continue };
             let (r, pt) = (b.accessible(), b.point);
-            let mut at = |p: ByteOffset, bias| b.anchors.create(p.0 as u32, bias).expect("position in shared text");
-            marks.push((member, [at(r.start, Bias::Left), at(pt, Bias::Left), at(r.end, Bias::Right)]));
+            let place = romacs_store::Place { point: pt.0, begv: r.start.0, zv: r.end.0 };
+            b.store_mut().park(member as u32, &place);
+            marks.push(member);
         }
         Some(FamilyMarks(marks))
     }
 
     /// After the edit `family_record` prepared: each other member's point
-    /// and narrowing where the edit moved their anchors.
+    /// and narrowing where the edit moved their parked places.
     pub(crate) fn family_fetch(&mut self, marks: Option<FamilyMarks>) {
         let Some(FamilyMarks(marks)) = marks else { return };
-        for (member, handles) in marks {
+        for member in marks {
             let Object::Buffer(b) = self.objects.entry_mut(member) else { continue };
-            let [begv, pt, zv] = handles.map(|h| ByteOffset(b.anchors.resolve(h).expect("family mark") as usize));
-            for h in handles {
-                b.anchors.remove(h);
-            }
-            b.set_view(begv..zv, pt);
+            let Some(place) = b.store_mut().unpark(member as u32) else { continue };
+            b.set_view(ByteOffset(place.begv)..ByteOffset(place.zv), ByteOffset(place.point));
             // An insertion that kept a member's turned-over overlay in place
             // moved the overlays around it: reorder that member's index too.
             let starts: Vec<Anchor> = b.reversed_pairs.keys().copied().collect();
@@ -243,7 +240,7 @@ impl Vm {
         {
             let (bias, at) = (m.bias, self.marker_anchors(base)?.resolve(anchor).ok_or("invalid mark")?);
             let copy = self.allocate_object(Object::Marker(Box::new(crate::annotations::Marker { buffer, anchor: None, bias, last_position: 0 })));
-            let anchor = self.marker_anchors_mut(buffer)?.create(at, bias).ok_or("invalid mark")?;
+            let anchor = self.create_buffer_marker(buffer, 0, at, bias)?;
             let Object::Marker(m) = self.objects.entry_mut(arena(copy)?) else { unreachable!("new marker") };
             m.anchor = Some(anchor);
             let Object::Buffer(to) = self.objects.entry_mut(arena(buffer)?) else { unreachable!("indirect buffer") };
@@ -262,7 +259,7 @@ impl Vm {
         let source = self.overlay(overlay)?.clone();
         let (Some(a), Some(z)) = (source.start, source.end) else { return Ok(()) };
         let evaporates = matches!(self.object(source.buffer)?, Object::Buffer(b) if b.evaporating.contains_key(&a));
-        let anchors = self.marker_anchors_mut(buffer)?;
+        let anchors = &mut self.overlay_store_mut(buffer)?.anchors;
         let (front, rear) = (anchors.bias(a).ok_or("invalid overlay")?, anchors.bias(z).ok_or("invalid overlay")?);
         let start = anchors.create(start, front).ok_or("invalid overlay")?;
         let end = anchors.create(end, rear).ok_or("invalid overlay")?;
@@ -323,7 +320,7 @@ impl Vm {
         }
         let Object::Buffer(b) = self.objects.entry_mut(index) else { unreachable!("indirect buffer") };
         for anchor in markers {
-            b.anchors.remove(anchor);
+            let _ = crate::text::apply_store_marker(b.store_mut(), anchor, None);
         }
         Ok(())
     }
@@ -406,6 +403,6 @@ mod tests {
         let Object::Buffer(i) = &vm.objects[ii] else { panic!() };
         assert_eq!((i.accessible(), i.point), (ByteOffset(1)..ByteOffset(1), ByteOffset(1)));
         // The marks are gone from the shared text.
-        assert!(i.anchors.is_empty());
+        assert!(i.store().markers().is_empty());
     }
 }

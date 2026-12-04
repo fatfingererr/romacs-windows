@@ -84,10 +84,7 @@ fn annotation_graphs_compact_and_dead_marker_slots_are_reused() {
         text::Text::new("aλЖz".as_bytes()).unwrap().into(),
     )));
     let anchor = vm
-        .annotated_mut(buffer)
-        .unwrap()
-        .anchors
-        .create(1, Bias::Right)
+        .create_buffer_marker(buffer, 0, 1, Bias::Right)
         .unwrap();
     let marker = vm.allocate_object(Object::Marker(Box::new(Marker {
         buffer,
@@ -165,16 +162,13 @@ fn annotation_graphs_compact_and_dead_marker_slots_are_reused() {
     vm.delete_overlay_object(overlay).unwrap();
     vm.collect(&mut roots);
     assert_eq!(vm.heap_objects(), 1);
-    assert!(vm.annotated(roots[0]).unwrap().anchors.is_empty());
+    assert!(vm.annotated(roots[0]).unwrap().store().markers().is_empty());
     let new = vm
-        .annotated_mut(roots[0])
-        .unwrap()
-        .anchors
-        .create(0, Bias::Left)
+        .create_buffer_marker(roots[0], 0, 0, Bias::Left)
         .unwrap();
     assert_ne!(new, anchor);
     assert_eq!(
-        vm.annotated(roots[0]).unwrap().anchors.resolve(anchor),
+        vm.annotated(roots[0]).unwrap().store().markers().resolve(anchor),
         None
     );
     vm.collect(&mut []);

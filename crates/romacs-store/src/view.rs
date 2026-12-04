@@ -77,8 +77,9 @@ fn forward(r: Range<usize>, change: Change) -> Option<Range<usize>> {
         Change::Ins { at, len, .. } if at <= r.start => Some(r.start + len..r.end + len),
         Change::Del { at, len } if at < r.end && at + len > r.start => None,
         Change::Del { at, len } if at + len <= r.start => Some(r.start - len..r.end - len),
+        Change::Overwrite { at, len } if at < r.end && at + len > r.start => None,
         Change::Recode => None,
-        Change::Ins { .. } | Change::Del { .. } => Some(r),
+        Change::Ins { .. } | Change::Del { .. } | Change::Overwrite { .. } => Some(r),
     }
 }
 
@@ -88,8 +89,9 @@ fn backward(r: Range<usize>, change: Change) -> Option<Range<usize>> {
         Change::Ins { at, len, .. } if at + len <= r.start => Some(r.start - len..r.end - len),
         Change::Del { at, .. } if at >= r.start && at <= r.end => None,
         Change::Del { at, len } if at < r.start => Some(r.start + len..r.end + len),
+        Change::Overwrite { at, len } if at < r.end && at + len > r.start => None,
         Change::Recode => None,
-        Change::Ins { .. } | Change::Del { .. } => Some(r),
+        Change::Ins { .. } | Change::Del { .. } | Change::Overwrite { .. } => Some(r),
     }
 }
 

@@ -5,11 +5,7 @@
 //! All positions are zero-based, bounded by the explicit extent (at most u32::MAX).
 
 /// Insertion at an anchor stays before it only for Right bias.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, romacs_snapshot::Snapshot)]
-pub enum Bias {
-    Left,
-    Right,
-}
+pub use romacs_store::Bias;
 /// Stable identity; stale handles cannot alias a reused slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, romacs_snapshot::Snapshot)]
 pub struct Anchor {

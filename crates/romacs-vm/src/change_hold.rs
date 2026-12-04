@@ -11,12 +11,11 @@
 //! body pushes them as it asks for a Lisp call (`Vm::bind_for_step`), and the activation that
 //! call opens unbinds them on return and on escape (`unbind_one`).
 use crate::*;
-use anchors::{Anchor, Bias};
 use data::Object;
+use romacs_store::{AnchorId, Bias};
 
 pub(crate) const HOLD: &str = "#:romacs-change-hold";
-/// A 62-bit fixnum's offset: an anchor's bits are unsigned.
-pub(crate) const FIXNUM_OFFSET: i64 = 1 << 61;
+pub(crate) const HOLD_ORIGIN: u32 = 2;
 
 impl Vm {
     /// Bind SLOT to VALUE for the continuation activation the next
@@ -55,13 +54,15 @@ impl Vm {
     pub(crate) fn hold_position(&mut self, position: i64) -> Result<Option<usize>> {
         let buffer = self.buffer_cell();
         let index = self.buffer_index()?;
-        let Object::Buffer(b) = self.objects.entry_mut(index) else { return Ok(None) };
-        // As `copy-marker', clipped to the whole buffer.
-        let at = (position - 1).clamp(0, b.len_chars() as i64) as usize;
-        let byte = b.byte_of_char(coordinates::CharOffset(at))?;
-        let anchor = b.anchors.create(byte.0 as u32, Bias::Left).ok_or("position out of range")?;
+        let byte = {
+            let Object::Buffer(b) = &self.objects[index] else { return Ok(None) };
+            // As `copy-marker', clipped to the whole buffer.
+            let at = (position - 1).clamp(0, b.len_chars() as i64) as usize;
+            b.byte_of_char(coordinates::CharOffset(at))?.0
+        };
+        let anchor = self.create_buffer_marker(buffer, HOLD_ORIGIN, byte, Bias::Left)?;
         let at = self.mutator.dynamic.len();
-        self.push_hold(Value::integer(anchor.bits() as i64 - FIXNUM_OFFSET)?, buffer);
+        self.push_hold(Value::integer(i64::from(anchor.serial))?, buffer);
         Ok(Some(at))
     }
 
@@ -83,11 +84,11 @@ impl Vm {
     }
 
     /// The anchors of the positions held in BUFFERS, by object index.
-    pub(crate) fn held_anchors(&self, buffers: &[usize]) -> Vec<Anchor> {
+    pub(crate) fn held_anchors(&self, buffers: &[usize]) -> Vec<AnchorId> {
         // HOST(dynamic:saved): reads the holds' anchors, no saved value
         self.mutator.dynamic.iter()
             .filter(|&&(slot, _, owner, _)| slot == self.hold_slot && owner.index_if(0).is_some_and(|i| buffers.iter().any(|&b| i == b + 1)))
-            .filter_map(|&(_, payload, ..)| Some(Anchor::from_bits((payload.integer_value()? + FIXNUM_OFFSET) as u64)))
+            .filter_map(|&(_, payload, ..)| Some(AnchorId { origin: HOLD_ORIGIN, serial: u32::try_from(payload.integer_value()?).ok()? }))
             .collect()
     }
 
@@ -95,12 +96,13 @@ impl Vm {
     pub(crate) fn held_position(&self, at: usize) -> Result<i64> {
         // HOST(dynamic:saved): a hold's payload is its anchor, not a saved value
         let (_, payload, buffer, _) = self.mutator.dynamic[at];
-        let anchor = Anchor::from_bits((payload.integer_value().ok_or("a held anchor")? + FIXNUM_OFFSET) as u64);
+        let serial = u32::try_from(payload.integer_value().ok_or("a held anchor")?).map_err(|_| "a held anchor")?;
+        let anchor = AnchorId { origin: HOLD_ORIGIN, serial };
         let Some(Object::Buffer(b)) = self.object_if(buffer).filter(|_| self.live_buffer_value(buffer)) else {
             return Err("Marker does not point anywhere".into());
         };
-        let byte = b.anchors.resolve(anchor).ok_or("Marker does not point anywhere")?;
-        Ok(b.char_of_byte(coordinates::ByteOffset(byte as usize))?.0 as i64 + 1)
+        let byte = b.store().markers().resolve(anchor).ok_or("Marker does not point anywhere")?;
+        Ok(b.char_of_byte(coordinates::ByteOffset(byte))?.0 as i64 + 1)
     }
 
     /// Reset HOOK's binding to nil should the next `Step::Call`'s activation
@@ -135,11 +137,11 @@ impl Vm {
             _ => {}
         }
         if let Some(bits) = payload.integer_value() {
-            let anchor = Anchor::from_bits((bits + FIXNUM_OFFSET) as u64);
-            if self.live_buffer_value(owner)
+            if let Ok(serial) = u32::try_from(bits)
+                && self.live_buffer_value(owner)
                 && let Ok(index) = owner.index(0)
                 && let Object::Buffer(b) = self.objects.entry_mut(index - 1) {
-                b.anchors.remove(anchor);
+                let _ = crate::text::apply_store_marker(b.store_mut(), AnchorId { origin: HOLD_ORIGIN, serial }, None);
             }
             return Ok(());
         }

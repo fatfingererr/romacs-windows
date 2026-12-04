@@ -300,7 +300,9 @@ impl<V: Value> Buffer<V> {
         let touched: Vec<(u64, usize)> = gone
             .items()
             .filter_map(|(v, op)| match op.change()? {
-                Change::Ins { at, .. } | Change::Del { at, .. } => Some((*v, at)),
+                Change::Ins { at, .. } | Change::Del { at, .. } | Change::Overwrite { at, .. } => {
+                    Some((*v, at))
+                }
                 Change::Recode => Some((*v, 0)),
             })
             .collect();
@@ -347,8 +349,10 @@ impl<V: Value> Buffer<V> {
     /// Lower an insertion op's payload and property boundaries once to this
     /// buffer's multibyte mode before applying or logging it.
     pub(crate) fn lower_op(&self, op: &mut Op<V>) {
-        if let Op::Insert(ins) = op {
-            crate::text::lower_insert(ins, self.text.is_multibyte());
+        match op {
+            Op::Insert(ins) => crate::text::lower_insert(ins, self.text.is_multibyte()),
+            Op::Overwrite { piece, .. } => crate::text::lower_piece(piece, self.text.is_multibyte()),
+            _ => {}
         }
     }
 

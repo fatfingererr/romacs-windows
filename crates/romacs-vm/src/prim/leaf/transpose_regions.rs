@@ -6,7 +6,7 @@
 //! characters with LEAVE-MARKERS), and overlays keep their characters, as
 //! GNU's overlay tree is not in the marker chain.
 use super::*;
-use crate::anchors::Anchor;
+use romacs_store::AnchorId;
 use crate::coordinates::{ByteOffset, CharOffset};
 
 /// transpose_markers' move of the character position AT for regions
@@ -22,7 +22,7 @@ fn transposed(at: i64, [s1, e1, s2, e2]: [i64; 4]) -> i64 {
 /// a marker's anchor, an overlay's (its buffer, value and both ends), or
 /// a sharing buffer's narrowing and point.
 enum Place {
-    Marker(Anchor, crate::anchors::Bias, i64),
+    Marker(AnchorId, romacs_store::Bias, i64),
     Overlay(Value, Value, i64, i64),
     /// A sharing buffer's narrowing and point, which GNU keeps in markers
     /// of the shared text (begv_marker, pt_marker, zv_marker): all three
@@ -171,9 +171,9 @@ impl Leaf<'_> {
                 _ => byte as i64 + 1,
             })
         };
-        let resolve = |vm: &Vm, anchor: Anchor| match &vm.objects[index] {
-            data::Object::Buffer(b) => b.anchors.resolve(anchor),
-            data::Object::ByteBuffer(b) => b.anchors.resolve(anchor),
+        let resolve = |vm: &Vm, anchor: AnchorId| match &vm.objects[index] {
+            data::Object::Buffer(b) => b.store().markers().resolve(anchor),
+            data::Object::ByteBuffer(b) => b.store().markers().resolve(anchor),
             _ => None,
         };
         let inside = |c: i64| c > s1 && c < e2;
@@ -183,7 +183,7 @@ impl Leaf<'_> {
                 data::Object::Marker(m) if buffers.contains(&m.buffer) => {
                     let Some(anchor) = m.anchor else { continue };
                     let Some(byte) = resolve(self.vm, anchor) else { continue };
-                    let at = char_at(self.vm, byte).map_err(Fault::Error)?;
+                    let at = char_at(self.vm, byte as u32).map_err(Fault::Error)?;
                     if at >= s1 && at < e2 { places.push(Place::Marker(anchor, m.bias, at)); }
                 }
                 data::Object::Overlay(o) if buffers.contains(&o.buffer) => {
@@ -208,36 +208,44 @@ impl Leaf<'_> {
     }
 
     /// The pins of buffer INDEX's text (`match_save.rs`) at their
-    /// characters before the swap: those in the span, None for the rest.
-    fn transpose_pinned(&self, index: usize, [s1, _, _, e2]: [i64; 4]) -> crate::Result<Vec<Option<i64>>> {
-        let char_at = |byte: u32| -> crate::Result<i64> {
+    /// characters before the swap: those in the span.
+    fn transpose_pinned(&self, index: usize, [s1, _, _, e2]: [i64; 4]) -> crate::Result<Vec<(AnchorId, i64)>> {
+        let char_at = |byte: usize| -> crate::Result<i64> {
             Ok(match &self.vm.objects[index] {
-                data::Object::Buffer(b) => b.char_of_byte(ByteOffset(byte as usize))?.0 as i64 + 1,
+                data::Object::Buffer(b) => b.char_of_byte(ByteOffset(byte))?.0 as i64 + 1,
                 _ => byte as i64 + 1,
             })
         };
-        let pins: Vec<u32> = match &self.vm.objects[index] {
-            data::Object::Buffer(b) => b.anchors.pin_positions().collect(),
-            data::Object::ByteBuffer(b) => b.anchors.pin_positions().collect(),
-            _ => Vec::new(),
+        let (markers, len) = match &self.vm.objects[index] {
+            data::Object::Buffer(b) => (b.store().markers(), b.len_bytes()),
+            data::Object::ByteBuffer(b) => (b.store().markers(), b.len_bytes()),
+            _ => return Ok(Vec::new()),
         };
-        pins.into_iter().map(|byte| char_at(byte).map(|at| (at >= s1 && at < e2).then_some(at))).collect()
+        let mut out = Vec::new();
+        for (id, byte, _) in markers.between(0, len) {
+            if id.origin == crate::match_save::PIN_ORIGIN {
+                let at = char_at(byte)?;
+                if at >= s1 && at < e2 {
+                    out.push((id, at));
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// PINNED at their characters after the swap, moved by MOVED, as
     /// GNU's transpose_markers moves the markers in the span.
-    fn transpose_pins(&mut self, index: usize, pinned: Vec<Option<i64>>, moved: impl Fn(i64) -> i64) -> crate::Result<()> {
-        if pinned.iter().all(Option::is_none) { return Ok(()); }
-        let to: Vec<Option<u32>> = pinned.into_iter().map(|at| at.map(|at| match &self.vm.objects[index] {
-            data::Object::Buffer(b) => b.byte_of_char(CharOffset((moved(at) - 1) as usize)).map(|b| b.0 as u32),
-            _ => Ok((moved(at) - 1) as u32),
-        }).transpose()).collect::<crate::Result<_>>()?;
-        let mut to = to.into_iter();
-        let mut next = |pos: u32| to.next().flatten().unwrap_or(pos);
-        match self.vm.objects.entry_mut(index) {
-            data::Object::Buffer(b) => b.anchors.move_pins(&mut next),
-            data::Object::ByteBuffer(b) => b.anchors.move_pins(&mut next),
-            _ => {}
+    fn transpose_pins(&mut self, index: usize, pinned: Vec<(AnchorId, i64)>, moved: impl Fn(i64) -> i64) -> crate::Result<()> {
+        for (id, at) in pinned {
+            let to = match &self.vm.objects[index] {
+                data::Object::Buffer(b) => b.byte_of_char(CharOffset((moved(at) - 1) as usize))?.0,
+                _ => (moved(at) - 1) as usize,
+            };
+            match self.vm.objects.entry_mut(index) {
+                data::Object::Buffer(b) => { crate::text::apply_store_marker(b.store_mut(), id, Some((to, romacs_store::Bias::Left)))?; }
+                data::Object::ByteBuffer(b) => { crate::text::apply_store_marker(b.store_mut(), id, Some((to, romacs_store::Bias::Left)))?; }
+                _ => {}
+            }
         }
         Ok(())
     }
@@ -254,10 +262,10 @@ impl Leaf<'_> {
         for place in places {
             match place {
                 Place::Marker(anchor, bias, at) => {
-                    let to = byte(self.vm, moved(at)).map_err(Fault::Error)?;
+                    let to = byte(self.vm, moved(at)).map_err(Fault::Error)? as usize;
                     match self.vm.objects.entry_mut(index) {
-                        data::Object::Buffer(b) => { b.anchors.set(anchor, to, bias); }
-                        data::Object::ByteBuffer(b) => { b.anchors.set(anchor, to, bias); }
+                        data::Object::Buffer(b) => { crate::text::apply_store_marker(b.store_mut(), anchor, Some((to, bias))).map_err(Fault::Error)?; }
+                        data::Object::ByteBuffer(b) => { crate::text::apply_store_marker(b.store_mut(), anchor, Some((to, bias))).map_err(Fault::Error)?; }
                         _ => {}
                     }
                 }

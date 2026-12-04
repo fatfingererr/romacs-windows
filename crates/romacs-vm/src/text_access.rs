@@ -44,6 +44,13 @@ impl<'a> TextRef<'a> {
             Self::Unibyte(b) => b.store_text(),
         }
     }
+    /// The buffer's store markers.
+    pub(crate) fn markers(self) -> &'a romacs_store::anchors::Anchors {
+        match self {
+            Self::Multibyte(b) => b.store().markers(),
+            Self::Unibyte(b) => b.store().markers(),
+        }
+    }
     /// Whether the buffer holds multibyte text.
     pub(crate) fn multibyte(self) -> bool {
         matches!(self, Self::Multibyte(_))
@@ -332,6 +339,20 @@ impl<'a> TextMut<'a> {
             Self::Unibyte(b) => &mut b.state,
         }
     }
+    /// Place or move marker ID at byte POS with BIAS.
+    pub(crate) fn set_marker(&mut self, id: romacs_store::AnchorId, pos: usize, bias: romacs_store::Bias) -> Result<()> {
+        match self {
+            Self::Multibyte(b) => crate::text::apply_store_marker(b.store_mut(), id, Some((pos, bias))),
+            Self::Unibyte(b) => crate::text::apply_store_marker(b.store_mut(), id, Some((pos, bias))),
+        }
+    }
+    /// Detach marker ID from this buffer's store.
+    pub(crate) fn remove_marker(&mut self, id: romacs_store::AnchorId) {
+        let _ = match self {
+            Self::Multibyte(b) => crate::text::apply_store_marker(b.store_mut(), id, None),
+            Self::Unibyte(b) => crate::text::apply_store_marker(b.store_mut(), id, None),
+        };
+    }
     /// Replace byte range R with INSERTED (GNU internal bytes for multibyte,
     /// raw octets for unibyte).
     pub(crate) fn replace(&mut self, r: Range<ByteOffset>, inserted: &[u8]) -> Result<()> {
@@ -410,10 +431,6 @@ impl<'a> TextMut<'a> {
         let Self::Unibyte(b) = self else {
             return Err("unibyte buffer required".into());
         };
-        let len = u32::try_from(piece.len()).map_err(|_| "buffer too large")?;
-        if !b.anchors.grow(len) {
-            return Err("buffer too large".into());
-        }
         b.fill_piece(piece)
     }
     /// Widen and empty the buffer without recording a modification or flattening text.

@@ -275,6 +275,14 @@ impl Piece {
 
 /// Lower an insertion's payload and property-run boundaries once to the
 /// destination buffer's mode before apply or logging.
+pub(crate) fn lower_piece(piece: &mut Piece, multibyte: bool) {
+    if piece.needs_lower(multibyte) {
+        *piece = piece.lower(multibyte);
+    } else {
+        piece.multibyte = multibyte;
+    }
+}
+
 pub(crate) fn lower_insert<V: Clone>(ins: &mut Insert<V>, multibyte: bool) {
     if !ins.piece.needs_lower(multibyte) {
         ins.piece.multibyte = multibyte;
