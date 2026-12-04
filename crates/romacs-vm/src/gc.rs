@@ -1553,7 +1553,7 @@ impl Vm {
             if before_sweep {
                 let _ = self.alloc_cons(Value::NIL, Value::NIL);
             }
-            self.sweep_in_place(&marking, own, &self.whole_tables());
+            self.sweep_in_place(&marking, own, &self.whole_tables()); self.store_pool.reclaim_dead();
             lap.lap(&mut self.gc_times, Phase::Sweep);
             self.shrink_tables();
             lap.lap(&mut self.gc_times, Phase::Shrink);
@@ -1873,7 +1873,6 @@ impl Vm {
         let kept = own.kept_strings();
         self.keep_strings(kept);
         marking.finish(own);
-        self.store_pool.reclaim_dead();
         #[cfg(test)]
         { self.gc_stress.buried += marking.buried.load(std::sync::atomic::Ordering::Acquire); }
     }
