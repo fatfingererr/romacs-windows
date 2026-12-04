@@ -17,6 +17,9 @@ pub(super) struct Turns {
     /// Waiting command turns C-g was typed in the buffers of
     /// (`Vm::take_turn_quits`).
     pub(super) quits: Vec<romacs_core::TurnId>,
+    /// The host ran this redisplay's Lisp as a turn (`Vm::run_redisplay_turn`):
+    /// the frame's snapshot runs none.
+    pub(super) redisplay_hosted: bool,
     owner_published: bool,
     since: Option<(u64, u64)>,
     queued: Vec<crate::CommandEvent>,

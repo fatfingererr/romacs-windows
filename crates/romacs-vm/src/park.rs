@@ -58,6 +58,31 @@ impl Vm {
         }
     }
 
+    /// Run this redisplay's Lisp before the host's next frame: the
+    /// `pre-redisplay-function` in place, then the window change functions
+    /// as turn ID, which a write of a buffer another turn holds parks as a
+    /// command's does. The frame's snapshot then runs none of it.
+    ///
+    /// # Errors
+    /// As `run_turn`'s.
+    pub fn run_redisplay_turn(&mut self, id: TurnId) -> Result<Option<Wait>> {
+        if self.redisplay_inhibited()? { return Ok(None); }
+        self.run_pre_redisplay()?;
+        self.owner_turns.redisplay_hosted = true;
+        if self.window_change_unchanged()? { return Ok(None); }
+        self.between_turns(id)?;
+        let outer = self.mutator.quit.busy_state();
+        self.claims_run(id);
+        let outcome = self.run_parkable("(and (fboundp 'romacs--run-window-change-functions)
+                                             (condition-case err (romacs--run-window-change-functions)
+                                               (error (message \"Error in window change functions: %S\" err))))");
+        let wait = self.settle_turn(id, outer)?;
+        // REENTRY(finish_request, collector): its value is not kept
+        if wait.is_none() { self.finish_request(outcome)?; }
+        self.window_change_seen_now()?;
+        Ok(wait)
+    }
+
     /// Opt in (ON) to host commands that park at their waits
     /// (`run_command_turn`). The lend's nested turns are off then.
     pub fn set_host_parking(&mut self, on: bool) {

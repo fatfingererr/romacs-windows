@@ -361,3 +361,22 @@ fn a_timer_turn_writing_a_held_buffer_waits_for_it() {
     assert_eq!(vm.resume_turn(TurnId(10), Woke::Claimed(a)).unwrap(), Step::Done);
     assert_eq!(text(&mut vm, "(with-current-buffer \"t-A\" (buffer-string))"), "\"!Txyz\"");
 }
+
+/// A redisplay's window change functions run as a host turn: a hook that
+/// writes a buffer a waiting command holds waits for it, and runs once.
+#[test]
+fn a_window_change_hook_writing_a_held_buffer_waits_for_it() {
+    use romacs_vm::CommandStep;
+    let (mut vm, _keys, _signal) = waiting_in_a("(sleep-for 0.2)");
+    assert!(vm.run_redisplay_turn(TurnId(9)).unwrap().is_none(), "nothing due waits");
+    text(&mut vm, "(progn (add-hook 'window-configuration-change-hook
+                            (lambda () (with-current-buffer \"t-A\" (insert \"W\"))))
+                          (split-window))");
+    let Some(Wait::Buffer(a)) = vm.run_redisplay_turn(TurnId(10)).unwrap() else { panic!("the hook's write waits for A") };
+    assert!(vm.run_redisplay_turn(TurnId(11)).unwrap().is_none(), "the change is seen: the hook runs once");
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    assert!(matches!(vm.resume_command_turn(TurnId(1), Woke::Polled(Vec::new())).unwrap(), CommandStep::Ended(_)));
+    assert_eq!(vm.take_handed_turns(), vec![(TurnId(10), a)]);
+    assert_eq!(vm.resume_turn(TurnId(10), Woke::Claimed(a)).unwrap(), Step::Done);
+    assert_eq!(text(&mut vm, "(with-current-buffer \"t-A\" (buffer-string))"), "\"!Wxyz\"");
+}

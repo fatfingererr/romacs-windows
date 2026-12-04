@@ -246,6 +246,11 @@ impl Vm {
     /// diff while nothing it covers changed.
     pub(crate) fn run_window_change_functions(&mut self) -> Result<()> {
         if self.window_change_unchanged()? { return Ok(()); }
+        self.window_change_calls()?;
+        self.window_change_seen_now()
+    }
+    /// The calls a window change made due, and their record.
+    fn window_change_calls(&mut self) -> Result<()> {
         let plan = crate::window::Windows::new(self).window_change_plan().map_err(crate::watchers::fault_text)?;
         if plan != Value::NIL {
             let run = "(lambda (plan) (and (fboundp 'romacs--window-change-run)
@@ -256,6 +261,10 @@ impl Vm {
             // REENTRY(call_prepared_source_propagating, clean): PLAN is only the call's argument; its value is discarded
             self.call_prepared_source_propagating(run, &[plan])?;
         }
+        Ok(())
+    }
+    /// The signature the window change functions saw: the next run's gate.
+    pub(crate) fn window_change_seen_now(&mut self) -> Result<()> {
         let (numbers, objects) = self.window_change_signature()?;
         let objects = self.allocate_object(crate::data::Object::Vector(objects));
         let slot = self.known_slot(crate::known::Known::ChangeSeen);
@@ -266,7 +275,7 @@ impl Vm {
     /// Whether the signature is the one the last run left: its numbers
     /// equal, and its objects `eq' the ones kept in a slot, which the
     /// collector updates as it moves them.
-    fn window_change_unchanged(&mut self) -> Result<bool> {
+    pub(crate) fn window_change_unchanged(&mut self) -> Result<bool> {
         let (numbers, objects) = self.window_change_signature()?;
         if numbers != self.window_change_seen { return Ok(false); }
         let slot = self.known_slot(crate::known::Known::ChangeSeen);

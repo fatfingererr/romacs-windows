@@ -647,6 +647,14 @@ fn timer_turns(vm: &mut Vm, waits: &mut romacs_vm_gui::turn_waits::TurnWaits) ->
     Ok(ran)
 }
 
+/// A live frame: this redisplay's Lisp first, the window change functions a
+/// turn that may wait in WAITS (`Vm::run_redisplay_turn`).
+fn live_frame(vm: &mut Vm, waits: &mut romacs_vm_gui::turn_waits::TurnWaits, g1: bool, width: u32, height: u32) -> Result<Frame, String> {
+    let id = waits.next_id();
+    if let Some(wait) = vm.run_redisplay_turn(id)? { waits.park_lisp(id, wait); }
+    frame(vm, g1, width, height)
+}
+
 fn frame(vm: &mut Vm, g1: bool, width: u32, height: u32) -> Result<Frame, String> {
     let snapshot = snapshot(vm, g1, width, height)?;
     snapshot_dump::dump(&snapshot);
@@ -1984,7 +1992,7 @@ fn evaluate(
                 let command_ns = command_start.elapsed().as_nanos();
                 let snapshot_ns = if !live {
                     let snapshot_start = Instant::now();
-                    let next = frame(&mut vm, g1, width, height)?;
+                    let next = if live { live_frame(&mut vm, &mut turn_waits, g1, width, height)? } else { frame(&mut vm, g1, width, height)? };
                     title::consider(&mut vm, sender, &host);
                     let snapshot_ns = snapshot_start.elapsed().as_nanos();
                     let presentation = next_presentation(&host)?;
@@ -2057,7 +2065,7 @@ fn evaluate(
                 let snapshot_start = Instant::now();
                 vm.redisplay_begin();
                 vm.defer_parse()?;
-                let next = frame(&mut vm, g1, width, height)?;
+                let next = if live { live_frame(&mut vm, &mut turn_waits, g1, width, height)? } else { frame(&mut vm, g1, width, height)? };
                 title::consider(&mut vm, sender, &host);
                 let snapshot_ns = snapshot_start.elapsed().as_nanos();
                 // GNU's redisplay draws nothing when nothing changed: a timer
@@ -2163,7 +2171,7 @@ fn evaluate(
             });
         // An evaluation may mutate before signalling; its error must not hide that paint.
         vm.land_images()?;
-        let next = frame(&mut vm, g1, width, height)?;
+        let next = if live { live_frame(&mut vm, &mut turn_waits, g1, width, height)? } else { frame(&mut vm, g1, width, height)? };
         title::consider(&mut vm, sender, &host);
         // Asked apart: a borrow in the condition would outlive it into paint's publication.
         let lost = images.borrow().must_repaint(sender.as_ref());
