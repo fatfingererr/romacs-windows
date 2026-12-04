@@ -93,10 +93,6 @@ pub(super) enum Object {
     Process(Box<crate::subprocess::Process>),
     // GC_CLASS(Barrier)
     Finalizer(Value), // alloc.c's: its function, nil once called (gc.rs dooms it)
-    /// The main thread's object, the only one a threadless build has
-    /// (VM2-THREAD1): what `process-thread' answers.
-    // GC_CLASS(Free)
-    Thread,
     // GC_CLASS(Barrier)
     String(Box<LispString>),
     // GC_CLASS(Barrier)
@@ -181,7 +177,7 @@ impl Object {
             | Object::WindowConfiguration(_) | Object::String(_) | Object::RawString(_) | Object::Vector(_)
             | Object::BoolVector(_) | Object::Record(_) | Object::CharTable(_) | Object::SubCharTable(_)
             | Object::Buffer(_) | Object::Marker(_) | Object::Overlay(_) | Object::Bytes(_)
-            | Object::FileChunks(_) | Object::ByteBuffer(_) | Object::HashTable(_) | Object::Obarray(_) | Object::Finalizer(_) | Object::Thread | Object::Free => None,
+            | Object::FileChunks(_) | Object::ByteBuffer(_) | Object::HashTable(_) | Object::Obarray(_) | Object::Finalizer(_) | Object::Free => None,
         }
     }
 }
@@ -1704,7 +1700,6 @@ impl Vm {
                             | Object::Sqlite(_)
                             | Object::Treesit(_)
                             | Object::Finalizer(_)
-                            | Object::Thread
                             | Object::Backing(_)
                             | Object::FileChunks(_)
                             | Object::Process(_)
@@ -1763,7 +1758,6 @@ impl Vm {
                             | Object::Sqlite(_)
                             | Object::Treesit(_)
                             | Object::Finalizer(_)
-                            | Object::Thread
                             | Object::Backing(_)
                             | Object::FileChunks(_)
                             | Object::Process(_)
@@ -1804,7 +1798,6 @@ impl Vm {
                             | Object::Sqlite(_)
                             | Object::Treesit(_)
                             | Object::Finalizer(_)
-                            | Object::Thread
                             | Object::Backing(_)
                             | Object::FileChunks(_)
                             | Object::Process(_)

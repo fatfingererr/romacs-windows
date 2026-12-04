@@ -3664,7 +3664,6 @@ impl Vm {
                         | data::Object::Sqlite(_)
                         | data::Object::Treesit(_)
                         | data::Object::Finalizer(_)
-                        | data::Object::Thread
                         | data::Object::Backing(_)
                         | data::Object::FileChunks(_)
                         | data::Object::Process(_)
@@ -3713,7 +3712,6 @@ impl Vm {
                 data::Object::Treesit(t) => Ok(crate::treesit::describe(self, t)),
                 // print.c PVEC_FINALIZER.
                 data::Object::Finalizer(function) => Ok(if *function == Value::NIL { "#<finalizer used>" } else { "#<finalizer>" }.into()),
-                data::Object::Thread => Ok("#<thread>".into()),
                 data::Object::Backing(b) => Ok(format!("#<frozen-backing {} bytes>", b.len())),
                 data::Object::FileChunks(_) => Err("private file chunks".into()),
                 data::Object::Process(p) => Ok(format!("#<process {}>", self.process_name_text(p))),

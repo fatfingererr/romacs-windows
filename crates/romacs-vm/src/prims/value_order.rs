@@ -36,7 +36,6 @@ fn vectorlike(kind: Kind) -> bool {
             | Kind::Window
             | Kind::Frame
             | Kind::Terminal
-            | Kind::Thread
             | Kind::Backing
     )
 }
@@ -197,7 +196,6 @@ fn value_cmp(
             | Kind::Window
             | Kind::Frame
             | Kind::Terminal
-            | Kind::Thread
             | Kind::Backing
                 if ka == kb =>
             {

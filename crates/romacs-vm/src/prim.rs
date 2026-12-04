@@ -289,7 +289,6 @@ mod leaf {
         Sqlite,
         Process,
         Finalizer,
-        Thread,
         Backing,
         TreesitParser,
         TreesitNode,
@@ -323,7 +322,6 @@ mod leaf {
                 Kind::Sqlite => T::Sqlite,
                 Kind::Process => T::Process,
                 Kind::Finalizer => T::Finalizer,
-                Kind::Thread => T::Thread,
                 Kind::Backing => T::Backing,
                 Kind::TreesitParser => T::TreesitParser,
                 Kind::TreesitNode => T::TreesitNode,
@@ -1971,7 +1969,6 @@ mod leaf {
                 Some(data::Object::Sqlite(_)) => Kind::Sqlite,
                 Some(data::Object::Process(_)) => Kind::Process,
                 Some(data::Object::Finalizer(_)) => Kind::Finalizer,
-                Some(data::Object::Thread) => Kind::Thread,
                 Some(data::Object::Backing(_)) => Kind::Backing,
                 Some(data::Object::FileChunks(_)) => Kind::Invalid,
                 Some(data::Object::Treesit(t)) => match &**t {

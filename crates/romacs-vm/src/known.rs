@@ -45,7 +45,6 @@ known! {
     Sqlite = "sqlite",
     Process = "process",
     Finalizer = "finalizer",
-    Thread = "thread",
     Backing = "frozen-backing",
     TreesitParser = "treesit-parser",
     TreesitNode = "treesit-node",

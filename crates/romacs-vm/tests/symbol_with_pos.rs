@@ -52,7 +52,7 @@ fn assert_heap_kind_inventory(source: &str) {
     // none constructs positioned-symbol objects, and a free entry holds
     // nothing; a frozen backing holds bytes alone. The reader check above
     // exercises the new public subtable representation.
-    assert_eq!(variants, ["SyntaxTable", "Float", "Bignum", "Window", "Frame", "Terminal", "WindowConfiguration", "Sqlite", "Treesit", "Process", "Finalizer", "Thread", "String", "RawString", "Vector", "BoolVector", "Record", "CharTable", "SubCharTable", "Buffer", "Marker", "Overlay", "Bytes", "ByteBuffer", "HashTable", "Obarray", "Backing", "Free"], "new heap kinds require re-auditing the no-positioned-symbol premise");
+    assert_eq!(variants, ["SyntaxTable", "Float", "Bignum", "Window", "Frame", "Terminal", "WindowConfiguration", "Sqlite", "Treesit", "Process", "Finalizer", "String", "RawString", "Vector", "BoolVector", "Record", "CharTable", "SubCharTable", "Buffer", "Marker", "Overlay", "Bytes", "ByteBuffer", "HashTable", "Obarray", "Backing", "Free"], "new heap kinds require re-auditing the no-positioned-symbol premise");
 }
 
 #[test]
