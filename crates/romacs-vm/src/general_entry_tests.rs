@@ -40,7 +40,7 @@ fn a_general_entry_sees_each_writer_on_the_next_call() {
         vm.eval_source_raw(writer).unwrap();
         let result = vm.eval_source_raw("(general-run)").and_then(|v| vm.display(v));
         if writer.contains("defmacro") {
-            assert!(result.as_ref().is_err_and(|e| e.contains("invalid function")), "{writer}: {result:?}");
+            assert_eq!(result, Err("(invalid-function general-g)".into()), "{writer}: {result:?}");
         } else {
             assert_eq!(result, Ok(expected.into()), "stale body after {writer}");
         }
