@@ -4138,6 +4138,19 @@ attached (another may be)."
              (romacs-agent-host-socket session) (romacs-agent--supervisor-listens-p session))
     (user-error "Session %s is detached: attach to it (show its chat) first" (romacs-agent-title session))))
 
+(defun romacs-agent--flush-batch-notes ()
+  "In `--batch', wait for held notes to echo through their host before exiting.
+Interactive sessions and warm restarts never install or run this hook."
+  (when (and noninteractive (> (romacs-agent-held-notes-count) 0))
+    (romacs-agent--held-hosts)
+    (let ((deadline (+ (float-time) 10.0)))
+      (while (and (> (romacs-agent-held-notes-count) 0)
+                  (romacs-agent-held-notes-live-p)
+                  (< (float-time) deadline))
+        (accept-process-output nil 0.05)))
+    (when (> (romacs-agent-held-notes-count) 0)
+      (romacs-agent--held-given-up))))
+
 (defun romacs-agent--note (session note)
   "Record NOTE in SESSION's records, through the host that writes them: its
 supervisor, or a notes-only host started for it
@@ -4155,6 +4168,8 @@ supervisor that may run (`romacs-agent--check-note')."
     (puthash (romacs-agent-id session)
              (append (gethash (romacs-agent-id session) romacs-agent--held-notes) (list held))
              romacs-agent--held-notes)
+    (when noninteractive
+      (add-hook 'kill-emacs-hook #'romacs-agent--flush-batch-notes 89))
     (if-let* ((host (if (process-live-p connection) connection (romacs-agent--notes-attached session))))
         (process-send-string host (concat (json-serialize (romacs-mcp--object "note" held)) "\n"))
       (romacs-agent--ensure-host session))))
