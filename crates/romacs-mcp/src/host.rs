@@ -58,7 +58,7 @@ use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
-const USAGE: &str = "usage: romacs-agent-host --dir DIR --socket SOCKET [--input FILE] [--input-images JSON] [--input-tag JSON] [--note JSON] [--store FILE | --ring [--log PATH] [--ring-cap BYTES] [--seq-floor N]] (-- PROGRAM [ARG...] | --notes-only)";
+const USAGE: &str = "usage: romacs-agent-host --dir DIR --socket SOCKET [--input FILE] [--input-images JSON] [--input-tag JSON] [--note JSON] [--store FILE | --ring [--log PATH] [--seq-floor N]] (-- PROGRAM [ARG...] | --notes-only)";
 
 struct Config {
     dir: PathBuf,
@@ -73,10 +73,8 @@ struct Config {
     /// Memory-only ring mode (`--ring`): zero `out` records on disk, atomic
     /// `status.json`, and ring replay on attach or `{"ring":true}`.
     ring: bool,
-    /// Harness log path (`--log PATH`) sampled with `fstat` at each turn start.
+    /// Harness log path (`--log PATH`) scanned incrementally on demand.
     log: Option<PathBuf>,
-    /// Optional byte cap on the ring's current turn (`--ring-cap BYTES`).
-    ring_cap: Option<usize>,
     /// Sequence number floor for a ring host resuming past an earlier store.
     seq_floor: u64,
     /// No harness (`--notes-only`): it keeps the notes the server that
@@ -90,7 +88,7 @@ fn parse(args: Vec<String>) -> Result<Config, String> {
     let mut args = args.into_iter();
     let (mut dir, mut socket, mut input, mut note) = (None, None, None, None);
     let (mut input_images, mut input_tag, mut store) = (None, None, None);
-    let (mut ring, mut log, mut ring_cap, mut seq_floor, mut notes_only) = (false, None, None, 0u64, false);
+    let (mut ring, mut log, mut seq_floor, mut notes_only) = (false, None, 0u64, false);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--dir" => dir = args.next().map(PathBuf::from),
@@ -102,7 +100,6 @@ fn parse(args: Vec<String>) -> Result<Config, String> {
             "--store" => store = Some(args.next().map(PathBuf::from).ok_or(USAGE)?),
             "--ring" => ring = true,
             "--log" => log = Some(args.next().map(PathBuf::from).ok_or(USAGE)?),
-            "--ring-cap" => ring_cap = Some(args.next().and_then(|t| t.parse().ok()).ok_or(USAGE)?),
             "--seq-floor" => seq_floor = args.next().and_then(|t| t.parse().ok()).ok_or(USAGE)?,
             "--notes-only" => notes_only = true,
             "--" => break,
@@ -112,7 +109,7 @@ fn parse(args: Vec<String>) -> Result<Config, String> {
     let argv: Vec<String> = args.collect();
     match (dir, socket) {
         (Some(dir), Some(socket)) if (argv.is_empty() == notes_only) && socket.is_absolute() && !(ring && store.is_some()) =>
-            Ok(Config { dir, socket, input, note, input_images, input_tag, store, ring, log, ring_cap, seq_floor, notes_only, argv }),
+            Ok(Config { dir, socket, input, note, input_images, input_tag, store, ring, log, seq_floor, notes_only, argv }),
         _ => Err(USAGE.into()),
     }
 }
@@ -341,9 +338,8 @@ impl Store {
         }
     }
 
-    fn open_ring(dir: &Path, log: Option<PathBuf>, cap: Option<usize>, seq_floor: u64) -> Result<Store, String> {
-        let cap = cap.unwrap_or(host_ring::DEFAULT_RING_CAP);
-        host_ring::RingStore::open(dir, log, cap, seq_floor).map(Store::Ring)
+    fn open_ring(dir: &Path, log: Option<PathBuf>, seq_floor: u64) -> Result<Store, String> {
+        host_ring::RingStore::open(dir, log, seq_floor).map(Store::Ring)
     }
 
     fn ack_json(&self, id: u64, harness: bool) -> Json {
@@ -357,24 +353,6 @@ impl Store {
     fn chat_snapshot(&mut self) -> Option<(Vec<String>, Json)> {
         match self {
             Store::Ring(ring) => Some(ring.chat_snapshot()),
-            _ => None,
-        }
-    }
-
-    fn has_gap_turn(&self) -> bool {
-        matches!(self, Store::Ring(ring) if ring.has_gap_turn())
-    }
-
-    fn take_refill(&mut self) -> Option<u64> {
-        match self {
-            Store::Ring(ring) => ring.take_refill(),
-            _ => None,
-        }
-    }
-
-    fn poll_gap_evidence(&mut self) -> Option<u64> {
-        match self {
-            Store::Ring(ring) => ring.poll_gap_evidence(),
             _ => None,
         }
     }
@@ -459,25 +437,7 @@ impl Shared {
                 }
             }
         }
-        if self.attached.is_some() {
-            self.send_lines(&record_lines(records));
-            if let Some(epoch) = self.store.take_refill() {
-                self.send(&json!({"refill": epoch}).to_string());
-            }
-        } else {
-            let _ = self.store.take_refill();
-        }
-    }
-
-    /// Check whether a pending gap turn's evidence landed in the log, and tell
-    /// the attached server to refill when it did.
-    fn poll_gap_evidence(&mut self) -> bool {
-        if let Some(epoch) = self.store.poll_gap_evidence()
-            && self.attached.is_some()
-        {
-            self.send(&json!({"refill": epoch}).to_string());
-        }
-        self.store.has_gap_turn()
+        if self.attached.is_some() { self.send_lines(&record_lines(records)); }
     }
 
     /// Send TEXT, a line, to the attached server.
@@ -611,16 +571,7 @@ impl Shared {
 /// records and metadata without disturbing the active server attachment.
 fn serve_ring(shared: &Arc<Mutex<Shared>>, mut stream: UnixStream) {
     if stream.set_write_timeout(Some(ATTACHED_WRITE)).is_err() { return; }
-    let snapshot = {
-        let mut guard = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let snap = guard.store.chat_snapshot();
-        if let Some(epoch) = guard.store.take_refill()
-            && guard.attached.is_some()
-        {
-            guard.send(&json!({"refill": epoch}).to_string());
-        }
-        snap
-    };
+    let snapshot = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).store.chat_snapshot();
     match snapshot {
         Some((lines, meta)) => {
             for line in &lines {
@@ -735,7 +686,7 @@ fn output_line(line: &[u8]) -> String {
 
 fn open_store(config: &Config) -> Result<Store, String> {
     if config.ring {
-        Store::open_ring(&config.dir, config.log.clone(), config.ring_cap, config.seq_floor)
+        Store::open_ring(&config.dir, config.log.clone(), config.seq_floor)
     } else {
         Store::open(&config.dir, config.store.as_deref())
     }
@@ -836,7 +787,7 @@ fn run(config: Config) -> Result<i32, String> {
         if !batch.is_empty() { reading.lock().unwrap_or_else(|e| e.into_inner()).output(&batch); }
         let _ = drained_tx.send(());
     });
-    let status = wait_while_kept(&mut child, &config.dir, Some(&shared))?;
+    let status = wait_while_kept(&mut child, &config.dir)?;
     // What the harness wrote before it ended, unless a descendant holds
     // its stdout open.
     let _ = drained.recv_timeout(std::time::Duration::from_secs(1));
@@ -879,16 +830,7 @@ const WATCH: std::time::Duration = std::time::Duration::from_millis(250);
 /// editor removed): nothing reads what its harness does, so it is ended,
 /// and the host with it, rather than kept forever by a harness waiting on
 /// its stdin.
-/// How often the host checks for gap-turn log evidence while a gap turn waits.
-const GAP_WATCH: std::time::Duration = std::time::Duration::from_millis(50);
-
-/// Wait for CHILD until it exits, killing it if its session DIR disappears
-/// and checking SHARED for pending gap-turn log evidence along the way.
-fn wait_while_kept(
-    child: &mut std::process::Child,
-    dir: &Path,
-    shared: Option<&Arc<Mutex<Shared>>>,
-) -> Result<std::process::ExitStatus, String> {
+fn wait_while_kept(child: &mut std::process::Child, dir: &Path) -> Result<std::process::ExitStatus, String> {
     loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             return Ok(status);
@@ -898,10 +840,7 @@ fn wait_while_kept(
         if std::fs::metadata(dir).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
             let _ = child.kill();
         }
-        let awaiting_gap = shared.is_some_and(|s| {
-            s.lock().unwrap_or_else(std::sync::PoisonError::into_inner).poll_gap_evidence()
-        });
-        std::thread::sleep(if awaiting_gap { GAP_WATCH } else { WATCH });
+        std::thread::sleep(WATCH);
     }
 }
 
@@ -1191,7 +1130,7 @@ mod tests {
         std::fs::write(&input, b"{\"text\":\"before \xff after\"}\r\n").unwrap();
         let config = Config {
             dir: dir.clone(), socket: dir.join("k"), input: None, note: None,
-            input_images: None, input_tag: None, store: None, ring: false, log: None, ring_cap: None, seq_floor: 0,
+            input_images: None, input_tag: None, store: None, ring: false, log: None, seq_floor: 0,
             notes_only: false, argv: vec!["cat".into(), input.to_str().unwrap().into()],
         };
         assert_eq!(run(config).unwrap(), 0);
@@ -1433,7 +1372,7 @@ mod tests {
         let removed = dir.clone();
         std::thread::spawn(move || { std::thread::sleep(WATCH * 2); std::fs::remove_dir_all(&removed).unwrap(); });
         let started = std::time::Instant::now();
-        let status = wait_while_kept(&mut child, &dir, None).unwrap();
+        let status = wait_while_kept(&mut child, &dir).unwrap();
         assert!(!status.success(), "ended by the host, not by itself: {status:?}");
         assert!(started.elapsed() < std::time::Duration::from_secs(5), "ended within a few looks");
     }
@@ -1951,7 +1890,7 @@ mod tests {
         let dir = test_session("ring-socket");
         let log = dir.join("claude.jsonl");
         std::fs::write(&log, "{\"type\":\"user\"}\n").unwrap();
-        let store = Store::open_ring(&dir, Some(log), None, 0).unwrap();
+        let store = Store::open_ring(&dir, Some(log), 0).unwrap();
         let mut shared = test_shared(store);
         let (server, client) = UnixStream::pair().unwrap();
         client.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
@@ -1973,7 +1912,6 @@ mod tests {
         assert_eq!(snap[2]["state"], "running");
         assert_eq!(snap[2]["turnSeq"], 3);
         assert_eq!(snap[2]["logEnd"], 16);
-        assert_eq!(snap[2]["gap"], false);
         assert_eq!(shared.lock().unwrap().attached.as_ref().map(|(id, _)| *id), Some(1));
 
         // Original attachment is still alive and receives live output.
