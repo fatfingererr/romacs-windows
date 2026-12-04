@@ -116,9 +116,9 @@ const SIDES: &[(&str, Side)] = &[
 ];
 
 /// The host.rs results that are the process's own: its clocks, counters,
-/// identity, entropy and environment.
+/// identity and environment.
 const OWN: &[&str] = &["monotonic", "clock", "boot-clock", "run-time", "instructions", "display-instructions", "display-trigger-instructions", "tid", "pid", "ppid", "processors",
-                       "entropy", "getenv", "environment", "cwd", "umask"];
+                       "getenv", "environment", "cwd", "umask"];
 
 /// NAME's side.
 #[must_use]
