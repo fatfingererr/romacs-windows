@@ -14,10 +14,14 @@ pub(crate) trait Summary {
     fn len(&self) -> usize;
 }
 
-/// Monoidal summary supporting combination and in-place length adjustment.
+/// Summary supporting in-place length adjustment (no cumulative `add` required).
 pub(crate) trait MonoidSummary: Summary + Clone + Default {
-    fn add(&self, other: &Self) -> Self;
     fn add_len(&mut self, delta: isize);
+}
+
+/// Cumulative summary supporting left-to-right prefix addition for weighted seeks (`Text`).
+pub(crate) trait CumulativeSummary: MonoidSummary {
+    fn add(&self, other: &Self) -> Self;
 }
 
 impl Summary for usize {
@@ -29,13 +33,15 @@ impl Summary for usize {
 
 impl MonoidSummary for usize {
     #[inline]
-    fn add(&self, other: &Self) -> Self {
-        self + other
-    }
-
-    #[inline]
     fn add_len(&mut self, delta: isize) {
         *self = self.wrapping_add_signed(delta);
+    }
+}
+
+impl CumulativeSummary for usize {
+    #[inline]
+    fn add(&self, other: &Self) -> Self {
+        self + other
     }
 }
 
@@ -59,17 +65,7 @@ where
         dst: &mut Self::Summary,
         left: Option<&Self::Summary>,
         right: Option<&Self::Summary>,
-    ) {
-        let mid = self.summary();
-        let with_left = match left {
-            Some(l) => l.add(&mid),
-            None => mid,
-        };
-        *dst = match right {
-            Some(r) => with_left.add(r),
-            None => with_left,
-        };
-    }
+    );
     /// The item cut at AT, 0 < AT < `summary().len()`: before and after.
     fn split(&self, at: usize) -> (Self, Self);
 }
@@ -266,48 +262,34 @@ fn insert_interior<T: Item>(
     update(&mut n.summary);
 }
 
-/// Mutate the item holding offset AT (its end included when it is last).
-fn update_at<T: Item>(link: &mut Link<T>, at: usize, f: impl FnOnce(&mut T))
-where
-    T::Summary: MonoidSummary,
-{
-    let Some(node) = link else { return };
-    let n = Arc::make_mut(node);
-    let before = total(n.left.as_ref());
-    let len = item_len(n);
-    if at < before {
-        update_at(&mut n.left, at, f);
-    } else if at < before + len || n.right.is_none() {
-        f(&mut n.item);
-    } else {
-        update_at(&mut n.right, at - before - len, f);
-    }
-    n.fix();
-}
-
-/// Mutate the item holding offset AT in place only when every node on its path
-/// is uniquely owned (`Arc::get_mut` succeeds) and F returns true.
-fn try_update_unique<T: Item>(
+/// Mutate the item holding offset AT: UNIQUE requires `Arc::get_mut` along the
+/// path; LEN_ONLY bumps summary length by DELTA instead of calling `fix()`.
+fn update_node<T: Item, const UNIQUE: bool, const LEN_ONLY: bool>(
     link: &mut Link<T>,
     at: usize,
+    delta: isize,
     f: impl FnOnce(&mut T) -> bool,
 ) -> bool
 where
     T::Summary: MonoidSummary,
 {
     let Some(node) = link.as_mut() else { return false };
-    let Some(n) = Arc::get_mut(node) else { return false };
-    let before = total(n.left.as_ref());
-    let len = item_len(n);
+    let n = if UNIQUE {
+        let Some(n) = Arc::get_mut(node) else { return false };
+        n
+    } else {
+        Arc::make_mut(node)
+    };
+    let (before, len) = (total(n.left.as_ref()), item_len(n));
     let ok = if at < before {
-        try_update_unique(&mut n.left, at, f)
+        update_node::<T, UNIQUE, LEN_ONLY>(&mut n.left, at, delta, f)
     } else if at < before + len || n.right.is_none() {
         f(&mut n.item)
     } else {
-        try_update_unique(&mut n.right, at - before - len, f)
+        update_node::<T, UNIQUE, LEN_ONLY>(&mut n.right, at - before - len, delta, f)
     };
     if ok {
-        n.fix();
+        if LEN_ONLY { n.summary.add_len(delta); } else { n.fix(); }
     }
     ok
 }
@@ -315,45 +297,13 @@ where
 /// Whether every node on the path to offset AT is uniquely owned (`Arc::strong_count == 1`).
 fn path_unique<T: Summarized>(mut link: Option<&Arc<Node<T>>>, mut at: usize) -> bool {
     while let Some(n) = link {
-        if Arc::strong_count(n) != 1 {
-            return false;
-        }
-        let before = total(n.left.as_ref());
-        let len = item_len(n);
-        if at < before {
-            link = n.left.as_ref();
-        } else if at < before + len || n.right.is_none() {
-            return true;
-        } else {
-            at -= before + len;
-            link = n.right.as_ref();
-        }
+        if Arc::strong_count(n) != 1 { return false; }
+        let (before, len) = (total(n.left.as_ref()), item_len(n));
+        if at < before { link = n.left.as_ref(); }
+        else if at < before + len || n.right.is_none() { return true; }
+        else { at -= before + len; link = n.right.as_ref(); }
     }
     false
-}
-
-/// Adjust ONLY the length of the uniquely-owned item at AT (without recomputing
-/// non-length summary fields or cloning Arcs). Caller must ensure `path_unique`.
-fn update_len_unique<T: Item>(
-    link: &mut Link<T>,
-    at: usize,
-    delta: isize,
-    f: impl FnOnce(&mut T),
-) where
-    T::Summary: MonoidSummary,
-{
-    let Some(node) = link.as_mut() else { return };
-    let Some(n) = Arc::get_mut(node) else { return };
-    let before = total(n.left.as_ref());
-    let len = item_len(n);
-    if at < before {
-        update_len_unique(&mut n.left, at, delta, f);
-    } else if at < before + len || n.right.is_none() {
-        f(&mut n.item);
-    } else {
-        update_len_unique(&mut n.right, at - before - len, delta, f);
-    }
-    n.summary.add_len(delta);
 }
 
 /// Adjust ONLY the length of the leftmost item in place without calling `fix()`.
@@ -414,139 +364,41 @@ pub(crate) enum SubtreeDecision {
     Descend,
 }
 
-fn find_first_matching_node<'a, T: Summarized>(
-    link: Option<&'a Arc<Node<T>>>,
-    base: usize,
-    start: usize,
-    end: usize,
-    summary_ok: &impl Fn(&T::Summary) -> bool,
-    item_ok: &impl Fn(&T) -> bool,
-) -> Option<(&'a T, usize)> {
-    let n = link?;
-    if base + n.summary.len() <= start || base >= end || !summary_ok(&n.summary) {
-        return None;
+/// One directional range walk serving both presence queries (`Some((item, start))`)
+/// and monoid byte searches (`edge` byte + `visits`).
+    fn find_in_node<'a, T: Summarized, const FORWARD: bool>(
+        link: Option<&'a Arc<Node<T>>>,
+        base: usize,
+        start: usize,
+        end: usize,
+        classify: &impl Fn(&T::Summary) -> SubtreeDecision,
+        item_ok: &impl Fn(&T) -> bool,
+        visits: &mut usize,
+    ) -> Option<(usize, Option<(&'a T, usize)>)> {
+        let n = link?;
+        let sub_end = base + n.summary.len();
+        if sub_end <= start || base >= end { return None; }
+        *visits += 1;
+        match classify(&n.summary) {
+            SubtreeDecision::Skip => return None,
+            SubtreeDecision::AllMatch => return Some((if FORWARD { base.max(start) } else { sub_end.min(end) }, None)),
+            SubtreeDecision::Descend => {}
+        }
+        let item_start = base + total(n.left.as_ref());
+        let item_end = item_start + item_len(n);
+        let first = if FORWARD { (start < item_start).then(|| (n.left.as_ref(), base)) } else { (item_end < end).then(|| (n.right.as_ref(), item_end)) };
+        if let Some((child, child_base)) = first
+            && let Some(hit) = find_in_node::<T, FORWARD>(child, child_base, start, end, classify, item_ok, visits)
+        {
+            return Some(hit);
+        }
+        if item_end > start && item_start < end && item_ok(&n.item) {
+            let edge = if FORWARD { item_start.max(start) } else { item_end.min(end) };
+            return Some((edge, Some((&n.item, item_start))));
+        }
+        let second = if FORWARD { (item_end < end).then(|| (n.right.as_ref(), item_end)) } else { (start < item_start).then(|| (n.left.as_ref(), base)) };
+        second.and_then(|(child, child_base)| find_in_node::<T, FORWARD>(child, child_base, start, end, classify, item_ok, visits))
     }
-    let left_len = total(n.left.as_ref());
-    if start < base + left_len
-        && let Some(hit) = find_first_matching_node(n.left.as_ref(), base, start, end, summary_ok, item_ok)
-    {
-        return Some(hit);
-    }
-    let item_start = base + left_len;
-    let item_end = item_start + item_len(n);
-    if item_end > start && item_start < end && item_ok(&n.item) {
-        return Some((&n.item, item_start));
-    }
-    if item_end < end {
-        find_first_matching_node(n.right.as_ref(), item_end, start, end, summary_ok, item_ok)
-    } else {
-        None
-    }
-}
-
-fn find_last_matching_node<'a, T: Summarized>(
-    link: Option<&'a Arc<Node<T>>>,
-    base: usize,
-    start: usize,
-    end: usize,
-    summary_ok: &impl Fn(&T::Summary) -> bool,
-    item_ok: &impl Fn(&T) -> bool,
-) -> Option<(&'a T, usize)> {
-    let n = link?;
-    if base + n.summary.len() <= start || base >= end || !summary_ok(&n.summary) {
-        return None;
-    }
-    let item_start = base + total(n.left.as_ref());
-    let item_end = item_start + item_len(n);
-    if item_end < end
-        && let Some(hit) = find_last_matching_node(n.right.as_ref(), item_end, start, end, summary_ok, item_ok)
-    {
-        return Some(hit);
-    }
-    if item_end > start && item_start < end && item_ok(&n.item) {
-        return Some((&n.item, item_start));
-    }
-    if start < item_start {
-        find_last_matching_node(n.left.as_ref(), base, start, end, summary_ok, item_ok)
-    } else {
-        None
-    }
-}
-
-fn find_first_byte_node<T: Summarized>(
-    link: Option<&Arc<Node<T>>>,
-    base: usize,
-    start: usize,
-    end: usize,
-    classify: &impl Fn(&T::Summary) -> SubtreeDecision,
-    item_ok: &impl Fn(&T) -> bool,
-    visits: &mut usize,
-) -> Option<usize> {
-    let n = link?;
-    let sub_end = base + n.summary.len();
-    if sub_end <= start || base >= end {
-        return None;
-    }
-    *visits += 1;
-    match classify(&n.summary) {
-        SubtreeDecision::Skip => return None,
-        SubtreeDecision::AllMatch => return Some(base.max(start)),
-        SubtreeDecision::Descend => {}
-    }
-    let left_len = total(n.left.as_ref());
-    if start < base + left_len
-        && let Some(hit) = find_first_byte_node(n.left.as_ref(), base, start, end, classify, item_ok, visits)
-    {
-        return Some(hit);
-    }
-    let item_start = base + left_len;
-    let item_end = item_start + item_len(n);
-    if item_end > start && item_start < end && item_ok(&n.item) {
-        return Some(item_start.max(start));
-    }
-    if item_end < end {
-        find_first_byte_node(n.right.as_ref(), item_end, start, end, classify, item_ok, visits)
-    } else {
-        None
-    }
-}
-
-fn find_last_byte_node<T: Summarized>(
-    link: Option<&Arc<Node<T>>>,
-    base: usize,
-    start: usize,
-    end: usize,
-    classify: &impl Fn(&T::Summary) -> SubtreeDecision,
-    item_ok: &impl Fn(&T) -> bool,
-    visits: &mut usize,
-) -> Option<usize> {
-    let n = link?;
-    let sub_end = base + n.summary.len();
-    if sub_end <= start || base >= end {
-        return None;
-    }
-    *visits += 1;
-    match classify(&n.summary) {
-        SubtreeDecision::Skip => return None,
-        SubtreeDecision::AllMatch => return Some(sub_end.min(end)),
-        SubtreeDecision::Descend => {}
-    }
-    let item_start = base + total(n.left.as_ref());
-    let item_end = item_start + item_len(n);
-    if item_end < end
-        && let Some(hit) = find_last_byte_node(n.right.as_ref(), item_end, start, end, classify, item_ok, visits)
-    {
-        return Some(hit);
-    }
-    if item_end > start && item_start < end && item_ok(&n.item) {
-        return Some(item_end.min(end));
-    }
-    if start < item_start {
-        find_last_byte_node(n.left.as_ref(), base, start, end, classify, item_ok, visits)
-    } else {
-        None
-    }
-}
 
 /// A persistent sequence of items, addressed by offset or summary.
 pub(crate) struct Tree<T: Summarized> {
@@ -613,112 +465,52 @@ impl<T: Summarized> Tree<T> {
         path_unique(self.root.as_ref(), at)
     }
 
-    /// The first item overlapping START..END matching `item_ok`, skipping
-    /// subtrees whose summary fails `summary_ok`.
-    pub(crate) fn find_first_matching(
+    /// One directional range search serving presence queries and monoid byte searches.
+    pub(crate) fn find_in(
         &self,
-        start: usize,
-        end: usize,
-        summary_ok: impl Fn(&T::Summary) -> bool,
-        item_ok: impl Fn(&T) -> bool,
-    ) -> Option<(&T, usize)> {
-        if start >= end {
-            return None;
-        }
-        find_first_matching_node(self.root.as_ref(), 0, start, end, &summary_ok, &item_ok)
-    }
-
-    /// The last item overlapping START..END matching `item_ok`, skipping
-    /// subtrees whose summary fails `summary_ok`.
-    pub(crate) fn find_last_matching(
-        &self,
-        start: usize,
-        end: usize,
-        summary_ok: impl Fn(&T::Summary) -> bool,
-        item_ok: impl Fn(&T) -> bool,
-    ) -> Option<(&T, usize)> {
-        if start >= end {
-            return None;
-        }
-        find_last_matching_node(self.root.as_ref(), 0, start, end, &summary_ok, &item_ok)
-    }
-
-    /// First byte in START..END matching `item_ok`, using monoid `classify`
-    /// to skip or short-circuit uniform subtrees, returning `(hit, node_visits)`.
-    pub(crate) fn find_first_byte_counted(
-        &self,
+        forward: bool,
         start: usize,
         end: usize,
         classify: impl Fn(&T::Summary) -> SubtreeDecision,
         item_ok: impl Fn(&T) -> bool,
-    ) -> (Option<usize>, usize) {
-        if start >= end {
-            return (None, 0);
-        }
+    ) -> (Option<(usize, Option<(&T, usize)>)>, usize) {
+        if start >= end { return (None, 0); }
         let mut visits = 0;
-        let hit = find_first_byte_node(self.root.as_ref(), 0, start, end, &classify, &item_ok, &mut visits);
+        let hit = if forward {
+            find_in_node::<T, true>(self.root.as_ref(), 0, start, end, &classify, &item_ok, &mut visits)
+        } else {
+            find_in_node::<T, false>(self.root.as_ref(), 0, start, end, &classify, &item_ok, &mut visits)
+        };
         (hit, visits)
     }
 
-    /// End byte of the last run in START..END matching `item_ok`, using monoid
-    /// `classify` to skip or short-circuit uniform subtrees.
-    pub(crate) fn find_last_byte_counted(
-        &self,
-        start: usize,
-        end: usize,
-        classify: impl Fn(&T::Summary) -> SubtreeDecision,
-        item_ok: impl Fn(&T) -> bool,
-    ) -> (Option<usize>, usize) {
-        if start >= end {
-            return (None, 0);
-        }
-        let mut visits = 0;
-        let hit = find_last_byte_node(self.root.as_ref(), 0, start, end, &classify, &item_ok, &mut visits);
-        (hit, visits)
-    }
-
-    /// The item holding offset AT and where it starts; at the end, the last.
-    /// Uses only integer lengths — never combines or clones full summaries.
-    pub(crate) fn seek(&self, at: usize) -> Option<(&T, usize)> {
-        let mut link = &self.root;
-        let mut base = 0usize;
-        while let Some(n) = link {
-            let before = base + total(n.left.as_ref());
-            if at < before {
-                link = &n.left;
-            } else {
-                let after = before + item_len(n);
-                if at < after || n.right.is_none() {
-                    return Some((&n.item, before));
-                }
-                base = after;
-                link = &n.right;
-            }
-        }
-        None
-    }
-
-    /// The item holding offset AT and its in-order successor, in one descent
-    /// with zero stack array allocation.
-    pub(crate) fn seek_pair(&self, at: usize) -> Option<((&T, usize), Option<(&T, usize)>)> {
+    /// Byte descent with optional compile-time successor tracking (`NEXT`).
+    #[inline]
+    fn seek_inner<const NEXT: bool>(&self, at: usize) -> Option<((&T, usize), Option<(&T, usize)>)> {
         let mut link = &self.root;
         let mut base = 0usize;
         let mut next_anc: Option<(&Node<T>, usize)> = None;
         while let Some(n) = link {
             let before = base + total(n.left.as_ref());
             if at < before {
-                next_anc = Some((n, before));
+                if NEXT {
+                    next_anc = Some((n, before));
+                }
                 link = &n.left;
             } else {
                 let after = before + item_len(n);
                 if at < after || n.right.is_none() {
-                    let next = if let Some(mut r) = n.right.as_deref() {
-                        while let Some(l) = r.left.as_deref() {
-                            r = l;
+                    let next = if NEXT {
+                        if let Some(mut r) = n.right.as_deref() {
+                            while let Some(l) = r.left.as_deref() {
+                                r = l;
+                            }
+                            Some((&r.item, after))
+                        } else {
+                            next_anc.map(|(p, p_start)| (&p.item, p_start))
                         }
-                        Some((&r.item, after))
                     } else {
-                        next_anc.map(|(p, p_start)| (&p.item, p_start))
+                        None
                     };
                     return Some(((&n.item, before), next));
                 }
@@ -727,6 +519,18 @@ impl<T: Summarized> Tree<T> {
             }
         }
         None
+    }
+
+    /// The item holding offset AT and where it starts; at the end, the last.
+    #[inline]
+    pub(crate) fn seek(&self, at: usize) -> Option<(&T, usize)> {
+        self.seek_inner::<false>(at).map(|(hit, _)| hit)
+    }
+
+    /// The item holding offset AT and its in-order successor in one descent.
+    #[inline]
+    pub(crate) fn seek_pair(&self, at: usize) -> Option<((&T, usize), Option<(&T, usize)>)> {
+        self.seek_inner::<true>(at)
     }
 
     /// The items from the one holding AT on, each with its start.
@@ -842,22 +646,23 @@ where
         self.root = merge(self.root.take(), other.root);
     }
 
-    /// Mutate the item holding offset AT and refresh its path summaries.
     pub(crate) fn update_at(&mut self, at: usize, f: impl FnOnce(&mut T)) {
-        update_at(&mut self.root, at, f);
+        update_node::<T, false, false>(&mut self.root, at, 0, |t| { f(t); true });
     }
 
-    /// Mutate the item holding offset AT in place if every node on its path is
-    /// uniquely owned and F returns true.
     pub(crate) fn try_update_unique(&mut self, at: usize, f: impl FnOnce(&mut T) -> bool) -> bool {
-        try_update_unique(&mut self.root, at, f)
+        update_node::<T, true, false>(&mut self.root, at, 0, f)
     }
 
-    /// Adjust only the length of the item at AT in place (caller verified `path_unique`).
     pub(crate) fn update_len_unique(&mut self, at: usize, delta: isize, f: impl FnOnce(&mut T)) {
-        update_len_unique(&mut self.root, at, delta, f);
+        update_node::<T, true, true>(&mut self.root, at, delta, |t| { f(t); true });
     }
+}
 
+impl<T: Item> Tree<T>
+where
+    T::Summary: CumulativeSummary,
+{
     /// The first item whose cumulative summary satisfies `reached` (or the
     /// last item if none), with the summary of everything before it and the
     /// number of tree nodes visited.
@@ -967,6 +772,9 @@ mod tests {
     impl Item for Span {
         fn summary(&self) -> usize {
             self.0
+        }
+        fn fix_summary(&self, dst: &mut usize, left: Option<&usize>, right: Option<&usize>) {
+            *dst = left.copied().unwrap_or(0) + self.0 + right.copied().unwrap_or(0);
         }
         fn split(&self, at: usize) -> (Self, Self) {
             (Span(at, self.1), Span(self.0 - at, self.1))

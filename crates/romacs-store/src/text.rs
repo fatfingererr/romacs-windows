@@ -12,7 +12,7 @@ use crate::chunk::{
 use crate::internal::{self, Unheld};
 use crate::ops::Insert;
 use crate::props::PropSet;
-use crate::tree::{Item, Iter, MonoidSummary, Tree};
+use crate::tree::{CumulativeSummary, Item, Iter, Tree};
 use std::any::Any;
 use std::borrow::Cow;
 use std::fmt;
@@ -657,12 +657,8 @@ impl Text {
         end: usize,
     ) -> impl Iterator<Item = (&Chunk, Range<usize>, usize)> {
         self.tree.iter_from(start).map_while(move |(chunk, at)| {
-            if start >= end || at >= end {
-                return None;
-            }
-            let lo = start.saturating_sub(at);
-            let hi = chunk.gnu_len().min(end - at);
-            (lo < hi).then_some((chunk, lo..hi, at + lo))
+            let (r, pos) = clip_chunk(chunk, at, start, end)?;
+            Some((chunk, r, pos))
         })
     }
 
@@ -834,10 +830,7 @@ impl Text {
     /// are O(1) per character, including inside mixed-width raw chunks.
     #[must_use]
     pub fn cursor(&self) -> Cursor<'_> {
-        Cursor {
-            text: self,
-            inner: crate::ReadCursor::default(),
-        }
+        Cursor { text: self, inner: crate::ReadCursor::default(), cached: None }
     }
 
     /// Flip the multibyte flag on an all-ASCII text (no positions change).
@@ -947,29 +940,115 @@ impl Iterator for Chars<'_> {
     }
 }
 
-/// A position cursor a reader holds: delegates to [`crate::ReadCursor`] so
-/// sequential forward and backward reads cost O(1) per character.
+const LOCAL_NEWLINE_SCAN: usize = 4096;
+
+#[inline]
+fn clip_chunk(chunk: &Chunk, chunk_start: usize, start: usize, end: usize) -> Option<(Range<usize>, usize)> {
+    if start >= end || chunk_start >= end {
+        return None;
+    }
+    let lo = start.saturating_sub(chunk_start);
+    let hi = chunk.gnu_len().min(end - chunk_start);
+    (lo < hi).then_some((lo..hi, chunk_start + lo))
+}
+
+/// Forward iterator of `(Slice, byte_offset)` reusing a cursor's cached chunk and skipping `check_range`.
+pub struct ChunksFrom<'c, 'a> {
+    text: &'a Text,
+    first: Option<(&'a Chunk, usize)>,
+    cache: &'c mut Option<(&'a Chunk, usize)>,
+    iter: Option<Iter<'a, Chunk>>,
+    at: usize,
+    end: usize,
+}
+
+impl<'a> Iterator for ChunksFrom<'_, 'a> {
+    type Item = (Slice<'a>, usize);
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.at >= self.end { return None; }
+        let (chunk, start) = if let Some(hit) = self.first.take() {
+            hit
+        } else {
+            let pair = self.iter.get_or_insert_with(|| self.text.tree.iter_from(self.at)).next()?;
+            *self.cache = Some(pair);
+            pair
+        };
+        let Some((r, pos)) = clip_chunk(chunk, start, self.at, self.end) else {
+            self.at = self.end;
+            return None;
+        };
+        self.at = start + r.end;
+        Some((chunk.slice_gnu(r), pos))
+    }
+}
+
+/// Position cursor over a [`Text`]: O(1) sequential char reads, zero-copy chunk
+/// streaming, and local newline scans via one cached chunk.
 pub struct Cursor<'a> {
     text: &'a Text,
     inner: crate::ReadCursor,
+    cached: Option<(&'a Chunk, usize)>,
 }
 
 impl<'a> Cursor<'a> {
+    #[inline]
+    fn ensure_chunk(&mut self, at: usize) -> Option<(&'a Chunk, usize)> {
+        if let Some((chunk, start)) = self.cached && at >= start && at < start + chunk.gnu_len() {
+            return Some((chunk, start));
+        }
+        let (chunk, start) = self.text.tree.seek(at)?;
+        (at < start + chunk.gnu_len()).then(|| { self.cached = Some((chunk, start)); (chunk, start) })
+    }
+
     /// Borrow the chunk holding byte B as a tagged [`Slice`] with its start offset.
     pub fn slice_at(&mut self, b: usize) -> Option<(Slice<'a>, usize)> {
-        let (chunk, start) = self.text.tree.seek(b)?;
-        (b < start + chunk.gnu_len()).then(|| (chunk.as_slice(), start))
+        self.ensure_chunk(b).map(|(c, start)| (c.as_slice(), start))
+    }
+
+    /// Forward iterator of `(Slice, byte_offset)` over `range`, skipping `check_range`.
+    #[inline]
+    pub fn chunks_in(&mut self, range: Range<usize>) -> ChunksFrom<'_, 'a> {
+        let end = range.end.min(self.text.len_bytes());
+        let at = range.start.min(end);
+        let first = self.cached.filter(|&(c, s)| at >= s && at < s + c.gnu_len());
+        ChunksFrom { text: self.text, first, cache: &mut self.cached, iter: None, at, end }
+    }
+
+    /// First newline byte offset in `at..limit`, scanning the cached chunk up to 4 KiB before tree lookup.
+    pub fn newline_after(&mut self, at: usize, limit: usize) -> Option<usize> {
+        let limit = limit.min(self.text.len_bytes());
+        if at >= limit { return None; }
+        let scan_limit = limit.min(at.saturating_add(LOCAL_NEWLINE_SCAN));
+        let mut pos = at;
+        loop {
+            let (chunk, start) = self.ensure_chunk(pos)?;
+            if chunk.is_expanded_raw() { return self.text.newline_after(pos, limit); }
+            let hi = chunk.gnu_len().min(limit - start);
+            if let Some(rel) = chunk.newline_after_local(pos - start, hi) { return Some(start + rel); }
+            pos = start + hi;
+            if pos >= limit { return None; }
+            if pos >= scan_limit { return self.text.newline_after(pos, limit); }
+        }
+    }
+
+    /// Last newline byte offset in `limit..at`, scanning the cached chunk before tree lookup.
+    pub fn newline_before(&mut self, at: usize, limit: usize) -> Option<usize> {
+        let at = at.min(self.text.len_bytes());
+        if at <= limit || at == 0 { return None; }
+        let (chunk, start) = self.ensure_chunk(at - 1)?;
+        if chunk.is_expanded_raw() { return self.text.newline_before(at, limit); }
+        let lo = limit.saturating_sub(start);
+        if let Some(rel) = chunk.newline_before_local(lo, at - start) { return Some(start + rel); }
+        (start > limit).then(|| self.text.newline_before(start, limit)).flatten()
     }
 
     /// GNU's code of the character at B and its width; None at the end or off-boundary.
-    pub fn char_at(&mut self, b: usize) -> Option<(u32, usize)> {
-        self.inner.char_at_byte(self.text, b)
-    }
+    pub fn char_at(&mut self, b: usize) -> Option<(u32, usize)> { self.inner.char_at_byte(self.text, b) }
 
     /// GNU's code of the character before B and its width; None at 0 or off-boundary.
-    pub fn char_before(&mut self, b: usize) -> Option<(u32, usize)> {
-        self.inner.char_before_byte(self.text, b)
-    }
+    pub fn char_before(&mut self, b: usize) -> Option<(u32, usize)> { self.inner.char_before_byte(self.text, b) }
 }
 
 #[cfg(test)]
@@ -1166,6 +1245,28 @@ mod tests {
             );
             assert_eq!(cur.char_of_byte(&text, b), Some(c));
         }
+    }
+
+    #[test]
+    fn cursor_chunks_in_and_newlines_match_text() {
+        let s: String = (0..3_000).map(|i| format!("line-{i:04}-αβγ-text\n")).collect();
+        let text = Text::new(&Piece::plain(&s), true);
+        let len = text.len_bytes();
+        assert!(text.chunks(0..len).unwrap().count() >= 3);
+        let mut cur = text.cursor();
+        assert_eq!(cur.chunks_in(100..len).collect::<Vec<_>>(), text.chunks(100..len).unwrap().collect::<Vec<_>>());
+        assert!(cur.chunks_in(len..len).next().is_none());
+        for at in [0, 5, 100, CHUNK_BYTES - 3, CHUNK_BYTES, CHUNK_BYTES + 17, len - 1, len] {
+            let at = if text.is_boundary(at) { at } else { text.byte_of_char(text.char_of_byte(at)) };
+            assert_eq!(cur.newline_after(at, len), text.newline_after(at, len));
+            assert_eq!(cur.newline_before(at, 0), text.newline_before(at, 0));
+            let end = (at + 120).min(len);
+            let end = if text.is_boundary(end) { end } else { text.byte_of_char(text.char_of_byte(end)) };
+            assert_eq!(cur.chunks_in(at..end).collect::<Vec<_>>(), text.chunks(at..end).unwrap().collect::<Vec<_>>());
+        }
+        let long = Text::new(&Piece::plain(&format!("{}\n{}", "a".repeat(10_000), "b".repeat(10_000))), true);
+        let mut lcur = long.cursor();
+        assert_eq!((lcur.newline_after(0, long.len_bytes()), lcur.newline_before(long.len_bytes(), 0)), (Some(10_000), Some(10_000)));
     }
 
     #[test]

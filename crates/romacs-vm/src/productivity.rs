@@ -246,7 +246,7 @@ impl Vm {
         Ok(self.propertied_string(out, multibyte, properties))
     }
 
-    fn string_properties(&self, value: Value) -> Option<&crate::properties::Properties> {
+    fn string_properties(&self, value: Value) -> Option<&crate::data::StringProperties> {
         match self.object_if(value)? {
             crate::data::Object::String(s) | crate::data::Object::RawString(s) => Some(&s.properties),
             _ => None,
@@ -260,9 +260,8 @@ impl Vm {
     /// that end at the argument's end extended to the field's end
     /// (textprop.c extend_property_ranges).  OUT is the result's bytes.
     fn format_properties(&self, format: Value, landing: &[usize], fields: &[(std::ops::Range<usize>, Value)],
-                         out: &[u8], multibyte: bool) -> crate::properties::Properties {
-        use crate::coordinates::ByteOffset;
-        let mut properties = crate::properties::Properties::new();
+                         out: &[u8], multibyte: bool) -> crate::data::StringProperties {
+        let mut properties = crate::data::StringProperties::default();
         let starts = |bytes: &[u8], multibyte: bool| -> Vec<usize> {
             if !multibyte { return (0..=bytes.len()).collect(); }
             let mut starts = Vec::new();
@@ -271,39 +270,44 @@ impl Vm {
             starts.push(bytes.len());
             starts
         };
+        let put_set = |dst: &mut crate::data::StringProperties, span: std::ops::Range<usize>, set: &romacs_store::PropSet<crate::store_val::StoreVal>, uninterned: bool| {
+            if span.is_empty() || set.is_empty() { return; }
+            let pairs: Vec<_> = set.props().iter().map(|p| (p.key, p.value.clone(), p.typed.clone())).collect();
+            dst.put_pairs(out.len(), span, &pairs, uninterned);
+        };
         if let (Some(own), Some(view)) = (self.string_properties(format).filter(|p| !p.is_empty()), self.str_view(format)) {
             let format_starts = starts(view.bytes(), view.is_multibyte());
-            let char_of = |byte: ByteOffset| format_starts.partition_point(|&b| b < byte.0);
-            for (range, values) in own.runs(ByteOffset(0)..ByteOffset(view.bytes().len())) {
+            let char_of = |byte: usize| format_starts.partition_point(|&b| b < byte);
+            for (range, set) in own.runs().iter(0..view.bytes().len()) {
                 let span = landing[char_of(range.start)]..landing[char_of(range.end)];
-                if span.is_empty() { continue; }
-                for (key, value) in values { properties.put(ByteOffset(span.start)..ByteOffset(span.end), key, value); }
+                put_set(&mut properties, span, set, own.has_uninterned_key());
             }
         }
         if fields.is_empty() { return properties; }
         let out_starts = starts(out, multibyte);
         for (field, argument) in fields {
-            let (Some(own), Some(view)) = (self.string_properties(*argument), self.str_view(*argument)) else { continue };
+            let (Some(own), Some(view)) = (self.string_properties(*argument).filter(|p| !p.is_empty()), self.str_view(*argument)) else { continue };
             let argument_starts = starts(view.bytes(), view.is_multibyte());
-            let char_of = |byte: ByteOffset| argument_starts.partition_point(|&b| b < byte.0);
+            let char_of = |byte: usize| argument_starts.partition_point(|&b| b < byte);
             let old_end = argument_starts.len() - 1;
             let first = out_starts.partition_point(|&b| b < field.start);
             let new_end = out_starts.partition_point(|&b| b < field.end) - first;
-            for (range, values) in own.runs(ByteOffset(0)..ByteOffset(view.bytes().len())) {
+            for (range, set) in own.runs().iter(0..view.bytes().len()) {
                 let (begin, end) = (char_of(range.start), char_of(range.end));
-                if begin >= new_end || values.is_empty() { continue; }
+                if begin >= new_end || set.is_empty() { continue; }
                 let end = if (end == old_end && end != new_end) || end > new_end { new_end } else { end };
-                let span = ByteOffset(out_starts[first + begin])..ByteOffset(out_starts[first + end]);
-                for (key, value) in values { properties.put(span.clone(), key, value); }
+                let span = out_starts[first + begin]..out_starts[first + end];
+                put_set(&mut properties, span, set, own.has_uninterned_key());
             }
         }
         properties
     }
 
-    fn propertied_string(&mut self, bytes: Vec<u8>, multibyte: bool, properties: crate::properties::Properties) -> Value {
+    fn propertied_string(&mut self, bytes: Vec<u8>, multibyte: bool, properties: crate::data::StringProperties) -> Value {
         if properties.is_empty() { return self.make_lisp_string(bytes, multibyte); }
         let mut string = crate::data::LispString::from_bytes(bytes, multibyte);
-        string.properties.set(properties);
+        let len = string.bytes().len();
+        string.properties = properties.into_for_len(len);
         let object = self.string_object(string);
         self.allocate_object(object)
     }

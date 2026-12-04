@@ -272,7 +272,6 @@ impl Vm {
             Arc::get_mut(self.functions.change(id)).expect("fresh code is private"),
             Function {
                 capture_mutations: Vec::new(),
-                mapped_code: None,
                 code: Vec::new(),
                 regs: 0,
                 captures: 0,
@@ -310,11 +309,7 @@ impl Vm {
         // placeholders and unclaimed slots, which a collection reclaims.
         let ids = functions
             .into_iter()
-            .map(|f| {
-                #[cfg(test)]
-                artifact_fault(ArtifactFault::Installing);
-                self.install_slot(f, true)
-            })
+            .map(|f| self.install_slot(f, true))
             .collect();
         let cache_ids = (0..caches).map(|_| self.install_cache_slot(true)).collect();
         (ids, cache_ids)
@@ -493,26 +488,10 @@ fn owned_caches(function: &Function) -> impl Iterator<Item = usize> + '_ {
     direct.chain(function.pending.iter().flat_map(|body| body.caches.iter().copied()))
 }
 
-/// Test-only failure points in persistent artifact installation.
-#[cfg(test)]
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum ArtifactFault {
-    Installing,
-    Remapped,
-}
-
 #[cfg(test)]
 thread_local! {
-    pub(super) static ARTIFACT_FAULT: std::cell::Cell<Option<ArtifactFault>> = const { std::cell::Cell::new(None) };
     /// Functions installed on this thread, request-owned or not.
     pub(super) static INSTALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-pub(super) fn artifact_fault(at: ArtifactFault) {
-    if ARTIFACT_FAULT.get() == Some(at) {
-        panic!("injected artifact installation failure");
-    }
 }
 
 #[cfg(test)]
@@ -548,12 +527,6 @@ mod tests {
             "invalid function"
         );
         assert_eq!(vm.dump_ir(id).unwrap_err().to_string(), "invalid function");
-        assert_eq!(
-            vm.publish_code_image(std::path::Path::new("unused-store"), id, [0; 32])
-                .unwrap_err()
-                .to_string(),
-            "invalid function"
-        );
         assert_eq!(
             vm.execute_raw(usize::MAX).unwrap_err().to_string(),
             "invalid function"
@@ -646,98 +619,6 @@ mod tests {
         // Slots reclaimed by one collection serve the next ten failures.
         assert!(vm.caches.len() <= 64, "orphaned cache slots accumulate: {}", vm.caches.len());
         assert_eq!(vm.request_code.unclaimed_caches, Vec::<usize>::new(), "every builder's slot is owned or reclaimed");
-    }
-    /// A persistent IR artifact numbers its caches from 0; installing it
-    /// claims the slots it receives, never a failed build's slot that only
-    /// shares an artifact ordinal.
-    #[test]
-    fn a_persistent_artifact_claims_only_the_slots_it_receives() {
-        let dir = std::env::temp_dir().join(format!("romacs-artifact-claim-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let source = "(defalias 'gr-art (lambda () (gr-callee 1)))";
-        let mut cold = Vm::new();
-        cold.set_source_cache_store(dir.clone()).unwrap();
-        cold.eval_source_raw(source).unwrap();
-        let mut vm = Vm::new();
-        vm.set_source_cache_store(dir.clone()).unwrap();
-        assert!(vm.eval_source_raw("(progn (foo) (lambda))").is_err());
-        let orphans = vm.request_code.unclaimed_caches.clone();
-        assert!(orphans.contains(&0), "the failed build left slot 0: {orphans:?}");
-        vm.eval_source_raw(source).unwrap();
-        assert_eq!(vm.source_cache_stats().disk_hits, 1, "the artifact came from the store");
-        vm.collect(&mut []);
-        // The loaded function stays live through gr-art.
-        let owned: Vec<usize> = vm.functions.iter().zip(&vm.request_code.live).filter(|&(_, &live)| live)
-            .flat_map(|(f, _)| f.code.iter().filter_map(|op| match *op {
-                Op::Direct(_, _, cache, _, _) => Some(cache),
-                _ => None,
-            }))
-            .collect();
-        assert!(!owned.is_empty(), "the artifact's call owns a slot");
-        for orphan in &orphans {
-            assert!(!owned.contains(orphan) && vm.request_code.free_caches.contains(orphan), "orphan {orphan} reclaimed");
-        }
-        assert!(owned.iter().all(|c| !vm.request_code.free_caches.contains(c)), "the artifact's slots stay claimed");
-        assert_eq!(vm.request_code.unclaimed_caches, Vec::<usize>::new());
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-    /// Cache slots the code of live functions uses.
-    fn owned_caches(vm: &Vm) -> Vec<usize> {
-        vm.functions.iter().zip(&vm.request_code.live).filter(|&(_, &live)| live)
-            .flat_map(|(f, _)| f.code.iter().filter_map(|op| match *op {
-                Op::Direct(_, _, cache, _, _) => Some(cache),
-                _ => None,
-            }))
-            .collect()
-    }
-
-    /// A panic while a persistent artifact is installed, before or after its
-    /// slots are reserved, leaves nothing to restore: the unclaimed list
-    /// holds what it held plus any slots reserved, `compiling' is untouched,
-    /// and a collection then reclaims every slot no live code owns.
-    #[test]
-    fn a_panic_while_installing_an_artifact_leaves_reclaimable_state() {
-        let dir = std::env::temp_dir().join(format!("romacs-artifact-panic-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let source = "(defalias 'gr-art (lambda () (list (gr-callee 1) (gr-callee 2))))";
-        let mut cold = Vm::new();
-        cold.set_source_cache_store(dir.clone()).unwrap();
-        cold.eval_source_raw(source).unwrap();
-        for fault in [ArtifactFault::Installing, ArtifactFault::Remapped] {
-            let mut vm = Vm::new();
-            vm.set_source_cache_store(dir.clone()).unwrap();
-            assert!(vm.eval_source_raw("(progn (foo) (lambda))").is_err());
-            let before = vm.request_code.unclaimed_caches.clone();
-            assert!(!before.is_empty());
-            ARTIFACT_FAULT.set(Some(fault));
-            let caught = vm.catching(|vm| vm.eval_source_raw(source));
-            ARTIFACT_FAULT.set(None);
-            assert!(caught.is_err(), "the injected failure unwinds");
-            assert!(!vm.request_code.compiling, "compiling is untouched");
-            let after = vm.request_code.unclaimed_caches.clone();
-            assert_eq!(after[..before.len()], before[..], "the unclaimed list keeps what it held");
-            match fault {
-                ArtifactFault::Installing => assert_eq!(after, before, "no slot was reserved yet"),
-                ArtifactFault::Remapped => assert!(after.len() > before.len(), "the reserved slots stay unclaimed"),
-            }
-            vm.collect(&mut []);
-            assert_eq!(vm.request_code.unclaimed_caches, Vec::<usize>::new());
-            let owned = owned_caches(&vm);
-            for slot in &after {
-                assert!(!owned.contains(slot) && vm.request_code.free_caches.contains(slot), "slot {slot} reclaimed");
-            }
-            // The VM still loads the artifact and runs it.
-            vm.eval_source_raw("(defun gr-callee (x) (* x 10))").unwrap();
-            let hits = vm.source_cache_stats().disk_hits;
-            vm.eval_source_raw(source).unwrap();
-            assert_eq!(vm.source_cache_stats().disk_hits, hits + 1, "the artifact came from the store");
-            let value = vm.eval_source_raw("(gr-art)").unwrap();
-            assert_eq!(vm.display(value).unwrap(), "(10 20)");
-            vm.collect(&mut []);
-            let owned = owned_caches(&vm);
-            assert!(owned.iter().all(|c| !vm.request_code.free_caches.contains(c)), "live slots stay claimed");
-        }
-        std::fs::remove_dir_all(dir).unwrap();
     }
     /// A loaded file's top-level entries go as they return and its
     /// definitions are live: the load leaves no code a collection must

@@ -2568,7 +2568,7 @@ impl Vm {
             let Some(key) = crate::properties::Key::of(name) else { continue };
             let sk = crate::store_val::store_key(key);
             if b.store().props_ref_at(at.0).is_some_and(|(s, _)| s.get(sk).is_some())
-                || b.store().next_single_prop_change(at.0, sk, end.0) < end.0
+                || b.store().props().single_prop_change(romacs_store::Dir::Forward, at.0, end.0, sk).0 < end.0
             {
                 return Ok(true);
             }
@@ -3702,7 +3702,7 @@ impl Vm {
         let mut runs: Vec<&(std::ops::Range<usize>, String)> = band.runs.iter().collect();
         runs.sort_by_key(|(r, _)| r.start);
         for span in bounds.windows(2) {
-            let range = ByteOffset(span[0])..ByteOffset(span[1]);
+            let range = span[0]..span[1];
             let k = runs.partition_point(|(r, _)| r.start <= span[0]);
             let own = (k > 0 && runs[k - 1].0.contains(&span[0])).then(|| self.intern(&runs[k - 1].1));
             let added = match own {
@@ -3710,7 +3710,7 @@ impl Vm {
                 Some(own) => Some(own),
                 None => (face != Value::NIL).then_some(face),
             };
-            if let Some(face) = added { string.properties.put(range, Key::FACE, face); }
+            if let Some(face) = added { string.properties.put_value(text.len(), range, Key::FACE, face, false, &mut self.store_pool); }
         }
         let string = self.allocate_object(Object::String(Box::new(string)));
         if band.props.is_empty() { return Ok(string); }
@@ -3730,8 +3730,7 @@ impl Vm {
                         Some(&value) => value,
                         None => { let value = self.ml_prop_value(form)?; made.insert(key, value); value }
                     };
-                    let Object::String(s) = self.object_mut(self.var(slot))? else { return Err("mode-line string required".into()) };
-                    s.properties.put(ByteOffset(range.start)..ByteOffset(range.end), property, value);
+                    self.put_mode_line_prop(self.var(slot), range.start..range.end, property, value)?;
                 }
             }
             Ok(())
@@ -3739,6 +3738,12 @@ impl Vm {
         let string = self.var(slot);
         self.set_var(slot, Value::UNBOUND);
         outcome.map(|()| string)
+    }
+    fn put_mode_line_prop(&mut self, slot_val: Value, range: std::ops::Range<usize>, property: Key, value: Value) -> Result<()> {
+        let (sv, uninterned) = (self.intern_store_val(value), self.is_uninterned_key(property));
+        let Object::String(s) = self.object_mut(slot_val)? else { return Err("mode-line string required".into()) };
+        s.properties.put_pairs(s.bytes().len(), range, &[(crate::store_val::store_key(property), sv, romacs_store::Typed::None)], uninterned);
+        Ok(())
     }
     /// A projected property's value from its form: the object a string
     /// carried, or a `:propertize' plist's datum.

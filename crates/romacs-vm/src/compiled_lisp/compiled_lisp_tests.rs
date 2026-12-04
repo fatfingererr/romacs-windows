@@ -223,26 +223,6 @@ fn an_entry_released_before_its_first_call_drops_its_body() {
     vm.collect(&mut []);
 }
 
-/// A code image published after a compiled load holds the bodies still
-/// pending decoded: a restored world can call them.
-#[test]
-fn code_images_publish_pending_bodies_decoded() {
-    let store = std::env::temp_dir().join(format!("vm2-pending-image-{}", std::process::id()));
-    let mut source = Vm::new();
-    let entry = installed(&mut source, "'(defalias 't-pending-img (lambda (n) (list n \"x\" 'sym)))");
-    source.execute_raw(entry).unwrap();
-    source.release_request_entry(entry);
-    let slot = source.slot("t-pending-img");
-    let id = source.closures[source.slots[slot].function.index(4).unwrap()].function;
-    assert!(source.functions[id].pending.is_some(), "the defined function was never called");
-    let image_entry = source.compile(&Form::Int(0)).unwrap();
-    let key = source.publish_code_image(&store, image_entry, [0; 32]).unwrap();
-    let image = crate::ImageRegion::open(&store, &key).unwrap();
-    let (mut vm, _) = Vm::from_code_image(image, [0; 32]).unwrap();
-    assert_eq!(vm.eval_source("(t-pending-img 7)").unwrap().display().unwrap(), "(7 \"x\" sym)");
-    std::fs::remove_dir_all(store).unwrap();
-}
-
 #[test]
 fn damaged_artifacts_are_deleted_on_lookup() {
     let base = std::env::var_os("CARGO_TARGET_DIR").map_or_else(

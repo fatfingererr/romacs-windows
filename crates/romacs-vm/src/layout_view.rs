@@ -10,176 +10,32 @@ use crate::text::{Text, TextBody};
 use crate::{Result, Value, Vm};
 use romacs_layout_input::{Face, FaceRun, Query, Reply, Slice, SliceView, TextView, WindowCtx, WindowSnapshot};
 use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::ops::Range;
 
-const LOCAL_NEWLINE_SCAN: usize = 4096;
-
-type StoreChunkIter<'b> = Box<dyn Iterator<Item = (romacs_store::Slice<'b>, usize)> + 'b>;
-
-#[derive(Clone, Copy)]
-struct CachedChunk<'b> { slice: romacs_store::Slice<'b>, start: usize, end: usize }
-
-#[derive(Default)]
-struct ChunkStream<'b> {
-    buf: VecDeque<CachedChunk<'b>>,
-    tail: usize,
-    iter: Option<StoreChunkIter<'b>>,
-    back: Vec<CachedChunk<'b>>,
-    back_range: Range<usize>,
-    back_step: usize,
-}
-
-fn subslice(slice: romacs_store::Slice<'_>, range: Range<usize>) -> Option<Slice<'_>> {
+fn to_layout_slice(slice: romacs_store::Slice<'_>) -> Slice<'_> {
     match slice {
-        romacs_store::Slice::Utf8(s) => s.get(range).map(Slice::Utf8),
-        romacs_store::Slice::Raw(b) => b.get(range).map(Slice::Raw),
-        romacs_store::Slice::Verbatim(b) => b.get(range).map(Slice::Verbatim),
+        romacs_store::Slice::Utf8(s) => Slice::Utf8(s),
+        romacs_store::Slice::Raw(b) => Slice::Raw(b),
+        romacs_store::Slice::Verbatim(b) => Slice::Verbatim(b),
     }
 }
 
-impl<'b> ChunkStream<'b> {
-    fn pull_one(&mut self) -> bool {
-        let Some(iter) = self.iter.as_mut() else { return false };
-        let Some((slice, start)) = iter.next() else { self.iter = None; return false };
-        let end = start + slice.as_bytes().len();
-        self.tail = end;
-        self.buf.push_back(CachedChunk { slice, start, end });
-        true
-    }
-
-    fn position(&mut self, text: &'b romacs_store::Text, at: usize, bounds_end: usize) -> bool {
-        while self.buf.front().is_some_and(|c| c.end <= at) { self.buf.pop_front(); }
-        if self.buf.front().is_some_and(|c| c.start <= at) || (self.buf.is_empty() && self.iter.is_some() && self.tail == at) {
-            return true;
-        }
-        self.buf.clear();
-        self.iter = None;
-        self.tail = at;
-        let Ok(it) = text.chunks(at..bounds_end) else { return false };
-        self.iter = Some(Box::new(it));
-        true
-    }
-
-    fn newline_after(&mut self, text: &'b romacs_store::Text, at: usize, limit: usize, bounds_end: usize) -> Option<usize> {
-        if at >= self.back_range.start && at < self.back_range.end {
-            let mut pos = at;
-            for c in &self.back {
-                if c.end <= pos { continue; }
-                if c.start >= limit { return None; }
-                let (lo, hi) = (pos - c.start, c.end.min(limit) - c.start);
-                if let Some(rel) = memchr::memchr(b'\n', &c.slice.as_bytes()[lo..hi]) { return Some(pos + rel); }
-                pos = c.start + hi;
-                if pos >= limit { return None; }
-            }
-            return (pos < limit).then(|| self.newline_after_fwd(text, pos, limit, bounds_end)).flatten();
-        }
-        self.newline_after_fwd(text, at, limit, bounds_end)
-    }
-
-    fn newline_after_fwd(&mut self, text: &'b romacs_store::Text, at: usize, limit: usize, bounds_end: usize) -> Option<usize> {
-        if !self.position(text, at, bounds_end) { return text.newline_after(at, limit); }
-        let scan_limit = limit.min(at.saturating_add(LOCAL_NEWLINE_SCAN));
-        let (mut idx, mut pos) = (0, at);
-        loop {
-            while let Some(c) = self.buf.get(idx) {
-                if c.end <= pos { idx += 1; continue; }
-                let (lo, hi) = (pos - c.start, c.end.min(limit) - c.start);
-                if let Some(rel) = memchr::memchr(b'\n', &c.slice.as_bytes()[lo..hi]) { return Some(pos + rel); }
-                pos = c.start + hi;
-                if pos >= limit { return None; }
-                idx += 1;
-            }
-            if pos >= scan_limit { return text.newline_after(pos, limit); }
-            if !self.pull_one() { return None; }
-        }
-    }
-
-    fn fill_back(&mut self, text: &'b romacs_store::Text, at: usize, limit: usize) -> bool {
-        if self.back_range.start < at && at <= self.back_range.end { return true; }
-        let step = if self.back_step == 0 { 128 } else { (self.back_step * 16).min(LOCAL_NEWLINE_SCAN) };
-        self.back_step = step;
-        let lo = at.saturating_sub(step).max(limit);
-        self.back.clear();
-        self.back_range = 0..0;
-        let Ok(chunks) = text.chunks(lo..at) else { return false };
-        let (mut first, mut last) = (None, lo);
-        for (slice, start) in chunks {
-            let end = start + slice.as_bytes().len();
-            if first.is_none() { first = Some(start); }
-            last = end;
-            self.back.push(CachedChunk { slice, start, end });
-        }
-        if let Some(s) = first { self.back_range = s..last; true } else { false }
-    }
-
-    fn newline_before(&mut self, text: &'b romacs_store::Text, at: usize, limit: usize) -> Option<usize> {
-        if at <= limit { return None; }
-        if !self.fill_back(text, at, limit) { return text.newline_before(at, limit); }
-        let mut scanned_to = at;
-        for c in self.back.iter().rev() {
-            if c.start >= at { continue; }
-            if c.end <= limit { break; }
-            let lo = limit.max(c.start) - c.start;
-            let hi = at.min(c.end) - c.start;
-            if let Some(rel) = memchr::memrchr(b'\n', &c.slice.as_bytes()[lo..hi]) {
-                return Some(c.start + lo + rel);
-            }
-            scanned_to = c.start + lo;
-        }
-        if scanned_to > limit { text.newline_before(scanned_to, limit) } else { None }
-    }
-
-    fn slices<'a>(&mut self, text: &'b romacs_store::Text, start: usize, end: usize, bounds_end: usize, out: &mut Vec<Slice<'a>>)
-    where
-        'b: 'a,
-    {
-        if start >= self.back_range.start && end <= self.back_range.end {
-            let mut pos = start;
-            for c in &self.back {
-                if c.end <= pos { continue; }
-                if c.start >= end { break; }
-                let (lo, hi) = (pos - c.start, c.end.min(end) - c.start);
-                if let Some(sub) = subslice(c.slice, lo..hi) { out.push(sub); }
-                pos = c.start + hi;
-                if pos >= end { return; }
-            }
-            if pos >= end { return; }
-        }
-        if !self.position(text, start, bounds_end) { return; }
-        let (mut idx, mut pos) = (0, start);
-        while pos < end {
-            while idx >= self.buf.len() {
-                if !self.pull_one() { return; }
-            }
-            let c = self.buf[idx];
-            if c.end <= pos { idx += 1; continue; }
-            let (lo, hi) = (pos - c.start, c.end.min(end) - c.start);
-            let Some(sub) = subslice(c.slice, lo..hi) else { return };
-            out.push(sub);
-            pos = c.start + hi;
-            idx += 1;
-        }
-    }
-}
-
-/// Zero-copy `TextView` over a plain buffer's `TextBody`, keeping one forward
-/// chunk stream so row walks read in O(chunk) without per-line seeks.
+/// Zero-copy `TextView` over a plain buffer's `TextBody`, reusing one store
+/// cursor so row walks scan in O(chunk) without per-line tree seeks.
 pub(crate) struct BufferView<'a> {
     body: &'a TextBody,
     bounds: Range<usize>,
-    expanded_raw: bool,
     // CELL(Plain)
-    stream: RefCell<ChunkStream<'a>>,
+    cursor: RefCell<romacs_store::Cursor<'a>>,
 }
 
 impl<'a> BufferView<'a> {
     pub(crate) fn new(text: &'a Text) -> Self {
         let (r, body) = (text.accessible(), text.body());
         Self {
-            body, bounds: r.start.0..r.end.0,
-            expanded_raw: body.store_text().is_multibyte() && body.has_raw(),
-            stream: RefCell::new(ChunkStream::default()),
+            body,
+            bounds: r.start.0..r.end.0,
+            cursor: RefCell::new(body.store_text().cursor()),
         }
     }
 }
@@ -190,28 +46,19 @@ impl TextView for BufferView<'_> {
     fn slices<'a>(&'a self, range: Range<usize>, out: &mut Vec<Slice<'a>>) {
         let end = range.end.min(self.bounds.end);
         let start = range.start.max(self.bounds.start).min(end);
-        if start == end { return; }
-        if self.expanded_raw {
-            if let Ok(chunks) = self.body.store_text().chunks(start..end) {
-                out.extend(chunks.filter_map(|(s, _)| subslice(s, 0..s.as_bytes().len())));
-            }
-            return;
+        if start < end {
+            out.extend(self.cursor.borrow_mut().chunks_in(start..end).map(|(s, _)| to_layout_slice(s)));
         }
-        self.stream.borrow_mut().slices(self.body.store_text(), start, end, self.bounds.end, out);
     }
 
     fn newline_after(&self, at: usize, limit: usize) -> Option<usize> {
         let (at, limit) = (at.max(self.bounds.start), limit.min(self.bounds.end));
-        if at >= limit { return None; }
-        if self.expanded_raw { return self.body.newline_after(at, limit); }
-        self.stream.borrow_mut().newline_after(self.body.store_text(), at, limit, self.bounds.end)
+        (at < limit).then(|| self.cursor.borrow_mut().newline_after(at, limit)).flatten()
     }
 
     fn newline_before(&self, at: usize, limit: usize) -> Option<usize> {
         let (at, limit) = (at.min(self.bounds.end), limit.max(self.bounds.start));
-        if at <= limit { return None; }
-        if self.expanded_raw { return self.body.newline_before(at, limit); }
-        self.stream.borrow_mut().newline_before(self.body.store_text(), at, limit)
+        (at > limit).then(|| self.cursor.borrow_mut().newline_before(at, limit)).flatten()
     }
 
     fn face_runs(&self, _range: Range<usize>, _out: &mut Vec<FaceRun>) {}

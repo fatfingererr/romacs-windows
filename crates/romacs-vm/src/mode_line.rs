@@ -2,7 +2,7 @@
 //! the real-world Elisp subset of `mode-line-format' (`header-line-format',
 //! `frame-title-format', `format-mode-line', and custom status-bar formats).
 //! Unsupported `%`-constructs render as `""` and log once via `display_diagnostic'.
-use crate::{coordinates::ByteOffset, data::Object, width_rule::WidthRule, *};
+use crate::{data::Object, width_rule::WidthRule, *};
 use std::{ops::Range, sync::Arc};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -200,7 +200,9 @@ impl Vm {
         let val = obj.value(self)?;
         let Some(Object::String(s)) = self.object_if(val) else { return Ok(vec![]) };
         if !s.properties.has_intervals() || std::str::from_utf8(s.bytes()).is_err() { return Ok(vec![]); }
-        let raw = s.properties.runs(ByteOffset(0)..ByteOffset(s.bytes().len()));
+        let raw: Vec<(Range<usize>, Vec<(crate::properties::Key, Value)>)> = s.properties.runs().iter(0..s.bytes().len())
+            .map(|(r, set)| (r, set.props().iter().map(|p| (crate::store_val::key_from_store(p.key), self.store_pool.resolve(&p.value))).collect()))
+            .collect();
         let face_sym = self.intern("face");
         let keys: Vec<_> = names.iter().map(|&n| (n, self.intern(n))).collect();
         let mut out = Vec::new();
@@ -212,7 +214,7 @@ impl Vm {
                 let v = self.annotation_resolve(&vals, key)?;
                 if v != Value::NIL { proj.push((name, Arc::new(Form::Object(crate::handle::FormObject::new(self, v))))); }
             }
-            if face.is_some() || !proj.is_empty() { out.push((r.start.0..r.end.0, face, (!proj.is_empty()).then(|| Arc::new(proj)))); }
+            if face.is_some() || !proj.is_empty() { out.push((r, face, (!proj.is_empty()).then(|| Arc::new(proj)))); }
         }
         Ok(out)
     }

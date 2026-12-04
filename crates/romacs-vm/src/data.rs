@@ -322,75 +322,104 @@ impl Extend<u8> for StrBytes {
     }
 }
 
-/// A string's text properties, held only when it has some: a plain string
-/// holds none, and dropping it drops no map (an empty `BTreeMap`'s drop
-/// still walks an iterator). Inline, not boxed, so that a string with
-/// properties takes no second block.
+const PROP_HAD_INTERVALS: u8 = 1;
+const PROP_UNINTERNED_KEY: u8 = 2;
+
+/// A string's text properties on `romacs_store::Runs<PropSet<StoreVal>>`.
+/// Invariant on a finished `LispString`: either `runs.is_empty()` (no heap block)
+/// or `runs.len() == bytes.len() && !runs.props_is_empty()`.
 #[derive(Clone, Default, romacs_snapshot::Snapshot)]
-pub(crate) struct StringProperties(Option<crate::properties::Properties>);
+pub(crate) struct StringProperties {
+    runs: romacs_store::Runs<romacs_store::PropSet<crate::store_val::StoreVal>>,
+    flags: u8,
+}
+
 impl StringProperties {
-    /// The properties to change, made now when it has none.
-    pub(crate) fn make_mut(&mut self) -> &mut crate::properties::Properties {
-        self.0.get_or_insert_with(Default::default)
+    pub(crate) fn from_runs(runs: romacs_store::Runs<romacs_store::PropSet<crate::store_val::StoreVal>>, uninterned: bool) -> Self {
+        if runs.props_is_empty() { return Self::default(); }
+        Self { runs, flags: PROP_HAD_INTERVALS | if uninterned { PROP_UNINTERNED_KEY } else { 0 } }
     }
-    /// Whether it has no properties at all, not even an emptied map.
-    #[inline]
-    pub(crate) fn is_absent(&self) -> bool { self.0.is_none() }
-    /// Whether no text has a property; answered without the shared empty map.
-    #[inline]
-    pub(crate) fn is_empty(&self) -> bool { self.0.as_ref().is_none_or(|p| p.is_empty()) }
-    /// Whether a property was ever put on the text (GNU's interval tree).
-    #[inline]
-    pub(crate) fn has_intervals(&self) -> bool { self.0.as_ref().is_some_and(|p| p.has_intervals()) }
-    /// The properties to change, when it has some: an edit of none changes nothing.
-    pub(crate) fn existing_mut(&mut self) -> Option<&mut crate::properties::Properties> {
-        self.0.as_mut()
+    #[inline] pub(crate) fn is_absent(&self) -> bool { self.runs.is_empty() }
+    #[inline] pub(crate) fn is_empty(&self) -> bool { self.runs.props_is_empty() }
+    #[inline] pub(crate) fn has_intervals(&self) -> bool { self.flags & PROP_HAD_INTERVALS != 0 || !self.runs.props_is_empty() }
+    #[inline] pub(crate) fn has_uninterned_key(&self) -> bool { self.flags & PROP_UNINTERNED_KEY != 0 }
+    #[inline] pub(crate) fn runs(&self) -> &romacs_store::Runs<romacs_store::PropSet<crate::store_val::StoreVal>> { &self.runs }
+    #[inline] pub(crate) fn has_key(&self, key: crate::properties::Key) -> bool { self.runs.has_prop_key(crate::store_val::store_key(key)) }
+    #[inline] pub(crate) fn reset(&mut self) { *self = Self::default(); }
+    #[inline] pub(crate) fn storage_bytes(&self) -> usize { if self.runs.is_empty() { 0 } else { self.runs.count() * 64 } }
+
+    fn ensure_len(&mut self, len: usize) {
+        let cur = self.runs.len();
+        if cur < len {
+            self.runs.splice(cur..cur, romacs_store::Runs::new(len - cur, romacs_store::PropSet::default()));
+        }
     }
-    /// Each Value its properties hold, for the collector: none without any.
-    pub(crate) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
-        if let Some(properties) = &mut self.0 { properties.visit_values(visit); }
+    fn collapse_if_empty(&mut self) {
+        if self.runs.props_is_empty() { self.runs = romacs_store::Runs::default(); }
     }
-    /// PROPERTIES::put, made now when it has none.
-    pub(crate) fn put(&mut self, range: std::ops::Range<crate::coordinates::ByteOffset>, key: crate::properties::Key, value: Value) {
-        self.make_mut().put(range, key, value);
+    pub(crate) fn into_for_len(mut self, len: usize) -> Self {
+        if self.runs.props_is_empty() { self.runs = romacs_store::Runs::default(); } else { self.ensure_len(len); }
+        self
     }
-    /// A character at RANGE now takes WIDTH bytes: its runs follow, when it has any.
-    pub(crate) fn resize_character(&mut self, range: std::ops::Range<crate::coordinates::ByteOffset>, width: usize) {
-        if let Some(properties) = &mut self.0 { properties.resize_character(range, width); }
+    pub(crate) fn into_runs_of_len(mut self, len: usize) -> (romacs_store::Runs<romacs_store::PropSet<crate::store_val::StoreVal>>, bool) {
+        if self.runs.props_is_empty() { return (romacs_store::Runs::new(len, romacs_store::PropSet::default()), false); }
+        self.ensure_len(len);
+        let uninterned = self.has_uninterned_key();
+        (self.runs, uninterned)
     }
-    /// PROPERTIES::clear over RANGE, when it has any.
-    pub(crate) fn clear(&mut self, range: std::ops::Range<crate::coordinates::ByteOffset>) {
-        if let Some(properties) = &mut self.0 { properties.clear(range); }
+    pub(crate) fn put_pairs(&mut self, str_len: usize, range: std::ops::Range<usize>, pairs: &[(romacs_store::Key, crate::store_val::StoreVal, romacs_store::Typed)], uninterned: bool) {
+        if range.is_empty() || pairs.is_empty() { return; }
+        self.flags |= PROP_HAD_INTERVALS | if uninterned { PROP_UNINTERNED_KEY } else { 0 };
+        self.ensure_len(str_len.max(range.end));
+        self.runs.put_props(range, pairs);
+        self.collapse_if_empty();
     }
-    /// PROPERTIES::copy_into: FROM's runs at AT, made only when FROM has some.
-    pub(crate) fn copy_into(&mut self, at: crate::coordinates::ByteOffset, from: &crate::properties::Properties) {
-        if !from.is_empty() { self.make_mut().copy_into(at, from); }
+    pub(crate) fn put_value(&mut self, str_len: usize, range: std::ops::Range<usize>, key: crate::properties::Key, value: Value, uninterned: bool, pool: &mut crate::store_val::StorePool) {
+        if !range.is_empty() {
+            let sv = pool.intern(value);
+            self.put_pairs(str_len, range, &[(crate::store_val::store_key(key), sv, romacs_store::Typed::None)], uninterned);
+        }
     }
-    /// The heap its properties take beyond the string's block: none without any.
-    #[inline]
-    pub(crate) fn storage_bytes(&self) -> usize {
-        self.0.as_ref().map_or(0, crate::properties::Properties::storage_bytes)
+    pub(crate) fn remove_keys(&mut self, range: std::ops::Range<usize>, keys: &[romacs_store::Key]) {
+        let end = range.end.min(self.runs.len());
+        if range.start < end && !keys.is_empty() {
+            self.runs.remove_props(range.start..end, keys);
+            self.collapse_if_empty();
+        }
     }
-    /// Hold PROPERTIES, or none when it is empty.
-    #[inline]
-    pub(crate) fn set(&mut self, properties: crate::properties::Properties) {
-        self.0 = (!properties.is_empty()).then_some(properties);
+    pub(crate) fn set_props(&mut self, str_len: usize, range: std::ops::Range<usize>, set: romacs_store::PropSet<crate::store_val::StoreVal>, uninterned: bool) {
+        if range.is_empty() { return; }
+        if set.is_empty() {
+            let end = range.end.min(self.runs.len());
+            if range.start < end { self.runs.set_prop_set(range.start..end, set); self.collapse_if_empty(); }
+            return;
+        }
+        self.flags |= PROP_HAD_INTERVALS | if uninterned { PROP_UNINTERNED_KEY } else { 0 };
+        self.ensure_len(str_len.max(range.end));
+        self.runs.set_prop_set(range, set);
+        self.collapse_if_empty();
     }
-}
-impl From<crate::properties::Properties> for StringProperties {
-    fn from(properties: crate::properties::Properties) -> Self {
-        let mut out = Self::default();
-        out.set(properties);
-        out
+    pub(crate) fn slice(&self, range: std::ops::Range<usize>) -> Self {
+        let end = range.end.min(self.runs.len());
+        if range.start >= end { return Self::default(); }
+        Self::from_runs(self.runs.slice(range.start..end), self.has_uninterned_key())
     }
-}
-/// What a string without properties reads.
-static NO_PROPERTIES: crate::properties::Properties = crate::properties::Properties::new();
-impl std::ops::Deref for StringProperties {
-    type Target = crate::properties::Properties;
-    #[inline]
-    fn deref(&self) -> &crate::properties::Properties {
-        match &self.0 { Some(properties) => properties, None => &NO_PROPERTIES }
+    pub(crate) fn resize_character(&mut self, range: std::ops::Range<usize>, width: usize) {
+        let end = range.end.min(self.runs.len());
+        if range.start >= end { return; }
+        let set = self.runs.at(range.start).map(|(s, _)| s.clone()).unwrap_or_default();
+        self.runs.splice(range.start..end, romacs_store::Runs::new(width, set));
+        self.collapse_if_empty();
+    }
+    pub(crate) fn append_at(&mut self, at: usize, source: &Self) {
+        if !source.is_empty() { self.append_runs_at(at, source.runs.clone(), source.has_uninterned_key()); }
+    }
+    pub(crate) fn append_runs_at(&mut self, at: usize, runs: romacs_store::Runs<romacs_store::PropSet<crate::store_val::StoreVal>>, uninterned: bool) {
+        if runs.props_is_empty() { return; }
+        self.flags |= PROP_HAD_INTERVALS | if uninterned { PROP_UNINTERNED_KEY } else { 0 };
+        self.ensure_len(at);
+        let end = at.min(self.runs.len());
+        self.runs.splice(end..end, runs);
     }
 }
 
@@ -570,7 +599,7 @@ impl LispString {
     }
 
     fn slice(&self, range: std::ops::Range<usize>) -> Self {
-        use crate::coordinates::{ByteOffset, CharOffset};
+        use crate::coordinates::CharOffset;
         let chars = range.len();
         let (from, to) = if self.is_ascii() || !self.is_multibyte() {
             (range.start, range.end)
@@ -587,8 +616,8 @@ impl LispString {
         } else {
             Self::from_bytes(bytes, false)
         };
-        if self.properties.has_intervals() {
-            result.properties.set(self.properties.slice(ByteOffset(from)..ByteOffset(to)));
+        if !self.properties.is_empty() {
+            result.properties = self.properties.slice(from..to);
         }
         result
     }
@@ -771,10 +800,7 @@ impl LispString {
         let mut encoded = [0; 5];
         let replacement = self.encode_code(code, &mut encoded)
             .ok_or("Attempt to store non-byte value into unibyte string")?;
-        self.properties.resize_character(
-            coordinates::ByteOffset(b)..coordinates::ByteOffset(b + old_width),
-            replacement.len(),
-        );
+        self.properties.resize_character(b..b + old_width, replacement.len());
         self.bytes.splice(b..b + old_width, replacement);
         self.refresh_encoding_flags(old_code, code);
         self.cursors[0].set((c.0, b));
@@ -952,21 +978,10 @@ impl Vm {
             None => self.str_view_past_table(value),
         }
     }
-    /// `str_view` of a value past the private table: a string of the
-    /// executable image, or a frozen string.
+    /// `str_view` of a value past the private table: a frozen string.
     #[cold]
     #[inline(never)]
     fn str_view_past_table(&self, value: Value) -> Option<crate::lstring::StrView<'_>> {
-        if Self::image_string(value) {
-            let text = self.string_value(value).ok()?;
-            let multibyte = !text.is_ascii();
-            return Some(crate::lstring::StrView {
-                bytes: text.as_bytes(),
-                chars: if multibyte { text.chars().count() } else { text.len() },
-                // An image holds literals, whose kind is the reader's rule.
-                multibyte,
-            });
-        }
         object_text(self.object_if(value)?)
     }
     #[inline]
@@ -975,7 +990,6 @@ impl Vm {
             Some(Object::Vector(v)) => Some(ArraySource::Vector(v)),
             Some(Object::String(s) | Object::RawString(s)) => Some(ArraySource::String(s)),
             Some(object @ Object::Bytes(_)) => object_text(object).map(ArraySource::Plain),
-            None if Self::image_string(value) => self.str_view_past_table(value).map(ArraySource::Plain),
             _ => None,
         }
     }
@@ -1092,7 +1106,7 @@ impl Vm {
     /// The index of the private object ARRAY names, with no refusal left pending.
     fn private_object_quiet(&self, array: Value) -> Option<usize> {
         let index = array.index_if(0)?;
-        if index & crate::image::IMAGE != 0 {
+        if index & crate::frozen::IMAGE != 0 {
             return None;
         }
         index.checked_sub(1).filter(|&i| i < self.objects.len())
@@ -1131,8 +1145,7 @@ impl Vm {
         self.allocation.consed.vector_cells += (size_of::<Closure>() / size_of::<Value>() + closure.captures.len() + closure.metadata.len()) as u64;
         Value::reference(self.closures.alloc(closure), 4)
     }
-    /// The object V names, private or frozen (`frozen.rs`); never an
-    /// executable-image string, which `string_value` reads.
+    /// The object V names, private or frozen (`frozen.rs`).
     #[inline]
     pub(super) fn object(&self, value: Value) -> Result<&Object> {
         self.object_if(value).ok_or_else(|| self.object_refusal(value))
@@ -1143,7 +1156,7 @@ impl Vm {
     fn object_refusal(&self, value: Value) -> String {
         match value.index(0) {
             Err(text) => text,
-            Ok(index) if index & crate::image::IMAGE != 0 => "invalid frozen object reference".into(),
+            Ok(index) if index & crate::frozen::IMAGE != 0 => "invalid frozen object reference".into(),
             Ok(0) => "sequence required".into(),
             Ok(_) => "invalid object reference".into(),
         }
@@ -1166,7 +1179,7 @@ impl Vm {
     #[cold]
     #[inline(never)]
     fn object_past_table(&self, index: usize) -> Option<&Object> {
-        if index & crate::image::IMAGE != 0 { self.frozen_object(index) } else { None }
+        if index & crate::frozen::IMAGE != 0 { self.frozen_object(index) } else { None }
     }
     /// The private object V names, for writing: a frozen or image value
     /// refuses with GNU's read-only error, left pending (`refuse_read_only`).
@@ -1177,7 +1190,7 @@ impl Vm {
     /// As `object_mut`, the object's index, for a store that names its slot.
     pub(super) fn writable_object(&mut self, value: Value) -> Result<usize> {
         let index = value.index(0)?;
-        if index & crate::image::IMAGE != 0 {
+        if index & crate::frozen::IMAGE != 0 {
             return Err(self.refuse_read_only(value));
         }
         let i = index.checked_sub(1).ok_or("sequence required")?;
@@ -1190,13 +1203,60 @@ impl Vm {
     /// conses refuse as `object_mut` does.
     pub(super) fn writable_cons(&mut self, value: Value) -> Result<usize> {
         let index = value.index(3)?;
-        if index & crate::image::IMAGE != 0 {
+        if index & crate::frozen::IMAGE != 0 {
             return Err(self.refuse_read_only(value));
         }
         if index >= self.conses.len() {
             return Err("invalid cons reference".into());
         }
         Ok(index)
+    }
+    /// V's car and cdr when it is a cons of this VM's own table, read in
+    /// place: the case a list walk meets, kept small enough to inline
+    /// into it. None for anything else, which `cons_pair` reads.
+    /// An image or frozen index (bit 60) is past the table, as is any stale one.
+    #[inline]
+    pub(crate) fn private_cons(&self, v: Value) -> Option<(Value, Value)> {
+        v.index_if(3).and_then(|index| self.conses.get(index)).copied()
+    }
+    #[inline(always)]
+    pub(crate) fn cons_pair(&self, v: Value) -> Result<(Value, Value)> {
+        match self.private_cons(v) {
+            Some(pair) => Ok(pair),
+            None => self.cons_pair_past_table(v),
+        }
+    }
+    /// `cons_pair`, where anything but a cons is no error: a walk to a
+    /// list's end builds no refusal (a `Result`'s error is a String).
+    #[inline(always)]
+    pub(crate) fn cons_pair_if(&self, v: Value) -> Option<(Value, Value)> {
+        if !v.tag_is(3) { return None; }
+        self.cons_pair(v).ok()
+    }
+    /// `cons_pair` of anything but a private cons: a frozen cons,
+    /// or the refusal.
+    #[cold]
+    #[inline(never)]
+    fn cons_pair_past_table(&self, v: Value) -> Result<(Value, Value)> {
+        let index = v.index(3)?;
+        if index & crate::frozen::IMAGE != 0 {
+            self.frozen_cons(index)
+        } else {
+            self.conses
+                .get(index)
+                .copied()
+                .ok_or_else(|| "invalid private cons".into())
+        }
+    }
+    /// V is not a private heap object: a reference into a frozen region
+    /// (`frozen.rs`). Such a value is never traced, moved or written.
+    #[inline(always)]
+    pub(super) fn image_value(v: Value) -> bool {
+        matches!(v.tag(), 0 | 3) && v.payload() as usize & crate::frozen::IMAGE != 0
+    }
+    #[inline(always)]
+    pub(super) fn list_limit(&self) -> usize {
+        self.conses.len() + self.region_conses()
     }
     pub(super) fn literal(&mut self, f: &Form) -> Result<Value> {
         match f {
@@ -1531,11 +1591,7 @@ impl Vm {
             Nth => ("listp", self.nth_list_error_argument(x, y)),
             Setcar | Setcdr => ("consp", x),
             Length | Nreverse | CopySequence => ("sequencep", x),
-            Aref | Aset
-                if !Self::image_string(x) && self.object_if(x).is_none() =>
-            {
-                ("arrayp", x)
-            }
+            Aref | Aset if self.object_if(x).is_none() => ("arrayp", x),
             Aref | Aset if error == "character index required" => ("characterp", y),
             Aref | Aset => ("fixnump", y),
             OverlaysAt | NextOverlayChange => ("integer-or-marker-p", x),
@@ -1616,17 +1672,6 @@ impl Vm {
                     return Err("character index required".into());
                 }
                 let index = usize::try_from(index).map_err(|_| "index out of range")?;
-                if Self::image_string(x) {
-                    if p == Aset {
-                        return Err(self.refuse_read_only(x));
-                    }
-                    return Value::integer(
-                        self.string_value(x)?
-                            .chars()
-                            .nth(index)
-                            .ok_or("index out of range")? as i64,
-                    );
-                }
                 if p == Aref && x.tag() == 4 {
                     return self.closure_slot(x, index);
                 }
@@ -1738,11 +1783,6 @@ impl Vm {
                 }
                 if x.tag() == 3 {
                     return self.copy_list::<false>(x);
-                }
-                if Self::image_string(x) {
-                    let copy = LispString::new(self.string_value(x)?);
-                    let object = self.string_object(copy);
-                    return Ok(self.allocate_object(object));
                 }
                 if let Object::String(s) | Object::RawString(s) = self.object(x)? {
                     let object = self.string_object((**s).clone());

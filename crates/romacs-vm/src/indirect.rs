@@ -348,7 +348,7 @@ mod tests {
         let sv = vm.intern_store_val(vector);
         let Object::Buffer(b) = vm.objects.entry_mut(arena(base).unwrap()) else { panic!() };
         assert!(b.replace(ByteOffset(0)..ByteOffset(0), "aλЖz".as_bytes()).is_ok());
-        b.prop_put(1..5, key, sv, false);
+        b.prop_put(1..5, &[(crate::store_val::store_key(key), sv, romacs_store::Typed::None)], false);
         let indirect = vm.make_indirect_buffer(base, "gc-indirect", false).unwrap();
         unlist(&mut vm, "gc-base");
         unlist(&mut vm, "gc-indirect");

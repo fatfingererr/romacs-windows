@@ -1006,7 +1006,7 @@ impl Vm {
     /// their order, before it reads either.
     #[inline]
     fn regexp_stringp(&self, v: Value) -> bool {
-        Self::image_string(v) || matches!(self.object_if(v), Some(Object::String(_) | Object::RawString(_) | Object::Bytes(_)))
+        matches!(self.object_if(v), Some(Object::String(_) | Object::RawString(_) | Object::Bytes(_)))
     }
     #[inline]
     fn regexp_preserve(&mut self) -> bool {
@@ -1172,13 +1172,13 @@ impl Vm {
                     if start < accessible.start || end > accessible.end {
                         return Err(fail());
                     }
-                    self.string_object(t.lisp_string(start..end, &self.store_pool)?)
+                    self.string_object(t.lisp_string(start..end)?)
                 }
                 Object::ByteBuffer(t) => {
                     if start < t.restriction.start.0 || end > t.restriction.end.0 {
                         return Err(fail());
                     }
-                    t.text_object(ByteOffset(start)..ByteOffset(end), &self.store_pool)
+                    t.text_object(ByteOffset(start)..ByteOffset(end))
                 }
                 _ => unreachable!("buffer_index validates"),
             }

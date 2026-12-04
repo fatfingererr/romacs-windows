@@ -128,7 +128,7 @@ impl Leaf<'_> {
         let data::Object::Buffer(body) = self.object_mut(buffer)? else { unreachable!() };
         let begin = body.byte_of_char(crate::coordinates::CharOffset(range.start)).map_err(Fault::Error)?;
         let end = body.byte_of_char(crate::coordinates::CharOffset(range.end)).map_err(Fault::Error)?;
-        if body.prop_remove(begin.0..end.0, &[key]) {
+        if body.prop_remove(begin.0..end.0, &[crate::store_val::store_key(key)]) {
             // All windows sharing this text must reconsider its cached rows.
             body.state.record_change(false);
             body.state.modification.keep_unmodified();
@@ -282,7 +282,7 @@ impl Leaf<'_> {
         let (mut unlike, mut counted) = (None, None);
         let mut at = bytes.start.0;
         while at < bytes.end.0 {
-            let next = body.store().next_single_prop_change(at, sk, bytes.end.0);
+            let next = body.store().props().single_prop_change(romacs_store::Dir::Forward, at, bytes.end.0, sk).0;
             let had = body.store().props_ref_at(at).and_then(|(s, _)| s.get(sk)).map(|p| self.vm.store_pool.resolve(&p.value));
             let run = crate::coordinates::ByteOffset(at)..crate::coordinates::ByteOffset(next);
             let same = match had {

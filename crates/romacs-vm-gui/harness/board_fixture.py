@@ -31,15 +31,10 @@ PROFILES = (('ring', 250), ('ring', 2500), ('mixed', 250), ('mixed', 2500))
 PROJECTS = 15
 BASE_TIME = 1700000000.0
 SCHEMA_VERSION = 7
-FIXTURE_VERSION = 5
+FIXTURE_VERSION = 6
 INIT = restart_live.INIT.format(extra='', probe=parity_live.lisp_string(str(parity_live.PROBE)))
 
 SCHEMA = (
-    '''create table if not exists queued (session text not null, id text not null,
-         position real not null, item text not null, primary key (session, id))''',
-    '''create table if not exists commands (key text primary key, digest text not null,
-         outcome text not null, at real not null)''',
-    'create index if not exists commands_at on commands (at)',
     '''create table if not exists events (
          session text not null, seq integer not null, t real, kind text, record text not null)''',
     'create index if not exists events_seq on events (session, seq)',
@@ -49,9 +44,6 @@ SCHEMA = (
          session text not null, first_seq integer not null, last_seq integer, t real,
          prompt text, reply text, tools text, cost real, fold text, items text, images text,
          messages text, duration real, primary key (session, first_seq)) without rowid''',
-    '''create table if not exists transcripts (
-         path text primary key, harness text, provider text, config_dir text, id text,
-         cwd text, title text, size integer, mtime real) without rowid''',
 )
 
 PADDING = 'x' * 560

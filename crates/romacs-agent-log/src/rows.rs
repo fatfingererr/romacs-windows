@@ -59,6 +59,9 @@ pub struct SessionRow {
     pub failed: bool,
     pub plan_offer: Option<i64>,
     pub request: Option<String>,
+    pub config_dir: Option<String>,
+    pub harness_session: Option<String>,
+    pub imported_path: Option<String>,
 }
 
 /// Result of an ID-only candidate selection scan (`read_candidates`).
@@ -368,23 +371,8 @@ fn scan_candidates<S: BuildHasher + Sync>(
     filter: CandidateFilter,
 ) -> io::Result<(usize, Vec<CandidateEntry>)> {
     let names = dir_names(root)?;
-    if names.len() < 256 {
-        return Ok(scan_chunk(root_fd, &names, exclude, filter));
-    }
-    // HOST(available_parallelism, pure): size scoped worker pool for parallel directory scan
-    let workers = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get).min(8);
-    let chunk_size = names.len().div_ceil(workers);
-    let results: Vec<(usize, Vec<CandidateEntry>)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = names
-            .chunks(chunk_size)
-            // HOST(pure): spawn pure data-parallel read-only worker over independent session chunks
-            .map(|chunk| scope.spawn(move || scan_chunk(root_fd, chunk, exclude, filter)))
-            .collect();
-        handles.into_iter().filter_map(|h| h.join().ok()).collect()
-    });
-    let mut total = 0usize;
-    let mut out = Vec::new();
-    for (n, chunk) in results {
+    let (mut total, mut out) = (0usize, Vec::new());
+    for (n, chunk) in crate::par_map_chunks(&names, 256, |chunk| scan_chunk(root_fd, chunk, exclude, filter)) {
         total += n;
         out.extend(chunk);
     }
@@ -518,6 +506,9 @@ fn build_row(
         failed: status.is_some_and(|s| matches!(s.get("failed"), Some(Json::String(_) | Json::Bool(true)))),
         plan_offer: status.and_then(|s| json_i64(s, "planOffer")),
         request: options.and_then(|o| json_str(o, "request")),
+        config_dir: json_str(manifest, "configDir"),
+        harness_session: json_str(manifest, "harnessSession"),
+        imported_path: manifest.get("imported").and_then(|v| v.get("path")).and_then(Json::as_str).map(str::to_owned),
     })
 }
 
@@ -611,18 +602,21 @@ pub fn read_candidates<S: BuildHasher + Sync>(
 ///
 /// # Errors
 /// Returns an I/O error if `root` exists but cannot be opened or listed.
-pub fn read_all<S: BuildHasher>(root: &Path, parent: Option<&str>, exclude: &HashSet<String, S>) -> io::Result<Vec<SessionRow>> {
+pub fn read_all<S: BuildHasher + Sync>(root: &Path, parent: Option<&str>, exclude: &HashSet<String, S>) -> io::Result<Vec<SessionRow>> {
     let Some(root_fd) = open_root(root)? else { return Ok(Vec::new()) };
     let names = dir_names(root)?;
-    let (mut rows, mut rel, mut buf) = (Vec::with_capacity(if parent.is_some() { 16 } else { names.len() }), String::with_capacity(64), Vec::with_capacity(4096));
-    for id in &names {
-        if exclude.contains(id) { continue; }
-        if let Some(row) = read_dir_row(root, &root_fd, id, parent, &mut rel, &mut buf)
-            && parent.is_none_or(|p| row.parent.as_deref() == Some(p))
-        {
-            rows.push(row);
+    let mut rows: Vec<SessionRow> = crate::par_map_chunks(&names, 256, |chunk| {
+        let (mut out, mut rel, mut buf) = (Vec::new(), String::with_capacity(64), Vec::with_capacity(4096));
+        for id in chunk {
+            if !exclude.contains(id)
+                && let Some(row) = read_dir_row(root, &root_fd, id, parent, &mut rel, &mut buf)
+                && parent.is_none_or(|p| row.parent.as_deref() == Some(p))
+            {
+                out.push(row);
+            }
         }
-    }
+        out
+    }).into_iter().flatten().collect();
     sort_rows_desc(&mut rows);
     Ok(rows)
 }
@@ -741,6 +735,26 @@ pub fn find_requested<S: BuildHasher>(
         }
     }
     Ok(None)
+}
+
+/// Acquire a non-blocking exclusive `flock` on `root/owner.lock` (`0o600`).
+/// Returns `Ok(Some(file))` when acquired, or `Ok(None)` when another process holds it.
+///
+/// # Errors
+/// Returns an I/O error if `root` cannot be created or `owner.lock` cannot be opened.
+pub fn try_lock_owner(root: &Path) -> io::Result<Option<File>> {
+    // HOST(std::fs, escape): ensure agents state root exists before opening owner.lock
+    std::fs::create_dir_all(root)?;
+    let lock_path = root.join("owner.lock");
+    let flags = rustix::fs::OFlags::RDWR | rustix::fs::OFlags::CREATE | rustix::fs::OFlags::CLOEXEC;
+    let mode = rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR;
+    // HOST(rustix::file, acquisition): open agents state root owner.lock for exclusive flock
+    let fd = rustix::fs::open(&lock_path, flags, mode).map_err(io::Error::from)?;
+    match rustix::fs::flock(&fd, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(Some(File::from(fd))),
+        Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),
+        Err(err) => Err(io::Error::from(err)),
+    }
 }
 
 #[cfg(test)]
@@ -1037,5 +1051,26 @@ mod tests {
         set_mtime(&status_json, 1_700_000_030, 7);
         let (changed5, _) = rows_since(tmp.path(), Some(&next3)).unwrap();
         assert_eq!(changed5, vec!["aa000001"]);
+    }
+
+    #[test]
+    fn row_projects_native_identity_and_owner_lock_excludes_second_open() {
+        let tmp = TempDir::new().unwrap();
+        let d1 = tmp.path().join("aa000001");
+        std::fs::create_dir_all(&d1).unwrap();
+        std::fs::write(
+            d1.join("manifest.json"),
+            json!({"id": "aa000001", "harness": "claude", "configDir": "/c", "harnessSession": "nat-1", "imported": {"path": "/p/1.jsonl"}}).to_string(),
+        ).unwrap();
+        let row = read_one(tmp.path(), "aa000001").unwrap().unwrap();
+        assert_eq!(row.config_dir.as_deref(), Some("/c"));
+        assert_eq!(row.harness_session.as_deref(), Some("nat-1"));
+        assert_eq!(row.imported_path.as_deref(), Some("/p/1.jsonl"));
+
+        let lock1 = try_lock_owner(tmp.path()).unwrap();
+        assert!(lock1.is_some());
+        assert!(try_lock_owner(tmp.path()).unwrap().is_none());
+        drop(lock1);
+        assert!(try_lock_owner(tmp.path()).unwrap().is_some());
     }
 }

@@ -39,78 +39,57 @@
                    '((:type delta :text "Hello" :parent nil :message "m")
                      (:type message-end :message "m" :parent nil))))))
 
-(ert-deftest romacs-agent-history-listed-from-rows-the-scan-aside ()
-  ;; The scan writes a row a transcript; a listing reads the rows, as the
-  ;; scan listed them, and starts the next scan aside; a transcript gone
-  ;; loses its row.  In a batch process the listing is scanned there.
-  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+(ert-deftest romacs-agent-history-lists-directly-without-sqlite ()
+  ;; Direct Rust scan lists Claude transcripts without touching SQLite,
+  ;; caches unchanged heads, filters unloaded manifests via known-native,
+  ;; and drops deleted transcripts on the next scan.
   (let* ((root (make-temp-file "romacs-history-" t))
          (config (expand-file-name "claude" root))
          (process-environment (append (list (concat "XDG_STATE_HOME=" root "/state")) process-environment))
-         (romacs-agent-store--db nil) (romacs-agent-history--made nil)
-         (romacs-agent-history--listing nil) (romacs-agent-history--descriptions (make-hash-table :test #'equal)))
+         (romacs-agent-history--listing nil)
+         (romacs-agent-history--descriptions (make-hash-table :test #'equal)))
     (unwind-protect
-        (cl-letf (((symbol-function 'romacs-agent-history--places) (lambda () (list (list config 'claude "claude" config)))))
+        (cl-letf (((symbol-function 'romacs-agent-history--places)
+                   (lambda () (list (list config 'claude "claude" config))))
+                  ((symbol-function 'sqlite-open) (lambda (&rest _) (error "SQLite must not be opened")))
+                  ((symbol-function 'sqlite-select) (lambda (&rest _) (error "SQLite must not be queried"))))
           (make-directory (romacs-agent--state-root) t)
           (let ((path (romacs-agent-history-tests--transcript config romacs-agent-history-tests--id "hello there")))
-            (should (= (romacs-agent-history-index) 1))
-            (let ((scanned (romacs-agent-history--scan)))
-              (romacs-agent-history--from-rows)
-              (let ((item (car romacs-agent-history--listing)))
-                (should (= (length romacs-agent-history--listing) 1))
-                (should (equal (plist-get item :id) romacs-agent-history-tests--id))
-                (should (equal (plist-get item :title) "hello there"))
-                (should (equal (plist-get item :cwd) "/p/one"))
-                (should (eq (plist-get item :harness) 'claude))
-                (should (equal (plist-get item :path) path))
-                (should (equal (plist-get item :id) (plist-get (car scanned) :id)))))
-            ;; In an editor: the rows, the next scan aside.
-            (let ((noninteractive nil) (romacs-agent-writer-queued nil) (asked 0))
-              (cl-letf (((symbol-function 'romacs-agent-history-index-soon) (lambda () (cl-incf asked)))
-                        ((symbol-function 'romacs-agent-history--scan) (lambda () (error "Scanned here"))))
-                (romacs-agent-history-list))
-              (should (= asked 1))
-              (should (= (length romacs-agent-history--listing) 1)))
-            ;; A session that goes on with it, kept on disk alone (quiet,
-            ;; or ended): not listed.
+            (romacs-agent-history-list)
+            (let ((item (car romacs-agent-history--listing)))
+              (should (= (length romacs-agent-history--listing) 1))
+              (should (equal (plist-get item :id) romacs-agent-history-tests--id))
+              (should (equal (plist-get item :title) "hello there"))
+              (should (equal (plist-get item :cwd) "/p/one"))
+              (should (eq (plist-get item :harness) 'claude))
+              (should (equal (plist-get item :path) path)))
+            ;; Warm relist reuses cached description without re-parsing.
+            (romacs-agent-history-list)
+            (should (= (length romacs-agent-history--listing) 1))
+            ;; An unloaded session continuing it (by imported.path or harnessSession) hides it.
             (let* ((romacs-agent--sessions (make-hash-table :test #'equal))
                    (rdir (expand-file-name "00000001-1111-4111-8111-000000000001" (romacs-agent--state-root))))
-              (should (romacs-agent-history-items))
+              (should (= (length (romacs-agent-history-items)) 1))
               (make-directory rdir t)
               (romacs-agent--write-json (expand-file-name "manifest.json" rdir)
                                         (romacs-mcp--object "id" "00000001-1111-4111-8111-000000000001"
                                                             "harness" "claude" "imported" (romacs-mcp--object "path" path)))
               (should-not (romacs-agent-history-items))
+              (romacs-agent--write-json (expand-file-name "manifest.json" rdir)
+                                        (romacs-mcp--object "id" "00000001-1111-4111-8111-000000000001"
+                                                            "harness" "claude" "configDir" config
+                                                            "harnessSession" romacs-agent-history-tests--id))
+              (should-not (romacs-agent-history-items))
               (delete-directory rdir t))
-            ;; Gone: its row too.
+            ;; Deleted transcript disappears on the next listing.
             (delete-file path)
-            (should (= (romacs-agent-history-index) 0))
-            (romacs-agent-history--from-rows)
+            (romacs-agent-history-list)
             (should-not romacs-agent-history--listing)
-            ;; In a batch process: scanned there.
+            ;; Newly created transcript appears immediately.
             (romacs-agent-history-tests--transcript config romacs-agent-history-tests--id "again")
             (romacs-agent-history-list)
             (should (equal (plist-get (car romacs-agent-history--listing) :title) "again"))))
-      (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
       (delete-directory root t))))
-
-(ert-deftest romacs-agent-history-a-scan-gets-the-editors-settings ()
-  ;; A batch process reads no init: it is given the providers, T3's
-  ;; settings file and the listing's size, readable as they are.
-  (let ((romacs-agent-providers '(t3 (:name "x" :harness claude)))
-        (romacs-agent-history-limit 7))
-    (let ((form (car (read-from-string (romacs-agent-history--settings)))))
-      (let ((romacs-agent-providers nil) (romacs-agent-history-limit nil))
-        (eval form t)
-        (should (equal romacs-agent-providers '(t3 (:name "x" :harness claude))))
-        (should (= romacs-agent-history-limit 7)))))
-  ;; T3's settings file unset here: not given, the process keeps its default.
-  (when (boundp 'romacs-agent-t3-settings)
-    (let ((form (let ((romacs-agent-t3-settings "/x.json")) (romacs-agent-history--settings))))
-      (should (string-search "\"/x.json\"" form))))
-  (let ((form (cl-letf (((symbol-function 'boundp) (lambda (s) (not (eq s 'romacs-agent-t3-settings)))))
-                (romacs-agent-history--settings))))
-    (should-not (string-search "romacs-agent-t3-settings" form))))
 
 (ert-deftest romacs-agent-history-scans-each-harness-at-a-shared-root ()
   (let* ((root (make-temp-file "romacs-history-" t))
@@ -1444,40 +1423,52 @@ replacement prompt branching from the first."
             (should (string-search "(t t)" (buffer-string)))))
       (delete-directory root t))))
 
-(ert-deftest romacs-agent-history-a-waited-listing-reads-what-the-scan-wrote ()
-  ;; A listing that waits for the scan aside reads the rows the scan wrote,
-  ;; its process ended whether or not its sentinel has run yet.
-  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+(ert-deftest romacs-agent-history-codex-head-escalates-without-sqlite ()
+  ;; Direct Rust scan escalates past 128 KiB to find a Codex prompt without SQLite.
   (let* ((root (make-temp-file "romacs-history-" t))
-         (config (expand-file-name "claude" root))
-         (process-environment (append (list (concat "XDG_STATE_HOME=" root "/state")) process-environment))
-         (romacs-agent-store--db nil) (romacs-agent-history--made nil)
-         (romacs-agent-history--listing nil) (romacs-agent-history--descriptions (make-hash-table :test #'equal)))
+         (day (expand-file-name "sessions/2026/11/03" root))
+         (id "01234567-89ab-4cde-8012-3456789abcde")
+         (path (expand-file-name (format "rollout-2026-11-03-%s.jsonl" id) day))
+         (romacs-agent-history--listing nil)
+         (romacs-agent-history--descriptions (make-hash-table :test #'equal)))
     (unwind-protect
-        (cl-letf (((symbol-function 'romacs-agent-history--places) (lambda () (list (list config 'claude "claude" config)))))
-          (make-directory (romacs-agent--state-root) t)
-          (romacs-agent-history-tests--transcript config romacs-agent-history-tests--id "hello there")
-          (let ((noninteractive nil) (romacs-agent-writer-queued nil))
-            ;; The scan aside: it writes the rows and has ended, its
-            ;; sentinel, which would read them, not run.
-            (cl-letf (((symbol-function 'romacs-agent-history-index-soon) (lambda () (romacs-agent-history-index)))
-                      ((symbol-function 'romacs-agent-history-indexing-p) #'ignore))
-              (romacs-agent-history-list t)))
-          (should (equal (mapcar (lambda (item) (plist-get item :title)) romacs-agent-history--listing) '("hello there"))))
-      (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
+        (cl-letf (((symbol-function 'romacs-agent-history--places)
+                   (lambda () (list (list root 'codex "codex" root))))
+                  ((symbol-function 'sqlite-open) (lambda (&rest _) (error "SQLite must not be opened"))))
+          (make-directory day t)
+          (with-temp-file path
+            (insert (format "{\"type\":\"session_meta\",\"payload\":{\"id\":\"%s\",\"cwd\":\"/late\"}}\n" id)
+                    (format "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"content\":\"%s\"}}\n" (make-string 140000 ?a))
+                    "{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"found late\"}}\n"))
+          (romacs-agent-history-list)
+          (should (= (length romacs-agent-history--listing) 1))
+          (should (equal (plist-get (car romacs-agent-history--listing) :title) "found late"))
+          (should (equal (plist-get (car romacs-agent-history--listing) :cwd) "/late")))
       (delete-directory root t))))
 
-(ert-deftest romacs-agent-history-the-scan-aside-waits-out-the-lock ()
-  ;; The batch scan writes its rows past another's lock on the store: one
-  ;; refused for it is done again until written, with the long wait.
-  (let ((tries 0) (patience nil))
-    (cl-letf (((symbol-function 'romacs-agent-history-index)
-               (lambda ()
-                 (setq patience romacs-agent-store-patience)
-                 (if (< (cl-incf tries) 3) (signal 'sqlite-locked-error '("database is locked")) 4))))
-      (should (string-search "4 transcripts" (with-output-to-string (romacs-agent-history-index-batch)))))
-    (should (= tries 3))
-    (should (= patience romacs-agent-store-patient))))
+(ert-deftest romacs-agent-history-unreadable-transcript-is-not-cached-as-untitled ()
+  ;; S5B-05: a temporary read failure on a transcript is never cached as
+  ;; untitled; once readable again with the same mtime/size, relisting finds
+  ;; its real title.
+  (skip-unless (and (fboundp 'set-file-modes) (not (eql (user-uid) 0))))
+  (let* ((config (make-temp-file "romacs-history-s5b05-" t))
+         (romacs-agent-history--listing nil)
+         (romacs-agent-history--descriptions (make-hash-table :test #'equal)))
+    (unwind-protect
+        (cl-letf (((symbol-function 'romacs-agent-history--places)
+                   (lambda () (list (list config 'claude "claude" config)))))
+          (let ((path (romacs-agent-history-tests--transcript config romacs-agent-history-tests--id "real title")))
+            (set-file-modes path #o000)
+            (unwind-protect
+                (progn
+                  (romacs-agent-history-list)
+                  (should-not (gethash path romacs-agent-history--descriptions))
+                  (set-file-modes path #o600)
+                  (romacs-agent-history-list)
+                  (should (= (length romacs-agent-history--listing) 1))
+                  (should (equal (plist-get (car romacs-agent-history--listing) :title) "real title")))
+              (ignore-errors (set-file-modes path #o600)))))
+      (delete-directory config t))))
 
 (ert-deftest romacs-agent-history-arrivals-are-rounds-of-their-own ()
   ;; A notification Claude Code wrote into a transcript: an arrival, a

@@ -715,7 +715,7 @@ impl Vm {
     /// properties (`Properties::graft'), in a buffer that `takes_prepared',
     /// after its hooks, BEFORE the markers there or after. Returns the
     /// characters inserted.
-    pub(crate) fn insert_prepared(&mut self, text: &[u8], layers: Vec<(Key, crate::properties::Runs)>, before: bool) -> Faulty<i64> {
+    pub(crate) fn insert_prepared(&mut self, text: &[u8], runs: Vec<(usize, Vec<(Key, Value)>)>, before: bool) -> Faulty<i64> {
         let buffer = self.current_buffer_value()?;
         let index = buffer.index(0).map_err(Fault::Error)? - 1;
         let unmodified = !self.buffer_state(buffer).map_err(Fault::Error)?.modified();
@@ -724,11 +724,20 @@ impl Vm {
             let mut target = vm.text_at_mut(index)?;
             let at = target.read().point();
             target.replace_with_bias(at..at, text, before)?;
-            if !layers.is_empty() {
-                let uninterned = layers.iter().any(|(k, _)| vm.is_uninterned_key(*k));
-                let runs = crate::store_val::layers_to_store_runs(&mut vm.store_pool, text.len(), layers);
+            if runs.iter().any(|(_, p)| !p.is_empty()) {
+                let uninterned = runs.iter().any(|(_, p)| p.iter().any(|&(k, _)| vm.is_uninterned_key(k)));
+                let built: Vec<_> = runs.into_iter().map(|(len, pairs)| {
+                    let set = if pairs.is_empty() {
+                        romacs_store::PropSet::default()
+                    } else {
+                        let sp: Vec<_> = pairs.into_iter().map(|(k, v)| (crate::store_val::store_key(k), vm.store_pool.intern(v), romacs_store::Typed::None)).collect();
+                        romacs_store::PropSet::from_pairs(&sp)
+                    };
+                    (len, set)
+                }).collect();
+                let store_runs = romacs_store::Runs::from_runs(built);
                 if let Object::Buffer(t) = vm.objects.entry_mut(index) {
-                    t.prop_splice(at.0..at.0 + text.len(), runs, uninterned);
+                    t.prop_splice(at.0..at.0 + text.len(), store_runs, uninterned);
                 }
             }
             vm.display_state.version += 1;

@@ -1,4 +1,4 @@
-use romacs_vm::{Form, ImageRegion, Vm};
+use romacs_vm::{Form, Vm};
 fn form(s: &str) -> Form {
     Form::from_json(serde_json::from_str(s).unwrap()).unwrap()
 }
@@ -98,29 +98,4 @@ fn idle_literals_and_entry_cache_copies_survive_compaction() {
     assert_eq!(vm.execute(drop).unwrap().as_integer().unwrap(), 99);
     vm.collect_garbage();
     assert_eq!(vm.execute(call).unwrap().as_integer().unwrap(), 99);
-}
-#[test]
-fn read_only_graph_is_shared_while_worker_heaps_collect() {
-    // Record 0 -> record 1 -> nil; not a permanent leaf.
-    let words: [u64; 4] = [(7 << 3) | 1, (1 << 63) | (1 << 3) | 3, (42 << 3) | 1, 0];
-    let image = ImageRegion::from_bytes(words.into_iter().flat_map(u64::to_le_bytes).collect()).unwrap();
-    assert!(image.reference(2).is_err());
-    let threads: Vec<_> = (0..2).map(|_| {
-        let image = image.clone();
-        std::thread::spawn(move || {
-            let mut vm = Vm::new();
-            vm.attach_image(image.clone()).unwrap();
-            vm.declare_special("world", image.reference(0).unwrap());
-            vm.set_collection_floor(1);
-            let f = vm.compile(&form(r#"["let",[["i",0]],["while",["<","i",50000],["cons","i","world"],["setq","i",["1+","i"]]],["car",["cdr","world"]]]"#)).unwrap();
-            assert_eq!(vm.execute(f).unwrap().as_integer().unwrap(), 42);
-            vm.collect_garbage();
-            assert_eq!(vm.heap_objects(), 0);
-            let f = vm.compile(&form(r#"["nreverse","world"]"#)).unwrap();
-            assert!(vm.execute(f).unwrap_err().contains("Attempt to modify read-only object"));
-        })
-    }).collect();
-    for thread in threads {
-        thread.join().unwrap();
-    }
 }
