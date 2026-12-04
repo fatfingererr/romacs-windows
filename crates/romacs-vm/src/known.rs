@@ -361,7 +361,6 @@ known! {
     RomacsProcessDispatches = "romacs--process-dispatches",
     RomacsStatusNotify = "romacs--status-notify",
     RomacsDrainProcess = "romacs--drain-process",
-    RomacsProcWait = "romacs--proc-wait",
     RomacsReadProcessOutput = "romacs--read-process-output",
     // What the native read hands on (prims/process_read.rs).
     RomacsHandleProcessOutput = "romacs--handle-process-output",

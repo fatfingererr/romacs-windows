@@ -162,7 +162,7 @@ as GNU's read_char does before it blocks."
                   (setq waiting nil)
                 (let ((slice (if end (min 0.1 (- end now)) 0.1)))
                   (if pump (romacs--wait-reading-process-output slice nil 0 t)
-                    (romacs--proc-wait nil nil slice t))))))
+                    (romacs--proc-select nil nil slice t))))))
           ;; A slice may oversleep past the deadline: what fell due runs once
           ;; more before the read gives up.
           (unless (or event seconds (romacs--unread-p)) (romacs--timer-check)))

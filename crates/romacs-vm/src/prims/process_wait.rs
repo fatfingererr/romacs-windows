@@ -2,8 +2,7 @@
 //! with no redisplay and no WAIT_FOR_CELL. A round's checks, its timer
 //! deadline and a zero select run here with no Lisp; a ripe timer, a
 //! status change, the output read (with its filter) and a connection's end
-//! are Lisp calls, and a select that can block is `romacs--proc-wait''s
-//! lend.
+//! are Lisp calls, and a select that can block parks (`Step::Park`).
 use super::*;
 use crate::prim::leaf::Select;
 use crate::subprocess::Slot;
@@ -13,7 +12,7 @@ type Faulty<T> = std::result::Result<T, Fault>;
 
 /// The variables and symbols the wait reads, each resolved as the VM
 /// starts (`Vm::capture_symbol_slots`).
-pub(crate) const WAIT_NAMES: [Known; 22] = [
+pub(crate) const WAIT_NAMES: [Known; 21] = [
     Known::RomacsProcessDispatches,
     Known::UnreadCommandEvents,
     Known::RomacsSpecialEvents,
@@ -21,7 +20,6 @@ pub(crate) const WAIT_NAMES: [Known; 22] = [
     Known::RomacsTimerCheck,
     Known::RomacsStatusNotify,
     Known::RomacsDrainProcess,
-    Known::RomacsProcWait,
     Known::RomacsReadProcessOutput,
     Known::RomacsConnectFinished,
     Known::RomacsTlsFinished,
