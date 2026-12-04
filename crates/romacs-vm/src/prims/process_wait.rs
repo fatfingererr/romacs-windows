@@ -95,6 +95,8 @@ fn micros_of(seconds: f64) -> i64 {
 }
 
 impl Wait {
+    /// How many registers `save` writes.
+    const SAVED: usize = 14;
     fn new(cx: &mut Leaf<'_>, limit: Limit, seconds: f64, wait_proc: Value, just: i64) -> Faulty<Wait> {
         let prev_nbytes = if wait_proc == Value::NIL { 0 } else { cx.process_nbytes(wait_proc)? };
         Ok(Wait {
@@ -326,13 +328,48 @@ fn before_select(cx: &mut Leaf<'_>, mut wait: Wait) -> Faulty<Flow> {
         _ => wait.got_output_end = None,
     }
     if wait.timeout > 0 {
-        #[expect(clippy::cast_precision_loss, reason = "a wait's seconds, as Lisp's float")]
-        let seconds = cx.float(wait.timeout as f64 / 1e6);
-        let args = [wait.wait_proc, flag(wait.just != 0), seconds, flag(wait.read_kbd), wait.send_proc];
-        return call(cx, Known::RomacsProcWait, &args, selected, &wait);
+        return select(cx, wait);
     }
     let ready = poll(cx, &wait)?;
     after_select(cx, wait, ready)
+}
+
+/// The select that can block: a park on what it waits for (`Step::Park`),
+/// its answer taken from what woke it (`polled`). One already past its
+/// deadline polls in place.
+fn select(cx: &mut Leaf<'_>, wait: Wait) -> Faulty<Flow> {
+    #[expect(clippy::cast_precision_loss, reason = "a wait's seconds, as Lisp's float")]
+    let seconds = wait.timeout as f64 / 1e6;
+    let just_this = wait.just != 0;
+    match cx.process_select_prepare(wait.wait_proc, just_this, Some(seconds), wait.read_kbd, wait.send_proc)? {
+        Select::Answer(ready) => after_select(cx, wait, ready),
+        Select::Wait(fds, deadline) if deadline.is_some_and(|end| end <= crate::quit::past()) => {
+            let args = (wait.wait_proc, just_this, wait.read_kbd, wait.send_proc);
+            let ready = super::process::select_in_place(cx, args, super::process::select_wait(fds, deadline))?;
+            after_select(cx, wait, ready)
+        }
+        Select::Wait(fds, deadline) => {
+            let mut saved = wait.save(cx)?;
+            for &(fd, events) in &fds {
+                saved.extend([fixnum(i64::from(fd))?, fixnum(i64::from(events))?]);
+            }
+            Ok(Flow::Step(Step::Park { wait: super::process::select_wait(fds, deadline), then: polled, saved }))
+        }
+    }
+}
+
+/// The select's answer from what woke its park: its descriptors follow the
+/// wait's saved state.
+fn polled(cx: &mut Leaf<'_>, woke: Value, saved: &[Value]) -> Next {
+    let wait = Wait::load(saved);
+    let int = |v: Value| v.integer_value().unwrap_or(-1);
+    let fds: Vec<(std::os::fd::RawFd, i16)> = saved[Wait::SAVED..].chunks_exact(2)
+        .map(|pair| (i32::try_from(int(pair[0])).unwrap_or(-1), i16::try_from(int(pair[1])).unwrap_or(0)))
+        .collect();
+    let ready = crate::park::woke_events(cx, woke);
+    let ready = cx.process_select_finish(wait.wait_proc, wait.just != 0, wait.read_kbd, wait.send_proc, &fds, ready)?;
+    let flow = after_select(cx, wait, ready)?;
+    resume(cx, flow)
 }
 
 fn drained_wait(cx: &mut Leaf<'_>, got: Value, saved: &[Value]) -> Next {
@@ -349,11 +386,6 @@ fn poll(cx: &mut Leaf<'_>, wait: &Wait) -> Faulty<Value> {
         Select::Answer(value) => Ok(value),
         Select::Wait(fds, deadline) => super::process::select_in_place(cx, args, super::process::select_wait(fds, deadline)),
     }
-}
-
-fn selected(cx: &mut Leaf<'_>, ready: Value, saved: &[Value]) -> Next {
-    let flow = after_select(cx, Wait::load(saved), ready)?;
-    resume(cx, flow)
 }
 
 /// What the select found: the wait's end, nothing, a connection's end, a

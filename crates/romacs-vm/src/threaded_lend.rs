@@ -56,6 +56,11 @@ impl<'x> Pc<'x> {
     pub(super) fn get(self) -> *const Inst {
         self.0
     }
+    /// `K_CODE[I]`: a continuation activation's own instruction, static, so
+    /// good wherever the current frame is such an activation.
+    pub(super) fn k_code(i: usize) -> Pc<'static> {
+        Pc(&raw const K_CODE[i], PhantomData)
+    }
     #[inline(always)]
     fn inst(self) -> &'x Inst {
         // SAFETY: `new`'s contract: a live instruction for 'x.
@@ -162,6 +167,24 @@ impl Engine<'_> {
         self.code.resize_with(self.vm.functions.len(), Code::none);
         out
     }
+}
+
+/// Leave ENGINE parked at a `Step::Park` (`execute_args_inner`): its state
+/// and code go to the Vm, its registers stay where they are in its turn's
+/// file, and nothing it bound or caught is unwound.
+pub(super) fn park_engine(engine: &mut Engine<'_>) {
+    engine.suspend_code();
+}
+/// Take a parked ENGINE's state back (`park_engine`), its running
+/// activation and first register read from the record.
+pub(super) fn restore_parked(engine: &mut Engine<'_>) {
+    let record = engine.vm.mutator_rest.suspended.last().expect("a parked engine's suspended state");
+    let (function, regs, file) = (record.function, record.regs, record.file);
+    debug_assert_eq!(file, engine.vm.mutator.stack.depth(), "a parked engine's file is its turn's current one");
+    engine.function = function;
+    engine.regs = engine.vm.mutator.stack.as_mut_ptr().wrapping_add(regs);
+    engine.resume_code();
+    engine.code.resize_with(engine.vm.functions.len(), Code::none);
 }
 
 /// An embedder's request, from no engine: BODY holds the top-level permission
@@ -423,6 +446,15 @@ pub(super) fn deferred(e: &mut Engine<'_>, function: usize) -> Result<()> {
 pub(super) fn collect<'b>(m: &mut Orch<'_, 'b, '_>, _gc: Gc<'_, 'b>, until_key: bool) -> bool {
     // REENTRY(collect_until_key, collector): the facade's collection: the code is suspended, its roots traced
     m.raw(&EngineKey).code_suspended(|vm| vm.collect_until_key(&mut [], until_key))
+}
+
+/// A parked step's wait made in place, where its engine may not park
+/// (`Step::Park`): as a reading primitive's wait is, its code suspended.
+pub(super) fn block_engine<'b>(m: &mut Orch<'_, 'b, '_>, _gc: Gc<'_, 'b>) -> std::result::Result<Vec<i16>, i32> {
+    let e = m.raw(&EngineKey);
+    let wait = e.park.take().expect("a parked step's wait");
+    // REENTRY(block_at_turn_lend, suspended): the engine's code is suspended and its continuation's Values are in registers; the wait carries descriptors
+    e.code_suspended(|vm| vm.block_at_turn_lend(&wait)).map_err(|e| e.raw_os_error().unwrap_or(libc::EIO))
 }
 
 pub(super) fn nested_input(m: &mut Orch<'_, '_, '_>) -> Result<()> {

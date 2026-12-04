@@ -144,6 +144,15 @@ pub(crate) enum Step {
     /// copied: a walk calling each member with the same arguments (a hook)
     /// changes one register a member.
     Again { f: Value, register: usize, value: Value },
+    /// Wait for WAIT, then run `then` with what it woke with (`park::woke`)
+    /// and `saved`. At an entry that may park (`Vm::may_park`), the engine
+    /// leaves without unwinding and its turn waits off the native stack
+    /// (`park.rs`); anywhere else it blocks in place, as a lend would.
+    Park {
+        wait: crate::quit::WaitRecord,
+        then: Then,
+        saved: Vec<Value>,
+    },
 }
 /// A protected call's continuations and its guard, a primitive's const
 /// (`&CONST` is `'static`): `Step::Protected` stays the size of `Call`,
@@ -3088,7 +3097,7 @@ mod tests {
             Body::Reader(_) => unreachable!("the arity fixtures declare no reading primitive"),
             Body::Call(f) => match f(&mut cx, args)? {
                 Step::Done(v) => Ok(v),
-                Step::Call { .. } | Step::Protected { .. } | Step::Again { .. } | Step::Handle { .. } | Step::Collect | Step::CollectIdle | Step::Safepoint => panic!("expected immediate test result"),
+                Step::Call { .. } | Step::Protected { .. } | Step::Again { .. } | Step::Handle { .. } | Step::Park { .. } | Step::Collect | Step::CollectIdle | Step::Safepoint => panic!("expected immediate test result"),
             },
         }
     }

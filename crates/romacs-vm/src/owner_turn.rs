@@ -5,6 +5,9 @@ use crate::{Result, Value, Vm, binding_exchange::ParkedBindings, command_loop::{
 #[derive(Default)]
 pub(super) struct Turns {
     pub(super) parked: Vec<ParkedTurn>,
+    /// Turns parked at a wait of their own, each resumed on its own when its
+    /// wait ends (`park.rs`).
+    pub(super) waiting: std::collections::BTreeMap<romacs_core::TurnId, ParkedTurn>,
     pub(super) spare: Vec<MutatorRest>,
     pub(super) owner: Option<Value>,
     pub(super) publish_busy: bool,
@@ -28,17 +31,17 @@ pub(super) struct Turns {
 }
 
 impl Turns {
-    /// Every parked turn, for the collector and world checks.
+    /// Every parked turn: a lend's callers and the turns waiting at a park.
     pub(super) fn all(&self) -> impl Iterator<Item = &ParkedTurn> {
-        self.parked.iter()
+        self.parked.iter().chain(self.waiting.values())
     }
 
     pub(super) fn all_mut(&mut self) -> impl Iterator<Item = &mut ParkedTurn> {
-        self.parked.iter_mut()
+        self.parked.iter_mut().chain(self.waiting.values_mut())
     }
 
     pub(super) fn none_parked(&self) -> bool {
-        self.parked.is_empty()
+        self.parked.is_empty() && self.waiting.is_empty()
     }
 }
 
@@ -110,7 +113,7 @@ impl Vm {
     /// The running turn's state taken out of the VM, a fresh pair in its
     /// place: mutator and rest, bindings, loader, macro, typing, keys and
     /// command context.
-    fn take_turn(&mut self, bindings: ParkedBindings, current: Value, command_variables: [Value; 9], wait: Option<&WaitRecord>) -> ParkedTurn {
+    pub(super) fn take_turn(&mut self, bindings: ParkedBindings, current: Value, command_variables: [Value; 9], wait: Option<&WaitRecord>) -> ParkedTurn {
         let mut next = Mutator::new();
         let debug_events = self.debug_event_mask();
         next.process_signals = false;
@@ -144,7 +147,7 @@ impl Vm {
     }
 
     /// A fresh turn's command context: no quit, no command, no match data.
-    fn fresh_turn_context(&mut self) {
+    pub(super) fn fresh_turn_context(&mut self) {
         self.set_var(self.known_captured(Known::QuitFlag), Value::NIL);
         let zero = Value::integer(0).unwrap_or(Value::NIL);
         let reset = self.restore_turn_command_variables([Value::NIL, Value::NIL, zero, zero, Value::NIL, Value::NIL, Value::NIL, Value::NIL, Value::NIL]);
@@ -169,7 +172,7 @@ impl Vm {
 
     /// PARKED's state back in the VM, the pair it replaces among the spares
     /// (`take_turn`).
-    fn put_turn(&mut self, mut parked: ParkedTurn) {
+    pub(super) fn put_turn(&mut self, mut parked: ParkedTurn) {
         self.mutator.backtrace.hand_off_tokens(&mut parked.mutator.backtrace);
         self.mutator = parked.mutator;
         let rest = std::mem::replace(&mut self.mutator_rest, parked.rest);

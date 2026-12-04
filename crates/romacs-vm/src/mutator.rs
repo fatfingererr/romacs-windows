@@ -191,6 +191,10 @@ pub(crate) struct Mutator {
     /// whose own Values the write roots (`threaded::watched_write`).
     // GC_CLASS(Free)
     pub(crate) rooted_write: bool,
+    /// Whether this run's outermost engine may leave at a `Step::Park` for
+    /// its turn to wait off the native stack (`Vm::may_park`).
+    // GC_CLASS(Free)
+    pub(crate) parkable: bool,
     /// A native call's writes its watchers will hear (`watchers.rs`), each with
     /// the buffer current then, until the engine that called it completes it.
     /// Never traced: no collection runs while it holds any (`may_collect`).
@@ -281,6 +285,7 @@ impl Mutator {
             quit: gap_probe::as_hosted(std::sync::Arc::default()),
             quit_unwinding: Default::default(),
             rooted_write: Default::default(),
+            parkable: false,
             deferred_writes: Default::default(),
             step_bound: 0,
             unwinding: Default::default(),
@@ -321,6 +326,10 @@ pub(crate) struct MutatorRest {
     /// forwarded in place, and dropped with the engine by a caught panic.
     // GC_CLASS(Root)
     pub(crate) suspended: Vec<threaded::Suspended>,
+    /// The engine this turn parked at a `Step::Park`, whose suspended record
+    /// is on top of `suspended`, until it resumes (`park.rs`).
+    // GC_CLASS(Free)
+    pub(crate) parked_engine: Option<Box<threaded::ParkedEngine>>,
     /// The compiled regexp patterns this mutator's searches use
     /// (`regexp.rs`): their SIMD searchers hold function pointers, and a
     /// pattern whose syntax table a collection may move goes at every

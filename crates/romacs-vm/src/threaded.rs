@@ -222,6 +222,7 @@ mod control_tests {
             inline_bodies: vec![],
             free_entries: vec![],
             symbol_entries: [SymbolEntry::default(); SYMBOL_ENTRIES],
+            park: None,
             #[cfg(debug_assertions)]
             resume: None,
         }
@@ -344,6 +345,7 @@ mod control_tests {
             inline_bodies: vec![],
             free_entries: vec![],
             symbol_entries: [SymbolEntry::default(); SYMBOL_ENTRIES],
+            park: None,
             #[cfg(debug_assertions)]
             resume: None,
         };
@@ -1588,6 +1590,9 @@ pub(super) struct Engine<'a> {
     free_entries: Vec<usize>,
     /// Symbols' resolutions, remembered (`SymbolEntry`).
     symbol_entries: [SymbolEntry; SYMBOL_ENTRIES],
+    /// A `Step::Park`'s wait, from its layout (`take_step`) until the engine
+    /// parks or blocks on it (`park_or_block`).
+    park: Option<crate::quit::WaitRecord>,
     #[cfg(debug_assertions)]
     resume: Option<(*mut Value, *const Inst)>,
 }
@@ -1810,7 +1815,7 @@ impl Vm {
 
     pub(super) fn programs_mut(&mut self) -> impl Iterator<Item = &mut Program> {
         std::iter::once(&mut self.mutator_rest)
-            .chain(self.owner_turns.parked.iter_mut().map(|turn| &mut turn.rest))
+            .chain(self.owner_turns.parked.iter_mut().chain(self.owner_turns.waiting.values_mut()).map(|turn| &mut turn.rest))
             .chain(&mut self.owner_turns.spare)
             .flat_map(|rest| std::iter::once(&mut rest.execution).chain(&mut rest.spare_programs))
     }
@@ -1840,18 +1845,26 @@ pub(super) fn execute_args_once(vm: &mut Vm, function: usize, args: &[Value]) ->
     execute_args_as(vm, function, args, true)
 }
 fn execute_args_as(vm: &mut Vm, function: usize, args: &[Value], once: bool) -> Result<Value> {
+    execute_entry(vm, Entry::Call(function, args), once)
+}
+/// Resume PARKED on what woke its wait (`park.rs`): `Value::UNBOUND` when
+/// it parked again (`MutatorRest::parked_engine`).
+pub(crate) fn resume_parked(vm: &mut Vm, parked: Box<ParkedEngine>, woke: std::result::Result<Vec<i16>, i32>) -> Result<Value> {
+    execute_entry(vm, Entry::Resume(parked, woke), false)
+}
+fn execute_entry(vm: &mut Vm, entry: Entry<'_>, once: bool) -> Result<Value> {
     // Native reentry (eval/load/macro expansion) shares the Lisp budget, but
     // receives another native stack segment before Rust can exhaust it: as
     // `stacker::maybe_grow`, with the room read once, the engine's native
     // floor taken from it. On a new segment the engine reads its own.
     match stacker::remaining_stack() {
-        Some(room) if room >= 256 * 1024 => execute_args_on(vm, function, args, eval_depth::native_stack_floor_from(room), once),
-        _ => stacker::grow(2 * 1024 * 1024, || execute_args_on(vm, function, args, eval_depth::native_stack_floor(), once)),
+        Some(room) if room >= 256 * 1024 => execute_args_on(vm, entry, eval_depth::native_stack_floor_from(room), once),
+        _ => stacker::grow(2 * 1024 * 1024, || execute_args_on(vm, entry, eval_depth::native_stack_floor(), once)),
     }
 }
 /// `execute_args` on a native stack segment with room: an engine there
 /// refuses to run below FLOOR (`Engine::native_floor`).
-fn execute_args_on(vm: &mut Vm, function: usize, args: &[Value], floor: usize, once: bool) -> Result<Value> {
+fn execute_args_on(vm: &mut Vm, entry: Entry<'_>, floor: usize, once: bool) -> Result<Value> {
     let saved = vm.mutator.eval_depth;
     vm.mutator.eval_depth = saved.saturating_add(1);
     let result = if vm.check_eval_depth().is_err() {
@@ -1866,7 +1879,7 @@ fn execute_args_on(vm: &mut Vm, function: usize, args: &[Value], floor: usize, o
         // panic's count is `Vm::catching`'s to put back, as `eval_depth` is.
         vm.mutator.entries += 1;
         let _lisp = crate::stall_sample::NativeGuard::enter(0);
-        let result = vm.outside_quit_scope(|vm| execute_args_inner(vm, function, args, floor, once));
+        let result = vm.outside_quit_scope(|vm| execute_args_inner(vm, entry, floor, once));
         vm.mutator.entries -= 1;
         result
     };
@@ -1906,123 +1919,219 @@ fn lower_entry_program(vm: &mut Vm, function: usize) -> Result<(Program, bool)> 
     Ok((program, spare))
 }
 
+/// What an engine run starts from: FUNCTION called on ARGS, or an engine
+/// parked at a `Step::Park` resumed on what woke its wait (`park.rs`).
+pub(super) enum Entry<'x> {
+    Call(usize, &'x [Value]),
+    Resume(Box<ParkedEngine>, std::result::Result<Vec<i16>, i32>),
+}
+/// What the driver marks at an engine's entry and gives back as it ends.
+#[derive(Clone, Copy)]
+struct Marks {
+    dynamic: usize,
+    handlers: usize,
+    backtrace: usize,
+    frames_base: usize,
+    /// Whether its program is a spare, given straight back when ONCE.
+    spare: bool,
+    once: bool,
+    rooted_write: bool,
+}
+/// An engine that left its driver at a `Step::Park` without unwinding
+/// (`lend::park_engine`): its code and its registers' place are the
+/// suspended record on top of `MutatorRest::suspended`, and its frames,
+/// bindings and registers stay in its turn's mutator pair, which moves as a
+/// whole (`Vm::take_turn`). The rest is here, all plain.
+pub(crate) struct ParkedEngine {
+    marks: Marks,
+    pub(crate) wait: crate::quit::WaitRecord,
+    inline_bodies: Vec<Option<InlineBody>>,
+    free_entries: Vec<usize>,
+    native_mark: Option<usize>,
+    apply_mark: Option<usize>,
+    depth_base: usize,
+    dynamic: usize,
+    controls_base: usize,
+    budget: i64,
+    propagate: bool,
+}
 // Out of line in every profile: the engine's driver, named in the dispatch
 // lint (`dispatch_tests::DRIVER`), and called from both stack paths.
 #[inline(never)]
-fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor: usize, once: bool) -> Result<Value> {
+fn execute_args_inner(vm: &mut Vm, entry: Entry<'_>, native_floor: usize, once: bool) -> Result<Value> {
     // SAFETY: an unconverted caller's entry: its file's census rows say what
     // it keeps across the run.
     let mut gc: crate::brand::Gc<'_, '_> = unsafe { crate::brand::Gc::unchecked() };
     vm.mutator.execution_fatal = false;
-    vm.require_live_function(function)?;
-    if vm.functions[function].lazy.is_some() {
-        // Nested macro calls get their own engines and must not consume this
-        // execution's propagation request. The open builder holds collection.
-        let propagate = std::mem::take(&mut vm.mutator.propagate_next);
-        // REENTRY(force_lazy, held): an open compiler builder holds collection; ARGS are kept across it and copied to the registers after
-        let forced = vm.force_lazy(function);
-        vm.mutator.propagate_next = propagate;
-        forced?;
-    }
-    if let Err(error) = vm.materialize_image_function(function) {
-        vm.mutator.execution_fatal = true;
-        return Err(error);
-    }
-    let (mut program, spare) = lower_entry_program(vm, function)?;
-    let width = vm.functions[function].regs;
-    debug_assert!(args.len() <= width.max(1), "an entry passes at most its function's registers");
-    let size = width.max(args.len()).checked_add(WINDOW).ok_or("register storage overflow")?.next_power_of_two();
-    vm.mutator.stack.enter(std::mem::take(&mut program.registers), size, args, width.max(args.len()).min(program.dirty));
-    let regs = vm.mutator.stack.as_mut_ptr();
-    let stack_used = width.max(args.len()).max(program.dirty);
-    let used_limit = file_limit(&vm.mutator.stack)
-        .min((regs as usize).saturating_add(stack_used.saturating_mul(std::mem::size_of::<Value>())));
-    let mark = vm.mutator.dynamic.len();
-    let handler_mark = vm.mutator.signal_handlers.len();
-    let backtrace_mark = vm.mutator.backtrace.frames.len();
-    let frames_base = vm.mutator_rest.frames.len();
-    let depth_base = vm.mutator.eval_depth;
-    let vm_propagate = std::mem::take(&mut vm.mutator.propagate_next);
-    let mut engine = Engine {
-        stack_used,
-        used_limit,
-        spread_end: 0,
-        call_flags: 0,
-        depth_base,
-        depth_offset: depth_base.wrapping_sub(frames_base).wrapping_add(1),
-        vm,
-        code: program.code,
-        frames_base,
-        native_mark: None,
-        apply_function: None,
-        apply_mark: None,
-        regs,
-        function,
-        dynamic: mark,
-        error: None,
-        fatal_image_failure: false,
-        escape: None,
-        escape_hooked: false,
-        failed_eval_depth: None,
-            leaf_fault: None,
-        native_floor,
-        propagate: vm_propagate,
-        controls: Vec::new(),
-        controls_base: 0,
-        budget: 10_000,
-        entries: program.entries,
-        inline_bodies: program.inline_bodies,
-        free_entries: program.free_entries,
-        symbol_entries: [SymbolEntry::default(); SYMBOL_ENTRIES],
-        #[cfg(debug_assertions)]
-        resume: None,
-    };
-    // This engine holds collection until it suspends; a writer's rooted
-    // watcher notification does not extend into it.
-    engine.vm.mutator.running_engines += 1;
-    let rooted_write = std::mem::take(&mut engine.vm.mutator.rooted_write);
-    if engine.vm.stress_due() && engine.vm.may_collect(1) {
-        orchestrate(Eng::lend(&mut engine, gc.by_ref()), (), entry_collect, done);
-    }
-    // A poll allocation asked for (`Vm::poll_requested`) outlives the engine
-    // that asked: an entry collects if one is due, so forms run an engine
-    // each (a loaded file's) collect between them, as GNU's eval_sub does,
-    // and the first tick takes the rest (aftermath, a quit). With nothing
-    // due it settles here, as a poll would, so engines that never tick do
-    // not each look again; an engine that may not collect leaves the request
-    // to one that may, as `leave_native` does.
-    if engine.vm.poll_requested() && engine.vm.may_collect(1) {
-        if engine.vm.collection_due() {
-            orchestrate(Eng::lend(&mut engine, gc.by_ref()), (), entry_collect, done);
-        } else if !engine.vm.aftermath_pending() {
-            engine.vm.settle_poll();
+    let (mut engine, marks, mut next_frame, mut value) = match entry {
+        Entry::Call(function, args) => {
+            vm.require_live_function(function)?;
+            if vm.functions[function].lazy.is_some() {
+                // Nested macro calls get their own engines and must not consume this
+                // execution's propagation request. The open builder holds collection.
+                let propagate = std::mem::take(&mut vm.mutator.propagate_next);
+                // REENTRY(force_lazy, held): an open compiler builder holds collection; ARGS are kept across it and copied to the registers after
+                let forced = vm.force_lazy(function);
+                vm.mutator.propagate_next = propagate;
+                forced?;
+            }
+            if let Err(error) = vm.materialize_image_function(function) {
+                vm.mutator.execution_fatal = true;
+                return Err(error);
+            }
+            let (mut program, spare) = lower_entry_program(vm, function)?;
+            let width = vm.functions[function].regs;
+            debug_assert!(args.len() <= width.max(1), "an entry passes at most its function's registers");
+            let size = width.max(args.len()).checked_add(WINDOW).ok_or("register storage overflow")?.next_power_of_two();
+            vm.mutator.stack.enter(std::mem::take(&mut program.registers), size, args, width.max(args.len()).min(program.dirty));
+            let regs = vm.mutator.stack.as_mut_ptr();
+            let stack_used = width.max(args.len()).max(program.dirty);
+            let used_limit = file_limit(&vm.mutator.stack)
+                .min((regs as usize).saturating_add(stack_used.saturating_mul(std::mem::size_of::<Value>())));
+            let marks = Marks {
+                dynamic: vm.mutator.dynamic.len(),
+                handlers: vm.mutator.signal_handlers.len(),
+                backtrace: vm.mutator.backtrace.frames.len(),
+                frames_base: vm.mutator_rest.frames.len(),
+                spare,
+                once,
+                // This engine holds collection until it suspends; a writer's rooted
+                // watcher notification does not extend into it.
+                rooted_write: std::mem::take(&mut vm.mutator.rooted_write),
+            };
+            let depth_base = vm.mutator.eval_depth;
+            let vm_propagate = std::mem::take(&mut vm.mutator.propagate_next);
+            let mut engine = Engine {
+                stack_used,
+                used_limit,
+                spread_end: 0,
+                call_flags: 0,
+                depth_base,
+                depth_offset: depth_base.wrapping_sub(marks.frames_base).wrapping_add(1),
+                vm,
+                code: program.code,
+                frames_base: marks.frames_base,
+                native_mark: None,
+                apply_function: None,
+                apply_mark: None,
+                regs,
+                function,
+                dynamic: marks.dynamic,
+                error: None,
+                fatal_image_failure: false,
+                escape: None,
+                escape_hooked: false,
+                failed_eval_depth: None,
+                leaf_fault: None,
+                native_floor,
+                propagate: vm_propagate,
+                controls: Vec::new(),
+                controls_base: 0,
+                budget: 10_000,
+                entries: program.entries,
+                inline_bodies: program.inline_bodies,
+                free_entries: program.free_entries,
+                symbol_entries: [SymbolEntry::default(); SYMBOL_ENTRIES],
+                park: None,
+                #[cfg(debug_assertions)]
+                resume: None,
+            };
+            engine.vm.mutator.running_engines += 1;
+            if engine.vm.stress_due() && engine.vm.may_collect(1) {
+                orchestrate(Eng::lend(&mut engine, gc.by_ref()), (), entry_collect, done);
+            }
+            // A poll allocation asked for (`Vm::poll_requested`) outlives the engine
+            // that asked: an entry collects if one is due, so forms run an engine
+            // each (a loaded file's) collect between them, as GNU's eval_sub does,
+            // and the first tick takes the rest (aftermath, a quit). With nothing
+            // due it settles here, as a poll would, so engines that never tick do
+            // not each look again; an engine that may not collect leaves the request
+            // to one that may, as `leave_native` does.
+            if engine.vm.poll_requested() && engine.vm.may_collect(1) {
+                if engine.vm.collection_due() {
+                    orchestrate(Eng::lend(&mut engine, gc.by_ref()), (), entry_collect, done);
+                } else if !engine.vm.aftermath_pending() {
+                    engine.vm.settle_poll();
+                }
+                engine.budget = 0;
+            }
+            // GNU's eval_sub and funcall run maybe_quit before the body: a quit
+            // already due ends the entry before its first instruction.
+            crate::gap_probe::safepoint(Some(engine.vm));
+            let quit = if engine.vm.process_safepoint_pending() || engine.vm.quit_due() {
+                engine.budget = 0;
+                interrupt_quit(&mut engine)
+            } else {
+                None
+            };
+            let entry = engine.code[engine.function].entry();
+            let next_frame = quit.is_none().then_some((regs, entry));
+            (engine, marks, next_frame, quit.unwrap_or(Value::NIL))
         }
-        engine.budget = 0;
-    }
-    // GNU's eval_sub and funcall run maybe_quit before the body: a quit
-    // already due ends the entry before its first instruction.
-    crate::gap_probe::safepoint(Some(engine.vm));
-    let quit = if engine.vm.process_safepoint_pending() || engine.vm.quit_due() {
-        engine.budget = 0;
-        interrupt_quit(&mut engine)
-    } else {
-        None
+        Entry::Resume(parked, woke) => {
+            let parked = *parked;
+            let mut engine = Engine {
+                stack_used: 0,
+                used_limit: 0,
+                spread_end: 0,
+                call_flags: 0,
+                depth_base: parked.depth_base,
+                depth_offset: parked.depth_base.wrapping_sub(parked.marks.frames_base).wrapping_add(1),
+                vm,
+                code: Vec::new(),
+                frames_base: parked.marks.frames_base,
+                native_mark: parked.native_mark,
+                apply_function: None,
+                apply_mark: parked.apply_mark,
+                regs: std::ptr::null_mut(),
+                function: K_FUNCTION,
+                dynamic: parked.dynamic,
+                error: None,
+                fatal_image_failure: false,
+                escape: None,
+                escape_hooked: false,
+                failed_eval_depth: None,
+                leaf_fault: None,
+                native_floor,
+                propagate: parked.propagate,
+                controls: Vec::new(),
+                controls_base: parked.controls_base,
+                budget: parked.budget,
+                entries: Vec::new(),
+                inline_bodies: parked.inline_bodies,
+                free_entries: parked.free_entries,
+                symbol_entries: [SymbolEntry::default(); SYMBOL_ENTRIES],
+                park: None,
+                #[cfg(debug_assertions)]
+                resume: None,
+            };
+            lend::restore_parked(&mut engine);
+            let rooted_write = std::mem::take(&mut engine.vm.mutator.rooted_write);
+            engine.vm.mutator.running_engines += 1;
+            // Its continuation runs on what woke it, as after a wait in place
+            // (`block_parked`).
+            let woke = crate::park::woke_value(engine.vm, woke);
+            engine.set_reg(K_RES, woke);
+            let next_frame = Some((engine.regs, Pc::k_code(1).get()));
+            (engine, Marks { rooted_write, ..parked.marks }, next_frame, Value::NIL)
+        }
     };
-    let entry = engine.code[engine.function].entry();
-    let mut next_frame = quit.is_none().then_some((regs, entry));
-    let mut value = quit.unwrap_or(Value::NIL);
     // Unoptimized Rust does not perform sibling-call elimination. Drive the
     // exact same handlers one at a time in dev builds, keeping debug safe.
     loop {
         while let Some((regs, pc)) = next_frame.take() {
             // SAFETY: at entry, REGS is the new engine's first frame and PC
-            // its function's first instruction; in debug builds `engine.resume`
-            // holds the frame and instruction a handler left (`next`); after an
-            // escape, routing returned the landing frame and instruction.
+            // its function's first instruction; at a resume, REGS is the
+            // parked continuation activation and PC its `K_CODE[1]`; in debug
+            // builds `engine.resume` holds the frame and instruction a handler
+            // left (`next`); after an escape, routing returned the landing
+            // frame and instruction.
             value = unsafe { ((*pc).handler)(Eng::lend(&mut engine, gc.by_ref()), regs, pc) };
             #[cfg(debug_assertions)]
             { next_frame = engine.resume.take(); }
         }
+        // A park leaves with nothing unwound: its turn waits (`park.rs`).
+        if engine.park.is_some() { break; }
         if engine.fatal_image_failure || (engine.error.is_none() && engine.escape.is_none()) { break; }
         // Routing holds aftermath once it starts unwinding (`route_escape'
         // takes the hold, this gives it back).
@@ -2033,9 +2142,30 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor
         // polls (`land` zeroed the budget), and a cleanup runs as it is.
         next_frame = Some(landing);
     }
+    if let Some(wait) = engine.park.take() {
+        debug_assert!(engine.error.is_none() && engine.escape.is_none(), "a park leaves with no escape");
+        let parked = ParkedEngine {
+            marks,
+            wait,
+            inline_bodies: std::mem::take(&mut engine.inline_bodies),
+            free_entries: std::mem::take(&mut engine.free_entries),
+            native_mark: engine.native_mark,
+            apply_mark: engine.apply_mark,
+            depth_base: engine.depth_base,
+            dynamic: engine.dynamic,
+            controls_base: engine.controls_base,
+            budget: engine.budget,
+            propagate: engine.propagate,
+        };
+        lend::park_engine(&mut engine);
+        engine.vm.mutator.rooted_write = marks.rooted_write;
+        engine.vm.mutator.running_engines -= 1;
+        engine.vm.mutator_rest.parked_engine = Some(Box::new(parked));
+        return Ok(Value::UNBOUND);
+    }
     // A normal return has already unbound through return_unbind. With a
     // variable trapped, the restores' watchers may collect: VALUE is rooted.
-    let n = engine.vm.mutator.dynamic.len() - mark;
+    let n = engine.vm.mutator.dynamic.len() - marks.dynamic;
     if n > 0 && !engine.vm.trapped.is_empty() {
         let frame = engine.vm.root_frame(&[value]);
         orchestrate(Eng::lend(&mut engine, gc.by_ref()), n, unwind_lent, done);
@@ -2044,15 +2174,15 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor
         // REENTRY(unwind, clean): taken only with nothing to pop or no watchers at all, so it runs no Lisp; the other branch roots VALUE
         engine.vm.unwind(n);
     }
-    engine.vm.mutator.signal_handlers.truncate(handler_mark);
-    engine.vm.trace_leave(backtrace_mark);
+    engine.vm.mutator.signal_handlers.truncate(marks.handlers);
+    engine.vm.trace_leave(marks.backtrace);
     // A fatal image failure ends the engine with frames left; they point
     // into the file it gives back.
     debug_assert!(engine.fatal_image_failure || engine.frame_count() == 0, "an engine ends with its frames popped");
-    engine.vm.drop_frames(frames_base);
-    put_back_program(&mut engine, spare && once);
+    engine.vm.drop_frames(marks.frames_base);
+    put_back_program(&mut engine, marks.spare && marks.once);
     engine.vm.mutator.execution_fatal = engine.fatal_image_failure;
-    engine.vm.mutator.rooted_write = rooted_write;
+    engine.vm.mutator.rooted_write = marks.rooted_write;
     // Aftermath it left pending is polled for soon by the engine it returns to.
     if engine.vm.aftermath_pending() { engine.vm.request_poll(); }
     engine.vm.mutator.running_engines -= 1;
@@ -4182,6 +4312,9 @@ enum Continue<'x> {
     /// its outcome published (`drained`). The other continuations drain for
     /// themselves: `polled`, `collect_explicit`, `collect_idle`, `route_escape`.
     Drain(Pc<'x>),
+    /// A `Step::Park` laid out as the current continuation activation, its
+    /// wait in `Engine::park` (`park_or_block`).
+    Park,
 }
 // SAFETY: instruction addresses (`Pc`), immediates, a root frame and indices.
 unsafe impl Plain for Continue<'_> {}
@@ -4241,8 +4374,31 @@ fn continue_lent(e: Eng<'_, '_>, to: Continue<'_>) -> Value {
         Continue::Read(read) => orchestrate(e, read, read_body, continue_at),
         Continue::Retry(retry) => retry_call(e, retry),
         Continue::Drain(pc) => orchestrate(e, pc, drained, continue_at),
+        Continue::Park => park_or_block(e),
         to => continue_at(e, to),
     }
+}
+/// A `Step::Park`: the engine stops for its turn to wait off the native
+/// stack where it may (`Vm::may_park`, `park_exit`), else it waits here and
+/// its continuation runs on what woke it.
+#[cold]
+#[inline(never)]
+fn park_or_block(e: Eng<'_, '_>) -> Value {
+    if e.vm.may_park() {
+        return Value::UNBOUND;
+    }
+    orchestrate(e, (), block_parked, continue_at)
+}
+/// The wait a parked step blocks on in place, its continuation (`K_CODE[1]`)
+/// then run on what woke it.
+#[inline(never)]
+fn block_parked<'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, (): ()) -> Continue<'static> {
+    let woke = lend::block_engine(&mut m, gc.by_ref());
+    m.leaf(woke, |e, woke| {
+        let value = crate::park::woke_value(e.vm, woke);
+        e.set_reg(K_RES, value);
+        step_at(e, Pc::k_code(1))
+    })
 }
 /// A native call's queued writes, then the instruction.
 #[inline(never)]
@@ -4420,6 +4576,7 @@ unsafe fn take_step(
         // opens (`Vm::bind_for_step`); a continuation's are in its own already.
         let (mut handlers, bound) = (None, std::mem::take(&mut e.vm.mutator.step_bound));
         let mut protected = None;
+        let mut parking = None;
         let (f, args, then, saved) = match step {
             Err(Some((condition, data))) => {
                 e.escape = Some(Escape::Signal(condition, data));
@@ -4473,6 +4630,12 @@ unsafe fn take_step(
             Ok(prim::Step::Handle { body, handlers: bindings }) => {
                 handlers = Some(bindings);
                 (body, Vec::new(), handler_bind_return as prim::Then, Vec::new())
+            }
+            // Laid out as a call of nothing: its continuation runs on what
+            // woke it, written to `K_RES`.
+            Ok(prim::Step::Park { wait, then, saved }) => {
+                parking = Some(wait);
+                (Value::NIL, Vec::new(), then, saved)
             }
         };
         let resuming = std::ptr::eq(pc, &K_CODE[1]);
@@ -4546,6 +4709,11 @@ unsafe fn take_step(
         }
         if let Some(protect) = protected { protect_call(e, protect.guard); }
         // Every Value of the request now lives in registers or traced handler storage.
+        if let Some(wait) = parking {
+            debug_assert_eq!(k, e.regs, "a park waits in its own activation");
+            e.park = Some(wait);
+            return Continue::Park;
+        }
         e.budget -= 1;
         if e.budget < 0 {
             Continue::Poll(Pc::new(K_CODE.as_ptr()))
