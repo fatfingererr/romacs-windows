@@ -25,6 +25,16 @@
                     (file-name-directory (or load-file-name buffer-file-name)))
   "The stand-in helper.")
 
+(defmacro romacs-browser-dialogs-tests--downloads (&rest body)
+  "Run BODY with no downloads known."
+  (declare (indent 0))
+  `(let ((romacs-browser-downloads nil)
+         (romacs-browser-downloads--by-id (make-hash-table))
+         (romacs-browser-downloads--active (make-hash-table))
+         (romacs-browser-downloads--taken (make-hash-table :test #'equal))
+         (romacs-browser-downloads--badge ""))
+     ,@body))
+
 (defmacro romacs-browser-dialogs-tests--answers (&rest body)
   "Run BODY with an empty queue and permission memory, the answers it
 gives collected in `answers', each (PROMPT OK . VALUES), oldest first."
@@ -32,6 +42,7 @@ gives collected in `answers', each (PROMPT OK . VALUES), oldest first."
   `(let ((answers nil)
          (romacs-browser-dialogs--queue nil)
          (romacs-browser-dialogs--timer nil)
+         (romacs-browser-dialogs--asking nil)
          (romacs-browser-permissions nil))
      (cl-letf (((symbol-function 'romacs-browser-answer)
                 (lambda (prompt ok &optional values) (setq answers (append answers (list (cl-list* prompt ok values)))))))
@@ -54,11 +65,33 @@ question its page no longer waits on leaves the queue unasked."
       (should (equal answers '((1 nil) (3 nil))))
       (should-not romacs-browser-dialogs--queue))))
 
+(ert-deftest romacs-browser-dialogs-one-question-at-a-time ()
+  "A question that comes while another is asked waits for its answer,
+even when the timer fires inside the first one's minibuffer."
+  (romacs-browser-dialogs-tests--answers
+    (let* ((noninteractive nil) (open 0) (most 0)
+           (romacs-browser-dialogs-ask-function
+            (lambda (_page plist)
+              (setq open (1+ open) most (max most open))
+              (when (eql (plist-get plist :prompt) 1)
+                (romacs-browser--deliver 1 'prompt '(:prompt 2 :type confirm))
+                (romacs-browser-dialogs--next))
+              (setq open (1- open))
+              (list t))))
+      (romacs-browser--deliver 1 'prompt '(:prompt 1 :type confirm))
+      (romacs-browser-dialogs--next)
+      (should (equal (mapcar #'car answers) '(1)))
+      (should (timerp romacs-browser-dialogs--timer))
+      (romacs-browser-dialogs--next)
+      (should (equal (mapcar #'car answers) '(1 2)))
+      (should (= most 1)))))
+
 (ert-deftest romacs-browser-dialogs-unattended-answers ()
   "With no user, an alert is seen, a download goes to the download
 directory, and every other question is refused."
   (romacs-browser-dialogs-tests--answers
     (let* ((noninteractive t)
+           (romacs-browser-downloads--taken (make-hash-table :test #'equal))
            (dir (make-temp-file "romacs-browser-dialogs" t))
            (romacs-browser-download-directory (expand-file-name "saved/" dir))
            (romacs-browser-download-prompt nil))
@@ -124,31 +157,62 @@ without asking; a once choice keeps nothing; a kept denial wins."
 
 (ert-deftest romacs-browser-downloads-fresh-names ()
   "A download takes the suggested name, numbered before its extension
-while a file of that name exists."
-  (let ((dir (make-temp-file "romacs-browser-downloads" t)))
+while a file of that name exists or another download was given it."
+  (let ((dir (make-temp-file "romacs-browser-downloads" t))
+        (romacs-browser-downloads--taken (make-hash-table :test #'equal)))
     (unwind-protect
         (progn
           (should (equal (romacs-browser-downloads--fresh-name dir "a.tar.gz") (expand-file-name "a.tar.gz" dir)))
           (write-region "" nil (expand-file-name "a.tar.gz" dir) nil 'silent)
           (should (equal (romacs-browser-downloads--fresh-name dir "a.tar.gz") (expand-file-name "a.tar (1).gz" dir)))
           (should (equal (romacs-browser-downloads--fresh-name dir "") (expand-file-name "download" dir)))
-          (should (equal (romacs-browser-downloads--fresh-name dir "../x") (expand-file-name "x" dir))))
+          (should (equal (romacs-browser-downloads--fresh-name dir "../x") (expand-file-name "x" dir)))
+          (let ((romacs-browser-download-directory dir) (romacs-browser-download-prompt nil))
+            (should (equal (list (romacs-browser-downloads-destination '(:name "b.bin"))
+                                 (romacs-browser-downloads-destination '(:name "b.bin")))
+                           (list (expand-file-name "b.bin" dir) (expand-file-name "b (1).bin" dir))))
+            (romacs-browser-dialogs-tests--downloads
+              (should (equal (romacs-browser-downloads-destination '(:name "b.bin")) (expand-file-name "b.bin" dir)))
+              (cl-letf (((symbol-function 'message) #'ignore))
+                (romacs-browser-downloads-update 1 (list :download 1 :status 'complete :path (expand-file-name "b.bin" dir))))
+              ;; An ended download's file is free again.
+              (should (equal (romacs-browser-downloads-destination '(:name "b.bin")) (expand-file-name "b.bin" dir))))))
+      (delete-directory dir t))))
+
+(ert-deftest romacs-browser-downloads-ask-before-replacing ()
+  "Asked where to save, an existing file is taken only once the user says
+to replace it; else the question is asked again."
+  (let* ((dir (make-temp-file "romacs-browser-downloads" t))
+         (old (expand-file-name "old.bin" dir))
+         (romacs-browser-download-directory dir)
+         (romacs-browser-download-prompt t)
+         (romacs-browser-downloads--taken (make-hash-table :test #'equal))
+         (chosen (list old old (expand-file-name "new.bin" dir)))
+         (replace '(nil t)))
+    (write-region "" nil old nil 'silent)
+    (unwind-protect
+        (cl-letf (((symbol-function 'read-file-name) (lambda (&rest _) (pop chosen)))
+                  ((symbol-function 'y-or-n-p) (lambda (_) (pop replace))))
+          (should (equal (romacs-browser-downloads-destination '(:name "old.bin")) old))
+          (should (equal chosen (list (expand-file-name "new.bin" dir))))
+          (should (equal (romacs-browser-downloads-destination '(:name "old.bin")) (expand-file-name "new.bin" dir))))
       (delete-directory dir t))))
 
 (ert-deftest romacs-browser-downloads-are-recorded-and-said ()
   "A download's changes replace its record, newest first; its start and
 end are said, its progress shows in the badge while it runs."
-  (let ((romacs-browser-downloads nil) (said nil))
-    (cl-letf (((symbol-function 'message) (lambda (format &rest args) (push (apply #'format format args) said))))
-      (romacs-browser-downloads-update 1 '(:download 4 :status progress :url "u" :path "/d/a.bin" :received 5 :total 10 :speed 1))
-      (should (equal (substring-no-properties (romacs-browser-downloads-badge)) " ↓1 50%"))
-      (romacs-browser-downloads-update 1 '(:download 4 :status progress :url "u" :path "/d/a.bin" :received 8 :total 10 :speed 1))
-      (romacs-browser-downloads-update 1 '(:download 4 :status complete :url "u" :path "/d/a.bin" :received 10 :total 10 :speed 0))
-      (should (= (length romacs-browser-downloads) 1))
-      (should (eq (plist-get (car romacs-browser-downloads) :status) 'complete))
-      (should (eql (plist-get (car romacs-browser-downloads) :page) 1))
-      (should (equal (reverse said) '("Download: a.bin 50%" "Download: a.bin done")))
-      (should (equal (romacs-browser-downloads-badge) "")))))
+  (romacs-browser-dialogs-tests--downloads
+    (let ((said nil))
+      (cl-letf (((symbol-function 'message) (lambda (format &rest args) (push (apply #'format format args) said))))
+        (romacs-browser-downloads-update 1 '(:download 4 :status progress :url "u" :path "/d/a.bin" :received 5 :total 10 :speed 1))
+        (should (equal (substring-no-properties (romacs-browser-downloads-badge)) " ↓1 50%"))
+        (romacs-browser-downloads-update 1 '(:download 4 :status progress :url "u" :path "/d/a.bin" :received 8 :total 10 :speed 1))
+        (romacs-browser-downloads-update 1 '(:download 4 :status complete :url "u" :path "/d/a.bin" :received 10 :total 10 :speed 0))
+        (should (= (length romacs-browser-downloads) 1))
+        (should (eq (plist-get (car romacs-browser-downloads) :status) 'complete))
+        (should (eql (plist-get (car romacs-browser-downloads) :page) 1))
+        (should (equal (reverse said) '("Download: a.bin 50%" "Download: a.bin done")))
+        (should (equal (romacs-browser-downloads-badge) ""))))))
 
 (ert-deftest romacs-browser-dialogs-the-seam-end-to-end ()
   "On the stand-in helper: a page's confirm fails the call that raised it,
@@ -163,7 +227,11 @@ is recorded."
          (romacs-browser-download-directory (expand-file-name "saved/" dir))
          (romacs-browser-download-prompt nil)
          (romacs-browser-downloads nil)
+         (romacs-browser-downloads--by-id (make-hash-table))
+         (romacs-browser-downloads--active (make-hash-table))
+         (romacs-browser-downloads--taken (make-hash-table :test #'equal))
          (romacs-browser-dialogs--queue nil)
+         (romacs-browser-dialogs--asking nil)
          (noninteractive t))
     (make-directory cef)
     (dolist (file '("libcef.so" "icudtl.dat")) (write-region "" nil (expand-file-name file cef) nil 'silent))

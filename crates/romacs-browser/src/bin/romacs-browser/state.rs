@@ -357,6 +357,17 @@ impl Helper {
         entry.requested.push((load, url.map(str::to_owned)));
     }
 
+    /// PAGE stays where it is: its leave-page question was refused, so
+    /// the loads the session asked for never start, and CEF says nothing
+    /// of them. The newest ends as aborted, settling all of them.
+    pub fn navigation_refused(&mut self, page: u64) {
+        let Some(entry) = self.pages.get_mut(&page) else { return };
+        let Some(&(load, _)) = entry.requested.last() else { return };
+        entry.requested.clear();
+        entry.dirty |= std::mem::replace(&mut entry.state.loading, false);
+        self.event_of(page, PageEvent::LoadFailed, i64::from(cef::sys::cef_errorcode_t::ERR_ABORTED as i32), load);
+    }
+
     /// Fail PAGE's calls in flight with WHY: their answers will not come.
     pub fn fail_calls(&mut self, page: u64, why: &str) {
         let failed: Vec<i32> = self.calls.iter().filter(|(_, (of, _))| *of == page).map(|(id, _)| *id).collect();

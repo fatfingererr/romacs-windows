@@ -255,7 +255,7 @@ pub trait BrowserHost {
     /// longer waits on is an error.
     fn answer(&mut self, prompt: u64, ok: bool, values: &[String]) -> Result<(), String>;
     /// Do ACTION to DOWNLOAD (a `Download` event's `:download`).
-    fn download(&mut self, download: u32, action: BrowserDownloadAction) -> Result<(), String>;
+    fn download(&mut self, download: u64, action: BrowserDownloadAction) -> Result<(), String>;
     /// A ticket readable at PAGE's next change of state or event.
     fn watch(&mut self, page: u64) -> Result<BrowserTicket, String>;
     fn unwatch(&mut self, id: u64);

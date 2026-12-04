@@ -12,8 +12,10 @@
 ;; `read-passwd').  Where a download goes is romacs-browser-downloads.el's.
 ;;
 ;; Questions arrive as `prompt' events between commands.  They queue and
-;; are asked one at a time from a timer, never inside the event dispatch,
-;; and each gets exactly one answer: a quit or an error refuses it.  A
+;; are asked one at a time from a timer, never inside the event dispatch
+;; nor while another is being asked (events dispatched during its
+;; minibuffer only queue), and each gets exactly one answer: a quit or an
+;; error refuses it.  A
 ;; question its page no longer waits on leaves the queue.  A session with
 ;; no user (`noninteractive') refuses what needs one.
 
@@ -45,6 +47,9 @@ as the permission questions' session choices leave them.")
 (defvar romacs-browser-dialogs--timer nil
   "The timer that asks the next queued question, while one is set.")
 
+(defvar romacs-browser-dialogs--asking nil
+  "Non-nil while a question is being asked and answered.")
+
 ;;;###autoload
 (defun romacs-browser-dialogs-handle (page plist)
   "Queue PAGE's question PLIST, a `prompt' event's, to be asked soon."
@@ -61,17 +66,23 @@ waits on it."
                       romacs-browser-dialogs--queue))))
 
 (defun romacs-browser-dialogs--schedule ()
-  "Set the timer that asks the next queued question, unless one is set or
-the queue is empty."
-  (when (and romacs-browser-dialogs--queue (not romacs-browser-dialogs--timer))
+  "Set the timer that asks the next queued question, unless one is set,
+one is being asked, or the queue is empty."
+  (when (and romacs-browser-dialogs--queue
+             (not romacs-browser-dialogs--timer)
+             (not romacs-browser-dialogs--asking))
     (setq romacs-browser-dialogs--timer (run-at-time 0 nil #'romacs-browser-dialogs--next))))
 
 (defun romacs-browser-dialogs--next ()
-  "Ask the oldest queued question, answer it, and schedule the next."
+  "Ask the oldest queued question and answer it, unless one is being
+asked; then schedule the next."
   (setq romacs-browser-dialogs--timer nil)
-  (when-let* ((item (pop romacs-browser-dialogs--queue)))
-    (unwind-protect (romacs-browser-dialogs--settle (car item) (cdr item))
-      (romacs-browser-dialogs--schedule))))
+  (unless romacs-browser-dialogs--asking
+    (when-let* ((item (pop romacs-browser-dialogs--queue)))
+      (setq romacs-browser-dialogs--asking t)
+      (unwind-protect (romacs-browser-dialogs--settle (car item) (cdr item))
+        (setq romacs-browser-dialogs--asking nil)
+        (romacs-browser-dialogs--schedule)))))
 
 (defun romacs-browser-dialogs--settle (page plist)
   "Answer PAGE's question PLIST once: as the user says, or refused when

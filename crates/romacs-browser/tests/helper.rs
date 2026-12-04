@@ -937,6 +937,67 @@ fn a_refused_download_is_canceled() {
     shut(child, session);
 }
 
+/// A loopback server whose download sends its first bytes of many, then
+/// holds on until `stop` is set. Each connection is its own: Chromium may
+/// open one ahead that asks nothing.
+fn http_trickle() -> (String, Arc<AtomicBool>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("loopback listener");
+    let port = listener.local_addr().expect("addr").port();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = Arc::clone(&stop);
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().map_while(Result::ok) {
+            let stopped = Arc::clone(&stopped);
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                if stream.read(&mut buf).unwrap_or(0) == 0 { return }
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"slow.bin\"\r\nContent-Length: 1000000\r\n\r\n";
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&[0u8; 1000]);
+                while !stopped.load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            });
+        }
+    });
+    (format!("http://127.0.0.1:{port}/slow.bin"), stop)
+}
+
+#[test]
+fn a_closing_page_cancels_its_downloads() {
+    let Some(runtime) = cef() else { return };
+    let dir = scratch("download-close");
+    let (url, stop) = http_trickle();
+    let (child, mut session) = page_with(&dir, &runtime, "<p>slow");
+    session.send(&Request::Navigate { page: 1, url, load: 2 });
+    let (prompt, _) = next_prompt(&mut session);
+    session.send(&Request::PromptReply { prompt, ok: true, values: vec![dir.join("slow.bin").display().to_string()] });
+    session.until("the download running", |push| matches!(push, Push::Download { page: 1, download } if download.received > 0));
+    session.send(&Request::Close { page: 1 });
+    let ended = session.until("its end", |push| matches!(push, Push::Download { page: 1, download } if download.status.ended()) || matches!(push, Push::Closed { .. }));
+    assert!(matches!(&ended, Push::Download { download, .. } if download.status == DownloadStatus::Canceled), "said canceled before the close: {ended:?}");
+    stop.store(true, Ordering::Release);
+    shut(child, session);
+}
+
+#[test]
+fn a_refused_leave_ends_the_sessions_navigation() {
+    let Some(runtime) = cef() else { return };
+    let dir = scratch("unload-refused");
+    let (child, mut session) = page_with(&dir, &runtime, "<p>stay");
+    let guard = "addEventListener('beforeunload', event => { event.preventDefault(); event.returnValue = 'stay'; }); true";
+    evaluate_call(&mut session, 11, guard);
+    session.until("the guard", |push| matches!(push, Push::Reply { request: 11, .. }));
+    let next = fixture(&dir, "next.html", "Next");
+    session.send(&Request::Navigate { page: 1, url: next, load: 2 });
+    let (prompt, ask) = next_prompt(&mut session);
+    assert!(matches!(ask, Ask::Unload { reload: false, .. }), "{ask:?}");
+    session.send(&Request::PromptReply { prompt, ok: false, values: vec![] });
+    session.until("the navigation's end", |push| matches!(push, Push::Event { page: 1, event: PageEvent::LoadFailed, load: 2, .. }));
+    assert_eq!(session.evaluate(12, "document.title"), Some(serde_json::json!("Asks")), "the page stayed");
+    shut(child, session);
+}
+
 #[test]
 fn moving_on_drops_a_credentials_question() {
     let Some(runtime) = cef() else { return };

@@ -317,9 +317,13 @@ wrap_life_span_handler! {
             1
         }
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
-            let (gone, quit) = state::with(|helper| (helper.closed(self.page), helper.ending && helper.pages.is_empty()))
-                .unwrap_or((None, false));
+            let (gone, downloads, quit) = state::with(|helper| {
+                let downloads = helper.close_downloads(self.page);
+                (helper.closed(self.page), downloads, helper.ending && helper.pages.is_empty())
+            })
+            .unwrap_or_default();
             crate::prompts::cancel_all(gone.map(|entry| entry.prompts).unwrap_or_default());
+            crate::downloads::cancel_all(downloads);
             if quit {
                 cef::quit_message_loop();
             }

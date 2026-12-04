@@ -13,14 +13,16 @@ use cef::{
     ImplFileDialogCallback, ImplJsdialogCallback, ImplMediaAccessCallback, ImplPermissionPromptCallback, JsdialogCallback,
     MediaAccessCallback, PermissionPromptCallback, PermissionRequestResult,
 };
-use romacs_browser_proto::{Ask, Push};
+use romacs_browser_proto::{Ask, DownloadAction, Push};
 
 use crate::state::{self, Helper};
 
 /// CEF's callback for one question, and what resolving it needs.
 pub enum Callback {
-    /// A script's dialog, or a leave-page question.
+    /// A script's dialog.
     Script(JsdialogCallback),
+    /// PAGE's leave-page question: refused, the page stays.
+    Unload { callback: JsdialogCallback, page: u64 },
     File(FileDialogCallback),
     /// A media request for the REQUESTED device bits.
     Media { callback: MediaAccessCallback, requested: u32 },
@@ -52,7 +54,7 @@ pub enum Which {
 impl Which {
     fn takes(self, callback: &Callback) -> bool {
         match (self, callback) {
-            (Which::Dialogs, Callback::Script(_)) => true,
+            (Which::Dialogs, Callback::Script(_) | Callback::Unload { .. }) => true,
             (Which::Page, callback) => !matches!(callback, Callback::Download { .. }),
             (Which::Permission(id), Callback::Permission { prompt, .. }) => *prompt == id,
             _ => false,
@@ -96,6 +98,12 @@ fn resolve(callback: Callback, ok: bool, values: &[String]) {
     let text = |at: usize| values.get(at).map(|value| CefString::from(value.as_str()));
     match callback {
         Callback::Script(callback) => callback.cont(i32::from(ok), text(0).as_ref()),
+        Callback::Unload { callback, page } => {
+            callback.cont(i32::from(ok), None);
+            if !ok {
+                state::with(|helper| helper.navigation_refused(page));
+            }
+        }
         Callback::File(callback) if ok => {
             let mut paths = CefStringList::new();
             for path in values {
@@ -115,10 +123,9 @@ fn resolve(callback: Callback, ok: bool, values: &[String]) {
             if let Some(path) = text(0).filter(|_| ok && values.first().is_some_and(|p| !p.is_empty())) {
                 callback.cont(Some(&path), 0);
             } else {
-                // An unrun callback cancels the download once released;
-                // its first update cancels it too, should one come.
-                state::with(|helper| helper.cancel_download(download));
+                // An unrun callback cancels the download once released.
                 drop(callback);
+                crate::downloads::act(download, DownloadAction::Cancel);
             }
         }
     }
@@ -175,4 +182,3 @@ impl Helper {
         }
     }
 }
-

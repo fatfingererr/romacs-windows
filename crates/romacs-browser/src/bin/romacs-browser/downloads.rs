@@ -1,7 +1,9 @@
 //! A page's downloads. Where one goes is a prompt (`prompts.rs`): the
 //! session answers with the path, policy being its own. Each change of a
 //! download is pushed; the session cancels, pauses or resumes one through
-//! the callback its last update brought.
+//! the callback its last update brought. CEF says nothing of a download
+//! once its page closed: the close cancels the page's downloads, each
+//! pushed as canceled.
 
 use std::collections::HashMap;
 
@@ -14,11 +16,15 @@ use crate::state;
 
 /// One download under way.
 struct Under {
+    /// The page it came from.
+    page: u64,
     /// What controls it, from its last update; none before the first.
     control: Option<DownloadItemCallback>,
     /// The session refused it, or asked to cancel it before an update
     /// brought a control.
     cancel: bool,
+    /// Its last pushed change; none before its first update.
+    last: Option<Download>,
 }
 
 /// The downloads under way, by CEF's id.
@@ -70,10 +76,33 @@ fn download(item: &DownloadItem) -> Download {
     }
 }
 
+/// Cancel PAGE's downloads, which left the state with their page:
+/// CONTROLS, the controls they held.
+pub fn cancel_all(controls: Vec<DownloadItemCallback>) {
+    for control in controls {
+        control.cancel();
+    }
+}
+
 impl state::Helper {
-    /// The session refused download ID: its first update cancels it.
-    pub fn cancel_download(&mut self, id: u32) {
-        self.downloads.0.entry(id).or_insert(Under { control: None, cancel: false }).cancel = true;
+    /// Download ID of PAGE is asked about: it is PAGE's from now on.
+    fn download_asked(&mut self, page: u64, id: u32) {
+        self.downloads.0.entry(id).or_insert(Under { page, control: None, cancel: false, last: None });
+    }
+
+    /// PAGE closed: its downloads leave, each said canceled; the controls
+    /// they held, for the caller to cancel them outside the borrow.
+    pub fn close_downloads(&mut self, page: u64) -> Vec<DownloadItemCallback> {
+        let ids: Vec<u32> = self.downloads.0.iter().filter(|(_, under)| under.page == page).map(|(id, _)| *id).collect();
+        let mut controls = Vec::new();
+        for id in ids {
+            let Some(under) = self.downloads.0.remove(&id) else { continue };
+            if let Some(download) = under.last {
+                self.push(&Push::Download { page, download: Download { status: DownloadStatus::Canceled, speed: 0, ..download } });
+            }
+            controls.extend(under.control);
+        }
+        controls
     }
 
     /// DOWNLOAD of PAGE changed, CONTROL controlling it: push it, and keep
@@ -81,11 +110,12 @@ impl state::Helper {
     /// to release, and whether to cancel the download now.
     fn download_updated(&mut self, page: u64, download: Download, control: Option<DownloadItemCallback>) -> (Option<DownloadItemCallback>, bool) {
         let (id, ended) = (download.id, download.status.ended());
-        self.push(&Push::Download { page, download });
+        self.push(&Push::Download { page, download: download.clone() });
         if ended {
             return (self.downloads.0.remove(&id).and_then(|under| under.control).or(control), false);
         }
-        let under = self.downloads.0.entry(id).or_insert(Under { control: None, cancel: false });
+        let under = self.downloads.0.entry(id).or_insert(Under { page, control: None, cancel: false, last: None });
+        under.last = Some(download);
         (std::mem::replace(&mut under.control, control), std::mem::take(&mut under.cancel))
     }
 }
@@ -104,6 +134,7 @@ wrap_download_handler! {
             let name = suggested_name.map(ToString::to_string).unwrap_or_default();
             let ask = Ask::Download { download: item.id(), url: bounded(&text(&item.url())), name: bounded(&name),
                                       mime: text(&item.mime_type()), total: item.total_bytes() };
+            state::with(|helper| helper.download_asked(self.page, item.id()));
             prompts::ask(self.page, Callback::Download { callback: callback.clone(), download: item.id() }, ask);
             1
         }

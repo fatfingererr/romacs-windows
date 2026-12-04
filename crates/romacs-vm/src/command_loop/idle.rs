@@ -726,7 +726,7 @@ mod tests {
         fn take_reply(&mut self, _: u64) -> Option<Result<String, String>> { None }
         fn cancel(&mut self, _: u64) {}
         fn answer(&mut self, _: u64, _: bool, _: &[String]) -> Result<(), String> { Err("none".into()) }
-        fn download(&mut self, _: u32, _: crate::BrowserDownloadAction) -> Result<(), String> { Err("none".into()) }
+        fn download(&mut self, _: u64, _: crate::BrowserDownloadAction) -> Result<(), String> { Err("none".into()) }
         fn watch(&mut self, _: u64) -> Result<crate::BrowserTicket, String> { Err("none".into()) }
         fn unwatch(&mut self, _: u64) {}
         fn take_events(&mut self) -> Vec<crate::BrowserEvent> { Vec::new() }

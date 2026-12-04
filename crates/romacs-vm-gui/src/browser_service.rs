@@ -501,8 +501,10 @@ impl BrowserHost for Service {
         let (ready, theirs) = eventfd()?;
         let id = self.next_request + 1;
         self.next_request = id;
-        self.shared.mirror().expect_reply(id, page, theirs);
-        if let Err(error) = self.send(&Request::Call { page, request: id, method: method.to_owned(), params: params.to_owned() }) {
+        let request = Request::Call { page, request: id, method: method.to_owned(), params: params.to_owned() };
+        wire(&request)?;
+        self.shared.mirror().expect_reply(id, page, theirs)?;
+        if let Err(error) = self.send(&request) {
             self.shared.mirror().cancel(id);
             return Err(error);
         }
@@ -513,14 +515,19 @@ impl BrowserHost for Service {
 
     fn cancel(&mut self, id: u64) { self.shared.mirror().cancel(id); }
 
+    /// Answer prompt PROMPT, the session's id, as the helper's own: a prompt
+    /// of a helper that ended is no longer waiting.
     fn answer(&mut self, prompt: u64, ok: bool, values: &[String]) -> Result<(), String> {
-        let request = Request::PromptReply { prompt, ok, values: values.to_vec() };
+        let mut request = Request::PromptReply { prompt: 0, ok, values: values.to_vec() };
         wire(&request)?;
-        self.shared.mirror().answered(prompt)?;
+        if let Request::PromptReply { prompt: theirs, .. } = &mut request {
+            *theirs = self.shared.mirror().answered(prompt)?;
+        }
         self.send(&request)
     }
 
-    fn download(&mut self, download: u32, action: romacs_vm::BrowserDownloadAction) -> Result<(), String> {
+    fn download(&mut self, download: u64, action: romacs_vm::BrowserDownloadAction) -> Result<(), String> {
+        let download = self.shared.mirror().their_download(download)?;
         let action = match action {
             romacs_vm::BrowserDownloadAction::Cancel => proto::DownloadAction::Cancel,
             romacs_vm::BrowserDownloadAction::Pause => proto::DownloadAction::Pause,

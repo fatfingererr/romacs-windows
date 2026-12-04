@@ -115,7 +115,7 @@ fn romacs_browser_wait(call, id: Value; optional timeout: Value) -> Reader {
 // waiting; `download' (:download N :status STATUS ...), one per download
 // however often it changed.
 defsubr! { name = "romacs-browser--take-events", gnu = "romacs:browser", effect = Global,
-fn romacs_browser_take_events(cx) { cx.browser_take_events() }}
+fn romacs_browser_take_events(cx) { Ok(cx.browser_take_events()) }}
 
 // Answer prompt PROMPT, a `prompt' event's :prompt: when OK, with VALUES,
 // a list of strings (a script prompt's text, the files chosen, a user and

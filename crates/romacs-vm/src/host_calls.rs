@@ -279,7 +279,7 @@ impl crate::BrowserHost for Counted<Box<dyn crate::BrowserHost>> {
         fn take_reply(&mut self, id: u64) -> Option<Result<String, String>>;
         fn cancel(&mut self, id: u64);
         fn answer(&mut self, prompt: u64, ok: bool, values: &[String]) -> Result<(), String>;
-        fn download(&mut self, download: u32, action: crate::BrowserDownloadAction) -> Result<(), String>;
+        fn download(&mut self, download: u64, action: crate::BrowserDownloadAction) -> Result<(), String>;
         fn watch(&mut self, page: u64) -> Result<crate::BrowserTicket, String>;
         fn unwatch(&mut self, id: u64);
         fn take_events(&mut self) -> Vec<crate::BrowserEvent>;

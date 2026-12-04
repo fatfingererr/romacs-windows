@@ -71,7 +71,8 @@ wrap_jsdialog_handler! {
         fn on_before_unload_dialog(&self, _browser: Option<&mut Browser>, message_text: Option<&CefString>,
                                    is_reload: ::std::os::raw::c_int, callback: Option<&mut JsdialogCallback>) -> ::std::os::raw::c_int {
             let Some(callback) = callback else { return 0 };
-            prompts::ask(self.page, Callback::Script(callback.clone()), Ask::Unload { message: text(message_text), reload: is_reload != 0 });
+            let ask = Ask::Unload { message: text(message_text), reload: is_reload != 0 };
+            prompts::ask(self.page, Callback::Unload { callback: callback.clone(), page: self.page }, ask);
             1
         }
         /// The page moved on: its dialogs' answers go nowhere.
