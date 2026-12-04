@@ -188,30 +188,3 @@ fn widened_captured_cells_and_literal_roots_survive_collection() {
         "S109 idle closure cell survived forwarding"
     );
 }
-
-#[test]
-fn widened_code_image_roundtrip() {
-    let mut vm = Vm::new();
-    let entry =
-        vm.compile_source("(list -2305843009213693952 1152921504606846976 2305843009213693951)");
-    assert!(
-        entry.is_ok(),
-        "S109 image compiles wide constants: {entry:?}"
-    );
-    let store = std::env::temp_dir().join(format!("s109-fixnums-{}", std::process::id()));
-    std::fs::create_dir(&store).unwrap();
-    let key = vm
-        .publish_code_image(&store, entry.unwrap(), [109; 32])
-        .unwrap();
-    // The private content-addressed store is never overwritten.
-    let image = romacs_vm::ImageRegion::open(&store, &key).unwrap();
-    let (mut restored, entry) = Vm::from_code_image(image, [109; 32]).unwrap();
-    restored.collect_garbage();
-    let result = restored.execute(entry).and_then(|v| v.display());
-    assert_eq!(
-        result,
-        Ok("(-2305843009213693952 1152921504606846976 2305843009213693951)".into()),
-        "S109 image integer tags"
-    );
-    std::fs::remove_dir_all(store).unwrap();
-}

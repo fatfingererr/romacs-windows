@@ -250,6 +250,7 @@ pub(crate) struct PrimDesc {
 /// otherwise see `prim`'s private fields): a leaf body cannot name `Vm`, so it
 /// cannot call `collect`, `execute` or `load`. Proven by compile-fail probe.
 pub(crate) use leaf::graphics::{IMAGE_ERROR_LOG, ImageEnv};
+pub(crate) use leaf::inotify::{Record as InotifyRecord, records as inotify_records};
 pub(crate) use leaf::agent_log::AgentLogs;
 mod leaf {
     use super::super::*;
@@ -1925,11 +1926,10 @@ mod leaf {
         /// `stringp`: exactly where `kind` answers String or Bytes (a unibyte
         /// string with octets above 127 is `Bytes`), by `kind`'s own arms.
         pub fn is_string(&self, v: Value) -> bool {
-            match self.vm.object_if(v) {
-                Some(data::Object::String(_) | data::Object::RawString(_) | data::Object::Bytes(_)) => true,
-                Some(_) => false,
-                None => Vm::image_string(v),
-            }
+            matches!(
+                self.vm.object_if(v),
+                Some(data::Object::String(_) | data::Object::RawString(_) | data::Object::Bytes(_))
+            )
         }
         pub fn kind(&self, v: Value) -> Kind {
             if v == Value::NIL || v == Value::TRUE {
@@ -1990,7 +1990,6 @@ mod leaf {
                     crate::treesit::Object::Query(_) => Kind::TreesitQuery,
                     crate::treesit::Object::Task(_) => Kind::Invalid,
                 },
-                None if Vm::image_string(v) => Kind::String,
                 None => Kind::Invalid,
             }
         }
@@ -2238,6 +2237,7 @@ mod leaf {
     mod where_is;
     mod category;
     mod fileio;
+    pub(crate) use fileio::{metadata_modtime, visited_modtime_matches};
     mod filelock;
     mod file_attributes;
     mod accounts;
@@ -2315,6 +2315,7 @@ mod leaf {
     mod foreign;
     pub(crate) mod treesit;
     pub(crate) mod inotify;
+    pub(crate) mod file_watch;
     pub(crate) mod agent_log;
     mod process;
     mod process_output;

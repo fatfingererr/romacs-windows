@@ -2,7 +2,6 @@
 # targets where the package's normal check does.
 romacs-vm compiled_lisp::compiled_lisp_tests::publication_into_a_growing_store_is_constant  # artifact publication instruction ratio
 romacs-vm display_stats::tests::an_empty_cycle_costs_two_counter_reads  # instruction budget for empty redisplay cycle
-romacs-vm image::tests::an_image_string_key_is_walked_once  # instruction scaling exponent for image keys
 romacs-vm prim::prims::t2_tests::t2_callback_kinds_do_not_grow_the_native_stack  # optimized T2 callback dispatch on a 512 KiB stack
 romacs-vm prim::prims::t2_tests::t2_normal_returns_do_not_grow_the_native_stack  # optimized T2 callback returns on a 512 KiB stack
 romacs-vm profiler::profiler_tests::romacs_instructions_counts_the_threads_work  # loop instruction ratios across sizes and repeats

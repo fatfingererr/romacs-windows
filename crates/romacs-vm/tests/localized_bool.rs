@@ -1,4 +1,4 @@
-use romacs_vm::{ImageRegion, Vm};
+use romacs_vm::Vm;
 use std::process::Command;
 
 fn shown(vm: &mut Vm, source: &str) -> String {
@@ -241,30 +241,4 @@ fn killed_buffer_ownership_is_reclaimed_and_defaults_survive_gc() {
         ),
         "(nil nil)"
     );
-}
-
-#[test]
-fn image_loaded_boolean_can_be_promoted_and_locals_cannot_be_published() {
-    let store = std::env::temp_dir().join(format!("localized-bool-image-{}", std::process::id()));
-    std::fs::create_dir(&store).unwrap();
-    let mut source = Vm::new();
-    source
-        .eval_source("(put 'inhibit-modification-hooks 'image-note t)")
-        .unwrap();
-    let entry = source.compile_source("nil").unwrap();
-    let key = source.publish_code_image(&store, entry, [83; 32]).unwrap();
-    let image = ImageRegion::open(&store, &key).unwrap();
-    let (mut loaded, _) = Vm::from_code_image(image, [83; 32]).unwrap();
-    assert_eq!(
-        shown(
-            &mut loaded,
-            "(with-temp-buffer (make-local-variable 'inhibit-modification-hooks) (setq inhibit-modification-hooks t) (list inhibit-modification-hooks (default-value 'inhibit-modification-hooks) (get 'inhibit-modification-hooks 'image-note)))"
-        ),
-        "(t nil t)"
-    );
-    source
-        .eval_source("(make-variable-buffer-local 'inhibit-modification-hooks)")
-        .unwrap();
-    assert!(source.publish_code_image(&store, entry, [83; 32]).is_err());
-    std::fs::remove_dir_all(store).unwrap();
 }

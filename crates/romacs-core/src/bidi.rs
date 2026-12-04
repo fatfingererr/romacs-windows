@@ -9,11 +9,11 @@
 use unicode_bidi::{BidiClass, bidi_class};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Direction { LeftToRight, RightToLeft }
+pub enum Direction { LeftToRight, RightToLeft }
 
 /// The regexps GNU matches with fast_looking_at.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Re {
+pub enum Re {
     /// `bidi-paragraph-start-re', else "^\\(\f\\|[ \t]*\\)$".
     Start,
     /// `bidi-paragraph-separate-re', else "^[ \t\f]*$".
@@ -23,12 +23,12 @@ pub(crate) enum Re {
 }
 
 /// The default regexps, GNU bidi.c bidi_initialize.
-pub(crate) const START_RE: &str = "^\\(\x0c\\|[ \t]*\\)$";
-pub(crate) const SEPARATE_RE: &str = "^[ \t\x0c]*$";
-pub(crate) const TRAILING_BLANK_RE: &str = "[\x0c\t ]*\n";
+pub const START_RE: &str = "^\\(\x0c\\|[ \t]*\\)$";
+pub const SEPARATE_RE: &str = "^[ \t\x0c]*$";
+pub const TRAILING_BLANK_RE: &str = "[\x0c\t ]*\n";
 
 /// The length of the match of RE at a byte of the text, if it matches.
-pub(crate) type Looking<'a> = dyn FnMut(Re, usize) -> Option<usize> + 'a;
+pub type Looking<'a> = dyn FnMut(Re, usize) -> Option<usize> + 'a;
 
 const MAX_PARAGRAPH_SEARCH: usize = 7500;
 const MAX_STRONG_CHAR_SEARCH: usize = 100_000;
@@ -36,7 +36,7 @@ const MAX_STRONG_CHAR_SEARCH: usize = 100_000;
 /// The direction of the paragraph at, or before, POINT (a byte of TEXT,
 /// the accessible text): Fcurrent_bidi_paragraph_direction's search from
 /// the previous non-blank line, bidi_paragraph_init with NO_DEFAULT_P.
-pub(crate) fn paragraph_direction(text: &str, point: usize, looks: &mut Looking) -> Direction {
+pub fn paragraph_direction(text: &str, point: usize, looks: &mut Looking) -> Direction {
     let bytes = text.as_bytes();
     let zv = text.len();
     let mut pos = point.min(zv);

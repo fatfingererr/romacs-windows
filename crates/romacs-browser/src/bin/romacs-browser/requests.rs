@@ -164,6 +164,15 @@ pub fn painted(page: u64) {
     }
 }
 
+/// Run at each document's start. The Web Store's page gets
+/// `chrome.webstorePrivate`, whose install prompt is a dialog on a browser
+/// window a windowless page lacks: libcef crashes showing it. At document
+/// start the binding is a configurable placeholder, filled in later; pinned
+/// to `undefined` for good, the page cannot call it. Other origins are left
+/// as they are.
+const NO_WEBSTORE: &str = "if ((location.origin === 'https://chromewebstore.google.com' || location.origin === 'https://chrome.google.com') && globalThis.chrome) \
+                           Object.defineProperty(chrome, 'webstorePrivate', { value: undefined, writable: false, configurable: false });";
+
 fn open(page: u64, url: &str, viewport: Viewport, hidden: bool, load: u32) {
     let initial_host = host_of_url(url).unwrap_or_default();
     let page_host = Arc::new(ArcSwap::from_pointee(initial_host.clone()));
@@ -210,6 +219,7 @@ fn open(page: u64, url: &str, viewport: Viewport, hidden: bool, load: u32) {
         return;
     }
     adblock_cef::enable_page(page);
+    adblock_cef::send_internal(&host, "Page.addScriptToEvaluateOnNewDocument", &serde_json::json!({ "source": NO_WEBSTORE }), adblock_cef::InternalCall::Ignore(page));
     if !initial_host.is_empty() {
         adblock_cef::prepare_cosmetics(page, &initial_host, url);
     }

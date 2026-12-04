@@ -41,7 +41,6 @@ impl Leaf<'_> {
         if redisplay {
             self.vm.display_state.version += 1;
             self.vm.display_state.mode_line_epoch = self.vm.display_state.mode_line_epoch.wrapping_add(1);
-            self.vm.mode_line_forms.clear();
         }
         Ok(())
     }

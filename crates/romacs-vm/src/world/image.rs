@@ -76,12 +76,12 @@ impl Vm {
             ("terminal_bindings", self.terminal_bindings.is_empty()),
             ("subprocesses", self.subprocesses.is_empty()),
             ("process_jobs", self.process_jobs.is_idle()),
-            ("image", self.image.is_none() && self.functions.iter().all(|f| f.mapped_code.is_none())),
             // A frozen region is a mapping or a descriptor of this process.
             ("regions", self.regions_empty()),
             ("isolates", self.isolates.is_empty()),
             ("keeper", self.keeper.is_none()),
             ("inotify", self.inotify.is_none()),
+            ("file_watch", self.file_watch.is_empty()),
             ("local_zone", matches!(self.local_zone, LocalZone::Process)),
             ("tracking", self.tracking.is_none()),
             ("rooted", self.rooted.is_empty()),
@@ -119,7 +119,6 @@ impl Vm {
             ("treesit_queries", self.treesit_queries.is_empty()),
             ("flat_tables", self.flat_tables.is_empty()),
             ("string_pool", self.string_pool_empty()),
-            ("mode_line_forms", self.mode_line_forms.is_empty()),
             ("lambda_lists", self.lambda_lists.is_empty()),
         ];
         if let Some((field, _)) = checks.iter().find(|(_, ok)| !ok) {
