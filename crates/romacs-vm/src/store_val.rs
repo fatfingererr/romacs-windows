@@ -430,7 +430,7 @@ pub(crate) struct StoreKeyReader<'a> {
     key: Key,
     // CELL(Passing): A reader borrowing its store, so no collection runs while it holds the run it read.
     cached: std::cell::Cell<(usize, usize, Option<Value>)>,
-    /// Optional buffer-level plain cache `(gen, start, end)` for an absent span of `key`.
+    // CELL(Plain): caches unset span offsets and generation only; holds no Lisp Value.
     shared_unset: Option<(&'a std::cell::Cell<(u64, usize, usize)>, u64)>,
 }
 
