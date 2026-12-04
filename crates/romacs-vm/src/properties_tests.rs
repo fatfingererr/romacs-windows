@@ -63,25 +63,6 @@ fn absence_nil_and_value_are_independent_per_key() {
     assert!(p.has_key(named("fontified")));
 }
 #[test]
-fn resolved_run_ignores_stamps_and_keys_not_read() {
-    let mut p = Properties::new();
-    for byte in 2..130 {
-        p.put(ByteOffset(byte)..ByteOffset(byte + 1), named("face"), Value::NIL);
-    }
-    p.put(ByteOffset(7)..ByteOffset(9), named("other"), Value::TRUE);
-    for (byte, value, end) in [(0, None, 2), (2, Some(Value::NIL), 130), (129, Some(Value::NIL), 130), (130, None, 140)] {
-        let raw = RunAt::new(&p, ByteOffset(byte), 140);
-        assert_eq!(raw.property(named("face")), value);
-        assert_eq!(raw.end(), end);
-    }
-    let raw = RunAt::new(&p, ByteOffset(3), 60);
-    assert_eq!(raw.property(named("face")), Some(Value::NIL));
-    assert_eq!(raw.end(), 60);
-    assert_eq!(raw.property(named("other")), None);
-    assert_eq!(raw.end(), 7);
-}
-
-#[test]
 fn replacement_preserves_stamp_and_new_keys_prepend() {
     let mut p = Properties::new();
     let r = ByteOffset(0)..ByteOffset(10);
@@ -97,54 +78,7 @@ fn replacement_preserves_stamp_and_new_keys_prepend() {
     assert_eq!(p.properties_at(ByteOffset(1))[0].0, named("a"));
 }
 #[test]
-fn relative_layers_match_the_old_map_after_every_operation() {
-    let mut new = Properties::new();
-    let mut old = BTreeMap::new();
-    let mut seed = 7u64;
-    let mut len = 8192usize;
-    for i in 0..5000 {
-        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
-        if i % 3 == 0 {
-            let p = ByteOffset(seed as usize % (len + 1));
-            let v: Values = [(named("x"), Value::integer(i).unwrap())].into_iter().collect();
-            assert_eq!(new.insert(p, v.clone()), old.insert(p, v));
-        } else {
-            let start = seed as usize % (len + 1);
-            let end = (start + ((seed >> 32) as usize % 17)).min(len);
-            let added = (seed >> 40) as usize % 23;
-            new.replace(ByteOffset(start)..ByteOffset(end), added);
-            old = old
-                .into_iter()
-                .filter_map(|(p, v)| {
-                    if (start..end).contains(&p.0) {
-                        None
-                    } else {
-                        Some((
-                            ByteOffset(if p.0 >= end {
-                                p.0 - (end - start) + added
-                            } else {
-                                p.0
-                            }),
-                            v,
-                        ))
-                    }
-                })
-                .collect();
-            len = len - (end - start) + added;
-        }
-        assert_eq!(new.to_map(), old, "property state after operation {i}");
-        for (at, values) in &old {
-            for (key, value) in values {
-                assert_eq!(new.get_property(*at, *key), Some(*value));
-            }
-        }
-        for tree in new.trees() {
-            check(tree);
-        }
-    }
-}
-#[test]
-fn range_writes_removals_and_edits_match_per_byte_oracle() {
+fn range_writes_and_removals_match_per_byte_oracle() {
     let mut p = Properties::new();
     let mut oracle = vec![[None; 3]; 256];
     let mut seed = 3u64;
@@ -154,11 +88,7 @@ fn range_writes_removals_and_edits_match_per_byte_oracle() {
         let end = (start + ((seed >> 20) as usize % 80)).min(oracle.len());
         let key = (seed >> 32) as usize % 3;
         let name = ["face", "fontified", "x"].map(named)[key];
-        if i % 3 == 0 {
-            let n = (seed >> 40) as usize % 12;
-            p.replace(ByteOffset(start)..ByteOffset(end), n);
-            oracle.splice(start..end, vec![[None; 3]; n]);
-        } else if i % 3 == 1 {
+        if i % 3 != 2 {
             let value = if seed & 4 == 0 {
                 Value::NIL
             } else {
@@ -352,7 +282,7 @@ fn next_change_matches_the_per_byte_oracle_across_uniform_stretches() {
     // stretches whole, and must still stop at every change, bounded by
     // their limit, after edits and removals as well.
     let mut p = Properties::new();
-    let mut len = 300;
+    let len = 300;
     let mut seed = 29u64;
     for i in 0..1500 {
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
@@ -360,13 +290,8 @@ fn next_change_matches_the_per_byte_oracle_across_uniform_stretches() {
         let end = (start + ((seed >> 20) as usize % 30)).min(len);
         let name = ["face", "fontified", "x"].map(named)[(seed >> 32) as usize % 3];
         let value = Value::integer((seed >> 40) as i64 % 2).unwrap();
-        match i % 5 {
-            4 => p.remove(ByteOffset(start)..ByteOffset(end), name),
-            3 => {
-                let inserted = (seed >> 44) as usize % 4;
-                p.replace(ByteOffset(start)..ByteOffset(end), inserted);
-                len = len - (end - start) + inserted;
-            }
+        match i % 4 {
+            3 => p.remove(ByteOffset(start)..ByteOffset(end), name),
             _ => p.put(ByteOffset(start)..ByteOffset(end), name, value),
         }
         for tree in p.trees() {
@@ -386,103 +311,12 @@ fn next_change_matches_the_per_byte_oracle_across_uniform_stretches() {
     }
 }
 
-fn put_syntax(p: &mut Properties, range: Range<usize>, value: i64) {
-    p.put(ByteOffset(range.start)..ByteOffset(range.end), Key::SYNTAX_TABLE, Value::integer(value).unwrap());
-}
-/// The log's ranges as (START, END), taken.
-fn syntax_log(p: &mut Properties) -> Vec<(usize, usize)> {
-    let changes = p.take_syntax_changes();
-    assert!(!changes.all && !changes.hull, "{changes:?}");
-    changes.ranges.iter().map(|r| (r.start, r.end)).collect()
-}
-#[test]
-fn the_syntax_log_past_its_count_is_the_hull_of_its_ranges() {
-    // COUNT one-byte puts three bytes apart, in a scrambled order.
-    let log = |count: usize| {
-        let mut p = Properties::new();
-        for i in 0..count {
-            let at = 1000 + 3 * (i * 37 % count);
-            put_syntax(&mut p, at..at + 1, 1);
-        }
-        p.take_syntax_changes()
-    };
-    let kept = log(64);
-    let mut starts: Vec<_> = kept.ranges.iter().map(|r| (r.start, r.len())).collect();
-    starts.sort_unstable();
-    assert_eq!(starts, (0..64).map(|i| (1000 + 3 * i, 1)).collect::<Vec<_>>());
-    assert!(!kept.hull && !kept.all);
-    for count in [65, 500] {
-        let hull = log(count);
-        let ends: Vec<_> = hull.ranges.iter().map(|r| (r.start, r.end)).collect();
-        assert_eq!(ends, [(1000, 998 + 3 * count)], "{count}: from the first put's start to the last one's end");
-        assert!(hull.hull && !hull.all, "{count}");
-    }
-}
-#[test]
-fn the_syntax_log_holds_only_the_runs_a_write_changes() {
-    let mut p = Properties::new();
-    put_syntax(&mut p, 10..20, 2);
-    put_syntax(&mut p, 20..30, 3);
-    put_syntax(&mut p, 30..40, 2);
-    assert_eq!(syntax_log(&mut p), [(10, 40)], "neighbours are one range");
-    // The value there, over all of it and over a part: no change.
-    put_syntax(&mut p, 10..20, 2);
-    put_syntax(&mut p, 32..38, 2);
-    p.put(ByteOffset(0)..ByteOffset(50), named("face"), Value::TRUE);
-    assert!(!p.has_syntax_changes());
-    // Where it had none and where it had another.
-    put_syntax(&mut p, 5..40, 2);
-    assert_eq!(syntax_log(&mut p), [(5, 10), (20, 30)]);
-    put_syntax(&mut p, 0..50, 2);
-    assert_eq!(syntax_log(&mut p), [(0, 5), (40, 50)]);
-    // A remove changes the runs that had a value.
-    p.remove(ByteOffset(50)..ByteOffset(90), Key::SYNTAX_TABLE);
-    assert!(!p.has_syntax_changes());
-    put_syntax(&mut p, 60..70, 4);
-    p.take_syntax_changes();
-    p.remove(ByteOffset(45)..ByteOffset(100), Key::SYNTAX_TABLE);
-    assert_eq!(syntax_log(&mut p), [(45, 50), (60, 70)]);
-    p.remove(ByteOffset(45)..ByteOffset(100), Key::SYNTAX_TABLE);
-    assert!(!p.has_syntax_changes());
-    // nil is a value: over text with none it is a change, again it is not.
-    p.put(ByteOffset(60)..ByteOffset(70), Key::SYNTAX_TABLE, Value::NIL);
-    assert_eq!(syntax_log(&mut p), [(60, 70)]);
-    p.put(ByteOffset(60)..ByteOffset(70), Key::SYNTAX_TABLE, Value::NIL);
-    assert!(!p.has_syntax_changes());
-}
-#[test]
-fn a_reset_marks_every_syntax_property_changed() {
-    let mut p = Properties::new();
-    p.put(ByteOffset(0)..ByteOffset(5), named("face"), Value::TRUE);
-    p.reset();
-    assert!(!p.has_syntax_changes(), "it had no `syntax-table' property");
-    for i in 0..70 {
-        put_syntax(&mut p, 10 * i..10 * i + 1, 1);
-    }
-    p.reset();
-    put_syntax(&mut p, 3..4, 1);
-    let changes = p.take_syntax_changes();
-    assert!(changes.all && changes.ranges.is_empty(), "{changes:?}");
-    assert!(!p.has_syntax_changes());
-}
-
 /// Every read of READER, warm from the reads before it, is a fresh
 /// reader's and VALUES', the property of each byte (none past their end).
 fn assert_reads(p: &Properties, reader: &KeyReader<'_>, key: Key, values: &[Option<Value>], at: usize) {
     let value = values.get(at).copied().flatten();
-    let until = reader.unset_until(ByteOffset(at));
     assert_eq!(reader.get(ByteOffset(at)), value, "{key:?} at {at}");
     assert_eq!(p.reader(key).get(ByteOffset(at)), value, "{key:?} at {at}, fresh");
-    assert_eq!(until, p.reader(key).unset_until(ByteOffset(at)), "{key:?} unset from {at}");
-    assert_eq!(until == at, value.is_some(), "{key:?} unset from {at}");
-    if value.is_none() {
-        assert!(until > at, "{key:?} unset from {at} until {until}");
-        let stretch = &values[at.min(values.len())..until.min(values.len())];
-        assert!(stretch.iter().all(Option::is_none), "{key:?} unset from {at} until {until}");
-    }
-    if p.tree(key).is_none_or(|root| at >= root.len()) {
-        assert_eq!(until, usize::MAX, "{key:?} past its last run, at {at}");
-    }
 }
 #[test]
 fn a_warm_reader_reads_what_the_runs_hold() {
@@ -546,7 +380,7 @@ fn a_graft_reads_as_the_puts_of_its_runs_wherever_it_lands() {
             for start in (0..held).step_by(3) {
                 grafted.put(ByteOffset(start)..ByteOffset(start + 2), face, Value::integer(start as i64 % 5).unwrap());
             }
-            grafted.replace(ByteOffset(at)..ByteOffset(at), len);
+            grafted.remove(ByteOffset(at)..ByteOffset(at + len), face);
             let mut put = grafted.clone();
             // Every third run is newer than the other key's, the rest older.
             let runs: Vec<_> = (0..len - 20).step_by(4)
@@ -593,17 +427,9 @@ fn a_graft_past_the_last_stamp_compacts_the_live_ranks() {
     p.put(ByteOffset(0)..ByteOffset(4), other, Value::integer(2).unwrap());
     let before = p.properties_at(ByteOffset(0));
     p.stamp = u32::MAX - 1;
-    p.replace(ByteOffset(4)..ByteOffset(4), 4);
     p.graft(ByteOffset(4), 4, vec![(face, built(&[(0..4, 3, 1)])), (other, built(&[(0..4, 4, 0)]))]);
     assert_eq!(p.properties_at(ByteOffset(0)), before);
     assert_eq!(p.properties_at(ByteOffset(5)), vec![(face, Value::integer(3).unwrap()), (other, Value::integer(4).unwrap())]);
-}
-#[test]
-fn a_syntax_graft_notes_its_runs() {
-    let mut p = Properties::new();
-    p.replace(ByteOffset(0)..ByteOffset(0), 30);
-    p.graft(ByteOffset(10), 20, vec![(Key::SYNTAX_TABLE, built(&[(2..4, 1, 0), (8..9, 2, 0)]))]);
-    assert_eq!(syntax_log(&mut p), vec![(12, 14), (18, 19)]);
 }
 #[test]
 fn appends_keep_each_branch_s_uniform_summary() {
