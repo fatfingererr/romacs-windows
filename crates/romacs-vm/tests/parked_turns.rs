@@ -461,6 +461,31 @@ fn a_buffer_a_turn_s_lisp_filter_wrote_stays_free() {
     output_received_then_parked(LISP_FILTER);
 }
 
+/// A turn whose process ended, its sentinel writing the process buffer,
+/// then parked: the sentinel's write claimed nothing for it (D3), so a key
+/// typed in that buffer runs.
+#[test]
+fn a_buffer_a_turn_s_sentinel_wrote_stays_free() {
+    use romacs_vm::{CommandEvent, CommandStep};
+    let (mut vm, keys, _) = waiting_in_a("(sleep-for 0.01)");
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert!(matches!(vm.resume_command_turn(TurnId(1), Woke::Polled(Vec::new())).unwrap(), CommandStep::Ended(_)));
+    text(&mut vm, "(progn (setq t-proc (start-process \"s\" (get-buffer-create \"t-C\") \"sh\" \"-c\" \"sleep 0.3; exit 0\"))
+                         (set-process-filter t-proc #'ignore)
+                         (global-set-key [f8] (lambda () (interactive)
+                                                (while (process-live-p t-proc) (accept-process-output t-proc 0.05))
+                                                (accept-process-output nil 0.05) (sleep-for 30))))");
+    keys.press(CommandEvent::Named("f8".into()));
+    let step = vm.run_command_turn(TurnId(10)).unwrap();
+    let step = polled_until(&mut vm, 10, step, |vm| text(vm, "(with-current-buffer \"t-C\" (buffer-size))") != "0");
+    assert!(matches!(step, CommandStep::Waiting(Wait::Poll { .. })), "the turn parked after its sentinel: {step:?}");
+    assert!(text(&mut vm, "(with-current-buffer \"t-C\" (buffer-string))").contains("finished"), "the sentinel wrote t-C");
+    text(&mut vm, "(switch-to-buffer \"t-C\")");
+    assert!(events_turn(&mut vm, &keys, 11, typed("z")), "the key in t-C does not wait");
+    assert!(text(&mut vm, "(buffer-string)").contains('z'), "the key landed");
+    assert_eq!(text(&mut vm, "(romacs-turn-waits)"), "((10 . poll))", "only the parked turn waits, on its poll");
+}
+
 /// A filter running in one turn writes a buffer a parked turn holds: the
 /// write goes through, counted (D3), and the turn runs on to its end.
 fn filter_writes_a_held_buffer(filter: &str) {

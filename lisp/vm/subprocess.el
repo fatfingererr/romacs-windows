@@ -933,9 +933,9 @@ error handling."
   nread)
 
 (defvar romacs--filtering nil
-  "Non-nil while a process filter runs: its writes claim no buffer for
-the turn it runs in, and go through (`romacs--read-process-output').
-Not in GNU.")
+  "Non-nil while a process filter or sentinel runs: its writes claim no
+buffer for the turn it runs in, and go through (`romacs--read-process-output',
+`romacs--exec-sentinel').  Not in GNU.")
 
 (defvar romacs--process-dispatches nil
   "How many filter and sentinel calls the waits may still make, or nil
@@ -987,7 +987,8 @@ reports it."
         (match-data (match-data)))
     (save-current-buffer
       (let ((inhibit-quit t)
-            (last-nonmenu-event t))
+            (last-nonmenu-event t)
+            (romacs--filtering t))
         (unwind-protect
             (romacs--process-dispatch (process-sentinel proc) (list proc reason)
                                       "error in process sentinel: ")

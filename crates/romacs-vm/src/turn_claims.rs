@@ -7,7 +7,7 @@
 //! it when the claim is handed on, and the write's primitive runs again. A
 //! write that cannot park (no host turn, a nested engine, a continuation, a
 //! turn inside a minibuffer) goes through, counted by its site, and so does
-//! a process filter's, which claims nothing (D3).
+//! a process filter's or sentinel's, which claims nothing (D3).
 use std::collections::BTreeMap;
 
 use romacs_core::claims::Claims;
@@ -112,7 +112,7 @@ impl Vm {
         Ok(())
     }
 
-    /// Whether a process filter runs now, in the running turn or none: its
+    /// Whether a process filter or sentinel runs now, in the running turn or none: its
     /// writes claim nothing and go through, counted where another turn
     /// holds the buffer (D3).
     fn filtering(&self) -> bool {
