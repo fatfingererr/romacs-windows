@@ -2114,7 +2114,7 @@ fn execute_args_inner(vm: &mut Vm, entry: Entry<'_>, native_floor: usize, once: 
             // (`block_parked`).
             let woke = crate::park::woke_value(engine.vm, woke);
             engine.set_reg(K_RES, woke);
-            let next_frame = Some((engine.regs, Pc::k_code(1).get()));
+            let next_frame = Some((engine.regs, Pc::k_resume(&engine).get()));
             (engine, Marks { rooted_write, ..parked.marks }, next_frame, Value::NIL)
         }
     };
@@ -4399,7 +4399,7 @@ fn block_parked<'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, (): ()) -> Cont
         }
         let value = crate::park::woke_value(e.vm, woke);
         e.set_reg(K_RES, value);
-        step_at(e, Pc::k_code(1))
+        step_at(e, Pc::k_resume(e))
     })
 }
 /// A native call's queued writes, then the instruction.

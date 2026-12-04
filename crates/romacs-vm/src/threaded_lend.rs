@@ -56,10 +56,13 @@ impl<'x> Pc<'x> {
     pub(super) fn get(self) -> *const Inst {
         self.0
     }
-    /// `K_CODE[I]`: a continuation activation's own instruction, static, so
-    /// good wherever the current frame is such an activation.
-    pub(super) fn k_code(i: usize) -> Pc<'static> {
-        Pc(&raw const K_CODE[i], PhantomData)
+    /// `K_CODE[1]`, where a parked step's continuation runs on `K_RES`
+    /// (`t2_resume`). Invariant: its operands name only a continuation
+    /// activation's own header and saved registers, so it is good exactly
+    /// when ENGINE's current frame is such an activation, as checked here.
+    pub(super) fn k_resume(engine: &Engine<'_>) -> Pc<'static> {
+        debug_assert_eq!(engine.function, K_FUNCTION, "K_CODE runs only in a continuation activation");
+        Pc(&raw const K_CODE[1], PhantomData)
     }
     #[inline(always)]
     fn inst(self) -> &'x Inst {
