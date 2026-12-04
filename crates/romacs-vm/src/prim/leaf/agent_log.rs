@@ -221,11 +221,15 @@ impl Leaf<'_> {
         let win = rows::read_window(&root, limit, &exclude, include_children, include_settled)
             .map_err(|e| Fault::Error(format!("Agent rows: {e}")))?;
         let rows_val = self.agent_rows_list(&win.rows)?;
+        let missing_vals: Vec<Value> = win.missing_parents.iter().map(|s| self.string(s)).collect();
+        let missing = self.vm.list_value(&missing_vals);
         let fields = [
             (":rows", rows_val),
             (":more", number(win.more as u64)?),
             (":total", number(win.total as u64)?),
             (":scanned-files", number(win.scanned_files as u64)?),
+            (":legacy-count", number(win.legacy_count as u64)?),
+            (":missing-parents", missing),
         ];
         let mut plist = Vec::with_capacity(fields.len() * 2);
         for (key, value) in fields {
@@ -235,7 +239,7 @@ impl Leaf<'_> {
         Ok(self.vm.list_value(&plist))
     }
 
-    /// Read every non-excluded session row under ROOT (optionally matching PARENT).
+    /// Read every non-excluded ring row under ROOT (optionally matching PARENT).
     pub(crate) fn agent_rows_all(&mut self, root: Value, parent: Value, exclude: Value) -> Out {
         gated()?;
         let root = self.agent_rows_root(root)?;
@@ -243,7 +247,17 @@ impl Leaf<'_> {
         let exclude = self.agent_rows_exclude(exclude)?;
         let all = rows::read_all(&root, parent.as_deref(), &exclude)
             .map_err(|e| Fault::Error(format!("Agent rows: {e}")))?;
-        self.agent_rows_list(&all)
+        let rows_val = self.agent_rows_list(&all.rows)?;
+        let fields = [
+            (":rows", rows_val),
+            (":legacy-count", number(all.legacy_count as u64)?),
+        ];
+        let mut plist = Vec::with_capacity(fields.len() * 2);
+        for (key, value) in fields {
+            plist.push(self.intern(key));
+            plist.push(value);
+        }
+        Ok(self.vm.list_value(&plist))
     }
 
     /// Read one session row by ID under ROOT.

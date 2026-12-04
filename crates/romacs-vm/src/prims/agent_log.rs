@@ -38,23 +38,25 @@ fn agent_log_close(cx, handle: Integer) {
 }}
 
 // (romacs--agent-rows-window ROOT LIMIT EXCLUDE INCLUDE-CHILDREN INCLUDE-SETTLED):
-// scan ROOT by statx mtime of status.json (fallback manifest.json) newest first
-// and read manifests only for up to LIMIT matching unloaded rows.  Return
-// (:rows ROWS :more N :total TOTAL :scanned-files M).
+// scan ROOT for ring rows needing attention (plus their ancestors) followed by
+// up to LIMIT newest matching ring rows by status.json mtime.  Return
+// (:rows ROWS :more N :total TOTAL :scanned-files M :legacy-count L
+// :missing-parents IDS).
 defsubr! { name = "romacs--agent-rows-window", gnu = "romacs:agent-log", effect = Global,
 fn agent_rows_window(cx, root: Value, limit: Integer, exclude: Value, include_children: Value, include_settled: Value) {
     cx.agent_rows_window(root, limit.0, exclude, include_children != Value::NIL, include_settled != Value::NIL)
 }}
 
-// (romacs--agent-rows-all ROOT PARENT EXCLUDE): read every non-excluded
-// session row under ROOT (optionally filtered to PARENT's direct children),
-// newest first.
+// (romacs--agent-rows-all ROOT PARENT EXCLUDE): read every validated ring row
+// under ROOT (optionally filtered to PARENT's direct children), newest first.
+// Return (:rows ROWS :legacy-count L).
 defsubr! { name = "romacs--agent-rows-all", gnu = "romacs:agent-log", effect = Global,
 fn agent_rows_all(cx, root: Value, parent: Value, exclude: Value) {
     cx.agent_rows_all(root, parent, exclude)
 }}
 
-// (romacs--agent-rows-one ROOT ID): read session ID's row under ROOT, or nil.
+// (romacs--agent-rows-one ROOT ID): read validated ring session ID's row under
+// ROOT, or nil when absent, legacy, or stale.
 defsubr! { name = "romacs--agent-rows-one", gnu = "romacs:agent-log", effect = Global,
 fn agent_rows_one(cx, root: Value, id: Value) {
     cx.agent_rows_one(root, id)
@@ -68,8 +70,8 @@ fn agent_rows_ids(cx, root: Value, prefix: Value) {
 }}
 
 // (romacs--agent-rows-since ROOT PLACE): return (IDS . NEXT-PLACE) for
-// sessions under ROOT whose status.json or manifest.json mtime advanced past
-// PLACE, a (SEC . NSEC) cons or nil; zero file reads.
+// sessions under ROOT whose status.json, manifest.json, stopped, or cancelled
+// mtime advanced past PLACE, a (SEC . NSEC) cons or nil; zero file reads.
 defsubr! { name = "romacs--agent-rows-since", gnu = "romacs:agent-log", effect = Global,
 fn agent_rows_since(cx, root: Value, place: Value) {
     cx.agent_rows_since(root, place)

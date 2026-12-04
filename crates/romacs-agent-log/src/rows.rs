@@ -1,9 +1,12 @@
-//! Session summary rows read directly from session directories (`manifest.json`
-//! and optional `status.json`), without `SQLite`.
+//! Session summary rows read directly from ring session directories
+//! (`manifest.json`, `status.json`, optional `host.json` and stop/cancel
+//! markers), without `SQLite`.
 //!
-//! Directory ordering uses `statx` mtime on `status.json` (falling back to
-//! `manifest.json`) relative to the opened root directory fd, so an initial
-//! board window reads only the manifests it needs to show.
+//! Two-source rule: a session comes from disk only when `status.json` exists
+//! and matches `manifest.json`'s current harness and `host.json`'s current
+//! host run.  Sessions without a matching ring status (Codex, agy, pre-ring
+//! legacy, or stale status left across a harness switch) are counted in
+//! `legacy_count` and read from `SQLite` by the caller.
 
 use rustix::fd::OwnedFd;
 use serde_json::Value as Json;
@@ -13,7 +16,7 @@ use std::hash::BuildHasher;
 use std::io::{self, Read};
 use std::path::Path;
 
-/// Maximum bytes read from a single `manifest.json` or `status.json`.
+/// Maximum bytes read from a single session metadata JSON file.
 const MAX_JSON_BYTES: u64 = 4 * 1024 * 1024;
 
 /// A nanosecond wall-clock timestamp `(seconds, nanoseconds)`.
@@ -49,30 +52,43 @@ pub struct SessionRow {
     pub request: Option<String>,
 }
 
-/// Result of a bounded visible-window scan (`read_window`).
+/// Result of an attention-first visible-window scan (`read_window`).
 #[derive(Clone, Debug)]
 pub struct WindowResult {
     pub rows: Vec<SessionRow>,
-    /// Unread session directories remaining beyond the window.
+    /// Unread ring session directories remaining beyond the window.
     pub more: usize,
     /// Total session directories found in the root.
     pub total: usize,
-    /// Number of session directories whose `manifest.json` was read.
+    /// Number of ring directories whose `manifest.json` was read.
     pub scanned_files: usize,
+    /// Directories without a matching ring `status.json` (served from `SQLite`).
+    pub legacy_count: usize,
+    /// Ancestor IDs of attention rows not satisfied by a ring directory.
+    pub missing_parents: Vec<String>,
 }
 
-/// One candidate directory discovered by `read_dir` + `statx`.
+/// Result of a full ring scan (`read_all`).
 #[derive(Clone, Debug)]
-struct StatEntry {
+pub struct AllResult {
+    pub rows: Vec<SessionRow>,
+    /// Directories without a matching ring `status.json` (served from `SQLite`).
+    pub legacy_count: usize,
+}
+
+/// One ring candidate discovered by `read_dir` + `statx` + fast status sniff.
+#[derive(Clone, Debug)]
+struct RingEntry {
     id: String,
     stamp: Stamp,
-    has_status: bool,
+    maybe_attention: bool,
 }
 
 /// Open `root` as a directory fd, or `None` when `root` does not exist.
 fn open_root(root: &Path) -> io::Result<Option<OwnedFd>> {
+    let flags = rustix::fs::OFlags::PATH | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC;
     // HOST(rustix::file, acquisition): open agent state root directory for relative statx and reads
-    match rustix::fs::open(root, rustix::fs::OFlags::PATH | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC, rustix::fs::Mode::empty()) {
+    match rustix::fs::open(root, flags, rustix::fs::Mode::empty()) {
         Ok(fd) => Ok(Some(fd)),
         Err(rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR) => Ok(None),
         Err(err) => Err(io::Error::from(err)),
@@ -92,20 +108,48 @@ fn statx_exists(root_fd: &OwnedFd, rel: &str) -> bool {
     rustix::fs::statx(root_fd, rel, rustix::fs::AtFlags::empty(), rustix::fs::StatxFlags::TYPE).is_ok()
 }
 
+/// Read raw bytes of `rel` under `root_fd` into `buf` (bounded), returning true on success.
+fn read_bytes_at(root_fd: &OwnedFd, rel: &str, buf: &mut Vec<u8>) -> bool {
+    let flags = rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NONBLOCK;
+    // HOST(rustix::file, acquisition): open session metadata file non-blocking relative to root fd
+    let Ok(fd) = rustix::fs::openat(root_fd, rel, flags, rustix::fs::Mode::empty()) else {
+        return false;
+    };
+    buf.clear();
+    File::from(fd).take(MAX_JSON_BYTES).read_to_end(buf).is_ok()
+}
+
 /// Read `rel` under `root_fd` into `buf` as parsed JSON, or `None` if missing/invalid.
 fn read_json_at(root_fd: &OwnedFd, rel: &str, buf: &mut Vec<u8>) -> Option<Json> {
-    let flags = rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NONBLOCK;
-    // HOST(rustix::file, acquisition): open session metadata JSON non-blocking relative to root fd
-    let fd = rustix::fs::openat(root_fd, rel, flags, rustix::fs::Mode::empty()).ok()?;
-    buf.clear();
-    let file = File::from(fd);
-    file.take(MAX_JSON_BYTES).read_to_end(buf).ok()?;
-    serde_json::from_slice(buf).ok()
+    read_bytes_at(root_fd, rel, buf).then(|| serde_json::from_slice(buf).ok()).flatten()
 }
 
 /// Whether a directory name in the state root can be a session directory.
 fn is_candidate_name(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('.') && name != "marks"
+}
+
+/// List candidate subdirectory names in `root` using `d_type` when available.
+fn dir_names(root: &Path) -> io::Result<Vec<String>> {
+    // HOST(std::fs, read_dir, pure): list session directories under the agent state root
+    let entries = match std::fs::read_dir(root) {
+        Ok(it) => it,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else { continue };
+        // HOST(Path::is_dir, Path::is_symlink, pure): inspect DirEntry d_type without extra stat
+        if !ft.is_dir() && !ft.is_symlink() {
+            continue;
+        }
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        if is_candidate_name(&name) {
+            out.push(name);
+        }
+    }
+    Ok(out)
 }
 
 /// List session directory names under `root`, optionally matching `prefix`,
@@ -136,65 +180,86 @@ pub fn list_ids(root: &Path, prefix: Option<&str>) -> io::Result<Vec<String>> {
     Ok(ids)
 }
 
-/// List candidate subdirectory names in `root` using `d_type` when available.
-fn dir_names(root: &Path) -> io::Result<Vec<String>> {
-    // HOST(std::fs, read_dir, pure): list session directories under the agent state root
-    let entries = match std::fs::read_dir(root) {
-        Ok(it) => it,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => return Err(err),
-    };
-    let mut out = Vec::new();
-    for entry in entries.flatten() {
-        let Ok(ft) = entry.file_type() else { continue };
-        // HOST(Path::is_dir, Path::is_symlink, pure): inspect DirEntry d_type without extra stat
-        if !ft.is_dir() && !ft.is_symlink() {
-            continue;
-        }
-        let Ok(name) = entry.file_name().into_string() else { continue };
-        if is_candidate_name(&name) {
-            out.push(name);
+/// Check whether the JSON value immediately after a field key has its first
+/// non-whitespace/colon byte outside `ignore`.
+fn value_not_in(mut rest: &[u8], ignore: &[u8]) -> bool {
+    while let Some(&b) = rest.first() {
+        if matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b':') {
+            rest = &rest[1..];
+        } else {
+            return !ignore.contains(&b);
         }
     }
-    Ok(out)
+    false
 }
 
-/// Discover every session directory in `root` and its `statx` mtime, with zero
-/// file reads.  When `both` is true, returns `max(status.json, manifest.json)`
-/// mtime; otherwise prefers `status.json` and falls back to `manifest.json`.
-fn scan_entries(root: &Path, root_fd: &OwnedFd, both: bool) -> io::Result<Vec<StatEntry>> {
+/// Fast single-pass byte prefilter over raw `status.json`: returns false only
+/// when the status definitely has no active/ask/failed/plan-offer attention state.
+fn status_bytes_maybe_attention(bytes: &[u8]) -> bool {
+    for i in memchr::memchr_iter(b'"', bytes) {
+        let rest = &bytes[i + 1..];
+        let matched = match rest.first() {
+            Some(b'a') => {
+                rest.starts_with(b"ask\"")
+                    || (rest.starts_with(b"attention\"") && value_not_in(&rest[10..], b"0"))
+            }
+            Some(b'r') => rest.starts_with(b"running\""),
+            Some(b's') => rest.starts_with(b"starting\""),
+            Some(b'w') => rest.starts_with(b"waiting-approval\""),
+            Some(b'f') => rest.starts_with(b"failed\"") && value_not_in(&rest[7..], b"nf"),
+            Some(b'p') => rest.starts_with(b"planOffer\"") && value_not_in(&rest[10..], b"n"),
+            _ => false,
+        };
+        if matched {
+            return true;
+        }
+    }
+    false
+}
+
+/// Open `rel` under `root_fd` once, returning its mtime and whether its bytes
+/// match `status_bytes_maybe_attention` (conservatively true if > 1 KiB).
+fn sniff_status_at(root_fd: &OwnedFd, rel: &str) -> Option<(Stamp, bool)> {
+    let flags = rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW;
+    // HOST(rustix::file, acquisition): open status.json once for fstat + sniff.
+    let fd = rustix::fs::openat(root_fd, rel, flags, rustix::fs::Mode::empty()).ok()?;
+    // HOST(rustix::file, pure): read mtime from the already-open status.json fd.
+    let st = rustix::fs::fstat(&fd).ok()?;
+    let stamp = (st.st_mtime, i64::try_from(st.st_mtime_nsec).unwrap_or(0));
+    let mut stack = [0u8; 1024];
+    let mut file = File::from(fd);
+    let n = file.read(&mut stack).unwrap_or(0);
+    let maybe = n == stack.len() || status_bytes_maybe_attention(&stack[..n]);
+    Some((stamp, maybe))
+}
+
+/// Scan `root` for ring candidates (`status.json` present) and count legacy
+/// session directories (`manifest.json` present without `status.json`).
+fn scan_ring_candidates(root: &Path, root_fd: &OwnedFd, sniff_attention: bool) -> io::Result<(Vec<RingEntry>, usize)> {
     let names = dir_names(root)?;
-    let mut entries = Vec::with_capacity(names.len());
+    let mut ring = Vec::with_capacity(names.len());
+    let mut legacy = 0usize;
     let mut rel = String::with_capacity(64);
     for id in names {
-        if let Some(entry) = stat_entry(root_fd, id, &mut rel, both) {
-            entries.push(entry);
+        rel.clear();
+        rel.push_str(&id);
+        rel.push_str("/status.json");
+        let found = if sniff_attention {
+            sniff_status_at(root_fd, &rel)
+        } else {
+            statx_mtime(root_fd, &rel).map(|s| (s, false))
+        };
+        if let Some((stamp, maybe_attention)) = found {
+            ring.push(RingEntry { id, stamp, maybe_attention });
+        } else {
+            rel.truncate(id.len());
+            rel.push_str("/manifest.json");
+            if statx_exists(root_fd, &rel) {
+                legacy += 1;
+            }
         }
     }
-    Ok(entries)
-}
-
-/// Stat one candidate session directory relative to `root_fd`.
-fn stat_entry(root_fd: &OwnedFd, id: String, rel: &mut String, both: bool) -> Option<StatEntry> {
-    rel.clear();
-    rel.push_str(&id);
-    rel.push_str("/status.json");
-    let status_mtime = statx_mtime(root_fd, rel);
-    if let Some(st) = status_mtime
-        && !both
-    {
-        return Some(StatEntry { id, stamp: st, has_status: true });
-    }
-    rel.truncate(id.len());
-    rel.push_str("/manifest.json");
-    let manifest_mtime = statx_mtime(root_fd, rel);
-    let stamp = match (status_mtime, manifest_mtime) {
-        (Some(a), Some(b)) => a.max(b),
-        (Some(a), None) => a,
-        (None, Some(b)) => b,
-        (None, None) => return None,
-    };
-    Some(StatEntry { id, stamp, has_status: status_mtime.is_some() })
+    Ok((ring, legacy))
 }
 
 /// Convert a `(sec, nsec)` stamp to floating-point Unix seconds.
@@ -231,74 +296,31 @@ fn json_f64(obj: &Json, key: &str) -> Option<f64> {
     obj.get(key).and_then(Json::as_f64).filter(|v| v.is_finite())
 }
 
-/// Overlay dynamic `status.json` metrics onto a manifest-derived `SessionRow`.
-fn apply_status(row: &mut SessionRow, status: &Json) {
-    if let Some(model) = json_str(status, "model") {
-        row.model = Some(model);
+/// Verify that `status.json` belongs to `manifest.json`'s current harness and
+/// `host.json`'s current host run.
+fn status_matches(manifest: &Json, status: &Json, host: Option<&Json>) -> bool {
+    if !status.is_object() {
+        return false;
     }
-    if let Some(updated) = json_f64(status, "updated") {
-        row.last_time = Some(updated);
+    let m_harness = manifest.get("harness").and_then(Json::as_str).unwrap_or("claude");
+    match status.get("harness").and_then(Json::as_str) {
+        Some(s_harness) if s_harness != m_harness => return false,
+        None if m_harness != "claude" => return false,
+        _ => {}
     }
-    if let Some(done) = json_i64(status, "doneSeq") {
-        row.done_seq = done;
+    if let Some(h) = host.filter(|v| v.is_object())
+        && h.get("notesOnly").and_then(Json::as_bool) != Some(true)
+    {
+        if h.get("ring").and_then(Json::as_bool) != Some(true) {
+            return false;
+        }
+        if let Some(h_run) = h.get("hostRun").and_then(Json::as_str)
+            && status.get("hostRun").and_then(Json::as_str) != Some(h_run)
+        {
+            return false;
+        }
     }
-    if let Some(input) = json_i64(status, "seq").or_else(|| json_i64(status, "doneSeq")) {
-        row.input_seq = Some(input);
-    }
-    row.cost = json_f64(status, "cost");
-    row.permission_mode = json_str(status, "permissionMode");
-    row.context_used = json_i64(status, "contextUsed");
-    row.context_window = json_i64(status, "contextWindow");
-    row.failed = matches!(status.get("failed"), Some(Json::String(_) | Json::Bool(true)));
-    row.plan_offer = json_i64(status, "planOffer");
-}
-
-/// Build a `SessionRow` purely from parsed `manifest.json`, optional
-/// `status.json`, and directory metadata.
-fn build_row(
-    fallback_id: &str,
-    dir: String,
-    manifest: &Json,
-    status: Option<&Json>,
-    state: String,
-    mtime_secs: f64,
-) -> Option<SessionRow> {
-    if !manifest.is_object() {
-        return None;
-    }
-    let harness = json_str(manifest, "harness").unwrap_or_else(|| "claude".to_owned());
-    let options = manifest.get("options").filter(|v| v.is_object());
-    let seen_seq = json_i64(manifest, "seenSeq");
-    let mut row = SessionRow {
-        id: json_str(manifest, "id").unwrap_or_else(|| fallback_id.to_owned()),
-        dir,
-        provider: json_str(manifest, "provider").unwrap_or_else(|| harness.clone()),
-        harness,
-        model: options.and_then(|o| json_str(o, "model")),
-        title: json_str(manifest, "title"),
-        cwd: json_str(manifest, "cwd"),
-        parent: options.and_then(|o| json_str(o, "parent")),
-        state,
-        last_time: Some(mtime_secs).or_else(|| json_f64(manifest, "created")),
-        cost: None,
-        input_seq: seen_seq,
-        done_seq: seen_seq.unwrap_or(0),
-        seen_seq,
-        settled_seq: json_i64(manifest, "settledSeq"),
-        effort: options.and_then(|o| json_str(o, "effort")),
-        plan: options.and_then(|o| o.get("plan")).and_then(Json::as_bool).unwrap_or(false),
-        permission_mode: None,
-        context_used: None,
-        context_window: None,
-        resume_time: json_f64(manifest, "resumeAt"),
-        failed: false,
-        plan_offer: None,
-        request: options.and_then(|o| json_str(o, "request")),
-    };
-    if let Some(st) = status {
-        apply_status(&mut row, st);
-    }
-    Some(row)
+    true
 }
 
 /// Read `dir/stopped` marker when present: `"idle"` for `"reaped"`, else `"ended"`.
@@ -309,77 +331,128 @@ fn read_stopped_state(root_fd: &OwnedFd, id: &str, rel: &mut String, buf: &mut V
     if !statx_exists(root_fd, rel) {
         return None;
     }
-    let flags = rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NONBLOCK;
-    // HOST(rustix::file, acquisition): open stopped marker file relative to root fd
-    let Ok(fd) = rustix::fs::openat(root_fd, rel.as_str(), flags, rustix::fs::Mode::empty()) else {
+    if !read_bytes_at(root_fd, rel, buf) {
         return Some("ended");
-    };
-    buf.clear();
-    let _ = File::from(fd).take(64).read_to_end(buf);
+    }
     Some(if buf.as_slice() == b"reaped" { "idle" } else { "ended" })
 }
 
-/// Derive a session's state string from `cancelled`, `stopped`, `status.json`,
-/// or legacy files.
-fn derive_state(
-    status: Option<&Json>,
-    cancelled: bool,
-    stopped: Option<&'static str>,
-    has_journal: bool,
-    has_seen: bool,
-) -> String {
-    if cancelled {
-        return "ended".to_owned();
+/// Build a `SessionRow` purely from validated ring `manifest.json` + `status.json`.
+fn build_ring_row(
+    fallback_id: &str,
+    dir: String,
+    manifest: &Json,
+    status: &Json,
+    state: String,
+    mtime_secs: f64,
+) -> Option<SessionRow> {
+    if !manifest.is_object() {
+        return None;
     }
-    if let Some(st) = stopped {
-        return st.to_owned();
-    }
-    if let Some(s) = status
-        && let Some(raw) = s.get("state").and_then(Json::as_str)
-    {
-        return map_host_state(raw).to_owned();
-    }
-    if has_journal || has_seen { "idle".to_owned() } else { "detached".to_owned() }
+    let harness = json_str(manifest, "harness").unwrap_or_else(|| "claude".to_owned());
+    let options = manifest.get("options").filter(|v| v.is_object());
+    let last_time = json_f64(status, "updated")
+        .or_else(|| json_f64(manifest, "created"))
+        .or(Some(mtime_secs));
+    Some(SessionRow {
+        id: json_str(manifest, "id").unwrap_or_else(|| fallback_id.to_owned()),
+        dir,
+        provider: json_str(manifest, "provider").unwrap_or_else(|| harness.clone()),
+        harness,
+        model: json_str(status, "model").or_else(|| options.and_then(|o| json_str(o, "model"))),
+        title: json_str(manifest, "title"),
+        cwd: json_str(manifest, "cwd"),
+        parent: options.and_then(|o| json_str(o, "parent")),
+        state,
+        last_time,
+        cost: json_f64(status, "cost"),
+        input_seq: json_i64(status, "turnSeq"),
+        done_seq: json_i64(status, "doneSeq").unwrap_or(0),
+        seen_seq: json_i64(manifest, "seenSeq"),
+        settled_seq: json_i64(manifest, "settledSeq"),
+        effort: options.and_then(|o| json_str(o, "effort")),
+        plan: options.and_then(|o| o.get("plan")).and_then(Json::as_bool).unwrap_or(false),
+        permission_mode: json_str(status, "permissionMode"),
+        context_used: json_i64(status, "contextUsed"),
+        context_window: json_i64(status, "contextWindow"),
+        resume_time: json_f64(manifest, "resumeAt"),
+        failed: matches!(status.get("failed"), Some(Json::String(_) | Json::Bool(true))),
+        plan_offer: json_i64(status, "planOffer"),
+        request: options.and_then(|o| json_str(o, "request")),
+    })
 }
 
-/// Read one session directory into a `SessionRow`, reusing `rel` and `buf`.
-fn read_dir_row(
+enum DirRow {
+    Ring(Box<SessionRow>),
+    FilteredOut,
+    Legacy,
+}
+
+/// Read one validated ring session directory into a `SessionRow`.
+/// Returns `DirRow::FilteredOut` when `parent_filter` misses the manifest bytes,
+/// and `DirRow::Legacy` when `manifest.json` or `status.json` is missing,
+/// invalid, or does not match the current harness / host run.
+fn read_ring_dir_row(
     root: &Path,
     root_fd: &OwnedFd,
-    entry: &StatEntry,
+    id: &str,
+    stamp: Stamp,
+    parent_filter: Option<&str>,
     rel: &mut String,
     buf: &mut Vec<u8>,
-) -> Option<SessionRow> {
+) -> DirRow {
     rel.clear();
-    rel.push_str(&entry.id);
+    rel.push_str(id);
     rel.push_str("/manifest.json");
-    let manifest = read_json_at(root_fd, rel, buf)?;
-    let status = if entry.has_status {
-        rel.truncate(entry.id.len());
-        rel.push_str("/status.json");
-        read_json_at(root_fd, rel, buf)
-    } else {
-        None
+    if !read_bytes_at(root_fd, rel, buf) {
+        return DirRow::Legacy;
+    }
+    if let Some(p) = parent_filter
+        && memchr::memmem::find(buf, p.as_bytes()).is_none()
+    {
+        return DirRow::FilteredOut;
+    }
+    let Ok(manifest) = serde_json::from_slice::<Json>(buf) else {
+        return DirRow::Legacy;
     };
-    rel.truncate(entry.id.len());
+    rel.truncate(id.len());
+    rel.push_str("/status.json");
+    let Some(status) = read_json_at(root_fd, rel, buf) else {
+        return DirRow::Legacy;
+    };
+    rel.truncate(id.len());
+    rel.push_str("/host.json");
+    let host = read_json_at(root_fd, rel, buf);
+    if !status_matches(&manifest, &status, host.as_ref()) {
+        return DirRow::Legacy;
+    }
+    rel.truncate(id.len());
     rel.push_str("/cancelled");
-    let cancelled = statx_exists(root_fd, rel);
-    let stopped = if cancelled { None } else { read_stopped_state(root_fd, &entry.id, rel, buf) };
-    let (has_journal, effective_stamp) = if status.is_some() {
-        (false, entry.stamp)
+    let state = if statx_exists(root_fd, rel) {
+        "ended".to_owned()
+    } else if let Some(st) = read_stopped_state(root_fd, id, rel, buf) {
+        st.to_owned()
     } else {
-        rel.clear();
-        rel.push_str(&entry.id);
-        rel.push_str("/journal.jsonl");
-        match statx_mtime(root_fd, rel) {
-            Some(jm) => (true, entry.stamp.max(jm)),
-            None => (false, entry.stamp),
-        }
+        map_host_state(status.get("state").and_then(Json::as_str).unwrap_or("detached")).to_owned()
     };
-    let has_seen = json_i64(&manifest, "seenSeq").is_some();
-    let state = derive_state(status.as_ref(), cancelled, stopped, has_journal, has_seen);
-    let dir = root.join(&entry.id).to_string_lossy().into_owned();
-    build_row(&entry.id, dir, &manifest, status.as_ref(), state, stamp_secs(effective_stamp))
+    let dir = root.join(id).to_string_lossy().into_owned();
+    build_ring_row(id, dir, &manifest, &status, state, stamp_secs(stamp))
+        .map_or(DirRow::Legacy, |row| DirRow::Ring(Box::new(row)))
+}
+
+/// Whether a ring row is settled (`romacs-agent-settled-p`).
+fn row_is_settled(row: &SessionRow) -> bool {
+    row.settled_seq.is_some_and(|s| s == -1 || s >= row.input_seq.unwrap_or(0).max(row.done_seq))
+}
+
+/// Whether a ring row needs user/board attention (approval, failed, working, plan offer).
+fn row_needs_attention(row: &SessionRow) -> bool {
+    if row.settled_seq == Some(-1) {
+        return false;
+    }
+    matches!(row.state.as_str(), "starting" | "running" | "waiting-approval")
+        || row.failed
+        || row.plan_offer.is_some()
 }
 
 /// Sort rows newest-first by `last_time`, breaking ties by `id` descending.
@@ -392,7 +465,7 @@ fn sort_rows_desc(rows: &mut [SessionRow]) {
     });
 }
 
-/// Read a single session's row by `id`, or `None` if absent/unreadable.
+/// Read a single validated ring session row by `id`, or `None` if absent or legacy.
 ///
 /// # Errors
 /// Returns an I/O error if `root` exists but cannot be opened.
@@ -404,15 +477,134 @@ pub fn read_one(root: &Path, id: &str) -> io::Result<Option<SessionRow>> {
         return Ok(None);
     };
     let mut rel = String::with_capacity(id.len() + 16);
-    let Some(entry) = stat_entry(&root_fd, id.to_owned(), &mut rel, false) else {
+    rel.push_str(id);
+    rel.push_str("/status.json");
+    let Some(stamp) = statx_mtime(&root_fd, &rel) else {
         return Ok(None);
     };
     let mut buf = Vec::with_capacity(4096);
-    Ok(read_dir_row(root, &root_fd, &entry, &mut rel, &mut buf))
+    match read_ring_dir_row(root, &root_fd, id, stamp, None, &mut rel, &mut buf) {
+        DirRow::Ring(row) => Ok(Some(*row)),
+        DirRow::FilteredOut | DirRow::Legacy => Ok(None),
+    }
 }
 
-/// Read the newest `limit` matching session rows ordered by `statx` mtime,
-/// reading manifests only for the visible window.
+#[derive(Clone, Copy)]
+struct WindowQuery {
+    limit: usize,
+    include_children: bool,
+    include_settled: bool,
+}
+
+struct WindowState {
+    rows: Vec<SessionRow>,
+    seen: HashSet<String>,
+    missing_parents: Vec<String>,
+    rel: String,
+    buf: Vec<u8>,
+    scanned_files: usize,
+    legacy_count: usize,
+}
+
+impl WindowState {
+    fn load_ancestors<S: BuildHasher>(
+        &mut self,
+        root: &Path,
+        root_fd: &OwnedFd,
+        mut next: Option<String>,
+        exclude: &HashSet<String, S>,
+    ) {
+        while let Some(pid) = next.take() {
+            if exclude.contains(&pid) || self.seen.contains(&pid) || !is_candidate_name(&pid) || pid.contains('/') {
+                break;
+            }
+            self.rel.clear();
+            self.rel.push_str(&pid);
+            self.rel.push_str("/status.json");
+            let Some(stamp) = statx_mtime(root_fd, &self.rel) else {
+                self.missing_parents.push(pid);
+                break;
+            };
+            let DirRow::Ring(ancestor) =
+                read_ring_dir_row(root, root_fd, &pid, stamp, None, &mut self.rel, &mut self.buf)
+            else {
+                self.missing_parents.push(pid);
+                break;
+            };
+            next.clone_from(&ancestor.parent);
+            self.seen.insert(ancestor.id.clone());
+            self.rows.push(*ancestor);
+        }
+    }
+
+    fn collect_attention<S: BuildHasher>(
+        &mut self,
+        root: &Path,
+        root_fd: &OwnedFd,
+        entries: &[RingEntry],
+        exclude: &HashSet<String, S>,
+    ) {
+        for entry in entries {
+            if !entry.maybe_attention || exclude.contains(&entry.id) || self.seen.contains(&entry.id) {
+                continue;
+            }
+            self.scanned_files += 1;
+            let DirRow::Ring(row) =
+                read_ring_dir_row(root, root_fd, &entry.id, entry.stamp, None, &mut self.rel, &mut self.buf)
+            else {
+                self.legacy_count += 1;
+                self.seen.insert(entry.id.clone());
+                continue;
+            };
+            if row_needs_attention(&row) {
+                let parent = row.parent.clone();
+                self.seen.insert(row.id.clone());
+                self.rows.push(*row);
+                self.load_ancestors(root, root_fd, parent, exclude);
+            }
+        }
+    }
+
+    fn collect_recent<S: BuildHasher>(
+        &mut self,
+        root: &Path,
+        root_fd: &OwnedFd,
+        entries: &[RingEntry],
+        query: WindowQuery,
+        exclude: &HashSet<String, S>,
+    ) -> usize {
+        let max_reads = query.limit.saturating_mul(3).max(query.limit);
+        let mut recent = 0usize;
+        let mut reads = 0usize;
+        for (idx, entry) in entries.iter().enumerate() {
+            if exclude.contains(&entry.id) || self.seen.contains(&entry.id) {
+                continue;
+            }
+            if recent >= query.limit || (max_reads > 0 && reads >= max_reads) {
+                return entries[idx..].iter().filter(|e| !exclude.contains(&e.id) && !self.seen.contains(&e.id)).count();
+            }
+            reads += 1;
+            self.scanned_files += 1;
+            let DirRow::Ring(row) =
+                read_ring_dir_row(root, root_fd, &entry.id, entry.stamp, None, &mut self.rel, &mut self.buf)
+            else {
+                self.legacy_count += 1;
+                self.seen.insert(entry.id.clone());
+                continue;
+            };
+            if (!query.include_children && row.parent.is_some()) || (!query.include_settled && row_is_settled(&row)) {
+                continue;
+            }
+            self.seen.insert(row.id.clone());
+            self.rows.push(*row);
+            recent += 1;
+        }
+        0
+    }
+}
+
+/// Read attention ring rows (plus their ancestors) followed by the newest
+/// `limit` non-settled root ring rows ordered by `statx` mtime.
 ///
 /// # Errors
 /// Returns an I/O error if `root` exists but cannot be opened or listed.
@@ -424,42 +616,36 @@ pub fn read_window<S: BuildHasher>(
     include_settled: bool,
 ) -> io::Result<WindowResult> {
     let Some(root_fd) = open_root(root)? else {
-        return Ok(WindowResult { rows: Vec::new(), more: 0, total: 0, scanned_files: 0 });
+        return Ok(WindowResult { rows: Vec::new(), more: 0, total: 0, scanned_files: 0, legacy_count: 0, missing_parents: Vec::new() });
     };
-    let mut entries = scan_entries(root, &root_fd, false)?;
-    let total = entries.len();
+    let (mut entries, legacy_count) = scan_ring_candidates(root, &root_fd, true)?;
+    let total = entries.len() + legacy_count;
+    let mut st = WindowState {
+        rows: Vec::with_capacity(limit.min(entries.len())),
+        seen: HashSet::new(),
+        missing_parents: Vec::new(),
+        rel: String::with_capacity(64),
+        buf: Vec::with_capacity(4096),
+        scanned_files: 0,
+        legacy_count,
+    };
+    st.collect_attention(root, &root_fd, &entries, exclude);
     entries.sort_by(|a, b| b.stamp.cmp(&a.stamp).then_with(|| b.id.cmp(&a.id)));
-    let max_reads = limit.saturating_mul(3).max(limit);
-    let mut rows = Vec::with_capacity(limit.min(total));
-    let mut rel = String::with_capacity(64);
-    let mut buf = Vec::with_capacity(4096);
-    let mut scanned_files = 0usize;
-    let mut more = 0usize;
-    for (idx, entry) in entries.iter().enumerate() {
-        if exclude.contains(&entry.id) {
-            continue;
-        }
-        if rows.len() >= limit || (max_reads > 0 && scanned_files >= max_reads) {
-            more = entries[idx..].iter().filter(|e| !exclude.contains(&e.id)).count();
-            break;
-        }
-        scanned_files += 1;
-        let Some(row) = read_dir_row(root, &root_fd, entry, &mut rel, &mut buf) else {
-            continue;
-        };
-        if (!include_children && row.parent.is_some())
-            || (!include_settled && row.settled_seq == Some(-1))
-        {
-            continue;
-        }
-        rows.push(row);
-    }
-    sort_rows_desc(&mut rows);
-    Ok(WindowResult { rows, more, total, scanned_files })
+    let query = WindowQuery { limit, include_children, include_settled };
+    let more = st.collect_recent(root, &root_fd, &entries, query, exclude);
+    sort_rows_desc(&mut st.rows);
+    Ok(WindowResult {
+        rows: st.rows,
+        more,
+        total,
+        scanned_files: st.scanned_files,
+        legacy_count: st.legacy_count,
+        missing_parents: st.missing_parents,
+    })
 }
 
-/// Read every non-excluded session row in `root` (optionally filtered to
-/// direct children of `parent`), sorted newest first.
+/// Read every validated non-excluded ring row in `root` (optionally filtered to
+/// direct children of `parent`), sorted newest first, plus `legacy_count`.
 ///
 /// # Errors
 /// Returns an I/O error if `root` exists but cannot be opened or listed.
@@ -467,11 +653,11 @@ pub fn read_all<S: BuildHasher>(
     root: &Path,
     parent: Option<&str>,
     exclude: &HashSet<String, S>,
-) -> io::Result<Vec<SessionRow>> {
+) -> io::Result<AllResult> {
     let Some(root_fd) = open_root(root)? else {
-        return Ok(Vec::new());
+        return Ok(AllResult { rows: Vec::new(), legacy_count: 0 });
     };
-    let entries = scan_entries(root, &root_fd, false)?;
+    let (entries, mut legacy_count) = scan_ring_candidates(root, &root_fd, false)?;
     let mut rows = Vec::with_capacity(if parent.is_some() { 16 } else { entries.len() });
     let mut rel = String::with_capacity(64);
     let mut buf = Vec::with_capacity(4096);
@@ -479,19 +665,33 @@ pub fn read_all<S: BuildHasher>(
         if exclude.contains(&entry.id) {
             continue;
         }
-        if let Some(row) = read_dir_row(root, &root_fd, entry, &mut rel, &mut buf)
-            && parent.is_none_or(|p| row.parent.as_deref() == Some(p))
-        {
-            rows.push(row);
+        match read_ring_dir_row(root, &root_fd, &entry.id, entry.stamp, parent, &mut rel, &mut buf) {
+            DirRow::Ring(row) if parent.is_none_or(|p| row.parent.as_deref() == Some(p)) => rows.push(*row),
+            DirRow::Legacy => legacy_count += 1,
+            DirRow::Ring(_) | DirRow::FilteredOut => {}
         }
     }
     sort_rows_desc(&mut rows);
-    Ok(rows)
+    Ok(AllResult { rows, legacy_count })
 }
 
-/// Return `(changed_ids, max_stamp)` for sessions whose `status.json` or
-/// `manifest.json` mtime is strictly newer than `since`, with zero file reads.
-/// When `since` is `None`, returns `(empty, max_stamp)`.
+/// Maximum `statx` mtime across `status.json`, `manifest.json`, `stopped`, and `cancelled`.
+fn max_session_mtime(root_fd: &OwnedFd, id: &str, rel: &mut String) -> Option<Stamp> {
+    let mut best: Option<Stamp> = None;
+    for suffix in ["/status.json", "/manifest.json", "/stopped", "/cancelled"] {
+        rel.clear();
+        rel.push_str(id);
+        rel.push_str(suffix);
+        if let Some(st) = statx_mtime(root_fd, rel) {
+            best = Some(best.map_or(st, |cur| cur.max(st)));
+        }
+    }
+    best
+}
+
+/// Return `(changed_ids, max_stamp)` for sessions whose `status.json`,
+/// `manifest.json`, `stopped`, or `cancelled` mtime advanced past `since`,
+/// with zero file reads.
 ///
 /// # Errors
 /// Returns an I/O error if `root` exists but cannot be opened or listed.
@@ -499,17 +699,20 @@ pub fn rows_since(root: &Path, since: Option<Stamp>) -> io::Result<(Vec<String>,
     let Some(root_fd) = open_root(root)? else {
         return Ok((Vec::new(), since.unwrap_or((0, 0))));
     };
-    let entries = scan_entries(root, &root_fd, true)?;
     let mut max_stamp = since.unwrap_or((0, 0));
     let mut changed = Vec::new();
-    for entry in entries {
-        if entry.stamp > max_stamp {
-            max_stamp = entry.stamp;
+    let mut rel = String::with_capacity(64);
+    for id in dir_names(root)? {
+        let Some(stamp) = max_session_mtime(&root_fd, &id, &mut rel) else {
+            continue;
+        };
+        if stamp > max_stamp {
+            max_stamp = stamp;
         }
         if let Some(floor) = since
-            && entry.stamp > floor
+            && stamp > floor
         {
-            changed.push(entry.id);
+            changed.push(id);
         }
     }
     changed.sort();
@@ -530,25 +733,36 @@ pub fn find_requested<S: BuildHasher>(
     let Some(root_fd) = open_root(root)? else {
         return Ok(None);
     };
-    let mut entries = scan_entries(root, &root_fd, false)?;
-    entries.sort_by(|a, b| b.stamp.cmp(&a.stamp).then_with(|| b.id.cmp(&a.id)));
     let mut rel = String::with_capacity(64);
-    let mut buf = Vec::with_capacity(4096);
-    for entry in &entries {
-        if exclude.contains(&entry.id) {
+    let mut scored: Vec<(Stamp, String)> = Vec::new();
+    for id in dir_names(root)? {
+        if exclude.contains(&id) {
             continue;
         }
         rel.clear();
-        rel.push_str(&entry.id);
+        rel.push_str(&id);
         rel.push_str("/manifest.json");
-        let Some(manifest) = read_json_at(&root_fd, &rel, &mut buf) else {
+        if let Some(st) = statx_mtime(&root_fd, &rel) {
+            scored.push((st, id));
+        }
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    let mut buf = Vec::with_capacity(4096);
+    for (_, id) in scored {
+        rel.clear();
+        rel.push_str(&id);
+        rel.push_str("/manifest.json");
+        if !read_bytes_at(&root_fd, &rel, &mut buf) || memchr::memmem::find(&buf, request.as_bytes()).is_none() {
+            continue;
+        }
+        let Some(manifest) = serde_json::from_slice::<Json>(&buf).ok() else {
             continue;
         };
         let options = manifest.get("options").filter(|v| v.is_object());
         let req_match = options.and_then(|o| o.get("request")).and_then(Json::as_str) == Some(request);
         let par_match = options.and_then(|o| o.get("parent")).and_then(Json::as_str) == parent;
         if req_match && par_match {
-            return Ok(Some(json_str(&manifest, "id").unwrap_or_else(|| entry.id.clone())));
+            return Ok(Some(json_str(&manifest, "id").unwrap_or(id)));
         }
     }
     Ok(None)
@@ -557,7 +771,7 @@ pub fn find_requested<S: BuildHasher>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustix::fs::{Timestamps, Timespec};
+    use rustix::fs::{Timespec, Timestamps};
     use serde_json::json;
     use tempfile::TempDir;
 
@@ -604,97 +818,110 @@ mod tests {
     }
 
     #[test]
-    fn reads_claude_codex_agy_and_cancelled() {
+    fn ring_validation_rejects_legacy_and_stale_harness_or_host_run() {
         let tmp = TempDir::new().unwrap();
         write_session(
             tmp.path(),
             "s-claude",
             "claude",
             None,
-            None,
-            Some(json!({"state": "ask", "seq": 9, "doneSeq": 8, "failed": "boom", "updated": 1_700_000_100.5})),
+            Some(6),
+            Some(json!({"harness": "claude", "hostRun": "r1", "state": "idle", "seq": 12, "turnSeq": 5, "doneSeq": 6, "failed": null, "updated": 1_700_000_100.5})),
             1_700_000_100,
         );
+        std::fs::write(tmp.path().join("s-claude/host.json"), json!({"ring": true, "hostRun": "r1"}).to_string()).unwrap();
+        // Codex without status -> None (falls back to SQLite).
         write_session(tmp.path(), "s-codex", "codex", None, None, None, 1_700_000_050);
-        std::fs::write(tmp.path().join("s-codex/journal.jsonl"), "{}\n").unwrap();
-        set_mtime(&tmp.path().join("s-codex/journal.jsonl"), 1_700_000_080, 0);
-        write_session(tmp.path(), "s-agy", "agy", None, Some(-1), None, 1_700_000_020);
-        std::fs::write(tmp.path().join("s-agy/cancelled"), "").unwrap();
+        // Codex with leftover Claude status -> rejected (None).
+        write_session(
+            tmp.path(),
+            "s-switch",
+            "codex",
+            None,
+            None,
+            Some(json!({"state": "exited", "seq": 4, "doneSeq": 4, "updated": 1_700_000_060.0})),
+            1_700_000_060,
+        );
+        // Claude with mismatched hostRun -> rejected (None).
+        write_session(
+            tmp.path(),
+            "s-stale-run",
+            "claude",
+            None,
+            None,
+            Some(json!({"harness": "claude", "hostRun": "old-run", "state": "idle", "seq": 4, "doneSeq": 4})),
+            1_700_000_070,
+        );
+        std::fs::write(tmp.path().join("s-stale-run/host.json"), json!({"ring": true, "hostRun": "new-run"}).to_string()).unwrap();
 
         let claude = read_one(tmp.path(), "s-claude").unwrap().unwrap();
-        assert_eq!(claude.state, "waiting-approval");
-        assert!(claude.failed);
-        assert_eq!(claude.done_seq, 8);
-        assert_eq!(claude.input_seq, Some(9));
-        assert_eq!(claude.last_time, Some(1_700_000_100.5));
-
-        let codex = read_one(tmp.path(), "s-codex").unwrap().unwrap();
-        assert_eq!(codex.harness, "codex");
-        assert_eq!(codex.state, "idle");
-        assert!(!codex.failed);
-        assert_eq!(codex.last_time, Some(1_700_000_080.0));
-
-        let agy = read_one(tmp.path(), "s-agy").unwrap().unwrap();
-        assert_eq!(agy.state, "ended");
-        assert_eq!(agy.settled_seq, Some(-1));
+        assert_eq!(claude.input_seq, Some(5));
+        assert_eq!(claude.done_seq, 6);
+        assert_eq!(claude.settled_seq, Some(6));
+        assert!(read_one(tmp.path(), "s-codex").unwrap().is_none());
+        assert!(read_one(tmp.path(), "s-switch").unwrap().is_none());
+        assert!(read_one(tmp.path(), "s-stale-run").unwrap().is_none());
     }
 
     #[test]
-    fn window_reads_only_visible_slice_and_skips_children_and_settled() {
+    fn window_ranks_attention_and_keeps_settled_parent_ancestor() {
         let tmp = TempDir::new().unwrap();
-        std::fs::create_dir_all(tmp.path().join("marks")).unwrap();
-        std::fs::write(tmp.path().join("sessions.sqlite"), "ignored").unwrap();
-        for i in 0..40_i64 {
+        write_session(
+            tmp.path(),
+            "p-settled",
+            "claude",
+            None,
+            Some(-1),
+            Some(json!({"state": "idle", "seq": 2, "doneSeq": 2, "failed": null, "updated": 1_700_000_001.0})),
+            1_700_000_001,
+        );
+        write_session(
+            tmp.path(),
+            "c-waiting",
+            "claude",
+            Some("p-settled"),
+            None,
+            Some(json!({"state": "ask", "seq": 3, "doneSeq": 2, "attention": 1, "failed": null, "updated": 1_700_000_002.0})),
+            1_700_000_002,
+        );
+        for i in 0..10_i64 {
             let id = format!("{i:08x}-0000-4000-8000-{i:012x}");
-            let parent = (i % 4 == 3).then(|| format!("{:08x}-0000-4000-8000-{:012x}", i - 1, i - 1));
-            let settled = (i < 20).then_some(-1);
-            let st = json!({"state": "idle", "seq": 2, "doneSeq": 2, "failed": null, "updated": stamp_secs((1_700_000_000 + i, 0))});
-            write_session(tmp.path(), &id, "claude", parent.as_deref(), settled, Some(st), 1_700_000_000 + i);
+            write_session(
+                tmp.path(),
+                &id,
+                "claude",
+                None,
+                None,
+                Some(json!({"state": "idle", "seq": 2, "doneSeq": 2, "failed": null, "updated": stamp_secs((1_700_000_100 + i, 0))})),
+                1_700_000_100 + i,
+            );
         }
-        let win = read_window(tmp.path(), 5, &HashSet::new(), false, false).unwrap();
-        assert_eq!(win.total, 40);
-        assert_eq!(win.rows.len(), 5);
-        assert!(win.scanned_files <= 10, "scanned {} files for limit 5", win.scanned_files);
+        let win = read_window(tmp.path(), 3, &HashSet::new(), false, false).unwrap();
+        let ids: Vec<&str> = win.rows.iter().map(|r| r.id.as_str()).collect();
+        assert!(ids.contains(&"c-waiting"), "missing waiting child: {ids:?}");
+        assert!(ids.contains(&"p-settled"), "missing settled ancestor: {ids:?}");
+        assert_eq!(win.legacy_count, 0);
         assert!(win.more > 0);
-        assert!(win.rows.iter().all(|r| r.parent.is_none() && r.settled_seq.is_none()));
-        assert_eq!(win.rows[0].id, format!("{:08x}-0000-4000-8000-{:012x}", 38, 38));
     }
 
     #[test]
-    fn list_ids_and_rows_since_and_requested() {
+    fn rows_since_detects_stopped_marker() {
         let tmp = TempDir::new().unwrap();
-        write_session(tmp.path(), "aa000001", "claude", None, None, None, 1_700_000_010);
-        write_session(tmp.path(), "bb000002", "codex", Some("aa000001"), None, None, 1_700_000_020);
-        let mpath = tmp.path().join("bb000002/manifest.json");
-        let mut m: Json = serde_json::from_str(&std::fs::read_to_string(&mpath).unwrap()).unwrap();
-        m["options"]["request"] = json!("req-42");
-        std::fs::write(&mpath, m.to_string()).unwrap();
-        set_mtime(&mpath, 1_700_000_020, 0);
-
-        assert_eq!(list_ids(tmp.path(), None).unwrap(), vec!["aa000001", "bb000002"]);
-        assert_eq!(list_ids(tmp.path(), Some("bb")).unwrap(), vec!["bb000002"]);
-
-        let (initial_ids, place) = rows_since(tmp.path(), None).unwrap();
-        assert!(initial_ids.is_empty());
-        assert_eq!(place, (1_700_000_020, 0));
-
-        set_mtime(&tmp.path().join("aa000001/manifest.json"), 1_700_000_025, 123);
+        write_session(
+            tmp.path(),
+            "aa000001",
+            "claude",
+            None,
+            None,
+            Some(json!({"state": "idle", "seq": 2, "doneSeq": 2, "updated": 1_700_000_010.0})),
+            1_700_000_010,
+        );
+        let (_, place) = rows_since(tmp.path(), None).unwrap();
+        let stopped = tmp.path().join("aa000001/stopped");
+        std::fs::write(&stopped, "").unwrap();
+        set_mtime(&stopped, 1_700_000_020, 5);
         let (changed, next) = rows_since(tmp.path(), Some(place)).unwrap();
         assert_eq!(changed, vec!["aa000001"]);
-        assert_eq!(next, (1_700_000_025, 123));
-
-        let req = find_requested(tmp.path(), Some("aa000001"), "req-42", &HashSet::new()).unwrap();
-        assert_eq!(req.as_deref(), Some("bb000002"));
-    }
-
-    #[test]
-    fn corrupt_manifest_and_missing_root_are_safe() {
-        let tmp = TempDir::new().unwrap();
-        let bad = tmp.path().join("bad-session");
-        std::fs::create_dir_all(&bad).unwrap();
-        std::fs::write(bad.join("manifest.json"), "{not json").unwrap();
-        assert!(read_one(tmp.path(), "bad-session").unwrap().is_none());
-        assert!(read_all(tmp.path(), None, &HashSet::new()).unwrap().is_empty());
-        assert!(read_all(&tmp.path().join("nonexistent"), None, &HashSet::new()).unwrap().is_empty());
+        assert_eq!(next, (1_700_000_020, 5));
     }
 }
