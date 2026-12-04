@@ -74,20 +74,19 @@
     (puthash "remote" row (romacs-agent-client-rows client))
     (cons source (romacs-agent-remote--mirror source row))))
 
-(cl-defun romacs-agent-summary-readers--board (&optional folded (project "/p/one"))
+(cl-defun romacs-agent-summary-readers--board (&optional folded)
   (with-temp-buffer
     (romacs-agent-board-mode)
-    (setq romacs-agent-board--project project)
     (setq romacs-agent-board--folds (make-hash-table :test #'equal))
     (puthash "parent" (if folded 'closed 'open) romacs-agent-board--folds)
     (romacs-agent-board--render (current-buffer) 100)
     (mapcar
      (lambda (row)
-       (let ((id (plist-get row :id)))
-         (goto-char (romacs-list--find id))
-         (list id (plist-get row :key)
-               (string-trim-right (buffer-substring-no-properties
-                                   (line-beginning-position) (line-end-position))))))
+       (let* ((id (plist-get row :id))
+              (bounds (progn (goto-char (romacs-list--find id)) (romacs-list-row-bounds)))
+              (lines (mapcar #'string-trim-right
+                             (split-string (buffer-substring-no-properties (car bounds) (1- (cdr bounds))) "\n"))))
+         (list id (plist-get row :key) (car lines) (cadr lines))))
      (romacs-list-shown-rows))))
 
 (defun romacs-agent-summary-readers--labels ()
@@ -117,35 +116,80 @@
     (funcall read)))
 
 (defconst romacs-agent-summary-readers--golden-board
-  '(("/p/one" nil "▌ one  1 needs approval · 1 asks you · 1 failed · 1 working · 1 waiting on its workers · 1 waiting …")
-    ("approval" approval "  Needs ap… approval                                                         claude · reported  now")
-    ("question" question "  Asks you  question                                                         claude · reported  now")
-    ("failed" failed "  Failed    failed                                                           claude · reported  now")
-    ("working" working "  Working   working                                        Read              claude · reported  20s")
-    ("workers" waiting "  Waiting … workers                                                          claude · reported  now")
-    ("watching" watching "  waiting:… watching                                                         claude · reported  now")
-    ("idle" idle "            idle                                                             claude · reported  now")
-    ("parent" idle "▾           parent                                                           claude · reported  now")
-    ("child" completed "    Completed child                                                          claude · reported  now")
-    ("stored" idle "            stored                                                           claude · reported  now")
-    ("selection" idle "            selection                                                        claude · reported  now")
-    ("cancelled" ended "  Ended     cancelled                                                        claude · reported  now")))
+  '(("approval" approval
+     "   Needs ap… approval                                                                            now"
+     "       one · claude · reported")
+    ("question" question
+     "   Asks you  question                                                                            now"
+     "       one · claude · reported")
+    ("failed" failed
+     "   Failed    failed                                                                              now"
+     "       one · claude · reported")
+    ("working" working
+     "   Working   working                                                                             20s"
+     "       one · Read · claude · reported")
+    ("workers" waiting
+     "   Waiting … workers                                                                             now"
+     "       one · claude · reported")
+    ("watching" watching
+     "   waiting:… watching                                                                            now"
+     "       one · claude · reported")
+    ("idle" idle
+     "             idle                                                                                now"
+     "       one · claude · reported")
+    ("parent" idle
+     " ▾           parent                                                                              now"
+     "       one · claude · reported")
+    ("child" completed
+     "     Completed child                                                                             now"
+     "         one · claude · reported")
+    ("stored" idle
+     "             stored                                                                              now"
+     "       one · claude · reported")
+    ("selection" idle
+     "             selection                                                                           now"
+     "       one · claude · reported")
+    ("cancelled" ended
+     "   Ended     cancelled                                                                           now"
+     "       one · claude · reported")))
 (defconst romacs-agent-summary-readers--golden-folded
-  '(("/p/one" nil "▌ one  1 needs approval · 1 asks you · 1 failed · 1 working · 1 waiting on its workers · 1 waiting …")
-    ("approval" approval "  Needs ap… approval                                                         claude · reported  now")
-    ("question" question "  Asks you  question                                                         claude · reported  now")
-    ("failed" failed "  Failed    failed                                                           claude · reported  now")
-    ("working" working "  Working   working                                        Read              claude · reported  20s")
-    ("workers" waiting "  Waiting … workers                                                          claude · reported  now")
-    ("watching" watching "  waiting:… watching                                                         claude · reported  now")
-    ("idle" idle "            idle                                                             claude · reported  now")
-    ("parent" idle "▸           parent                                         1 completed       claude · reported  now")
-    ("stored" idle "            stored                                                           claude · reported  now")
-    ("selection" idle "            selection                                                        claude · reported  now")
-    ("cancelled" ended "  Ended     cancelled                                                        claude · reported  now")))
+  '(("approval" approval
+     "   Needs ap… approval                                                                            now"
+     "       one · claude · reported")
+    ("question" question
+     "   Asks you  question                                                                            now"
+     "       one · claude · reported")
+    ("failed" failed
+     "   Failed    failed                                                                              now"
+     "       one · claude · reported")
+    ("working" working
+     "   Working   working                                                                             20s"
+     "       one · Read · claude · reported")
+    ("workers" waiting
+     "   Waiting … workers                                                                             now"
+     "       one · claude · reported")
+    ("watching" watching
+     "   waiting:… watching                                                                            now"
+     "       one · claude · reported")
+    ("idle" idle
+     "             idle                                                                                now"
+     "       one · claude · reported")
+    ("parent" idle
+     " ▸           parent                                                                              now"
+     "       one · 1 completed · claude · reported")
+    ("stored" idle
+     "             stored                                                                              now"
+     "       one · claude · reported")
+    ("selection" idle
+     "             selection                                                                           now"
+     "       one · claude · reported")
+    ("cancelled" ended
+     "   Ended     cancelled                                                                           now"
+     "       one · claude · reported")))
 (defconst romacs-agent-summary-readers--golden-remote
-  '(("/remote/project" nil "▌ project  /remote/project  1 working")
-    ("remote" working "  Working   remote                                         Edit              codex · remote     15s")))
+  '(("remote" working
+     "   Working   remote                                                                              15s"
+     "       project · Edit · codex · remote")))
 (defconst romacs-agent-summary-readers--golden-annotations
   '("  Idle claude · reported one"
     "  Working claude · reported one"
@@ -190,7 +234,7 @@
     (should (equal (romacs-agent-summary-readers--board) romacs-agent-summary-readers--golden-board))
     (should (equal (romacs-agent-summary-readers--board t) romacs-agent-summary-readers--golden-folded))
     (let ((romacs-agent-board-source (car (romacs-agent-summary-readers--remote))))
-      (should (equal (romacs-agent-summary-readers--board nil "/remote/project")
+      (should (equal (romacs-agent-summary-readers--board)
                      romacs-agent-summary-readers--golden-remote)))
     (should-not (gethash "stored" romacs-agent--sessions))))
 
@@ -265,8 +309,7 @@
                     (lambda () (romacs-agent-summary-readers--board t)))
                    romacs-agent-summary-readers--golden-folded))
     (let ((romacs-agent-board-source (car (romacs-agent-summary-readers--remote))))
-      (should (equal (romacs-agent-summary-readers--with-trap
-                      (lambda () (romacs-agent-summary-readers--board nil "/remote/project")))
+      (should (equal (romacs-agent-summary-readers--with-trap #'romacs-agent-summary-readers--board)
                      romacs-agent-summary-readers--golden-remote)))))
 
 (defun romacs-agent-summary-readers--check-trapped-views (read expected)

@@ -138,5 +138,26 @@ taking keys, and `home', the window the user was in."
     (romacs-popup-take-keys menu)
     (should (= (cl-count romacs-popup--keys-map (cdr overriding-terminal-local-map)) 1))))
 
+(ert-deftest romacs-popup-keys-outside-pointer-and-wheel-dismiss ()
+  (romacs-popup-keys-tests--with
+    (let* ((other (selected-window))
+           (click (vector (list 'mouse-1 (list other 1 '(0 . 0) 0))))
+           (wheel (vector (list 'wheel-down (list other 1 '(0 . 0) 0))))
+           (inside (vector (list 'mouse-1 (list window 1 '(0 . 0) 0)))))
+      (should (romacs-popup--outside-mouse-p click window))
+      (should (romacs-popup--outside-mouse-p wheel window))
+      (should-not (romacs-popup--outside-mouse-p inside window))
+      (let ((unread-command-events nil))
+        (romacs-popup--menu-key click)
+        (should (equal hidden (list menu)))
+        (should-not romacs-popup--keys-buffer)
+        (should (equal unread-command-events (list (aref click 0))))))))
+
+(ert-deftest romacs-popup-keys-dismiss-ends-keys-and-hides ()
+  (romacs-popup-keys-tests--with
+    (romacs-popup-dismiss menu)
+    (should (equal hidden (list menu)))
+    (should-not romacs-popup--keys-buffer)))
+
 (provide 'romacs-popup-keys-tests)
 ;;; romacs-popup-keys-tests.el ends here
