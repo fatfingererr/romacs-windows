@@ -12,7 +12,7 @@ use super::*;
 #[path = "threaded_signal.rs"]
 mod signal_handlers;
 pub(super) use signal_handlers::SignalHandler;
-pub(crate) use signal_handlers::Guarded;
+pub(crate) use signal_handlers::{Guarded, member as conditions_member};
 use signal_handlers::{prepare_signal, release_control, speculative, DEBUGGER_HELPER};
 #[path = "threaded_lend.rs"]
 mod lend;

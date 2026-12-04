@@ -37,6 +37,9 @@ pub(crate) struct Slot {
     pub(crate) written_since_restore: bool,
     /// Whether `function` holds a macro expander rather than a callable.
     pub(crate) is_macro: bool,
+    /// A built-in condition whose properties are not on `plist` yet
+    /// (`Vm::observe_condition`).
+    pub(crate) condition_pending: bool,
 }
 impl Slot {
     pub(crate) const fn new() -> Self {
@@ -49,6 +52,7 @@ impl Slot {
             declared_special: false,
             written_since_restore: false,
             is_macro: false,
+            condition_pending: false,
         }
     }
 }
@@ -171,6 +175,13 @@ impl Slots {
         *self.cards.get_mut(i / CARD)? = 1;
         slot.written_since_restore = true;
         Some(slot)
+    }
+    /// Slot I as the VM's own startup state writes it (a built-in
+    /// condition's, `Vm::observe_condition`): its card set, as for any
+    /// write, but no write since the restore, which only Lisp makes.
+    pub(crate) fn startup_slot_mut(&mut self, i: usize) -> &mut Slot {
+        self.cards[i / CARD] = 1;
+        &mut self.list[i]
     }
     /// SLOT as a new slot, written.
     pub(crate) fn push(&mut self, slot: Slot) {

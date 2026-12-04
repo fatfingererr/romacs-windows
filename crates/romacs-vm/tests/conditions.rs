@@ -164,3 +164,30 @@ fn runtime_hierarchy_and_success_arm() {
         }
     }
 }
+
+/// The condition properties are ordinary plist entries, as on pinned GNU
+/// (answers from its `-Q --batch`): `define-error` puts them, a whole-plist
+/// read shows them, built-ins included, `setplist` replaces them, and a
+/// built-in's list edited in place is the one `signal` reads. A built-in's
+/// go on its plist when first seen, which is no write of the symbol.
+#[test]
+fn condition_properties_are_the_plist() {
+    let mut vm = Vm::new();
+    for (source, expected) in [
+        ("(progn (condition-case nil (signal 'overflow-error nil) (error nil)) (romacs--written-p 'overflow-error))", "nil"),
+        ("(progn (define-error 'c10-made \"Made\") (symbol-plist 'c10-made))", "(error-conditions (c10-made error) error-message \"Made\")"),
+        ("(progn (define-error 'c10-nomsg nil) (symbol-plist 'c10-nomsg))", "(error-conditions (c10-nomsg error))"),
+        ("(symbol-plist 'arith-error)", "(error-conditions (arith-error error) error-message \"Arithmetic error\")"),
+        ("(progn (setplist 'c10-set (list 'error-conditions (list 'c10-set 'error) 'error-message \"C!\")) \
+          (condition-case e (signal 'c10-set (list 1)) (error (error-message-string e))))", "\"C!: 1\""),
+        ("(progn (define-error 'c10-rep \"Old\") \
+          (setplist 'c10-rep (list 'error-conditions (list 'c10-rep 'error) 'error-message \"New\")) \
+          (condition-case e (signal 'c10-rep (list 2)) (error (error-message-string e))))", "\"New: 2\""),
+        ("(progn (put 'c10-p 'error-conditions (list 'error)) (define-error 'c10-q \"Q\" 'c10-p) (get 'c10-q 'error-conditions))", "(c10-q c10-p error)"),
+        ("(let ((l (get 'arith-error 'error-conditions))) (setcdr l (list 'c10-extra 'error)) \
+          (prog1 (condition-case nil (signal 'arith-error nil) (c10-extra 'caught-extra)) (setcdr l (list 'error))))", "caught-extra"),
+    ] {
+        assert_eq!(vm.eval_source(source).and_then(romacs_vm::Local::display), Ok(expected.to_owned()), "{source}");
+    }
+}
+

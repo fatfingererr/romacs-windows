@@ -1272,7 +1272,6 @@ impl Vm {
     pub(crate) fn settle_generations(&mut self) {
         self.names_added.clear();
         self.store_pool.settle_minor();
-        self.conditions.settle();
         // Everything charged since the last collection is old now.
         self.payload_settled = self.gc_payload_bytes;
         self.conses.settle_old();
@@ -1318,7 +1317,6 @@ impl Vm {
             self.symbol_names[slot].clear();
             self.symbol_names[slot].shrink_to_fit();
             if let Some(redirect) = self.variable_redirects.get_mut(slot) { *redirect = None; }
-            self.conditions.entries.remove(&conditions::SymbolId::new(Value::reference(slot + 1, 7)).unwrap());
             if let Some(id) = self.generated_slots.remove(&slot) { self.generated_symbols.remove(&id); }
             self.uninterned_slots.remove(&slot);
             self.obarray_free_slots.push(slot);
@@ -1705,7 +1703,6 @@ impl Vm {
         for engine in self.mutator_rest.suspended.iter_mut().chain(self.owner_turns.parked.iter_mut().flat_map(|turn| &mut turn.rest.suspended)) {
             engine.visit_values(&mut |v| rewrite(v));
         }
-        self.conditions.visit_values(&mut |v| rewrite(v));
         // Stress fillers: unreachable, so the next collection drops them.
         self.conses.collector_prepend(fill[0], || (Value::NIL, Value::NIL));
         self.closures.collector_prepend(fill[1], || Closure { function: 0, captures: vec![], metadata: vec![], document: Value::NIL });
@@ -1908,9 +1905,7 @@ impl Vm {
         again.extend(self.cell_pairs.pairs());
         // No symbol is reclaimed: those of obarrays of their own are roots
         // like the rest, their names made since among the roots
-        // (`names_added`), their slots by the slots' cards, and what was put
-        // on any condition since by the conditions' log.
-        again.extend(self.conditions.changed_values());
+        // (`names_added`), their slots by the slots' cards.
         #[cfg(test)]
         assert!(!std::mem::take(&mut self.gc_stress.faults.minor_panics), "a planted fault");
         let none = vec![false; self.slots.len()];
@@ -1961,7 +1956,6 @@ impl Vm {
         self.payload_settled = self.gc_payload_bytes;
         self.names_added.clear();
         self.store_pool.settle_minor();
-        self.conditions.settle();
         self.functions.settle();
         self.slots.settle();
         self.commit_epoch();
@@ -1971,7 +1965,6 @@ impl Vm {
     /// A collection's books, BEFORE being the objects it found.
     fn settle_collection(&mut self, before: usize) {
         self.names_added.clear();
-        self.conditions.settle();
         self.functions.settle();
         self.slots.settle();
         self.commit_epoch();
@@ -2037,16 +2030,6 @@ impl Vm {
         let mut code_marks: Vec<std::sync::atomic::AtomicBool> = self.functions.iter().map(|_| false.into()).collect();
         let minor_changed = matches!(r#for, MarkFor::Minor).then(|| self.minor_code(&mut code_marks));
         let mut code_pending = self.code_roots(minor_changed.as_deref());
-        // A minor reads what was put since the last collection (`minor`).
-        if minor_changed.is_none() {
-            for (id, entry) in &self.conditions.entries {
-                let custom = id.value().index_if(7).and_then(|n| n.checked_sub(1))
-                    .is_some_and(|slot| self.own_symbol_names.contains_key(&slot));
-                if !custom {
-                    for &(key, value) in &entry.properties { pending.extend([key, value]); }
-                }
-            }
-        }
         // A minor's old include the image; any other mark reads of the image
         // only what may name what is not of it, and counts the rest.
         let image = (minor_changed.is_none()).then(|| self.image_roots(&mut pending, &mut code_pending, &mut code_marks));
@@ -2294,9 +2277,6 @@ impl Vm {
             if let Some(&name) = self.own_symbol_names.get(&slot) && state.obarray_symbols_live.insert(slot) {
                 let s = &self.slots[slot];
                 pending.extend([name, s.raw_value(), s.function, s.plist]);
-                if let Some(entry) = self.conditions.entries.get(&conditions::SymbolId::new(v).unwrap()) {
-                    for &(key, value) in &entry.properties { pending.extend([key, value]); }
-                }
                 if let Some(Some(VariableRedirect::Alias(target))) = self.variable_redirects.get(slot) {
                     pending.push(Value::reference(target + 1, 7));
                 }

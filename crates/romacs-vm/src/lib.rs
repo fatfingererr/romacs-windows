@@ -1906,9 +1906,6 @@ pub struct Vm {
     /// aftermath has not looked (`Vm::take_undo_offer`).
     // GC_CLASS(Free)
     undo_offers_due: bool,
-    // Custom symbols' entries are read with their symbol, and will shade at their store.
-    // GC_CLASS(Owed)
-    conditions: conditions::Registry,
     /// Embedder `Rooted` handles; see handle.rs. None in a copy, which no
     /// embedder holds.
     #[snapshot(fresh)]
@@ -2076,7 +2073,6 @@ impl Vm {
             doomed_finalizers: Default::default(),
             post_gc_due: false,
             undo_offers_due: false,
-            conditions: conditions::Registry::default(),
             rooted: handle::RootSet::default(),
             settle: gc_mark::ArenaSettle,
         };

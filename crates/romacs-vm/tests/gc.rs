@@ -48,6 +48,11 @@ fn explicit_external_roots_are_rewritten() {
 #[test]
 fn embedder_roots_survive_automatic_gc_and_error_return() {
     let mut vm = Vm::new();
+    // The error below is a `wrong-type-argument`, whose properties go on its
+    // plist when first seen and stay: seen here, they are in the baseline.
+    vm.eval_source("(symbol-plist 'wrong-type-argument)").unwrap();
+    vm.collect_garbage();
+    let baseline = vm.heap_objects();
     let make = vm
         .compile(&form(r#"["progn",["cons",0,"nil"],["cons",42,"nil"]]"#))
         .unwrap();
@@ -66,7 +71,7 @@ fn embedder_roots_survive_automatic_gc_and_error_return() {
     }
     drop(root);
     vm.collect_garbage();
-    assert_eq!(vm.heap_objects(), 0);
+    assert_eq!(vm.heap_objects(), baseline);
 }
 #[test]
 fn long_generic_primitive_chains_keep_bounded_native_stack() {
