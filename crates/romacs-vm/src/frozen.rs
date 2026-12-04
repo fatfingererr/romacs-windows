@@ -123,6 +123,11 @@ impl Backing {
 pub(crate) struct Regions {
     slots: Vec<Option<Box<Region>>>,
     totals: Totals,
+    /// Ids of slots emptied by a collection, for reuse.
+    free: Vec<usize>,
+    /// The regions placed since the last collection, which a minor frees
+    /// when it does not reach them (`Vm::sweep_young_regions`).
+    young: Vec<usize>,
 }
 
 /// What the attached regions add up to.
@@ -156,33 +161,50 @@ impl std::ops::Sub for Totals {
 
 impl Default for Regions {
     fn default() -> Self {
-        Self { slots: vec![None], totals: Totals::default() }
+        Self { slots: vec![None], totals: Totals::default(), free: Vec::new(), young: Vec::new() }
     }
 }
 
 impl Regions {
-    /// A new empty slot's id, or None when the table is full.
-    fn grow(&mut self) -> Option<usize> {
-        (self.slots.len() < MAX_REGIONS).then(|| {
+    /// An empty slot's id, a freed one first, or None when the table is full.
+    fn take_id(&mut self) -> Option<usize> {
+        self.free.pop().or_else(|| (self.slots.len() < MAX_REGIONS).then(|| {
             self.slots.push(None);
             self.slots.len() - 1
-        })
+        }))
     }
 
-    /// Put REGION in the free slot ID.
+    /// ID, taken and left empty, back for reuse.
+    fn give_back(&mut self, id: usize) {
+        self.free.push(id);
+    }
+
+    /// Put REGION in the empty slot ID: young until the next collection.
     fn place(&mut self, id: usize, region: Box<Region>) {
         debug_assert!(self.slots[id].is_none(), "region {id} placed over a live one");
         self.totals = self.totals + Totals::of(&region);
         self.slots[id] = Some(region);
+        self.young.push(id);
         self.check();
     }
 
-    /// Drop the region at ID, if one is there.
-    fn remove(&mut self, id: usize) {
+    /// Drop the region at ID, if one is there, and keep ID for reuse.
+    fn release(&mut self, id: usize) {
         if let Some(region) = self.slots.get_mut(id).and_then(Option::take) {
             self.totals = self.totals - Totals::of(&region);
+            self.free.push(id);
             self.check();
         }
+    }
+
+    /// The regions placed since the last collection.
+    pub(crate) fn young(&self) -> &[usize] {
+        &self.young
+    }
+
+    /// A collection is over: every region left is old.
+    pub(crate) fn age(&mut self) {
+        self.young.clear();
     }
 
     /// Replace object I of the region at ID: a hash table filled once its
@@ -1022,18 +1044,17 @@ impl Vm {
     }
 
     fn attach_decoded(&mut self, decoded: &Decoded, length: usize, backing: Backing) -> std::result::Result<Value, Taken> {
-        let Some(id) = self.region_free.pop().or_else(|| self.regions.grow()) else {
+        let Some(id) = self.regions.take_id() else {
             return Err(Taken::Full(format!("Too many frozen regions {}", MAX_REGIONS - 1)));
         };
         let place = Place::Region(id);
         let symbols = self.resolve_symbols(decoded);
         let (conses, objects) = match self.place(decoded, &|edge| place.value(edge, &symbols)) {
             Ok(placed) => placed,
-            Err(e) => { self.region_free.push(id); return Err(Taken::Malformed(e)); }
+            Err(e) => { self.regions.give_back(id); return Err(Taken::Malformed(e)); }
         };
         let root = place.value(decoded.root, &symbols);
         self.regions.place(id, Box::new(Region { conses, objects, symbols, root, bytes: length, backing }));
-        self.region_young.push(id);
         // Hash tables hash their keys with this VM's function once their keys
         // are readable, which needs the region in place.
         let tables: Vec<usize> = decoded.objects.iter().enumerate().filter(|(_, o)| matches!(o, DecodedObject::HashTable { .. })).map(|(i, _)| i).collect();
@@ -1107,12 +1128,11 @@ impl Vm {
     /// The region ids a collection found unmarked are dropped and reused.
     pub(crate) fn sweep_regions(&mut self, live: &[bool]) {
         for id in 1..self.regions.len() {
-            if self.regions[id].is_some() && !live.get(id).copied().unwrap_or(false) {
-                self.regions.remove(id);
-                self.region_free.push(id);
+            if !live.get(id).copied().unwrap_or(false) {
+                self.regions.release(id);
             }
         }
-        self.region_young.clear();
+        self.regions.age();
         self.allocation.collect_full = false;
     }
 
@@ -1122,10 +1142,9 @@ impl Vm {
     /// symbol slot or text only by a store since then, which the minor read.
     /// The older regions are a full's to judge.
     pub(crate) fn sweep_young_regions(&mut self, live: &[bool]) {
-        for id in std::mem::take(&mut self.region_young) {
-            if self.regions[id].is_some() && !live.get(id).copied().unwrap_or(false) {
-                self.regions.remove(id);
-                self.region_free.push(id);
+        for id in std::mem::take(&mut self.regions.young) {
+            if !live.get(id).copied().unwrap_or(false) {
+                self.regions.release(id);
             }
         }
     }

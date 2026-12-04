@@ -200,6 +200,7 @@ fn a_dotted_call_on_a_function_object_signals_on_its_tail() {
 fn macroexp_el_loads_past_its_eval_when_compile_add_hook_form() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut vm = Vm::new();
+    vm.record_load_steps(true);
     vm.install_lisp_prelude().unwrap();
     vm.set_load_path(&[root.join("lisp"), root.join("lisp/emacs-lisp")]).unwrap();
     vm.load_file(&root.join("lisp/emacs-lisp/byte-run.el")).unwrap();

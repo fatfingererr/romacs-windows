@@ -47,6 +47,7 @@ fn real_thunk_bootstrap_completes_without_custom_or_failed_prefix_reuse() {
     std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(|| {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lisp");
         let mut vm = Vm::new();
+        vm.record_load_steps(true);
         vm.install_lisp_prelude().unwrap();
         vm.set_load_path(&[root.clone(), root.join("emacs-lisp")]).unwrap();
         for name in [

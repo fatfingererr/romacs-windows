@@ -58,6 +58,7 @@ fn source_only_fixture_omits_only_cl_loaddefs_and_cleans_up() {
 fn ordinary_search_path_still_loads_production_generated_support() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut vm = Vm::new();
+    vm.record_load_steps(true);
     vm.install_lisp_prelude().unwrap();
     vm.set_load_path(&[root.join("lisp"), root.join("lisp/emacs-lisp")])
         .unwrap();

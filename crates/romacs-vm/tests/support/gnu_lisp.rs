@@ -115,6 +115,8 @@ fn build_world(world: &World, root: &Path, source: &str) -> ! {
 /// The boot from source, recording for a world when WORLD.
 pub(super) fn booted(root: &Path, world: bool) -> Vm {
     let mut vm = Vm::new();
+    // Its tests read the chain's steps back (`load_report`).
+    vm.record_load_steps(true);
     if world {
         vm.world_begin();
     }

@@ -28,8 +28,15 @@ pub(super) struct LoadActive {
 pub(super) struct Loader {
     pub(super) propagate: usize,
     active: Vec<PathBuf>,
-    /// Every file a step was recorded in, once, in first-step order.
+    /// Every file a step was entered in, once, in first-step order.
     pub(super) files: Vec<PathBuf>,
+    /// The steps entered and not yet finished, outermost first.
+    entered: Vec<Entered>,
+    /// Steps entered so far: the next one's token.
+    tokens: usize,
+    /// Whether `steps` records every step (`Vm::record_load_steps`).
+    record: bool,
+    /// Every step entered while `record` is on, in order.
     steps: Vec<Step>,
     completed_files: usize,
     completed_forms: usize,
@@ -73,21 +80,50 @@ impl Loader {
             self.files.len() - 1
         })
     }
-    /// A form's step, entered: where `step_ok` or `step_failed` finds it.
+    /// A form's step, entered: its token, by which `step_ok` or
+    /// `step_failed` finishes it.
     fn enter_step(&mut self, file: usize, ordinal: usize, byte: usize, line: usize) -> usize {
-        self.steps.push(Step { file, ordinal, byte, line, status: StepStatus::Entered, error: None, source: None });
-        self.steps.len() - 1
+        let recorded = self.record.then(|| {
+            self.steps.push(Step { file, ordinal, byte, line, status: StepStatus::Entered, error: None, source: None });
+            self.steps.len() - 1
+        });
+        let token = self.tokens;
+        self.tokens += 1;
+        self.entered.push(Entered { token, recorded, file, ordinal, byte, line });
+        token
     }
-    fn step_ok(&mut self, step: usize) {
+    /// The step of TOKEN finished: out of `entered`, its record (if any) updated by FINISH.
+    fn finish_step(&mut self, token: usize, finish: impl FnOnce(&mut Step)) {
+        let entered = match self.entered.last() {
+            Some(last) if last.token == token => self.entered.pop(),
+            _ => self.entered.iter().rposition(|e| e.token == token).map(|at| self.entered.remove(at)),
+        };
+        if let Some(step) = entered.and_then(|e| e.recorded).and_then(|i| self.steps.get_mut(i)) {
+            finish(step);
+        }
+    }
+    fn step_ok(&mut self, token: usize) {
         self.completed_forms += 1;
-        self.steps[step].status = StepStatus::Ok;
+        self.finish_step(token, |step| step.status = StepStatus::Ok);
     }
-    fn step_failed(&mut self, step: usize, error: String, source: String) {
-        let failed = &mut self.steps[step];
-        failed.status = StepStatus::Error;
-        failed.error = Some(error);
-        failed.source = Some(source);
+    fn step_failed(&mut self, token: usize, error: String, source: String) {
+        self.finish_step(token, |step| {
+            step.status = StepStatus::Error;
+            step.error = Some(error);
+            step.source = Some(source);
+        });
     }
+}
+/// A step entered and not yet finished: its token (`enter_step`), its
+/// place in `steps` when recorded, and its form's place.
+#[derive(romacs_snapshot::Snapshot)]
+struct Entered {
+    token: usize,
+    recorded: Option<usize>,
+    file: usize,
+    ordinal: usize,
+    byte: usize,
+    line: usize,
 }
 /// One top-level form the loader read, as the load report tells it: the
 /// file (`Vm::load_step_file`), the form's place and what became of it.
@@ -158,8 +194,8 @@ impl Vm {
         self.set_var(slot, value);
         Ok(())
     }
-    /// The loader's record as JSON: the counters and every step, with a
-    /// failed step's `error` and `source`.
+    /// The loader's record as JSON: the counters and every recorded step
+    /// (`record_load_steps`), with a failed step's `error` and `source`.
     pub fn load_report(&self) -> serde_json::Value {
         let steps: Vec<serde_json::Value> = self.loader.steps.iter().map(|step| {
             let mut json = serde_json::json!({"file": self.load_step_file(step), "ordinal": step.ordinal, "byte": step.byte,
@@ -174,9 +210,30 @@ impl Vm {
         serde_json::json!({"completed_files":self.loader.completed_files,"completed_forms":self.loader.completed_forms,"steps":steps,
                            "compiled":compiled})
     }
-    /// Every top-level form the loader has read this session, in order.
+    /// Every top-level form the loader has read while recording
+    /// (`record_load_steps`), in order.
     pub fn load_steps(&self) -> &[Step] {
         &self.loader.steps
+    }
+    /// Whether the loader records every step it enters, for a caller that
+    /// reads them back (`load_steps`, `load_report`): off by default, so a
+    /// session keeps no record that grows with each form it loads. Turning
+    /// it off drops the record.
+    pub fn record_load_steps(&mut self, on: bool) {
+        self.loader.record = on;
+        if !on {
+            self.loader.steps = Vec::new();
+            self.loader.entered.iter_mut().for_each(|e| e.recorded = None);
+        }
+    }
+    /// Whether the loader records its steps (`record_load_steps`).
+    pub fn recording_load_steps(&self) -> bool {
+        self.loader.record
+    }
+    /// The steps entered and not yet finished, outermost first, as
+    /// (FILE LINE ORDINAL BYTE).
+    pub(crate) fn loads_entered(&self) -> impl Iterator<Item = (&Path, usize, usize, usize)> {
+        self.loader.entered.iter().map(|e| (self.loader.files[e.file].as_path(), e.line, e.ordinal, e.byte))
     }
     /// The file STEP's form is in.
     pub fn load_step_file(&self, step: &Step) -> &Path {

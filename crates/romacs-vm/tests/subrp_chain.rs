@@ -43,6 +43,7 @@ fn measure_subrp_chain_frontier() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source_only = SourceOnlyEmacsLisp::new(&root);
     let mut vm = Vm::new();
+    vm.record_load_steps(true);
     vm.install_lisp_prelude().unwrap();
     vm.set_load_path(&[root.join("lisp"), source_only.path().to_owned()])
         .unwrap();
