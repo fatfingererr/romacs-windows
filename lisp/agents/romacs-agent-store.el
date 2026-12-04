@@ -19,10 +19,7 @@
 
 (defconst romacs-agent-store--schema
   '("create table if not exists queued (session text not null, id text not null, position real not null,
-       item text not null, primary key (session, id))"
-    "create table if not exists commands (key text primary key, digest text not null, outcome text not null,
-       at real not null)"
-    "create index if not exists commands_at on commands (at)")
+       item text not null, primary key (session, id))")
   "The tables and indexes made when the database is opened to write.")
 
 (defvar romacs-agent-store--db nil
@@ -202,57 +199,6 @@ driver sources, and the long wait for the store's lock."
   (when-let* ((settled (nth 14 row)))
     (or (eql settled romacs-agent--inactive-settlement)
         (>= settled (max (or (nth 11 row) 0) (or (nth 12 row) 0))))))
-
-;;; The agents service's commands (doc/agent-protocol.org, Commands)
-
-(defun romacs-agent-store-command (key since)
-  "The command KEY names, as it was kept since time SINCE: (DIGEST OUTCOME
-AT), OUTCOME the JSON of its result, AT when it was kept; nil when none is."
-  (when-let* ((db (romacs-agent-store--open)))
-    (car (sqlite-select db "select digest, outcome, at from commands where key = ? and at >= ?" (list key since)))))
-
-(defun romacs-agent-store-command-admit (key digest outcome since done)
-  "Admit the command KEY names, of params DIGEST, kept as OUTCOME, by the
-writer, in one step: DONE called with (ok t) once it is, (ok (DIGEST
-OUTCOME AT)) when one of KEY was kept since time SINCE already, or (error ERR)."
-  (romacs-agent-write 'romacs-agent-store--command-admitted (list key digest outcome since (float-time)) done
-                      (list 'command key)))
-
-(defun romacs-agent-store--command-admitted (key digest outcome since at)
-  "Admit command KEY with DIGEST and OUTCOME at AT, pruning entries before SINCE."
-  (let ((db (or (romacs-agent-store--open) (error "The agents' store could not be opened"))))
-    (sqlite-execute db "delete from commands where key = ? and at < ?" (list key since))
-    (if (> (sqlite-execute db "insert or ignore into commands (key, digest, outcome, at) values (?, ?, ?, ?)"
-                           (list key digest outcome at))
-           0)
-        t
-      (car (sqlite-select db "select digest, outcome, at from commands where key = ?" (list key))))))
-
-(defun romacs-agent-store-command-put (key digest outcome &optional done at)
-  "Keep the command KEY names, of params DIGEST, its OUTCOME the JSON of
-its result, as of time AT (now by default), by the writer."
-  (romacs-agent-write 'romacs-agent-store--command-row (list key digest outcome (or at (float-time))) done
-                      (list 'command key)))
-
-(defun romacs-agent-store--command-row (key digest outcome at)
-  "Keep a command's row: t once it is, an error when it is not."
-  (let ((db (or (romacs-agent-store--open) (error "The agents' store could not be opened"))))
-    (sqlite-execute db "insert or replace into commands (key, digest, outcome, at) values (?, ?, ?, ?)"
-                    (list key digest outcome at))
-    t))
-
-(defun romacs-agent-store-commands-prune (before most)
-  "Let go of the commands kept before time BEFORE, and of all but the
-MOST newest, by the writer."
-  (romacs-agent-write 'romacs-agent-store--commands-pruned (list before most)))
-
-(defun romacs-agent-store--commands-pruned (before most)
-  "Prune commands older than BEFORE and keep at most MOST newest."
-  (when-let* ((db (romacs-agent-store--open)))
-    (sqlite-execute db "delete from commands where at < ?" (list before))
-    (sqlite-execute db (concat "delete from commands where key in (select key from commands"
-                               " order by at desc limit -1 offset ?)")
-                    (list most))))
 
 ;;; Messages waiting in a session's queue (romacs#287)
 
