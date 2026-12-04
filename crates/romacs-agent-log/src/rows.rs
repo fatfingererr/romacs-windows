@@ -22,6 +22,15 @@ const MAX_JSON_BYTES: u64 = 4 * 1024 * 1024;
 /// A nanosecond wall-clock timestamp `(seconds, nanoseconds)`.
 pub type Stamp = (i64, i64);
 
+/// Exact watermark for `rows_since`: the high-water `(sec, nsec)` floor plus
+/// the `(id/file:ino:size)` keys already reported at that exact floor so
+/// same-tick renames are never lost.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SincePlace {
+    pub stamp: Stamp,
+    pub at_floor: Vec<String>,
+}
+
 /// A session's summary row, matching the 23 columns of
 /// `romacs-agent-store--row-columns` plus `request` for idempotency lookups.
 #[derive(Clone, Debug, PartialEq)]
@@ -618,41 +627,71 @@ pub fn read_all<S: BuildHasher>(root: &Path, parent: Option<&str>, exclude: &Has
     Ok(rows)
 }
 
-fn max_session_mtime(root_fd: &OwnedFd, id: &str, rel: &mut String) -> Option<Stamp> {
-    ["/status.json", "/host.json", "/journal.jsonl", "/manifest.json", "/stopped", "/cancelled"]
-        .into_iter()
-        .filter_map(|suffix| statx_mtime(root_fd, rel_path(rel, id, suffix)))
-        .max()
+/// Read `(mtime, ino, size)` of `rel` under `root_fd` in one `statx` call.
+fn statx_meta(root_fd: &OwnedFd, rel: &str) -> Option<(Stamp, u64, u64)> {
+    let mask = rustix::fs::StatxFlags::MTIME | rustix::fs::StatxFlags::INO | rustix::fs::StatxFlags::SIZE;
+    // HOST(rustix::file, pure): read session metadata mtime, inode and size without opening the file
+    let st = rustix::fs::statx(root_fd, rel, rustix::fs::AtFlags::empty(), mask).ok()?;
+    Some(((st.stx_mtime.tv_sec, i64::from(st.stx_mtime.tv_nsec)), st.stx_ino, st.stx_size))
 }
 
-/// Return `(changed_ids, max_stamp)` for sessions whose `status.json`,
+const WATCHED_SUFFIXES: [&str; 6] = [
+    "/status.json",
+    "/host.json",
+    "/journal.jsonl",
+    "/manifest.json",
+    "/stopped",
+    "/cancelled",
+];
+
+/// Return `(changed_ids, next_place)` for sessions whose `status.json`,
 /// `host.json`, `journal.jsonl`, `manifest.json`, `stopped`, or `cancelled`
-/// mtime advanced past `since`, with zero file reads.
+/// advanced past `since` (either strictly newer mtime, or at the exact floor
+/// mtime with a `(id/file:ino:size)` key not yet reported at that floor), with
+/// zero file reads.
 ///
 /// # Errors
 /// Returns an I/O error if `root` exists but cannot be opened or listed.
-pub fn rows_since(root: &Path, since: Option<Stamp>) -> io::Result<(Vec<String>, Stamp)> {
+pub fn rows_since(root: &Path, since: Option<&SincePlace>) -> io::Result<(Vec<String>, SincePlace)> {
     let Some(root_fd) = open_root(root)? else {
-        return Ok((Vec::new(), since.unwrap_or((0, 0))));
+        return Ok((Vec::new(), since.cloned().unwrap_or_default()));
     };
-    let mut max_stamp = since.unwrap_or((0, 0));
+    let floor = since.map(|p| p.stamp);
+    let seen: HashSet<&str> = since.map_or_else(HashSet::new, |p| p.at_floor.iter().map(String::as_str).collect());
+    let mut max_stamp = floor.unwrap_or((0, 0));
+    let mut at_max: Vec<String> = Vec::new();
     let mut changed = Vec::new();
     let mut rel = String::with_capacity(64);
     for id in dir_names(root)? {
-        let Some(stamp) = max_session_mtime(&root_fd, &id, &mut rel) else {
-            continue;
-        };
-        if stamp > max_stamp {
-            max_stamp = stamp;
+        let mut id_changed = false;
+        for suffix in WATCHED_SUFFIXES {
+            let Some((stamp, ino, size)) = statx_meta(&root_fd, rel_path(&mut rel, &id, suffix)) else {
+                continue;
+            };
+            let need_key = stamp >= max_stamp || floor == Some(stamp);
+            let key = need_key.then(|| format!("{id}{suffix}:{ino}:{size}"));
+            if stamp > max_stamp {
+                max_stamp = stamp;
+                at_max.clear();
+                if let Some(k) = &key { at_max.push(k.clone()); }
+            } else if stamp == max_stamp
+                && let Some(k) = &key
+            {
+                at_max.push(k.clone());
+            }
+            if let Some(f) = floor
+                && (stamp > f || (stamp == f && key.as_deref().is_some_and(|k| !seen.contains(k))))
+            {
+                id_changed = true;
+            }
         }
-        if let Some(floor) = since
-            && stamp > floor
-        {
+        if id_changed {
             changed.push(id);
         }
     }
+    at_max.sort();
     changed.sort();
-    Ok((changed, max_stamp))
+    Ok((changed, SincePlace { stamp: max_stamp, at_floor: at_max }))
 }
 
 /// Find the first non-excluded session in `root` (newest-first) whose manifest
@@ -952,7 +991,7 @@ mod tests {
     }
 
     #[test]
-    fn rows_since_detects_stopped_marker_and_host_json() {
+    fn rows_since_detects_stopped_marker_host_json_and_tied_mtimes() {
         let tmp = TempDir::new().unwrap();
         write_session(
             tmp.path(),
@@ -967,15 +1006,36 @@ mod tests {
         let stopped = tmp.path().join("aa000001/stopped");
         std::fs::write(&stopped, "").unwrap();
         set_mtime(&stopped, 1_700_000_020, 5);
-        let (changed, next) = rows_since(tmp.path(), Some(place)).unwrap();
+        let (changed, next) = rows_since(tmp.path(), Some(&place)).unwrap();
         assert_eq!(changed, vec!["aa000001"]);
-        assert_eq!(next, (1_700_000_020, 5));
+        assert_eq!(next.stamp, (1_700_000_020, 5));
 
+        // Write host.json at t=30, poll, then write status.json at the EXACT same mtime t=30.
         let host_json = tmp.path().join("aa000001/host.json");
-        std::fs::write(&host_json, json!({"notesOnly": true}).to_string()).unwrap();
+        std::fs::write(&host_json, json!({"hostRun": "r-tie"}).to_string()).unwrap();
         set_mtime(&host_json, 1_700_000_030, 7);
-        let (changed2, next2) = rows_since(tmp.path(), Some(next)).unwrap();
+        let (changed2, next2) = rows_since(tmp.path(), Some(&next)).unwrap();
         assert_eq!(changed2, vec!["aa000001"]);
-        assert_eq!(next2, (1_700_000_030, 7));
+        assert_eq!(next2.stamp, (1_700_000_030, 7));
+
+        let status_json = tmp.path().join("aa000001/status.json");
+        let status_tmp = tmp.path().join("aa000001/status.tmp");
+        std::fs::write(&status_tmp, json!({"hostRun": "r-tie", "state": "starting"}).to_string()).unwrap();
+        std::fs::rename(&status_tmp, &status_json).unwrap();
+        set_mtime(&status_json, 1_700_000_030, 7);
+        let (changed3, next3) = rows_since(tmp.path(), Some(&next2)).unwrap();
+        assert_eq!(changed3, vec!["aa000001"]);
+        assert_eq!(next3.stamp, (1_700_000_030, 7));
+
+        // Unchanged poll at the same floor reports nothing.
+        let (changed4, _) = rows_since(tmp.path(), Some(&next3)).unwrap();
+        assert!(changed4.is_empty());
+
+        // Atomic rename of status.json itself at the same mtime (new inode) still reports changed.
+        std::fs::write(&status_tmp, json!({"hostRun": "r-tie", "state": "idle"}).to_string()).unwrap();
+        std::fs::rename(&status_tmp, &status_json).unwrap();
+        set_mtime(&status_json, 1_700_000_030, 7);
+        let (changed5, _) = rows_since(tmp.path(), Some(&next3)).unwrap();
+        assert_eq!(changed5, vec!["aa000001"]);
     }
 }

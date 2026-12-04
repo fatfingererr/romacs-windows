@@ -562,7 +562,9 @@ session's fold."
                       (loaded (gethash id romacs-agent--sessions)))
                  (unless (and kept
                               (eq (cddr kept) (car-safe (gethash id texts)))
-                              (if loaded (eq loaded stamp) (consp stamp)))
+                              (if loaded (eq loaded stamp)
+                                (and (consp stamp)
+                                     (not (member (nth 8 stamp) '("starting" "running" "waiting-approval"))))))
                    (push id dirty))))
              ids)
     (maphash (lambda (id _) (unless (gethash id ids) (push id dirty))) texts)

@@ -173,7 +173,7 @@ impl StatusTracker {
 
     fn apply_note(&mut self, note: &Json) -> bool {
         let kind = note.get("type").and_then(Json::as_str);
-        let clear = kind == Some("rollback")
+        let clear = matches!(kind, Some("rollback" | "mode"))
             || (kind == Some("plan") && note.get("on").and_then(Json::as_bool) == Some(false));
         if clear {
             return self.plan_offer.take().is_some();
@@ -1297,6 +1297,13 @@ mod tests {
         assert_eq!(offered["state"], "idle");
         assert_eq!(offered["planOffer"], 3);
         keep_status(&mut codex, 5, "note", &json!({"type": "plan", "on": false}));
+        assert!(read_status(&pdir)["planOffer"].is_null());
+        // Mode note clears planOffer too, so re-entering plan mode does not revive it.
+        keep_status(&mut codex, 6, "in", &json!({"method": "turn/start", "id": "turn/start:4"}));
+        keep_status(&mut codex, 7, "out", &json!({"method": "item/completed", "params": {"item": {"id": "p2", "type": "plan", "text": "2. Plan"}}}));
+        keep_status(&mut codex, 8, "out", &json!({"method": "turn/completed", "params": {"turn": {"status": "completed"}}}));
+        assert_eq!(read_status(&pdir)["planOffer"], 7);
+        keep_status(&mut codex, 9, "note", &json!({"type": "mode", "mode": "untrusted readOnly user"}));
         assert!(read_status(&pdir)["planOffer"].is_null());
         std::fs::remove_dir_all(pdir).unwrap();
 

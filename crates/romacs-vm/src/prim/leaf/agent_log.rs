@@ -4,7 +4,7 @@
 //! past a fill's cap; a page's lines become Lisp strings only as it gives
 //! them.
 use super::*;
-use romacs_agent_log::rows::{self, SessionRow, Stamp};
+use romacs_agent_log::rows::{self, SessionRow, SincePlace};
 use romacs_agent_log::{Budget, Direction, Error, Item, Log, Page, SeamKind, Transcript};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -278,26 +278,46 @@ impl Leaf<'_> {
         Ok(self.vm.list_value(&vals))
     }
 
-    /// Return `(IDS . (SEC . NSEC))` for sessions changed since PLACE.
+    fn decode_since_place(&mut self, place: Value) -> Result<Option<SincePlace>> {
+        if place == Value::NIL {
+            return Ok(None);
+        }
+        let (sec_v, rest) = self.pair(place).ok_or(Fault::Wrong("consp", place))?;
+        let sec = sec_v.as_integer().map_err(|_| Fault::Wrong("integerp", sec_v))?;
+        if let Some((nsec_v, mut cursor)) = self.pair(rest) {
+            let nsec = nsec_v.as_integer().map_err(|_| Fault::Wrong("integerp", nsec_v))?;
+            let mut at_floor = Vec::new();
+            while let Some((head, tail)) = self.pair(cursor) {
+                at_floor.push(self.string_text(head)?);
+                cursor = tail;
+            }
+            Ok(Some(SincePlace { stamp: (sec, nsec), at_floor }))
+        } else {
+            let nsec = rest.as_integer().map_err(|_| Fault::Wrong("integerp", rest))?;
+            Ok(Some(SincePlace { stamp: (sec, nsec), at_floor: Vec::new() }))
+        }
+    }
+
+    /// Return `(IDS . NEXT-PLACE)` for sessions changed since PLACE.
     pub(crate) fn agent_rows_since(&mut self, root: Value, place: Value) -> Out {
         gated()?;
         let root = self.agent_rows_root(root)?;
-        let since: Option<Stamp> = if place == Value::NIL {
-            None
-        } else {
-            let (sec, nsec) = self.pair(place).ok_or(Fault::Wrong("consp", place))?;
-            let sec = sec.as_integer().map_err(|_| Fault::Wrong("integerp", sec))?;
-            let nsec = nsec.as_integer().map_err(|_| Fault::Wrong("integerp", nsec))?;
-            Some((sec, nsec))
-        };
-        let (ids, next) = rows::rows_since(&root, since)
+        let since = self.decode_since_place(place)?;
+        let (ids, next) = rows::rows_since(&root, since.as_ref())
             .map_err(|e| Fault::Error(format!("Agent rows: {e}")))?;
         let id_vals: Vec<Value> = ids.iter().map(|s| self.string(s)).collect();
         let ids_list = self.vm.list_value(&id_vals);
-        let sec = Value::integer(next.0).map_err(Fault::Error)?;
-        let nsec = Value::integer(next.1).map_err(Fault::Error)?;
-        let next_cons = self.cons(sec, nsec);
-        Ok(self.cons(ids_list, next_cons))
+        let sec = Value::integer(next.stamp.0).map_err(Fault::Error)?;
+        let nsec = Value::integer(next.stamp.1).map_err(Fault::Error)?;
+        let next_place = if next.at_floor.is_empty() {
+            self.cons(sec, nsec)
+        } else {
+            let floor_vals: Vec<Value> = next.at_floor.iter().map(|s| self.string(s)).collect();
+            let floor_list = self.vm.list_value(&floor_vals);
+            let tail = self.cons(nsec, floor_list);
+            self.cons(sec, tail)
+        };
+        Ok(self.cons(ids_list, next_place))
     }
 
     /// Return the newest session ID matching PARENT and REQUEST under ROOT.
