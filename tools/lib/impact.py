@@ -186,8 +186,10 @@ DATA = ('lisp', 'test', 'etc', 'ledger', 'assets')
 RUNTIME = ('lisp', 'etc')
 # Paths that change nothing a test runs.  The compatibility bar's runner
 # (tools/compat, its libraries and journeys) runs only when a person asks.
+# The CEF release tools (tools/cef/) are checked by their Python tests alone
+# (tools/tests/test_cef_packaging.py).
 QUIET = re.compile(
-    r'^(?:doc/|tools/tests/|crates/romacs-vm-gui/harness/(?:perfbench|bench|keypath|compat)/'
+    r'^(?:doc/|tools/tests/|tools/cef/|crates/romacs-vm-gui/harness/(?:perfbench|bench|keypath|compat)/'
     r'|tools/compat$|tools/lib/compat_[a-z_]+\.py$)|\.md$|^(?!ledger/).*\.org$')
 
 

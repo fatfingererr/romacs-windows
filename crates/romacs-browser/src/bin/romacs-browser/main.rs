@@ -32,13 +32,13 @@ mod state;
 use std::ffi::{CString, OsString, c_char};
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 
 // cef-rs's wrap macros name its traits and types unqualified.
 use cef::*;
 use romacs_browser::args::Mode;
-use romacs_browser::{abi, args, control};
+use romacs_browser::{abi, args, control, widevine};
 use romacs_browser_proto::{Push, Request, exit};
 
 fn main() {
@@ -92,6 +92,7 @@ fn browser(ours: &args::Args, mut cef_argv: Vec<OsString>) -> i32 {
         None => cef_argv.extend(args::HEADLESS.map(OsString::from)),
     }
     let (frames, endpoint) = gui.map(|gui| (gui.frames, gui.endpoint)).unzip();
+    widevine(&ours.profile);
     let main_args = CefArgs::new(cef_argv);
     if cef::initialize(Some(main_args.get()), Some(&settings(&ours.profile)), Some(&mut HelperApp::new()), null_mut()) != 1 {
         eprintln!("{}", init_failure(cef::get_exit_code(), &ours.profile));
@@ -129,6 +130,15 @@ fn read(mut receiver: control::Receiver) {
         }
     }
     requests::post(Request::Shutdown);
+}
+
+/// Point Chromium at a Widevine CDM on the machine, if the profile names
+/// none it can load ([`romacs_browser::widevine`]); a failure only loses DRM.
+fn widevine(profile: &Path) {
+    let dirs = widevine::default_dirs(std::env::var_os("XDG_DATA_HOME").map(PathBuf::from), std::env::var_os("HOME").map(PathBuf::from));
+    if let Err(error) = widevine::setup(profile, &dirs) {
+        eprintln!("romacs-browser: no Widevine hint in {}: {error}", profile.display());
+    }
 }
 
 fn settings(profile: &Path) -> Settings {
