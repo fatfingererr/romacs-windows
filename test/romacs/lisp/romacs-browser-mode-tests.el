@@ -170,6 +170,48 @@ group and title, and choosing one returns its URL."
                 ((symbol-function 'completing-read) (lambda (&rest _) "gh romacs")))
         (should (equal (romacs-browser-read-url "Open: ") "https://github.com/search?q=romacs"))))))
 
+;; Romacs's completion UI, when loaded, reads this.
+(defvar romacs-complete-preselect)
+(defvar romacs-complete--locals)
+(defvar romacs-complete--metadata)
+(defvar romacs-complete--index)
+(defvar romacs-complete--allow-prompt)
+(declare-function romacs-complete--compute "romacs-complete" (input))
+
+(ert-deftest romacs-browser-prompt-preselects-the-typed-text ()
+  "The URL prompt reads with the prompt itself selected, so RET opens
+the typed text, not the first bookmark or history entry."
+  (romacs-browser-tests--with-history
+    (romacs-browser-history-add "https://h.example/" "Hist")
+    (let ((bookmark-alist '(("Mark" (location . "https://m.example/") (handler . romacs-browser-bookmark-jump))))
+          (romacs-complete-preselect 'directory)
+          (seen nil))
+      (cl-letf (((symbol-function 'bookmark-maybe-load-default-file) #'ignore)
+                ((symbol-function 'completing-read)
+                 (lambda (&rest _) (setq seen romacs-complete-preselect) "h.example")))
+        (should (equal (romacs-browser-read-url "Open: ") "https://h.example")))
+      (should (eq seen 'prompt))
+      (should (eq romacs-complete-preselect 'directory))
+      (when (require 'romacs-complete nil t)
+        (let ((table (cl-letf (((symbol-function 'bookmark-maybe-load-default-file) #'ignore))
+                       (romacs-browser--completion-table (romacs-browser--candidates)))))
+          (with-temp-buffer
+            (dolist (var romacs-complete--locals)
+              (set (make-local-variable (car var)) (cdr var)))
+            (let ((minibuffer-completion-table table)
+                  (minibuffer-completion-predicate nil)
+                  (minibuffer-default nil)
+                  (completion-styles '(substring basic))
+                  (completion-category-defaults nil)
+                  (completion-category-overrides nil)
+                  (romacs-complete-preselect 'prompt))
+              (dolist (input '("" "h.example"))
+                (let ((state (let ((romacs-complete--metadata (completion-metadata input table nil)))
+                               (romacs-complete--compute (cons input (length input))))))
+                  (should (alist-get 'romacs-complete--candidates state))
+                  (should (eql (alist-get 'romacs-complete--index state) -1))
+                  (should (eq (alist-get 'romacs-complete--allow-prompt state) t)))))))))))
+
 ;;;; Hint labels and input
 
 (ert-deftest romacs-browser-hint-labels-are-prefix-free ()

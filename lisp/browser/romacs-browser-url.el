@@ -298,13 +298,17 @@ prompt's history recalls one whose title has changed since), else nil."
 (defvar romacs-browser-url-history nil
   "Text typed at the browser's URL prompt, for `completing-read'.")
 
+(defvar romacs-complete-preselect)
+
 (defun romacs-browser-read-url (prompt &optional initial)
   "Read what to open with PROMPT, completing over bookmarks and history,
 and return its URL (`romacs-browser-url-from-input').  INITIAL is the
-starting text."
+starting text.  The prompt itself starts selected, so RET opens or
+searches the typed text unless a bookmark or history entry is chosen."
   (let* ((candidates (romacs-browser--candidates))
-         (text (completing-read prompt (romacs-browser--completion-table candidates) nil nil initial
-                                'romacs-browser-url-history))
+         (text (let ((romacs-complete-preselect 'prompt))
+                 (completing-read prompt (romacs-browser--completion-table candidates) nil nil initial
+                                  'romacs-browser-url-history)))
          (chosen (car (member text candidates))))
     (or (and chosen (get-text-property 0 'romacs-browser-url chosen))
         (romacs-browser--candidate-url text)
