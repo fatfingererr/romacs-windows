@@ -69,7 +69,8 @@ plain!(u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize, f32, f64,
 
 // Other crates' data types the VM holds, on the same grounds: a bignum's
 // digits, a JSON tree, a store buffer's chunks, a rope's nodes, and hash builders' seeds.
-plain!(romacs_store::Buffer<()>, romacs_store::ReadCursor, num_bigint::BigInt, num_bigint::BigUint, rustc_hash::FxBuildHasher,
+plain!(romacs_store::Buffer<()>, romacs_store::ReadCursor, romacs_store::Key, romacs_store::AnchorId, romacs_store::Bias,
+       num_bigint::BigInt, num_bigint::BigUint, rustc_hash::FxBuildHasher,
        foldhash::fast::FixedState);
 // Not foldhash's RandomState or SeedableRandomState: their shared seed is,
 // by default, foldhash's process-global one, in writable static storage

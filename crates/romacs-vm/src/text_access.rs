@@ -44,6 +44,13 @@ impl<'a> TextRef<'a> {
             Self::Unibyte(b) => b.store_text(),
         }
     }
+    /// The buffer's store markers.
+    pub(crate) fn markers(self) -> &'a romacs_store::anchors::Anchors {
+        match self {
+            Self::Multibyte(b) => b.store().markers(),
+            Self::Unibyte(b) => b.store().markers(),
+        }
+    }
     /// Whether the buffer holds multibyte text.
     pub(crate) fn multibyte(self) -> bool {
         matches!(self, Self::Multibyte(_))
@@ -332,12 +339,37 @@ impl<'a> TextMut<'a> {
             Self::Unibyte(b) => &mut b.state,
         }
     }
+    /// Place or move marker ID at byte POS with BIAS in this buffer's store.
+    pub(crate) fn set_marker(&mut self, id: romacs_store::AnchorId, pos: usize, bias: romacs_store::Bias) -> Result<()> {
+        match self {
+            Self::Multibyte(b) => crate::text::apply_store_marker(b.store_mut(), id, Some((pos, bias))),
+            Self::Unibyte(b) => crate::text::apply_store_marker(b.store_mut(), id, Some((pos, bias))),
+        }
+    }
+    /// Detach marker ID from this buffer's store, returning its last byte offset.
+    pub(crate) fn remove_marker(&mut self, id: romacs_store::AnchorId) -> Option<usize> {
+        match self {
+            Self::Multibyte(b) => b.store_mut().remove_marker(id),
+            Self::Unibyte(b) => b.store_mut().remove_marker(id),
+        }
+    }
     /// Replace byte range R with INSERTED (GNU internal bytes for multibyte,
     /// raw octets for unibyte).
     pub(crate) fn replace(&mut self, r: Range<ByteOffset>, inserted: &[u8]) -> Result<()> {
         match self {
             Self::Multibyte(b) => b.replace(r, inserted),
             Self::Unibyte(b) => b.replace(r, inserted),
+        }
+    }
+    /// Replace byte range R with INSERTED, returning overlays left zero-sized by any deletion.
+    pub(crate) fn replace_emptied(
+        &mut self,
+        r: Range<ByteOffset>,
+        inserted: &[u8],
+    ) -> Result<Vec<romacs_store::overlays::OverlayId>> {
+        match self {
+            Self::Multibyte(b) => b.replace_emptied(r, inserted),
+            Self::Unibyte(b) => b.replace_emptied(r, inserted),
         }
     }
     /// Replace byte range R with a pre-built store PIECE.
@@ -358,6 +390,18 @@ impl<'a> TextMut<'a> {
         match self {
             Self::Multibyte(b) => b.replace_with_bias(r, inserted, before_markers),
             Self::Unibyte(b) => b.replace_with_bias(r, inserted, before_markers),
+        }
+    }
+    /// Replace R with INSERTED and explicit bias, returning overlays left zero-sized by any deletion.
+    pub(crate) fn replace_with_bias_emptied(
+        &mut self,
+        r: Range<ByteOffset>,
+        inserted: &[u8],
+        before_markers: bool,
+    ) -> Result<Vec<romacs_store::overlays::OverlayId>> {
+        match self {
+            Self::Multibyte(b) => b.replace_with_bias_emptied(r, inserted, before_markers),
+            Self::Unibyte(b) => b.replace_with_bias_emptied(r, inserted, before_markers),
         }
     }
     /// Overwrite byte range R in place with REPLACEMENT of the same byte length:
@@ -410,10 +454,6 @@ impl<'a> TextMut<'a> {
         let Self::Unibyte(b) = self else {
             return Err("unibyte buffer required".into());
         };
-        let len = u32::try_from(piece.len()).map_err(|_| "buffer too large")?;
-        if !b.anchors.grow(len) {
-            return Err("buffer too large".into());
-        }
         b.fill_piece(piece)
     }
     /// Widen and empty the buffer without recording a modification or flattening text.

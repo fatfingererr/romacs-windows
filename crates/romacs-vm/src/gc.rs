@@ -1267,6 +1267,7 @@ impl Vm {
         // Every cache's target is old.
         self.caches_filled.clear();
         self.names_added.clear();
+        self.store_pool.settle_minor();
         self.conditions.settle();
         // Everything charged since the last collection is old now.
         self.payload_settled = self.gc_payload_bytes;
@@ -1461,6 +1462,8 @@ impl Vm {
         }
         self.visit_turn_roots(rewrite);
         self.buffer_order.visit_values(rewrite);
+        self.store_pool.reclaim_dead();
+        self.store_pool.rewrite(rewrite);
     }
 
     /// Collect at a strand wait point. All externally retained Values must be in
@@ -1793,8 +1796,8 @@ impl Vm {
                 let buffer = m.buffer;
                 let Ok(index) = buffer.index(0) else { continue };
                 match self.objects.collector_entries_mut().get_mut(index.saturating_sub(1)) {
-                    Some(data::Object::Buffer(b)) => { b.anchors.remove(anchor); }
-                    Some(data::Object::ByteBuffer(b)) => { b.anchors.remove(anchor); }
+                    Some(data::Object::Buffer(b)) => { let _ = crate::text::apply_store_marker(b.store_mut(), anchor, None); }
+                    Some(data::Object::ByteBuffer(b)) => { let _ = crate::text::apply_store_marker(b.store_mut(), anchor, None); }
                     _ => {}
                 }
             }
@@ -2010,6 +2013,7 @@ impl Vm {
         self.region_young.clear();
         self.payload_settled = self.gc_payload_bytes;
         self.names_added.clear();
+        self.store_pool.settle_minor();
         self.conditions.settle();
         self.functions.settle();
         self.slots.settle();
@@ -2020,6 +2024,7 @@ impl Vm {
     /// A collection's books, BEFORE being the objects it found.
     fn settle_collection(&mut self, before: usize) {
         self.names_added.clear();
+        self.store_pool.reclaim_dead();
         self.conditions.settle();
         self.functions.settle();
         self.slots.settle();
@@ -2225,6 +2230,7 @@ impl Vm {
         pending.extend_from_slice(&self.standard_case_tables);
         pending.push(self.command_point.1);
         self.charsets.trace(&mut pending);
+        self.store_pool.mark_roots(minor, &mut pending);
         pending
     }
     /// The functions a minor reads, those changed since the last collection:
@@ -2705,7 +2711,7 @@ mod tests {
         vm.eval_source_raw("(setq gc-cons-threshold 1000000000 minor-buffer (get-buffer-create \"minor-markers\")) (set-buffer minor-buffer) (insert \"hello\")").unwrap();
         vm.collect(&mut []);
         let buffer = vm.eval_source_raw("minor-buffer").unwrap().index(0).unwrap() - 1;
-        let anchors = |vm: &Vm| match &vm.objects[buffer] { data::Object::Buffer(b) => b.anchors.len(), _ => unreachable!("a buffer") };
+        let anchors = |vm: &Vm| match &vm.objects[buffer] { data::Object::Buffer(b) => b.store().markers().len(), _ => unreachable!("a buffer") };
         let before = anchors(&vm);
         vm.eval_source_raw("(dotimes (_ 100) (copy-marker 3))").unwrap();
         assert_eq!(anchors(&vm), before + 100, "each marker is anchored");

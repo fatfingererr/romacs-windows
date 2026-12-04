@@ -28,7 +28,8 @@ macro_rules! leaves {
 }
 leaves!(u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize, f32, f64, bool, char, (),
         std::time::Duration, std::time::SystemTime, std::num::NonZeroU32, std::num::NonZeroU64, std::num::NonZeroUsize,
-        std::hash::RandomState, rustc_hash::FxBuildHasher, foldhash::fast::FixedState);
+        std::hash::RandomState, rustc_hash::FxBuildHasher, foldhash::fast::FixedState,
+        romacs_store::Key, romacs_store::AnchorId, romacs_store::Bias);
 
 /// Atomics: leaves, copied by their value now.
 macro_rules! atomics {
@@ -140,7 +141,11 @@ fn store_slice_bytes(slice: romacs_store::Slice<'_>, multibyte: bool) -> Vec<u8>
     }
 }
 
-fn store_chunks_buffer(chunks: Vec<Vec<u8>>, multibyte: bool) -> romacs_store::Buffer<()> {
+fn store_chunks_buffer(
+    chunks: Vec<Vec<u8>>,
+    multibyte: bool,
+    src: &romacs_store::Buffer<()>,
+) -> romacs_store::Buffer<()> {
     let piece = if chunks.is_empty() {
         romacs_store::Piece::default()
     } else if !multibyte {
@@ -149,7 +154,42 @@ fn store_chunks_buffer(chunks: Vec<Vec<u8>>, multibyte: bool) -> romacs_store::B
         romacs_store::Piece::from_internal_chunks(chunks)
             .unwrap_or_else(|_| crate::copy::broken("store buffer held unrepresentable internal bytes"))
     };
-    romacs_store::Buffer::new(&piece, multibyte)
+    let mut buf = romacs_store::Buffer::new(&piece, multibyte);
+    let markers = src.markers();
+    let len = buf.text().len_bytes();
+    let mut place = romacs_store::Place::whole(len);
+    if !markers.is_empty() {
+        for id in markers.in_range(0, len) {
+            if let (Some(pos), Some(bias)) = (markers.resolve(id), markers.bias(id)) {
+                let _ = buf.apply(romacs_store::Op::Marker { id, at: Some((pos, bias)) }, &mut place);
+            }
+        }
+    }
+    let overlays = src.overlays();
+    if !overlays.is_empty() {
+        for (id, range, ov) in overlays.all_entries() {
+            let make = romacs_store::OverlayEdit::Make {
+                range,
+                front_advance: ov.front_advance,
+                rear_advance: ov.rear_advance,
+                owner: ov.owner,
+            };
+            let _ = buf.apply(romacs_store::Op::Overlay { id, edit: make }, &mut place);
+            if ov.evaporate {
+                let _ = buf.apply(romacs_store::Op::Overlay { id, edit: romacs_store::OverlayEdit::Evaporate(true) }, &mut place);
+            }
+            if ov.invisible.is_some() {
+                let _ = buf.apply(romacs_store::Op::Overlay { id, edit: romacs_store::OverlayEdit::Invisible(ov.invisible) }, &mut place);
+            }
+            if ov.face.is_some() {
+                let _ = buf.apply(romacs_store::Op::Overlay { id, edit: romacs_store::OverlayEdit::Face(ov.face) }, &mut place);
+            }
+            if ov.display.is_some() {
+                let _ = buf.apply(romacs_store::Op::Overlay { id, edit: romacs_store::OverlayEdit::Display(ov.display) }, &mut place);
+            }
+        }
+    }
+    buf
 }
 
 /// A store buffer's clone shares its chunks: a copy rebuilds them freshly in
@@ -169,7 +209,7 @@ impl Schema for romacs_store::Buffer<()> {
             .chunks(0..text.len_bytes())
             .unwrap_or_else(|_| crate::copy::broken("store buffer chunk boundary corrupted"));
         let chunks = iter.map(|(slice, _)| store_slice_bytes(slice, multibyte)).collect();
-        store_chunks_buffer(chunks, multibyte)
+        store_chunks_buffer(chunks, multibyte, self)
     }
     fn weigh(&self, budget: &mut usize) {
         *budget = budget.saturating_sub(self.text().len_bytes() / 64);
@@ -193,7 +233,7 @@ impl Schema for romacs_store::Buffer<()> {
                 }
             }
         }
-        Some(store_chunks_buffer(chunks, multibyte))
+        Some(store_chunks_buffer(chunks, multibyte, self))
     }
 }
 
@@ -894,19 +934,45 @@ mod store_tests {
         let mb = romacs_store::Buffer::new(&romacs_store::Piece::from_bytes(raw.clone(), true), true);
         let ub = romacs_store::Buffer::new(&romacs_store::Piece::octets(&raw), false);
         let mut copier = Copier::new();
-        for buf in [&mb, &ub] {
+        for mut buf in [mb, ub] {
+            let mut place = buf.whole();
+            let a = romacs_store::AnchorId { origin: 0, serial: 1 };
+            let b = romacs_store::AnchorId { origin: 0, serial: 2 };
+            buf.apply(romacs_store::Op::Marker { id: a, at: Some((0, romacs_store::Bias::Left)) }, &mut place).unwrap();
+            buf.apply(romacs_store::Op::Marker { id: b, at: Some((buf.text().len_bytes(), romacs_store::Bias::Right)) }, &mut place).unwrap();
+            let ov_id = romacs_store::AnchorId { origin: 0, serial: 3 };
+            buf.apply(
+                romacs_store::Op::Overlay {
+                    id: ov_id,
+                    edit: romacs_store::OverlayEdit::Make { range: 0..buf.text().len_bytes(), front_advance: true, rear_advance: false, owner: 7 },
+                },
+                &mut place,
+            ).unwrap();
+            buf.apply(romacs_store::Op::Overlay { id: ov_id, edit: romacs_store::OverlayEdit::Face(Some(romacs_store::props::FaceKey(9))) }, &mut place).unwrap();
+            buf.apply(romacs_store::Op::Overlay { id: ov_id, edit: romacs_store::OverlayEdit::Display(Some(romacs_store::props::DisplayKey(11))) }, &mut place).unwrap();
             let copied = buf.copy(&mut copier);
             assert_eq!(copied.text().is_multibyte(), buf.text().is_multibyte());
             assert_eq!(copied.text().internal(0..copied.text().len_bytes()), buf.text().internal(0..buf.text().len_bytes()));
+            assert_eq!(copied.markers().resolve(a), Some(0));
+            assert_eq!(copied.markers().bias(a), Some(romacs_store::Bias::Left));
+            assert_eq!(copied.markers().resolve(b), Some(buf.text().len_bytes()));
+            assert_eq!(copied.markers().bias(b), Some(romacs_store::Bias::Right));
+            assert_eq!(copied.markers().in_range(0, buf.text().len_bytes()), vec![a, b]);
+            assert_eq!(copied.overlays().range(ov_id), Some(0..buf.text().len_bytes()));
+            let cov = copied.overlays().get(ov_id).unwrap();
+            assert_eq!((cov.front_advance, cov.rear_advance, cov.owner, cov.face, cov.display), (true, false, 7, Some(romacs_store::props::FaceKey(9)), Some(romacs_store::props::DisplayKey(11))));
             let mut partial = Partial::default();
             let stepped = buf.copy_step(&mut partial, &mut copier).unwrap();
             assert_eq!(stepped.text().internal(0..stepped.text().len_bytes()), buf.text().internal(0..buf.text().len_bytes()));
+            assert_eq!(stepped.markers().in_range(0, buf.text().len_bytes()), vec![a, b]);
+            assert_eq!(stepped.overlays().range(ov_id), Some(0..buf.text().len_bytes()));
         }
     }
 
     #[test]
     #[should_panic(expected = "store buffer held unrepresentable internal bytes")]
     fn store_chunks_buffer_rejects_unrepresentable_internal_bytes() {
-        let _ = store_chunks_buffer(vec![vec![0xF8, 0x88, 0x80, 0x80, 0x80]], true);
+        let empty = romacs_store::Buffer::new(&romacs_store::Piece::default(), true);
+        let _ = store_chunks_buffer(vec![vec![0xF8, 0x88, 0x80, 0x80, 0x80]], true, &empty);
     }
 }

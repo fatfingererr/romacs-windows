@@ -925,7 +925,7 @@ impl Vm {
                     if let Some(&position) = last_positions.get(&i) { m.last_position = position; }
                 }
                 Object::Overlay(o) if o.buffer == value => {
-                    o.buffer = Value::NIL; o.start = None; o.end = None;
+                    o.buffer = Value::NIL; o.id = None;
                 }
                 _ => {}
             }
@@ -1144,13 +1144,13 @@ impl Vm {
             }
             DeleteRegion => {
                 let deleted = self.checked_text_region(index, args[0], args[1]);
-                let at = deleted.as_ref().ok().map(|r| r.start);
-                let edited = match deleted { Ok(r) => self.text_at_mut(index)?.replace(r, b""), Err(error) => Err(error) };
+                let edited = match deleted {
+                    Ok(r) => self.text_at_mut(index)?.replace_emptied(r, b""),
+                    Err(error) => Err(error),
+                };
                 self.family_fetch(marks);
-                edited?;
-                if let Some(at) = at {
-                    self.evaporate_overlays_at(self.buffer_cell(), at..at)?;
-                }
+                let emptied = edited?;
+                self.evaporate_overlays(self.buffer_cell(), emptied)?;
                 Ok(Value::NIL)
             }
             Substring => {
@@ -1344,13 +1344,11 @@ impl Vm {
         let mut overlays = self.overlay_ends(buffer)?;
         let replacement = match (&self.objects[index], text) {
             (Object::Buffer(t), false) => {
-                let mut b = Self::unibyte_storage(t)?;
+                let b = Self::unibyte_storage(t)?;
                 // A position moves back one byte per raw-byte character before it.
                 let raw_bytes = t.raw_byte_offsets();
                 let compact = |at: usize| at - raw_bytes.partition_point(|&p| (p as usize) < at);
-                for (overlay, start, end) in &mut overlays {
-                    let o = self.overlay(*overlay)?;
-                    for anchor in [o.start, o.end].into_iter().flatten() { b.anchors.remove(anchor); }
+                for (_, start, end) in &mut overlays {
                     (*start, *end) = (compact(*start), compact(*end));
                 }
                 Some(Object::ByteBuffer(Box::new(b)))
@@ -1376,39 +1374,30 @@ impl Vm {
         let mut a: crate::annotations::AnnotatedBuffer = text.into();
         let len = a.len_bytes();
         let map = |i: usize| i + grown.partition_point(|&g| g < i);
-        let mut anchors = b.anchors.clone();
-        markers_past_characters(&mut anchors, b.len_bytes(), |i| {
-            let at = map(i);
-            at < len && a.boundary(ByteOffset(at)).is_err()
-        });
         let character = |i: usize| {
             (map(i)..=len).find(|&at| a.boundary(ByteOffset(at)).is_ok()).unwrap_or(len)
         };
         for (_, start, end) in overlays { (*start, *end) = (character(*start), character(*end)); }
-        *a.anchors = anchors;
-        for &g in grown.iter().rev() {
-            assert!(a.anchors.insert(g as u32 + 1, 1, true));
+        let moved: Vec<_> = {
+            let markers = b.store().markers();
+            markers
+                .in_range(0, b.len_bytes())
+                .into_iter()
+                .filter_map(|id| Some((id, character(markers.resolve(id)?), markers.bias(id)?)))
+                .collect()
+        };
+        for (id, at, bias) in moved {
+            crate::text::apply_store_marker(a.store_mut(), id, Some((at, bias)))?;
         }
-        Self::pins_to_characters(&mut a);
         a.state = b.state.clone();
         a.per_buffer = b.per_buffer.clone();
         a.case_tables = b.case_tables;
         a.local_keymap = b.local_keymap;
         Ok(a)
     }
-    /// A's pins moved past any character they now fall inside, as GNU's
-    /// set-buffer-multibyte moves markers (advance_to_char_boundary).
-    fn pins_to_characters(a: &mut crate::annotations::AnnotatedBuffer) {
-        if !a.anchors.has_pins() { return; }
-        let text = &a.text;
-        let len = text.len_bytes();
-        a.anchors.move_pins(|at| {
-            (at as usize..=len).find(|&i| text.boundary(ByteOffset(i)).is_ok()).unwrap_or(len) as u32
-        });
-    }
     /// T's unibyte storage, where its overlays cannot follow (VM2-MD2).
     fn unibyte_buffer(t: &crate::annotations::AnnotatedBuffer) -> Result<bytes::ByteBuffer> {
-        if !t.intervals.is_empty() {
+        if !t.overlay_values.is_empty() {
             return Err("cannot encode buffer with overlays".into());
         }
         Self::unibyte_storage(t)
@@ -1425,11 +1414,15 @@ impl Vm {
         b.per_buffer = t.per_buffer.clone();
         b.case_tables = t.case_tables;
         b.local_keymap = t.local_keymap;
-        b.anchors = (*t.anchors).clone();
-        // Each raw-byte character shrinks to its byte: the markers move
-        // as for the deletion of its second byte.
-        for &p in t.raw_byte_offsets().iter().rev() {
-            assert!(b.anchors.delete(p + 1, p + 2));
+        let markers = t.store().markers();
+        if !markers.is_empty() {
+            let raw_bytes = t.raw_byte_offsets();
+            let compact = |at: usize| at - raw_bytes.partition_point(|&p| (p as usize) < at);
+            for id in markers.in_range(0, t.len_bytes()) {
+                if let (Some(pos), Some(bias)) = (markers.resolve(id), markers.bias(id)) {
+                    crate::text::apply_store_marker(b.store_mut(), id, Some((compact(pos), bias)))?;
+                }
+            }
         }
         Ok(b)
     }
@@ -1567,9 +1560,8 @@ impl Vm {
             }
             DeleteRegion => {
                 let deleted = self.checked_text_region(index, args[0], args[1])?;
-                let at = deleted.start;
-                self.text_at_mut(index)?.replace(deleted, b"")?;
-                self.evaporate_unibyte(self.buffer_cell(), at..at)?;
+                let emptied = self.text_at_mut(index)?.replace_emptied(deleted, b"")?;
+                self.evaporate_overlays(self.buffer_cell(), emptied)?;
                 Ok(Value::NIL)
             }
             Substring => {
@@ -2318,7 +2310,7 @@ impl Vm {
     /// A marker in BUFFER at character POSITION, advancing over text inserted
     /// there with ADVANCES (insertion-type t).
     pub(crate) fn watch_marker(&mut self, buffer: Value, position: i64, advances: bool) -> std::result::Result<Value, crate::prim::Fault> {
-        let bias = if advances { crate::anchors::Bias::Right } else { crate::anchors::Bias::Left };
+        let bias = if advances { romacs_store::Bias::Right } else { romacs_store::Bias::Left };
         let marker = self.allocate_object(Object::Marker(Box::new(crate::annotations::Marker { buffer: Value::NIL, anchor: None, bias, last_position: 0 })));
         let position = Value::integer(position).map_err(crate::prim::Fault::Error)?;
         self.set_marker_object(marker, position, buffer).map_err(crate::prim::Fault::Error)?;
@@ -2782,21 +2774,5 @@ impl Vm {
             }
         }
         Ok(())
-    }
-}
-
-/// ANCHORS, a unibyte text's LEN bytes' markers, moved past each character
-/// the text becomes multibyte (set-buffer-multibyte) that they would be
-/// inside, as GNU's are: CONTINUES says whether byte I continues one, its
-/// bytes kept (none of a character grows).
-fn markers_past_characters(anchors: &mut crate::anchors::AnchorTree, len: usize, continues: impl Fn(usize) -> bool) {
-    let mut i = 1;
-    while !anchors.is_empty() && i < len {
-        if !continues(i) { i += 1; continue; }
-        let end = (i..len).find(|&j| !continues(j)).unwrap_or(len);
-        if anchors.any_between(i as u32, end as u32 - 1) {
-            assert!(anchors.delete(i as u32, end as u32) && anchors.insert(i as u32, (end - i) as u32, true));
-        }
-        i = end;
     }
 }

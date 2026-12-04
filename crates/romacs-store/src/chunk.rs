@@ -254,6 +254,64 @@ impl Chunk {
         }
     }
 
+    /// Build a fresh growable chunk (initial capacity up to 256) from small inline bytes.
+    pub(crate) fn from_inline(bytes: &[u8], enc: Encoding, summary: TextSummary) -> Self {
+        let mut buf = Vec::with_capacity(bytes.len().max(256));
+        buf.extend_from_slice(bytes);
+        let high_bytes = match enc {
+            Encoding::Raw { .. } => count_raw_metrics(bytes).0,
+            Encoding::Internal { .. } => 0,
+        };
+        Self {
+            buf: Arc::new(buf),
+            start: 0,
+            end: bytes.len(),
+            enc,
+            chars: summary.chars,
+            newlines: summary.newlines,
+            high_bytes,
+            blocks: None,
+            block_origin: 0,
+            block_base: 0,
+        }
+    }
+
+    /// Whether BYTES with ENC and NON_ASCII can be appended in place without
+    /// breaking sharing, crossing `CHUNK_BYTES`, or needing a block table.
+    pub(crate) fn can_append_unique(&self, bytes: &[u8], enc: Encoding, non_ascii: bool) -> bool {
+        if self.enc != enc || self.end != self.buf.len() || self.blocks.is_some() {
+            return false;
+        }
+        let new_len = self.buf.len().saturating_add(bytes.len());
+        if new_len > CHUNK_BYTES {
+            return false;
+        }
+        let stays_unblocked =
+            (self.is_ascii() && !non_ascii) || (self.raw_len() + bytes.len() <= BLOCK_BYTES);
+        stays_unblocked && Arc::strong_count(&self.buf) == 1
+    }
+
+    /// Append BYTES in place when `can_append_unique` holds; returns true if appended.
+    pub(crate) fn append_unique(&mut self, bytes: &[u8], summary: TextSummary) -> bool {
+        let Some(buf) = Arc::get_mut(&mut self.buf) else {
+            return false;
+        };
+        let cap = buf.capacity();
+        let need = buf.len() + bytes.len();
+        if need > cap {
+            let target = (cap * 2).max(need).min(CHUNK_BYTES);
+            buf.reserve_exact(target - buf.len());
+        }
+        buf.extend_from_slice(bytes);
+        self.end = buf.len();
+        self.chars += summary.chars;
+        self.newlines += summary.newlines;
+        if matches!(self.enc, Encoding::Raw { .. }) {
+            self.high_bytes += count_raw_metrics(bytes).0;
+        }
+        true
+    }
+
     pub(crate) fn raw_slice(&self) -> &[u8] {
         &self.buf[self.start..self.end]
     }

@@ -70,7 +70,7 @@ impl Vm {
         if let Some(Object::Marker(m)) = self.object_if(source) {
             let anchor = m.anchor.ok_or("Reader refuses a detached marker")?;
             self.require_live_buffer(m.buffer)?;
-            let at = self.marker_anchors(m.buffer)?.resolve(anchor).ok_or("invalid marker anchor")? as usize;
+            let at = self.marker_anchors(m.buffer)?.resolve(anchor).ok_or("invalid marker anchor")?;
             Ok((m.buffer, at, true))
         } else {
             self.require_live_buffer(source)?;
@@ -90,9 +90,8 @@ impl Vm {
                 unreachable!()
             };
             let (anchor, bias) = (m.anchor.unwrap(), m.bias);
-            if !self.marker_anchors_mut(buffer)?.set(anchor, at as u32, bias) {
-                return Err("invalid marker anchor".into());
-            }
+            self.set_buffer_marker(buffer, anchor, at, bias)
+                .map_err(|_| "invalid marker anchor".to_owned())?;
         } else {
             self.text_mut(buffer)?.set_point(ByteOffset(at));
         }

@@ -28,12 +28,25 @@ pub struct Work {
     pub tree_steps: usize,
 }
 
-/// An immutable list of bounded shared chunks: what an insertion carries and a
-/// deletion gives back. Cloning is O(1) and shares the chunk allocations; every
-/// insertion into a [`Text`] builds fresh treap priorities.
+/// Maximum raw byte length stored inline in a [`Piece`] without heap allocation.
+const INLINE_MAX: usize = 32;
+
+#[derive(Clone)]
+enum PieceData {
+    Inline {
+        buf: [u8; INLINE_MAX],
+        len: u8,
+        enc: Encoding,
+    },
+    Chunks(Arc<[Chunk]>),
+}
+
+/// An immutable text payload: small payloads (`<= 32` bytes) live inline with
+/// zero heap allocations; larger payloads are a list of bounded shared chunks.
+/// Cloning is O(1); every insertion into a [`Text`] builds fresh treap priorities.
 #[derive(Clone)]
 pub struct Piece {
-    chunks: Arc<[Chunk]>,
+    data: PieceData,
     summary: TextSummary,
     multibyte: bool,
 }
@@ -68,18 +81,80 @@ impl Eq for Piece {}
 impl Piece {
     fn empty(multibyte: bool) -> Self {
         Self {
-            chunks: Arc::from([]),
+            data: PieceData::Inline {
+                buf: [0; INLINE_MAX],
+                len: 0,
+                enc: Encoding::Internal { utf8: true },
+            },
             summary: TextSummary::default(),
             multibyte,
         }
     }
 
+    fn inline_utf8(bytes: &[u8]) -> Self {
+        if bytes.is_empty() {
+            return Self::empty(true);
+        }
+        let mut buf = [0u8; INLINE_MAX];
+        buf[..bytes.len()].copy_from_slice(bytes);
+        let (chars, newlines) = crate::chunk::count_internal_metrics(bytes);
+        let non_ascii = chars != bytes.len();
+        Self {
+            data: PieceData::Inline {
+                buf,
+                len: bytes.len() as u8,
+                enc: Encoding::Internal { utf8: true },
+            },
+            summary: TextSummary {
+                bytes: bytes.len(),
+                chars,
+                newlines,
+                non_ascii,
+                has_raw: false,
+            },
+            multibyte: true,
+        }
+    }
+
+    fn inline_raw(bytes: &[u8], multibyte: bool) -> Self {
+        if bytes.is_empty() {
+            return Self::empty(multibyte);
+        }
+        let mut buf = [0u8; INLINE_MAX];
+        buf[..bytes.len()].copy_from_slice(bytes);
+        let (high, newlines) = crate::chunk::count_raw_metrics(bytes);
+        let (enc, gnu_bytes) = if high == 0 {
+            (Encoding::Internal { utf8: true }, bytes.len())
+        } else {
+            let gnu = if multibyte { bytes.len() + high } else { bytes.len() };
+            (Encoding::Raw { multibyte }, gnu)
+        };
+        Self {
+            data: PieceData::Inline {
+                buf,
+                len: bytes.len() as u8,
+                enc,
+            },
+            summary: TextSummary {
+                bytes: gnu_bytes,
+                chars: bytes.len(),
+                newlines,
+                non_ascii: high != 0,
+                has_raw: high != 0,
+            },
+            multibyte,
+        }
+    }
+
     pub(crate) fn from_chunks(chunks: Vec<Chunk>, multibyte: bool) -> Self {
+        if chunks.is_empty() {
+            return Self::empty(multibyte);
+        }
         let summary = chunks
             .iter()
             .fold(TextSummary::default(), |acc, c| acc.add(c.summary()));
         Self {
-            chunks: Arc::from(chunks),
+            data: PieceData::Chunks(Arc::from(chunks)),
             summary,
             multibyte,
         }
@@ -88,6 +163,9 @@ impl Piece {
     /// Plain Unicode text.
     #[must_use]
     pub fn plain(text: &str) -> Self {
+        if text.len() <= INLINE_MAX {
+            return Self::inline_utf8(text.as_bytes());
+        }
         Self::from_string(text.to_owned())
     }
 
@@ -154,18 +232,27 @@ impl Piece {
     /// # Errors
     /// `Unheld` for text a buffer cannot hold.
     pub fn internal(bytes: &[u8]) -> Result<Self, Unheld> {
+        if bytes.len() <= INLINE_MAX && simdutf8::basic::from_utf8(bytes).is_ok() {
+            return Ok(Self::inline_utf8(bytes));
+        }
         Self::from_internal(bytes.to_vec())
     }
 
     /// Unibyte octets: every byte has GNU width 1.
     #[must_use]
     pub fn octets(octets: &[u8]) -> Self {
+        if octets.len() <= INLINE_MAX {
+            return Self::inline_raw(octets, false);
+        }
         Self::from_raw(octets.to_vec(), false)
     }
 
     /// Multibyte raw octets: bytes `>= 0x80` have GNU width 2 (`#x3FFF00 + b`).
     #[must_use]
     pub fn raw_multibyte(octets: &[u8]) -> Self {
+        if octets.len() <= INLINE_MAX {
+            return Self::inline_raw(octets, true);
+        }
         Self::from_raw(octets.to_vec(), true)
     }
 
@@ -184,7 +271,7 @@ impl Piece {
     /// Whether the piece holds nothing.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.chunks.is_empty()
+        self.summary.bytes == 0
     }
 
     /// Whether the piece carries any raw (non-UTF-8) bytes.
@@ -196,10 +283,13 @@ impl Piece {
     /// Weak handles to each chunk's backing allocation, for retention tests.
     #[must_use]
     pub fn weak_backings(&self) -> Vec<Weak<dyn Any + Send + Sync>> {
-        self.chunks
-            .iter()
-            .map(|c| Arc::downgrade(&c.buf) as Weak<dyn Any + Send + Sync>)
-            .collect()
+        match &self.data {
+            PieceData::Inline { .. } => Vec::new(),
+            PieceData::Chunks(chunks) => chunks
+                .iter()
+                .map(|c| Arc::downgrade(&c.buf) as Weak<dyn Any + Send + Sync>)
+                .collect(),
+        }
     }
 
     /// GNU's internal byte form of the piece.
@@ -208,43 +298,70 @@ impl Piece {
         if self.is_empty() {
             return Cow::Borrowed(&[]);
         }
-        if let [only] = self.chunks.as_ref()
-            && !only.is_expanded_raw()
-        {
-            return Cow::Borrowed(only.raw_slice());
+        match &self.data {
+            PieceData::Inline { buf, len, enc } => {
+                let raw = &buf[..usize::from(*len)];
+                if *enc != (Encoding::Raw { multibyte: true }) {
+                    return Cow::Borrowed(raw);
+                }
+                let mut out = Vec::with_capacity(self.len());
+                for &b in raw {
+                    if b < 0x80 {
+                        out.push(b);
+                    } else {
+                        out.push(0xC0 | ((b >> 6) & 1));
+                        out.push(0x80 | (b & 0x3F));
+                    }
+                }
+                Cow::Owned(out)
+            }
+            PieceData::Chunks(chunks) => {
+                if let [only] = chunks.as_ref()
+                    && !only.is_expanded_raw()
+                {
+                    return Cow::Borrowed(only.raw_slice());
+                }
+                let mut out = Vec::with_capacity(self.len());
+                for c in chunks.iter() {
+                    c.append_internal(0..c.gnu_len(), &mut out);
+                }
+                Cow::Owned(out)
+            }
         }
-        let mut out = Vec::with_capacity(self.len());
-        for c in self.chunks.iter() {
-            c.append_internal(0..c.gnu_len(), &mut out);
-        }
-        Cow::Owned(out)
     }
 
     pub(crate) fn needs_lower(&self, multibyte: bool) -> bool {
         self.multibyte != multibyte && self.summary.non_ascii
     }
 
-    /// Lower this piece to the destination buffer's multibyte mode, as GNU's
-    /// `insert` converts cross-mode strings (unibyte high bytes become 2-byte
-    /// raw chars; multibyte chars map to `code & 0xFF` bytes in unibyte).
-    pub(crate) fn lower(&self, multibyte: bool) -> Self {
-        if !self.needs_lower(multibyte) {
-            return Self {
-                multibyte,
-                ..self.clone()
-            };
-        }
+    fn lower_inline(raw: &[u8], enc: Encoding, multibyte: bool) -> Self {
         if multibyte {
-            let chunks = self
-                .chunks
-                .iter()
-                .map(|c| c.with_raw_multibyte(true))
-                .collect();
-            return Self::from_chunks(chunks, true);
+            return Self::inline_raw(raw, true);
+        }
+        let mut lowered = [0u8; INLINE_MAX];
+        let (mut out_len, mut pos) = (0usize, 0usize);
+        while pos < raw.len() {
+            let (code, w) = match enc {
+                Encoding::Internal { .. } => {
+                    internal::decode(&raw[pos..]).unwrap_or((u32::from(raw[pos]), 1))
+                }
+                Encoding::Raw { .. } => (u32::from(raw[pos]), 1),
+            };
+            lowered[out_len] = u8::try_from(code & 0xFF).unwrap_or(0);
+            out_len += 1;
+            pos += w;
+        }
+        Self::inline_raw(&lowered[..out_len], false)
+    }
+
+    fn lower_chunks(chunks: &[Chunk], len_chars: usize, multibyte: bool) -> Self {
+        if multibyte {
+            let mapped = chunks.iter().map(|c| c.with_raw_multibyte(true)).collect();
+            return Self::from_chunks(mapped, true);
         }
         let mut bufs: Vec<Vec<u8>> = Vec::new();
-        let mut cur: Vec<u8> = Vec::with_capacity(self.len_chars().min(CHUNK_BYTES));
-        for c in self.chunks.iter() {
+        let mut cur: Vec<u8> = Vec::with_capacity(len_chars.min(CHUNK_BYTES));
+        for c in chunks {
             let bytes = c.raw_slice();
             let mut pos = 0;
             while pos < bytes.len() {
@@ -267,14 +384,49 @@ impl Piece {
         Self::from_raw_chunks(bufs, false)
     }
 
+    /// Lower this piece to the destination buffer's multibyte mode, as GNU's
+    /// `insert` converts cross-mode strings (unibyte high bytes become 2-byte
+    /// raw chars; multibyte chars map to `code & 0xFF` bytes in unibyte).
+    pub(crate) fn lower(&self, multibyte: bool) -> Self {
+        if !self.needs_lower(multibyte) {
+            return Self {
+                multibyte,
+                ..self.clone()
+            };
+        }
+        match &self.data {
+            PieceData::Inline { buf, len, enc } => {
+                Self::lower_inline(&buf[..usize::from(*len)], *enc, multibyte)
+            }
+            PieceData::Chunks(chunks) => Self::lower_chunks(chunks, self.len_chars(), multibyte),
+        }
+    }
+
     /// Build a fresh-priority treap sharing this piece's bounded chunk backings.
     pub(crate) fn to_tree(&self) -> Tree<Chunk> {
-        Tree::from_items(self.chunks.iter().cloned())
+        if self.is_empty() {
+            return Tree::default();
+        }
+        match &self.data {
+            PieceData::Inline { buf, len, enc } => {
+                let chunk = Chunk::from_inline(&buf[..usize::from(*len)], *enc, self.summary);
+                Tree::from_items([chunk])
+            }
+            PieceData::Chunks(chunks) => Tree::from_items(chunks.iter().cloned()),
+        }
     }
 }
 
 /// Lower an insertion's payload and property-run boundaries once to the
 /// destination buffer's mode before apply or logging.
+pub(crate) fn lower_piece(piece: &mut Piece, multibyte: bool) {
+    if piece.needs_lower(multibyte) {
+        *piece = piece.lower(multibyte);
+    } else {
+        piece.multibyte = multibyte;
+    }
+}
+
 pub(crate) fn lower_insert<V: Clone>(ins: &mut Insert<V>, multibyte: bool) {
     if !ins.piece.needs_lower(multibyte) {
         ins.piece.multibyte = multibyte;
@@ -378,11 +530,11 @@ impl Text {
     #[must_use]
     pub fn is_boundary(&self, b: usize) -> bool {
         let len = self.len_bytes();
-        if b == len {
-            return true;
-        }
         if b > len {
             return false;
+        }
+        if b == len || !self.multibyte || !self.tree.summary().non_ascii {
+            return true;
         }
         self.tree
             .seek(b)
@@ -690,10 +842,28 @@ impl Text {
         self.multibyte = on;
     }
 
-    /// Insert PIECE at byte AT (a character boundary) with fresh node priorities.
+    /// Insert PIECE at byte AT (a character boundary) with fresh node priorities,
+    /// coalescing small sequential inserts into a unique preceding chunk in place.
     pub(crate) fn insert(&mut self, at: usize, piece: &Piece) {
         if piece.is_empty() {
             return;
+        }
+        if at > 0
+            && !piece.needs_lower(self.multibyte)
+            && let PieceData::Inline { buf, len, enc } = &piece.data
+        {
+            let bytes = &buf[..usize::from(*len)];
+            let can_append = self.tree.seek(at - 1).is_some_and(|(chunk, start)| {
+                start + chunk.gnu_len() == at
+                    && chunk.can_append_unique(bytes, *enc, piece.summary.non_ascii)
+            });
+            if can_append
+                && self
+                    .tree
+                    .try_update_unique(at - 1, |c| c.append_unique(bytes, piece.summary))
+            {
+                return;
+            }
         }
         let mid = if piece.needs_lower(self.multibyte) {
             piece.lower(self.multibyte).to_tree()

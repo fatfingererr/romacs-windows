@@ -1,5 +1,5 @@
 //! Shared storage for the anchor registry, so a snapshot does not copy it:
-//! a vector of 128-entry chunks under a 32-wide trie of chunk pointers,
+//! a vector of 512-entry chunks under a 32-wide trie of chunk pointers,
 //! whose top level (at most 32 pointers) is held inline (a clone copies
 //! it, the first write after it one path), and a hash trie of entries (a
 //! clone is O(1), a write copies one path of 32-wide nodes). The trie is
@@ -15,7 +15,7 @@ const WIDTH: usize = 1 << BITS;
 const MASK: usize = WIDTH - 1;
 
 /// Entries a chunk holds.
-const CHUNK: usize = 128;
+const CHUNK: usize = 512;
 
 /// A chunk of entries, or up to 32 children by the chunk number's bits.
 enum VNode<T> {
@@ -69,7 +69,7 @@ impl<T> Default for PVec<T> {
 }
 
 /// Chunk C's entries under NODE, SHIFT the bits its levels take.
-#[inline]
+#[inline(always)]
 fn chunk<T>(mut node: &VNode<T>, c: usize, mut shift: u32) -> &[T] {
     loop {
         match node {
@@ -88,14 +88,14 @@ fn chunk<T>(mut node: &VNode<T>, c: usize, mut shift: u32) -> &[T] {
 /// A node at SHIFT bits above the chunks, empty.
 fn fresh<T>(shift: u32) -> Arc<VNode<T>> {
     Arc::new(if shift == 0 {
-        VNode::Leaf(Vec::with_capacity(CHUNK))
+        VNode::Leaf(Vec::new())
     } else {
         VNode::Inner(Vec::with_capacity(WIDTH))
     })
 }
 
 /// Chunk C's entries under NODE, unshared, made when it is the next one.
-#[inline]
+#[inline(always)]
 fn chunk_mut<T: Clone>(mut node: &mut Arc<VNode<T>>, c: usize, mut shift: u32) -> &mut Vec<T> {
     loop {
         match Arc::make_mut(node) {
@@ -117,16 +117,40 @@ impl<T: Clone> PVec<T> {
         self.len
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn get(&self, i: usize) -> &T {
-        let (c, shift) = (i / CHUNK, BITS * self.height);
-        &chunk(&self.top[c >> shift], c, shift)[i % CHUNK]
+        let (c, off) = (i / CHUNK, i % CHUNK);
+        if self.height == 0 {
+            if let VNode::Leaf(items) = &*self.top[c] {
+                return &items[off];
+            }
+            unreachable!("height 0 holds only leaves")
+        }
+        self.get_deep(c, off)
     }
 
-    #[inline]
+    #[cold]
+    fn get_deep(&self, c: usize, off: usize) -> &T {
+        let shift = BITS * self.height;
+        &chunk(&self.top[c >> shift], c, shift)[off]
+    }
+
+    #[inline(always)]
     pub(crate) fn get_mut(&mut self, i: usize) -> &mut T {
-        let (c, shift) = (i / CHUNK, BITS * self.height);
-        &mut chunk_mut(&mut self.top[c >> shift], c, shift)[i % CHUNK]
+        let (c, off) = (i / CHUNK, i % CHUNK);
+        if self.height == 0 {
+            if let VNode::Leaf(items) = Arc::make_mut(&mut self.top[c]) {
+                return &mut items[off];
+            }
+            unreachable!("height 0 holds only leaves")
+        }
+        self.get_mut_deep(c, off)
+    }
+
+    #[cold]
+    fn get_mut_deep(&mut self, c: usize, off: usize) -> &mut T {
+        let shift = BITS * self.height;
+        &mut chunk_mut(&mut self.top[c >> shift], c, shift)[off]
     }
 
     pub(crate) fn push(&mut self, x: T) {
@@ -190,7 +214,7 @@ impl<K: Clone, V: Clone> Clone for MNode<K, V> {
 }
 
 /// Entries a leaf holds before it splits (unless the hash is used up).
-const LEAF: usize = 8;
+const LEAF: usize = 32;
 
 /// A hash trie of 32-wide nodes, copied by path on write.
 pub(crate) struct PMap<K, V> {
@@ -259,6 +283,16 @@ impl<K: Clone + Eq + Hash, V: Clone> PMap<K, V> {
         old
     }
 
+    /// Insert `make()` under K when K is absent (returning None); when K is
+    /// already present, return `Some(existing)` without calling `make`.
+    pub(crate) fn insert_or_get(&mut self, k: K, make: impl FnOnce() -> V) -> Option<V> {
+        let existing = put_if_absent(&mut self.root, hash(&k), 0, k, make);
+        if existing.is_none() {
+            self.len += 1;
+        }
+        existing
+    }
+
     pub(crate) fn remove(&mut self, k: &K) -> Option<V> {
         let (h, mut node, mut shift) = (hash(k), &mut self.root, 0);
         let old = loop {
@@ -279,35 +313,83 @@ impl<K: Clone + Eq + Hash, V: Clone> PMap<K, V> {
 }
 
 fn put<K: Clone + Eq, V: Clone>(
-    node: &mut Arc<MNode<K, V>>,
+    mut node: &mut Arc<MNode<K, V>>,
     h: u64,
-    shift: u32,
+    mut shift: u32,
     k: K,
     v: V,
 ) -> Option<V> {
-    let node = Arc::make_mut(node);
-    if let MNode::Leaf(items) = node {
-        if let Some(e) = items.iter_mut().find(|(eh, ek, _)| *eh == h && *ek == k) {
-            return Some(std::mem::replace(&mut e.2, v));
+    loop {
+        let cur = Arc::make_mut(node);
+        if let MNode::Leaf(items) = cur {
+            if let Some(e) = items.iter_mut().find(|(eh, ek, _)| *eh == h && *ek == k) {
+                return Some(std::mem::replace(&mut e.2, v));
+            }
+            if items.len() < LEAF || shift + BITS >= u64::BITS {
+                items.push((h, k, v));
+                return None;
+            }
+            let mut kids: Kids<K, V> = Box::new(std::array::from_fn(|_| None));
+            for (eh, ek, ev) in items.drain(..) {
+                let kid =
+                    kids[slot(eh, shift)].get_or_insert_with(|| Arc::new(MNode::Leaf(Vec::new())));
+                put(kid, eh, shift + BITS, ek, ev);
+            }
+            *cur = MNode::Inner(kids);
         }
-        if items.len() < LEAF || shift + BITS >= u64::BITS {
-            items.push((h, k, v));
+        match cur {
+            MNode::Inner(kids) => {
+                node =
+                    kids[slot(h, shift)].get_or_insert_with(|| Arc::new(MNode::Leaf(Vec::new())));
+                shift += BITS;
+            }
+            MNode::Leaf(_) => return None,
+        }
+    }
+}
+
+fn put_if_absent<K: Clone + Eq, V: Clone>(
+    mut node: &mut Arc<MNode<K, V>>,
+    h: u64,
+    mut shift: u32,
+    k: K,
+    make: impl FnOnce() -> V,
+) -> Option<V> {
+    loop {
+        let cur = Arc::make_mut(node);
+        if let MNode::Leaf(items) = cur {
+            if let Some(e) = items.iter().find(|(eh, ek, _)| *eh == h && *ek == k) {
+                return Some(e.2.clone());
+            }
+            let v = make();
+            if items.len() < LEAF || shift + BITS >= u64::BITS {
+                items.push((h, k, v));
+                return None;
+            }
+            let mut kids: Kids<K, V> = Box::new(std::array::from_fn(|_| None));
+            for (eh, ek, ev) in items.drain(..) {
+                let kid =
+                    kids[slot(eh, shift)].get_or_insert_with(|| Arc::new(MNode::Leaf(Vec::new())));
+                put(kid, eh, shift + BITS, ek, ev);
+            }
+            *cur = MNode::Inner(kids);
+            let kid = match cur {
+                MNode::Inner(kids) => {
+                    kids[slot(h, shift)].get_or_insert_with(|| Arc::new(MNode::Leaf(Vec::new())))
+                }
+                MNode::Leaf(_) => unreachable!(),
+            };
+            let _ = put(kid, h, shift + BITS, k, v);
             return None;
         }
-        let mut kids: Kids<K, V> = Box::new(std::array::from_fn(|_| None));
-        for (eh, ek, ev) in items.drain(..) {
-            let kid =
-                kids[slot(eh, shift)].get_or_insert_with(|| Arc::new(MNode::Leaf(Vec::new())));
-            put(kid, eh, shift + BITS, ek, ev);
+        match cur {
+            MNode::Inner(kids) => {
+                node =
+                    kids[slot(h, shift)].get_or_insert_with(|| Arc::new(MNode::Leaf(Vec::new())));
+                shift += BITS;
+            }
+            MNode::Leaf(_) => return None,
         }
-        *node = MNode::Inner(kids);
-    }
-    match node {
-        MNode::Inner(kids) => {
-            let kid = kids[slot(h, shift)].get_or_insert_with(|| Arc::new(MNode::Leaf(Vec::new())));
-            put(kid, h, shift + BITS, k, v)
-        }
-        MNode::Leaf(_) => None,
     }
 }
 

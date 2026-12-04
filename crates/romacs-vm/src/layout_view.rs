@@ -179,7 +179,7 @@ impl Vm {
             let b = self.shown_text(buffer)?;
             if syms.into_iter().filter_map(Key::of).any(|k| b.properties.has_key(k)) { return Ok(false); }
         }
-        if self.overlay_store(buffer).is_some_and(|s| s.intervals.storage_bytes(true) != 0) { return Ok(false); }
+        if self.overlay_store(buffer).is_some_and(|s| !s.overlay_values.is_empty()) { return Ok(false); }
         if self.terminal_bindings.iter().any(|tb| tb.contains_buffer(buffer)) { return Ok(false); }
         let (aliases, defaults) = self.textget_variables();
         if aliases != Value::NIL || defaults != Value::NIL { return Ok(false); }
