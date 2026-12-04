@@ -206,14 +206,14 @@ mod lent_tests {
         assert_eq!(host.borrow().in_flight, None);
     }
 
-    /// A key a read took from the channel outside any lend (an
-    /// `input-pending-p` in a redisplay, the look at the host a collection
-    /// takes when it ends) stays queued: the next Lisp the loop lends to reads
-    /// it, and the loop then dispatches it. Each lend used to replace the
-    /// host's queue with the loop's own, so keys typed during a collection
-    /// in a redisplay never reached the command loop.
+    /// A key a read took from the channel outside any Lisp the loop runs
+    /// (an `input-pending-p` in a redisplay, the look at the host a
+    /// collection takes when it ends) stays queued: the next Lisp the loop
+    /// runs (`Lent`) reads it, and the loop then dispatches it. Each run
+    /// used to replace the host's queue with the loop's own, so keys typed
+    /// during a collection in a redisplay never reached the command loop.
     #[test]
-    fn a_key_a_read_took_outside_a_lend_stays_queued() {
+    fn a_key_a_read_took_between_lisp_runs_stays_queued() {
         use romacs_display_runtime::host_types::FrontendKey;
         let host = std::rc::Rc::new(std::cell::RefCell::new(prompt::Shared::default()));
         let key = |c| InputEvent::Key { key: FrontendKey::Character(c), modifiers: 0, pressed: true, emacs_frame_id: 1 };
@@ -1365,7 +1365,7 @@ fn record_painted(shared: &mut prompt::Shared, shown: Shown) -> Shown {
     shown
 }
 
-/// EVENT as the command loop's input: the event to lend it for the Lisp
+/// EVENT as the command loop's input: the event to queue for the Lisp
 /// reader, if LIVE, and the key or pointer it stands for. A pointer's is
 /// nothing without a host keyboard, or outside the windows of PAINTED, where
 /// the loop's own clicks have run; but a release ends a PRESSED one anywhere.
@@ -1964,8 +1964,8 @@ fn evaluate(
                         Err(error) => echo::show(&mut vm, &error)?,
                     }
                 }
-                // The Lisp command loop reads the key itself, from the queue
-                // lent to the host keyboard.
+                // The Lisp command loop reads the key itself, from the host
+                // keyboard's queue.
                 let (raw, key) = command_input(event, live, &previous.frame.snapshot, held);
                 if let (Some(_), Some(raw)) = (&key, raw) { queue(&host).push_front(tracked(raw, delivery)); }
                 key.map(Some)
@@ -2253,8 +2253,8 @@ fn terminate(vm: &mut Vm, host: &std::rc::Rc<std::cell::RefCell<prompt::Shared>>
 /// (prompt.rs) for every piece of Lisp the loop runs (a command, a timer, a
 /// background callback, a close), since any of them may read input mid-way:
 /// the presentation in flight and the frame's size. The keys queued ahead
-/// need no lending: the loop's one queue is the host's (`prompt::Shared`),
-/// where any read, inside a lend or not, finds and leaves them. What the
+/// are not lent: the loop's one queue is the host's (`prompt::Shared`),
+/// where any read, inside a run or not, finds and leaves them. What the
 /// reads settled or saw (a resize, a close) comes back; a read that presented a prompt leaves the frame to repaint, even
 /// when the Lisp changed nothing else. A read that redisplays without the
 /// in-flight presentation waits for one the renderer has already passed.

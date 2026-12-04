@@ -16,7 +16,8 @@ fn site_counts(cx: &mut crate::prim::Leaf<'_>, counts: Vec<(&'static str, u64)>)
 
 // (romacs-turn-blocks): the waits a host turn blocked on in place, where it
 // could not park, as an alist of (SITE . N): `read' and `read-timed' (a
-// prompt, a prefix key, `sit-for'), `call-process', `process', `browser'.
+// prompt, a prefix key, `sit-for'), `call-process', `process', `browser',
+// `minibuffer' and `window-excursion' (`Vm::turn_blocks_at').
 defsubr! { name = "romacs-turn-blocks", gnu = "romacs:turns", effect = Reads,
 fn turn_blocks(cx) {
     let counts = cx.vm_mut().turn_blocks();

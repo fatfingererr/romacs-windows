@@ -683,6 +683,12 @@ impl Vm {
         for _ in 0..take(&self.mutator.quit) {
             self.handle_interrupt();
         }
+        // A resumed turn whose window went signals, `inhibit-quit' or not:
+        // it must not run on in the user's (`turn_selection.rs`).
+        if let Some(escape) = self.take_window_lost() {
+            self.set_quit_variable("quit-flag", Value::NIL);
+            return (Some(escape), false);
+        }
         // A call's budget spent is its C-g (`romacs--call-deadline').
         let expired = self.mutator.quit.take_deadline();
         if expired {

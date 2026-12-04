@@ -336,4 +336,3 @@ mod tests {
         assert_eq!(vm.display(data).unwrap(), "(\"payload bytes\" (1 \"payload bytes\"))");
     }
 }
-

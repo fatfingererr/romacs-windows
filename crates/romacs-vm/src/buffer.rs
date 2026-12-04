@@ -645,6 +645,11 @@ impl Vm {
         (id != 0).then_some(id)
     }
 
+    /// Whether the buffer with busy id ID (`buffer_id_at`) is live.
+    pub(super) fn buffer_with_id_live(&self, id: u64) -> bool {
+        self.buffer_order().into_iter().any(|buffer| self.buffer_state(buffer).is_ok_and(|state| state.live && state.display_id == id))
+    }
+
     /// Publish an identity on the first parked turn in BUFFER.
     pub(super) fn assign_busy_buffer_id(&mut self, buffer: Value) -> Option<u64> {
         self.buffer_id_at(buffer.index(0).ok()?.checked_sub(1)?)

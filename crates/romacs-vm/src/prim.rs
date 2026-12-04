@@ -82,8 +82,9 @@ pub(crate) enum Fault {
     Escape,
     /// Another turn holds this buffer (`turn_claims.rs`): the running turn,
     /// queued for it, parks at its primitive's entry and calls it again
-    /// once the claim is its own (`Vm::call_generated`).
-    Claim(u64),
+    /// once the claim is its own (`Vm::call_generated`): the claim, then
+    /// the id of the very buffer it writes, which may be an indirect one.
+    Claim(u64, u64),
 }
 pub(crate) type Out = std::result::Result<Value, Fault>;
 
@@ -2847,7 +2848,7 @@ impl Vm {
     /// parks to call it again (`turn_claims::park_for_claim`).
     fn entry_step(&mut self, step: std::result::Result<Step, Fault>, target: Value, args: &[Value]) -> std::result::Result<Step, Option<(Value, Value)>> {
         match step {
-            Err(Fault::Claim(buffer)) => Ok(crate::turn_claims::park_for_claim(buffer, target, args)),
+            Err(Fault::Claim(buffer, written)) => Ok(crate::turn_claims::park_for_claim(buffer, written, target, args)),
             step => step.map_err(|fault| self.step_fault(fault)),
         }
     }
@@ -2917,7 +2918,7 @@ impl Vm {
                 }
             },
             // Raised only where it parks (`claim_write`'s `parks`).
-            Fault::Claim(_) => {
+            Fault::Claim(..) => {
                 debug_assert!(false, "a refused claim reached no primitive's entry");
                 let text = self.make_lisp_string(b"Buffer is busy".to_vec(), false);
                 self.condition("error", &[text])

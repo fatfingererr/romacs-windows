@@ -84,7 +84,7 @@ impl Vm {
         if self.turn_claims.cycled.remove(&turn) {
             return Err(self.lock_cycle());
         }
-        if self.turn_claims.parks && self.may_park() && !self.turn_in_minibuffer() {
+        if self.turn_claims.parks && self.may_park() && self.turn_blocks_at().is_none() {
             let _ = self.turn_claims.claims.claim(buffer, turn);
             if let Some(cycle) = self.turn_claims.claims.cycle(turn)
                 && let Some(&(youngest, waits_on)) = cycle.iter().max_by_key(|(turn, _)| *turn) {
@@ -95,7 +95,8 @@ impl Vm {
                 self.turn_claims.cycled.insert(youngest);
                 self.turn_claims.handed.push((youngest, waits_on));
             }
-            return Err(Fault::Claim(buffer.0));
+            let written = self.buffer_id_at(index).unwrap_or(buffer.0);
+            return Err(Fault::Claim(buffer.0, written));
         }
         self.turn_claims.count(site);
         Ok(())
@@ -227,18 +228,25 @@ impl Vm {
 }
 
 /// A primitive's refused claim of BUFFER (`Fault::Claim`) as its step: park
-/// on the buffer, then call TARGET with ARGS again.
-pub(crate) fn park_for_claim(buffer: u64, target: Value, args: &[Value]) -> Step {
-    let mut saved = Vec::with_capacity(args.len() + 1);
+/// on the buffer, then call TARGET with ARGS again, on the buffer WRITTEN.
+pub(crate) fn park_for_claim(buffer: u64, written: u64, target: Value, args: &[Value]) -> Step {
+    let mut saved = Vec::with_capacity(args.len() + 2);
+    saved.push(Value::integer(i64::try_from(written).expect("a buffer id")).expect("a buffer id is a fixnum"));
     saved.push(target);
     saved.extend_from_slice(args);
     Step::Park { wait: Box::new(crate::quit::WaitRecord::claim(BufferId(buffer))), then: claimed, saved }
 }
 
-/// The claim is the turn's, or a C-g quits it: the primitive runs again.
+/// The claim is the turn's, or a C-g quits it: the primitive runs again,
+/// unless the buffer it wrote was killed while it waited. Then it signals,
+/// as writing a killed buffer does: the retry never lands in another.
 fn claimed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     if cx.vm_mut().poll_quit().is_err() { return Err(Fault::Escape); }
-    Ok(Step::Call { f: saved[0], args: saved[1..].to_vec(), then: retried, saved: Vec::new() })
+    let written = saved[0].integer_value().and_then(|id| u64::try_from(id).ok());
+    if !written.is_some_and(|id| cx.vm_mut().buffer_with_id_live(id)) {
+        return Err(Fault::Error("Selecting deleted buffer".into()));
+    }
+    Ok(Step::Call { f: saved[1], args: saved[2..].to_vec(), then: retried, saved: Vec::new() })
 }
 
 fn retried(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {

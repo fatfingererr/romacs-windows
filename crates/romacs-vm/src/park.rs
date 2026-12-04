@@ -186,8 +186,13 @@ impl Vm {
         std::mem::swap(&mut turn.mutator.quit, &mut self.mutator.quit);
         self.put_turn(turn);
         // It runs in its own window again, the user's selection kept to give
-        // back; that window is the one it may park in (`turn_in_minibuffer`).
-        self.swap_in_selection(own);
+        // back; that window is the one it may park in (`turn_blocks_at`).
+        // With its window gone and none to stand in, it wakes as a C-g does,
+        // each wait's own cleanup run, and its quit look signals the loss.
+        let woke = if self.swap_in_selection(own) { woke } else {
+            self.owner_turns.window_lost = true;
+            Woke::Quit
+        };
         self.mutator.turn_window = self.selected_window_id_peek();
         if let Some(busy) = busy.filter(|&busy| busy != outer) { self.restore_busy_state(busy); }
         let parked = self.mutator_rest.parked_engine.take().expect("a waiting turn's parked engine");
@@ -207,7 +212,7 @@ impl Vm {
 
     /// Turn IDs run and resume from the top level only, between turns.
     /// Turn ID begins or resumes, between turns: it notes the window
-    /// selected now (`turn_in_minibuffer`).
+    /// selected now, and no window configuration held (`turn_blocks_at`).
     fn begin_turn(&mut self, id: TurnId) -> Result<()> {
         if self.mutator.entries != 0 || !self.mutator.dynamic.is_empty() || !self.mutator.stack.is_empty() {
             return Err("a turn runs between turns".into());
@@ -217,18 +222,25 @@ impl Vm {
         }
         let _ = id;
         self.mutator.turn_window = self.selected_window_id_peek();
+        self.mutator.window_configs = 0;
         Ok(())
     }
 
-    /// Whether the running turn is inside a minibuffer: one is active, or
-    /// the selection has left the window the turn began or resumed in. Neither is a
-    /// parked turn's to keep (the frame shows them, and the next turn
-    /// would run in them), so a wait there blocks in place, counted at
-    /// `minibuffer', and a refused claim writes through.
-    pub(crate) fn turn_in_minibuffer(&self) -> bool {
+    /// Where the running turn's wait blocks in place instead of parking:
+    /// inside a minibuffer (one is active, or the selection has left the
+    /// window the turn began or resumed in), or holding a window
+    /// configuration it took to restore (`save-window-excursion'). Neither
+    /// is a parked turn's to keep: the frame shows the minibuffer, the next
+    /// turn would run in its windows, and a restore after the park would
+    /// undo the windows later commands made. There a refused claim writes
+    /// through.
+    pub(crate) fn turn_blocks_at(&self) -> Option<&'static str> {
         let level = self.known_slot_peek(Known::RomacsMinibufLevel).map(|slot| self.var(slot));
-        level.and_then(Value::integer_value).is_some_and(|level| level > 0)
-            || self.mutator.turn_window.is_some_and(|began| Some(began) != self.selected_window_id_peek())
+        if level.and_then(Value::integer_value).is_some_and(|level| level > 0)
+            || self.mutator.turn_window.is_some_and(|began| Some(began) != self.selected_window_id_peek()) {
+            return Some("minibuffer");
+        }
+        (self.mutator.window_configs > 0).then_some("window-excursion")
     }
 
     fn parkable<T>(&mut self, run: impl FnOnce(&mut Vm) -> T) -> T {
@@ -257,6 +269,7 @@ impl Vm {
         }
         let busy = self.mutator.quit.busy_state();
         if busy != outer { self.restore_busy_state(outer); }
+        self.owner_turns.window_lost = false;
         let Some(parked) = &self.mutator_rest.parked_engine else {
             self.swap_out_selection();
             self.claims_end(id);

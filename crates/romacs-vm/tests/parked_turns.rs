@@ -391,6 +391,35 @@ fn a_wait_inside_an_active_minibuffer_blocks_in_place() {
         format!("(read {window} (minibuffer . 1))"));
 }
 
+/// A wait under `save-window-excursion' does not park its turn (Sol's
+/// R2-02 probe): it blocks in place, counted at `window-excursion', so its
+/// restore never undoes the windows a later command makes.
+#[test]
+fn a_wait_under_save_window_excursion_blocks_in_place() {
+    excursion_blocks_in_place("(save-window-excursion (split-window) (sleep-for 0.05))");
+}
+
+/// The same for bundled Lisp that waits under one: `format-encode-run-method'
+/// running a shell filter (Sol's format probe).
+#[test]
+fn a_formatter_s_shell_filter_under_its_excursion_blocks_in_place() {
+    excursion_blocks_in_place("(let ((b (current-buffer))) (with-temp-buffer (insert \"q\") (format-encode-run-method \"sleep 0.05; cat\" (point-min) (point-max) b)))");
+}
+
+fn excursion_blocks_in_place(wait: &str) {
+    use romacs_vm::{CommandEvent, CommandStep};
+    let (mut vm, keys, _) = host_in_a(wait);
+    text(&mut vm, "(setq t-b-window (split-window))");
+    keys.press(CommandEvent::Named("f12".into()));
+    let step = vm.run_command_turn(TurnId(1)).unwrap();
+    // The user's next command splits B and goes to the new window.
+    text(&mut vm, "(progn (setq t-c-window (split-window t-b-window)) (select-window t-c-window))");
+    let parked = matches!(step, CommandStep::Waiting(_));
+    assert!(matches!(polled_until(&mut vm, 1, step, |_| false), CommandStep::Ended(_)), "the command ends");
+    assert_eq!(text(&mut vm, "(list (window-live-p t-c-window) (eq (selected-window) t-c-window) (numberp (cdr (assq 'window-excursion (romacs-turn-blocks)))))"),
+        "(t t t)", "parked: {parked}");
+}
+
 /// The selection another turn makes while one is parked is the user's: the
 /// parked turn resumes under it and parks again at its next wait.
 #[test]
@@ -668,6 +697,73 @@ fn a_resumed_command_s_own_selection_stands() {
     assert_eq!(polled(&mut vm, 1), Err(None));
     assert_eq!(text(&mut vm, "(list (eq (selected-window) t-c-window) (buffer-name (window-buffer (selected-window))))"),
         "(t \"t-C\")", "the window it selected, not the user's");
+}
+
+/// A command whose window was deleted while it waited, none other showing
+/// its buffer (Sol's R2-01 probe), signals before it runs on: its
+/// `delete-window' never reaches the user's pane, and it unwinds.
+#[test]
+fn a_resumed_command_whose_window_went_signals_and_spares_the_user_s() {
+    let (mut vm, _keys) = two_windows("(unwind-protect (progn (sleep-for 0.05) (delete-window (selected-window))) (setq t-unwound t))");
+    text(&mut vm, "(progn (setq t-c-window (split-window t-b-window)) (delete-window t-a-window))");
+    assert_eq!(polled(&mut vm, 1), Err(Some("error".into())));
+    assert_eq!(text(&mut vm, "(list (window-live-p t-b-window) (window-live-p t-c-window) (eq (selected-window) t-b-window) t-unwound (with-current-buffer \"t-A\" (buffer-string)))"),
+        "(t t t t \"xyz\")");
+}
+
+/// A command whose window went runs in another showing its buffer.
+#[test]
+fn a_resumed_command_whose_window_went_runs_where_its_buffer_shows() {
+    let (mut vm, _keys) = two_windows("(sleep-for 0.05) (setq t-sel (eq (selected-window) t-c-window))");
+    text(&mut vm, "(progn (setq t-c-window (split-window t-b-window)) (set-window-buffer t-c-window \"t-A\") (delete-window t-a-window))");
+    assert_eq!(polled(&mut vm, 1), Err(None));
+    assert_eq!(text(&mut vm, "(list t-sel (eq (selected-window) t-b-window))"), "(t t)");
+}
+
+/// The user's own window never stands in for a command's deleted one, even
+/// showing the command's buffer.
+#[test]
+fn the_user_s_window_never_stands_in_for_a_command_s() {
+    let (mut vm, _keys) = two_windows("(sleep-for 0.05) (delete-window (selected-window))");
+    text(&mut vm, "(progn (setq t-c-window (split-window t-b-window)) (set-window-buffer t-b-window \"t-A\") (delete-window t-a-window))");
+    assert_eq!(polled(&mut vm, 1), Err(Some("error".into())));
+    assert_eq!(text(&mut vm, "(list (window-live-p t-b-window) (window-live-p t-c-window) (eq (selected-window) t-b-window))"), "(t t t)");
+}
+
+/// A command whose frame was deleted while it waited (Sol's frame probe)
+/// signals: its `delete-other-windows' never reaches the user's frame.
+#[test]
+fn a_resumed_command_whose_frame_went_signals() {
+    use romacs_vm::{CommandEvent, CommandStep};
+    let (mut vm, keys, _signal) = host_in_a("(sleep-for 0.05) (delete-other-windows)");
+    text(&mut vm, "(progn (setq t-b-window (selected-window)) (set-window-buffer t-b-window (get-buffer-create \"t-B\"))
+                         (setq t-c-window (split-window t-b-window))
+                         (setq t-frame (romacs--create-frame `((parent-frame . ,(selected-frame)) (width . 30) (height . 8)))) (select-frame t-frame) (switch-to-buffer \"t-A\"))");
+    keys.press(CommandEvent::Named("f12".into()));
+    assert!(matches!(vm.run_command_turn(TurnId(1)).unwrap(), CommandStep::Waiting(Wait::Poll { .. })));
+    text(&mut vm, "(progn (select-window t-b-window) (delete-frame t-frame))");
+    assert_eq!(polled(&mut vm, 1), Err(Some("error".into())));
+    assert_eq!(text(&mut vm, "(list (window-live-p t-b-window) (window-live-p t-c-window) (eq (selected-window) t-b-window))"), "(t t t)");
+}
+
+/// A write queued on a buffer whose `kill-buffer' waits in its query
+/// function (Sol's R2-03 probe): the kill, its hooks done, sees the writer
+/// waiting there and declines, and the write lands in that buffer, never
+/// the one current after it.
+#[test]
+fn a_kill_whose_query_waited_spares_a_buffer_a_writer_waits_in() {
+    let (mut vm, keys, _) = host_in_a("(add-hook 'kill-buffer-query-functions (lambda () (sleep-for 0.05) t) nil t)
+                                       (setq t-killed (kill-buffer (current-buffer)))");
+    text(&mut vm, "(progn (setq t-b-window (split-window)) (set-window-buffer t-b-window (get-buffer-create \"t-B\"))
+                         (setq t-killed 'unset)
+                         (global-set-key [f10] (lambda () (interactive) (with-current-buffer \"t-A\" (insert \"W\")))))");
+    wait_in_a(&mut vm, &keys);
+    text(&mut vm, "(select-window t-b-window)");
+    assert!(matches!(key_step(&mut vm, &keys, 2, "f10"), Ok(Wait::Buffer(_))), "the write waits for the kill's turn");
+    assert_eq!(polled(&mut vm, 1), Err(None), "the kill ends");
+    assert_eq!(handed(&mut vm, 2), Err(None), "the write ends");
+    assert_eq!(text(&mut vm, "(list t-killed (buffer-live-p (get-buffer \"t-A\")) (with-current-buffer \"t-A\" (buffer-string)) (with-current-buffer \"t-B\" (buffer-string)))"),
+        "(nil t \"!Wxyz\" \"\")");
 }
 
 /// C-g in the buffer quits the command holding it, not the keys queued

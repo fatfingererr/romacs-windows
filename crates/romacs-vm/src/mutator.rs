@@ -196,9 +196,13 @@ pub(crate) struct Mutator {
     // GC_CLASS(Free)
     pub(crate) parkable: bool,
     /// The id of the window selected when this turn began or last resumed,
-    /// if any was (`Vm::turn_in_minibuffer`).
+    /// if any was (`Vm::turn_blocks_at`).
     // GC_CLASS(Free)
     pub(crate) turn_window: Option<u64>,
+    /// Window configurations this turn took and has not yet restored, as
+    /// `save-window-excursion' holds one (`Vm::turn_blocks_at`).
+    // GC_CLASS(Free)
+    pub(crate) window_configs: u32,
     /// A native call's writes its watchers will hear (`watchers.rs`), each with
     /// the buffer current then, until the engine that called it completes it.
     /// Never traced: no collection runs while it holds any (`may_collect`).
@@ -291,6 +295,7 @@ impl Mutator {
             rooted_write: Default::default(),
             parkable: false,
             turn_window: None,
+            window_configs: 0,
             deferred_writes: Default::default(),
             step_bound: 0,
             unwinding: Default::default(),
