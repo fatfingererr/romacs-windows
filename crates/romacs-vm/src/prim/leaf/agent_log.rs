@@ -5,6 +5,7 @@
 //! them.
 use super::*;
 use romacs_agent_log::rows::{self, SessionRow, SincePlace};
+use romacs_agent_log::transcripts::{self, ScannedTranscript, TranscriptHarness, TranscriptPlace};
 use romacs_agent_log::{Budget, Direction, Error, Item, Log, Page, SeamKind, Transcript};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -333,6 +334,106 @@ impl Leaf<'_> {
             Some(id) => Ok(self.string(&id)),
             None => Ok(Value::NIL),
         }
+    }
+
+    /// Return `(IMPORTED-PATHS . NATIVE-KEYS)` for unloaded sessions under ROOT.
+    pub(crate) fn agent_rows_known_native(&mut self, root: Value, exclude: Value) -> Out {
+        gated()?;
+        let root = self.agent_rows_root(root)?;
+        let exclude = self.agent_rows_exclude(exclude)?;
+        let known = rows::read_known_native(&root, &exclude)
+            .map_err(|e| Fault::Error(format!("Agent rows: {e}")))?;
+        let paths: Vec<Value> = known.imported_paths.iter().map(|p| self.string(p)).collect();
+        let mut keys = Vec::with_capacity(known.native_keys.len());
+        for (harness, config_dir, native) in &known.native_keys {
+            let h = self.intern(harness);
+            let cd = config_dir.as_deref().map_or(Value::NIL, |s| self.string(s));
+            let n = self.string(native);
+            keys.push(self.vm.list_value(&[h, cd, n]));
+        }
+        let paths_v = self.vm.list_value(&paths);
+        let keys_v = self.vm.list_value(&keys);
+        Ok(self.cons(paths_v, keys_v))
+    }
+
+    fn decode_transcript_places(&self, places: Value) -> Result<Vec<TranscriptPlace>> {
+        let items = self.vm.list_values(places).map_err(|_| Fault::Wrong("listp", places))?;
+        let mut out = Vec::with_capacity(items.len());
+        for entry in items {
+            let parts = self.vm.list_values(entry).map_err(|_| Fault::Wrong("listp", entry))?;
+            if parts.len() < 4 {
+                return Err(Fault::Error("Transcript place must be (DIR HARNESS PROVIDER CONFIG-DIR)".into()));
+            }
+            let dir = self.agent_rows_root(parts[0])?;
+            let harness = match self.symbol_name_ref(parts[1])? {
+                "claude" => TranscriptHarness::Claude,
+                "codex" => TranscriptHarness::Codex,
+                other => return Err(Fault::Error(format!("Unsupported native transcript harness: {other}"))),
+            };
+            let provider = self.string_text(parts[2])?;
+            let config_dir = self.agent_rows_opt_str(parts[3])?;
+            out.push(TranscriptPlace { dir, harness, provider, config_dir });
+        }
+        Ok(out)
+    }
+
+    fn decode_transcript_cache(&self, cache: Value) -> Result<HashMap<String, (u64, f64)>> {
+        if cache == Value::NIL {
+            return Ok(HashMap::new());
+        }
+        let items = self.vm.list_values(cache).map_err(|_| Fault::Wrong("listp", cache))?;
+        let mut out = HashMap::with_capacity(items.len());
+        for entry in items {
+            let parts = self.vm.list_values(entry).map_err(|_| Fault::Wrong("listp", entry))?;
+            if parts.len() < 3 {
+                continue;
+            }
+            let path = self.string_text(parts[0])?;
+            let Some(size) = parts[1].as_integer().ok().and_then(|n| u64::try_from(n).ok()) else {
+                continue;
+            };
+            let Some(mtime) = self.number_value(parts[2]) else {
+                continue;
+            };
+            out.insert(path, (size, mtime));
+        }
+        Ok(out)
+    }
+
+    fn encode_scanned_transcript(&mut self, item: &ScannedTranscript) -> Out {
+        let opt_s = |s: &Option<String>, cx: &mut Self| s.as_deref().map_or(Value::NIL, |t| cx.string(t));
+        let fields = [
+            (":cached", flag(item.cached)),
+            (":path", self.string(&item.path)),
+            (":size", number(item.size)?),
+            (":mtime", self.float(item.mtime)),
+            (":harness", self.intern(item.harness.as_str())),
+            (":provider", self.string(&item.provider)),
+            (":config-dir", opt_s(&item.config_dir, self)),
+            (":id", opt_s(&item.id, self)),
+            (":cwd", opt_s(&item.cwd, self)),
+            (":prompt", opt_s(&item.prompt, self)),
+        ];
+        let mut plist = Vec::with_capacity(fields.len() * 2);
+        for (k, v) in fields {
+            plist.push(self.intern(k));
+            plist.push(v);
+        }
+        Ok(self.vm.list_value(&plist))
+    }
+
+    /// Scan configured Claude/Codex transcript places up to LIMIT newest per place.
+    pub(crate) fn agent_transcripts_scan(&mut self, places: Value, limit: i64, cache: Value) -> Out {
+        gated()?;
+        let places = self.decode_transcript_places(places)?;
+        let limit = usize::try_from(limit.max(0)).unwrap_or(0);
+        let cache = self.decode_transcript_cache(cache)?;
+        let items = transcripts::scan_transcripts(&places, limit, &cache);
+        let mut out = Vec::with_capacity(items.len());
+        for item in &items {
+            out.push(self.encode_scanned_transcript(item)?);
+        }
+        Ok(self.vm.list_value(&out))
     }
 }
 

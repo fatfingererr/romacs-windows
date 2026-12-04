@@ -9,6 +9,7 @@
 //! directly from `manifest.json`, markers, and `journal.jsonl` mtime.
 
 use rustix::fd::OwnedFd;
+use serde::Deserialize;
 use serde_json::Value as Json;
 use std::collections::HashSet;
 use std::fs::File;
@@ -743,6 +744,89 @@ pub fn find_requested<S: BuildHasher>(
     Ok(None)
 }
 
+/// Imported transcript paths and native conversation keys extracted from
+/// unloaded session manifests under an agent state root.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KnownNative {
+    pub imported_paths: Vec<String>,
+    pub native_keys: Vec<(String, Option<String>, String)>,
+}
+
+#[derive(Deserialize)]
+struct ManifestNative {
+    harness: Option<Json>,
+    #[serde(rename = "configDir")]
+    config_dir: Option<Json>,
+    #[serde(rename = "harnessSession")]
+    harness_session: Option<Json>,
+    imported: Option<Json>,
+}
+
+fn scan_native_chunk<S: BuildHasher>(root_fd: &OwnedFd, ids: &[String], exclude: &HashSet<String, S>) -> KnownNative {
+    let mut out = KnownNative::default();
+    let mut rel = String::with_capacity(64);
+    let mut buf = Vec::with_capacity(4096);
+    for id in ids {
+        if exclude.contains(id) {
+            continue;
+        }
+        if !read_bytes_at(root_fd, rel_path(&mut rel, id, "/manifest.json"), &mut buf) {
+            continue;
+        }
+        if memchr::memmem::find(&buf, b"imported").is_none()
+            && memchr::memmem::find(&buf, b"harnessSession").is_none()
+        {
+            continue;
+        }
+        let Ok(rec) = serde_json::from_slice::<ManifestNative>(&buf) else {
+            continue;
+        };
+        if let Some(path) = rec.imported.as_ref().and_then(|v| v.get("path")).and_then(Json::as_str) {
+            out.imported_paths.push(path.to_owned());
+        }
+        if let (Some(harness), Some(native)) = (
+            rec.harness.as_ref().and_then(Json::as_str),
+            rec.harness_session.as_ref().and_then(Json::as_str),
+        ) {
+            let config_dir = rec.config_dir.as_ref().and_then(Json::as_str).map(str::to_owned);
+            out.native_keys.push((harness.to_owned(), config_dir, native.to_owned()));
+        }
+    }
+    out
+}
+
+/// Extract imported transcript paths and `(harness, configDir, harnessSession)`
+/// keys from unloaded session manifests under `root`, data-parallel when large.
+///
+/// # Errors
+/// Returns an I/O error if `root` exists but cannot be opened or listed.
+pub fn read_known_native<S: BuildHasher + Sync>(root: &Path, exclude: &HashSet<String, S>) -> io::Result<KnownNative> {
+    let Some(root_fd) = open_root(root)? else {
+        return Ok(KnownNative::default());
+    };
+    let names = dir_names(root)?;
+    if names.len() < 256 {
+        return Ok(scan_native_chunk(&root_fd, &names, exclude));
+    }
+    // HOST(available_parallelism, pure): query CPU parallelism for bounded data-parallel manifest native-key scan
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get).min(8);
+    let chunk_size = names.len().div_ceil(threads).max(1);
+    let parts: Vec<KnownNative> = std::thread::scope(|scope| {
+        let handles: Vec<_> = names
+            .chunks(chunk_size)
+            // HOST(pure): spawn pure data-parallel read-only worker over independent session manifest chunks
+            .map(|chunk| scope.spawn(|| scan_native_chunk(&root_fd, chunk, exclude)))
+            .collect();
+        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+    });
+    let mut out = KnownNative::default();
+    for part in parts {
+        out.imported_paths.extend(part.imported_paths);
+        out.native_keys.extend(part.native_keys);
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1037,5 +1121,35 @@ mod tests {
         set_mtime(&status_json, 1_700_000_030, 7);
         let (changed5, _) = rows_since(tmp.path(), Some(&next3)).unwrap();
         assert_eq!(changed5, vec!["aa000001"]);
+    }
+
+    #[test]
+    fn read_known_native_extracts_imported_and_native_keys_excluding_loaded() {
+        let tmp = TempDir::new().unwrap();
+        let d1 = tmp.path().join("aa000001");
+        let d2 = tmp.path().join("aa000002");
+        let d3 = tmp.path().join("aa000003");
+        std::fs::create_dir_all(&d1).unwrap();
+        std::fs::create_dir_all(&d2).unwrap();
+        std::fs::create_dir_all(&d3).unwrap();
+        std::fs::write(
+            d1.join("manifest.json"),
+            json!({"id": "aa000001", "harness": "claude", "configDir": "/c", "harnessSession": "nat-1", "imported": {"path": "/p/1.jsonl"}}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            d2.join("manifest.json"),
+            json!({"id": "aa000002", "harness": "codex", "harnessSession": "nat-2"}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            d3.join("manifest.json"),
+            json!({"id": "aa000003", "harness": "claude", "title": "plain"}).to_string(),
+        )
+        .unwrap();
+        let exclude: HashSet<String> = ["aa000002".to_owned()].into_iter().collect();
+        let known = read_known_native(tmp.path(), &exclude).unwrap();
+        assert_eq!(known.imported_paths, vec!["/p/1.jsonl"]);
+        assert_eq!(known.native_keys, vec![("claude".to_owned(), Some("/c".to_owned()), "nat-1".to_owned())]);
     }
 }

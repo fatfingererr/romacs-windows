@@ -24,5 +24,6 @@ mod claude;
 mod lines;
 mod page;
 pub mod rows;
+pub mod transcripts;
 
 pub use page::{Budget, Direction, Error, Item, Large, Line, Log, Page, Seam, SeamKind, Transcript};

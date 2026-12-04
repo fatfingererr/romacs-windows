@@ -90,3 +90,22 @@ defsubr! { name = "romacs--agent-rows-requested", gnu = "romacs:agent-log", effe
 fn agent_rows_requested(cx, root: Value, parent: Value, request: Value, exclude: Value) {
     cx.agent_rows_requested(root, parent, request, exclude)
 }}
+
+// (romacs--agent-rows-known-native ROOT EXCLUDE): return (IMPORTED-PATHS .
+// NATIVE-KEYS) extracted from unloaded session manifests under ROOT, where
+// NATIVE-KEYS are (HARNESS CONFIG-DIR HARNESS-SESSION) lists.
+defsubr! { name = "romacs--agent-rows-known-native", gnu = "romacs:agent-log", effect = Global,
+fn agent_rows_known_native(cx, root: Value, exclude: Value) {
+    cx.agent_rows_known_native(root, exclude)
+}}
+
+// (romacs--agent-transcripts-scan PLACES LIMIT CACHE): scan PLACES (list of
+// (DIR HARNESS PROVIDER CONFIG-DIR) for `claude' and `codex'), up to LIMIT
+// newest transcripts per place. CACHE is a list of (PATH SIZE MTIME) entries
+// already described so unchanged files are not opened. Returns a list of
+// plists (:cached BOOL :path P :size S :mtime M :harness H :provider PR
+// :config-dir CD :id ID :cwd CWD :prompt PROMPT).
+defsubr! { name = "romacs--agent-transcripts-scan", gnu = "romacs:agent-log", effect = Global,
+fn agent_transcripts_scan(cx, places: Value, limit: Integer, cache: Value) {
+    cx.agent_transcripts_scan(places, limit.0, cache)
+}}
