@@ -1426,15 +1426,47 @@ queued at DEADLINE (a repeat then reads it again,
 
 
 
+(defun romacs-agent-service--main-checkout (gitfile)
+  "The main checkout of the linked worktree whose .git file is GITFILE, or
+nil when GITFILE names no worktree of a non-bare repository."
+  (with-temp-buffer
+    (insert-file-contents gitfile)
+    (when (re-search-forward "^gitdir: \\(.*\\)$" nil t)
+      (let* ((gitdir (file-name-as-directory
+                      (expand-file-name (match-string 1) (file-name-directory gitfile))))
+             (pointer (expand-file-name "commondir" gitdir)))
+        (when (file-regular-p pointer)
+          (erase-buffer)
+          (insert-file-contents pointer)
+          (let ((common (directory-file-name
+                         (expand-file-name (string-trim (buffer-string)) gitdir))))
+            (when (equal (file-name-nondirectory common) ".git")
+              (directory-file-name (file-name-directory common)))))))))
+
+(defun romacs-agent-service--project-of (cwd)
+  "The project CWD belongs to: the main checkout when CWD is in a linked
+git worktree, else CWD itself; nil when CWD is a local directory no longer
+there.  A remote CWD is CWD, never probed."
+  (let ((cwd (directory-file-name (expand-file-name cwd))))
+    (cond ((file-remote-p cwd) cwd)
+          ((not (file-directory-p cwd)) nil)
+          (t (let* ((top (locate-dominating-file cwd ".git"))
+                    (gitfile (and top (expand-file-name ".git" top))))
+               (or (and gitfile (file-regular-p gitfile)
+                        (romacs-agent-service--main-checkout gitfile))
+                   cwd))))))
+
 (defun romacs-agent-service--projects-list (_rpc _params)
-  "`agents/projects.list': each directory sessions worked in, the last
-time one did, the newest first."
+  "`agents/projects.list': each project sessions worked in, the last time
+one did, the newest first.  A linked worktree counts as its main checkout
+\(`romacs-agent-service--project-of'), and a directory gone is left out."
   (romacs-agent-service--catch-up)
   (let ((latest (make-hash-table :test #'equal)))
     (maphash (lambda (_ row)
-               (let ((cwd (gethash "cwd" row)) (time (gethash "last_time" row)))
-                 (when (stringp cwd)
-                   (puthash cwd (max (or (gethash cwd latest) 0) (if (numberp time) time 0)) latest))))
+               (let* ((cwd (gethash "cwd" row)) (time (gethash "last_time" row))
+                      (project (and (stringp cwd) (romacs-agent-service--project-of cwd))))
+                 (when project
+                   (puthash project (max (or (gethash project latest) 0) (if (numberp time) time 0)) latest))))
              (romacs-agent-service--list-rows romacs-agent-service--list))
     (romacs-agent-rpc-object
      "projects" (vconcat (mapcar (lambda (pair) (romacs-agent-rpc-object "cwd" (car pair) "last_time" (cdr pair)))

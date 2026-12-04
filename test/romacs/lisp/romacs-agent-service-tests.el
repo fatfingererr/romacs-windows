@@ -637,9 +637,32 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
 (ert-deftest romacs-agent-service-projects-list-refreshes-without-a-watcher ()
   (romacs-agent-service-tests--with
     (romacs-agent-service-start socket)
-    (mk "new" 'idle)
+    (mk "new" 'idle :cwd root)
     (should (= 1 (length (gethash "projects" (romacs-agent-service--projects-list nil nil)))))
     (should-not romacs-agent-service--peers)))
+
+(ert-deftest romacs-agent-service-projects-fold-worktrees ()
+  "A linked worktree is its main checkout's project; a directory gone is
+none; a plain or remote one is itself."
+  (let* ((root (make-temp-file "romacs-projects" t))
+         (main (expand-file-name "main" root))
+         (tree (expand-file-name "trees/wt" root))
+         (admin (expand-file-name ".git/worktrees/wt" main)))
+    (unwind-protect
+        (progn
+          (make-directory admin t)
+          (make-directory (expand-file-name "sub" tree) t)
+          (make-directory (expand-file-name "plain" root))
+          (write-region "../..\n" nil (expand-file-name "commondir" admin))
+          (write-region (format "gitdir: %s\n" admin) nil (expand-file-name ".git" tree))
+          (should (equal (romacs-agent-service--project-of tree) main))
+          (should (equal (romacs-agent-service--project-of (concat tree "/sub/")) main))
+          (should (equal (romacs-agent-service--project-of (concat main "/")) main))
+          (should (equal (romacs-agent-service--project-of (expand-file-name "plain" root))
+                         (expand-file-name "plain" root)))
+          (should-not (romacs-agent-service--project-of (expand-file-name "gone" root)))
+          (should (equal (romacs-agent-service--project-of "/ssh:far:/srv/x") "/ssh:far:/srv/x")))
+      (delete-directory root t))))
 
 (ert-deftest romacs-agent-service-runs-its-whole-pass-when-idle ()
   (romacs-agent-service-tests--with
