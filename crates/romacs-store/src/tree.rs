@@ -461,17 +461,17 @@ impl<T: Item> Tree<T> {
 
     /// The items from the one holding AT on, each with its start.
     pub(crate) fn iter_from(&self, at: usize) -> Iter<'_, T> {
-        let mut iter = Iter { stack: Vec::new() };
+        let mut iter = Iter::new();
         let mut link = &self.root;
         let mut base = 0;
         while let Some(n) = link {
             let start = base + total(n.left.as_ref());
             let len = n.item.summary().len();
             if at < start {
-                iter.stack.push((n, start));
+                iter.push((n, start));
                 link = &n.left;
             } else if at < start + len {
-                iter.stack.push((n, start));
+                iter.push((n, start));
                 break;
             } else {
                 base = start + len;
@@ -487,20 +487,53 @@ impl<T: Item> Tree<T> {
     }
 }
 
-/// An in-order walk from an offset.
+const ITER_INLINE: usize = 48;
+
+/// An in-order walk from an offset, stack-allocated up to depth 48.
 pub(crate) struct Iter<'a, T: Summarized> {
-    stack: Vec<(&'a Node<T>, usize)>,
+    inline: [Option<(&'a Node<T>, usize)>; ITER_INLINE],
+    inline_len: usize,
+    overflow: Vec<(&'a Node<T>, usize)>,
+}
+
+impl<'a, T: Summarized> Iter<'a, T> {
+    #[inline]
+    fn new() -> Self {
+        Self { inline: [None; ITER_INLINE], inline_len: 0, overflow: Vec::new() }
+    }
+
+    #[inline]
+    fn push(&mut self, entry: (&'a Node<T>, usize)) {
+        if self.overflow.is_empty() && self.inline_len < ITER_INLINE {
+            self.inline[self.inline_len] = Some(entry);
+            self.inline_len += 1;
+        } else {
+            self.overflow.push(entry);
+        }
+    }
+
+    #[inline]
+    fn pop(&mut self) -> Option<(&'a Node<T>, usize)> {
+        if let Some(entry) = self.overflow.pop() {
+            return Some(entry);
+        }
+        if self.inline_len > 0 {
+            self.inline_len -= 1;
+            return self.inline[self.inline_len].take();
+        }
+        None
+    }
 }
 
 impl<'a, T: Summarized> Iterator for Iter<'a, T> {
     type Item = (&'a T, usize);
 
     fn next(&mut self) -> Option<Self::Item> {
-        let (node, start) = self.stack.pop()?;
+        let (node, start) = self.pop()?;
         let mut link = &node.right;
         let base = start + node.item.summary().len();
         while let Some(n) = link {
-            self.stack.push((n, base + total(n.left.as_ref())));
+            self.push((n, base + total(n.left.as_ref())));
             link = &n.left;
         }
         Some((&node.item, start))

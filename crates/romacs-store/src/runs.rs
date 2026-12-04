@@ -179,6 +179,17 @@ impl<V: Clone + PartialEq + Masked> Runs<V> {
         if range.is_empty() {
             return false;
         }
+        if let Some((cur, run)) = self.at(range.start)
+            && run.end >= range.end
+        {
+            let now = f(range.clone(), cur);
+            if now == *cur {
+                return false;
+            }
+            let len = range.len();
+            self.splice(range, Runs::new(len, now));
+            return true;
+        }
         let mut mid = self.tree.split_off(range.start);
         let rest = mid.split_off(range.end - range.start);
         let mut at = range.start;
@@ -239,14 +250,13 @@ impl<V: Clone + PartialEq + Masked> Runs<V> {
 
     /// Append OTHER, merging the runs that meet when they are equal.
     pub fn join(&mut self, mut other: Runs<V>) {
-        let (end, first) = (self.len(), other.at(0).map(|(v, r)| (v.clone(), r.end)));
-        let last = end
+        let end = self.len();
+        let merge_info = end
             .checked_sub(1)
             .and_then(|at| self.at(at))
-            .map(|(v, r)| (v.clone(), r.start));
-        if let (Some((a, start)), Some((b, first_end))) = (last, first)
-            && a == b
-        {
+            .zip(other.at(0))
+            .and_then(|((a, ra), (b, rb))| (*a == *b).then(|| (ra.start, rb.end, a.clone())));
+        if let Some((start, first_end, a)) = merge_info {
             let _ = self.tree.split_off(start);
             let tail = other.tree.split_off(first_end);
             self.tree.push(Run {

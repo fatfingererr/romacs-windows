@@ -178,21 +178,26 @@ impl<V: Value> Buffer<V> {
         if at >= limit {
             return limit;
         }
-        let Some((set, run)) = self.props.at(at) else {
+        let bit = props::key_bit(key);
+        if (self.props.summary_mask() & bit) == 0 {
+            return limit;
+        }
+        let exact = props::key_is_exact_bit(key);
+        let Some((run, set)) = self
+            .props
+            .find_first_in(at..limit, bit, |s| exact || s.get(key).is_some())
+        else {
             return limit;
         };
+        if run.start > at {
+            return run.start;
+        }
         if run.end >= limit {
             return limit;
         }
-        let Some(want) = set.get(key).map(|p| &p.value) else {
-            let bit = props::key_bit(key);
-            return self
-                .props
-                .find_first_in(run.end..limit, bit, |s| s.get(key).is_some())
-                .map_or(limit, |(r, _)| r.start);
-        };
+        let want = set.get(key).map(|p| &p.value);
         for (r, s) in self.props.iter(run.end..limit) {
-            if s.get(key).map(|p| &p.value) != Some(want) {
+            if s.get(key).map(|p| &p.value) != want {
                 return r.start;
             }
         }
@@ -205,25 +210,30 @@ impl<V: Value> Buffer<V> {
         if at <= limit {
             return limit;
         }
-        let Some((set, run)) = self.props.at(at - 1) else {
+        let bit = props::key_bit(key);
+        if (self.props.summary_mask() & bit) == 0 {
+            return limit;
+        }
+        let exact = props::key_is_exact_bit(key);
+        let Some((run, set)) = self
+            .props
+            .find_last_in(limit..at, bit, |s| exact || s.get(key).is_some())
+        else {
             return limit;
         };
+        if run.end < at {
+            return run.end;
+        }
         if run.start <= limit {
             return limit;
         }
-        let Some(want) = set.get(key).map(|p| &p.value) else {
-            let bit = props::key_bit(key);
-            return self
-                .props
-                .find_last_in(limit..run.start, bit, |s| s.get(key).is_some())
-                .map_or(limit, |(r, _)| r.end);
-        };
+        let want = set.get(key).map(|p| &p.value);
         let mut cur = run.start;
         while cur > limit {
             let Some((s, r)) = self.props.at(cur - 1) else {
                 break;
             };
-            if s.get(key).map(|p| &p.value) != Some(want) {
+            if s.get(key).map(|p| &p.value) != want {
                 return cur;
             }
             cur = r.start;
@@ -237,12 +247,19 @@ impl<V: Value> Buffer<V> {
         if range.is_empty() {
             return None;
         }
+        let bit = props::key_bit(key);
         if value.is_none() {
-            let bit = props::key_bit(key);
+            if (self.props.summary_mask() & bit) == 0 {
+                return None;
+            }
+            let exact = props::key_is_exact_bit(key);
             return self
                 .props
-                .find_first_in(range, bit, |s| s.get(key).is_some())
+                .find_first_in(range, bit, |s| exact || s.get(key).is_some())
                 .map(|(r, _)| r.start);
+        }
+        if (self.props.summary_mask() & bit) == 0 {
+            return Some(range.start);
         }
         self.props
             .iter(range)

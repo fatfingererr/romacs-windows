@@ -218,6 +218,14 @@ impl<V: Value> PropSet<V> {
         self.props.is_none()
     }
 
+    /// Opaque address of the shared slice (`None` when empty) for deduplicating
+    /// GC/handle accounting across runs that share one `PropSet` `Arc`.
+    #[must_use]
+    #[inline]
+    pub fn arc_ptr(&self) -> Option<usize> {
+        self.props.as_ref().map(|a| Arc::as_ptr(a) as *const () as usize)
+    }
+
     /// The shared slice's address: runs that share a set share it.
     #[cfg(test)]
     pub(crate) fn shared(&self) -> Option<*const [Prop<V>]> {
