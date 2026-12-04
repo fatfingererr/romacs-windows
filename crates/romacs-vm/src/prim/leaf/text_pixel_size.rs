@@ -241,7 +241,7 @@ impl Leaf<'_> {
         Ok(Value::NIL)
     }
     pub(crate) fn move_to_window_line(&mut self, target: Option<i64>) -> super::super::Out {
-        let moved = self.vm.move_to_window_line(target)?;
+        let moved = self.vm.move_to_window_line(target).map_err(Fault::Error)?;
         Value::integer(moved).map_err(Fault::Error)
     }
 

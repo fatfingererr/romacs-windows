@@ -72,10 +72,7 @@ impl<'b> ChunkStream<'b> {
                 pos = c.start + hi;
                 if pos >= limit { return None; }
             }
-            if pos >= self.back_range.end && pos < limit {
-                return self.newline_after_fwd(text, pos, limit, bounds_end);
-            }
-            return None;
+            return (pos < limit).then(|| self.newline_after_fwd(text, pos, limit, bounds_end)).flatten();
         }
         self.newline_after_fwd(text, at, limit, bounds_end)
     }
@@ -100,7 +97,7 @@ impl<'b> ChunkStream<'b> {
 
     fn fill_back(&mut self, text: &'b romacs_store::Text, at: usize, limit: usize) -> bool {
         if self.back_range.start < at && at <= self.back_range.end { return true; }
-        let step = if self.back_step == 0 { 128 } else { (self.back_step * 4).min(LOCAL_NEWLINE_SCAN) };
+        let step = if self.back_step == 0 { 2048 } else { (self.back_step * 4).min(LOCAL_NEWLINE_SCAN) };
         self.back_step = step;
         let lo = at.saturating_sub(step).max(limit);
         self.back.clear();

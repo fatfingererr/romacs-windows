@@ -1936,16 +1936,11 @@ mod tests {
     #[test]
     fn scroll_preserve_utf8_line_numbers_and_offscreen() {
         let mut h = hosted();
-        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables)
-          (setq scroll-preserve-screen-position t display-line-numbers t)
-          (dotimes (i 160)
-            (insert (propertize (format "L%03d café naïve résumé αβγδ 0123456789\n" i) 'face 'bold)))
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables) (setq scroll-preserve-screen-position t display-line-numbers t)
+          (dotimes (i 160) (insert (propertize (format "L%03d café naïve résumé αβγδ 0123456789\n" i) 'face 'bold)))
           (goto-char 1) (forward-line 4) (forward-char 8) (set-window-start nil 1))"#);
         h.paint();
-        // C-v then M-v in a fontified UTF-8 buffer with line numbers keeps column 8 and does not error.
-        let cols = h.eval("(let ((c0 (- (point) (line-beginning-position)))) (scroll-up) (let ((c1 (- (point) (line-beginning-position)))) (scroll-down) (list c0 c1 (- (point) (line-beginning-position)))))");
-        assert_eq!(cols, "(8 8 8)", "scroll-preserve column drift or error");
-        // Off-screen point < start (start > point + 4096) must not error on inverted range.
+        assert_eq!(h.eval("(let ((c0 (- (point) (line-beginning-position)))) (scroll-up) (let ((c1 (- (point) (line-beginning-position)))) (scroll-down) (list c0 c1 (- (point) (line-beginning-position)))))"), "(8 8 8)");
         h.eval("(progn (goto-char 1) (set-window-start nil 5000 t))");
         assert_eq!(h.eval("(progn (scroll-up) (> (window-start) 1))"), "t");
     }
@@ -1954,27 +1949,35 @@ mod tests {
     fn window_scroll_functions_fires_once_across_redisplay_and_paint() {
         let mut h = hosted();
         h.eval(r#"(progn (erase-buffer) (kill-all-local-variables)
-          (unless (fboundp 'run-hook-with-args)
-            (fset 'run-hook-with-args (lambda (hook &rest args) (mapc (lambda (f) (apply f args)) (symbol-value hook)))))
-          (dotimes (i 120) (insert (format "line %d\n" i)))
-          (goto-char 1) (set-window-start nil 1)
-          (defvar wsf-log nil)
-          (setq wsf-log nil window-scroll-functions (list (lambda (_w s) (push s wsf-log)))))"#);
+          (unless (fboundp 'run-hook-with-args) (fset 'run-hook-with-args (lambda (h &rest a) (mapc (lambda (f) (apply f a)) (symbol-value h)))))
+          (dotimes (i 120) (insert (format "line %d\n" i))) (goto-char 1) (set-window-start nil 1)
+          (defvar wsf-log nil) (setq wsf-log nil window-scroll-functions (list (lambda (_w s) (push s wsf-log)))))"#);
         h.paint();
-        h.eval("(setq wsf-log nil)");
-        // Move point off-screen, (redisplay) fires once, subsequent paint must not re-fire.
-        h.eval("(progn (goto-char (point-max)) (redisplay))");
-        let after_redisplay = h.eval("(length wsf-log)");
+        h.eval("(progn (setq wsf-log nil) (goto-char (point-max)) (redisplay))");
+        let a = h.eval("(length wsf-log)");
         h.paint();
-        let after_paint = h.eval("(length wsf-log)");
-        assert_eq!((after_redisplay.as_str(), after_paint.as_str()), ("1", "1"), "redisplay + paint double-fired");
-        // Explicit scroll-up then (redisplay) fires once, subsequent paint must not re-fire.
-        h.eval("(progn (setq wsf-log nil) (goto-char 1) (set-window-start nil 1))");
+        assert_eq!((a.as_str(), h.eval("(length wsf-log)").as_str()), ("1", "1"), "redisplay + paint");
+        h.eval("(progn (goto-char 1) (set-window-start nil 1))");
         h.paint();
         h.eval("(progn (setq wsf-log nil) (scroll-up 5) (redisplay))");
-        let after_scroll_redisplay = h.eval("(length wsf-log)");
+        let b = h.eval("(length wsf-log)");
         h.paint();
-        let after_scroll_paint = h.eval("(length wsf-log)");
-        assert_eq!((after_scroll_redisplay.as_str(), after_scroll_paint.as_str()), ("1", "1"), "explicit scroll + redisplay");
+        assert_eq!((b.as_str(), h.eval("(length wsf-log)").as_str()), ("1", "1"), "explicit scroll + redisplay");
+    }
+
+    #[test]
+    fn non_plain_upward_jump_wrapped_boundary() {
+        let mut h = hosted();
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables)
+          (setq truncate-lines nil truncate-partial-width-windows nil scroll-conservatively 0 scroll-margin 0)
+          (let ((rows (/ (window-body-height nil t) (frame-char-height))))
+            (dotimes (i 15) (insert (format "pad %d\n" i)))
+            (let ((wrap-start (point)))
+              (insert (propertize (make-string 100 ?a) 'face 'bold) "\n")
+              (dotimes (i (- rows 3)) (insert (format "mid %d\n" i)))
+              (let ((ws (point))) (dotimes (i 30) (insert (format "tail %d\n" i))) (set-window-start nil ws t) (goto-char (+ wrap-start 20))))))"#);
+        h.paint();
+        let (ws, pt_line): (i64, i64) = (h.eval("(window-start)").parse().unwrap(), h.eval("(line-beginning-position)").parse().unwrap());
+        assert!(ws < pt_line, "wrapped upward jump > body_rows must centre ({ws} vs {pt_line})");
     }
 }

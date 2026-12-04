@@ -1,3 +1,5 @@
+#[path = "support/cells.rs"]
+mod cells;
 use romacs_vm::{TerminalBatch, TerminalDelta, TerminalEdit, TerminalHost, TerminalPublication, TerminalSnapshot, Vm};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -33,6 +35,7 @@ fn setup() -> (Vm, Rc<RefCell<State>>) {
     let mut vm = Vm::new();
     vm.set_collection_floor(1);
     vm.set_frame_geometry(800, 600, 20, 10).unwrap();
+    cells::attach(&mut vm);
     vm.set_terminal_host(Some(Box::new(Host(state.clone())))).unwrap();
     vm.eval_source("(setq terminal-buffer (get-buffer-create \"terminal-test\")) (set-buffer terminal-buffer) (setq terminal-id (romacs--term-create \"/bin/sh\" \"/\" 80 24)) (setq buffer-read-only t) (set-window-buffer (selected-window) terminal-buffer)").unwrap();
     (vm, state)
@@ -303,6 +306,7 @@ fn terminal_sessions_keep_independent_buffers_and_close_ownership() {
     let mut vm = Vm::new();
     vm.set_collection_floor(1);
     vm.set_frame_geometry(800, 600, 20, 10).unwrap();
+    cells::attach(&mut vm);
     vm.set_terminal_host(Some(Box::new(Sessions { values: values.clone(), closed: closed.clone(), next: 0, pending: pending.clone(), reads: reads.clone() }))).unwrap();
     vm.eval_source(r#"
       (setq a (get-buffer-create "term-a") b (get-buffer-create "term-b") file (get-buffer-create "file"))

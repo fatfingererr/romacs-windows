@@ -3,6 +3,8 @@
 //! line-based paths (Frecenter's terminal branch, window_scroll_line_based):
 //! a 100-line buffer in the selected window of GNU's 80x25 batch frame.
 //! romacs-vm-gui's measure.rs checks them against the host's paint.
+#[path = "support/cells.rs"]
+mod cells;
 use romacs_vm::Vm;
 
 const SETUP: &str = r#"(progn (set-default 'mode-line-format "%b") (set-buffer (get-buffer-create "scroll"))
@@ -38,6 +40,7 @@ fn window_scrolling_matches_pinned_gnu() {
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
         vm.set_frame_geometry(80, 25, 1, 1).unwrap();
+        cells::attach(&mut vm);
         vm.eval_source(source).and_then(romacs_vm::Local::display).map(|printed| {
             serde_json::from_str::<String>(&printed).unwrap_or(printed)
         }).unwrap_or_else(|e| format!("ERR {e}"))

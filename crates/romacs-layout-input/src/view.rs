@@ -268,6 +268,8 @@ pub struct MotionRows {
     pub moved: i64,
     /// Height of the reached row in pixels.
     pub height: f32,
+    /// Start byte of the row immediately after `pos` when stepping forward, if any.
+    pub next: Option<usize>,
 }
 
 /// Result of `Query::RowsBetween`.

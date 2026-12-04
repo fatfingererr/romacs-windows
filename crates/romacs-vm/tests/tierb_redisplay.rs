@@ -13,6 +13,8 @@
 //! cases run at a 20px line with text heights that are exact multiples; the
 //! pixel cases at the bottom follow the same `move_it_vertically_backward`
 //! arithmetic and are pinned against GNU's PGTK frame in `gui-scroll.txt`.
+#[path = "support/cells.rs"]
+mod cells;
 use romacs_vm::Vm;
 
 const LINE: u32 = 20;
@@ -24,6 +26,7 @@ fn long_buffer(text_rows: u32) -> Vm {
     // Frame = text rows + one mode-line row + the one-line minibuffer.
     let height = (text_rows + 2) * LINE;
     vm.set_frame_geometry(80 * COLUMN, height, LINE, COLUMN).unwrap();
+    cells::attach(&mut vm);
     vm.eval_source(
         r#"(progn (set-buffer (get-buffer-create "long"))
              (let ((i 1)) (while (<= i 200) (insert (format "line %d\n" i)) (setq i (1+ i))))
@@ -170,12 +173,13 @@ fn every_window_scrolls_independently_and_the_snapshot_paints_the_new_start() {
 
 #[test]
 fn pixel_heights_use_gnus_vertical_backward_arithmetic() {
-    // Text height 250px at 20px/line: 12 full rows; far jump (line 40) centres to row 6.
-    // Text height 270px: 13 full rows; far jump (line 40) centres to row 6 (bare VM rows/2).
-    for (text_height, target, row) in [(250u32, 40usize, 6usize), (270, 40, 6)] {
+    // Text height 250px at 20px/line: 250/2 = 125 -> 6 rows (120px, rem 5 <= 13.33).
+    // Text height 270px at 20px/line: 270/2 = 135 -> 7 rows (120px, rem 15 > 13.33).
+    for (text_height, target, row) in [(250u32, 40usize, 6usize), (270, 40, 7)] {
         let mut vm = Vm::new();
         let height = text_height + 2 * LINE;
         vm.set_frame_geometry(800, height, LINE, COLUMN).unwrap();
+        cells::attach(&mut vm);
         eval(&mut vm, r#"(progn (set-buffer (get-buffer-create "long"))
              (let ((i 1)) (while (<= i 200) (insert (format "line %d\n" i)) (setq i (1+ i))))
              (setq mode-line-format '("%b")) (set-window-buffer nil (current-buffer)))"#);
@@ -193,6 +197,7 @@ fn pixel_heights_use_gnus_vertical_backward_arithmetic() {
 fn a_one_row_window_starts_at_points_line() {
     let mut vm = Vm::new();
     vm.set_frame_geometry(800, 60, 20, 10).unwrap();
+    cells::attach(&mut vm);
     vm.eval_source(r#"(progn (set-buffer (get-buffer-create "one")) (insert "line 1\nline 2\nline 3\nline 4\n")
                      (setq mode-line-format '("%b")) (set-window-buffer nil (current-buffer)) (goto-char 17) t)"#).unwrap();
     let snapshot = vm.frame_snapshot(800, 60).unwrap();

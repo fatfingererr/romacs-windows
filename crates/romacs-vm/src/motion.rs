@@ -18,59 +18,69 @@ impl Vm {
     /// GNU's vertical-motion over paint's rows, stepping in [`MOTION_STEP`]
     /// chunks with quit polls. None with no layout host.
     pub(crate) fn rows_vertical_motion(&mut self, window: Value, pt: usize, lines: i64, goal_x: Option<f32>) -> Result<Option<(usize, i64)>> {
+        Ok(self.rows_vertical_motion_next(window, pt, lines, goal_x)?.map(|(p, m, _)| (p, m)))
+    }
+
+    pub(crate) fn rows_vertical_motion_next(&mut self, window: Value, pt: usize, lines: i64, goal_x: Option<f32>) -> Result<Option<(usize, i64, Option<usize>)>> {
         if !self.has_layout_host() { return Ok(None); }
         self.with_window_buffer(window, |vm, buffer| vm.vertical_motion_in(window, buffer, pt, lines, goal_x, false))
     }
 
-    fn vertical_motion_in(&mut self, window: Value, buffer: Value, pt: usize, lines: i64, goal_x: Option<f32>, from_row: bool) -> Result<Option<(usize, i64)>> {
+    fn vertical_motion_in(&mut self, window: Value, buffer: Value, pt: usize, lines: i64, goal_x: Option<f32>, from_row: bool) -> Result<Option<(usize, i64, Option<usize>)>> {
         if self.is_plain_for_query(window, buffer)? {
             return self.plain_vertical_motion(window, buffer, pt, lines, goal_x, from_row);
         }
         self.shown_vertical_motion(window, buffer, pt, lines, goal_x, from_row)
     }
 
-    fn plain_vertical_motion(&mut self, window: Value, buffer: Value, pt: usize, lines: i64, goal_x: Option<f32>, from_row: bool) -> Result<Option<(usize, i64)>> {
+    fn plain_vertical_motion(&mut self, window: Value, buffer: Value, pt: usize, lines: i64, goal_x: Option<f32>, from_row: bool) -> Result<Option<(usize, i64, Option<usize>)>> {
         let (begv, start) = self.motion_bounds(window, buffer)?;
-        let (mut at, moved) = if !from_row && self.window_line_wrap(window, buffer)? == LineWrap::Truncate {
-            let line = crate::window::line_start(self.shown_text(buffer)?, begv, pt);
+        let (mut at, moved, next) = if !from_row && self.window_line_wrap(window, buffer)? == LineWrap::Truncate {
+            let b = self.shown_text(buffer)?;
+            let (zv, line) = (b.accessible().end.0, crate::window::line_start(b, begv, pt));
             let anchor = if line < start && start <= pt { start } else { line };
-            if lines == 0 { (anchor, 0) } else { self.line_motion(buffer, if lines > 0 { anchor } else { pt }, lines)? }
+            let (p, m) = if lines == 0 { (anchor, 0) } else { self.line_motion(buffer, if lines > 0 { anchor } else { pt }, lines)? };
+            let next = (lines >= 0).then(|| self.shown_text(buffer).ok().and_then(|b| b.newline_after(p, zv).map(|nl| nl + 1))).flatten();
+            (p, m, next)
         } else {
             let (mut at, mut moved) = (pt, 0i64);
+            let mut next;
             loop {
                 let step = (lines - moved).clamp(-MOTION_STEP, MOTION_STEP);
                 let q = Query::Rows { from: at, n: step, anchor: (moved == 0).then_some(start), row_start: from_row || moved != 0 };
                 let Some(Reply::Rows(r)) = self.query_plain(window, buffer, ZERO_VSCROLL, q)? else { return Ok(None) };
-                (at, moved) = (r.pos, moved + r.moved);
+                (at, moved, next) = (r.pos, moved + r.moved, r.next);
                 if moved == lines || r.moved != step || r.moved == 0 { break; }
                 self.native_poll_text()?;
             }
-            (at, moved)
+            (at, moved, next)
         };
         if let Some(gx) = goal_x {
             let Some(Reply::PositionAt(byte)) = self.query_plain(window, buffer, ZERO_VSCROLL, Query::PositionAt { row_start: at, goal: Goal::Text(gx) })? else { return Ok(None) };
             at = byte;
         }
-        Ok(Some((at, moved)))
+        Ok(Some((at, moved, next)))
     }
 
-    fn shown_vertical_motion(&mut self, window: Value, buffer: Value, pt: usize, lines: i64, goal_x: Option<f32>, from_row: bool) -> Result<Option<(usize, i64)>> {
+    fn shown_vertical_motion(&mut self, window: Value, buffer: Value, pt: usize, lines: i64, goal_x: Option<f32>, from_row: bool) -> Result<Option<(usize, i64, Option<usize>)>> {
         let (begv, start) = self.motion_bounds(window, buffer)?;
         if !from_row {
             let line = self.visible_line_start(window, buffer, pt)?;
             let anchor = if line < start && start <= pt { start } else { line };
             let (fast_at, fast_moved) = if lines == 0 { (anchor, 0) } else { self.line_motion(buffer, if lines > 0 { anchor } else { pt }, lines)? };
             if self.rows_are_lines(window, buffer, fast_at.min(anchor)..fast_at.max(pt))? {
+                let zv = self.shown_text(buffer)?.accessible().end.0;
+                let next = (lines >= 0).then(|| self.shown_text(buffer).ok().and_then(|b| b.newline_after(fast_at, zv).map(|nl| nl + 1))).flatten();
                 let at = match goal_x { Some(gx) => match self.shown_row_goal(window, buffer, fast_at, gx)? { Some(b) => b, None => return Ok(None) }, None => fast_at };
-                return Ok(Some((at, fast_moved)));
+                return Ok(Some((at, fast_moved, next)));
             }
         }
         let (mut at, mut moved) = (pt, 0i64);
-        let mut shows;
+        let (mut shows, mut next);
         loop {
             let step = (lines - moved).clamp(-MOTION_STEP, MOTION_STEP);
-            let Some(((reached, first), taken, more)) = self.shown_motion_step(window, buffer, at, step, from_row || moved != 0, begv, start)? else { return Ok(None) };
-            (at, moved, shows) = (reached, moved + taken, first);
+            let Some(((reached, first), taken, next_row, more)) = self.shown_motion_step(window, buffer, at, step, from_row || moved != 0, begv, start)? else { return Ok(None) };
+            (at, moved, shows, next) = (reached, moved + taken, first, next_row);
             if !more || taken == 0 || moved == lines { break; }
             self.native_poll_text()?;
         }
@@ -78,11 +88,11 @@ impl Vm {
             let Some(byte) = self.shown_row_goal(window, buffer, shows, gx)? else { return Ok(None) };
             at = byte;
         }
-        Ok(Some((at, moved)))
+        Ok(Some((at, moved, next)))
     }
 
     #[expect(clippy::too_many_arguments, reason = "internal step helper for ShownText motion fallback")]
-    fn shown_motion_step(&mut self, window: Value, buffer: Value, pt: usize, lines: i64, row_start: bool, begv: usize, win_start: usize) -> Result<Option<((usize, usize), i64, bool)>> {
+    fn shown_motion_step(&mut self, window: Value, buffer: Value, pt: usize, lines: i64, row_start: bool, begv: usize, win_start: usize) -> Result<Option<((usize, usize), i64, Option<usize>, bool)>> {
         let zv = self.shown_text(buffer)?.accessible().end.0;
         let line = if row_start { pt } else { self.visible_line_start(window, buffer, pt)? };
         let anchor = if !row_start && line < win_start && win_start <= pt { win_start } else { line };
@@ -106,9 +116,11 @@ impl Vm {
             let Some(Reply::Rows(r)) = self.query_shown(window, buffer, &shown, ZERO_VSCROLL, q)? else { return Ok(None) };
             let hit_edge = if lines >= 0 { to >= zv } else { from <= begv };
             if hit_edge || (r.moved == lines && (lines < 0 || r.pos < shown.text.utf8.len())) {
+                let b = self.shown_text(buffer)?;
                 let first = if lines < 0 && from <= begv && r.pos == 0 && shown.buffer_byte(0) >= zv { (zv, zv) }
-                    else { (shown_row_start(&shown, self.shown_text(buffer)?, from, r.pos), shown.buffer_byte(r.pos)) };
-                return Ok(Some((first, r.moved, !hit_edge && r.moved == lines)));
+                    else { (shown_row_start(&shown, b, from, r.pos), shown.buffer_byte(r.pos)) };
+                let next_row = r.next.map(|o| if o < shown.text.utf8.len() { shown_row_start(&shown, b, from, o) } else { to });
+                return Ok(Some((first, r.moved, next_row, !hit_edge && r.moved == lines)));
             }
             self.native_poll_text()?;
             span = span.saturating_mul(2);
@@ -162,7 +174,7 @@ impl Vm {
     pub(crate) fn rows_end(&mut self, window: Value, start: usize, rows: usize) -> Result<Option<usize>> {
         if !self.has_layout_host() { return Ok(None); }
         let n = i64::try_from(rows).unwrap_or(i64::MAX);
-        self.with_window_buffer(window, |vm, buffer| Ok(vm.vertical_motion_in(window, buffer, start, n, None, true)?.map(|(pos, _)| pos)))
+        self.with_window_buffer(window, |vm, buffer| Ok(vm.vertical_motion_in(window, buffer, start, n, None, true)?.map(|(pos, _, _)| pos)))
     }
 
     /// `window-end` with UPDATE over paint's rows: first byte at or below BODY pixels, or ZV.
@@ -207,27 +219,19 @@ impl Vm {
                     _ => None,
                 });
             }
-            Ok(vm.shown_vertical_motion(window, buffer, from, n, None, false)?.map(|(b, _)| b))
+            Ok(vm.shown_vertical_motion(window, buffer, from, n, None, false)?.map(|(b, _, _)| b))
         })
     }
-}
-
-/// Result of [`Vm::window_centre`]: unhosted (no layout host), keep current start, or move to byte.
-#[derive(Clone, Copy)]
-pub(crate) enum Centered { Unhosted, Keep, At(usize) }
-
-impl Vm {
     /// Pure `centre`: window start putting `pos` on visual `row` (or middle
-    /// when `None`), respecting `margin` px.
-    pub(crate) fn window_centre(&mut self, window: Value, pos: usize, row: Option<i64>, body: u32, margin: f32) -> Result<Centered> {
-        if !self.has_layout_host() { return Ok(Centered::Unhosted); }
+    /// when `None`), respecting `margin` px. None when keeping start or unhosted.
+    pub(crate) fn window_centre(&mut self, window: Value, pos: usize, row: Option<i64>, body: u32, margin: f32) -> Result<Option<usize>> {
+        if !self.has_layout_host() { return Ok(None); }
         self.with_window_buffer(window, |vm, buffer| {
             let opts = QueryOpts { body_height: Some(px_f32(body)), ..ZERO_VSCROLL };
             if vm.is_plain_for_query(window, buffer)? {
                 return Ok(match vm.query_plain(window, buffer, opts, Query::Centre { pos, row, margin })? {
-                    Some(Reply::Centre(Some(b))) => Centered::At(b),
-                    Some(Reply::Centre(None)) => Centered::Keep,
-                    _ => Centered::Unhosted,
+                    Some(Reply::Centre(opt)) => opt,
+                    _ => None,
                 });
             }
             vm.shown_centre(window, buffer, pos, row, body, margin)
@@ -292,15 +296,14 @@ impl Vm {
         }
     }
 
-    fn shown_centre(&mut self, window: Value, buffer: Value, pos: usize, row: Option<i64>, body: u32, margin: f32) -> Result<Centered> {
+    fn shown_centre(&mut self, window: Value, buffer: Value, pos: usize, row: Option<i64>, body: u32, margin: f32) -> Result<Option<usize>> {
         let up_need = match row { Some(k) if k >= 0 => usize::try_from(k).unwrap_or(0) + 2, _ => self.rows_held(window, body)? + 2 };
         let down_need = match row { Some(k) if k < 0 => usize::try_from(k.saturating_neg()).unwrap_or(0) + 2, _ => 0 };
         let (from, _, shown) = self.shown_span_around(window, buffer, pos, pos, up_need, down_need)?;
         let opts = QueryOpts { body_height: Some(px_f32(body)), ..ZERO_VSCROLL };
-        let q = Query::Centre { pos: shown.point_byte, row, margin };
-        let Some(Reply::Centre(opt)) = self.query_shown(window, buffer, &shown, opts, q)? else { return Ok(Centered::Unhosted) };
+        let Some(Reply::Centre(opt)) = self.query_shown(window, buffer, &shown, opts, Query::Centre { pos: shown.point_byte, row, margin })? else { return Ok(None) };
         let b = self.shown_text(buffer)?;
-        Ok(match opt { Some(off) => Centered::At(shown_row_start(&shown, b, from, off)), None => Centered::Keep })
+        Ok(opt.map(|off| shown_row_start(&shown, b, from, off)))
     }
 
     #[expect(clippy::too_many_arguments, reason = "ShownText fallback for window_just_visible")]
@@ -313,72 +316,56 @@ impl Vm {
         let screen_rows = self.rows_held(window, body.saturating_add(vscroll))?.saturating_add(2);
         let margin_rows = if margin > 0.0 { self.rows_held(window, margin.ceil() as u32)?.saturating_add(2) } else { 0 };
         if !force_start && pos < start {
-            return self.shown_just_visible_above(window, buffer, start, pos, body, body_rows, margin, margin_rows, never_centre);
+            return self.shown_just_visible_up(window, buffer, start, pos, body, body_rows, margin, margin_rows, never_centre);
         }
+        let base_opts = QueryOpts { body_height: Some(px_f32(body)), vscroll_px: Some(0), point_byte: None, width: None };
         let up_need = if margin > 0.0 && start > begv { margin_rows } else { 0 };
         let (from, to, shown) = self.shown_span_around(window, buffer, start, pos, up_need, screen_rows)?;
         let start_off = shown.display_byte(start);
         let in_span = pos >= shown.range.start && (pos < shown.range.end || to >= zv);
         let q_pos = if in_span { shown.point_byte } else { shown.text.utf8.len() };
-        let opts = QueryOpts { body_height: Some(px_f32(body)), vscroll_px: Some(vscroll), point_byte: in_span.then_some(shown.point_byte), width: None };
+        let opts = QueryOpts { vscroll_px: Some(vscroll), point_byte: in_span.then_some(shown.point_byte), ..base_opts };
         let q = Query::JustVisible { start: start_off, pos: q_pos, margin, force_start, never_centre };
         let Some(Reply::JustVisible(vis)) = self.query_shown(window, buffer, &shown, opts, q)? else { return Ok(None) };
         if force_start && vis.start == start_off {
             let pt = if vis.point == q_pos && in_span { pos } else { shown_row_start(&shown, self.shown_text(buffer)?, from, vis.point) };
             return Ok(Some(Visibility { start, point: pt, clear_vscroll: false }));
         }
-        if in_span && !vis.clear_vscroll { return Ok(Some(Visibility { start, point: pos, clear_vscroll: false })); }
         if in_span {
-            let mapped = shown_row_start(&shown, self.shown_text(buffer)?, from, vis.start);
-            return Ok(Some(Visibility { start: mapped, point: pos, clear_vscroll: true }));
+            let start = if vis.clear_vscroll { shown_row_start(&shown, self.shown_text(buffer)?, from, vis.start) } else { start };
+            return Ok(Some(Visibility { start, point: pos, clear_vscroll: vis.clear_vscroll }));
         }
-        if !never_centre {
-            let (from2, to2, shown2) = self.shown_span_around(window, buffer, start, pos, 0, screen_rows.saturating_add(body_rows))?;
-            if pos >= shown2.range.start && (pos < shown2.range.end || to2 >= zv) {
-                let opts2 = QueryOpts { body_height: Some(px_f32(body)), vscroll_px: Some(vscroll), point_byte: Some(shown2.point_byte), width: None };
-                let q2 = Query::JustVisible { start: shown2.start_byte(), pos: shown2.point_byte, margin, force_start: false, never_centre: false };
-                let Some(Reply::JustVisible(v2)) = self.query_shown(window, buffer, &shown2, opts2, q2)? else { return Ok(None) };
-                return Ok(Some(Visibility { start: shown_row_start(&shown2, self.shown_text(buffer)?, from2, v2.start), point: pos, clear_vscroll: true }));
-            }
-            let new_start = match self.shown_centre(window, buffer, pos, None, body, 0.0)? { Centered::At(b) => b, _ => pos };
+        let (from2, to2, shown2) = if never_centre { self.shown_span_around(window, buffer, pos, pos, body_rows, 0)? }
+            else { self.shown_span_around(window, buffer, start, pos, 0, screen_rows.saturating_add(body_rows))? };
+        if !never_centre && !(pos >= shown2.range.start && (pos < shown2.range.end || to2 >= zv)) {
+            let new_start = self.shown_centre(window, buffer, pos, None, body, 0.0)?.unwrap_or(pos);
             return Ok(Some(Visibility { start: new_start, point: pos, clear_vscroll: true }));
         }
-        let (from_p, _, shown_p) = self.shown_span_around(window, buffer, pos, pos, body_rows, 0)?;
-        let opts_p = QueryOpts { body_height: Some(px_f32(body)), vscroll_px: Some(0), point_byte: Some(shown_p.point_byte), width: None };
-        let q_p = Query::JustVisible { start: 0, pos: shown_p.point_byte, margin, force_start: false, never_centre: true };
-        let Some(Reply::JustVisible(vp)) = self.query_shown(window, buffer, &shown_p, opts_p, q_p)? else { return Ok(None) };
-        Ok(Some(Visibility { start: shown_row_start(&shown_p, self.shown_text(buffer)?, from_p, vp.start), point: pos, clear_vscroll: true }))
+        let opts2 = QueryOpts { vscroll_px: Some(if never_centre { 0 } else { vscroll }), point_byte: Some(shown2.point_byte), ..base_opts };
+        let q2 = Query::JustVisible { start: if never_centre { 0 } else { shown2.start_byte() }, pos: shown2.point_byte, margin, force_start: false, never_centre };
+        let Some(Reply::JustVisible(v2)) = self.query_shown(window, buffer, &shown2, opts2, q2)? else { return Ok(None) };
+        Ok(Some(Visibility { start: shown_row_start(&shown2, self.shown_text(buffer)?, from2, v2.start), point: pos, clear_vscroll: true }))
     }
 
-    #[expect(clippy::too_many_arguments, reason = "ShownText above-screen helper for window_just_visible")]
-    fn shown_just_visible_above(
+    #[expect(clippy::too_many_arguments, reason = "ShownText upward-jump helper for shown_just_visible")]
+    fn shown_just_visible_up(
         &mut self, window: Value, buffer: Value, start: usize, pos: usize,
         body: u32, body_rows: usize, margin: f32, margin_rows: usize, never_centre: bool,
     ) -> Result<Option<Visibility>> {
-        let near = if never_centre { true } else {
-            let (_, to, shown) = self.shown_span_around(window, buffer, pos, pos, 0, body_rows)?;
-            let zv = self.shown_text(buffer)?.accessible().end.0;
-            if start > shown.range.end && to < zv { false } else {
-                let lim = px_f32(body);
-                let q = Query::RowsBetween { from: shown.point_byte, to: shown.text.utf8.len(), y_limit: Some(lim + 0.5) };
-                match self.query_shown(window, buffer, &shown, ZERO_VSCROLL, q)? {
-                    Some(Reply::RowsBetween(span)) => {
-                        let dist: f32 = span.rows.iter().take_while(|r| shown.buffer_byte(r.start) < start).map(|r| r.height).sum();
-                        dist <= lim
-                    }
-                    _ => false,
-                }
-            }
-        };
-        if !near {
-            let new_start = match self.shown_centre(window, buffer, pos, None, body, 0.0)? { Centered::At(b) => b, _ => pos };
-            return Ok(Some(Visibility { start: new_start, point: pos, clear_vscroll: true }));
-        }
-        let (from, _, shown) = self.shown_span_around(window, buffer, pos, pos, margin_rows, 0)?;
+        let zv = self.shown_text(buffer)?.accessible().end.0;
+        let (up, down) = if never_centre { (margin_rows, 0) } else { (body_rows, body_rows) };
+        let (from, to, shown) = self.shown_span_around(window, buffer, pos, pos, up, down)?;
         let opts = QueryOpts { body_height: Some(px_f32(body)), vscroll_px: Some(0), point_byte: Some(shown.point_byte), width: None };
-        let q = Query::JustVisible { start: shown.text.utf8.len().saturating_add(1), pos: shown.point_byte, margin, force_start: false, never_centre: true };
-        let Some(Reply::JustVisible(vis)) = self.query_shown(window, buffer, &shown, opts, q)? else { return Ok(None) };
-        Ok(Some(Visibility { start: shown_row_start(&shown, self.shown_text(buffer)?, from, vis.start), point: pos, clear_vscroll: true }))
+        let start_off = shown.display_byte(start);
+        let q = if !never_centre && start > to && to < zv { Query::Centre { pos: shown.point_byte, row: None, margin: 0.0 } }
+            else if never_centre || start_off <= shown.point_byte { Query::Centre { pos: shown.point_byte, row: Some(0), margin } }
+            else { Query::JustVisible { start: start_off, pos: shown.point_byte, margin, force_start: false, never_centre: false } };
+        let off = match self.query_shown(window, buffer, &shown, opts, q)? {
+            Some(Reply::Centre(Some(o))) => o,
+            Some(Reply::JustVisible(v)) => v.start,
+            _ => return Ok(None),
+        };
+        Ok(Some(Visibility { start: shown_row_start(&shown, self.shown_text(buffer)?, from, off), point: pos, clear_vscroll: true }))
     }
 
     /// Motion by LINES buffer lines from byte PT of BUFFER's accessible text.
