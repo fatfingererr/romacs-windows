@@ -74,10 +74,10 @@ pub use engine::compile::{
 pub use engine::pattern::{CompiledPattern, MatchRegisters};
 // Match.
 pub use engine::matcher::fail::{MATCHER_OVERFLOW_MESSAGE, take_matcher_overflow};
-pub use engine::matcher::re_match;
+pub use engine::matcher::{HorizonMatch, re_match, re_match_horizon};
 pub use engine::optimize::pattern_max_match_chars;
 pub use engine::line_local::pattern_is_line_local;
-pub use engine::search::re_search;
+pub use engine::search::{HorizonSearch, re_search, re_search_horizon};
 // Host boundary: syntax and case.
 pub use engine::class::{char_class_bit, char_in_classes};
 pub use engine::syntax::{

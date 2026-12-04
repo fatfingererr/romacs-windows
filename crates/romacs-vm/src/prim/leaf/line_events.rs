@@ -22,11 +22,11 @@ impl Leaf<'_> {
         let Some(id) = self.vm.line_pattern(index, pattern)? else { return Ok(Value::NIL) };
         let [at, start, end] = [at, start, end].map(|p| self.vm.line_byte(index, p));
         let lines = self.vm.line_view(index, window.clone());
-        let mut scan = LineScan::new(kind, lines, at?, start?, end?);
+        let mut scan = LineScan::new(kind, &lines, at?, start?, end?);
         loop {
             self.native_poll()?;
             let Some(pattern) = self.vm.line_compiled(id) else { return Ok(Value::NIL) };
-            match scan.advance(self.vm.line_view(index, window.clone()), pattern, &mut Budget::default()) {
+            match scan.advance(&self.vm.line_view(index, window.clone()), pattern, &mut Budget::default()) {
                 Ok(true) => break,
                 Ok(false) => {}
                 Err(_) => return Ok(Value::NIL),
@@ -40,10 +40,10 @@ impl Leaf<'_> {
         let Some((index, window)) = self.line_window(&[beg], end)? else { return Ok(Value::NIL) };
         let lines = self.vm.line_view(index, window.clone());
         let (beg, end) = (self.vm.line_byte(index, beg)?, self.vm.line_byte(index, end)?);
-        let Some(mut scan) = DuplicateScan::new(lines, beg, end, dedup) else { return Ok(Value::NIL) };
+        let Some(mut scan) = DuplicateScan::new(&lines, beg, end, dedup) else { return Ok(Value::NIL) };
         loop {
             self.native_poll()?;
-            if scan.advance(self.vm.line_view(index, window.clone()), &mut Budget::default()) { break; }
+            if scan.advance(&self.vm.line_view(index, window.clone()), &mut Budget::default()) { break; }
         }
         self.line_plan_value(index, scan.plan)
     }

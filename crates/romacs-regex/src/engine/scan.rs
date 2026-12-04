@@ -93,7 +93,8 @@ pub(crate) fn build_literal_prefilter(pattern: &CompiledPattern) -> Option<Liter
             "case-folded literal prefilter"
         );
     }
-    Some(LiteralPrefilter { pf, offset: 0 })
+    let max_len = literals.iter().map(Vec::len).max().unwrap_or(0);
+    Some(LiteralPrefilter { pf, offset: 0, max_len })
 }
 
 /// The literals one of which every match of PATTERN starts with, as the

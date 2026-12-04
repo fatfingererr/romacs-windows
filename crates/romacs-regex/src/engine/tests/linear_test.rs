@@ -325,6 +325,7 @@ fn a_search_from_inside_a_character_starts_at_the_next_one() {
         0,
         None,
         usize::MAX,
+        false,
     );
     let linear::SearchOutcome::Found(start, regs) = found else {
         panic!("`.` matches the `a`");

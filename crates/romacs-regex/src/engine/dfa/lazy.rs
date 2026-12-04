@@ -89,12 +89,15 @@ pub struct SearchSyntax {
     /// `syntax-propertize` (`usize::MAX`: none).  A candidate the DFA cannot
     /// decide below it is left to the matcher.
     pub read_limit: usize,
+    /// True when `stop` is a tentative right horizon (bytes exist past `stop`).
+    pub horizon: bool,
 }
 
 impl SearchSyntax {
     const PLAIN: Self = Self {
         positional: false,
         read_limit: usize::MAX,
+        horizon: false,
     };
 }
 
@@ -201,7 +204,15 @@ impl ExistenceDfa {
             } else {
                 usize::MAX
             },
+            horizon: false,
         };
+    }
+
+    /// Cap reads before an artificial right horizon `stop` so no DFA transition
+    /// inspects or closes across `stop`.
+    pub fn set_horizon(&mut self, stop: usize) {
+        self.search.horizon = true;
+        self.search.read_limit = self.search.read_limit.min(stop.saturating_sub(1));
     }
 
     #[inline]
@@ -869,6 +880,10 @@ impl ExistenceDfa {
                     return Exists::Unknown;
                 }
             };
+            if search.horizon && d + len >= stop {
+                self.counters.frontier_unknown += 1;
+                return Exists::Unknown;
+            }
             self.fit_classes();
             row = self.row_of(row_index);
             let next = if d == special {
@@ -882,22 +897,12 @@ impl ExistenceDfa {
                 }
             };
             match next {
-                MATCH => {
-                    self.counters.bytes += (d - p) as u64;
-                    return Exists::Yes;
-                }
-                DEAD => {
-                    self.counters.bytes += (d - p) as u64;
-                    return Exists::No { consumed: d - p };
-                }
+                MATCH => { self.counters.bytes += (d - p) as u64; return Exists::Yes; }
+                DEAD => { self.counters.bytes += (d - p) as u64; return Exists::No { consumed: d - p }; }
                 live => {
                     if d + len > stop {
-                        // The character straddles the stop: no path that
-                        // consumed it can end or go on.
                         self.counters.bytes += (d + len - p) as u64;
-                        return Exists::No {
-                            consumed: d + len - p,
-                        };
+                        return Exists::No { consumed: d + len - p };
                     }
                     row = live;
                     d += len;

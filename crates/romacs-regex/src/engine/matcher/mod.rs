@@ -19,21 +19,15 @@ use crate::engine::matcher::route::{force_backtrack, force_pike, take_pike_fallb
 use crate::engine::pattern::{CompiledPattern, MatchRegisters};
 use crate::engine::syntax::SyntaxLookup;
 
+/// Result of an anchored match whose right edge may be a tentative horizon.
+#[derive(Debug, PartialEq, Eq)]
+pub enum HorizonMatch {
+    Found(usize, MatchRegisters),
+    NotFound,
+    HitHorizon,
+}
+
 /// Match a compiled pattern against input text.
-///
-/// This is the core matching function, equivalent to GNU's `re_match_2_internal`.
-///
-/// # Arguments
-/// * `pattern` - Compiled bytecode pattern
-/// * `text` - Input text to match against
-/// * `pos` - Starting position in text
-/// * `stop` - End of matching region
-/// * `syntax` - Syntax table for `\w`, `\b`, `\sC` etc.
-/// * `point` - Buffer point position (for `\=` / AtDot)
-///
-/// # Returns
-/// * `Some(end_pos)` if matched — end position of the match
-/// * `None` if no match
 pub fn re_match(
     pattern: &CompiledPattern,
     text: &[u8],
@@ -42,9 +36,25 @@ pub fn re_match(
     syntax: &dyn SyntaxLookup,
     point: usize,
 ) -> Option<(usize, MatchRegisters)> {
+    match re_match_horizon(pattern, text, pos, stop, syntax, point, false) {
+        HorizonMatch::Found(end, regs) => Some((end, regs)),
+        HorizonMatch::NotFound | HorizonMatch::HitHorizon => None,
+    }
+}
+
+/// [`re_match`] with an optional tentative right horizon at `stop`.
+pub fn re_match_horizon(
+    pattern: &CompiledPattern,
+    text: &[u8],
+    pos: usize,
+    stop: usize,
+    syntax: &dyn SyntaxLookup,
+    point: usize,
+    horizon: bool,
+) -> HorizonMatch {
     clear_matcher_overflow();
     crate::host::rearm_quit_poll();
-    re_match_candidate(pattern, text, pos, stop, syntax, point)
+    re_match_candidate(pattern, text, pos, stop, syntax, point, horizon)
 }
 
 /// The per-thread `MatchScratch`, leased out of its cell for one search and
@@ -111,36 +121,28 @@ fn re_match_candidate(
     stop: usize,
     syntax: &dyn SyntaxLookup,
     point: usize,
-) -> Option<(usize, MatchRegisters)> {
+    horizon: bool,
+) -> HorizonMatch {
     let mut regs = MatchRegisters::default();
-    let end = MATCH_SCRATCH.with(|cell| match cell.try_borrow_mut() {
-        Ok(mut scratch) => re_match_candidate_in(
-            {
-                let scratch = scratch.get_or_insert_with(Box::default);
-                scratch.parity_abandoned = false;
-                scratch.work_budget = u64::MAX;
-                scratch
-            },
-            pattern,
-            text,
-            pos,
-            stop,
-            syntax,
-            point,
-            &mut regs,
-        ),
-        Err(_) => re_match_candidate_in(
-            &mut MatchScratch::default(),
-            pattern,
-            text,
-            pos,
-            stop,
-            syntax,
-            point,
-            &mut regs,
-        ),
-    })?;
-    Some((end, regs))
+    let mut run = |scratch: &mut MatchScratch| {
+        scratch.parity_abandoned = false;
+        scratch.work_budget = u64::MAX;
+        scratch.horizon = horizon;
+        scratch.hit_horizon = false;
+        let end = re_match_candidate_in(scratch, pattern, text, pos, stop, syntax, point, &mut regs);
+        let hit = scratch.hit_horizon;
+        scratch.horizon = false;
+        (end, hit)
+    };
+    let (end, hit) = MATCH_SCRATCH.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut scratch) => run(scratch.get_or_insert_with(Box::default)),
+        Err(_) => run(&mut MatchScratch::default()),
+    });
+    match (end, hit) {
+        (Some(end), _) => HorizonMatch::Found(end, regs),
+        (None, true) => HorizonMatch::HitHorizon,
+        (None, false) => HorizonMatch::NotFound,
+    }
 }
 
 /// One match attempt on a caller-held scratch: the search loop borrows the
@@ -162,8 +164,9 @@ pub(crate) fn re_match_candidate_in(
     point: usize,
     regs: &mut MatchRegisters,
 ) -> Option<usize> {
+    scratch.hit_horizon = false;
     if pattern.linear.eligible() && force_pike() {
-        return pike_match_into(pattern, text, pos, stop, syntax, point, regs);
+        return pike_match_into(scratch, pattern, text, pos, stop, syntax, point, regs);
     }
     let budgeted = pattern.linear.eligible() && !force_backtrack();
     let result = re_match_internal(
@@ -198,6 +201,10 @@ fn pike_fallback_into(
     regs: &mut MatchRegisters,
 ) -> Option<usize> {
     let outcome = linear::run_anchored(pattern, text, pos, stop, syntax, point);
+    if scratch.horizon && outcome.reach >= stop {
+        scratch.hit_horizon = true;
+        return None;
+    }
     scratch.work = scratch
         .work
         .saturating_add(outcome.reach.saturating_sub(pos) as u64);
@@ -227,9 +234,11 @@ fn pike_fallback_into(
     Some(end)
 }
 
-/// [`pike_match`] with [`re_match_candidate_in`]'s out-parameter protocol.
+/// Anchored Pike VM match with [`re_match_candidate_in`]'s out-parameter protocol.
 #[cold]
+#[allow(clippy::too_many_arguments)]
 fn pike_match_into(
+    scratch: &mut MatchScratch,
     pattern: &CompiledPattern,
     text: &[u8],
     pos: usize,
@@ -238,7 +247,12 @@ fn pike_match_into(
     point: usize,
     regs: &mut MatchRegisters,
 ) -> Option<usize> {
-    let (end, found) = pike_match(pattern, text, pos, stop, syntax, point)?;
+    let outcome = linear::run_anchored(pattern, text, pos, stop, syntax, point);
+    if scratch.horizon && outcome.reach >= stop {
+        scratch.hit_horizon = true;
+        return None;
+    }
+    let (end, found) = outcome.found?;
     *regs = found;
     Some(end)
 }
@@ -283,25 +297,6 @@ pub fn re_match_internal(
             regs,
         )
     }
-}
-
-// ---------------------------------------------------------------------------
-// The linear-time matcher (`linear.rs`): the backtracker's fallback for one
-// catastrophic candidate, and `re_search`'s engine for a whole forward search
-// once the candidate loop has done more work than the text justifies.
-// ---------------------------------------------------------------------------
-
-/// Anchored leftmost-first match of a linear-eligible pattern starting
-/// exactly at `pos`.  Byte-exact with `re_match_internal` for such patterns.
-pub fn pike_match(
-    pattern: &CompiledPattern,
-    text: &[u8],
-    pos: usize,
-    stop: usize,
-    syntax: &dyn SyntaxLookup,
-    point: usize,
-) -> Option<(usize, MatchRegisters)> {
-    linear::run_anchored(pattern, text, pos, stop, syntax, point).found
 }
 
 #[cfg(test)]

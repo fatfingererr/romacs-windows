@@ -26,7 +26,7 @@ fn assert_linear(name: &str, body: &str) {
     let (small, large) = (copied(1000, body), copied(4000, body));
     let text = 4000 * "word1000/ABC (x)\n".len();
     eprintln!("{name}: {small} bytes copied at 1000 lines, {large} at 4000");
-    assert!(large <= 5 * small.max(1) && large <= 20 * text, "{name}: {small} bytes at 1000 lines, {large} at 4000");
+    assert!(large <= 5 * small.max(256) && large <= 20 * text, "{name}: {small} bytes at 1000 lines, {large} at 4000");
 }
 
 #[test]

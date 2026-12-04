@@ -12,9 +12,6 @@ use unicode_segmentation::UnicodeSegmentation;
 
 /// The store buffer type backing both multibyte and unibyte VM buffers.
 pub(crate) type StoreBuf = StoreBuffer<StoreVal>;
-#[path = "text_gap.rs"]
-mod gap;
-pub(crate) use gap::{GapText, SearchView};
 
 #[cfg(any(test, feature = "test-hooks"))]
 thread_local! {
@@ -88,10 +85,6 @@ impl Unshown {
 #[derive(Clone, romacs_snapshot::Snapshot)]
 pub struct TextBody {
     store: StoreBuf,
-    /// The text kept contiguous for regexp searches across edits (text_gap.rs).
-    /// Built lazily on the first regexp search, never on insert.
-    #[snapshot(fresh)]
-    search: gap::SearchView,
     /// The open edit entry: the revision and the unchanged bounds of the
     /// writes since a command step last took it (typing.rs).
     edits: crate::typing::EditEntry,
@@ -131,7 +124,6 @@ impl TextBody {
         let had_intervals = !store.props_is_empty();
         Self {
             store,
-            search: Default::default(),
             edits: Default::default(),
             cursor: std::cell::RefCell::new(romacs_store::ReadCursor::default()),
             had_intervals,
@@ -787,56 +779,23 @@ pub(crate) fn char_start_in(bytes: &[u8], base: usize, end: usize) -> usize {
 /// Borrow the contiguous GNU-internal bytes from AT to the end of its chunk;
 /// for a multibyte raw chunk, returns the leading ASCII prefix (empty on a raw byte).
 pub(crate) fn store_chunk_from(text: &romacs_store::Text, at: usize) -> &[u8] {
-    if at >= text.len_bytes() {
-        return &[];
-    }
-    let Some((slice, start)) = text.cursor().slice_at(at) else {
-        return &[];
-    };
-    let off = at - start;
-    match slice {
-        Slice::Utf8(s) => s.as_bytes().get(off..).unwrap_or(&[]),
-        Slice::Verbatim(b) => b.get(off..).unwrap_or(&[]),
-        Slice::Raw(b) if !text.is_multibyte() => b.get(off..).unwrap_or(&[]),
-        Slice::Raw(_) => {
-            let Some((Slice::Raw(b), _)) = text
-                .chunks(at..text.len_bytes())
-                .ok()
-                .and_then(|mut it| it.next())
-            else {
-                return &[];
-            };
-            let ascii = b.iter().take_while(|&&c| c < 0x80).count();
-            &b[..ascii]
-        }
-    }
+    if at >= text.len_bytes() { return &[]; }
+    let mut cur = text.cursor();
+    if let Some((b, start)) = cur.internal_bytes_at(at) { return b.get(at - start..).unwrap_or(&[]); }
+    let Some((Slice::Raw(b), _)) = cur.chunks_in(at..text.len_bytes()).next() else { return &[]; };
+    &b[..b.iter().take_while(|&&c| c < 0x80).count()]
 }
 
 /// Borrow the contiguous GNU-internal bytes of the chunk holding the byte
 /// before END, up to END, and its GNU start byte.
 pub(crate) fn store_chunk_before(text: &romacs_store::Text, end: usize) -> (&[u8], usize) {
-    if end == 0 || end > text.len_bytes() {
-        return (&[], end);
-    }
-    let Some((slice, start)) = text.cursor().slice_at(end - 1) else {
-        return (&[], end);
-    };
-    match slice {
-        Slice::Utf8(s) => (&s.as_bytes()[..end - start], start),
-        Slice::Verbatim(b) => (&b[..end - start], start),
-        Slice::Raw(b) if !text.is_multibyte() => (&b[..end - start], start),
-        Slice::Raw(_) => {
-            let Some((Slice::Raw(b), _)) = text
-                .chunks(start..end)
-                .ok()
-                .and_then(|mut it| it.next())
-            else {
-                return (&[], end);
-            };
-            let ascii = b.iter().rev().take_while(|&&c| c < 0x80).count();
-            (&b[b.len() - ascii..], end - ascii)
-        }
-    }
+    if end == 0 || end > text.len_bytes() { return (&[], end); }
+    let mut cur = text.cursor();
+    if let Some((b, start)) = cur.internal_bytes_at(end - 1) { return (&b[..end - start], start); }
+    let Some((_, start)) = cur.slice_at(end - 1) else { return (&[], end); };
+    let Some((Slice::Raw(b), _)) = cur.chunks_in(start..end).next() else { return (&[], end); };
+    let ascii = b.iter().rev().take_while(|&&c| c < 0x80).count();
+    (&b[b.len() - ascii..], end - ascii)
 }
 
 /// A text as it stood, for a thread of its own: O(1) persistent store snapshot.
@@ -1401,7 +1360,6 @@ impl TextBody {
         let end_chars = self.len_chars();
         let piece = Piece::plain(s);
         let _ = self.apply_store_replace(end..end, piece, before_markers)?;
-        self.search.replace(end..end, || Cow::Borrowed(s.as_bytes()));
         self.edit_derived(end_chars, end_chars, chars);
         Ok(())
     }
@@ -1415,7 +1373,6 @@ impl TextBody {
         let start = self.store.text().char_of_byte(r.start.0);
         let end = self.store.text().char_of_byte(r.end.0);
         let inserted = piece.len_chars();
-        self.search.replace(r.start.0..r.end.0, || piece.to_internal());
         let emptied = self.apply_store_replace(r.start.0..r.end.0, piece, before_markers)?;
         self.edit_derived(start, end, inserted);
         Ok((end - start + inserted, emptied))
@@ -1425,7 +1382,6 @@ impl TextBody {
         let start = self.store.text().char_of_byte(r.start.0);
         let end = self.store.text().char_of_byte(r.end.0);
         let inserted = piece.len_chars();
-        self.search.replace(r.start.0..r.end.0, || piece.to_internal());
         self.apply_store_rewrite(r.start.0..r.end.0, piece)?;
         self.edit_derived(start, end, inserted);
         Ok(())
@@ -1508,33 +1464,6 @@ impl TextBody {
     #[inline]
     pub(crate) fn char_end_at(&self, at: usize) -> usize {
         at + self.char_width_at(at)
-    }
-    /// A run of the text holding NEED within BOUNDS that [`Self::search_bytes`]
-    /// reads contiguously in GNU's internal form: built lazily on the first
-    /// regexp search and kept up to date by each edit (text_gap.rs).
-    pub(crate) fn search_window(&mut self, need: Range<usize>, bounds: Range<usize>) -> Range<usize> {
-        let view = match &mut self.search.0 {
-            Some(view) => view,
-            empty => empty.insert(gap::GapText::from_store(self.store.text())),
-        };
-        view.window(need, bounds)
-    }
-    /// A search window covering NEED within BOUNDS without building or moving
-    /// the search view (so `&self` suffices and the buffer entry stays clean).
-    pub(crate) fn clean_search_window(&self, need: Range<usize>, bounds: Range<usize>) -> Option<Range<usize>> {
-        self.search.clean_window(need, bounds)
-    }
-    /// The bytes of WINDOW, a run [`Self::search_window`] or
-    /// [`Self::clean_search_window`] gave since the last edit.
-    pub(crate) fn search_bytes(&self, window: Range<usize>) -> &[u8] {
-        match &self.search.0 {
-            Some(view) => view.slice(window),
-            None => &[],
-        }
-    }
-    /// Drop the lazy search view when a batch edit would move most of it.
-    pub(crate) fn discard_contiguous_views(&mut self) {
-        self.search.0 = None;
     }
     /// R of the text in GNU's internal form; borrowed when one non-expanded chunk holds it.
     pub fn internal(&self, r: Range<ByteOffset>) -> Result<Cow<'_, [u8]>> {
@@ -1819,7 +1748,6 @@ impl TextBody {
         let start = self.store.text().char_of_byte(r.start.0);
         let end = self.store.text().char_of_byte(r.end.0);
         let inserted = piece.len_chars();
-        self.search.overwrite(r.start.0..r.end.0, || piece.to_internal());
         self.apply_store_overwrite(r.start.0..r.end.0, piece)?;
         self.edit_derived(start, end, inserted);
         Ok(())
@@ -1854,10 +1782,8 @@ impl TextBody {
         }
         Ok(GraphemeOffset(text[..at.0].graphemes(true).count()))
     }
-    pub(crate) fn storage_bytes(&self, capacity: bool) -> usize {
-        self.store.props().count() * 64
-            + self.len_bytes()
-            + self.search.storage_bytes(capacity)
+    pub(crate) fn storage_bytes(&self, _capacity: bool) -> usize {
+        self.store.props().count() * 64 + self.len_bytes()
     }
 
     /// Raw stored annotations, including explicit nil; no visual defaults.
@@ -2197,17 +2123,6 @@ mod tests {
         for at in (0..8192).step_by(8) {
             let got = text.store().props_ref_at(at + 6).and_then(|(s, _)| s.get(sk)).map(|p| pool.resolve(&p.value));
             assert_eq!(got, Some(Value::TRUE));
-        }
-    }
-
-    #[test]
-    fn store_edits_do_not_build_search_view() {
-        let mut text = crate::text::Text::new("aλЖ🙂\n".repeat(4096).as_bytes()).unwrap();
-        for _ in 0..100 {
-            text.replace(ByteOffset(1)..ByteOffset(3), "λ".as_bytes()).unwrap();
-            text.narrow(ByteOffset(0)..ByteOffset(10)).unwrap();
-            assert!(text.search.0.is_none(), "editing/narrowing built SearchView");
-            text.widen();
         }
     }
 
