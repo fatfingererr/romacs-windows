@@ -33,12 +33,12 @@
 (require 'romacs-browser-log)
 (require 'romacs-browser-url)
 (require 'romacs-browser-hint)
+(require 'romacs-browser-kill)
 (require 'romacs-browser-view)
 (require 'romacs-browser-pointer)
 
 (declare-function romacs-browser--go "prims/browser.rs" (id how))
 (declare-function romacs-browser--key "prims/browser.rs" (id event &optional editing))
-(declare-function romacs-browser--text "prims/browser.rs" (id string))
 (declare-function romacs-browser-page-state "prims/browser.rs" (id))
 (declare-function romacs-term-passthrough-keymap "romacs-term" (exceptions &optional command))
 
@@ -110,6 +110,14 @@ CEF scales pages by 1.2^level, so 0.5 is roughly 10% per step."
                ("C-=" . romacs-browser-zoom-in)
                ("C--" . romacs-browser-zoom-out)
                ("C-0" . romacs-browser-zoom-reset)
+               ("C-y" . romacs-browser-yank)
+               ("M-y" . romacs-browser-yank-from-kill-ring)
+               ("M-w" . romacs-browser-kill-ring-save)
+               ("C-w" . romacs-browser-kill-region)
+               ("<remap> <yank>" . romacs-browser-yank)
+               ("<remap> <yank-from-kill-ring>" . romacs-browser-yank-from-kill-ring)
+               ("<remap> <kill-ring-save>" . romacs-browser-kill-ring-save)
+               ("<remap> <kill-region>" . romacs-browser-kill-region)
                ("<remap> <self-insert-command>" . romacs-browser-send-key)
                ("<remap> <scroll-up-command>" . romacs-browser-scroll-page-down)
                ("<remap> <scroll-down-command>" . romacs-browser-scroll-page-up)
@@ -131,9 +139,21 @@ the next key as is, and unbound keys go to the page.")
 
 (defvar romacs-browser-insert-map
   (let ((map (make-sparse-keymap)))
-    (define-key map (kbd "C-g") 'romacs-browser-normal)
-    (define-key map (kbd "<escape>") 'romacs-browser-normal)
-    (define-key map (kbd "C-q") 'romacs-browser-send-next-key)
+    (dolist (binding
+             '(("C-g" . romacs-browser-normal)
+               ("<escape>" . romacs-browser-normal)
+               ("C-q" . romacs-browser-send-next-key)
+               ("C-y" . romacs-browser-yank)
+               ("M-y" . romacs-browser-yank-from-kill-ring)
+               ("M-w" . romacs-browser-kill-ring-save)
+               ("C-w" . romacs-browser-kill-region)
+               ("C-k" . romacs-browser-kill-line)
+               ("<remap> <yank>" . romacs-browser-yank)
+               ("<remap> <yank-from-kill-ring>" . romacs-browser-yank-from-kill-ring)
+               ("<remap> <kill-ring-save>" . romacs-browser-kill-ring-save)
+               ("<remap> <kill-region>" . romacs-browser-kill-region)
+               ("<remap> <kill-line>" . romacs-browser-kill-line)))
+      (define-key map (kbd (car binding)) (cdr binding)))
     (romacs-browser-bind-pointer map))
   "Keys of a browser buffer in Insert that stay with Romacs, above the
 generated bindings that send every other key to the page.")
@@ -549,11 +569,6 @@ to; as in `quoted-insert', C-g is read, not a quit."
   (interactive nil romacs-browser-mode)
   (let ((page (romacs-browser--page)))
     (romacs-browser--key page (let ((inhibit-quit t)) (read-event "Send key: ")))))
-
-(defun romacs-browser-yank ()
-  "Send the latest kill to the page as typed text."
-  (interactive nil romacs-browser-mode)
-  (romacs-browser--text (romacs-browser--page) (current-kill 0)))
 
 (defun romacs-browser--scroll (key)
   "Scroll this page by sending it KEY, a key symbol."
