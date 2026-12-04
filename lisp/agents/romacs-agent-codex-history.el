@@ -33,23 +33,6 @@
        ((or "user_message" "task_complete" "token_count") t)
        ("item_completed" (equal (romacs-agent-codex-history--field object "payload" "item" "type") "UserMessage"))))))
 
-(defun romacs-agent-codex-history--files (dir limit)
-  "Codex's rollouts under DIR, newest days first, until LIMIT are found:
-\(PATH SIZE MTIME)."
-  (let ((files nil) (count 0))
-    (cl-flet ((under (parent) (and (file-directory-p parent) (reverse (directory-files parent t "\\`[0-9]+\\'")))))
-      (catch 'enough
-        (dolist (year (under (expand-file-name "sessions" dir)))
-          (dolist (month (under year))
-            (dolist (day (under month))
-              (dolist (entry (directory-files-and-attributes day t "\\`rollout-.*\\.jsonl\\'" t))
-                (cl-incf count)
-                (push (list (car entry) (file-attribute-size (cdr entry))
-                            (float-time (file-attribute-modification-time (cdr entry))))
-                      files))
-              (when (>= count limit) (throw 'enough nil)))))))
-    files))
-
 (defun romacs-agent-codex-history--find (dir id)
   "Codex's rollout of thread ID under DIR, whatever day it began, or nil."
   (car (file-expand-wildcards (expand-file-name (format "sessions/*/*/*/rollout-*-%s.jsonl" id) dir))))

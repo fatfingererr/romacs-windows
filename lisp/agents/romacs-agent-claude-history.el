@@ -35,18 +35,6 @@ result, an injected context)."
   "Whether Claude Code's transcript line OBJECT is a message's."
   (member (gethash "type" object) '("user" "message" "assistant")))
 
-(defun romacs-agent-claude-history--files (dir _limit)
-  "Claude Code's transcripts under DIR: (PATH SIZE MTIME)."
-  (let ((projects (expand-file-name "projects" dir)) (files nil))
-    (when (file-directory-p projects)
-      (dolist (project (directory-files projects t "\\`[^.]"))
-        (when (file-directory-p project)
-          (dolist (entry (directory-files-and-attributes project t "\\`[0-9a-f-]\\{36\\}\\.jsonl\\'" t))
-            (push (list (car entry) (file-attribute-size (cdr entry))
-                        (float-time (file-attribute-modification-time (cdr entry))))
-                  files)))))
-    files))
-
 (defun romacs-agent-claude-history--find (dir id)
   "Claude Code's transcript of session ID under DIR, in whichever
 project it was run, or nil."
