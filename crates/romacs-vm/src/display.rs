@@ -356,6 +356,7 @@ pub(super) struct DisplayState {
     bar_line: Option<(usize, u64)>,
     /// The bar's last expansion and what it depended on (`Vm::bar_key').
     pub(super) bar_cache: Option<(status_bar::BarKey, StatusBarSnapshot)>,
+    pub(super) bar_expanded: Option<status_bar::BarKey>,
     /// Advanced by `force-mode-line-update' and `set-buffer-modified-p':
     /// GNU's `update_mode_lines'; the bar's segment cache is dropped.
     pub(crate) mode_line_epoch: u64,
@@ -540,6 +541,7 @@ impl DisplayState {
     pub(crate) fn forget_status_bar(&mut self) {
         self.bar_line = None;
         self.bar_cache = None;
+        self.bar_expanded = None;
     }
     /// Forget a deleted window's last publication. Ids are monotonic and never
     /// reused, so without this the map grows for the life of the VM.
@@ -630,6 +632,7 @@ impl DisplayState {
             bar_fit: None,
             bar_line: None,
             bar_cache: None,
+            bar_expanded: None,
             mode_line_epoch: 0,
             frame_revision: 0,
             invalidations: 0,

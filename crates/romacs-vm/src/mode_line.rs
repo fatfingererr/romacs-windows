@@ -58,7 +58,7 @@ pub(super) struct Band {
     pub props: Vec<(Range<usize>, Projected)>,
     /// The properties projected: all for a string, the painted ones for
     /// the status bar, none for a window's band.
-    projected: &'static [&'static str],
+    pub(super) projected: &'static [&'static str],
     pub target: Target,
     /// GNU's `mode_line_elt_no` for a string: the count of elements entered
     /// so far, and the count each piece was stored under, its
@@ -228,17 +228,21 @@ fn propertize_of(plist: &Form, names: &'static [&'static str]) -> Option<std::sy
     (face.is_some() || !projected.is_empty()).then(|| std::sync::Arc::new(Propertize { face, projected: std::sync::Arc::new(projected) }))
 }
 
-/// OUTER's projected properties over OWN's: an enclosing `:propertize'
-/// wins (display_mode_element), else the string's own show.
-fn merged(outer: Option<&Propertize>, own: Option<&Own>) -> Option<Projected> {
-    let outer = outer.map(|o| &o.projected).filter(|p| !p.is_empty());
-    let own = own.map(|o| &o.projected).filter(|p| !p.is_empty());
+fn merge_projected(outer: Option<&Projected>, own: Option<&Projected>) -> Option<Projected> {
+    let outer = outer.filter(|p| !p.is_empty());
+    let own = own.filter(|p| !p.is_empty());
     match (outer, own) {
         (None, None) => None,
         (Some(p), None) | (None, Some(p)) => Some(p.clone()),
         (Some(outer), Some(own)) => Some(std::sync::Arc::new(outer.iter().cloned()
             .chain(own.iter().filter(|(name, _)| !outer.iter().any(|(o, _)| o == name)).cloned()).collect())),
     }
+}
+
+/// OUTER's projected properties over OWN's: an enclosing `:propertize'
+/// wins (display_mode_element), else the string's own show.
+fn merged(outer: Option<&Propertize>, own: Option<&Own>) -> Option<Projected> {
+    merge_projected(outer.map(|o| &o.projected), own.map(|o| &o.projected))
 }
 
 /// The `face` of a `:propertize` plist: a face symbol, or the first symbol of
@@ -293,6 +297,13 @@ impl Band {
     fn push_piece(&mut self, s: &str, outer: Option<&Propertize>, own: Option<&Own>) {
         let face = outer.and_then(|o| o.face.as_ref()).or_else(|| own.and_then(|o| o.face.as_ref()));
         self.push(s, face, merged(outer, own).as_ref());
+    }
+
+    /// Append pre-rendered text S with FACE and OWN_PROPS directly into the
+    /// band without re-parsing `%`-constructs (e.g. Ediff wrapping the native bar).
+    pub(super) fn push_spliced(&mut self, s: &str, outer: Option<&Propertize>, face: Option<&String>, own_props: Option<&Projected>) {
+        let face = outer.and_then(|o| o.face.as_ref()).or(face);
+        self.push(s, face, merge_projected(outer.map(|o| &o.projected), own_props).as_ref());
     }
 
     /// Append S, the characters from START of a string whose own
@@ -382,6 +393,14 @@ impl Vm {
     /// Preserve executable object constants in collector-traced handles.
     pub(super) fn mode_line_form(&self, value: Value) -> Form {
         self.expansion_form(value, 0).unwrap_or(Form::Vector(vec![]))
+    }
+
+    /// Whether EXPR is `romacs-mode-line-format''s status-bar marker eval.
+    fn is_status_bar_marker_eval(&self, expr: &Form) -> Result<bool> {
+        let is_call = |f: &Form| matches!(f, Form::List(xs) if xs.len() == 1 && matches!(&xs[0], Form::Sym(s) if s == "romacs--status-bar-text"));
+        Ok(is_call(expr) || matches!(expr, Form::List(xs) if xs.len() == 3
+            && matches!(&xs[0], Form::Sym(s) if s == "or") && is_call(&xs[1])
+            && self.ml_string(&xs[2])?.is_some_and(|s| s.is_empty())))
     }
 
     /// A string element's text. A string with text properties reaches the
@@ -646,6 +665,10 @@ impl Vm {
                                 break;
                             }
                             if let Some((expression, _)) = split(cdr) {
+                                if self.is_status_bar_marker_eval(&expression)? {
+                                    n += self.splice_native_bar(band, state, precision - n, props.as_deref())?;
+                                    break;
+                                }
                                 // GNU `dsafe_eval`: an error displays as nil.
                                 self.ml_elt_restarted();
                                 self.display_state.mode_line_evals += 1;

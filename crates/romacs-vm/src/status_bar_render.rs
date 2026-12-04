@@ -45,6 +45,9 @@ impl BarFaces {
         self.by_name.push((name.to_owned(), h));
         h
     }
+    fn name_of(&self, handle: FaceHandle) -> Option<&String> {
+        self.by_name.iter().find_map(|(n, h)| (*h == Some(handle)).then_some(n))
+    }
     fn color(&mut self, vm: &Vm, ft: &super::super::FaceTable, name: &str) -> Option<([u8; 3], [u8; 3])> {
         if let Some((_, c)) = self.colors.iter().find(|(n, _)| n == name) { return *c; }
         let c = vm.band_face(ft, name, self.base_name).map(|h| { let f = ft.face(h); (f.foreground, f.background) });
@@ -61,19 +64,17 @@ impl BarFaces {
 
 type ProcKey = (u64, u64, u64);
 type SlowKey = (u64, u64, u64, u64, usize);
-pub(super) type CustomKey = (u64, u64, u64, u64, u64, bool, (u32, u32), i64, (usize, usize), ProcKey, (u64, u64, usize));
 
 #[derive(Default)]
 struct SlowCache {
     global_mode: Option<(SlowKey, Band)>, minor_modes: Option<(SlowKey, Band)>,
     major_mode: Option<((u64, u64, u64, u64, u64, u64), Band)>,
     process: Option<((u64, u64, u64, ProcKey, u64, u64), Band)>,
-    custom: Option<(CustomKey, Band)>,
 }
 
 #[derive(Clone, Copy)]
 enum ClickPiece { Plain(usize), BufferName(usize), Var(usize, usize), Band(u8, usize) }
-enum ClickRecord { None, Custom, Native(Vec<ClickPiece>) }
+enum ClickRecord { None, Custom(Band), Native(Vec<ClickPiece>) }
 
 /// Persistent status bar caches kept on `Vm::status_bar_parts'.
 pub(crate) struct BarState {
@@ -138,7 +139,7 @@ fn text_columns(s: &str, rule: Option<&WidthRule>) -> usize {
     s.chars().map(|c| if ('\u{FE000}'..='\u{FE0FF}').contains(&c) { 1 } else { rule.map_or(1, |r| r.width(c as u32)) }).sum()
 }
 
-fn assemble_bar(pieces: &[PieceOut], columns: usize, window: u64, focused: bool, palette: Vec<Face>) -> (StatusBarSnapshot, Vec<ClickPiece>) {
+fn kept_pieces(pieces: &[PieceOut], columns: usize) -> Vec<bool> {
     let mut width: usize = pieces.iter().map(|p| p.width).sum();
     let mut keep = vec![true; pieces.len()];
     if width > columns {
@@ -146,6 +147,11 @@ fn assemble_bar(pieces: &[PieceOut], columns: usize, window: u64, focused: bool,
         ranked.sort_by_key(|&(prio, i)| (prio, std::cmp::Reverse(i)));
         for (_, i) in ranked { if width <= columns { break; } keep[i] = false; width -= pieces[i].width; }
     }
+    keep
+}
+
+fn assemble_bar(pieces: &[PieceOut], columns: usize, window: u64, focused: bool, palette: Vec<Face>) -> (StatusBarSnapshot, Vec<ClickPiece>) {
+    let keep = kept_pieces(pieces, columns);
     let (mut utf8, mut face_runs, mut segments, mut clicks) = (String::with_capacity(96), Vec::with_capacity(12), Vec::with_capacity(pieces.len()), Vec::with_capacity(pieces.len()));
     for (i, p) in pieces.iter().enumerate() {
         if !keep[i] || p.text.is_empty() { continue; }
@@ -541,25 +547,103 @@ impl Vm {
         Ok(bar)
     }
 
+    fn piece_click_props(&mut self, buf: Value, clicks: &[ClickPiece], slow: &SlowCache, wanted: &'static [&'static str]) -> Result<Vec<(std::ops::Range<usize>, mode_line::Projected)>> {
+        if wanted.is_empty() { return Ok(vec![]); }
+        let bands = [slow.global_mode.as_ref().map(|x| &x.1), slow.minor_modes.as_ref().map(|x| &x.1),
+                     slow.major_mode.as_ref().map(|x| &x.1), slow.process.as_ref().map(|x| &x.1)];
+        let keys: Vec<_> = wanted.iter().map(|&n| (n, self.intern_property_key(n))).collect();
+        let (mut out, mut at) = (vec![], 0usize);
+        for &c in clicks {
+            let n = match c {
+                ClickPiece::Plain(n) => n,
+                ClickPiece::BufferName(n) => {
+                    let map = self.known_var(Known::ModeLineBufferIdentificationKeymap);
+                    if wanted.contains(&"local-map") && !matches!(map, Value::NIL | Value::UNBOUND) {
+                        out.push((at..at + n, std::sync::Arc::new(vec![("local-map", std::sync::Arc::new(Form::Object(crate::handle::FormObject::new(self, map))))])));
+                    }
+                    n
+                }
+                ClickPiece::Var(slot, n) => {
+                    if let Ok(src) = self.bar_var(slot, buf) && let Some(Object::String(s)) = self.object_if(src) && s.properties.has_intervals() {
+                        for (r, vals) in s.properties.runs(ByteOffset(0)..ByteOffset(s.bytes().len().min(n))) {
+                            let (b0, b1) = (at + r.start.0, at + r.end.0.min(n));
+                            let ps: Vec<_> = vals.into_iter().filter(|(_, v)| *v != Value::NIL)
+                                .filter_map(|(k, v)| keys.iter().find(|(_, kid)| *kid == k).map(|&(name, _)| (name, std::sync::Arc::new(Form::Object(crate::handle::FormObject::new(self, v)))))).collect();
+                            if b0 < b1 && !ps.is_empty() { out.push((b0..b1, std::sync::Arc::new(ps))); }
+                        }
+                    }
+                    n
+                }
+                ClickPiece::Band(idx, n) => {
+                    if let Some(b) = bands.get(idx as usize).copied().flatten() {
+                        for (r, props) in &b.props {
+                            let ps: Vec<_> = props.iter().filter(|(name, _)| wanted.contains(name)).cloned().collect();
+                            if r.start < r.end && !ps.is_empty() { out.push((at + r.start..at + r.end, std::sync::Arc::new(ps))); }
+                        }
+                    }
+                    n
+                }
+            };
+            at += n;
+        }
+        Ok(out)
+    }
+
+    /// Splice rendered native bar pieces directly into an enclosing Band without
+    /// re-parsing `%`-constructs, preserving faces and projected click properties.
+    pub(in super::super) fn splice_native_bar(&mut self, band: &mut Band, state: &mode_line::SpecState, precision: i64,
+                                    outer: Option<&mode_line::Propertize>) -> Result<i64> {
+        let (win, buf) = (self.selected_window_value()?, self.buffer_cell());
+        let cols = state.clip.unwrap_or_else(|| (self.window(win).map_or(0, |w| w.width) / self.window_state.column.max(1)).max(1) as usize);
+        let (window_id, table) = (self.window(win)?.id, self.window_faces(win)?);
+        let mut local = BarState::default();
+        let pk = self.buffer_process_key(buf);
+        let (pieces, faces, _) = self.render_native_pieces(&mut local, win, buf, window_id, cols, &table, (self.display_state.face_revision, table.id()), pk)?;
+        let live_buf = self.buffer_cell();
+        let keep = kept_pieces(&pieces, cols);
+        let mut written = 0i64;
+        for (i, p) in pieces.iter().enumerate() {
+            if !keep[i] || p.text.is_empty() || (precision > 0 && written >= precision) { continue; }
+            let limit = if precision > 0 { p.text.char_indices().nth((precision - written) as usize).map_or(p.text.len(), |(b, _)| b) } else { p.text.len() };
+            let props = if band.target == Target::NoProp { vec![] } else { self.piece_click_props(live_buf, &p.clicks, &local.slow, band.projected)? };
+            let mut cuts: Vec<usize> = std::iter::once(0).chain(std::iter::once(limit))
+                .chain(p.runs.iter().flat_map(|r| [r.bytes.start, r.bytes.end]))
+                .chain(props.iter().flat_map(|(r, _)| [r.start, r.end]))
+                .filter(|&b| b <= limit).collect();
+            cuts.sort_unstable(); cuts.dedup();
+            for w in cuts.windows(2) {
+                let (a, b) = (w[0], w[1]);
+                if a >= b { continue; }
+                let face = p.runs.iter().find(|r| r.bytes.start <= a && a < r.bytes.end).and_then(|r| faces.name_of(r.face));
+                let own_p = props.iter().find(|(r, _)| r.start <= a && a < r.end).map(|(_, pr)| pr);
+                band.push_spliced(&p.text[a..b], outer, face, own_p);
+                written += p.text[a..b].chars().count() as i64;
+            }
+        }
+        Ok(written)
+    }
+
     pub(super) fn render_native_bar_text(&mut self, owner: Value, buf: Value, columns: usize) -> Result<String> {
         let mut state = BarState::default();
         let (window, table) = (self.window(owner)?.id, self.window_faces(owner)?);
-        let (pieces, faces, _) = self.render_native_pieces(&mut state, owner, buf, window, columns, &table, (self.display_state.face_revision, table.id()), (0, 0, 0))?;
+        let pk = self.buffer_process_key(buf);
+        let (pieces, faces, _) = self.render_native_pieces(&mut state, owner, buf, window, columns, &table, (self.display_state.face_revision, table.id()), pk)?;
         Ok(assemble_bar(&pieces, columns, window, true, faces.palette).0.text.utf8)
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn render_custom_bar(&mut self, mut owner: Value, format: Value, window: u64, focused: bool, columns: usize,
-                                    table: &super::super::TableRef, face_key: (u64, u64), custom_key: CustomKey) -> Result<StatusBarSnapshot> {
+    pub(super) fn render_custom_bar(&mut self, owner: Value, format: Value, window: u64, focused: bool, columns: usize,
+                                    table: &super::super::TableRef, face_key: (u64, u64)) -> Result<StatusBarSnapshot> {
         let mut state = self.status_bar_parts.take().map(|super::super::BarParts(s)| s).unwrap_or_default();
-        let mut buf = self.window(owner)?.buffer;
-        let band = self.cached_band(&mut state.slow.custom, custom_key, &mut owner, &mut buf, columns, |vm, _| Ok(Some(vm.band_format_form(format))))?;
+        let buf = self.window(owner)?.buffer;
+        let fmt = self.band_format_form(format);
+        let band = self.window_line(owner, buf, columns, |vm, st| vm.mode_line_bar_band(&fmt, st))?;
         let mut faces = match state.faces.take() { Some(f) if f.key == face_key => f, _ => BarFaces::for_table(self, self.face_table(table), face_key)? };
         let (mut utf8, mut face_runs) = (String::with_capacity(band.text.len()), Vec::with_capacity(band.runs.len()));
         Self::append_band(self, &band, &mut faces, self.face_table(table), &mut utf8, &mut face_runs);
         let palette = faces.palette.clone();
         state.cached_pieces.clear();
-        (state.faces, state.motion_meta, state.click) = (Some(faces), None, ClickRecord::Custom);
+        (state.faces, state.motion_meta, state.click) = (Some(faces), None, ClickRecord::Custom(band));
         self.status_bar_parts = Some(super::super::BarParts(state));
         Ok(StatusBarSnapshot { x: 0, y: 0, width: 0, height: 0, text: TextSlice { extends: vec![], utf8, face_runs, raw: vec![] },
                                face: FaceHandle(0), faces: palette, window, focused, marks: BandMarks::default() })
@@ -569,7 +653,7 @@ impl Vm {
         let Some(super::super::BarParts(state)) = self.status_bar_parts.take() else { return Ok(None) };
         let res = match &state.click {
             ClickRecord::None => Ok(None),
-            ClickRecord::Custom => state.slow.custom.as_ref().map(|(_, b)| self.mode_line_string(b, Value::NIL)).transpose(),
+            ClickRecord::Custom(band) => self.mode_line_string(band, Value::NIL).map(Some),
             ClickRecord::Native(pieces) => self.build_native_click(buf, pieces, &state.slow).map(Some),
         };
         self.status_bar_parts = Some(super::super::BarParts(state));

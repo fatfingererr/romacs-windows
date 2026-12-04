@@ -838,16 +838,13 @@ fn v21r_bar_contracts_and_zero_eval_on_motion() {
     // 2. Buffer-local mode-line-format nil hides the bar.
     eval(&mut vm, "(setq-local mode-line-format nil)");
     assert!(snapshot(&mut vm).status_bar.is_none(), "nil hides the bar");
-    // 3. Buffer-local custom mode-line-format caches across motion, updates on force-mode-line-update.
-    eval(&mut vm, "(progn (defvar c-runs 0) (setq-local mode-line-format '(\"CUST:\" (:eval (progn (setq c-runs (1+ c-runs)) \"ok\")))))");
-    assert_eq!(bar(&mut vm).text.utf8, "CUST:ok");
+    // 3. Buffer-local custom mode-line-format formats fresh on each redisplay (tracks point/%l/%c/:eval).
+    eval(&mut vm, "(progn (defvar c-runs 0) (setq-local mode-line-format '(\"CUST:%l:%c \" (:eval (progn (setq c-runs (1+ c-runs)) (format \"p%d\" (point)))))))");
+    assert_eq!(bar(&mut vm).text.utf8, "CUST:1:5 p6");
     let c0: i64 = eval(&mut vm, "c-runs").parse().unwrap();
-    eval(&mut vm, "(forward-char 1)");
-    assert_eq!(bar(&mut vm).text.utf8, "CUST:ok");
-    assert_eq!(eval(&mut vm, "c-runs").parse::<i64>().unwrap(), c0, "custom format does not re-eval on C-f");
-    eval(&mut vm, "(force-mode-line-update)");
-    bar(&mut vm);
-    assert_eq!(eval(&mut vm, "c-runs").parse::<i64>().unwrap(), c0 + 1, "custom format updates on force-mode-line-update");
+    eval(&mut vm, "(forward-char 2)");
+    assert_eq!(bar(&mut vm).text.utf8, "CUST:1:7 p8", "custom format updates %l:%c and :eval on motion");
+    assert!(eval(&mut vm, "c-runs").parse::<i64>().unwrap() > c0);
     eval(&mut vm, "(kill-local-variable 'mode-line-format)");
     // 4. User :var and :function :on segments invalidate on their variable/hook only.
     eval(&mut vm, "(progn (defvar u-var \"V1\") (defvar u-src \"S1\") (defvar u-calls 0)
@@ -1035,4 +1032,127 @@ fn s7_owner_width_rule_unibyte_modified_and_gc_safe_click() {
     assert_eq!(click, "t");
     eval(&mut vm, "(progn (set-buffer-modified-p nil) (kill-buffer))");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// R2-1: Ediff wrapping `romacs-mode-line-format' splices rendered pieces directly
+/// without reparsing `%` (so `NN%` is preserved) and keeps click properties
+/// (such as `which-func''s `local-map' and `help-echo').
+#[test]
+fn r2_1_ediff_marker_splices_without_reparse_and_keeps_clicks() {
+    let mut vm = romacs_lines();
+    eval(&mut vm, "(progn (switch-to-buffer (get-buffer-create \"ed-pct\"))
+        (dotimes (i 120) (insert (format \"line %d\\n\" i)))
+        (goto-char (point-min)) (forward-line 40) (set-window-start (selected-window) (point))
+        (defvar ed-wf-map (let ((m (make-sparse-keymap))) (define-key m [mode-line mouse-1] #'ignore) m))
+        (setq mode-line-misc-info (list (propertize \"[my-fn]\" 'face 'bold 'local-map ed-wf-map 'help-echo \"fn tip\")))
+        (setq-local mode-line-format (list \" A: \" romacs-mode-line-format)))");
+    let shown = bar(&mut vm).text.utf8;
+    assert!(shown.starts_with(" A: "), "{shown:?}");
+    assert!(shown.contains('%') && shown.contains("[my-fn]"), "percent and which-func must survive splice: {shown:?}");
+    let click = eval(&mut vm, "(let* ((t0 (romacs--status-bar-target 1)) (s (cadr t0)) (pos (string-search \"[my-fn]\" s)))
+        (list (not (null (string-search \"%\" s))) (and pos (eq (get-text-property pos 'local-map s) ed-wf-map))
+              (and pos (equal (get-text-property pos 'help-echo s) \"fn tip\"))))");
+    assert_eq!(click, "(t t t)");
+    let fml = eval(&mut vm, "(let* ((noninteractive nil) (s (format-mode-line mode-line-format)) (pos (string-search \"[my-fn]\" s)))
+        (list (not (null (string-search \"%\" s))) (and pos (eq (get-text-property pos 'local-map s) ed-wf-map))))");
+    assert_eq!(fml, "(t t)");
+}
+
+/// R2-2: `window_line' captures the non-selected owner window's point BEFORE
+/// switching `frame.selected', uses it for the entire nested expansion, and
+/// restores the selected window's buffer point afterwards.
+#[test]
+fn r2_2_temporary_selection_preserves_owner_window_point() {
+    let mut vm = romacs_lines();
+    eval(&mut vm, "(progn (switch-to-buffer (get-buffer-create \"same-buf\"))
+        (dotimes (i 40) (insert (format \"row %d\\n\" i)))
+        (defvar r2-w1 (selected-window))
+        (defvar r2-w2 (split-window-right))
+        (set-window-buffer r2-w2 (current-buffer))
+        (goto-char (point-min)) (forward-line 24)
+        (set-window-point r2-w1 (point))
+        (select-window r2-w2) (goto-char (point-min))
+        (setq-local mode-line-format (list \"L%l:\" '(:eval (format \"P%d \" (line-number-at-pos))) romacs-mode-line-format))
+        ;; Minibuffer active with owner = r2-w1 (line 25) while buffer point is at r2-w2 (line 1).
+        (setq romacs--minibuf-level 1 romacs--minibuf-selected-window r2-w1)
+        (select-window (minibuffer-window)))");
+    let shown = bar(&mut vm).text.utf8;
+    assert!(shown.starts_with("L25:P25 "), "owner window point (line 25) must govern %l and :eval: {shown:?}");
+    assert!(shown.contains("25:0 "), "nested native bar must also see line 25: {shown:?}");
+    eval(&mut vm, "(progn (setq romacs--minibuf-level 0) (select-window r2-w2))");
+    assert_eq!(eval(&mut vm, "(line-number-at-pos)"), "1", "selected window's buffer point must be restored");
+}
+
+/// R2-3: Disabling `flymake-mode' in a C buffer clears foreign diagnostics in an
+/// open header via `flymake--clear-foreign-diags' and updates the exact count to 0.
+#[test]
+fn r2_3_flymake_teardown_clears_foreign_header_count() {
+    let mut vm = romacs_lines();
+    let dir = std::env::temp_dir().join(format!("romacs-r2-3-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (c_file, h_file) = (dir.join("m.c"), dir.join("m.h"));
+    std::fs::write(&c_file, "#include \"m.h\"\nint x;\n").unwrap();
+    std::fs::write(&h_file, "int err_here;\n").unwrap();
+    eval(&mut vm, &format!("(progn (require 'flymake) (setq trusted-content :all)
+        (defvar r23-h (find-file-noselect {:?}))
+        (defvar r23-c (find-file-noselect {:?}))
+        (defun r23-backend (report &rest _)
+          (funcall report (list (flymake-make-diagnostic r23-h 1 4 :error \"hdr\"))))
+        (with-current-buffer r23-h (flymake-mode 1))
+        (switch-to-buffer r23-c)
+        (setq-local flymake-diagnostic-functions '(r23-backend))
+        (flymake-mode 1) (flymake-start))",
+        h_file.to_str().unwrap(), c_file.to_str().unwrap()));
+    eval(&mut vm, "(switch-to-buffer r23-h)");
+    let diag_text = |vm: &mut Vm| {
+        let shown = bar(vm);
+        let seg = shown.marks.segments.iter().find(|s| s.name == "diagnostics").expect("diagnostics segment");
+        shown.text.utf8[seg.bytes.clone()].chars().filter(|c| c.is_ascii_digit()).collect::<String>()
+    };
+    assert_eq!(diag_text(&mut vm), "100", "header must show 1 error, 0 warnings, 0 notes");
+    eval(&mut vm, "(with-current-buffer r23-c (flymake-mode -1))");
+    assert_eq!(diag_text(&mut vm), "000", "disabling flymake in C buffer must clear foreign count in header to 000");
+    eval(&mut vm, "(progn (with-current-buffer r23-c (kill-buffer)) (with-current-buffer r23-h (flymake-mode -1) (kill-buffer)))");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// R2-4: Global write to a watched variable refreshes buffer-local `:function'
+/// segments in every buffer that has one, and refreshes `:local nil' once.
+#[test]
+fn r2_4_global_variable_trigger_refreshes_all_locals_and_global_once() {
+    let mut vm = romacs_lines();
+    eval(&mut vm, "(progn (defvar r24-v \"A\") (defvar r24-gcalls 0)
+        (defvar r24-b1 (get-buffer-create \"r24-1\"))
+        (defvar r24-b2 (get-buffer-create \"r24-2\"))
+        (setopt romacs-status-bar-segments
+                (append romacs-status-bar-segments
+                        '((r24l :function (lambda () (concat \" L:\" (buffer-name) \"=\" r24-v)) :on (r24-v) :local t)
+                          (r24g :function (lambda () (setq r24-gcalls (1+ r24-gcalls)) (concat \" G:\" r24-v)) :on (r24-v) :local nil)))))");
+    eval(&mut vm, "(switch-to-buffer r24-b1)");
+    assert!(bar(&mut vm).text.utf8.contains("L:r24-1=A"));
+    eval(&mut vm, "(switch-to-buffer r24-b2)");
+    assert!(bar(&mut vm).text.utf8.contains("L:r24-2=A"));
+    let g0: i64 = eval(&mut vm, "r24-gcalls").parse().unwrap();
+    eval(&mut vm, "(setq-default r24-v \"B\")");
+    assert_eq!(eval(&mut vm, "r24-gcalls").parse::<i64>().unwrap(), g0 + 1, "global segment must refresh exactly once");
+    assert!(bar(&mut vm).text.utf8.contains("L:r24-2=B") && bar(&mut vm).text.utf8.contains("G:B"));
+    eval(&mut vm, "(switch-to-buffer r24-b1)");
+    assert!(bar(&mut vm).text.utf8.contains("L:r24-1=B"), "other buffer's local segment must also refresh on global write");
+}
+
+/// R2-5: `ielm-change-working-buffer' (`C-c C-b`) calls `force-mode-line-update'
+/// so IELM's cached `mode-line-process' immediately reflects the new working buffer.
+#[test]
+fn r2_5_ielm_change_working_buffer_updates_status_bar() {
+    let mut vm = romacs_lines();
+    eval(&mut vm, "(progn (require 'ielm)
+        (defvar r25-b1 (get-buffer-create \"ielm-w1\"))
+        (defvar r25-b2 (get-buffer-create \"ielm-w2\"))
+        (switch-to-buffer (get-buffer-create \"*ielm-test*\"))
+        (setq-local ielm-working-buffer r25-b1)
+        (setq-local mode-line-process '(\":%s on \" (:eval (buffer-name ielm-working-buffer)))))");
+    assert!(bar(&mut vm).text.utf8.contains("on ielm-w1"));
+    eval(&mut vm, "(ielm-change-working-buffer r25-b2)");
+    let after = bar(&mut vm).text.utf8;
+    assert!(after.contains("on ielm-w2"), "ielm-change-working-buffer must invalidate cached mode-line-process: {after:?}");
 }

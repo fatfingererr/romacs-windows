@@ -81,31 +81,36 @@ impl Vm {
     pub(crate) fn status_bar_snapshot(&mut self, frame: u64) -> Result<Option<StatusBarSnapshot>> {
         let Some(BarPlan { owner, focused, window, columns, format, table, place: (x, y, width, height), key }) = self.status_bar_plan(frame)? else {
             self.display_state.bar_line = None;
+            self.display_state.bar_expanded = None;
             return Ok(None);
         };
         let place = |bar: StatusBarSnapshot| StatusBarSnapshot { x, y, width, height, ..bar };
+        let own_slot = self.known_slot(Known::RomacsModeLineFormat);
+        let own = format != Value::NIL && self.var(own_slot) == format;
+        if !own {
+            self.display_state.bar_cache = None;
+            let bar = self.render_custom_bar(owner, format, window, focused, columns, &table, key.faces)?;
+            self.display_state.bar_line = Some((bar.text.utf8.chars().count(), window));
+            self.display_state.bar_expanded = Some(key);
+            return Ok(Some(place(bar)));
+        }
         if let Some((known, bar)) = &self.display_state.bar_cache && *known == key {
+            self.display_state.bar_expanded = Some(key);
             return Ok(Some(place(bar.clone())));
         }
         let buffer = self.window(owner)?.buffer;
-        let own_slot = self.known_slot(Known::RomacsModeLineFormat);
-        let own = format != Value::NIL && self.var(own_slot) == format;
-        if own && !key.line.mark_active
+        if !key.line.mark_active
             && self.display_state.bar_cache.as_ref().is_some_and(|(k, _)| k.same_except_motion(&key))
             && let Some(bar) = self.render_motion_bar(buffer, window, focused, columns, key.line.point.max(1) as usize, key.line.start.max(1) as usize)?
         {
             self.display_state.bar_line = Some((bar.text.utf8.chars().count(), window));
+            self.display_state.bar_expanded = Some(key.clone());
             self.display_state.bar_cache = Some((key, bar.clone()));
             return Ok(Some(place(bar)));
         }
-        let bar = if own {
-            self.render_native_bar(owner, buffer, window, focused, columns, &table, key.faces, key.line.proc)?
-        } else {
-            let l = &key.line;
-            let ck: render::CustomKey = (l.id, l.buffer, l.name_hash, l.format, l.modiff, l.modified, l.size, l.start, l.accessible, l.proc, (key.epoch, key.collections, columns));
-            self.render_custom_bar(owner, format, window, focused, columns, &table, key.faces, ck)?
-        };
+        let bar = self.render_native_bar(owner, buffer, window, focused, columns, &table, key.faces, key.line.proc)?;
         self.display_state.bar_line = Some((bar.text.utf8.chars().count(), window));
+        self.display_state.bar_expanded = Some(key.clone());
         self.display_state.bar_cache = Some((key, bar.clone()));
         Ok(Some(place(bar)))
     }
@@ -129,7 +134,7 @@ impl Vm {
     }
 
     pub(crate) fn status_bar_expanded(&self) -> Option<BarKey> {
-        self.display_state.bar_cache.as_ref().map(|(key, _)| key.clone())
+        self.display_state.bar_expanded.clone()
     }
 
     /// The window title's format, and what a format of `%b' depends on.
@@ -164,7 +169,7 @@ impl Vm {
         Ok((key, table))
     }
 
-    fn buffer_process_key(&mut self, buf: Value) -> (u64, u64, u64) {
+    pub(super) fn buffer_process_key(&mut self, buf: Value) -> (u64, u64, u64) {
         let slot = self.known_slot(Known::ProcessAlist);
         let mut tail = match self.var(slot) { Value::UNBOUND => Value::NIL, v => v };
         while let Ok((pair, rest)) = self.cons_pair(tail) {
@@ -208,7 +213,7 @@ impl Vm {
             let win = self.selected_window_value()?;
             let buf = self.buffer_cell();
             let cols = (self.window(win)?.width / self.window_state.column.max(1)).max(1) as usize;
-            return self.render_native_bar_text(win, buf, cols).map(Some);
+            return Ok(Some(self.render_native_bar_text(win, buf, cols)?.replace('%', "%%")));
         }
         let top = self.selected_top_frame();
         if self.top_geometry(top).map_or(0, |g| g.status_reserved) == 0 { return Ok(None); }
@@ -233,14 +238,30 @@ impl Vm {
         Ok(Some(bar.shown_text(&places, column)))
     }
 
-    /// Run F with WINDOW selected and BUFFER current, keeping roots on a GC-traced
-    /// stack so nested expansions (Ediff wrapping the marker) never clobber outer state.
+    fn set_buffer_point_clamped(&mut self, buffer: Value, pos: i64) -> Result<()> {
+        let pos = pos.max(1) as usize;
+        match self.object_mut(buffer)? {
+            Object::Buffer(b) => {
+                let acc = b.accessible();
+                let (begv, zv) = (b.char_of_byte(acc.start)?.0 + 1, b.char_of_byte(acc.end)?.0 + 1);
+                b.point = b.byte_of_char(crate::coordinates::CharOffset(pos.clamp(begv, zv) - 1))?;
+            }
+            Object::ByteBuffer(b) => b.point = crate::coordinates::ByteOffset((pos - 1).clamp(b.restriction.start.0, b.restriction.end.0)),
+            _ => return Err("buffer required".into()),
+        }
+        Ok(())
+    }
+
+    /// Run F with WINDOW selected, WINDOW's point installed in BUFFER, and BUFFER current,
+    /// keeping roots on a GC-traced stack so nested expansions never clobber outer state.
     pub(super) fn window_line<T>(&mut self, window: Value, buffer: Value, columns: usize,
                                  f: impl FnOnce(&mut Vm, &mode_line::SpecState) -> Result<T>) -> Result<T> {
         let stack = self.slot("#:vm2-status-bar-stack");
         let saved_buf = self.buffer_cell();
-        let frame = self.frame_value_peek();
-        let saved_sel = self.frame(frame)?.selected;
+        let saved_sel = self.frame(self.frame_value_peek())?.selected;
+        let swap_pt = window != saved_sel && self.window(window)?.buffer == buffer;
+        let target_pt = swap_pt.then(|| self.window_point_value(window)?.as_integer()).transpose()?;
+        let saved_pt = swap_pt.then(|| self.buffer_point_position(buffer)).transpose()?;
         let entry = self.list_value(&[window, buffer, saved_buf, saved_sel]);
         let prev = match self.var(stack) { Value::UNBOUND => Value::NIL, v => v };
         let pushed = self.alloc_cons(entry, prev);
@@ -249,11 +270,14 @@ impl Vm {
         self.display_state.building_band = true;
         self.display_state.formatting_band += 1;
         let outcome = (|| {
-            let [_, below] = self.window_dividers(window)?;
-            let text_height = self.window(window)?.height.saturating_sub(below);
-            self.set_buffer_cell(buffer);
-            self.frame_mut(self.frame_value_peek())?.selected = window;
-            let mut state = self.mode_line_state_values(window, buffer, text_height)?;
+            let (win, r1) = self.cons_pair(self.cons_pair(self.var(stack))?.0)?;
+            let (buf, _) = self.cons_pair(r1)?;
+            let [_, below] = self.window_dividers(win)?;
+            let text_height = self.window(win)?.height.saturating_sub(below);
+            if let Some(pt) = target_pt { self.set_buffer_point_clamped(buf, pt)?; }
+            self.set_buffer_cell(buf);
+            self.frame_mut(self.frame_value_peek())?.selected = win;
+            let mut state = self.mode_line_state_values(win, buf, text_height)?;
             state.clip = Some(columns);
             f(self, &state)
         })();
@@ -261,9 +285,10 @@ impl Vm {
         self.display_state.building_band = prev_building;
         if let Ok((top, rest)) = self.cons_pair(self.var(stack)) {
             self.set_var(stack, if rest == Value::NIL { Value::UNBOUND } else { rest });
-            if let Ok((_, r1)) = self.cons_pair(top) && let Ok((_, r2)) = self.cons_pair(r1)
+            if let Ok((_, r1)) = self.cons_pair(top) && let Ok((buf_v, r2)) = self.cons_pair(r1)
                 && let Ok((old_buf, r3)) = self.cons_pair(r2) && let Ok((old_sel, _)) = self.cons_pair(r3)
             {
+                if let Some(pt) = saved_pt && self.buffer_state(buf_v).is_ok_and(|b| b.live) { let _ = self.set_buffer_point_clamped(buf_v, pt); }
                 if self.window(old_sel).is_ok_and(|w| w.live()) { self.frame_mut(self.frame_value_peek())?.selected = old_sel; }
                 if self.buffer_state(old_buf).is_ok_and(|b| b.live) { self.set_buffer_cell(old_buf); }
             }
@@ -279,7 +304,7 @@ impl Vm {
         let Some(bar) = bar else { return Ok(false) };
         if !self.display_state.hosted || !self.has_layout_host() { return Ok(false); }
         let revision = self.display_state.face_revision;
-        let table_id = self.display_state.bar_cache.as_ref().map_or(0, |(k, _)| k.faces.1);
+        let table_id = self.display_state.bar_cache.as_ref().map_or(u64::MAX, |(k, _)| k.faces.1);
         let mut mask = 1u64;
         let mut fits_mask = bar.faces.len() <= 64;
         for run in &bar.text.face_runs {

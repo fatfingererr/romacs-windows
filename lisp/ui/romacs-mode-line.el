@@ -53,9 +53,9 @@
 (defun romacs-status-bar--glyph (name &optional face)
   "Return icon NAME in FACE from `romacs-icon', or empty string."
   (or (and (fboundp 'romacs-icon) (romacs-icon name face)) ""))
-(defun romacs-status-bar--fire (trig &optional arg)
-  "Invoke every refresher registered for TRIG with optional ARG."
-  (dolist (f (cddr (gethash trig romacs-status-bar--triggers))) (if arg (funcall f arg) (funcall f))))
+(defun romacs-status-bar--fire (trig &optional ev)
+  "Invoke every refresher registered for TRIG with optional variable event EV."
+  (dolist (f (cddr (gethash trig romacs-status-bar--triggers))) (funcall f ev)))
 (defun romacs-status-bar--refresh-mode-icon ()
   "Refresh `romacs-status-bar--mode-icon' in the current buffer."
   (let ((g (or (and (fboundp 'romacs-icons-for-mode) (romacs-icons-for-mode major-mode))
@@ -83,8 +83,7 @@
                                       (with-current-buffer (window-buffer w) (romacs-status-bar--fire trig)))))
                       ((eq kind 'hook) (lambda (&rest _) (romacs-status-bar--fire trig)))
                       (t (lambda (s v o w) (when (memq o '(set makunbound))
-                                             (with-current-buffer (if (buffer-live-p w) w (current-buffer))
-                                               (cl-progv (list s) (list (and (eq o 'set) v)) (romacs-status-bar--fire trig (null w))))))))))
+                                             (romacs-status-bar--fire trig (list w s (and (eq o 'set) v)))))))))
         (if (eq kind 'hook) (add-hook trig cb 90) (add-variable-watcher trig cb))
         (setq rec (puthash trig (list kind cb) romacs-status-bar--triggers))))
     (push run (cddr rec))))
@@ -92,10 +91,19 @@
 (defun romacs-status-bar--wire-fn (name fn triggers local)
   "Wire `:function' segment NAME calling FN on TRIGGERS, local when LOCAL."
   (let* ((var (intern (format "romacs-status-bar--seg-%s" name)))
-         (run (lambda (&rest _)
-                (let ((v (condition-case err (funcall fn) (error (message "Status-bar `%s': %S" name err) nil))))
-                  (unless (equal-including-properties v (and (boundp var) (symbol-value var)))
-                    (set var v) (force-mode-line-update (not local)))))))
+         (eval1 (lambda (all)
+                  (let ((v (condition-case err (funcall fn) (error (message "Status-bar `%s': %S" name err) nil))))
+                    (unless (equal-including-properties v (and (boundp var) (symbol-value var)))
+                      (set var v) (force-mode-line-update (or all (not local)))))))
+         (run (lambda (&optional ev)
+                (pcase-let ((`(,w ,s ,val) ev))
+                  (cond
+                   ((not local) (if s (cl-progv (list s) (list val) (funcall eval1 t)) (funcall eval1 t)))
+                   ((buffer-live-p w) (with-current-buffer w (cl-progv (list s) (list val) (funcall eval1 nil))))
+                   (s (dolist (b (buffer-list))
+                        (when (or (local-variable-p var b) (eq b (current-buffer)))
+                          (with-current-buffer b (if (local-variable-p s b) (funcall eval1 t) (cl-progv (list s) (list val) (funcall eval1 t)))))))
+                   (t (funcall eval1 nil)))))))
     (unless (boundp var) (set-default var nil))
     (when local (make-variable-buffer-local var))
     (dolist (trig (if local (cons 'after-change-major-mode-hook triggers) triggers))
@@ -110,7 +118,7 @@
     (dolist (item romacs-status-bar-segments)
       (when (consp item)
         (let* ((spec (cdr item)) (var (plist-get spec :var)) (fn (plist-get spec :function)))
-          (when var (romacs-status-bar--register var 'var (lambda (&optional all) (force-mode-line-update all))))
+          (when var (romacs-status-bar--register var 'var (lambda (&optional ev) (force-mode-line-update (or (null ev) (null (car ev)))))))
           (when fn (romacs-status-bar--wire-fn (car item) fn (plist-get spec :on) (if (plist-member spec :local) (plist-get spec :local) t)))))))
   (setq romacs-status-bar--spec-epoch (1+ romacs-status-bar--spec-epoch))
   (force-mode-line-update t))
@@ -144,7 +152,8 @@
          (bufs (lambda ()
                  (let ((out (list (current-buffer))))
                    (when st (maphash (lambda (f ds)
-                                       (when-let* ((b (or (and (stringp f) (find-buffer-visiting f))
+                                       (when-let* ((b (or (and (bufferp f) f)
+                                                          (and (stringp f) (find-buffer-visiting f))
                                                           (cl-some (lambda (d) (and (flymake--diag-overlay d) (overlay-buffer (flymake--diag-overlay d)))) ds))))
                                          (when (buffer-live-p b) (cl-pushnew b out :test #'eq))))
                                      (flymake--state-foreign-diags st)))
@@ -156,7 +165,8 @@
 
 (with-eval-after-load 'flymake
   (advice-add 'flymake--publish-diagnostics :around #'romacs-status-bar--around-flymake)
-  (advice-add 'flymake--clear-state :around #'romacs-status-bar--around-flymake))
+  (advice-add 'flymake--clear-state :around #'romacs-status-bar--around-flymake)
+  (advice-add 'flymake--clear-foreign-diags :around #'romacs-status-bar--around-flymake))
 
 (defcustom romacs-status-bar-name-width 48 "Maximum columns for the status bar's buffer name."
   :type 'natnum :set (lambda (s v) (set-default-toplevel-value s v) (force-mode-line-update t)))

@@ -251,7 +251,9 @@ evaluated.  You can achieve the same effect with a call to
   (interactive "bSet working buffer to: ")
   (let ((buffer (get-buffer buf)))
     (if (and buffer (buffer-live-p buffer))
-        (setq ielm-working-buffer buffer)
+        (progn
+          (setq ielm-working-buffer buffer)
+          (force-mode-line-update))
       (error "No such buffer: %S" buf)))
   (ielm-print-working-buffer))
 
