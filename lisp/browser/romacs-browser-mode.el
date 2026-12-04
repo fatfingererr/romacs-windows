@@ -72,14 +72,14 @@
                ("y" . romacs-browser-copy-hint-url) ("o" . romacs-browser-open)
                ("O" . romacs-browser-open-new-buffer)
                ("C-l" . romacs-browser-open) ("M-l" . romacs-browser-open-new-buffer)
-               ("l" . romacs-browser-back) ("C-b" . romacs-browser-back)
-               ("r" . romacs-browser-forward) ("C-f" . romacs-browser-forward)
+               ("l" . romacs-browser-back) ("r" . romacs-browser-forward)
                ("g" . romacs-browser-reload) ("C-c C-r" . romacs-browser-reload)
                ("w" . romacs-browser-copy-url) ("C-c C-u" . romacs-browser-copy-url)
                ("C-c C-l" . romacs-browser-copy-hint-url)
                ("i" . romacs-browser-insert) ("C-c C-i" . romacs-browser-insert)
                ("n" . romacs-browser-scroll-line-down) ("C-n" . romacs-browser-scroll-line-down)
                ("p" . romacs-browser-scroll-line-up) ("C-p" . romacs-browser-scroll-line-up)
+               ("C-b" . romacs-browser-scroll-left) ("C-f" . romacs-browser-scroll-right)
                ("SPC" . romacs-browser-scroll-page-down) ("DEL" . romacs-browser-scroll-page-up)
                ("<backspace>" . romacs-browser-scroll-page-up)
                ("M-<" . romacs-browser-scroll-top) ("M->" . romacs-browser-scroll-bottom)
@@ -504,6 +504,16 @@ to; as in `quoted-insert', C-g is read, not a quit."
   "Scroll the page up a line, as its Up key does."
   (interactive nil romacs-browser-mode)
   (romacs-browser--scroll 'up))
+
+(defun romacs-browser-scroll-left ()
+  "Scroll the page left, as its Left key does."
+  (interactive nil romacs-browser-mode)
+  (romacs-browser--scroll 'left))
+
+(defun romacs-browser-scroll-right ()
+  "Scroll the page right, as its Right key does."
+  (interactive nil romacs-browser-mode)
+  (romacs-browser--scroll 'right))
 
 (defun romacs-browser-scroll-page-down ()
   "Scroll the page down a screen, as its PageDown key does."
