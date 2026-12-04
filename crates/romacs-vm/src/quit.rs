@@ -40,10 +40,18 @@ pub struct QuitSignal {
     /// wrote it reads it: a host shares its own signal
     /// (`Vm::share_quit_signal`) before it runs a command.
     since: AtomicU64,
-    /// The buffers of commands parked at a wait (`park.rs`), by turn.
+    /// Commands that have parked at a wait (`park.rs`), by turn.
     // CELL(Plain)
     #[snapshot(fresh)]
-    waiting_owners: std::sync::Mutex<std::collections::BTreeMap<u64, u64>>,
+    waiting_owners: std::sync::Mutex<std::collections::BTreeMap<u64, Waiting>>,
+}
+
+/// A command that has parked at a wait: the buffer it owns (a busy buffer
+/// id), and when it first parked, in nanoseconds of [`clock`].
+#[derive(Clone, Copy, Debug, romacs_snapshot::Snapshot)]
+struct Waiting {
+    owner: u64,
+    since: u64,
 }
 
 /// How long a quittable wait blocks between looks at the press count.
@@ -206,17 +214,29 @@ impl QuitSignal {
         Self { word: AtomicU32::new(BUSY), since: AtomicU64::new(0), waiting_owners: Default::default() }
     }
 
-    /// Command TURN, parked at a wait, owns buffer OWNER (a busy buffer id),
-    /// or no longer waits when OWNER is 0.
+    /// Command TURN, parked at a wait, owns buffer OWNER (a busy buffer id)
+    /// until it ends (`end_waiting`), since it first parked, however often
+    /// it runs on and parks again.
     pub(super) fn set_waiting_owner(&self, turn: u64, owner: u64) {
         if let Ok(mut owners) = self.waiting_owners.lock() {
-            if owner == 0 { owners.remove(&turn); } else { owners.insert(turn, owner); }
+            owners.entry(turn).or_insert(Waiting { owner, since: clock() }).owner = owner;
         }
     }
 
-    /// Buffers with a command parked at a wait, as stable opaque IDs.
+    /// Command TURN has ended: it waits no more.
+    pub(super) fn end_waiting(&self, turn: u64) {
+        if let Ok(mut owners) = self.waiting_owners.lock() { owners.remove(&turn); }
+    }
+
+    /// The commands that have parked at a wait and not ended.
+    fn parked(&self) -> Vec<Waiting> {
+        self.waiting_owners.lock().map(|waiting| waiting.values().copied().collect()).unwrap_or_default()
+    }
+
+    /// Buffers with a command that has parked at a wait and not ended, as
+    /// stable opaque IDs.
     pub fn busy_owners(&self) -> Vec<u64> {
-        let mut owners: Vec<u64> = self.waiting_owners.lock().map(|waiting| waiting.values().copied().collect()).unwrap_or_default();
+        let mut owners: Vec<u64> = self.parked().into_iter().map(|waiting| waiting.owner).collect();
         // Several turns wait in one buffer: a key's and the command it waits for.
         owners.sort_unstable();
         owners.dedup();
@@ -346,6 +366,16 @@ impl QuitSignal {
     /// Busy age at the host's already observed event-loop time.
     pub fn busy_for_at(&self, now: EventTime) -> Option<Duration> {
         self.busy_age(clock_at(now))
+    }
+
+    /// How long the busy mark's work has run at the host's event-loop time
+    /// NOW: the evaluator's busy span or a command parked at a wait since
+    /// it first parked, whichever is older. A parked command leaves the
+    /// evaluator idle, but its buffer is busy until it ends.
+    pub fn busy_mark_for_at(&self, now: EventTime) -> Option<Duration> {
+        let now = clock_at(now);
+        let parked = self.parked().into_iter().map(|waiting| Duration::from_nanos(now.saturating_sub(waiting.since))).max();
+        self.busy_age(now).max(parked)
     }
 
     fn busy_age(&self, now: u64) -> Option<Duration> {
@@ -1129,6 +1159,27 @@ mod tests {
         assert_eq!(signal.busy_for_at(sample.plus(Duration::from_secs(3))), Some(Duration::from_secs(3)));
         signal.set_busy(false);
         assert_eq!(signal.busy_for_at(sample), None);
+    }
+
+    #[test]
+    fn a_parked_command_keeps_the_mark_from_its_first_park_until_it_ends() {
+        let signal = QuitSignal::new();
+        signal.set_busy(false);
+        let sample = EventTime::from_observed_instant(crate::host::monotonic());
+        assert_eq!(signal.busy_mark_for_at(sample), None, "idle, nothing parked");
+        signal.set_waiting_owner(7, 31);
+        let first = signal.waiting_owners.lock().unwrap()[&7].since;
+        let later = sample.plus(Duration::from_secs(2));
+        assert!(signal.busy_mark_for_at(later).is_some_and(|age| age >= Duration::from_secs(1)), "parked: marked");
+        assert_eq!(signal.busy_owners(), vec![31]);
+        signal.set_busy(true);
+        signal.set_waiting_owner(7, 31);
+        signal.set_busy(false);
+        assert_eq!(signal.waiting_owners.lock().unwrap()[&7].since, first, "run on and parked again: since its first park");
+        assert_eq!(signal.busy_owners(), vec![31]);
+        signal.end_waiting(7);
+        assert_eq!((signal.busy_owners(), signal.busy_mark_for_at(later)), (vec![], None), "ended: unmarked");
+        assert_eq!(signal.busy_for_at(later), None, "the evaluator's own age ignores parked commands");
     }
 
     #[test]

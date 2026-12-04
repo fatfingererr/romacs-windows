@@ -178,7 +178,6 @@ impl Vm {
             _ => {}
         }
         let mut turn = self.owner_turns.waiting.remove(&id).expect("looked up above");
-        self.mutator.quit.set_waiting_owner(id.0, 0);
         let outer = self.mutator.quit.busy_state();
         let busy = turn.busy.take();
         self.record_buried(&turn);
@@ -246,6 +245,14 @@ impl Vm {
             "a turn settles with no engine running");
         debug_assert_eq!(self.mutator_rest.suspended.len(), usize::from(self.mutator_rest.parked_engine.is_some()),
             "only a parked engine stays suspended");
+        // Its owner is published before the evaluator's idle, which wakes a
+        // shown busy mark to look again: the mark stays on a turn that parks
+        // and goes once it ends.
+        if self.mutator_rest.parked_engine.is_none() {
+            self.mutator.quit.end_waiting(id.0);
+        } else if let Some(owner) = self.owner_turns.owner.and_then(|owner| self.assign_busy_buffer_id(owner)) {
+            self.mutator.quit.set_waiting_owner(id.0, owner);
+        }
         let busy = self.mutator.quit.busy_state();
         if busy != outer { self.restore_busy_state(outer); }
         let Some(parked) = &self.mutator_rest.parked_engine else {
@@ -264,9 +271,6 @@ impl Vm {
         std::mem::swap(&mut self.mutator.quit, &mut turn.mutator.quit);
         self.mutator.process_signals = turn.mutator.process_signals;
         turn.busy = Some(busy);
-        if let Some(owner) = turn.owner().and_then(|owner| self.assign_busy_buffer_id(owner)) {
-            self.mutator.quit.set_waiting_owner(id.0, owner);
-        }
         self.claims_park(id, turn.owner());
         self.fresh_turn_context();
         self.owner_turns.waiting.insert(id, turn);

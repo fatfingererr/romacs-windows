@@ -406,6 +406,112 @@ fn a_work_buffer_a_parked_turn_released_is_free() {
     assert_eq!(text(&mut vm, "t-other"), "worked");
 }
 
+/// A shell child printing a line once a turn waits for it, then staying
+/// alive, writing into BUFFER by FILTER (none: the default insertion), as
+/// `t-proc'.
+fn echo_process(vm: &mut Vm, buffer: &str, filter: &str) {
+    text(vm, &format!("(progn (setq t-proc (start-process \"s\" (get-buffer-create {buffer:?}) \"sh\" \"-c\" \"sleep 0.3; echo x; exec sleep 30\")) {filter})"));
+}
+
+/// A Lisp filter inserting at the end of its process's buffer.
+const LISP_FILTER: &str = "(set-process-filter t-proc (lambda (p s) (with-current-buffer (process-buffer p) (goto-char (point-max)) (insert s))))";
+
+/// Run turn ID on from STEP, its polls answered as the host would, until
+/// DONE holds after a step or the turn no longer waits on a poll.
+fn polled_until(vm: &mut Vm, id: u64, mut step: romacs_vm::CommandStep, mut done: impl FnMut(&mut Vm) -> bool) -> romacs_vm::CommandStep {
+    for _ in 0..100 {
+        let romacs_vm::CommandStep::Waiting(Wait::Poll { fds, .. }) = &step else { return step };
+        if done(vm) { return step; }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let polled = romacs_vm::poll_now(fds).unwrap();
+        step = vm.resume_command_turn(TurnId(id), Woke::Polled(polled)).unwrap();
+    }
+    step
+}
+
+/// A turn that took a process's output into its buffer, by FILTER, then
+/// parked: the filter's write claimed nothing for it (D3), so a key typed
+/// in that buffer runs.
+fn output_received_then_parked(filter: &str) {
+    use romacs_vm::{CommandEvent, CommandStep};
+    let (mut vm, keys, _) = waiting_in_a("(sleep-for 0.01)");
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert!(matches!(vm.resume_command_turn(TurnId(1), Woke::Polled(Vec::new())).unwrap(), CommandStep::Ended(_)));
+    echo_process(&mut vm, "t-C", filter);
+    text(&mut vm, "(global-set-key [f8] (lambda () (interactive) (while (not (accept-process-output t-proc 0.1))) (sleep-for 30)))");
+    keys.press(CommandEvent::Named("f8".into()));
+    let step = vm.run_command_turn(TurnId(10)).unwrap();
+    let step = polled_until(&mut vm, 10, step, |vm| text(vm, "(with-current-buffer \"t-C\" (buffer-size))") != "0");
+    assert!(matches!(step, CommandStep::Waiting(Wait::Poll { .. })), "the turn parked after its output: {step:?}");
+    assert_eq!(text(&mut vm, "(with-current-buffer \"t-C\" (buffer-string))"), "\"x\\n\"");
+    text(&mut vm, "(switch-to-buffer \"t-C\")");
+    assert!(events_turn(&mut vm, &keys, 11, typed("z")), "the key in t-C does not wait");
+    assert!(text(&mut vm, "(buffer-string)").contains('z'), "the key landed");
+    assert_eq!(text(&mut vm, "(romacs-turn-waits)"), "((10 . poll))", "only the parked turn waits, on its poll");
+    text(&mut vm, "(delete-process t-proc)");
+}
+
+#[test]
+fn a_buffer_a_turn_s_process_output_went_into_stays_free() {
+    output_received_then_parked("");
+}
+
+#[test]
+fn a_buffer_a_turn_s_lisp_filter_wrote_stays_free() {
+    output_received_then_parked(LISP_FILTER);
+}
+
+/// A filter running in one turn writes a buffer a parked turn holds: the
+/// write goes through, counted (D3), and the turn runs on to its end.
+fn filter_writes_a_held_buffer(filter: &str) {
+    use romacs_vm::{CommandEvent, CommandStep};
+    let (mut vm, keys, _signal) = waiting_in_a("(sleep-for 30)");
+    echo_process(&mut vm, "t-A", filter);
+    text(&mut vm, "(global-set-key [f8] (lambda () (interactive) (while (not (accept-process-output t-proc 0.1))) (setq t-other 'read)))");
+    keys.press(CommandEvent::Named("f8".into()));
+    let step = vm.run_command_turn(TurnId(2)).unwrap();
+    let step = polled_until(&mut vm, 2, step, |_| false);
+    let state = text(&mut vm, "(list t-other (with-current-buffer \"t-A\" (buffer-string)) (romacs-turn-claim-throughs) (romacs-turn-waits) (process-status t-proc) (romacs-turn-blocks))");
+    assert!(matches!(step, CommandStep::Ended(_)), "the reading turn does not wait on A: {step:?} {state}");
+    assert_eq!(text(&mut vm, "(list t-other (with-current-buffer \"t-A\" (buffer-string)))"), "(read \"xyzx\\n\")");
+    let throughs = text(&mut vm, "(romacs-turn-claim-throughs)");
+    assert!(throughs.contains("(text . 1)"), "the filter's write counted: {throughs}");
+    text(&mut vm, "(delete-process t-proc)");
+}
+
+#[test]
+fn process_output_into_a_held_buffer_goes_through_counted() {
+    filter_writes_a_held_buffer("");
+}
+
+#[test]
+fn a_lisp_filter_writing_a_held_buffer_goes_through_counted() {
+    filter_writes_a_held_buffer(LISP_FILTER);
+}
+
+/// A command that parks, runs on and parks again keeps its buffer busy, and
+/// the mark's age, from its first park until it ends.
+#[test]
+fn a_command_parked_again_stays_marked_from_its_first_park() {
+    use romacs_vm::CommandStep;
+    let (mut vm, _keys, signal) = waiting_in_a("(dotimes (_ 3) (sleep-for 0.05))");
+    let first = romacs_display_protocol::frame_time::EventTime::from_observed_instant(Instant::now());
+    let mut parks = 1;
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        let now = romacs_display_protocol::frame_time::EventTime::from_observed_instant(Instant::now());
+        let age = signal.busy_mark_for_at(now).expect("marked while parked");
+        assert!(age >= now.saturating_since(first), "parked {parks} times: aged from the first park, {age:?}");
+        assert_eq!(signal.busy_owners().len(), 1);
+        match vm.resume_command_turn(TurnId(1), Woke::Polled(Vec::new())).unwrap() {
+            CommandStep::Waiting(_) => parks += 1,
+            CommandStep::Ended(_) => break,
+        }
+    }
+    assert!(parks >= 3, "it parked again: {parks}");
+    assert!(signal.busy_owners().is_empty() && signal.busy_mark_for_at(romacs_display_protocol::frame_time::EventTime::from_observed_instant(Instant::now())).is_none(), "ended: unmarked");
+}
+
 /// C-g in the buffer quits the command holding it, not the keys queued
 /// behind it, which then run (GNU's `cmd_error' keeps type-ahead); a
 /// queued key quit leaves the queue.

@@ -6,7 +6,8 @@
 //! the turns asked, before anything of the write has run; the host resumes
 //! it when the claim is handed on, and the write's primitive runs again. A
 //! write that cannot park (no host turn, a nested engine, a continuation, a
-//! turn inside a minibuffer) goes through, counted by its site.
+//! turn inside a minibuffer) goes through, counted by its site, and so does
+//! a process filter's, which claims nothing (D3).
 use std::collections::BTreeMap;
 
 use romacs_core::claims::Claims;
@@ -34,6 +35,9 @@ pub(crate) struct TurnClaims {
     /// Whether the primitive running now has counted its write through:
     /// one count a call, however many gates its write passes.
     counted: bool,
+    /// A process's output goes into its buffer with no Lisp run
+    /// (`romacs--read-process-output''s quiet insertion): a filter's write.
+    quiet_filter: bool,
 }
 
 impl TurnClaims {
@@ -61,6 +65,10 @@ impl Vm {
         };
         let Some(buffer) = self.claim_id(index) else { return Ok(()) };
         if self.turn_claims.granted == Some(buffer) { return Ok(()); }
+        if self.filtering() {
+            self.count_through(index, site);
+            return Ok(());
+        }
         let claims = &mut self.turn_claims;
         if claims.claims.grant(buffer, turn) {
             claims.granted = Some(buffer);
@@ -83,6 +91,7 @@ impl Vm {
         let Some(buffer) = self.claim_id(index) else { return true };
         let Some(turn) = self.turn_claims.running else { return self.turn_claims.claims.holder(buffer).is_none() };
         if self.turn_claims.granted == Some(buffer) { return true; }
+        if self.filtering() { return self.turn_claims.claims.holder(buffer).is_none_or(|holder| holder == turn); }
         let granted = self.turn_claims.claims.grant(buffer, turn);
         if granted { self.turn_claims.granted = Some(buffer); }
         granted
@@ -101,6 +110,20 @@ impl Vm {
         self.claim_point(index, moved)?;
         self.text_at_mut(index).map_err(Fault::Error)?.set_point(at);
         Ok(())
+    }
+
+    /// Whether a process filter runs now, in the running turn or none: its
+    /// writes claim nothing and go through, counted where another turn
+    /// holds the buffer (D3).
+    fn filtering(&self) -> bool {
+        self.turn_claims.quiet_filter
+            || self.known_slot_peek(crate::known::Known::RomacsFiltering).is_some_and(|slot| self.var(slot) != Value::NIL)
+    }
+
+    /// Process output goes into its buffer with no Lisp run while ON: a
+    /// filter's write (`filtering`).
+    pub(crate) fn set_quiet_filter(&mut self, on: bool) {
+        self.turn_claims.quiet_filter = on;
     }
 
     fn count_through(&mut self, index: usize, site: &'static str) {

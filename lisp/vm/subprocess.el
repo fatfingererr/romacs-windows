@@ -932,6 +932,11 @@ error handling."
       (romacs--proc-read-done proc nread (if (< nread 0) text 0)))
   nread)
 
+(defvar romacs--filtering nil
+  "Non-nil while a process filter runs: its writes claim no buffer for
+the turn it runs in, and go through (`romacs--read-process-output').
+Not in GNU.")
+
 (defvar romacs--process-dispatches nil
   "How many filter and sentinel calls the waits may still make, or nil
 for no bound.  An owner's loop binds it (`romacs--isolate-run-between'),
@@ -966,7 +971,8 @@ reports it."
           (unwind-protect
               (let ((inhibit-quit t)
                     (last-nonmenu-event t)
-                    (romacs--process-dispatches nil))
+                    (romacs--process-dispatches nil)
+                    (romacs--filtering t))
                 (if debug-on-error
                     (funcall (process-filter proc) proc text)
                   (condition-case err

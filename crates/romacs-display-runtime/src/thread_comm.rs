@@ -706,8 +706,9 @@ pub trait InputInterrupt: Send + Sync {
     fn input_generation(&self) -> u64 { 0 }
     /// The last native window requested a close.
     fn window_closed(&self) {}
-    /// How long the evaluator has been busy, while it is: since it last
-    /// left a wait for input.
+    /// How long the busy mark's work has run, while it does: the
+    /// evaluator's span since it last left a wait for input, or a command
+    /// parked at a wait since it first parked (`busy_owners`).
     fn busy_for_at(&self, now: romacs_display_protocol::frame_time::EventTime) -> Option<std::time::Duration>;
     /// Opaque buffer IDs of running and parked commands.
     fn busy_owners(&self) -> Vec<u64> { Vec::new() }
