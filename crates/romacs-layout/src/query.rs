@@ -478,22 +478,23 @@ fn rows_between<'v>(
         let handle = env.read_line(view, kept, cur, to, false, None)?;
         let mut i = 0;
         let mut stopped = false;
+        let mut next_line: Option<Option<usize>> = None;
         while let Some(row) = handle.row(i, kept) {
             if y_limit.is_some_and(|lim| y >= lim) { stopped = true; break; }
             let rstart = handle.start + row.restart.at;
             widest = widest.max(row.pen);
             rows.push(Row { start: rstart, y, height: row.height });
             y += row.height;
-            end_byte = if row.continued {
-                handle.start + row.end
+            if row.continued {
+                end_byte = handle.start + row.end;
+                i += 1;
             } else {
-                handle.next_line_start(view, to).unwrap_or(to)
-            };
-            if !row.continued { break; }
-            i += 1;
+                end_byte = next_line.get_or_insert_with(|| handle.next_line_start(view, to)).unwrap_or(to);
+                break;
+            }
         }
         if stopped { break; }
-        match handle.next_line_start(view, to) {
+        match next_line.unwrap_or_else(|| handle.next_line_start(view, to)) {
             Some(next) if next < to => cur = next,
             Some(next) => {
                 // Trailing empty row at `to` after a final newline.
@@ -550,8 +551,11 @@ fn first_line_rows<'v>(
     start: usize,
 ) -> Result<(LineHandle, usize), String> {
     let zv = view.bounds().end;
+    if env.geom.truncate {
+        return Ok((env.read_line(view, kept, start, zv, false, None)?, 0));
+    }
     let line = line_start(view, start);
-    if start == line || env.geom.truncate {
+    if start == line {
         return Ok((env.read_line(view, kept, start, zv, false, None)?, 0));
     }
     let handle = env.read_line(view, kept, line, zv, false, None)?;
@@ -726,7 +730,7 @@ mod tests {
         TextSlice { utf8: s.into(), face_runs: vec![], raw: vec![], extends: vec![] }
     }
 
-    struct CountingSlice<'a> { inner: SliceView<'a>, bytes_read: Cell<usize> }
+    struct CountingSlice<'a> { inner: SliceView<'a>, bytes_read: Cell<usize>, scan_bytes: Cell<usize> }
 
     impl TextView for CountingSlice<'_> {
         fn bounds(&self) -> Range<usize> { self.inner.bounds() }
@@ -734,8 +738,19 @@ mod tests {
             self.bytes_read.set(self.bytes_read.get() + range.end.saturating_sub(range.start));
             self.inner.slices(range, out);
         }
-        fn newline_after(&self, at: usize, limit: usize) -> Option<usize> { self.inner.newline_after(at, limit) }
-        fn newline_before(&self, at: usize, limit: usize) -> Option<usize> { self.inner.newline_before(at, limit) }
+        fn newline_after(&self, at: usize, limit: usize) -> Option<usize> {
+            let nl = self.inner.newline_after(at, limit);
+            let scanned = nl.map_or(limit.min(self.inner.bounds().end), |i| i + 1).saturating_sub(at);
+            self.scan_bytes.set(self.scan_bytes.get() + scanned);
+            nl
+        }
+        fn newline_before(&self, at: usize, limit: usize) -> Option<usize> {
+            let nl = self.inner.newline_before(at, limit);
+            let end = at.min(self.inner.bounds().end);
+            let scanned = end.saturating_sub(nl.unwrap_or(limit));
+            self.scan_bytes.set(self.scan_bytes.get() + scanned);
+            nl
+        }
         fn face_runs(&self, range: Range<usize>, out: &mut Vec<FaceRun>) { self.inner.face_runs(range, out); }
         fn floor_char_boundary(&self, at: usize) -> usize { self.inner.floor_char_boundary(at) }
     }
@@ -818,6 +833,11 @@ mod tests {
         assert_eq!((hit.vpos, hit.byte), (1, 26));
 
         assert_eq!(q_pos(&mut engine, &view, &ctx, 0, Goal::Text(45.0)), 4);
+
+        // Zero-height body with multiple lines hides every row (6b).
+        let zero_ctx = hold.ctx(60, 0.0, LineWrap::Truncate, Hscroll::default());
+        assert_eq!(q_vis(&mut engine, &view, &zero_ctx, 0, Some(0)), None);
+        assert_eq!(q_xy(&mut engine, &view, &zero_ctx, 0, 5.0, 0.0), None);
     }
 
     #[test]
@@ -844,16 +864,24 @@ mod tests {
         let counts = [10_000, 1_000_000].map(|len| {
             let s = format!("before\n{}\nafter\n", "x".repeat(len));
             let slice = plain_slice(&s);
-            let view = CountingSlice { inner: SliceView::new(&slice), bytes_read: Cell::new(0) };
+            let view = CountingSlice { inner: SliceView::new(&slice), bytes_read: Cell::new(0), scan_bytes: Cell::new(0) };
+            // Row-0 visible and hit-test on a huge truncated line must neither scan backward nor forward past the prefix.
+            let mid_start = 7 + len / 2;
+            let vis0 = q_vis(&mut engine, &view, &ctx, mid_start, Some(mid_start + 3)).unwrap();
+            assert_eq!((vis0.vpos, vis0.byte), (0, mid_start + 3));
+            let hit0 = q_xy(&mut engine, &view, &ctx, mid_start, 25.0, 5.0).unwrap();
+            assert_eq!((hit0.vpos, hit0.byte), (0, mid_start + 2));
+            let row0_total = view.bytes_read.get() + view.scan_bytes.get();
+
             let span = q_span(&mut engine, &view, &ctx, 0, s.len());
             assert_eq!(span.rows.len(), 4);
             let hit = q_xy(&mut engine, &view, &ctx, 0, 5.0, 25.0).unwrap();
             assert_eq!(hit.byte, 7 + len + 1);
             let vis = q_vis(&mut engine, &view, &ctx, 0, Some(7 + len / 2)).unwrap();
             assert!(vis.right_hidden && vis.vpos == 1);
-            view.bytes_read.get()
+            (row0_total, view.bytes_read.get())
         });
         assert_eq!(counts[0], counts[1], "work must follow view width, not line length: {counts:?}");
-        assert!(counts[0] < 2048, "expected bounded read, read {} bytes", counts[0]);
+        assert!(counts[0].0 < 1024 && counts[0].1 < 2048, "expected bounded reads: {:?}", counts[0]);
     }
 }

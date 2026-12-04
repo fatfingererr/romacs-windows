@@ -39,9 +39,10 @@ impl TextView for BufferView<'_> {
         let local_end = at.saturating_add(4096).min(end);
         if let Some(nl) = self.body.newline_after(at, local_end) { return Some(nl); }
         if local_end >= end { return None; }
-        let line = self.body.line_of_byte(ByteOffset(local_end)).ok()?;
+        let probe = self.floor_char_boundary(local_end);
+        let line = self.body.line_of_byte(ByteOffset(probe)).ok()?;
         let next = self.body.byte_of_line(line + 1).ok()?.0;
-        (next > local_end && next <= end && self.body.byte_at(next - 1) == Some(b'\n')).then_some(next - 1)
+        (next > probe && next <= end && self.body.byte_at(next - 1) == Some(b'\n')).then_some(next - 1)
     }
 
     fn newline_before(&self, at: usize, limit: usize) -> Option<usize> {
@@ -50,9 +51,10 @@ impl TextView for BufferView<'_> {
         let local_lo = end.saturating_sub(4096).max(lo);
         if let Some(nl) = self.body.newline_before(end, local_lo) { return Some(nl); }
         if local_lo <= lo { return None; }
-        let line = self.body.line_of_byte(ByteOffset(local_lo)).ok()?;
+        let probe = self.floor_char_boundary(local_lo);
+        let line = self.body.line_of_byte(ByteOffset(probe)).ok()?;
         let start = self.body.byte_of_line(line).ok()?.0;
-        (start > lo && start <= local_lo && self.body.byte_at(start - 1) == Some(b'\n')).then_some(start - 1)
+        (start > lo && start <= probe && self.body.byte_at(start - 1) == Some(b'\n')).then_some(start - 1)
     }
 
     fn face_runs(&self, _range: Range<usize>, _out: &mut Vec<FaceRun>) {}
@@ -177,5 +179,25 @@ impl Vm {
             font_alternatives: &self.display_state.font_alternatives, fontsets: &fontsets, no_font: &no_font,
         };
         self.ui_layout(|host| host.query(&view, &ctx, &columns, q)).transpose()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buffer_view_finds_newlines_across_4096_byte_multibyte_boundary() {
+        // 1 ASCII byte at each end around 2500 2-byte 'é' chars -> both +4096 and -4096 land mid-char.
+        let line = format!("a{}b", "é".repeat(2500));
+        let full = format!("first\n{line}\nthird");
+        let text = Text::new(full.as_bytes()).unwrap();
+        let view = BufferView::new(&text);
+        let line_start = 6;
+        let line_nl = line_start + line.len();
+        assert!(!full.is_char_boundary(line_start + 4096));
+        assert!(!full.is_char_boundary(line_nl - 4096));
+        assert_eq!(view.newline_after(line_start, full.len()), Some(line_nl));
+        assert_eq!(view.newline_before(line_nl, 0), Some(5));
     }
 }

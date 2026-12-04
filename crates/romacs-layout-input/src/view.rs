@@ -114,7 +114,7 @@ impl TextView for SliceView<'_> {
                     let b = ch as usize;
                     out.push(Slice::Raw(&RAW_BYTE_TABLE[b..=b]));
                 } else {
-                    out.push(Slice::Utf8(&utf8[at..at + clen]));
+                    out.push(Slice::Verbatim(&utf8.as_bytes()[at..at + clen]));
                 }
                 cursor = at + clen;
             }
@@ -310,5 +310,11 @@ mod tests {
             FaceRun { bytes: 3..5, face: FaceHandle(2) },
         ]);
         assert_eq!(view.floor_char_boundary(6), 5);
+
+        let verb_slice = TextSlice { utf8: "a\u{e800}b".into(), face_runs: vec![], raw: vec![1], extends: vec![] };
+        let verb_view = SliceView::new(&verb_slice);
+        out.clear();
+        verb_view.slices(0..verb_slice.utf8.len(), &mut out);
+        assert_eq!(out, vec![Slice::Utf8("a"), Slice::Verbatim("\u{e800}".as_bytes()), Slice::Utf8("b")]);
     }
 }
