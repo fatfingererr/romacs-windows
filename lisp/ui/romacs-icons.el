@@ -40,7 +40,7 @@
 
 ;;;; Faces
 
-(defface romacs-icon '((t))
+(defface romacs-icon '((t :height 1.3))
   "Icons, over the face of the text they are in.")
 
 (defface romacs-icons-red
