@@ -95,12 +95,8 @@ impl Vm {
                 Some(romacs_layout_input::Reply::XOf(place)) => Some(place),
                 _ => None,
             },
-            // The window's own layout placed point already, as painting
-            // will; else point's line alone is laid out.
-            _ => match self.laid_point(window, point_byte)? {
-                place @ Some(_) => place,
-                None => self.point_place(window, point_byte)?,
-            },
+            // Point's line alone is laid out.
+            _ => self.point_place(window, point_byte)?,
         };
         let Some(place) = place else { return Ok(false) };
         let current_line = self.hscrolls_current_line(window, buffer)?;
@@ -457,15 +453,15 @@ impl Vm {
             let Object::Buffer(b) = self.object(buffer)? else { return Ok(None) };
             let (begv, zv) = (b.accessible().start.0, b.accessible().end.0);
             let start = crate::prim::line_beginning(b.body(), begv, zv, from, 0);
-            let opts = crate::layout_view::QueryOpts { vscroll_px: Some(0), ..Default::default() };
             let mut limit = reach + 0.5;
             loop {
-                let q = romacs_layout_input::Query::RowsBetween { from: start, to: zv, y_limit: Some(limit) };
-                let Some(romacs_layout_input::Reply::RowsBetween(span)) = self.query_plain(window, buffer, opts, q)? else { return Ok(None) };
-                let rows: Vec<(usize, f32, usize)> = span.rows.iter().map(|r| (r.start, r.height, r.start)).collect();
+                let Some(rows) = self.rows_between(window, start, zv, Some(limit))? else { return Ok(None) };
                 let Some(at) = rows.iter().rposition(|r| r.0 <= from) else { return Ok(None) };
-                if span.end >= zv || rows[at..].iter().map(|r| r.1).sum::<f32>() > reach { return Ok(Some((rows, at))); }
-                limit = span.rows[at].y + reach + 0.5;
+                let before = rows[..at].iter().fold(0.0f32, |y, r| y + r.1);
+                let total = rows[at..].iter().fold(before, |y, r| y + r.1);
+                let next = before + reach + 0.5;
+                if total < limit || rows[at..].iter().map(|r| r.1).sum::<f32>() > reach || next <= limit { return Ok(Some((rows, at))); }
+                limit = next;
             }
         }
         let mut lines = (reach / self.window_state.line.max(1) as f32).ceil() as i64 + 2;
@@ -473,7 +469,7 @@ impl Vm {
             let Object::Buffer(b) = self.object(buffer)? else { return Ok(None) };
             let (begv, zv) = (b.accessible().start.0, b.accessible().end.0);
             let (start, to) = (crate::prim::line_beginning(b.body(), begv, zv, from, 0), crate::prim::line_beginning(b.body(), begv, zv, from, lines));
-            let Some(rows) = self.rows_between(window, start, to)? else { return Ok(None) };
+            let Some(rows) = self.rows_between(window, start, to, None)? else { return Ok(None) };
             let Some(at) = rows.iter().rposition(|r| r.0 <= from) else { return Ok(None) };
             if to >= zv || rows[at..].iter().map(|r| r.1).sum::<f32>() > reach { return Ok(Some((rows, at))); }
             lines = lines.saturating_mul(2);
@@ -576,7 +572,7 @@ impl Vm {
             let (begv, zv) = (accessible.start.0, accessible.end.0);
             let stop = crate::prim::line_beginning(b.body(), begv, zv, stop.clamp(begv, point_byte), 0);
             let from = crate::prim::line_beginning(b.body(), begv, zv, point_byte, -lines).max(stop);
-            let Some(rows) = self.rows_between(window, from, point_byte)? else { return Ok(None) };
+            let Some(rows) = self.rows_between(window, from, point_byte, None)? else { return Ok(None) };
             let (height, above) = above_point(&rows, point_byte);
             if from == stop || (height >= reach && above >= count) { return Ok(Some(rows)); }
             lines = lines.saturating_mul(2);
@@ -609,7 +605,7 @@ impl Vm {
             let (begv, zv) = (accessible.start.0, accessible.end.0);
             let (line, start_line) = (crate::prim::line_beginning(b.body(), begv, zv, point_byte, 0), crate::prim::line_beginning(b.body(), begv, zv, start_byte, 0));
             let to = crate::prim::line_beginning(b.body(), begv, zv, point_byte, lines).min(start_line);
-            let Some(laid) = self.rows_between(window, line, to)? else { return Ok((None, None)) };
+            let Some(laid) = self.rows_between(window, line, to, None)? else { return Ok((None, None)) };
             let at = above_point(&laid, point_byte).1;
             if to == start_line {
                 let start = laid.iter().rposition(|r| r.0 <= start_byte).unwrap_or(0);

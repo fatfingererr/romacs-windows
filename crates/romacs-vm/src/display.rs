@@ -138,14 +138,12 @@ impl WindowFaces {
 
 /// What laying a window out from its start established, in its buffer's
 /// bytes: where its last displayed row ends, where its fully visible rows
-/// end (MAX: through the end of its text), its text area's height, and
-/// where point showed, at the byte it was then, when a row held it.
+/// end (MAX: through the end of its text), and its text area's height.
 #[derive(Clone, Copy, Debug, PartialEq, romacs_snapshot::Snapshot)]
 pub(crate) struct Laid {
     pub end: usize,
     pub visible_end: usize,
     pub body_height: f32,
-    pub point: Option<(usize, romacs_layout_input::PointPlace)>,
 }
 
 /// A window's text as a snapshot publishes it (`Vm::window_text`): byte
@@ -523,7 +521,7 @@ impl DisplayState {
             modiff: 0, accessible: (0, 0), start: 0, mark: Value::NIL, native_region: false, terminal: None, geometry: (0, 0, 0, 0, 0), min_hscroll: 0,
             suspended: false, chrome: ([0; 2], [0; 2], false, false), root: (0, 0), metrics: (0, 0), faces: 0, table: 0,
             variables: [Value::NIL; DISPLAY_VARIABLES.len()], tables: TableEdits::default(), header: Value::NIL };
-        self.laid.insert(0, (key, Laid { end: 0, visible_end: 0, body_height: 0.0, point: None }));
+        self.laid.insert(0, (key, Laid { end: 0, visible_end: 0, body_height: 0.0 }));
     }
     /// Republish window ID in full next time (force-window-update).
     pub(super) fn repaint_window(&mut self, id: u64) {
@@ -2183,38 +2181,9 @@ impl Vm {
         let byte = shown.base + end.end;
         let b = self.shown_text(self.window(window)?.buffer)?;
         let byte = shown.segments.as_ref().map_or(byte, |segments| shown_end(segments, end.end, b.len_bytes(), |at| b.newline_at(at)));
-        let point = self.window_point_byte(window)?;
-        let laid = Laid { point: end.point.zip(point).map(|(place, at)| (at, place)),
-                          ..laid(&end, byte, shown.base, shown.text.utf8.len(), shown.at_zv, shown.segments.as_deref()) };
+        let laid = laid(&end, byte, shown.base, shown.text.utf8.len(), shown.at_zv, shown.segments.as_deref());
         self.display_state.laid.insert(id, (key, laid));
         Ok(Some(laid))
-    }
-    /// The buffer byte of WINDOW's point, within its accessible text, as
-    /// `hscroll_window` reads it; none for a buffer not shown as text.
-    fn window_point_byte(&mut self, window: Value) -> Result<Option<usize>> {
-        let point = self.window_point_value(window)?.as_integer()?;
-        let Ok(b) = self.shown_text(self.window(window)?.buffer) else { return Ok(None) };
-        let accessible = b.accessible();
-        let byte = b.byte_of_char(coordinates::CharOffset(usize::try_from(point.max(1) - 1).unwrap_or(0)))?.0;
-        Ok(Some(byte.clamp(accessible.start.0, accessible.end.0)))
-    }
-    /// Where point shows in WINDOW's recorded layout (`window_layout`),
-    /// while what that read holds, point is still at the byte given, and
-    /// its line was laid out from its start (the window's start is not
-    /// inside it); none otherwise. Lays nothing out.
-    pub(crate) fn laid_point(&mut self, window: Value, point_byte: usize) -> Result<Option<romacs_layout_input::PointPlace>> {
-        let (width, height) = self.window_body_size(window)?;
-        let key = self.shown_key(window, width, height)?;
-        let w = self.window(window)?;
-        let (id, buffer, start) = (w.id, w.buffer, w.start);
-        let Some(place) = self.display_state.laid.get(&id).filter(|(known, _)| *known == key)
-            .and_then(|(_, laid)| laid.point).filter(|&(at, _)| at == point_byte).map(|(_, place)| place) else { return Ok(None) };
-        let start = usize::try_from(self.marker_position_value(start)?.integer_value().unwrap_or(1)).unwrap_or(1).max(1);
-        let Ok(b) = self.shown_text(buffer) else { return Ok(None) };
-        let begv = b.accessible().start.0;
-        let start = b.byte_of_char(coordinates::CharOffset(start - 1))?.0;
-        let line = crate::window::line_start(b, begv, point_byte);
-        Ok((start <= line).then_some(place))
     }
     /// The height of WINDOW's text area as painting lays it out now: its
     /// recorded layout's while its key holds, else its size less its bands.
@@ -2403,7 +2372,7 @@ impl Vm {
     /// The rows WINDOW's buffer shows from byte FROM through the end of byte
     /// TO's line via `Query::RowsBetween`: each row's buffer byte, height, and
     /// first shown byte. None with no layout host.
-    pub(crate) fn rows_between(&mut self, window: Value, from: usize, to: usize) -> Result<Option<Vec<SpanRow>>> {
+    pub(crate) fn rows_between(&mut self, window: Value, from: usize, to: usize, y_limit: Option<f32>) -> Result<Option<Vec<SpanRow>>> {
         if !self.has_layout_host() { return Ok(None); }
         let buffer = self.window(window)?.buffer;
         let Ok(b) = self.shown_text(buffer) else { return Ok(None) };
@@ -2411,12 +2380,12 @@ impl Vm {
         let to = if to < zv { b.newline_after(to, zv).map_or(zv, |nl| nl + 1) } else { zv };
         let opts = crate::layout_view::QueryOpts { vscroll_px: Some(0), ..Default::default() };
         if self.is_plain_for_query(window, buffer)? {
-            let q = romacs_layout_input::Query::RowsBetween { from, to, y_limit: None };
+            let q = romacs_layout_input::Query::RowsBetween { from, to, y_limit };
             let Some(romacs_layout_input::Reply::RowsBetween(span)) = self.query_plain(window, buffer, opts, q)? else { return Ok(None) };
             return Ok(Some(span.rows.into_iter().map(|r| (r.start, r.height, r.start)).collect()));
         }
         let shown = self.window_text_kept(window, 0, Some(from..to), true, None)?;
-        let q = romacs_layout_input::Query::RowsBetween { from: 0, to: shown.text.utf8.len(), y_limit: None };
+        let q = romacs_layout_input::Query::RowsBetween { from: 0, to: shown.text.utf8.len(), y_limit };
         let Some(romacs_layout_input::Reply::RowsBetween(span)) = self.query_shown(window, buffer, &shown, opts, q)? else { return Ok(None) };
         let b = self.shown_text(buffer)?;
         Ok(Some(span.rows.into_iter().map(|r| (crate::motion::shown_row_start(&shown, b, from, r.start), r.height, shown.buffer_byte(r.start))).collect()))
@@ -4536,12 +4505,11 @@ fn shown_byte(segments: &[mini_window::Segment], display: usize) -> usize {
 }
 
 /// The record of END, a layout of LEN display bytes ending at the buffer
-/// byte given, with no point placed: where a display byte is a buffer one
-/// is ambiguous at a hidden stretch's edge, so `window_layout` places it.
+/// byte given.
 fn laid(end: &romacs_layout_input::WindowEnd, byte_end: usize, base: usize, len: usize, at_zv: bool, segments: Option<&[mini_window::Segment]>) -> Laid {
     let byte = |display: usize| segments.map_or(base + display, |s| shown_byte(s, display));
     let visible_end = match end.visible_end > len { true if at_zv => usize::MAX, true => byte(len), false => byte(end.visible_end) };
-    Laid { end: byte_end, visible_end, body_height: end.body_height, point: None }
+    Laid { end: byte_end, visible_end, body_height: end.body_height }
 }
 
 #[cfg(test)]

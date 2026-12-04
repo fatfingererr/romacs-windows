@@ -240,7 +240,7 @@ impl Vm {
         if !minimal || point < start { return above(self, if minimal { 0 } else { back }); }
         let most = self.rows_held(window, body)?;
         let Some(from) = above(self, most)? else { return Ok(None) };
-        let Some(laid) = self.rows_between(window, from, point)? else { return Ok(None) };
+        let Some(laid) = self.rows_between(window, from, point, None)? else { return Ok(None) };
         let Some(at) = laid.iter().rposition(|row| row.0 <= point) else { return Ok(None) };
         let tops: Vec<f64> = laid.iter().scan(0.0, |y, row| { let top = *y; *y += f64::from(row.1); Some(top) }).collect();
         let bottom = tops[at] + f64::from(laid[at].1);
