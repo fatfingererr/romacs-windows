@@ -4,8 +4,8 @@ staged beside the user's CEF, drives its pages over one control socket, and
 Chromium runs it again as each subprocess.
 
 ## Boundary
-- Romacs ships no CEF; the helper loads the user's libcef. Only the binary
-  links it (to the build's stub); library and tests name none of its symbols.
+- Romacs ships no CEF or Widevine CDM: it uses the user's. Only the binary
+  links libcef (to the build's stub); library and tests name none of its symbols.
 - Records and staging (`stage`) are `crates/romacs-browser-proto`'s; the
   bindings `crates/vendor/cef` and `crates/vendor/cef-dll-sys`.
 - No GPU code: the Wayland endpoint (`crates/romacs-browser/src/display.rs`)
