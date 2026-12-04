@@ -17,7 +17,7 @@ use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
-const MAGIC: &[u8] = b"RLC6\n";
+const MAGIC: &[u8] = b"RLC7\n";
 /// The compiler identity hashes the artifact codec along with the rest of the VM.
 const COMPILER_ID: &str = env!("VM2_COMPILER_ID");
 /// The default cap on the store's artifacts, in bytes.

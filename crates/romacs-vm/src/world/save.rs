@@ -556,10 +556,8 @@ impl Vm {
             // A frozen region's values point into a mapping of this process.
             ("regions", self.regions_empty()),
             // What the copy carries as it is, which a restore needs at rest:
-            // no entry running, and no cache a failed build left unclaimed
-            // until the next collection.
+            // no entry running.
             ("entries", self.mutator.entries == 0),
-            ("unclaimed_caches", self.request_code.unclaimed_caches_empty()),
         ];
         if let Some((field, _)) = checks.iter().find(|(_, ok)| !ok) {
             return Err(format!("no live image: {field} is not at rest"));

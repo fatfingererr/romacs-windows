@@ -396,9 +396,6 @@ pub(crate) fn traced(v: Value, in_obarray: &[bool]) -> bool {
         _ => false,
     }
 }
-/// Call caches filled since the last collection that `Vm::caches_filled`
-/// records; a minor after more asks every cache.
-pub(crate) const CACHES_FILLED: usize = 1 << 16;
 /// Whether OBJECT keeps storage whose writes no store into its entry
 /// colours: buffer text and char-table nodes, each with its own record of
 /// what was written since (`crate::epoch`), which a full reads of every
@@ -1264,8 +1261,6 @@ impl Vm {
     /// its log empty, without collecting: what a world image holds, since to
     /// the process that restores it the image is the old generation.
     pub(crate) fn settle_generations(&mut self) {
-        // Every cache's target is old.
-        self.caches_filled.clear();
         self.names_added.clear();
         self.store_pool.settle_minor();
         self.conditions.settle();
@@ -1287,14 +1282,12 @@ impl Vm {
     }
     /// Under verify, after a collection: every entry in use is exactly old
     /// and no log holds anything, or the next collection would start from
-    /// generations this one did not leave; and no call cache names what it
-    /// freed.
+    /// generations this one did not leave.
     fn check_settled(&self) {
         for (table, settled) in [("conses", self.conses.settled()), ("closures", self.closures.settled()), ("cells", self.cells.settled()), ("objects", self.objects.settled())] {
             assert!(settled, "a collection left {table} with a young or dirty entry, or a log");
         }
         self.check_cell_pairs();
-        self.check_caches();
     }
     /// Under verify: the lexical pairs' two maps agree, and name only cells
     /// in use and live conses.
@@ -1316,7 +1309,6 @@ impl Vm {
             self.symbol_names[slot].clear();
             self.symbol_names[slot].shrink_to_fit();
             if let Some(redirect) = self.variable_redirects.get_mut(slot) { *redirect = None; }
-            self.macros.remove(&slot);
             self.conditions.entries.remove(&conditions::SymbolId::new(Value::reference(slot + 1, 7)).unwrap());
             if let Some(id) = self.generated_slots.remove(&slot) { self.generated_symbols.remove(&id); }
             self.uninterned_slots.remove(&slot);
@@ -1543,7 +1535,6 @@ impl Vm {
                 t.reclaim_removed(&obarray_symbols_live.reached);
             }
         }
-        self.empty_dead_caches(&obarray_symbols_live, &region_marks, false);
         let compacting = self.compacts();
         lap.lap(&mut self.gc_times, Phase::Census);
         if !compacting {
@@ -1635,9 +1626,6 @@ impl Vm {
         for v in self.finalizers.iter_mut().chain(self.doomed_finalizers.iter_mut()) { rewrite(v); }
         self.charsets.rewrite(&rewrite);
         self.rewrite_bindings(&mut |v| rewrite(v));
-        for c in &mut self.caches {
-            rewrite(&mut c.target);
-        }
         // Keyed by the list's bits, which move with it.
         self.lambda_lists = std::mem::take(&mut self.lambda_lists).into_iter().map(|(list, mut entry)| {
             let mut list = Value(list);
@@ -1795,47 +1783,6 @@ impl Vm {
             }
         }
     }
-    /// A call cache whose target died is stale: its symbol's function
-    /// changed since it was filled, or the symbol itself, in an obarray of
-    /// its own, is dead; else the cell would hold the target live. It is
-    /// emptied while the marks are whole, so that no cache names a freed
-    /// entry once this collection is over: the next may cut that entry off
-    /// its table, or compact and rewrite every reference it keeps.
-    /// A minor (FILLED_ONLY) asks only the caches filled since the last
-    /// collection: that one left every target alive, so old to it.
-    fn empty_dead_caches(&mut self, symbols: &KeptSymbols, regions: &[bool], filled_only: bool) {
-        let empty_if_dead = |vm: &mut Self, i: usize| {
-            if i < vm.caches.len() && !vm.survives(symbols, regions, vm.caches[i].target) {
-                vm.caches[i] = Cache { version: 0, target: Value::UNBOUND };
-            }
-        };
-        if filled_only && self.caches_filled.len() < CACHES_FILLED {
-            for k in 0..self.caches_filled.len() {
-                let i = self.caches_filled[k] as usize;
-                empty_if_dead(self, i);
-            }
-        } else {
-            for i in 0..self.caches.len() { empty_if_dead(self, i); }
-        }
-        self.caches_filled.clear();
-    }
-    /// Under verify, after any collection: no call cache names a freed
-    /// entry, which a fill no record saw would leave (`caches_filled`). An
-    /// own-obarray symbol a full reclaimed is not asked after.
-    fn check_caches(&self) {
-        for (i, cache) in self.caches.iter().enumerate() {
-            let target = cache.target;
-            if Self::image_value(target) { continue; }
-            let freed = match target.tag() {
-                0 if target != Value::NIL => (target.payload() as usize).checked_sub(1).is_none_or(|n| n >= self.objects.len() || self.objects.is_free(n)),
-                3 => target.payload() as usize >= self.conses.len() || self.conses.is_free(target.payload() as usize),
-                4 => target.payload() as usize >= self.closures.len() || self.closures.is_free(target.payload() as usize),
-                5 => target.payload() as usize >= self.cells.len() || self.cells.is_free(target.payload() as usize),
-                _ => false,
-            };
-            assert!(!freed, "call cache {i} names a freed entry");
-        }
-    }
     /// Every table as one run, what a full sweeps.
     fn whole_tables(&self) -> [Vec<std::ops::Range<usize>>; 4] {
         [self.conses.whole(), self.closures.whole(), self.cells.whole(), self.objects.whole()]
@@ -1973,8 +1920,7 @@ impl Vm {
         self.settle_cell_pairs();
         self.doom(&doomed);
         self.drop_weak(&weak_tables, untraced_lists, &symbols, &regions);
-        self.empty_dead_caches(&symbols, &regions, true);
-        // No weak entry or cache into one is left (above).
+        // No weak entry into a young region is left (above).
         self.sweep_young_regions(&regions);
         lap.lap(&mut self.gc_times, Phase::Weak);
         self.gc_times.entries = [self.conses.len(), self.closures.len(), self.cells.len(), self.objects.len()];
@@ -2520,27 +2466,6 @@ mod tests {
             assert!(vm.gc_census.vector_slots + 5000 <= slots, "the old callee's vector died (moving: {moving})");
             assert_eq!(vm.eval_source_raw("(cache-caller)").unwrap(), Value::NIL, "and the site calls the new one");
         }
-    }
-
-    /// A call cache filled since the last collection may name what a minor
-    /// frees: the minor asks the caches filled, as a full asks them all,
-    /// and no cache is left naming a freed closure.
-    #[test]
-    fn a_minor_empties_a_cache_whose_young_target_died() {
-        let mut vm = Vm::new();
-        vm.install_lisp_prelude().unwrap();
-        vm.set_gc_verify(true);
-        vm.eval_source_raw("(setq gc-cons-threshold 1000000000) (fset 'cache-caller #'(lambda () (cache-callee)))").unwrap();
-        vm.collect(&mut []);
-        vm.eval_source_raw("(fset 'cache-callee (let ((held (make-vector 50 0))) #'(lambda () held)))").unwrap();
-        let callee = vm.eval_source_raw("(symbol-function 'cache-callee)").unwrap();
-        vm.eval_source_raw("(cache-caller)").unwrap();
-        assert!(vm.caches.iter().any(|c| c.target == callee), "the call filled a cache with the young closure");
-        vm.eval_source_raw("(fset 'cache-callee #'(lambda () nil))").unwrap();
-        assert!(vm.collect_minor(&[]));
-        assert!(vm.closures.is_free(callee.payload() as usize), "the young closure died");
-        assert!(vm.caches.iter().all(|c| c.target != callee), "no cache names it");
-        assert_eq!(vm.eval_source_raw("(cache-caller)").unwrap(), Value::NIL, "and the site calls the new one");
     }
 
     /// A symbol's name string first asked for since the last collection is

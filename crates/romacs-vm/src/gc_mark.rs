@@ -1026,7 +1026,7 @@ pub(crate) fn function_edges(function: &crate::Function, in_obarray: &[bool], ge
             | Op::BindLate(slot, _) | Op::ReadLate(_, _, slot) | Op::WriteLate(_, _, slot)
             | Op::Define(slot, _) | Op::DefineMacro(slot, _)
             | Op::Sealed(_, slot, _, _)
-            | Op::Direct(_, slot, _, _, _) => stack.extend(symbol(slot)),
+            | Op::Direct(_, slot, _, _) => stack.extend(symbol(slot)),
             Op::Closure(_, child, _) => code.push(child),
             _ => {}
         }

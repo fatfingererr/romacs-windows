@@ -135,7 +135,7 @@ untraced and read-only (`src/frozen.rs`), and GUI startup restores a world image
 (`src/world/`).
 
 Release uses threaded sibling-call handlers; debug drives the same handlers one
-at a time. Named call caches guard mutable function cells. Activations consult
+at a time. World-epoch entry caches and slot versions guard mutable function cells. Activations consult
 the dynamically bound `max-lisp-eval-depth`; register storage and native
 reentry stacks grow at guarded boundaries, and activations and the compiler
 refuse recoverably on low remaining native stack. There are signed 62-bit

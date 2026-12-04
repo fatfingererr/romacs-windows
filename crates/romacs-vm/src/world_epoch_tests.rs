@@ -73,10 +73,9 @@ fn writers_invalidate_live_entries() {
         );
         let result = vm.eval_source_raw("(epoch-run)").and_then(|v| vm.display(v));
         if writer.contains("defmacro") {
-            assert!(
-                result
-                    .as_ref()
-                    .is_err_and(|e| e.contains("invalid function")),
+            assert_eq!(
+                result,
+                Err("(invalid-function epoch-g)".into()),
                 "stale ordinary body entered after macro definition: {result:?}"
             );
             assert_eq!(text(&mut vm, "(epoch-g 42)"), "42");

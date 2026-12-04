@@ -479,6 +479,8 @@ struct Inst {
     /// A direct call's kernel, or the kernel a typed handler is the fast
     /// path of (`audited::legacy`).
     kernel: Handler,
+    /// The symbol slot's function-cell version when `direct_kernel` was lowered.
+    version: u64,
 }
 type PrimitiveCall = fn(&mut Vm, Primitive, usize, usize) -> Result<Value>;
 #[derive(Clone, Copy)]
@@ -557,7 +559,7 @@ fn inline_body(vm: &Vm, function: usize) -> Option<InlineBody> {
                     }
                 }
             }
-            Op::Direct(dst, slot, _, start, argc)
+            Op::Direct(dst, slot, start, argc)
             | Op::Sealed(dst, slot, start, argc) if body.is_none() => {
                 let sealed = matches!(*op, Op::Sealed(..));
                 let target = if sealed { sealed::target(&vm.symbol_names[slot], argc)? } else { vm.slots[slot].function };
@@ -572,7 +574,7 @@ fn inline_body(vm: &Vm, function: usize) -> Option<InlineBody> {
                     | Primitive::Eq => 2,
                     _ => return None,
                 };
-                if argc != arity || !sealed && vm.macros.contains(&slot) {
+                if argc != arity || !sealed && vm.is_macro(slot) {
                     return None;
                 }
                 body = Some(InlineBody {
@@ -1109,7 +1111,7 @@ fn call_window<'a>(after: usize, regs: usize) -> Option<(Value, &'a [Value])> {
             (*r.add(K_F), K_SAVED + saved, argc)
         } else {
             match (*(after as *const Inst).sub(1)).op {
-                Op::Direct(_, slot, _, start, argc) | Op::Sealed(_, slot, start, argc) => (Value::reference(slot + 1, 7), start, argc),
+                Op::Direct(_, slot, start, argc) | Op::Sealed(_, slot, start, argc) => (Value::reference(slot + 1, 7), start, argc),
                 Op::Call(_, function, start, argc) => (*r.add(function), start, argc),
                 Op::MapCall(_, function, start, _) => (*r.add(function), start, 1),
                 _ => return None,
@@ -2157,6 +2159,7 @@ fn lower(vm: &Vm, op: Op) -> Inst {
         op,
         site: 0,
         kernel: direct,
+        version: 0,
     };
     match op {
         // Their typed handlers are validation's (`code::install_typed`).
@@ -2256,25 +2259,26 @@ fn lower(vm: &Vm, op: Op) -> Inst {
             i.c = code::narrow(c);
             i.d = d;
         }
-        Op::Direct(a, b, c, d, e) => {
-            i.handler = direct;
-            i.a = a;
-            i.b = b;
-            i.c = code::narrow(c);
-            i.d = d;
-            i.e = code::narrow(e);
-            // A kernel serves the primitive the cell holds now; `direct_kernel`
-            // runs it only while the site cache still holds that primitive.
-            let target = vm.slots[b].function;
-            if let Some(k) = kernel(target, e) {
-                i.handler = direct_kernel;
-                i.value = target;
-                i.kernel = k;
-            }
-        }
+        Op::Direct(a, b, d, e) => lower_direct(vm, &mut i, a, b, d, e),
         _ => {}
     }
     i
+}
+/// Lower an `Op::Direct` call, specializing to `direct_kernel` while slot B
+/// holds a non-macro primitive with a kernel at its current cell version.
+fn lower_direct(vm: &Vm, i: &mut Inst, a: usize, b: usize, d: usize, e: usize) {
+    i.handler = direct;
+    i.a = a;
+    i.b = b;
+    i.d = d;
+    i.e = code::narrow(e);
+    let slot = &vm.slots[b];
+    if !slot.is_macro && let Some(k) = kernel(slot.function, e) {
+        i.handler = direct_kernel;
+        i.value = slot.function;
+        i.version = slot.version;
+        i.kernel = k;
+    }
 }
 /// The specialized handler for a call of primitive TARGET with ARGC
 /// arguments, if one exists. A kernel computes the common case in place and
@@ -2404,11 +2408,11 @@ fn called_symbol(e: &Engine<'_>, slot: usize) -> Value {
     }
 }
 /// Whether SLOT names a macro not being expanded, a cached call's refusal:
-/// out of line, as the set lookups take their key by address.
+/// out of line, as `expanding.contains` takes its key by address.
 #[cold]
 #[inline(never)]
 fn macro_changed(vm: &Vm, slot: usize) -> bool {
-    vm.macros.contains(&slot) && !vm.mutator.expanding.contains(&slot)
+    vm.is_macro(slot) && !vm.mutator.expanding.contains(&slot)
 }
 /// Signal CONDITION with the called symbol of SLOT as its data: out of line,
 /// so no handler's frame holds the data's array, whose address would keep
@@ -2789,9 +2793,10 @@ fn return_lent<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (pc, n):
     if unbind_lent(&mut m, gc.by_ref(), n) { Continue::Stop } else { Continue::Return(pc) }
 }
 /// A named call whose cell held a primitive with a kernel when lowered: the
-/// kernel while the site cache still holds that primitive (the cache is
-/// filled by `direct_generic`, which also serves the first call and any
-/// redefinition), as GNU's Bcall reads the cell after the arguments.
+/// kernel while the slot's function-cell version matches lowering (any
+/// redefinition, including wrapping the primitive in a macro, bumps the
+/// version and falls through to `direct_generic`), as GNU's Bcall reads the
+/// cell after the arguments.
 /// # Safety
 /// R is the running engine's current frame (`Engine::regs`) and PC an
 /// instruction of the function running in it: the registers and constants
@@ -2800,8 +2805,7 @@ unsafe fn direct_kernel(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
         let i = &*pc;
-        let cache = e.vm.caches.get_unchecked(i.c as usize);
-        if cache.version == e.vm.slots.get_unchecked(i.b).version && cache.target == i.value {
+        if e.vm.slots.get(i.b).is_some_and(|slot| slot.version == i.version) {
             (i.kernel)(e, r, pc)
         } else {
             direct_generic(e, r, pc)
@@ -3245,21 +3249,13 @@ unsafe fn direct_generic(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> 
         let i = &*pc;
         // Function-cell equality is an authoritative guard, including redefinition
         // back to the original primitive; never assume a sealed symbol table.
-        let slot = en.vm.slots.get_unchecked(i.b);
-        if en.vm.caches.get_unchecked(i.c as usize).version != slot.version && macro_changed(en.vm, i.b) {
-            return fail(en, "invalid function: macro dependency changed; resubmit source");
+        if macro_changed(en.vm, i.b) {
+            return raise_called(en, "invalid-function", i.b);
         }
-        let slot = en.vm.slots.get_unchecked(i.b);
-        let cache = en.vm.caches.get_unchecked_mut(i.c as usize);
-        if cache.version != slot.version {
-            cache.version = slot.version;
-            cache.target = slot.function;
-            // A minor's sweep asks these alone whether their target died
-            // (`Vm::empty_dead_caches`); past its limit, it asks them all.
-            let filled = &mut en.vm.caches_filled;
-            if filled.len() < crate::gc::CACHES_FILLED { filled.push(i.c); }
-        }
-        let target = cache.target;
+        let Some(slot) = en.vm.slots.get(i.b) else {
+            return fail(en, "invalid symbol");
+        };
+        let target = slot.function;
         if target == Value::UNBOUND || target == Value::NIL {
             return raise_called(en, "void-function", i.b);
         }
@@ -3960,12 +3956,16 @@ fn remembered_leaf(e: &Engine<'_>, site: usize, target: Value, list: Value, fixe
     let entry = e.entries.get(site)?;
     let count = if let Some(count) = entry.simple_arity.checked_sub(LEAF_ENTRY) {
         let slot = target.index_if(7).and_then(|i| i.checked_sub(1));
-        let function = match slot {
-            Some(slot) => e.vm.slots.get(slot)?.function,
-            None => target,
+        let (function, is_macro) = match slot {
+            Some(slot) => {
+                let cell = e.vm.slots.get(slot)?;
+                (cell.function, cell.is_macro)
+            }
+            None => (target, false),
         };
         if function != entry.target
-            || slot.is_some_and(|slot| e.vm.macros.contains(&slot) || e.vm.own_symbol_names.contains_key(&slot))
+            || is_macro
+            || slot.is_some_and(|slot| e.vm.own_symbol_names.contains_key(&slot))
         {
             return None;
         }
@@ -4054,7 +4054,7 @@ unsafe fn apply_leaf(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst, start: 
         en.vm.mutator_rest.site_leaf = (0, 0);
         if value == Value::UNBOUND && en.leaf_fault.is_some() {
             let (apply_start, apply_argc) = match (*pc).op {
-                Op::Direct(_, _, _, start, argc) | Op::Sealed(_, _, start, argc) | Op::Call(_, _, start, argc) => (start, argc),
+                Op::Direct(_, _, start, argc) | Op::Sealed(_, _, start, argc) | Op::Call(_, _, start, argc) => (start, argc),
                 Op::MapCall(_, _, start, _) => (start, 1),
                 _ => unreachable!("apply at a call site"),
             };
@@ -4116,6 +4116,7 @@ const fn k_inst(handler: Handler) -> Inst {
         // Never an entry-cache index: K_CODE calls do not use the site caches.
         site: usize::MAX,
         kernel: direct,
+        version: 0,
     }
 }
 static K_CODE: [Inst; 5] = [k_inst(t2_call), k_inst(t2_resume), k_inst(ret), k_inst(t2_resume), k_inst(t2_resume)];
@@ -4741,13 +4742,12 @@ fn resolve_and_remember(e: &mut Engine<'_>, target: Value) -> Option<Value> {
 }
 /// Remember that SYMBOL's own cell holds RESOLVED, a closure of the lowered
 /// FUNCTION entered with SIMPLE_ARITY or `NO_FUNCTION` (`SymbolEntry`).
-/// Out of line: `HashSet::contains` takes its key's address, which would
-/// keep its caller's dispatch from being a tail call.
+/// Out of line: `own_symbol_names.contains_key` takes its key's address, which
+/// would keep its caller's dispatch from being a tail call.
 #[inline(never)]
 fn remember_symbol_entry(e: &mut Engine<'_>, symbol: Value, resolved: Value, function: usize, simple_arity: usize) {
     let Some(slot) = symbol.index_if(7).and_then(|i| i.checked_sub(1)) else { return };
-    if e.vm.slots.get(slot).is_none_or(|cell| cell.function != resolved)
-        || e.vm.macros.contains(&slot)
+    if e.vm.slots.get(slot).is_none_or(|cell| cell.function != resolved || cell.is_macro)
         || e.vm.own_symbol_names.contains_key(&slot)
     {
         return;
@@ -4880,8 +4880,7 @@ fn remember_symbol(e: &mut Engine<'_>, site: usize, symbol: Value, closure: Valu
         return;
     }
     let Some(slot) = symbol.index_if(7).and_then(|i| i.checked_sub(1)) else { return };
-    if e.vm.slots.get(slot).is_none_or(|cell| cell.function != closure)
-        || e.vm.macros.contains(&slot)
+    if e.vm.slots.get(slot).is_none_or(|cell| cell.function != closure || cell.is_macro)
         || e.vm.own_symbol_names.contains_key(&slot)
     {
         return;
@@ -4899,8 +4898,7 @@ fn remember_leaf(e: &mut Engine<'_>, site: usize, symbol: Value, target: Value, 
     let leaf = prim::generated(target).and_then(|d| prim::site_leaf(d, argc))?;
     let slot = symbol.index_if(7).and_then(|i| i.checked_sub(1))?;
     if e.vm.profiler.next_call
-        || e.vm.slots.get(slot).is_none_or(|cell| cell.function != target)
-        || e.vm.macros.contains(&slot)
+        || e.vm.slots.get(slot).is_none_or(|cell| cell.function != target || cell.is_macro)
         || e.vm.own_symbol_names.contains_key(&slot)
         || site >= e.entries.len()
     {
@@ -4924,14 +4922,14 @@ fn t2_resolve(e: &mut Engine<'_>, target: Value) -> Option<Value> {
     let mut aliases = 0;
     while target.tag_is(7) && target != Value::UNBOUND {
         let slot = target.payload() as usize - 1;
-        if e.vm.macros.contains(&slot) && !e.vm.mutator.expanding.contains(&slot) {
-            fail(e, &format!("invalid function: macro {} is not callable", e.vm.symbol_names[slot]));
-            return None;
-        }
         let Some(entry) = e.vm.slots.get(slot) else {
             fail(e, "invalid symbol");
             return None;
         };
+        if entry.is_macro && !e.vm.mutator.expanding.contains(&slot) {
+            fail(e, &format!("invalid function: macro {} is not callable", e.vm.symbol_names[slot]));
+            return None;
+        }
         target = entry.function;
         aliases += 1;
         if aliases > e.vm.slots.len() {
@@ -5217,11 +5215,11 @@ const GENERAL_ENTRY: usize = usize::MAX;
 /// resolves the symbol again. Any later function-cell write advances the
 /// version (`Vm::define_function'), aliases' and advice's included.
 /// DIRECT is whether the site is an `Op::Direct' of SLOT's symbol.
-// Out of line: inlined, its `&slot' escapes and `resolve_entry' could no
-// longer tail-call `leaf_call' (`every_dispatch_is_a_jump').
+// Kept out of line on `resolve_entry`'s cold fill path.
 #[inline(never)]
 fn direct_site_version(vm: &Vm, direct: bool, slot: usize, target: Value) -> u64 {
-    if direct && vm.slots[slot].function == target && !vm.macros.contains(&slot) && !vm.profiler.next_call {
+    let cell = &vm.slots[slot];
+    if direct && cell.function == target && !cell.is_macro && !vm.profiler.next_call {
         vm.world_version
     } else {
         0
@@ -6343,11 +6341,11 @@ fn function_cell(vm: &Vm, x: Value) -> Option<Value> {
         return None;
     }
     let slot = x.index_if(7)?.checked_sub(1)?;
-    if vm.macros.contains(&slot) {
+    let cell = vm.slots.get(slot)?;
+    if cell.is_macro {
         return None;
     }
-    let function = vm.slots.get(slot)?.function;
-    Some(if function == Value::UNBOUND { Value::NIL } else { function })
+    Some(if cell.function == Value::UNBOUND { Value::NIL } else { cell.function })
 }
 /// `(nconc LIST TAIL)` where LIST is nil or a private list that ends within
 /// the list limit: TAIL on its last cons. Anything else (a non-list, an image
@@ -6802,7 +6800,7 @@ mod register_tests {
             } else {
                 2
             };
-            let direct = lower(&vm, Op::Direct(0, slot, 0, 1, argc));
+            let direct = lower(&vm, Op::Direct(0, slot, 1, argc));
             assert!(
                 std::ptr::fn_addr_eq(direct.handler, direct_kernel as Handler),
                 "{name} still uses generic dispatch"
@@ -7180,5 +7178,41 @@ mod register_tests {
             assert_eq!(vm.mutator_rest.execution.registers.as_ptr(), allocation);
             assert_eq!(vm.mutator_rest.execution.registers.capacity(), capacity);
         }
+    }
+
+    /// Redefining a warm named call (both a closure site and a primitive
+    /// `direct_kernel` site) to a compiled macro — including wrapping the same
+    /// primitive in a macro cons — signals GNU's `(invalid-function SYMBOL)`
+    /// without running the expander, and restoring the function resumes calls.
+    #[test]
+    fn redefining_warm_direct_and_kernel_sites_to_macros_signals_invalid_function() {
+        let mut vm = Vm::new();
+        let out = vm
+            .eval_source_raw(
+                "(progn
+                   (setq a1-effects 0)
+                   (defun a1-fn (x) (+ x 10))
+                   (defun a1-call-fn (x) (a1-fn x))
+                   (fset 'a1-kern (symbol-function 'car))
+                   (defun a1-call-kern (x) (a1-kern x))
+                   (let* ((warm-fn (a1-call-fn 5))
+                          (warm-kern (a1-call-kern '(7 . 8)))
+                          (saved-fn (symbol-function 'a1-fn))
+                          (saved-kern (symbol-function 'a1-kern)))
+                     (fset 'a1-fn (cons 'macro (lambda (x) (setq a1-effects (1+ a1-effects)) (list '+ x 99))))
+                     (let ((err-fn (condition-case e (a1-call-fn 5) (invalid-function e))))
+                       (fset 'a1-kern (cons 'macro (lambda (x) (setq a1-effects (1+ a1-effects)) x)))
+                       (let ((err-kern-closure (condition-case e (a1-call-kern '(7 . 8)) (invalid-function e))))
+                         (fset 'a1-kern (cons 'macro saved-kern))
+                         (let ((err-kern-prim (condition-case e (a1-call-kern '(7 . 8)) (invalid-function e))))
+                           (fset 'a1-fn saved-fn)
+                           (fset 'a1-kern saved-kern)
+                           (list warm-fn warm-kern err-fn err-kern-closure err-kern-prim a1-effects (a1-call-fn 6) (a1-call-kern '(9 . 10))))))))",
+            )
+            .unwrap();
+        assert_eq!(
+            vm.display(out).unwrap(),
+            "(15 7 (invalid-function a1-fn) (invalid-function a1-kern) (invalid-function a1-kern) 0 16 9)"
+        );
     }
 }

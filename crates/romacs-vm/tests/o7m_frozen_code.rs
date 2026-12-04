@@ -31,7 +31,7 @@ fn encode(vm: &mut Vm, roots: &str, limit: usize) -> Vec<u8> {
     let (backing, refusals) = vm.execute(request).unwrap().cons_pair().unwrap();
     assert!(refusals.is_nil(), "{}", refusals.display().unwrap());
     let bytes = backing.seed_backing_bytes().unwrap();
-    assert!(bytes.starts_with(b"VM2FRZ02"));
+    assert!(bytes.starts_with(b"VM2FRZ03"));
     bytes
 }
 
@@ -104,7 +104,7 @@ fn compacted_seed_instructions(commands: usize) -> u64 {
     let retired = instructions() - before;
     let (backing, refusals) = seed.cons_pair().unwrap();
     assert!(refusals.is_nil(), "{}", refusals.display().unwrap());
-    assert!(backing.seed_backing_bytes().unwrap().starts_with(b"VM2FRZ02"));
+    assert!(backing.seed_backing_bytes().unwrap().starts_with(b"VM2FRZ03"));
     assert!(retired > 0);
     retired
 }
