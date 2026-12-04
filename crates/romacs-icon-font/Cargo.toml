@@ -18,3 +18,7 @@ svgtypes.workspace = true
 # glyphnames.json, and the upstream files' SHA-256.
 serde_json.workspace = true
 sha2.workspace = true
+
+[dev-dependencies]
+# The built font's tables, read back.
+allsorts.workspace = true

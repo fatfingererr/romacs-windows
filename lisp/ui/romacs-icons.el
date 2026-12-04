@@ -40,39 +40,47 @@
 
 ;;;; Faces
 
-(defface romacs-icon '((t :height 1.3))
+(defface romacs-icon '((t))
   "Icons, over the face of the text they are in.")
 
 (defface romacs-icons-red
-  '((((background light)) :foreground "#b5372f") (t :foreground "#e06c75"))
+  '((((background light)) :inherit romacs-icon :foreground "#b5372f")
+    (t :inherit romacs-icon :foreground "#e06c75"))
   "Red icons: Ruby, Git, Java, HTML.")
 
 (defface romacs-icons-orange
-  '((((background light)) :foreground "#a85f0e") (t :foreground "#d19a66"))
+  '((((background light)) :inherit romacs-icon :foreground "#a85f0e")
+    (t :inherit romacs-icon :foreground "#d19a66"))
   "Orange icons: Rust, Makefiles, archives.")
 
 (defface romacs-icons-yellow
-  '((((background light)) :foreground "#8a6d00") (t :foreground "#e5c07b"))
+  '((((background light)) :inherit romacs-icon :foreground "#8a6d00")
+    (t :inherit romacs-icon :foreground "#e5c07b"))
   "Yellow icons: JavaScript, Python's, settings.")
 
 (defface romacs-icons-green
-  '((((background light)) :foreground "#2e7d32") (t :foreground "#98c379"))
+  '((((background light)) :inherit romacs-icon :foreground "#2e7d32")
+    (t :inherit romacs-icon :foreground "#98c379"))
   "Green icons: Vue, shells' configs, spreadsheets.")
 
 (defface romacs-icons-cyan
-  '((((background light)) :foreground "#00838f") (t :foreground "#56b6c2"))
+  '((((background light)) :inherit romacs-icon :foreground "#00838f")
+    (t :inherit romacs-icon :foreground "#56b6c2"))
   "Cyan icons: Go, Docker, links.")
 
 (defface romacs-icons-blue
-  '((((background light)) :foreground "#1e5fb4") (t :foreground "#61afef"))
+  '((((background light)) :inherit romacs-icon :foreground "#1e5fb4")
+    (t :inherit romacs-icon :foreground "#61afef"))
   "Blue icons: C, TypeScript, Nix, directories.")
 
 (defface romacs-icons-magenta
-  '((((background light)) :foreground "#8e3ba8") (t :foreground "#c678dd"))
+  '((((background light)) :inherit romacs-icon :foreground "#8e3ba8")
+    (t :inherit romacs-icon :foreground "#c678dd"))
   "Magenta icons: Emacs Lisp, Haskell, shell scripts.")
 
 (defface romacs-icons-dim
-  '((((background light)) :foreground "#6b6f76") (t :foreground "#7f848e"))
+  '((((background light)) :inherit romacs-icon :foreground "#6b6f76")
+    (t :inherit romacs-icon :foreground "#7f848e"))
   "Quiet icons: plain files, dotfiles, generated files.")
 
 ;;;; The switch

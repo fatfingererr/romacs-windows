@@ -2,12 +2,14 @@
 //! cell, and the R drawn in assets/icons/romacs.svg.
 //!
 //! An upstream glyph is scaled whole to at most `WIDTH` wide and `HEIGHT`
-//! tall and centred on the cell's middle, `MIDDLE` above the baseline, so no
-//! icon reaches into the character beside it and every icon reads at one
-//! size. Its growth stops at `GROWTH` times the scale that maps the upstream
-//! cell onto ours, so a glyph its set draws small (a dot) stays smaller than
-//! one it draws full. Outlines stay TrueType's quadratic contours, in their
-//! own direction.
+//! tall and centred on the cell's middle, `MIDDLE` above the baseline, so
+//! every icon reads at one size. `WIDTH` is wider than the cell: a square
+//! icon, as most are, reads at cap height and reaches a little, evenly,
+//! into the room either side, which the space an icon stands beside holds.
+//! Its growth stops at `GROWTH` times the scale that maps the upstream cell
+//! onto ours, so a glyph its set draws small (a dot) stays smaller than one
+//! it draws full. Outlines stay TrueType's quadratic contours, in their own
+//! direction.
 use allsorts::binary::read::ReadScope;
 use allsorts::font_data::FontData;
 use allsorts::tables::glyf::{Glyph, LocaGlyf, Point, SimpleGlyph, SimpleGlyphFlag, SimpleGlyphFlags};
@@ -16,11 +18,14 @@ use allsorts::tag;
 use kurbo::{BezPath, CubicBez, Point as KPoint, Shape};
 
 /// The cell: its advance, the widest and tallest an icon may be in it, and
-/// the height of its middle above the baseline, in units of a 1000 em.
+/// the height of its middle above the baseline, in units of a 1000 em. The
+/// layout gives an icon one column whatever its advance, and draws it from
+/// the column's left edge: the advance is a column of a half-em font, so
+/// the ink is centred on the column.
 pub const ADVANCE_UNITS: u16 = 500;
 const ADVANCE: f64 = ADVANCE_UNITS as f64;
-const WIDTH: f64 = 480.0;
-const HEIGHT: f64 = 700.0;
+const WIDTH: f64 = 624.0;
+const HEIGHT: f64 = 780.0;
 const MIDDLE: f64 = 315.0;
 /// The SVG's baseline, y down from its top.
 const SVG_BASELINE: f64 = 800.0;
