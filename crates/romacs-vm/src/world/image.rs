@@ -119,7 +119,6 @@ impl Vm {
             ("treesit_queries", self.treesit_queries.is_empty()),
             ("flat_tables", self.flat_tables.is_empty()),
             ("string_pool", self.string_pool_empty()),
-            ("mode_line_forms", self.mode_line_forms.is_empty()),
             ("lambda_lists", self.lambda_lists.is_empty()),
         ];
         if let Some((field, _)) = checks.iter().find(|(_, ok)| !ok) {

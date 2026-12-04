@@ -322,7 +322,7 @@ impl Vm {
         let outcome = (|| {
             let b = self.cons_pair(self.cons_pair(self.var(stack))?.0)?.1;
             match form(self, b)? {
-                Some(fmt) => { let (o, b) = self.cons_pair(self.cons_pair(self.var(stack))?.0)?; self.window_line(o, b, columns, |vm, st| vm.mode_line_bar_band(&fmt, st)) }
+                Some(fmt) => { let (o, b) = self.cons_pair(self.cons_pair(self.var(stack))?.0)?; self.window_line(o, b, columns, |vm, st| vm.mode_line_expand(&fmt, st, Target::Bar)) }
                 None => Ok(Band::new(Target::Display, &[], 0, self.buffer_width_rule(b)?)),
             }
         })();
@@ -344,10 +344,10 @@ impl Vm {
             let mut m = gnu_modes;
             let mut skip = self.str_view(elt).is_some_and(|s| matches!(s.bytes(), b"" | b" "));
             while !skip && let Ok((h, t)) = self.cons_pair(m) { if h == elt { skip = true; } m = t; }
-            if !skip { items.push(self.band_format_form(elt)); }
+            if !skip { items.push(self.mode_line_form(elt)); }
             cur = tail;
         }
-        if !matches!(misc, Value::NIL | Value::UNBOUND) { if !(matches!(gms, Value::NIL | Value::UNBOUND) && misc == gnu_misc) { items.push(self.band_format_form(misc)); } }
+        if !matches!(misc, Value::NIL | Value::UNBOUND) { if !(matches!(gms, Value::NIL | Value::UNBOUND) && misc == gnu_misc) { items.push(self.mode_line_form(misc)); } }
         else if !matches!(gms, Value::NIL | Value::UNBOUND) { items.push(Form::Sym("global-mode-string".into())); }
         Ok((!items.is_empty()).then(|| Form::List(std::iter::once(Form::String(String::new())).chain(items).collect())))
     }
@@ -387,7 +387,7 @@ impl Vm {
                 } else if !matches!(val, Value::NIL | Value::UNBOUND) {
                     let lex = self.bar_known(Known::LexicalBinding, *buf)?.0;
                     let band = self.cached_band(&mut slow.major_mode, (window, buf.0, val.0, lex, ep, gc), owner, buf, columns,
-                        |vm, b| { let v = vm.bar_known(Known::ModeName, b)?; Ok(Some(humanise_mode_name(vm.band_format_form(v)))) })?;
+                        |vm, b| { let v = vm.bar_known(Known::ModeName, b)?; Ok(Some(humanise_mode_name(vm.mode_line_form(v)))) })?;
                     self.push_cached_band(&band, " ", 2, faces, table, out);
                 }
             }
@@ -403,7 +403,7 @@ impl Vm {
                     if n > 0 { out.clicks.push(ClickPiece::Plain(n)); }
                 } else {
                     let band = self.cached_band(&mut slow.process, (window, buf.0, val.0, proc_key, ep, gc), owner, buf, columns,
-                        |vm, b| { let v = vm.bar_known(Known::ModeLineProcess, b)?; Ok(Some(vm.band_format_form(v))) })?;
+                        |vm, b| { let v = vm.bar_known(Known::ModeLineProcess, b)?; Ok(Some(vm.mode_line_form(v))) })?;
                     self.push_cached_band(&band, "", 3, faces, table, out);
                 }
             }
@@ -636,8 +636,8 @@ impl Vm {
                                     table: &super::super::TableRef, face_key: (u64, u64)) -> Result<StatusBarSnapshot> {
         let mut state = self.status_bar_parts.take().map(|super::super::BarParts(s)| s).unwrap_or_default();
         let buf = self.window(owner)?.buffer;
-        let fmt = self.band_format_form(format);
-        let band = self.window_line(owner, buf, columns, |vm, st| vm.mode_line_bar_band(&fmt, st))?;
+        let fmt = self.mode_line_form(format);
+        let band = self.window_line(owner, buf, columns, |vm, st| vm.mode_line_expand(&fmt, st, Target::Bar))?;
         let mut faces = match state.faces.take() { Some(f) if f.key == face_key => f, _ => BarFaces::for_table(self, self.face_table(table), face_key)? };
         let (mut utf8, mut face_runs) = (String::with_capacity(band.text.len()), Vec::with_capacity(band.runs.len()));
         Self::append_band(self, &band, &mut faces, self.face_table(table), &mut utf8, &mut face_runs);

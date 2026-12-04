@@ -145,7 +145,7 @@ fn propertized_strings_expand_as_their_text() {
     vm.eval_source(r#"(setq ml-literal (propertize "%b" 'face 'bold)
                             mode-line-format
                             (list (propertize "[%b]" 'help-echo "name")
-                                  (list (propertize "%1*" 'local-map (make-sparse-keymap)) (propertize "%1+" 'help-echo "m"))
+                                  (list (propertize "%1*" 'local-map (make-sparse-keymap)) (propertize "%1*" 'help-echo "m"))
                                   '(:eval (propertize "E" 'face 'bold))
                                   'ml-literal))"#).unwrap();
     let s = vm.display_snapshot(400, 300).unwrap();

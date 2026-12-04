@@ -1554,14 +1554,6 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     caches_filled: Vec<u32>,
-    /// Romacs's own mode-line segment values (`romacs-mode-line-*`) as
-    /// the expander's forms, by variable slot, while the value is the same
-    /// object: dropped when that value dies, rewritten when it moves.
-    #[snapshot(at_rest)]
-    // An entry goes when the value it was converted from dies (gc.rs), and
-    // a moving collection rewrites that value.
-    // GC_CLASS(Cache)
-    mode_line_forms: std::collections::HashMap<usize, (Value, Form)>,
     /// GNU's image caches (graphics.rs): facts of the images frames have
     /// loaded, their pixels the display host's.
     #[snapshot(at_rest)]
@@ -1571,8 +1563,7 @@ pub struct Vm {
     /// by the list object (`Vm::lambda_list_closure`): an ephemeron, each
     /// entry traced while its list lives and moved with it (`Vm::weak_round`).
     #[snapshot(at_rest)]
-    // An ephemeron table: unlike `mode_line_forms`, whose entries keep
-    // nothing alive, an entry here is traced while its list, the key, lives
+    // An ephemeron table: each entry is traced while its list, the key, lives
     // (gc.rs `weak_round`), so what it holds survives through it.
     // GC_CLASS(Root)
     lambda_lists: std::collections::HashMap<u64, source_cache::LambdaList>,
@@ -2096,7 +2087,6 @@ impl Vm {
             store_pool: store_val::StorePool::default(),
             next_anchor_serial: 1,
             payload_settled: 0,
-            mode_line_forms: Default::default(),
             images: Default::default(),
             lambda_lists: Default::default(),
             status_bar_parts: None,

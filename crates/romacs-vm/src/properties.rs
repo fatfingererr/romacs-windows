@@ -81,7 +81,6 @@ builtin_keys! {
     INSERT_IN_FRONT_HOOKS = "insert-in-front-hooks";
     FRONT_STICKY = "front-sticky";
     REAR_NONSTICKY = "rear-nonsticky";
-    MODE_LINE_ELT_NO = "mode-line-elt-no";
 }
 #[cfg(test)]
 #[path = "properties_tests.rs"]

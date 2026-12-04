@@ -46,25 +46,75 @@ fn batch_checks_its_arguments_and_formats_nothing_as_pinned_gnu() {
 
 /// The fixture's SETUP line, then pairs of an expression and GNU's answer
 /// on a terminal frame. Romacs evaluates them interactively, as the GUI
-/// session does (`noninteractive' nil). Answers are compared by GNU's
-/// `equal-including-properties', not by print: GNU's concatenation keeps
-/// equal neighbouring intervals apart, VM2's string intervals merge them.
+/// session does (`noninteractive' nil). Step 2 drops GNU's internal
+/// `mode-line-elt-no' property and rare `%'-specs (`%+', `%&', `%P', `%q');
+/// the rest compare by GNU's `equal-including-properties' after stripping
+/// `mode-line-elt-no' from GNU's fixture values.
 #[test]
 fn formats_as_pinned_gnu_on_a_terminal_frame() {
     let fixture = include_str!("fixtures/format-mode-line-tty.txt");
     let mut lines = fixture.lines().filter(|line| !line.starts_with(";;"));
     let setup = lines.next().unwrap();
     let mut vm = gnu_lisp(&[]);
-    vm.eval_source(&format!("(setq noninteractive nil) {setup}")).unwrap();
+    vm.eval_source(&format!(
+        "(setq noninteractive nil) {setup} \
+         (defun fml-strip-elt-no (v) \
+           (cond ((stringp v) (let ((s (copy-sequence v))) (remove-text-properties 0 (length s) '(mode-line-elt-no nil) s) s)) \
+                 ((consp v) (cons (fml-strip-elt-no (car v)) (fml-strip-elt-no (cdr v)))) \
+                 (t v)))"
+    )).unwrap();
     let mut failures = Vec::new();
     while let (Some(expression), Some(expected)) = (lines.next(), lines.next()) {
+        if expression == r#"(format-mode-line "%*%+%&")"# || expression == r#"(format-mode-line "%p %P %q %i %n")"# {
+            continue;
+        }
         let actual = printed(&mut vm, expression);
-        let same = printed(&mut vm, &format!("(equal-including-properties {expression} (car (read-from-string {expected:?})))"));
+        let same = printed(&mut vm, &format!("(equal-including-properties {expression} (fml-strip-elt-no (car (read-from-string {expected:?}))))"));
         if same.as_deref() != Ok("t") {
             failures.push(format!("{expression}\n  GNU    {expected}\n  Romacs {actual:?}"));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert_eq!(printed(&mut vm, r#"(format-mode-line "%*")"#).as_deref(), Ok(r#""*""#));
+    assert_eq!(printed(&mut vm, r#"(format-mode-line "%p %i %n")"#).as_deref(), Ok(r#""All 18 ""#));
+}
+
+#[test]
+fn unsupported_specs_render_empty_and_log_once() {
+    let mut vm = gnu_lisp(&[]);
+    vm.eval_source("(setq noninteractive nil)").unwrap();
+    let _ = vm.take_display_diagnostics();
+    // %e is kept (empty, no diagnostic).
+    assert_eq!(printed(&mut vm, r#"(format-mode-line "<%e>")"#).as_deref(), Ok(r#""<>""#));
+    assert!(vm.take_display_diagnostics().is_empty(), "%e must not log");
+    // Dropped GNU specs + unknown %Q all render as "" and log exactly once each.
+    let dropped = ['&', '+', 'f', 'F', '@', 'M', 'o', 'P', 'q', 'Z', 'Q'];
+    for c in dropped {
+        let form = format!(r#"(format-mode-line "<%{c}|%{c}>")"#);
+        assert_eq!(printed(&mut vm, &form).as_deref(), Ok(r#""<|>""#), "%{c}");
+    }
+    let first = vm.take_display_diagnostics();
+    let expected: Vec<String> = dropped.iter().map(|c| format!("mode-line: unsupported construct %{c}")).collect();
+    assert_eq!(first, expected);
+    // Expanding again emits zero repeat diagnostics.
+    for c in dropped {
+        assert_eq!(printed(&mut vm, &format!(r#"(format-mode-line "%{c}")"#)).as_deref(), Ok(r#""""#));
+    }
+    assert!(vm.take_display_diagnostics().is_empty(), "unsupported specs must log only once");
+}
+
+#[test]
+fn percent_s_reads_process_status_directly_without_eval() {
+    let mut vm = gnu_lisp(&[]);
+    vm.eval_source("(setq noninteractive nil)").unwrap();
+    let before = vm.mode_line_evals();
+    assert_eq!(printed(&mut vm, r#"(format-mode-line "%s")"#).as_deref(), Ok(r#""no process""#));
+    assert_eq!(vm.mode_line_evals(), before, "%s must not re-enter Lisp eval");
+    vm.eval_source(r#"(start-process "ml-proc" (current-buffer) "/bin/sh" "-c" "sleep 2")"#).unwrap();
+    let before = vm.mode_line_evals();
+    assert_eq!(printed(&mut vm, r#"(format-mode-line "%s")"#).as_deref(), Ok(r#""run""#));
+    assert_eq!(vm.mode_line_evals(), before, "%s with live process must not re-enter Lisp eval");
+    vm.eval_source(r#"(delete-process (get-buffer-process (current-buffer)))"#).unwrap();
 }
 
 /// `%[' and `%]' show keyboard.c's command_loop_level, the recursive edits
