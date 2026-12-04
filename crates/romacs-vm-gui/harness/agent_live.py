@@ -1120,6 +1120,9 @@ def tour(work, delegate_target):
         ('romacs_task_switch', {'taskId': '<the same taskId>', 'effort': 'low'}, lambda t: '"taskId"' in t),
         ('romacs_task_send', {'taskId': '<the same taskId>', 'message': 'say again'}, lambda t: '"taskId"' in t),
         ('romacs_task_renew', {'taskId': '<the same taskId>', 'why': 'the tour'}, lambda t: '"taskId"' in t),
+        # Its own task already: adopting it again sets its wake rule.
+        ('romacs_task_adopt', {'taskId': '<the same taskId>', 'wake': 'end'},
+         lambda t: '"previousParent"' in t and '"wake":"end"' in t),
         ('romacs_orchestration_issues', {'hours': 1}, issues_summary),
         # Refused, and says why: the tour's task asked nothing.
         ('romacs_task_answer', {'taskId': '<the same taskId>', 'requestId': 'r-none'},
@@ -2717,11 +2720,12 @@ def mcp_tour(args, base):
                         # without a running unit or a calling task; romacs_dev_check where no Romacs
                         # tree is (the tour's project); romacs_attach, romacs_task_reply,
                         # romacs_task_renew and romacs_task_answer from a caller that is no agent
-                        # session (the tour's client).
+                        # session (the tour's client), and romacs_task_adopt for it.
                         and all(n.startswith('gnosis_') or n in ('romacs_call_outcome', 'romacs_restart_request',
                                                                   'romacs_task_watch', 'romacs_dev_check',
                                                                   'romacs_attach', 'romacs_task_reply',
-                                                                  'romacs_task_renew', 'romacs_task_answer')
+                                                                  'romacs_task_renew', 'romacs_task_answer',
+                                                                  'romacs_task_adopt')
                                 for n in errors)
                         and task is not None)
         return result

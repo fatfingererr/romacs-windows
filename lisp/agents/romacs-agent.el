@@ -579,6 +579,27 @@ lookup that finds any session."
       (puthash (cons (plist-get options :parent) (plist-get options :request))
                (romacs-agent-id session) romacs-agent--requests))))
 
+(defun romacs-agent--unindex (session)
+  "Take SESSION out of the tables `romacs-agent--index' records it in."
+  (let ((options (romacs-agent-options session)))
+    (when-let* ((parent (plist-get options :parent)))
+      (puthash parent (delq session (gethash parent romacs-agent--children)) romacs-agent--children))
+    (when-let* ((request (plist-get options :request))
+                (key (cons (plist-get options :parent) request))
+                ((equal (gethash key romacs-agent--requests) (romacs-agent-id session))))
+      (remhash key romacs-agent--requests))))
+
+(defun romacs-agent--reparent (session parent wake)
+  "Make session id PARENT SESSION's parent, its ends waking it by WAKE:
+in its options, its manifest (what a restart and the rows read) and the
+lookup tables.  The client request id it was started by was its old
+parent's, and goes."
+  (romacs-agent--unindex session)
+  (romacs-agent--set-options
+   session (append (list :parent parent :wake wake)
+                   (romacs-agent--without (romacs-agent-options session) '(:parent :wake :request))))
+  (romacs-agent--index session))
+
 (defun romacs-agent-requested (parent request)
   "The session PARENT started with client request id REQUEST, or nil;
 loaded if a start left it a row."

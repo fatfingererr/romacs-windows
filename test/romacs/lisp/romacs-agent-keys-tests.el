@@ -13,6 +13,11 @@
   ;; Global, so under C-x: C-c C-<key> is left to major modes.
   (should (eq (key-binding (kbd "C-x C-a a")) 'romacs-agents))
   (should (eq (key-binding (kbd "C-x C-a n")) 'romacs-agent-start))
+  ;; b and B switch between open chats, as C-x b and C-x w b do.
+  (should (eq (key-binding (kbd "C-x C-a b")) 'romacs-agent-switch))
+  (should (eq (key-binding (kbd "C-x C-a B")) 'romacs-agent-switch-all))
+  (should-not (key-binding (kbd "C-x C-a s")))
+  (should-not (key-binding (kbd "C-x C-a S")))
   (should-not (keymapp (lookup-key global-map (kbd "C-c C-;")))))
 
 (ert-deftest romacs-agent-keys-share-the-prefix-with-edebug ()
