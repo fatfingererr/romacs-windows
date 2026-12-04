@@ -20,6 +20,7 @@
 
 (require 'cl-lib)
 (require 'romacs-agent)
+(require 'romacs-agent-index)
 (require 'romacs-agent-writer)
 
 (declare-function romacs-agent-history--get "romacs-agent-history" (harness key))
@@ -1132,16 +1133,13 @@ with REQUEST, or nil."
     nil))
 
 (add-hook 'romacs-agent-kept-functions #'romacs-agent-store-put)
-(add-hook 'romacs-agent-requested-functions #'romacs-agent-store-requested)
-;; Restored: the rows of sessions recorded with none are made, off the
-;; editor, once a process: the sessions a fill finds load late, and their
-;; restore's hook runs again (`romacs-agent--restore-finish'), never a
-;; second fill on the first's heels.
+;; `romacs-agent-index' owns listing, prefix, mtime-watermark, requested, and
+;; ring quiet checks without SQLite; `romacs-agent-store-*' helpers remain for
+;; legacy callers and Step 5 retirement.
 (defun romacs-agent-store--fill-at-restore ()
   "Fill the store once this process, at its first restore."
   (unless romacs-agent-store--filled (romacs-agent-store-fill-soon)))
 
-(add-hook 'romacs-agent-restored-hook #'romacs-agent-store--fill-at-restore)
 (defun romacs-agent-store-listed-ids ()
   "The ids of the sessions with a row, as a table: one query, however many.
 A store that cannot be read signals `romacs-agent-store-unread'."
@@ -1165,12 +1163,6 @@ take a new rowid.  Nil PLACE starts at the end; nil result means no listing."
         (cons nil (or (caar (sqlite-select db "select max(rowid) from sessions")) 0))
       (let ((rows (sqlite-select db "select id, rowid from sessions where rowid > ? order by rowid" (list place))))
         (cons (mapcar #'car rows) (if rows (cadr (car (last rows))) place))))))
-
-(setq romacs-agent-listed-p #'romacs-agent-store-listed-p)
-(setq romacs-agent-prefixed-ids #'romacs-agent-store-prefixed-ids)
-(setq romacs-agent-rows-since #'romacs-agent-store-rows-since)
-(setq romacs-agent-listed-ids #'romacs-agent-store-listed-ids)
-(setq romacs-agent-quiet-p #'romacs-agent-store-quiet-p)
 
 (provide 'romacs-agent-store)
 ;;; romacs-agent-store.el ends here

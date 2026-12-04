@@ -266,11 +266,10 @@ ANNOTATED)."
       (should (equal (romacs-agent-task-summary-tests--keys)
                      (list 'completed 'completed (romacs-agent-task-summary-tests--annotated 'completed))))
       ;; Gone from here: known still by its row, then not at all.
-      (should (romacs-agent-store--put late nil))
+      (romacs-agent-test-write-row late)
       (remhash romacs-agent-task-summary-tests--late romacs-agent--sessions)
       (should (eq (car (romacs-agent-task-summary-tests--keys)) 'completed))
-      (sqlite-execute (romacs-agent-store--open) "delete from sessions where id = ?"
-                      (list romacs-agent-task-summary-tests--late))
+      (delete-directory (romacs-agent-dir late) t)
       (should (equal (romacs-agent-task-summary-tests--keys)
                      (list 'idle 'idle (romacs-agent-task-summary-tests--annotated 'idle)))))))
 
@@ -303,14 +302,13 @@ ANNOTATED)."
                                                 :options (list :parent lead))
       (dolist (id '("f0000000-0000-4000-8000-00000000000f" "e0000000-0000-4000-8000-00000000000e"
                     "c0000000-0000-4000-8000-00000000000c"))
-        (should (romacs-agent-store--put (romacs-agent--make :id id :dir (expand-file-name id root)
-                                                             :harness 'codex :provider "codex" :title id
-                                                             :state 'idle :last-time 50.0 :options (list :parent lead))
-                                         nil)))
+        (romacs-agent-test-write-row (romacs-agent--make :id id :dir (expand-file-name id root)
+                                                         :harness 'codex :provider "codex" :title id
+                                                         :state 'idle :last-time 50.0 :options (list :parent lead))))
       (should (equal (mapcar (lambda (task) (gethash "taskId" task))
                              (gethash "tasks" (romacs-agent-task-summary-tests--call "romacs_task_list")))
                      (append '("a0000000-0000-4000-8000-00000000000a" "b0000000-0000-4000-8000-00000000000b")
-                             (mapcar #'car (romacs-agent-store-unloaded-rows))))))))
+                             (mapcar #'car (romacs-agent-index-unloaded))))))))
 
 ;;; A task asked for while a worker folds it
 

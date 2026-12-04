@@ -84,10 +84,9 @@
       (puthash "request" t (romacs-agent-approvals waiting))
       (let ((romacs-agent--queue-quiet t))
         (romacs-agent--enqueue queued (romacs-agent-item "Queued" :delivered #'ignore))))
-    (should (romacs-agent-store--writer-open))
     (dolist (task (list (romacs-agent-tools-summary-tests--session 9 :title "Row only" :model "stored-model")
                         (gethash (romacs-agent-tools-summary-tests--id 5) romacs-agent--sessions)))
-      (should (romacs-agent-store--put task nil)))))
+      (romacs-agent-test-write-row task))))
 
 (defmacro romacs-agent-tools-summary-tests--with (&rest body)
   "Run BODY with private fixture sessions, store, and provider accounts."

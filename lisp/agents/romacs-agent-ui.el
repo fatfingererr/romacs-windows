@@ -54,7 +54,7 @@
 (declare-function romacs-agent-tools--cancel-resume "romacs-agent-tools" (session &optional why))
 (declare-function romacs-agent-watch-unit "romacs-agent-watch" (session))
 (declare-function romacs-agent-watch-label "romacs-agent-watch" (unit))
-(declare-function romacs-agent-store-unloaded "romacs-agent-store" (&optional parent))
+(declare-function romacs-agent-index-unloaded-sessions "romacs-agent-index" (&optional parent))
 
 ;;; Faces
 
@@ -507,7 +507,7 @@ turn of its session starts, a completion never (its session's turn tells it)."
   (let ((rows (append (mapcar #'romacs-agent-ui--child-row
                               (append (romacs-agent-children session)
                                       (when-let* ((id (romacs-agent-id session)))
-                                        (romacs-agent-store-unloaded id))))
+                                        (romacs-agent-index-unloaded-sessions id))))
                       (and (romacs-agent-subagents session)
                            (mapcar (lambda (row) (append (list :key (romacs-agent-ui--row-key row)) row))
                                    (cl-remove-if (lambda (row) (plist-get row :hidden))

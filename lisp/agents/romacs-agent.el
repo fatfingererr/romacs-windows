@@ -57,7 +57,7 @@
 (declare-function romacs-agent-events-waiting-p "romacs-agent-events" (id))
 (declare-function romacs-agent-machines-start "romacs-agent-remote" ())
 (declare-function romacs-agent-store--file "romacs-agent-store" ())
-(declare-function romacs-agent-store-row-session "romacs-agent-store" (id))
+(declare-function romacs-agent-index-session "romacs-agent-index" (id))
 (defvar romacs-agent--kept)
 (defvar romacs-agent--keep-every)
 (defvar romacs-agent--keeping)
@@ -553,7 +553,7 @@ or has not reached): every caller that names a session by its id gets it.
 With ROW-ONLY, read the store's row for an unloaded session without
 loading its records or attaching.  Nil when none is recorded."
   (or (gethash id romacs-agent--sessions)
-      (if row-only (romacs-agent-store-row-session id) (romacs-agent-load-session id))))
+      (if row-only (romacs-agent-index-session id) (romacs-agent-load-session id))))
 
 (defun romacs-agent-loaded (id)
   "The session ID names when this process has it loaded, else nil: for a
@@ -2806,14 +2806,18 @@ What is asked is done, whatever the thread says now: a view passes what
 the user saw, never a toggle of state that may be a moment ahead of its
 draw.  Return nil when the thread is gone."
   (let* ((live (gethash id romacs-agent--sessions))
-         (session (or live (romacs-agent-store-row-session id))))
+         (session (or live (romacs-agent-index-session id))))
     (when (and session (or live (file-readable-p (expand-file-name "manifest.json" (romacs-agent-dir session)))))
       (if live (romacs-agent-settle live undo)
         (romacs-agent--keep-settlement session undo)
         (unless undo (remhash id romacs-agent--quiet))
-        (romacs-agent-store-project-settlement
-         session (when undo (lambda () (unless (gethash id romacs-agent--sessions)
-                                      (romacs-agent--unloaded-p (romacs-agent-dir session)))))))
+        (if (file-exists-p (romacs-agent-store--file))
+            (romacs-agent-store-project-settlement
+             session (when undo (lambda () (unless (gethash id romacs-agent--sessions)
+                                          (romacs-agent--unloaded-p (romacs-agent-dir session))))))
+          (romacs-agent--raise session (list :type 'settled))
+          (when (and undo (not (gethash id romacs-agent--sessions)))
+            (romacs-agent--unloaded-p (romacs-agent-dir session)))))
       t)))
 
 (defun romacs-agent--note-end (session)
