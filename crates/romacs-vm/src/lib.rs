@@ -1563,8 +1563,11 @@ pub struct Vm {
     loader: loader::Loader,
     // GC_CLASS(Free)
     source_cache: source_cache::SourceCache,
+    /// True while compiling built-in annotation definitions (`annotations.rs`),
+    /// so reader interning never expands user macros.
+    #[snapshot(fresh)]
     // GC_CLASS(Free)
-    macros: HashSet<usize>,
+    macros_inhibited: bool,
     /// profiler.c's CPU and memory profilers (`profiler.rs`).
     #[snapshot(at_rest)]
     // GC_CLASS(Root)
@@ -2073,7 +2076,7 @@ impl Vm {
             status_bar_parts: None,
             loader: loader::Loader::default(),
             source_cache: source_cache::SourceCache::default(),
-            macros: HashSet::default(),
+            macros_inhibited: false,
             profiler: profiler::Profiler::default(),
             deferred_event: None,
             typing: typing::Typing::default(),
@@ -2355,11 +2358,7 @@ impl Vm {
         let old = std::mem::replace(&mut self.slots[slot].function, value);
         self.charge_definition(old, value);
         let previous = std::mem::replace(&mut self.slots[slot].version, version);
-        if is_macro {
-            self.macros.insert(slot);
-        } else {
-            self.macros.remove(&slot);
-        }
+        self.slots[slot].is_macro = is_macro;
         self.world_version = world;
         self.command_set.changed(slot);
         if self.macro_record.named(slot) {

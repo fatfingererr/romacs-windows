@@ -1704,7 +1704,7 @@ mod leaf {
         /// Leaf allocation cannot compact, so RAW stays valid until returned.
         pub fn symbol_definition(&mut self, v: Value) -> std::result::Result<Value, Fault> {
             let raw = self.symbol_function(v)?;
-            if self.cell_slot(v)?.is_some_and(|slot| self.vm.macros.contains(&slot)) {
+            if self.cell_slot(v)?.is_some_and(|slot| self.vm.is_macro(slot)) {
                 let tag = self.intern("macro");
                 Ok(self.cons(tag, raw))
             } else {
