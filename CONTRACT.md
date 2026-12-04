@@ -3,7 +3,7 @@
 Status: **a contract for future work.** No generic service registry exists
 yet. The rules below generalize three processes Romacs already runs in
 production: the browser helper (`crates/romacs-browser`), the agent host
-(`crates/romacs-mcp/src/host.rs`) and the keeper (`crates/romacs-keeper`).
+(`romacs-agent-host`, `crates/romacs-mcp/src/host.rs`) and the keeper (`crates/romacs-keeper`).
 Where this file names something that does not exist yet, it says so.
 
 ## Principle
@@ -60,11 +60,13 @@ Python interpreter) is never loaded in process.
     its classes carry version ranges, and a class whose range does not
     overlap is refused by name while the others keep working.
   - NDJSON (one JSON object per line) otherwise, as the agent host speaks.
-    Its first line is a `hello` object: protocol name, version range, and
-    the capabilities the side offers.
+    A new service's first line is a `hello` object: protocol name, version
+    range, the capabilities the side offers and its longest line. (The
+    agent host predates this and opens with `attach`.)
   - Nothing else: no ad hoc binary formats, no HTTP inside the socket.
-- **Bounded:** every frame has a maximum size each side states in its
-  hello; a larger one is a protocol error, not an allocation.
+- **Bounded:** every frame has a maximum size: `romacs-record` caps each
+  payload (`MAX_PAYLOAD`, 16 MiB), and an NDJSON service states its longest
+  line in its hello. A larger frame is a protocol error, not an allocation.
 - **Errors are data:** a failed request gets a reply carrying the request's
   id, an error symbol and a message, which Lisp signals as a condition. A
   service never answers a bad request by closing the socket.
@@ -128,9 +130,12 @@ must be present on every install, or needs to read Lisp state directly.
 ## Proof points today
 
 - **Browser helper** (`crates/romacs-browser`, records in
-  `crates/romacs-browser-proto`): the one process that loads libcef. Found
-  at run time, optional, talks `romacs-record` over two sockets with
-  DMA-BUF frames beside records; its death never takes the session down.
+  `crates/romacs-browser-proto`): the one process that loads libcef, a
+  CEF runtime Romacs finds at run time and does not ship. It talks
+  `romacs-record` over two sockets, DMA-BUF frames beside the records.
+  When it exits, waiting calls end with an error and pages get a dead
+  event; the next `open` starts a new helper
+  (`crates/romacs-vm-gui/src/browser_service.rs`).
 - **Agent host** (`crates/romacs-mcp/src/host.rs`): supervises one agent
   harness, speaks NDJSON over a socket, journals every line and outlives
   every Romacs server that attaches to it.
