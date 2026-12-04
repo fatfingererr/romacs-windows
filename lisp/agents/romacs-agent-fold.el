@@ -420,6 +420,9 @@ the ids with a row that begin with it.")
 \(IDS . PLACE), the ids of the sessions whose rows were written after the
 place, and the place after them; nil when there is no listing to ask.")
 
+(defvar romacs-agent-rows-place nil
+  "Zero-arg function returning the listing's current place without scanning.")
+
 (defun romacs-agent--live-at-start ()
   "The ids of the sessions whose supervisor's socket is there, from one
 listing of the runtime directory: each socket's directory names an id's
@@ -457,7 +460,9 @@ answering; then the listing's place now."
   (and (not noninteractive)
        (romacs-agent--marked)
        romacs-agent-prefixed-ids romacs-agent-rows-since
-       (funcall romacs-agent-rows-since nil)))
+       (if romacs-agent-rows-place
+           (cons nil (funcall romacs-agent-rows-place))
+         (funcall romacs-agent-rows-since nil))))
 
 (defun romacs-agent--start-choice ()
   "(DIRS . QUICK): the directories a start asks of

@@ -149,6 +149,11 @@
   "Recorded session ids on disk beginning with SHORT, using `statx' only."
   (romacs--agent-rows-ids (romacs-agent--state-root) short))
 
+(defun romacs-agent-index-now ()
+  "Wall-clock (SEC . NSEC) stamp one second before now for startup watermarks."
+  (let ((ns (car (time-convert nil 1000000000))))
+    (cons (1- (/ ns 1000000000)) (% ns 1000000000))))
+
 (defun romacs-agent-index-since (place)
   "(IDS . NEXT-PLACE): ids whose disk files advanced past PLACE."
   (romacs--agent-rows-since (romacs-agent--state-root) place))
@@ -176,6 +181,7 @@
 
 (setq romacs-agent-listed-p #'romacs-agent-index-listed-p
       romacs-agent-prefixed-ids #'romacs-agent-index-prefixed-ids
+      romacs-agent-rows-place #'romacs-agent-index-now
       romacs-agent-rows-since #'romacs-agent-index-since
       romacs-agent-listed-ids #'romacs-agent-index-ids
       romacs-agent-quiet-p #'romacs-agent-index-quiet-p)

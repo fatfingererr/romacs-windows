@@ -522,7 +522,9 @@ too big for one message, that it is stale, and they ask for what changed."
   "Refresh the kept rows before answering the first reader after a gap."
   (unless (romacs-agent-service--listening-p)
     (let ((place (and romacs-agent-rows-since
-                      (cdr (funcall romacs-agent-rows-since nil)))))
+                      (if romacs-agent-rows-place
+                          (funcall romacs-agent-rows-place)
+                        (cdr (funcall romacs-agent-rows-since nil))))))
       (romacs-agent-service--refresh t)
       (setq romacs-agent-service--store-place place))))
 
