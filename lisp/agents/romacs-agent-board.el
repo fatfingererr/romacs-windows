@@ -67,9 +67,7 @@ project with threads or transcripts, a line each.  The board's level
   (list :settled romacs-agent-board--settled :words romacs-agent-board--words
         :folds (or romacs-agent-board--folds (setq romacs-agent-board--folds (make-hash-table :test #'equal)))
         :project romacs-agent-board--project
-        :all-history romacs-agent-board--all-history
-        ;; No transcript listed yet, their first scan under way.
-        :reading (and (null romacs-agent-history--listing) (romacs-agent-history-indexing-p))))
+        :all-history romacs-agent-board--all-history))
 
 ;;; Rows
 
@@ -110,7 +108,9 @@ first: none, as of a source here."
 
 (cl-defmethod romacs-agent-board-source-history ((_source romacs-agent-log-local-source))
   (when romacs-agent-board--settled
-    (romacs-agent-history-items)))
+    (romacs-agent-history-items
+     (unless (eq romacs-agent-summary--unloaded-rows :unbound)
+       romacs-agent-summary--unloaded-rows))))
 
 (defun romacs-agent-board--project (cwd)
   "A project's name for CWD, a directory: as every row of it says it."
@@ -540,6 +540,7 @@ showing settled upgrades to full."
                       (or (null loaded) (and (not full) (integerp loaded) (<= target loaded))))))
     (unless usable
       (let* ((romacs-agent-summary--window-more 0)
+             (romacs-agent-summary--unloaded-rows nil)
              (summaries (if target
                             (romacs-agent-summary nil source target)
                           (romacs-agent-summary nil source)))
@@ -620,8 +621,6 @@ showing settled upgrades to full."
 
 (add-hook 'romacs-agent-event-functions #'romacs-agent-board--listing-event)
 (add-hook 'romacs-agent-ui-changed-hook #'romacs-agent-board--local-refresh)
-;; The transcripts listed anew, aside: the board shows them.
-(add-hook 'romacs-agent-history-indexed-hook #'romacs-agent-board--local-refresh)
 
 (defun romacs-agent-board--redraw (&optional listing-changed)
   "Draw the board, re-reading the listing when LISTING-CHANGED is non-nil."

@@ -574,12 +574,26 @@ paging ever holds live delivery back.
   denied on the user's behalf.
 
 ** Commands
+- *State-root owner lock.*  One writer owns an agents state root at a time,
+  enforced by a non-blocking exclusive =flock= on =STATE-ROOT/owner.lock=
+  taken when =romacs-agent-service-start= runs (or on first durable write by
+  a standalone editor).  Once acquired, the process holds the lock until it
+  exits (=romacs-agent-service-stop= does not release it, so late in-flight
+  completions cannot race a successor; the OS releases =flock= on process
+  exit).  Only the holder writes =service-commands.json= and per-session
+  =DIR/queued.json= or performs one-time legacy migrations from
+  =sessions.sqlite=; any other process receives a clear error on those writes
+  while read-only lookups still work.
 - *Client ids.*  Every command carries =cid=.  The pair (connection
   identity, client instance, =cid=) names it.
-- *The command table.*  =commands= in the store keeps each command by
-  its key: a digest of its method and params, and its outcome, kept as
-  =unknown= before it takes effect, which waits for that, then its result.  Kept 24 hours, the newest
-  10,000 at most, pruned when the editor is idle.
+- *The commands file.*  =STATE-ROOT/service-commands.json= persists each
+  command by its key: a digest of its method and params, and its outcome,
+  kept as =unknown= before it takes effect, which waits for that, then its
+  result.  The lock holder loads the file once into its authoritative
+  in-memory table (moving any unexpired legacy SQLite =commands= rows once
+  when the file is absent) and rewrites it atomically from memory on admit,
+  progress, completion, and idle prune.  Kept 24 hours, the newest 10,000 at
+  most.
 - *Repeats.*
   - A repeated =cid= gets the recorded outcome; a start recorded
     =queued= is read again from its session while it is loaded.  One kept =unknown= (the

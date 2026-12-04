@@ -916,8 +916,11 @@ slowly.")
 
 (defun romacs-agent--json (object)
   "OBJECT as JSON text: `json-serialize' gives UTF-8 bytes, this the
-characters they encode, to put in a buffer, a string or more JSON."
-  (decode-coding-string (json-serialize object :false-object :false :null-object :null) 'utf-8))
+characters they encode, to put in a buffer, a string or more JSON.
+A `(:raw . STRING)' cell returns STRING as already-encoded JSON."
+  (if (eq (car-safe object) :raw)
+      (cdr object)
+    (decode-coding-string (json-serialize object :false-object :false :null-object :null) 'utf-8)))
 
 (defun romacs-agent--write-json (file object)
   "Write OBJECT as JSON to FILE in UTF-8, atomically, readable only by the user.
@@ -5107,7 +5110,12 @@ delivery): kept for the resume instead, the refusal said on SESSION."
     ;; Sent into a turn under way: a steer of that turn alone.
     (when (and (eq (romacs-agent-item-kind item) 'now) (romacs-agent--turn-under-way-p session))
       (setf (romacs-agent-item-turn item) (romacs-agent-turns session)))
-    (if first (romacs-agent--enqueue-first session item) (romacs-agent--enqueue session item))
+    (let ((kept (if first (romacs-agent--enqueue-first session item) (romacs-agent--enqueue session item))))
+      (when (and (eq (car-safe kept) 'error) (romacs-agent-item-user item))
+        (romacs-agent--dequeue session item t)
+        (if (consp (cadr kept))
+            (signal (caadr kept) (cdadr kept))
+          (error "%s" (cadr kept)))))
     (if (romacs-agent--folding-p session)
         (progn
           ;; Dropped with the fold, should its records not be read.

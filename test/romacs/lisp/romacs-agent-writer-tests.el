@@ -631,7 +631,7 @@ due at once."
           (let ((db (romacs-agent-store--open)))
             (should db)
             (should (romacs-agent-store-readonly-p))
-            (should-error (sqlite-execute db "insert into queued values ('s', 'i', 1.0, '{}')")))
+            (should-error (sqlite-execute db "insert into imported values ('s', 1.0)")))
           ;; Opened to write before writes were queued (early in a start):
           ;; opened again, to read, once they are.
           (let ((romacs-agent-writer-queued nil)) (should (romacs-agent-store--open)) (should-not (romacs-agent-store-readonly-p)))
