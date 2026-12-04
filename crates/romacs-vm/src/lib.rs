@@ -1423,6 +1423,30 @@ pub(crate) const CALL_PROFILER: u8 = 1 << 0;
 /// `Vm::call_flags` bit: startup call observation is active (`Backtrace::observe`).
 pub(crate) const CALL_OBSERVING: u8 = 1 << 1;
 
+/// Test-only hit counters and toggles folded into one `Vm` field.
+#[cfg(test)]
+#[derive(Default, romacs_snapshot::Snapshot)]
+pub(crate) struct TestStats {
+    // CELL(Plain)
+    variable_read_probes: std::cell::Cell<usize>,
+    speculative_hits: usize,
+    inline_hits: usize,
+    /// Calls a direct site made of a general closure it remembered (`GENERAL_ENTRY`).
+    general_hits: usize,
+    /// Calls a site made of a generated primitive it remembered (`GENERATED_ENTRY`).
+    generated_hits: usize,
+    /// Member calls a continuation made of the closure it remembered (`KEntry`).
+    k_entry_hits: usize,
+    /// Calls that found their symbol's resolution remembered (`SymbolEntry`).
+    symbol_entry_hits: usize,
+    /// Applies a direct site made without the generic path.
+    apply_hits: usize,
+    disable_inline: bool,
+    speculative_misses: usize,
+    /// Times `buffer_index` resolved the current buffer afresh.
+    buffer_resolutions: usize,
+}
+
 #[derive(romacs_snapshot::Snapshot)]
 #[snapshot(root)]
 pub struct Vm {
@@ -1458,46 +1482,9 @@ pub struct Vm {
     /// `CALL_OBSERVING`), tested once with `Engine::call_flags` on frame entry.
     // GC_CLASS(Free)
     call_flags: u8,
-    // CELL(Plain)
     #[cfg(test)]
     // GC_CLASS(Free)
-    variable_read_probes: std::cell::Cell<usize>,
-    #[cfg(test)]
-    // GC_CLASS(Free)
-    speculative_hits: usize,
-    #[cfg(test)]
-    // GC_CLASS(Free)
-    inline_hits: usize,
-    /// Calls a direct site made of a general closure it remembered (`GENERAL_ENTRY`).
-    #[cfg(test)]
-    // GC_CLASS(Free)
-    general_hits: usize,
-    /// Calls a site made of a generated primitive it remembered (`GENERATED_ENTRY`).
-    #[cfg(test)]
-    // GC_CLASS(Free)
-    generated_hits: usize,
-    /// Member calls a continuation made of the closure it remembered (`KEntry`).
-    #[cfg(test)]
-    // GC_CLASS(Free)
-    k_entry_hits: usize,
-    /// Calls that found their symbol's resolution remembered (`SymbolEntry`).
-    #[cfg(test)]
-    // GC_CLASS(Free)
-    symbol_entry_hits: usize,
-    /// Applies a direct site made without the generic path.
-    #[cfg(test)]
-    // GC_CLASS(Free)
-    apply_hits: usize,
-    #[cfg(test)]
-    // GC_CLASS(Free)
-    disable_inline: bool,
-    #[cfg(test)]
-    // GC_CLASS(Free)
-    speculative_misses: usize,
-    /// Times `buffer_index` resolved the current buffer afresh.
-    #[cfg(test)]
-    // GC_CLASS(Free)
-    buffer_resolutions: usize,
+    test_stats: TestStats,
     /// The running mutator's context (`mutator.rs`).
     pub(crate) mutator: mutator::Mutator,
     /// The rest of that context, which no world image holds: the engines'
@@ -1996,27 +1983,7 @@ impl Vm {
             world_version: 1,
             call_flags: 0,
             #[cfg(test)]
-            variable_read_probes: std::cell::Cell::new(0),
-            #[cfg(test)]
-            speculative_hits: 0,
-            #[cfg(test)]
-            inline_hits: 0,
-            #[cfg(test)]
-            general_hits: 0,
-            #[cfg(test)]
-            generated_hits: 0,
-            #[cfg(test)]
-            k_entry_hits: 0,
-            #[cfg(test)]
-            symbol_entry_hits: 0,
-            #[cfg(test)]
-            apply_hits: 0,
-            #[cfg(test)]
-            disable_inline: false,
-            #[cfg(test)]
-            speculative_misses: 0,
-            #[cfg(test)]
-            buffer_resolutions: 0,
+            test_stats: TestStats::default(),
             mutator: mutator::Mutator::new(),
             mutator_rest: mutator::MutatorRest::default(),
             owner_turns: Default::default(),

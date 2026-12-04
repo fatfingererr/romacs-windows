@@ -957,7 +957,7 @@ impl Vm {
     /// `category`.  An object that is no symbol is the key of no property.
     fn annotation_base(&self, raw: &(impl Plist + ?Sized), key: Value) -> Result<Option<Value>> {
         #[cfg(test)]
-        self.variable_read_probes.set(self.variable_read_probes.get() + 1);
+        self.test_stats.variable_read_probes.set(self.test_stats.variable_read_probes.get() + 1);
         if let Some(v) = Key::of(key).and_then(|key| raw.property(key)) {
             return Ok(Some(v));
         }

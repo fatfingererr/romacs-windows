@@ -3162,14 +3162,14 @@ unsafe fn direct(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
             if entry.simple_arity == GENERATED_ENTRY {
                 #[cfg(test)]
                 {
-                    e.vm.generated_hits += 1;
+                    e.vm.test_stats.generated_hits += 1;
                 }
                 return enter_generated(e, r, pc, entry.target, i.d, argc);
             }
             if entry.simple_arity == GENERAL_ENTRY {
                 #[cfg(test)]
                 {
-                    e.vm.general_hits += 1;
+                    e.vm.test_stats.general_hits += 1;
                 }
                 // The live cell, traced, never a Value kept in the entry.
                 let target = e.vm.slots.get_unchecked(i.b).function;
@@ -3179,14 +3179,14 @@ unsafe fn direct(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
         }
         #[cfg(test)]
         if entry.world_version != 0 && entry.world_version != e.vm.world_version {
-            e.vm.speculative_misses += 1;
+            e.vm.test_stats.speculative_misses += 1;
         }
         // `apply' has no entry of its own: its site's entry caches the
         // spread's callee. Its symbol's live cell says it is still `apply'.
         if e.vm.slots.get_unchecked(i.b).function == Value::reference(Primitive::Apply as usize, 6) {
             #[cfg(test)]
             {
-                e.vm.apply_hits += 1;
+                e.vm.test_stats.apply_hits += 1;
             }
             // The entry holds the spread's callee: a leaf may run with no
             // activation.
@@ -3214,7 +3214,7 @@ unsafe fn enter_speculated(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst, e
         let i = &*pc;
         #[cfg(test)]
         {
-            e.vm.speculative_hits += 1;
+            e.vm.test_stats.speculative_hits += 1;
         }
         if let Some(body) = e.inline_bodies.get_unchecked(i.site)
             && let Some(value) = body.evaluate(std::slice::from_raw_parts(r.add(i.d), i.e as usize))
@@ -3228,7 +3228,7 @@ unsafe fn enter_speculated(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst, e
             }
             #[cfg(test)]
             {
-                e.vm.inline_hits += 1;
+                e.vm.test_stats.inline_hits += 1;
             }
             *r.add(i.a) = value;
             return advance(e, r, pc);
@@ -3317,7 +3317,7 @@ unsafe fn invoke(
                     if entry.simple_arity == GENERATED_ENTRY {
                         #[cfg(test)]
                         {
-                            en.vm.generated_hits += 1;
+                            en.vm.test_stats.generated_hits += 1;
                         }
                         return enter_generated(e, r, pc, target, start, argc);
                     }
@@ -3593,7 +3593,7 @@ unsafe fn resolve_entry(
             }
             en.inline_bodies[(*pc).site] = if world_version != 0 && simple_arity != GENERAL_ENTRY {
                 #[cfg(test)]
-                if en.vm.disable_inline {
+                if en.vm.test_stats.disable_inline {
                     None
                 } else {
                     inline_body(en.vm, function)
@@ -4638,7 +4638,7 @@ fn unprotect(e: &mut Engine<'_>) {
 /// R is the running engine's current frame (`Engine::regs`) and PC an
 /// instruction of the function running in it: the registers and constants
 /// its operands name lie in that frame and code, as lowering checked.
-#[cfg_attr(not(test), expect(unused_mut, reason = "test counter writes e.vm.k_entry_hits"))]
+#[cfg_attr(not(test), expect(unused_mut, reason = "test counter writes e.vm.test_stats.k_entry_hits"))]
 unsafe fn t2_call(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
@@ -4654,7 +4654,7 @@ unsafe fn t2_call(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
                 if entry.simple_arity < SYMBOL_LEAF_ENTRY || entry.simple_arity == GENERAL_ENTRY {
                     #[cfg(test)]
                     {
-                        e.vm.k_entry_hits += 1;
+                        e.vm.test_stats.k_entry_hits += 1;
                     }
                     let closure = e.vm.slots.get_unchecked(slot).function;
                     let width = K_SAVED + saved + argc;
@@ -4717,7 +4717,7 @@ fn resolve_function(e: &mut Engine<'_>, target: Value) -> Option<Value> {
     };
     #[cfg(test)]
     {
-        e.vm.symbol_entry_hits += 1;
+        e.vm.test_stats.symbol_entry_hits += 1;
     }
     e.vm.slots.get(slot).map(|cell| cell.function)
 }

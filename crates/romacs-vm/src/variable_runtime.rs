@@ -62,11 +62,11 @@ mod reclamation_tests {
         let mut probes = Vec::new();
         for count in [0, 100, 2_000, 20_000] {
             for i in vm.names.len()..count { vm.slot(&format!("redirect-padding-{i}")); }
-            vm.variable_read_probes.set(0);
+            vm.test_stats.variable_read_probes.set(0);
             for _ in 0..32 {
                 assert_eq!(vm.variable_value(global).unwrap(), Value::integer(17).unwrap());
             }
-            probes.push((count, vm.variable_read_probes.get()));
+            probes.push((count, vm.test_stats.variable_read_probes.get()));
         }
         eprintln!("global read symbol visits: {probes:?}");
         assert_eq!(probes.iter().map(|(_, probes)| probes).sum::<usize>(), 0, "unrelated global reads must not inspect symbols at any symbol count: {probes:?}");
