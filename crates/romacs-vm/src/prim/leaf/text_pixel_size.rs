@@ -230,26 +230,19 @@ impl Leaf<'_> {
         })
     }
 
-    pub(crate) fn vm_selected_window(&mut self) -> std::result::Result<Value, Fault> {
-        self.vm.selected_window_value().map_err(Fault::Error)
+    /// GNU `recenter`, `scroll-up`/`scroll-down`, and `move-to-window-line`
+    /// directly over `romacs-layout`'s pure queries.
+    pub(crate) fn recenter_window(&mut self, target: Option<i64>, redraw: bool) -> super::super::Out {
+        self.vm.recenter_window(target, redraw)?;
+        Ok(Value::NIL)
     }
-    fn position_or_nil(position: Option<i64>) -> super::super::Out {
-        position.map_or(Ok(Value::NIL), |p| Value::integer(p).map_err(Fault::Error))
+    pub(crate) fn scroll_window(&mut self, whole: bool, n: i64) -> super::super::Out {
+        self.vm.scroll_window(whole, n)?;
+        Ok(Value::NIL)
     }
-    /// The start `recenter` gives WINDOW: a position, t when it keeps its
-    /// own, nil when no host lays it out.
-    pub(crate) fn window_recenter_start(&mut self, window: Value, arg: Option<i64>, lines: (i64, i64)) -> super::super::Out {
-        match self.vm.recenter_start(window, arg, lines).map_err(Fault::Error)? {
-            crate::window::Recentred::Start(start) => Value::integer(start).map_err(Fault::Error),
-            crate::window::Recentred::Kept => Ok(Value::TRUE),
-            crate::window::Recentred::Unlaid => Ok(Value::NIL),
-        }
-    }
-    pub(crate) fn window_scroll_start(&mut self, window: Value, start: i64, forward: bool, context: i64) -> super::super::Out {
-        Self::position_or_nil(self.vm.scroll_start(window, start, forward, context).map_err(Fault::Error)?)
-    }
-    pub(crate) fn window_rows_shown_from(&mut self, window: Value, start: i64) -> super::super::Out {
-        Self::position_or_nil(self.vm.rows_shown_from(window, start).map_err(Fault::Error)?)
+    pub(crate) fn move_to_window_line(&mut self, target: Option<i64>) -> super::super::Out {
+        let moved = self.vm.move_to_window_line(target)?;
+        Value::integer(moved).map_err(Fault::Error)
     }
 
     /// The windows argument `pre-redisplay-function' takes now, if a host

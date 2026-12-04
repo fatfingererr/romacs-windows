@@ -436,10 +436,6 @@ impl DisplayState {
 /// `Send`, as a `Vm` moving to another thread needs its display state to be.
 const _: fn() = || { fn send<T: Send>() {} send::<DisplayState>(); };
 
-/// A row a row question answers (`Vm::rows_between`): the buffer byte it
-/// starts at, its height, and the first byte it shows.
-pub(crate) type SpanRow = (usize, f32, usize);
-
 impl DisplayState {
     /// A face changed: what faces realize may differ.
     pub(super) fn faces_changed(&mut self) {
@@ -2339,27 +2335,6 @@ impl Vm {
         let lines = i64::from(body / self.window_state.line.max(1));
         let most = ((lines - 1) / 2).min(lines / 4).max(0);
         Ok(margin.min(most))
-    }
-    /// The rows WINDOW's buffer shows from byte FROM through the end of byte
-    /// TO's line via `Query::RowsBetween`: each row's buffer byte, height, and
-    /// first shown byte. None with no layout host.
-    pub(crate) fn rows_between(&mut self, window: Value, from: usize, to: usize, y_limit: Option<f32>) -> Result<Option<Vec<SpanRow>>> {
-        if !self.has_layout_host() { return Ok(None); }
-        let buffer = self.window(window)?.buffer;
-        let Ok(b) = self.shown_text(buffer) else { return Ok(None) };
-        let zv = b.accessible().end.0;
-        let to = if to < zv { b.newline_after(to, zv).map_or(zv, |nl| nl + 1) } else { zv };
-        let opts = crate::layout_view::QueryOpts { vscroll_px: Some(0), ..Default::default() };
-        if self.is_plain_for_query(window, buffer)? {
-            let q = romacs_layout_input::Query::RowsBetween { from, to, y_limit };
-            let Some(romacs_layout_input::Reply::RowsBetween(span)) = self.query_plain(window, buffer, opts, q)? else { return Ok(None) };
-            return Ok(Some(span.rows.into_iter().map(|r| (r.start, r.height, r.start)).collect()));
-        }
-        let shown = self.window_text_kept(window, 0, Some(from..to), true, None)?;
-        let q = romacs_layout_input::Query::RowsBetween { from: 0, to: shown.text.utf8.len(), y_limit };
-        let Some(romacs_layout_input::Reply::RowsBetween(span)) = self.query_shown(window, buffer, &shown, opts, q)? else { return Ok(None) };
-        let b = self.shown_text(buffer)?;
-        Ok(Some(span.rows.into_iter().map(|r| (crate::motion::shown_row_start(&shown, b, from, r.start), r.height, shown.buffer_byte(r.start))).collect()))
     }
     /// Where point shows on its line in WINDOW via `Query::XOf`.
     /// None without a layout host.

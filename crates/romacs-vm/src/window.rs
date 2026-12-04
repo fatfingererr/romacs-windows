@@ -2,7 +2,7 @@
 use crate::{data::Object, *};
 #[path = "redisplay.rs"]
 mod redisplay;
-pub(crate) use redisplay::{line_start, newlines, shown_bytes, Recentred};
+pub(crate) use redisplay::{line_start, newlines, shown_bytes};
 #[path = "window_config.rs"]
 mod config;
 #[path = "window_change.rs"]
@@ -2931,18 +2931,6 @@ impl<'a> Windows<'a> {
     }
     pub(crate) fn selected_window(&mut self) -> Out {
         self.vm.selected_window_value().map_err(Fault::Error)
-    }
-    /// The buffer live WINDOW shows.
-    pub(crate) fn buffer(&mut self, window: Value) -> Out {
-        let window = self.live(window)?;
-        Ok(self.get(window)?.buffer)
-    }
-    /// `set-window-start' of live WINDOW to POSITION, forced.
-    pub(crate) fn set_start(&mut self, window: Value, position: i64) -> std::result::Result<(), Fault> {
-        let window = self.live(window)?;
-        let position = Value::integer(position).map_err(Fault::Error)?;
-        self.vm.set_window_start(window, position, false).map_err(Fault::Error)?;
-        Ok(())
     }
     /// `window-parameter' of WINDOW, a window, for KEY: nil when unset.
     pub(crate) fn parameter(&mut self, window: Value, key: Value) -> Out {

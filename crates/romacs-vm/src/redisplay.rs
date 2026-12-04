@@ -48,8 +48,6 @@ pub(crate) fn shown_bytes(text: &TextBody, accessible: std::ops::Range<usize>, s
     line_start(text, accessible.start, start)..rows_end(text, start, rows, accessible.end)
 }
 
-type RowSpan = Vec<(usize, f32, usize)>;
-
 impl Vm {
     /// Redisplay's one point-visibility step for live WINDOW, whose text
     /// area is TEXT_HEIGHT pixels: its start shows point on a whole row
@@ -258,145 +256,291 @@ impl Vm {
         Ok(point_byte >= start_byte && self.window_layout(window)?.is_some_and(|laid| point_byte < laid.visible_end))
     }
 
-    /// Each of ROWS with whether it starts a line (`recenter_row').
-    fn rows_with_line_starts(&self, window: Value, rows: &[(usize, f32, usize)], begv: usize) -> Result<Vec<(usize, f32, bool)>> {
-        let Object::Buffer(b) = self.object(self.window(window)?.buffer)? else { return Err("buffer required".into()) };
-        Ok(rows.iter().map(|&(start, height, _)| (start, height, start <= begv || b.newline_at(start - 1))).collect())
-    }
-
-    /// The rows painting lays out in WINDOW from FROM's line until they
-    /// reach REACH pixels past the row showing FROM, or ZV: those rows and
-    /// the index of FROM's.
-    fn rows_down(&mut self, window: Value, from: usize, reach: f32) -> Result<Option<(RowSpan, usize)>> {
-        let buffer = self.window(window)?.buffer;
-        if self.is_plain_for_query(window, buffer)? {
-            let Object::Buffer(b) = self.object(buffer)? else { return Ok(None) };
-            let (begv, zv) = (b.accessible().start.0, b.accessible().end.0);
-            let start = crate::prim::line_beginning(b.body(), begv, zv, from, 0);
-            let mut limit = reach + 0.5;
-            loop {
-                let Some(rows) = self.rows_between(window, start, zv, Some(limit))? else { return Ok(None) };
-                let Some(at) = rows.iter().rposition(|r| r.0 <= from) else { return Ok(None) };
-                let before = rows[..at].iter().fold(0.0f32, |y, r| y + r.1);
-                let total = rows[at..].iter().fold(before, |y, r| y + r.1);
-                let next = before + reach + 0.5;
-                if total < limit || rows[at..].iter().map(|r| r.1).sum::<f32>() > reach || next <= limit { return Ok(Some((rows, at))); }
-                limit = next;
+    /// GNU `Frecenter`: place point on TARGET row (from top when >= 0, from
+    /// bottom when < 0, middle when None) of the selected window, respecting
+    /// `scroll-margin`, via `window_centre`.
+    #[expect(clippy::cast_precision_loss, reason = "scroll margin pixels fit in f32")]
+    pub(crate) fn recenter_window(&mut self, target: Option<i64>, redraw: bool) -> std::result::Result<(), crate::prim::Fault> {
+        let window = self.selected_window_value().map_err(crate::prim::Fault::Error)?;
+        let buffer = self.window(window).map_err(crate::prim::Fault::Error)?.buffer;
+        if buffer != self.buffer_cell() {
+            return Err(crate::prim::Fault::Error("`recenter'ing a window that does not display current-buffer".into()));
+        }
+        if redraw {
+            let opt = self.buffer_known(buffer, Known::RecenterRedisplay).map_err(crate::prim::Fault::Error)?;
+            if opt != Value::NIL && opt != self.known_symbol(Known::Tty) {
+                crate::window::Windows::new(self).redraw_display()?;
             }
         }
-        let mut lines = (reach / self.window_state.line.max(1) as f32).ceil() as i64 + 2;
-        loop {
-            let Object::Buffer(b) = self.object(buffer)? else { return Ok(None) };
-            let (begv, zv) = (b.accessible().start.0, b.accessible().end.0);
-            let (start, to) = (crate::prim::line_beginning(b.body(), begv, zv, from, 0), crate::prim::line_beginning(b.body(), begv, zv, from, lines));
-            let Some(rows) = self.rows_between(window, start, to, None)? else { return Ok(None) };
-            let Some(at) = rows.iter().rposition(|r| r.0 <= from) else { return Ok(None) };
-            if to >= zv || rows[at..].iter().map(|r| r.1).sum::<f32>() > reach { return Ok(Some((rows, at))); }
-            lines = lines.saturating_mul(2);
-        }
-    }
-
-    /// Frecenter's display branches (window.c:7296-7420) for WINDOW over
-    /// the rows painting lays out: ARG none centres point's row
-    /// (`move_it_vertically_backward` by half the text area), a negative ARG
-    /// puts it that many rows from the bottom by pixels, and ARG zero or
-    /// more that many rows from the top (`move_it_by_lines`); MARGIN and HT
-    /// are the window's scroll margin and height in lines. Each measures
-    /// from point's row, so a vertical scroll plays no part (the caller
-    /// zeroes it, as GNU).
-    pub(crate) fn recenter_start(&mut self, window: Value, arg: Option<i64>, (margin, ht): (i64, i64)) -> Result<Recentred> {
-        let Some(body) = self.window_text_area_height(window)? else { return Ok(Recentred::Unlaid) };
-        let line = self.window_state.line.max(1) as f32;
-        let point = self.window_point_value(window)?.as_integer()?;
-        let Object::Buffer(b) = self.object(self.window(window)?.buffer)? else { return Ok(Recentred::Unlaid) };
-        let (begv, point) = (b.accessible().start.0, b.byte_of_char(CharOffset((point - 1).max(0) as usize))?.0);
-        let up = arg.filter(|&arg| arg >= 0).map(|arg| usize::try_from(clip(margin, arg, ht - margin - 1)).unwrap_or(0));
-        let Some(rows) = self.rows_above(window, point, up.map_or((body, 0), |up| (0.0, up)), begv)? else { return Ok(Recentred::Unlaid) };
-        let rows = self.rows_with_line_starts(window, &rows, begv)?;
-        let Some(at) = rows.iter().rposition(|r| r.0 <= point) else { return Ok(Recentred::Unlaid) };
-        let top = match (arg, up) {
-            (_, Some(up)) => at.saturating_sub(up),
-            (None, None) => recenter_row(&rows, at, point, (body, (body / 2.0).floor()), line),
-            (Some(arg), None) => {
-                let lines = usize::try_from(clip(margin + 1, arg.saturating_neg(), ht - margin)).unwrap_or(0);
-                let Some((below, from)) = self.rows_down(window, point, lines as f32 * line * 2.0)? else { return Ok(Recentred::Unlaid) };
-                let height = recenter_height(&below[from..], lines, body, line);
-                if height <= 0.0 { return Ok(Recentred::Kept); }
-                let mut top = recenter_row(&rows, at, point, (body, height), line);
-                while top < at && rows[top..at].iter().map(|r| r.1).sum::<f32>() > height { top += 1; }
-                top
-            }
+        self.mirror_shown(buffer).map_err(crate::prim::Fault::Error)?;
+        let body_px = self.window_body_size(window).map_err(crate::prim::Fault::Error)?.1;
+        let line_h = self.window_state.line.max(1);
+        let margin_rows = self.scroll_margin_rows(window, body_px).map_err(crate::prim::Fault::Error)?;
+        let margin_px = (margin_rows * i64::from(line_h)) as f32;
+        let (begv, zv, point_byte) = {
+            let b = self.shown_text(buffer).map_err(crate::prim::Fault::Error)?;
+            let r = b.accessible();
+            (r.start.0, r.end.0, b.point.0.clamp(r.start.0, r.end.0))
         };
-        let Object::Buffer(b) = self.object(self.window(window)?.buffer)? else { return Ok(Recentred::Unlaid) };
-        Ok(Recentred::Start(b.char_of_byte(ByteOffset(rows[top].0))?.0 as i64 + 1))
-    }
-
-    /// window_scroll_pixel_based's new start for a whole screen from
-    /// character position START, down when FORWARD: `next-screen-context-lines'
-    /// CONTEXT lines stay. None without a layout.
-    pub(crate) fn scroll_start(&mut self, window: Value, start: i64, forward: bool, context: i64) -> Result<Option<i64>> {
-        if self.window(window)?.vscroll_px != 0 { return Ok(None); }
-        let Some(body) = self.window_text_area_height(window)? else { return Ok(None) };
-        let line = self.window_state.line.max(1) as f32;
-        let dy = line.max(((body / line).floor() - context as f32) * line);
-        let Object::Buffer(b) = self.object(self.window(window)?.buffer)? else { return Ok(None) };
-        let accessible = b.accessible();
-        let (begv, zv, from) = (accessible.start.0, accessible.end.0, b.byte_of_char(CharOffset((start - 1).max(0) as usize))?.0);
-        let byte = if forward {
-            let Some((rows, at)) = self.rows_down(window, from, dy)? else { return Ok(None) };
-            let (mut i, mut y) = (at, 0.0);
-            while i < rows.len() && y + rows[i].1 <= dy { y += rows[i].1; i += 1; }
-            match rows.get(i.max(at + 1)) { Some(row) => row.2, None => zv }
+        let chosen = if let Some(opt) = self.window_centre(window, point_byte, target, margin_px).map_err(crate::prim::Fault::Error)? {
+            opt
         } else {
-            let Some(rows) = self.rows_above(window, from, (dy, 0), begv)? else { return Ok(None) };
-            let rows = self.rows_with_line_starts(window, &rows, begv)?;
-            let Some(at) = rows.iter().rposition(|r| r.0 <= from) else { return Ok(None) };
-            let top = recenter_row(&rows, at, from, (body, dy), line);
-            rows[if rows[top].0 >= from { top.saturating_sub(1) } else { top }].0
+            let body_rows = i64::from(body_px / line_h).max(1);
+            let row = match target { None => body_rows / 2, Some(k) if k < 0 => k + body_rows, Some(k) => k };
+            let row = row.clamp(margin_rows, (body_rows - margin_rows - 1).max(margin_rows));
+            let line = line_start(self.shown_text(buffer).map_err(crate::prim::Fault::Error)?, begv, point_byte);
+            Some(self.line_motion(buffer, line, -row).map_err(crate::prim::Fault::Error)?.0)
         };
-        let Object::Buffer(b) = self.object(self.window(window)?.buffer)? else { return Ok(None) };
-        Ok(Some(b.char_of_byte(ByteOffset(byte))?.0 as i64 + 1))
+        if let Some(byte) = chosen {
+            let pos = i64::try_from(self.shown_text(buffer).map_err(crate::prim::Fault::Error)?.char_of_byte(ByteOffset(byte.clamp(begv, zv))).map_err(crate::prim::Fault::Error)?.0).unwrap_or(i64::MAX) + 1;
+            self.set_window_start(window, Value::integer(pos).map_err(crate::prim::Fault::Error)?, true).map_err(crate::prim::Fault::Error)?;
+            self.clear_window_vscroll(window).map_err(crate::prim::Fault::Error)?;
+        }
+        Ok(())
     }
 
-    /// The whole rows WINDOW's text area shows from character position
-    /// START. None without a layout.
-    pub(crate) fn rows_shown_from(&mut self, window: Value, start: i64) -> Result<Option<i64>> {
-        let Some(body) = self.window_text_area_height(window)? else { return Ok(None) };
-        let Object::Buffer(b) = self.object(self.window(window)?.buffer)? else { return Ok(None) };
-        let from = b.byte_of_char(CharOffset((start - 1).max(0) as usize))?.0;
-        let Some((rows, at)) = self.rows_down(window, from, body)? else { return Ok(None) };
-        let (mut y, mut count) = (0.0, 0);
-        for row in &rows[at..] {
-            if y + row.1 > body { break; }
-            y += row.1;
-            count += 1;
-        }
-        Ok(Some(count))
+    /// GNU `scroll_command` (`scroll-up`/`scroll-down`): scroll the selected
+    /// window by N lines (or N screen-fulls less `next-screen-context-lines`
+    /// when WHOLE) via `window_start_for_rows` / `window_centre` / `window_just_visible`.
+    #[expect(clippy::cast_precision_loss, reason = "scroll margin pixels fit in f32")]
+    pub(crate) fn scroll_window(&mut self, whole: bool, n: i64) -> std::result::Result<(), crate::prim::Fault> {
+        let window = self.selected_window_value().map_err(crate::prim::Fault::Error)?;
+        let buffer = self.window(window).map_err(crate::prim::Fault::Error)?.buffer;
+        let follow = crate::window::Windows::new(self).old_point_is_point(window)?;
+        let saved = self.replace_buffer_cell(buffer);
+        let res = self.scroll_window_in(window, buffer, whole, n);
+        self.set_buffer_cell(saved);
+        res?;
+        if follow { crate::window::Windows::new(self).old_point_to_point(window)?; }
+        Ok(())
     }
 
-    /// The rows painting lays out in WINDOW from a line above POINT_BYTE's
-    /// through point's: from as few lines back as give the rows above
-    /// point's REACH pixels and COUNT rows, else from STOP's line. A row
-    /// can show many buffer lines (invisible text, a display property) or
-    /// a line many rows, so the lines double until the rows suffice: one
-    /// layout when the first guess, a row a line, holds. None as for
-    /// `rows_between'.
-    fn rows_above(&mut self, window: Value, point_byte: usize, (reach, count): (f32, usize), stop: usize) -> Result<Option<Vec<(usize, f32, usize)>>> {
-        // Every row is at least a frame line tall: this many lines above
-        // point's fill REACH when each shows on one row.
-        let floor = { let table = self.window_faces(window)?; self.row_floor_of(&table) };
-        let mut lines = ((reach / floor as f32).ceil() as i64).max(count as i64) + 1;
-        loop {
-            let Ok(b) = self.shown_text(self.window(window)?.buffer) else { return Ok(None) };
-            let accessible = b.accessible();
-            let (begv, zv) = (accessible.start.0, accessible.end.0);
-            let stop = crate::prim::line_beginning(b.body(), begv, zv, stop.clamp(begv, point_byte), 0);
-            let from = crate::prim::line_beginning(b.body(), begv, zv, point_byte, -lines).max(stop);
-            let Some(rows) = self.rows_between(window, from, point_byte, None)? else { return Ok(None) };
-            let (height, above) = above_point(&rows, point_byte);
-            if from == stop || (height >= reach && above >= count) { return Ok(Some(rows)); }
-            lines = lines.saturating_mul(2);
+    #[expect(clippy::cast_precision_loss, reason = "scroll margin pixels fit in f32")]
+    fn scroll_window_in(&mut self, window: Value, buffer: Value, whole: bool, n: i64) -> std::result::Result<(), crate::prim::Fault> {
+        self.mirror_shown(buffer).map_err(crate::prim::Fault::Error)?;
+        let body_px = self.window_body_size(window).map_err(crate::prim::Fault::Error)?.1;
+        let line_h = self.window_state.line.max(1);
+        let body_rows = i64::from(body_px / line_h).max(1);
+        let context = self.buffer_known(buffer, Known::NextScreenContextLines).map_err(crate::prim::Fault::Error)?.integer_value().unwrap_or(2).max(0);
+        let margin = self.scroll_margin_rows(window, body_px).map_err(crate::prim::Fault::Error)?;
+        let margin_px = (margin * i64::from(line_h)) as f32;
+        let preserve = self.buffer_known(buffer, Known::ScrollPreserveScreenPosition).map_err(crate::prim::Fault::Error)?;
+        let (start_marker, vscroll) = {
+            let w = self.window(window).map_err(crate::prim::Fault::Error)?;
+            (w.start, w.vscroll_px)
+        };
+        let start_char = self.marker_position_value(start_marker).map_err(crate::prim::Fault::Error)?.integer_value().unwrap_or(1);
+        let point_char = self.window_point_value(window).map_err(crate::prim::Fault::Error)?.as_integer().map_err(crate::prim::Fault::Error)?;
+        let (begv, zv, mut start_byte, point_byte) = {
+            let b = self.shown_text(buffer).map_err(crate::prim::Fault::Error)?;
+            let r = b.accessible();
+            let sb = b.byte_of_char(CharOffset(usize::try_from(start_char - 1).unwrap_or(0))).map_err(crate::prim::Fault::Error)?.0.clamp(r.start.0, r.end.0);
+            let pb = b.byte_of_char(CharOffset(usize::try_from(point_char - 1).unwrap_or(0))).map_err(crate::prim::Fault::Error)?.0.clamp(r.start.0, r.end.0);
+            (r.start.0, r.end.0, sb, pb)
+        };
+        let saved_pos = if preserve != Value::NIL {
+            Some(self.scroll_preserve_pos(window, buffer, start_byte, point_byte, body_px).map_err(crate::prim::Fault::Error)?)
+        } else { None };
+        let visible = (point_byte == start_byte && vscroll == 0)
+            || (point_byte >= start_byte && self.scroll_point_visible(window, buffer, start_byte, point_byte, body_px).map_err(crate::prim::Fault::Error)?);
+        if !visible {
+            start_byte = self.scroll_centre_byte(window, buffer, point_byte, body_rows).map_err(crate::prim::Fault::Error)?;
         }
+        let step = if whole { n * (body_rows - context).max(1) } else { n };
+        if step < 0 && start_byte <= begv {
+            return Err(crate::prim::Fault::Signal(self.known_symbol(Known::BeginningOfBuffer), Value::NIL));
+        }
+        let new_start = self.scroll_step_byte(window, buffer, start_byte, step).map_err(crate::prim::Fault::Error)?;
+        if new_start >= zv {
+            return Err(crate::prim::Fault::Signal(self.known_symbol(Known::EndOfBuffer), Value::NIL));
+        }
+        let new_start_pos = i64::try_from(self.shown_text(buffer).map_err(crate::prim::Fault::Error)?.char_of_byte(ByteOffset(new_start)).map_err(crate::prim::Fault::Error)?.0).unwrap_or(i64::MAX) + 1;
+        self.set_window_start(window, Value::integer(new_start_pos).map_err(crate::prim::Fault::Error)?, false).map_err(crate::prim::Fault::Error)?;
+        self.clear_window_vscroll(window).map_err(crate::prim::Fault::Error)?;
+        let new_point = self.scroll_place_point(window, buffer, new_start, point_byte, (step, whole, body_px, body_rows, margin, margin_px), (preserve, saved_pos)).map_err(crate::prim::Fault::Error)?;
+        if new_point != point_byte {
+            let pos = i64::try_from(self.shown_text(buffer).map_err(crate::prim::Fault::Error)?.char_of_byte(ByteOffset(new_point.clamp(begv, zv))).map_err(crate::prim::Fault::Error)?.0).unwrap_or(i64::MAX) + 1;
+            self.set_window_point_position(window, Value::integer(pos).map_err(crate::prim::Fault::Error)?).map_err(crate::prim::Fault::Error)?;
+        }
+        Ok(())
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "internal point placement helper for scroll_window")]
+    fn scroll_place_point(
+        &mut self, window: Value, buffer: Value, new_start: usize, point_byte: usize,
+        (step, whole, body_px, body_rows, margin, margin_px): (i64, bool, u32, i64, i64, f32),
+        (preserve, saved_pos): (Value, Option<(i64, f32)>),
+    ) -> Result<usize> {
+        if let Some((vpos, gx)) = saved_pos && margin == 0 && (whole || preserve != Value::TRUE) {
+            return self.scroll_to_preserved(window, buffer, new_start, vpos, gx, body_rows, 0);
+        }
+        if step > 0 {
+            let top = if margin > 0 { self.scroll_step_byte(window, buffer, new_start, margin)? } else { new_start };
+            if top <= point_byte { return Ok(point_byte); }
+            if let Some((vpos, gx)) = saved_pos { return self.scroll_to_preserved(window, buffer, new_start, vpos, gx, body_rows, margin); }
+            return Ok(top);
+        }
+        if step < 0 {
+            let vis = if let Some(v) = self.window_just_visible(window, new_start, point_byte, body_px, margin_px, true, true)? {
+                v
+            } else {
+                self.lines_just_visible(buffer, body_px, new_start, point_byte, usize::try_from(margin).unwrap_or(0), true, true)?
+            };
+            if vis.point == point_byte { return Ok(point_byte); }
+            if let Some((vpos, gx)) = saved_pos { return self.scroll_to_preserved(window, buffer, new_start, vpos, gx, body_rows, margin); }
+            return Ok(vis.point);
+        }
+        Ok(point_byte)
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "internal preserved-position helper for scroll_window")]
+    fn scroll_to_preserved(
+        &mut self, window: Value, buffer: Value, new_start: usize,
+        vpos: i64, gx: f32, body_rows: i64, margin: i64,
+    ) -> Result<usize> {
+        let row = vpos.clamp(margin, (body_rows - margin - 1).max(margin));
+        if let Some((pos, _)) = self.rows_vertical_motion(window, new_start, row, Some(gx))? {
+            return Ok(pos);
+        }
+        Ok(self.line_motion(buffer, new_start, row)?.0)
+    }
+
+    #[expect(clippy::cast_possible_truncation, reason = "screen x pixels fit in i64")]
+    fn scroll_preserve_pos(&mut self, window: Value, buffer: Value, start: usize, point: usize, body_px: u32) -> Result<(i64, f32)> {
+        let last_slot = self.known_slot(Known::LastCommand);
+        let last = self.variable_value(last_slot).unwrap_or(Value::NIL);
+        let prop = self.known_symbol(Known::ScrollCommand);
+        let chained = self.symbol_plist(last).is_ok_and(|p| self.plist_lookup(p, prop) != Value::NIL);
+        let slot = self.slot("romacs--scroll-preserve");
+        if chained && let Some(Object::Vector(v)) = self.object_if(self.var(slot))
+            && let [a, b] = v.as_slice()
+            && let (Some(v), Some(x)) = (a.integer_value(), b.integer_value())
+            && v > 0
+        {
+            return Ok((v, x as f32));
+        }
+        let (vpos, gx) = if let Some(p) = self.scroll_visible_place(window, buffer, start, point, body_px)? {
+            (i64::try_from(p.vpos).unwrap_or(0), p.rect[0].max(0.0))
+        } else {
+            let b = self.shown_text(buffer)?;
+            let begv = b.accessible().start.0;
+            let v = if point >= start { newlines(b, start, point, usize::MAX) as i64 } else { 0 };
+            let col = point.saturating_sub(line_start(b, begv, point)) as f32 * self.window_state.column.max(1) as f32;
+            (v, col)
+        };
+        let pair = self.allocate_object(Object::Vector(vec![Value::integer(vpos)?, Value::integer(gx.round() as i64)?]));
+        self.set_var(slot, pair);
+        Ok((vpos, gx))
+    }
+
+    fn scroll_visible_place(&mut self, window: Value, buffer: Value, start: usize, point: usize, body_px: u32) -> Result<Option<romacs_layout_input::PlacedPos>> {
+        if !self.has_layout_host() { return Ok(None); }
+        let vscroll = self.window(window)?.vscroll_px;
+        let opts = crate::layout_view::QueryOpts { body_height: Some(crate::layout_view::px_f32(body_px)), vscroll_px: Some(vscroll), point_byte: Some(point), width: None };
+        let q = romacs_layout_input::Query::Visible { start, pos: Some(point) };
+        if self.is_plain_for_query(window, buffer)? {
+            return Ok(match self.query_plain(window, buffer, opts, q)? { Some(romacs_layout_input::Reply::Visible(p)) => p, _ => None });
+        }
+        let shown = self.window_text_kept(window, 0, Some(start..self.shown_text(buffer)?.accessible().end.0.min(point.saturating_add(4096))), true, Some(point))?;
+        let sq = romacs_layout_input::Query::Visible { start: shown.start_byte(), pos: Some(shown.point_byte) };
+        Ok(match self.query_shown(window, buffer, &shown, crate::layout_view::QueryOpts { point_byte: Some(shown.point_byte), ..opts }, sq)? {
+            Some(romacs_layout_input::Reply::Visible(p)) => p,
+            _ => None,
+        })
+    }
+
+    fn scroll_point_visible(&mut self, window: Value, buffer: Value, start: usize, point: usize, body_px: u32) -> Result<bool> {
+        if self.has_layout_host() {
+            return Ok(self.window_just_visible(window, start, point, body_px, 0.0, false, true)?.is_some_and(|v| !v.clear_vscroll));
+        }
+        let rows = self.window_rows(body_px).0;
+        let b = self.shown_text(buffer)?;
+        Ok(point >= start && newlines(b, start, point, rows + 1) < rows)
+    }
+
+    fn scroll_centre_byte(&mut self, window: Value, buffer: Value, point: usize, body_rows: i64) -> Result<usize> {
+        if let Some(Some(b)) = self.window_centre(window, point, None, 0.0)? { return Ok(b); }
+        let begv = self.shown_text(buffer)?.accessible().start.0;
+        let line = line_start(self.shown_text(buffer)?, begv, point);
+        Ok(self.line_motion(buffer, line, -(body_rows / 2))?.0)
+    }
+
+    fn scroll_step_byte(&mut self, window: Value, buffer: Value, from: usize, n: i64) -> Result<usize> {
+        if let Some(b) = self.window_start_for_rows(window, from, n)? { return Ok(b); }
+        Ok(self.line_motion(buffer, from, n)?.0)
+    }
+
+    /// GNU `Fmove_to_window_line`: move point to visual row TARGET of the
+    /// selected window (from bottom when negative, middle when None); returns
+    /// the visual row reached.
+    pub(crate) fn move_to_window_line(&mut self, target: Option<i64>) -> std::result::Result<i64, crate::prim::Fault> {
+        let window = self.selected_window_value().map_err(crate::prim::Fault::Error)?;
+        let buffer = self.window(window).map_err(crate::prim::Fault::Error)?.buffer;
+        if buffer != self.buffer_cell() {
+            return Err(crate::prim::Fault::Error("move-to-window-line called from unrelated buffer".into()));
+        }
+        self.mirror_shown(buffer).map_err(crate::prim::Fault::Error)?;
+        let body_px = self.window_body_size(window).map_err(crate::prim::Fault::Error)?.1;
+        let line_h = self.window_state.line.max(1);
+        let body_rows = i64::from(body_px / line_h).max(1);
+        let (start_char, vscroll) = {
+            let w = self.window(window).map_err(crate::prim::Fault::Error)?;
+            (self.marker_position_value(w.start).map_err(crate::prim::Fault::Error)?.integer_value().unwrap_or(1), w.vscroll_px)
+        };
+        let (begv, zv, begv_pos, zv_pos, point_byte) = {
+            let b = self.shown_text(buffer).map_err(crate::prim::Fault::Error)?;
+            let r = b.accessible();
+            (r.start.0, r.end.0, b.char_of_byte(r.start).map_err(crate::prim::Fault::Error)?.0 as i64 + 1,
+             b.char_of_byte(r.end).map_err(crate::prim::Fault::Error)?.0 as i64 + 1, b.point.0.clamp(r.start.0, r.end.0))
+        };
+        let start_byte = if start_char < begv_pos || start_char > zv_pos {
+            let centered = self.scroll_centre_byte(window, buffer, point_byte, body_rows).map_err(crate::prim::Fault::Error)?;
+            let pos = i64::try_from(self.shown_text(buffer).map_err(crate::prim::Fault::Error)?.char_of_byte(ByteOffset(centered)).map_err(crate::prim::Fault::Error)?.0).unwrap_or(i64::MAX) + 1;
+            self.set_window_start(window, Value::integer(pos).map_err(crate::prim::Fault::Error)?, false).map_err(crate::prim::Fault::Error)?;
+            centered
+        } else {
+            self.shown_text(buffer).map_err(crate::prim::Fault::Error)?.byte_of_char(CharOffset(usize::try_from(start_char - 1).unwrap_or(0))).map_err(crate::prim::Fault::Error)?.0.clamp(begv, zv)
+        };
+        let mut line = match target {
+            Some(n) if n >= 0 => n,
+            _ => {
+                let displayed = self.displayed_window_lines(window, buffer, start_byte, body_px).map_err(crate::prim::Fault::Error)?;
+                match target { None => displayed / 2, Some(n) => n + displayed }
+            }
+        };
+        if vscroll != 0 { line += 1; }
+        let (byte, moved) = if let Some(pair) = self.rows_vertical_motion(window, start_byte, line, None).map_err(crate::prim::Fault::Error)? {
+            pair
+        } else {
+            self.line_motion(buffer, start_byte, line).map_err(crate::prim::Fault::Error)?
+        };
+        let pos = i64::try_from(self.shown_text(buffer).map_err(crate::prim::Fault::Error)?.char_of_byte(ByteOffset(byte.clamp(begv, zv))).map_err(crate::prim::Fault::Error)?.0).unwrap_or(i64::MAX) + 1;
+        self.set_window_point_position(window, Value::integer(pos).map_err(crate::prim::Fault::Error)?).map_err(crate::prim::Fault::Error)?;
+        Ok(moved)
+    }
+
+    fn displayed_window_lines(&mut self, window: Value, buffer: Value, start: usize, body_px: u32) -> Result<i64> {
+        let unit = i64::from(self.window_state.line.max(1));
+        let height = i64::from(body_px);
+        let rows = height / unit;
+        let moved = if let Some((_, m)) = self.rows_vertical_motion(window, start, rows, None)? {
+            m
+        } else {
+            self.line_motion(buffer, start, rows)?.1
+        };
+        if moved >= rows { return Ok(rows); }
+        let bottom = (moved + 1) * unit;
+        Ok(if bottom < height { moved + (height - bottom + unit - 1) / unit }
+            else if bottom == height { moved + 1 }
+            else { moved })
+    }
+
+    fn clear_window_vscroll(&mut self, window: Value) -> Result<()> {
+        if self.window(window)?.vscroll_px != 0 {
+            self.window_mut(window)?.vscroll_px = 0;
+            self.display_state.version += 1;
+        }
+        Ok(())
     }
 
     fn set_window_point_position(&mut self, window: Value, position: Value) -> Result<()> {
@@ -407,82 +551,6 @@ impl Vm {
             self.set_marker_object(marker, position, buffer).map(drop)
         }
     }
-}
-
-/// The height of the rows of ROWS (start byte, height, first shown byte;
-/// top to bottom) above POINT's, and how many there are.
-fn above_point(rows: &[(usize, f32, usize)], point: usize) -> (f32, usize) {
-    let at = rows.iter().rposition(|r| r.0 <= point).unwrap_or(0);
-    (rows[..at].iter().map(|r| r.1).sum(), at)
-}
-
-/// The row of ROWS (start byte, height, whether it starts a line; top to
-/// bottom) redisplay's recentring starts the window at, POINT being on row
-/// AT of a BODY-pixel text area whose lines are LINE pixels (xdisp.c:21150):
-/// move_it_vertically_backward from point by BACK pixels, half the text
-/// area there, which
-/// goes back by whole lines, then further back when short of that by more
-/// than two thirds of a row, or forward row by row when past it; point's
-/// own row when that lands a whole window above it.
-fn recenter_row(rows: &[(usize, f32, bool)], at: usize, point: usize, (body, back): (f32, f32), line: f32) -> usize {
-    let target = body - back;
-    let line_start = |i: usize| (0..=i).rev().find(|&j| rows[j].2).unwrap_or(0);
-    let above = |i: usize| rows[i..at].iter().map(|r| r.1).sum::<f32>();
-    // back_to_previous_visible_line_start from point: its line's start,
-    // the line before when point starts a line.
-    let (mut i, mut from_point, mut dy) = (at, true, back);
-    loop {
-        for _ in 0..((dy / line) as usize).max(1) {
-            let back = if from_point && !(rows[i].2 && rows[i].0 == point) { Some(i) } else { i.checked_sub(1) };
-            from_point = false;
-            match back { Some(j) => i = line_start(j), None => break }
-            if i == 0 { break; }
-        }
-        let y = body - above(i);
-        let height = rows.get(i + 1).unwrap_or(&rows[i]).1;
-        if target < y && y - target > body.min(height * 2.0 / 3.0) && i > 0 {
-            dy = y - target;
-            continue;
-        }
-        if target >= y + height {
-            // Forward row by row while short of the target, back one past it.
-            let mut y = y;
-            while i < at && target > y {
-                y += rows[i].1;
-                i += 1;
-            }
-            if y > target { i -= 1; }
-        }
-        return if body - above(i) <= 0.0 { at } else { i };
-    }
-}
-
-/// What `recenter` does to a window's start (`Vm::recenter_start`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Recentred {
-    /// It starts at this character position.
-    Start(i64),
-    /// It keeps its start and vertical scroll: GNU returns at once when
-    /// the rows below point fill the window.
-    Kept,
-    /// No host lays it out: the caller's lines serve.
-    Unlaid,
-}
-
-/// GNU's `clip_to_bounds`: N within LOWER and UPPER, LOWER when they
-/// cross.
-fn clip(lower: i64, n: i64, upper: i64) -> i64 {
-    n.min(upper).max(lower)
-}
-
-/// How far back Frecenter moves for a negative ARG, LINES rows from the
-/// bottom of a BODY-pixel text area: all of it less the rows from point's
-/// (the first of ROWS) down LINES rows, and past ZV a LINE for each row
-/// short.
-fn recenter_height(rows: &[(usize, f32, usize)], lines: usize, body: f32, line: f32) -> f32 {
-    if rows.len() > lines { return body - rows[..lines].iter().map(|r| r.1).sum::<f32>(); }
-    let short = lines.saturating_sub(rows.len());
-    body - rows.iter().map(|r| r.1).sum::<f32>() - short as f32 * line
 }
 
 /// `hscroll-step' as hscroll_window_tree reads it: a non-negative float is
