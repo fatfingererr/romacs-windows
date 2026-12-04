@@ -196,16 +196,15 @@ pub(crate) struct VmSyntax<'a> {
     /// class is read from it once a call, during which no program runs.
     // CELL(Plain)
     ascii: [std::cell::Cell<Option<SyntaxClass>>; 128],
-    subject: Option<PropertySubject>,
     /// The current buffer's category table (else the standard one), which
     /// `\\cX' tests, as CHAR_HAS_CATEGORY reads `BVAR (current_buffer,
     /// category_table)'.
     // CELL(Passing): The category table's reader, borrowing the VM for one search, made at
     // its first `\\cX' test.
     categories: std::cell::OnceCell<Option<crate::char_table::TableReader<'a>>>,
-    /// The subject's `syntax-table` runs, for a buffer or string: a search
-    /// reads the property at one position after another.
-    reader: Option<crate::store_val::StoreKeyReader<'a>>,
+    /// The subject's base offset and `syntax-table` reader, for a buffer or string:
+    /// a search reads the property and unset bounds from one cached reader.
+    reader: Option<(usize, crate::store_val::StoreKeyReader<'a>)>,
     id: usize,
 }
 /// The current buffer's category table, else the standard one; none before
@@ -229,12 +228,14 @@ impl<'a> VmSyntax<'a> {
         static NEXT: AtomicUsize = AtomicUsize::new(1);
         // A source names a subject only when it has `syntax-table'
         // properties to read (`Vm::regexp_syntax_source').
-        let subject = source.subject;
-        let reader = subject.and_then(|s| match vm.object_if(s.object)? {
-            Object::Buffer(t) => Some(crate::store_val::StoreKeyReader::new_cached(t.store().props(), &vm.store_pool, crate::properties::Key::SYNTAX_TABLE, t.syntax_unset_cache())),
-            Object::ByteBuffer(t) => Some(crate::store_val::StoreKeyReader::new(t.store().props(), &vm.store_pool, crate::properties::Key::SYNTAX_TABLE)),
-            Object::String(s) | Object::RawString(s) => Some(crate::store_val::StoreKeyReader::new(s.properties.runs(), &vm.store_pool, crate::properties::Key::SYNTAX_TABLE)),
-            _ => None,
+        let reader = source.subject.and_then(|s| {
+            let r = match vm.object_if(s.object)? {
+                Object::Buffer(t) => crate::store_val::StoreKeyReader::new_cached(t.store().props(), &vm.store_pool, crate::properties::Key::SYNTAX_TABLE, t.syntax_unset_cache()),
+                Object::ByteBuffer(t) => crate::store_val::StoreKeyReader::new(t.store().props(), &vm.store_pool, crate::properties::Key::SYNTAX_TABLE),
+                Object::String(s) | Object::RawString(s) => crate::store_val::StoreKeyReader::new(s.properties.runs(), &vm.store_pool, crate::properties::Key::SYNTAX_TABLE),
+                _ => return None,
+            };
+            Some((s.base, r))
         });
         Self {
             vm,
@@ -242,7 +243,6 @@ impl<'a> VmSyntax<'a> {
             // A constant, not `from_fn': its closure, called out of line
             // for each slot, cost more than many searches.
             ascii: [const { std::cell::Cell::new(None) }; 128],
-            subject,
             reader,
             categories: std::cell::OnceCell::new(),
             id: NEXT.fetch_add(1, Ordering::Relaxed),
@@ -267,15 +267,12 @@ impl<'a> VmSyntax<'a> {
     /// The class a `syntax-table' property gives CODE at POS, if any.
     #[inline]
     fn property_class(&self, code: u32, pos: usize) -> Option<SyntaxClass> {
-        let s = self.subject?;
-        self.subject_property_class(s, code, pos)
+        let (base, reader) = self.reader.as_ref()?;
+        self.subject_property_class(*base, reader, code, pos)
     }
     #[inline(never)]
-    fn subject_property_class(&self, s: PropertySubject, code: u32, pos: usize) -> Option<SyntaxClass> {
-        let value = match &self.reader {
-            Some(reader) => reader.get(s.base + pos)?,
-            None => self.vm.syntax_property(s.object, s.base + pos)?,
-        };
+    fn subject_property_class(&self, base: usize, reader: &crate::store_val::StoreKeyReader<'_>, code: u32, pos: usize) -> Option<SyntaxClass> {
+        let value = reader.get(base + pos)?;
         self.vm.regexp_property_class(value, code)
     }
 }
@@ -320,11 +317,12 @@ impl SyntaxLookup for VmSyntax<'_> {
         0
     }
     fn position_dependent(&self) -> bool {
-        self.subject.is_some()
+        self.reader.is_some()
     }
     fn plain_syntax_until(&self, pos: usize) -> usize {
-        let Some(s) = self.subject else { return usize::MAX };
-        self.vm.syntax_property_free_until(s.object, s.base + pos).map_or(usize::MAX, |end| end.saturating_sub(s.base).max(pos))
+        let Some((base, reader)) = self.reader.as_ref() else { return usize::MAX };
+        let end = reader.unset_until(base + pos);
+        if end == usize::MAX { usize::MAX } else { end.saturating_sub(*base).max(pos) }
     }
 }
 impl Vm {
@@ -497,26 +495,6 @@ impl Vm {
             Some(Object::String(s) | Object::RawString(s)) => s.properties.has_key(crate::properties::Key::SYNTAX_TABLE),
             _ => false,
         }
-    }
-    /// OBJECT's `syntax-table' property at byte AT.
-    fn syntax_property(&self, object: Value, at: usize) -> Option<Value> {
-        let sk = crate::store_val::store_key(crate::properties::Key::SYNTAX_TABLE);
-        self.object_prop_runs(object)?
-            .at(at)
-            .and_then(|(s, _)| s.get(sk))
-            .map(|p| self.store_pool.resolve(&p.value))
-    }
-    /// The first byte at or after AT with a `syntax-table' property in
-    /// OBJECT, or None when none follows.
-    fn syntax_property_free_until(&self, object: Value, at: usize) -> Option<usize> {
-        let runs = self.object_prop_runs(object)?;
-        let sk = crate::store_val::store_key(crate::properties::Key::SYNTAX_TABLE);
-        if runs.at(at).is_some_and(|(s, _)| s.get(sk).is_some()) {
-            return Some(at);
-        }
-        let len = runs.len();
-        let next = runs.single_prop_change(romacs_store::Dir::Forward, at, len, sk).0;
-        (next < len).then_some(next)
     }
     fn regexp_property_class(&self, value: Value, code: u32) -> Option<SyntaxClass> {
         if self.syntax_table_of(value).is_some() {

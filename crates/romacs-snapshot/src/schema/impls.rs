@@ -141,6 +141,18 @@ fn store_slice_bytes(slice: romacs_store::Slice<'_>, multibyte: bool) -> Vec<u8>
     }
 }
 
+fn copy_typed(typed: &romacs_store::Typed) -> romacs_store::Typed {
+    match typed {
+        romacs_store::Typed::FrontSticky(romacs_store::props::Sticky::Keys(keys)) => {
+            romacs_store::Typed::FrontSticky(romacs_store::props::Sticky::Keys(std::sync::Arc::from(&**keys)))
+        }
+        romacs_store::Typed::RearNonsticky(romacs_store::props::Sticky::Keys(keys)) => {
+            romacs_store::Typed::RearNonsticky(romacs_store::props::Sticky::Keys(std::sync::Arc::from(&**keys)))
+        }
+        other => other.clone(),
+    }
+}
+
 fn copy_prop_set<V: romacs_store::Value + Schema>(
     set: &romacs_store::PropSet<V>,
     c: &mut Copier,
@@ -148,19 +160,22 @@ fn copy_prop_set<V: romacs_store::Value + Schema>(
     if set.is_empty() {
         return romacs_store::PropSet::default();
     }
+    if let [p] = set.props() {
+        return romacs_store::PropSet::from_pairs(&[(p.key, p.value.copy(c), copy_typed(&p.typed))]);
+    }
     let pairs: Vec<_> = set
         .props()
         .iter()
-        .map(|p| (p.key, p.value.copy(c), p.typed.clone()))
+        .map(|p| (p.key, p.value.copy(c), copy_typed(&p.typed)))
         .collect();
     romacs_store::PropSet::from_pairs(&pairs)
 }
 
 fn store_chunks_buffer<V: romacs_store::Value + Schema>(
     chunks: Vec<Vec<u8>>,
+    props: Option<romacs_store::Runs<romacs_store::PropSet<V>>>,
     multibyte: bool,
     src: &romacs_store::Buffer<V>,
-    c: &mut Copier,
 ) -> romacs_store::Buffer<V> {
     let piece = if chunks.is_empty() {
         romacs_store::Piece::default()
@@ -172,8 +187,8 @@ fn store_chunks_buffer<V: romacs_store::Value + Schema>(
     };
     let mut buf = romacs_store::Buffer::new(&piece, multibyte);
     let len = buf.text().len_bytes();
-    if !src.props_is_empty() {
-        buf.splice_props(0..len, src.props().copy(c));
+    if let Some(props) = props {
+        buf.splice_props(0..len, props);
     }
     let markers = src.markers();
     if !markers.is_empty() {
@@ -236,7 +251,8 @@ impl<V: romacs_store::Value + Schema> Schema for romacs_store::Buffer<V> {
             .chunks(0..text.len_bytes())
             .unwrap_or_else(|_| crate::copy::broken("store buffer chunk boundary corrupted"));
         let chunks = iter.map(|(slice, _)| store_slice_bytes(slice, multibyte)).collect();
-        store_chunks_buffer(chunks, multibyte, self, c)
+        let props = (!self.props_is_empty()).then(|| self.props().copy(c));
+        store_chunks_buffer(chunks, props, multibyte, self)
     }
     fn weigh(&self, budget: &mut usize) {
         *budget = budget.saturating_sub(self.text().len_bytes() / 64 + self.props().count());
@@ -245,24 +261,36 @@ impl<V: romacs_store::Value + Schema> Schema for romacs_store::Buffer<V> {
         let text = self.text();
         let multibyte = text.is_multibyte();
         let len = text.len_bytes();
-        let mut chunks: Vec<Vec<u8>> = p.made.take().map_or_else(Vec::new, crate::copy::unbox::<Vec<Vec<u8>>>);
-        if p.at < len {
-            let iter = text
-                .chunks(p.at..len)
-                .unwrap_or_else(|_| crate::copy::broken("store buffer chunk boundary corrupted"));
-            for (slice, _) in iter {
-                let bytes = store_slice_bytes(slice, multibyte);
-                p.at += bytes.len();
-                chunks.push(bytes);
-                if p.at < len && c.tick() {
-                    p.made = Some(Box::new(chunks));
-                    return None;
+        if p.fields.is_empty() {
+            let mut chunks: Vec<Vec<u8>> = p.made.take().map_or_else(Vec::new, crate::copy::unbox::<Vec<Vec<u8>>>);
+            if p.at < len {
+                let iter = text
+                    .chunks(p.at..len)
+                    .unwrap_or_else(|_| crate::copy::broken("store buffer chunk boundary corrupted"));
+                for (slice, _) in iter {
+                    let bytes = store_slice_bytes(slice, multibyte);
+                    p.at += bytes.len();
+                    chunks.push(bytes);
+                    if p.at < len && c.tick() {
+                        p.made = Some(Box::new(chunks));
+                        return None;
+                    }
                 }
             }
+            p.field(chunks);
         }
-        Some(store_chunks_buffer(chunks, multibyte, self, c))
+        let props = if self.props_is_empty() {
+            None
+        } else {
+            Some(self.props().copy_step(p.inner(), c)?)
+        };
+        let chunks: Vec<Vec<u8>> = crate::copy::next_field(&mut p.take_fields());
+        Some(store_chunks_buffer(chunks, props, multibyte, self))
     }
 }
+
+/// Runs copied per incremental batch before joining onto the target treap and checking the step deadline.
+const RUN_COPY_BATCH: usize = 64;
 
 impl<V: romacs_store::Value + Schema> Schema for romacs_store::Runs<romacs_store::PropSet<V>> {
     fn walk(&self, w: &mut Walk<'_>) {
@@ -289,6 +317,33 @@ impl<V: romacs_store::Value + Schema> Schema for romacs_store::Runs<romacs_store
     }
     fn weigh(&self, budget: &mut usize) {
         *budget = budget.saturating_sub(self.count());
+    }
+    fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
+        let len = self.len();
+        if len == 0 {
+            return Some(Self::default());
+        }
+        if self.props_is_empty() {
+            return Some(Self::new(len, romacs_store::PropSet::default()));
+        }
+        let mut prefix: Self = p.made.take().map_or_else(Self::default, crate::copy::unbox::<Self>);
+        let mut batch = Vec::with_capacity(RUN_COPY_BATCH);
+        let mut iter = self.iter(p.at..len);
+        while p.at < len {
+            batch.clear();
+            for (range, set) in (&mut iter).take(RUN_COPY_BATCH) {
+                batch.push((range.len(), copy_prop_set(set, c)));
+                p.at = range.end;
+            }
+            if !batch.is_empty() {
+                prefix.join(Self::from_runs(batch.drain(..)));
+            }
+            if p.at < len && c.spent() {
+                p.made = Some(Box::new(prefix));
+                return None;
+            }
+        }
+        Some(prefix)
     }
 }
 
@@ -1060,13 +1115,35 @@ mod store_tests {
         assert_eq!(runs_copy.at(2).and_then(|(s, _)| s.get(k2)).map(|p| &p.value), Some(&TestVal(22)));
         let empty_runs: romacs_store::Runs<romacs_store::PropSet<TestVal>> = romacs_store::Runs::default();
         assert!(empty_runs.copy(&mut copier).is_empty());
+
+        let k_face = romacs_store::Key(3);
+        let many: romacs_store::Runs<romacs_store::PropSet<TestVal>> = romacs_store::Runs::from_runs(
+            (0..500u64).map(|i| (
+                2,
+                romacs_store::PropSet::from_pairs(&[(k_face, TestVal(i % 7 + 1), romacs_store::Typed::None)]),
+            )),
+        );
+        let mut stepped_copier = Copier::new();
+        stepped_copier.until(Some(std::time::Instant::now()));
+        let mut partial = Partial::default();
+        let mut steps = 0usize;
+        let stepped = loop {
+            steps += 1;
+            if let Some(done) = many.copy_step(&mut partial, &mut stepped_copier) {
+                break done;
+            }
+        };
+        assert!(steps > 1, "expected multi-step copy for 500 runs, took {steps}");
+        assert_eq!((stepped.len(), stepped.count()), (many.len(), many.count()));
+        let orig: Vec<_> = many.runs().map(|(l, s)| (l, s.get(k_face).map(|p| p.value.0))).collect();
+        let got: Vec<_> = stepped.runs().map(|(l, s)| (l, s.get(k_face).map(|p| p.value.0))).collect();
+        assert_eq!(got, orig);
     }
 
     #[test]
     #[should_panic(expected = "store buffer held unrepresentable internal bytes")]
     fn store_chunks_buffer_rejects_unrepresentable_internal_bytes() {
         let empty: romacs_store::Buffer<()> = romacs_store::Buffer::new(&romacs_store::Piece::default(), true);
-        let mut copier = Copier::new();
-        let _ = store_chunks_buffer(vec![vec![0xF8, 0x88, 0x80, 0x80, 0x80]], true, &empty, &mut copier);
+        let _ = store_chunks_buffer(vec![vec![0xF8, 0x88, 0x80, 0x80, 0x80]], None, true, &empty);
     }
 }

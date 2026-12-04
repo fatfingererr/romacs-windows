@@ -1873,6 +1873,7 @@ impl Vm {
         let kept = own.kept_strings();
         self.keep_strings(kept);
         marking.finish(own);
+        self.store_pool.reclaim_dead();
         #[cfg(test)]
         { self.gc_stress.buried += marking.buried.load(std::sync::atomic::Ordering::Acquire); }
     }
@@ -2023,7 +2024,6 @@ impl Vm {
     /// A collection's books, BEFORE being the objects it found.
     fn settle_collection(&mut self, before: usize) {
         self.names_added.clear();
-        self.store_pool.reclaim_dead();
         self.conditions.settle();
         self.functions.settle();
         self.slots.settle();
