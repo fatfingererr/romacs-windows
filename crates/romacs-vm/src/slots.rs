@@ -32,11 +32,41 @@ pub(crate) struct Slot {
     /// Whether and how the variable may have buffer-local values, which
     /// each buffer keeps in its own store (`local_vars.rs`).
     pub(crate) localness: crate::Localness,
-    /// Object-owned declaration flag for uninterned symbols.
+    /// GNU `u.s.declared_special`: `special-variable-p`, and a `let` of the
+    /// variable binds it dynamically.
     pub(crate) declared_special: bool,
     pub(crate) written_since_restore: bool,
     /// Whether `function` holds a macro expander rather than a callable.
     pub(crate) is_macro: bool,
+    /// A built-in condition whose properties are not on `plist` yet
+    /// (`Vm::observe_condition`).
+    pub(crate) condition_pending: bool,
+    /// Which obarray holds the symbol, and so whether the collector may
+    /// reclaim it.
+    pub(crate) home: Home,
+}
+
+/// A symbol's obarray (GNU `SYMBOL_INTERNED_P`, with the initial obarray
+/// told apart): the first two are never reclaimed, the last two are once
+/// nothing reaches them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
+pub(crate) enum Home {
+    /// Interned in the initial obarray.
+    Initial,
+    /// In no obarray, and kept: uninterned from the initial obarray, or a
+    /// compiler temporary.
+    Kept,
+    /// Made by `intern` into an obarray of its own, even once removed.
+    Custom,
+    /// Made by `make-symbol`.
+    Uninterned,
+}
+impl Home {
+    /// Whether the collector reclaims the symbol once unreached.
+    #[inline(always)]
+    pub(crate) fn reclaimable(self) -> bool {
+        matches!(self, Home::Custom | Home::Uninterned)
+    }
 }
 impl Slot {
     pub(crate) const fn new() -> Self {
@@ -49,7 +79,13 @@ impl Slot {
             declared_special: false,
             written_since_restore: false,
             is_macro: false,
+            condition_pending: false,
+            home: Home::Kept,
         }
+    }
+    /// A new slot whose symbol HOME holds.
+    pub(crate) const fn with_home(home: Home) -> Self {
+        Self { home, ..Self::new() }
     }
 }
 
@@ -123,6 +159,10 @@ impl crate::Vm {
 #[derive(Default, romacs_snapshot::Snapshot)]
 pub(crate) struct Slots {
     list: Vec<Slot>,
+    /// By slot, the Lisp string its symbol was made with or `symbol-name`
+    /// kept (UNBOUND for none yet): a heap value of the slot, under its
+    /// card, marked and moved with it.
+    names: Vec<Value>,
     /// One byte for each `CARD` slots: nonzero when one of them may have
     /// been written since the last collection.
     cards: Vec<u8>,
@@ -172,6 +212,36 @@ impl Slots {
         slot.written_since_restore = true;
         Some(slot)
     }
+    /// Slot I as the VM's own startup state writes it (a built-in
+    /// condition's, `Vm::observe_condition`): its card set, as for any
+    /// write, but no write since the restore, which only Lisp makes.
+    pub(crate) fn startup_slot_mut(&mut self, i: usize) -> &mut Slot {
+        self.cards[i / CARD] = 1;
+        &mut self.list[i]
+    }
+    /// Slot I's symbol declared special or not by the VM itself: no value,
+    /// so no card, and no Lisp write.
+    pub(crate) fn set_special(&mut self, i: usize, special: bool) {
+        self.list[i].declared_special = special;
+    }
+    /// Slot I's obarray: no value, so no card, and no Lisp write.
+    pub(crate) fn set_home(&mut self, i: usize, home: Home) {
+        self.list[i].home = home;
+    }
+    /// The name slot I's symbol keeps, if any.
+    pub(crate) fn name(&self, i: usize) -> Option<Value> {
+        self.names.get(i).copied().filter(|&name| name != Value::UNBOUND)
+    }
+    /// Keep NAME as slot I's symbol's name: its card set, as for any value
+    /// of the slot, but no Lisp write.
+    pub(crate) fn set_name(&mut self, i: usize, name: Value) {
+        self.cards[i / CARD] = 1;
+        self.names[i] = name;
+    }
+    /// Every slot's name, by slot, UNBOUND for none.
+    pub(crate) fn names(&self) -> &[Value] {
+        &self.names
+    }
     /// SLOT as a new slot, written.
     pub(crate) fn push(&mut self, slot: Slot) {
         let i = self.list.len();
@@ -180,9 +250,11 @@ impl Slots {
         }
         self.cards[i / CARD] = 1;
         self.list.push(slot);
+        self.names.push(Value::UNBOUND);
     }
     pub(crate) fn reserve(&mut self, additional: usize) {
         self.list.reserve(additional);
+        self.names.reserve(additional);
         self.cards.reserve(additional / CARD + 1);
     }
     /// The ranges of slots that may have been written since the last
@@ -213,6 +285,10 @@ impl Slots {
     /// nothing.
     pub(crate) fn collector_iter_mut(&mut self) -> std::slice::IterMut<'_, Slot> {
         self.list.iter_mut()
+    }
+    /// Every slot's name, for the collector to rewrite.
+    pub(crate) fn collector_names_mut(&mut self) -> std::slice::IterMut<'_, Value> {
+        self.names.iter_mut()
     }
 }
 

@@ -424,16 +424,95 @@ wait gives the end it waited for once, in place of its wake."
         (should (<= (length (gethash "result" row)) 301))
         (should-not (gethash "next" row))))))
 
-(defun romacs-agent-lead-tests--stored-task (id parent)
-  "Register and store an idle session with ID and PARENT in the store."
-  (let ((task (romacs-agent--make :id id :harness 'claude :provider "claude"
+(defun romacs-agent-lead-tests--stored-task (id parent &optional time unloaded)
+  "Register and store an idle session with ID and PARENT in the store,
+last active at TIME; with UNLOADED, store it alone."
+  (let ((task (romacs-agent--make :id id :harness 'claude :provider "claude" :last-time time
                                   :state 'idle :dir (expand-file-name id (romacs-agent--state-root))
                                   :options (list :parent parent))))
     (make-directory (romacs-agent-dir task) t)
     (romacs-agent-test-write-row task)
-    (puthash id task romacs-agent--sessions)
+    (unless unloaded (puthash id task romacs-agent--sessions))
     (should (romacs-agent-index-session id))
     task))
+
+(defun romacs-agent-lead-tests--pages (&rest pairs)
+  "Every page of romacs_task_list with PAIRS, two rows each, serialized."
+  (let ((offset 0) (pages nil))
+    (while offset
+      (let ((page (romacs-agent-tools--list
+                   (apply #'romacs-agent-lead-tests--args "limit" 2 "offset" offset pairs))))
+        (push (json-serialize page) pages)
+        (setq offset (and (integerp (gethash "nextOffset" page)) (gethash "nextOffset" page)))))
+    (nreverse pages)))
+
+(ert-deftest romacs-agent-lead-list-scoped-to-the-caller-matches-the-full-listing ()
+  ;; An agent's own list reads only its children's rows, and answers as
+  ;; the whole listing filtered would: every page, ties and the loaded too.
+  (romacs-agent-lead-tests--with
+    (let* ((lead-id romacs-agent-lead-tests--lead) (other romacs-agent-lead-tests--other)
+           (full (symbol-function 'romacs-agent-tools--listing))
+           (unloaded (symbol-function 'romacs-agent-index-unloaded))
+           (asked nil))
+      (cl-loop for (id parent time loaded) in
+               `(("c1000000-0000-4000-8000-000000000001" ,lead-id 200.0 t)
+                 ("c2000000-0000-4000-8000-000000000002" ,lead-id 200.0 nil)
+                 ("c3000000-0000-4000-8000-000000000003" ,lead-id 200.0 nil)
+                 ("c4000000-0000-4000-8000-000000000004" ,lead-id 300.0 t)
+                 ("c5000000-0000-4000-8000-000000000005" ,lead-id 100.0 nil)
+                 ("d1000000-0000-4000-8000-000000000001" "c1000000-0000-4000-8000-000000000001" 400.0 nil)
+                 ("e1000000-0000-4000-8000-000000000001" ,other 250.0 nil)
+                 ("e2000000-0000-4000-8000-000000000002" ,other 200.0 t)
+                 ("f1000000-0000-4000-8000-000000000001" nil 500.0 nil)
+                 ("f2000000-0000-4000-8000-000000000002" nil 200.0 t))
+               do (romacs-agent-lead-tests--stored-task id parent time (not loaded)))
+      ;; Loaded children tied on time and directory (none): the registry's
+      ;; order decides between them, in both listings.
+      (dolist (id '("g1000000-0000-4000-8000-000000000001" "g2000000-0000-4000-8000-000000000002"
+                    "g3000000-0000-4000-8000-000000000003"))
+        (puthash id (romacs-agent--make :id id :harness 'claude :provider "claude" :state 'idle
+                                        :last-time 200.0 :options (list :parent lead-id))
+                 romacs-agent--sessions))
+      ;; An unloaded child whose manifest escapes its parent's first letter.
+      (let ((dir (expand-file-name "h1000000-0000-4000-8000-000000000001" (romacs-agent--state-root))))
+        (make-directory dir t)
+        (with-temp-file (expand-file-name "manifest.json" dir)
+          (insert "{\"id\":\"h1000000-0000-4000-8000-000000000001\",\"harness\":\"claude\","
+                  "\"provider\":\"claude\",\"options\":{\"parent\":\"\\u0061"
+                  (substring lead-id 1) "\"}}")))
+      (dolist (who (list lead-id other "c1000000-0000-4000-8000-000000000001" nil))
+        (dolist (all '(nil t))
+          (cl-letf (((symbol-function 'romacs-agent-tools--caller) (lambda () who)))
+            (let* ((args (and all '("all" t)))
+                   (scoped (cl-letf (((symbol-function 'romacs-agent-index-unloaded)
+                                      (lambda (&optional parent)
+                                        (push parent asked)
+                                        (funcall unloaded parent))))
+                             (apply #'romacs-agent-lead-tests--pages args)))
+                   (whole (cl-letf (((symbol-function 'romacs-agent-tools--listing)
+                                     (lambda (&optional _) (funcall full))))
+                            (apply #'romacs-agent-lead-tests--pages args))))
+              (should (equal scoped whole))
+              ;; Rows read in Rust for the caller's children alone, unless
+              ;; all or a caller that is no agent session (its roots).
+              (should (equal (delete-dups asked) (list (and who (not all) who))))
+              (setq asked nil)))))
+      (let* ((answer (romacs-agent-tools--list (romacs-agent-lead-tests--args)))
+             (mine (cl-remove-if-not (lambda (row) (string-prefix-p "c" (gethash "taskId" row)))
+                                     (gethash "tasks" answer))))
+        (should (= (gethash "total" answer) 9))
+        (should (cl-some (lambda (row) (equal (gethash "taskId" row) "h1000000-0000-4000-8000-000000000001"))
+                         (gethash "tasks" answer)))
+        (should (equal (mapcar (lambda (row) (gethash "taskId" row)) mine)
+                       '("c4000000-0000-4000-8000-000000000004" "c1000000-0000-4000-8000-000000000001"
+                         "c3000000-0000-4000-8000-000000000003" "c2000000-0000-4000-8000-000000000002"
+                         "c5000000-0000-4000-8000-000000000005"))))
+      ;; A caller neither loaded nor stored still lists its children.
+      (cl-letf (((symbol-function 'romacs-agent-tools--caller) (lambda () other)))
+        (should (equal (sort (mapcar (lambda (row) (gethash "taskId" row))
+                                     (gethash "tasks" (romacs-agent-tools--list (romacs-agent-lead-tests--args))))
+                             #'string<)
+                       '("e1000000-0000-4000-8000-000000000001" "e2000000-0000-4000-8000-000000000002")))))))
 
 (ert-deftest romacs-agent-lead-short-prefixes-are-refused ()
   (romacs-agent-lead-tests--with

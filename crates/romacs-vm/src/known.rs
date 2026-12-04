@@ -137,6 +137,9 @@ known! {
     Throw = "throw",
     Quit = "quit",
     Error = "error",
+    // A condition's properties, on its plist as GNU keeps them (conditions.rs).
+    ErrorConditions = "error-conditions",
+    ErrorMessage = "error-message",
     TopLevel = "top-level",
     // The reader's shorthand table and the heads its prefixes read as
     // (reader/build.rs, reader/parse.rs).

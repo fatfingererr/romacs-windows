@@ -17,7 +17,29 @@
        peer (romacs-mcp--object "id" id "method" "fixture")))
     (car romacs-mcp--queue)))
 
+;; The drain charges wall time: tests read a clock of their own.
+(defvar romacs-mcp-test--now 0.0
+  "The time `float-time' says inside `romacs-mcp-test--clocked'.")
+
+(defun romacs-mcp-test--clocked (thunk)
+  "Call THUNK with a full drain bucket of the default options, the time
+`romacs-mcp-test--now', which only `romacs-mcp-test--spend' moves."
+  (let ((romacs-mcp--credit nil) (romacs-mcp--refilled nil) (romacs-mcp-test--now 1000.0)
+        (romacs-mcp-drain-budget 0.002) (romacs-mcp-drain-window 0.010)
+        (romacs-mcp-drain-min-delay 0.001) (romacs-mcp-drain-max-debt 0.050))
+    (cl-letf (((symbol-function 'float-time) (lambda (&optional _) romacs-mcp-test--now)))
+      (funcall thunk))))
+
+(defun romacs-mcp-test--spend (seconds)
+  "Let SECONDS pass on the clock of `romacs-mcp-test--clocked'."
+  (cl-incf romacs-mcp-test--now seconds))
+
 (ert-deftest romacs-mcp-responsive-input-defers-and-recovers ()
+  ;; On the test clock: a scheduling pause cannot spend the budget.
+  (romacs-mcp-test--clocked #'romacs-mcp-test--input-defers-and-recovers))
+
+(defun romacs-mcp-test--input-defers-and-recovers ()
+  "Pending input admits nothing; once it is gone, both run in one pass."
   (let* ((romacs-mcp--active nil) (romacs-mcp--timer nil)
          (romacs-mcp--queue (list (romacs-mcp-test--request 'a 1)
                                    (romacs-mcp-test--request 'b 2)))
@@ -38,13 +60,11 @@
       (should (= 2 (length romacs-mcp--queue)))
       (should-not romacs-mcp--active)
       (setq pending nil)
-      (romacs-mcp--drain)
-      (should (equal calls '(a)))
-      (should (= 1 (length romacs-mcp--queue)))
+      ;; No input pending: both in one pass.
       (romacs-mcp--drain)
       (should (equal calls '(b a)))
       (should-not romacs-mcp--queue)
-      (should (= scheduled 3)))))
+      (should (= scheduled 2)))))
 
 (ert-deftest romacs-mcp-responsive-bounded-retirement ()
   (let* ((romacs-mcp--active nil) (romacs-mcp--timer nil)
@@ -88,8 +108,12 @@
       (should-not romacs-mcp--queue))))
 
 (ert-deftest romacs-mcp-responsive-unwind-and-abandoned-send ()
+  (romacs-mcp-test--clocked #'romacs-mcp-test--unwind-and-abandoned-send))
+
+(defun romacs-mcp-test--unwind-and-abandoned-send ()
+  "Each way out of a request spending the whole budget leaves the next queued."
   (dolist (exit '(error quit throw cancel))
-    (let* ((romacs-mcp--active nil) (romacs-mcp--timer nil)
+    (let* ((romacs-mcp--active nil) (romacs-mcp--timer nil) (romacs-mcp--credit nil)
            (request (romacs-mcp-test--request 'a 1))
            (romacs-mcp--queue (list request (romacs-mcp-test--request 'b 2)))
            (sent 0) (scheduled 0))
@@ -103,6 +127,7 @@
                 ((symbol-function 'process-get) (lambda (&rest _) nil))
                 ((symbol-function 'romacs-mcp--dispatch)
                  (lambda (&rest _)
+                   (romacs-mcp-test--spend (* 2 romacs-mcp-drain-budget))
                    (pcase exit
                      ('error (error "Fixture"))
                      ('quit (signal 'quit nil))
@@ -244,6 +269,10 @@ are left out of the listing by their leading space."
       (kill-buffer secret))))
 
 (ert-deftest romacs-mcp-responsive-native-pending-and-regular-reschedule ()
+  (romacs-mcp-test--clocked #'romacs-mcp-test--native-pending))
+
+(defun romacs-mcp-test--native-pending ()
+  "Real pending input yields the next pass by the least delay, never 0."
   (let* ((romacs-mcp--active nil) (romacs-mcp--timer nil)
          (romacs-mcp--queue (list (romacs-mcp-test--request 'a 1)))
          (unread-command-events '(?x)) (calls 0) (timers nil))
@@ -257,7 +286,7 @@ are left out of the listing by their leading space."
       (romacs-mcp--drain)
       (should (= calls 0))
       (should (equal unread-command-events '(?x)))
-      (should (equal timers '((0.01 nil romacs-mcp--drain))))
+      (should (equal timers '((0.001 nil romacs-mcp--drain))))
       (setq unread-command-events nil romacs-mcp--timer nil)
       (romacs-mcp--drain)
       (should (= calls 1))
@@ -392,6 +421,287 @@ its wait) leaves the clock for the deadline it took."
       (should (equal (nth 4 (car romacs-mcp--deferred)) deadline))
       (should-not romacs-mcp--deferred-timer)
       (should romacs-mcp--deferred-alarm))))
+
+;;; The drain's bucket
+
+(ert-deftest romacs-mcp-drain-fairness-and-nested-guard ()
+  (romacs-mcp-test--clocked #'romacs-mcp-test--fairness-and-nested-guard))
+
+(defun romacs-mcp-test--fairness-and-nested-guard ()
+  "A request spending the whole budget ends its pass; one nested drain
+inside it admits nothing."
+  (let* ((peer 'fixture-peer)
+         (romacs-mcp--active nil)
+         (romacs-mcp--timer nil)
+         (romacs-mcp--queue
+          (mapcar (lambda (id)
+                    (list :peer peer :generation romacs-mcp--generation
+                          :cancelled nil :message (romacs-mcp--object
+                                                   "id" id "method" "fixture")))
+                  '(1 2 3 4 5 6)))
+         (calls 0) (scheduled 0))
+    (cl-letf (((symbol-function 'romacs-mcp--live-p) (lambda (&rest _) t))
+              ((symbol-function 'input-pending-p) (lambda (&optional _) nil))
+              ((symbol-function 'romacs-mcp--send) #'ignore)
+              ((symbol-function 'romacs-mcp--schedule) (lambda () (cl-incf scheduled)))
+              ((symbol-function 'romacs-mcp--dispatch)
+               (lambda (&rest _)
+                 (cl-incf calls)
+                 (romacs-mcp-test--spend (* 2 romacs-mcp-drain-budget))
+                 (romacs-mcp--drain)
+                 (romacs-mcp--object))))
+      (romacs-mcp--drain)
+      (should (= 1 calls))
+      (should (= 5 (length romacs-mcp--queue)))
+      (should (= 1 scheduled))
+      (should-not romacs-mcp--active))))
+
+(defmacro romacs-mcp-test--draining (bindings &rest body)
+  "BODY on the test clock with a fresh drain and BINDINGS: `queue' (a list
+of peer symbols, one request each), `spend' (seconds each dispatch takes
+by default), `pending' (input-pending-p's answer, or a function of the
+number of checks), and collected `calls' (peers run, latest first) and
+`timers' (each scheduled drain's delay)."
+  (declare (indent 1))
+  `(romacs-mcp-test--clocked
+    (lambda ()
+      (let* ((romacs-mcp--active nil) (romacs-mcp--timer nil)
+             (romacs-mcp-admission-paused nil) (romacs-mcp--generation 1)
+             (romacs-mcp--queued (make-hash-table :test #'equal))
+             (checks 0) (calls nil) (timers nil)
+             ,@(cl-remove-if (lambda (default) (assq (car default) bindings))
+                             '((spend 0.0001) (pending nil)))
+             ,@bindings
+             (romacs-mcp--queue (cl-loop for peer in queue for id from 1
+                                         collect (romacs-mcp-test--request peer id 1))))
+        (cl-letf (((symbol-function 'input-pending-p)
+                   (lambda (&optional _)
+                     (cl-incf checks)
+                     (if (functionp pending) (funcall pending checks) pending)))
+                  ((symbol-function 'romacs-mcp--live-p) (lambda (&rest _) t))
+                  ((symbol-function 'romacs-mcp--send) #'ignore)
+                  ((symbol-function 'run-at-time)
+                   (lambda (delay &rest _) (push delay timers) 'fixture-timer))
+                  ((symbol-function 'romacs-mcp--dispatch)
+                   (lambda (peer _)
+                     (push peer calls)
+                     (romacs-mcp-test--spend spend)
+                     (romacs-mcp--object))))
+          ,@body)))))
+
+(ert-deftest romacs-mcp-drain-fast-requests-share-one-pass ()
+  (romacs-mcp-test--draining ((queue '(a b c d e f)))
+    (romacs-mcp--drain)
+    (should (equal calls '(f e d c b a)))
+    (should-not romacs-mcp--queue)
+    (should-not romacs-mcp--active)
+    ;; Nothing left: no timer.
+    (should-not timers)
+    ;; Their time is charged, less what it refilled.
+    (should (< (- 0.002 0.0006) romacs-mcp--credit (- 0.002 0.0004)))))
+
+(ert-deftest romacs-mcp-drain-arrival-waits-the-least-delay ()
+  ;; A request reaching an idle endpoint waits 1 ms, not a window.
+  (romacs-mcp-test--draining ((queue nil))
+    (romacs-mcp--enqueue 'a (romacs-mcp--object "id" 1 "method" "fixture"))
+    (should (equal timers '(0.001)))))
+
+(ert-deftest romacs-mcp-drain-input-stops-the-pass-and-yields ()
+  ;; Input arrives after the first admission: the pass stops at its next
+  ;; check, and the next one is due after the least delay, never 0.
+  (romacs-mcp-test--draining ((queue '(a b c)) (pending (lambda (n) (> n 1))))
+    (romacs-mcp--drain)
+    (should (equal calls '(a)))
+    (should (= checks 2))
+    (should (= 2 (length romacs-mcp--queue)))
+    (should (equal timers (list romacs-mcp-drain-min-delay)))
+    (should (> (car timers) 0))))
+
+(ert-deftest romacs-mcp-drain-slow-request-carries-debt ()
+  (romacs-mcp-test--draining ((queue '(a b)) (spend 0.030))
+    (romacs-mcp--drain)
+    ;; The overshoot is owed: b waits for it to refill.
+    (should (equal calls '(a)))
+    (should (< (abs (- romacs-mcp--credit -0.028)) 1e-9))
+    (should (< (abs (- (car timers) 0.14)) 1e-9))
+    ;; A drain before then admits nothing.
+    (romacs-mcp-test--spend 0.07)
+    (setq romacs-mcp--timer nil)
+    (romacs-mcp--drain)
+    (should (equal calls '(a)))
+    (should (< (abs (- (car timers) 0.07)) 1e-9))
+    (romacs-mcp-test--spend 0.0701)
+    (setq romacs-mcp--timer nil spend 0.0001)
+    (romacs-mcp--drain)
+    (should (equal calls '(b a)))
+    (should-not romacs-mcp--queue)))
+
+(ert-deftest romacs-mcp-drain-debt-is-capped ()
+  ;; A five-second eval owes at most the cap: the next waits 0.25 s, not minutes.
+  (romacs-mcp-test--draining ((queue '(a b)) (spend 5.0))
+    (romacs-mcp--drain)
+    (should (equal calls '(a)))
+    (should (= romacs-mcp--credit (- romacs-mcp-drain-max-debt)))
+    (should (< (abs (- (car timers) 0.25)) 1e-9))))
+
+(ert-deftest romacs-mcp-drain-refill-is-capped-and-clock-safe ()
+  (romacs-mcp-test--clocked
+   (lambda ()
+     (romacs-mcp--refill romacs-mcp-test--now)
+     (should (= romacs-mcp--credit romacs-mcp-drain-budget))
+     (romacs-mcp--charge (- romacs-mcp-test--now 0.012) romacs-mcp-test--now)
+     (should (< (abs (- romacs-mcp--credit -0.010)) 1e-9))
+     ;; A clock gone backwards refills nothing.
+     (romacs-mcp--refill (- romacs-mcp-test--now 10))
+     (should (< (abs (- romacs-mcp--credit -0.010)) 1e-9))
+     ;; An hour idle refills to the budget, no more.
+     (romacs-mcp--refill (+ romacs-mcp-test--now 3600))
+     (should (= romacs-mcp--credit romacs-mcp-drain-budget))
+     ;; Options out of range: still a positive delay, still a floor on debt.
+     (let ((romacs-mcp-drain-min-delay 0) (romacs-mcp-drain-max-debt -1))
+       (should (> (romacs-mcp--delay) 0))
+       (romacs-mcp--charge (- romacs-mcp-test--now 1.0) romacs-mcp-test--now)
+       (should (<= romacs-mcp--credit 0))))))
+
+(ert-deftest romacs-mcp-drain-one-request-active-at-a-time ()
+  (let ((seen nil))
+    (romacs-mcp-test--draining ((queue '(a b c)))
+      (cl-letf (((symbol-function 'romacs-mcp--dispatch)
+                 (lambda (peer _)
+                   (push (plist-get romacs-mcp--active :peer) seen)
+                   ;; A nested drain, or an arrival's schedule, admits nothing.
+                   (romacs-mcp--drain)
+                   (romacs-mcp--schedule)
+                   (push peer calls)
+                   (romacs-mcp--object))))
+        (romacs-mcp--drain)
+        (should (equal calls '(c b a)))
+        (should (equal seen '(c b a)))
+        (should-not timers)
+        (should-not romacs-mcp--active)))))
+
+(ert-deftest romacs-mcp-drain-later-answers-end-the-pass ()
+  (dolist (later '(deferred held))
+    (romacs-mcp-test--draining ((queue '(a b)))
+      (cl-letf (((symbol-function 'romacs-mcp--dispatch)
+                 (lambda (peer _)
+                   (push peer calls)
+                   (if (eq later 'held) (progn (romacs-mcp-hold) nil)
+                     (list 'romacs-mcp--deferred #'ignore nil nil nil))))
+                ((symbol-function 'romacs-mcp--defer-request) #'ignore))
+        (romacs-mcp--drain)
+        (should (equal calls '(a)))
+        (should (equal timers (list romacs-mcp-drain-min-delay)))))))
+
+(ert-deftest romacs-mcp-drain-pause-and-withdrawal-hold-mid-pass ()
+  ;; While a pass runs, a request its relay withdraws and one whose peer
+  ;; closes never run; a restart pausing admission stops the pass with no
+  ;; timer, and resuming schedules one.  (The queue quotas are
+  ;; romacs-mcp-peer-queue-quota's.)
+  (let ((closed nil))
+    (romacs-mcp-test--draining ((queue '(a b c d e)))
+      (cl-letf (((symbol-function 'romacs-mcp--live-p)
+                 (lambda (peer &rest _) (not (memq peer closed))))
+                ((symbol-function 'romacs-mcp--dispatch)
+                 (lambda (peer _)
+                   (push peer calls)
+                   (pcase peer
+                     ('a (romacs-mcp--withdraw 'b 99 2) (push 'c closed))
+                     ('d (setq romacs-mcp-admission-paused t)))
+                   (romacs-mcp--object))))
+        (romacs-mcp--drain)
+        (should (equal calls '(d a)))
+        (should (equal (mapcar (lambda (r) (plist-get r :peer)) romacs-mcp--queue) '(e)))
+        (should-not timers)
+        (romacs-mcp-resume-admission)
+        (should (equal timers (list romacs-mcp-drain-min-delay)))))))
+
+(defun romacs-mcp-test--quit-stops-the-pass (via)
+  "A request quitting through VIA, a real `tool' or JSON-RPC `method', with
+credit left: answered as an error, its failure told, and the next queued
+request left for a later pass."
+  (let ((romacs-mcp-tools (copy-alist romacs-mcp-tools))
+        (romacs-mcp-methods (copy-hash-table romacs-mcp-methods))
+        (romacs-mcp-call-function (lambda (_peer _id _name run) (funcall run)))
+        (failures nil) (sent nil)
+        (real (symbol-function 'romacs-mcp--dispatch)))
+    (romacs-mcp-register-tool "test_quit" "Quit." (romacs-mcp--schema nil nil)
+                              (lambda (_) (signal 'quit nil)))
+    (romacs-mcp-register-method "fixture" (lambda (peer _) (when (eq peer 'a) (signal 'quit nil))
+                                            (romacs-mcp--object)))
+    (romacs-mcp-test--draining ((queue '(a b)))
+      (let ((romacs-mcp-failure-functions (list (lambda (&rest args) (push args failures)))))
+        (cl-letf (((symbol-function 'romacs-mcp--send)
+                   (lambda (request response) (push (cons (plist-get request :peer) response) sent)))
+                  ((symbol-function 'romacs-mcp--dispatch)
+                   (lambda (peer message)
+                     (push peer calls)
+                     (if (and (eq via 'tool) (eq peer 'a))
+                         (romacs-mcp--call (romacs-mcp--object "name" "test_quit" "arguments" (romacs-mcp--object))
+                                           nil)
+                       (funcall real peer message)))))
+          (romacs-mcp--drain)
+          (should (> romacs-mcp--credit 0))
+          (should (equal calls '(a)))
+          (should (equal (mapcar (lambda (r) (plist-get r :peer)) romacs-mcp--queue) '(b)))
+          (should (equal timers (list romacs-mcp-drain-min-delay)))
+          (let ((answer (cdr (assq 'a sent))))
+            (if (eq via 'tool)
+                (progn (should (eq (gethash "isError" (gethash "result" answer)) t))
+                       (should (equal (nth 1 (car failures)) "test_quit")))
+              (should (= (gethash "code" (gethash "error" answer)) -32000)))))))))
+
+(ert-deftest romacs-mcp-drain-quit-in-a-tool-stops-the-pass ()
+  (romacs-mcp-test--quit-stops-the-pass 'tool))
+
+(ert-deftest romacs-mcp-drain-quit-in-a-method-stops-the-pass ()
+  (romacs-mcp-test--quit-stops-the-pass 'method))
+
+(ert-deftest romacs-mcp-drain-stop-inside-a-request-keeps-the-reset ()
+  ;; A handler stopping the endpoint a second in: the old pass neither
+  ;; charges the fresh bucket nor admits more.
+  (romacs-mcp-test--draining ((queue '(a b)))
+    (let ((romacs-mcp--listener nil) (romacs-mcp--peers nil) (romacs-mcp--socket nil)
+          (romacs-mcp--deferred-index (make-hash-table :test #'equal))
+          (romacs-mcp--deferred nil) (romacs-mcp--deferred-timer nil) (romacs-mcp--deferred-alarm nil)
+          (kill-emacs-hook nil))
+      (cl-letf (((symbol-function 'romacs-mcp--dispatch)
+                 (lambda (peer _)
+                   (push peer calls)
+                   (romacs-mcp-test--spend 1.0)
+                   (romacs-mcp-stop)
+                   (romacs-mcp--object))))
+        (romacs-mcp--drain)
+        (should (equal calls '(a)))
+        (should-not romacs-mcp--credit)
+        (should-not romacs-mcp--refilled)
+        (should-not romacs-mcp--active)
+        (should-not timers)))))
+
+(ert-deftest romacs-mcp-drain-integer-options ()
+  ;; Whole seconds are valid options: the refill rate stays a fraction.
+  (romacs-mcp-test--draining ((queue nil))
+    (let ((romacs-mcp-drain-budget 1) (romacs-mcp-drain-window 2) (romacs-mcp-drain-max-debt 1))
+      (should (= (romacs-mcp--rate) 0.5))
+      (romacs-mcp--enqueue 'a (romacs-mcp--object "id" 1 "method" "fixture"))
+      (should (equal timers (list romacs-mcp-drain-min-delay)))
+      (romacs-mcp--charge (- romacs-mcp-test--now 3) romacs-mcp-test--now)
+      (should (= (romacs-mcp--delay) 2.0)))))
+
+(ert-deftest romacs-mcp-drain-stop-resets-the-bucket ()
+  (romacs-mcp-test--clocked
+   (lambda ()
+     (let ((romacs-mcp--listener nil) (romacs-mcp--peers nil) (romacs-mcp--socket nil)
+           (romacs-mcp--generation 1) (romacs-mcp--queued (make-hash-table :test #'equal))
+           (romacs-mcp--deferred-index (make-hash-table :test #'equal))
+           (romacs-mcp--timer nil) (romacs-mcp--deferred-timer nil) (romacs-mcp--deferred-alarm nil)
+           (kill-emacs-hook nil))
+       (romacs-mcp--refill romacs-mcp-test--now)
+       (romacs-mcp--charge (- romacs-mcp-test--now 1.0) romacs-mcp-test--now)
+       (romacs-mcp-stop)
+       (should-not romacs-mcp--credit)
+       (should-not romacs-mcp--refilled)
+       (should (= (romacs-mcp--delay) romacs-mcp-drain-min-delay))))))
 
 (provide 'romacs-mcp-responsive-tests)
 ;;; romacs-mcp-responsive-tests.el ends here

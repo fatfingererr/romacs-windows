@@ -32,8 +32,8 @@
 (defvar romacs-agents-map
   (let ((map (make-sparse-keymap)))
     (define-key map "n" #'romacs-agent-start)
-    (define-key map "s" #'romacs-agent-switch)
-    (define-key map "S" #'romacs-agent-switch-all)
+    (define-key map "b" #'romacs-agent-switch)
+    (define-key map "B" #'romacs-agent-switch-all)
     (define-key map "a" #'romacs-agents)
     map)
   "Global prefix map for starting and finding agent sessions.

@@ -529,6 +529,12 @@ Its text is Unicode: a raw byte in VALUE becomes U+FFFD, not a refusal."
     (when modern (puthash "resultType" "complete" result))
     result))
 
+(defun romacs-mcp--quitted (failure)
+  "Mark the request being admitted as quit when FAILURE is a quit: its
+answer is the call's error, and the drain's pass stops after it."
+  (when (and (eq (car failure) 'quit) romacs-mcp--active)
+    (setf (plist-get romacs-mcp--active :quit) t)))
+
 (defun romacs-mcp--call (params modern)
   "Call the tool named by PARAMS and return the MODERN or legacy envelope.
 A deferred result carries MODERN before its optional cleanup."
@@ -557,6 +563,7 @@ A deferred result carries MODERN before its optional cleanup."
                                  (lambda () (funcall (plist-get tool :handler) arguments))))
                     ((error quit)
                      (setq failed t)
+                     (romacs-mcp--quitted failure)
                      (romacs-mcp--failed (plist-get romacs-mcp--active :peer) (gethash "name" params) arguments
                                          (error-message-string failure) (eq (car failure) 'user-error))
                      (error-message-string failure)))))
@@ -579,6 +586,16 @@ A deferred result carries MODERN before its optional cleanup."
                           "requested" version)))
     t))
 
+(defun romacs-mcp--method (handler peer params)
+  "Answer PEER's JSON-RPC method call with HANDLER's value for PARAMS.
+A method's error is its reply: the client prints it."
+  (condition-case failure
+      (funcall handler peer params)
+    (romacs-mcp-protocol-error (signal (car failure) (cdr failure)))
+    ((error quit)
+     (romacs-mcp--quitted failure)
+     (romacs-mcp--fail -32000 (error-message-string failure)))))
+
 (defun romacs-mcp--dispatch (peer message)
   "Dispatch validated MESSAGE from PEER outside process filters."
   (let* ((method (gethash "method" message))
@@ -596,11 +613,7 @@ A deferred result carries MODERN before its optional cleanup."
                           (not (process-get peer 'legacy)))
                       (romacs-mcp--modern-p params))))
     (if handler
-        ;; A method's error is its reply: the client prints it.
-        (condition-case failure
-            (funcall handler peer params)
-          (romacs-mcp-protocol-error (signal (car failure) (cdr failure)))
-          ((error quit) (romacs-mcp--fail -32000 (error-message-string failure))))
+        (romacs-mcp--method handler peer params)
     (pcase method
       ("initialize"
        (let ((version (gethash "protocolVersion" params)))
@@ -836,63 +849,150 @@ sets it once nothing is in flight, so none is cut off; clear it with
   "Non-nil while a request is running, queued or awaiting a deferred answer."
   (or romacs-mcp--active romacs-mcp--queue romacs-mcp--deferred))
 
+;;; Admission: a refilling bucket of VM time
+
+(defcustom romacs-mcp-drain-budget 0.002
+  "Seconds of tool calls admitted back to back, at most, per drain window.
+The drain admits queued requests while it has credit; each one's wall
+time is charged against it, and it refills at this much per
+`romacs-mcp-drain-window'.  Smaller leaves more of the editor's time to
+typing and redisplay while clients call; larger answers them sooner."
+  :type 'number :group 'romacs-mcp)
+
+(defcustom romacs-mcp-drain-window 0.010
+  "Seconds over which the drain's credit refills by `romacs-mcp-drain-budget'."
+  :type 'number :group 'romacs-mcp)
+
+(defcustom romacs-mcp-drain-min-delay 0.001
+  "Seconds the drain waits at least before its next pass: never 0, so a
+key the user presses meanwhile runs first."
+  :type 'number :group 'romacs-mcp)
+
+(defcustom romacs-mcp-drain-max-debt 0.050
+  "Seconds of overshoot the drain carries at most as debt.
+A call slower than the budget (a long `romacs_eval') leaves its excess
+owed, and the drain waits for it to refill before admitting more, but
+never longer than this much debt takes to refill."
+  :type 'number :group 'romacs-mcp)
+
+(defvar romacs-mcp--credit nil
+  "Seconds of admission the drain has left, negative while in debt; nil
+for a full bucket.")
+(defvar romacs-mcp--refilled nil
+  "The `float-time' the drain's credit was last refilled at, or nil.")
+
+(defun romacs-mcp--budget ()
+  "The drain's most credit: positive, whatever the option says."
+  (max (float romacs-mcp-drain-budget) 1e-6))
+
+(defun romacs-mcp--rate ()
+  "Credit the drain refills per second: positive, whatever the options."
+  (/ (romacs-mcp--budget) (max (float romacs-mcp-drain-window) 1e-6)))
+
+(defun romacs-mcp--refill (now)
+  "Refill the drain's credit for the time since its last refill, to NOW.
+A clock gone backwards refills nothing."
+  (let ((elapsed (if romacs-mcp--refilled (max 0 (- now romacs-mcp--refilled)) 0)))
+    (setq romacs-mcp--refilled now
+          romacs-mcp--credit (min (romacs-mcp--budget)
+                                  (+ (or romacs-mcp--credit (romacs-mcp--budget))
+                                     (* elapsed (romacs-mcp--rate)))))))
+
+(defun romacs-mcp--charge (start end)
+  "Charge the admission run from START to END to the drain's credit, its
+debt capped.  The credit is refilled to END first: the time the
+admission took is spent, not refilled afterwards."
+  (romacs-mcp--refill end)
+  (setq romacs-mcp--credit (max (- (max romacs-mcp-drain-max-debt 0))
+                                (- romacs-mcp--credit (max 0 (- end start))))))
+
+(defun romacs-mcp--delay ()
+  "Seconds until the drain has credit again, at least the minimum delay."
+  (romacs-mcp--refill (float-time))
+  (max romacs-mcp-drain-min-delay 1e-4 (/ (- romacs-mcp--credit) (romacs-mcp--rate))))
+
 (defun romacs-mcp--schedule ()
-  "Schedule a bounded drain unless another drain owns admission."
+  "Schedule a drain once it has credit, unless another drain owns admission."
   (when (and romacs-mcp--queue (not romacs-mcp--active) (not romacs-mcp--timer)
              (not romacs-mcp-admission-paused))
-    (setq romacs-mcp--timer (run-at-time 0.01 nil #'romacs-mcp--drain))))
+    (setq romacs-mcp--timer (run-at-time (romacs-mcp--delay) nil #'romacs-mcp--drain))))
 
 (defun romacs-mcp--drain ()
-  "Admit at most one request when human input is not pending.
-Retire at most `romacs-mcp--scan-limit' cancelled or stale queue entries.
-This is cooperative admission, not a handler, serialization or send deadline."
+  "Admit queued requests back to back while the drain has credit, no human
+input is pending and admission is not paused; each one's wall time is
+charged (`romacs-mcp-drain-budget').  A pass stops after a request that
+answers later (deferred or held) or quit.  Retire at most
+`romacs-mcp--scan-limit' cancelled or stale queue entries per pass.  This
+is cooperative admission, not a handler, serialization or send deadline."
   (setq romacs-mcp--timer nil)
   (unless (or romacs-mcp--active romacs-mcp-admission-paused)
     ;; Guard admission across native input polling too.  The no-timers query
     ;; services native special input, but does not request timer execution.
     (setq romacs-mcp--active (list :admission t))
     (unwind-protect
-        (unless (input-pending-p nil)
-          (let ((scanned 0))
-            (while (and romacs-mcp--queue (< scanned romacs-mcp--scan-limit)
-                        (let ((request (car romacs-mcp--queue)))
-                          (or (plist-get request :cancelled)
-                              (not (romacs-mcp--live-p
-                                    (plist-get request :peer)
-                                    (plist-get request :generation))))))
-              (romacs-mcp--unqueue (pop romacs-mcp--queue))
-              (cl-incf scanned))
-            (when (and romacs-mcp--queue (< scanned romacs-mcp--scan-limit))
-              (let* ((request (romacs-mcp--admit (pop romacs-mcp--queue)))
-                     (peer (plist-get request :peer))
-                     (message (plist-get request :message))
-                     (id (and message (gethash "id" message :notification)))
-                     (response nil) (deferred nil))
-                (setq romacs-mcp--active request)
-                (condition-case failure
-                    (if (plist-get request :error)
-                        (signal 'romacs-mcp-protocol-error (plist-get request :error))
-                      (let ((result (romacs-mcp--dispatch peer message)))
-                        (setq deferred (eq (car-safe result) 'romacs-mcp--deferred))
-                        (if deferred
-                            (romacs-mcp--defer-request request id (nth 1 result) (nth 3 result)
-                                                      (nth 2 result) (nth 4 result))
-                          (setq response (romacs-mcp--object
-                                          "jsonrpc" "2.0" "id" id "result" result)))))
-                  (romacs-mcp-protocol-error
-                   (setq response
-                         (romacs-mcp--object
-                          "jsonrpc" "2.0" "id" (if (eq id :notification) :null (or id :null))
-                          "error" (romacs-mcp--object "code" (nth 1 failure) "message" (nth 2 failure))))
-                   (when (nth 3 failure) (puthash "data" (nth 3 failure) (gethash "error" response))))
-                  ((error quit)
-                   (setq response (romacs-mcp--object
-                                   "jsonrpc" "2.0" "id" (or id :null) "error"
-                                   (romacs-mcp--object "code" -32603 "message" "Internal error")))))
-                (unless (or deferred (eq id :notification) (plist-get request :held))
-                  (romacs-mcp--send request response))))))
+        (let ((scanned 0) (going t) (generation romacs-mcp--generation))
+          (romacs-mcp--refill (float-time))
+          ;; An endpoint stopped meanwhile (a new generation) is not this
+          ;; pass's: it neither admits more nor charges its fresh bucket.
+          (while (and going (eql generation romacs-mcp--generation) romacs-mcp--queue
+                      (not romacs-mcp-admission-paused)
+                      (> romacs-mcp--credit 0) (not (input-pending-p nil)))
+            (let ((start (float-time)))
+              (unwind-protect
+                  (progn
+                    (cl-incf scanned (romacs-mcp--retire (- romacs-mcp--scan-limit scanned)))
+                    (setq going (and romacs-mcp--queue (< scanned romacs-mcp--scan-limit)
+                                     (romacs-mcp--run (romacs-mcp--admit (pop romacs-mcp--queue))))))
+                (when (eql generation romacs-mcp--generation)
+                  (romacs-mcp--charge start (float-time)))
+                (setq romacs-mcp--active (list :admission t))))))
       (setq romacs-mcp--active nil)
       (romacs-mcp--schedule))))
+
+(defun romacs-mcp--retire (limit)
+  "Retire the cancelled or stale requests heading the queue, at most
+LIMIT of them; return how many."
+  (let ((retired 0))
+    (while (and romacs-mcp--queue (< retired limit)
+                (let ((request (car romacs-mcp--queue)))
+                  (or (plist-get request :cancelled)
+                      (not (romacs-mcp--live-p (plist-get request :peer)
+                                               (plist-get request :generation))))))
+      (romacs-mcp--unqueue (pop romacs-mcp--queue))
+      (cl-incf retired))
+    retired))
+
+(defun romacs-mcp--run (request)
+  "Run REQUEST, the active one, and answer it unless it answers later.
+Return non-nil when it was answered now, not deferred, held or quit."
+  (let* ((peer (plist-get request :peer))
+         (message (plist-get request :message))
+         (id (and message (gethash "id" message :notification)))
+         (response nil) (deferred nil))
+    (setq romacs-mcp--active request)
+    (condition-case failure
+        (if (plist-get request :error)
+            (signal 'romacs-mcp-protocol-error (plist-get request :error))
+          (let ((result (romacs-mcp--dispatch peer message)))
+            (setq deferred (eq (car-safe result) 'romacs-mcp--deferred))
+            (if deferred
+                (romacs-mcp--defer-request request id (nth 1 result) (nth 3 result)
+                                          (nth 2 result) (nth 4 result))
+              (setq response (romacs-mcp--object "jsonrpc" "2.0" "id" id "result" result)))))
+      (romacs-mcp-protocol-error
+       (setq response
+             (romacs-mcp--object
+              "jsonrpc" "2.0" "id" (if (eq id :notification) :null (or id :null))
+              "error" (romacs-mcp--object "code" (nth 1 failure) "message" (nth 2 failure))))
+       (when (nth 3 failure) (puthash "data" (nth 3 failure) (gethash "error" response))))
+      ((error quit)
+       (romacs-mcp--quitted failure)
+       (setq response (romacs-mcp--object
+                       "jsonrpc" "2.0" "id" (or id :null) "error"
+                       (romacs-mcp--object "code" -32603 "message" "Internal error")))))
+    (unless (or deferred (eq id :notification) (plist-get request :held))
+      (romacs-mcp--send request response))
+    (not (or deferred (plist-get request :quit) (plist-get request :held)))))
 
 (defun romacs-mcp--enqueue (peer message &optional failure)
   "Enqueue validated MESSAGE or framing FAILURE for PEER with bounded quotas."
@@ -901,7 +1001,7 @@ This is cooperative admission, not a handler, serialization or send deadline."
               romacs-mcp--peer-queue-limit))
       (romacs-mcp--close peer)
     (let ((request (list :peer peer :generation romacs-mcp--generation
-                         :message message :error failure :cancelled nil :held nil
+                         :message message :error failure :cancelled nil :held nil :quit nil
                          :arrived (float-time))))
       (setq romacs-mcp--queue (nconc romacs-mcp--queue (list request)))
       (when-let* (((hash-table-p message)) (id (gethash "id" message nil)))
@@ -1164,7 +1264,7 @@ Keep boot identity and companion receipts until the editor process exits."
   (when romacs-mcp--deferred-timer (cancel-timer romacs-mcp--deferred-timer))
   (when romacs-mcp--deferred-alarm (cancel-timer romacs-mcp--deferred-alarm))
   (let ((entries romacs-mcp--deferred))
-    (setq romacs-mcp--timer nil romacs-mcp--queue nil
+    (setq romacs-mcp--timer nil romacs-mcp--queue nil romacs-mcp--credit nil romacs-mcp--refilled nil
           romacs-mcp--deferred nil romacs-mcp--deferred-timer nil romacs-mcp--deferred-alarm nil)
     (clrhash romacs-mcp--deferred-index)
     (mapc #'romacs-mcp--retire-deferred entries))

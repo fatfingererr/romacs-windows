@@ -158,7 +158,7 @@ impl Vm {
         values.extend(self.register_roots().into_iter().flatten().copied());
         values.extend_from_slice(&self.mutator.external_roots);
         values.extend(self.doomed_finalizers.iter().copied());
-        values.extend(self.permanent_symbol_names.values().copied());
+        values.extend(self.constant_names);
         self.reference_buffer_roots(&mut values);
         self.reference_rust_roots(&mut values);
         // HOST(dynamic:saved): verify's reference marker: the saved values are roots it reads again
@@ -168,15 +168,11 @@ impl Vm {
         // Every symbol but those of an obarray of their own is a root; a
         // buffer-local value is its buffer's (`PerBuffer`).
         for (slot, s) in self.slots.iter().enumerate() {
-            if self.own_symbol_names.contains_key(&slot) { continue; }
-            values.extend([s.function, s.plist, s.raw_value()]);
+            if s.home.reclaimable() { continue; }
+            values.extend([s.function, s.plist, s.raw_value(), self.slots.names()[slot]]);
             if let Some(Some(VariableRedirect::Alias(target))) = self.variable_redirects.get(slot) {
                 values.push(Value::reference(target + 1, 7));
             }
-        }
-        for (id, entry) in &self.conditions.entries {
-            let own = id.value().index_if(7).and_then(|n| n.checked_sub(1)).is_some_and(|slot| self.own_symbol_names.contains_key(&slot));
-            if !own { for &(key, value) in &entry.properties { values.extend([key, value]); } }
         }
         let active = !self.mutator.stack.at_rest() || !self.owner_turns.none_parked();
         code.extend((0..self.request_code.live.len()).filter(|&id| self.request_code.live[id] && (active || self.request_code.permanent[id])));
@@ -235,12 +231,9 @@ impl Vm {
             }
             7 if v.payload() >= 1 => {
                 let slot = v.payload() as usize - 1;
-                if let Some(&name) = self.own_symbol_names.get(&slot) && r.symbols.insert(slot) {
+                if self.reclaimable(slot) && r.symbols.insert(slot) {
                     let s = &self.slots[slot];
-                    values.extend([name, s.raw_value(), s.function, s.plist]);
-                    if let Some(entry) = self.conditions.entries.get(&conditions::SymbolId::new(v).unwrap()) {
-                        for &(key, value) in &entry.properties { values.extend([key, value]); }
-                    }
+                    values.extend([self.slots.names()[slot], s.raw_value(), s.function, s.plist]);
                     if let Some(Some(VariableRedirect::Alias(target))) = self.variable_redirects.get(slot) {
                         values.push(Value::reference(target + 1, 7));
                     }

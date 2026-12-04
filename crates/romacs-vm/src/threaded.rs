@@ -12,7 +12,7 @@ use super::*;
 #[path = "threaded_signal.rs"]
 mod signal_handlers;
 pub(super) use signal_handlers::SignalHandler;
-pub(crate) use signal_handlers::Guarded;
+pub(crate) use signal_handlers::{Guarded, member as conditions_member};
 use signal_handlers::{prepare_signal, release_control, speculative, DEBUGGER_HELPER};
 #[path = "threaded_lend.rs"]
 mod lend;
@@ -2791,7 +2791,7 @@ unsafe fn global(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
 unsafe fn bind_late(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
-        if e.vm.slot_is_special_now((*pc).a) { return cold(e, r, pc); }
+        if e.vm.slot_is_special((*pc).a) { return cold(e, r, pc); }
         advance(e, r, pc)
     }
 }
@@ -4139,17 +4139,14 @@ fn remembered_leaf(e: &Engine<'_>, site: usize, target: Value, list: Value, fixe
     let entry = e.entries.get(site)?;
     let count = if let Some(count) = entry.simple_arity.checked_sub(LEAF_ENTRY) {
         let slot = target.index_if(7).and_then(|i| i.checked_sub(1));
-        let (function, is_macro) = match slot {
+        let (function, unsure) = match slot {
             Some(slot) => {
                 let cell = e.vm.slots.get(slot)?;
-                (cell.function, cell.is_macro)
+                (cell.function, cell.is_macro || cell.home.reclaimable())
             }
             None => (target, false),
         };
-        if function != entry.target
-            || is_macro
-            || slot.is_some_and(|slot| e.vm.own_symbol_names.contains_key(&slot))
-        {
+        if function != entry.target || unsure {
             return None;
         }
         count
@@ -5040,14 +5037,11 @@ fn resolve_and_remember(e: &mut Engine<'_>, target: Value) -> Option<Value> {
 }
 /// Remember that SYMBOL's own cell holds RESOLVED, a closure of the lowered
 /// FUNCTION entered with SIMPLE_ARITY or `NO_FUNCTION` (`SymbolEntry`).
-/// Out of line: `own_symbol_names.contains_key` takes its key's address, which
-/// would keep its caller's dispatch from being a tail call.
+/// Out of line, so its caller's dispatch stays a tail call.
 #[inline(never)]
 fn remember_symbol_entry(e: &mut Engine<'_>, symbol: Value, resolved: Value, function: usize, simple_arity: usize) {
     let Some(slot) = symbol.index_if(7).and_then(|i| i.checked_sub(1)) else { return };
-    if e.vm.slots.get(slot).is_none_or(|cell| cell.function != resolved || cell.is_macro)
-        || e.vm.own_symbol_names.contains_key(&slot)
-    {
+    if e.vm.slots.get(slot).is_none_or(|cell| cell.function != resolved || cell.is_macro || cell.home.reclaimable()) {
         return;
     }
     // The set's newer entry, unless it is SLOT's own, becomes its older.
@@ -5181,9 +5175,7 @@ fn remember_symbol(e: &mut Engine<'_>, site: usize, symbol: Value, closure: Valu
         return;
     }
     let Some(slot) = symbol.index_if(7).and_then(|i| i.checked_sub(1)) else { return };
-    if e.vm.slots.get(slot).is_none_or(|cell| cell.function != closure || cell.is_macro)
-        || e.vm.own_symbol_names.contains_key(&slot)
-    {
+    if e.vm.slots.get(slot).is_none_or(|cell| cell.function != closure || cell.is_macro || cell.home.reclaimable()) {
         return;
     }
     e.entries[site].target = symbol;
@@ -5199,8 +5191,7 @@ fn remember_leaf(e: &mut Engine<'_>, site: usize, symbol: Value, target: Value, 
     let leaf = prim::generated(target).and_then(|d| prim::site_leaf(d, argc))?;
     let slot = symbol.index_if(7).and_then(|i| i.checked_sub(1))?;
     if e.vm.profiler.next_call
-        || e.vm.slots.get(slot).is_none_or(|cell| cell.function != target || cell.is_macro)
-        || e.vm.own_symbol_names.contains_key(&slot)
+        || e.vm.slots.get(slot).is_none_or(|cell| cell.function != target || cell.is_macro || cell.home.reclaimable())
         || site >= e.entries.len()
     {
         return None;
@@ -6880,7 +6871,7 @@ unsafe fn cold_step(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst) -> Optio
                 // A late binding (Op::BindLate): dynamic when its symbol is
                 // special now, its cell then forwarding to the dynamic value.
                 Op::BindLate(slot, cell) => {
-                    if e.vm.slot_is_special_now(slot) {
+                    if e.vm.slot_is_special(slot) {
                         let Some(outcome) = bind_special_now(e, slot, late_get(e, *r.add(cell))) else {
                             lent = true;
                             return Ok(());

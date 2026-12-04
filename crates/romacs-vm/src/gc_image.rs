@@ -69,8 +69,7 @@ impl Vm {
         pending.extend(cells.into_iter().map(|i| Value::reference(i, 5)));
         pending.extend(objects.into_iter().map(|i| Value::reference(i + 1, 0)));
         pending.extend(self.cell_pairs.iter().filter(|&(i, _)| self.cells.permanent(i)).map(|(_, pair)| pair));
-        let symbols = &self.own_symbol_names;
-        pending.extend(self.world_image.obarray_symbols.iter().filter(|slot| symbols.contains_key(slot)).map(|&slot| Value::reference(slot + 1, 7)));
+        pending.extend(self.world_image.obarray_symbols.iter().filter(|&&slot| self.reclaimable(slot)).map(|&slot| Value::reference(slot + 1, 7)));
         for id in self.functions.image_untouched() {
             *code_marks[id].get_mut() = true;
             for program in std::iter::once(&self.mutator_rest.execution).chain(&self.mutator_rest.spare_programs) {
@@ -102,8 +101,7 @@ impl Vm {
         self.objects.make_permanent(remembered);
         let holders = self.objects.iter().enumerate().filter(|&(_, object)| shares_storage(object)).map(|(i, _)| u32::try_from(i).expect("an object's index fits a Value")).collect();
         self.functions.make_image(self.request_code.free_ids());
-        let mut obarray_symbols: Vec<usize> = self.own_symbol_names.keys().copied().collect();
-        obarray_symbols.sort_unstable();
+        let obarray_symbols: Vec<usize> = (0..self.slots.len()).filter(|&slot| self.reclaimable(slot)).collect();
         self.world_image = WorldImage {
             obarray_symbols,
             // Taken at the first full (`image_roots`).

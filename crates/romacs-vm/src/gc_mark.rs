@@ -278,6 +278,8 @@ pub(super) struct MarkView<'a> {
     /// reads in place of every slot.
     written_slots: Option<Vec<Range<usize>>>,
     slots: &'a [Slot],
+    /// By slot, its symbol's name (`Slots::names`).
+    names: &'a [Value],
     variable_redirects: &'a [Option<VariableRedirect>],
     functions: &'a [Arc<Function>],
     generated_symbols: &'a HashMap<GeneratedName, usize>,
@@ -295,7 +297,7 @@ impl Vm {
     pub(super) fn mark_view<'a>(&'a self, in_obarray: &'a [bool], code_marks: &'a [AtomicBool], written_slots: Option<Vec<Range<usize>>>) -> MarkView<'a> {
         MarkView {
             written_slots,
-            slots: &self.slots, variable_redirects: &self.variable_redirects, functions: &self.functions,
+            slots: &self.slots, names: self.slots.names(), variable_redirects: &self.variable_redirects, functions: &self.functions,
             generated_symbols: &self.generated_symbols, cell_pairs: &self.cell_pairs,
             programs: self.programs().collect(),
             stacks: self.register_roots(),
@@ -645,6 +647,7 @@ impl Marking {
                     // plist is a root for every slot, interned or not.
                     if keep(&s.plist) { w.stack.push(s.plist); }
                     if keep(&s.raw_value()) { w.stack.push(s.raw_value()); }
+                    if keep(&view.names[slot]) { w.stack.push(view.names[slot]); }
                 }
                 units
             }
