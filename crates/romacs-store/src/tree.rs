@@ -171,6 +171,30 @@ fn update_at<T: Item>(link: &mut Link<T>, at: usize, f: impl FnOnce(&mut T)) {
     n.fix();
 }
 
+/// Mutate the item holding offset AT in place only when every node on its path
+/// is uniquely owned (`Arc::get_mut` succeeds) and F returns true.
+fn try_update_unique<T: Item>(
+    link: &mut Link<T>,
+    at: usize,
+    f: impl FnOnce(&mut T) -> bool,
+) -> bool {
+    let Some(node) = link.as_mut() else { return false };
+    let Some(n) = Arc::get_mut(node) else { return false };
+    let before = total(n.left.as_ref());
+    let len = n.item.summary().len();
+    let ok = if at < before {
+        try_update_unique(&mut n.left, at, f)
+    } else if at < before + len || n.right.is_none() {
+        f(&mut n.item)
+    } else {
+        try_update_unique(&mut n.right, at - before - len, f)
+    };
+    if ok {
+        n.fix();
+    }
+    ok
+}
+
 struct BuildNode<T: Summarized> {
     item: T,
     prio: u32,
@@ -295,6 +319,12 @@ impl<T: Item> Tree<T> {
     /// Mutate the item holding offset AT and refresh its path summaries.
     pub(crate) fn update_at(&mut self, at: usize, f: impl FnOnce(&mut T)) {
         update_at(&mut self.root, at, f);
+    }
+
+    /// Mutate the item holding offset AT in place if every node on its path is
+    /// uniquely owned and F returns true.
+    pub(crate) fn try_update_unique(&mut self, at: usize, f: impl FnOnce(&mut T) -> bool) -> bool {
+        try_update_unique(&mut self.root, at, f)
     }
 
     /// The first item whose cumulative summary satisfies `reached` (or the

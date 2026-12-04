@@ -44,6 +44,9 @@ impl<T> Chunk<T> {
 pub(crate) struct OpLog<T> {
     sealed: Arc<VecDeque<Arc<Chunk<T>>>>,
     open: Arc<Chunk<T>>,
+    /// One recycled empty chunk kept when an unshared chunk is trimmed, so
+    /// steady-state pushes allocate nothing.
+    spare: Option<Arc<Chunk<T>>>,
     /// The open chunk's slots this log holds; the log it was cloned from
     /// may have set more.
     open_len: usize,
@@ -57,6 +60,7 @@ impl<T> Clone for OpLog<T> {
         Self {
             sealed: Arc::clone(&self.sealed),
             open: Arc::clone(&self.open),
+            spare: None,
             open_len: self.open_len,
             appends: false,
         }
@@ -68,6 +72,7 @@ impl<T> Default for OpLog<T> {
         Self {
             sealed: Arc::default(),
             open: Arc::new(Chunk::new()),
+            spare: None,
             open_len: 0,
             appends: true,
         }
@@ -97,7 +102,8 @@ impl<T: Clone> OpLog<T> {
     pub(crate) fn push(&mut self, item: T, keep: usize) -> Option<Arc<Chunk<T>>> {
         let mut gone = None;
         if self.open_len == CHUNK {
-            let full = std::mem::replace(&mut self.open, Arc::new(Chunk::new()));
+            let next = self.spare.take().unwrap_or_else(|| Arc::new(Chunk::new()));
+            let full = std::mem::replace(&mut self.open, next);
             let sealed = Arc::make_mut(&mut self.sealed);
             sealed.push_back(full);
             if (sealed.len() - 1) * CHUNK >= keep {
@@ -116,6 +122,18 @@ impl<T: Clone> OpLog<T> {
         }
         self.open_len += 1;
         gone
+    }
+
+    /// Clear and keep an unshared trimmed chunk for reuse on the next seal.
+    pub(crate) fn recycle(&mut self, mut chunk: Arc<Chunk<T>>) {
+        if self.spare.is_none()
+            && let Some(c) = Arc::get_mut(&mut chunk)
+        {
+            for slot in &mut c.0 {
+                let _ = slot.take();
+            }
+            self.spare = Some(chunk);
+        }
     }
 
     /// A fresh open chunk of its own holding this log's prefix of the

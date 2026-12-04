@@ -167,11 +167,17 @@ impl<V: Value> Buffer<V> {
             return Ok(Delta::text(at..at, 0));
         }
         self.text.insert(at, &ins.piece);
-        let runs: Runs<PropSet<V>> = Runs::from_runs(ins.props.iter().cloned());
-        if runs.len() == len {
-            self.props.insert_runs(at, runs);
-        } else {
-            self.props.insert(at, len, PropSet::default());
+        match ins.props.as_ref() {
+            [] => self.props.insert(at, len, PropSet::default()),
+            [(l, set)] if *l == len => self.props.insert(at, len, set.clone()),
+            _ => {
+                let runs: Runs<PropSet<V>> = Runs::from_runs(ins.props.iter().cloned());
+                if runs.len() == len {
+                    self.props.insert_runs(at, runs);
+                } else {
+                    self.props.insert(at, len, PropSet::default());
+                }
+            }
         }
         if !self.markers.is_empty() {
             Arc::make_mut(&mut self.markers).insert(at, len, ins.before_markers);

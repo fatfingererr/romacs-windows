@@ -100,7 +100,7 @@ pub struct Buffer<V> {
     /// `low` rising: no trimmed op after the version before a step touched
     /// a position below its `low`. Steps whose lows share a power of two
     /// are merged (keeping the lower), so there are at most 65.
-    pub(crate) dropped: Arc<[(u64, usize)]>,
+    pub(crate) dropped: Arc<Vec<(u64, usize)>>,
     /// The newest version trimmed from the log.
     pub(crate) dropped_upto: u64,
     pub(crate) version: u64,
@@ -122,7 +122,7 @@ impl<V: Value> Buffer<V> {
             markers: Arc::default(),
             overlays: Arc::default(),
             log: OpLog::default(),
-            dropped: Arc::from([]),
+            dropped: Arc::new(Vec::new()),
             dropped_upto: 0,
             version: 0,
             modiff: 0,
@@ -295,21 +295,25 @@ impl<V: Value> Buffer<V> {
     }
 
     /// The ops of GONE, the chunk the log let go, folded into the steps:
-    /// O(`CHUNK` + steps), whatever the log holds.
+    /// O(`CHUNK` + steps), whatever the log holds, without heap allocation.
     fn fold_dropped(&mut self, gone: &Chunk<(u64, Op<V>)>) {
-        let touched: Vec<(u64, usize)> = gone
-            .items()
-            .filter_map(|(v, op)| match op.change()? {
-                Change::Ins { at, .. } | Change::Del { at, .. } | Change::Overwrite { at, .. } => {
-                    Some((*v, at))
-                }
-                Change::Recode => Some((*v, 0)),
-            })
-            .collect();
-        if let Some((v, _)) = gone.items().last() {
-            self.dropped_upto = *v;
+        let mut touched = [(0u64, 0usize); crate::oplog::CHUNK];
+        let mut len = 0usize;
+        let mut last_v = None;
+        for (v, op) in gone.items() {
+            last_v = Some(*v);
+            let at = match op.change() {
+                Some(Change::Ins { at, .. } | Change::Del { at, .. } | Change::Overwrite { at, .. }) => at,
+                Some(Change::Recode) => 0,
+                None => continue,
+            };
+            touched[len] = (*v, at);
+            len += 1;
         }
-        self.dropped = Arc::from(fold_steps(&self.dropped, touched));
+        if let Some(v) = last_v {
+            self.dropped_upto = v;
+        }
+        fold_steps_into(Arc::make_mut(&mut self.dropped), &touched[..len]);
     }
 
     /// Mark the buffer saved (`set-buffer-modified-p` nil).
@@ -462,6 +466,7 @@ impl<V: Value> Buffer<V> {
         self.version += 1;
         if let Some(gone) = self.log.push((self.version, op), LOG_KEEP) {
             self.fold_dropped(&gone);
+            self.log.recycle(gone);
         }
         Ok(delta)
     }
@@ -486,26 +491,37 @@ fn parked_id(key: u32, k: usize) -> AnchorId {
     }
 }
 
-/// STEPS with TOUCHED (version, position), oldest first, folded in: each
-/// later position lowers the steps above it to itself, then steps whose
-/// lows share a power of two merge, keeping the lower.
-fn fold_steps(steps: &[(u64, usize)], touched: Vec<(u64, usize)>) -> Vec<(u64, usize)> {
+/// Fold TOUCHED `(version, position)` oldest-first into STEPS in place,
+/// keeping at most 65 entries without heap allocation once STEPS has capacity.
+fn fold_steps_into(steps: &mut Vec<(u64, usize)>, touched: &[(u64, usize)]) {
     let band = |low: usize| low.checked_add(1).map_or(usize::BITS, usize::ilog2);
-    let mut out: Vec<(u64, usize)> = steps.to_vec();
-    for (v, at) in touched {
-        while out.last().is_some_and(|&(_, low)| low >= at) {
-            out.pop();
+    let mut out = [(0u64, 0usize); 65 + crate::oplog::CHUNK];
+    let mut out_len = steps.len().min(65);
+    out[..out_len].copy_from_slice(&steps[..out_len]);
+    for &(v, at) in touched {
+        while out_len > 0 && out[out_len - 1].1 >= at {
+            out_len -= 1;
         }
-        out.push((v, at));
+        out[out_len] = (v, at);
+        out_len += 1;
     }
-    let mut merged: Vec<(u64, usize)> = Vec::with_capacity(out.len().min(65));
-    for (v, low) in out {
-        match merged.last_mut() {
+    steps.clear();
+    if steps.capacity() < 65 {
+        steps.reserve_exact(65 - steps.capacity());
+    }
+    for &(v, low) in &out[..out_len] {
+        match steps.last_mut() {
             Some(last) if band(last.1) == band(low) => last.0 = v,
-            _ => merged.push((v, low)),
+            _ => steps.push((v, low)),
         }
     }
-    merged
+}
+
+#[cfg(test)]
+fn fold_steps(steps: &[(u64, usize)], touched: Vec<(u64, usize)>) -> Vec<(u64, usize)> {
+    let mut out = steps.to_vec();
+    fold_steps_into(&mut out, &touched);
+    out
 }
 
 #[cfg(test)]

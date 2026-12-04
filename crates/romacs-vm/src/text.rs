@@ -180,6 +180,11 @@ impl TextBody {
     }
 }
 
+fn empty_props() -> Arc<[(usize, PropSet<()>)]> {
+    static EMPTY: std::sync::OnceLock<Arc<[(usize, PropSet<()>)]>> = std::sync::OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::from([])))
+}
+
 /// Apply a delete+insert edit to any store buffer (shared by multibyte and unibyte buffers).
 pub(crate) fn apply_store_replace(
     store: &mut StoreBuffer<()>,
@@ -204,13 +209,12 @@ pub(crate) fn apply_store_replace(
         evaporated = delta.evaporated;
     }
     if !piece.is_empty() {
-        let props = Arc::from([(piece.len(), PropSet::default())]);
         store
             .apply(
                 Op::Insert(Insert {
                     at: r.start,
                     piece,
-                    props,
+                    props: empty_props(),
                     before_markers,
                     moves_point: false,
                 }),
@@ -241,13 +245,12 @@ pub(crate) fn apply_store_rewrite(
     }
     let mut place = Place::whole(len);
     if !piece.is_empty() {
-        let props = Arc::from([(piece.len(), PropSet::default())]);
         store
             .apply(
                 Op::Insert(Insert {
                     at: r.end,
                     piece,
-                    props,
+                    props: empty_props(),
                     before_markers: true,
                     moves_point: false,
                 }),
