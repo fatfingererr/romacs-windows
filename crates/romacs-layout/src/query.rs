@@ -1161,8 +1161,8 @@ mod tests {
 
     #[test]
     fn start_for_rows_centre_and_just_visible_rules() {
-        let (mut eng, hold) = (LayoutEngine::cells(10, 10), CtxHold::new());
-        let text: String = (0..50).map(|i| format!("L{i:02}\n")).collect();
+        let (mut eng, hold, mut text) = (LayoutEngine::cells(10, 10), CtxHold::new(), String::with_capacity(200));
+        for i in 0..50 { let _ = std::fmt::Write::write_fmt(&mut text, format_args!("L{i:02}\n")); }
         let (slice, ctx, line) = (plain_slice(&text), hold.ctx(100, 100.0, LineWrap::Window, Hscroll::default()), |n: usize| n * 4);
         let view = SliceView::new(&slice);
         let v = |start, point, clear_vscroll| Visibility { start, point, clear_vscroll };

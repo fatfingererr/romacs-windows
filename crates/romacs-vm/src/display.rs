@@ -2144,8 +2144,7 @@ impl Vm {
         let (read, strings, images) = self.reads_of(&key, &snapshot);
         // The frame on screen names what it named until a frame built with
         // this snapshot is submitted.
-        let reported_start = key.start;
-        self.display_state.shown.insert(id, Shown { view_generation, text_revision: self.text_revision(self.var(slot)), key, point, mini, len, at_zv, table: table.id(), ended: None, read, strings, images, elements: marks.and_then(|published| self.display_state.walks.get(&id).map(|walk| walk.elements_of(published))), picture: self.display_state.shown.get(&id).and_then(|shown| shown.picture.clone()), reported_start, built: picture });
+        self.display_state.shown.insert(id, Shown { view_generation, text_revision: self.text_revision(self.var(slot)), reported_start: key.start, key, point, mini, len, at_zv, table: table.id(), ended: None, read, strings, images, elements: marks.and_then(|published| self.display_state.walks.get(&id).map(|walk| walk.elements_of(published))), picture: self.display_state.shown.get(&id).and_then(|shown| shown.picture.clone()), built: picture });
         self.display_state.laid.remove(&id);
         Ok(snapshot)
     }
@@ -3011,11 +3010,10 @@ impl Vm {
             && !matches!(self.slots[rha].function, Value::UNBOUND | Value::NIL))
     }
     /// Run `window-scroll-functions` for the window rooted at ROOT (host/paint path).
-    fn run_window_scroll_functions_for(&mut self, root: usize) -> Result<()> {
+    fn run_window_scroll_functions_for(&mut self, root: usize) {
         let window = self.var(root);
         // REENTRY(call_prepared_source_propagating, clean): window is rooted in ROOT; callers re-read it from ROOT after
         let _ = self.call_prepared_source_propagating("(lambda (w) (run-window-scroll-functions w))", &[window]);
-        Ok(())
     }
     /// GNU `redisplay_window` order for one window: make its buffer current,
     /// keep point visible, then `display_mode_line` (`src/xdisp.c:28200`)
@@ -3061,7 +3059,7 @@ impl Vm {
             if matches!(ahead, Ahead::Gone) { return Ok(Bands::default()); }
             let moved = self.keep_point_visible(self.var(root), text_height)?;
             if self.window_scroll_changed(self.var(root), moved)? {
-                self.run_window_scroll_functions_for(root)?;
+                self.run_window_scroll_functions_for(root);
                 if !self.window(self.var(root)).is_ok_and(window::Window::live) { return Ok(Bands::default()); }
                 let buf = self.window(self.var(root))?.buffer;
                 self.set_var(buffer_slot, buf);

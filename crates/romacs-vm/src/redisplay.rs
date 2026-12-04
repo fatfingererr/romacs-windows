@@ -324,7 +324,6 @@ impl Vm {
         Ok(point_byte)
     }
 
-    #[expect(clippy::too_many_arguments, reason = "internal preserved-position helper for scroll_window")]
     fn scroll_to_preserved(&mut self, window: Value, new_start: usize, vpos: i64, gx: f32, body_rows: i64, margin: i64) -> Result<usize> {
         let row = vpos.clamp(margin, (body_rows - margin - 1).max(margin));
         Ok(self.rows_vertical_motion(window, new_start, row, Some(gx))?.map_or(new_start, |(pos, _)| pos))
