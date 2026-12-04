@@ -70,14 +70,21 @@
     (dolist (binding
              '(("f" . romacs-browser-follow-hint) ("F" . romacs-browser-follow-hint-new-buffer)
                ("y" . romacs-browser-copy-hint-url) ("o" . romacs-browser-open)
-               ("O" . romacs-browser-open-new-buffer) ("l" . romacs-browser-back)
-               ("r" . romacs-browser-forward) ("g" . romacs-browser-reload)
-               ("w" . romacs-browser-copy-url) ("i" . romacs-browser-insert)
-               ("n" . romacs-browser-scroll-line-down) ("p" . romacs-browser-scroll-line-up)
+               ("O" . romacs-browser-open-new-buffer)
+               ("C-l" . romacs-browser-open) ("M-l" . romacs-browser-open-new-buffer)
+               ("l" . romacs-browser-back) ("C-b" . romacs-browser-back)
+               ("r" . romacs-browser-forward) ("C-f" . romacs-browser-forward)
+               ("g" . romacs-browser-reload) ("C-c C-r" . romacs-browser-reload)
+               ("w" . romacs-browser-copy-url) ("C-c C-u" . romacs-browser-copy-url)
+               ("C-c C-l" . romacs-browser-copy-hint-url)
+               ("i" . romacs-browser-insert) ("C-c C-i" . romacs-browser-insert)
+               ("n" . romacs-browser-scroll-line-down) ("C-n" . romacs-browser-scroll-line-down)
+               ("p" . romacs-browser-scroll-line-up) ("C-p" . romacs-browser-scroll-line-up)
                ("SPC" . romacs-browser-scroll-page-down) ("DEL" . romacs-browser-scroll-page-up)
                ("<backspace>" . romacs-browser-scroll-page-up)
                ("M-<" . romacs-browser-scroll-top) ("M->" . romacs-browser-scroll-bottom)
                ("/" . romacs-browser-find) ("C-s" . romacs-browser-find)
+               ("C-r" . romacs-browser-find-backward)
                ("C-q" . romacs-browser-send-next-key)
                ("C-c C-j" . romacs-browser-passthrough)
                ("<remap> <self-insert-command>" . romacs-browser-send-key)
@@ -435,16 +442,30 @@ start dies in turn, and the same key tries again."
     (kill-new url)
     (message "Copied %s" url)))
 
+(defun romacs-browser--find (text backward)
+  "Find TEXT in this page; search backwards when BACKWARD is non-nil.
+Empty TEXT repeats `romacs-browser--find-text'."
+  (let ((text (if (string-empty-p text) romacs-browser--find-text text)))
+    (unless text (user-error "Nothing to find"))
+    (setq romacs-browser--find-text text)
+    (unless (romacs-browser--eval
+             (format "window.find(%s, false, %s, true)"
+                     (json-serialize text) (if backward "true" "false")))
+      (message "Not found: %s" text))))
+
 (defun romacs-browser-find (text)
   "Find TEXT in this page, after the last match; empty TEXT repeats the
 last find."
   (interactive (list (read-string (format-prompt "Find" romacs-browser--find-text)))
                romacs-browser-mode)
-  (let ((text (if (string-empty-p text) romacs-browser--find-text text)))
-    (unless text (user-error "Nothing to find"))
-    (setq romacs-browser--find-text text)
-    (unless (romacs-browser--eval (format "window.find(%s, false, false, true)" (json-serialize text)))
-      (message "Not found: %s" text))))
+  (romacs-browser--find text nil))
+
+(defun romacs-browser-find-backward (text)
+  "Find TEXT in this page, before the last match; empty TEXT repeats the
+last find."
+  (interactive (list (read-string (format-prompt "Find backward" romacs-browser--find-text)))
+               romacs-browser-mode)
+  (romacs-browser--find text t))
 
 ;;;; Commands: keys
 
