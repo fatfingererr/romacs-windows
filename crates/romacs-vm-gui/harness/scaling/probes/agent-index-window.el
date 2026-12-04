@@ -24,10 +24,13 @@
                       (make-directory dir t)
                       (when settled (puthash "settledSeq" settled m))
                       (let ((mp (expand-file-name "manifest.json" dir))
-                            (sp (expand-file-name "status.json" dir)))
+                            (sp (expand-file-name "status.json" dir))
+                            (hp (expand-file-name "host.json" dir)))
                         (romacs-agent--write-json mp m)
                         (romacs-agent--write-json
-                         sp (romacs-mcp--object "state" "idle" "seq" 2 "doneSeq" 2 "updated" mtime))
+                         sp (romacs-mcp--object "harness" "claude" "hostRun" "r1"
+                                                "state" "idle" "seq" 2 "doneSeq" 2 "updated" mtime))
+                        (romacs-agent--write-json hp (romacs-mcp--object "ring" t "hostRun" "r1"))
                         (set-file-times mp (seconds-to-time mtime))
                         (set-file-times sp (seconds-to-time mtime)))))
                   (list root (scaling--agent-board))))

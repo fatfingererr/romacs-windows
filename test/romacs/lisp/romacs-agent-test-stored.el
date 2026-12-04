@@ -70,6 +70,7 @@ Creates the directory if absent; STATE overrides SESSION's state when non-nil."
     (romacs-agent--write-json (expand-file-name "manifest.json" dir) manifest)
     (puthash "state" (pcase st ('waiting-approval "ask") ('ended "exited") (_ (symbol-name st))) status)
     (puthash "harness" (symbol-name (or (romacs-agent-harness session) 'claude)) status)
+    (puthash "hostRun" "test-run" status)
     (puthash "seq" (or (romacs-agent-input-seq session) (romacs-agent-done-seq session) 0) status)
     (when-let* ((v (romacs-agent-input-seq session))) (puthash "turnSeq" v status))
     (puthash "doneSeq" (or (romacs-agent-done-seq session) 0) status)
@@ -81,6 +82,8 @@ Creates the directory if absent; STATE overrides SESSION's state when non-nil."
     (when-let* ((v (romacs-agent-context-window session))) (puthash "contextWindow" v status))
     (when-let* ((v (romacs-agent-plan-offer session))) (puthash "planOffer" v status))
     (puthash "failed" (if (romacs-agent-failed session) "failed" :null) status)
+    (romacs-agent--write-json (expand-file-name "host.json" dir)
+                              (romacs-mcp--object "ring" t "hostRun" "test-run"))
     (romacs-agent--write-json (expand-file-name "status.json" dir) status)
     dir))
 

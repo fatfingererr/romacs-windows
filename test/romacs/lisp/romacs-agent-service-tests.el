@@ -536,14 +536,16 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
   (romacs-agent-rpc-make nil (romacs-agent-service--peer-make :hello t)))
 
 (defun romacs-agent-service-tests--write-manifest (id &optional parent)
-  "Write minimal ring manifest and status for session ID under the test state root."
+  "Write minimal ring manifest, host, and status for session ID under state root."
   (let* ((dir (expand-file-name id (romacs-agent--state-root)))
          (obj (romacs-mcp--object "id" id "harness" "claude" "seenSeq" 1))
-         (status (romacs-mcp--object "state" "idle" "harness" "claude" "seq" 1 "doneSeq" 1)))
+         (host (romacs-mcp--object "ring" t "hostRun" "test-run"))
+         (status (romacs-mcp--object "state" "idle" "harness" "claude" "hostRun" "test-run" "seq" 1 "doneSeq" 1)))
     (when parent
       (puthash "options" (romacs-mcp--object "parent" parent) obj))
     (make-directory dir t)
     (romacs-agent--write-json (expand-file-name "manifest.json" dir) obj)
+    (romacs-agent--write-json (expand-file-name "host.json" dir) host)
     (romacs-agent--write-json (expand-file-name "status.json" dir) status)))
 
 (ert-deftest romacs-agent-service-lock-first-watch ()

@@ -31,7 +31,7 @@ PROFILES = (('ring', 250), ('ring', 2500), ('legacy', 2500))
 PROJECTS = 15
 BASE_TIME = 1700000000.0
 SCHEMA_VERSION = 7
-FIXTURE_VERSION = 3
+FIXTURE_VERSION = 4
 INIT = restart_live.INIT.format(extra='', probe=parity_live.lisp_string(str(parity_live.PROBE)))
 
 SCHEMA = (
@@ -44,6 +44,11 @@ SCHEMA = (
          plan_offer integer)''',
     'create index if not exists sessions_state on sessions (state)',
     'create index if not exists sessions_recent on sessions (last_time desc)',
+    '''create index if not exists sessions_attention on sessions (id, state, attention, plan_offer)
+         where state in ('starting', 'running', 'waiting-approval') or attention = 1 or plan_offer is not null''',
+    '''create index if not exists sessions_recent_roots on sessions (parent, last_time desc, id desc, settled_seq)
+         where settled_seq is null or settled_seq != -1''',
+    'create index if not exists sessions_recent_parent on sessions (parent, last_time desc, id desc)',
     'create index if not exists sessions_cwd on sessions (cwd)',
     'create index if not exists sessions_parent on sessions (parent, request)',
     'create table if not exists board_folds (project text primary key)',
@@ -293,11 +298,11 @@ PREPARE = '''(progn
     (advice-add 'sqlite-select :before
                 (lambda (&rest _) (setq scoreboard--sqlite-calls (1+ scoreboard--sqlite-calls)))
                 '((name . scoreboard--sqlite))))
-  (when (fboundp 'romacs--agent-rows-window)
-    (advice-add 'romacs--agent-rows-window :filter-return
+  (when (fboundp 'romacs--agent-rows-one)
+    (advice-add 'romacs--agent-rows-one :filter-return
                 (lambda (res)
-                  (when-let* ((n (plist-get res :scanned-files)))
-                    (setq scoreboard--scanned-files (+ scoreboard--scanned-files n)))
+                  (when res
+                    (setq scoreboard--scanned-files (1+ scoreboard--scanned-files)))
                   res)
                 '((name . scoreboard--scanned))))
   (when (fboundp 'romacs--agent-rows-all)
