@@ -2259,26 +2259,26 @@ fn lower(vm: &Vm, op: Op) -> Inst {
             i.c = code::narrow(c);
             i.d = d;
         }
-        Op::Direct(a, b, d, e) => {
-            i.handler = direct;
-            i.a = a;
-            i.b = b;
-            i.d = d;
-            i.e = code::narrow(e);
-            // A kernel serves the primitive the cell holds now; `direct_kernel`
-            // runs it only while the slot's function-cell version is unchanged.
-            let slot = &vm.slots[b];
-            let target = slot.function;
-            if !vm.macros.contains(&b) && let Some(k) = kernel(target, e) {
-                i.handler = direct_kernel;
-                i.value = target;
-                i.version = slot.version;
-                i.kernel = k;
-            }
-        }
+        Op::Direct(a, b, d, e) => lower_direct(vm, &mut i, a, b, d, e),
         _ => {}
     }
     i
+}
+/// Lower an `Op::Direct` call, specializing to `direct_kernel` while slot B
+/// holds a non-macro primitive with a kernel at its current cell version.
+fn lower_direct(vm: &Vm, i: &mut Inst, a: usize, b: usize, d: usize, e: usize) {
+    i.handler = direct;
+    i.a = a;
+    i.b = b;
+    i.d = d;
+    i.e = code::narrow(e);
+    let slot = &vm.slots[b];
+    if !vm.macros.contains(&b) && let Some(k) = kernel(slot.function, e) {
+        i.handler = direct_kernel;
+        i.value = slot.function;
+        i.version = slot.version;
+        i.kernel = k;
+    }
 }
 /// The specialized handler for a call of primitive TARGET with ARGC
 /// arguments, if one exists. A kernel computes the common case in place and
