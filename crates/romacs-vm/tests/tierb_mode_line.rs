@@ -57,16 +57,20 @@ fn current_band(vm: &mut Vm) -> String {
 }
 
 /// (spec, GNU A, GNU B, GNU C, GNU E-narrow) from `mode-line.txt` for the
-/// 17 kept %-specs (V21R Step 2).
+/// 22 kept %-specs (V21R Step 2).
 const SPECS: &[(&str, &str, &str, &str, &str)] = &[
     ("%b", "probe", "probe", "probe", "probe"),
     ("%l", "3", "100", "201", "2"),
     ("%c", "9", "0", "0", "0"),
     ("%C", "10", "1", "1", "1"),
     ("%p", "Top", "44%", "Bottom", "All"),
+    ("%P", "Top10%", "55%", "Bottom", "All"),
+    ("%o", "Top", "50%", "Bottom", "All"),
+    ("%q", "0-10%", "44-55%", "95-100%", "All   "),
     ("%i", "1693", "1693", "1693", "40"),
     ("%I", "1.7k", "1.7k", "1.7k", "40"),
     ("%n", "", "", "", " Narrow"),
+    ("%@", "-", "-", "-", "-"),
     ("%e", "", "", "", ""),
     ("%[", "", "", "", ""),
     ("%]", "", "", "", ""),
@@ -107,7 +111,7 @@ fn percent_constructs_match_gnu_in_every_recorded_window_state() {
     let mut vm = probe();
     eval(&mut vm, "(progn (narrow-to-region 200 1500) t)");
     case(&mut vm, 30, 40, false);
-    for (spec, expected) in [("%p", "18%"), ("%l", "40"),
+    for (spec, expected) in [("%p", "18%"), ("%P", "31%"), ("%o", "21%"), ("%q", "18-31%"), ("%l", "40"),
                              ("%i", "1300"), ("%I", "1.3k"), ("%n", " Narrow"), ("%c", "0")] {
         assert_eq!(band(&mut vm, &format!("({spec:?})")), expected, "case F-narrow-scrolled {spec}");
     }
@@ -134,22 +138,22 @@ fn modified_and_read_only_flags_follow_the_buffer_counters() {
     vm.set_frame_geometry(WIDTH, HEIGHT, LINE, COLUMN).unwrap();
     eval(&mut vm, r#"(progn (set-buffer (get-buffer-create "fresh")) (set-window-buffer nil (current-buffer)) t)"#);
     // A buffer nobody changed: MODIFF == SAVE_MODIFF.
-    assert_eq!(band(&mut vm, r#"("%*")"#), "-");
+    assert_eq!(band(&mut vm, r#"("%*%+")"#), "--");
     eval(&mut vm, "(defvar buffer-read-only nil)");
     eval(&mut vm, "(setq buffer-read-only t)");
-    assert_eq!(band(&mut vm, r#"("%*")"#), "%", "GNU RO-clean");
+    assert_eq!(band(&mut vm, r#"("%*%+")"#), "%%", "GNU RO-clean");
     eval(&mut vm, "(setq buffer-read-only nil)");
     eval(&mut vm, r#"(insert "z")"#);
-    assert_eq!(band(&mut vm, r#"("%*")"#), "*", "GNU D-modified");
+    assert_eq!(band(&mut vm, r#"("%*%+")"#), "**", "GNU D-modified");
     eval(&mut vm, "(setq buffer-read-only t)");
-    assert_eq!(band(&mut vm, r#"("%*")"#), "%", "GNU RO-modified");
+    assert_eq!(band(&mut vm, r#"("%*%+")"#), "%*", "GNU RO-modified");
     // A long insertion takes the rope's replace path, not the append fast
     // path; GNU's insdel.c counts every real change the same way.
     eval(&mut vm, "(setq buffer-read-only nil)");
     eval(&mut vm, r#"(progn (set-buffer (get-buffer-create "long")) (set-window-buffer nil (current-buffer)) t)"#);
-    assert_eq!(band(&mut vm, r#"("%*")"#), "-", "fresh long buffer");
+    assert_eq!(band(&mut vm, r#"("%*%+")"#), "--", "fresh long buffer");
     eval(&mut vm, r#"(insert (make-string 600 ?x))"#);
-    assert_eq!(band(&mut vm, r#"("%*")"#), "*", "GNU D-modified by a long insertion");
+    assert_eq!(band(&mut vm, r#"("%*%+")"#), "**", "GNU D-modified by a long insertion");
 }
 
 #[test]

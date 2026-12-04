@@ -57,6 +57,22 @@ pub(super) fn percent99(n: usize, d: usize) -> usize {
     (((d as f64 - 1.0 + 100.0 * n as f64) / d as f64) as usize).min(99)
 }
 
+fn mode_spec_percent(c: char, s: &SpecState) -> String {
+    let (top, bot, begv, zv) = (s.start, s.end, s.begv, s.zv);
+    match c {
+        'o' | 'p' => if bot >= zv { if top <= begv { "All" } else { "Bottom" }.into() }
+            else if top <= begv { "Top".into() }
+            else { format!("{:2}%", percent99(top - begv, if c == 'o' { (top - begv) + (zv - bot) } else { zv - begv })) },
+        'P' => if bot >= zv { if top <= begv { "All" } else { "Bottom" }.into() }
+            else { let p = percent99(bot - begv, zv - begv); if begv < top { format!("{p:2}%") } else { format!("Top{p:2}%") } },
+        _ => if top <= begv && bot >= zv { "All   ".into() } else {
+            let t = if top <= begv { 0 } else { percent99(top - begv, zv - begv) };
+            let b = if bot >= zv { 100 } else { percent99(bot - begv, zv - begv) };
+            if t == b { format!("{t}%") } else { format!("{t}-{b}%") }
+        },
+    }
+}
+
 fn split(form: Form) -> Option<(Form, Form)> {
     match form {
         Form::List(mut xs) if !xs.is_empty() => Some((xs.remove(0), if xs.is_empty() { Form::Sym("nil".into()) } else { Form::List(xs) })),
@@ -185,18 +201,20 @@ impl Vm {
         let Some(Object::String(s)) = self.object_if(val) else { return Ok(vec![]) };
         if !s.properties.has_intervals() || std::str::from_utf8(s.bytes()).is_err() { return Ok(vec![]); }
         let raw = s.properties.runs(ByteOffset(0)..ByteOffset(s.bytes().len()));
-        let face_key = self.intern_property_key("face");
-        let keys: Vec<_> = names.iter().map(|&n| (n, self.intern_property_key(n))).collect();
-        Ok(raw.into_iter().filter_map(|(r, vals)| {
-            let (mut face, mut proj) = (None, Vec::new());
-            for (k, v) in vals.into_iter().filter(|(_, v)| *v != Value::NIL) {
-                if k == face_key { face = self.ml_face_name(v); }
-                else if let Some(&(name, _)) = keys.iter().find(|(_, kid)| *kid == k) {
-                    proj.push((name, Arc::new(Form::Object(crate::handle::FormObject::new(self, v)))));
-                }
+        let face_sym = self.intern("face");
+        let keys: Vec<_> = names.iter().map(|&n| (n, self.intern(n))).collect();
+        let mut out = Vec::new();
+        for (r, vals) in raw {
+            let face_v = self.annotation_resolve(&vals, face_sym)?;
+            let face = (face_v != Value::NIL).then(|| self.ml_face_name(face_v)).flatten();
+            let mut proj = Vec::new();
+            for &(name, key) in &keys {
+                let v = self.annotation_resolve(&vals, key)?;
+                if v != Value::NIL { proj.push((name, Arc::new(Form::Object(crate::handle::FormObject::new(self, v))))); }
             }
-            (face.is_some() || !proj.is_empty()).then(|| (r.start.0..r.end.0, face, (!proj.is_empty()).then(|| Arc::new(proj))))
-        }).collect())
+            if face.is_some() || !proj.is_empty() { out.push((r.start.0..r.end.0, face, (!proj.is_empty()).then(|| Arc::new(proj)))); }
+        }
+        Ok(out)
     }
 
     pub(crate) fn ml_face_name(&self, value: Value) -> Option<String> {
@@ -355,13 +373,24 @@ impl Vm {
 
     fn decode_mode_spec(&mut self, state: &SpecState, c: char, field: i64, target: Target) -> Result<String> {
         let w = (field.max(0) as usize).min(4 * state.frame_cols);
-        let (top, bot, begv, zv) = (state.start, state.end, state.begv, state.zv);
+        let (begv, zv) = (state.begv, state.zv);
         Ok(match c {
             '%' => "%".into(), 'b' => state.buffer_name.clone(), 'e' => String::new(),
             '*' => if self.ml_named("buffer-read-only")?.is_some_and(|v| v != Value::NIL) { "%" } else if state.modified { "*" } else { "-" }.into(),
+            '+' => if state.modified { "*" } else if self.ml_named("buffer-read-only")?.is_some_and(|v| v != Value::NIL) { "%" } else { "-" }.into(),
+            '@' => {
+                let form = Form::List(vec![
+                    Form::Sym("and".into()),
+                    Form::List(vec![Form::Sym("stringp".into()), Form::Sym("default-directory".into())]),
+                    Form::List(vec![Form::Sym("fboundp".into()), Form::List(vec![Form::Sym("quote".into()), Form::Sym("file-remote-p".into())])]),
+                    Form::List(vec![Form::Sym("file-remote-p".into()), Form::Sym("default-directory".into())]),
+                ]);
+                self.display_state.mode_line_evals += 1;
+                // REENTRY(eval_datum_raw, clean): constant form (%@); window and buffer are #: slots (display.rs)
+                if self.eval_datum_raw(&form).is_ok_and(|v| v != Value::NIL) { "@" } else { "-" }.into()
+            }
             'l' => format!("{:>w$}", state.line), 'c' => format!("{:>w$}", state.column), 'C' => format!("{:>w$}", state.column + 1),
-            'p' => if bot >= zv { if top <= begv { "All" } else { "Bottom" }.into() }
-                   else if top <= begv { "Top".into() } else { format!("{:2}%", percent99(top - begv, zv - begv)) },
+            'o' | 'p' | 'P' | 'q' => mode_spec_percent(c, state),
             'I' => pint2hrstr(w as i64, (zv - begv) as i64), 'i' => format!("{:>w$}", zv - begv),
             'n' => if begv > 1 || zv < state.z { " Narrow" } else { "" }.into(),
             's' => {
@@ -379,7 +408,7 @@ impl Vm {
             'z' if self.frame_type() != Value::TRUE => {
                 let multibyte = !matches!(self.object_if(self.buffer_cell()), Some(Object::ByteBuffer(_)));
                 let coding = self.ml_named("buffer-file-coding-system")?.unwrap_or(Value::NIL);
-                self.mode_spec_coding(coding, multibyte, false)?
+                self.mode_spec_coding(coding, multibyte)?
             }
             'z' => "-".into(),
             _ => {

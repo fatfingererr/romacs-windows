@@ -92,31 +92,15 @@ impl Leaf<'_> {
 
 impl Vm {
     /// xdisp.c decode_mode_spec_coding: CODING's mnemonic (`-' while it is
-    /// undecided, a space in a unibyte buffer) and, with EOL, its
-    /// end-of-line mnemonic, for a window-system frame's `%z' and `%Z'.
-    pub(crate) fn mode_spec_coding(&mut self, coding: Value, multibyte: bool, eol: bool) -> crate::Result<String> {
+    /// undecided, a space in a unibyte buffer) for a window-system frame's `%z'.
+    pub(crate) fn mode_spec_coding(&mut self, coding: Value, multibyte: bool) -> crate::Result<String> {
         let mut leaf = Leaf { vm: self };
         let spec = if coding == Value::NIL { Value::NIL } else { leaf.coding_spec(coding).unwrap_or(Value::NIL) };
         let index = |n: i64| Value::integer(n).unwrap();
-        let (mnemonic, eol_type) = if spec == Value::NIL { (None, Value::NIL) } else {
+        let mnemonic = if spec == Value::NIL { None } else {
             let attrs = leaf.vector_get(spec, index(0)).map_err(|_| "coding spec")?;
-            let mnemonic = leaf.vector_get(attrs, index(2)).ok().and_then(|c| c.integer_value()).and_then(|c| char::from_u32(c as u32));
-            (mnemonic, leaf.vector_get(spec, index(2)).unwrap_or(Value::NIL))
+            leaf.vector_get(attrs, index(2)).ok().and_then(|c| c.integer_value()).and_then(|c| char::from_u32(c as u32))
         };
-        let mut out = String::new();
-        out.push(match (multibyte, spec != Value::NIL) { (false, _) => ' ', (true, false) => '-', (true, true) => mnemonic.unwrap_or('-') });
-        if eol {
-            let variable = if spec == Value::NIL || leaf.kind(eol_type) != Kind::Symbol || eol_type == Value::NIL { "eol-mnemonic-undecided" }
-                else if eol_type == leaf.intern("unix") { "eol-mnemonic-unix" }
-                else if eol_type == leaf.intern("dos") { "eol-mnemonic-dos" } else { "eol-mnemonic-mac" };
-            let symbol = leaf.intern(variable);
-            let value = leaf.variable_value(symbol).ok().flatten().unwrap_or(Value::NIL);
-            match (leaf.string_view(value), value.integer_value().and_then(|c| char::from_u32(c as u32))) {
-                (Ok(text), _) => out.push_str(&String::from_utf8_lossy(text.bytes())),
-                (_, Some(c)) => out.push(c),
-                _ => out.push('?'),
-            }
-        }
-        Ok(out)
+        Ok(match (multibyte, spec != Value::NIL) { (false, _) => ' ', (true, false) => '-', (true, true) => mnemonic.unwrap_or('-') }.to_string())
     }
 }
