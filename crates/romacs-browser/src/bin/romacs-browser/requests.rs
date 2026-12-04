@@ -246,9 +246,52 @@ fn resize(page: u64, viewport: Viewport) {
     host.was_resized();
 }
 
+/// Maximum magnitude of a CEF zoom level (`1.2^5` ≈ 249%, `1.2^-5` ≈ 40%).
+const ZOOM_LIMIT: f64 = 5.0;
+
+fn zoom_percent(level: f64) -> u32 {
+    let scaled = (1.2_f64.powf(level.clamp(-ZOOM_LIMIT, ZOOM_LIMIT)) * 100.0).round();
+    format!("{scaled:.0}").parse::<u32>().unwrap_or(100)
+}
+
+fn page_zoom(page: u64, request: u64, params: &str) {
+    let reply = |ok: bool, result: String| {
+        state::with(|helper| helper.push(&Push::Reply { request, ok, result }));
+    };
+    let Some(host) = host(page) else {
+        reply(false, format!("no page {page}"));
+        return;
+    };
+    let parsed: serde_json::Value = match serde_json::from_str(params) {
+        Ok(value) => value,
+        Err(err) => {
+            reply(false, format!("Romacs.page.zoom: invalid params: {err}"));
+            return;
+        }
+    };
+    let level = if let Some(value) = parsed.get("level") {
+        let Some(raw) = value.as_f64().filter(|n| n.is_finite()) else {
+            reply(false, "Romacs.page.zoom: level must be a finite number".into());
+            return;
+        };
+        let clamped = raw.clamp(-ZOOM_LIMIT, ZOOM_LIMIT);
+        host.set_zoom_level(clamped);
+        clamped
+    } else {
+        let current = host.zoom_level();
+        if current.is_finite() { current } else { 0.0 }
+    };
+    let body = serde_json::json!({ "level": level, "percent": zoom_percent(level) }).to_string();
+    reply(true, body);
+}
+
 fn call(page: u64, request: u64, method: &str, params: &str) {
     if method.starts_with("Romacs.adblock.") {
         adblock_cef::handle_rpc(page, request, method, params);
+        return;
+    }
+    if method == "Romacs.page.zoom" {
+        page_zoom(page, request, params);
         return;
     }
     let fail = |result: String| state::with(|helper| helper.push(&Push::Reply { request, ok: false, result }));
