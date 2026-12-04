@@ -275,7 +275,7 @@ def warm_file_cache(root):
 
 PREPARE = '''(progn
   (require 'romacs-agent-board)
-  (setq romacs-agent-history--listing (cons nil 0))
+  (setq romacs-agent-history--listing nil)
   (defvar scoreboard--sqlite-calls 0)
   (defvar scoreboard--scanned-files 0)
   (setq scoreboard--sqlite-calls 0 scoreboard--scanned-files 0)
